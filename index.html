@@ -1,0 +1,35 @@
+<!doctype html><html lang="ru"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>SCM Clicker</title>
+<style>
+body{margin:0;background:#10131b;color:white;font:16px Arial}.w{max-width:520px;margin:auto;padding:18px}
+.top{display:flex;justify-content:space-between;font-weight:800}.bal{text-align:center;font-size:32px;margin-top:30px}
+.en{text-align:center;color:#aaa;margin:8px}.bar{height:12px;background:#292f3d;border-radius:10px}.fill{height:100%;background:#3d9cff;border-radius:10px}
+.coin{width:210px;height:210px;border-radius:50%;margin:35px auto;display:flex;align-items:center;justify-content:center;
+background:#d49b2e;font-size:40px;font-weight:900;box-shadow:0 12px 35px #0008;user-select:none}
+.coin:active{transform:scale(.96)}.card{background:#1b202b;border-radius:15px;padding:15px;margin:10px 0;display:flex;justify-content:space-between}
+button{border:0;border-radius:10px;padding:11px 15px;background:#3d9cff;color:#fff;font-weight:bold}
+button:disabled{opacity:.4}.small{color:#9da7bb;font-size:13px}.row{display:flex;justify-content:space-between;padding:9px;border-bottom:1px solid #292f3d}
+</style></head><body><div class="w">
+<div class="top"><b>🔥 SCM CLICKER</b><span id="level">LVL 1</span></div>
+<div class="bal" id="balance">0</div><div style="text-align:center">SCM COINS</div>
+<div class="en" id="energy"></div><div class="bar"><div class="fill" id="fill"></div></div>
+<div class="coin" id="coin">SCM</div>
+<div class="card"><div><b>💪 Сила</b><div class="small" id="pt"></div></div><button id="pb"></button></div>
+<div class="card"><div><b>⚡ Энергия</b><div class="small">+500 к максимуму</div></div><button id="eb"></button></div>
+<h3>🏆 Лидерборд</h3><div id="leaders"></div></div>
+<script>
+const tg=window.Telegram?.WebApp;if(tg){tg.ready();tg.expand()}
+const uid=tg?.initDataUnsafe?.user?.id||1;const u=tg?.initDataUnsafe?.user||{};
+let me;
+async function post(p,d){return (await fetch(p,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(d)})).json()}
+function render(){balance.textContent=me.balance;level.textContent="LVL "+me.level;energy.textContent=`${me.energy} / ${me.max_energy} ⚡`;
+fill.style.width=100*me.energy/me.max_energy+"%";pt.textContent=`Сила клика: ${me.power}`;
+let pc=100*me.power,ec=150*(me.max_energy/1000);pb.textContent=pc+" 🪙";eb.textContent=ec+" 🪙";pb.disabled=me.balance<pc;eb.disabled=me.balance<ec}
+async function load(){me=await post("/api/user",{user_id:uid,name:u.first_name||"Игрок",username:u.username||""});render();
+let l=await (await fetch("/api/leaderboard")).json();leaders.innerHTML=l.map((x,i)=>`<div class="row"><span>${i+1}. ${x.name}</span><b>${x.balance}</b></div>`).join("")}
+coin.onclick=async()=>{if(me.energy>0){me=await post("/api/click",{user_id:uid,amount:1});render()}}
+pb.onclick=async()=>{me=await post("/api/upgrade",{user_id:uid,kind:"power"});render()}
+eb.onclick=async()=>{me=await post("/api/upgrade",{user_id:uid,kind:"energy"});render()}
+load();
+</script></body></html>
