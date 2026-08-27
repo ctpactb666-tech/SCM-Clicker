@@ -11,7 +11,7 @@ import os
 from dataclasses import dataclass, asdict
 from typing import Optional, Dict, Any, List
 
-from models import SessionLocal, Participant, UserRatingStats, PlusPoint, SalariedAdmin
+from models import SessionLocal, Participant, UserRatingStats, PlusPoint, SalariedAdmin, Settings
 
 
 ROOT_ADMINS = {
@@ -33,13 +33,28 @@ class PlayerProfile:
     rating: Dict[str, int]
 
 
-def _is_admin(user_id: int) -> bool:
-    return user_id in ROOT_ADMINS
+def _admin_ids(db) -> set:
+    ids=set(ROOT_ADMINS)
+    row=db.query(Settings).filter_by(key='dynamic_admin_ids').first()
+    if row and row.value:
+        ids.update(int(x.strip()) for x in str(row.value).split(',') if x.strip().lstrip('-').isdigit())
+    return ids
 
+def _is_admin(db, user_id: int) -> bool:
+    return user_id in _admin_ids(db)
+
+def _points_chat_id(db) -> int:
+    for key in ('plus_points_chat_id','welcome_chat_id'):
+        row=db.query(Settings).filter_by(key=key).first()
+        if row and str(row.value).strip().lstrip('-').isdigit(): return int(row.value)
+    raw=os.getenv('REQUIRED_CHAT_ID','0')
+    return int(raw) if str(raw).strip().lstrip('-').isdigit() else 0
 
 def _points_balance(db, user_id: int) -> int:
-    rows = db.query(PlusPoint).filter(PlusPoint.receiver_id == user_id).all()
-    return sum(int(r.amount or 0) for r in rows)
+    q=db.query(PlusPoint).filter(PlusPoint.receiver_id == user_id)
+    cid=_points_chat_id(db)
+    if cid:q=q.filter(PlusPoint.chat_id==cid)
+    return sum(int(r.amount or 0) for r in q.all())
 
 
 def get_player_profile(user_id: int) -> Optional[Dict[str, Any]]:
@@ -50,16 +65,14 @@ def get_player_profile(user_id: int) -> Optional[Dict[str, Any]]:
         if not p:
             return None
         rating = db.query(UserRatingStats).filter(UserRatingStats.user_id == user_id).first()
-        is_admin = _is_admin(user_id) or db.query(SalariedAdmin).filter(
-            SalariedAdmin.user_id == user_id
-        ).first() is not None
+        is_admin = _is_admin(db, user_id)
         profile = PlayerProfile(
             user_id=p.user_id,
             name=p.name,
             username=p.username,
             game_nickname=p.game_nickname,
             game_tag=p.game_tag,
-            role="ROOT_SUPERADMIN" if user_id in ROOT_ADMINS else ("ADMIN" if is_admin else "USER"),
+            role="ROOT_SUPERADMIN" if user_id in ROOT_ADMINS else ("MODERATOR" if is_admin else "USER"),
             is_admin=is_admin,
             e_points=_points_balance(db, user_id),
             rating={
@@ -80,7 +93,10 @@ def leaderboard(limit: int = 100) -> List[Dict[str, Any]]:
     db = SessionLocal()
     try:
         totals: Dict[int, int] = {}
-        for row in db.query(PlusPoint).all():
+        cid=_points_chat_id(db)
+        q=db.query(PlusPoint)
+        if cid:q=q.filter(PlusPoint.chat_id==cid)
+        for row in q.all():
             totals[row.receiver_id] = totals.get(row.receiver_id, 0) + int(row.amount or 0)
         salaried = {x.user_id for x in db.query(SalariedAdmin).all()}
         rows = []

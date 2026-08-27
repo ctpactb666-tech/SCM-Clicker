@@ -49,3 +49,11 @@ The visual target is the approved reference in `docs/approved/01_clicker_approve
 - Selecting a section closes the drawer and opens the selected admin page.
 - User bottom navigation remains hidden while in Admin mode, avoiding duplicated navigation.
 - Desktop sidebar remains unchanged.
+
+## V7 — 2026-08-27
+
+- Unified E-balance source with SCM Party Bot `plus_points` ledger and bot room settings.
+- Unified root/admin/moderator role detection with bot `dynamic_admin_ids`.
+- Fixed Clicker admin E adjustments to write to the shared ledger.
+- Added role-aware Clicker Chat and moderator deletion/anti-spam.
+- Removed static +1 E labels around the coin and expose real current tap reward.

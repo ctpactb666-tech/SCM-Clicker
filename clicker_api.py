@@ -3,11 +3,13 @@ import os, json, time, hmac, hashlib, urllib.parse, logging
 from datetime import datetime, timedelta
 from aiohttp import web
 from sqlalchemy import Column, Integer, String, Boolean, DateTime, Text, func, inspect, text
-from models import Base, engine, SessionLocal, Participant, PlusPoint, UserRatingStats, SalariedAdmin, Giveaway, GiveawayParticipant
+from models import Base, engine, SessionLocal, Participant, PlusPoint, UserRatingStats, SalariedAdmin, Giveaway, GiveawayParticipant, Settings
 
 log = logging.getLogger('scm.clicker')
 BOT_TOKEN = os.getenv('BOT_TOKEN','')
-ROOT_ADMINS = {int(x.strip()) for x in os.getenv('SCM_ROOT_ADMINS','806156388,7726337190').split(',') if x.strip().isdigit()}
+ROOT_ADMINS = {int(x.strip()) for x in (os.getenv('SCM_ROOT_ADMINS','') + ',' + os.getenv('ADMIN_IDS','806156388,7726337190')).split(',') if x.strip().isdigit()}
+SESSION_COOKIE = 'scm_clicker_session'
+SESSION_TTL = 86400
 DEV_USER_ID = int(os.getenv('CLICKER_DEV_USER_ID','0') or 0)
 
 class ClickerAccount(Base):
@@ -36,7 +38,7 @@ class ClickerUpgrade(Base):
     id=Column(Integer, primary_key=True); user_id=Column(Integer, nullable=False, index=True); kind=Column(String(30), nullable=False); level=Column(Integer, default=0); updated_at=Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 class ClickerGiftPurchase(Base):
     __tablename__='clicker_gift_purchases'
-    id=Column(Integer, primary_key=True); user_id=Column(Integer, nullable=False, index=True); recipient_id=Column(Integer, nullable=True, index=True); gift_key=Column(String(50), nullable=False); price=Column(Integer, nullable=False); status=Column(String(20), default='sent'); created_at=Column(DateTime, default=datetime.utcnow)
+    id=Column(Integer, primary_key=True); user_id=Column(Integer, nullable=False, index=True); recipient_id=Column(Integer, nullable=True, index=True); gift_key=Column(String(50), nullable=False); price=Column(Integer, nullable=False); currency=Column(String(10), default='E-Cash'); status=Column(String(20), default='sent'); created_at=Column(DateTime, default=datetime.utcnow)
 class ClickerGiftFavorite(Base):
     __tablename__='clicker_gift_favorites'
     id=Column(Integer, primary_key=True); user_id=Column(Integer, nullable=False, index=True); gift_key=Column(String(50), nullable=False, index=True); created_at=Column(DateTime, default=datetime.utcnow)
@@ -63,7 +65,7 @@ class ClickerSetting(Base):
     id=Column(Integer, primary_key=True); key=Column(String(80), unique=True, nullable=False); value=Column(String(255), nullable=False); updated_at=Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 class ClickerNotification(Base):
     __tablename__='clicker_notifications'
-    id=Column(Integer, primary_key=True); title=Column(String(255), nullable=False); text=Column(Text, nullable=False); status=Column(String(30), default='created'); delivered=Column(Integer, default=0); created_at=Column(DateTime, default=datetime.utcnow)
+    id=Column(Integer, primary_key=True); recipient_id=Column(Integer, nullable=True, index=True); title=Column(String(255), nullable=False); text=Column(Text, nullable=False); status=Column(String(30), default='created'); delivered=Column(Integer, default=0); created_at=Column(DateTime, default=datetime.utcnow)
 class ClickerChatMessage(Base):
     __tablename__='clicker_chat_messages'
     id=Column(Integer, primary_key=True); user_id=Column(Integer, nullable=False, index=True); text=Column(Text, nullable=False); created_at=Column(DateTime, default=datetime.utcnow)
@@ -139,9 +141,10 @@ def ensure_columns():
     insp=inspect(engine)
     wanted={
       'clicker_accounts': {'display_name':'TEXT','username':'TEXT','game_tag':'TEXT'},
-      'clicker_gift_purchases': {'recipient_id':'INTEGER','status':'TEXT'},
+      'clicker_gift_purchases': {'recipient_id':'INTEGER','status':'TEXT','currency':'TEXT'},
       'clicker_gift_favorites': {},
       'clicker_gift_catalog': {'currency':'TEXT'},
+      'clicker_notifications': {'recipient_id':'INTEGER'},
     }
     with engine.begin() as conn:
         for table, cols in wanted.items():
@@ -195,7 +198,15 @@ seed()
 def j(data,status=200): return web.json_response(data,status=status)
 def setting(db,k,d):
     x=db.query(ClickerSetting).filter_by(key=k).first(); return x.value if x else str(d)
-def is_admin(db,uid): return uid in ROOT_ADMINS or bool(db.query(SalariedAdmin).filter_by(user_id=uid).first())
+def _bot_admin_ids(db):
+    ids=set(ROOT_ADMINS)
+    row=db.query(Settings).filter_by(key='dynamic_admin_ids').first()
+    if row and row.value:
+        ids.update(int(x.strip()) for x in str(row.value).split(',') if x.strip().lstrip('-').isdigit())
+    return ids
+
+def is_super_admin(db,uid): return uid in ROOT_ADMINS
+def is_admin(db,uid): return uid in _bot_admin_ids(db)
 def log_action(db,uid,action,status='ok',detail=''): db.add(ClickerSecurityLog(user_id=uid,action=action,status=status,detail=str(detail)[:2000]))
 
 def valid_init(s):
@@ -209,19 +220,52 @@ def valid_init(s):
         u=json.loads(d.get('user','{}')); return u if u.get('id') else None
     except Exception:return None
 
+def _session_token(uid, issued=None):
+    issued=int(issued or time.time())
+    payload=f'{int(uid)}:{issued}'
+    secret=hmac.new(BOT_TOKEN.encode(), b'SCM_CLICKER_SESSION', hashlib.sha256).digest()
+    sig=hmac.new(secret, payload.encode(), hashlib.sha256).hexdigest()
+    return f'{payload}:{sig}'
+
+def _session_user(req):
+    raw=req.cookies.get(SESSION_COOKIE,'')
+    try:
+        uid_s,issued_s,sig=raw.split(':',2); uid=int(uid_s); issued=int(issued_s)
+        if issued<=0 or time.time()-issued>SESSION_TTL or not BOT_TOKEN:return None
+        expected=_session_token(uid,issued).rsplit(':',1)[1]
+        if not hmac.compare_digest(sig,expected):return None
+        return uid
+    except Exception:
+        return None
+
+async def auth_session(req):
+    u=valid_init(req.headers.get('X-Telegram-Init-Data',''))
+    if not u:
+        uid=_session_user(req)
+        if uid:
+            return j({'ok':True,'user_id':uid,'from':'session'})
+        raise web.HTTPUnauthorized(text=json.dumps({'error':'Telegram authorization required'}),content_type='application/json')
+    uid=int(u['id']); resp=j({'ok':True,'user_id':uid,'from':'telegram'})
+    resp.set_cookie(SESSION_COOKIE,_session_token(uid),max_age=SESSION_TTL,httponly=True,secure=True,samesite='None',path='/')
+    return resp
+
 def auth(req):
     u=valid_init(req.headers.get('X-Telegram-Init-Data',''))
-    if u:return int(u['id']),u
+    if u:
+        uid=int(u['id'])
+        return uid,u
+    uid=_session_user(req)
+    if uid:return uid,{'id':uid}
     if DEV_USER_ID and os.getenv('DEBUG','').lower()=='true':return DEV_USER_ID,{'id':DEV_USER_ID,'first_name':'Dev','username':'dev'}
     raise web.HTTPUnauthorized(text=json.dumps({'error':'Telegram authorization required'}),content_type='application/json')
 
 def core_chat_id(db):
-    # Е-баллы кликера должны жить в том же chat_id, что и система Е-баллов бота.
-    # При наличии отдельной привязки используем её, иначе основной welcome-chat.
-    raw=db.query(ClickerSetting).filter_by(key='plus_points_chat_id').first()
-    if raw and str(raw.value).strip().lstrip('-').isdigit(): return int(raw.value)
-    raw=db.query(ClickerSetting).filter_by(key='welcome_chat_id').first()
-    if raw and str(raw.value).strip().lstrip('-').isdigit(): return int(raw.value)
+    # Единый источник истины для E-баллов — настройки основного SCM Party Bot.
+    # В V6 кликер читал собственную таблицу clicker_settings, поэтому мог
+    # писать PlusPoint в другой chat_id и профиль бота видел другой баланс.
+    for key in ('plus_points_chat_id','welcome_chat_id'):
+        raw=db.query(Settings).filter_by(key=key).first()
+        if raw and str(raw.value).strip().lstrip('-').isdigit(): return int(raw.value)
     return int(os.getenv('REQUIRED_CHAT_ID','0') or 0)
 
 def core_balance(db,uid):
@@ -281,11 +325,46 @@ def level_up(a):
     while a.xp>=a.level*5000:a.xp-=a.level*5000;a.level+=1
 
 def payload(db,uid,user=None):
-    a=account(db,uid,user);regen(db,a);p=profile(db,uid);db.commit();
+    a=account(db,uid,user);regen(db,a);p=profile(db,uid)
+    db.commit()
     online=db.query(func.count(func.distinct(ClickerTap.user_id))).filter(ClickerTap.created_at>=datetime.utcnow()-timedelta(minutes=5)).scalar() or 0
     regen_interval=max(1,int(setting(db,'energy_regen_seconds',1)))
     auto_enabled=setting(db,'auto_enabled','true')!='false'
-    return {'user_id':uid,'name':a.display_name,'tag':a.game_tag,'username':a.username,'e':a.e_balance,'e_cash':a.e_cash,'xp':a.xp,'level':a.level,'energy':a.energy,'max_energy':a.max_energy,'click_power':a.click_power,'auto_per_sec':a.auto_per_sec,'multiplier':a.multiplier,'auto_enabled':auto_enabled,'energy_regen_seconds':regen_interval,'energy_regen_progress':0 if a.energy<a.max_energy else regen_interval,'auto_cycle_seconds':1,'auto_cycle_progress':0,'is_admin':is_admin(db,uid),'online':int(online),'vip_level':db.query(ClickerVIP).filter_by(user_id=uid).first().level if db.query(ClickerVIP).filter_by(user_id=uid).first() else 0}
+    vip_multiplier=vip_mult(db,uid)
+    today_start=datetime.utcnow().replace(hour=0,minute=0,second=0,microsecond=0)
+    earned_today=int(db.query(func.coalesce(func.sum(ClickerTap.gain),0)).filter(ClickerTap.user_id==uid,ClickerTap.created_at>=today_start).scalar() or 0)
+    daily_cap=int(setting(db,'daily_e_cap_tap',4))+max(0,a.click_power-1)
+    real_tap_reward=max(1,a.click_power)*max(1,a.multiplier)*vip_multiplier
+    available_tap_reward=max(0,min(real_tap_reward,daily_cap-earned_today))
+    bot_role=(p.role.value if p and getattr(p,'role',None) else 'pending')
+    admin=is_admin(db,uid)
+    # Профиль Clicker отображает тот же профиль, что и SCM Party Bot.
+    # Технические права администратора не подменяют пользовательский статус
+    # участника (например, ADMIN не должен превращать 'Ожидает выбора роли'
+    # в 'ADMIN').
+    role_labels={'pending':'⏳ Ожидает выбора роли','donat':'💳 Донатер','ruby':'💎 Спонсор','guest':'🎲 Приглашенный гость'}
+    role_status = role_labels.get(bot_role, bot_role.upper())
+    second = db.query(Participant).filter_by(user_id=-uid).first()
+    active_slot = '2' if second and db.query(Settings).filter_by(key=f'active_profile_{uid}').first() and db.query(Settings).filter_by(key=f'active_profile_{uid}').first().value == '2' else '1'
+    return {
+      'user_id':uid,'name':a.display_name,'tag':a.game_tag,'username':a.username,
+      'e':a.e_balance,'e_cash':a.e_cash,'xp':a.xp,'level':a.level,'energy':a.energy,'max_energy':a.max_energy,
+      'click_power':a.click_power,'auto_per_sec':a.auto_per_sec,'multiplier':a.multiplier,'auto_enabled':auto_enabled,
+      'energy_regen_seconds':regen_interval,'energy_regen_progress':0 if a.energy<a.max_energy else regen_interval,
+      'auto_cycle_seconds':1,'auto_cycle_progress':0,'is_admin':admin,'is_super_admin':is_super_admin(db,uid),
+      'is_moderator':admin and not is_super_admin(db,uid),'bot_role':bot_role,
+      'bot_profile':{
+        'name':p.name if p else (a.display_name or 'Игрок'),
+        'nickname':p.game_nickname if p and p.game_nickname else '',
+        'tag':p.game_tag if p and p.game_tag else '',
+        'username':p.username if p and p.username else (a.username or ''),
+        'status':role_status,'role':bot_role,'paid':bool(p.paid) if p else False,
+        'tickets':int(p.tickets or 0) if p else 0,'ruby_amount':int(p.ruby_amount or 0) if p else 0,
+        'total_price':int(p.total_price or 0) if p else 0,'active_slot':active_slot,'has_second_profile':bool(second)
+      },
+      'tap_reward':real_tap_reward,'tap_available':available_tap_reward,'daily_tap_cap':daily_cap,
+      'earned_today':earned_today,'online':int(online),'vip_level':db.query(ClickerVIP).filter_by(user_id=uid).first().level if db.query(ClickerVIP).filter_by(user_id=uid).first() else 0
+    }
 
 async def me(req):
     uid,u=auth(req);db=SessionLocal()
@@ -358,7 +437,7 @@ async def gifts(req):
         friend_ids=[x.friend_id for x in db.query(ClickerFriend).filter_by(user_id=uid,status='accepted').all()]
         fav=[x.gift_key for x in db.query(ClickerGiftFavorite).filter_by(user_id=uid).all()]
         friend_gifts=[x.gift_key for x in db.query(ClickerGiftPurchase).filter(ClickerGiftPurchase.user_id==uid,ClickerGiftPurchase.recipient_id.in_(friend_ids)).distinct().all()] if friend_ids else []
-        return j({'balance':db.query(ClickerAccount).filter_by(user_id=uid).first().e_cash,'e_balance':core_balance(db,uid),'gifts':[{'key':x.key,'name':x.name,'price':x.price,'icon':x.icon,'currency':x.currency or 'E-Cash'} for x in rows],'friends':friend_ids,'favorites':fav,'friend_gifts':friend_gifts})
+        return j({'balance':db.query(ClickerAccount).filter_by(user_id=uid).first().e_cash,'e_balance':core_balance(db,uid),'gifts':[{'key':x.key,'name':x.name,'price':x.price,'icon':x.icon,'currency':x.currency or 'E-Cash','type':'ordinary' if (x.currency or 'E-Cash')=='E' else 'premium'} for x in rows],'friends':friend_ids,'favorites':fav,'friend_gifts':friend_gifts})
     finally:db.close()
 async def gift_favorite(req):
     uid,_=auth(req);d=await req.json();key=str(d.get('key','')).strip();db=SessionLocal()
@@ -386,13 +465,15 @@ async def gift_buy(req):
         else:
             if a.e_cash<g.price:return j({'error':'Недостаточно E-Cash'},409)
             a.e_cash-=g.price
-        db.add(ClickerGiftPurchase(user_id=uid,recipient_id=recipient,gift_key=g.key,price=g.price));db.commit()
+        db.add(ClickerGiftPurchase(user_id=uid,recipient_id=recipient,gift_key=g.key,price=g.price,currency=currency));
+        db.add(ClickerNotification(recipient_id=recipient,title='🎁 Вам отправили подарок!',text=f'{a.display_name or u.get("first_name", "Игрок")} отправил вам «{g.name}» за {g.price} {currency}.',status='created'))
+        db.commit()
         return j({'ok':True,'balance':a.e_cash,'e_balance':core_balance(db,uid),'currency':currency,'state':payload(db,uid,u)})
     finally:db.close()
 async def gift_history(req):
     uid,_=auth(req);db=SessionLocal()
     try:
-        rows=db.query(ClickerGiftPurchase).filter((ClickerGiftPurchase.user_id==uid)|(ClickerGiftPurchase.recipient_id==uid)).order_by(ClickerGiftPurchase.id.desc()).limit(100).all();return j({'rows':[{'id':x.id,'sender':x.user_id,'recipient':x.recipient_id,'gift_key':x.gift_key,'price':x.price,'created_at':x.created_at.isoformat()} for x in rows]})
+        rows=db.query(ClickerGiftPurchase).filter((ClickerGiftPurchase.user_id==uid)|(ClickerGiftPurchase.recipient_id==uid)).order_by(ClickerGiftPurchase.id.desc()).limit(100).all();return j({'rows':[{'id':x.id,'sender':x.user_id,'recipient':x.recipient_id,'gift_key':x.gift_key,'price':x.price,'currency':getattr(x,'currency',None) or (db.query(ClickerGiftCatalog).filter_by(key=x.gift_key).first().currency if db.query(ClickerGiftCatalog).filter_by(key=x.gift_key).first() else 'E-Cash'),'created_at':x.created_at.isoformat()} for x in rows]})
     finally:db.close()
 async def friends(req):
     uid,_=auth(req);db=SessionLocal()
@@ -512,20 +593,39 @@ async def achievement_activate(req):
 async def notifications(req):
     uid,_=auth(req);db=SessionLocal()
     try:
-        rows=db.query(ClickerNotification).order_by(ClickerNotification.id.desc()).limit(50).all()
-        return j({'notifications':[{'id':x.id,'title':x.title,'text':x.text,'status':x.status,'created_at':x.created_at.isoformat()} for x in rows]})
+        rows=db.query(ClickerNotification).filter((ClickerNotification.recipient_id.is_(None))|(ClickerNotification.recipient_id==uid)).order_by(ClickerNotification.id.desc()).limit(50).all()
+        return j({'notifications':[{'id':x.id,'recipient_id':x.recipient_id,'title':x.title,'text':x.text,'status':x.status,'created_at':x.created_at.isoformat()} for x in rows]})
     finally:db.close()
 
 async def chat_get(req):
     uid,_=auth(req);db=SessionLocal()
     try:
-        rows=db.query(ClickerChatMessage).order_by(ClickerChatMessage.id.desc()).limit(100).all();return j({'messages':[{'id':x.id,'user_id':x.user_id,'text':x.text,'created_at':x.created_at.isoformat()} for x in reversed(rows)]})
+        rows=db.query(ClickerChatMessage).order_by(ClickerChatMessage.id.desc()).limit(100).all()
+        out=[]
+        for x in reversed(rows):
+            a=db.query(ClickerAccount).filter_by(user_id=x.user_id).first();p=profile(db,x.user_id)
+            admin=is_admin(db,x.user_id)
+            out.append({'id':x.id,'user_id':x.user_id,'text':x.text,'created_at':x.created_at.isoformat(),'name':(a.display_name if a else None) or (p.name if p else f'User {x.user_id}'),'username':(a.username if a else None) or (p.username if p else ''),'tag':(a.game_tag if a else None) or (p.game_tag if p else ''),'bot_role':p.role.value if p and getattr(p,'role',None) else 'pending','is_admin':admin,'is_super_admin':is_super_admin(db,x.user_id),'is_moderator':admin and not is_super_admin(db,x.user_id)})
+        return j({'messages':out})
     finally:db.close()
 async def chat_post(req):
     uid,_=auth(req);d=await req.json();textv=str(d.get('text','')).strip()
     if not textv:return j({'error':'Пустое сообщение'},400)
     db=SessionLocal()
-    try:db.add(ClickerChatMessage(user_id=uid,text=textv[:1000]));db.commit();return await chat_get(req)
+    try:
+        cutoff=datetime.utcnow()-timedelta(seconds=10)
+        recent=db.query(ClickerChatMessage).filter(ClickerChatMessage.user_id==uid,ClickerChatMessage.created_at>=cutoff).count()
+        if recent>=5:return j({'error':'Слишком много сообщений. Подождите немного.'},429)
+        db.add(ClickerChatMessage(user_id=uid,text=textv[:1000]));db.commit();
+        return await chat_get(req)
+    finally:db.close()
+async def chat_delete(req):
+    uid,_=admin_guard(req);d=await req.json();db=SessionLocal()
+    try:
+        if not is_admin(db,uid): return j({'error':'Forbidden'},403)
+        x=db.query(ClickerChatMessage).filter_by(id=int(d.get('id') or 0)).first()
+        if not x:return j({'error':'Сообщение не найдено'},404)
+        db.delete(x);log_action(db,uid,'chat_delete',detail=str(x.id));db.commit();return j({'ok':True})
     finally:db.close()
 async def tasks(req):
     uid,u=auth(req);db=SessionLocal()
@@ -684,8 +784,9 @@ async def admin_users(req):
     try:
         if not is_admin(db,uid):return j({'error':'Forbidden'},403)
         out=[]
-        for a in db.query(ClickerAccount).order_by(ClickerAccount.id.desc()).limit(300):
-            a.e_balance=core_balance(db,a.user_id);p=profile(db,a.user_id);out.append({'user_id':a.user_id,'name':a.display_name or (p.name if p else 'Игрок'),'username':a.username or (p.username if p else ''),'tag':a.game_tag,'e':a.e_balance,'cash':a.e_cash,'level':a.level,'auto':a.auto_per_sec})
+        ids=sorted({p.user_id for p in db.query(Participant).all()} | {a.user_id for a in db.query(ClickerAccount).all()}, reverse=True)
+        for user_id in ids[:500]:
+            a=account(db,user_id);p=profile(db,user_id);out.append({'user_id':user_id,'name':a.display_name or (p.name if p else 'Игрок'),'username':a.username or (p.username if p else ''),'tag':a.game_tag or (p.game_tag if p else ''),'e':core_balance(db,user_id),'cash':a.e_cash,'level':a.level,'auto':a.auto_per_sec,'bot_role':p.role.value if p and getattr(p,'role',None) else 'pending','is_admin':is_admin(db,user_id),'is_moderator':is_admin(db,user_id) and not is_super_admin(db,user_id)})
         db.commit();return j({'rows':out})
     finally:db.close()
 async def admin_user_adjust(req):
@@ -740,10 +841,12 @@ async def admin_gift_save(req):
     uid,_=admin_guard(req);d=await req.json();db=SessionLocal()
     try:
         if not is_admin(db,uid):return j({'error':'Forbidden'},403)
-        x=db.query(ClickerGiftCatalog).filter_by(id=int(d.get('id') or 0)).first();key=str(d.get('key')).strip();
+        x=db.query(ClickerGiftCatalog).filter_by(id=int(d.get('id') or 0)).first();key=str(d.get('key')).strip(); currency=str(d.get('currency','E-Cash')).strip()
         if not key:return j({'error':'Ключ обязателен'},400)
-        if not x:x=ClickerGiftCatalog(key=key,name=str(d.get('name')),price=int(d.get('price')),icon=str(d.get('icon','🎁')));db.add(x)
-        else:x.key=key;x.name=str(d.get('name'));x.price=max(0,int(d.get('price')));x.icon=str(d.get('icon','🎁'));x.active=bool(d.get('active',x.active))
+        if currency not in {'E','E-Cash'}:return j({'error':'Валюта подарка: E или E-Cash'},400)
+        price=max(1,int(d.get('price') or 0))
+        if not x:x=ClickerGiftCatalog(key=key,name=str(d.get('name')),price=price,icon=str(d.get('icon','🎁')),currency=currency);db.add(x)
+        else:x.key=key;x.name=str(d.get('name'));x.price=price;x.icon=str(d.get('icon','🎁'));x.currency=currency;x.active=bool(d.get('active',x.active))
         db.commit();return j({'ok':True})
     finally:db.close()
 async def admin_gift_toggle(req):
@@ -923,7 +1026,9 @@ async def admin_finance(req):
         ops=[]
         for p in db.query(Participant).filter_by(paid=True).order_by(Participant.updated_at.desc()).limit(100):ops.append({'type':'party_payment','user_id':p.user_id,'name':p.name,'username':p.username or '','amount':int(p.total_price or 0),'currency':'RUB','description':'SCM Party участие','created_at':(p.updated_at or p.registered_at or datetime.utcnow()).isoformat()})
         for x in db.query(ClickerTransfer).order_by(ClickerTransfer.id.desc()).limit(100):ops.append({'type':'transfer','user_id':x.sender_id,'name':str(x.sender_id),'username':'','amount':x.amount,'currency':'E','description':f'Перевод → {x.receiver_id}','created_at':x.created_at.isoformat()})
-        for x in db.query(ClickerGiftPurchase).order_by(ClickerGiftPurchase.id.desc()).limit(100):ops.append({'type':'gift','user_id':x.user_id,'name':str(x.user_id),'username':'','amount':x.price,'currency':'E-Cash','description':f'{x.gift_key} → {x.recipient_id}','created_at':x.created_at.isoformat()})
+        for x in db.query(ClickerGiftPurchase).order_by(ClickerGiftPurchase.id.desc()).limit(100):
+            g=db.query(ClickerGiftCatalog).filter_by(key=x.gift_key).first(); currency=getattr(x,'currency',None) or (g.currency if g else 'E-Cash')
+            ops.append({'type':'gift','user_id':x.user_id,'name':str(x.user_id),'username':'','amount':x.price,'currency':currency,'description':f'{x.gift_key} → {x.recipient_id}','created_at':x.created_at.isoformat()})
         ops.sort(key=lambda x:x['created_at'],reverse=True);return j({'operations':ops[:200],'payments':[x for x in ops if x['type']=='party_payment'],'party_revenue':sum(x['amount'] for x in ops if x['type']=='party_payment'),'e_transfers':sum(x['amount'] for x in ops if x['type']=='transfer'),'gift_sales':sum(x['amount'] for x in ops if x['type']=='gift')})
     finally:db.close()
 async def admin_security(req):
@@ -945,7 +1050,7 @@ async def admin_create_notification(req):
         title=str(d.get('title','')).strip();textv=str(d.get('text','')).strip();n=ClickerNotification(title=title,text=textv,status='sending');db.add(n);db.commit();db.refresh(n);delivered=0
         if BOT_TOKEN:
             import aiohttp
-            targets=[a.user_id for a in db.query(ClickerAccount).all()];url=f'https://api.telegram.org/bot{BOT_TOKEN}/sendMessage'
+            targets=sorted({p.user_id for p in db.query(Participant).all()} | {a.user_id for a in db.query(ClickerAccount).all()});url=f'https://api.telegram.org/bot{BOT_TOKEN}/sendMessage'
             async with aiohttp.ClientSession() as s:
                 for target in targets:
                     try:
@@ -955,10 +1060,29 @@ async def admin_create_notification(req):
         n.delivered=delivered;n.status='sent' if BOT_TOKEN else 'queued_no_token';db.commit();return j({'ok':True,'delivered':delivered})
     finally:db.close()
 
+@web.middleware
+async def cors_middleware(request, handler):
+    # Mini App часто находится на GitHub Pages, поэтому API может быть
+    # кросс-доменным. Авторизация всё равно идёт через подписанный Telegram
+    # initData, поэтому credentials/cookies для CORS не требуются.
+    if request.method == 'OPTIONS':
+        resp = web.Response(status=204)
+    else:
+        resp = await handler(request)
+    origin = request.headers.get('Origin')
+    if origin:
+        resp.headers['Access-Control-Allow-Origin'] = origin
+        resp.headers['Vary'] = 'Origin'
+        resp.headers['Access-Control-Allow-Headers'] = 'Content-Type, X-Telegram-Init-Data'
+        resp.headers['Access-Control-Allow-Methods'] = 'GET, POST, OPTIONS'
+        resp.headers['Access-Control-Allow-Credentials'] = 'true'
+    return resp
+
 def make_app():
-    app=web.Application()
+    app=web.Application(middlewares=[cors_middleware])
+    app.router.add_options('/{path:.*}', lambda r: web.Response(status=204))
     routes=[
-      ('GET','/api/health',lambda r:j({'ok':True,'service':'scm-clicker','build':'approved-full-integrated'})),('GET','/api/me',me),('POST','/api/click',click),('GET','/api/upgrades',upgrades),('POST','/api/upgrade',upgrade),('GET','/api/gifts',gifts),('POST','/api/gifts/buy',gift_buy),('GET','/api/gifts/history',gift_history),('POST','/api/gifts/favorite',gift_favorite),('GET','/api/friends',friends),('POST','/api/friends/add',add_friend),('POST','/api/transfer',transfer),('GET','/api/leaderboard',leaderboard),('GET','/api/events',events),('POST','/api/events/join',event_join),('POST','/api/daily-bonus',daily_bonus),('GET','/api/achievements',achievements),('POST','/api/achievements/activate',achievement_activate),('GET','/api/notifications',notifications),('GET','/api/chat',chat_get),('POST','/api/chat',chat_post),('GET','/api/tasks',tasks),('POST','/api/tasks/claim',task_claim),('GET','/api/vip',vip),('POST','/api/vip/buy',vip_buy),('GET','/api/ecash/packages',ecash_packages),('POST','/api/ecash/buy',ecash_buy),('GET','/api/ecash/rate',ecash_rate),('POST','/api/ecash/request',ecash_manual_request),('GET','/api/tours',tours),('POST','/api/tours/join',tour_join),
+      ('GET','/api/health',lambda r:j({'ok':True,'service':'scm-clicker','build':'approved-full-integrated'})),('GET','/api/auth/session',auth_session),('GET','/api/me',me),('POST','/api/click',click),('GET','/api/upgrades',upgrades),('POST','/api/upgrade',upgrade),('GET','/api/gifts',gifts),('POST','/api/gifts/buy',gift_buy),('GET','/api/gifts/history',gift_history),('POST','/api/gifts/favorite',gift_favorite),('GET','/api/friends',friends),('POST','/api/friends/add',add_friend),('POST','/api/transfer',transfer),('GET','/api/leaderboard',leaderboard),('GET','/api/events',events),('POST','/api/events/join',event_join),('POST','/api/daily-bonus',daily_bonus),('GET','/api/achievements',achievements),('POST','/api/achievements/activate',achievement_activate),('GET','/api/notifications',notifications),('GET','/api/chat',chat_get),('POST','/api/chat',chat_post),('POST','/api/chat/delete',chat_delete),('GET','/api/tasks',tasks),('POST','/api/tasks/claim',task_claim),('GET','/api/vip',vip),('POST','/api/vip/buy',vip_buy),('GET','/api/ecash/packages',ecash_packages),('POST','/api/ecash/buy',ecash_buy),('GET','/api/ecash/rate',ecash_rate),('POST','/api/ecash/request',ecash_manual_request),('GET','/api/tours',tours),('POST','/api/tours/join',tour_join),
       ('GET','/api/admin/dashboard',admin_dashboard),('GET','/api/admin/users',admin_users),('POST','/api/admin/users/adjust',admin_user_adjust),('GET','/api/admin/catalog',admin_catalog),('GET','/api/admin/upgrades',admin_upgrades),('POST','/api/admin/gifts/save',admin_gift_save),('POST','/api/admin/gifts/toggle',admin_gift_toggle),('POST','/api/admin/ecash/save',admin_ecash_package_save),('POST','/api/admin/ecash/toggle',admin_ecash_package_toggle),('POST','/api/admin/upgrades/save',admin_upgrade_save),('POST','/api/admin/upgrades/toggle',admin_upgrade_toggle),('GET','/api/admin/achievements',admin_achievements),('POST','/api/admin/achievements/save',admin_achievement_save),('POST','/api/admin/achievements/delete',admin_achievement_delete),('GET','/api/admin/settings',admin_settings),('POST','/api/admin/settings',admin_settings_save),('GET','/api/admin/events',admin_events),('POST','/api/admin/events/save',admin_event_save),('POST','/api/admin/events/toggle',admin_event_toggle),('GET','/api/admin/tours',admin_tours),('POST','/api/admin/tours/save',admin_tour_save),('POST','/api/admin/tours/toggle',admin_tour_toggle),('GET','/api/admin/tasks',admin_tasks),('POST','/api/admin/tasks/save',admin_task_save),('POST','/api/admin/tasks/toggle',admin_task_toggle),('GET','/api/admin/vip',admin_vip),('POST','/api/admin/vip/save',admin_vip_save),('POST','/api/admin/vip/toggle',admin_vip_toggle),('GET','/api/admin/finance',admin_finance),('GET','/api/admin/payments',admin_payments),('GET','/api/admin/security',admin_security),('GET','/api/admin/notifications',admin_notifications),('POST','/api/admin/notifications',admin_create_notification)]
     for method,path,fn in routes:getattr(app.router,f'add_{method.lower()}')(path,fn)
     root=os.path.dirname(__file__);app.router.add_static('/assets/',os.path.join(root,'assets'),show_index=False)

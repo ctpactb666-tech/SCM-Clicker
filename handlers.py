@@ -3758,9 +3758,9 @@ def build_profile_view(real_user_id: int):
         # не к текущему активному слоту (основной/второй профиль) - один
         # человек, один общий баланс, независимо от того, каким профилем
         # сейчас пользуется.
-        welcome_chat_id = get_welcome_chat_id()
-        if welcome_chat_id:
-            plus_total = db.get_user_plus_total(welcome_chat_id, real_user_id)
+        plus_points_chat_id = get_plus_points_chat_id() or get_welcome_chat_id()
+        if plus_points_chat_id:
+            plus_total = db.get_user_plus_total(plus_points_chat_id, real_user_id)
             # БАГ, который это чинит: раньше баланс тут же ЕЩЁ РАЗ отправлялся
             # отдельным сообщением-картинкой (PNG-монетка с тем же числом в
             # подписи) прямо перед этим текстом - получалось дублирование:
@@ -3775,11 +3775,11 @@ def build_profile_view(real_user_id: int):
             # person-to-person подарки (reason='group_plus' - см.
             # get_last_received_plus_points) - зарплата и личные переводы
             # админов сюда не попадают вообще, не только не показываются.
-            last_gifts = db.get_last_received_plus_points(welcome_chat_id, real_user_id, limit=3)
+            last_gifts = db.get_last_received_plus_points(plus_points_chat_id, real_user_id, limit=3)
             if last_gifts:
                 gift_lines = []
                 for gift in last_gifts:
-                    giver_label = resolve_plus_display_name(db, welcome_chat_id, gift.giver_id)
+                    giver_label = resolve_plus_display_name(db, plus_points_chat_id, gift.giver_id)
                     gift_lines.append(f"  • {sanitize_text(giver_label)} ({gift.created_at.strftime('%d.%m')})")
                 text += "🎁 *Последние подарки:*\n" + "\n".join(gift_lines) + "\n"
 

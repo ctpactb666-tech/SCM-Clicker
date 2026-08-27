@@ -367,3 +367,12 @@ Root administrators are configured through `SCM_ROOT_ADMINS` and default to the
 two approved IDs. Admin/service accounts are excluded from the player leaderboard.
 
 The bridge deliberately does not modify the existing Party collection workflow.
+
+## Gifts
+
+The gift catalog has two independent currencies:
+
+- ordinary gifts — paid from the real SCM E-point balance (`E`), which is synchronized with the bot's `plus_points` ledger;
+- Premium Gifts — paid from the Clicker `E-Cash` balance.
+
+The API and admin catalog explicitly store the gift currency, and old databases are migrated automatically. Gift purchases are also recorded with their currency and create a private in-clicker notification for the recipient.

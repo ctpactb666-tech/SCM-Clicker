@@ -46,7 +46,14 @@ class Keyboards:
         ]
 
         if config.MINIAPP_URL:
-            keyboard.insert(1, [KeyboardButton(text=config.MINIAPP_BUTTON_TEXT, web_app=WebAppInfo(url=config.MINIAPP_URL))])
+            # Передаём Mini App адрес API, чтобы фронтенд одинаково работал
+            # как при размещении index.html на Bothost, так и на GitHub Pages.
+            miniapp_url = config.MINIAPP_URL
+            if config.MINIAPP_API_URL:
+                from urllib.parse import quote
+                separator = '&' if '?' in miniapp_url else '?'
+                miniapp_url = f"{miniapp_url}{separator}api={quote(config.MINIAPP_API_URL, safe='')}"
+            keyboard.insert(1, [KeyboardButton(text=config.MINIAPP_BUTTON_TEXT, web_app=WebAppInfo(url=miniapp_url))])
 
         if show_find_guarantor:
             keyboard.append([KeyboardButton(text="🤝 Найти гаранта")])
