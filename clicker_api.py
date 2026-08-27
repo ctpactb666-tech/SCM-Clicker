@@ -633,7 +633,7 @@ async def chat_get(req):
         return j({'messages':out})
     finally:db.close()
 async def chat_post(req):
-    uid,_=auth(req);d=await req.json();textv=str(d.get('text','')).strip()
+    uid,u=auth(req);d=await req.json();textv=str(d.get('text','')).strip()
     if not textv:return j({'error':'Пустое сообщение'},400)
     db=SessionLocal()
     try:
