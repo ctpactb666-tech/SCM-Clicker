@@ -226,7 +226,7 @@ def seed():
             if not db.query(ClickerVIPCatalog).filter_by(level=l).first(): db.add(ClickerVIPCatalog(level=l,title=t,price=p,days=days,multiplier=m,description=d))
         for k,t,d,kind,target,re,rc,period in TASKS:
             if not db.query(ClickerTask).filter_by(title=t).first(): db.add(ClickerTask(title=t,description=d,kind=kind,target=target,reward_e=re,reward_cash=rc,period=period))
-        defaults={'tap_reward':'1','max_energy':'1000','initial_e_cash':'0','daily_bonus_base':'1','daily_bonus_cap':'3','auto_enabled':'true','energy_regen_seconds':'60','daily_e_cap_tap':'4','daily_e_cap_auto':'2','transfer_commission_percent':'30','ecash_price_per_unit':'1','ecash_payment_details':'Реквизиты ещё не настроены - обратитесь к администратору.','ecash_min_amount':'50'}
+        defaults={'tap_reward':'1','max_energy':'1000','initial_e_cash':'0','daily_bonus_base':'1','daily_bonus_cap':'3','auto_enabled':'true','energy_regen_seconds':'60','daily_e_cap_tap':'4','daily_e_cap_auto':'2','transfer_commission_percent':'30','ecash_price_per_unit':'1','ecash_payment_details':'Реквизиты ещё не настроены - обратитесь к администратору.','ecash_min_amount':'50','ecash_manual_presets':'100,300,500'}
         for k,v in defaults.items():
             if not db.query(ClickerSetting).filter_by(key=k).first(): db.add(ClickerSetting(key=k,value=v))
         ECASH_PACKAGES=[('cash_100','100 E-Cash',100,50),('cash_500','500 E-Cash',500,220),('cash_1000','1000 E-Cash',1000,400)]
@@ -839,13 +839,22 @@ async def ecash_buy(req):
 async def ecash_rate(req):
     """Курс и реквизиты для покупки E-Cash СВОБОДНОЙ суммой (оплата вне
     Telegram переводом, с проверкой чека админом) - отдельная от пакетов на
-    Stars выше ветка, по просьбе: "вводят сумму, им считает стоимость"."""
+    Stars выше ветка, по просьбе: "вводят сумму, им считает стоимость".
+    presets - готовые "наборы" (например 100/300/500 E-Cash) настраиваются
+    админом одной строкой через запятую в Settings (ecash_manual_presets) -
+    показываются в мини-приложении как кнопки быстрого выбора суммы."""
     uid,u=auth(req);db=SessionLocal()
     try:
         price_per_unit=float(setting(db,'ecash_price_per_unit',1))
         min_amount=int(setting(db,'ecash_min_amount',50))
         payment_details=setting(db,'ecash_payment_details','')
-        return j({'price_per_unit':price_per_unit,'min_amount':min_amount,'payment_details':payment_details})
+        presets_raw=setting(db,'ecash_manual_presets','')
+        presets=[]
+        for part in str(presets_raw).split(','):
+            part=part.strip()
+            if part.isdigit() and int(part)>0:
+                presets.append(int(part))
+        return j({'price_per_unit':price_per_unit,'min_amount':min_amount,'payment_details':payment_details,'presets':presets})
     finally:db.close()
 
 async def ecash_manual_request(req):
