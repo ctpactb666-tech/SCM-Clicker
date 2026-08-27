@@ -1,0 +1,1632 @@
+
+
+from sqlalchemy.orm import Session
+from sqlalchemy import func
+from models import SessionLocal, Participant, Settings, Statistic, ParticipationHistory,PartyEvent, PartyReport, ParticipantRole, NicknameRegistry, Backup, UserCollection, UserCollectionVote, UserCollectionParticipant, UserRatingStats, ChatMember, ChatActivityDaily, Guarantor, GuarantorBooking, Giveaway, GiveawayParticipant, PlusPoint, PlusResetRequest, PlusWeeklyRank, SalariedAdmin
+from typing import Optional, List, Dict, Tuple
+from datetime import datetime, timedelta
+import json
+import logging
+
+
+logger = logging.getLogger(__name__)
+
+
+class Database:
+    def __init__(self):
+
+        self.db: Session = SessionLocal()
+
+
+    def __enter__(self):
+        return self
+
+
+    def __exit__(self, exc_type, exc_val, exc_tb):
+        self.db.close()
+
+
+    # ===== УЧАСТНИКИ =====
+
+
+    def add_participant(self, participant_data: Dict) -> Participant:
+        try:
+            participant = Participant(**participant_data)
+            self.db.add(participant)
+            self.db.commit()
+            self.db.refresh(participant)
+            logger.info(f"✅ Добавлен участник: {participant.name}")
+            return participant
+        except Exception as e:
+            self.db.rollback()
+            logger.error(f"❌ Ошибка добавления участника: {e}")
+            raise
+
+
+    def get_participant(self, user_id: int) -> Optional[Participant]:
+        return self.db.query(Participant).filter(Participant.user_id == user_id).first()
+
+    # ===== ВТОРОЙ ПРОФИЛЬ (один Telegram-аккаунт - до двух игровых профилей) =====
+    # Второй профиль хранится КАК ОБЫЧНЫЙ Participant, только с "виртуальным"
+    # user_id = -(реальный Telegram ID). Отрицательные ID никогда не возникают
+    # у настоящих Telegram-аккаунтов, поэтому это безопасно и не пересекается
+    # с реальными людьми. Благодаря этому трюку второй профиль АВТОМАТИЧЕСКИ
+    # правильно участвует во всех списках/статистике/лимитах и т.д. -
+    # им не нужно ничего знать про "виртуальность", это просто ещё один участник.
+    # Единственное, что требует ручной обработки - реальная отправка сообщений
+    # в Telegram (там всегда используется abs(user_id), см. resolve_chat_id
+    # в handlers.py) и переключение "от чьего лица сейчас действует человек".
+
+    def get_second_profile(self, real_user_id: int) -> Optional[Participant]:
+        return self.get_participant(-real_user_id)
+
+    def create_second_profile(self, real_user_id: int, name: str, username: str,
+                               nickname: str, tag: str) -> Participant:
+        return self.add_participant({
+            'user_id': -real_user_id,
+            'name': name,
+            'username': username,
+            'game_nickname': nickname,
+            'game_tag': tag,
+            'role': ParticipantRole.PENDING,
+            'tickets': 0,
+            'ruby_amount': 0,
+            'total_price': 0,
+        })
+
+    def delete_second_profile(self, real_user_id: int) -> bool:
+        p = self.get_second_profile(real_user_id)
+        if not p:
+            return False
+        self.db.delete(p)
+        self.db.commit()
+        self.set_setting(f'active_profile_{real_user_id}', '1')
+        return True
+
+    def get_active_profile_slot(self, real_user_id: int) -> str:
+        """'1' - основной профиль (обычный Telegram ID), '2' - второй профиль."""
+        return self.get_setting(f'active_profile_{real_user_id}', '1')
+
+    def set_active_profile_slot(self, real_user_id: int, slot: str):
+        self.set_setting(f'active_profile_{real_user_id}', slot)
+
+    def get_effective_user_id(self, real_user_id: int) -> int:
+        """ID, с которым сейчас нужно работать при регистрации/оплате/профиле -
+        реальный Telegram ID, либо виртуальный ID второго профиля, если он
+        сейчас выбран активным."""
+        if self.get_active_profile_slot(real_user_id) == '2' and self.get_second_profile(real_user_id):
+            return -real_user_id
+        return real_user_id
+
+    def get_participant_by_username(self, username: str) -> Optional[Participant]:
+        """Ищет участника по юзернейму (без @, регистр не важен)."""
+        clean = username.lstrip('@')
+        return self.db.query(Participant).filter(Participant.username.ilike(clean)).first()
+
+    def get_participant_by_tag(self, tag: str) -> Optional[Participant]:
+        """Ищет участника по игровому тегу (регистр не важен)."""
+        return self.db.query(Participant).filter(Participant.game_tag.ilike(tag)).first()
+
+    def get_all_participants(self) -> List[Participant]:
+        """Сортировка по времени первого одобрения чека (approved_at) - так
+        список отражает порядок ОПЛАТЫ, а не порядок регистрации ника/тега в
+        группе (участник мог написать +ник давно, а оплатить позже - раньше
+        список путал людей этим, кто заплатил первым визуально был не первым).
+        У кого approved_at ещё нет (не оплачено/PENDING) - идут в конце."""
+        return (self.db.query(Participant)
+                .order_by(Participant.approved_at.is_(None), Participant.approved_at, Participant.id)
+                .all())
+
+    def get_participants_by_role(self, role: ParticipantRole) -> List[Participant]:
+        return (self.db.query(Participant).filter(Participant.role == role)
+                .order_by(Participant.approved_at.is_(None), Participant.approved_at, Participant.id)
+                .all())
+
+
+    def get_participants_by_type(self, ptype: str) -> List[Participant]:
+        if ptype == 'donat':
+            return self.get_participants_by_role(ParticipantRole.DONAT)
+        elif ptype == 'ruby':
+            return self.get_participants_by_role(ParticipantRole.RUBY)
+        elif ptype == 'guest':
+            return self.get_participants_by_role(ParticipantRole.GUEST)
+        return []
+
+
+    def get_guests(self) -> List[Participant]:
+        return self.get_participants_by_role(ParticipantRole.GUEST)
+
+
+    def get_eligible_participants(self) -> List[Participant]:
+        all_participants = self.get_all_participants()
+        eligible = []
+        for p in all_participants:
+            if p.role == ParticipantRole.PENDING:
+                continue
+            if p.role == ParticipantRole.GUEST:
+                eligible.append(p)
+            elif p.paid:
+                eligible.append(p)
+        return eligible
+
+    def get_pending_receipts(self) -> List[Participant]:
+        """Чеки, которые всё ещё ждут решения админа (не подтверждены и не отклонены)."""
+        return self.db.query(Participant).filter(Participant.receipt_status == 'pending').all()
+
+    def confirm_meeting_attendance(self, user_id: int) -> bool:
+        """Отмечает, что участник подтвердил присутствие на встрече"""
+        try:
+            participant = self.get_participant(user_id)
+            if not participant:
+                return False
+            participant.meeting_confirmed = True
+            self.db.commit()
+            return True
+        except Exception as e:
+            self.db.rollback()
+            logger.error(f"❌ Ошибка подтверждения встречи: {e}")
+            return False
+
+    def all_eligible_confirmed(self) -> bool:
+        """Проверяет, подтвердили ли ВСЕ приглашённые участие во встрече"""
+        eligible = self.get_eligible_participants()
+        if not eligible:
+            return False
+        return all(p.meeting_confirmed for p in eligible)
+
+    def reset_meeting_confirmations(self):
+        """Сбрасывает отметки подтверждения (для нового сбора)"""
+        try:
+            for p in self.get_all_participants():
+                p.meeting_confirmed = False
+            self.db.commit()
+        except Exception as e:
+            self.db.rollback()
+            logger.error(f"❌ Ошибка сброса подтверждений встречи: {e}")
+
+
+    def delete_participant(self, user_id: int) -> bool:
+        try:
+            participant = self.get_participant(user_id)
+            if participant:
+                name = participant.name  # забираем ДО delete+commit - после этого
+                # обращение к полям удалённой строки может кинуть ObjectDeletedError
+                self.db.query(ParticipationHistory).filter(ParticipationHistory.user_id == user_id).delete()
+                self.db.delete(participant)
+                self.db.commit()
+                logger.info(f"✅ Удален участник: {name}")
+                return True
+            return False
+        except Exception as e:
+            self.db.rollback()
+            logger.error(f"❌ Ошибка удаления участника: {e}")
+            return False
+
+
+    def update_participant(self, user_id: int, data: Dict) -> Optional[Participant]:
+        try:
+            participant = self.get_participant(user_id)
+            if participant:
+                for key, value in data.items():
+                    if hasattr(participant, key):
+                        setattr(participant, key, value)
+                self.db.commit()
+                self.db.refresh(participant)
+                logger.info(f"✅ Обновлен участник: {participant.name}")
+                return participant
+            return None
+        except Exception as e:
+            self.db.rollback()
+            logger.error(f"❌ Ошибка обновления участника: {e}")
+            return None
+
+
+    def clear_all_participants(self):
+        try:
+            self.db.query(ParticipationHistory).delete()
+            self.db.query(Participant).delete()
+            self.db.commit()
+            logger.info("✅ Все участники и история удалены")
+        except Exception as e:
+            self.db.rollback()
+            logger.error(f"❌ Ошибка очистки участников: {e}")
+
+
+    def set_user_role(self, user_id: int, role: ParticipantRole) -> bool:
+        try:
+            participant = self.get_participant(user_id)
+            if not participant:
+                return False
+            participant.role = role
+            self.db.commit()
+            return True
+        except Exception as e:
+            self.db.rollback()
+            logger.error(f"❌ Ошибка установки роли: {e}")
+            return False
+
+
+    def can_assign_role(self, user_id: int, role: ParticipantRole) -> tuple[bool, str]:
+        participant = self.get_participant(user_id)
+        if not participant:
+            return False, "Пользователь не найден"
+
+
+        if participant.role != ParticipantRole.PENDING:
+            return False, f"У вас уже есть роль: {participant.role.value}"
+
+
+        from config import config
+
+        if role == ParticipantRole.DONAT:
+            count = len(self.get_participants_by_role(ParticipantRole.DONAT))
+            max_donat = int(self.get_setting('max_donat', str(config.MAX_DONAT)))
+            if count >= max_donat:
+                return False, "Места для донатеров заняты"
+        elif role == ParticipantRole.RUBY:
+            count = len(self.get_participants_by_role(ParticipantRole.RUBY))
+            max_ruby = int(self.get_setting('max_ruby', str(config.MAX_RUBY)))
+            if count >= max_ruby:
+                return False, "Места для спонсоров заняты"
+        elif role == ParticipantRole.GUEST:
+            count = len(self.get_participants_by_role(ParticipantRole.GUEST))
+            max_guest = int(self.get_setting('max_guest', str(config.MAX_GUEST)))
+            if count >= max_guest:
+                return False, "Места для гостей заняты"
+
+
+        return True, "OK"
+
+
+    # ===== ЧЕКИ И ПОДТВЕРЖДЕНИЕ ОПЛАТЫ =====
+
+    def set_pending_payment(self, user_id: int, role: ParticipantRole, tickets: int,
+                             ruby_amount: int, total_price: int, receipt_file_id: str) -> Optional[Participant]:
+        """Сохраняет заявку на роль и чек - ждёт подтверждения администратора"""
+        try:
+            participant = self.get_participant(user_id)
+            if not participant:
+                return None
+            participant.pending_role = role
+            participant.pending_tickets = tickets
+            participant.pending_ruby_amount = ruby_amount
+            participant.pending_total_price = total_price
+            participant.receipt_file_id = receipt_file_id
+            participant.receipt_status = 'pending'
+            self.db.commit()
+            self.db.refresh(participant)
+            return participant
+        except Exception as e:
+            self.db.rollback()
+            logger.error(f"❌ Ошибка сохранения чека: {e}")
+            raise
+
+    def approve_payment(self, user_id: int) -> tuple[Optional[Participant], str]:
+        """Подтверждает чек: присваивает роль/билеты/рубины из pending-полей.
+
+        Если участник уже был в этой же роли (докупка билетов/рубинов) -
+        новое количество ДОБАВЛЯЕТСЯ к уже имеющемуся, а не затирает его.
+        Для первой регистрации в роль (role был PENDING) - устанавливается как есть.
+
+        Возвращает (participant, "OK") при успехе или (None, причина) при отказе.
+        Лимит мест проверяется ЗАНОВО здесь (а не только при выборе роли),
+        чтобы несколько одновременных заявок не превысили MAX_DONAT/MAX_RUBY,
+        если админ подтверждает их одну за другой. При докупке лимит не проверяется -
+        участник уже занимает своё место.
+        """
+        from config import config
+        try:
+            participant = self.get_participant(user_id)
+            if not participant or participant.receipt_status != 'pending':
+                return None, "Заявка не найдена или уже обработана"
+
+            role = participant.pending_role
+            is_topup = participant.role == role
+
+            if not is_topup:
+                if role == ParticipantRole.DONAT:
+                    count = len(self.get_participants_by_role(ParticipantRole.DONAT))
+                    max_donat = int(self.get_setting('max_donat', str(config.MAX_DONAT)))
+                    if count >= max_donat:
+                        return None, "Места для донатеров уже заняты - подтвердить нельзя"
+                elif role == ParticipantRole.RUBY:
+                    count = len(self.get_participants_by_role(ParticipantRole.RUBY))
+                    max_ruby = int(self.get_setting('max_ruby', str(config.MAX_RUBY)))
+                    if count >= max_ruby:
+                        return None, "Места для спонсоров уже заняты - подтвердить нельзя"
+
+            participant.role = role
+            if is_topup:
+                participant.tickets += participant.pending_tickets
+                participant.ruby_amount += participant.pending_ruby_amount
+                participant.total_price += participant.pending_total_price
+            else:
+                participant.tickets = participant.pending_tickets
+                participant.ruby_amount = participant.pending_ruby_amount
+                participant.total_price = participant.pending_total_price
+                if participant.approved_at is None:
+                    participant.approved_at = datetime.now()
+            participant.paid = True
+            participant.receipt_status = 'approved'
+            self.db.commit()
+            self.db.refresh(participant)
+            return participant, "OK"
+        except Exception as e:
+            self.db.rollback()
+            logger.error(f"❌ Ошибка подтверждения чека: {e}")
+            raise
+
+    def reject_payment(self, user_id: int) -> Optional[Participant]:
+        """Отклоняет чек: очищает pending-поля, роль остаётся PENDING.
+        Если чек уже обработан (подтверждён или отклонён ранее) - ничего не делает,
+        чтобы второй админ случайно не отменил уже одобренную заявку своей
+        устаревшей копией сообщения."""
+        try:
+            participant = self.get_participant(user_id)
+            if not participant or participant.receipt_status != 'pending':
+                return None
+
+            participant.pending_role = None
+            participant.pending_tickets = 0
+            participant.pending_ruby_amount = 0
+            participant.pending_total_price = 0
+            participant.receipt_file_id = None
+            participant.receipt_status = 'rejected'
+            self.db.commit()
+            self.db.refresh(participant)
+            return participant
+        except Exception as e:
+            self.db.rollback()
+            logger.error(f"❌ Ошибка отклонения чека: {e}")
+            raise
+
+    def reset_participant_to_pending(self, user_id: int) -> bool:
+        """Сбрасывает роль/оплату участника обратно в "ожидает выбора роли" -
+        используется при закрытии/завершении сбора и при самостоятельном выходе
+        участника, не только для возвратов."""
+        try:
+            participant = self.get_participant(user_id)
+            if not participant:
+                return False
+            participant.role = ParticipantRole.PENDING
+            participant.tickets = 0
+            participant.ruby_amount = 0
+            participant.total_price = 0
+            participant.paid = False
+            participant.receipt_status = 'none'
+            participant.approved_at = None
+            participant.pending_role = None
+            participant.pending_tickets = 0
+            participant.pending_ruby_amount = 0
+            participant.pending_total_price = 0
+            participant.receipt_file_id = None
+            # Заявка "хочу быть гостем" (is_guest) действует только на ТЕКУЩИЙ
+            # сбор - при сбросе в ожидание (закрытие/завершение сбора) обнуляем,
+            # иначе на следующем сборе человек окажется кандидатом в рандомайзер,
+            # хотя заново кнопку не нажимал.
+            participant.is_guest = False
+            participant.guest_via_plus = False
+            self.db.commit()
+            return True
+        except Exception as e:
+            self.db.rollback()
+            logger.error(f"❌ Ошибка сброса роли участника: {e}")
+            return False
+
+    def clear_pending_guest_flags(self) -> int:
+        """БАГ, который это чинит: reset_participant_to_pending (см. выше)
+        сбрасывает is_guest только тем, у кого была РЕАЛЬНАЯ роль
+        (донатер/спонсор/гость) на момент закрытия сбора. Но если человек
+        нажал "🎲 Хочу быть гостем", остался в PENDING (рандомайзер до него
+        не дошёл или вообще не запускался) - reset_participant_to_pending для
+        него НЕ вызывается вообще (он не входит в список "кого сбрасывать",
+        там перечислены только DONAT/RUBY/GUEST) - is_guest у таких людей
+        зависал НАВСЕГДА, переживая закрытие сбора, и они продолжали
+        числиться кандидатами в "Предварительный список гостей" даже в
+        следующих, никак не связанных с ними сборах. Отдельно, явно
+        сбрасываем этот флаг всем, кто сейчас PENDING - используется при
+        каждом закрытии/завершении сбора, наравне с обычным сбросом.
+        Возвращает, скольким участникам сбросили флаг."""
+        rows = self.db.query(Participant).filter(
+            Participant.role == ParticipantRole.PENDING, Participant.is_guest == True
+        ).all()
+        for p in rows:
+            p.is_guest = False
+        self.db.commit()
+        return len(rows)
+
+
+    # ===== НИКИ И ТЕГИ ИЗ ГРУППЫ =====
+
+    def save_nickname_tag(self, user_id: int, name: str, nickname: str, tag: str, message_id: int = None) -> NicknameRegistry:
+        """Сохраняет/обновляет ник и тег пользователя, полученные из темы 'Ники и теги'.
+        message_id - id сообщения "+ник/*ник" в группе, запоминаем его, чтобы при следующей
+        смене ника (команда "*ник ...") можно было удалить это старое сообщение из темы."""
+        try:
+            record = self.db.query(NicknameRegistry).filter(NicknameRegistry.user_id == user_id).first()
+            if record:
+                record.name = name
+                record.game_nickname = nickname
+                record.game_tag = tag
+                if message_id is not None:
+                    record.message_id = message_id
+            else:
+                record = NicknameRegistry(
+                    user_id=user_id, name=name,
+                    game_nickname=nickname, game_tag=tag,
+                    message_id=message_id
+                )
+                self.db.add(record)
+            self.db.commit()
+            self.db.refresh(record)
+            logger.info(f"✅ Ник/тег сохранён: {name} -> {nickname} / {tag}")
+            return record
+        except Exception as e:
+            self.db.rollback()
+            logger.error(f"❌ Ошибка сохранения ник/тег: {e}")
+            raise
+
+    def get_nickname_tag(self, user_id: int) -> Optional[NicknameRegistry]:
+        """Возвращает сохранённый ник/тег пользователя (или None, если он ещё не писал в теме)"""
+        return self.db.query(NicknameRegistry).filter(NicknameRegistry.user_id == user_id).first()
+
+    def delete_nickname_tag(self, user_id: int) -> Optional[int]:
+        """Удаляет запись ник/тег пользователя (например, когда он покинул группу).
+        Возвращает message_id последнего сообщения с ником/тегом (чтобы вызывающий код
+        мог удалить само сообщение из группы) или None, если записи не было."""
+        try:
+            record = self.db.query(NicknameRegistry).filter(NicknameRegistry.user_id == user_id).first()
+            if not record:
+                return None
+            message_id = record.message_id
+            self.db.delete(record)
+            self.db.commit()
+            logger.info(f"🗑 Ник/тег удалён (пользователь {user_id} покинул группу)")
+            return message_id
+        except Exception as e:
+            self.db.rollback()
+            logger.error(f"❌ Ошибка удаления ник/тег: {e}")
+            return None
+
+    # ===== ИСТОРИЯ =====
+
+
+    def add_participation_history(self, history_data: Dict) -> ParticipationHistory:
+        try:
+            history = ParticipationHistory(**history_data)
+            self.db.add(history)
+            self.db.commit()
+            self.db.refresh(history)
+            return history
+        except Exception as e:
+            self.db.rollback()
+            logger.error(f"❌ Ошибка добавления истории: {e}")
+            raise
+
+
+    def get_participation_history(self, user_id: int) -> List[ParticipationHistory]:
+        return self.db.query(ParticipationHistory).filter(
+            ParticipationHistory.user_id == user_id
+        ).order_by(ParticipationHistory.created_at.desc()).all()
+
+    def get_rating_leaderboard(self, period_start, limit: int = 15) -> List[tuple]:
+        """Топ по количеству участий за текущий период рейтинга (с period_start
+        по сейчас) - (user_id, имя, количество), отсортировано по убыванию.
+        Имя берётся из текущей карточки участника (Participant), а не из
+        истории - так актуальнее, если человек потом менял ник/имя."""
+        from collections import Counter
+        rows = self.db.query(ParticipationHistory.user_id).filter(
+            ParticipationHistory.created_at >= period_start
+        ).all()
+        counts = Counter(r[0] for r in rows)
+        result = []
+        for user_id, count in counts.most_common(limit):
+            p = self.get_participant(user_id)
+            name = p.name if p else f"ID {user_id}"
+            result.append((user_id, name, count))
+        return result
+
+
+    def get_all_history(self) -> List[ParticipationHistory]:
+        return self.db.query(ParticipationHistory).all()
+
+    # ===== БЕЙДЖИ / РЕЙТИНГ (только успешно ЗАВЕРШЁННЫЕ сборы) =====
+
+    def increment_badge_stats(self, user_id: int, name: str, username: Optional[str], role: ParticipantRole, amount: int = 0):
+        """Засчитывает +1 участие нужной роли (+ суммирует потраченное - билеты
+        для донатера, рубины для спонсора) - вызывается ТОЛЬКО при настоящем
+        "🎯 Завершить сбор" (сбор состоялся), никогда при "⏸ Закрыть сбор"
+        (досрочная отмена) - именно это отличает рейтинг от обычной статистики."""
+        entry = self.db.query(UserRatingStats).filter(UserRatingStats.user_id == user_id).first()
+        if not entry:
+            entry = UserRatingStats(user_id=user_id, name=name, username=username)
+            self.db.add(entry)
+        entry.name = name
+        entry.username = username
+        if role == ParticipantRole.DONAT:
+            entry.times_donat = (entry.times_donat or 0) + 1
+            entry.tickets_total = (entry.tickets_total or 0) + amount
+        elif role == ParticipantRole.RUBY:
+            entry.times_ruby = (entry.times_ruby or 0) + 1
+            entry.ruby_total = (entry.ruby_total or 0) + amount
+        elif role == ParticipantRole.GUEST:
+            entry.times_guest = (entry.times_guest or 0) + 1
+        self.db.commit()
+
+    def get_badge_leaderboard(self, limit: int = 20) -> List[UserRatingStats]:
+        """Топ по общему числу участий (донатер+спонсор+гость) за текущий
+        полугодовой период, по убыванию."""
+        entries = self.db.query(UserRatingStats).all()
+        entries.sort(key=lambda e: (e.times_donat + e.times_ruby + e.times_guest), reverse=True)
+        return [e for e in entries if (e.times_donat + e.times_ruby + e.times_guest) > 0][:limit]
+
+    def get_user_badge_stats(self, user_id: int) -> Optional[UserRatingStats]:
+        return self.db.query(UserRatingStats).filter(UserRatingStats.user_id == user_id).first()
+
+    def get_user_badge_rank(self, user_id: int) -> Optional[int]:
+        """Место пользователя в общем рейтинге (1 = первое место), или None,
+        если у него вообще нет ни одного зачтённого участия."""
+        entries = self.db.query(UserRatingStats).all()
+        entries = [e for e in entries if (e.times_donat + e.times_ruby + e.times_guest) > 0]
+        entries.sort(key=lambda e: (e.times_donat + e.times_ruby + e.times_guest), reverse=True)
+        for i, e in enumerate(entries, 1):
+            if e.user_id == user_id:
+                return i
+        return None
+
+    _BADGE_ROLE_COUNT_FIELD = {
+        'donat': 'times_donat',
+        'ruby': 'times_ruby',
+        'guest': 'times_guest',
+    }
+    _BADGE_ROLE_SORT_FIELD = {
+        'donat': 'tickets_total',
+        'ruby': 'ruby_total',
+        'guest': 'times_guest',
+    }
+
+    def get_badge_leaderboard_by_role(self, role_key: str, limit: int = 20) -> List[UserRatingStats]:
+        """Топ отдельно по одной роли ('donat'/'ruby'/'guest') - для донатеров
+        и спонсоров сортировка по СУММЕ потраченного (билеты/рубины), не по
+        числу игр (у гостей суммы нет - там по числу игр)."""
+        count_field = self._BADGE_ROLE_COUNT_FIELD[role_key]
+        sort_field = self._BADGE_ROLE_SORT_FIELD[role_key]
+        entries = self.db.query(UserRatingStats).all()
+        entries = [e for e in entries if getattr(e, count_field) > 0]
+        entries.sort(key=lambda e: getattr(e, sort_field), reverse=True)
+        return entries[:limit]
+
+    def get_user_badge_rank_by_role(self, role_key: str, user_id: int) -> Optional[int]:
+        count_field = self._BADGE_ROLE_COUNT_FIELD[role_key]
+        sort_field = self._BADGE_ROLE_SORT_FIELD[role_key]
+        entries = self.db.query(UserRatingStats).all()
+        entries = [e for e in entries if getattr(e, count_field) > 0]
+        entries.sort(key=lambda e: getattr(e, sort_field), reverse=True)
+        for i, e in enumerate(entries, 1):
+            if e.user_id == user_id:
+                return i
+        return None
+
+    def reset_all_badge_stats(self):
+        """Полное обнуление рейтинга раз в полгода - см. вызов в сторожевом цикле."""
+        self.db.query(UserRatingStats).update({
+            UserRatingStats.times_donat: 0,
+            UserRatingStats.times_ruby: 0,
+            UserRatingStats.times_guest: 0,
+            UserRatingStats.tickets_total: 0,
+            UserRatingStats.ruby_total: 0,
+        })
+        self.db.commit()
+
+    # ===== АКТИВНОСТЬ ГРУППЫ (капча + трекинг + автокик неактивных) =====
+
+    def get_chat_member_activity(self, chat_id: int, user_id: int) -> Optional[ChatMember]:
+        return self.db.query(ChatMember).filter(
+            ChatMember.chat_id == chat_id, ChatMember.user_id == user_id
+        ).first()
+
+    def touch_chat_member_activity(self, chat_id: int, user_id: int, full_name: str, username: Optional[str]):
+        """Вызывается на любое сообщение участника в группе - обновляет last_seen,
+        снимает пометку "предупреждён" (раз снова активен) и помечает как
+        verified (раз пишет - точно прошёл капчу или писал ещё до её появления)."""
+        member = self.get_chat_member_activity(chat_id, user_id)
+        now = datetime.now()
+        if member:
+            member.last_seen = now
+            member.verified = True
+            member.warned_at = None
+            member.full_name = full_name
+            if username:
+                member.username = username
+        else:
+            member = ChatMember(
+                chat_id=chat_id, user_id=user_id, full_name=full_name,
+                username=username or "", verified=True, last_seen=now, joined_at=now,
+            )
+            self.db.add(member)
+        self.db.commit()
+
+    def mark_chat_member_verified(self, chat_id: int, user_id: int, full_name: str, username: Optional[str]):
+        """Прошёл капчу при входе - создаёт/обновляет запись как verified."""
+        member = self.get_chat_member_activity(chat_id, user_id)
+        now = datetime.now()
+        if member:
+            member.verified = True
+            member.last_seen = now
+            member.warned_at = None
+        else:
+            member = ChatMember(
+                chat_id=chat_id, user_id=user_id, full_name=full_name,
+                username=username or "", verified=True, last_seen=now, joined_at=now,
+            )
+            self.db.add(member)
+        self.db.commit()
+
+    def get_all_chat_members_activity(self, chat_id: int) -> List[ChatMember]:
+        return self.db.query(ChatMember).filter(
+            ChatMember.chat_id == chat_id, ChatMember.verified == True
+        ).all()
+
+    def delete_chat_member_activity(self, chat_id: int, user_id: int):
+        member = self.get_chat_member_activity(chat_id, user_id)
+        if member:
+            self.db.delete(member)
+            self.db.commit()
+
+    def reset_group_activity(self, chat_id: int) -> int:
+        """Полный сброс модуля активности для группы: удаляет ВСЕХ
+        отслеживаемых участников (ChatMember) и всю дневную статистику
+        (ChatActivityDaily, включая чек-ины "Я здесь") - с завтрашнего дня
+        счётчики "N/7 дней активен" начинают копиться заново с нуля.
+        Возвращает, сколько участников было удалено из трекинга."""
+        deleted = self.db.query(ChatMember).filter(ChatMember.chat_id == chat_id).delete()
+        self.db.query(ChatActivityDaily).filter(ChatActivityDaily.chat_id == chat_id).delete()
+        self.db.commit()
+        return deleted
+
+    def increment_daily_activity(self, chat_id: int, user_id: int, date_str: str):
+        """+1 к счётчику сообщений за этот день - вызывается на каждое
+        сообщение в группе (см. GroupActivityMiddleware)."""
+        entry = self.db.query(ChatActivityDaily).filter(
+            ChatActivityDaily.chat_id == chat_id, ChatActivityDaily.user_id == user_id,
+            ChatActivityDaily.date == date_str
+        ).first()
+        if entry:
+            entry.message_count = (entry.message_count or 0) + 1
+        else:
+            entry = ChatActivityDaily(chat_id=chat_id, user_id=user_id, date=date_str, message_count=1)
+            self.db.add(entry)
+        self.db.commit()
+
+    def mark_daily_checkin(self, chat_id: int, user_id: int, date_str: str) -> bool:
+        """Отмечает явный чек-ин по кнопке "✅ Я здесь" за конкретный день.
+        Возвращает False, если человек в этот день УЖЕ отмечался (повторное
+        нажатие той же кнопки не должно ничего ломать, просто не задваивает)."""
+        entry = self.db.query(ChatActivityDaily).filter(
+            ChatActivityDaily.chat_id == chat_id, ChatActivityDaily.user_id == user_id,
+            ChatActivityDaily.date == date_str
+        ).first()
+        if entry:
+            if entry.checked_in:
+                return False
+            entry.checked_in = True
+        else:
+            entry = ChatActivityDaily(chat_id=chat_id, user_id=user_id, date=date_str, message_count=0, checked_in=True)
+            self.db.add(entry)
+        self.db.commit()
+        return True
+
+    def get_checkin_days_by_user(self, chat_id: int, since_date_str: str) -> Dict[int, int]:
+        """{user_id: сколько_дней_из_периода_отметился_кнопкой} - параллельно
+        get_active_days_by_user (тот же период, но по явным чек-инам, а не по
+        факту хотя бы одного сообщения)."""
+        rows = self.db.query(ChatActivityDaily.user_id, ChatActivityDaily.date).filter(
+            ChatActivityDaily.chat_id == chat_id, ChatActivityDaily.date >= since_date_str,
+            ChatActivityDaily.checked_in == True
+        ).all()
+        result: Dict[int, int] = {}
+        for user_id, _date in rows:
+            result[user_id] = result.get(user_id, 0) + 1
+        return result
+
+    def get_checkin_dates_by_user(self, chat_id: int, since_date_str: str) -> Dict[int, set]:
+        """{user_id: {множество дат 'YYYY-MM-DD', когда реально отмечался}} -
+        в отличие от get_checkin_days_by_user (только счётчик), тут видно
+        КОНКРЕТНО какие дни - нужно для подробного просмотра по дням, чтобы
+        можно было точно проверить утверждение "я отмечался такого-то
+        числа", а не верить/не верить на слово."""
+        rows = self.db.query(ChatActivityDaily.user_id, ChatActivityDaily.date).filter(
+            ChatActivityDaily.chat_id == chat_id, ChatActivityDaily.date >= since_date_str,
+            ChatActivityDaily.checked_in == True
+        ).all()
+        result: Dict[int, set] = {}
+        for user_id, date_str in rows:
+            result.setdefault(user_id, set()).add(date_str)
+        return result
+
+    def get_today_checkin_user_ids(self, chat_id: int, date_str: str) -> set:
+        """user_id всех, кто уже отметился сегодня - чтобы не показывать
+        повторно активную кнопку тем, кто уже нажал (и для счётчика в самом
+        сообщении с кнопкой)."""
+        rows = self.db.query(ChatActivityDaily.user_id).filter(
+            ChatActivityDaily.chat_id == chat_id, ChatActivityDaily.date == date_str,
+            ChatActivityDaily.checked_in == True
+        ).all()
+        return {r[0] for r in rows}
+
+    def has_checked_in_today(self, chat_id: int, user_id: int, date_str: str) -> bool:
+        entry = self.db.query(ChatActivityDaily).filter(
+            ChatActivityDaily.chat_id == chat_id, ChatActivityDaily.user_id == user_id,
+            ChatActivityDaily.date == date_str
+        ).first()
+        return bool(entry and entry.checked_in)
+
+    def was_gate_nudged_today(self, chat_id: int, user_id: int, date_str: str) -> bool:
+        entry = self.db.query(ChatActivityDaily).filter(
+            ChatActivityDaily.chat_id == chat_id, ChatActivityDaily.user_id == user_id,
+            ChatActivityDaily.date == date_str
+        ).first()
+        return bool(entry and entry.gate_nudged)
+
+    def mark_gate_nudged(self, chat_id: int, user_id: int, date_str: str, message_id: int = None):
+        entry = self.db.query(ChatActivityDaily).filter(
+            ChatActivityDaily.chat_id == chat_id, ChatActivityDaily.user_id == user_id,
+            ChatActivityDaily.date == date_str
+        ).first()
+        if entry:
+            entry.gate_nudged = True
+            if message_id:
+                entry.gate_nudge_message_id = message_id
+        else:
+            entry = ChatActivityDaily(chat_id=chat_id, user_id=user_id, date=date_str, message_count=0,
+                                       gate_nudged=True, gate_nudge_message_id=message_id)
+            self.db.add(entry)
+        self.db.commit()
+
+    def pop_gate_nudge_message_id(self, chat_id: int, user_id: int, date_str: str) -> Optional[int]:
+        """Возвращает id сообщения-напоминания (если было) и сразу очищает
+        поле - чтобы не пытаться удалить одно и то же сообщение повторно."""
+        entry = self.db.query(ChatActivityDaily).filter(
+            ChatActivityDaily.chat_id == chat_id, ChatActivityDaily.user_id == user_id,
+            ChatActivityDaily.date == date_str
+        ).first()
+        if not entry or not entry.gate_nudge_message_id:
+            return None
+        message_id = entry.gate_nudge_message_id
+        entry.gate_nudge_message_id = None
+        self.db.commit()
+        return message_id
+
+    # ===== СИСТЕМА "+" (репутация в группе) =====
+
+    def add_plus_point(self, chat_id: int, giver_id: int, receiver_id: int):
+        entry = PlusPoint(chat_id=chat_id, giver_id=giver_id, receiver_id=receiver_id, amount=1, reason='group_plus')
+        self.db.add(entry)
+        self.db.commit()
+
+    def count_plus_given_today(self, chat_id: int, giver_id: int, day_start: datetime) -> int:
+        """Сколько ОБЫЧНЫХ (не списание/не обнуление) плюсов человек уже
+        выдал с начала сегодняшнего дня - для дневного лимита (5/день).
+        day_start - начало суток, посчитанное вызывающим кодом по
+        московскому времени (now_local()), не серверному."""
+        return self.db.query(PlusPoint).filter(
+            PlusPoint.chat_id == chat_id, PlusPoint.giver_id == giver_id,
+            PlusPoint.reason == 'group_plus', PlusPoint.amount > 0,
+            PlusPoint.created_at >= day_start
+        ).count()
+
+    def has_given_to_today(self, chat_id: int, giver_id: int, receiver_id: int, day_start: datetime) -> bool:
+        """Уже ставил ли этот человек балл ИМЕННО этому получателю сегодня -
+        отдельный лимит от общего дневного (5/день суммарно): нельзя просто
+        накрутить весь дневной лимит одному и тому же человеку, максимум
+        +1 в сутки на пару "кто кому"."""
+        exists = self.db.query(PlusPoint).filter(
+            PlusPoint.chat_id == chat_id, PlusPoint.giver_id == giver_id,
+            PlusPoint.receiver_id == receiver_id, PlusPoint.reason == 'group_plus',
+            PlusPoint.amount > 0, PlusPoint.created_at >= day_start
+        ).first()
+        return exists is not None
+
+    def get_user_plus_total(self, chat_id: int, user_id: int) -> int:
+        total = self.db.query(func.coalesce(func.sum(PlusPoint.amount), 0)).filter(
+            PlusPoint.chat_id == chat_id, PlusPoint.receiver_id == user_id
+        ).scalar()
+        return int(total or 0)
+
+    def get_last_received_plus_points(self, chat_id: int, user_id: int, limit: int = 3) -> List[PlusPoint]:
+        """Последние N начислений "Е", которые ПОЛУЧИЛ этот человек - именно
+        обычные person-to-person подарки (reason='group_plus'), не ручные
+        начисления/списания админом - для профиля, "от кого был подарок",
+        чтобы человек видел, кому сказать спасибо."""
+        return (self.db.query(PlusPoint)
+                .filter(PlusPoint.chat_id == chat_id, PlusPoint.receiver_id == user_id,
+                        PlusPoint.reason == 'group_plus', PlusPoint.amount > 0)
+                .order_by(PlusPoint.created_at.desc())
+                .limit(limit).all())
+
+    def get_plus_givers_since(self, chat_id: int, user_id: int, since: datetime) -> List[Tuple[int, int]]:
+        """[(giver_id, сколько_раз)] - кто дарил "Е" этому человеку с
+        момента since (например последние 24 часа) - для команды "/Е" в
+        топике баллов. Обычно 1 раз от каждого (дневной лимит - не больше
+        1 конкретному человеку в сутки), но если окно "последние 24 часа"
+        зацепило границу суток - теоретически может быть и 2."""
+        rows = (self.db.query(PlusPoint.giver_id, func.count(PlusPoint.id))
+                .filter(PlusPoint.chat_id == chat_id, PlusPoint.receiver_id == user_id,
+                        PlusPoint.reason == 'group_plus', PlusPoint.amount > 0,
+                        PlusPoint.created_at >= since)
+                .group_by(PlusPoint.giver_id)
+                .order_by(func.max(PlusPoint.created_at).desc())
+                .all())
+        return [(giver_id, count) for giver_id, count in rows]
+
+    def get_all_plus_totals(self, chat_id: int) -> Dict[int, int]:
+        """{user_id: сумма_баллов} по всем, у кого хоть раз менялся баланс в
+        этой группе - для админ-списка "➕ Система +", отсортировать/
+        отфильтровать (например только > 0) вызывающий код может сам."""
+        rows = self.db.query(
+            PlusPoint.receiver_id, func.coalesce(func.sum(PlusPoint.amount), 0)
+        ).filter(PlusPoint.chat_id == chat_id).group_by(PlusPoint.receiver_id).all()
+        return {user_id: int(total) for user_id, total in rows}
+
+    def reset_user_plus_points(self, chat_id: int, user_id: int, admin_id: int):
+        """Обнуление за нарушение правил/накрутку - записывает списывающую
+        строку на "минус текущий баланс" (а не удаляет историю целиком) -
+        видно в логе, что баланс был обнулён явно админом, а не просто
+        никогда не начислялся."""
+        current = self.get_user_plus_total(chat_id, user_id)
+        if current == 0:
+            return
+        entry = PlusPoint(chat_id=chat_id, giver_id=admin_id, receiver_id=user_id,
+                           amount=-current, reason='admin_reset')
+        self.db.add(entry)
+        self.db.commit()
+
+    def deduct_plus_points(self, chat_id: int, user_id: int, amount: int, giver_id: int):
+        entry = PlusPoint(chat_id=chat_id, giver_id=giver_id, receiver_id=user_id,
+                           amount=-amount, reason='redeem_guest')
+        self.db.add(entry)
+        self.db.commit()
+
+    def admin_grant_points(self, chat_id: int, admin_id: int, user_id: int, amount: int):
+        """Ручное начисление баллов админом из "🚫 НЕ ТРОГАТЬ" -> "Управление
+        системой +" -> "➕ Начислить баллы" - в отличие от обычного
+        group_plus (всегда +1, от любого участника), тут произвольная сумма,
+        только от админа."""
+        entry = PlusPoint(chat_id=chat_id, giver_id=admin_id, receiver_id=user_id,
+                           amount=amount, reason='admin_grant')
+        self.db.add(entry)
+        self.db.commit()
+
+    def pay_salary(self, chat_id: int, user_id: int, amount: int):
+        """Автоматическое ежемесячное начисление зарплатному админу - ОТДЕЛЬНЫЙ
+        reason ('salary'), не 'admin_grant', чтобы отличать в истории и при
+        желании фильтровать отдельно."""
+        entry = PlusPoint(chat_id=chat_id, giver_id=chat_id, receiver_id=user_id,
+                           amount=amount, reason='salary')
+        self.db.add(entry)
+        self.db.commit()
+
+    def admin_direct_send_points(self, chat_id: int, giver_id: int, receiver_id: int, amount: int):
+        """Личная отправка баллов зарплатным админом другому человеку -
+        кнопка "📤 Отправить Е-баллы" в профиле, свой отдельный лимит
+        (50/сутки, см. get_admin_direct_send_total_today), НЕ тот же
+        дневной лимит, что у обычного триггера "Е" в группе.
+
+        БАГ, который это чинит: раньше это было ТОЛЬКО начисление получателю,
+        без списания у отправителя - зарплатный админ мог "печатать" баллы
+        из ниоткуда себе/другу до 50 в день, без всяких затрат со своей
+        стороны. Теперь это настоящий перевод: у отправителя баланс
+        УМЕНЬШАЕТСЯ ровно на ту же сумму, что получает получатель - двумя
+        отдельными строками, чтобы get_user_plus_total (сумма по
+        receiver_id) корректно учла обе стороны без изменения самой этой
+        функции подсчёта."""
+        debit = PlusPoint(chat_id=chat_id, giver_id=giver_id, receiver_id=giver_id,
+                           amount=-amount, reason='admin_direct_send')
+        credit = PlusPoint(chat_id=chat_id, giver_id=giver_id, receiver_id=receiver_id,
+                            amount=amount, reason='admin_direct_send')
+        self.db.add(debit)
+        self.db.add(credit)
+        self.db.commit()
+
+    def admin_deduct_points(self, chat_id: int, admin_id: int, user_id: int, amount: int) -> int:
+        """Ручное списание - если запрошенная сумма больше текущего баланса,
+        списывает ровно сколько есть (баланс не должен уходить в минус).
+        Возвращает, сколько реально списали."""
+        current = self.get_user_plus_total(chat_id, user_id)
+        actual = min(amount, current)
+        if actual <= 0:
+            return 0
+        entry = PlusPoint(chat_id=chat_id, giver_id=admin_id, receiver_id=user_id,
+                           amount=-actual, reason='admin_deduct')
+        self.db.add(entry)
+        self.db.commit()
+        return actual
+
+    def create_plus_reset_request(self, chat_id: int, requested_by: int, target_user_ids: list, reason: str) -> PlusResetRequest:
+        req = PlusResetRequest(
+            chat_id=chat_id, requested_by=requested_by,
+            target_user_ids=",".join(str(x) for x in target_user_ids),
+            reason=reason, status='pending'
+        )
+        self.db.add(req)
+        self.db.commit()
+        self.db.refresh(req)
+        return req
+
+    def get_plus_reset_request(self, request_id: int) -> Optional[PlusResetRequest]:
+        return self.db.query(PlusResetRequest).filter(PlusResetRequest.id == request_id).first()
+
+    def get_pending_plus_reset_requests(self, chat_id: int) -> List[PlusResetRequest]:
+        """Для "📩 Заявки на обнуление" - экран-инбокс на случай, если
+        супер-админ пропустил/смахнул присланное push-уведомление с
+        кнопками, но заявка всё ещё ждёт решения."""
+        return (self.db.query(PlusResetRequest)
+                .filter(PlusResetRequest.chat_id == chat_id, PlusResetRequest.status == 'pending')
+                .order_by(PlusResetRequest.created_at.asc()).all())
+
+    def update_plus_reset_request(self, request_id: int, data: Dict) -> Optional[PlusResetRequest]:
+        req = self.get_plus_reset_request(request_id)
+        if req:
+            for key, value in data.items():
+                setattr(req, key, value)
+            self.db.commit()
+            self.db.refresh(req)
+        return req
+
+    # ===== ЕЖЕНЕДЕЛЬНЫЙ ТОП-3 "Е" =====
+
+    def get_weekly_points_totals(self, chat_id: int, week_start: datetime, week_end: datetime) -> Dict[int, int]:
+        """{user_id: суммарный прирост баллов ЗА ЭТУ НЕДЕЛЮ} - НЕ общий
+        баланс, а именно сколько набрано в интервале [week_start, week_end).
+        Учитывает вообще все изменения баланса за неделю (и обычные +1 от
+        участников, и ручные начисления/списания админом) - честный "чистый"
+        прирост за неделю, а не только group_plus."""
+        rows = self.db.query(
+            PlusPoint.receiver_id, func.coalesce(func.sum(PlusPoint.amount), 0)
+        ).filter(
+            PlusPoint.chat_id == chat_id,
+            PlusPoint.created_at >= week_start, PlusPoint.created_at < week_end
+        ).group_by(PlusPoint.receiver_id).all()
+        return {user_id: int(total) for user_id, total in rows}
+
+    def save_weekly_rank(self, chat_id: int, user_id: int, position: int, week_points: int, week_start_str: str):
+        entry = PlusWeeklyRank(chat_id=chat_id, user_id=user_id, position=position,
+                                week_points=week_points, week_start=week_start_str)
+        self.db.add(entry)
+        self.db.commit()
+
+    def get_position_streak(self, chat_id: int, user_id: int, position: int, before_week_start_str: str) -> int:
+        """Сколько НЕДЕЛЬ ПОДРЯД (включая только уже сохранённые, более
+        ранние недели - текущая неделя сохраняется отдельно ДО вызова этого
+        метода) человек держит именно эту позицию, без единого пропуска.
+        Идём от недели, предшествующей before_week_start_str, назад - как
+        только позиция на какой-то неделе не совпала (или недели не было
+        вообще - человек выпал из топ-3) - серия обрывается."""
+        rows = (self.db.query(PlusWeeklyRank.week_start, PlusWeeklyRank.position)
+                .filter(PlusWeeklyRank.chat_id == chat_id, PlusWeeklyRank.user_id == user_id,
+                        PlusWeeklyRank.week_start < before_week_start_str)
+                .order_by(PlusWeeklyRank.week_start.desc()).all())
+
+        streak = 0
+        expected_week = (datetime.strptime(before_week_start_str, '%Y-%m-%d') - timedelta(days=7))
+        for week_start_str, pos in rows:
+            if week_start_str != expected_week.strftime('%Y-%m-%d'):
+                break
+            if pos != position:
+                break
+            streak += 1
+            expected_week -= timedelta(days=7)
+        return streak
+
+    # ===== ЗАРПЛАТА АДМИНОВ ГРУППЫ (Е-баллы) =====
+
+    def add_salaried_admin(self, chat_id: int, user_id: int, monthly_salary: int = 0) -> SalariedAdmin:
+        existing = self.get_salaried_admin(chat_id, user_id)
+        if existing:
+            return existing
+        entry = SalariedAdmin(chat_id=chat_id, user_id=user_id, monthly_salary=monthly_salary)
+        self.db.add(entry)
+        self.db.commit()
+        self.db.refresh(entry)
+        return entry
+
+    def remove_salaried_admin(self, chat_id: int, user_id: int) -> bool:
+        entry = self.get_salaried_admin(chat_id, user_id)
+        if not entry:
+            return False
+        self.db.delete(entry)
+        self.db.commit()
+        return True
+
+    def get_salaried_admin(self, chat_id: int, user_id: int) -> Optional[SalariedAdmin]:
+        return (self.db.query(SalariedAdmin)
+                .filter(SalariedAdmin.chat_id == chat_id, SalariedAdmin.user_id == user_id)
+                .first())
+
+    def is_salaried_admin(self, chat_id: int, user_id: int) -> bool:
+        return self.get_salaried_admin(chat_id, user_id) is not None
+
+    def get_all_salaried_admins(self, chat_id: int) -> List[SalariedAdmin]:
+        return (self.db.query(SalariedAdmin)
+                .filter(SalariedAdmin.chat_id == chat_id)
+                .order_by(SalariedAdmin.added_at.asc()).all())
+
+    def set_salaried_admin_salary(self, chat_id: int, user_id: int, monthly_salary: int):
+        entry = self.get_salaried_admin(chat_id, user_id)
+        if entry:
+            entry.monthly_salary = monthly_salary
+            self.db.commit()
+
+    def mark_salary_paid(self, chat_id: int, user_id: int, paid_at: datetime):
+        entry = self.get_salaried_admin(chat_id, user_id)
+        if entry:
+            entry.last_paid_at = paid_at
+            self.db.commit()
+
+    def get_admin_direct_send_total_today(self, chat_id: int, giver_id: int, day_start: datetime) -> int:
+        """Сколько баллов зарплатный админ УЖЕ отправил сегодня через личную
+        отправку (кнопка "📤 Отправить Е-баллы" в профиле) - для лимита
+        50/сутки. Считается СУММОЙ отправленного, а не количеством операций -
+        можно одним переводом на 50, можно пятью по 10."""
+        total = self.db.query(func.coalesce(func.sum(PlusPoint.amount), 0)).filter(
+            PlusPoint.chat_id == chat_id, PlusPoint.giver_id == giver_id,
+            PlusPoint.reason == 'admin_direct_send', PlusPoint.amount > 0,
+            PlusPoint.created_at >= day_start
+        ).scalar()
+        return int(total or 0)
+
+    def get_active_days_by_user(self, chat_id: int, since_date_str: str) -> Dict[int, int]:
+        """{user_id: сколько_дней_из_периода_писал} - одним запросом на всех
+        сразу, чтобы не гонять по отдельному запросу на каждого в списке."""
+        rows = self.db.query(ChatActivityDaily.user_id, ChatActivityDaily.date).filter(
+            ChatActivityDaily.chat_id == chat_id, ChatActivityDaily.date >= since_date_str
+        ).all()
+        result: Dict[int, int] = {}
+        for user_id, _date in rows:
+            result[user_id] = result.get(user_id, 0) + 1
+        return result
+
+    def get_today_message_counts(self, chat_id: int, date_str: str) -> Dict[int, int]:
+        """{user_id: сколько_сообщений_сегодня} одним запросом на всех сразу."""
+        rows = self.db.query(ChatActivityDaily.user_id, ChatActivityDaily.message_count).filter(
+            ChatActivityDaily.chat_id == chat_id, ChatActivityDaily.date == date_str
+        ).all()
+        return {user_id: count for user_id, count in rows}
+
+    def cleanup_old_daily_activity(self, days: int = 30):
+        """Чистит записи дневной активности старше N дней - иначе таблица
+        растёт бесконечно (по записи на человека в день, каждый день)."""
+        cutoff_date = (datetime.now() - timedelta(days=days)).strftime('%Y-%m-%d')
+        self.db.query(ChatActivityDaily).filter(ChatActivityDaily.date < cutoff_date).delete()
+        self.db.commit()
+
+    # ===== НАСТРОЙКИ =====
+
+
+    def get_setting(self, key: str, default: str = '') -> str:
+        setting = self.db.query(Settings).filter(Settings.key == key).first()
+        # Пустая строка в БД означает "сброшено на авто/дефолт" (так пишут функции
+        # вида "сбросить порог") - в этом случае тоже отдаём default, а не пустоту,
+        # иначе вызывающий код, ожидающий int(...), падает на пустой строке.
+        if setting and setting.value:
+            return setting.value
+        return default
+
+
+    def set_setting(self, key: str, value: str):
+        try:
+            setting = self.db.query(Settings).filter(Settings.key == key).first()
+            if setting:
+                setting.value = value
+            else:
+                setting = Settings(key=key, value=value)
+                self.db.add(setting)
+            self.db.commit()
+            logger.info(f"✅ Настройка обновлена: {key} = {value}")
+        except Exception as e:
+            self.db.rollback()
+            logger.error(f"❌ Ошибка установки настройки: {e}")
+
+
+    # ===== СТАТИСТИКА =====
+
+
+    def get_stat(self, key: str) -> int:
+        stat = self.db.query(Statistic).filter(Statistic.key == key).first()
+        return stat.value if stat else 0
+
+
+
+    def increment_stat(self, key: str, amount: int = 1):
+        try:
+            stat = self.db.query(Statistic).filter(Statistic.key == key).first()
+            if stat:
+                stat.value += amount
+            else:
+                stat = Statistic(key=key, value=amount)
+                self.db.add(stat)
+            self.db.commit()
+        except Exception as e:
+            self.db.rollback()
+            logger.error(f"❌ Ошибка обновления статистики: {e}")
+
+
+    def reset_stats(self):
+        try:
+            self.db.query(Statistic).delete()
+            self.db.commit()
+            logger.info("✅ Статистика сброшена")
+        except Exception as e:
+            self.db.rollback()
+            logger.error(f"❌ Ошибка сброса статистики: {e}")
+
+
+    # ===== СОБЫТИЯ =====
+
+
+    def add_party_event(self, event_data: Dict) -> PartyEvent:
+        try:
+            event = PartyEvent(**event_data)
+            self.db.add(event)
+            self.db.commit()
+            self.db.refresh(event)
+            return event
+        except Exception as e:
+            self.db.rollback()
+            logger.error(f"❌ Ошибка добавления события: {e}")
+            raise
+
+
+    def get_active_event(self) -> Optional[PartyEvent]:
+        return self.db.query(PartyEvent).filter(
+            PartyEvent.status == 'active'
+        ).first()
+
+
+    def get_completed_events(self) -> List[PartyEvent]:
+        return self.db.query(PartyEvent).filter(
+            PartyEvent.status == 'completed'
+        ).order_by(PartyEvent.completed_at.desc()).all()
+
+
+    # ===== ОТЧЕТЫ =====
+
+
+    def save_report(self, event_id: int, report_data: str) -> PartyReport:
+        try:
+            report = PartyReport(
+                event_id=event_id,
+                report_data=report_data
+            )
+            self.db.add(report)
+            self.db.commit()
+            self.db.refresh(report)
+            return report
+        except Exception as e:
+            self.db.rollback()
+            logger.error(f"❌ Ошибка сохранения отчета: {e}")
+
+            raise
+
+
+    def get_latest_report(self) -> Optional[PartyReport]:
+        return self.db.query(PartyReport).order_by(
+            PartyReport.generated_at.desc()
+        ).first()
+
+    # ===== БЭКАПЫ =====
+
+    def create_backup(self, label: str = "") -> Backup:
+        """Снимает текущее состояние ВСЕХ участников (роль, билеты, рубины,
+        оплата, ник/тег) в JSON. Не трогает саму таблицу участников."""
+        participants = self.get_all_participants()
+        snapshot = [{
+            'user_id': p.user_id,
+            'name': p.name,
+            'username': p.username,
+            'role': p.role.value if p.role else None,
+            'tickets': p.tickets,
+            'ruby_amount': p.ruby_amount,
+            'total_price': p.total_price,
+            'paid': p.paid,
+            'game_nickname': p.game_nickname,
+            'game_tag': p.game_tag,
+            'external_member': getattr(p, 'external_member', False),
+            'receipt_status': p.receipt_status,
+        } for p in participants]
+
+        backup = Backup(label=label, data_json=json.dumps(snapshot))
+        self.db.add(backup)
+        self.db.commit()
+        self.db.refresh(backup)
+        logger.info(f"✅ Бэкап создан: {label} ({len(snapshot)} участников)")
+
+        # Бэкап создаётся очень часто (при каждом подтверждении чека, закрытии
+        # сбора и т.д.) - без очистки таблица растёт бесконечно. Чистим сразу
+        # тут же, а не отдельным сторожевым циклом - каждый новый бэкап заодно
+        # подчищает то, что уже устарело.
+        self.cleanup_old_backups(days=3)
+
+        return backup
+
+    def cleanup_old_backups(self, days: int = 3) -> int:
+        """Удаляет бэкапы старше N дней. Возвращает, сколько удалено."""
+        try:
+            cutoff = datetime.now() - timedelta(days=days)
+            deleted = self.db.query(Backup).filter(Backup.created_at < cutoff).delete()
+            if deleted:
+                self.db.commit()
+                logger.info(f"🗑 Автоочистка бэкапов: удалено {deleted} старше {days} дн.")
+            return deleted
+        except Exception as e:
+            self.db.rollback()
+            logger.warning(f"Не удалось очистить старые бэкапы: {e}")
+            return 0
+
+    def get_backups(self, limit: int = 20) -> List[Backup]:
+        return self.db.query(Backup).order_by(Backup.created_at.desc()).limit(limit).all()
+
+    def get_backup(self, backup_id: int) -> Optional[Backup]:
+        return self.db.query(Backup).filter(Backup.id == backup_id).first()
+
+    def restore_backup(self, backup_id: int) -> list:
+        """Восстанавливает участников из бэкапа: у существующих - перезаписывает
+        поля, отсутствующих - создаёт заново. Возвращает список восстановленных
+        (user_id, role, amount) - для последующего уведомления людей."""
+        backup = self.get_backup(backup_id)
+        if not backup:
+            return []
+
+        snapshot = json.loads(backup.data_json)
+        restored = []
+        for item in snapshot:
+            role = ParticipantRole(item['role']) if item.get('role') else ParticipantRole.PENDING
+            participant = self.get_participant(item['user_id'])
+            if participant:
+                participant.name = item.get('name') or participant.name
+                participant.username = item.get('username')
+                participant.role = role
+                participant.tickets = item.get('tickets', 0)
+                participant.ruby_amount = item.get('ruby_amount', 0)
+                participant.total_price = item.get('total_price', 0)
+                participant.paid = item.get('paid', False)
+                participant.game_nickname = item.get('game_nickname')
+                participant.game_tag = item.get('game_tag')
+                participant.external_member = item.get('external_member', False)
+                participant.receipt_status = item.get('receipt_status', 'none')
+            else:
+                participant = Participant(
+                    user_id=item['user_id'],
+                    name=item.get('name') or 'Без имени',
+                    username=item.get('username'),
+                    role=role,
+                    tickets=item.get('tickets', 0),
+                    ruby_amount=item.get('ruby_amount', 0),
+                    total_price=item.get('total_price', 0),
+                    paid=item.get('paid', False),
+                    game_nickname=item.get('game_nickname'),
+                    game_tag=item.get('game_tag'),
+                    external_member=item.get('external_member', False),
+                    receipt_status=item.get('receipt_status', 'none'),
+                )
+                self.db.add(participant)
+
+            amount = item.get('tickets', 0) if role == ParticipantRole.DONAT else (
+                item.get('ruby_amount', 0) if role == ParticipantRole.RUBY else 0
+            )
+            restored.append((item['user_id'], role, amount))
+
+        self.db.commit()
+        logger.info(f"✅ Восстановлено из бэкапа #{backup_id}: {len(restored)} участников")
+        return restored
+
+    # ===== СБОР ПОЛЬЗОВАТЕЛЯ (за алмазы, ведёт сам создатель, не админ) =====
+
+    def get_active_user_collection(self) -> Optional[UserCollection]:
+        """Единственный сбор пользователя, который сейчас 'жив' (voting/voted/active) -
+        системно может существовать только один такой одновременно."""
+        return (self.db.query(UserCollection)
+                .filter(UserCollection.status.in_(['voting', 'voted', 'active']))
+                .order_by(UserCollection.created_at.desc()).first())
+
+    def get_last_user_collection(self) -> Optional[UserCollection]:
+        """Самый последний созданный сбор пользователя (любой статус) - для лимита
+        '1 раз в 3 часа на всех сразу'."""
+        return self.db.query(UserCollection).order_by(UserCollection.created_at.desc()).first()
+
+    def create_user_collection(self, creator_id: int, creator_name: str, creator_username: str,
+                                vote_options: List[str], vote_duration_minutes: int,
+                                max_participants: int) -> UserCollection:
+        uc = UserCollection(
+            creator_id=creator_id, creator_name=creator_name, creator_username=creator_username,
+            status='voting', max_participants=max_participants,
+            vote_options=','.join(vote_options),
+            vote_duration_minutes=vote_duration_minutes,
+            vote_ends_at=datetime.now() + timedelta(minutes=vote_duration_minutes),
+        )
+        self.db.add(uc)
+        self.db.commit()
+        self.db.refresh(uc)
+        logger.info(f"✅ Создан сбор пользователя: {creator_name} (лимит {max_participants} чел., голосование {vote_duration_minutes} мин.)")
+        return uc
+
+    def get_user_collection(self, collection_id: int) -> Optional[UserCollection]:
+        return self.db.query(UserCollection).filter(UserCollection.id == collection_id).first()
+
+    def set_user_collection_vote_message(self, collection_id: int, chat_id: int, message_id: int):
+        uc = self.get_user_collection(collection_id)
+        if uc:
+            uc.vote_chat_id = chat_id
+            uc.vote_message_id = message_id
+            self.db.commit()
+
+    def get_expired_user_collection_votes(self) -> List[UserCollection]:
+        """Голосования, у которых время истекло - сторожевой цикл подводит итог."""
+        return (self.db.query(UserCollection)
+                .filter(UserCollection.status == 'voting', UserCollection.vote_ends_at <= datetime.now())
+                .all())
+
+    def cast_user_collection_vote(self, collection_id: int, user_id: int, name: str, time_option: str) -> tuple:
+        """Строго один голос на человека - изменить нельзя, повторное нажатие отклоняется."""
+        existing = self.db.query(UserCollectionVote).filter(
+            UserCollectionVote.collection_id == collection_id, UserCollectionVote.user_id == user_id
+        ).first()
+        if existing:
+            return False, f"Вы уже проголосовали за {existing.time_option} - изменить нельзя"
+        vote = UserCollectionVote(collection_id=collection_id, user_id=user_id, name=name, time_option=time_option)
+        self.db.add(vote)
+        self.db.commit()
+        return True, "Голос учтён"
+
+    def get_user_collection_votes(self, collection_id: int) -> List[UserCollectionVote]:
+        """Все голоса по порядку - для списка 'кто за что проголосовал' под кнопками."""
+        return (self.db.query(UserCollectionVote)
+                .filter(UserCollectionVote.collection_id == collection_id)
+                .order_by(UserCollectionVote.voted_at).all())
+
+    def get_user_collection_vote_results(self, collection_id: int) -> Dict[str, int]:
+        votes = self.db.query(UserCollectionVote).filter(UserCollectionVote.collection_id == collection_id).all()
+        results: Dict[str, int] = {}
+        for v in votes:
+            results[v.time_option] = results.get(v.time_option, 0) + 1
+        return results
+
+    def close_user_collection_vote(self, collection_id: int, winner_time: Optional[str]):
+        uc = self.get_user_collection(collection_id)
+        if uc:
+            uc.status = 'voted'
+            uc.winner_time = winner_time
+            self.db.commit()
+
+    def activate_user_collection(self, collection_id: int, chat_id: int = None, message_id: int = None):
+        """Создатель нажал 'Запустить сбор' по итогам голосования - открываем приём алмазов."""
+        uc = self.get_user_collection(collection_id)
+        if uc:
+            uc.status = 'active'
+            uc.started_at = datetime.now()
+            if chat_id:
+                uc.announce_chat_id = chat_id
+            if message_id:
+                uc.announce_message_id = message_id
+            self.db.commit()
+
+    def finish_user_collection(self, collection_id: int):
+        """Создатель нажал 'Завершить сбор' - игра запускается, финальный список готов."""
+        uc = self.get_user_collection(collection_id)
+        if uc:
+            uc.status = 'finished'
+            uc.finished_at = datetime.now()
+            self.db.commit()
+
+    def close_user_collection(self, collection_id: int):
+        """Создатель нажал 'Закрыть сбор' - полная отмена, всё аннулируется."""
+        uc = self.get_user_collection(collection_id)
+        if uc:
+            uc.status = 'closed'
+            uc.finished_at = datetime.now()
+            self.db.commit()
+
+    def add_user_collection_participant(self, collection_id: int, user_id: int, name: str,
+                                         username: Optional[str], game_nickname: Optional[str],
+                                         game_tag: Optional[str], ruby_amount: int,
+                                         receipt_file_id: Optional[str] = None) -> UserCollectionParticipant:
+        p = UserCollectionParticipant(
+            collection_id=collection_id, user_id=user_id, name=name, username=username,
+            game_nickname=game_nickname, game_tag=game_tag, ruby_amount=ruby_amount,
+            receipt_status='pending', receipt_file_id=receipt_file_id,
+        )
+        self.db.add(p)
+        self.db.commit()
+        self.db.refresh(p)
+        return p
+
+    def get_user_collection_participant(self, participant_id: int) -> Optional[UserCollectionParticipant]:
+        return self.db.query(UserCollectionParticipant).filter(UserCollectionParticipant.id == participant_id).first()
+
+    def get_user_collection_participant_by_user(self, collection_id: int, user_id: int) -> Optional[UserCollectionParticipant]:
+        return (self.db.query(UserCollectionParticipant)
+                .filter(UserCollectionParticipant.collection_id == collection_id,
+                        UserCollectionParticipant.user_id == user_id).first())
+
+    def get_user_collection_participants(self, collection_id: int, approved_only: bool = False) -> List[UserCollectionParticipant]:
+        q = self.db.query(UserCollectionParticipant).filter(UserCollectionParticipant.collection_id == collection_id)
+        if approved_only:
+            q = q.filter(UserCollectionParticipant.receipt_status == 'approved')
+        return q.order_by(UserCollectionParticipant.joined_at).all()
+
+    def count_user_collection_claimed_slots(self, collection_id: int) -> int:
+        """Занятые места - approved + pending (чек ещё не проверен, но место уже
+        "бронирует" - иначе лимит легко обойти, если несколько человек шлют чеки
+        одновременно, пока собиратель их не разобрал)."""
+        return self.db.query(UserCollectionParticipant).filter(
+            UserCollectionParticipant.collection_id == collection_id,
+            UserCollectionParticipant.receipt_status.in_(['approved', 'pending'])
+        ).count()
+
+    def set_user_collection_participant_status(self, participant_id: int, status: str) -> Optional[UserCollectionParticipant]:
+        p = self.get_user_collection_participant(participant_id)
+        if p:
+            p.receipt_status = status
+            self.db.commit()
+        return p
+
+    def clear_user_collection_participants(self, collection_id: int):
+        self.db.query(UserCollectionParticipant).filter(UserCollectionParticipant.collection_id == collection_id).delete()
+        self.db.commit()
+
+    def create_user_collection_backup(self, collection_id: int, label: str) -> Backup:
+        """Бэкап именно этого сбора пользователя (не общей SCM Party) - отдельная
+        подпись в общем списке бэкапов, чтобы не путать с админскими."""
+        participants = self.get_user_collection_participants(collection_id)
+        snapshot = [{
+            'user_id': p.user_id, 'name': p.name, 'username': p.username,
+            'game_nickname': p.game_nickname, 'game_tag': p.game_tag,
+            'ruby_amount': p.ruby_amount, 'receipt_status': p.receipt_status,
+        } for p in participants]
+        backup = Backup(label=f"👤 Сбор пользователя: {label}", data_json=json.dumps(snapshot))
+        self.db.add(backup)
+        self.db.commit()
+        self.db.refresh(backup)
+        logger.info(f"✅ Бэкап сбора пользователя: {label} ({len(snapshot)} участников)")
+        self.cleanup_old_backups(days=3)
+        return backup
+
+    # ===== ГАРАНТЫ =====
+
+    def is_guarantor(self, user_id: int) -> bool:
+        return self.db.query(Guarantor).filter(Guarantor.user_id == user_id).first() is not None
+
+    def get_guarantor(self, user_id: int) -> Optional[Guarantor]:
+        return self.db.query(Guarantor).filter(Guarantor.user_id == user_id).first()
+
+    def get_all_guarantors(self) -> List[Guarantor]:
+        return self.db.query(Guarantor).order_by(Guarantor.added_at).all()
+
+    def add_guarantor(self, user_id: int, name: str = "", username: str = "") -> Guarantor:
+        existing = self.get_guarantor(user_id)
+        if existing:
+            return existing
+        g = Guarantor(user_id=user_id, name=name, username=username, is_busy=False)
+        self.db.add(g)
+        self.db.commit()
+        self.db.refresh(g)
+        return g
+
+    def remove_guarantor(self, user_id: int) -> bool:
+        g = self.get_guarantor(user_id)
+        if not g:
+            return False
+        self.db.delete(g)
+        self.db.commit()
+        return True
+
+    def set_guarantor_busy(self, user_id: int, is_busy: bool) -> Optional[Guarantor]:
+        g = self.get_guarantor(user_id)
+        if g:
+            g.is_busy = is_busy
+            self.db.commit()
+        return g
+
+    def create_guarantor_booking(self, player_user_id: int, guarantor_user_id: int, **kwargs) -> GuarantorBooking:
+        booking = GuarantorBooking(
+            player_user_id=player_user_id,
+            guarantor_user_id=guarantor_user_id,
+            status='requested',
+            **kwargs
+        )
+        self.db.add(booking)
+        self.db.commit()
+        self.db.refresh(booking)
+        return booking
+
+    def get_guarantor_booking(self, booking_id: int) -> Optional[GuarantorBooking]:
+        return self.db.query(GuarantorBooking).filter(GuarantorBooking.id == booking_id).first()
+
+    def get_active_booking_for_player(self, player_user_id: int) -> Optional[GuarantorBooking]:
+        """Незавершённая (и неотменённая) бронь гаранта у этого дилера, если
+        есть - используется чтобы не дать создать вторую бронь параллельно."""
+        return self.db.query(GuarantorBooking).filter(
+            GuarantorBooking.player_user_id == player_user_id,
+            GuarantorBooking.status.notin_(['completed', 'cancelled'])
+        ).order_by(GuarantorBooking.created_at.desc()).first()
+
+    def get_active_booking_for_guarantor(self, guarantor_user_id: int) -> Optional[GuarantorBooking]:
+        return self.db.query(GuarantorBooking).filter(
+            GuarantorBooking.guarantor_user_id == guarantor_user_id,
+            GuarantorBooking.status.notin_(['completed', 'cancelled'])
+        ).order_by(GuarantorBooking.created_at.desc()).first()
+
+    def update_guarantor_booking(self, booking_id: int, data: Dict) -> Optional[GuarantorBooking]:
+        booking = self.get_guarantor_booking(booking_id)
+        if booking:
+            for key, value in data.items():
+                setattr(booking, key, value)
+            self.db.commit()
+            self.db.refresh(booking)
+        return booking
+
+    # ===== РОЗЫГРЫШ =====
+
+    def get_active_giveaway(self) -> Optional[Giveaway]:
+        return self.db.query(Giveaway).filter(Giveaway.is_active == True).order_by(Giveaway.created_at.desc()).first()
+
+    def get_giveaway(self, giveaway_id: int) -> Optional[Giveaway]:
+        return self.db.query(Giveaway).filter(Giveaway.id == giveaway_id).first()
+
+    def create_giveaway(self, **kwargs) -> Giveaway:
+        # Новый розыгрыш всегда один активный - гасим предыдущие (если вдруг остались).
+        self.db.query(Giveaway).filter(Giveaway.is_active == True).update({'is_active': False})
+        g = Giveaway(is_active=True, **kwargs)
+        self.db.add(g)
+        self.db.commit()
+        self.db.refresh(g)
+        return g
+
+    def update_giveaway(self, giveaway_id: int, data: Dict) -> Optional[Giveaway]:
+        g = self.get_giveaway(giveaway_id)
+        if g:
+            for key, value in data.items():
+                setattr(g, key, value)
+            self.db.commit()
+            self.db.refresh(g)
+        return g
+
+    def get_giveaway_participants(self, giveaway_id: int, status: str = 'paid') -> List[GiveawayParticipant]:
+        q = self.db.query(GiveawayParticipant).filter(GiveawayParticipant.giveaway_id == giveaway_id)
+        if status:
+            q = q.filter(GiveawayParticipant.status == status)
+        return q.order_by(GiveawayParticipant.created_at).all()
+
+    def get_giveaway_participant(self, participant_id: int) -> Optional[GiveawayParticipant]:
+        return self.db.query(GiveawayParticipant).filter(GiveawayParticipant.id == participant_id).first()
+
+    def get_giveaway_participant_by_user(self, giveaway_id: int, user_id: int) -> Optional[GiveawayParticipant]:
+        return self.db.query(GiveawayParticipant).filter(
+            GiveawayParticipant.giveaway_id == giveaway_id,
+            GiveawayParticipant.user_id == user_id
+        ).first()
+
+    def create_giveaway_participant(self, **kwargs) -> GiveawayParticipant:
+        p = GiveawayParticipant(**kwargs)
+        self.db.add(p)
+        self.db.commit()
+        self.db.refresh(p)
+        return p
+
+    def update_giveaway_participant(self, participant_id: int, data: Dict) -> Optional[GiveawayParticipant]:
+        p = self.get_giveaway_participant(participant_id)
+        if p:
+            for key, value in data.items():
+                setattr(p, key, value)
+            self.db.commit()
+            self.db.refresh(p)
+        return p
+
+    def delete_giveaway_participant(self, participant_id: int) -> bool:
+        p = self.get_giveaway_participant(participant_id)
+        if not p:
+            return False
+        self.db.delete(p)
+        self.db.commit()
+        return True
+

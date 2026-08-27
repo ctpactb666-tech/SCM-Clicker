@@ -1,0 +1,167 @@
+
+
+#!/usr/bin/env python3
+import asyncio
+import logging
+from logging.handlers import RotatingFileHandler
+import sys
+import os
+from aiogram import Bot, Dispatcher, BaseMiddleware
+from aiogram.client.session.aiohttp import AiohttpSession
+from aiogram.fsm.storage.memory import MemoryStorage
+from aiogram.types import Update
+from aiohttp import web
+from clicker_api import make_app
+from ecash_payments import ecash_payments_router
+from ecash_manual_payments import ecash_manual_router
+
+
+from config import config
+from handlers import router, group_router, debug_router, game_reminder_watchdog, GroupActivityMiddleware, DeleteMenuButtonPressMiddleware
+from models import init_db
+from background import ensure_background_exists
+
+
+# Создаем папку для данных
+os.makedirs('data', exist_ok=True)
+
+
+# Настройка логирования
+# БАГ, который это чинит: FileHandler без ограничения размера пишет в один
+# файл бесконечно с самого первого запуска бота - каждое сообщение в группе
+# логируется целиком. Файл только растёт годами, и большой файл на диске
+# бюджетного хостинга (bothost.ru) со временем даёт лишнюю задержку на
+# запись лога при каждом апдейте. RotatingFileHandler держит максимум 10 МБ
+# в активном файле + 5 старых копий (scm_party_bot.log.1 ... .5) архивом -
+# история не теряется, но активный файл, в который идёт запись, всегда
+# маленький.
+logging.basicConfig(
+    level=logging.INFO if not config.DEBUG else logging.DEBUG,
+    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s',
+    handlers=[
+        RotatingFileHandler('scm_party_bot.log', maxBytes=10 * 1024 * 1024, backupCount=5, encoding='utf-8'),
+        logging.StreamHandler(sys.stdout)
+    ] )
+
+
+logger = logging.getLogger(__name__)
+
+
+class UpdateLoggingMiddleware(BaseMiddleware):
+    """Логирует КАЖДЫЙ входящий апдейт: от кого и что именно (текст сообщения/
+    команда, либо callback_data нажатой кнопки).
+
+    БАГ, который это чинит: aiogram сам по себе пишет в лог только голое
+    "Update id=N is handled. Duration X ms" - без того, кто это прислал и что
+    именно. Если хендлер не менял базу (например, /start для уже
+    зарегистрированного - только отвечает текстом), в логе не оставалось вообще
+    никакого следа, кем и что было отправлено - потом невозможно было
+    восстановить, действительно ли конкретный человек в конкретную секунду
+    нажимал ту или иную кнопку."""
+    async def __call__(self, handler, event: Update, data):
+        try:
+            if event.message:
+                m = event.message
+                user = m.from_user
+                uid = user.id if user else '?'
+                uname = f"@{user.username}" if user and user.username else (user.full_name if user else '?')
+                content = m.text or m.caption or f"[{m.content_type}]"
+                topic_note = f" [топик {m.message_thread_id}]" if m.message_thread_id else " [основной чат]"
+                logger.info(f"📩 сообщение от {uid} ({uname}) в чате {m.chat.id}{topic_note}: {content!r}")
+            elif event.callback_query:
+                cq = event.callback_query
+                user = cq.from_user
+                uid = user.id if user else '?'
+                uname = f"@{user.username}" if user and user.username else (user.full_name if user else '?')
+                logger.info(f"🔘 кнопка от {uid} ({uname}): {cq.data!r}")
+        except Exception as e:
+            logger.debug(f"Не удалось залогировать апдейт: {e}")
+        return await handler(event, data)
+
+
+async def main():
+    """Запуск SCM Party Bot"""
+    logger.info("🚀 Запуск SCM Party Bot...")
+
+
+    # Инициализация базы данных
+    init_db()
+    logger.info("✅ База данных SCM Party инициализирована")
+
+    ensure_background_exists()
+
+    # SCM Clicker Mini App + API: один процесс Bothost обслуживает и бота, и web API.
+    web_runner = web.AppRunner(make_app())
+    await web_runner.setup()
+    web_site = web.TCPSite(web_runner, config.WEB_HOST, config.WEB_PORT)
+    await web_site.start()
+    logger.info(f"🌐 SCM Clicker web/API запущен на {config.WEB_HOST}:{config.WEB_PORT}")
+
+
+    if not config.BOT_TOKEN:
+        logger.error("❌ BOT_TOKEN не найден в .env файле!")
+        return
+
+
+    # БАГ, который это чинит: без явного session=... aiogram использует
+    # ДЕФОЛТНЫЙ таймаут в 60 секунд НА ЛЮБОЙ запрос к Telegram API (это
+    # значение зашито в самой библиотеке - aiogram.client.session.base.
+    # DEFAULT_TIMEOUT = 60.0). При сетевых проблемах хостинга (bothost.ru) это
+    # означает, что ЛЮБОЙ вызов bot.* - не только конкретные места, где мы
+    # руками добавляли asyncio.wait_for - может зависнуть на целую минуту,
+    # прежде чем упасть с TelegramNetworkError, и всё это время держит
+    # обработку апдейта (реальный случай в логах: "Duration 60824 ms").
+    # 15 секунд - разумный компромисс: хватает на медленную, но живую сеть
+    # (отправка фото нескольким админам и т.п.), но при реальном обрыве связи
+    # запрос отваливается быстро, а не через минуту.
+    bot = Bot(token=config.BOT_TOKEN, session=AiohttpSession(timeout=15))
+    storage = MemoryStorage()
+    dp = Dispatcher(storage=storage)
+
+    dp.update.outer_middleware(UpdateLoggingMiddleware())
+    dp.message.middleware(GroupActivityMiddleware())
+    dp.message.middleware(DeleteMenuButtonPressMiddleware())
+
+    # Роутер оплаты E-Cash - регистрируем ПЕРВЫМ, до остальных, чтобы
+    # successful_payment/pre_checkout_query гарантированно обрабатывались
+    # именно здесь, а не терялись в общих обработчиках.
+    dp.include_router(ecash_payments_router)
+    # Роутер ручной проверки чеков E-Cash - тоже ДО общих обработчиков,
+    # чтобы фото от человека с незавершённой заявкой перехватывалось
+    # именно здесь (и только если заявка реально есть - иначе handler
+    # просто return'ится, не мешая остальным).
+    dp.include_router(ecash_manual_router)
+    dp.include_router(router)
+    dp.include_router(group_router)
+    dp.include_router(debug_router)
+
+
+    logger.info("🤖 SCM Party Bot запущен!")
+    logger.info(f"👑 Администраторы SCM: {config.ADMIN_IDS}")
+    logger.info(f"📊 Лимиты SCM: донатеры {config.MAX_DONAT}, рубины {config.MAX_RUBY}")
+    logger.info(f"💵 Цена билета SCM: {config.PRICE_PER_TICKET}₽")
+    logger.info(f"🎉 SCM Party: {config.PARTY_TITLE}")
+
+    # Сторожевой цикл напоминания "за 30 минут до игры" - тоже переживает рестарт
+    asyncio.create_task(game_reminder_watchdog(bot))
+    logger.info("⏰ Сторожевой цикл напоминания о начале игры запущен")
+
+    try:
+        await dp.start_polling(bot)
+    except KeyboardInterrupt:
+        logger.info("⏹ SCM Party Bot остановлен")
+    except Exception as e:
+        logger.error(f"❌ Ошибка SCM Party: {e}")
+        raise
+    finally:
+        await bot.session.close()
+        try:
+            await web_runner.cleanup()
+        except Exception:
+            pass
+
+
+if __name__ == "__main__":
+    asyncio.run(main())
+
+
