@@ -72,7 +72,7 @@ class ClickerSecurityLog(Base):
     id=Column(Integer, primary_key=True); user_id=Column(Integer, nullable=True, index=True); action=Column(String(80), nullable=False); status=Column(String(30), nullable=False, default='ok'); detail=Column(Text, default=''); created_at=Column(DateTime, default=datetime.utcnow, index=True)
 class ClickerGiftCatalog(Base):
     __tablename__='clicker_gift_catalog'
-    id=Column(Integer, primary_key=True); key=Column(String(50), unique=True, nullable=False); name=Column(String(120), nullable=False); price=Column(Integer, nullable=False); icon=Column(String(20), default='🎁'); active=Column(Boolean, default=True); created_at=Column(DateTime, default=datetime.utcnow)
+    id=Column(Integer, primary_key=True); key=Column(String(50), unique=True, nullable=False); name=Column(String(120), nullable=False); price=Column(Integer, nullable=False); icon=Column(String(20), default='🎁'); currency=Column(String(10), default='E-Cash'); active=Column(Boolean, default=True); created_at=Column(DateTime, default=datetime.utcnow)
 class ClickerUpgradeCatalog(Base):
     __tablename__='clicker_upgrade_catalog'
     id=Column(Integer, primary_key=True); kind=Column(String(30), unique=True, nullable=False); title=Column(String(120), nullable=False); base_price=Column(Integer, nullable=False); value=Column(Integer, nullable=False); description=Column(String(255), default=''); active=Column(Boolean, default=True)
@@ -141,6 +141,7 @@ def ensure_columns():
       'clicker_accounts': {'display_name':'TEXT','username':'TEXT','game_tag':'TEXT'},
       'clicker_gift_purchases': {'recipient_id':'INTEGER','status':'TEXT'},
       'clicker_gift_favorites': {},
+      'clicker_gift_catalog': {'currency':'TEXT'},
     }
     with engine.begin() as conn:
         for table, cols in wanted.items():
@@ -150,7 +151,14 @@ def ensure_columns():
                 if col not in existing: conn.execute(text(f'ALTER TABLE {table} ADD COLUMN {col} {typ}'))
 ensure_columns()
 
-GIFTS=[('lion','Лев SCM',250,'🦁'),('crown','Корона SCM',450,'👑'),('yacht','Яхта Party',750,'🛥️'),('jet','Private Jet',1000,'✈️'),('dragon','Золотой Дракон',2000,'🐉'),('chest','SCM Chest',5000,'🎁')]
+GIFTS=[
+ ('bronze_coin','Бронзовая монета',100,'🪙','E'),('silver_coin','Серебряная монета',500,'⚪','E'),('gold_coin','Золотая монета',1000,'🟡','E'),('e_bag','Мешок Е-баллов',2000,'💰','E'),('e_chest','Сундук с E',5000,'🧰','E'),
+ ('star','Звезда',750,'⭐','E'),('cup','Кубок',1500,'🏆','E'),('top_like','Топовый лайк',500,'👍','E'),('fire','Огонь',750,'🔥','E'),('diamond','Алмаз',2000,'💎','E'),
+ ('rose_bouquet','Букет роз',1000,'💐','E'),('panda','Панда',1200,'🐼','E'),('heart','Сердце',800,'❤️','E'),('rocket','Ракета',1500,'🚀','E'),('fireworks','Фейерверк',2000,'🎆','E'),
+ ('royal_crown','Королевская корона',100,'👑','E-Cash'),('party_king','Король вечеринки',250,'🦁','E-Cash'),('galactic_ship','Галактический корабль',500,'🛸','E-Cash'),('golden_dragon','Золотой дракон',750,'🐉','E-Cash'),('scm_universe','Вселенная SCM',1000,'🌌','E-Cash'),
+ ('party_yacht','Яхта Luxury',1500,'🛥️','E-Cash'),('private_jet','Private Jet',2000,'✈️','E-Cash'),('wonder_globe','Чудо мира',2500,'🌍','E-Cash'),('neon_bike','Неоновый байк',1200,'🏍️','E-Cash'),('floating_heart','Плавающее сердце',700,'💖','E-Cash'),
+ ('golden_rose','Золотая роза',900,'🌹','E-Cash'),('diamond_heart','Алмазное сердце',1000,'💠','E-Cash'),('vip_champagne','VIP шампанское',1000,'🍾','E-Cash'),('lamborghini_party','Ламбо Party',2500,'🏎️','E-Cash'),('phoenix','Феникс',2000,'🔥','E-Cash')
+]
 UPGRADES=[('click','Сила клика',2300,1,'+1 E за тап'),('energy','Энергия',3200,100,'+100 макс. энергии'),('auto','Автодобыча',4750,5,'+5 E в секунду'),('multiplier','Множитель',6000,1,'+1 к множителю')]
 VIP=[(1,'VIP Silver',500,30,1,'Базовые VIP-привилегии'),(2,'VIP Gold',1500,30,2,'x2 награда кликера'),(3,'VIP Platinum',4000,30,3,'x3 награда и премиум-доступ')]
 TASKS=[('tap_100','100 кликов','Сделайте 100 кликов','taps',100,100,0,'daily'),('earn_1000','1000 E кликами','Заработайте 1000 E кликами','tap_gain',1000,250,0,'daily'),('gift_1','Первый подарок','Отправьте один подарок','gifts_sent',1,0,100,'once')]
@@ -158,8 +166,16 @@ TASKS=[('tap_100','100 кликов','Сделайте 100 кликов','taps',
 def seed():
     db=SessionLocal()
     try:
-        for k,n,p,i in GIFTS:
-            if not db.query(ClickerGiftCatalog).filter_by(key=k).first(): db.add(ClickerGiftCatalog(key=k,name=n,price=p,icon=i))
+        gift_keys=set()
+        for k,n,p,i,currency in GIFTS:
+            gift_keys.add(k)
+            row=db.query(ClickerGiftCatalog).filter_by(key=k).first()
+            if not row:
+                db.add(ClickerGiftCatalog(key=k,name=n,price=p,icon=i,currency=currency,active=True))
+            else:
+                row.name=n;row.price=p;row.icon=i;row.currency=currency;row.active=True
+        for row in db.query(ClickerGiftCatalog).all():
+            if row.key not in gift_keys: row.active=False
         for k,t,p,v,d in UPGRADES:
             if not db.query(ClickerUpgradeCatalog).filter_by(kind=k).first(): db.add(ClickerUpgradeCatalog(kind=k,title=t,base_price=p,value=v,description=d))
         for l,t,p,days,m,d in VIP:
@@ -199,10 +215,24 @@ def auth(req):
     if DEV_USER_ID and os.getenv('DEBUG','').lower()=='true':return DEV_USER_ID,{'id':DEV_USER_ID,'first_name':'Dev','username':'dev'}
     raise web.HTTPUnauthorized(text=json.dumps({'error':'Telegram authorization required'}),content_type='application/json')
 
-def core_balance(db,uid): return max(0,sum(int(x.amount or 0) for x in db.query(PlusPoint).filter_by(receiver_id=uid).all()))
+def core_chat_id(db):
+    # Е-баллы кликера должны жить в том же chat_id, что и система Е-баллов бота.
+    # При наличии отдельной привязки используем её, иначе основной welcome-chat.
+    raw=db.query(ClickerSetting).filter_by(key='plus_points_chat_id').first()
+    if raw and str(raw.value).strip().lstrip('-').isdigit(): return int(raw.value)
+    raw=db.query(ClickerSetting).filter_by(key='welcome_chat_id').first()
+    if raw and str(raw.value).strip().lstrip('-').isdigit(): return int(raw.value)
+    return int(os.getenv('REQUIRED_CHAT_ID','0') or 0)
+
+def core_balance(db,uid):
+    cid=core_chat_id(db)
+    q=db.query(PlusPoint).filter(PlusPoint.receiver_id==uid)
+    if cid: q=q.filter(PlusPoint.chat_id==cid)
+    return max(0,sum(int(x.amount or 0) for x in q.all()))
+
 def core_delta(db,uid,amount,giver=None,reason='clicker'):
     if not amount:return
-    db.add(PlusPoint(chat_id=0,giver_id=int(giver or uid),receiver_id=uid,amount=int(amount),reason=reason))
+    db.add(PlusPoint(chat_id=core_chat_id(db),giver_id=int(giver or uid),receiver_id=uid,amount=int(amount),reason=reason))
 
 def profile(db,uid):
     return db.query(Participant).filter_by(user_id=uid).first()
@@ -328,7 +358,7 @@ async def gifts(req):
         friend_ids=[x.friend_id for x in db.query(ClickerFriend).filter_by(user_id=uid,status='accepted').all()]
         fav=[x.gift_key for x in db.query(ClickerGiftFavorite).filter_by(user_id=uid).all()]
         friend_gifts=[x.gift_key for x in db.query(ClickerGiftPurchase).filter(ClickerGiftPurchase.user_id==uid,ClickerGiftPurchase.recipient_id.in_(friend_ids)).distinct().all()] if friend_ids else []
-        return j({'balance':db.query(ClickerAccount).filter_by(user_id=uid).first().e_cash,'gifts':[{'key':x.key,'name':x.name,'price':x.price,'icon':x.icon} for x in rows],'friends':friend_ids,'favorites':fav,'friend_gifts':friend_gifts})
+        return j({'balance':db.query(ClickerAccount).filter_by(user_id=uid).first().e_cash,'e_balance':core_balance(db,uid),'gifts':[{'key':x.key,'name':x.name,'price':x.price,'icon':x.icon,'currency':x.currency or 'E-Cash'} for x in rows],'friends':friend_ids,'favorites':fav,'friend_gifts':friend_gifts})
     finally:db.close()
 async def gift_favorite(req):
     uid,_=auth(req);d=await req.json();key=str(d.get('key','')).strip();db=SessionLocal()
@@ -348,8 +378,16 @@ async def gift_buy(req):
         if not ruser:return j({'error':'Укажите реального получателя'},400)
         if recipient==uid:return j({'error':'Нельзя подарить самому себе'},400)
         a=account(db,uid,u)
-        if a.e_cash<g.price:return j({'error':'Недостаточно E-Cash'},409)
-        a.e_cash-=g.price;db.add(ClickerGiftPurchase(user_id=uid,recipient_id=recipient,gift_key=g.key,price=g.price));db.commit();return j({'ok':True,'balance':a.e_cash})
+        currency=g.currency or 'E-Cash'
+        if currency=='E':
+            balance=core_balance(db,uid)
+            if balance<g.price:return j({'error':'Недостаточно E-баллов'},409)
+            core_delta(db,uid,-g.price,giver=uid,reason='gift_purchase')
+        else:
+            if a.e_cash<g.price:return j({'error':'Недостаточно E-Cash'},409)
+            a.e_cash-=g.price
+        db.add(ClickerGiftPurchase(user_id=uid,recipient_id=recipient,gift_key=g.key,price=g.price));db.commit()
+        return j({'ok':True,'balance':a.e_cash,'e_balance':core_balance(db,uid),'currency':currency,'state':payload(db,uid,u)})
     finally:db.close()
 async def gift_history(req):
     uid,_=auth(req);db=SessionLocal()
@@ -666,7 +704,7 @@ async def admin_catalog(req):
     uid,_=admin_guard(req);db=SessionLocal()
     try:
         if not is_admin(db,uid):return j({'error':'Forbidden'},403)
-        gifts=[{'id':x.id,'key':x.key,'name':x.name,'price':x.price,'icon':x.icon,'active':x.active} for x in db.query(ClickerGiftCatalog).all()];ups=[{'id':x.id,'kind':x.kind,'title':x.title,'base_price':x.base_price,'value':x.value,'description':x.description,'active':x.active} for x in db.query(ClickerUpgradeCatalog).all()];vip=[{'id':x.id,'level':x.level,'title':x.title,'price':x.price,'days':x.days,'multiplier':x.multiplier,'description':x.description,'active':x.active} for x in db.query(ClickerVIPCatalog).all()];tasks=[{'id':x.id,'title':x.title,'description':x.description,'kind':x.kind,'target':x.target,'reward_e':x.reward_e,'reward_cash':x.reward_cash,'period':x.period,'active':x.active} for x in db.query(ClickerTask).all()];ecash=[{'id':x.id,'key':x.key,'title':x.title,'amount':x.amount,'stars_price':x.stars_price,'active':x.active} for x in db.query(ClickerEcashPackage).all()];return j({'gifts':gifts,'upgrades':ups,'vip':vip,'tasks':tasks,'ecash_packages':ecash})
+        gifts=[{'id':x.id,'key':x.key,'name':x.name,'price':x.price,'icon':x.icon,'currency':x.currency or 'E-Cash','active':x.active} for x in db.query(ClickerGiftCatalog).all()];ups=[{'id':x.id,'kind':x.kind,'title':x.title,'base_price':x.base_price,'value':x.value,'description':x.description,'active':x.active} for x in db.query(ClickerUpgradeCatalog).all()];vip=[{'id':x.id,'level':x.level,'title':x.title,'price':x.price,'days':x.days,'multiplier':x.multiplier,'description':x.description,'active':x.active} for x in db.query(ClickerVIPCatalog).all()];tasks=[{'id':x.id,'title':x.title,'description':x.description,'kind':x.kind,'target':x.target,'reward_e':x.reward_e,'reward_cash':x.reward_cash,'period':x.period,'active':x.active} for x in db.query(ClickerTask).all()];ecash=[{'id':x.id,'key':x.key,'title':x.title,'amount':x.amount,'stars_price':x.stars_price,'active':x.active} for x in db.query(ClickerEcashPackage).all()];return j({'gifts':gifts,'upgrades':ups,'vip':vip,'tasks':tasks,'ecash_packages':ecash})
     finally:db.close()
 async def admin_ecash_package_save(req):
     """Настройка пакетов E-Cash из админки - те же поля, что видит игрок при
