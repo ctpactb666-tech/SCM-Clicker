@@ -39,7 +39,6 @@ from keyboards import Keyboards
 from background import send_message_with_background, send_callback_with_background
 from config import config, get_min_tickets, get_min_ruby
 from models import Participant, ParticipantRole
-from clicker_api import ClickerChatMessage
 
 from utils import (
     validate_input, sanitize_text, validate_participant_data,
@@ -193,6 +192,27 @@ async def send_broadcast_message(bot, chat_id: int, text: str, photo: str = None
         logger.warning(f"Не удалось отправить рассылку {chat_id}: {e}")
         return False
 
+async def create_clicker_notification(user_id: int, title: str, text: str, button_text: str = None, button_url: str = None, tag: str = None):
+    """Личное уведомление внутри самого Clicker (не Telegram) - показывается
+    в 🔔 у конкретного участника. Общий helper: используется и для анонса
+    открытия сбора (кнопка "Участвовать"), и для сообщения о завершении
+    сбора (кнопка "Войти в игру" + копируемый тег)."""
+    try:
+        from clicker_api import SessionLocal, ClickerNotification
+        with SessionLocal() as db:
+            db.add(ClickerNotification(
+                recipient_id=int(user_id),
+                title=title[:255],
+                text=text[:2000],
+                tag=(tag or '').strip()[:50] or None,
+                button_text=(button_text or '')[:80] or None,
+                button_url=(button_url or '')[:500] or None,
+                status='created'
+            ))
+            db.commit()
+    except Exception as e:
+        logger.warning(f"Не удалось создать уведомление Clicker для {user_id}: {e}")
+
 async def notify_pending_users_collection_started(bot, text: str, deep_link: str = None) -> int:
     """Рассылает в личку всем, кто сейчас в «⏳ Ожидают выбора роли», что открылся
     сбор - чтобы узнавали не только из поста в группе (который легко пропустить),
@@ -212,33 +232,30 @@ async def notify_pending_users_collection_started(bot, text: str, deep_link: str
     if deep_link:
         kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="🎟 Участвовать", url=deep_link)]])
 
-    await publish_collection_to_clicker_chat(text)
+    # Раньше анонс сбора дублировался в общий чат Clicker (publish_collection_to_clicker_chat).
+    # По просьбе - взаимодействие сбора с общим чатом Clicker убрано: общий чат
+    # там всё равно не умеет показывать кнопки, и это создавало сообщение без
+    # возможности участвовать. Анонс уходит личными сообщениями Telegram (см.
+    # ниже) и, дополнительно, личным уведомлением 🔔 внутри самого Clicker
+    # (с той же кнопкой "Участвовать") - на случай, если человек сейчас в
+    # приложении, а не в чате с ботом.
+    clean_text = str(text or '').replace('**', '').replace('*', '')
 
     sent = 0
     for uid in pending_ids:
         ok = await send_freeform_text_safe(bot, resolve_chat_id(uid), text, reply_markup=kb)
         if ok:
             sent += 1
+        if deep_link:
+            await create_clicker_notification(
+                uid,
+                title='🎉 Начался сбор SCM Party!',
+                text=clean_text,
+                button_text='🎟 Участвовать',
+                button_url=deep_link
+            )
         await asyncio.sleep(0.05)
     return sent
-
-
-async def publish_collection_to_clicker_chat(text: str):
-    """Публикует анонс сбора в общий Clicker чат."""
-    try:
-        from clicker_api import SessionLocal
-        msg_text = str(text or '').replace('**','').replace('*','')
-        with SessionLocal() as db:
-            db.add(ClickerChatMessage(
-                user_id=0,
-                text=msg_text[:2000],
-                source='collection',
-                author_name='SCM Party Bot',
-                author_username='SCM Party'
-            ))
-            db.commit()
-    except Exception as e:
-        logging.warning(f"Clicker collection announce failed: {e}")
 
 async def safe_edit_text(message, text, **kwargs):
     """Безопасная замена message.edit_text(). Если новый текст и клавиатура совпадают
@@ -1082,20 +1099,6 @@ def get_plus_points_topic_id() -> Optional[int]:
             return int(val)
         except ValueError:
             pass
-    return None
-
-def get_clicker_chat_id() -> Optional[int]:
-    with Database() as db:
-        val = db.get_setting('clicker_chat_id', '')
-    if val and str(val).strip().lstrip('-').isdigit():
-        return int(val)
-    return None
-
-def get_clicker_chat_topic_id() -> Optional[int]:
-    with Database() as db:
-        val = db.get_setting('clicker_chat_topic_id', '')
-    if val and str(val).strip().isdigit():
-        return int(val)
     return None
 
 
@@ -2101,55 +2104,6 @@ async def handle_admin_delete_command(message: Message):
         pass
 
 # ===== АДМИН: РЕГИСТРАЦИЯ НИКА/ТЕГА В ГРУППЕ =====
-
-@group_router.message(F.chat.type.in_({"group", "supergroup"}), F.text)
-async def handle_clicker_shared_chat_message(message: Message):
-    """Зеркалит текст/emoji из привязанного Telegram-топика в Clicker Chat.
-    Медиа, стикеры, голосовые и сообщения от ботов игнорируются."""
-    target_chat = get_clicker_chat_id()
-    target_topic = get_clicker_chat_topic_id()
-    if not target_chat or not target_topic:
-        return
-    if message.chat.id != target_chat or message.message_thread_id != target_topic:
-        return
-    if not message.from_user or message.from_user.is_bot or not message.text:
-        return
-    # В Clicker не зеркалим весь поток топика.
-    # Показываем только сообщения, которыми пользователь реально ответил
-    # на другое сообщение в Telegram-группе. Это оставляет общий чат
-    # кликера чистым и снижает лишнюю нагрузку на API/БД.
-    if not message.reply_to_message or not message.reply_to_message.from_user:
-        return
-    textv = message.text.strip()
-    if not textv:
-        return
-    try:
-        from models import SessionLocal as CoreSessionLocal
-        db = CoreSessionLocal()
-        try:
-            exists = db.query(ClickerChatMessage).filter(
-                ClickerChatMessage.source == 'telegram',
-                ClickerChatMessage.telegram_message_id == int(message.message_id)
-            ).first()
-            if exists:
-                return
-            reply_from = message.reply_to_message.from_user
-            reply_label = reply_from.full_name[:120] if reply_from else ''
-            display_text = (f"↩️ {reply_label}: {textv}" if reply_label else textv)[:1000]
-            db.add(ClickerChatMessage(
-                user_id=int(message.from_user.id),
-                text=display_text,
-                source='telegram',
-                telegram_message_id=int(message.message_id),
-                author_name=message.from_user.full_name[:255],
-                author_username=(message.from_user.username or '')[:255],
-                telegram_chat_id=int(message.chat.id)
-            ))
-            db.commit()
-        finally:
-            db.close()
-    except Exception as e:
-        logger.error(f"Ошибка зеркалирования Telegram -> Clicker: {e}")
 
 @group_router.message(F.chat.type.in_({"group", "supergroup"}))
 async def handle_nickname_topic_message(message: Message):
@@ -8518,9 +8472,6 @@ def build_group_binding_text() -> str:
     plus_chat_id = get_plus_points_chat_id()
     plus_topic_id = get_plus_points_topic_id()
     plus_display = f"{plus_chat_id}/{plus_topic_id}" if plus_chat_id else "не ограничена (вся группа)"
-    clicker_chat_id = get_clicker_chat_id()
-    clicker_topic_id = get_clicker_chat_topic_id()
-    clicker_display = f"{clicker_chat_id}/{clicker_topic_id}" if clicker_chat_id else "не привязан"
 
     return (
         "👥 *НАСТРОЙКА ПРИВЯЗКИ К ГРУППЕ*\n"
@@ -8542,8 +8493,8 @@ def build_group_binding_text() -> str:
         "(куда публикуется сам розыгрыш с кнопкой «Купить»)\n\n"
         f"⭐️ *Топик для Е-баллов:* `{plus_display}`\n"
         "(система «Е»/«E» работает только здесь, если привязана - иначе во всей группе)\n\n"
-        f"💬 *Общий чат SCM Clicker:* `{clicker_display}`\n"
-        "(в Clicker попадают только текст и emoji; фото, видео, документы, голосовые и стикеры не попадают)\n\n"
+        "💬 *Чат SCM Clicker:* больше не привязывается к Telegram-топику - "
+        "личные сообщения и общий чат работают внутри самого Clicker.\n\n"
         "💡 *Как получить ID группы и темы (надёжнее всего):*\n"
         "1. Откройте нужную тему в группе\n"
         "2. Зажмите любое сообщение → «Копировать ссылку»\n"
@@ -8590,12 +8541,6 @@ async def handle_admin_bind_broadcast_room_btn(message: Message, state: FSMConte
     if not is_super_admin(message.from_user.id):
         return
     await _admin_open_via_message(message, admin_bind_broadcast_room, state)
-
-@router.message(F.text == "💬 Привязка общего чата Clicker")
-async def handle_admin_bind_clicker_chat_btn(message: Message, state: FSMContext):
-    if not is_super_admin(message.from_user.id):
-        return
-    await _admin_open_via_message(message, admin_bind_clicker_chat, state)
 
 @router.message(F.text == "🎁 Привязка топика (розыгрыш)")
 async def handle_admin_bind_giveaway_room_btn(message: Message, state: FSMContext):
@@ -16372,13 +16317,6 @@ async def process_required_chat_edit(message: Message, state: FSMContext):
 
     raw = message.text.strip()
 
-    # Для новой привязки Clicker принимаем как короткий формат 1234567890/45,
-    # так и полную ссылку t.me/c/1234567890/45.
-    if kind == 'clicker_chat':
-        m = re.search(r'(?:https?://)?t\.me/c/(\d+)/(\d+)', raw, re.IGNORECASE)
-        if m:
-            raw = f"{m.group(1)}/{m.group(2)}"
-
     if raw == "0":
         with Database() as db:
             db.set_setting('required_chat_id', '')
@@ -16498,13 +16436,6 @@ ROOM_BINDING_KINDS = {
         # с остальными привязками, так что берём общий дефолт admin_set_group,
         # как у nickname/welcome/broadcast.
     },
-    'clicker_chat': {
-        'title': 'ПРИВЯЗКА ОБЩЕГО ЧАТА SCM CLICKER',
-        'usage': 'Сообщения из этого Telegram-топика будут отображаться в чате SCM Clicker. Передаются только текст и emoji; фото, видео, документы, голосовые и стикеры игнорируются.',
-        'chat_key': 'clicker_chat_id',
-        'topic_key': 'clicker_chat_topic_id',
-        'confirm_usage': 'Общий чат Clicker привязан. Текстовые сообщения из этого топика будут отображаться в чате кликера.',
-    },
     'plus_points': {
         'title': 'ПРИВЯЗКА ТОПИКА (Е-БАЛЛЫ)',
         'usage': "После привязки система \"Е\"/\"E\" (ответ буквой начисляет +1) будет работать ТОЛЬКО в этой теме - в остальных темах группы ответ буквой \"Е\"/\"E\" больше ничего не сделает. Если не привязано - работает во всей группе, в любой теме.",
@@ -16571,13 +16502,6 @@ async def admin_bind_giveaway_room(callback: CallbackQuery, state: FSMContext):
         return
     await start_room_binding(callback, state, 'giveaway')
 
-@router.callback_query(F.data == "admin_bind_clicker_chat")
-async def admin_bind_clicker_chat(callback: CallbackQuery, state: FSMContext):
-    if not is_super_admin(callback.from_user.id):
-        await callback.answer("⛔ Доступ запрещен", show_alert=True)
-        return
-    await start_room_binding(callback, state, 'clicker_chat')
-
 @router.callback_query(F.data == "admin_bind_plus_points_room")
 async def admin_bind_plus_points_room(callback: CallbackQuery, state: FSMContext):
     if not is_super_admin(callback.from_user.id):
@@ -16596,13 +16520,6 @@ async def process_room_binding(message: Message, state: FSMContext):
     cfg = ROOM_BINDING_KINDS[kind]
 
     raw = message.text.strip()
-
-    # Для новой привязки Clicker принимаем как короткий формат 1234567890/45,
-    # так и полную ссылку t.me/c/1234567890/45.
-    if kind == 'clicker_chat':
-        m = re.search(r'(?:https?://)?t\.me/c/(\d+)/(\d+)', raw, re.IGNORECASE)
-        if m:
-            raw = f"{m.group(1)}/{m.group(2)}"
 
     if raw == "0":
         with Database() as db:
@@ -17017,6 +16934,26 @@ async def render_invite_send_confirm(callback: CallbackQuery, data: dict):
     ])
     await send_callback_with_background(callback, text, reply_markup=kb, parse_mode="Markdown")
 
+async def create_clicker_game_notification(user_id: int, collector: dict):
+    """Личное уведомление в самом Clicker (не Telegram) о том, кто собирает
+    (собиратель/главный по сбору), с копируемым игровым тегом и кнопкой
+    "Войти в игру" - дублирует send_collector_invite_to_participant, но
+    внутри самого мини-приложения (см. bell/уведомления в index.html)."""
+    collector_name = sanitize_text(collector.get('name') or '?')
+    tag_raw = (collector.get('tag') or '').strip()
+    text_parts = [f"Собиратель: {collector_name}"]
+    if collector.get('nick'):
+        text_parts.append(f"Ник: {sanitize_text(collector['nick'])}")
+    text_parts.append("Добавьте его в друзья в игре и заходите!")
+    await create_clicker_notification(
+        user_id,
+        title='🎮 Сбор завершён - входим в игру!',
+        text=' • '.join(text_parts),
+        tag=tag_raw,
+        button_text=config.GAME_BUTTON_TEXT,
+        button_url=config.GAME_LINK
+    )
+
 async def send_collector_invite_to_participant(bot, user_id: int, collector: dict) -> bool:
     """Шлёт участнику данные собирателя (главного по сбору), чтобы добавиться друг
     к другу в друзья в игре, плюс кнопку для входа в игру."""
@@ -17097,6 +17034,10 @@ async def invsel_send(callback: CallbackQuery, state: FSMContext):
                 db.update_participant(uid, {'invite_sent': True})
         else:
             failed_names.append(recipient_names.get(uid, str(uid)))
+        # Дублируем тем же приглашением в личные уведомления самого Clicker -
+        # если участник туда не заходил, ok выше (Telegram) уже сработал, это
+        # дополнительный канал, поэтому пробуем всегда, независимо от ok.
+        await create_clicker_game_notification(uid, collector)
 
     await state.clear()
 

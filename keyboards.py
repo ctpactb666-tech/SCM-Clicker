@@ -349,7 +349,6 @@ class Keyboards:
                 [KeyboardButton(text="📌 Привязка чата рассылок")],
                 [KeyboardButton(text="🎁 Привязка топика (розыгрыш)")],
                 [KeyboardButton(text="⭐️ Привязка топика (Е-баллы)")],
-                [KeyboardButton(text="💬 Привязка общего чата Clicker")],
                 [KeyboardButton(text="🔄 Проверить настройки")],
                 [KeyboardButton(text="🔙 Назад")],
             ],

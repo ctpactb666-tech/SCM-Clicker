@@ -66,6 +66,9 @@ class ClickerSetting(Base):
 class ClickerNotification(Base):
     __tablename__='clicker_notifications'
     id=Column(Integer, primary_key=True); recipient_id=Column(Integer, nullable=True, index=True); title=Column(String(255), nullable=False); text=Column(Text, nullable=False); status=Column(String(30), default='created'); delivered=Column(Integer, default=0); created_at=Column(DateTime, default=datetime.utcnow)
+    tag=Column(String(50), nullable=True)  # копируемый игровой тег (например, сборщика), если применимо
+    button_text=Column(String(80), nullable=True)
+    button_url=Column(String(500), nullable=True)
 class ClickerChatMessage(Base):
     __tablename__='clicker_chat_messages'
     id=Column(Integer, primary_key=True); user_id=Column(Integer, nullable=False, index=True); text=Column(Text, nullable=False); created_at=Column(DateTime, default=datetime.utcnow)
@@ -182,7 +185,7 @@ def ensure_columns():
       'clicker_gift_purchases': {'recipient_id':'INTEGER','status':'TEXT','currency':'TEXT'},
       'clicker_gift_favorites': {},
       'clicker_gift_catalog': {'currency':'TEXT'},
-      'clicker_notifications': {'recipient_id':'INTEGER'},
+      'clicker_notifications': {'recipient_id':'INTEGER','tag':'TEXT','button_text':'TEXT','button_url':'TEXT'},
     }
     with engine.begin() as conn:
         for table, cols in wanted.items():
@@ -193,7 +196,7 @@ def ensure_columns():
 ensure_columns()
 
 GIFTS=[
- ('bronze_coin','Бронзовая монета',100,'🪙','E'),('silver_coin','Серебряная монета',500,'⚪','E'),('gold_coin','Золотая монета',1000,'🟡','E'),('e_bag','Мешок Е-баллов',2000,'💰','E'),('e_chest','Сундук с E',5000,'🧰','E'),
+ ('bronze_coin','Бронзовая монета',100,'🪙','E'),('silver_coin','Серебряная монета',500,'🥈','E'),('gold_coin','Золотая монета',1000,'🟡','E'),('e_bag','Мешок Е-баллов',2000,'💰','E'),('e_chest','Сундук с E',5000,'🧰','E'),
  ('star','Звезда',750,'⭐','E'),('cup','Кубок',1500,'🏆','E'),('top_like','Топовый лайк',500,'👍','E'),('fire','Огонь',750,'🔥','E'),('diamond','Алмаз',2000,'💎','E'),
  ('rose_bouquet','Букет роз',1000,'💐','E'),('panda','Панда',1200,'🐼','E'),('heart','Сердце',800,'❤️','E'),('rocket','Ракета',1500,'🚀','E'),('fireworks','Фейерверк',2000,'🎆','E'),
  ('royal_crown','Королевская корона',100,'👑','E-Cash'),('party_king','Король вечеринки',250,'🦁','E-Cash'),('galactic_ship','Галактический корабль',500,'🛸','E-Cash'),('golden_dragon','Золотой дракон',750,'🐉','E-Cash'),('scm_universe','Вселенная SCM',1000,'🌌','E-Cash'),
@@ -677,7 +680,7 @@ async def notifications(req):
     uid,_=auth(req);db=SessionLocal()
     try:
         rows=db.query(ClickerNotification).filter((ClickerNotification.recipient_id.is_(None))|(ClickerNotification.recipient_id==uid)).order_by(ClickerNotification.id.desc()).limit(50).all()
-        return j({'notifications':[{'id':x.id,'recipient_id':x.recipient_id,'title':x.title,'text':x.text,'status':x.status,'created_at':x.created_at.isoformat()} for x in rows]})
+        return j({'notifications':[{'id':x.id,'recipient_id':x.recipient_id,'title':x.title,'text':x.text,'tag':x.tag,'button_text':x.button_text,'button_url':x.button_url,'status':x.status,'created_at':x.created_at.isoformat()} for x in rows]})
     finally:db.close()
 
 async def cleanup_old_chat_messages(max_age_hours: int = 24):
