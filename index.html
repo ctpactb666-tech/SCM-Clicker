@@ -36,6 +36,64 @@
 100%{box-shadow:0 0 0 52px rgba(117,80,255,0),0 0 90px 55px rgba(255,208,70,0);opacity:0}}
 .tap-floating{z-index:5;font-size:clamp(20px,4vw,26px);text-shadow:0 0 12px rgba(255,210,75,.8);animation:float .8s cubic-bezier(.2,.7,.2,1) forwards}
 @keyframes float{0%{transform:translateY(0) scale(.85);opacity:0}20%{opacity:1}100%{transform:translateY(-95px) scale(1.12);opacity:0}}
+
+/* Telegram Mini App mobile safe-area/header fix */
+.top{
+  padding-top:max(0px, var(--tg-content-safe-area-inset-top, var(--tg-safe-area-inset-top, 0px)));
+}
+@media (max-width:760px){
+  .top{
+    min-height:58px;
+    height:auto;
+    padding-left:10px;
+    padding-right:10px;
+    padding-top:max(58px, var(--tg-content-safe-area-inset-top, var(--tg-safe-area-inset-top, 0px)));
+    padding-bottom:8px;
+    align-items:flex-start;
+  }
+  .top .brand{margin-top:2px}
+  .top .spacer{min-width:4px}
+  .topbtn{
+    min-height:42px;
+    flex:0 0 auto;
+    padding:8px 9px;
+    border-radius:11px;
+  }
+  .top .avatar{flex:0 0 38px;margin-top:2px}
+  .main{padding-top:12px}
+  .coin-art-wrap{
+    border-radius:50%;
+    overflow:hidden;
+    clip-path:circle(50% at 50% 50%);
+    -webkit-clip-path:circle(50% at 50% 50%);
+    outline:0 !important;
+    -webkit-tap-highlight-color:transparent;
+    -webkit-touch-callout:none;
+    user-select:none;
+  }
+  .coin-art-wrap:focus,
+  .coin-art-wrap:focus-visible,
+  .coin-art-wrap:active{
+    outline:0 !important;
+    -webkit-tap-highlight-color:transparent;
+    box-shadow:none;
+  }
+  .coin-art-wrap .coin-svg{
+    pointer-events:none;
+    -webkit-user-drag:none;
+    user-select:none;
+  }
+}
+
+
+.coin-art-wrap{
+  border:0;
+  padding:0;
+  background:transparent;
+  -webkit-appearance:none;
+  appearance:none;
+}
+
 </style>
 </head>
 <body>
@@ -49,7 +107,7 @@
 <div class="card game-card"><div class="playerbar"><div class="pava" id="pava">И</div><div><div class="name-line" id="uname">Иван</div><span class="tag" id="utag">SCM#0000</span></div><div class="balance">🪙 <span id="topE">0</span> E</div></div><div class="energy"><div class="energy-head"><b>⚡ <span id="energy">0</span> / <span id="maxEnergy">1000</span></b><span class="spacer"></span><span class="muted small" id="energyTimer">ГОТОВО</span></div><div class="energybar"><i id="energyFill"></i></div></div><div class="coin-stage" id="coinStage"><div class="coin-gains" aria-hidden="true">
 <span class="g1">+1 E</span><span class="g2">+1 E</span><span class="g3">+1 E</span>
 <span class="g4">+1 E</span><span class="g5">+1 E</span><span class="g6">+1 E</span>
-</div><div class="coin-burst" id="coinBurst"></div><div class="coin-art-wrap" id="coin" role="button" tabindex="0" aria-label="Нажать и получить E-баллы" onclick="tap()"><svg class="coin-svg" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+</div><div class="coin-burst" id="coinBurst"></div><button class="coin-art-wrap" id="coin" type="button" aria-label="Нажать и получить E-баллы" onclick="tap()"><svg class="coin-svg" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
 <defs>
  <radialGradient id="g" cx="35%" cy="27%"><stop offset="0" stop-color="#fff09b"/><stop offset=".35" stop-color="#ffd34d"/><stop offset=".72" stop-color="#e9a817"/><stop offset="1" stop-color="#a96808"/></radialGradient>
  <linearGradient id="rim" x2="1" y2="1"><stop stop-color="#ffe06a"/><stop offset=".45" stop-color="#f3b82c"/><stop offset="1" stop-color="#b87508"/></linearGradient>
@@ -67,7 +125,7 @@
 <text x="256" y="316" text-anchor="middle" font-family="Arial, sans-serif" font-size="205" font-weight="900" fill="#fff9df" stroke="#e0a216" stroke-width="7" paint-order="stroke">E</text>
 <path d="M172 128c25-21 52-31 84-31s59 10 84 31" fill="none" stroke="#fff2a3" stroke-width="5" opacity=".7"/>
 <path d="M172 384c25 21 52 31 84 31s59-10 84-31" fill="none" stroke="#9b5e0a" stroke-width="5" opacity=".5"/>
-</svg></div><div class="side-actions"><button class="round-action" onclick="claimBonus()"><b>🎁</b>Бонус</button><button class="round-action" onclick="openUser('tasks')"><b>✔</b>Задания</button></div></div><div class="taptext">ТАПАЙ!</div><div class="tapgain">+<span id="tapPower">1</span> E за тап</div><div class="card auto-card"><div class="row"><div class="upicon">🤖</div><div class="grow"><b>Автодобыча</b><div class="muted small">+<span id="auto">0</span> E в секунду</div></div><span class="ok" id="autoStatus">РАБОТАЕТ</span></div><div class="progress"><i id="autoFill"></i></div><div class="row" style="padding-bottom:0"><span class="muted small">Следующее начисление</span><span class="grow"></span><b id="autoTimer">00:01</b></div></div></div>
+</svg></button><div class="side-actions"><button class="round-action" onclick="claimBonus()"><b>🎁</b>Бонус</button><button class="round-action" onclick="openUser('tasks')"><b>✔</b>Задания</button></div></div><div class="taptext">ТАПАЙ!</div><div class="tapgain">+<span id="tapPower">1</span> E за тап</div><div class="card auto-card"><div class="row"><div class="upicon">🤖</div><div class="grow"><b>Автодобыча</b><div class="muted small">+<span id="auto">0</span> E в секунду</div></div><span class="ok" id="autoStatus">РАБОТАЕТ</span></div><div class="progress"><i id="autoFill"></i></div><div class="row" style="padding-bottom:0"><span class="muted small">Следующее начисление</span><span class="grow"></span><b id="autoTimer">00:01</b></div></div></div>
 <div class="rightcol"><div class="card"><div class="head"><div><h2>Бонус</h2><p>Ежедневная награда</p></div><div class="spacer"></div><button class="btn gold" onclick="claimBonus()">ЗАБРАТЬ</button></div><div class="grid four"><div class="metric statbox"><div class="lab">Серия</div><div class="val" id="streak">0</div></div><div class="metric statbox"><div class="lab">Награда</div><div class="val">+E</div></div><div class="metric statbox"><div class="lab">XP</div><div class="val" id="gameXP">0</div></div><div class="metric statbox"><div class="lab">LVL</div><div class="val" id="gameLevel">1</div></div></div></div><div class="card"><div class="head"><div><h2>Задания</h2><p>Действия и достижения</p></div><div class="spacer"></div><button class="btn primary" onclick="openUser('tasks')">Открыть</button></div><div id="quickTasks"></div></div><div class="card"><h3>SCM Chat</h3><div class="chat" style="height:260px"><div class="messages" id="quickMessages"></div><div class="compose"><input id="quickChat" placeholder="Сообщение..."><button class="btn primary" onclick="sendQuickChat()">➤</button></div></div></div></div>
 </div></div></section>
 <!-- USER SCREENS -->

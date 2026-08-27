@@ -41,11 +41,6 @@ class Config:
 
     # Telegram Mini App SCM Clicker. URL должен быть HTTPS (например GitHub Pages).
     MINIAPP_URL = os.getenv('MINIAPP_URL', '').strip()
-    # Bothost may leave the template placeholder in the environment.
-    # Use the deployed SCM Clicker URL instead of sending an invalid
-    # Web App URL to Telegram.
-    if MINIAPP_URL in ('https://YOUR_BOTHOST_PUBLIC_DOMAIN/', 'https://YOUR_BOTHOST_PUBLIC_DOMAIN'):
-        MINIAPP_URL = 'https://bot-1787818964-2094-ivan-amen.bothost.tech/'
     MINIAPP_BUTTON_TEXT = os.getenv('MINIAPP_BUTTON_TEXT', '🪙 SCM Clicker')
     WEB_HOST = os.getenv('WEB_HOST', '0.0.0.0')
     WEB_PORT = int(os.getenv('PORT', os.getenv('WEB_PORT', '8080')))

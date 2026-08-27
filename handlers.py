@@ -951,12 +951,21 @@ def get_required_chat_id():
     return config.REQUIRED_CHAT_ID_INT or config.REQUIRED_CHAT_ID or None
 
 def get_required_chat_link() -> str:
+    """Ссылка обязательной группы.
+    Если админ явно привязал группу только по ID, ссылка может быть пустой:
+    в этом случае НЕ подставляем старую ссылку из .env."""
     with Database() as db:
-        return db.get_setting('required_chat_link', '') or config.REQUIRED_CHAT_LINK
+        link = db.get_setting('required_chat_link', '')
+        link_disabled = db.get_setting('required_chat_link_disabled', '')
+    if link_disabled == '1':
+        return ''
+    return link or config.REQUIRED_CHAT_LINK
 
 def get_required_chat_name() -> str:
+    """Название обязательной группы с учётом ручной привязки."""
     with Database() as db:
-        return db.get_setting('required_chat_name', '') or config.REQUIRED_CHAT_NAME
+        name = db.get_setting('required_chat_name', '')
+    return name or config.REQUIRED_CHAT_NAME
 
 def get_welcome_chat_id() -> Optional[int]:
     """chat_id комнаты, куда бот отправляет приветствие. Если привязана отдельная
@@ -16232,15 +16241,20 @@ async def admin_edit_required_chat(callback: CallbackQuery, state: FSMContext):
         callback,
         "✏️ *ИЗМЕНИТЬ ГРУППУ ПОДПИСКИ*\n"
         "━━━━━━━━━━━━━━━━━━━━━━\n\n"
-        "Пришлите тремя строками (ID, ссылка, название), например:\n\n"
+        "Пришлите от одной до трёх строк:\n"
+        "1) ID группы — обязательно\n"
+        "2) ссылка — необязательно\n"
+        "3) название — необязательно\n\n"
+        "Например, достаточно просто:\n"
+        "`-1001234567890`\n\n"
+        "Или можно указать всё:\n"
         "`-1001234567890`\n"
         "`https://t.me/+AbCdEfGhIjKlMnOp`\n"
         "`SCM Party Group`\n\n"
-        "🆔 ID группы - число с минусом (через `@getmyid_bot`)\n"
-        "🔗 Ссылка - для приватной группы обязательно инвайт-ссылка "
-        "(`t.me/+...` или `t.me/joinchat/...`), обычная `t.me/username` "
-        "для приватных групп не работает\n"
-        "📌 Название - просто для отображения в сообщениях\n\n"
+        "🆔 ID группы — число с минусом (через `@getmyid_bot`)\n"
+        "🔗 Ссылка — нужна для кнопки «Подписаться». Для приватной группы "
+        "используйте инвайт-ссылку (`t.me/+...` или `t.me/joinchat/...`).\n"
+        "📌 Название — необязательно; если бот видит группу, название попробуем определить автоматически.\n\n"
         "Введите `0`, чтобы сбросить на значения из `.env`.",
         reply_markup=InlineKeyboardMarkup(
             inline_keyboard=[[InlineKeyboardButton(text="❌ Отмена", callback_data="admin_set_group")]]
@@ -16262,6 +16276,7 @@ async def process_required_chat_edit(message: Message, state: FSMContext):
         with Database() as db:
             db.set_setting('required_chat_id', '')
             db.set_setting('required_chat_link', '')
+            db.set_setting('required_chat_link_disabled', '')
             db.set_setting('required_chat_name', '')
         await state.clear()
         await message.answer("♻️ Сброшено - снова используются значения из `.env`", parse_mode="Markdown")
@@ -16269,36 +16284,76 @@ async def process_required_chat_edit(message: Message, state: FSMContext):
         return
 
     lines = [l.strip() for l in raw.split('\n') if l.strip()]
-    if len(lines) < 2:
+    if not lines:
         await message.answer(
-            "❌ Нужно минимум 2 строки: ID и ссылка (название - опционально, третьей строкой)",
+            "❌ Укажите ID группы, например `-1001234567890`",
             parse_mode="Markdown"
         )
         return
 
-    chat_id_raw, link_raw = lines[0], lines[1]
+    if len(lines) > 3:
+        await message.answer(
+            "❌ Можно указать максимум 3 строки: ID, ссылка, название",
+            parse_mode="Markdown"
+        )
+        return
+
+    chat_id_raw = lines[0]
+    link_raw = lines[1] if len(lines) > 1 else ''
     name_raw = lines[2] if len(lines) > 2 else ''
 
     if not chat_id_raw.lstrip('-').isdigit():
-        await message.answer("❌ Первая строка (ID) должна быть числом, например `-1001234567890`", parse_mode="Markdown")
+        await message.answer(
+            "❌ Первая строка (ID) должна быть числом, например `-1001234567890`",
+            parse_mode="Markdown"
+        )
         return
 
-    if not link_raw.startswith('http'):
-        await message.answer("❌ Вторая строка (ссылка) должна начинаться с http(s)://", parse_mode="Markdown")
+    if link_raw and not link_raw.startswith(('http://', 'https://')):
+        await message.answer(
+            "❌ Вторая строка (ссылка) должна начинаться с http:// или https://",
+            parse_mode="Markdown"
+        )
         return
+
+    # Если ссылку не передали, попробуем получить название и публичную ссылку
+    # напрямую из Telegram. Для приватной группы ссылка останется пустой —
+    # подписка при этом всё равно проверяется по ID.
+    auto_name = ''
+    auto_link = ''
+    try:
+        chat = await message.bot.get_chat(int(chat_id_raw))
+        auto_name = getattr(chat, 'title', '') or getattr(chat, 'first_name', '') or ''
+        username = getattr(chat, 'username', '') or ''
+        if username:
+            auto_link = f"https://t.me/{username}"
+    except Exception:
+        pass
+
+    final_name = name_raw or auto_name or f"Группа {chat_id_raw}"
 
     with Database() as db:
         db.set_setting('required_chat_id', chat_id_raw)
-        db.set_setting('required_chat_link', link_raw)
-        if name_raw:
-            db.set_setting('required_chat_name', name_raw)
+        if link_raw:
+            db.set_setting('required_chat_link', link_raw)
+            db.set_setting('required_chat_link_disabled', '0')
+        elif auto_link:
+            db.set_setting('required_chat_link', auto_link)
+            db.set_setting('required_chat_link_disabled', '0')
+        else:
+            # Явно запоминаем, что для этой ручной привязки ссылка не задана,
+            # чтобы старая REQUIRED_CHAT_LINK из .env не подтянулась обратно.
+            db.set_setting('required_chat_link', '')
+            db.set_setting('required_chat_link_disabled', '1')
+        db.set_setting('required_chat_name', final_name)
 
     await state.clear()
+    link_display = link_raw or auto_link or "не указана (проверка идёт по ID)"
     await message.answer(
         f"✅ *Группа подписки обновлена!*\n\n"
         f"🆔 ID: `{chat_id_raw}`\n"
-        f"🔗 Ссылка: {link_raw}\n"
-        f"📌 Название: {name_raw or get_required_chat_name()}",
+        f"🔗 Ссылка: {link_display}\n"
+        f"📌 Название: {final_name}",
         parse_mode="Markdown"
     )
     await show_admin_panel(message)
