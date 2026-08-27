@@ -11,7 +11,7 @@ from aiogram.client.session.aiohttp import AiohttpSession
 from aiogram.fsm.storage.memory import MemoryStorage
 from aiogram.types import Update
 from aiohttp import web
-from clicker_api import make_app
+from clicker_api import make_app, cleanup_old_chat_messages
 from ecash_payments import ecash_payments_router
 from ecash_manual_payments import ecash_manual_router
 
@@ -79,6 +79,16 @@ class UpdateLoggingMiddleware(BaseMiddleware):
         return await handler(event, data)
 
 
+async def clicker_chat_cleanup_watchdog():
+    """Раз в сутки удаляет историю SCM Chat старше 24 часов."""
+    while True:
+        try:
+            await cleanup_old_chat_messages(24)
+        except Exception:
+            logger.exception("❌ Ошибка суточной очистки SCM Chat")
+        await asyncio.sleep(24 * 60 * 60)
+
+
 async def main():
     """Запуск SCM Party Bot"""
     logger.info("🚀 Запуск SCM Party Bot...")
@@ -144,6 +154,8 @@ async def main():
 
     # Сторожевой цикл напоминания "за 30 минут до игры" - тоже переживает рестарт
     asyncio.create_task(game_reminder_watchdog(bot))
+    asyncio.create_task(clicker_chat_cleanup_watchdog())
+    logger.info("🧹 Суточная очистка SCM Chat запущена (сообщения старше 24 часов)")
     logger.info("⏰ Сторожевой цикл напоминания о начале игры запущен")
 
     try:

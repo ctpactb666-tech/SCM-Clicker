@@ -212,6 +212,8 @@ async def notify_pending_users_collection_started(bot, text: str, deep_link: str
     if deep_link:
         kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="🎟 Участвовать", url=deep_link)]])
 
+    await publish_collection_to_clicker_chat(text)
+
     sent = 0
     for uid in pending_ids:
         ok = await send_freeform_text_safe(bot, resolve_chat_id(uid), text, reply_markup=kb)
@@ -219,6 +221,24 @@ async def notify_pending_users_collection_started(bot, text: str, deep_link: str
             sent += 1
         await asyncio.sleep(0.05)
     return sent
+
+
+async def publish_collection_to_clicker_chat(text: str):
+    """Публикует анонс сбора в общий Clicker чат."""
+    try:
+        from clicker_api import SessionLocal
+        msg_text = str(text or '').replace('**','').replace('*','')
+        with SessionLocal() as db:
+            db.add(ClickerChatMessage(
+                user_id=0,
+                text=msg_text[:2000],
+                source='collection',
+                author_name='SCM Party Bot',
+                author_username='SCM Party'
+            ))
+            db.commit()
+    except Exception as e:
+        logging.warning(f"Clicker collection announce failed: {e}")
 
 async def safe_edit_text(message, text, **kwargs):
     """Безопасная замена message.edit_text(). Если новый текст и клавиатура совпадают
@@ -2094,6 +2114,12 @@ async def handle_clicker_shared_chat_message(message: Message):
         return
     if not message.from_user or message.from_user.is_bot or not message.text:
         return
+    # В Clicker не зеркалим весь поток топика.
+    # Показываем только сообщения, которыми пользователь реально ответил
+    # на другое сообщение в Telegram-группе. Это оставляет общий чат
+    # кликера чистым и снижает лишнюю нагрузку на API/БД.
+    if not message.reply_to_message or not message.reply_to_message.from_user:
+        return
     textv = message.text.strip()
     if not textv:
         return
@@ -2107,13 +2133,17 @@ async def handle_clicker_shared_chat_message(message: Message):
             ).first()
             if exists:
                 return
+            reply_from = message.reply_to_message.from_user
+            reply_label = reply_from.full_name[:120] if reply_from else ''
+            display_text = (f"↩️ {reply_label}: {textv}" if reply_label else textv)[:1000]
             db.add(ClickerChatMessage(
                 user_id=int(message.from_user.id),
-                text=textv[:1000],
+                text=display_text,
                 source='telegram',
                 telegram_message_id=int(message.message_id),
                 author_name=message.from_user.full_name[:255],
-                author_username=(message.from_user.username or '')[:255]
+                author_username=(message.from_user.username or '')[:255],
+                telegram_chat_id=int(message.chat.id)
             ))
             db.commit()
         finally:
