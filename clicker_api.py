@@ -643,21 +643,39 @@ async def chat_post(req):
         msg = ClickerChatMessage(user_id=uid,text=textv[:1000],source='clicker',author_name=str(u.get('first_name') or u.get('username') or f'User {uid}'),author_username=str(u.get('username') or ''))
         db.add(msg);db.commit()
 
-        # Общий Telegram-топик кликера: сообщения из Mini App зеркалируются
-        # туда обычным текстом. Медиа никогда не отправляем.
+        # Telegram-зеркалирование: сообщение из Clicker отправляем и в
+        # привязанный топик Clicker, и в ОСНОВНОЙ чат той же группы.
+        # В Telegram у основного чата нет message_thread_id. Медиа из Clicker
+        # никогда не отправляем — только текст/emoji.
         target_chat = setting(db, 'clicker_chat_id', '')
         target_topic = setting(db, 'clicker_chat_topic_id', '')
-        if str(target_chat).strip().lstrip('-').isdigit() and str(target_topic).strip().isdigit() and BOT_TOKEN:
+        main_chat = setting(db, 'required_chat_id', '')
+        if BOT_TOKEN:
             try:
                 import aiohttp
                 async with aiohttp.ClientSession() as s:
-                    await s.post(
-                        f'https://api.telegram.org/bot{BOT_TOKEN}/sendMessage',
-                        json={'chat_id': int(target_chat), 'message_thread_id': int(target_topic), 'text': textv[:4096]},
-                        timeout=8
-                    )
+                    sent_topic = False
+                    if str(target_chat).strip().lstrip('-').isdigit() and str(target_topic).strip().isdigit():
+                        r = await s.post(
+                            f'https://api.telegram.org/bot{BOT_TOKEN}/sendMessage',
+                            json={'chat_id': int(target_chat), 'message_thread_id': int(target_topic), 'text': textv[:4096]},
+                            timeout=8
+                        )
+                        sent_topic = r.status == 200
+
+                    # Основная группа — отдельное сообщение без thread_id.
+                    # Не дублируем второй раз, если привязка Clicker почему-то
+                    # совпадает с основной группой и топик не используется.
+                    if str(main_chat).strip().lstrip('-').isdigit():
+                        same_chat = str(main_chat).strip() == str(target_chat).strip()
+                        if not same_chat or not sent_topic:
+                            await s.post(
+                                f'https://api.telegram.org/bot{BOT_TOKEN}/sendMessage',
+                                json={'chat_id': int(main_chat), 'text': textv[:4096]},
+                                timeout=8
+                            )
             except Exception as e:
-                log.warning('Не удалось отправить сообщение Clicker в общий Telegram-топик: %s', e)
+                log.warning('Не удалось отправить сообщение Clicker в Telegram: %s', e)
         return await chat_get(req)
     finally:db.close()
 async def chat_delete(req):
