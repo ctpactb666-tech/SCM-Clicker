@@ -39,6 +39,7 @@ from keyboards import Keyboards
 from background import send_message_with_background, send_callback_with_background
 from config import config, get_min_tickets, get_min_ruby
 from models import Participant, ParticipantRole
+from clicker_api import ClickerChatMessage
 
 from utils import (
     validate_input, sanitize_text, validate_participant_data,
@@ -1063,6 +1064,20 @@ def get_plus_points_topic_id() -> Optional[int]:
             pass
     return None
 
+def get_clicker_chat_id() -> Optional[int]:
+    with Database() as db:
+        val = db.get_setting('clicker_chat_id', '')
+    if val and str(val).strip().lstrip('-').isdigit():
+        return int(val)
+    return None
+
+def get_clicker_chat_topic_id() -> Optional[int]:
+    with Database() as db:
+        val = db.get_setting('clicker_chat_topic_id', '')
+    if val and str(val).strip().isdigit():
+        return int(val)
+    return None
+
 
 async def send_broadcast_pin_copy(bot, text: str, photo: str = None, video: str = None, document: str = None):
     """Дублирует рассылку/обновление в закреплённый топик (см.
@@ -2066,6 +2081,45 @@ async def handle_admin_delete_command(message: Message):
         pass
 
 # ===== АДМИН: РЕГИСТРАЦИЯ НИКА/ТЕГА В ГРУППЕ =====
+
+@group_router.message(F.chat.type.in_({"group", "supergroup"}), F.text)
+async def handle_clicker_shared_chat_message(message: Message):
+    """Зеркалит текст/emoji из привязанного Telegram-топика в Clicker Chat.
+    Медиа, стикеры, голосовые и сообщения от ботов игнорируются."""
+    target_chat = get_clicker_chat_id()
+    target_topic = get_clicker_chat_topic_id()
+    if not target_chat or not target_topic:
+        return
+    if message.chat.id != target_chat or message.message_thread_id != target_topic:
+        return
+    if not message.from_user or message.from_user.is_bot or not message.text:
+        return
+    textv = message.text.strip()
+    if not textv:
+        return
+    try:
+        from models import SessionLocal as CoreSessionLocal
+        db = CoreSessionLocal()
+        try:
+            exists = db.query(ClickerChatMessage).filter(
+                ClickerChatMessage.source == 'telegram',
+                ClickerChatMessage.telegram_message_id == int(message.message_id)
+            ).first()
+            if exists:
+                return
+            db.add(ClickerChatMessage(
+                user_id=int(message.from_user.id),
+                text=textv[:1000],
+                source='telegram',
+                telegram_message_id=int(message.message_id),
+                author_name=message.from_user.full_name[:255],
+                author_username=(message.from_user.username or '')[:255]
+            ))
+            db.commit()
+        finally:
+            db.close()
+    except Exception as e:
+        logger.error(f"Ошибка зеркалирования Telegram -> Clicker: {e}")
 
 @group_router.message(F.chat.type.in_({"group", "supergroup"}))
 async def handle_nickname_topic_message(message: Message):
@@ -3830,6 +3884,11 @@ def build_profile_view(real_user_id: int):
             # Тот же принцип, что и у "🔴 Выключить модуль"/"🟢 Включить модуль" -
             # текст кнопки это ДЕЙСТВИЕ, доступное сейчас, а не текущий статус.
             guarantor_status_text = "🟢 Отметиться свободным (гарант)" if g.is_busy else "🔴 Отметиться занятым (гарант)"
+        # Профиль должен использовать тот же chat_id, что и остальные
+        # операции с системой E. Раньше здесь переменная welcome_chat_id
+        # использовалась без локального определения, из-за чего нажатие
+        # «👤 Профиль» падало с NameError на Bothost.
+        welcome_chat_id = get_welcome_chat_id()
         show_send_plus = bool(welcome_chat_id) and db.is_salaried_admin(welcome_chat_id, real_user_id)
         keyboard = Keyboards.profile_menu_keyboard(
             topup_text=topup_text, show_cancel=show_cancel,
@@ -8429,6 +8488,9 @@ def build_group_binding_text() -> str:
     plus_chat_id = get_plus_points_chat_id()
     plus_topic_id = get_plus_points_topic_id()
     plus_display = f"{plus_chat_id}/{plus_topic_id}" if plus_chat_id else "не ограничена (вся группа)"
+    clicker_chat_id = get_clicker_chat_id()
+    clicker_topic_id = get_clicker_chat_topic_id()
+    clicker_display = f"{clicker_chat_id}/{clicker_topic_id}" if clicker_chat_id else "не привязан"
 
     return (
         "👥 *НАСТРОЙКА ПРИВЯЗКИ К ГРУППЕ*\n"
@@ -8450,6 +8512,8 @@ def build_group_binding_text() -> str:
         "(куда публикуется сам розыгрыш с кнопкой «Купить»)\n\n"
         f"⭐️ *Топик для Е-баллов:* `{plus_display}`\n"
         "(система «Е»/«E» работает только здесь, если привязана - иначе во всей группе)\n\n"
+        f"💬 *Общий чат SCM Clicker:* `{clicker_display}`\n"
+        "(в Clicker попадают только текст и emoji; фото, видео, документы, голосовые и стикеры не попадают)\n\n"
         "💡 *Как получить ID группы и темы (надёжнее всего):*\n"
         "1. Откройте нужную тему в группе\n"
         "2. Зажмите любое сообщение → «Копировать ссылку»\n"
@@ -8496,6 +8560,12 @@ async def handle_admin_bind_broadcast_room_btn(message: Message, state: FSMConte
     if not is_super_admin(message.from_user.id):
         return
     await _admin_open_via_message(message, admin_bind_broadcast_room, state)
+
+@router.message(F.text == "💬 Привязка общего чата Clicker")
+async def handle_admin_bind_clicker_chat_btn(message: Message, state: FSMContext):
+    if not is_super_admin(message.from_user.id):
+        return
+    await _admin_open_via_message(message, admin_bind_clicker_chat, state)
 
 @router.message(F.text == "🎁 Привязка топика (розыгрыш)")
 async def handle_admin_bind_giveaway_room_btn(message: Message, state: FSMContext):
@@ -16272,6 +16342,13 @@ async def process_required_chat_edit(message: Message, state: FSMContext):
 
     raw = message.text.strip()
 
+    # Для новой привязки Clicker принимаем как короткий формат 1234567890/45,
+    # так и полную ссылку t.me/c/1234567890/45.
+    if kind == 'clicker_chat':
+        m = re.search(r'(?:https?://)?t\.me/c/(\d+)/(\d+)', raw, re.IGNORECASE)
+        if m:
+            raw = f"{m.group(1)}/{m.group(2)}"
+
     if raw == "0":
         with Database() as db:
             db.set_setting('required_chat_id', '')
@@ -16391,6 +16468,13 @@ ROOM_BINDING_KINDS = {
         # с остальными привязками, так что берём общий дефолт admin_set_group,
         # как у nickname/welcome/broadcast.
     },
+    'clicker_chat': {
+        'title': 'ПРИВЯЗКА ОБЩЕГО ЧАТА SCM CLICKER',
+        'usage': 'Сообщения из этого Telegram-топика будут отображаться в чате SCM Clicker. Передаются только текст и emoji; фото, видео, документы, голосовые и стикеры игнорируются.',
+        'chat_key': 'clicker_chat_id',
+        'topic_key': 'clicker_chat_topic_id',
+        'confirm_usage': 'Общий чат Clicker привязан. Текстовые сообщения из этого топика будут отображаться в чате кликера.',
+    },
     'plus_points': {
         'title': 'ПРИВЯЗКА ТОПИКА (Е-БАЛЛЫ)',
         'usage': "После привязки система \"Е\"/\"E\" (ответ буквой начисляет +1) будет работать ТОЛЬКО в этой теме - в остальных темах группы ответ буквой \"Е\"/\"E\" больше ничего не сделает. Если не привязано - работает во всей группе, в любой теме.",
@@ -16457,6 +16541,13 @@ async def admin_bind_giveaway_room(callback: CallbackQuery, state: FSMContext):
         return
     await start_room_binding(callback, state, 'giveaway')
 
+@router.callback_query(F.data == "admin_bind_clicker_chat")
+async def admin_bind_clicker_chat(callback: CallbackQuery, state: FSMContext):
+    if not is_super_admin(callback.from_user.id):
+        await callback.answer("⛔ Доступ запрещен", show_alert=True)
+        return
+    await start_room_binding(callback, state, 'clicker_chat')
+
 @router.callback_query(F.data == "admin_bind_plus_points_room")
 async def admin_bind_plus_points_room(callback: CallbackQuery, state: FSMContext):
     if not is_super_admin(callback.from_user.id):
@@ -16475,6 +16566,13 @@ async def process_room_binding(message: Message, state: FSMContext):
     cfg = ROOM_BINDING_KINDS[kind]
 
     raw = message.text.strip()
+
+    # Для новой привязки Clicker принимаем как короткий формат 1234567890/45,
+    # так и полную ссылку t.me/c/1234567890/45.
+    if kind == 'clicker_chat':
+        m = re.search(r'(?:https?://)?t\.me/c/(\d+)/(\d+)', raw, re.IGNORECASE)
+        if m:
+            raw = f"{m.group(1)}/{m.group(2)}"
 
     if raw == "0":
         with Database() as db:

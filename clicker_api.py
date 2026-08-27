@@ -69,6 +69,10 @@ class ClickerNotification(Base):
 class ClickerChatMessage(Base):
     __tablename__='clicker_chat_messages'
     id=Column(Integer, primary_key=True); user_id=Column(Integer, nullable=False, index=True); text=Column(Text, nullable=False); created_at=Column(DateTime, default=datetime.utcnow)
+    source=Column(String(20), default='clicker', index=True)  # clicker / telegram
+    telegram_message_id=Column(Integer, nullable=True, index=True)
+    author_name=Column(String(255), nullable=True)
+    author_username=Column(String(255), nullable=True)
 class ClickerSecurityLog(Base):
     __tablename__='clicker_security_logs'
     id=Column(Integer, primary_key=True); user_id=Column(Integer, nullable=True, index=True); action=Column(String(80), nullable=False); status=Column(String(30), nullable=False, default='ok'); detail=Column(Text, default=''); created_at=Column(DateTime, default=datetime.utcnow, index=True)
@@ -136,6 +140,26 @@ class ClickerFriend(Base):
     id=Column(Integer, primary_key=True); user_id=Column(Integer, nullable=False, index=True); friend_id=Column(Integer, nullable=False, index=True); status=Column(String(20), default='accepted'); created_at=Column(DateTime, default=datetime.utcnow)
 
 Base.metadata.create_all(engine)
+
+# Lightweight migration for the shared Clicker chat. Existing databases keep their
+# messages; new metadata fields are added when the V11/V12 code is deployed.
+def _ensure_clicker_chat_columns():
+    from sqlalchemy import inspect as _inspect
+    insp = _inspect(engine)
+    try:
+        cols = {c['name'] for c in insp.get_columns('clicker_chat_messages')}
+    except Exception:
+        return
+    with engine.begin() as conn:
+        if 'source' not in cols:
+            conn.execute(text("ALTER TABLE clicker_chat_messages ADD COLUMN source VARCHAR(20) DEFAULT 'clicker'"))
+        if 'telegram_message_id' not in cols:
+            conn.execute(text("ALTER TABLE clicker_chat_messages ADD COLUMN telegram_message_id INTEGER"))
+        if 'author_name' not in cols:
+            conn.execute(text("ALTER TABLE clicker_chat_messages ADD COLUMN author_name VARCHAR(255)"))
+        if 'author_username' not in cols:
+            conn.execute(text("ALTER TABLE clicker_chat_messages ADD COLUMN author_username VARCHAR(255)"))
+_ensure_clicker_chat_columns()
 
 def ensure_columns():
     insp=inspect(engine)
@@ -605,7 +629,7 @@ async def chat_get(req):
         for x in reversed(rows):
             a=db.query(ClickerAccount).filter_by(user_id=x.user_id).first();p=profile(db,x.user_id)
             admin=is_admin(db,x.user_id)
-            out.append({'id':x.id,'user_id':x.user_id,'text':x.text,'created_at':x.created_at.isoformat(),'name':(a.display_name if a else None) or (p.name if p else f'User {x.user_id}'),'username':(a.username if a else None) or (p.username if p else ''),'tag':(a.game_tag if a else None) or (p.game_tag if p else ''),'bot_role':p.role.value if p and getattr(p,'role',None) else 'pending','is_admin':admin,'is_super_admin':is_super_admin(db,x.user_id),'is_moderator':admin and not is_super_admin(db,x.user_id)})
+            out.append({'id':x.id,'user_id':x.user_id,'text':x.text,'created_at':x.created_at.isoformat(),'source':getattr(x,'source','clicker'),'name':(a.display_name if a else None) or (p.name if p else getattr(x,'author_name',None)) or f'User {x.user_id}','username':(a.username if a else None) or (p.username if p else getattr(x,'author_username',None) or ''),'tag':(a.game_tag if a else None) or (p.game_tag if p else ''),'bot_role':p.role.value if p and getattr(p,'role',None) else 'pending','is_admin':admin,'is_super_admin':is_super_admin(db,x.user_id),'is_moderator':admin and not is_super_admin(db,x.user_id)})
         return j({'messages':out})
     finally:db.close()
 async def chat_post(req):
@@ -616,7 +640,24 @@ async def chat_post(req):
         cutoff=datetime.utcnow()-timedelta(seconds=10)
         recent=db.query(ClickerChatMessage).filter(ClickerChatMessage.user_id==uid,ClickerChatMessage.created_at>=cutoff).count()
         if recent>=5:return j({'error':'Слишком много сообщений. Подождите немного.'},429)
-        db.add(ClickerChatMessage(user_id=uid,text=textv[:1000]));db.commit();
+        msg = ClickerChatMessage(user_id=uid,text=textv[:1000],source='clicker',author_name=str(u.get('first_name') or u.get('username') or f'User {uid}'),author_username=str(u.get('username') or ''))
+        db.add(msg);db.commit()
+
+        # Общий Telegram-топик кликера: сообщения из Mini App зеркалируются
+        # туда обычным текстом. Медиа никогда не отправляем.
+        target_chat = setting(db, 'clicker_chat_id', '')
+        target_topic = setting(db, 'clicker_chat_topic_id', '')
+        if str(target_chat).strip().lstrip('-').isdigit() and str(target_topic).strip().isdigit() and BOT_TOKEN:
+            try:
+                import aiohttp
+                async with aiohttp.ClientSession() as s:
+                    await s.post(
+                        f'https://api.telegram.org/bot{BOT_TOKEN}/sendMessage',
+                        json={'chat_id': int(target_chat), 'message_thread_id': int(target_topic), 'text': textv[:4096]},
+                        timeout=8
+                    )
+            except Exception as e:
+                log.warning('Не удалось отправить сообщение Clicker в общий Telegram-топик: %s', e)
         return await chat_get(req)
     finally:db.close()
 async def chat_delete(req):
