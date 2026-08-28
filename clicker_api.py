@@ -257,16 +257,20 @@ TASKS=[('tap_100','100 кликов','Сделайте 100 кликов','taps',
 def seed():
     db=SessionLocal()
     try:
-        gift_keys=set()
         for k,n,p,i,currency in GIFTS:
-            gift_keys.add(k)
             row=db.query(ClickerGiftCatalog).filter_by(key=k).first()
             if not row:
                 db.add(ClickerGiftCatalog(key=k,name=n,price=p,icon=i,currency=currency,active=True))
-            else:
-                row.name=n;row.price=p;row.icon=i;row.currency=currency;row.active=True
-        for row in db.query(ClickerGiftCatalog).all():
-            if row.key not in gift_keys: row.active=False
+            # ВАЖНО (баг, который это чинит): раньше строка ниже была
+            # раскомментирована и на КАЖДОМ старте бота перезаписывала
+            # name/price/icon/currency уже существующего подарка обратно на
+            # захардкоженные значения из кода - то есть админ настраивал
+            # цену через панель, а после следующего обновления/рестарта
+            # бота она молча откатывалась назад. Теперь seed() только
+            # ДОБАВЛЯЕТ подарки, которых ещё нет (новые из будущих
+            # обновлений кода), но никогда не трогает уже существующие -
+            # изменения через админку теперь переживают обновления.
+            # else:row.name=n;row.price=p;row.icon=i;row.currency=currency;row.active=True
         for k,t,p,v,d in UPGRADES:
             if not db.query(ClickerUpgradeCatalog).filter_by(kind=k).first(): db.add(ClickerUpgradeCatalog(kind=k,title=t,base_price=p,value=v,description=d))
         for l,t,p,days,m,d in VIP:
@@ -274,6 +278,11 @@ def seed():
         for k,t,d,kind,target,re,rc,period in TASKS:
             if not db.query(ClickerTask).filter_by(title=t).first(): db.add(ClickerTask(title=t,description=d,kind=kind,target=target,reward_e=re,reward_cash=rc,period=period))
         defaults={'tap_reward':'1','max_energy':'1000','initial_e_cash':'0','daily_bonus_base':'1','daily_bonus_cap':'3','auto_enabled':'true','energy_regen_seconds':'60','daily_e_cap_tap':'4','daily_e_cap_auto':'2','transfer_commission_percent':'30','ecash_price_per_unit':'1','ecash_payment_details':'Реквизиты ещё не настроены - обратитесь к администратору.','ecash_min_amount':'50','ecash_manual_presets':'100,300,500','ecash_pay_link':'','ecash_pay_link_comment':'','ecash_pay_phone':'','ecash_pay_bank':'','ecash_pay_phone_comment':'','chat_cleanup_hours':'168'}
+        # То же самое правило для всех настроек ниже: create-if-missing,
+        # НИКОГДА не перезаписываем то, что уже стоит в базе (даже если
+        # значение по умолчанию в коде поменялось в новом обновлении) - раз
+        # админ (или сам игрок своими действиями) что-то туда записал, это
+        # его данные, а не то, что можно тихо откатить обновлением кода.
         for k,v in defaults.items():
             if not db.query(ClickerSetting).filter_by(key=k).first(): db.add(ClickerSetting(key=k,value=v))
         ECASH_PACKAGES=[('cash_100','100 E-Cash',100,50),('cash_500','500 E-Cash',500,220),('cash_1000','1000 E-Cash',1000,400)]
@@ -1301,7 +1310,7 @@ ALLOWED_UPLOAD_FOLDERS={'events','gifts/E','gifts/E-Cash'}
 # такая, как просили: "обычные" (E-баллы) и "премиум" (E-Cash), в каждой
 # отдельно PNG (заставка ДО покупки) и медиа (GIF/WebM/MP4 - ПОСЛЕ покупки).
 GIFT_LIBRARY_ROOT=os.path.join(os.path.dirname(__file__),'gift_library')
-GIFT_LIBRARY_CATEGORIES={'ordinary','premium'}
+GIFT_LIBRARY_CATEGORIES={'ordinary','premium','events'}
 GIFT_LIBRARY_KINDS={'png':{'.png','.jpg','.jpeg','.webp'},'media':{'.gif','.webm','.mp4','.mov','.m4v'}}
 def _ensure_gift_library():
     for cat in GIFT_LIBRARY_CATEGORIES:
@@ -1375,21 +1384,21 @@ async def avatar(req):
     except Exception as e:
         log.warning(f'avatar fetch failed for {target}: {e}')
         return web.Response(status=404)
-GIFT_FOLDER_TO_CATEGORY={'gifts/E':'ordinary','gifts/E-Cash':'premium'}
+GIFT_FOLDER_TO_CATEGORY={'gifts/E':'ordinary','gifts/E-Cash':'premium','events':'events'}
 async def admin_upload(req):
     """Загрузка файла с телефона - для событий и для подарков (превью PNG
     показывается ДО покупки, GIF/WebM/MP4 со звуком - ПОСЛЕ).
     folder организует файлы по папкам на сервере (только из allowlist -
     защита от произвольных путей).
 
-    Для подарков (folder начинается с "gifts/") файл автоматически уходит
-    ПРЯМО в постоянную библиотеку gift_library/<ordinary|premium>/<png|media>/
+    Файл (и для подарков, и для событий) автоматически уходит ПРЯМО в
+    постоянную библиотеку gift_library/<ordinary|premium|events>/<png|media>/
     - не в assets/uploads (временную папку, которую некоторые хостинги
     стирают при перезапуске/обновлении бота) - по просьбе: "загружаю файлы,
     и они автоматом доставляются в те папки... и остаются там сохранно".
     Файл сохраняется под своим ИСХОДНЫМ именем (с очисткой от небезопасных
-    символов), а не случайным - чтобы библиотека оставалась узнаваемой и с
-    ней можно было работать и вручную (через файловый менеджер хостинга)."""
+    символов), а не случайным - чтобы библиотеку было видно и вручную
+    (через файловый менеджер хостинга)."""
     uid,_=admin_guard(req);db=SessionLocal()
     folder=req.query.get('folder','events')
     if folder not in ALLOWED_UPLOAD_FOLDERS:folder='events'
