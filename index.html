@@ -477,7 +477,7 @@ async function submitEventRegister(eventId){
     closeModal();loadEvents();toast('Заявка отправлена');
   }catch(e){toast(e.message)}
 }
-function renderEventMedia(url){const full=url.startsWith('/')?API_BASE+url:url;const clean=esc(full);const isVideo=/\.(mp4|webm|mov|m4v)(\?|$)/i.test(url);const style='width:100%;max-height:220px;object-fit:cover;border-radius:10px;margin-bottom:10px;display:block';return isVideo?`<video src="${clean}" style="${style}" controls playsinline></video>`:`<img src="${clean}" style="${style}" alt="" loading="lazy">`}
+function renderEventMedia(url){const full=url.startsWith('/')?API_BASE+url:url;const clean=esc(full);const isVideo=/\.(mp4|webm|mov|m4v)(\?|$)/i.test(url);const style='width:100%;max-height:220px;object-fit:cover;border-radius:10px;margin-bottom:10px;display:block';return isVideo?`<video src="${clean}" style="${style}" controls playsinline onerror="this.remove()"></video>`:`<img src="${clean}" style="${style}" alt="" loading="lazy" onerror="this.remove()">`}
 async function joinEvent(id,source){try{await api('/api/events/join',{method:'POST',body:JSON.stringify({event_id:id,source})});loadEvents();toast('Участие подтверждено')}catch(e){toast(e.message)}}
 async function loadTasks(){try{const d=await api('/api/tasks');$('taskGrid').innerHTML=d.tasks.map(t=>`<div class="card"><h3>${esc(t.title)}</h3><p class="muted">${esc(t.description)}</p><div class="row"><span>Прогресс</span><span class="grow"></span><b>${fmt(t.progress)} / ${fmt(t.target)}</b></div><div class="progress"><i style="width:${Math.min(100,t.target?t.progress/t.target*100:0)}%"></i></div><div class="row"><span class="muted">Награда</span><span class="grow"></span><b>+${fmt(t.reward_e)} E ${t.reward_cash?'· +'+fmt(t.reward_cash)+' E-Cash':''}</b></div><button class="btn gold" ${t.claimed||t.progress<t.target?'disabled':''} onclick="claimTask(${t.id})">${t.claimed?'Получено':'Забрать'}</button></div>`).join('')||'<div class="empty">Заданий нет.</div>'}catch(e){toast(e.message)}}
 async function loadTasksQuick(){try{const d=await api('/api/tasks');$('quickTasks').innerHTML=d.tasks.slice(0,3).map(t=>`<div class="row"><div class="grow"><b>${esc(t.title)}</b><div class="muted small">${fmt(t.progress)} / ${fmt(t.target)}</div></div><span class="${t.claimed?'ok':'tag'}">${t.claimed?'Получено':'Задание'}</span></div>`).join('')||'<div class="empty">Активных заданий нет.</div>'}catch(e){}}
@@ -699,10 +699,13 @@ async function uploadEventMedia(){
   status.textContent='Загрузка...';
   try{
     const fd=new FormData();fd.append('file',file);
-    const resp=await fetch(API_BASE+'/api/admin/upload',{method:'POST',body:fd,credentials:'include',headers:(tg&&tg.initData)?{'X-Telegram-Init-Data':tg.initData}:{}});
+    const resp=await fetch(API_BASE+'/api/admin/upload?folder=events',{method:'POST',body:fd,credentials:'include',headers:(tg&&tg.initData)?{'X-Telegram-Init-Data':tg.initData}:{}});
     const d=await resp.json();
     if(!resp.ok||d.error)throw new Error(d.error||'Ошибка загрузки');
-    $('evMedia').value=d.url;status.textContent='Загружено: '+d.url;toast('Файл загружен');
+    $('evMedia').value=d.url;
+    const fullUrl=d.url.startsWith('/')?API_BASE+d.url:d.url;
+    status.innerHTML=`Сохранено: ${esc(d.url)}<br><img src="${esc(fullUrl)}" style="max-width:80px;max-height:80px;margin-top:6px;border-radius:6px" onerror="this.insertAdjacentHTML('afterend','<div class=\\'danger small\\'>⚠️ Не открывается обратно с сервера</div>')">`;
+    toast('Файл загружен');
   }catch(e){status.textContent='Ошибка загрузки';toast(e.message)}
 }async function saveAdminEvent(id){try{await api('/api/admin/events/save',{method:'POST',body:JSON.stringify({id:id||0,title:$('evTitle').value,description:$('evDesc').value,media_url:$('evMedia').value,button_text:$('evBtn').value,button_url:$('evUrl').value,has_form:$('evHasForm').checked,active:true})});closeModal();loadAdminEvents();toast('Событие сохранено')}catch(e){toast(e.message)}}async function toggleAdminEvent(id){await api('/api/admin/events/toggle',{method:'POST',body:JSON.stringify({id})});loadAdminEvents()}
 async function loadEventRegistrations(){
