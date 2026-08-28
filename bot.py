@@ -80,10 +80,12 @@ class UpdateLoggingMiddleware(BaseMiddleware):
 
 
 async def clicker_chat_cleanup_watchdog():
-    """Раз в сутки удаляет историю SCM Chat старше 24 часов."""
+    """Раз в сутки удаляет историю SCM Chat старше N часов (по умолчанию 7
+    дней = 168 часов, настраивается в админке через ClickerSetting
+    chat_cleanup_hours - было 24 часа, по просьбе увеличено)."""
     while True:
         try:
-            await cleanup_old_chat_messages(24)
+            await cleanup_old_chat_messages()
         except Exception:
             logger.exception("❌ Ошибка суточной очистки SCM Chat")
         await asyncio.sleep(24 * 60 * 60)

@@ -26,6 +26,7 @@ class ClickerAccount(Base):
     auto_per_sec=Column(Integer, default=0)
     multiplier=Column(Integer, default=1)
     tap_fraction=Column(Float, default=0.0)  # дробный остаток тапов (например при tap_reward=0.1 E) - копится тут, в баланс уходит только целыми E, когда наберётся 1
+    banned=Column(Boolean, default=False)
     display_name=Column(String(255), default='Игрок')
     username=Column(String(255), default='')
     game_tag=Column(String(50), default='')
@@ -199,7 +200,7 @@ _ensure_clicker_chat_columns()
 def ensure_columns():
     insp=inspect(engine)
     wanted={
-      'clicker_accounts': {'display_name':'TEXT','username':'TEXT','game_tag':'TEXT','tap_fraction':'REAL'},
+      'clicker_accounts': {'display_name':'TEXT','username':'TEXT','game_tag':'TEXT','tap_fraction':'REAL','banned':'INTEGER'},
       'clicker_gift_purchases': {'recipient_id':'INTEGER','status':'TEXT','currency':'TEXT'},
       'clicker_gift_favorites': {},
       'clicker_gift_catalog': {'currency':'TEXT','preview_url':'TEXT','media_url':'TEXT'},
@@ -246,7 +247,7 @@ def seed():
             if not db.query(ClickerVIPCatalog).filter_by(level=l).first(): db.add(ClickerVIPCatalog(level=l,title=t,price=p,days=days,multiplier=m,description=d))
         for k,t,d,kind,target,re,rc,period in TASKS:
             if not db.query(ClickerTask).filter_by(title=t).first(): db.add(ClickerTask(title=t,description=d,kind=kind,target=target,reward_e=re,reward_cash=rc,period=period))
-        defaults={'tap_reward':'1','max_energy':'1000','initial_e_cash':'0','daily_bonus_base':'1','daily_bonus_cap':'3','auto_enabled':'true','energy_regen_seconds':'60','daily_e_cap_tap':'4','daily_e_cap_auto':'2','transfer_commission_percent':'30','ecash_price_per_unit':'1','ecash_payment_details':'Реквизиты ещё не настроены - обратитесь к администратору.','ecash_min_amount':'50','ecash_manual_presets':'100,300,500','ecash_pay_link':'','ecash_pay_link_comment':'','ecash_pay_phone':'','ecash_pay_bank':'','ecash_pay_phone_comment':''}
+        defaults={'tap_reward':'1','max_energy':'1000','initial_e_cash':'0','daily_bonus_base':'1','daily_bonus_cap':'3','auto_enabled':'true','energy_regen_seconds':'60','daily_e_cap_tap':'4','daily_e_cap_auto':'2','transfer_commission_percent':'30','ecash_price_per_unit':'1','ecash_payment_details':'Реквизиты ещё не настроены - обратитесь к администратору.','ecash_min_amount':'50','ecash_manual_presets':'100,300,500','ecash_pay_link':'','ecash_pay_link_comment':'','ecash_pay_phone':'','ecash_pay_bank':'','ecash_pay_phone_comment':'','chat_cleanup_hours':'168'}
         for k,v in defaults.items():
             if not db.query(ClickerSetting).filter_by(key=k).first(): db.add(ClickerSetting(key=k,value=v))
         ECASH_PACKAGES=[('cash_100','100 E-Cash',100,50),('cash_500','500 E-Cash',500,220),('cash_1000','1000 E-Cash',1000,400)]
@@ -293,7 +294,7 @@ def _bot_admin_ids(db):
 def is_super_admin(db,uid): return uid in ROOT_ADMINS
 def is_admin(db,uid): return uid in _bot_admin_ids(db)
 
-ADMIN_PERMS={'users','gifts','achievements','events','notify','finance','payments','security','settings'}
+ADMIN_PERMS={'users','gifts','achievements','events','notify','finance','payments','security','settings','chat'}
 def _admin_roles(db):
     row=db.query(Settings).filter_by(key='clicker_admin_roles').first()
     try:return json.loads(row.value) if row and row.value else {}
@@ -406,6 +407,15 @@ def account(db,uid,user=None):
     a.e_balance=core_balance(db,uid)
     return a
 
+def banned_error(a):
+    """Единая проверка бана для всех действий, где игрок что-то делает
+    (тап, чат, подарки, переводы) - используется вместе с account(). Чтение
+    (GET /api/me и т.п.) для забаненных НЕ блокируем - иначе игрок даже не
+    поймёт, что произошло, просто увидит "всё сломалось"."""
+    if getattr(a,'banned',False):
+        return j({'error':'Ваш аккаунт заблокирован администратором в SCM Clicker'},403)
+    return None
+
 def vip_mult(db,uid):
     v=db.query(ClickerVIP).filter_by(user_id=uid).first()
     if not v:return 1
@@ -477,7 +487,7 @@ def payload(db,uid,user=None):
       'click_power':a.click_power,'auto_per_sec':a.auto_per_sec,'multiplier':a.multiplier,'auto_enabled':auto_enabled,
       'energy_regen_seconds':regen_interval,'energy_regen_progress':0 if a.energy<a.max_energy else regen_interval,
       'energy_seconds_to_next':0 if a.energy>=a.max_energy else max(0,regen_interval-int((datetime.utcnow()-(a.last_energy_at or datetime.utcnow())).total_seconds())),
-      'auto_cycle_seconds':1,'auto_cycle_progress':0,'is_admin':admin,'is_super_admin':is_super_admin(db,uid),
+      'auto_cycle_seconds':1,'auto_cycle_progress':0,'is_admin':admin,'can_moderate_chat':has_perm(db,uid,'chat'),'is_super_admin':is_super_admin(db,uid),
       'is_moderator':admin and not is_super_admin(db,uid),'bot_role':bot_role,
       'bot_profile':{
         'name':p.name if p else (a.display_name or 'Игрок'),
@@ -499,7 +509,9 @@ async def me(req):
 async def click(req):
     uid,u=auth(req);db=SessionLocal()
     try:
-        a=account(db,uid,u);regen(db,a)
+        a=account(db,uid,u);ban=banned_error(a)
+        if ban:return ban
+        regen(db,a)
         if a.energy<=0:return j({'error':'Недостаточно энергии','state':payload(db,uid,u)},409)
         # БАЛАНС ЭКОНОМИКИ: энергия (max_energy=1000) намеренно оставлена
         # "богатой" визуально - тапать приятно, и дневные задания вроде
@@ -566,7 +578,9 @@ async def upgrade(req):
     try:
         c=db.query(ClickerUpgradeCatalog).filter_by(kind=str(d.get('kind')),active=True).first()
         if not c:return j({'error':'Улучшение недоступно'},404)
-        a=account(db,uid,u);regen(db,a);r=db.query(ClickerUpgrade).filter_by(user_id=uid,kind=c.kind).first();level=r.level if r else 0
+        a=account(db,uid,u);ban=banned_error(a)
+        if ban:return ban
+        regen(db,a);r=db.query(ClickerUpgrade).filter_by(user_id=uid,kind=c.kind).first();level=r.level if r else 0
         price,value=resolve_upgrade_level(db,c,level);a.e_balance=core_balance(db,uid)
         if a.e_balance<price:return j({'error':'Недостаточно E'},409)
         core_delta(db,uid,-price,giver=uid,reason='clicker_upgrade');
@@ -604,7 +618,8 @@ async def gift_buy(req):
         recipient=int(d.get('recipient_id') or 0);ruser=db.query(Participant).filter_by(user_id=recipient).first() if recipient else None
         if not ruser:return j({'error':'Укажите реального получателя'},400)
         if recipient==uid:return j({'error':'Нельзя подарить самому себе'},400)
-        a=account(db,uid,u)
+        a=account(db,uid,u);ban=banned_error(a)
+        if ban:return ban
         currency=g.currency or 'E-Cash'
         if currency=='E':
             balance=core_balance(db,uid)
@@ -683,6 +698,8 @@ async def private_post(req):
     if not textv and not attachment:return j({'error':'Пустое сообщение'},400)
     db=SessionLocal()
     try:
+        ban=banned_error(account(db,uid,u))
+        if ban:return ban
         if not db.query(ClickerAccount).filter_by(user_id=other).first():return j({'error':'Пользователь не зарегистрирован в Clicker'},404)
         cutoff=datetime.utcnow()-timedelta(seconds=10)
         recent=db.query(ClickerPrivateMessage).filter(ClickerPrivateMessage.sender_id==uid,ClickerPrivateMessage.created_at>=cutoff).count()
@@ -749,7 +766,9 @@ async def transfer(req):
         p=db.query(Participant).filter(Participant.username.ilike(target)).first()
         if amount<=0 or not p:return j({'error':'Некорректный получатель или сумма'},400)
         if p.user_id==uid:return j({'error':'Нельзя отправить самому себе'},400)
-        a=account(db,uid,u);a.e_balance=core_balance(db,uid)
+        a=account(db,uid,u);ban=banned_error(a)
+        if ban:return ban
+        a.e_balance=core_balance(db,uid)
         if a.e_balance<amount:return j({'error':'Недостаточно E-баллов'},409)
         # По просьбе: лимита на СУММУ/частоту переводов внутри кликера нет
         # (можно переводить сколько угодно, было бы на балансе), но берётся
@@ -791,8 +810,10 @@ async def events(req):
         return j({'events':out})
     finally:db.close()
 async def event_join(req):
-    uid,_=auth(req);d=await req.json();eid=int(d.get('event_id',0));source=d.get('source','clicker');db=SessionLocal()
+    uid,u=auth(req);d=await req.json();eid=int(d.get('event_id',0));source=d.get('source','clicker');db=SessionLocal()
     try:
+        ban=banned_error(account(db,uid,u))
+        if ban:return ban
         if source=='giveaway':
             g=db.query(Giveaway).filter_by(id=eid,is_active=True).first()
             if not g:return j({'error':'Розыгрыш не найден'},404)
@@ -807,8 +828,10 @@ async def event_join(req):
 async def event_register(req):
     """Регистрация на событие с формой (имя/телефон/участие) - для событий с
     has_form=True. Отдельно от простого event_join (кнопка без формы)."""
-    uid,_=auth(req);d=await req.json();eid=int(d.get('event_id',0));db=SessionLocal()
+    uid,u=auth(req);d=await req.json();eid=int(d.get('event_id',0));db=SessionLocal()
     try:
+        ban=banned_error(account(db,uid,u))
+        if ban:return ban
         e=db.query(ClickerEvent).filter_by(id=eid,active=True).first()
         if not e:return j({'error':'Событие не найдено'},404)
         name=str(d.get('name','')).strip()[:255];phone=str(d.get('phone','')).strip()[:50]
@@ -823,7 +846,9 @@ async def event_register(req):
 async def daily_bonus(req):
     uid,u=auth(req);db=SessionLocal()
     try:
-        a=account(db,uid,u);now=datetime.utcnow();r=db.query(ClickerDailyClaim).filter_by(user_id=uid).first()
+        a=account(db,uid,u);ban=banned_error(a)
+        if ban:return ban
+        now=datetime.utcnow();r=db.query(ClickerDailyClaim).filter_by(user_id=uid).first()
         if not r:r=ClickerDailyClaim(user_id=uid,streak=0);db.add(r);db.flush()
         if r.last_claim and (now-r.last_claim).total_seconds()<86400:return j({'error':'Бонус уже получен','next_in':int(86400-(now-r.last_claim).total_seconds())},409)
         r.streak=r.streak+1 if r.last_claim and (now-r.last_claim).total_seconds()<172800 else 1;base=int(setting(db,'daily_bonus_base',1));cap=int(setting(db,'daily_bonus_cap',30));reward=min(cap,base*r.streak)*vip_mult(db,uid);core_delta(db,uid,reward,reason='daily_bonus');a.xp+=reward;level_up(a);r.last_claim=now;db.commit();return j({'ok':True,'reward':reward,'streak':r.streak,'state':payload(db,uid,u)})
@@ -849,7 +874,9 @@ async def achievement_activate(req):
         x=next((a for a in achievement_defs(db) if a['key']==key),None)
         if not x:return j({'error':'Достижение не найдено'},404)
         if db.query(ClickerAchievement).filter_by(user_id=uid,key=key).first():return j({'error':'Уже получено'},409)
-        a=account(db,uid,u);tap=db.query(func.coalesce(func.sum(ClickerTap.gain),0)).filter_by(user_id=uid).scalar() or 0;gift=db.query(ClickerGiftPurchase).filter_by(user_id=uid).count();val={'balance':a.e_balance,'tap_gain':int(tap),'gifts':gift}.get(x['condition'],0)
+        a=account(db,uid,u);ban=banned_error(a)
+        if ban:return ban
+        tap=db.query(func.coalesce(func.sum(ClickerTap.gain),0)).filter_by(user_id=uid).scalar() or 0;gift=db.query(ClickerGiftPurchase).filter_by(user_id=uid).count();val={'balance':a.e_balance,'tap_gain':int(tap),'gifts':gift}.get(x['condition'],0)
         if val<int(x['target']):return j({'error':'Условие не выполнено'},409)
         cost=int(x.get('cost',0));a.e_balance=core_balance(db,uid)
         if cost:
@@ -875,15 +902,19 @@ async def notifications(req):
         return j({'notifications':[{'id':x.id,'recipient_id':x.recipient_id,'title':x.title,'text':x.text,'tag':x.tag,'button_text':x.button_text,'button_url':x.button_url,'media_url':x.media_url,'status':x.status,'created_at':x.created_at.isoformat()} for x in rows]})
     finally:db.close()
 
-async def cleanup_old_chat_messages(max_age_hours: int = 24):
-    """Удаляет сообщения SCM Chat старше заданного срока.
+async def cleanup_old_chat_messages(max_age_hours: int = None):
+    """Удаляет сообщения SCM Chat старше заданного срока (по умолчанию 7
+    дней = 168 часов, настраивается через ClickerSetting chat_cleanup_hours -
+    было 24 часа, по просьбе увеличено).
 
     Чистим только историю общего Clicker-чата; профили, балансы, подарки
     и остальные данные пользователей не затрагиваются.
     """
-    cutoff = datetime.utcnow() - timedelta(hours=max_age_hours)
     db = SessionLocal()
     try:
+        if max_age_hours is None:
+            max_age_hours = int(setting_float(db, 'chat_cleanup_hours', 168))
+        cutoff = datetime.utcnow() - timedelta(hours=max_age_hours)
         deleted = db.query(ClickerChatMessage).filter(ClickerChatMessage.created_at < cutoff).delete(synchronize_session=False)
         db.commit()
         if deleted:
@@ -922,6 +953,8 @@ async def chat_post(req):
     reply_name=str(d.get('reply_to_name') or '').strip()[:255]
     db=SessionLocal()
     try:
+        ban=banned_error(account(db,uid,u))
+        if ban:return ban
         cutoff=datetime.utcnow()-timedelta(seconds=10)
         recent=db.query(ClickerChatMessage).filter(ClickerChatMessage.user_id==uid,ClickerChatMessage.created_at>=cutoff).count()
         if recent>=5:return j({'error':'Слишком много сообщений. Подождите немного.'},429)
@@ -945,7 +978,7 @@ async def chat_post(req):
 async def chat_delete(req):
     uid,_=admin_guard(req);d=await req.json();db=SessionLocal()
     try:
-        if not is_admin(db,uid): return j({'error':'Forbidden'},403)
+        if not has_perm(db,uid,'chat'): return j({'error':'Forbidden'},403)
         x=db.query(ClickerChatMessage).filter_by(id=int(d.get('id') or 0)).first()
         if not x:return j({'error':'Сообщение не найдено'},404)
         db.delete(x);log_action(db,uid,'chat_delete',detail=str(x.id));db.commit();return j({'ok':True})
@@ -963,7 +996,9 @@ async def task_claim(req):
     try:
         t=db.query(ClickerTask).filter_by(id=int(d.get('task_id')),active=True).first();
         if not t:return j({'error':'Задание не найдено'},404)
-        a=account(db,uid,u);period=datetime.utcnow().strftime('%Y-%m-%d') if t.period=='daily' else 'once'
+        a=account(db,uid,u);ban=banned_error(a)
+        if ban:return ban
+        period=datetime.utcnow().strftime('%Y-%m-%d') if t.period=='daily' else 'once'
         if db.query(ClickerTaskClaim).filter_by(task_id=t.id,user_id=uid,period_key=period).first():return j({'error':'Уже получено'},409)
         if t.kind=='taps':val=db.query(ClickerTap).filter_by(user_id=uid).filter(ClickerTap.created_at>=datetime.utcnow()-timedelta(days=1)).count()
         elif t.kind=='tap_gain':val=db.query(func.coalesce(func.sum(ClickerTap.gain),0)).filter(ClickerTap.user_id==uid,ClickerTap.created_at>=datetime.utcnow()-timedelta(days=1)).scalar() or 0
@@ -982,7 +1017,8 @@ async def vip_buy(req):
     try:
         c=db.query(ClickerVIPCatalog).filter_by(level=int(d.get('level')),active=True).first();
         if not c:return j({'error':'VIP не найден'},404)
-        a=account(db,uid,u)
+        a=account(db,uid,u);ban=banned_error(a)
+        if ban:return ban
         if a.e_cash<c.price:return j({'error':'Недостаточно E-Cash'},409)
         a.e_cash-=c.price;v=db.query(ClickerVIP).filter_by(user_id=uid).first();start=max(datetime.utcnow(),v.expires_at) if v and v.expires_at else datetime.utcnow()
         if not v:v=ClickerVIP(user_id=uid);db.add(v)
@@ -1067,6 +1103,8 @@ async def ecash_manual_request(req):
     людей с незавершённой заявкой, а не вообще все фото в личке."""
     uid,u=auth(req);d=await req.json();db=SessionLocal()
     try:
+        ban=banned_error(account(db,uid,u))
+        if ban:return ban
         amount=int(d.get('amount') or 0)
         min_amount=int(setting(db,'ecash_min_amount',50))
         if amount<min_amount:return j({'error':f'Минимальная сумма - {min_amount} E-Cash'},400)
@@ -1109,7 +1147,9 @@ async def tour_join(req):
         if not t:return j({'error':'Тур недоступен'},404)
         if db.query(ClickerTourParticipant).filter_by(tour_id=t.id,user_id=uid).first():return j({'ok':True,'joined':True})
         if db.query(ClickerTourParticipant).filter_by(tour_id=t.id).count()>=t.capacity:return j({'error':'Мест больше нет'},409)
-        a=account(db,uid,u);a.e_balance=core_balance(db,uid)
+        a=account(db,uid,u);ban=banned_error(a)
+        if ban:return ban
+        a.e_balance=core_balance(db,uid)
         if a.e_balance<t.price:return j({'error':'Недостаточно E-баллов'},409)
         core_delta(db,uid,-t.price,giver=uid,reason='tour_join');db.add(ClickerTourParticipant(tour_id=t.id,user_id=uid,paid_e=t.price));db.commit();return j({'ok':True,'joined':True,'state':payload(db,uid,u)})
     finally:db.close()
@@ -1172,7 +1212,7 @@ async def admin_users(req):
         ids=sorted({p.user_id for p in db.query(Participant).all()} | {a.user_id for a in db.query(ClickerAccount).all()}, reverse=True)
         for user_id in ids[:500]:
             a=account(db,user_id);p=profile(db,user_id);role,perms=get_role_info(db,user_id)
-            out.append({'user_id':user_id,'name':a.display_name or (p.name if p else 'Игрок'),'username':a.username or (p.username if p else ''),'tag':a.game_tag or (p.game_tag if p else ''),'e':core_balance(db,user_id),'cash':a.e_cash,'level':a.level,'auto':a.auto_per_sec,'bot_role':p.role.value if p and getattr(p,'role',None) else 'pending','is_admin':is_admin(db,user_id),'is_moderator':role=='moderator','is_super_admin':is_super_admin(db,user_id),'admin_role':role,'admin_perms':sorted(perms) if role=='moderator' else []})
+            out.append({'user_id':user_id,'name':a.display_name or (p.name if p else 'Игрок'),'username':a.username or (p.username if p else ''),'tag':a.game_tag or (p.game_tag if p else ''),'e':core_balance(db,user_id),'cash':a.e_cash,'level':a.level,'auto':a.auto_per_sec,'bot_role':p.role.value if p and getattr(p,'role',None) else 'pending','is_admin':is_admin(db,user_id),'is_moderator':role=='moderator','is_super_admin':is_super_admin(db,user_id),'admin_role':role,'admin_perms':sorted(perms) if role=='moderator' else [],'banned':bool(getattr(a,'banned',False))})
         db.commit();return j({'rows':out})
     finally:db.close()
 async def admin_user_adjust(req):
@@ -1186,6 +1226,19 @@ async def admin_user_adjust(req):
         else:setattr(a,field,max(0,value))
         if field=='xp':level_up(a)
         log_action(db,uid,'admin_user_adjust',detail=f'{target}:{field}={value}');db.commit();return j({'ok':True})
+    finally:db.close()
+async def admin_user_set_banned(req):
+    """Бан/разбан игрока в SCM Clicker - блокирует тапы, чат, личные
+    сообщения, подарки и переводы (но не мешает читать своё состояние -
+    иначе человек просто увидит "всё сломалось" без объяснений)."""
+    uid,_=admin_guard(req);d=await req.json();db=SessionLocal()
+    try:
+        if not has_perm(db,uid,'users'):return j({'error':'Forbidden'},403)
+        target=int(d.get('user_id'));banned=bool(d.get('banned'))
+        if target in ROOT_ADMINS:return j({'error':'Супер-администратора нельзя забанить'},400)
+        a=account(db,target);a.banned=banned
+        log_action(db,uid,'admin_user_ban' if banned else 'admin_user_unban',detail=str(target));db.commit()
+        return j({'ok':True,'banned':banned})
     finally:db.close()
 async def admin_user_set_admin(req):
     """Назначить/снять права администратора или модератора кликера.
@@ -1622,7 +1675,7 @@ def make_app():
     app.router.add_options('/{path:.*}', lambda r: web.Response(status=204))
     routes=[
       ('GET','/api/health',lambda r:j({'ok':True,'service':'scm-clicker','build':'approved-full-integrated'})),('GET','/api/auth/session',auth_session),('GET','/api/me',me),('POST','/api/click',click),('GET','/api/upgrades',upgrades),('POST','/api/upgrade',upgrade),('GET','/api/gifts',gifts),('POST','/api/gifts/buy',gift_buy),('GET','/api/gifts/history',gift_history),('POST','/api/gifts/favorite',gift_favorite),('GET','/api/friends',friends),('POST','/api/friends/add',add_friend),('GET','/api/private/users',private_users),('GET','/api/players/profile',player_profile),('GET','/api/private/messages',private_get),('POST','/api/private/messages',private_post),('POST','/api/private/upload',private_upload),('POST','/api/private/clear',private_clear),('POST','/api/transfer',transfer),('GET','/api/leaderboard',leaderboard),('GET','/api/events',events),('POST','/api/events/join',event_join),('POST','/api/events/register',event_register),('POST','/api/daily-bonus',daily_bonus),('GET','/api/achievements',achievements),('POST','/api/achievements/activate',achievement_activate),('GET','/api/notifications',notifications),('GET','/api/chat',chat_get),('POST','/api/chat',chat_post),('POST','/api/chat/delete',chat_delete),('GET','/api/tasks',tasks),('POST','/api/tasks/claim',task_claim),('GET','/api/vip',vip),('POST','/api/vip/buy',vip_buy),('GET','/api/ecash/packages',ecash_packages),('POST','/api/ecash/buy',ecash_buy),('GET','/api/ecash/rate',ecash_rate),('POST','/api/ecash/request',ecash_manual_request),('GET','/api/tours',tours),('POST','/api/tours/join',tour_join),
-      ('GET','/api/admin/dashboard',admin_dashboard),('GET','/api/admin/users',admin_users),('POST','/api/admin/users/adjust',admin_user_adjust),('POST','/api/admin/users/set-admin',admin_user_set_admin),('GET','/api/admin/catalog',admin_catalog),('GET','/api/admin/upgrades',admin_upgrades),('POST','/api/admin/gifts/save',admin_gift_save),('POST','/api/admin/gifts/toggle',admin_gift_toggle),('POST','/api/admin/ecash/save',admin_ecash_package_save),('POST','/api/admin/ecash/toggle',admin_ecash_package_toggle),('POST','/api/admin/upgrades/save',admin_upgrade_save),('POST','/api/admin/upgrades/toggle',admin_upgrade_toggle),('GET','/api/admin/upgrade-levels',admin_upgrade_levels),('POST','/api/admin/upgrade-levels/save',admin_upgrade_level_save),('POST','/api/admin/upgrade-levels/delete',admin_upgrade_level_delete),('GET','/api/admin/achievements',admin_achievements),('POST','/api/admin/achievements/save',admin_achievement_save),('POST','/api/admin/achievements/delete',admin_achievement_delete),('GET','/api/admin/settings',admin_settings),('POST','/api/admin/settings',admin_settings_save),('GET','/api/admin/events',admin_events),('POST','/api/admin/events/save',admin_event_save),('POST','/api/admin/events/toggle',admin_event_toggle),('GET','/api/admin/event-registrations',admin_event_registrations),('GET','/api/admin/ecash-requests',admin_ecash_requests),('POST','/api/admin/ecash-requests/approve',admin_ecash_request_approve),('POST','/api/admin/ecash-requests/clarify',admin_ecash_request_clarify),('POST','/api/admin/ecash-requests/cancel',admin_ecash_request_cancel),('GET','/api/admin/tours',admin_tours),('POST','/api/admin/tours/save',admin_tour_save),('POST','/api/admin/tours/toggle',admin_tour_toggle),('GET','/api/admin/tasks',admin_tasks),('POST','/api/admin/tasks/save',admin_task_save),('POST','/api/admin/tasks/toggle',admin_task_toggle),('GET','/api/admin/vip',admin_vip),('POST','/api/admin/vip/save',admin_vip_save),('POST','/api/admin/vip/toggle',admin_vip_toggle),('GET','/api/admin/finance',admin_finance),('GET','/api/admin/payments',admin_payments),('GET','/api/admin/security',admin_security),('GET','/api/admin/notifications',admin_notifications),('POST','/api/admin/notifications',admin_create_notification),('POST','/api/admin/notifications/delete',admin_notification_delete),('POST','/api/admin/notifications/clear-old',admin_notification_clear_old),('POST','/api/admin/upload',admin_upload)]
+      ('GET','/api/admin/dashboard',admin_dashboard),('GET','/api/admin/users',admin_users),('POST','/api/admin/users/adjust',admin_user_adjust),('POST','/api/admin/users/set-admin',admin_user_set_admin),('POST','/api/admin/users/set-banned',admin_user_set_banned),('GET','/api/admin/catalog',admin_catalog),('GET','/api/admin/upgrades',admin_upgrades),('POST','/api/admin/gifts/save',admin_gift_save),('POST','/api/admin/gifts/toggle',admin_gift_toggle),('POST','/api/admin/ecash/save',admin_ecash_package_save),('POST','/api/admin/ecash/toggle',admin_ecash_package_toggle),('POST','/api/admin/upgrades/save',admin_upgrade_save),('POST','/api/admin/upgrades/toggle',admin_upgrade_toggle),('GET','/api/admin/upgrade-levels',admin_upgrade_levels),('POST','/api/admin/upgrade-levels/save',admin_upgrade_level_save),('POST','/api/admin/upgrade-levels/delete',admin_upgrade_level_delete),('GET','/api/admin/achievements',admin_achievements),('POST','/api/admin/achievements/save',admin_achievement_save),('POST','/api/admin/achievements/delete',admin_achievement_delete),('GET','/api/admin/settings',admin_settings),('POST','/api/admin/settings',admin_settings_save),('GET','/api/admin/events',admin_events),('POST','/api/admin/events/save',admin_event_save),('POST','/api/admin/events/toggle',admin_event_toggle),('GET','/api/admin/event-registrations',admin_event_registrations),('GET','/api/admin/ecash-requests',admin_ecash_requests),('POST','/api/admin/ecash-requests/approve',admin_ecash_request_approve),('POST','/api/admin/ecash-requests/clarify',admin_ecash_request_clarify),('POST','/api/admin/ecash-requests/cancel',admin_ecash_request_cancel),('GET','/api/admin/tours',admin_tours),('POST','/api/admin/tours/save',admin_tour_save),('POST','/api/admin/tours/toggle',admin_tour_toggle),('GET','/api/admin/tasks',admin_tasks),('POST','/api/admin/tasks/save',admin_task_save),('POST','/api/admin/tasks/toggle',admin_task_toggle),('GET','/api/admin/vip',admin_vip),('POST','/api/admin/vip/save',admin_vip_save),('POST','/api/admin/vip/toggle',admin_vip_toggle),('GET','/api/admin/finance',admin_finance),('GET','/api/admin/payments',admin_payments),('GET','/api/admin/security',admin_security),('GET','/api/admin/notifications',admin_notifications),('POST','/api/admin/notifications',admin_create_notification),('POST','/api/admin/notifications/delete',admin_notification_delete),('POST','/api/admin/notifications/clear-old',admin_notification_clear_old),('POST','/api/admin/upload',admin_upload)]
     for method,path,fn in routes:getattr(app.router,f'add_{method.lower()}')(path,fn)
     root=os.path.dirname(__file__)
     for sub in ('','events','gifts/E','gifts/E-Cash','private'):
