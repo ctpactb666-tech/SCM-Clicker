@@ -14,6 +14,7 @@ from aiohttp import web
 from clicker_api import make_app, cleanup_old_chat_messages
 from ecash_payments import ecash_payments_router
 from ecash_manual_payments import ecash_manual_router
+from assistant_pairing import assistant_pair_router
 
 
 from config import config, build_miniapp_url
@@ -134,6 +135,8 @@ async def main():
     dp.message.middleware(GroupActivityMiddleware())
     dp.message.middleware(DeleteMenuButtonPressMiddleware())
 
+    # Роутер привязки SCM Game Assistant регистрируем раньше общих /start-обработчиков.
+    dp.include_router(assistant_pair_router)
     # Роутер оплаты E-Cash - регистрируем ПЕРВЫМ, до остальных, чтобы
     # successful_payment/pre_checkout_query гарантированно обрабатывались
     # именно здесь, а не терялись в общих обработчиках.
