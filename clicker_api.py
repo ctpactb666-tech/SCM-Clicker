@@ -74,6 +74,7 @@ class ClickerNotification(Base):
     tag=Column(String(50), nullable=True)  # копируемый игровой тег (например, сборщика), если применимо
     button_text=Column(String(80), nullable=True)
     button_url=Column(String(500), nullable=True)
+    media_url=Column(String(500), nullable=True)  # GIF/WebM/MP4 подарка - показывается в уведомлении о получении
 class ClickerChatMessage(Base):
     __tablename__='clicker_chat_messages'
     id=Column(Integer, primary_key=True); user_id=Column(Integer, nullable=False, index=True); text=Column(Text, nullable=False); created_at=Column(DateTime, default=datetime.utcnow)
@@ -89,6 +90,8 @@ class ClickerSecurityLog(Base):
 class ClickerGiftCatalog(Base):
     __tablename__='clicker_gift_catalog'
     id=Column(Integer, primary_key=True); key=Column(String(50), unique=True, nullable=False); name=Column(String(120), nullable=False); price=Column(Integer, nullable=False); icon=Column(String(20), default='🎁'); currency=Column(String(10), default='E-Cash'); active=Column(Boolean, default=True); created_at=Column(DateTime, default=datetime.utcnow)
+    preview_url=Column(String(500), default='')  # PNG/статичная картинка - показывается в каталоге ДО покупки
+    media_url=Column(String(500), default='')  # GIF/WebM/MP4 (можно со звуком) - показывается получателю ПОСЛЕ покупки
 class ClickerUpgradeCatalog(Base):
     __tablename__='clicker_upgrade_catalog'
     id=Column(Integer, primary_key=True); kind=Column(String(30), unique=True, nullable=False); title=Column(String(120), nullable=False); base_price=Column(Integer, nullable=False); value=Column(Integer, nullable=False); description=Column(String(255), default=''); active=Column(Boolean, default=True)
@@ -197,8 +200,8 @@ def ensure_columns():
       'clicker_accounts': {'display_name':'TEXT','username':'TEXT','game_tag':'TEXT'},
       'clicker_gift_purchases': {'recipient_id':'INTEGER','status':'TEXT','currency':'TEXT'},
       'clicker_gift_favorites': {},
-      'clicker_gift_catalog': {'currency':'TEXT'},
-      'clicker_notifications': {'recipient_id':'INTEGER','tag':'TEXT','button_text':'TEXT','button_url':'TEXT'},
+      'clicker_gift_catalog': {'currency':'TEXT','preview_url':'TEXT','media_url':'TEXT'},
+      'clicker_notifications': {'recipient_id':'INTEGER','tag':'TEXT','button_text':'TEXT','button_url':'TEXT','media_url':'TEXT'},
       'clicker_events': {'media_url':'TEXT','has_form':'INTEGER'},
     }
     with engine.begin() as conn:
@@ -514,7 +517,7 @@ async def gifts(req):
         friend_ids=[x.friend_id for x in db.query(ClickerFriend).filter_by(user_id=uid,status='accepted').all()]
         fav=[x.gift_key for x in db.query(ClickerGiftFavorite).filter_by(user_id=uid).all()]
         friend_gifts=[x.gift_key for x in db.query(ClickerGiftPurchase).filter(ClickerGiftPurchase.user_id==uid,ClickerGiftPurchase.recipient_id.in_(friend_ids)).distinct().all()] if friend_ids else []
-        return j({'balance':db.query(ClickerAccount).filter_by(user_id=uid).first().e_cash,'e_balance':core_balance(db,uid),'gifts':[{'key':x.key,'name':x.name,'price':x.price,'icon':x.icon,'currency':x.currency or 'E-Cash','type':'ordinary' if (x.currency or 'E-Cash')=='E' else 'premium'} for x in rows],'friends':friend_ids,'favorites':fav,'friend_gifts':friend_gifts})
+        return j({'balance':db.query(ClickerAccount).filter_by(user_id=uid).first().e_cash,'e_balance':core_balance(db,uid),'gifts':[{'key':x.key,'name':x.name,'price':x.price,'icon':x.icon,'currency':x.currency or 'E-Cash','type':'ordinary' if (x.currency or 'E-Cash')=='E' else 'premium','preview_url':x.preview_url or ''} for x in rows],'friends':friend_ids,'favorites':fav,'friend_gifts':friend_gifts})
     finally:db.close()
 async def gift_favorite(req):
     uid,_=auth(req);d=await req.json();key=str(d.get('key','')).strip();db=SessionLocal()
@@ -543,7 +546,7 @@ async def gift_buy(req):
             if a.e_cash<g.price:return j({'error':'Недостаточно E-Cash'},409)
             a.e_cash-=g.price
         db.add(ClickerGiftPurchase(user_id=uid,recipient_id=recipient,gift_key=g.key,price=g.price,currency=currency));
-        db.add(ClickerNotification(recipient_id=recipient,title='🎁 Вам отправили подарок!',text=f'{a.display_name or u.get("first_name", "Игрок")} отправил вам «{g.name}» за {g.price} {currency}.',status='created'))
+        db.add(ClickerNotification(recipient_id=recipient,title='🎁 Вам отправили подарок!',text=f'{a.display_name or u.get("first_name", "Игрок")} отправил вам «{g.name}» за {g.price} {currency}.',status='created',media_url=g.media_url or ''))
         db.commit()
         return j({'ok':True,'balance':a.e_cash,'e_balance':core_balance(db,uid),'currency':currency,'state':payload(db,uid,u)})
     finally:db.close()
@@ -750,7 +753,7 @@ async def notifications(req):
     uid,_=auth(req);db=SessionLocal()
     try:
         rows=db.query(ClickerNotification).filter((ClickerNotification.recipient_id.is_(None))|(ClickerNotification.recipient_id==uid)).order_by(ClickerNotification.id.desc()).limit(50).all()
-        return j({'notifications':[{'id':x.id,'recipient_id':x.recipient_id,'title':x.title,'text':x.text,'tag':x.tag,'button_text':x.button_text,'button_url':x.button_url,'status':x.status,'created_at':x.created_at.isoformat()} for x in rows]})
+        return j({'notifications':[{'id':x.id,'recipient_id':x.recipient_id,'title':x.title,'text':x.text,'tag':x.tag,'button_text':x.button_text,'button_url':x.button_url,'media_url':x.media_url,'status':x.status,'created_at':x.created_at.isoformat()} for x in rows]})
     finally:db.close()
 
 async def cleanup_old_chat_messages(max_age_hours: int = 24):
@@ -997,23 +1000,28 @@ def admin_guard(req):
 
 UPLOAD_DIR=os.path.join(os.path.dirname(__file__),'assets','uploads')
 ALLOWED_UPLOAD_EXT={'.jpg','.jpeg','.png','.gif','.webp','.mp4','.webm','.mov','.m4v'}
+ALLOWED_UPLOAD_FOLDERS={'events','gifts/E','gifts/E-Cash'}
 MAX_UPLOAD_BYTES=25*1024*1024  # 25 МБ - с запасом хватает на фото и короткое видео с телефона
 async def admin_upload(req):
-    """Загрузка файла (фото/видео) с телефона для события - см. форму
-    "Событие" в админке. Раньше там можно было только ВСТАВИТЬ ссылку,
-    теперь можно реально прикрепить файл с устройства."""
+    """Загрузка файла (фото/видео) с телефона - для событий и для подарков
+    (превью PNG показывается ДО покупки, GIF/WebM/MP4 со звуком - ПОСЛЕ).
+    folder организует файлы по папкам на сервере (только из allowlist -
+    защита от произвольных путей), по просьбе "разделить обычные от e кэш"."""
     uid,_=admin_guard(req);db=SessionLocal()
     try:
         if not is_admin(db,uid):return j({'error':'Forbidden'},403)
     finally:db.close()
+    folder=req.query.get('folder','events')
+    if folder not in ALLOWED_UPLOAD_FOLDERS:folder='events'
     reader=await req.multipart()
     field=await reader.next()
     if field is None or field.name!='file':return j({'error':'Файл не передан'},400)
     ext=os.path.splitext(field.filename or '')[1].lower()
     if ext not in ALLOWED_UPLOAD_EXT:return j({'error':'Недопустимый формат файла'},400)
-    os.makedirs(UPLOAD_DIR,exist_ok=True)
+    target_dir=os.path.join(UPLOAD_DIR,folder)
+    os.makedirs(target_dir,exist_ok=True)
     fname=f"{uuid.uuid4().hex}{ext}"
-    fpath=os.path.join(UPLOAD_DIR,fname)
+    fpath=os.path.join(target_dir,fname)
     size=0
     with open(fpath,'wb') as f:
         while True:
@@ -1024,7 +1032,7 @@ async def admin_upload(req):
                 f.close();os.remove(fpath)
                 return j({'error':'Файл слишком большой (максимум 25 МБ)'},400)
             f.write(chunk)
-    return j({'ok':True,'url':f'/assets/uploads/{fname}'})
+    return j({'ok':True,'url':f'/assets/uploads/{folder}/{fname}'})
 
 async def admin_dashboard(req):
     uid,_=admin_guard(req);db=SessionLocal()
@@ -1084,7 +1092,7 @@ async def admin_catalog(req):
     uid,_=admin_guard(req);db=SessionLocal()
     try:
         if not is_admin(db,uid):return j({'error':'Forbidden'},403)
-        gifts=[{'id':x.id,'key':x.key,'name':x.name,'price':x.price,'icon':x.icon,'currency':x.currency or 'E-Cash','active':x.active} for x in db.query(ClickerGiftCatalog).all()];ups=[{'id':x.id,'kind':x.kind,'title':x.title,'base_price':x.base_price,'value':x.value,'description':x.description,'active':x.active} for x in db.query(ClickerUpgradeCatalog).all()];vip=[{'id':x.id,'level':x.level,'title':x.title,'price':x.price,'days':x.days,'multiplier':x.multiplier,'description':x.description,'active':x.active} for x in db.query(ClickerVIPCatalog).all()];tasks=[{'id':x.id,'title':x.title,'description':x.description,'kind':x.kind,'target':x.target,'reward_e':x.reward_e,'reward_cash':x.reward_cash,'period':x.period,'active':x.active} for x in db.query(ClickerTask).all()];ecash=[{'id':x.id,'key':x.key,'title':x.title,'amount':x.amount,'stars_price':x.stars_price,'active':x.active} for x in db.query(ClickerEcashPackage).all()];return j({'gifts':gifts,'upgrades':ups,'vip':vip,'tasks':tasks,'ecash_packages':ecash})
+        gifts=[{'id':x.id,'key':x.key,'name':x.name,'price':x.price,'icon':x.icon,'currency':x.currency or 'E-Cash','active':x.active,'preview_url':x.preview_url or '','media_url':x.media_url or ''} for x in db.query(ClickerGiftCatalog).all()];ups=[{'id':x.id,'kind':x.kind,'title':x.title,'base_price':x.base_price,'value':x.value,'description':x.description,'active':x.active} for x in db.query(ClickerUpgradeCatalog).all()];vip=[{'id':x.id,'level':x.level,'title':x.title,'price':x.price,'days':x.days,'multiplier':x.multiplier,'description':x.description,'active':x.active} for x in db.query(ClickerVIPCatalog).all()];tasks=[{'id':x.id,'title':x.title,'description':x.description,'kind':x.kind,'target':x.target,'reward_e':x.reward_e,'reward_cash':x.reward_cash,'period':x.period,'active':x.active} for x in db.query(ClickerTask).all()];ecash=[{'id':x.id,'key':x.key,'title':x.title,'amount':x.amount,'stars_price':x.stars_price,'active':x.active} for x in db.query(ClickerEcashPackage).all()];return j({'gifts':gifts,'upgrades':ups,'vip':vip,'tasks':tasks,'ecash_packages':ecash})
     finally:db.close()
 async def admin_ecash_package_save(req):
     """Настройка пакетов E-Cash из админки - те же поля, что видит игрок при
@@ -1124,8 +1132,8 @@ async def admin_gift_save(req):
         if not key:return j({'error':'Ключ обязателен'},400)
         if currency not in {'E','E-Cash'}:return j({'error':'Валюта подарка: E или E-Cash'},400)
         price=max(1,int(d.get('price') or 0))
-        if not x:x=ClickerGiftCatalog(key=key,name=str(d.get('name')),price=price,icon=str(d.get('icon','🎁')),currency=currency);db.add(x)
-        else:x.key=key;x.name=str(d.get('name'));x.price=price;x.icon=str(d.get('icon','🎁'));x.currency=currency;x.active=bool(d.get('active',x.active))
+        if not x:x=ClickerGiftCatalog(key=key,name=str(d.get('name')),price=price,icon=str(d.get('icon','🎁')),currency=currency,preview_url=str(d.get('preview_url','')),media_url=str(d.get('media_url','')));db.add(x)
+        else:x.key=key;x.name=str(d.get('name'));x.price=price;x.icon=str(d.get('icon','🎁'));x.currency=currency;x.active=bool(d.get('active',x.active));x.preview_url=str(d.get('preview_url',''));x.media_url=str(d.get('media_url',''))
         db.commit();return j({'ok':True})
     finally:db.close()
 async def admin_gift_toggle(req):
@@ -1459,6 +1467,9 @@ def make_app():
       ('GET','/api/health',lambda r:j({'ok':True,'service':'scm-clicker','build':'approved-full-integrated'})),('GET','/api/auth/session',auth_session),('GET','/api/me',me),('POST','/api/click',click),('GET','/api/upgrades',upgrades),('POST','/api/upgrade',upgrade),('GET','/api/gifts',gifts),('POST','/api/gifts/buy',gift_buy),('GET','/api/gifts/history',gift_history),('POST','/api/gifts/favorite',gift_favorite),('GET','/api/friends',friends),('POST','/api/friends/add',add_friend),('GET','/api/private/users',private_users),('GET','/api/players/profile',player_profile),('GET','/api/private/messages',private_get),('POST','/api/private/messages',private_post),('POST','/api/transfer',transfer),('GET','/api/leaderboard',leaderboard),('GET','/api/events',events),('POST','/api/events/join',event_join),('POST','/api/events/register',event_register),('POST','/api/daily-bonus',daily_bonus),('GET','/api/achievements',achievements),('POST','/api/achievements/activate',achievement_activate),('GET','/api/notifications',notifications),('GET','/api/chat',chat_get),('POST','/api/chat',chat_post),('POST','/api/chat/delete',chat_delete),('GET','/api/tasks',tasks),('POST','/api/tasks/claim',task_claim),('GET','/api/vip',vip),('POST','/api/vip/buy',vip_buy),('GET','/api/ecash/packages',ecash_packages),('POST','/api/ecash/buy',ecash_buy),('GET','/api/ecash/rate',ecash_rate),('POST','/api/ecash/request',ecash_manual_request),('GET','/api/tours',tours),('POST','/api/tours/join',tour_join),
       ('GET','/api/admin/dashboard',admin_dashboard),('GET','/api/admin/users',admin_users),('POST','/api/admin/users/adjust',admin_user_adjust),('POST','/api/admin/users/set-admin',admin_user_set_admin),('GET','/api/admin/catalog',admin_catalog),('GET','/api/admin/upgrades',admin_upgrades),('POST','/api/admin/gifts/save',admin_gift_save),('POST','/api/admin/gifts/toggle',admin_gift_toggle),('POST','/api/admin/ecash/save',admin_ecash_package_save),('POST','/api/admin/ecash/toggle',admin_ecash_package_toggle),('POST','/api/admin/upgrades/save',admin_upgrade_save),('POST','/api/admin/upgrades/toggle',admin_upgrade_toggle),('GET','/api/admin/upgrade-levels',admin_upgrade_levels),('POST','/api/admin/upgrade-levels/save',admin_upgrade_level_save),('POST','/api/admin/upgrade-levels/delete',admin_upgrade_level_delete),('GET','/api/admin/achievements',admin_achievements),('POST','/api/admin/achievements/save',admin_achievement_save),('POST','/api/admin/achievements/delete',admin_achievement_delete),('GET','/api/admin/settings',admin_settings),('POST','/api/admin/settings',admin_settings_save),('GET','/api/admin/events',admin_events),('POST','/api/admin/events/save',admin_event_save),('POST','/api/admin/events/toggle',admin_event_toggle),('GET','/api/admin/event-registrations',admin_event_registrations),('GET','/api/admin/ecash-requests',admin_ecash_requests),('POST','/api/admin/ecash-requests/approve',admin_ecash_request_approve),('POST','/api/admin/ecash-requests/clarify',admin_ecash_request_clarify),('POST','/api/admin/ecash-requests/cancel',admin_ecash_request_cancel),('GET','/api/admin/tours',admin_tours),('POST','/api/admin/tours/save',admin_tour_save),('POST','/api/admin/tours/toggle',admin_tour_toggle),('GET','/api/admin/tasks',admin_tasks),('POST','/api/admin/tasks/save',admin_task_save),('POST','/api/admin/tasks/toggle',admin_task_toggle),('GET','/api/admin/vip',admin_vip),('POST','/api/admin/vip/save',admin_vip_save),('POST','/api/admin/vip/toggle',admin_vip_toggle),('GET','/api/admin/finance',admin_finance),('GET','/api/admin/payments',admin_payments),('GET','/api/admin/security',admin_security),('GET','/api/admin/notifications',admin_notifications),('POST','/api/admin/notifications',admin_create_notification),('POST','/api/admin/upload',admin_upload)]
     for method,path,fn in routes:getattr(app.router,f'add_{method.lower()}')(path,fn)
-    root=os.path.dirname(__file__);os.makedirs(os.path.join(root,'assets','uploads'),exist_ok=True);app.router.add_static('/assets/',os.path.join(root,'assets'),show_index=False)
+    root=os.path.dirname(__file__)
+    for sub in ('','events','gifts/E','gifts/E-Cash'):
+        os.makedirs(os.path.join(root,'assets','uploads',sub),exist_ok=True)
+    app.router.add_static('/assets/',os.path.join(root,'assets'),show_index=False)
     async def index(req):return web.FileResponse(os.path.join(root,'index.html'))
     app.router.add_get('/',index);app.router.add_get('/index.html',index);return app
