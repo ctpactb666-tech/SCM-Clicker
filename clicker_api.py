@@ -1,5 +1,5 @@
 from __future__ import annotations
-import os, json, time, hmac, hashlib, urllib.parse, logging
+import os, json, time, hmac, hashlib, urllib.parse, logging, uuid, mimetypes
 from datetime import datetime, timedelta
 from aiohttp import web
 from sqlalchemy import Column, Integer, String, Boolean, DateTime, Text, func, inspect, text
@@ -52,6 +52,10 @@ class ClickerEvent(Base):
     __tablename__='clicker_events'
     id=Column(Integer, primary_key=True); title=Column(String(255), nullable=False); description=Column(Text, default=''); button_text=Column(String(80), default='Участвовать'); button_url=Column(String(500), default=''); active=Column(Boolean, default=True); created_at=Column(DateTime, default=datetime.utcnow)
     media_url=Column(String(500), default='')  # ссылка на фото/видео для карточки события
+    has_form=Column(Boolean, default=False)  # требовать форму (имя/телефон/участие) вместо простой кнопки
+class ClickerEventRegistration(Base):
+    __tablename__='clicker_event_registrations'
+    id=Column(Integer, primary_key=True); event_id=Column(Integer, nullable=False, index=True); user_id=Column(Integer, nullable=False, index=True); name=Column(String(255), default=''); phone=Column(String(50), default=''); wants=Column(Boolean, default=True); created_at=Column(DateTime, default=datetime.utcnow)
 class ClickerEventParticipation(Base):
     __tablename__='clicker_event_participation'
     id=Column(Integer, primary_key=True); event_id=Column(Integer, nullable=False, index=True); user_id=Column(Integer, nullable=False, index=True); created_at=Column(DateTime, default=datetime.utcnow)
@@ -195,7 +199,7 @@ def ensure_columns():
       'clicker_gift_favorites': {},
       'clicker_gift_catalog': {'currency':'TEXT'},
       'clicker_notifications': {'recipient_id':'INTEGER','tag':'TEXT','button_text':'TEXT','button_url':'TEXT'},
-      'clicker_events': {'media_url':'TEXT'},
+      'clicker_events': {'media_url':'TEXT','has_form':'INTEGER'},
     }
     with engine.begin() as conn:
         for table, cols in wanted.items():
@@ -581,7 +585,7 @@ async def player_profile(req):
         ach=[{'key':x['key'],'title':x['title'],'icon':x.get('icon','⭐')} for x in defs if x['key'] in got]
         catalog={c.key:c for c in db.query(ClickerGiftCatalog).all()}
         gift_rows=db.query(ClickerGiftPurchase).filter_by(recipient_id=other).order_by(ClickerGiftPurchase.id.desc()).limit(30).all()
-        gifts_out=[{'key':g.gift_key,'name':(catalog[g.gift_key].name if g.gift_key in catalog else g.gift_key),'icon':(catalog[g.gift_key].icon if g.gift_key in catalog else '🎁')} for g in gift_rows]
+        gifts_out=[{'key':g.gift_key,'name':(catalog[g.gift_key].name if g.gift_key in catalog else g.gift_key),'icon':(catalog[g.gift_key].icon if g.gift_key in catalog else '🎁'),'currency':g.currency or 'E-Cash','type':'ordinary' if (g.currency or 'E-Cash')=='E' else 'premium'} for g in gift_rows]
         return j({'user_id':other,'name':a.display_name or f'User {other}','username':a.username or '','tag':a.game_tag or '','level':a.level,'xp':a.xp,'achievements':ach,'gifts':gifts_out})
     finally:db.close()
 async def private_get(req):
@@ -670,7 +674,7 @@ async def events(req):
     try:
         out=[]
         for x in db.query(ClickerEvent).filter_by(active=True).all():
-            joined=bool(db.query(ClickerEventParticipation).filter_by(event_id=x.id,user_id=uid).first());out.append({'id':x.id,'source':'clicker','title':x.title,'description':x.description,'button_text':'Участвуете' if joined else x.button_text,'button_url':x.button_url,'media_url':x.media_url,'joined':joined})
+            joined=bool(db.query(ClickerEventParticipation).filter_by(event_id=x.id,user_id=uid).first());out.append({'id':x.id,'source':'clicker','title':x.title,'description':x.description,'button_text':'Участвуете' if joined else x.button_text,'button_url':x.button_url,'media_url':x.media_url,'has_form':bool(x.has_form),'joined':joined})
         for g in db.query(Giveaway).filter_by(is_active=True).order_by(Giveaway.id.desc()).limit(50):
             joined=bool(db.query(GiveawayParticipant).filter_by(giveaway_id=g.id,user_id=uid).first());out.append({'id':g.id,'source':'giveaway','title':g.description or f'SCM Giveaway #{g.id}','description':f'{g.event_day:02d}.{g.event_month:02d}.{g.event_year} {g.event_time}','button_text':'Участвуете' if joined else 'Участвовать','button_url':'','joined':joined})
         return j({'events':out})
@@ -688,6 +692,22 @@ async def event_join(req):
             if not e:return j({'error':'Событие не найдено'},404)
             if not db.query(ClickerEventParticipation).filter_by(event_id=eid,user_id=uid).first():db.add(ClickerEventParticipation(event_id=eid,user_id=uid))
         db.commit();return j({'ok':True,'joined':True})
+    finally:db.close()
+async def event_register(req):
+    """Регистрация на событие с формой (имя/телефон/участие) - для событий с
+    has_form=True. Отдельно от простого event_join (кнопка без формы)."""
+    uid,_=auth(req);d=await req.json();eid=int(d.get('event_id',0));db=SessionLocal()
+    try:
+        e=db.query(ClickerEvent).filter_by(id=eid,active=True).first()
+        if not e:return j({'error':'Событие не найдено'},404)
+        name=str(d.get('name','')).strip()[:255];phone=str(d.get('phone','')).strip()[:50]
+        if not name or not phone:return j({'error':'Укажите имя и номер телефона'},400)
+        wants=bool(d.get('wants',True))
+        existing=db.query(ClickerEventRegistration).filter_by(event_id=eid,user_id=uid).first()
+        if existing:existing.name=name;existing.phone=phone;existing.wants=wants
+        else:db.add(ClickerEventRegistration(event_id=eid,user_id=uid,name=name,phone=phone,wants=wants))
+        if not db.query(ClickerEventParticipation).filter_by(event_id=eid,user_id=uid).first():db.add(ClickerEventParticipation(event_id=eid,user_id=uid))
+        db.commit();return j({'ok':True})
     finally:db.close()
 async def daily_bonus(req):
     uid,u=auth(req);db=SessionLocal()
@@ -959,6 +979,38 @@ async def tour_join(req):
 
 def admin_guard(req):
     return auth(req)
+
+UPLOAD_DIR=os.path.join(os.path.dirname(__file__),'assets','uploads')
+ALLOWED_UPLOAD_EXT={'.jpg','.jpeg','.png','.gif','.webp','.mp4','.webm','.mov','.m4v'}
+MAX_UPLOAD_BYTES=25*1024*1024  # 25 МБ - с запасом хватает на фото и короткое видео с телефона
+async def admin_upload(req):
+    """Загрузка файла (фото/видео) с телефона для события - см. форму
+    "Событие" в админке. Раньше там можно было только ВСТАВИТЬ ссылку,
+    теперь можно реально прикрепить файл с устройства."""
+    uid,_=admin_guard(req);db=SessionLocal()
+    try:
+        if not is_admin(db,uid):return j({'error':'Forbidden'},403)
+    finally:db.close()
+    reader=await req.multipart()
+    field=await reader.next()
+    if field is None or field.name!='file':return j({'error':'Файл не передан'},400)
+    ext=os.path.splitext(field.filename or '')[1].lower()
+    if ext not in ALLOWED_UPLOAD_EXT:return j({'error':'Недопустимый формат файла'},400)
+    os.makedirs(UPLOAD_DIR,exist_ok=True)
+    fname=f"{uuid.uuid4().hex}{ext}"
+    fpath=os.path.join(UPLOAD_DIR,fname)
+    size=0
+    with open(fpath,'wb') as f:
+        while True:
+            chunk=await field.read_chunk(65536)
+            if not chunk:break
+            size+=len(chunk)
+            if size>MAX_UPLOAD_BYTES:
+                f.close();os.remove(fpath)
+                return j({'error':'Файл слишком большой (максимум 25 МБ)'},400)
+            f.write(chunk)
+    return j({'ok':True,'url':f'/assets/uploads/{fname}'})
+
 async def admin_dashboard(req):
     uid,_=admin_guard(req);db=SessionLocal()
     try:
@@ -1149,8 +1201,8 @@ async def admin_event_save(req):
     try:
         if not is_admin(db,uid):return j({'error':'Forbidden'},403)
         x=db.query(ClickerEvent).filter_by(id=int(d.get('id') or 0)).first();
-        if not x:x=ClickerEvent(title=str(d.get('title')),description=str(d.get('description','')),button_text=str(d.get('button_text','Участвовать')),button_url=str(d.get('button_url','')),media_url=str(d.get('media_url','')));db.add(x)
-        else:x.title=str(d.get('title'));x.description=str(d.get('description',''));x.button_text=str(d.get('button_text','Участвовать'));x.button_url=str(d.get('button_url',''));x.media_url=str(d.get('media_url',''))
+        if not x:x=ClickerEvent(title=str(d.get('title')),description=str(d.get('description','')),button_text=str(d.get('button_text','Участвовать')),button_url=str(d.get('button_url','')),media_url=str(d.get('media_url','')),has_form=bool(d.get('has_form',False)));db.add(x)
+        else:x.title=str(d.get('title'));x.description=str(d.get('description',''));x.button_text=str(d.get('button_text','Участвовать'));x.button_url=str(d.get('button_url',''));x.media_url=str(d.get('media_url',''));x.has_form=bool(d.get('has_form',False))
         db.commit();return j({'ok':True})
     finally:db.close()
 async def admin_event_toggle(req):
@@ -1158,6 +1210,17 @@ async def admin_event_toggle(req):
     try:
         if not is_admin(db,uid): return j({'error':'Forbidden'},403)
         x=db.query(ClickerEvent).filter_by(id=int(d.get('id'))).first();x.active=not x.active;db.commit();return j({'ok':True,'active':x.active})
+    finally:db.close()
+async def admin_event_registrations(req):
+    """Список заявок (имя/телефон/хочет участвовать) по всем событиям с
+    формой - раздел 'Участие в событиях' в админке."""
+    uid,_=admin_guard(req);db=SessionLocal()
+    try:
+        if not is_admin(db,uid):return j({'error':'Forbidden'},403)
+        events={e.id:e.title for e in db.query(ClickerEvent).all()}
+        rows=db.query(ClickerEventRegistration).order_by(ClickerEventRegistration.id.desc()).limit(300).all()
+        out=[{'id':r.id,'event_title':events.get(r.event_id,f'Событие #{r.event_id}'),'user_id':r.user_id,'name':r.name,'phone':r.phone,'wants':r.wants,'created_at':r.created_at.isoformat()} for r in rows]
+        return j({'registrations':out})
     finally:db.close()
 async def admin_tours(req):
     uid,_=admin_guard(req);db=SessionLocal()
@@ -1298,9 +1361,9 @@ def make_app():
     app=web.Application(middlewares=[cors_middleware])
     app.router.add_options('/{path:.*}', lambda r: web.Response(status=204))
     routes=[
-      ('GET','/api/health',lambda r:j({'ok':True,'service':'scm-clicker','build':'approved-full-integrated'})),('GET','/api/auth/session',auth_session),('GET','/api/me',me),('POST','/api/click',click),('GET','/api/upgrades',upgrades),('POST','/api/upgrade',upgrade),('GET','/api/gifts',gifts),('POST','/api/gifts/buy',gift_buy),('GET','/api/gifts/history',gift_history),('POST','/api/gifts/favorite',gift_favorite),('GET','/api/friends',friends),('POST','/api/friends/add',add_friend),('GET','/api/private/users',private_users),('GET','/api/players/profile',player_profile),('GET','/api/private/messages',private_get),('POST','/api/private/messages',private_post),('POST','/api/transfer',transfer),('GET','/api/leaderboard',leaderboard),('GET','/api/events',events),('POST','/api/events/join',event_join),('POST','/api/daily-bonus',daily_bonus),('GET','/api/achievements',achievements),('POST','/api/achievements/activate',achievement_activate),('GET','/api/notifications',notifications),('GET','/api/chat',chat_get),('POST','/api/chat',chat_post),('POST','/api/chat/delete',chat_delete),('GET','/api/tasks',tasks),('POST','/api/tasks/claim',task_claim),('GET','/api/vip',vip),('POST','/api/vip/buy',vip_buy),('GET','/api/ecash/packages',ecash_packages),('POST','/api/ecash/buy',ecash_buy),('GET','/api/ecash/rate',ecash_rate),('POST','/api/ecash/request',ecash_manual_request),('GET','/api/tours',tours),('POST','/api/tours/join',tour_join),
-      ('GET','/api/admin/dashboard',admin_dashboard),('GET','/api/admin/users',admin_users),('POST','/api/admin/users/adjust',admin_user_adjust),('GET','/api/admin/catalog',admin_catalog),('GET','/api/admin/upgrades',admin_upgrades),('POST','/api/admin/gifts/save',admin_gift_save),('POST','/api/admin/gifts/toggle',admin_gift_toggle),('POST','/api/admin/ecash/save',admin_ecash_package_save),('POST','/api/admin/ecash/toggle',admin_ecash_package_toggle),('POST','/api/admin/upgrades/save',admin_upgrade_save),('POST','/api/admin/upgrades/toggle',admin_upgrade_toggle),('GET','/api/admin/upgrade-levels',admin_upgrade_levels),('POST','/api/admin/upgrade-levels/save',admin_upgrade_level_save),('POST','/api/admin/upgrade-levels/delete',admin_upgrade_level_delete),('GET','/api/admin/achievements',admin_achievements),('POST','/api/admin/achievements/save',admin_achievement_save),('POST','/api/admin/achievements/delete',admin_achievement_delete),('GET','/api/admin/settings',admin_settings),('POST','/api/admin/settings',admin_settings_save),('GET','/api/admin/events',admin_events),('POST','/api/admin/events/save',admin_event_save),('POST','/api/admin/events/toggle',admin_event_toggle),('GET','/api/admin/tours',admin_tours),('POST','/api/admin/tours/save',admin_tour_save),('POST','/api/admin/tours/toggle',admin_tour_toggle),('GET','/api/admin/tasks',admin_tasks),('POST','/api/admin/tasks/save',admin_task_save),('POST','/api/admin/tasks/toggle',admin_task_toggle),('GET','/api/admin/vip',admin_vip),('POST','/api/admin/vip/save',admin_vip_save),('POST','/api/admin/vip/toggle',admin_vip_toggle),('GET','/api/admin/finance',admin_finance),('GET','/api/admin/payments',admin_payments),('GET','/api/admin/security',admin_security),('GET','/api/admin/notifications',admin_notifications),('POST','/api/admin/notifications',admin_create_notification)]
+      ('GET','/api/health',lambda r:j({'ok':True,'service':'scm-clicker','build':'approved-full-integrated'})),('GET','/api/auth/session',auth_session),('GET','/api/me',me),('POST','/api/click',click),('GET','/api/upgrades',upgrades),('POST','/api/upgrade',upgrade),('GET','/api/gifts',gifts),('POST','/api/gifts/buy',gift_buy),('GET','/api/gifts/history',gift_history),('POST','/api/gifts/favorite',gift_favorite),('GET','/api/friends',friends),('POST','/api/friends/add',add_friend),('GET','/api/private/users',private_users),('GET','/api/players/profile',player_profile),('GET','/api/private/messages',private_get),('POST','/api/private/messages',private_post),('POST','/api/transfer',transfer),('GET','/api/leaderboard',leaderboard),('GET','/api/events',events),('POST','/api/events/join',event_join),('POST','/api/events/register',event_register),('POST','/api/daily-bonus',daily_bonus),('GET','/api/achievements',achievements),('POST','/api/achievements/activate',achievement_activate),('GET','/api/notifications',notifications),('GET','/api/chat',chat_get),('POST','/api/chat',chat_post),('POST','/api/chat/delete',chat_delete),('GET','/api/tasks',tasks),('POST','/api/tasks/claim',task_claim),('GET','/api/vip',vip),('POST','/api/vip/buy',vip_buy),('GET','/api/ecash/packages',ecash_packages),('POST','/api/ecash/buy',ecash_buy),('GET','/api/ecash/rate',ecash_rate),('POST','/api/ecash/request',ecash_manual_request),('GET','/api/tours',tours),('POST','/api/tours/join',tour_join),
+      ('GET','/api/admin/dashboard',admin_dashboard),('GET','/api/admin/users',admin_users),('POST','/api/admin/users/adjust',admin_user_adjust),('GET','/api/admin/catalog',admin_catalog),('GET','/api/admin/upgrades',admin_upgrades),('POST','/api/admin/gifts/save',admin_gift_save),('POST','/api/admin/gifts/toggle',admin_gift_toggle),('POST','/api/admin/ecash/save',admin_ecash_package_save),('POST','/api/admin/ecash/toggle',admin_ecash_package_toggle),('POST','/api/admin/upgrades/save',admin_upgrade_save),('POST','/api/admin/upgrades/toggle',admin_upgrade_toggle),('GET','/api/admin/upgrade-levels',admin_upgrade_levels),('POST','/api/admin/upgrade-levels/save',admin_upgrade_level_save),('POST','/api/admin/upgrade-levels/delete',admin_upgrade_level_delete),('GET','/api/admin/achievements',admin_achievements),('POST','/api/admin/achievements/save',admin_achievement_save),('POST','/api/admin/achievements/delete',admin_achievement_delete),('GET','/api/admin/settings',admin_settings),('POST','/api/admin/settings',admin_settings_save),('GET','/api/admin/events',admin_events),('POST','/api/admin/events/save',admin_event_save),('POST','/api/admin/events/toggle',admin_event_toggle),('GET','/api/admin/event-registrations',admin_event_registrations),('GET','/api/admin/tours',admin_tours),('POST','/api/admin/tours/save',admin_tour_save),('POST','/api/admin/tours/toggle',admin_tour_toggle),('GET','/api/admin/tasks',admin_tasks),('POST','/api/admin/tasks/save',admin_task_save),('POST','/api/admin/tasks/toggle',admin_task_toggle),('GET','/api/admin/vip',admin_vip),('POST','/api/admin/vip/save',admin_vip_save),('POST','/api/admin/vip/toggle',admin_vip_toggle),('GET','/api/admin/finance',admin_finance),('GET','/api/admin/payments',admin_payments),('GET','/api/admin/security',admin_security),('GET','/api/admin/notifications',admin_notifications),('POST','/api/admin/notifications',admin_create_notification),('POST','/api/admin/upload',admin_upload)]
     for method,path,fn in routes:getattr(app.router,f'add_{method.lower()}')(path,fn)
-    root=os.path.dirname(__file__);app.router.add_static('/assets/',os.path.join(root,'assets'),show_index=False)
+    root=os.path.dirname(__file__);os.makedirs(os.path.join(root,'assets','uploads'),exist_ok=True);app.router.add_static('/assets/',os.path.join(root,'assets'),show_index=False)
     async def index(req):return web.FileResponse(os.path.join(root,'index.html'))
     app.router.add_get('/',index);app.router.add_get('/index.html',index);return app

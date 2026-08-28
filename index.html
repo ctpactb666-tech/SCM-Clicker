@@ -2,7 +2,7 @@
 <html lang="ru">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content">
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
 <title>SCM Clicker</title>
 <style>
@@ -290,8 +290,24 @@ async function favoriteGift(k){try{giftData=Object.assign(giftData,await api('/a
 function openGiftSend(k){const g=giftData.gifts.find(x=>x.key===k);const cur=g.currency||'E-Cash';const icon=cur==='E'?'🪙':'💎';openModal('Подарить '+g.name,`<div class="field"><label>Получатель Telegram user ID</label><input id="giftRecipient" type="number" placeholder="ID пользователя"></div><p class="muted">Стоимость: ${icon} ${fmt(g.price)} ${esc(cur)}</p><button class="btn gold" style="width:100%" onclick="buyGift('${esc(k)}')">Подарить</button>`)}
 async function buyGift(k){try{const r=Number($('giftRecipient').value);const d=await api('/api/gifts/buy',{method:'POST',body:JSON.stringify({key:k,recipient_id:r})});closeModal();if(d.state)apply(d.state);else{state.e_cash=d.balance;state.e=d.e_balance??state.e;apply(state)}loadGifts();toast('Подарок отправлен')}catch(e){toast(e.message)}}
 async function loadRating(period,btn){try{document.querySelectorAll('#rating .tabs button').forEach(b=>b.classList.remove('active'));btn?.classList.add('active');const d=await api('/api/leaderboard?period='+period);$('ratingBody').innerHTML=d.rows.map(x=>`<tr><td data-label="#">${x.position}</td><td data-label="Игрок">🦁 ${esc(x.name)}<div class="muted small">${x.username?'@'+esc(x.username):esc(x.tag||'')}</div></td><td data-label="Уровень">LVL ${x.level}</td><td data-label="XP">${fmt(x.xp)}</td><td data-label="E">${fmt(x.e)} E</td></tr>`).join('')||'<tr><td colspan="5" class="empty">Рейтинг пуст.</td></tr>'}catch(e){toast(e.message)}}
-async function loadEvents(){try{const d=await api('/api/events');$('eventGrid').innerHTML=d.events.map(x=>{const media=x.media_url?renderEventMedia(x.media_url):'';return `<div class="card">${media}<h2>${x.source==='giveaway'?'🎁':'🎉'} ${esc(x.title)}</h2><p class="muted">${esc(x.description)}</p><div class="row"><span class="grow"></span>${x.joined?'<span class="ok">Участвуете</span>':`<button class="btn primary" onclick="joinEvent(${x.id},'${esc(x.source)}')">${esc(x.button_text||'Участвовать')}</button>`}</div></div>`}).join('')||'<div class="empty">Активных событий нет.</div>'}catch(e){toast(e.message)}}
-function renderEventMedia(url){const clean=esc(url);const isVideo=/\.(mp4|webm|mov|m4v)(\?|$)/i.test(url);const style='width:100%;max-height:220px;object-fit:cover;border-radius:10px;margin-bottom:10px;display:block';return isVideo?`<video src="${clean}" style="${style}" controls playsinline></video>`:`<img src="${clean}" style="${style}" alt="" loading="lazy">`}
+async function loadEvents(){try{const d=await api('/api/events');$('eventGrid').innerHTML=d.events.map(x=>{const media=x.media_url?renderEventMedia(x.media_url):'';const action=x.joined?'<span class="ok">Участвуете</span>':(x.has_form&&x.source==='clicker'?`<button class="btn primary" onclick="openEventRegisterForm(${x.id},'${esc(x.title).replace(/'/g,"\\'")}')">${esc(x.button_text||'Участвовать')}</button>`:`<button class="btn primary" onclick="joinEvent(${x.id},'${esc(x.source)}')">${esc(x.button_text||'Участвовать')}</button>`);return `<div class="card">${media}<h2>${x.source==='giveaway'?'🎁':'🎉'} ${esc(x.title)}</h2><p class="muted">${esc(x.description)}</p><div class="row"><span class="grow"></span>${action}</div></div>`}).join('')||'<div class="empty">Активных событий нет.</div>'}catch(e){toast(e.message)}}
+function openEventRegisterForm(eventId,title){
+  openModal(title,`
+    <div class="field"><label>Ваше имя</label><input id="evRegName"></div>
+    <div class="field"><label>Номер телефона</label><input id="evRegPhone" type="tel" placeholder="+7..."></div>
+    <div class="field"><label style="display:flex;align-items:center;gap:8px"><input type="checkbox" id="evRegWants" style="width:auto" checked> Хочу участвовать</label></div>
+    <button class="btn primary" style="width:100%" onclick="submitEventRegister(${eventId})">Отправить заявку</button>
+  `);
+}
+async function submitEventRegister(eventId){
+  try{
+    const name=$('evRegName').value.trim(),phone=$('evRegPhone').value.trim();
+    if(!name||!phone){toast('Укажите имя и телефон');return}
+    await api('/api/events/register',{method:'POST',body:JSON.stringify({event_id:eventId,name,phone,wants:$('evRegWants').checked})});
+    closeModal();loadEvents();toast('Заявка отправлена');
+  }catch(e){toast(e.message)}
+}
+function renderEventMedia(url){const full=url.startsWith('/')?API_BASE+url:url;const clean=esc(full);const isVideo=/\.(mp4|webm|mov|m4v)(\?|$)/i.test(url);const style='width:100%;max-height:220px;object-fit:cover;border-radius:10px;margin-bottom:10px;display:block';return isVideo?`<video src="${clean}" style="${style}" controls playsinline></video>`:`<img src="${clean}" style="${style}" alt="" loading="lazy">`}
 async function joinEvent(id,source){try{await api('/api/events/join',{method:'POST',body:JSON.stringify({event_id:id,source})});loadEvents();toast('Участие подтверждено')}catch(e){toast(e.message)}}
 async function loadTasks(){try{const d=await api('/api/tasks');$('taskGrid').innerHTML=d.tasks.map(t=>`<div class="card"><h3>${esc(t.title)}</h3><p class="muted">${esc(t.description)}</p><div class="row"><span>Прогресс</span><span class="grow"></span><b>${fmt(t.progress)} / ${fmt(t.target)}</b></div><div class="progress"><i style="width:${Math.min(100,t.target?t.progress/t.target*100:0)}%"></i></div><div class="row"><span class="muted">Награда</span><span class="grow"></span><b>+${fmt(t.reward_e)} E ${t.reward_cash?'· +'+fmt(t.reward_cash)+' E-Cash':''}</b></div><button class="btn gold" ${t.claimed||t.progress<t.target?'disabled':''} onclick="claimTask(${t.id})">${t.claimed?'Получено':'Забрать'}</button></div>`).join('')||'<div class="empty">Заданий нет.</div>'}catch(e){toast(e.message)}}
 async function loadTasksQuick(){try{const d=await api('/api/tasks');$('quickTasks').innerHTML=d.tasks.slice(0,3).map(t=>`<div class="row"><div class="grow"><b>${esc(t.title)}</b><div class="muted small">${fmt(t.progress)} / ${fmt(t.target)}</div></div><span class="${t.claimed?'ok':'tag'}">${t.claimed?'Получено':'Задание'}</span></div>`).join('')||'<div class="empty">Активных заданий нет.</div>'}catch(e){}}
@@ -306,17 +322,21 @@ function openChatTab(tab){activeChatTab=tab;document.querySelectorAll('#chatTabs
 async function loadPlayers(){
   try{
     const d=await api('/api/private/users');
-    $('playersList').innerHTML=(d.users||[]).map(u=>`<div class="row"><div class="miniava">${esc((u.name||'?').slice(0,1).toUpperCase())}</div><div class="grow"><b>${esc(u.name||'Игрок')}</b><div class="muted small">${u.username?'@'+esc(u.username):esc(u.tag||'')}</div></div><button class="btn" onclick="openPlayerProfile(${u.user_id})">Профиль</button></div>`).join('')||'<div class="empty">Пока нет других зарегистрированных игроков.</div>';
+    $('playersList').innerHTML=(d.users||[]).map(u=>`<div class="row"><div class="miniava" style="width:42px;height:42px;font-size:17px">${esc((u.name||'?').slice(0,1).toUpperCase())}</div><div class="grow"><b>${esc(u.name||'Игрок')}</b><div class="muted small">${u.username?'@'+esc(u.username):esc(u.tag||'')}</div></div><button class="btn" onclick="openPlayerProfile(${u.user_id})">Профиль</button></div>`).join('')||'<div class="empty">Пока нет других зарегистрированных игроков.</div>';
   }catch(e){toast(e.message)}
 }
 async function openPlayerProfile(id){
   try{
     const p=await api('/api/players/profile?user_id='+encodeURIComponent(id));
+    const bits=[];if(p.username)bits.push('@'+esc(p.username));if(p.tag)bits.push('🏷 '+esc(p.tag));bits.push('Lvl '+p.level);
     const ach=(p.achievements||[]).length?`<div class="grid two" style="gap:8px">${p.achievements.map(a=>`<div class="row" style="padding:6px 0"><span style="font-size:20px">${esc(a.icon)}</span><span class="grow">${esc(a.title)}</span></div>`).join('')}</div>`:'<p class="muted small">Пока нет полученных достижений.</p>';
-    const gifts=(p.gifts||[]).length?`<div style="display:flex;flex-wrap:wrap;gap:8px">${p.gifts.map(g=>`<div style="font-size:26px" title="${esc(g.name)}">${esc(g.icon)}</div>`).join('')}</div>`:'<p class="muted small">Подарков пока нет.</p>';
-    openModal(esc(p.name),`
-      <p class="muted small">${p.username?'@'+esc(p.username):''} ${p.tag?'· 🏷 '+esc(p.tag):''} · Lvl ${p.level}</p>
-      <h3 style="margin-top:14px">⭐ Достижения</h3>${ach}
+    const gifts=(p.gifts||[]).length?`<div style="display:flex;flex-wrap:wrap;gap:10px">${p.gifts.map(g=>`<div style="text-align:center" title="${esc(g.name)}"><div style="font-size:26px">${esc(g.icon)}</div><div class="muted" style="font-size:9px;text-transform:uppercase;margin-top:2px">${g.type==='premium'?'💎 платный':'🪙 бесплатный'}</div></div>`).join('')}</div>`:'<p class="muted small">Подарков пока нет.</p>';
+    openModal('Игрок',`
+      <div style="display:flex;align-items:center;gap:14px">
+        <div class="miniava" style="width:64px;height:64px;font-size:28px;flex:0 0 auto">${esc((p.name||'?').slice(0,1).toUpperCase())}</div>
+        <div><h2 style="margin:0">${esc(p.name)}</h2><p class="muted small" style="margin:4px 0 0">${bits.join(' · ')}</p></div>
+      </div>
+      <h3 style="margin-top:18px">⭐ Достижения</h3>${ach}
       <h3 style="margin-top:14px">🎁 Подарки</h3>${gifts}
       <button class="btn primary" style="width:100%;margin-top:14px" onclick="closeModal();openUser('chat');openChatTab('private');selectPrivateUser(${p.user_id})">✉️ Написать в личку</button>
     `);
@@ -348,7 +368,24 @@ async function loadAdminAchievements(){const d=await api('/api/admin/achievement
 function editAdminAch(a){a=a||{};const isNew=!a.key;const condOptions=[['balance','Баланс E (balance)'],['tap_gain','Заработано тапами (tap_gain)'],['gifts','Подарков отправлено (gifts)']];openModal(isNew?'Новое достижение':'Достижение',`${isNew?'<div class="field"><label>Ключ (латиницей, без пробелов)</label><input id="achKey" placeholder="my_achievement"></div>':''}<div class="field"><label>Название</label><input id="achTitle" value="${esc(a.title||'')}"></div><div class="field"><label>Описание</label><textarea id="achDesc">${esc(a.description||'')}</textarea></div><div class="field"><label>Иконка</label><input id="achIcon" value="${esc(a.icon||'⭐')}"></div><div class="field"><label>Условие</label><select id="achCondition">${condOptions.map(([v,l])=>`<option value="${v}" ${a.condition===v?'selected':''}>${l}</option>`).join('')}</select></div><div class="field"><label>Цель (порог для условия)</label><input id="achTarget" type="number" value="${a.target||0}"></div><div class="field"><label>Стоимость активации (спишется E)</label><input id="achCost" type="number" value="${a.cost||0}"></div><button class="btn primary" onclick="saveAdminAch('${esc(a.key||'')}')">Сохранить</button>`)}
 async function saveAdminAch(existingKey){try{let key=existingKey;if(!key){key=$('achKey').value.trim().toLowerCase().replace(/[^a-z0-9_]+/g,'_').replace(/^_+|_+$/g,'');if(!key)throw new Error('Укажите ключ достижения')}await api('/api/admin/achievements/save',{method:'POST',body:JSON.stringify({key,title:$('achTitle').value,description:$('achDesc').value,target:Number($('achTarget').value),cost:Number($('achCost').value),condition:$('achCondition').value,icon:$('achIcon').value})});closeModal();loadAdminAchievements();toast('Достижение сохранено')}catch(e){toast(e.message)}}
 async function deleteAdminAch(key){if(!confirm('Удалить это достижение?'))return;try{await api('/api/admin/achievements/delete',{method:'POST',body:JSON.stringify({key})});loadAdminAchievements();toast('Достижение удалено')}catch(e){toast(e.message)}}
-async function loadAdminEvents(){const d=await api('/api/admin/events');$('adminEventList').innerHTML=d.events.map(x=>`<div class="row"><div class="grow"><b>${esc(x.title)}</b><div class="muted">${esc(x.description)}</div>${x.media_url?`<div class="muted small">📎 ${esc(x.media_url)}</div>`:''}</div><span class="${x.active?'ok':'danger'}">${x.active?'ACTIVE':'OFF'}</span><button class="btn" onclick='openEventModal(${JSON.stringify(x)})'>Изменить</button><button class="btn" onclick="toggleAdminEvent(${x.id})">${x.active?'Отключить':'Включить'}</button></div>`).join('')||'<div class="empty">Событий нет.</div>'}function openEventModal(x){x=x||{};openModal('Событие',`<div class="field"><label>Название</label><input id="evTitle" value="${esc(x.title||'')}"></div><div class="field"><label>Описание</label><textarea id="evDesc">${esc(x.description||'')}</textarea></div><div class="field"><label>Фото или видео (ссылка на файл - .jpg/.png/.gif/.mp4/.webm)</label><input id="evMedia" placeholder="https://..." value="${esc(x.media_url||'')}"></div><div class="field"><label>Текст кнопки</label><input id="evBtn" value="${esc(x.button_text||'Участвовать')}"></div><div class="field"><label>URL кнопки</label><input id="evUrl" value="${esc(x.button_url||'')}"></div><button class="btn primary" onclick="saveAdminEvent(${x.id||0})">Сохранить</button>`)}async function saveAdminEvent(id){try{await api('/api/admin/events/save',{method:'POST',body:JSON.stringify({id:id||0,title:$('evTitle').value,description:$('evDesc').value,media_url:$('evMedia').value,button_text:$('evBtn').value,button_url:$('evUrl').value,active:true})});closeModal();loadAdminEvents();toast('Событие сохранено')}catch(e){toast(e.message)}}async function toggleAdminEvent(id){await api('/api/admin/events/toggle',{method:'POST',body:JSON.stringify({id})});loadAdminEvents()}
+async function loadAdminEvents(){const d=await api('/api/admin/events');$('adminEventList').innerHTML=d.events.map(x=>`<div class="row"><div class="grow"><b>${esc(x.title)}</b><div class="muted">${esc(x.description)}</div>${x.media_url?`<div class="muted small">📎 ${esc(x.media_url)}</div>`:''}${x.has_form?'<div class="muted small">📝 с формой регистрации</div>':''}</div><span class="${x.active?'ok':'danger'}">${x.active?'ACTIVE':'OFF'}</span><button class="btn" onclick='openEventModal(${JSON.stringify(x)})'>Изменить</button><button class="btn" onclick="toggleAdminEvent(${x.id})">${x.active?'Отключить':'Включить'}</button></div>`).join('')||'<div class="empty">Событий нет.</div>'}function openEventModal(x){x=x||{};openModal('Событие',`<div class="field"><label>Название</label><input id="evTitle" value="${esc(x.title||'')}"></div><div class="field"><label>Описание</label><textarea id="evDesc">${esc(x.description||'')}</textarea></div><div class="field"><label>Фото или видео</label><input type="file" id="evMediaFile" accept="image/*,video/*" onchange="uploadEventMedia()"><div id="evMediaStatus" class="muted small" style="margin-top:6px">${x.media_url?'Загружено: '+esc(x.media_url):'Файл не выбран'}</div><input id="evMedia" type="hidden" value="${esc(x.media_url||'')}"></div><div class="field"><label>Текст кнопки</label><input id="evBtn" value="${esc(x.button_text||'Участвовать')}"></div><div class="field"><label>URL кнопки</label><input id="evUrl" value="${esc(x.button_url||'')}"></div><div class="field"><label style="display:flex;align-items:center;gap:8px"><input type="checkbox" id="evHasForm" style="width:auto" ${x.has_form?'checked':''}> Требовать форму регистрации (имя, телефон, участие) вместо простой кнопки</label></div><button class="btn primary" onclick="saveAdminEvent(${x.id||0})">Сохранить</button>${x.id?`<button class="btn" style="margin-top:8px;width:100%" onclick="closeModal();loadEventRegistrations()">📝 Посмотреть заявки по всем событиям</button>`:''}`)}
+async function uploadEventMedia(){
+  const inp=$('evMediaFile'),status=$('evMediaStatus');const file=inp.files&&inp.files[0];if(!file)return;
+  status.textContent='Загрузка...';
+  try{
+    const fd=new FormData();fd.append('file',file);
+    const resp=await fetch(API_BASE+'/api/admin/upload',{method:'POST',body:fd,credentials:'include',headers:(tg&&tg.initData)?{'X-Telegram-Init-Data':tg.initData}:{}});
+    const d=await resp.json();
+    if(!resp.ok||d.error)throw new Error(d.error||'Ошибка загрузки');
+    $('evMedia').value=d.url;status.textContent='Загружено: '+d.url;toast('Файл загружен');
+  }catch(e){status.textContent='Ошибка загрузки';toast(e.message)}
+}async function saveAdminEvent(id){try{await api('/api/admin/events/save',{method:'POST',body:JSON.stringify({id:id||0,title:$('evTitle').value,description:$('evDesc').value,media_url:$('evMedia').value,button_text:$('evBtn').value,button_url:$('evUrl').value,has_form:$('evHasForm').checked,active:true})});closeModal();loadAdminEvents();toast('Событие сохранено')}catch(e){toast(e.message)}}async function toggleAdminEvent(id){await api('/api/admin/events/toggle',{method:'POST',body:JSON.stringify({id})});loadAdminEvents()}
+async function loadEventRegistrations(){
+  try{
+    const d=await api('/api/admin/event-registrations');
+    openModal('Заявки на события',(d.registrations||[]).map(r=>`<div class="row"><div class="grow"><b>${esc(r.event_title)}</b><div class="muted small">${esc(r.name)} · ${esc(r.phone)} · участвовать: ${r.wants?'да':'нет'}</div><div class="muted small">${new Date(r.created_at).toLocaleString('ru-RU')}</div></div></div>`).join('')||'<div class="empty">Заявок пока нет.</div>');
+  }catch(e){toast(e.message)}
+}
 async function loadAdminNotifications(){const d=await api('/api/admin/notifications');$('notifyList').innerHTML=d.notifications.map(x=>`<div class="row"><div class="grow"><b>${esc(x.title)}</b><div class="muted small">${esc(x.text)}</div></div><span class="${x.status==='sent'?'ok':'warn'}">${esc(x.status)}</span></div>`).join('')||'<div class="empty">Уведомлений нет.</div>'}async function createNotification(){try{await api('/api/admin/notifications',{method:'POST',body:JSON.stringify({title:$('notifyTitle').value,text:$('notifyText').value})});$('notifyTitle').value='';$('notifyText').value='';loadAdminNotifications();toast('Уведомление отправлено')}catch(e){toast(e.message)}}
 async function loadAdminFinance(){const d=await api('/api/admin/finance');$('financeBody').innerHTML=(d.operations||[]).map(x=>`<tr><td data-label="Дата">${new Date(x.created_at).toLocaleString('ru-RU')}</td><td data-label="Тип">${esc(x.type)}</td><td data-label="Пользователь">${esc(x.username||x.name||x.user_id)}</td><td data-label="Описание">${esc(x.description)}</td><td data-label="Сумма">${fmt(x.amount)} ${esc(x.currency)}</td></tr>`).join('')||'<tr><td colspan="5" class="empty">Операций нет.</td></tr>'}
 async function loadAdminSecurity(){const d=await api('/api/admin/security');$('secAuth').textContent=d.auth;$('secOps').textContent=fmt(d.operations);$('secRejected').textContent=fmt(d.rejected);$('securityBody').innerHTML=(d.logs||[]).map(x=>`<tr><td data-label="Дата">${new Date(x.created_at).toLocaleString('ru-RU')}</td><td data-label="User">${x.user_id||'—'}</td><td data-label="Действие">${esc(x.action)}</td><td data-label="Статус">${esc(x.status)}</td><td data-label="Детали">${esc(x.detail)}</td></tr>`).join('')||'<tr><td colspan="5" class="empty">Лог пуст.</td></tr>'}
@@ -381,6 +418,22 @@ async function load(){try{if(!tg||!tg.initData){throw new Error('Откройт�
 document.querySelectorAll('#adminMobileNav .admin-mobile-grid button').forEach(b=>b.addEventListener('click',()=>{openAdmin(b.dataset.view);$('adminMobileNav')?.classList.remove('open');$('adminFab')?.setAttribute('aria-expanded','false');$('adminInlineBurger')?.setAttribute('aria-expanded','false')}));
 function bindChatInput(inputId,fn){const input=$(inputId);if(!input)return;input.addEventListener('keydown',async e=>{if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();if(!input.value.trim())return;await fn()}});input.addEventListener('input',()=>{input.setCustomValidity('')})}
 bindChatInput('chatInput',sendChat);bindChatInput('quickChat',sendQuickChat);bindChatInput('privateInput',sendPrivate);
+// На мобильных клавиатура часто перекрывает поле ввода в чатах, потому что
+// видимая область (visualViewport) уменьшается, а страница остаётся прежней
+// высоты - строка ввода просто оказывается ниже видимой части экрана.
+// Прокручиваем активное поле в видимую зону при открытии клавиатуры и при
+// самом фокусе на поле.
+(function wireKeyboardAwareChatInputs(){
+  const ids=['chatInput','privateInput','quickChat'];
+  function scrollIntoViewSoon(el){setTimeout(()=>{try{el.scrollIntoView({block:'center',behavior:'smooth'})}catch(e){}},250)}
+  ids.forEach(id=>{const el=$(id);if(el)el.addEventListener('focus',()=>scrollIntoViewSoon(el))});
+  if(window.visualViewport){
+    window.visualViewport.addEventListener('resize',()=>{
+      const active=document.activeElement;
+      if(active&&ids.includes(active.id))scrollIntoViewSoon(active);
+    });
+  }
+})();
 setInterval(()=>{if(document.hidden)return;api('/api/me').then(s=>{apply(s);if(currentUserView==='clicker')loadTasksQuick()}).catch(()=>{})},5000);
 $('upgradeTabs').addEventListener('click',e=>{const b=e.target.closest('button[data-filter]');if(b){document.querySelectorAll('#upgradeTabs button').forEach(x=>x.classList.remove('active'));b.classList.add('active');loadUpgrades()}});$('giftTabs').addEventListener('click',e=>{const b=e.target.closest('button[data-filter]');if(b){document.querySelectorAll('#giftTabs button').forEach(x=>x.classList.remove('active'));b.classList.add('active');renderGifts(b.dataset.filter)}});
 load();
