@@ -240,7 +240,7 @@ def seed():
             if not db.query(ClickerVIPCatalog).filter_by(level=l).first(): db.add(ClickerVIPCatalog(level=l,title=t,price=p,days=days,multiplier=m,description=d))
         for k,t,d,kind,target,re,rc,period in TASKS:
             if not db.query(ClickerTask).filter_by(title=t).first(): db.add(ClickerTask(title=t,description=d,kind=kind,target=target,reward_e=re,reward_cash=rc,period=period))
-        defaults={'tap_reward':'1','max_energy':'1000','initial_e_cash':'0','daily_bonus_base':'1','daily_bonus_cap':'3','auto_enabled':'true','energy_regen_seconds':'60','daily_e_cap_tap':'4','daily_e_cap_auto':'2','transfer_commission_percent':'30','ecash_price_per_unit':'1','ecash_payment_details':'Реквизиты ещё не настроены - обратитесь к администратору.','ecash_min_amount':'50','ecash_manual_presets':'100,300,500'}
+        defaults={'tap_reward':'1','max_energy':'1000','initial_e_cash':'0','daily_bonus_base':'1','daily_bonus_cap':'3','auto_enabled':'true','energy_regen_seconds':'60','daily_e_cap_tap':'4','daily_e_cap_auto':'2','transfer_commission_percent':'30','ecash_price_per_unit':'1','ecash_payment_details':'Реквизиты ещё не настроены - обратитесь к администратору.','ecash_min_amount':'50','ecash_manual_presets':'100,300,500','ecash_pay_link':'','ecash_pay_link_comment':'','ecash_pay_phone':'','ecash_pay_bank':'','ecash_pay_phone_comment':''}
         for k,v in defaults.items():
             if not db.query(ClickerSetting).filter_by(key=k).first(): db.add(ClickerSetting(key=k,value=v))
         ECASH_PACKAGES=[('cash_100','100 E-Cash',100,50),('cash_500','500 E-Cash',500,220),('cash_1000','1000 E-Cash',1000,400)]
@@ -912,19 +912,29 @@ async def ecash_rate(req):
     Stars выше ветка, по просьбе: "вводят сумму, им считает стоимость".
     presets - готовые "наборы" (например 100/300/500 E-Cash) настраиваются
     админом одной строкой через запятую в Settings (ecash_manual_presets) -
-    показываются в мини-приложении как кнопки быстрого выбора суммы."""
+    показываются в мини-приложении как кнопки быстрого выбора суммы.
+    Реквизиты теперь СТРУКТУРИРОВАНЫ (ссылка+комментарий, телефон+банк+
+    комментарий) вместо одного текстового поля - чтобы ссылку и номер можно
+    было сделать кликабельными на экране игрока."""
     uid,u=auth(req);db=SessionLocal()
     try:
         price_per_unit=float(setting(db,'ecash_price_per_unit',1))
         min_amount=int(setting(db,'ecash_min_amount',50))
         payment_details=setting(db,'ecash_payment_details','')
+        pay_link=setting(db,'ecash_pay_link','')
+        pay_link_comment=setting(db,'ecash_pay_link_comment','')
+        pay_phone=setting(db,'ecash_pay_phone','')
+        pay_bank=setting(db,'ecash_pay_bank','')
+        pay_phone_comment=setting(db,'ecash_pay_phone_comment','')
         presets_raw=setting(db,'ecash_manual_presets','')
         presets=[]
         for part in str(presets_raw).split(','):
             part=part.strip()
             if part.isdigit() and int(part)>0:
                 presets.append(int(part))
-        return j({'price_per_unit':price_per_unit,'min_amount':min_amount,'payment_details':payment_details,'presets':presets})
+        return j({'price_per_unit':price_per_unit,'min_amount':min_amount,'payment_details':payment_details,
+                  'pay_link':pay_link,'pay_link_comment':pay_link_comment,'pay_phone':pay_phone,'pay_bank':pay_bank,'pay_phone_comment':pay_phone_comment,
+                  'presets':presets})
     finally:db.close()
 
 async def ecash_manual_request(req):
@@ -945,7 +955,10 @@ async def ecash_manual_request(req):
         ).first()
         if existing:
             return j({'ok':True,'request_id':existing.id,'amount':existing.amount,'price_rub':existing.price_rub,
-                       'payment_details':setting(db,'ecash_payment_details',''),'status':existing.status,
+                       'payment_details':setting(db,'ecash_payment_details',''),
+                       'pay_link':setting(db,'ecash_pay_link',''),'pay_link_comment':setting(db,'ecash_pay_link_comment',''),
+                       'pay_phone':setting(db,'ecash_pay_phone',''),'pay_bank':setting(db,'ecash_pay_bank',''),'pay_phone_comment':setting(db,'ecash_pay_phone_comment',''),
+                       'status':existing.status,
                        'note':'У вас уже есть незавершённая заявка - оплатите её или дождитесь решения.'})
         price_per_unit=float(setting(db,'ecash_price_per_unit',1))
         price_rub=max(1,round(amount*price_per_unit))
@@ -954,7 +967,9 @@ async def ecash_manual_request(req):
         log_action(db,uid,'ecash_manual_request_created',detail=f'{amount} E-Cash / {price_rub}\u20bd')
         db.commit()
         return j({'ok':True,'request_id':req_row.id,'amount':amount,'price_rub':price_rub,
-                   'payment_details':setting(db,'ecash_payment_details','')})
+                   'payment_details':setting(db,'ecash_payment_details',''),
+                   'pay_link':setting(db,'ecash_pay_link',''),'pay_link_comment':setting(db,'ecash_pay_link_comment',''),
+                   'pay_phone':setting(db,'ecash_pay_phone',''),'pay_bank':setting(db,'ecash_pay_bank',''),'pay_phone_comment':setting(db,'ecash_pay_phone_comment','')})
     finally:db.close()
 
 async def tours(req):
@@ -1042,6 +1057,28 @@ async def admin_user_adjust(req):
         else:setattr(a,field,max(0,value))
         if field=='xp':level_up(a)
         log_action(db,uid,'admin_user_adjust',detail=f'{target}:{field}={value}');db.commit();return j({'ok':True})
+    finally:db.close()
+async def admin_user_set_admin(req):
+    """Назначить/снять права администратора кликера - использует ТОТ ЖЕ
+    setting dynamic_admin_ids, что и команда бота "➕ Добавить
+    администратора" (Settings, не ClickerSetting) - единый список админов,
+    без раздвоения между ботом и мини-приложением. Только супер-админ
+    (из ROOT_ADMINS/.env) может назначать/снимать - обычный админ не может
+    менять права других (и тем более свои)."""
+    uid,_=admin_guard(req);d=await req.json();db=SessionLocal()
+    try:
+        if not is_super_admin(db,uid):return j({'error':'Только супер-администратор может менять права'},403)
+        target=int(d.get('user_id'));make_admin=bool(d.get('make_admin'))
+        if target in ROOT_ADMINS:return j({'error':'Супер-администраторов нельзя менять здесь - они заданы в настройках сервера'},400)
+        row=db.query(Settings).filter_by(key='dynamic_admin_ids').first()
+        ids={int(x.strip()) for x in (row.value if row and row.value else '').split(',') if x.strip().lstrip('-').isdigit()}
+        if make_admin:ids.add(target)
+        else:ids.discard(target)
+        value=','.join(str(x) for x in sorted(ids))
+        if row:row.value=value
+        else:db.add(Settings(key='dynamic_admin_ids',value=value))
+        log_action(db,uid,'admin_set_admin',detail=f'{target}:{"grant" if make_admin else "revoke"}');db.commit()
+        return j({'ok':True,'is_admin':make_admin})
     finally:db.close()
 async def admin_catalog(req):
     uid,_=admin_guard(req);db=SessionLocal()
@@ -1266,6 +1303,64 @@ async def admin_task_toggle(req):
         if not is_admin(db,uid): return j({'error':'Forbidden'},403)
         x=db.query(ClickerTask).filter_by(id=int(d.get('id'))).first();x.active=not x.active;db.commit();return j({'ok':True,'active':x.active})
     finally:db.close()
+async def admin_ecash_requests(req):
+    """Заявки на пополнение E-Cash свободной суммой - для раздела "💳
+    Прописка оплаты" в веб-админке (дублирует то, что уже приходит
+    админам в личку от бота, но так админ видит все заявки списком)."""
+    uid,_=admin_guard(req);db=SessionLocal()
+    try:
+        if not is_admin(db,uid):return j({'error':'Forbidden'},403)
+        rows=db.query(ClickerEcashManualRequest).filter(ClickerEcashManualRequest.status.in_(['awaiting_receipt','pending_review','clarifying'])).order_by(ClickerEcashManualRequest.id.desc()).all()
+        out=[]
+        for r in rows:
+            a=db.query(ClickerAccount).filter_by(user_id=r.user_id).first()
+            out.append({'id':r.id,'user_id':r.user_id,'name':(a.display_name if a else '') or f'User {r.user_id}','username':(a.username if a else ''),'amount':r.amount,'price_rub':r.price_rub,'status':r.status,'has_receipt':bool(r.receipt_file_id),'created_at':r.created_at.isoformat()})
+        return j({'requests':out})
+    finally:db.close()
+async def admin_ecash_request_approve(req):
+    uid,_=admin_guard(req);d=await req.json();db=SessionLocal()
+    try:
+        if not is_admin(db,uid):return j({'error':'Forbidden'},403)
+        r=db.query(ClickerEcashManualRequest).filter_by(id=int(d.get('id'))).first()
+        if not r:return j({'error':'Заявка не найдена'},404)
+        if r.status in ('approved','rejected'):return j({'error':'Заявка уже обработана'},409)
+        a=db.query(ClickerAccount).filter_by(user_id=r.user_id).first()
+        if not a:a=ClickerAccount(user_id=r.user_id,e_balance=core_balance(db,r.user_id),e_cash=0);db.add(a);db.flush()
+        a.e_cash=(a.e_cash or 0)+r.amount
+        r.status='approved';r.reviewed_at=datetime.utcnow();r.reviewed_by=uid
+        db.add(ClickerNotification(recipient_id=r.user_id,title='✅ E-Cash зачислен',text=f'Начислено {r.amount} E-Cash по вашей заявке №{r.id}.',status='created'))
+        log_action(db,uid,'admin_ecash_approve',detail=f'req={r.id} user={r.user_id} amount={r.amount}');db.commit()
+        return j({'ok':True})
+    finally:db.close()
+async def admin_ecash_request_clarify(req):
+    """"Уточнить" - если админ не видит оплату, а хочет спросить игрока,
+    прежде чем отменять заявку окончательно. Заявка остаётся видна в
+    очереди (статус clarifying), игроку уходит личное уведомление с
+    вопросом администратора."""
+    uid,_=admin_guard(req);d=await req.json();db=SessionLocal()
+    try:
+        if not is_admin(db,uid):return j({'error':'Forbidden'},403)
+        r=db.query(ClickerEcashManualRequest).filter_by(id=int(d.get('id'))).first()
+        if not r:return j({'error':'Заявка не найдена'},404)
+        if r.status in ('approved','rejected'):return j({'error':'Заявка уже обработана'},409)
+        r.status='clarifying'
+        msg=str(d.get('message') or 'Не видим вашу оплату по заявке на E-Cash - пришлите, пожалуйста, чек ещё раз в личные сообщения боту.')
+        db.add(ClickerNotification(recipient_id=r.user_id,title='❓ Уточнение по заявке на E-Cash',text=msg,status='created'))
+        log_action(db,uid,'admin_ecash_clarify',detail=f'req={r.id} user={r.user_id}');db.commit()
+        return j({'ok':True})
+    finally:db.close()
+async def admin_ecash_request_cancel(req):
+    uid,_=admin_guard(req);d=await req.json();db=SessionLocal()
+    try:
+        if not is_admin(db,uid):return j({'error':'Forbidden'},403)
+        r=db.query(ClickerEcashManualRequest).filter_by(id=int(d.get('id'))).first()
+        if not r:return j({'error':'Заявка не найдена'},404)
+        if r.status in ('approved','rejected'):return j({'error':'Заявка уже обработана'},409)
+        r.status='rejected';r.reviewed_at=datetime.utcnow();r.reviewed_by=uid
+        db.add(ClickerNotification(recipient_id=r.user_id,title='❌ Заявка на E-Cash отменена',text=f'Заявка №{r.id} на {r.amount} E-Cash отменена администратором - оплата не найдена. Если это ошибка, создайте новую заявку или напишите администратору.',status='created'))
+        log_action(db,uid,'admin_ecash_cancel',detail=f'req={r.id} user={r.user_id}');db.commit()
+        return j({'ok':True})
+    finally:db.close()
 async def admin_vip(req):
     uid,_=admin_guard(req);db=SessionLocal()
     try:
@@ -1362,7 +1457,7 @@ def make_app():
     app.router.add_options('/{path:.*}', lambda r: web.Response(status=204))
     routes=[
       ('GET','/api/health',lambda r:j({'ok':True,'service':'scm-clicker','build':'approved-full-integrated'})),('GET','/api/auth/session',auth_session),('GET','/api/me',me),('POST','/api/click',click),('GET','/api/upgrades',upgrades),('POST','/api/upgrade',upgrade),('GET','/api/gifts',gifts),('POST','/api/gifts/buy',gift_buy),('GET','/api/gifts/history',gift_history),('POST','/api/gifts/favorite',gift_favorite),('GET','/api/friends',friends),('POST','/api/friends/add',add_friend),('GET','/api/private/users',private_users),('GET','/api/players/profile',player_profile),('GET','/api/private/messages',private_get),('POST','/api/private/messages',private_post),('POST','/api/transfer',transfer),('GET','/api/leaderboard',leaderboard),('GET','/api/events',events),('POST','/api/events/join',event_join),('POST','/api/events/register',event_register),('POST','/api/daily-bonus',daily_bonus),('GET','/api/achievements',achievements),('POST','/api/achievements/activate',achievement_activate),('GET','/api/notifications',notifications),('GET','/api/chat',chat_get),('POST','/api/chat',chat_post),('POST','/api/chat/delete',chat_delete),('GET','/api/tasks',tasks),('POST','/api/tasks/claim',task_claim),('GET','/api/vip',vip),('POST','/api/vip/buy',vip_buy),('GET','/api/ecash/packages',ecash_packages),('POST','/api/ecash/buy',ecash_buy),('GET','/api/ecash/rate',ecash_rate),('POST','/api/ecash/request',ecash_manual_request),('GET','/api/tours',tours),('POST','/api/tours/join',tour_join),
-      ('GET','/api/admin/dashboard',admin_dashboard),('GET','/api/admin/users',admin_users),('POST','/api/admin/users/adjust',admin_user_adjust),('GET','/api/admin/catalog',admin_catalog),('GET','/api/admin/upgrades',admin_upgrades),('POST','/api/admin/gifts/save',admin_gift_save),('POST','/api/admin/gifts/toggle',admin_gift_toggle),('POST','/api/admin/ecash/save',admin_ecash_package_save),('POST','/api/admin/ecash/toggle',admin_ecash_package_toggle),('POST','/api/admin/upgrades/save',admin_upgrade_save),('POST','/api/admin/upgrades/toggle',admin_upgrade_toggle),('GET','/api/admin/upgrade-levels',admin_upgrade_levels),('POST','/api/admin/upgrade-levels/save',admin_upgrade_level_save),('POST','/api/admin/upgrade-levels/delete',admin_upgrade_level_delete),('GET','/api/admin/achievements',admin_achievements),('POST','/api/admin/achievements/save',admin_achievement_save),('POST','/api/admin/achievements/delete',admin_achievement_delete),('GET','/api/admin/settings',admin_settings),('POST','/api/admin/settings',admin_settings_save),('GET','/api/admin/events',admin_events),('POST','/api/admin/events/save',admin_event_save),('POST','/api/admin/events/toggle',admin_event_toggle),('GET','/api/admin/event-registrations',admin_event_registrations),('GET','/api/admin/tours',admin_tours),('POST','/api/admin/tours/save',admin_tour_save),('POST','/api/admin/tours/toggle',admin_tour_toggle),('GET','/api/admin/tasks',admin_tasks),('POST','/api/admin/tasks/save',admin_task_save),('POST','/api/admin/tasks/toggle',admin_task_toggle),('GET','/api/admin/vip',admin_vip),('POST','/api/admin/vip/save',admin_vip_save),('POST','/api/admin/vip/toggle',admin_vip_toggle),('GET','/api/admin/finance',admin_finance),('GET','/api/admin/payments',admin_payments),('GET','/api/admin/security',admin_security),('GET','/api/admin/notifications',admin_notifications),('POST','/api/admin/notifications',admin_create_notification),('POST','/api/admin/upload',admin_upload)]
+      ('GET','/api/admin/dashboard',admin_dashboard),('GET','/api/admin/users',admin_users),('POST','/api/admin/users/adjust',admin_user_adjust),('POST','/api/admin/users/set-admin',admin_user_set_admin),('GET','/api/admin/catalog',admin_catalog),('GET','/api/admin/upgrades',admin_upgrades),('POST','/api/admin/gifts/save',admin_gift_save),('POST','/api/admin/gifts/toggle',admin_gift_toggle),('POST','/api/admin/ecash/save',admin_ecash_package_save),('POST','/api/admin/ecash/toggle',admin_ecash_package_toggle),('POST','/api/admin/upgrades/save',admin_upgrade_save),('POST','/api/admin/upgrades/toggle',admin_upgrade_toggle),('GET','/api/admin/upgrade-levels',admin_upgrade_levels),('POST','/api/admin/upgrade-levels/save',admin_upgrade_level_save),('POST','/api/admin/upgrade-levels/delete',admin_upgrade_level_delete),('GET','/api/admin/achievements',admin_achievements),('POST','/api/admin/achievements/save',admin_achievement_save),('POST','/api/admin/achievements/delete',admin_achievement_delete),('GET','/api/admin/settings',admin_settings),('POST','/api/admin/settings',admin_settings_save),('GET','/api/admin/events',admin_events),('POST','/api/admin/events/save',admin_event_save),('POST','/api/admin/events/toggle',admin_event_toggle),('GET','/api/admin/event-registrations',admin_event_registrations),('GET','/api/admin/ecash-requests',admin_ecash_requests),('POST','/api/admin/ecash-requests/approve',admin_ecash_request_approve),('POST','/api/admin/ecash-requests/clarify',admin_ecash_request_clarify),('POST','/api/admin/ecash-requests/cancel',admin_ecash_request_cancel),('GET','/api/admin/tours',admin_tours),('POST','/api/admin/tours/save',admin_tour_save),('POST','/api/admin/tours/toggle',admin_tour_toggle),('GET','/api/admin/tasks',admin_tasks),('POST','/api/admin/tasks/save',admin_task_save),('POST','/api/admin/tasks/toggle',admin_task_toggle),('GET','/api/admin/vip',admin_vip),('POST','/api/admin/vip/save',admin_vip_save),('POST','/api/admin/vip/toggle',admin_vip_toggle),('GET','/api/admin/finance',admin_finance),('GET','/api/admin/payments',admin_payments),('GET','/api/admin/security',admin_security),('GET','/api/admin/notifications',admin_notifications),('POST','/api/admin/notifications',admin_create_notification),('POST','/api/admin/upload',admin_upload)]
     for method,path,fn in routes:getattr(app.router,f'add_{method.lower()}')(path,fn)
     root=os.path.dirname(__file__);os.makedirs(os.path.join(root,'assets','uploads'),exist_ok=True);app.router.add_static('/assets/',os.path.join(root,'assets'),show_index=False)
     async def index(req):return web.FileResponse(os.path.join(root,'index.html'))
