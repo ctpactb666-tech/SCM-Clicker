@@ -16,7 +16,7 @@ from ecash_payments import ecash_payments_router
 from ecash_manual_payments import ecash_manual_router
 
 
-from config import config
+from config import config, build_miniapp_url
 from handlers import router, group_router, debug_router, game_reminder_watchdog, GroupActivityMiddleware, DeleteMenuButtonPressMiddleware
 from models import init_db
 from background import ensure_background_exists
@@ -151,6 +151,20 @@ async def main():
     logger.info(f"📊 Лимиты SCM: донатеры {config.MAX_DONAT}, рубины {config.MAX_RUBY}")
     logger.info(f"💵 Цена билета SCM: {config.PRICE_PER_TICKET}₽")
     logger.info(f"🎉 SCM Party: {config.PARTY_TITLE}")
+
+    # SCM Clicker теперь открывается через нативную menu-button Telegram
+    # (значок слева от поля ввода сообщения, рядом со смайликами), а не
+    # отдельной кнопкой в общем reply-меню - открывается в один тап и не
+    # занимает место среди остальных кнопок меню.
+    if config.MINIAPP_URL:
+        try:
+            from aiogram.types import MenuButtonWebApp, WebAppInfo
+            await bot.set_chat_menu_button(
+                menu_button=MenuButtonWebApp(text=config.MINIAPP_BUTTON_TEXT, web_app=WebAppInfo(url=build_miniapp_url()))
+            )
+            logger.info("🪙 SCM Clicker подключен как menu-button Telegram")
+        except Exception as e:
+            logger.warning(f"⚠️ Не удалось установить menu-button SCM Clicker: {e}")
 
     # Сторожевой цикл напоминания "за 30 минут до игры" - тоже переживает рестарт
     asyncio.create_task(game_reminder_watchdog(bot))

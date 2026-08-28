@@ -508,6 +508,27 @@ def mark_collection_closed_early(db):
     удалять её вызовы по всему коду ручного закрытия/завершения сбора."""
     pass
 
+def mark_collection_opened(db):
+    """Открывает сбор (collection_open='1') И сбрасывает достижение "Гость
+    без очереди" в Clicker (ключ 'guest') всем игрокам - по просьбе: при
+    каждом НОВОМ сборе привилегию гостя можно получить заново, а не один
+    раз навсегда. Активация самого достижения (см. clicker_api.py,
+    achievement_activate) отправляет игроку уведомление с просьбой нажать
+    "🎖 Гость без очереди (100+)" в самом боте - именно там (не в кликере)
+    происходит реальная проверка мест и списание баллов/назначение роли, во
+    избежание рассинхрона двух копий одной и той же лимитной логики."""
+    db.set_setting('collection_open', '1')
+    try:
+        from clicker_api import SessionLocal as ClickerSessionLocal, ClickerAchievement
+        cdb = ClickerSessionLocal()
+        try:
+            cdb.query(ClickerAchievement).filter_by(key='guest').delete(synchronize_session=False)
+            cdb.commit()
+        finally:
+            cdb.close()
+    except Exception as e:
+        logging.warning(f"Не удалось сбросить достижение 'guest' в Clicker при открытии сбора: {e}")
+
 def get_active_payment_info() -> Dict[str, str]:
     """Возвращает актуальные реквизиты оплаты: сначала из БД (если админ их менял), иначе из .env"""
     with Database() as db:
@@ -11692,7 +11713,7 @@ async def admin_auto_mode_confirm(callback: CallbackQuery, state: FSMContext):
     with Database() as db:
         db.set_setting('announcement_message_id', str(sent.message_id))
         db.set_setting('announcement_chat_id', str(chat_id))
-        db.set_setting('collection_open', '1')
+        mark_collection_opened(db)
         # БАГ, который это чинит: "Собрано SCM" (total_revenue) - накопительный
         # счётчик, который раньше обнулялся ТОЛЬКО при явном закрытии/
         # завершении предыдущего сбора. Если предыдущий сбор не закрывали
@@ -13092,7 +13113,7 @@ async def admin_manual_collection_confirm(callback: CallbackQuery, state: FSMCon
     with Database() as db:
         db.set_setting('announcement_message_id', str(sent.message_id))
         db.set_setting('announcement_chat_id', str(chat_id))
-        db.set_setting('collection_open', '1')
+        mark_collection_opened(db)
         db.set_setting('collection_created_by', str(callback.from_user.id))
         db.set_setting('collection_created_by_name', callback.from_user.full_name)
         # См. тот же комментарий в admin_auto_mode_confirm - "Собрано SCM"
@@ -18025,7 +18046,7 @@ async def admin_backup_restore_confirm(callback: CallbackQuery):
         db.create_backup(f"Авто: перед восстановлением бэкапа #{backup_id}")
         restored = db.restore_backup(backup_id)
         if restored:
-            db.set_setting('collection_open', '1')
+            mark_collection_opened(db)
 
     if not restored:
         await callback.answer("❌ Не удалось восстановить (бэкап не найден)", show_alert=True)

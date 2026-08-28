@@ -817,7 +817,18 @@ async def achievement_activate(req):
         if cost:
             if a.e_balance<cost:return j({'error':'Недостаточно E'},409)
             core_delta(db,uid,-cost,giver=uid,reason='achievement_activate')
-        db.add(ClickerAchievement(user_id=uid,key=key));db.commit();return j({'ok':True,'state':payload(db,uid,u)})
+        db.add(ClickerAchievement(user_id=uid,key=key))
+        if key=='guest':
+            # "Гость без очереди" - реальное назначение роли/списание мест
+            # происходит ТОЛЬКО в самом боте (там же, где и обычная запись
+            # гостем за баллы) - тут мы просто направляем игрока туда, чтобы
+            # не дублировать проверку лимита мест в двух местах и не
+            # разойтись с ней. Достижение сбрасывается заново при каждом
+            # новом открытии сбора - см. mark_collection_opened в handlers.py.
+            db.add(ClickerNotification(recipient_id=uid,title='🎟 Гость без очереди',
+                text='Если сейчас идёт сбор и есть места гостям - откройте бота и нажмите «🎖 Гость без очереди (100+)» в главном меню, чтобы записаться.',
+                status='created'))
+        db.commit();return j({'ok':True,'state':payload(db,uid,u)})
     finally:db.close()
 async def notifications(req):
     uid,_=auth(req);db=SessionLocal()

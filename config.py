@@ -157,3 +157,17 @@ SCM_ROOT_ADMINS = [
     if x.strip().isdigit()
 ]
 SCM_CORE_BRIDGE_ENABLED = os.getenv('SCM_CORE_BRIDGE_ENABLED', 'True').lower() == 'true'
+
+
+def build_miniapp_url() -> str:
+    """Собирает финальный URL SCM Clicker Mini App (с параметром api=, если
+    API размещён отдельно от самого index.html) - используется и для кнопки
+    в reply-клавиатуре (устарело, см. ниже), и для нативной menu-button
+    Telegram (Bot.set_chat_menu_button), чтобы формула URL не дублировалась
+    в двух местах."""
+    miniapp_url = config.MINIAPP_URL
+    if config.MINIAPP_API_URL:
+        from urllib.parse import quote
+        separator = '&' if '?' in miniapp_url else '?'
+        miniapp_url = f"{miniapp_url}{separator}api={quote(config.MINIAPP_API_URL, safe='')}"
+    return miniapp_url
