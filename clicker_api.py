@@ -502,7 +502,7 @@ def payload(db,uid,user=None):
       'click_power':a.click_power,'auto_per_sec':a.auto_per_sec,'multiplier':a.multiplier,'auto_enabled':auto_enabled,
       'energy_regen_seconds':regen_interval,'energy_regen_progress':0 if a.energy<a.max_energy else regen_interval,
       'energy_seconds_to_next':0 if a.energy>=a.max_energy else max(0,regen_interval-int((datetime.utcnow()-(a.last_energy_at or datetime.utcnow())).total_seconds())),
-      'auto_cycle_seconds':1,'auto_cycle_progress':0,'is_admin':admin,'can_moderate_chat':has_perm(db,uid,'chat'),'is_super_admin':is_super_admin(db,uid),
+      'auto_cycle_seconds':1,'auto_cycle_progress':0,'is_admin':admin,'can_moderate_chat':has_perm(db,uid,'chat'),'is_super_admin':is_super_admin(db,uid),'transfer_commission_percent':max(0,min(100,int(setting(db,'transfer_commission_percent',30)))),
       'is_moderator':admin and not is_super_admin(db,uid),'bot_role':bot_role,
       'bot_profile':{
         'name':p.name if p else (a.display_name or 'Игрок'),
