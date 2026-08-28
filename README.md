@@ -376,3 +376,7 @@ The gift catalog has two independent currencies:
 - Premium Gifts — paid from the Clicker `E-Cash` balance.
 
 The API and admin catalog explicitly store the gift currency, and old databases are migrated automatically. Gift purchases are also recorded with their currency and create a private in-clicker notification for the recipient.
+
+
+## SCM Game Assistant integration
+The Android Assistant pairs through `/start assistant_<nonce>` in the bot and exchanges the one-time nonce at `/api/assistant/pair/exchange`. Set `BOT_USERNAME` in the environment to the bot username without `@`. The Assistant uses the existing `/api/me` and `/api/chat` endpoints with a signed bearer session token.

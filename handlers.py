@@ -38,7 +38,7 @@ from database import Database
 from keyboards import Keyboards
 from background import send_message_with_background, send_callback_with_background
 from config import config, get_min_tickets, get_min_ruby
-from models import Participant, ParticipantRole
+from models import Participant, ParticipantRole, AssistantPairing, SessionLocal
 
 from utils import (
     validate_input, sanitize_text, validate_participant_data,
@@ -1573,6 +1573,23 @@ async def cmd_start(message: Message, state: FSMContext, command: CommandObject 
         user_id = message.from_user.id
         await maybe_send_welcome_video(message)
         deep_link_arg = command.args if command else None
+        # SCM Game Assistant pairing: the Android app opens /start assistant_<nonce>.
+        # The bot binds that one-time nonce to this Telegram user; the Android app
+        # then exchanges it for a short-lived signed SCM session token.
+        if deep_link_arg and deep_link_arg.startswith('assistant_'):
+            nonce=deep_link_arg[len('assistant_'):].strip()
+            if 24 <= len(nonce) <= 128:
+                db=SessionLocal()
+                try:
+                    row=db.query(AssistantPairing).filter_by(nonce=nonce).first()
+                    if row and row.used_at is None and row.expires_at > datetime.utcnow():
+                        row.user_id=user_id; db.commit()
+                        await message.answer("✅ SCM Game Assistant подключён к вашему SCM-профилю.\n\nВернитесь в приложение — подключение завершится автоматически.")
+                        return
+                finally:
+                    db.close()
+            await message.answer('❌ Код подключения недействителен или устарел.')
+            return
         auto_join = deep_link_arg == "join"
 
         if deep_link_arg and deep_link_arg.startswith("usercol"):

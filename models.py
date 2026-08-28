@@ -192,6 +192,17 @@ class NicknameRegistry(Base):
     updated_at = Column(DateTime, default=datetime.now, onupdate=datetime.now)
 
 
+class AssistantPairing(Base):
+    __tablename__ = 'assistant_pairings'
+
+    id = Column(Integer, primary_key=True)
+    nonce = Column(String(128), unique=True, nullable=False, index=True)
+    user_id = Column(Integer, nullable=True, index=True)
+    created_at = Column(DateTime, default=datetime.now)
+    expires_at = Column(DateTime, nullable=False)
+    used_at = Column(DateTime, nullable=True)
+
+
 class Settings(Base):
     __tablename__ = 'settings'
 
