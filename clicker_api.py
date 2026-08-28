@@ -496,10 +496,21 @@ def payload(db,uid,user=None):
     role_status = role_labels.get(bot_role, bot_role.upper())
     second = db.query(Participant).filter_by(user_id=-uid).first()
     active_slot = '2' if second and db.query(Settings).filter_by(key=f'active_profile_{uid}').first() and db.query(Settings).filter_by(key=f'active_profile_{uid}').first().value == '2' else '1'
+    # Профильная статистика (тапы всего, друзья, место в рейтинге,
+    # достижения) - для карточек в стиле "Тапов / Заработано / Друзей /
+    # Рейтинг" на странице профиля.
+    total_taps=db.query(func.count(ClickerTap.id)).filter_by(user_id=uid).scalar() or 0
+    friends_count=db.query(func.count(ClickerFriend.id)).filter_by(user_id=uid).scalar() or 0
+    ach_defs=achievement_defs(db)
+    ach_unlocked=db.query(func.count(ClickerAchievement.id)).filter_by(user_id=uid).scalar() or 0
+    rank_row=db.query(ClickerAccount.user_id,func.row_number().over(order_by=ClickerAccount.xp.desc()).label('rn')).subquery()
+    rank=db.query(rank_row.c.rn).filter(rank_row.c.user_id==uid).scalar() or 0
     return {
       'user_id':uid,'name':a.display_name,'tag':a.game_tag,'username':a.username,
       'e':a.e_balance,'e_cash':a.e_cash,'xp':a.xp,'level':a.level,'energy':a.energy,'max_energy':a.max_energy,
       'click_power':a.click_power,'auto_per_sec':a.auto_per_sec,'multiplier':a.multiplier,'auto_enabled':auto_enabled,
+      'total_taps':int(total_taps),'friends_count':int(friends_count),'rank':int(rank),
+      'achievements_unlocked':int(ach_unlocked),'achievements_total':len(ach_defs),
       'energy_regen_seconds':regen_interval,'energy_regen_progress':0 if a.energy<a.max_energy else regen_interval,
       'energy_seconds_to_next':0 if a.energy>=a.max_energy else max(0,regen_interval-int((datetime.utcnow()-(a.last_energy_at or datetime.utcnow())).total_seconds())),
       'auto_cycle_seconds':1,'auto_cycle_progress':0,'is_admin':admin,'can_moderate_chat':has_perm(db,uid,'chat'),'is_super_admin':is_super_admin(db,uid),'transfer_commission_percent':max(0,min(100,int(setting(db,'transfer_commission_percent',30)))),
@@ -687,7 +698,13 @@ async def player_profile(req):
         catalog={c.key:c for c in db.query(ClickerGiftCatalog).all()}
         gift_rows=db.query(ClickerGiftPurchase).filter_by(recipient_id=other).order_by(ClickerGiftPurchase.id.desc()).limit(30).all()
         gifts_out=[{'key':g.gift_key,'name':(catalog[g.gift_key].name if g.gift_key in catalog else g.gift_key),'icon':(catalog[g.gift_key].icon if g.gift_key in catalog else '🎁'),'currency':g.currency or 'E-Cash','type':'ordinary' if (g.currency or 'E-Cash')=='E' else 'premium'} for g in gift_rows]
-        return j({'user_id':other,'name':a.display_name or f'User {other}','username':a.username or '','tag':a.game_tag or '','level':a.level,'xp':a.xp,'achievements':ach,'gifts':gifts_out})
+        total_taps=db.query(func.count(ClickerTap.id)).filter_by(user_id=other).scalar() or 0
+        friends_count=db.query(func.count(ClickerFriend.id)).filter_by(user_id=other).scalar() or 0
+        rank_row=db.query(ClickerAccount.user_id,func.row_number().over(order_by=ClickerAccount.xp.desc()).label('rn')).subquery()
+        rank=db.query(rank_row.c.rn).filter(rank_row.c.user_id==other).scalar() or 0
+        return j({'user_id':other,'name':a.display_name or f'User {other}','username':a.username or '','tag':a.game_tag or '','level':a.level,'xp':a.xp,'achievements':ach,'gifts':gifts_out,
+                  'total_taps':int(total_taps),'friends_count':int(friends_count),'rank':int(rank),
+                  'achievements_unlocked':len(ach),'achievements_total':len(defs)})
     finally:db.close()
 async def private_get(req):
     uid,_=auth(req); other=int(req.query.get('user_id') or 0)
