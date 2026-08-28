@@ -2,7 +2,7 @@ from __future__ import annotations
 import os, json, time, hmac, hashlib, urllib.parse, logging, uuid, mimetypes
 from datetime import datetime, timedelta
 from aiohttp import web
-from sqlalchemy import Column, Integer, String, Boolean, DateTime, Text, func, inspect, text
+from sqlalchemy import Column, Integer, String, Boolean, DateTime, Text, Float, func, inspect, text
 from models import Base, engine, SessionLocal, Participant, PlusPoint, UserRatingStats, SalariedAdmin, Giveaway, GiveawayParticipant, Settings
 
 log = logging.getLogger('scm.clicker')
@@ -22,9 +22,10 @@ class ClickerAccount(Base):
     level=Column(Integer, default=1)
     energy=Column(Integer, default=1000)
     max_energy=Column(Integer, default=1000)
-    click_power=Column(Integer, default=1)
+    click_power=Column(Float, default=1)
     auto_per_sec=Column(Integer, default=0)
     multiplier=Column(Integer, default=1)
+    tap_fraction=Column(Float, default=0.0)  # дробный остаток тапов (например при tap_reward=0.1 E) - копится тут, в баланс уходит только целыми E, когда наберётся 1
     display_name=Column(String(255), default='Игрок')
     username=Column(String(255), default='')
     game_tag=Column(String(50), default='')
@@ -44,7 +45,7 @@ class ClickerGiftFavorite(Base):
     id=Column(Integer, primary_key=True); user_id=Column(Integer, nullable=False, index=True); gift_key=Column(String(50), nullable=False, index=True); created_at=Column(DateTime, default=datetime.utcnow)
 class ClickerTap(Base):
     __tablename__='clicker_taps'
-    id=Column(Integer, primary_key=True); user_id=Column(Integer, nullable=False, index=True); gain=Column(Integer, nullable=False); created_at=Column(DateTime, default=datetime.utcnow, index=True)
+    id=Column(Integer, primary_key=True); user_id=Column(Integer, nullable=False, index=True); gain=Column(Float, nullable=False); created_at=Column(DateTime, default=datetime.utcnow, index=True)
 class ClickerTransfer(Base):
     __tablename__='clicker_transfers'
     id=Column(Integer, primary_key=True); sender_id=Column(Integer, nullable=False, index=True); receiver_id=Column(Integer, nullable=False, index=True); amount=Column(Integer, nullable=False); commission=Column(Integer, default=0); created_at=Column(DateTime, default=datetime.utcnow)
@@ -198,7 +199,7 @@ _ensure_clicker_chat_columns()
 def ensure_columns():
     insp=inspect(engine)
     wanted={
-      'clicker_accounts': {'display_name':'TEXT','username':'TEXT','game_tag':'TEXT'},
+      'clicker_accounts': {'display_name':'TEXT','username':'TEXT','game_tag':'TEXT','tap_fraction':'REAL'},
       'clicker_gift_purchases': {'recipient_id':'INTEGER','status':'TEXT','currency':'TEXT'},
       'clicker_gift_favorites': {},
       'clicker_gift_catalog': {'currency':'TEXT','preview_url':'TEXT','media_url':'TEXT'},
@@ -258,6 +259,30 @@ seed()
 def j(data,status=200): return web.json_response(data,status=status)
 def setting(db,k,d):
     x=db.query(ClickerSetting).filter_by(key=k).first(); return x.value if x else str(d)
+def setting_float(db,k,d):
+    """Как setting(), но безопасно парсит дробные числа - если админ ввёл
+    0,1 через запятую (обычная русская запись), а не 0.1 через точку,
+    Python float() иначе просто упадёт с ошибкой на КАЖДОМ тапе/запросе
+    состояния у ВСЕХ игроков сразу."""
+    raw=setting(db,k,d)
+    try:
+        return float(raw)
+    except (TypeError,ValueError):
+        try:
+            return float(str(raw).replace(',', '.'))
+        except (TypeError,ValueError):
+            return float(d)
+def daily_cap_setting(db,k,d):
+    """Дневной лимит E: 0 (или пусто) в настройке = БЕЗ ЛИМИТА, а не "лимит
+    равен нулю" - иначе админ, пытаясь снять ограничение через 0, на самом
+    деле полностью блокировал бы заработок (постоянная жалоба "выставляю -
+    один хрен лимит")."""
+    raw=setting(db,k,d)
+    try:
+        val=int(raw)
+    except (TypeError,ValueError):
+        val=int(d)
+    return val if val>0 else 10**9
 def _bot_admin_ids(db):
     ids=set(ROOT_ADMINS)
     row=db.query(Settings).filter_by(key='dynamic_admin_ids').first()
@@ -372,7 +397,7 @@ def account(db,uid,user=None):
     a=db.query(ClickerAccount).filter_by(user_id=uid).first()
     p=profile(db,uid)
     if not a:
-        maxe=int(setting(db,'max_energy',1000)); a=ClickerAccount(user_id=uid,e_balance=core_balance(db,uid),e_cash=int(setting(db,'initial_e_cash',0)),max_energy=maxe,energy=maxe,click_power=int(setting(db,'tap_reward',1)))
+        maxe=int(setting(db,'max_energy',1000)); a=ClickerAccount(user_id=uid,e_balance=core_balance(db,uid),e_cash=int(setting(db,'initial_e_cash',0)),max_energy=maxe,energy=maxe,click_power=setting_float(db,'tap_reward',1))
         db.add(a); db.flush()
     if user:
         a.display_name=(p.game_nickname if p and p.game_nickname else (p.name if p else user.get('first_name','Игрок')))
@@ -414,7 +439,7 @@ def regen(db,a):
             PlusPoint.receiver_id==a.user_id, PlusPoint.reason=='clicker_auto',
             PlusPoint.amount>0, PlusPoint.created_at>=today_start
         ).scalar() or 0
-        daily_cap_auto=int(setting(db,'daily_e_cap_auto',2))
+        daily_cap_auto=daily_cap_setting(db,'daily_e_cap_auto',2)
         gain_full=inc_sec*a.auto_per_sec*vip_mult(db,a.user_id)
         gain=max(0,min(gain_full,daily_cap_auto-int(earned_today_auto)))
         if gain>0: core_delta(db,a.user_id,gain,reason='clicker_auto')
@@ -432,10 +457,10 @@ def payload(db,uid,user=None):
     auto_enabled=setting(db,'auto_enabled','true')!='false'
     vip_multiplier=vip_mult(db,uid)
     today_start=datetime.utcnow().replace(hour=0,minute=0,second=0,microsecond=0)
-    earned_today=int(db.query(func.coalesce(func.sum(ClickerTap.gain),0)).filter(ClickerTap.user_id==uid,ClickerTap.created_at>=today_start).scalar() or 0)
-    daily_cap=int(setting(db,'daily_e_cap_tap',4))+max(0,a.click_power-1)
-    real_tap_reward=max(1,a.click_power)*max(1,a.multiplier)*vip_multiplier
-    available_tap_reward=max(0,min(real_tap_reward,daily_cap-earned_today))
+    earned_today=float(db.query(func.coalesce(func.sum(ClickerTap.gain),0)).filter(ClickerTap.user_id==uid,ClickerTap.created_at>=today_start).scalar() or 0)
+    daily_cap=daily_cap_setting(db,'daily_e_cap_tap',4)+max(0,a.click_power-1)
+    real_tap_reward=max(0.01,a.click_power)*max(1,a.multiplier)*vip_multiplier
+    available_tap_reward=round(max(0,min(real_tap_reward,daily_cap-earned_today)),2)
     bot_role=(p.role.value if p and getattr(p,'role',None) else 'pending')
     admin=is_admin(db,uid)
     # Профиль Clicker отображает тот же профиль, что и SCM Party Bot.
@@ -463,8 +488,8 @@ def payload(db,uid,user=None):
         'tickets':int(p.tickets or 0) if p else 0,'ruby_amount':int(p.ruby_amount or 0) if p else 0,
         'total_price':int(p.total_price or 0) if p else 0,'active_slot':active_slot,'has_second_profile':bool(second)
       },
-      'tap_reward':real_tap_reward,'tap_available':available_tap_reward,'daily_tap_cap':daily_cap,
-      'earned_today':earned_today,'online':int(online),'vip_level':db.query(ClickerVIP).filter_by(user_id=uid).first().level if db.query(ClickerVIP).filter_by(user_id=uid).first() else 0
+      'tap_reward':round(real_tap_reward,2),'tap_available':available_tap_reward,'daily_tap_cap':daily_cap,
+      'earned_today':round(earned_today,2),'online':int(online),'vip_level':db.query(ClickerVIP).filter_by(user_id=uid).first().level if db.query(ClickerVIP).filter_by(user_id=uid).first() else 0
     }
 
 async def me(req):
@@ -494,16 +519,29 @@ async def click(req):
         # бы на скорость, только позволяла бы упираться в тот же потолок
         # за меньшее число тапов. Именно так прокачанный игрок реально
         # добирается до 100 баллов быстрее, а не просто удобнее.
-        daily_cap = int(setting(db, 'daily_e_cap_tap', 4)) + max(0, a.click_power - 1)
-        gain_full = max(1, a.click_power) * max(1, a.multiplier) * vip_mult(db, uid)
-        gain = max(0, min(gain_full, daily_cap - int(earned_today)))
+        daily_cap = daily_cap_setting(db, 'daily_e_cap_tap', 4) + max(0, a.click_power - 1)
+        # tap_reward можно настроить дробным (например 0.1 E за тап) - по
+        # просьбе. Реальный баланс E в базе - ВСЕГДА целые числа (общий
+        # счёт с репутацией "+" в группе, туда дробные записывать нельзя),
+        # поэтому дробная часть копится в a.tap_fraction и списывается в
+        # баланс только когда наберётся хотя бы 1 целая E - а вот
+        # ОТОБРАЖЕНИЕ (что видит игрок за один тап и "летящее" +E)
+        # показывает честную дробную величину gain_full, а не то, что
+        # реально долетело до баланса в этот конкретный клик.
+        gain_full = max(0.01, a.click_power) * max(1, a.multiplier) * vip_mult(db, uid)
+        gain_display = min(gain_full, max(0, daily_cap - earned_today))
         a.energy -= 1
         a.xp += gain_full
-        if gain > 0:
-            core_delta(db, uid, gain, reason='clicker_tap')
-        db.add(ClickerTap(user_id=uid, gain=gain))
+        credited = 0
+        if gain_display > 0:
+            a.tap_fraction = (a.tap_fraction or 0.0) + gain_display
+            credited = int(a.tap_fraction)
+            a.tap_fraction -= credited
+            if credited > 0:
+                core_delta(db, uid, credited, reason='clicker_tap')
+        db.add(ClickerTap(user_id=uid, gain=gain_display))
         level_up(a); log_action(db, uid, 'click'); db.commit()
-        return j({'ok': True, 'gain': gain, 'capped': gain < gain_full, 'daily_cap': daily_cap, 'earned_today': int(earned_today) + gain, 'state': payload(db, uid, u)})
+        return j({'ok': True, 'gain': round(gain_display, 2), 'capped': gain_display < gain_full, 'daily_cap': daily_cap, 'earned_today': earned_today + gain_display, 'state': payload(db, uid, u)})
     except Exception as e:db.rollback();log.exception('click failed');return j({'error':str(e)},500)
     finally:db.close()
 def resolve_upgrade_level(db,c,level):
