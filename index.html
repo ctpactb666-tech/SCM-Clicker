@@ -224,7 +224,7 @@
     <div class="profile-actions-row">
       <button class="profile-action-btn" onclick="openUser('gifts')"><b>🎁</b>Подарки</button>
       <button class="profile-action-btn" onclick="document.getElementById('achievementList').scrollIntoView({behavior:'smooth'})"><b>🏆</b>Достижения</button>
-      <button class="profile-action-btn" onclick="openUser('chat')"><b>💬</b>Сообщения</button>
+      <button class="profile-action-btn" onclick="openUser('chat');openChatTab('private')"><b>💬</b>Сообщения</button>
       <button class="profile-action-btn" onclick="document.getElementById('recipient').scrollIntoView({behavior:'smooth'});document.getElementById('recipient').focus()"><b>💸</b>Перевести E</button>
     </div>
   </div>
@@ -245,6 +245,7 @@
 <section id="rating" class="view"><div class="head"><div><h1>Рейтинг</h1><p>Игроки по XP и активности</p></div></div><div class="card"><div class="tabs"><button class="active" onclick="loadRating('week',this)">Недельный</button><button onclick="loadRating('month',this)">Месячный</button><button onclick="loadRating('all',this)">Всего</button></div><div class="tablewrap"><table class="table"><thead><tr><th>#</th><th>Игрок</th><th>Уровень</th><th>XP / активность</th><th>E</th></tr></thead><tbody id="ratingBody"></tbody></table></div></div></section>
 <section id="events" class="view"><div class="head"><div><h1>События</h1><p>Новости, мероприятия и розыгрыши</p></div><div class="spacer"></div><button class="btn primary" onclick="loadEvents()">Обновить</button></div><div class="grid two" id="eventGrid"></div></section>
 <section id="players" class="view"><div class="head"><div><h1>👥 Игроки</h1><p>Профили, достижения и подарки других игроков</p></div></div><div class="card"><div class="field"><input id="playersSearch" placeholder="Поиск по имени, ID или тегу..." oninput="filterPlayers()"></div><div id="playersList"></div></div></section>
+<section id="player-profile" class="view"><div class="head"><button class="btn" onclick="closePlayerProfile()" style="flex:0 0 auto">← Назад</button><div><h1>Профиль игрока</h1></div></div><div class="card" id="playerProfileBody"></div></section>
 <section id="tasks" class="view"><div class="head"><div><h1>Задания</h1><p>Выполняй задания и получай награды</p></div></div><div class="grid two" id="taskGrid"></div></section>
 <section id="chat" class="view"><div class="head"><div><h1>SCM Chat</h1><p>Общий чат сообщества</p></div></div><div class="card"><div class="tabs" id="chatTabs"><button class="active" data-chat-tab="public" onclick="openChatTab('public')">💬 Общий чат</button><button data-chat-tab="private" onclick="openChatTab('private')">✉️ Личные сообщения <i id="privateBadge" class="notify-badge" hidden>0</i></button></div><div id="publicChatPane"><div class="chat"><div class="messages" id="messages"></div><div id="replyBar" class="replybar"><span>↩️</span><div class="grow"><b id="replyName">Ответ</b><div id="replyText" class="muted small"></div></div><button type="button" onclick="clearReply()">✕</button></div><div class="compose"><button class="btn" id="voiceBtnPublic" onmousedown="startVoiceRecording('public')" ontouchstart="startVoiceRecording('public')" onmouseup="stopVoiceRecording('public')" onmouseleave="cancelVoiceRecording('public')" ontouchend="stopVoiceRecording('public')" aria-label="Голосовое сообщение" style="flex:0 0 auto">🎤</button><input id="chatInput" placeholder="Напишите сообщение..." autocomplete="off"></div></div></div><div id="privateChatPane" style="display:none"><div class="private-layout" id="privateLayout"><div class="private-list-pane"><h3>Пользователи Clicker</h3><div id="privateUsers" class="messages"></div></div><div class="private-conv-pane"><div id="privateHeader" class="row"><button class="private-back" id="privateBackBtn" onclick="closePrivateChat()" aria-label="Назад к списку">←</button><b>Выберите пользователя</b></div><div class="chat" style="height:430px"><div class="messages" id="privateMessages"></div><div class="compose"><button class="btn" id="privateAttachBtn" onclick="$('privateFile').click()" aria-label="Прикрепить файл" style="flex:0 0 auto">📎</button><input type="file" id="privateFile" accept="image/*,application/pdf" style="display:none" onchange="uploadPrivateAttachment()"><button class="btn" id="voiceBtnPrivate" onmousedown="startVoiceRecording('private')" ontouchstart="startVoiceRecording('private')" onmouseup="stopVoiceRecording('private')" onmouseleave="cancelVoiceRecording('private')" ontouchend="stopVoiceRecording('private')" aria-label="Голосовое сообщение" style="flex:0 0 auto">🎤</button><input id="privateInput" placeholder="Личное сообщение..." autocomplete="off"></div></div></div></div></div></div></section>
 <!-- ADMIN -->
@@ -504,13 +505,16 @@ function filterPlayers(){
   const filtered=playersCache.filter(u=>String(u.user_id).includes(q)||(u.name||'').toLowerCase().includes(q)||(u.username||'').toLowerCase().includes(q)||(u.tag||'').toLowerCase().includes(q));
   renderPlayersList(filtered);
 }
-async function openPlayerProfile(id){
+let playerProfileReturnTo='players';
+async function openPlayerProfile(id,returnTo){
+  if(returnTo)playerProfileReturnTo=returnTo;
+  else if(mode==='user'&&currentUserView&&currentUserView!=='player-profile')playerProfileReturnTo=currentUserView;
   try{
     const p=await api('/api/players/profile?user_id='+encodeURIComponent(id));
     const bits=[];if(p.username)bits.push('@'+esc(p.username));if(p.tag)bits.push('🏷 '+esc(p.tag));
     const ach=(p.achievements||[]).length?`<div class="ach-grid">${p.achievements.map(a=>`<div class="ach-tile unlocked"><div class="ach-tile-icon">${esc(a.icon)}</div><b class="ach-tile-title">${esc(a.title)}</b></div>`).join('')}</div>`:'<p class="muted small">Пока нет полученных достижений.</p>';
     const gifts=(p.gifts||[]).length?`<div style="display:flex;flex-wrap:wrap;gap:10px">${p.gifts.map(g=>`<div style="text-align:center" title="${esc(g.name)}"><div style="font-size:26px">${esc(g.icon)}</div><div class="muted" style="font-size:9px;text-transform:uppercase;margin-top:2px">${g.type==='premium'?'💎 платный':'🪙 бесплатный'}</div></div>`).join('')}</div>`:'<p class="muted small">Подарков пока нет.</p>';
-    openModal('Игрок',`
+    $('playerProfileBody').innerHTML=`
       <div class="profile-hero-top" style="margin-bottom:6px">
         <div class="ava-ring"><div class="miniava" style="width:64px;height:64px;font-size:28px">${avaHtml(p.user_id,(p.name||'?').slice(0,1).toUpperCase())}</div><div class="lvl-chip-overlay">Lvl ${p.level}</div></div>
         <div class="grow"><h2 style="margin:8px 0 0">${p.online?'<span class="online-dot"></span>':''}${esc(p.name)}</h2><p class="muted small" style="margin:4px 0 0">${bits.join(' · ')}${p.online?' · <span style="color:#27d47e">в сети</span>':''}</p></div>
@@ -524,12 +528,14 @@ async function openPlayerProfile(id){
       <div class="row" style="margin-top:16px"><h3 class="grow" style="margin:0">⭐ Достижения</h3><b class="muted">${fmt(p.achievements_unlocked||0)}/${fmt(p.achievements_total||0)}</b></div>${ach}
       <h3 style="margin-top:14px">🎁 Подарки</h3>${gifts}
       <div style="display:flex;gap:8px;margin-top:14px">
-        <button class="btn primary" style="flex:1" onclick="closeModal();openUser('chat');openChatTab('private');selectPrivateUser(${p.user_id})">✉️ Написать в личку</button>
+        <button class="btn primary" style="flex:1" onclick="openUser('chat');openChatTab('private');selectPrivateUser(${p.user_id})">✉️ Написать в личку</button>
         ${p.username?`<button class="btn" style="flex:1" onclick="addFriendByUsername('${esc(p.username)}')">➕ В друзья</button>`:''}
       </div>
-    `);
+    `;
+    showView('player-profile');mode='user';currentUserView='player-profile';syncShell();window.scrollTo(0,0);
   }catch(e){toast(e.message)}
 }
+function closePlayerProfile(){openUser(playerProfileReturnTo||'players')}
 async function loadPrivateUsers(){try{const d=await api('/api/private/users');const el=$('privateUsers');el.innerHTML=(d.users||[]).map(u=>`<div class="private-user ${privateTarget&&Number(privateTarget.user_id)===Number(u.user_id)?'active':''}" onclick="selectPrivateUser(${u.user_id})"><div class="miniava">${avaHtml(u.user_id,(u.name||'?').slice(0,1).toUpperCase())}</div><div class="grow"><b>${esc(u.name||'Игрок')}</b><div class="muted small">${u.username?'@'+esc(u.username):esc(u.tag||'')}</div></div></div>`).join('')||'<div class="empty">Пока нет других зарегистрированных пользователей.</div>';}catch(e){toast(e.message)}}
 async function selectPrivateUser(id){try{const d=await api('/api/private/messages?user_id='+encodeURIComponent(id));privateTarget=d.user;$('privateHeader').innerHTML=`<button class="private-back" id="privateBackBtn" onclick="closePrivateChat()" aria-label="Назад к списку">←</button><b>✉️ ${esc(privateTarget.name)}</b><span class="muted small">${privateTarget.username?'@'+esc(privateTarget.username):''}</span><span class="grow"></span><button class="btn red" style="flex:0 0 auto" onclick="clearPrivateConversation()">🗑</button>`;renderPrivateMessages(d.messages||[]);loadPrivateUsers();$('privateLayout')?.classList.add('chat-open');$('privateInput')?.focus();}catch(e){toast(e.message)}}
 async function clearPrivateConversation(){if(!privateTarget)return;if(!confirm('Удалить всю переписку с '+privateTarget.name+'? Это необратимо.'))return;try{await api('/api/private/clear',{method:'POST',body:JSON.stringify({user_id:privateTarget.user_id})});renderPrivateMessages([]);toast('Переписка удалена')}catch(e){toast(e.message)}}
