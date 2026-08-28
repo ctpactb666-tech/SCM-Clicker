@@ -1,0 +1,81 @@
+name: Fix SCM Assistant pairing
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+permissions:
+  contents: write
+
+jobs:
+  patch:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Patch pairing endpoint
+        shell: python
+        run: |
+          from pathlib import Path
+          p = Path('clicker_api.py')
+          s = p.read_text(encoding='utf-8')
+
+          # Add the claim endpoint if it is missing. The patch is deliberately
+          # idempotent so a later push cannot corrupt the file or duplicate code.
+          if 'async def assistant_pair_claim(req):' not in s:
+              marker = 'async def assistant_pair_exchange(req):'
+              if marker not in s:
+                  raise SystemExit('assistant_pair_exchange marker not found')
+              block = '''async def assistant_pair_claim(req):
+    """Claim a pairing created for SCM Game Assistant.
+    The Telegram bot supplies the authenticated Telegram user id. The nonce is
+    single-use and expires after 10 minutes.
+    """
+    nonce = str(req.query.get('nonce', '')).strip()[:128]
+    try:
+        user_id = int(req.query.get('user_id', '0'))
+    except (TypeError, ValueError):
+        user_id = 0
+    if len(nonce) < 24 or user_id <= 0:
+        return j({'error': 'Invalid pairing data'}, 400)
+    db = SessionLocal()
+    try:
+        row = db.query(AssistantPairing).filter_by(nonce=nonce).first()
+        if not row:
+            return j({'error': 'Pairing not found'}, 404)
+        now = datetime.utcnow()
+        if row.used_at is not None or row.expires_at < now:
+            return j({'error': 'Pairing expired'}, 410)
+        if row.user_id and int(row.user_id) != user_id:
+            return j({'error': 'Pairing already claimed'}, 409)
+        row.user_id = user_id
+        db.commit()
+        return j({'ok': True, 'user_id': user_id})
+    finally:
+        db.close()
+
+'''
+              s = s.replace(marker, block + marker, 1)
+
+          route = "('POST','/api/assistant/pair/claim',assistant_pair_claim),"
+          if route not in s:
+              needle = "('GET','/api/assistant/pair/create',assistant_pair_create),"
+              if needle not in s:
+                  raise SystemExit('assistant pair create route not found')
+              s = s.replace(needle, needle + route, 1)
+
+          p.write_text(s, encoding='utf-8')
+          print('Pairing patch applied/verified')
+      - name: Validate Python syntax
+        run: python3 -m py_compile clicker_api.py
+      - name: Commit patch
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add clicker_api.py
+          if git diff --cached --quiet; then
+            echo 'No source changes required'
+          else
+            git commit -m 'Fix SCM Assistant pairing claim endpoint'
+            git push
+          fi
