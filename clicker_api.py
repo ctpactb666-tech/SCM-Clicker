@@ -51,6 +51,7 @@ class ClickerTransfer(Base):
 class ClickerEvent(Base):
     __tablename__='clicker_events'
     id=Column(Integer, primary_key=True); title=Column(String(255), nullable=False); description=Column(Text, default=''); button_text=Column(String(80), default='Участвовать'); button_url=Column(String(500), default=''); active=Column(Boolean, default=True); created_at=Column(DateTime, default=datetime.utcnow)
+    media_url=Column(String(500), default='')  # ссылка на фото/видео для карточки события
 class ClickerEventParticipation(Base):
     __tablename__='clicker_event_participation'
     id=Column(Integer, primary_key=True); event_id=Column(Integer, nullable=False, index=True); user_id=Column(Integer, nullable=False, index=True); created_at=Column(DateTime, default=datetime.utcnow)
@@ -186,6 +187,7 @@ def ensure_columns():
       'clicker_gift_favorites': {},
       'clicker_gift_catalog': {'currency':'TEXT'},
       'clicker_notifications': {'recipient_id':'INTEGER','tag':'TEXT','button_text':'TEXT','button_url':'TEXT'},
+      'clicker_events': {'media_url':'TEXT'},
     }
     with engine.begin() as conn:
         for table, cols in wanted.items():
@@ -341,9 +343,21 @@ def vip_mult(db,uid):
     return max(1,int(v.multiplier or 1))
 
 def regen(db,a):
-    now=datetime.utcnow(); last=a.last_energy_at or now; sec=max(0,int((now-last).total_seconds())); interval=max(1,int(setting(db,'energy_regen_seconds',1)))
-    if sec>=interval and a.energy<a.max_energy:
-        a.energy=min(a.max_energy,a.energy+sec//interval)
+    now=datetime.utcnow(); last=a.last_energy_at or now; interval=max(1,int(setting(db,'energy_regen_seconds',1)))
+    sec=max(0,int((now-last).total_seconds()))
+    if a.energy>=a.max_energy:
+        # Энергия и так полная - не копим "долг" по времени, обнуляем точку отсчёта.
+        a.last_energy_at=now
+    elif sec>=interval:
+        ticks=sec//interval
+        a.energy=min(a.max_energy,a.energy+ticks)
+        # ВАЖНО: двигаем last_energy_at только на количество ЗАСЧИТАННЫХ целых
+        # интервалов, а не на "now" целиком - иначе при частом опросе
+        # /api/me (раз в 5 сек, а интервал регена обычно больше) остаток
+        # секунд до следующей единицы энергии терялся бы на каждом опросе и
+        # энергия могла вообще не восстанавливаться в реальности.
+        a.last_energy_at=last+timedelta(seconds=ticks*interval)
+    # иначе (sec<interval) - НЕ трогаем last_energy_at, чтобы не терять прогресс.
     last_income=a.last_income_at or now; inc_sec=max(0,int((now-last_income).total_seconds()))
     if inc_sec>0 and a.auto_per_sec>0 and setting(db,'auto_enabled','true')!='false':
         # Автодобыча - тоже под СВОИМ дневным потолком (daily_e_cap_auto),
@@ -360,7 +374,7 @@ def regen(db,a):
         gain=max(0,min(gain_full,daily_cap_auto-int(earned_today_auto)))
         if gain>0: core_delta(db,a.user_id,gain,reason='clicker_auto')
         a.xp+=gain_full
-    a.last_energy_at=now;a.last_income_at=now;a.e_balance=core_balance(db,a.user_id)
+    a.last_income_at=now;a.e_balance=core_balance(db,a.user_id)
 
 def level_up(a):
     while a.xp>=a.level*5000:a.xp-=a.level*5000;a.level+=1
@@ -392,6 +406,7 @@ def payload(db,uid,user=None):
       'e':a.e_balance,'e_cash':a.e_cash,'xp':a.xp,'level':a.level,'energy':a.energy,'max_energy':a.max_energy,
       'click_power':a.click_power,'auto_per_sec':a.auto_per_sec,'multiplier':a.multiplier,'auto_enabled':auto_enabled,
       'energy_regen_seconds':regen_interval,'energy_regen_progress':0 if a.energy<a.max_energy else regen_interval,
+      'energy_seconds_to_next':0 if a.energy>=a.max_energy else max(0,regen_interval-int((datetime.utcnow()-(a.last_energy_at or datetime.utcnow())).total_seconds())),
       'auto_cycle_seconds':1,'auto_cycle_progress':0,'is_admin':admin,'is_super_admin':is_super_admin(db,uid),
       'is_moderator':admin and not is_super_admin(db,uid),'bot_role':bot_role,
       'bot_profile':{
@@ -620,7 +635,7 @@ async def events(req):
     try:
         out=[]
         for x in db.query(ClickerEvent).filter_by(active=True).all():
-            joined=bool(db.query(ClickerEventParticipation).filter_by(event_id=x.id,user_id=uid).first());out.append({'id':x.id,'source':'clicker','title':x.title,'description':x.description,'button_text':'Участвуете' if joined else x.button_text,'button_url':x.button_url,'joined':joined})
+            joined=bool(db.query(ClickerEventParticipation).filter_by(event_id=x.id,user_id=uid).first());out.append({'id':x.id,'source':'clicker','title':x.title,'description':x.description,'button_text':'Участвуете' if joined else x.button_text,'button_url':x.button_url,'media_url':x.media_url,'joined':joined})
         for g in db.query(Giveaway).filter_by(is_active=True).order_by(Giveaway.id.desc()).limit(50):
             joined=bool(db.query(GiveawayParticipant).filter_by(giveaway_id=g.id,user_id=uid).first());out.append({'id':g.id,'source':'giveaway','title':g.description or f'SCM Giveaway #{g.id}','description':f'{g.event_day:02d}.{g.event_month:02d}.{g.event_year} {g.event_time}','button_text':'Участвуете' if joined else 'Участвовать','button_url':'','joined':joined})
         return j({'events':out})
@@ -1073,8 +1088,8 @@ async def admin_event_save(req):
     try:
         if not is_admin(db,uid):return j({'error':'Forbidden'},403)
         x=db.query(ClickerEvent).filter_by(id=int(d.get('id') or 0)).first();
-        if not x:x=ClickerEvent(title=str(d.get('title')),description=str(d.get('description','')),button_text=str(d.get('button_text','Участвовать')),button_url=str(d.get('button_url','')));db.add(x)
-        else:x.title=str(d.get('title'));x.description=str(d.get('description',''));x.button_text=str(d.get('button_text','Участвовать'));x.button_url=str(d.get('button_url',''))
+        if not x:x=ClickerEvent(title=str(d.get('title')),description=str(d.get('description','')),button_text=str(d.get('button_text','Участвовать')),button_url=str(d.get('button_url','')),media_url=str(d.get('media_url','')));db.add(x)
+        else:x.title=str(d.get('title'));x.description=str(d.get('description',''));x.button_text=str(d.get('button_text','Участвовать'));x.button_url=str(d.get('button_url',''));x.media_url=str(d.get('media_url',''))
         db.commit();return j({'ok':True})
     finally:db.close()
 async def admin_event_toggle(req):
