@@ -1,5 +1,5 @@
 from __future__ import annotations
-import os, json, time, hmac, hashlib, urllib.parse, logging, uuid, mimetypes
+import os, json, time, hmac, hashlib, urllib.parse, logging, uuid, mimetypes, re
 from datetime import datetime, timedelta
 from aiohttp import web
 from sqlalchemy import Column, Integer, String, Boolean, DateTime, Text, Float, func, inspect, text
@@ -1275,11 +1275,21 @@ async def avatar(req):
     except Exception as e:
         log.warning(f'avatar fetch failed for {target}: {e}')
         return web.Response(status=404)
+GIFT_FOLDER_TO_CATEGORY={'gifts/E':'ordinary','gifts/E-Cash':'premium'}
 async def admin_upload(req):
-    """Загрузка файла (фото/видео) с телефона - для событий и для подарков
-    (превью PNG показывается ДО покупки, GIF/WebM/MP4 со звуком - ПОСЛЕ).
+    """Загрузка файла с телефона - для событий и для подарков (превью PNG
+    показывается ДО покупки, GIF/WebM/MP4 со звуком - ПОСЛЕ).
     folder организует файлы по папкам на сервере (только из allowlist -
-    защита от произвольных путей), по просьбе "разделить обычные от e кэш"."""
+    защита от произвольных путей).
+
+    Для подарков (folder начинается с "gifts/") файл автоматически уходит
+    ПРЯМО в постоянную библиотеку gift_library/<ordinary|premium>/<png|media>/
+    - не в assets/uploads (временную папку, которую некоторые хостинги
+    стирают при перезапуске/обновлении бота) - по просьбе: "загружаю файлы,
+    и они автоматом доставляются в те папки... и остаются там сохранно".
+    Файл сохраняется под своим ИСХОДНЫМ именем (с очисткой от небезопасных
+    символов), а не случайным - чтобы библиотека оставалась узнаваемой и с
+    ней можно было работать и вручную (через файловый менеджер хостинга)."""
     uid,_=admin_guard(req);db=SessionLocal()
     folder=req.query.get('folder','events')
     if folder not in ALLOWED_UPLOAD_FOLDERS:folder='events'
@@ -1290,12 +1300,27 @@ async def admin_upload(req):
     reader=await req.multipart()
     field=await reader.next()
     if field is None or field.name!='file':return j({'error':'Файл не передан'},400)
-    ext=os.path.splitext(field.filename or '')[1].lower()
+    orig_name=field.filename or ''
+    ext=os.path.splitext(orig_name)[1].lower()
     if ext not in ALLOWED_UPLOAD_EXT:return j({'error':'Недопустимый формат файла'},400)
-    target_dir=os.path.join(UPLOAD_DIR,folder)
-    os.makedirs(target_dir,exist_ok=True)
-    fname=f"{uuid.uuid4().hex}{ext}"
-    fpath=os.path.join(target_dir,fname)
+    if folder in GIFT_FOLDER_TO_CATEGORY:
+        category=GIFT_FOLDER_TO_CATEGORY[folder]
+        if ext in GIFT_LIBRARY_KINDS['png']:kind='png'
+        elif ext in GIFT_LIBRARY_KINDS['media']:kind='media'
+        else:return j({'error':'Недопустимый формат для библиотеки подарков'},400)
+        target_dir=os.path.join(GIFT_LIBRARY_ROOT,category,kind)
+        os.makedirs(target_dir,exist_ok=True)
+        base=os.path.splitext(os.path.basename(orig_name))[0]
+        safe_base=re.sub(r'[^A-Za-z0-9А-Яа-яЁё_-]+','_',base).strip('_') or 'file'
+        fname=f"{safe_base}{ext}";fpath=os.path.join(target_dir,fname);n=1
+        while os.path.exists(fpath):
+            fname=f"{safe_base}_{n}{ext}";fpath=os.path.join(target_dir,fname);n+=1
+        url_path=f'/gift_library/{category}/{kind}/{fname}'
+    else:
+        target_dir=os.path.join(UPLOAD_DIR,folder)
+        os.makedirs(target_dir,exist_ok=True)
+        fname=f"{uuid.uuid4().hex}{ext}";fpath=os.path.join(target_dir,fname)
+        url_path=f'/assets/uploads/{folder}/{fname}'
     size=0
     with open(fpath,'wb') as f:
         while True:
@@ -1306,7 +1331,7 @@ async def admin_upload(req):
                 f.close();os.remove(fpath)
                 return j({'error':'Файл слишком большой (максимум 25 МБ)'},400)
             f.write(chunk)
-    return j({'ok':True,'url':f'/assets/uploads/{folder}/{fname}'})
+    return j({'ok':True,'url':url_path})
 
 async def admin_dashboard(req):
     uid,_=admin_guard(req);db=SessionLocal()
