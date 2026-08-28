@@ -88,6 +88,14 @@ class ClickerGiftCatalog(Base):
 class ClickerUpgradeCatalog(Base):
     __tablename__='clicker_upgrade_catalog'
     id=Column(Integer, primary_key=True); kind=Column(String(30), unique=True, nullable=False); title=Column(String(120), nullable=False); base_price=Column(Integer, nullable=False); value=Column(Integer, nullable=False); description=Column(String(255), default=''); active=Column(Boolean, default=True)
+class ClickerUpgradeLevel(Base):
+    """Настройка КАЖДОГО уровня прокачки отдельно (по просьбе - "настройка по
+    уровням, сколько для прокачки на первый уровень и т.д."). Если для
+    какого-то уровня нет своей строки здесь - используется старая формула
+    (base_price*(level+1), value из каталога), так что уже включённые
+    прокачки у игроков не ломаются, если админ ничего не настраивал."""
+    __tablename__='clicker_upgrade_levels'
+    id=Column(Integer, primary_key=True); kind=Column(String(30), nullable=False, index=True); level=Column(Integer, nullable=False); price=Column(Integer, nullable=False); value=Column(Integer, nullable=False)
 class ClickerTour(Base):
     __tablename__='clicker_tours'
     id=Column(Integer, primary_key=True); city=Column(String(120), nullable=False); title=Column(String(255), nullable=False); venue=Column(String(255), default=''); price=Column(Integer, default=100); capacity=Column(Integer, default=100); status=Column(String(30), default='open'); start_at=Column(DateTime, nullable=True); description=Column(Text, default=''); active=Column(Boolean, default=True); created_at=Column(DateTime, default=datetime.utcnow)
@@ -461,13 +469,21 @@ async def click(req):
         return j({'ok': True, 'gain': gain, 'capped': gain < gain_full, 'daily_cap': daily_cap, 'earned_today': int(earned_today) + gain, 'state': payload(db, uid, u)})
     except Exception as e:db.rollback();log.exception('click failed');return j({'error':str(e)},500)
     finally:db.close()
+def resolve_upgrade_level(db,c,level):
+    """Цена/эффект для покупки уровня (level+1) улучшения c. Если админ
+    настроил конкретный уровень в ClickerUpgradeLevel - берём его, иначе
+    старая формула (совместимость с уже существующими прокачками)."""
+    row=db.query(ClickerUpgradeLevel).filter_by(kind=c.kind,level=level+1).first()
+    if row:return int(row.price),int(row.value)
+    return int(c.base_price*(level+1)),int(c.value)
 async def upgrades(req):
     uid,u=auth(req);db=SessionLocal()
     try:
         a=account(db,uid,u);regen(db,a);out=[]
         for c in db.query(ClickerUpgradeCatalog).filter_by(active=True).order_by(ClickerUpgradeCatalog.id):
             r=db.query(ClickerUpgrade).filter_by(user_id=uid,kind=c.kind).first();lvl=r.level if r else 0
-            out.append({'key':c.kind,'title':c.title,'description':c.description,'level':lvl,'price':c.base_price*(lvl+1),'value':c.value})
+            price,value=resolve_upgrade_level(db,c,lvl)
+            out.append({'key':c.kind,'title':c.title,'description':c.description,'level':lvl,'price':price,'value':value})
         db.commit();return j({'upgrades':out})
     finally:db.close()
 async def upgrade(req):
@@ -475,15 +491,16 @@ async def upgrade(req):
     try:
         c=db.query(ClickerUpgradeCatalog).filter_by(kind=str(d.get('kind')),active=True).first()
         if not c:return j({'error':'Улучшение недоступно'},404)
-        a=account(db,uid,u);regen(db,a);r=db.query(ClickerUpgrade).filter_by(user_id=uid,kind=c.kind).first();level=r.level if r else 0;price=c.base_price*(level+1);a.e_balance=core_balance(db,uid)
+        a=account(db,uid,u);regen(db,a);r=db.query(ClickerUpgrade).filter_by(user_id=uid,kind=c.kind).first();level=r.level if r else 0
+        price,value=resolve_upgrade_level(db,c,level);a.e_balance=core_balance(db,uid)
         if a.e_balance<price:return j({'error':'Недостаточно E'},409)
         core_delta(db,uid,-price,giver=uid,reason='clicker_upgrade');
         if not r:r=ClickerUpgrade(user_id=uid,kind=c.kind,level=0);db.add(r)
         r.level+=1
-        if c.kind=='click':a.click_power+=c.value
-        elif c.kind=='energy':a.max_energy+=c.value;a.energy=min(a.max_energy,a.energy+c.value)
-        elif c.kind=='auto':a.auto_per_sec+=c.value
-        elif c.kind=='multiplier':a.multiplier+=c.value
+        if c.kind=='click':a.click_power+=value
+        elif c.kind=='energy':a.max_energy+=value;a.energy=min(a.max_energy,a.energy+value)
+        elif c.kind=='auto':a.auto_per_sec+=value
+        elif c.kind=='multiplier':a.multiplier+=value
         log_action(db,uid,'upgrade_purchase',detail=c.kind);db.commit();return j({'ok':True,'price':price,'state':payload(db,uid,u)})
     finally:db.close()
 async def gifts(req):
@@ -549,6 +566,24 @@ async def private_users(req):
         return j({'users':out})
     finally: db.close()
 
+async def player_profile(req):
+    """Публичный профиль другого игрока: уровень, полученные достижения и
+    подарки-витрина (последние полученные) - для раздела 'Игроки', плюс
+    кнопка 'Написать' там же ведёт в личные сообщения с этим игроком."""
+    uid,_=auth(req);other=int(req.query.get('user_id') or 0)
+    if not other:return j({'error':'Некорректный пользователь'},400)
+    db=SessionLocal()
+    try:
+        a=db.query(ClickerAccount).filter_by(user_id=other).first()
+        if not a:return j({'error':'Игрок не найден'},404)
+        defs=achievement_defs(db)
+        got={x.key for x in db.query(ClickerAchievement).filter_by(user_id=other)}
+        ach=[{'key':x['key'],'title':x['title'],'icon':x.get('icon','⭐')} for x in defs if x['key'] in got]
+        catalog={c.key:c for c in db.query(ClickerGiftCatalog).all()}
+        gift_rows=db.query(ClickerGiftPurchase).filter_by(recipient_id=other).order_by(ClickerGiftPurchase.id.desc()).limit(30).all()
+        gifts_out=[{'key':g.gift_key,'name':(catalog[g.gift_key].name if g.gift_key in catalog else g.gift_key),'icon':(catalog[g.gift_key].icon if g.gift_key in catalog else '🎁')} for g in gift_rows]
+        return j({'user_id':other,'name':a.display_name or f'User {other}','username':a.username or '','tag':a.game_tag or '','level':a.level,'xp':a.xp,'achievements':ach,'gifts':gifts_out})
+    finally:db.close()
 async def private_get(req):
     uid,_=auth(req); other=int(req.query.get('user_id') or 0)
     if not other or other==uid:return j({'error':'Некорректный пользователь'},400)
@@ -1031,6 +1066,32 @@ async def admin_upgrade_toggle(req):
         if not is_admin(db,uid):return j({'error':'Forbidden'},403)
         x=db.query(ClickerUpgradeCatalog).filter_by(id=int(d.get('id'))).first();x.active=not x.active;db.commit();return j({'ok':True,'active':x.active})
     finally:db.close()
+async def admin_upgrade_levels(req):
+    uid,_=admin_guard(req);kind=req.query.get('kind','');db=SessionLocal()
+    try:
+        if not is_admin(db,uid):return j({'error':'Forbidden'},403)
+        rows=db.query(ClickerUpgradeLevel).filter_by(kind=kind).order_by(ClickerUpgradeLevel.level).all()
+        return j({'levels':[{'id':x.id,'level':x.level,'price':x.price,'value':x.value} for x in rows]})
+    finally:db.close()
+async def admin_upgrade_level_save(req):
+    uid,_=admin_guard(req);d=await req.json();db=SessionLocal()
+    try:
+        if not is_admin(db,uid):return j({'error':'Forbidden'},403)
+        kind=str(d.get('kind'));level=int(d.get('level'))
+        if level<1:return j({'error':'Уровень должен быть от 1'},400)
+        x=db.query(ClickerUpgradeLevel).filter_by(kind=kind,level=level).first()
+        if not x:x=ClickerUpgradeLevel(kind=kind,level=level,price=int(d.get('price')),value=int(d.get('value')));db.add(x)
+        else:x.price=max(1,int(d.get('price')));x.value=max(1,int(d.get('value')))
+        db.commit();return j({'ok':True})
+    finally:db.close()
+async def admin_upgrade_level_delete(req):
+    uid,_=admin_guard(req);d=await req.json();db=SessionLocal()
+    try:
+        if not is_admin(db,uid):return j({'error':'Forbidden'},403)
+        x=db.query(ClickerUpgradeLevel).filter_by(id=int(d.get('id'))).first()
+        if x:db.delete(x);db.commit()
+        return j({'ok':True})
+    finally:db.close()
 async def admin_achievements(req):
     uid,_=admin_guard(req);db=SessionLocal()
     try:
@@ -1237,8 +1298,8 @@ def make_app():
     app=web.Application(middlewares=[cors_middleware])
     app.router.add_options('/{path:.*}', lambda r: web.Response(status=204))
     routes=[
-      ('GET','/api/health',lambda r:j({'ok':True,'service':'scm-clicker','build':'approved-full-integrated'})),('GET','/api/auth/session',auth_session),('GET','/api/me',me),('POST','/api/click',click),('GET','/api/upgrades',upgrades),('POST','/api/upgrade',upgrade),('GET','/api/gifts',gifts),('POST','/api/gifts/buy',gift_buy),('GET','/api/gifts/history',gift_history),('POST','/api/gifts/favorite',gift_favorite),('GET','/api/friends',friends),('POST','/api/friends/add',add_friend),('GET','/api/private/users',private_users),('GET','/api/private/messages',private_get),('POST','/api/private/messages',private_post),('POST','/api/transfer',transfer),('GET','/api/leaderboard',leaderboard),('GET','/api/events',events),('POST','/api/events/join',event_join),('POST','/api/daily-bonus',daily_bonus),('GET','/api/achievements',achievements),('POST','/api/achievements/activate',achievement_activate),('GET','/api/notifications',notifications),('GET','/api/chat',chat_get),('POST','/api/chat',chat_post),('POST','/api/chat/delete',chat_delete),('GET','/api/tasks',tasks),('POST','/api/tasks/claim',task_claim),('GET','/api/vip',vip),('POST','/api/vip/buy',vip_buy),('GET','/api/ecash/packages',ecash_packages),('POST','/api/ecash/buy',ecash_buy),('GET','/api/ecash/rate',ecash_rate),('POST','/api/ecash/request',ecash_manual_request),('GET','/api/tours',tours),('POST','/api/tours/join',tour_join),
-      ('GET','/api/admin/dashboard',admin_dashboard),('GET','/api/admin/users',admin_users),('POST','/api/admin/users/adjust',admin_user_adjust),('GET','/api/admin/catalog',admin_catalog),('GET','/api/admin/upgrades',admin_upgrades),('POST','/api/admin/gifts/save',admin_gift_save),('POST','/api/admin/gifts/toggle',admin_gift_toggle),('POST','/api/admin/ecash/save',admin_ecash_package_save),('POST','/api/admin/ecash/toggle',admin_ecash_package_toggle),('POST','/api/admin/upgrades/save',admin_upgrade_save),('POST','/api/admin/upgrades/toggle',admin_upgrade_toggle),('GET','/api/admin/achievements',admin_achievements),('POST','/api/admin/achievements/save',admin_achievement_save),('POST','/api/admin/achievements/delete',admin_achievement_delete),('GET','/api/admin/settings',admin_settings),('POST','/api/admin/settings',admin_settings_save),('GET','/api/admin/events',admin_events),('POST','/api/admin/events/save',admin_event_save),('POST','/api/admin/events/toggle',admin_event_toggle),('GET','/api/admin/tours',admin_tours),('POST','/api/admin/tours/save',admin_tour_save),('POST','/api/admin/tours/toggle',admin_tour_toggle),('GET','/api/admin/tasks',admin_tasks),('POST','/api/admin/tasks/save',admin_task_save),('POST','/api/admin/tasks/toggle',admin_task_toggle),('GET','/api/admin/vip',admin_vip),('POST','/api/admin/vip/save',admin_vip_save),('POST','/api/admin/vip/toggle',admin_vip_toggle),('GET','/api/admin/finance',admin_finance),('GET','/api/admin/payments',admin_payments),('GET','/api/admin/security',admin_security),('GET','/api/admin/notifications',admin_notifications),('POST','/api/admin/notifications',admin_create_notification)]
+      ('GET','/api/health',lambda r:j({'ok':True,'service':'scm-clicker','build':'approved-full-integrated'})),('GET','/api/auth/session',auth_session),('GET','/api/me',me),('POST','/api/click',click),('GET','/api/upgrades',upgrades),('POST','/api/upgrade',upgrade),('GET','/api/gifts',gifts),('POST','/api/gifts/buy',gift_buy),('GET','/api/gifts/history',gift_history),('POST','/api/gifts/favorite',gift_favorite),('GET','/api/friends',friends),('POST','/api/friends/add',add_friend),('GET','/api/private/users',private_users),('GET','/api/players/profile',player_profile),('GET','/api/private/messages',private_get),('POST','/api/private/messages',private_post),('POST','/api/transfer',transfer),('GET','/api/leaderboard',leaderboard),('GET','/api/events',events),('POST','/api/events/join',event_join),('POST','/api/daily-bonus',daily_bonus),('GET','/api/achievements',achievements),('POST','/api/achievements/activate',achievement_activate),('GET','/api/notifications',notifications),('GET','/api/chat',chat_get),('POST','/api/chat',chat_post),('POST','/api/chat/delete',chat_delete),('GET','/api/tasks',tasks),('POST','/api/tasks/claim',task_claim),('GET','/api/vip',vip),('POST','/api/vip/buy',vip_buy),('GET','/api/ecash/packages',ecash_packages),('POST','/api/ecash/buy',ecash_buy),('GET','/api/ecash/rate',ecash_rate),('POST','/api/ecash/request',ecash_manual_request),('GET','/api/tours',tours),('POST','/api/tours/join',tour_join),
+      ('GET','/api/admin/dashboard',admin_dashboard),('GET','/api/admin/users',admin_users),('POST','/api/admin/users/adjust',admin_user_adjust),('GET','/api/admin/catalog',admin_catalog),('GET','/api/admin/upgrades',admin_upgrades),('POST','/api/admin/gifts/save',admin_gift_save),('POST','/api/admin/gifts/toggle',admin_gift_toggle),('POST','/api/admin/ecash/save',admin_ecash_package_save),('POST','/api/admin/ecash/toggle',admin_ecash_package_toggle),('POST','/api/admin/upgrades/save',admin_upgrade_save),('POST','/api/admin/upgrades/toggle',admin_upgrade_toggle),('GET','/api/admin/upgrade-levels',admin_upgrade_levels),('POST','/api/admin/upgrade-levels/save',admin_upgrade_level_save),('POST','/api/admin/upgrade-levels/delete',admin_upgrade_level_delete),('GET','/api/admin/achievements',admin_achievements),('POST','/api/admin/achievements/save',admin_achievement_save),('POST','/api/admin/achievements/delete',admin_achievement_delete),('GET','/api/admin/settings',admin_settings),('POST','/api/admin/settings',admin_settings_save),('GET','/api/admin/events',admin_events),('POST','/api/admin/events/save',admin_event_save),('POST','/api/admin/events/toggle',admin_event_toggle),('GET','/api/admin/tours',admin_tours),('POST','/api/admin/tours/save',admin_tour_save),('POST','/api/admin/tours/toggle',admin_tour_toggle),('GET','/api/admin/tasks',admin_tasks),('POST','/api/admin/tasks/save',admin_task_save),('POST','/api/admin/tasks/toggle',admin_task_toggle),('GET','/api/admin/vip',admin_vip),('POST','/api/admin/vip/save',admin_vip_save),('POST','/api/admin/vip/toggle',admin_vip_toggle),('GET','/api/admin/finance',admin_finance),('GET','/api/admin/payments',admin_payments),('GET','/api/admin/security',admin_security),('GET','/api/admin/notifications',admin_notifications),('POST','/api/admin/notifications',admin_create_notification)]
     for method,path,fn in routes:getattr(app.router,f'add_{method.lower()}')(path,fn)
     root=os.path.dirname(__file__);app.router.add_static('/assets/',os.path.join(root,'assets'),show_index=False)
     async def index(req):return web.FileResponse(os.path.join(root,'index.html'))

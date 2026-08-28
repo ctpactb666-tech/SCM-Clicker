@@ -256,6 +256,16 @@ class Database:
             return False, f"У вас уже есть роль: {participant.role.value}"
 
 
+        # БАГ, который это чинит: тут проверялись только лимиты МЕСТ
+        # (max_donat/max_ruby/max_guest), но не то, открыт ли сбор вообще.
+        # Из-за этого, если админ уже ЗАКРЫЛ сбор, но у кого-то ещё оставались
+        # свободные места по счётчику (например донатеров мало, а лимит
+        # большой), человек всё равно мог выбрать роль и записаться в уже
+        # закрытый сбор - "сбор закончился, а люди ещё записываются".
+        collection_open = self.get_setting('collection_open', '0') == '1'
+        if not collection_open and role != ParticipantRole.GUEST:
+            return False, "Сбор участников уже закрыт"
+
         from config import config
 
         if role == ParticipantRole.DONAT:

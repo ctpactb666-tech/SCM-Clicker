@@ -3076,6 +3076,11 @@ async def handle_guest_no_queue(message: Message, state: FSMContext):
             await message.answer(f"❌ Недостаточно баллов - у вас {points} из {redeem_cost}.")
             return
 
+        collection_open = db.get_setting('collection_open', '0') == '1'
+        if not collection_open:
+            await message.answer("⏸ Сбор участников уже закрыт - баллы не списаны.")
+            return
+
         max_guest = get_max_guest()
         current_guest_count = len(db.get_participants_by_role(ParticipantRole.GUEST))
         if current_guest_count >= max_guest:
@@ -3198,6 +3203,16 @@ async def process_ruby_custom(message: Message, state: FSMContext):
             # заново прямо здесь, перед тем как реально закрепить роль.
             with Database() as db:
                 count = len(db.get_participants_by_role(ParticipantRole.RUBY))
+                collection_open = db.get_setting('collection_open', '0') == '1'
+                if not collection_open:
+                    await message.answer(
+                        "⏸ *Сбор участников уже закрыт*\n\n"
+                        "Пока вы заполняли форму, администратор закрыл сбор - "
+                        "следите за анонсами следующих SCM Party.",
+                        parse_mode="Markdown"
+                    )
+                    await state.clear()
+                    return
                 if count >= get_max_ruby():
                     await message.answer(
                         "😢 *Места для спонсоров уже заняты!*\n\n"
@@ -3307,6 +3322,16 @@ async def process_ticket_count(message: Message, state: FSMContext):
             # проверку на шаге выбора роли.
             with Database() as db:
                 count = len(db.get_participants_by_role(ParticipantRole.DONAT))
+                collection_open = db.get_setting('collection_open', '0') == '1'
+                if not collection_open:
+                    await message.answer(
+                        "⏸ *Сбор участников уже закрыт*\n\n"
+                        "Пока вы заполняли форму, администратор закрыл сбор - "
+                        "следите за анонсами следующих SCM Party.",
+                        parse_mode="Markdown"
+                    )
+                    await state.clear()
+                    return
                 if count >= get_max_donat():
                     await message.answer(
                         "😢 *Места для донатеров уже заняты!*\n\n"
@@ -3442,6 +3467,16 @@ async def process_receipt(message: Message, state: FSMContext):
         is_new_role_claim = participant.role != role
         if is_new_role_claim:
             with Database() as db:
+                collection_open = db.get_setting('collection_open', '0') == '1'
+                if not collection_open:
+                    await message.answer(
+                        "⏸ *Сбор участников уже закрыт*\n\n"
+                        "Пока вы заполняли форму, администратор закрыл сбор - "
+                        "следите за анонсами следующих SCM Party.",
+                        parse_mode="Markdown"
+                    )
+                    await state.clear()
+                    return
                 if role == ParticipantRole.DONAT:
                     count = len(db.get_participants_by_role(ParticipantRole.DONAT))
                     if count >= get_max_donat():
