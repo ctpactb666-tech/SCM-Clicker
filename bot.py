@@ -16,6 +16,7 @@ from assistant_api import install_assistant_api
 from ecash_payments import ecash_payments_router
 from ecash_manual_payments import ecash_manual_router
 from assistant_pairing import assistant_pair_router
+from assistant_group_bridge import AssistantChatMirrorMiddleware
 
 
 from config import config, build_miniapp_url
@@ -136,6 +137,13 @@ async def main():
     # запрос отваливается быстро, а не через минуту.
     bot = Bot(token=config.BOT_TOKEN, session=AiohttpSession(timeout=15))
 
+    # Делаем bot доступным для /api/assistant/topic/* хендлеров в
+    # clicker_api.py - им нужно слать сообщения в Telegram-топик из SCM
+    # Game Assistant. web_app уже поднят (см. web_runner.setup() выше),
+    # но aiohttp.web.Application - обычный изменяемый dict-подобный объект,
+    # поэтому добавить ключ уже после старта совершенно нормально.
+    web_app['bot'] = bot
+
     # Публикуем реальный username бота в окружении до первого запроса /api/health.
     # Android использует его для Telegram deep-link /start=assistant_<nonce>,
     # чтобы привязка выполнялась внутри Telegram, а не в обычном браузере.
@@ -153,6 +161,11 @@ async def main():
     dp.update.outer_middleware(UpdateLoggingMiddleware())
     dp.message.middleware(GroupActivityMiddleware())
     dp.message.middleware(DeleteMenuButtonPressMiddleware())
+    # Зеркалирует сообщения из групп в базу для SCM Game Assistant (чтобы
+    # можно было читать/писать в конкретный топик прямо из оверлея, не
+    # переключаясь в Telegram). Это middleware, а не хендлер - остальные
+    # обработчики групп продолжают получать те же апдейты как раньше.
+    dp.message.middleware(AssistantChatMirrorMiddleware())
 
     # Роутер привязки SCM Game Assistant регистрируем раньше общих /start-обработчиков.
     dp.include_router(assistant_pair_router)
