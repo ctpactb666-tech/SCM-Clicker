@@ -1030,13 +1030,28 @@ async def cleanup_old_chat_messages(max_age_hours: int = None):
     сообщения... чтобы не хранились, будут удаляться тоже в течение семи
     дней", остальной текстовой истории личных сообщений это не касалось).
     Заодно удаляем сами файлы голосовых с диска, а не только строки в базе.
+
+    Сообщения группы SCM / рации из SCM Game Assistant (source='telegram',
+    та же таблица) чистятся ОТДЕЛЬНО и всегда через 24 часа, независимо от
+    chat_cleanup_hours - по просьбе "раз в удаляют в чате, не в кнопку, а
+    чтобы каждые 24 часа очищался чат [ассистента]". Это не касается
+    сообщений Mini App (source='clicker') - для них срок остаётся прежним.
     """
     db = SessionLocal()
     try:
         if max_age_hours is None:
             max_age_hours = int(setting_float(db, 'chat_cleanup_hours', 168))
         cutoff = datetime.utcnow() - timedelta(hours=max_age_hours)
-        old_chat = db.query(ClickerChatMessage).filter(ClickerChatMessage.created_at < cutoff).all()
+        old_chat = db.query(ClickerChatMessage).filter(
+            ClickerChatMessage.created_at < cutoff,
+            ClickerChatMessage.source == 'clicker',
+        ).all()
+        assistant_cutoff = datetime.utcnow() - timedelta(hours=24)
+        old_assistant_chat = db.query(ClickerChatMessage).filter(
+            ClickerChatMessage.created_at < assistant_cutoff,
+            ClickerChatMessage.source == 'telegram',
+        ).all()
+        old_chat = old_chat + old_assistant_chat
         chat_attachments = [x.attachment_url for x in old_chat if x.attachment_url]
         deleted = len(old_chat)
         for x in old_chat:
