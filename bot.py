@@ -28,14 +28,6 @@ os.makedirs('data', exist_ok=True)
 
 
 # Настройка логирования
-# БАГ, который это чинит: FileHandler без ограничения размера пишет в один
-# файл бесконечно с самого первого запуска бота - каждое сообщение в группе
-# логируется целиком. Файл только растёт годами, и большой файл на диске
-# бюджетного хостинга (bothost.ru) со временем даёт лишнюю задержку на
-# запись лога при каждом апдейте. RotatingFileHandler держит максимум 10 МБ
-# в активном файле + 5 старых копий (scm_party_bot.log.1 ... .5) архивом -
-# история не теряется, но активный файл, в который идёт запись, всегда
-# маленький.
 logging.basicConfig(
     level=logging.INFO if not config.DEBUG else logging.DEBUG,
     format='%(asctime)s - %(name)s - %(levelname)s - %(message)s',
@@ -50,15 +42,7 @@ logger = logging.getLogger(__name__)
 
 class UpdateLoggingMiddleware(BaseMiddleware):
     """Логирует КАЖДЫЙ входящий апдейт: от кого и что именно (текст сообщения/
-    команда, либо callback_data нажатой кнопки).
-
-    БАГ, который это чинит: aiogram сам по себе пишет в лог только голое
-    "Update id=N is handled. Duration X ms" - без того, кто это прислал и что
-    именно. Если хендлер не менял базу (например, /start для уже
-    зарегистрированного - только отвечает текстом), в логе не оставалось вообще
-    никакого следа, кем и что было отправлено - потом невозможно было
-    восстановить, действительно ли конкретный человек в конкретную секунду
-    нажимал ту или иную кнопку."""
+    команда, либо callback_data нажатой кнопки)."""
     async def __call__(self, handler, event: Update, data):
         try:
             if event.message:
@@ -81,9 +65,6 @@ class UpdateLoggingMiddleware(BaseMiddleware):
 
 
 async def clicker_chat_cleanup_watchdog():
-    """Раз в сутки удаляет историю SCM Chat старше N часов (по умолчанию 7
-    дней = 168 часов, настраивается в админке через ClickerSetting
-    chat_cleanup_hours - было 24 часа, по просьбе увеличено)."""
     while True:
         try:
             await cleanup_old_chat_messages()
@@ -96,11 +77,8 @@ async def main():
     """Запуск SCM Party Bot"""
     logger.info("🚀 Запуск SCM Party Bot...")
 
-
-    # Инициализация базы данных
     init_db()
     logger.info("✅ База данных SCM Party инициализирована")
-
     ensure_background_exists()
 
     # SCM Clicker Mini App + API: один процесс Bothost обслуживает и бота, и web API.
@@ -110,24 +88,23 @@ async def main():
     await web_site.start()
     logger.info(f"🌐 SCM Clicker web/API запущен на {config.WEB_HOST}:{config.WEB_PORT}")
 
-
     if not config.BOT_TOKEN:
         logger.error("❌ BOT_TOKEN не найден в .env файле!")
         return
 
-
-    # БАГ, который это чинит: без явного session=... aiogram использует
-    # ДЕФОЛТНЫЙ таймаут в 60 секунд НА ЛЮБОЙ запрос к Telegram API (это
-    # значение зашито в самой библиотеке - aiogram.client.session.base.
-    # DEFAULT_TIMEOUT = 60.0). При сетевых проблемах хостинга (bothost.ru) это
-    # означает, что ЛЮБОЙ вызов bot.* - не только конкретные места, где мы
-    # руками добавляли asyncio.wait_for - может зависнуть на целую минуту,
-    # прежде чем упасть с TelegramNetworkError, и всё это время держит
-    # обработку апдейта (реальный случай в логах: "Duration 60824 ms").
-    # 15 секунд - разумный компромисс: хватает на медленную, но живую сеть
-    # (отправка фото нескольким админам и т.п.), но при реальном обрыве связи
-    # запрос отваливается быстро, а не через минуту.
     bot = Bot(token=config.BOT_TOKEN, session=AiohttpSession(timeout=15))
+
+    # Перед первым открытием Assistant-подключения API должен знать username
+    # именно текущего Telegram-бота. Получаем его через официальный getMe и
+    # кладём в окружение; /api/health читает это значение при запросе.
+    try:
+        me = await bot.get_me()
+        if me.username:
+            os.environ['BOT_USERNAME'] = me.username
+            logger.info(f"🔗 BOT_USERNAME для SCM Assistant: @{me.username}")
+    except Exception as e:
+        logger.warning(f"⚠️ Не удалось определить BOT_USERNAME через getMe: {e}")
+
     storage = MemoryStorage()
     dp = Dispatcher(storage=storage)
 
@@ -135,21 +112,12 @@ async def main():
     dp.message.middleware(GroupActivityMiddleware())
     dp.message.middleware(DeleteMenuButtonPressMiddleware())
 
-    # Роутер привязки SCM Game Assistant регистрируем раньше общих /start-обработчиков.
     dp.include_router(assistant_pair_router)
-    # Роутер оплаты E-Cash - регистрируем ПЕРВЫМ, до остальных, чтобы
-    # successful_payment/pre_checkout_query гарантированно обрабатывались
-    # именно здесь, а не терялись в общих обработчиках.
     dp.include_router(ecash_payments_router)
-    # Роутер ручной проверки чеков E-Cash - тоже ДО общих обработчиков,
-    # чтобы фото от человека с незавершённой заявкой перехватывалось
-    # именно здесь (и только если заявка реально есть - иначе handler
-    # просто return'ится, не мешая остальным).
     dp.include_router(ecash_manual_router)
     dp.include_router(router)
     dp.include_router(group_router)
     dp.include_router(debug_router)
-
 
     logger.info("🤖 SCM Party Bot запущен!")
     logger.info(f"👑 Администраторы SCM: {config.ADMIN_IDS}")
@@ -157,10 +125,6 @@ async def main():
     logger.info(f"💵 Цена билета SCM: {config.PRICE_PER_TICKET}₽")
     logger.info(f"🎉 SCM Party: {config.PARTY_TITLE}")
 
-    # SCM Clicker теперь открывается через нативную menu-button Telegram
-    # (значок слева от поля ввода сообщения, рядом со смайликами), а не
-    # отдельной кнопкой в общем reply-меню - открывается в один тап и не
-    # занимает место среди остальных кнопок меню.
     if config.MINIAPP_URL:
         try:
             from aiogram.types import MenuButtonWebApp, WebAppInfo
@@ -171,10 +135,9 @@ async def main():
         except Exception as e:
             logger.warning(f"⚠️ Не удалось установить menu-button SCM Clicker: {e}")
 
-    # Сторожевой цикл напоминания "за 30 минут до игры" - тоже переживает рестарт
     asyncio.create_task(game_reminder_watchdog(bot))
     asyncio.create_task(clicker_chat_cleanup_watchdog())
-    logger.info("🧹 Суточная очистка SCM Chat запущена (сообщения старше 24 часов)")
+    logger.info("🧹 Суточная очистка SCM Chat запущена")
     logger.info("⏰ Сторожевой цикл напоминания о начале игры запущен")
 
     try:
@@ -194,5 +157,3 @@ async def main():
 
 if __name__ == "__main__":
     asyncio.run(main())
-
-
