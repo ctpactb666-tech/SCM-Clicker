@@ -1125,6 +1125,8 @@ async def assistant_pair_claim(req):
 
 RADIO_STATE={}  # (chat_id,topic_id) -> {'user_id':int,'name':str,'started_at':float}
 RADIO_STALE_SEC=20
+RADIO_PRESENCE={}  # (chat_id,topic_id) -> {user_id: {'name':str,'last_seen':float}}
+RADIO_PRESENCE_STALE_SEC=45  # heartbeat раз в ~15-20с с клиента - 45с с запасом на пропущенный тик
 def radio_key(chat_id,topic_id):return f"{chat_id}:{topic_id or 0}"
 async def assistant_radio_start(req):
     """Отметить, что человек начал говорить в рации (push-to-talk).
@@ -1160,6 +1162,40 @@ async def assistant_radio_status(req):
     if cur and now-cur['started_at']<RADIO_STALE_SEC:
         return j({'occupied':True,'name':cur['name'],'is_me':cur['user_id']==uid})
     return j({'occupied':False})
+async def assistant_radio_heartbeat(req):
+    """Отметить, что человек сейчас "в рации" (открыта страница/включён
+    тумблер) - для списка "кто на связи", как онлайн-статус в Discord.
+    Не путать с /radio/start - это не про "говорит", а про "присутствует"."""
+    uid,u=auth(req);d=await req.json()
+    try:chat_id=int(d.get('chat_id',0))
+    except (TypeError,ValueError):chat_id=0
+    topic_raw=d.get('topic_id');topic_id=int(topic_raw) if topic_raw not in (None,'','0') else None
+    if chat_id==0:return j({'error':'chat_id обязателен'},400)
+    key=radio_key(chat_id,topic_id)
+    db=SessionLocal()
+    try:a=account(db,uid,u);name=a.display_name or f'User {uid}'
+    finally:db.close()
+    RADIO_PRESENCE.setdefault(key,{})[uid]={'name':name,'last_seen':time.time()}
+    return j({'ok':True})
+async def assistant_radio_leave(req):
+    """Явно уйти из присутствия (выключил тумблер) - чтобы не ждать 45с
+    устаревания, а сразу пропасть из списка "кто на связи"."""
+    uid,_=auth(req);d=await req.json()
+    try:chat_id=int(d.get('chat_id',0))
+    except (TypeError,ValueError):chat_id=0
+    topic_raw=d.get('topic_id');topic_id=int(topic_raw) if topic_raw not in (None,'','0') else None
+    key=radio_key(chat_id,topic_id)
+    if key in RADIO_PRESENCE:RADIO_PRESENCE[key].pop(uid,None)
+    return j({'ok':True})
+async def assistant_radio_presence(req):
+    uid,_=auth(req)
+    try:chat_id=int(req.query.get('chat_id','0'))
+    except (TypeError,ValueError):chat_id=0
+    topic_raw=req.query.get('topic_id');topic_id=int(topic_raw) if topic_raw not in (None,'','0') else None
+    key=radio_key(chat_id,topic_id);now=time.time()
+    entries=RADIO_PRESENCE.get(key,{})
+    active=[{'user_id':k,'name':v['name']} for k,v in entries.items() if now-v['last_seen']<RADIO_PRESENCE_STALE_SEC]
+    return j({'count':len(active),'users':active})
 async def assistant_topic_messages(req):
     """History for a specific Telegram chat_id/topic_id, so SCM Game Assistant
     can show a real Telegram group/topic right inside the overlay, without
@@ -2162,7 +2198,7 @@ def make_app():
     app=web.Application(middlewares=[cors_middleware])
     app.router.add_options('/{path:.*}', lambda r: web.Response(status=204))
     routes=[
-      ('GET','/api/health',lambda r:j({'ok':True,'service':'scm-clicker','build':'assistant-integrated','bot_username':os.getenv('BOT_USERNAME',''),'miniapp_url':os.getenv('MINIAPP_URL',os.getenv('BOTHOST_PUBLIC_URL',''))})),('GET','/api/avatar/{user_id}',avatar),('GET','/api/auth/session',auth_session),('GET','/api/assistant/pair/create',assistant_pair_create),('POST','/api/assistant/pair/claim',assistant_pair_claim),('GET','/api/assistant/pair/exchange',assistant_pair_exchange),('GET','/api/assistant/topic/messages',assistant_topic_messages),('POST','/api/assistant/topic/send',assistant_topic_send),('POST','/api/assistant/topic/send_voice',assistant_topic_send_voice),('POST','/api/assistant/radio/start',assistant_radio_start),('POST','/api/assistant/radio/stop',assistant_radio_stop),('GET','/api/assistant/radio/status',assistant_radio_status),('GET','/api/me',me),('POST','/api/click',click),('GET','/api/upgrades',upgrades),('POST','/api/upgrade',upgrade),('GET','/api/gifts',gifts),('POST','/api/gifts/buy',gift_buy),('GET','/api/gifts/history',gift_history),('POST','/api/gifts/favorite',gift_favorite),('GET','/api/friends',friends),('POST','/api/friends/add',add_friend),('GET','/api/private/users',private_users),('GET','/api/players/profile',player_profile),('GET','/api/private/messages',private_get),('POST','/api/private/messages',private_post),('POST','/api/private/upload',private_upload),('POST','/api/upload/voice',voice_upload),('POST','/api/private/clear',private_clear),('POST','/api/transfer',transfer),('GET','/api/leaderboard',leaderboard),('GET','/api/events',events),('POST','/api/events/join',event_join),('POST','/api/events/register',event_register),('POST','/api/daily-bonus',daily_bonus),('GET','/api/achievements',achievements),('POST','/api/achievements/activate',achievement_activate),('GET','/api/activity',activity_feed),('GET','/api/notifications',notifications),('POST','/api/notifications/clear',notifications_clear),('GET','/api/chat',chat_get),('POST','/api/chat',chat_post),('POST','/api/chat/delete',chat_delete),('GET','/api/tasks',tasks),('POST','/api/tasks/claim',task_claim),('GET','/api/vip',vip),('POST','/api/vip/buy',vip_buy),('GET','/api/ecash/packages',ecash_packages),('POST','/api/ecash/buy',ecash_buy),('GET','/api/ecash/rate',ecash_rate),('POST','/api/ecash/request',ecash_manual_request),('GET','/api/tours',tours),('POST','/api/tours/join',tour_join),
+      ('GET','/api/health',lambda r:j({'ok':True,'service':'scm-clicker','build':'assistant-integrated','bot_username':os.getenv('BOT_USERNAME',''),'miniapp_url':os.getenv('MINIAPP_URL',os.getenv('BOTHOST_PUBLIC_URL',''))})),('GET','/api/avatar/{user_id}',avatar),('GET','/api/auth/session',auth_session),('GET','/api/assistant/pair/create',assistant_pair_create),('POST','/api/assistant/pair/claim',assistant_pair_claim),('GET','/api/assistant/pair/exchange',assistant_pair_exchange),('GET','/api/assistant/topic/messages',assistant_topic_messages),('POST','/api/assistant/topic/send',assistant_topic_send),('POST','/api/assistant/topic/send_voice',assistant_topic_send_voice),('POST','/api/assistant/radio/start',assistant_radio_start),('POST','/api/assistant/radio/stop',assistant_radio_stop),('GET','/api/assistant/radio/status',assistant_radio_status),('POST','/api/assistant/radio/heartbeat',assistant_radio_heartbeat),('POST','/api/assistant/radio/leave',assistant_radio_leave),('GET','/api/assistant/radio/presence',assistant_radio_presence),('GET','/api/me',me),('POST','/api/click',click),('GET','/api/upgrades',upgrades),('POST','/api/upgrade',upgrade),('GET','/api/gifts',gifts),('POST','/api/gifts/buy',gift_buy),('GET','/api/gifts/history',gift_history),('POST','/api/gifts/favorite',gift_favorite),('GET','/api/friends',friends),('POST','/api/friends/add',add_friend),('GET','/api/private/users',private_users),('GET','/api/players/profile',player_profile),('GET','/api/private/messages',private_get),('POST','/api/private/messages',private_post),('POST','/api/private/upload',private_upload),('POST','/api/upload/voice',voice_upload),('POST','/api/private/clear',private_clear),('POST','/api/transfer',transfer),('GET','/api/leaderboard',leaderboard),('GET','/api/events',events),('POST','/api/events/join',event_join),('POST','/api/events/register',event_register),('POST','/api/daily-bonus',daily_bonus),('GET','/api/achievements',achievements),('POST','/api/achievements/activate',achievement_activate),('GET','/api/activity',activity_feed),('GET','/api/notifications',notifications),('POST','/api/notifications/clear',notifications_clear),('GET','/api/chat',chat_get),('POST','/api/chat',chat_post),('POST','/api/chat/delete',chat_delete),('GET','/api/tasks',tasks),('POST','/api/tasks/claim',task_claim),('GET','/api/vip',vip),('POST','/api/vip/buy',vip_buy),('GET','/api/ecash/packages',ecash_packages),('POST','/api/ecash/buy',ecash_buy),('GET','/api/ecash/rate',ecash_rate),('POST','/api/ecash/request',ecash_manual_request),('GET','/api/tours',tours),('POST','/api/tours/join',tour_join),
       ('GET','/api/admin/dashboard',admin_dashboard),('GET','/api/admin/users',admin_users),('POST','/api/admin/users/adjust',admin_user_adjust),('POST','/api/admin/users/set-admin',admin_user_set_admin),('POST','/api/admin/users/set-banned',admin_user_set_banned),('GET','/api/admin/catalog',admin_catalog),('GET','/api/admin/upgrades',admin_upgrades),('POST','/api/admin/gifts/save',admin_gift_save),('POST','/api/admin/gifts/toggle',admin_gift_toggle),('POST','/api/admin/ecash/save',admin_ecash_package_save),('POST','/api/admin/ecash/toggle',admin_ecash_package_toggle),('POST','/api/admin/upgrades/save',admin_upgrade_save),('POST','/api/admin/upgrades/toggle',admin_upgrade_toggle),('GET','/api/admin/upgrade-levels',admin_upgrade_levels),('POST','/api/admin/upgrade-levels/save',admin_upgrade_level_save),('POST','/api/admin/upgrade-levels/delete',admin_upgrade_level_delete),('GET','/api/admin/achievements',admin_achievements),('POST','/api/admin/achievements/save',admin_achievement_save),('POST','/api/admin/achievements/delete',admin_achievement_delete),('GET','/api/admin/settings',admin_settings),('POST','/api/admin/settings',admin_settings_save),('GET','/api/admin/events',admin_events),('POST','/api/admin/events/save',admin_event_save),('POST','/api/admin/events/toggle',admin_event_toggle),('POST','/api/admin/events/delete',admin_event_delete),('GET','/api/admin/events/participants',admin_event_participants),('GET','/api/admin/event-registrations',admin_event_registrations),('GET','/api/admin/ecash-requests',admin_ecash_requests),('POST','/api/admin/ecash-requests/approve',admin_ecash_request_approve),('POST','/api/admin/ecash-requests/clarify',admin_ecash_request_clarify),('POST','/api/admin/ecash-requests/cancel',admin_ecash_request_cancel),('GET','/api/admin/tours',admin_tours),('POST','/api/admin/tours/save',admin_tour_save),('POST','/api/admin/tours/toggle',admin_tour_toggle),('GET','/api/admin/tasks',admin_tasks),('POST','/api/admin/tasks/save',admin_task_save),('POST','/api/admin/tasks/toggle',admin_task_toggle),('GET','/api/admin/vip',admin_vip),('POST','/api/admin/vip/save',admin_vip_save),('POST','/api/admin/vip/toggle',admin_vip_toggle),('GET','/api/admin/finance',admin_finance),('GET','/api/admin/payments',admin_payments),('GET','/api/admin/security',admin_security),('GET','/api/admin/notifications',admin_notifications),('POST','/api/admin/notifications',admin_create_notification),('POST','/api/admin/notifications/delete',admin_notification_delete),('POST','/api/admin/notifications/clear-old',admin_notification_clear_old),('POST','/api/admin/upload',admin_upload),('GET','/api/admin/gift-library',admin_gift_library)]
     for method,path,fn in routes:getattr(app.router,f'add_{method.lower()}')(path,fn)
     root=os.path.dirname(__file__)
