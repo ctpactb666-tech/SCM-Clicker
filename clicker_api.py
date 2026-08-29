@@ -778,14 +778,16 @@ PRIVATE_UPLOAD_DIR=os.path.join(os.path.dirname(__file__),'assets','uploads','pr
 VOICE_UPLOAD_EXT={'.webm','.ogg','.oga','.mp3','.m4a','.wav'}
 VOICE_UPLOAD_DIR=os.path.join(os.path.dirname(__file__),'assets','uploads','voice')
 async def voice_upload(req):
-    """Голосовое сообщение (запись с микрофона) - для общего чата и личных
-    сообщений, доступно любому авторизованному пользователю (по просьбе -
-    "доступ админам", но ограничивать только админами голосовые в чате,
-    которым и так пользуются все, было бы странной ассиметрией - оставил
-    для всех, админы пользуются тем же самым). Файлы голосовых чистятся
-    вместе с остальным чатом (см. cleanup_old_chat_messages) - по просьбе
-    "чтобы не хранились, удалялись тоже в течение семи дней"."""
-    uid,_=auth(req)
+    """Голосовое сообщение (запись с микрофона) для общего/личных чатов
+    Mini App - по последней просьбе доступно ТОЛЬКО админам. Не путать
+    с рацией/группой SCM Assistant - у тех отдельные endpoint'ы
+    (/api/assistant/topic/send_voice, /api/assistant/radio/*) и они не
+    затронуты этим ограничением."""
+    uid,u=auth(req)
+    db=SessionLocal()
+    try:
+        if not is_admin(db,uid):return j({'error':'Голосовые сообщения в чате доступны только администраторам'},403)
+    finally:db.close()
     reader=await req.multipart()
     field=await reader.next()
     if field is None or field.name!='file':return j({'error':'Файл не передан'},400)
@@ -1246,9 +1248,13 @@ async def assistant_pair_exchange(req):
         db.close()
 
 async def chat_get(req):
+    """История для встроенного чата Mini App ('Общий чат'). Показываем
+    только source='clicker' - сообщения из рации/группы SCM Assistant
+    (source='telegram') идут через отдельные экраны в приложении и не
+    должны просачиваться сюда."""
     uid,_=auth(req);db=SessionLocal()
     try:
-        rows=db.query(ClickerChatMessage).order_by(ClickerChatMessage.id.desc()).limit(100).all()
+        rows=db.query(ClickerChatMessage).filter(ClickerChatMessage.source=='clicker').order_by(ClickerChatMessage.id.desc()).limit(100).all()
         out=[]
         for x in reversed(rows):
             a=db.query(ClickerAccount).filter_by(user_id=x.user_id).first();p=profile(db,x.user_id)
@@ -1265,6 +1271,10 @@ async def chat_post(req):
     """
     uid,u=auth(req);d=await req.json();textv=str(d.get('text','')).strip();attachment=str(d.get('attachment_url') or '').strip()[:500]
     if not textv and not attachment:return j({'error':'Пустое сообщение'},400)
+    db_check=SessionLocal()
+    try:
+        if attachment and not is_admin(db_check,uid):return j({'error':'Голосовые сообщения в чате доступны только администраторам'},403)
+    finally:db_check.close()
     reply_id=int(d.get('reply_to_message_id') or 0) or None
     reply_user_id=int(d.get('reply_to_user_id') or 0) or None
     reply_name=str(d.get('reply_to_name') or '').strip()[:255]
