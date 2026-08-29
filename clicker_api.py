@@ -1112,17 +1112,17 @@ RADIO_STATE={}  # (chat_id,topic_id) -> {'user_id':int,'name':str,'started_at':f
 RADIO_STALE_SEC=20
 def radio_key(chat_id,topic_id):return f"{chat_id}:{topic_id or 0}"
 async def assistant_radio_start(req):
-    """Занять радиоканал для передачи (push-to-talk). Если канал уже занят
-    кем-то другим и это не устарело - отдаём 409, чтобы у клиентов
-    работала логика "говорит только один"."""
+    """Отметить, что человек начал говорить в рации (push-to-talk).
+    Раньше здесь была блокировка "говорит только один" - убрали по
+    просьбе: теперь можно говорить свободно, все толпой, без очереди.
+    Состояние используется только для индикации "кто сейчас говорит" у
+    слушателей, ничего никому не запрещает."""
     uid,u=auth(req);d=await req.json()
     try:chat_id=int(d.get('chat_id',0))
     except (TypeError,ValueError):chat_id=0
     topic_raw=d.get('topic_id');topic_id=int(topic_raw) if topic_raw not in (None,'','0') else None
     if chat_id==0:return j({'error':'chat_id обязателен'},400)
-    key=radio_key(chat_id,topic_id);now=time.time();cur=RADIO_STATE.get(key)
-    if cur and cur['user_id']!=uid and now-cur['started_at']<RADIO_STALE_SEC:
-        return j({'ok':False,'busy':True,'name':cur['name']},409)
+    key=radio_key(chat_id,topic_id);now=time.time()
     db=SessionLocal()
     try:a=account(db,uid,u);name=a.display_name or f'User {uid}'
     finally:db.close()
