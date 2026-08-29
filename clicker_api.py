@@ -1124,7 +1124,7 @@ async def assistant_topic_messages(req):
         q=db.query(ClickerChatMessage).filter(ClickerChatMessage.telegram_chat_id==chat_id,ClickerChatMessage.source=='telegram')
         q=q.filter(ClickerChatMessage.telegram_main_message_id==topic_id) if topic_id is not None else q.filter(ClickerChatMessage.telegram_main_message_id.is_(None))
         rows=q.order_by(ClickerChatMessage.id.desc()).limit(100).all()
-        out=[{'id':x.id,'name':x.author_name or f'User {x.user_id}','username':x.author_username or '','text':x.text,'attachment_url':x.attachment_url,'created_at':x.created_at.isoformat()} for x in reversed(rows)]
+        out=[{'id':x.id,'user_id':x.user_id,'name':x.author_name or f'User {x.user_id}','username':x.author_username or '','text':x.text,'attachment_url':x.attachment_url,'created_at':x.created_at.isoformat()} for x in reversed(rows)]
         return j({'messages':out})
     finally:db.close()
 async def assistant_topic_send(req):
@@ -1156,8 +1156,10 @@ async def assistant_topic_send_voice(req):
     if not bot:return j({'error':'Бот ещё не готов'},503)
     reader=await req.multipart();field=await reader.next()
     if field is None or field.name!='file':return j({'error':'Файл не передан'},400)
+    ext=os.path.splitext(field.filename or '')[1].lower() or '.ogg'
+    if ext not in VOICE_UPLOAD_EXT:return j({'error':'Недопустимый формат голосового сообщения'},400)
     os.makedirs(VOICE_UPLOAD_DIR,exist_ok=True)
-    fname=f"{uuid.uuid4().hex}.m4a";fpath=os.path.join(VOICE_UPLOAD_DIR,fname)
+    fname=f"{uuid.uuid4().hex}{ext}";fpath=os.path.join(VOICE_UPLOAD_DIR,fname)
     size=0;MAX=8*1024*1024
     with open(fpath,'wb') as f:
         while True:
