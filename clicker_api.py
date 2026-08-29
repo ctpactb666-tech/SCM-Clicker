@@ -1117,7 +1117,7 @@ async def assistant_radio_start(req):
     try:chat_id=int(d.get('chat_id',0))
     except (TypeError,ValueError):chat_id=0
     topic_raw=d.get('topic_id');topic_id=int(topic_raw) if topic_raw not in (None,'','0') else None
-    if not chat_id:return j({'error':'chat_id обязателен'},400)
+    if chat_id==0:return j({'error':'chat_id обязателен'},400)
     key=radio_key(chat_id,topic_id);now=time.time();cur=RADIO_STATE.get(key)
     if cur and cur['user_id']!=uid and now-cur['started_at']<RADIO_STALE_SEC:
         return j({'ok':False,'busy':True,'name':cur['name']},409)
@@ -1153,7 +1153,7 @@ async def assistant_topic_messages(req):
     uid,_=auth(req)
     try:chat_id=int(req.query.get('chat_id','0'))
     except (TypeError,ValueError):chat_id=0
-    if not chat_id:return j({'error':'chat_id обязателен'},400)
+    if chat_id==0:return j({'error':'chat_id обязателен'},400)
     topic_raw=req.query.get('topic_id')
     topic_id=int(topic_raw) if topic_raw not in (None,'','0') else None
     db=SessionLocal()
@@ -1171,7 +1171,7 @@ async def assistant_topic_send(req):
     except (TypeError,ValueError):chat_id=0
     topic_raw=d.get('topic_id');topic_id=int(topic_raw) if topic_raw not in (None,'','0') else None
     text_v=str(d.get('text','')).strip()
-    if not chat_id or not text_v:return j({'error':'chat_id и text обязательны'},400)
+    if chat_id==0 or not text_v:return j({'error':'chat_id и text обязательны'},400)
     bot=req.app.get('bot')
     if not bot:return j({'error':'Бот ещё не готов, попробуйте позже'},503)
     db=SessionLocal()
@@ -1188,7 +1188,7 @@ async def assistant_topic_send_voice(req):
     try:chat_id=int(req.query.get('chat_id','0'))
     except (TypeError,ValueError):chat_id=0
     topic_raw=req.query.get('topic_id');topic_id=int(topic_raw) if topic_raw not in (None,'','0') else None
-    if not chat_id:return j({'error':'chat_id обязателен'},400)
+    if chat_id==0:return j({'error':'chat_id обязателен'},400)
     bot=req.app.get('bot')
     if not bot:return j({'error':'Бот ещё не готов'},503)
     reader=await req.multipart();field=await reader.next()
