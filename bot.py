@@ -12,6 +12,7 @@ from aiogram.fsm.storage.memory import MemoryStorage
 from aiogram.types import Update
 from aiohttp import web
 from clicker_api import make_app, cleanup_old_chat_messages
+from assistant_api import install_assistant_api
 from ecash_payments import ecash_payments_router
 from ecash_manual_payments import ecash_manual_router
 from assistant_pairing import assistant_pair_router
@@ -104,7 +105,13 @@ async def main():
     ensure_background_exists()
 
     # SCM Clicker Mini App + API: один процесс Bothost обслуживает и бота, и web API.
-    web_runner = web.AppRunner(make_app())
+    # ВАЖНО: API привязки Assistant монтируется ДО запуска AppRunner. Ранее
+    # Android успешно открывал Telegram, но его polling-запрос
+    # /api/assistant/pair/exchange попадал в отсутствующий маршрут и Bothost
+    # возвращал HTTP 502.
+    web_app = make_app()
+    install_assistant_api(web_app)
+    web_runner = web.AppRunner(web_app)
     await web_runner.setup()
     web_site = web.TCPSite(web_runner, config.WEB_HOST, config.WEB_PORT)
     await web_site.start()
