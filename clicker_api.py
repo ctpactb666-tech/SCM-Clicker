@@ -1174,7 +1174,13 @@ async def assistant_topic_send_voice(req):
         a=account(db,uid,u);display=a.display_name or f'User {uid}'
         try:
             from aiogram.types import FSInputFile
-            sent=await bot.send_voice(chat_id,FSInputFile(fpath),caption=f"🎮 {display}",message_thread_id=topic_id)
+            # send_audio вместо send_voice: send_voice у Telegram Bot API
+            # СТРОГО ждёт OGG/OPUS, иначе принимает файл, но бабл
+            # получается "глухим" (длительность видна, звука нет).
+            # send_audio нормально проигрывает m4a/mp3/aac без этих
+            # ограничений - меняем округлый voice-бабл на обычный
+            # аудио-плеер, зато звук гарантированно работает.
+            sent=await bot.send_audio(chat_id,FSInputFile(fpath),caption=f"🎮 {display}",message_thread_id=topic_id)
         except Exception as e:
             os.remove(fpath);return j({'error':f'Telegram отклонил голосовое: {e}'},502)
         db.add(ClickerChatMessage(user_id=uid,text='',source='telegram',telegram_message_id=sent.message_id,telegram_chat_id=chat_id,telegram_main_message_id=topic_id,author_name=display,author_username=a.username,attachment_url=f'/assets/uploads/voice/{fname}'))
