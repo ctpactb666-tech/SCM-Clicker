@@ -1279,7 +1279,19 @@ async def assistant_gather_get(req):
     uid,_=auth(req);db=SessionLocal()
     try:
         if not _require_staff(db,uid):return j({'error':'Доступно только админам и модераторам'},403)
-        return j(_gather_list(db))
+        data=_gather_list(db)
+        # Обогащаем каждую запись реальным Telegram user_id (по тегу
+        # игрока в базе Clicker) - если найден, приложение сможет
+        # показать настоящую аватарку через /api/avatar/{user_id} и
+        # реальный ID вместо пустой заглушки.
+        for cat in ('dealers','sponsors','guests'):
+            for entry in data.get(cat,[]):
+                tag=(entry.get('tag') or '').strip()
+                entry['found_user_id']=None
+                if tag:
+                    acc=db.query(ClickerAccount).filter(ClickerAccount.game_tag==tag).first()
+                    if acc:entry['found_user_id']=acc.user_id
+        return j(data)
     finally:db.close()
 async def assistant_gather_add(req):
     uid,_=auth(req);d=await req.json();db=SessionLocal()
