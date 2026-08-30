@@ -1127,6 +1127,8 @@ RADIO_STATE={}  # (chat_id,topic_id) -> {'user_id':int,'name':str,'started_at':f
 RADIO_STALE_SEC=20
 RADIO_PRESENCE={}  # (chat_id,topic_id) -> {user_id: {'name':str,'last_seen':float}}
 RADIO_PRESENCE_STALE_SEC=45  # heartbeat раз в ~15-20с с клиента - 45с с запасом на пропущенный тик
+ASSISTANT_PRESENCE={}  # uid -> {'name':str,'last_seen':float} - "сколько людей сейчас держат SCM Assistant открытым", не путать с рацией
+ASSISTANT_PRESENCE_STALE_SEC=90  # heartbeat раз в ~60с с клиента
 def radio_key(chat_id,topic_id):return f"{chat_id}:{topic_id or 0}"
 async def assistant_radio_start(req):
     """Отметить, что человек начал говорить в рации (push-to-talk).
@@ -1162,6 +1164,169 @@ async def assistant_radio_status(req):
     if cur and now-cur['started_at']<RADIO_STALE_SEC:
         return j({'occupied':True,'name':cur['name'],'is_me':cur['user_id']==uid})
     return j({'occupied':False})
+async def assistant_heartbeat(req):
+    """Отметить, что человек сейчас держит SCM Assistant открытым (не
+    привязано к рации - это общий счётчик "сколько людей сейчас в
+    ассистенте", видно на главном экране приложения)."""
+    uid,u=auth(req)
+    db=SessionLocal()
+    try:a=account(db,uid,u);name=a.display_name or f'User {uid}'
+    finally:db.close()
+    ASSISTANT_PRESENCE[uid]={'name':name,'last_seen':time.time()}
+    return j({'ok':True})
+def parse_gather_message(text):
+    """Разбирает текст итогового сообщения бота со списком дилеров/
+    спонсоров/гостей. Формат "плавающий" (ручной ввод модераторов, не
+    строгий шаблон) - поэтому парсер терпимый, а не строгий regex под
+    один вид строки. Примеры реальных строк, которые должны разбираться:
+      "1. Bonochka | ui51i — 🎫 12"           -> ник, тег, билеты
+      "4. SCM леха  — 💎 400"                  -> ник без тега, алмазы
+      "21.Анастейша тег:13l65t 3"              -> без "|", без тире, счёт в конце
+      "1. Кролик | ndjj"                       -> гость, без счёта вообще
+    Возвращает {'dealers':[...], 'sponsors':[...], 'guests':[...]}, каждый
+    элемент {'nick','tag','tickets'|'diamonds'(если применимо)}."""
+    result = {'dealers': [], 'sponsors': [], 'guests': []}
+    section = None
+    num_re = re.compile(r'^\s*\d+[.\)]\s*')
+    for raw in (text or '').split('\n'):
+        line = raw.strip()
+        if not line:
+            continue
+        low = line.lower()
+        if 'дилер' in low:
+            section = 'dealers'; continue
+        if 'спонсор' in low:
+            section = 'sponsors'; continue
+        if 'гост' in low:
+            section = 'guests'; continue
+        if section is None:
+            continue
+        m = num_re.match(line)
+        body = line[m.end():] if m else line
+        dash = '—' if '—' in body else ('–' if '–' in body else None)
+        if dash:
+            left, right = body.split(dash, 1)
+        else:
+            left, right = body, ''
+        left = left.strip()
+        nick, tag, count_tail = left, '', ''
+        if '|' in left:
+            nick, tag = left.split('|', 1)
+            nick = nick.strip(); tag = tag.strip()
+        elif 'тег:' in left.lower():
+            idx = left.lower().index('тег:')
+            nick = left[:idx].strip()
+            after = left[idx+4:].strip()
+            tm = re.match(r'^(\S+)', after)
+            if tm:
+                tag = tm.group(1)
+                count_tail = after[len(tag):]
+        tag = tag.lstrip('@').strip()
+        if not nick:
+            continue
+        entry = {'nick': nick[:80], 'tag': tag[:64]}
+        if section in ('dealers', 'sponsors'):
+            src = right if dash else count_tail
+            nums = re.findall(r'\d+', src)
+            count = int(nums[-1]) if nums else 0
+            entry['tickets' if section == 'dealers' else 'diamonds'] = count
+        result[section].append(entry)
+    return result
+def _import_gather_from_text(db, text):
+    """Разбирает и СОХРАНЯЕТ итоговый список - переиспользуется и из
+    HTTP-эндпоинта (ручной импорт текста), и из middleware (авто-импорт
+    прямо из сообщения бота в группе)."""
+    parsed = parse_gather_message(text)
+    if not any(parsed.values()):
+        return None
+    old = _gather_list(db)
+    for cat in ('dealers', 'sponsors', 'guests'):
+        old_by_key = {(e.get('nick', '').strip().lower(), e.get('tag', '').strip().lower()): e for e in old.get(cat, [])}
+        for entry in parsed[cat]:
+            key = (entry['nick'].strip().lower(), entry.get('tag', '').strip().lower())
+            prev = old_by_key.get(key)
+            entry['checked'] = bool(prev.get('checked')) if prev else False
+            entry['id'] = prev['id'] if prev else uuid.uuid4().hex[:10]
+    _save_gather_list(db, parsed)
+    db.commit()
+    return parsed
+def _gather_list(db):
+    row=db.query(Settings).filter_by(key='assistant_gather_list').first()
+    try:return json.loads(row.value) if row and row.value else {'dealers':[],'sponsors':[],'guests':[]}
+    except Exception:return {'dealers':[],'sponsors':[],'guests':[]}
+def _save_gather_list(db,data):
+    row=db.query(Settings).filter_by(key='assistant_gather_list').first();val=json.dumps(data)
+    if row:row.value=val
+    else:db.add(Settings(key='assistant_gather_list',value=val))
+def _require_staff(db,uid):
+    """Дилеры/спонсоры/гости - список видят и правят только админы и
+    модераторы Clicker (любая роль, кроме None) - по прямой просьбе."""
+    role,_=get_role_info(db,uid)
+    return role is not None
+async def assistant_gather_import(req):
+    """Ручной импорт текста итогового списка (на случай, если бот постит
+    его не в тот топик, что отслеживает автоматика) - вставил текст
+    целиком, список разобрался и появился."""
+    uid,_=auth(req);d=await req.json();db=SessionLocal()
+    try:
+        if not _require_staff(db,uid):return j({'error':'Доступно только админам и модераторам'},403)
+        text=str(d.get('text',''))
+        parsed=_import_gather_from_text(db,text)
+        if parsed is None:return j({'error':'Не удалось найти дилеров/спонсоров/гостей в тексте'},400)
+        return j(parsed)
+    finally:db.close()
+async def assistant_gather_get(req):
+    uid,_=auth(req);db=SessionLocal()
+    try:
+        if not _require_staff(db,uid):return j({'error':'Доступно только админам и модераторам'},403)
+        return j(_gather_list(db))
+    finally:db.close()
+async def assistant_gather_add(req):
+    uid,_=auth(req);d=await req.json();db=SessionLocal()
+    try:
+        if not _require_staff(db,uid):return j({'error':'Доступно только админам и модераторам'},403)
+        cat=str(d.get('category','')).strip()
+        if cat not in ('dealers','sponsors','guests'):return j({'error':'Неверная категория'},400)
+        nick=str(d.get('nick','')).strip()[:80];tag=str(d.get('tag','')).strip().lstrip('@')[:64]
+        if not nick:return j({'error':'Укажите ник'},400)
+        entry={'id':uuid.uuid4().hex[:10],'nick':nick,'tag':tag,'checked':False}
+        if cat=='dealers':entry['tickets']=int(d.get('count',0) or 0)
+        elif cat=='sponsors':entry['diamonds']=int(d.get('count',0) or 0)
+        data=_gather_list(db);data.setdefault(cat,[]).append(entry);_save_gather_list(db,data);db.commit()
+        return j(data)
+    finally:db.close()
+async def assistant_gather_check(req):
+    uid,_=auth(req);d=await req.json();db=SessionLocal()
+    try:
+        if not _require_staff(db,uid):return j({'error':'Доступно только админам и модераторам'},403)
+        cat=str(d.get('category',''));eid=str(d.get('id',''));checked=bool(d.get('checked',False))
+        data=_gather_list(db)
+        for x in data.get(cat,[]):
+            if x.get('id')==eid:x['checked']=checked;break
+        _save_gather_list(db,data);db.commit()
+        return j(data)
+    finally:db.close()
+async def assistant_gather_remove(req):
+    uid,_=auth(req);d=await req.json();db=SessionLocal()
+    try:
+        if not _require_staff(db,uid):return j({'error':'Доступно только админам и модераторам'},403)
+        cat=str(d.get('category',''));eid=str(d.get('id',''))
+        data=_gather_list(db);data[cat]=[x for x in data.get(cat,[]) if x.get('id')!=eid]
+        _save_gather_list(db,data);db.commit()
+        return j(data)
+    finally:db.close()
+async def assistant_gather_clear(req):
+    uid,_=auth(req);db=SessionLocal()
+    try:
+        if not _require_staff(db,uid):return j({'error':'Доступно только админам и модераторам'},403)
+        _save_gather_list(db,{'dealers':[],'sponsors':[],'guests':[]});db.commit()
+        return j({'dealers':[],'sponsors':[],'guests':[]})
+    finally:db.close()
+async def assistant_online_count(req):
+    auth(req)
+    now=time.time()
+    active=[v for v in ASSISTANT_PRESENCE.values() if now-v['last_seen']<ASSISTANT_PRESENCE_STALE_SEC]
+    return j({'count':len(active)})
 async def assistant_radio_heartbeat(req):
     """Отметить, что человек сейчас "в рации" (открыта страница/включён
     тумблер) - для списка "кто на связи", как онлайн-статус в Discord.
@@ -2198,7 +2363,7 @@ def make_app():
     app=web.Application(middlewares=[cors_middleware])
     app.router.add_options('/{path:.*}', lambda r: web.Response(status=204))
     routes=[
-      ('GET','/api/health',lambda r:j({'ok':True,'service':'scm-clicker','build':'assistant-integrated','bot_username':os.getenv('BOT_USERNAME',''),'miniapp_url':os.getenv('MINIAPP_URL',os.getenv('BOTHOST_PUBLIC_URL',''))})),('GET','/api/avatar/{user_id}',avatar),('GET','/api/auth/session',auth_session),('GET','/api/assistant/pair/create',assistant_pair_create),('POST','/api/assistant/pair/claim',assistant_pair_claim),('GET','/api/assistant/pair/exchange',assistant_pair_exchange),('GET','/api/assistant/topic/messages',assistant_topic_messages),('POST','/api/assistant/topic/send',assistant_topic_send),('POST','/api/assistant/topic/send_voice',assistant_topic_send_voice),('POST','/api/assistant/radio/start',assistant_radio_start),('POST','/api/assistant/radio/stop',assistant_radio_stop),('GET','/api/assistant/radio/status',assistant_radio_status),('POST','/api/assistant/radio/heartbeat',assistant_radio_heartbeat),('POST','/api/assistant/radio/leave',assistant_radio_leave),('GET','/api/assistant/radio/presence',assistant_radio_presence),('GET','/api/me',me),('POST','/api/click',click),('GET','/api/upgrades',upgrades),('POST','/api/upgrade',upgrade),('GET','/api/gifts',gifts),('POST','/api/gifts/buy',gift_buy),('GET','/api/gifts/history',gift_history),('POST','/api/gifts/favorite',gift_favorite),('GET','/api/friends',friends),('POST','/api/friends/add',add_friend),('GET','/api/private/users',private_users),('GET','/api/players/profile',player_profile),('GET','/api/private/messages',private_get),('POST','/api/private/messages',private_post),('POST','/api/private/upload',private_upload),('POST','/api/upload/voice',voice_upload),('POST','/api/private/clear',private_clear),('POST','/api/transfer',transfer),('GET','/api/leaderboard',leaderboard),('GET','/api/events',events),('POST','/api/events/join',event_join),('POST','/api/events/register',event_register),('POST','/api/daily-bonus',daily_bonus),('GET','/api/achievements',achievements),('POST','/api/achievements/activate',achievement_activate),('GET','/api/activity',activity_feed),('GET','/api/notifications',notifications),('POST','/api/notifications/clear',notifications_clear),('GET','/api/chat',chat_get),('POST','/api/chat',chat_post),('POST','/api/chat/delete',chat_delete),('GET','/api/tasks',tasks),('POST','/api/tasks/claim',task_claim),('GET','/api/vip',vip),('POST','/api/vip/buy',vip_buy),('GET','/api/ecash/packages',ecash_packages),('POST','/api/ecash/buy',ecash_buy),('GET','/api/ecash/rate',ecash_rate),('POST','/api/ecash/request',ecash_manual_request),('GET','/api/tours',tours),('POST','/api/tours/join',tour_join),
+      ('GET','/api/health',lambda r:j({'ok':True,'service':'scm-clicker','build':'assistant-integrated','bot_username':os.getenv('BOT_USERNAME',''),'miniapp_url':os.getenv('MINIAPP_URL',os.getenv('BOTHOST_PUBLIC_URL',''))})),('GET','/api/avatar/{user_id}',avatar),('GET','/api/auth/session',auth_session),('GET','/api/assistant/pair/create',assistant_pair_create),('POST','/api/assistant/pair/claim',assistant_pair_claim),('GET','/api/assistant/pair/exchange',assistant_pair_exchange),('GET','/api/assistant/topic/messages',assistant_topic_messages),('POST','/api/assistant/topic/send',assistant_topic_send),('POST','/api/assistant/topic/send_voice',assistant_topic_send_voice),('POST','/api/assistant/radio/start',assistant_radio_start),('POST','/api/assistant/radio/stop',assistant_radio_stop),('GET','/api/assistant/radio/status',assistant_radio_status),('POST','/api/assistant/radio/heartbeat',assistant_radio_heartbeat),('POST','/api/assistant/radio/leave',assistant_radio_leave),('GET','/api/assistant/radio/presence',assistant_radio_presence),('POST','/api/assistant/heartbeat',assistant_heartbeat),('GET','/api/assistant/online_count',assistant_online_count),('GET','/api/assistant/gather',assistant_gather_get),('POST','/api/assistant/gather/import',assistant_gather_import),('POST','/api/assistant/gather/add',assistant_gather_add),('POST','/api/assistant/gather/check',assistant_gather_check),('POST','/api/assistant/gather/remove',assistant_gather_remove),('POST','/api/assistant/gather/clear',assistant_gather_clear),('GET','/api/me',me),('POST','/api/click',click),('GET','/api/upgrades',upgrades),('POST','/api/upgrade',upgrade),('GET','/api/gifts',gifts),('POST','/api/gifts/buy',gift_buy),('GET','/api/gifts/history',gift_history),('POST','/api/gifts/favorite',gift_favorite),('GET','/api/friends',friends),('POST','/api/friends/add',add_friend),('GET','/api/private/users',private_users),('GET','/api/players/profile',player_profile),('GET','/api/private/messages',private_get),('POST','/api/private/messages',private_post),('POST','/api/private/upload',private_upload),('POST','/api/upload/voice',voice_upload),('POST','/api/private/clear',private_clear),('POST','/api/transfer',transfer),('GET','/api/leaderboard',leaderboard),('GET','/api/events',events),('POST','/api/events/join',event_join),('POST','/api/events/register',event_register),('POST','/api/daily-bonus',daily_bonus),('GET','/api/achievements',achievements),('POST','/api/achievements/activate',achievement_activate),('GET','/api/activity',activity_feed),('GET','/api/notifications',notifications),('POST','/api/notifications/clear',notifications_clear),('GET','/api/chat',chat_get),('POST','/api/chat',chat_post),('POST','/api/chat/delete',chat_delete),('GET','/api/tasks',tasks),('POST','/api/tasks/claim',task_claim),('GET','/api/vip',vip),('POST','/api/vip/buy',vip_buy),('GET','/api/ecash/packages',ecash_packages),('POST','/api/ecash/buy',ecash_buy),('GET','/api/ecash/rate',ecash_rate),('POST','/api/ecash/request',ecash_manual_request),('GET','/api/tours',tours),('POST','/api/tours/join',tour_join),
       ('GET','/api/admin/dashboard',admin_dashboard),('GET','/api/admin/users',admin_users),('POST','/api/admin/users/adjust',admin_user_adjust),('POST','/api/admin/users/set-admin',admin_user_set_admin),('POST','/api/admin/users/set-banned',admin_user_set_banned),('GET','/api/admin/catalog',admin_catalog),('GET','/api/admin/upgrades',admin_upgrades),('POST','/api/admin/gifts/save',admin_gift_save),('POST','/api/admin/gifts/toggle',admin_gift_toggle),('POST','/api/admin/ecash/save',admin_ecash_package_save),('POST','/api/admin/ecash/toggle',admin_ecash_package_toggle),('POST','/api/admin/upgrades/save',admin_upgrade_save),('POST','/api/admin/upgrades/toggle',admin_upgrade_toggle),('GET','/api/admin/upgrade-levels',admin_upgrade_levels),('POST','/api/admin/upgrade-levels/save',admin_upgrade_level_save),('POST','/api/admin/upgrade-levels/delete',admin_upgrade_level_delete),('GET','/api/admin/achievements',admin_achievements),('POST','/api/admin/achievements/save',admin_achievement_save),('POST','/api/admin/achievements/delete',admin_achievement_delete),('GET','/api/admin/settings',admin_settings),('POST','/api/admin/settings',admin_settings_save),('GET','/api/admin/events',admin_events),('POST','/api/admin/events/save',admin_event_save),('POST','/api/admin/events/toggle',admin_event_toggle),('POST','/api/admin/events/delete',admin_event_delete),('GET','/api/admin/events/participants',admin_event_participants),('GET','/api/admin/event-registrations',admin_event_registrations),('GET','/api/admin/ecash-requests',admin_ecash_requests),('POST','/api/admin/ecash-requests/approve',admin_ecash_request_approve),('POST','/api/admin/ecash-requests/clarify',admin_ecash_request_clarify),('POST','/api/admin/ecash-requests/cancel',admin_ecash_request_cancel),('GET','/api/admin/tours',admin_tours),('POST','/api/admin/tours/save',admin_tour_save),('POST','/api/admin/tours/toggle',admin_tour_toggle),('GET','/api/admin/tasks',admin_tasks),('POST','/api/admin/tasks/save',admin_task_save),('POST','/api/admin/tasks/toggle',admin_task_toggle),('GET','/api/admin/vip',admin_vip),('POST','/api/admin/vip/save',admin_vip_save),('POST','/api/admin/vip/toggle',admin_vip_toggle),('GET','/api/admin/finance',admin_finance),('GET','/api/admin/payments',admin_payments),('GET','/api/admin/security',admin_security),('GET','/api/admin/notifications',admin_notifications),('POST','/api/admin/notifications',admin_create_notification),('POST','/api/admin/notifications/delete',admin_notification_delete),('POST','/api/admin/notifications/clear-old',admin_notification_clear_old),('POST','/api/admin/upload',admin_upload),('GET','/api/admin/gift-library',admin_gift_library)]
     for method,path,fn in routes:getattr(app.router,f'add_{method.lower()}')(path,fn)
     root=os.path.dirname(__file__)

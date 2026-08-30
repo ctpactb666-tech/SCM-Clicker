@@ -18,6 +18,12 @@ configured in their SCM Game Assistant settings are ever surfaced by the
 /api/assistant/topic/* endpoints (see clicker_api.py) - this middleware just
 logs everything the bot can see; filtering by chat_id/topic_id happens at
 read time.
+
+Also auto-detects the bot's own "итоговый список" (dealers/sponsors/guests
+gathering) message and imports it straight into the Assistant's "Список
+сбора" tool (see clicker_api.py: _import_gather_from_text) - this is the ONE
+deliberate exception to "ignore bot messages", since that's exactly the
+message the moderators need picked up automatically.
 """
 import os
 import uuid
@@ -25,21 +31,37 @@ from aiogram import BaseMiddleware
 from aiogram.types import Message
 
 from models import SessionLocal
-from clicker_api import ClickerChatMessage, VOICE_UPLOAD_DIR
+from clicker_api import ClickerChatMessage, VOICE_UPLOAD_DIR, _import_gather_from_text
 
 
 class AssistantChatMirrorMiddleware(BaseMiddleware):
     async def __call__(self, handler, event: Message, data):
         try:
-            if (event.chat.type in ("group", "supergroup")
-                    and event.from_user and not event.from_user.is_bot):
-                await self._mirror(event, data.get("bot"))
+            if event.chat.type in ("group", "supergroup"):
+                text = event.text or event.caption or ""
+                low = text.lower()
+                # Единственное намеренное исключение из "игнорируем ботов" -
+                # итоговый список дилеров/спонсоров/гостей приходит именно
+                # от бота, и его специально нужно ловить автоматически.
+                if "дилеры:" in low and ("спонсоры:" in low or "гости:" in low):
+                    await self._import_gather(text)
+                if event.from_user and not event.from_user.is_bot:
+                    await self._mirror(event, data.get("bot"))
         except Exception:
             # Никогда не роняем обработку апдейта из-за побочного
             # зеркалирования - остальной бот должен работать как раньше,
             # даже если тут что-то пошло не так.
             pass
         return await handler(event, data)
+
+    async def _import_gather(self, text):
+        db = SessionLocal()
+        try:
+            _import_gather_from_text(db, text)
+        except Exception:
+            pass
+        finally:
+            db.close()
 
     async def _mirror(self, message: Message, bot):
         text = message.text or message.caption or ""
