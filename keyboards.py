@@ -498,7 +498,7 @@ class Keyboards:
         is_guest=True). Финально гостем становится только через рандомайзер
         или ручное решение админа - см. is_guest в handlers.py/database.py.
 
-        show_guest_no_queue - "🎖 Гость без очереди (100+)" - награда системы
+        show_guest_no_queue - "🎖 Гость без очереди" - награда системы
         "+": у человека накопилось 100+ баллов репутации в группе, есть
         свободные гостевые места - роль назначается СРАЗУ, без рандомайзера/
         ручного списка, 100 баллов списываются.
@@ -515,7 +515,7 @@ class Keyboards:
         if show_guest:
             keyboard.append([KeyboardButton(text="🎲 Хочу быть гостем")])
         if show_guest_no_queue:
-            keyboard.append([KeyboardButton(text="🎖 Гость без очереди (100+)")])
+            keyboard.append([KeyboardButton(text="🎖 Гость без очереди")])
         keyboard.append([KeyboardButton(text="⬅️ Назад")])
         return ReplyKeyboardMarkup(
             keyboard=keyboard,
