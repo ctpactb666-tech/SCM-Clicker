@@ -230,7 +230,17 @@ async def notify_pending_users_collection_started(bot, text: str, deep_link: str
             if not is_synthetic_no_id(p.user_id)
         ]
     if deep_link:
-        kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="🎟 Участвовать", url=deep_link)]])
+        # БАГ, который это чинит: кнопка вела на url=t.me/ЭтотЖеБот?start=join -
+        # диплинк на диплинк на бота, чат с которым у человека УЖЕ открыт (это
+        # личное уведомление шлётся прямо в его ЛС с ботом). Telegram-клиент в
+        # этом случае может просто "мигнуть" чатом и ничего не сделать - команда
+        # /start до бота не долетает, кнопка выглядит нерабочей ("нажимаешь -
+        # появляется и исчезает"). В группе (см. announce_publish и т.п.) такая
+        # ссылка нужна и работает нормально - там она реально переводит из
+        # группы в личку. А тут, раз мы и так уже в личке с ботом, используем
+        # обычную callback-кнопку - она не зависит от особенностей навигации
+        # клиента и срабатывает надёжно.
+        kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="🎟 Участвовать", callback_data="pj_join")]])
 
     # Раньше анонс сбора дублировался в общий чат Clicker (publish_collection_to_clicker_chat).
     # По просьбе - взаимодействие сбора с общим чатом Clicker убрано: общий чат
@@ -1304,6 +1314,7 @@ class AdminStates(StatesGroup):
     waiting_admin_send_comment = State()
     waiting_delete_participant_search = State()
     waiting_plus_amount_or_reason = State()
+    waiting_import_json = State()
 
 class GuarantorStates(StatesGroup):
     """Флоу переговоров дилер <-> гарант - гарант не обязательно админ,
@@ -2520,7 +2531,7 @@ KNOWN_MENU_BUTTON_TEXTS = {
     "♻️ Сбросить активность",
     "🔒 Включить барьер до отметки", "🔓 Выключить барьер до отметки",
     "🧪 Тестовый сбор", "🔍 Сбор проверка", "✅ Перевести в реальный сбор", "❌ Завершить тестовый сбор",
-    "💾 Бэкапы", "📤 Экспорт SCM", "👥 Привязка к группе", "🔄 Рассылка обновлений",
+    "💾 Бэкапы", "📤 Экспорт SCM", "📥 Импорт SCM", "👥 Привязка к группе", "🔄 Рассылка обновлений",
     "🔄 Сброс SCM", "📌 Привязка чата рассылок", "🕹 Ручной сбор", "🔁 Повторить анонс сбора", "🔗 Пригласить по ID",
     "💝 Ссылка «Поддержать проект»",
     "➕ Управление системой +", "➕ Начислить баллы", "➖ Удалить баллы", "📩 Заявки на обнуление",
@@ -2895,9 +2906,11 @@ async def admin_activity_kick(callback: CallbackQuery):
 async def handle_join_button(message: Message, state: FSMContext):
     await process_join(message, state)
 
-async def process_join(message: Message, state: FSMContext):
+async def process_join(message: Message, state: FSMContext, real_user_id: int = None, full_name: str = None, username: str = None):
     try:
-        real_user_id = message.from_user.id
+        real_user_id = real_user_id if real_user_id is not None else message.from_user.id
+        full_name = full_name if full_name is not None else message.from_user.full_name
+        username = username if username is not None else message.from_user.username
 
         with Database() as db:
             user_id = db.get_effective_user_id(real_user_id)
@@ -2975,8 +2988,8 @@ async def process_join(message: Message, state: FSMContext):
                 if not participant:
                     participant_data = {
                         'user_id': user_id,
-                        'name': message.from_user.full_name,
-                        'username': message.from_user.username,
+                        'name': full_name,
+                        'username': username,
                         'game_nickname': registry.game_nickname,
                         'game_tag': registry.game_tag,
                         'role': ParticipantRole.PENDING,
@@ -3036,6 +3049,17 @@ async def process_join(message: Message, state: FSMContext):
     except Exception as e:
         logger.error(f"Ошибка в process_join: {e}")
         await message.answer("❌ Произошла ошибка. Попробуйте позже.")
+
+@router.callback_query(F.data == "pj_join")
+async def cb_process_join(callback: CallbackQuery, state: FSMContext):
+    """Callback-версия кнопки «🎟 Участвовать» для личных уведомлений о старте
+    сбора (см. notify_pending_users_collection_started) - обычная callback-
+    кнопка, а не url=диплинк на этого же бота, чтобы не зависеть от того, как
+    конкретный клиент Telegram обрабатывает переход по ссылке на чат, который
+    и так уже открыт."""
+    await callback.answer()
+    await process_join(callback.message, state, real_user_id=callback.from_user.id,
+                        full_name=callback.from_user.full_name, username=callback.from_user.username)
 
 async def go_to_main_menu(message: Message, state: FSMContext):
     """Возврат в главное reply-меню (кнопка Назад из корня флоу)"""
@@ -3699,6 +3723,14 @@ async def receipt_approve(callback: CallbackQuery):
         )
     except Exception as e:
         logger.warning(f"Не удалось уведомить пользователя {user_id} о подтверждении: {e}")
+        try:
+            await callback.message.answer(
+                f"⚠️ Чек подтверждён, но личное сообщение пользователю {user_id} не доставлено "
+                "(вероятно, он не открывал бота лично / заблокировал его) - "
+                "предупредите его о подтверждении другим способом, например в группе."
+            )
+        except Exception:
+            pass
 
     await update_party_slots_message(callback.bot)
     await maybe_trigger_auto_randomizer(callback.bot)
@@ -3734,6 +3766,14 @@ async def receipt_reject(callback: CallbackQuery):
         )
     except Exception as e:
         logger.warning(f"Не удалось уведомить пользователя {user_id} об отклонении: {e}")
+        try:
+            await callback.message.answer(
+                f"⚠️ Чек отклонён, но личное сообщение пользователю {user_id} не доставлено "
+                "(вероятно, он не открывал бота лично / заблокировал его) - "
+                "предупредите его об отклонении другим способом, например в группе."
+            )
+        except Exception:
+            pass
 
 @router.callback_query(F.data.startswith("receipt_question_"))
 async def receipt_question_start(callback: CallbackQuery, state: FSMContext):
@@ -15988,6 +16028,7 @@ async def admin_export_data(callback: CallbackQuery):
             },
             'participants': [
                 {
+                    'user_id': p.user_id,
                     'name': p.name,
                     'username': p.username,
                     'phone': p.phone,
@@ -15998,7 +16039,11 @@ async def admin_export_data(callback: CallbackQuery):
                     'ruby_amount': p.ruby_amount,
                     'total_price': p.total_price,
                     'paid': p.paid,
-                    'registered_at': p.registered_at.isoformat() if p.registered_at else None
+                    'is_guest': p.is_guest,
+                    'guest_via_plus': p.guest_via_plus,
+                    'receipt_status': p.receipt_status,
+                    'registered_at': p.registered_at.isoformat() if p.registered_at else None,
+                    'approved_at': p.approved_at.isoformat() if p.approved_at else None
                 }
                 for p in participants
             ],
@@ -16023,6 +16068,160 @@ async def admin_export_data(callback: CallbackQuery):
         )
 
         await callback.answer()
+
+# ===== АДМИН: ИМПОРТ (восстановление из файла, сделанного «📤 Экспорт SCM») =====
+
+@router.message(F.text == "📥 Импорт SCM")
+async def handle_admin_import_btn(message: Message, state: FSMContext):
+    if not is_super_admin(message.from_user.id):
+        return
+    await state.set_state(AdminStates.waiting_import_json)
+    await message.answer(
+        "📥 *Импорт участников из JSON*\n\n"
+        "Пришлите сюда файл, который раньше был сохранён через «📤 Экспорт SCM» "
+        "(*.json).\n\n"
+        "⚠️ Импорт добавляет/обновляет участников по их Telegram ID (`user_id`). "
+        "Записи в файле БЕЗ `user_id` (сделанные до этого обновления) будут "
+        "пропущены - без ID бот физически не может понять, какому реальному "
+        "человеку в Telegram принадлежит запись.\n\n"
+        "Существующие участники с тем же ID будут обновлены (роль, билеты, рубины, "
+        "оплата) - новые данные из файла ЗАМЕНЯТ текущие. Отменить это действие "
+        "потом нельзя.\n\n"
+        "Пришлите файл, или /cancel для отмены.",
+        parse_mode="Markdown"
+    )
+
+@router.message(AdminStates.waiting_import_json, F.document)
+async def handle_import_json_file(message: Message, state: FSMContext):
+    if not is_super_admin(message.from_user.id):
+        await state.clear()
+        return
+
+    doc = message.document
+    if not (doc.file_name or "").lower().endswith(".json"):
+        await message.answer("❌ Это не .json файл. Пришлите файл, сделанный через «📤 Экспорт SCM», или /cancel.")
+        return
+
+    try:
+        tg_file = await message.bot.get_file(doc.file_id)
+        raw = await message.bot.download_file(tg_file.file_path)
+        payload = json.loads(raw.read().decode('utf-8'))
+    except Exception as e:
+        await message.answer(f"❌ Не удалось прочитать файл: {e}\n\nПроверьте, что это тот самый файл экспорта, и попробуйте снова, или /cancel.")
+        return
+
+    participants_raw = payload.get('participants')
+    if not isinstance(participants_raw, list):
+        await message.answer("❌ В файле не найден список участников (`participants`). Это точно файл экспорта SCM Party?")
+        return
+
+    created = 0
+    updated = 0
+    skipped_no_id = 0
+    errors = 0
+
+    with Database() as db:
+        for p in participants_raw:
+            uid = p.get('user_id')
+            if uid is None:
+                skipped_no_id += 1
+                continue
+            try:
+                uid = int(uid)
+                role_raw = p.get('role', 'pending')
+                try:
+                    role = ParticipantRole(role_raw)
+                except ValueError:
+                    role = ParticipantRole.PENDING
+                registered_at = None
+                if p.get('registered_at'):
+                    try:
+                        registered_at = datetime.fromisoformat(p['registered_at'])
+                    except ValueError:
+                        registered_at = None
+                approved_at = None
+                if p.get('approved_at'):
+                    try:
+                        approved_at = datetime.fromisoformat(p['approved_at'])
+                    except ValueError:
+                        approved_at = None
+
+                existing = db.get_participant(uid)
+                if existing:
+                    existing.name = p.get('name') or existing.name
+                    existing.username = p.get('username')
+                    existing.phone = p.get('phone')
+                    existing.game_nickname = p.get('game_nickname')
+                    existing.game_tag = p.get('game_tag')
+                    existing.role = role
+                    existing.tickets = int(p.get('tickets') or 0)
+                    existing.ruby_amount = int(p.get('ruby_amount') or 0)
+                    existing.total_price = int(p.get('total_price') or 0)
+                    existing.paid = bool(p.get('paid') or False)
+                    if 'is_guest' in p:
+                        existing.is_guest = bool(p.get('is_guest') or False)
+                    if 'guest_via_plus' in p:
+                        existing.guest_via_plus = bool(p.get('guest_via_plus') or False)
+                    if 'receipt_status' in p:
+                        existing.receipt_status = p.get('receipt_status') or 'none'
+                    if approved_at:
+                        existing.approved_at = approved_at
+                    db.db.commit()
+                    updated += 1
+                else:
+                    participant_data = {
+                        'user_id': uid,
+                        'name': p.get('name') or f'User {uid}',
+                        'username': p.get('username'),
+                        'phone': p.get('phone'),
+                        'game_nickname': p.get('game_nickname'),
+                        'game_tag': p.get('game_tag'),
+                        'role': role,
+                        'tickets': int(p.get('tickets') or 0),
+                        'ruby_amount': int(p.get('ruby_amount') or 0),
+                        'total_price': int(p.get('total_price') or 0),
+                        'paid': bool(p.get('paid') or False),
+                    }
+                    if 'is_guest' in p:
+                        participant_data['is_guest'] = bool(p.get('is_guest') or False)
+                    if 'guest_via_plus' in p:
+                        participant_data['guest_via_plus'] = bool(p.get('guest_via_plus') or False)
+                    if 'receipt_status' in p:
+                        participant_data['receipt_status'] = p.get('receipt_status') or 'none'
+                    if approved_at:
+                        participant_data['approved_at'] = approved_at
+                    if registered_at:
+                        participant_data['registered_at'] = registered_at
+                    db.add_participant(participant_data)
+                    created += 1
+            except Exception as e:
+                logger.error(f"Ошибка импорта участника {p}: {e}")
+                errors += 1
+
+    await state.clear()
+    exported_at = payload.get('exported_at', '?')
+    summary = (
+        f"✅ *Импорт завершён*\n\n"
+        f"📅 Файл создан: {exported_at}\n\n"
+        f"🆕 Создано новых: {created}\n"
+        f"🔄 Обновлено существующих: {updated}\n"
+    )
+    if skipped_no_id:
+        summary += f"⚠️ Пропущено без ID (старый формат экспорта): {skipped_no_id}\n"
+    if errors:
+        summary += f"❌ Ошибок: {errors}\n"
+    await message.answer(summary, parse_mode="Markdown")
+
+@router.message(AdminStates.waiting_import_json)
+async def handle_import_json_not_document(message: Message, state: FSMContext):
+    if not is_super_admin(message.from_user.id):
+        await state.clear()
+        return
+    if (message.text or "").strip().lower() in ("/cancel", "отмена"):
+        await state.clear()
+        await message.answer("Импорт отменён.")
+        return
+    await message.answer("Пришлите файл *.json* (как документ, не текстом), или /cancel для отмены.", parse_mode="Markdown")
 
 # ===== АДМИН: ФИНАЛЬНЫЙ СПИСОК =====
 
