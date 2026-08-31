@@ -31,18 +31,49 @@ def _review_keyboard(request_id: int) -> InlineKeyboardMarkup:
     ])
 
 
-@ecash_manual_router.message(F.chat.type == "private", F.photo)
+async def _has_pending_ecash_receipt(message: Message) -> bool:
+    """Фильтр, а не проверка внутри хендлера - это принципиально важно.
+
+    БАГ, который это чинит: раньше эта же проверка ("есть ли незавершённая
+    заявка на E-Cash") стояла ПЕРВОЙ строкой внутри самого хендлера, а сам
+    хендлер был подписан на F.chat.type=="private", F.photo без всяких
+    условий. В aiogram 3 совпадение фильтров декоратора - это и есть выбор
+    финального обработчика апдейта: если хендлер выбран, дальнейшие роутеры
+    (включая handlers.router с приёмом чеков за билеты SCM Party) уже не
+    вызываются, даже если сам хендлер внутри просто делает `return` и ничего
+    не отвечает. Из-за этого ЛЮБОЕ фото, присланное боту в личку - не только
+    чек E-Cash, а вообще любое, включая чек за билет пати - молча
+    проглатывалось именно тут: бот не отвечал вообще ничего, и до
+    process_receipt в handlers.py апдейт не долетал.
+
+    Перенос проверки в сам фильтр чинит это: если заявки на E-Cash нет,
+    фильтр возвращает False, хендлер ниже для этого апдейта не выбирается,
+    и aiogram сам передаёт апдейт следующему роутеру - там его как обычно
+    подхватывает process_receipt или любой другой релевантный обработчик."""
+    db = SessionLocal()
+    try:
+        req = db.query(ClickerEcashManualRequest).filter_by(
+            user_id=message.from_user.id, status='awaiting_receipt'
+        ).order_by(ClickerEcashManualRequest.id.desc()).first()
+        return req is not None
+    finally:
+        db.close()
+
+
+@ecash_manual_router.message(F.chat.type == "private", F.photo, _has_pending_ecash_receipt)
 async def handle_ecash_receipt_photo(message: Message):
     """Фото в личке от человека с незавершённой заявкой на E-Cash - считаем
-    чеком. Если заявки нет - просто ничего не делаем (return), чтобы не
-    перехватывать чужие фото (например обычные фото боту без контекста)."""
+    чеком. Наличие заявки уже проверено фильтром _has_pending_ecash_receipt
+    выше - сюда апдейт попадает, только если заявка реально есть."""
     db = SessionLocal()
     try:
         req = db.query(ClickerEcashManualRequest).filter_by(
             user_id=message.from_user.id, status='awaiting_receipt'
         ).order_by(ClickerEcashManualRequest.id.desc()).first()
         if not req:
-            return  # не наш случай - не мешаем остальным обработчикам фото
+            # Подстраховка на случай гонки (заявку отменили/обработали между
+            # проверкой фильтра и телом хендлера) - в норме сюда не попадём.
+            return
 
         file_id = message.photo[-1].file_id
         req.receipt_file_id = file_id
