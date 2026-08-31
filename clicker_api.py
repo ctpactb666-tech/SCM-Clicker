@@ -329,7 +329,7 @@ def _bot_admin_ids(db):
 def is_super_admin(db,uid): return uid in ROOT_ADMINS
 def is_admin(db,uid): return uid in _bot_admin_ids(db)
 
-ADMIN_PERMS={'users','gifts','achievements','events','notify','finance','payments','security','settings','chat'}
+ADMIN_PERMS={'users','gifts','achievements','events','notify','finance','payments','security','settings','chat','tours'}
 def _admin_roles(db):
     row=db.query(Settings).filter_by(key='clicker_admin_roles').first()
     try:return json.loads(row.value) if row and row.value else {}
@@ -510,7 +510,8 @@ def payload(db,uid,user=None):
     real_tap_reward=max(0.01,a.click_power)*max(1,a.multiplier)*vip_multiplier
     available_tap_reward=round(max(0,min(real_tap_reward,daily_cap-earned_today)),2)
     bot_role=(p.role.value if p and getattr(p,'role',None) else 'pending')
-    admin=is_admin(db,uid)
+    admin_role,admin_perms_set=get_role_info(db,uid)
+    admin=admin_role is not None
     # Профиль Clicker отображает тот же профиль, что и SCM Party Bot.
     # Технические права администратора не подменяют пользовательский статус
     # участника (например, ADMIN не должен превращать 'Ожидает выбора роли'
@@ -540,7 +541,7 @@ def payload(db,uid,user=None):
       'energy_regen_seconds':regen_interval,'energy_regen_progress':0 if a.energy<a.max_energy else regen_interval,
       'energy_seconds_to_next':0 if a.energy>=a.max_energy else max(0,regen_interval-int((datetime.utcnow()-(a.last_energy_at or datetime.utcnow())).total_seconds())),
       'auto_cycle_seconds':1,'auto_cycle_progress':0,'is_admin':admin,'can_moderate_chat':has_perm(db,uid,'chat'),'is_super_admin':is_super_admin(db,uid),'transfer_commission_percent':max(0,min(100,int(setting(db,'transfer_commission_percent',30)))),
-      'is_moderator':admin and not is_super_admin(db,uid),'bot_role':bot_role,
+      'is_moderator':admin_role=='moderator','admin_role':admin_role,'admin_perms':sorted(admin_perms_set),'bot_role':bot_role,
       'bot_profile':{
         'name':p.name if p else (a.display_name or 'Игрок'),
         'nickname':p.game_nickname if p and p.game_nickname else '',
@@ -2224,13 +2225,13 @@ async def admin_event_registrations(req):
 async def admin_tours(req):
     uid,_=admin_guard(req);db=SessionLocal()
     try:
-        if not is_admin(db,uid): return j({'error':'Forbidden'},403)
+        if not has_perm(db,uid,'tours'): return j({'error':'Forbidden'},403)
         return j({'tours':[{'id':x.id,'city':x.city,'title':x.title,'venue':x.venue,'price':x.price,'capacity':x.capacity,'participants':db.query(ClickerTourParticipant).filter_by(tour_id=x.id).count(),'status':x.status,'active':x.active,'description':x.description} for x in db.query(ClickerTour).order_by(ClickerTour.id.desc())]})
     finally:db.close()
 async def admin_tour_save(req):
     uid,_=admin_guard(req);d=await req.json();db=SessionLocal()
     try:
-        if not has_perm(db,uid,'settings'):return j({'error':'Forbidden'},403)
+        if not has_perm(db,uid,'tours'):return j({'error':'Forbidden'},403)
         x=db.query(ClickerTour).filter_by(id=int(d.get('id') or 0)).first();kwargs={'city':str(d.get('city')),'title':str(d.get('title')),'venue':str(d.get('venue','')),'price':max(0,int(d.get('price',100))),'capacity':max(1,int(d.get('capacity',100))),'status':str(d.get('status','open')),'description':str(d.get('description',''))}
         if not x:x=ClickerTour(**kwargs);db.add(x)
         else:
@@ -2240,7 +2241,7 @@ async def admin_tour_save(req):
 async def admin_tour_toggle(req):
     uid,_=admin_guard(req);d=await req.json();db=SessionLocal()
     try:
-        if not has_perm(db,uid,'settings'): return j({'error':'Forbidden'},403)
+        if not has_perm(db,uid,'tours'): return j({'error':'Forbidden'},403)
         x=db.query(ClickerTour).filter_by(id=int(d.get('id'))).first();x.active=not x.active;db.commit();return j({'ok':True,'active':x.active})
     finally:db.close()
 async def admin_tasks(req):
