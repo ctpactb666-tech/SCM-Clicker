@@ -1908,63 +1908,18 @@ def _plus_points_topic_allowed(message: Message) -> bool:
 
 @group_router.message(F.chat.type.in_({"group", "supergroup"}), F.text.in_(PLUS_TRIGGER_TEXTS), F.reply_to_message)
 async def handle_plus_point(message: Message):
-    chat_id = get_welcome_chat_id()
-    if not chat_id or message.chat.id != chat_id:
-        return
-    if not _plus_points_topic_allowed(message):
-        return
-    await _process_plus_gift(message, message.reply_to_message.from_user, chat_id)
+    # Отключено по просьбе - "Е" в чате (ответом на сообщение) больше не
+    # начисляет баллы. Всё взаимодействие с "Е"-баллами теперь только через
+    # сам Кликер. Сообщение с буквой "Е" просто остаётся обычным текстом -
+    # не удаляется и никак не обрабатывается.
+    return
 
 @group_router.message(F.chat.type.in_({"group", "supergroup"}), F.text.regexp(PLUS_MENTION_PATTERN))
 async def handle_plus_point_by_mention(message: Message):
-    """Дарить баллы можно и БЕЗ ответа на сообщение - написав "@username Е"
-    (или "@username E"/"е"/"e") прямо в чат. Тот же самый механизм, что и
-    ответ буквой - просто получатель ищется по упомянутому username, а не
-    через reply_to_message.
-
-    БАГ, который это чинит: поиск шёл ТОЛЬКО по ChatMember (модуль
-    активности группы) - если модуль выключен, или человек просто ещё не
-    писал в группе после включения модуля, его там нет, хотя он давно
-    зарегистрирован на SCM Party ("Пользователь не найден", даже если
-    человек реально есть в группе). Теперь, если в активности не нашли -
-    доп. проверка по Participant.username (тот же источник, что уже
-    используется для отображения имён - см. resolve_plus_display_name)."""
-    chat_id = get_welcome_chat_id()
-    if not chat_id or message.chat.id != chat_id:
-        return
-    if not _plus_points_topic_allowed(message):
-        return
-
-    match = PLUS_MENTION_PATTERN.match(message.text.strip())
-    username = match.group(1)
-    with Database() as db:
-        members = db.get_all_chat_members_activity(chat_id)
-        target_member = next((m for m in members if m.username and m.username.lower() == username.lower()), None)
-        target_user_id = target_member.user_id if target_member else None
-        target_full_name = target_member.full_name if target_member else None
-
-        if target_user_id is None:
-            p = db.get_participant_by_username(username)
-            if p:
-                target_user_id = p.user_id
-                target_full_name = p.name
-
-    if target_user_id is None:
-        await _reply_and_autodelete(message, f"❌ Не нашёл в группе пользователя @{username}", delay=2)
-        return
-
-    # У ChatMember/Participant нет полей is_bot/full_name как у aiogram User -
-    # собираем минимальный объект с тем же интерфейсом, который ожидает
-    # _process_plus_gift (id/is_bot/full_name), не переписывая её под
-    # несколько разных типов объекта.
-    class _FakeUser:
-        def __init__(self, user_id, full_name, is_bot=False):
-            self.id = user_id
-            self.full_name = full_name
-            self.is_bot = is_bot
-
-    target = _FakeUser(target_user_id, target_full_name or f"@{username}")
-    await _process_plus_gift(message, target, chat_id)
+    # Отключено по просьбе, вместе с обычным триггером "Е" ответом на
+    # сообщение (см. handle_plus_point) - "@username Е" в чате больше не
+    # начисляет баллы. Взаимодействие с "Е"-баллами теперь только в Кликере.
+    return
 
 PLUS_STATS_COMMAND_TEXTS = {"/Е", "/е", "/E", "/e"}  # кириллица + латиница, как и у самого триггера начисления
 
@@ -2043,6 +1998,11 @@ def get_plus_weekly_last_message_id() -> Optional[int]:
 
 
 async def maybe_post_plus_weekly_stats(bot):
+    # Отключено по просьбе - "Е"-баллы теперь только через Кликер, без
+    # соревновательной еженедельной публикации в топик и без бонусов за
+    # серию удержания места (см. вызов в watchdog-цикле, который теперь
+    # не дёргает эту функцию вообще - return тут на случай прямого вызова).
+    return
     if not get_welcome_chat_id():
         return
 
@@ -9292,32 +9252,10 @@ ADMIN_DIRECT_SEND_DAILY_LIMIT = 50
 
 @router.message(F.text == "📤 Отправить Е-баллы")
 async def handle_admin_send_plus_start_btn(message: Message, state: FSMContext):
-    real_user_id = message.from_user.id
-    chat_id = get_welcome_chat_id()
-    if not chat_id:
-        await message.answer("❌ Группа не привязана.")
-        return
-    with Database() as db:
-        if not db.is_salaried_admin(chat_id, real_user_id):
-            # Вторая линия защиты - кнопка и так физически не должна была
-            # показаться, но на случай прямого ввода текста в обход клавиатуры.
-            return
-        day_start = now_local().replace(hour=0, minute=0, second=0, microsecond=0)
-        sent_today = db.get_admin_direct_send_total_today(chat_id, real_user_id, day_start)
-        my_balance = db.get_user_plus_total(chat_id, real_user_id)
-    remaining = ADMIN_DIRECT_SEND_DAILY_LIMIT - sent_today
-    if remaining <= 0:
-        await message.answer(f"❌ Дневной лимит ({ADMIN_DIRECT_SEND_DAILY_LIMIT} баллов) на сегодня исчерпан - попробуйте завтра.")
-        return
-
-    await message.answer(
-        f"📤 *Отправить Е-баллы*\n\n"
-        f"Ваш баланс: *{my_balance}*.\n"
-        f"Осталось на сегодня (лимит): *{remaining}* из {ADMIN_DIRECT_SEND_DAILY_LIMIT}.\n\n"
-        "Пришлите ID пользователя, тег или @username, кому отправить:",
-        parse_mode="Markdown"
-    )
-    await state.set_state(AdminStates.waiting_admin_send_target)
+    # Отключено по просьбе вместе с самой кнопкой (см. keyboards.py,
+    # profile_menu_keyboard) - оставлено зарегистрированным на случай, если
+    # кто-то наберёт текст кнопки вручную, но никакого действия не выполняет.
+    return
 
 @router.message(AdminStates.waiting_admin_send_target)
 async def process_admin_send_target(message: Message, state: FSMContext):
@@ -13417,12 +13355,9 @@ async def game_reminder_watchdog(bot):
             except Exception as e:
                 logger.error(f"Ошибка публикации ежедневной отметки 'Я здесь': {e}")
 
-            try:
-                await maybe_post_plus_weekly_stats(bot)
-            except Exception as e:
-                logger.error(f"Ошибка публикации еженедельной статистики Е-баллов: {e}")
-
-            try:
+            # По просьбе - еженедельная публикация топ-3 по Е-баллам в топик
+            # отключена (см. maybe_post_plus_weekly_stats: теперь сразу return,
+            # ничего не постит и не начисляет недельные бонусы за серию).            try:
                 await maybe_pay_salaries(bot)
             except Exception as e:
                 logger.error(f"Ошибка выплаты зарплаты Е-баллами: {e}")

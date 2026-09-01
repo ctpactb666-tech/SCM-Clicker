@@ -412,8 +412,10 @@ class Keyboards:
             keyboard.append([KeyboardButton(text=usercol_text)])
         if guarantor_status_text:
             keyboard.append([KeyboardButton(text=guarantor_status_text)])
-        if show_send_plus:
-            keyboard.append([KeyboardButton(text="📤 Отправить Е-баллы")])
+        # По просьбе - кнопка "📤 Отправить Е-баллы" убрана из профиля.
+        # "Е"-баллы теперь только через Кликер, ручная отправка не нужна
+        # (show_send_plus параметр оставлен в сигнатуре ради обратной
+        # совместимости вызовов, но больше ни на что не влияет).
         for row in (switcher_rows or []):
             keyboard.append([KeyboardButton(text=t) for t in row])
         keyboard.append([KeyboardButton(text="🔙 Главное меню")])
