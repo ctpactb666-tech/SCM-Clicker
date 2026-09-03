@@ -9,7 +9,13 @@ log = logging.getLogger('scm.clicker')
 BOT_TOKEN = os.getenv('BOT_TOKEN','')
 ROOT_ADMINS = {int(x.strip()) for x in (os.getenv('SCM_ROOT_ADMINS','') + ',' + os.getenv('ADMIN_IDS','806156388,7726337190')).split(',') if x.strip().isdigit()}
 SESSION_COOKIE = 'scm_clicker_session'
-SESSION_TTL = 86400
+# БАГ, который это чинит: сессия ассистента жила всего 24 часа (86400с), и
+# при этом нигде не было автопродления токена - через сутки у КАЖДОГО
+# пользователя ассистент тихо "отваливался" (401 на все запросы), и
+# требовалась ручная перепривязка. Ассистент - фоновое приложение, которое
+# должно оставаться подключённым подолгу, поэтому срок жизни увеличен до
+# 30 дней вместо суток.
+SESSION_TTL = 2592000
 DEV_USER_ID = int(os.getenv('CLICKER_DEV_USER_ID','0') or 0)
 
 class ClickerAccount(Base):
