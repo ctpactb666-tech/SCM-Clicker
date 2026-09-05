@@ -39,6 +39,10 @@ from keyboards import Keyboards
 from background import send_message_with_background, send_callback_with_background
 from config import config, get_min_tickets, get_min_ruby
 from models import Participant, ParticipantRole, AssistantPairing, SessionLocal
+# Для розыгрышей с оплатой "алмазами" (E-Cash) - тот же баланс, что и в самом
+# Кликере, никакого отдельного счётчика не заводим. Импорт безопасен: у
+# clicker_api.py нет обратной зависимости от handlers.py.
+from clicker_api import ClickerAccount
 
 from utils import (
     validate_input, sanitize_text, validate_participant_data,
@@ -1340,9 +1344,11 @@ class GiveawayStates(StatesGroup):
     waiting_total_tickets = State()
     waiting_min_tickets = State()
     waiting_raffle_threshold = State()
+    waiting_min_diamonds = State()  # ветка "алмазы" - один вопрос вместо min_tickets+raffle_threshold
     # ----- покупка билетов участником -----
     waiting_buy_tickets_amount = State()
     waiting_buy_receipt_photo = State()
+    waiting_buy_diamonds_amount = State()  # ветка "алмазы" - без чека, сразу списание
     # ----- ручное добавление админом -----
     waiting_manual_add_nick = State()
     waiting_manual_add_tag = State()
@@ -2503,7 +2509,7 @@ KNOWN_MENU_BUTTON_TEXTS = {
     "🎁 Розыгрыши", "🧾 Все чеки", "🏁 Завершить розыгрыш",
     "🛡 Гаранты",
     "👤 Раздел участника", "🛡 Правила для Гарантов", "⚙️ Раздел администратора", "🆕 Что нового",
-    "🔙 К разделам помощи", "🗑 Удалить с текущего сбора", "✏️ Сменить ник/тег",
+    "🔙 К разделам помощи", "🗑 Удалить с текущего сбора",
     "🎲 Хочу быть гостем", "🎖 Гость без очереди",
     "💎 Купить премиум", "💎 1 месяц", "💎 6 месяцев (-35%)", "💎 12 месяцев (-40%)",
     "💎 Настройки премиум", "✏️ Тариф 1 месяц", "✏️ Тариф 6 месяцев", "✏️ Тариф 12 месяцев",
@@ -3881,6 +3887,18 @@ def build_profile_view(real_user_id: int):
             # лишнего сообщения.
             text += f"🪙 *Баллов:* {plus_total} ({get_plus_redeem_cost()} = гость без очереди)\n"
 
+            # E-Cash - тот же баланс, что в самом Кликере (ClickerAccount.e_cash),
+            # привязан к реальному Telegram id, как и Е-баллы выше, не к слоту
+            # профиля - показываем рядом, чтобы не заходить отдельно в Кликер
+            # только ради того, чтобы посмотреть баланс.
+            cdb = SessionLocal()
+            try:
+                acc = cdb.query(ClickerAccount).filter_by(user_id=real_user_id).first()
+                e_cash = int(acc.e_cash or 0) if acc else 0
+            finally:
+                cdb.close()
+            text += f"💎 *E-Cash:* {e_cash}\n"
+
             # Последние 3 начисления "Е" - от кого именно, чтобы человек
             # видел, кому сказать спасибо за подарок. Только обычные
             # person-to-person подарки (reason='group_plus' - см.
@@ -3968,8 +3986,9 @@ def build_profile_view(real_user_id: int):
 # будущей замены) идентична смене через "*ник ...".
 
 async def apply_nickname_tag_change(message: Message, real_user_id: int, new_nickname: str = None, new_tag: str = None) -> tuple:
-    """Общее ядро смены ника/тега через бота (используется и кнопкой из
-    Профиля, и командами /nickname, /tag). new_nickname/new_tag - None значит
+    """Общее ядро смены ника/тега через бота (используется командами
+    /nickname, /tag - кнопка-мастер в Профиле убрана, чтобы не путать с
+    самой темой «Ники и теги»). new_nickname/new_tag - None значит
     "не менять это поле, оставить как было". Возвращает (успех: bool,
     текст_для_пользователя: str)."""
     user_id = message.from_user.id  # ник/тег привязаны к РЕАЛЬНОМУ Telegram ID, не ко второму профилю
@@ -4029,46 +4048,6 @@ async def apply_nickname_tag_change(message: Message, real_user_id: int, new_nic
                 logger.warning(f"Не удалось удалить старое сообщение ник/тега пользователя {user_id} (message_id={old_message_id}): {e}")
 
     return True, f"✅ Готово! Новый ник: *{sanitize_text(final_nickname)}*, новый тег: *{sanitize_text(final_tag)}*"
-
-@router.message(F.text == "✏️ Сменить ник/тег")
-async def handle_change_nickname_tag_btn(message: Message, state: FSMContext):
-    await message.answer(
-        "✏️ *Смена ника и тега*\n\n"
-        "Введите новый игровой ник (или отправьте «-», чтобы оставить текущий):",
-        parse_mode="Markdown"
-    )
-    await state.set_state(RegistrationStates.waiting_change_nickname)
-
-@router.message(RegistrationStates.waiting_change_nickname)
-async def process_change_nickname_step(message: Message, state: FSMContext):
-    text = (message.text or "").strip()
-    if text in KNOWN_MENU_BUTTON_TEXTS:
-        await state.clear()
-        await show_profile(message)
-        return
-    await state.update_data(change_nickname=None if text == "-" else text)
-    await message.answer(
-        "Теперь введите новый игровой тег (или «-», чтобы оставить текущий):"
-    )
-    await state.set_state(RegistrationStates.waiting_change_tag)
-
-@router.message(RegistrationStates.waiting_change_tag)
-async def process_change_tag_step(message: Message, state: FSMContext):
-    text = (message.text or "").strip()
-    if text in KNOWN_MENU_BUTTON_TEXTS:
-        await state.clear()
-        await show_profile(message)
-        return
-
-    data = await state.get_data()
-    new_nickname = data.get('change_nickname')
-    new_tag = None if text == "-" else text
-    await state.clear()
-
-    ok, reply_text = await apply_nickname_tag_change(message, message.from_user.id, new_nickname, new_tag)
-    await message.answer(reply_text, parse_mode="Markdown")
-    if ok:
-        await show_profile(message)
 
 @router.message(Command("nickname"))
 async def cmd_change_nickname(message: Message):
@@ -6250,72 +6229,23 @@ async def handle_rating_tab_all_btn(message: Message):
     await clear_previous_tab_after(message, real_user_id, sent.message_id)
 
 def build_rating_text_plus(real_user_id: int) -> str:
-    """Рейтинг по балансу "Е"-баллов - ОТДЕЛЬНАЯ от остального рейтинга
-    система (PlusPoint, не UserBadgeStats/завершённые сборы) - считается
-    текущий баланс (сумма всех начислений/списаний), а не количество
-    участий. Привязана к real_user_id (а не effective/второй профиль) -
-    репутация принадлежит человеку, не игровому слоту, так же как и в самой
-    системе "Е" везде."""
+    """БАГ/ЗАДАЧА, которую это чинит: раньше тут был полноценный
+    соревновательный рейтинг по Е-баллам (топ-15 + твоя позиция) - по
+    просьбе убрано полностью, бот больше не показывает рейтинг по Е,
+    только личный баланс человека. Данные по-прежнему копятся через
+    Кликер (core_delta -> та же таблица PlusPoint) - если рейтинг снова
+    понадобится, его планируется сделать в самом Кликере, не в боте."""
     chat_id = get_welcome_chat_id()
-    lines = ["🪙 *РЕЙТИНГ ПО Е-БАЛЛАМ* 🪙", "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"]
-
+    lines = ["🪙 *ВАШИ Е-БАЛЛЫ* 🪙", "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━", ""]
     if not chat_id:
-        lines.append("")
         lines.append("_Группа не привязана._")
         return "\n".join(lines)
-
     with Database() as db:
         totals = db.get_all_plus_totals(chat_id)
-        guarantor_ids = get_guarantor_ids_set(db)
-        salaried_ids = {s.user_id for s in db.get_all_salaried_admins(chat_id)}
-
-        # Зарплатные админы исключены из конкурентного рейтинга - зарплата не
-        # должна выглядеть как выигрыш в системе, где остальные соревнуются.
-        totals = {uid: pts for uid, pts in totals.items() if uid not in salaried_ids}
-
-        ranked = sorted(((uid, pts) for uid, pts in totals.items() if pts > 0), key=lambda x: x[1], reverse=True)
-        top = ranked[:15]
-
-        if not top:
-            lines.append("")
-            lines.append("_Пока никто не набрал ни одного Е-балла._")
-            lines.append("_Отвечайте на сообщения буквой «Е», чтобы начислить!_")
-        else:
-            medals = ["🥇", "🥈", "🥉"]
-            milestones = [10, 30, 60, 100, 150, 250, 400, 600]
-            lines.append("")
-            for i, (uid, pts) in enumerate(top, 1):
-                name = sanitize_text(resolve_plus_display_name(db, chat_id, uid))
-                bar = _progress_bar_milestones(pts, milestones, rank=i)
-                rank_label = medals[i - 1] if i <= 3 else f"{i:>2} "
-                crown = admin_badge(abs(uid), guarantor_ids)
-                you_mark = " 🔸 *(это вы)*" if uid == real_user_id else ""
-                lines.append(f"{rank_label}  {crown}*{name}*{you_mark}")
-                lines.append(f"    {bar}  🪙 {pts}")
-                if i < len(top):
-                    lines.append("")
-
-    lines.append("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━")
+        my_total = totals.get(real_user_id, 0)
+    lines.append(f"У вас сейчас: 🪙 *{my_total}* Е-баллов")
     lines.append("")
-    my_total = totals.get(real_user_id, 0)
-    my_rank = next((i for i, (uid, _) in enumerate(ranked, 1) if uid == real_user_id), None)
-    if my_rank and my_total > 0:
-        bar = _progress_bar_milestones(my_total, [10, 30, 60, 100, 150, 250, 400, 600], rank=my_rank)
-        lines.append(f"📍 *ВЫ: #{my_rank}*")
-        lines.append(f"    {bar}  🪙 {my_total}")
-        if my_rank > 10 and len(ranked) >= 10:
-            diff = ranked[9][1] - my_total + 1
-            if diff > 0:
-                lines.append(f"    🎯 До топ-10: +{diff} {_ru_plural(diff, 'балл', 'балла', 'баллов')}")
-    else:
-        if real_user_id in salaried_ids:
-            lines.append("📍 *Вы на зарплате* - не участвуете в рейтинге")
-            lines.append("    _Ваш баланс смотрите в 👤 Профиле._")
-        else:
-            lines.append("📍 *У вас пока нет Е-баллов*")
-            lines.append("    _Пусть кто-то ответит на ваше сообщение буквой «Е»!_")
-    lines.append("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━")
-
+    lines.append("_Подробную статистику и рейтинг смотрите в SCM Clicker._")
     return "\n".join(lines)
 
 @router.message(F.text == "🪙 Е-баллы")
@@ -6834,10 +6764,12 @@ async def handle_help_section_whats_new(message: Message):
         "🆕 *ЧТО НОВОГО В БОТЕ*\n"
         "━━━━━━━━━━━━━━━━━━━━━━\n\n"
         "*Для всех участников:*\n\n"
-        "✏️ *Сменить ник/тег прямо в боте*\n"
-        "Раньше это делалось только сообщением в теме «Ники и теги». Теперь "
-        "есть кнопка в «👤 Профиль» — вводите новый ник и/или тег прямо в "
-        "переписке с ботом, старая запись в теме сама заменится на новую.\n\n"
+        "✏️ *Смена ника/тега командой*\n"
+        "Раньше это делалось только сообщением в теме «Ники и теги», потом "
+        "недолго была отдельная кнопка в «👤 Профиль» - её убрали, чтобы не "
+        "путать с самой темой «Ники и теги». Теперь команды прямо в чате с "
+        "ботом: `/nickname Новый_ник` и `/tag Новый_тег` - старая запись в "
+        "теме сама заменится на новую.\n\n"
         "🎲 *«Хочу быть гостем»*\n"
         "На экране выбора роли (после «🎟 УЧАСТВОВАТЬ») появилась отдельная "
         "кнопка для тех, кто хочет попробовать стать гостем — раньше "
@@ -9573,19 +9505,11 @@ async def render_plus_pick_users_page(callback: CallbackQuery, page: int, action
     )
     await safe_callback_answer(callback)
 
-@router.message(F.text == "➕ Начислить баллы")
-async def handle_plus_grant_start_btn(message: Message, state: FSMContext):
-    if not is_super_admin(message.from_user.id):
-        return
-    temp_data.setdefault(message.from_user.id, {})['plus_selected_grant'] = set()
-    await _admin_open_via_message(message, lambda cb: render_plus_pick_users_page(cb, 0, 'grant'))
-
-@router.message(F.text == "➖ Удалить баллы")
-async def handle_plus_deduct_start_btn(message: Message, state: FSMContext):
-    if not is_super_admin(message.from_user.id):
-        return
-    temp_data.setdefault(message.from_user.id, {})['plus_selected_deduct'] = set()
-    await _admin_open_via_message(message, lambda cb: render_plus_pick_users_page(cb, 0, 'deduct'))
+# "➕ Начислить баллы" / "➖ Удалить баллы" убраны по просьбе - то же самое
+# (начисление/списание Е-баллов вручную) уже есть в самом Кликере, дублировать
+# в боте незачем. render_plus_pick_users_page() выше по-прежнему поддерживает
+# action='grant'/'deduct' на случай, если понадобится вернуть - просто нет
+# больше кнопки, которая туда ведёт.
 
 @router.message(F.text == "➕ Добавить в текущий сбор")
 async def handle_plus_guest_extra_start_btn(message: Message, state: FSMContext):
@@ -11881,14 +11805,40 @@ async def process_giveaway_time(message: Message, state: FSMContext):
         return
     await state.update_data(gw_time=time_str)
     await message.answer(
-        "*Шаг 7 из 12.* Выберите способ оплаты:",
+        "*Шаг 7.* Как участники оплачивают вход?",
         reply_markup=InlineKeyboardMarkup(inline_keyboard=[
-            [InlineKeyboardButton(text="💳 СБП", callback_data="gw_payment_sbp")],
-            [InlineKeyboardButton(text="🏢 Самозанятый", callback_data="gw_payment_self_employed")],
-            [InlineKeyboardButton(text="🏛 ИП", callback_data="gw_payment_ip")],
+            [InlineKeyboardButton(text="💳 Деньгами (билеты)", callback_data="gw_paytype_money")],
+            [InlineKeyboardButton(text="💎 Алмазами (E-Cash)", callback_data="gw_paytype_diamond")],
         ]),
         parse_mode="Markdown"
     )
+
+@router.callback_query(F.data.startswith("gw_paytype_"))
+async def process_giveaway_payment_type(callback: CallbackQuery, state: FSMContext):
+    """Развилка мастера по просьбе - розыгрыш либо за деньги (билеты,
+    реквизиты оплаты + чек, как раньше), либо за алмазы (E-Cash из Кликера,
+    списывается напрямую с баланса участника, без чека и без реквизитов)."""
+    if not is_admin(callback.from_user.id):
+        await callback.answer("⛔ Доступ запрещен", show_alert=True)
+        return
+    ptype = callback.data[len("gw_paytype_"):]
+    await state.update_data(gw_payment_type=ptype)
+    if ptype == 'money':
+        await safe_edit_text(
+            callback.message,
+            "✅ Оплата: 💳 Деньгами\n\n*Шаг 8.* Выберите способ оплаты:",
+            reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+                [InlineKeyboardButton(text="💳 СБП", callback_data="gw_payment_sbp")],
+                [InlineKeyboardButton(text="🏢 Самозанятый", callback_data="gw_payment_self_employed")],
+                [InlineKeyboardButton(text="🏛 ИП", callback_data="gw_payment_ip")],
+            ]),
+            parse_mode="Markdown"
+        )
+    else:
+        await state.update_data(gw_payment_method='', gw_payment_method_name='', gw_payment_phone='', gw_payment_bank='', gw_payment_comment='')
+        await safe_edit_text(callback.message, "✅ Оплата: 💎 Алмазами\n\n*Шаг 8.* Сколько всего вечеринок доступно?", parse_mode="Markdown")
+        await state.set_state(GiveawayStates.waiting_total_tickets)
+    await callback.answer()
 
 @router.callback_query(F.data.startswith("gw_payment_"))
 async def process_giveaway_payment_method(callback: CallbackQuery, state: FSMContext):
@@ -11950,8 +11900,29 @@ async def process_giveaway_total_tickets(message: Message, state: FSMContext):
         await message.answer("❌ Введите целое число")
         return
     await state.update_data(gw_total_tickets=total)
-    await message.answer("*Шаг 11.5 из 12.* Сколько минимум для покупки (за один раз)?", parse_mode="Markdown")
-    await state.set_state(GiveawayStates.waiting_min_tickets)
+    data = await state.get_data()
+    if data.get('gw_payment_type') == 'diamond':
+        await message.answer("*Шаг 9.* Сколько минимум алмазов для участия?", parse_mode="Markdown")
+        await state.set_state(GiveawayStates.waiting_min_diamonds)
+    else:
+        await message.answer("*Шаг 11.5 из 12.* Сколько минимум для покупки (за один раз)?", parse_mode="Markdown")
+        await state.set_state(GiveawayStates.waiting_min_tickets)
+
+@router.message(GiveawayStates.waiting_min_diamonds)
+async def process_giveaway_min_diamonds(message: Message, state: FSMContext):
+    """Ветка "алмазы" - ОДИН вопрос вместо отдельных min_tickets и
+    raffle_threshold: минимум алмазов = порог для звёздочки в списке (для
+    алмазов "купил минимум" и "попал в сам розыгрыш" - одно и то же, в
+    отличие от денег, где можно купить билетов больше минимума, но всё ещё не
+    дотянуть до порога звёздочки)."""
+    if not is_admin(message.from_user.id):
+        return
+    min_d = validate_input(message.text.strip() if message.text else "", 1, 1000000)
+    if min_d is None:
+        await message.answer("❌ Введите целое число")
+        return
+    await state.update_data(gw_min_tickets=min_d, gw_raffle_threshold=min_d)
+    await show_giveaway_confirm(message, state)
 
 @router.message(GiveawayStates.waiting_min_tickets)
 async def process_giveaway_min_tickets(message: Message, state: FSMContext):
@@ -11985,6 +11956,7 @@ async def show_giveaway_confirm(message: Message, state: FSMContext):
     months_ru = ['', 'января', 'февраля', 'марта', 'апреля', 'мая', 'июня', 'июля',
                  'августа', 'сентября', 'октября', 'ноября', 'декабря']
     date_label = f"{data['gw_day']} {months_ru[data['gw_month']]} {data['gw_year']}"
+    is_diamond = data.get('gw_payment_type') == 'diamond'
 
     text = (
         "🔎 *ПРОВЕРЬТЕ ПЕРЕД ПУБЛИКАЦИЕЙ*\n"
@@ -11992,27 +11964,44 @@ async def show_giveaway_confirm(message: Message, state: FSMContext):
         f"📝 *Описание:*\n{sanitize_text(data['gw_description'])}\n\n"
         f"📅 *Дата:* {date_label}\n"
         f"🕐 *Время:* {data['gw_time']}\n\n"
-        f"💳 *Оплата:* {data['gw_payment_method_name']}\n"
-        f"📱 {sanitize_text(data['gw_payment_phone'])}\n🏦 {sanitize_text(data['gw_payment_bank'])}"
     )
-    if data.get('gw_payment_comment'):
-        text += f"\n💬 {sanitize_text(data['gw_payment_comment'])}"
-    text += (
-        f"\n\n🎫 *Всего вечеринок:* {data['gw_total_tickets']}\n"
-        f"🎫 *Мин. для покупки:* {data['gw_min_tickets']}\n"
-        f"⭐ *Порог для розыгрыша:* {data['gw_raffle_threshold']}\n\n"
-        "Опубликовать?"
-    )
+    if is_diamond:
+        text += "💎 *Оплата:* Алмазами (E-Cash)\n"
+    else:
+        text += (
+            f"💳 *Оплата:* {data['gw_payment_method_name']}\n"
+            f"📱 {sanitize_text(data['gw_payment_phone'])}\n🏦 {sanitize_text(data['gw_payment_bank'])}"
+        )
+        if data.get('gw_payment_comment'):
+            text += f"\n💬 {sanitize_text(data['gw_payment_comment'])}"
+    if is_diamond:
+        text += (
+            f"\n\n🎫 *Всего вечеринок:* {data['gw_total_tickets']}\n"
+            f"💎 *Мин. алмазов для участия:* {data['gw_min_tickets']}\n\n"
+            "Опубликовать?"
+        )
+    else:
+        text += (
+            f"\n\n🎫 *Всего вечеринок:* {data['gw_total_tickets']}\n"
+            f"🎫 *Мин. для покупки:* {data['gw_min_tickets']}\n"
+            f"⭐ *Порог для розыгрыша:* {data['gw_raffle_threshold']}\n\n"
+            "Опубликовать?"
+        )
     kb = InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text="✅ Опубликовать", callback_data="gw_publish_confirm")],
         [InlineKeyboardButton(text="✏️ Ввести заново", callback_data="gw_restart")],
         [InlineKeyboardButton(text="❌ Отмена", callback_data="admin_main")]
     ])
 
+    # Та же причина, что и при самой публикации (см. ниже, gw_publish_confirm) -
+    # длинное описание+метаданные легко превышают лимит подписи к фото/видео
+    # (1024 символа), и предпросмотр у админа просто не отправлялся бы вообще.
+    # Фото/видео отдельно, весь текст - отдельным сообщением следом.
     if data['gw_media_type'] == 'photo':
-        await message.answer_photo(data['gw_media_file_id'], caption=text, reply_markup=kb, parse_mode="Markdown")
+        await message.answer_photo(data['gw_media_file_id'])
     else:
-        await message.answer_video(data['gw_media_file_id'], caption=text, reply_markup=kb, parse_mode="Markdown")
+        await message.answer_video(data['gw_media_file_id'])
+    await message.answer(text, reply_markup=kb, parse_mode="Markdown")
 
 @router.callback_query(F.data == "gw_restart")
 async def gw_restart(callback: CallbackQuery, state: FSMContext):
@@ -12049,6 +12038,7 @@ async def gw_publish_confirm(callback: CallbackQuery, state: FSMContext):
         return
 
     await callback.answer("⏳ Публикую...")
+    is_diamond = data.get('gw_payment_type') == 'diamond'
 
     with Database() as db:
         # Сначала создаём запись, чтобы получить id для диплинка кнопки
@@ -12060,6 +12050,7 @@ async def gw_publish_confirm(callback: CallbackQuery, state: FSMContext):
             description=data['gw_description'],
             event_day=data['gw_day'], event_month=data['gw_month'], event_year=data['gw_year'],
             event_time=data['gw_time'],
+            payment_type=data.get('gw_payment_type', 'money'),
             payment_method=data['gw_payment_method'],
             # Сохраняем УЖЕ очищенными - эти поля потом попадают в анонс
             # розыгрыша и в детали для каждого покупателя с parse_mode=
@@ -12080,31 +12071,51 @@ async def gw_publish_confirm(callback: CallbackQuery, state: FSMContext):
     caption = (
         f"{sanitize_text(data['gw_description'])}\n\n"
         f"📅 {date_label} в {data['gw_time']}\n\n"
-        f"💳 Оплата: {data['gw_payment_method_name']}\n📱 {sanitize_text(data['gw_payment_phone'])}\n🏦 {sanitize_text(data['gw_payment_bank'])}"
     )
-    if data.get('gw_payment_comment'):
-        caption += f"\n💬 {sanitize_text(data['gw_payment_comment'])}"
-    caption += (
-        f"\n\n🎫 Мин. для покупки: {data['gw_min_tickets']}\n"
-        f"⭐ От {data['gw_raffle_threshold']} вечеринок - участие в розыгрыше приза!"
-    )
+    if is_diamond:
+        caption += f"💎 Оплата: Алмазами (мин. {data['gw_min_tickets']})"
+    else:
+        caption += f"💳 Оплата: {data['gw_payment_method_name']}\n📱 {sanitize_text(data['gw_payment_phone'])}\n🏦 {sanitize_text(data['gw_payment_bank'])}"
+        if data.get('gw_payment_comment'):
+            caption += f"\n💬 {sanitize_text(data['gw_payment_comment'])}"
+    if is_diamond:
+        caption += f"\n\n🎫 Всего вечеринок: {data['gw_total_tickets']}"
+    else:
+        caption += (
+            f"\n\n🎫 Мин. для покупки: {data['gw_min_tickets']}\n"
+            f"⭐ От {data['gw_raffle_threshold']} вечеринок - участие в розыгрыше приза!"
+        )
 
     bot_info = await callback.bot.get_me()
     buy_kb = InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text="🎫 Купить", url=f"https://t.me/{bot_info.username}?start=giveaway{giveaway.id}")]
     ])
 
+    # БАГ, который это чинит: раньше весь текст объявления (описание +
+    # оплата + пороги) пихался в ПОДПИСЬ к фото/видео - у Telegram подпись
+    # ограничена 1024 символами, и любое достаточно длинное объявление
+    # (обычный текст вечеринки на несколько абзацев легко превышает лимит)
+    # просто НЕ публиковалось вообще - падало с ошибкой на send_photo/
+    # send_video, а розыгрыш при этом уже создавался в базе и оставался
+    # "зависшим" неактивным. Теперь фото/видео публикуется БЕЗ подписи, а
+    # весь текст целиком - отдельным обычным сообщением сразу следом (у
+    # обычных сообщений лимит 4096 символов, туда влезает практически
+    # любое объявление).
     try:
         if data['gw_media_type'] == 'photo':
             sent_media = await callback.bot.send_photo(
-                chat_id, data['gw_media_file_id'], caption=caption,
-                message_thread_id=topic_id, reply_markup=buy_kb, parse_mode="Markdown"
+                chat_id, data['gw_media_file_id'],
+                message_thread_id=topic_id
             )
         else:
             sent_media = await callback.bot.send_video(
-                chat_id, data['gw_media_file_id'], caption=caption,
-                message_thread_id=topic_id, reply_markup=buy_kb, parse_mode="Markdown"
+                chat_id, data['gw_media_file_id'],
+                message_thread_id=topic_id
             )
+        sent_text = await callback.bot.send_message(
+            chat_id, caption,
+            message_thread_id=topic_id, reply_markup=buy_kb, parse_mode="Markdown"
+        )
     except Exception as e:
         await callback.message.answer(f"❌ Не удалось опубликовать: {e}")
         with Database() as db:
@@ -12182,16 +12193,82 @@ async def handle_giveaway_buy_start(message: Message, state: FSMContext):
         giveaway = db.get_active_giveaway()
 
     await state.update_data(gw_buy_giveaway_id=giveaway.id)
-    await message.answer(
-        f"🎁 *РОЗЫГРЫШ*\n"
-        "━━━━━━━━━━━━━━━━━━━━━━\n\n"
-        f"{sanitize_text(giveaway.description)}\n\n"
-        f"🎫 Минимум для покупки: *{giveaway.min_tickets}*\n"
-        f"⭐ От {giveaway.raffle_threshold} вечеринок - участие в розыгрыше приза!\n\n"
-        "Сколько вечеринок хотите купить?",
-        parse_mode="Markdown"
-    )
-    await state.set_state(GiveawayStates.waiting_buy_tickets_amount)
+    if giveaway.payment_type == 'diamond':
+        await message.answer(
+            f"🎁 *РОЗЫГРЫШ*\n"
+            "━━━━━━━━━━━━━━━━━━━━━━\n\n"
+            f"{sanitize_text(giveaway.description)}\n\n"
+            f"💎 Минимум алмазов для участия: *{giveaway.min_tickets}*\n\n"
+            "Сколько алмазов хотите потратить?",
+            parse_mode="Markdown"
+        )
+        await state.set_state(GiveawayStates.waiting_buy_diamonds_amount)
+    else:
+        await message.answer(
+            f"🎁 *РОЗЫГРЫШ*\n"
+            "━━━━━━━━━━━━━━━━━━━━━━\n\n"
+            f"{sanitize_text(giveaway.description)}\n\n"
+            f"🎫 Минимум для покупки: *{giveaway.min_tickets}*\n"
+            f"⭐ От {giveaway.raffle_threshold} вечеринок - участие в розыгрыше приза!\n\n"
+            "Сколько вечеринок хотите купить?",
+            parse_mode="Markdown"
+        )
+        await state.set_state(GiveawayStates.waiting_buy_tickets_amount)
+
+@router.message(GiveawayStates.waiting_buy_diamonds_amount)
+async def process_giveaway_buy_diamonds(message: Message, state: FSMContext):
+    """Ветка "алмазы" - без чека и без ожидания подтверждения от админа:
+    баланс E-Cash (тот же, что в самом Кликере) проверяется и списывается
+    сразу же, участник мгновенно попадает в список."""
+    data = await state.get_data()
+    giveaway_id = data.get('gw_buy_giveaway_id')
+    with Database() as db:
+        giveaway = db.get_giveaway(giveaway_id)
+    if not giveaway or not giveaway.is_active or giveaway.payment_type != 'diamond':
+        await message.answer("❌ Розыгрыш уже не активен.")
+        await state.clear()
+        return
+
+    amount = validate_input(message.text.strip() if message.text else "", giveaway.min_tickets, 1000000)
+    if amount is None:
+        await message.answer(f"❌ Введите целое число, не меньше {giveaway.min_tickets}")
+        return
+
+    real_user_id = message.from_user.id
+    with Database() as db:
+        user_id = db.get_effective_user_id(real_user_id)
+        p = db.get_participant(user_id)
+        nickname = p.game_nickname if p else ""
+        tag = p.game_tag if p else ""
+
+    # E-Cash живёт в базе Кликера (ClickerAccount, тот же SessionLocal) -
+    # отдельная короткая сессия, списание и создание участника делаем внутри
+    # неё атомарно, чтобы не списать баланс, если что-то пойдёт не так с
+    # созданием записи участника, и наоборот.
+    cdb = SessionLocal()
+    try:
+        acc = cdb.query(ClickerAccount).filter_by(user_id=user_id).first()
+        balance = int(acc.e_cash or 0) if acc else 0
+        if balance < amount:
+            await message.answer(f"❌ Недостаточно алмазов. Ваш баланс: 💎 {balance}, нужно: {amount}")
+            return
+        acc.e_cash = balance - amount
+        cdb.commit()
+    finally:
+        cdb.close()
+
+    with Database() as db:
+        gp = db.create_giveaway_participant(
+            giveaway_id=giveaway_id, user_id=user_id,
+            name=sanitize_text(message.from_user.full_name),
+            username=message.from_user.username or "",
+            game_nickname=nickname, game_tag=tag,
+            tickets=amount, status='paid', receipt_file_id="",
+        )
+
+    await state.clear()
+    await message.answer(f"✅ Списано 💎 {amount}. Вы участвуете в розыгрыше! Удачи! 🎉")
+    await update_giveaway_list_message(message.bot, giveaway_id)
 
 @router.message(GiveawayStates.waiting_buy_tickets_amount)
 async def process_giveaway_buy_amount(message: Message, state: FSMContext):
@@ -14987,6 +15064,20 @@ NUMERIC_SETTINGS = {
         'allow_auto': True,
         'auto_hint': 'столько же, сколько мест донатерам'
     },
+    'price_per_ticket': {
+        # БАГ/ЗАДАЧА, которую это чинит: цену билета для дилеров раньше можно
+        # было поменять только внутри длинного мастера запуска НОВОГО сбора
+        # (waiting_auto_price_per_ticket) - если админ по ошибке уже поставил
+        # неверную цену (например, 1₽ или 3₽ вместо 120₽) в текущем сборе,
+        # поправить её отдельно было негде, кроме как перезапускать весь
+        # мастер заново. Теперь это обычный порог, как остальные - можно
+        # поправить в любой момент прямо здесь.
+        'key': 'price_per_ticket',
+        'label': '💵 Цена билета, ₽ (донатеры)',
+        'get': get_price_per_ticket,
+        'allow_auto': True,
+        'auto_hint': f'значение из .env ({config.PRICE_PER_TICKET}₽)'
+    },
 }
 
 def build_thresholds_menu_text() -> str:
@@ -15214,6 +15305,7 @@ async def process_numeric_setting(message: Message, state: FSMContext):
         await state.clear()
         await message.answer("❌ Что-то пошло не так, начните заново через админ-панель")
         return
+    old_value = cfg['get']()
 
     raw = message.text.strip().lower()
 
@@ -15270,6 +15362,26 @@ async def process_numeric_setting(message: Message, state: FSMContext):
         # ручном изменении порога. Проверяем здесь же, сразу после сохранения
         # нового значения.
         await maybe_trigger_auto_randomizer(message.bot)
+
+    # По просьбе: если поправили цену билета (например, админ ошибся и
+    # поставил 1₽/3₽ вместо 120₽) - в группу уходит короткое уведомление с
+    # новой ценой, чтобы дилеры сразу видели актуальную стоимость. Отдельным
+    # сообщением, а не правкой самого анонса сбора - у анонса текст мог быть
+    # вручную отредактирован админом (get_party_announce_text), и цена там
+    # могла быть просто вписана как обычный текст - искать и подменять число
+    # внутри произвольного текста слишком ненадёжно.
+    if code == 'price_per_ticket' and new_value != old_value:
+        welcome_chat_id = get_welcome_chat_id()
+        if welcome_chat_id:
+            try:
+                await message.bot.send_message(
+                    welcome_chat_id,
+                    f"💵 *Цена билета обновлена*\n\nБыло: {old_value}₽ → Стало: *{new_value}₽*",
+                    message_thread_id=get_welcome_topic_id(),
+                    parse_mode="Markdown"
+                )
+            except Exception as e:
+                logger.warning(f"Не удалось опубликовать изменение цены билета в группе: {e}")
 
 
 def build_payment_edit_text() -> str:

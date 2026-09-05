@@ -407,7 +407,10 @@ class Keyboards:
         if show_cancel:
             keyboard.append([KeyboardButton(text="❌ Отменить участие в сборе")])
         keyboard.append([KeyboardButton(text="📋 История участия")])
-        keyboard.append([KeyboardButton(text="✏️ Сменить ник/тег")])
+        # "✏️ Сменить ник/тег" убрана по просьбе - смена ника/тега теперь
+        # только командами /nickname и /tag прямо в чате бота (так же, как
+        # раньше писали "+ник .../тег ..." в теме "Ники и теги"), а не
+        # отдельной кнопкой-мастером в профиле.
         if usercol_text:
             keyboard.append([KeyboardButton(text=usercol_text)])
         if guarantor_status_text:
@@ -656,8 +659,9 @@ class Keyboards:
     def admin_plus_control_reply() -> ReplyKeyboardMarkup:
         return ReplyKeyboardMarkup(
             keyboard=[
-                [KeyboardButton(text="➕ Начислить баллы")],
-                [KeyboardButton(text="➖ Удалить баллы")],
+                # "Начислить баллы"/"Удалить баллы" убраны по просьбе - то же
+                # самое (начисление/списание Е-баллов) уже есть в самом
+                # Кликере, дублировать в боте незачем.
                 [KeyboardButton(text="📩 Заявки на обнуление")],
                 [KeyboardButton(text="✏️ Редактор лимита для гостя")],
                 [KeyboardButton(text="🎯 Лимиты гостем")],
