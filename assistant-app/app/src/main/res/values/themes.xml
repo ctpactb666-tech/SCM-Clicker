@@ -1,1 +1,0 @@
-<resources><style name="Theme.SCMGameAssistant" parent="android:style/Theme.Material.Light.NoActionBar"><item name="android:fontFamily">sans</item><item name="android:windowActionModeOverlay">true</item><item name="android:colorAccent">#8B48EE</item></style></resources>
