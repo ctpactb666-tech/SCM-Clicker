@@ -100,6 +100,21 @@ class ClickerNotificationDismiss(Base):
 class ClickerChatMessage(Base):
     __tablename__='clicker_chat_messages'
     id=Column(Integer, primary_key=True); user_id=Column(Integer, nullable=False, index=True); text=Column(Text, nullable=False); created_at=Column(DateTime, default=datetime.utcnow)
+class MapMarker(Base):
+    """Метка на карте (Android-ассистент, "точки с подарками") - ставит
+    только админ/модератор (то же право, что у списка гостей - 'gather'),
+    x/y хранятся ОТНОСИТЕЛЬНО (0..1 от ширины/высоты картинки), а не в
+    пикселях - так метка остаётся на своём месте, даже если картинку карты
+    когда-нибудь заменят на другого размера."""
+    __tablename__='map_markers'
+    id=Column(Integer, primary_key=True); label=Column(String(100), nullable=False); icon=Column(String(10), default='🎁')
+    x=Column(Float, nullable=False); y=Column(Float, nullable=False)
+    created_by=Column(Integer, default=0); created_at=Column(DateTime, default=datetime.utcnow)
+class MapMarkerDismiss(Base):
+    """Кто из игроков убрал метку У СЕБЯ - метка при этом остаётся видна
+    остальным (та же логика, что и ClickerNotificationDismiss выше)."""
+    __tablename__='map_marker_dismiss'
+    id=Column(Integer, primary_key=True); user_id=Column(Integer, nullable=False, index=True); marker_id=Column(Integer, nullable=False, index=True); created_at=Column(DateTime, default=datetime.utcnow)
     source=Column(String(20), default='clicker', index=True)  # clicker / telegram
     telegram_message_id=Column(Integer, nullable=True, index=True)
     author_name=Column(String(255), nullable=True)
@@ -957,7 +972,7 @@ async def friend_remove(req):
 async def rate_player(req):
     """Лайк/дизлайк аккаунта - без подтверждения, в отличие от друзей.
     value: 1 (лайк), -1 (дизлайк), 0 (убрать свой голос)."""
-    uid,_=auth(req);d=await req.json();other=int(d.get('user_id') or 0);value=int(d.get('value',0))
+    uid,u=auth(req);d=await req.json();other=int(d.get('user_id') or 0);value=int(d.get('value',0))
     if not other or other==uid:return j({'error':'Некорректный пользователь'},400)
     if value not in (1,-1,0):return j({'error':'Некорректное значение'},400)
     db=SessionLocal()
@@ -965,10 +980,16 @@ async def rate_player(req):
         row=db.query(ClickerVote).filter_by(voter_id=uid,target_id=other).first()
         if value==0:
             if row:db.delete(row)
-        elif row:
-            row.value=value
         else:
-            db.add(ClickerVote(voter_id=uid,target_id=other,value=value))
+            # БАГ, который это чинит: лайк/дизлайк раньше вообще не создавал
+            # ClickerNotification (в отличие от подписки, см. toggle_subscribe
+            # ниже) - тот, кому поставили оценку, никак об этом не узнавал.
+            if row:row.value=value
+            else:db.add(ClickerVote(voter_id=uid,target_id=other,value=value))
+            a=account(db,uid,u)
+            name=a.display_name or u.get('first_name') or f'User {uid}'
+            if value==1:db.add(ClickerNotification(recipient_id=other,title='👍 Вам поставили лайк',text=f'{name} оценил(а) ваш профиль',button_text='Открыть профиль',button_url=f'clicker://profile/{uid}'))
+            else:db.add(ClickerNotification(recipient_id=other,title='👎 Вам поставили дизлайк',text=f'{name} поставил(а) дизлайк вашему профилю',button_text='Открыть профиль',button_url=f'clicker://profile/{uid}'))
         db.commit()
         likes=db.query(func.count(ClickerVote.id)).filter_by(target_id=other,value=1).scalar() or 0
         dislikes=db.query(func.count(ClickerVote.id)).filter_by(target_id=other,value=-1).scalar() or 0
@@ -2384,6 +2405,101 @@ async def assistant_config(req):
         row2=db.query(ClickerSetting).filter_by(key='assistant_new_api_url').first()
         return j({'group_id':row.value if row else '','new_api_url':row2.value if row2 else ''})
     finally:db.close()
+
+# ---------- Карта ассистента ("точки с подарками") ----------
+MAP_DIR=os.path.join(os.path.dirname(__file__),'assets','map')
+MAP_IMAGE_PATH=os.path.join(MAP_DIR,'map.png')
+async def admin_map_upload(req):
+    """Загрузка/замена картинки карты - одна картинка на весь проект (не
+    привязана к событию), лежит по фиксированному пути и постоянно
+    перезаписывается. assistant_map_version (Settings) - метка времени
+    последней загрузки, чтобы ассистент понимал, что картинку нужно
+    перекачать заново, а не просто продолжал показывать старую из кеша."""
+    uid,_=admin_guard(req);db=SessionLocal()
+    try:
+        if not has_perm(db,uid,'gather'):return j({'error':'Forbidden'},403)
+    finally:db.close()
+    reader=await req.multipart();field=await reader.next()
+    if field is None or field.name!='file':return j({'error':'Файл не передан'},400)
+    ext=os.path.splitext(field.filename or '')[1].lower()
+    if ext not in {'.png','.jpg','.jpeg','.webp'}:return j({'error':'Недопустимый формат файла'},400)
+    os.makedirs(MAP_DIR,exist_ok=True)
+    size=0
+    with open(MAP_IMAGE_PATH,'wb') as f:
+        while True:
+            chunk=await field.read_chunk(65536)
+            if not chunk:break
+            size+=len(chunk)
+            if size>MAX_UPLOAD_BYTES:f.close();os.remove(MAP_IMAGE_PATH);return j({'error':'Файл слишком большой'},400)
+            f.write(chunk)
+    db=SessionLocal()
+    try:
+        row=db.query(ClickerSetting).filter_by(key='assistant_map_version').first();val=str(int(time.time()))
+        if row:row.value=val
+        else:db.add(ClickerSetting(key='assistant_map_version',value=val))
+        db.commit()
+    finally:db.close()
+    return j({'ok':True,'url':'/assets/map/map.png'})
+async def admin_map_markers(req):
+    """Список ВСЕХ меток для админки (без учёта персонального dismiss -
+    админ должен видеть и то, что кто-то у себя уже скрыл)."""
+    uid,_=admin_guard(req);db=SessionLocal()
+    try:
+        if not has_perm(db,uid,'gather'):return j({'error':'Forbidden'},403)
+        rows=db.query(MapMarker).order_by(MapMarker.id.desc()).all()
+        return j({'markers':[{'id':x.id,'label':x.label,'icon':x.icon,'x':x.x,'y':x.y} for x in rows]})
+    finally:db.close()
+async def admin_map_marker_add(req):
+    uid,_=admin_guard(req);d=await req.json();db=SessionLocal()
+    try:
+        if not has_perm(db,uid,'gather'):return j({'error':'Forbidden'},403)
+        label=str(d.get('label','')).strip()[:100];icon=str(d.get('icon','🎁')).strip()[:10] or '🎁'
+        try:x=float(d.get('x'));y=float(d.get('y'))
+        except (TypeError,ValueError):return j({'error':'Некорректные координаты'},400)
+        if not label:return j({'error':'Укажите название метки'},400)
+        if not (0<=x<=1 and 0<=y<=1):return j({'error':'Координаты должны быть в пределах картинки'},400)
+        m=MapMarker(label=label,icon=icon,x=x,y=y,created_by=uid);db.add(m);db.commit()
+        return j({'ok':True,'id':m.id})
+    finally:db.close()
+async def admin_map_marker_delete(req):
+    """Удаление метки - ПОЛНОСТЬЮ, для всех (в отличие от dismiss ниже,
+    который прячет только у одного игрока)."""
+    uid,_=admin_guard(req);d=await req.json();db=SessionLocal()
+    try:
+        if not has_perm(db,uid,'gather'):return j({'error':'Forbidden'},403)
+        mid=int(d.get('id') or 0)
+        db.query(MapMarker).filter_by(id=mid).delete()
+        db.query(MapMarkerDismiss).filter_by(marker_id=mid).delete()
+        db.commit();return j({'ok':True})
+    finally:db.close()
+async def assistant_map_info(req):
+    """Публичный эндпоинт для самого Android-ассистента - картинка карты
+    (версия для кеша) + список меток, из которого уже вычтены те, что ЭТОТ
+    конкретный игрок убрал у себя (см. MapMarkerDismiss)."""
+    uid,_=auth(req);db=SessionLocal()
+    try:
+        ver_row=db.query(ClickerSetting).filter_by(key='assistant_map_version').first()
+        version=ver_row.value if ver_row else '0'
+        has_map=os.path.exists(MAP_IMAGE_PATH)
+        dismissed={d.marker_id for d in db.query(MapMarkerDismiss).filter_by(user_id=uid).all()}
+        rows=db.query(MapMarker).filter(~MapMarker.id.in_(dismissed) if dismissed else True).order_by(MapMarker.id.asc()).all()
+        return j({
+            'has_map':has_map,
+            'map_url':f'/assets/map/map.png?v={version}' if has_map else '',
+            'markers':[{'id':x.id,'label':x.label,'icon':x.icon,'x':x.x,'y':x.y} for x in rows]
+        })
+    finally:db.close()
+async def assistant_map_marker_dismiss(req):
+    """Убрать метку у СЕБЯ - остальные игроки её по-прежнему видят.
+    Идемпотентно - повторный dismiss той же метки просто ничего не делает."""
+    uid,_=auth(req);d=await req.json();db=SessionLocal()
+    try:
+        mid=int(d.get('id') or 0)
+        if mid and not db.query(MapMarkerDismiss).filter_by(user_id=uid,marker_id=mid).first():
+            db.add(MapMarkerDismiss(user_id=uid,marker_id=mid));db.commit()
+        return j({'ok':True})
+    finally:db.close()
+
 async def admin_events(req):
     uid,_=admin_guard(req);db=SessionLocal()
     try:
@@ -2606,13 +2722,22 @@ async def admin_notifications(req):
     uid,_=admin_guard(req);db=SessionLocal()
     try:
         if not has_perm(db,uid,'notify'): return j({'error':'Forbidden'},403)
-        rows=db.query(ClickerNotification).order_by(ClickerNotification.id.desc()).limit(100).all();return j({'notifications':[{'id':x.id,'recipient_id':x.recipient_id,'title':x.title,'text':x.text,'status':x.status,'delivered':x.delivered,'created_at':x.created_at.isoformat()} for x in rows]})
+        # БАГ, который это чинит: раньше отдавались АБСОЛЮТНО ВСЕ строки
+        # ClickerNotification - включая личные (кому-то поставили лайк,
+        # пришло сообщение, начислен E-Cash по заявке и т.п., у них
+        # recipient_id заполнен конкретным пользователем). Админы видели
+        # чужую личную переписку/уведомления о деньгах, хотя этот экран
+        # предназначен только для управления СОБСТВЕННЫМИ рассылками
+        # (recipient_id у них пустой - см. admin_notification_send ниже).
+        rows=db.query(ClickerNotification).filter(ClickerNotification.recipient_id.is_(None)).order_by(ClickerNotification.id.desc()).limit(100).all();return j({'notifications':[{'id':x.id,'recipient_id':x.recipient_id,'title':x.title,'text':x.text,'status':x.status,'delivered':x.delivered,'created_at':x.created_at.isoformat()} for x in rows]})
     finally:db.close()
 async def admin_notification_delete(req):
     uid,_=admin_guard(req);d=await req.json();db=SessionLocal()
     try:
         if not has_perm(db,uid,'notify'):return j({'error':'Forbidden'},403)
-        x=db.query(ClickerNotification).filter_by(id=int(d.get('id'))).first()
+        # Та же граница, что и в admin_notifications() выше - удалять отсюда
+        # можно только свои рассылки, не чужие личные уведомления по ID.
+        x=db.query(ClickerNotification).filter_by(id=int(d.get('id')),recipient_id=None).first()
         if x:db.delete(x);db.commit()
         return j({'ok':True})
     finally:db.close()
@@ -2667,7 +2792,7 @@ def make_app():
     app.router.add_options('/{path:.*}', lambda r: web.Response(status=204))
     routes=[
       ('GET','/api/health',lambda r:j({'ok':True,'service':'scm-clicker','build':'assistant-integrated','bot_username':os.getenv('BOT_USERNAME',''),'miniapp_url':os.getenv('MINIAPP_URL',os.getenv('BOTHOST_PUBLIC_URL',''))})),('GET','/api/avatar/{user_id}',avatar),('GET','/api/auth/session',auth_session),('GET','/api/assistant/pair/create',assistant_pair_create),('POST','/api/assistant/pair/claim',assistant_pair_claim),('GET','/api/assistant/pair/exchange',assistant_pair_exchange),('GET','/api/assistant/topic/messages',assistant_topic_messages),('POST','/api/assistant/topic/send',assistant_topic_send),('POST','/api/assistant/topic/send_voice',assistant_topic_send_voice),('POST','/api/assistant/radio/start',assistant_radio_start),('POST','/api/assistant/radio/stop',assistant_radio_stop),('GET','/api/assistant/radio/status',assistant_radio_status),('POST','/api/assistant/radio/heartbeat',assistant_radio_heartbeat),('POST','/api/assistant/radio/leave',assistant_radio_leave),('GET','/api/assistant/radio/presence',assistant_radio_presence),('POST','/api/assistant/heartbeat',assistant_heartbeat),('GET','/api/assistant/online_count',assistant_online_count),('GET','/api/assistant/update_check',assistant_update_check),('GET','/api/assistant/update_download',assistant_update_download),('GET','/api/assistant/gather',assistant_gather_get),('POST','/api/assistant/gather/import',assistant_gather_import),('POST','/api/assistant/gather/add',assistant_gather_add),('POST','/api/assistant/gather/check',assistant_gather_check),('POST','/api/assistant/gather/remove',assistant_gather_remove),('POST','/api/assistant/gather/clear',assistant_gather_clear),('GET','/api/me',me),('POST','/api/click',click),('GET','/api/upgrades',upgrades),('POST','/api/upgrade',upgrade),('GET','/api/gifts',gifts),('POST','/api/gifts/buy',gift_buy),('GET','/api/gifts/history',gift_history),('POST','/api/gifts/favorite',gift_favorite),('GET','/api/friends',friends),('POST','/api/friends/add',add_friend),('GET','/api/friends/pending',friend_pending),('POST','/api/friends/respond',friend_respond),('POST','/api/friends/remove',friend_remove),('POST','/api/rate',rate_player),('POST','/api/subscribe',toggle_subscribe),('GET','/api/private/users',private_users),('GET','/api/players/profile',player_profile),('GET','/api/private/messages',private_get),('POST','/api/private/messages',private_post),('POST','/api/private/upload',private_upload),('POST','/api/upload/voice',voice_upload),('POST','/api/private/clear',private_clear),('POST','/api/transfer',transfer),('GET','/api/leaderboard',leaderboard),('GET','/api/events',events),('POST','/api/events/join',event_join),('POST','/api/events/register',event_register),('POST','/api/daily-bonus',daily_bonus),('GET','/api/achievements',achievements),('POST','/api/achievements/activate',achievement_activate),('GET','/api/activity',activity_feed),('GET','/api/notifications',notifications),('POST','/api/notifications/clear',notifications_clear),('GET','/api/chat',chat_get),('POST','/api/chat',chat_post),('POST','/api/chat/delete',chat_delete),('GET','/api/tasks',tasks),('POST','/api/tasks/claim',task_claim),('GET','/api/vip',vip),('POST','/api/vip/buy',vip_buy),('GET','/api/ecash/packages',ecash_packages),('POST','/api/ecash/buy',ecash_buy),('GET','/api/ecash/rate',ecash_rate),('POST','/api/ecash/request',ecash_manual_request),('GET','/api/tours',tours),('POST','/api/tours/join',tour_join),
-      ('GET','/api/admin/dashboard',admin_dashboard),('GET','/api/admin/users',admin_users),('POST','/api/admin/users/adjust',admin_user_adjust),('POST','/api/admin/users/set-admin',admin_user_set_admin),('POST','/api/admin/users/set-banned',admin_user_set_banned),('GET','/api/admin/catalog',admin_catalog),('GET','/api/admin/upgrades',admin_upgrades),('POST','/api/admin/gifts/save',admin_gift_save),('POST','/api/admin/gifts/toggle',admin_gift_toggle),('POST','/api/admin/ecash/save',admin_ecash_package_save),('POST','/api/admin/ecash/toggle',admin_ecash_package_toggle),('POST','/api/admin/upgrades/save',admin_upgrade_save),('POST','/api/admin/upgrades/toggle',admin_upgrade_toggle),('GET','/api/admin/upgrade-levels',admin_upgrade_levels),('POST','/api/admin/upgrade-levels/save',admin_upgrade_level_save),('POST','/api/admin/upgrade-levels/delete',admin_upgrade_level_delete),('GET','/api/admin/achievements',admin_achievements),('POST','/api/admin/achievements/save',admin_achievement_save),('POST','/api/admin/achievements/delete',admin_achievement_delete),('GET','/api/admin/settings',admin_settings),('POST','/api/admin/settings',admin_settings_save),('GET','/api/admin/assistant-settings',admin_assistant_settings),('POST','/api/admin/assistant-settings',admin_assistant_settings_save),('GET','/api/assistant/config',assistant_config),('GET','/api/admin/events',admin_events),('POST','/api/admin/events/save',admin_event_save),('POST','/api/admin/events/toggle',admin_event_toggle),('POST','/api/admin/events/delete',admin_event_delete),('GET','/api/admin/events/participants',admin_event_participants),('GET','/api/admin/event-registrations',admin_event_registrations),('GET','/api/admin/ecash-requests',admin_ecash_requests),('POST','/api/admin/ecash-requests/approve',admin_ecash_request_approve),('POST','/api/admin/ecash-requests/clarify',admin_ecash_request_clarify),('POST','/api/admin/ecash-requests/cancel',admin_ecash_request_cancel),('GET','/api/admin/tours',admin_tours),('POST','/api/admin/tours/save',admin_tour_save),('POST','/api/admin/tours/toggle',admin_tour_toggle),('GET','/api/admin/tasks',admin_tasks),('POST','/api/admin/tasks/save',admin_task_save),('POST','/api/admin/tasks/toggle',admin_task_toggle),('GET','/api/admin/vip',admin_vip),('POST','/api/admin/vip/save',admin_vip_save),('POST','/api/admin/vip/toggle',admin_vip_toggle),('GET','/api/admin/finance',admin_finance),('GET','/api/admin/payments',admin_payments),('GET','/api/admin/security',admin_security),('GET','/api/admin/notifications',admin_notifications),('POST','/api/admin/notifications',admin_create_notification),('POST','/api/admin/notifications/delete',admin_notification_delete),('POST','/api/admin/notifications/clear-old',admin_notification_clear_old),('POST','/api/admin/upload',admin_upload),('GET','/api/admin/gift-library',admin_gift_library)]
+      ('GET','/api/admin/dashboard',admin_dashboard),('GET','/api/admin/users',admin_users),('POST','/api/admin/users/adjust',admin_user_adjust),('POST','/api/admin/users/set-admin',admin_user_set_admin),('POST','/api/admin/users/set-banned',admin_user_set_banned),('GET','/api/admin/catalog',admin_catalog),('GET','/api/admin/upgrades',admin_upgrades),('POST','/api/admin/gifts/save',admin_gift_save),('POST','/api/admin/gifts/toggle',admin_gift_toggle),('POST','/api/admin/ecash/save',admin_ecash_package_save),('POST','/api/admin/ecash/toggle',admin_ecash_package_toggle),('POST','/api/admin/upgrades/save',admin_upgrade_save),('POST','/api/admin/upgrades/toggle',admin_upgrade_toggle),('GET','/api/admin/upgrade-levels',admin_upgrade_levels),('POST','/api/admin/upgrade-levels/save',admin_upgrade_level_save),('POST','/api/admin/upgrade-levels/delete',admin_upgrade_level_delete),('GET','/api/admin/achievements',admin_achievements),('POST','/api/admin/achievements/save',admin_achievement_save),('POST','/api/admin/achievements/delete',admin_achievement_delete),('GET','/api/admin/settings',admin_settings),('POST','/api/admin/settings',admin_settings_save),('GET','/api/admin/assistant-settings',admin_assistant_settings),('POST','/api/admin/assistant-settings',admin_assistant_settings_save),('GET','/api/assistant/config',assistant_config),('POST','/api/admin/map/upload',admin_map_upload),('GET','/api/admin/map/markers',admin_map_markers),('POST','/api/admin/map/markers/add',admin_map_marker_add),('POST','/api/admin/map/markers/delete',admin_map_marker_delete),('GET','/api/assistant/map',assistant_map_info),('POST','/api/assistant/map/dismiss',assistant_map_marker_dismiss),('GET','/api/admin/events',admin_events),('POST','/api/admin/events/save',admin_event_save),('POST','/api/admin/events/toggle',admin_event_toggle),('POST','/api/admin/events/delete',admin_event_delete),('GET','/api/admin/events/participants',admin_event_participants),('GET','/api/admin/event-registrations',admin_event_registrations),('GET','/api/admin/ecash-requests',admin_ecash_requests),('POST','/api/admin/ecash-requests/approve',admin_ecash_request_approve),('POST','/api/admin/ecash-requests/clarify',admin_ecash_request_clarify),('POST','/api/admin/ecash-requests/cancel',admin_ecash_request_cancel),('GET','/api/admin/tours',admin_tours),('POST','/api/admin/tours/save',admin_tour_save),('POST','/api/admin/tours/toggle',admin_tour_toggle),('GET','/api/admin/tasks',admin_tasks),('POST','/api/admin/tasks/save',admin_task_save),('POST','/api/admin/tasks/toggle',admin_task_toggle),('GET','/api/admin/vip',admin_vip),('POST','/api/admin/vip/save',admin_vip_save),('POST','/api/admin/vip/toggle',admin_vip_toggle),('GET','/api/admin/finance',admin_finance),('GET','/api/admin/payments',admin_payments),('GET','/api/admin/security',admin_security),('GET','/api/admin/notifications',admin_notifications),('POST','/api/admin/notifications',admin_create_notification),('POST','/api/admin/notifications/delete',admin_notification_delete),('POST','/api/admin/notifications/clear-old',admin_notification_clear_old),('POST','/api/admin/upload',admin_upload),('GET','/api/admin/gift-library',admin_gift_library)]
     for method,path,fn in routes:getattr(app.router,f'add_{method.lower()}')(path,fn)
     root=os.path.dirname(__file__)
     for sub in ('','events','gifts/E','gifts/E-Cash','private','voice'):
