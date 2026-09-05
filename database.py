@@ -269,12 +269,12 @@ class Database:
         from config import config
 
         if role == ParticipantRole.DONAT:
-            count = len(self.get_participants_by_role(ParticipantRole.DONAT))
+            count = len(self.get_participants_by_role(ParticipantRole.DONAT)) + self.db.query(Participant).filter(Participant.role == ParticipantRole.PENDING, Participant.pending_role == ParticipantRole.DONAT, Participant.user_id != user_id).count()
             max_donat = int(self.get_setting('max_donat', str(config.MAX_DONAT)))
             if count >= max_donat:
                 return False, "Места для донатеров заняты"
         elif role == ParticipantRole.RUBY:
-            count = len(self.get_participants_by_role(ParticipantRole.RUBY))
+            count = len(self.get_participants_by_role(ParticipantRole.RUBY)) + self.db.query(Participant).filter(Participant.role == ParticipantRole.PENDING, Participant.pending_role == ParticipantRole.RUBY, Participant.user_id != user_id).count()
             max_ruby = int(self.get_setting('max_ruby', str(config.MAX_RUBY)))
             if count >= max_ruby:
                 return False, "Места для спонсоров заняты"
@@ -336,6 +336,8 @@ class Database:
             if not is_topup:
                 if role == ParticipantRole.DONAT:
                     count = len(self.get_participants_by_role(ParticipantRole.DONAT))
+                    # Собственное предварительное место уже зарезервировано этим участником.
+                    # Поэтому проверяем только активных сверх лимита.
                     max_donat = int(self.get_setting('max_donat', str(config.MAX_DONAT)))
                     if count >= max_donat:
                         return None, "Места для донатеров уже заняты - подтвердить нельзя"

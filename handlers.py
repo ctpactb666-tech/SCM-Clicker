@@ -721,8 +721,8 @@ async def update_party_slots_message(bot):
     with Database() as db:
         participants = db.get_all_participants()
 
-    donat_count = len([p for p in participants if p.role == ParticipantRole.DONAT])
-    ruby_count = len([p for p in participants if p.role == ParticipantRole.RUBY])
+    donat_count = len([p for p in participants if p.role == ParticipantRole.DONAT or p.pending_role == ParticipantRole.DONAT])
+    ruby_count = len([p for p in participants if p.role == ParticipantRole.RUBY or p.pending_role == ParticipantRole.RUBY])
     guest_count = len([p for p in participants if p.role == ParticipantRole.GUEST])
 
     max_donat = get_max_donat()
@@ -868,8 +868,9 @@ async def maybe_trigger_auto_randomizer(bot):
         if already:
             return
 
-        donat_count = len(db.get_participants_by_role(ParticipantRole.DONAT))
-        ruby_count = len(db.get_participants_by_role(ParticipantRole.RUBY))
+        participants = db.get_all_participants()
+        donat_count = len([p for p in participants if p.role == ParticipantRole.DONAT or p.pending_role == ParticipantRole.DONAT])
+        ruby_count = len([p for p in participants if p.role == ParticipantRole.RUBY or p.pending_role == ParticipantRole.RUBY])
         max_d = get_max_donat()
         max_r = get_max_ruby()
         if donat_count < max_d or ruby_count < max_r:
@@ -3867,6 +3868,7 @@ def build_profile_view(real_user_id: int):
             f"📌 *Имя:* {sanitize_text(participant.name)}\n"
             f"🎮 *Никнейм:* {sanitize_text(participant.game_nickname) if participant.game_nickname else 'Не указан'}\n"
             f"🏷 *Тег:* {sanitize_text(participant.game_tag) if participant.game_tag else 'Не указан'}\n"
+            f"🔑 *ID Алисы:* `{ensure_alice_code(db, user_id)}`\n"
             "━━━━━━━━━━━━━━━━━━━━━━\n"
             f"📊 *Статус:* {role_status}\n"
         )
