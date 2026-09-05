@@ -17,6 +17,7 @@ from ecash_payments import ecash_payments_router
 from ecash_manual_payments import ecash_manual_router
 from assistant_pairing import assistant_pair_router
 from assistant_group_bridge import AssistantChatMirrorMiddleware
+from alice_api import alice_webhook
 
 
 from config import config, build_miniapp_url
@@ -115,6 +116,7 @@ async def main():
     # возвращал HTTP 502.
     web_app = make_app()
     install_assistant_api(web_app)
+    web_app.router.add_post('/api/alice/webhook', alice_webhook)
     web_runner = web.AppRunner(web_app)
     await web_runner.setup()
     web_site = web.TCPSite(web_runner, config.WEB_HOST, config.WEB_PORT)
