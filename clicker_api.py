@@ -2343,12 +2343,21 @@ async def admin_assistant_settings(req):
     значения). Теперь это один админский параметр - хранится в той же
     ClickerSetting, что и остальные настройки, но с отдельным экраном и
     отдельным публичным эндпоинтом (assistant_config), которым сам ассистент
-    подтягивает значение себе автоматически."""
+    подтягивает значение себе автоматически.
+    new_api_url - на случай переезда всего бэкенда (бот+кликер+ассистент) на
+    другой сервер: адрес самого сервера у ассистента зашит в приложении по
+    умолчанию (он нужен ДО первого обращения к серверу, его нельзя узнать У
+    сервера, к которому ещё не подключились). Но пока СТАРЫЙ сервер ещё жив,
+    он может один раз сказать уже установленным приложениям "новый адрес -
+    вот этот", и они сами переключатся на новый при следующем запуске - без
+    этого поля пришлось бы просить каждого руками поменять адрес в Настройках
+    приложения."""
     uid,_=admin_guard(req);db=SessionLocal()
     try:
         if not has_perm(db,uid,'settings'):return j({'error':'Forbidden'},403)
         row=db.query(ClickerSetting).filter_by(key='assistant_group_id').first()
-        return j({'group_id':row.value if row else ''})
+        row2=db.query(ClickerSetting).filter_by(key='assistant_new_api_url').first()
+        return j({'group_id':row.value if row else '','new_api_url':row2.value if row2 else ''})
     finally:db.close()
 async def admin_assistant_settings_save(req):
     uid,_=admin_guard(req);d=await req.json();db=SessionLocal()
@@ -2358,16 +2367,22 @@ async def admin_assistant_settings_save(req):
         row=db.query(ClickerSetting).filter_by(key='assistant_group_id').first()
         if not row:db.add(ClickerSetting(key='assistant_group_id',value=gid))
         else:row.value=gid
+        new_url=str(d.get('new_api_url','')).strip().rstrip('/')
+        row2=db.query(ClickerSetting).filter_by(key='assistant_new_api_url').first()
+        if not row2:db.add(ClickerSetting(key='assistant_new_api_url',value=new_url))
+        else:row2.value=new_url
         db.commit();return j({'ok':True})
     finally:db.close()
 async def assistant_config(req):
     """Публичный (любому авторизованному пользователю) эндпоинт - Android-
     ассистент дёргает его сам при запуске/после привязки и подставляет
-    ID группы себе в настройки, без ручного ввода."""
+    ID группы себе в настройки, без ручного ввода. new_api_url - см.
+    комментарий в admin_assistant_settings выше."""
     uid,_=auth(req);db=SessionLocal()
     try:
         row=db.query(ClickerSetting).filter_by(key='assistant_group_id').first()
-        return j({'group_id':row.value if row else ''})
+        row2=db.query(ClickerSetting).filter_by(key='assistant_new_api_url').first()
+        return j({'group_id':row.value if row else '','new_api_url':row2.value if row2 else ''})
     finally:db.close()
 async def admin_events(req):
     uid,_=admin_guard(req);db=SessionLocal()
