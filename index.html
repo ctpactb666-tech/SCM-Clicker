@@ -167,7 +167,7 @@
 </head>
 <body>
 <header class="top"><div class="brand">♛ SCM <span>Clicker</span></div><span class="tag online-badge" id="onlineBadge" title="Игроков онлайн">🔥 <span id="online">0</span></span><div class="spacer"></div><button class="admin-fab topbtn" id="adminFab" onclick="toggleAdminMenu()" aria-label="Открыть меню администратора" aria-expanded="false">☰</button><button class="topbtn" id="playersTopBtn" onclick="openUser('players')" aria-label="Игроки">👥 <span>Игроки</span></button><button class="topbtn chat-topbtn" id="chatTopBtn" onclick="openUser('chat')" aria-label="Открыть чат">💬 <span>Чат</span><i id="chatBadge" class="notify-badge" hidden>0</i></button><button class="topbtn notify-topbtn" onclick="loadNotificationsForUser()" aria-label="Уведомления">🔔 <span id="bell">0</span><i id="bellBadge" class="notify-badge" hidden>0</i></button><button class="topbtn" id="modeBtn" onclick="toggleMode()">🎮 <span class="top-mode-label">User</span></button></header>
-<div class="admin-mobile-nav" id="adminMobileNav" aria-label="Админ меню"><div class="admin-mobile-head"><b>Админ меню</b><button onclick="toggleAdminMenu()" aria-label="Закрыть меню">✕</button></div><div class="admin-mobile-grid"><button data-view="admin-dashboard">🏠<span>Главная</span></button><button data-view="admin-users">👥<span>Пользователи</span></button><button data-view="admin-gifts">🎁<span>Gift Engine</span></button><button data-view="admin-upgrades">🚀<span>Улучшения</span></button><button data-view="admin-ach">🏆<span>Достижения</span></button><button data-view="admin-events">🎉<span>События</span></button><button data-view="admin-notify">🔔<span>Уведомления</span></button><button data-view="admin-finance">💰<span>Финансы</span></button><button data-view="admin-payments">💳<span>Прописка оплаты</span></button><button data-view="admin-security">🛡<span>Security Core</span></button><button data-view="admin-settings">⚙<span>Settings</span></button></div></div>
+<div class="admin-mobile-nav" id="adminMobileNav" aria-label="Админ меню"><div class="admin-mobile-head"><b>Админ меню</b><button onclick="toggleAdminMenu()" aria-label="Закрыть меню">✕</button></div><div class="admin-mobile-grid"><button data-view="admin-dashboard">🏠<span>Главная</span></button><button data-view="admin-users">👥<span>Пользователи</span></button><button data-view="admin-gifts">🎁<span>Gift Engine</span></button><button data-view="admin-upgrades">🚀<span>Улучшения</span></button><button data-view="admin-ach">🏆<span>Достижения</span></button><button data-view="admin-events">🎉<span>События</span></button><button data-view="admin-notify">🔔<span>Уведомления</span></button><button data-view="admin-finance">💰<span>Финансы</span></button><button data-view="admin-payments">💳<span>Прописка оплаты</span></button><button data-view="admin-security">🛡<span>Security Core</span></button><button data-view="admin-settings">⚙<span>Settings</span></button><button data-view="admin-assistant">🤖<span>Настройки ассистента</span></button></div></div>
 <div class="layout">
 <aside class="sidebar"><div class="side-title">SCM CLICKER · ADMIN</div><nav class="nav" id="adminNav"><button data-view="admin-dashboard">🏠 Главная</button><button data-view="admin-users">👥 Пользователи</button><button data-view="admin-gifts">🎁 Gift Engine</button><button data-view="admin-upgrades">🚀 Улучшения</button><button data-view="admin-ach">🏆 Достижения</button><button data-view="admin-events">🎉 События / Giveaway</button><button data-view="admin-notify">🔔 Уведомления</button><button data-view="admin-finance">💰 Финансы</button><button data-view="admin-payments">💳 Прописка оплаты</button><button data-view="admin-security">🛡 Security Core</button><button data-view="admin-settings">⚙ Система / Settings</button><button data-view="admin-assistant">🤖 Настройки ассистента</button></nav><div class="section"><button class="btn primary" style="width:100%" onclick="openUser('clicker')">🎮 Перейти в кликер</button></div></aside>
 <main class="main">
@@ -848,6 +848,15 @@ function applyAdminPermGating(){
   document.querySelectorAll('#adminNav button[data-view]').forEach(b=>{
     const need=navPermMap[b.dataset.view];
     // admin-dashboard (без записи в navPermMap) остаётся видна всем с доступом в админку
+    if(need&&!perms.has(need))b.style.display='none';
+  });
+  // БАГ, который это чинит: та же проверка прав раньше применялась ТОЛЬКО
+  // к боковому меню (#adminNav) - в мобильной сетке (#adminMobileNav)
+  // модератор без нужного права всё равно видел кнопку раздела, к
+  // которому у него нет доступа (сервер бы просто отказал при нажатии,
+  // но сама кнопка не должна была быть видна вообще).
+  document.querySelectorAll('#adminMobileNav .admin-mobile-grid button[data-view]').forEach(b=>{
+    const need=navPermMap[b.dataset.view];
     if(need&&!perms.has(need))b.style.display='none';
   });
   const tourBtn=$('createTourBtn');

@@ -559,7 +559,7 @@ def payload(db,uid,user=None):
     my_gifts=[{'key':g.gift_key,'name':(catalog[g.gift_key].name if g.gift_key in catalog else g.gift_key),'icon':(catalog[g.gift_key].icon if g.gift_key in catalog else '🎁'),'type':'ordinary' if (g.currency or 'E-Cash')=='E' else 'premium'} for g in gift_rows]
     return {
       'user_id':uid,'name':a.display_name,'tag':a.game_tag,'username':a.username,
-      'e':a.e_balance,'e_cash':a.e_cash,'xp':a.xp,'level':a.level,'energy':a.energy,'max_energy':a.max_energy,
+      'e':a.e_balance,'e_cash':a.e_cash,'xp':a.xp,'level':a.level,'xp_next':a.level*5000,'energy':a.energy,'max_energy':a.max_energy,
       'click_power':a.click_power,'auto_per_sec':a.auto_per_sec,'multiplier':a.multiplier,'auto_enabled':auto_enabled,
       'total_taps':int(total_taps),'friends_count':int(friends_count),'rank':int(rank),
       'achievements_unlocked':int(ach_unlocked),'achievements_total':len(ach_defs),'my_gifts':my_gifts,
@@ -1054,7 +1054,24 @@ async def leaderboard(req):
         out=[]
         for i,(a,xp,e) in enumerate(vals,1):
             p=profile(db,a.user_id);out.append({'position':i,'user_id':a.user_id,'name':a.display_name or (p.name if p else 'Игрок'),'username':a.username or (p.username if p else ''),'tag':a.game_tag,'level':a.level,'xp':xp,'e':e})
-        return j({'rows':out})
+        # БАГ, который это чинит: раньше ответ вообще не содержал поле 'me' -
+        # ассистент ждёт его, чтобы показать твою собственную строку с
+        # позицией, если тебя нет в первой сотне (там же, где "···" разделитель
+        # в интерфейсе) - без этого поля эта строка никогда не появлялась.
+        # Считаем позицию по тому же полному (ещё не обрезанному до 100)
+        # списку vals, что и сам рейтинг.
+        me_row=None
+        for i,(a,xp,e) in enumerate(vals,1):
+            if a.user_id==uid:
+                p=profile(db,uid);me_row={'position':i,'user_id':a.user_id,'name':a.display_name or (p.name if p else 'Игрок'),'username':a.username or (p.username if p else ''),'tag':a.game_tag,'level':a.level,'xp':xp,'e':e,'is_me':True}
+                break
+        if me_row is None:
+            # Если пользователь вообще не встретился в списке (например, нет
+            # активности за "Неделя"/"Месяц") - всё равно отдаём его текущий
+            # общий баланс без точной позиции в ЭТОМ периоде, чтобы карточка
+            # профиля не оставалась пустой.
+            a=account(db,uid);me_row={'position':0,'user_id':uid,'name':a.display_name or 'Игрок','username':a.username,'tag':a.game_tag,'level':a.level,'xp':0,'e':a.e_balance,'is_me':True}
+        return j({'rows':out,'me':me_row})
     finally:db.close()
 async def events(req):
     uid,_=auth(req);db=SessionLocal()
