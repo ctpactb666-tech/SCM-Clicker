@@ -59,7 +59,7 @@ class UpdateLoggingMiddleware(BaseMiddleware):
     "Update id=N is handled. Duration X ms" - без того, кто это прислал и что
     именно. Если хендлер не менял базу (например, /start для уже
     зарегистрированного - только отвечает текстом), в логе не оставалось вообще
-    никакого следа, кем и что именно было отправлено - потом невозможно было
+    никакого следа, кем и что было отправлено - потом невозможно было
     восстановить, действительно ли конкретный человек в конкретную секунду
     нажимал ту или иную кнопку."""
     async def __call__(self, handler, event: Update, data):
@@ -139,7 +139,7 @@ async def main():
     # обработку апдейта (реальный случай в логах: "Duration 60824 ms").
     # 15 секунд - разумный компромисс: хватает на медленную, но живую сеть
     # (отправка фото нескольким админам и т.п.), но при реальном обрыве связи
-    # отваливается быстро, а не через минуту.
+    # запрос отваливается быстро, а не через минуту.
     bot = Bot(token=config.BOT_TOKEN, session=AiohttpSession(timeout=15))
 
     # Делаем bot доступным для /api/assistant/topic/* хендлеров в
@@ -206,7 +206,7 @@ async def main():
             )
             logger.info("🪙 SCM Clicker подключен как menu-button Telegram")
         except Exception as e:
-            logger.warning(f"⚠️ Не удалось установить menu-button Telegram: {e}")
+            logger.warning(f"⚠️ Не удалось установить menu-button SCM Clicker: {e}")
 
     # Сторожевой цикл напоминания "за 30 минут до игры" - тоже переживает рестарт
     asyncio.create_task(game_reminder_watchdog(bot))
