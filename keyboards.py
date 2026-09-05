@@ -87,6 +87,7 @@ class Keyboards:
         keyboard += [
             [KeyboardButton(text="🎁 Розыгрыш")],
             [KeyboardButton(text="🎛 Управление SCM вечеринок")],
+            [KeyboardButton(text="🟡 Предварительные заявки")],
             [KeyboardButton(text="👥 Управление Учас/Гос")],
             [KeyboardButton(text="📊 Статистика SCM")],
             [KeyboardButton(text="📋 Финальный список")],
@@ -538,6 +539,19 @@ class Keyboards:
         )
 
     # ===== ПРОВЕРКА ЧЕКА АДМИНОМ (inline - привязано к конкретной заявке) =====
+    @staticmethod
+    def alice_application_keyboard() -> ReplyKeyboardMarkup:
+        return ReplyKeyboardMarkup(
+            keyboard=[
+                [KeyboardButton(text="💳 Оплатить участие")],
+                [KeyboardButton(text="🧾 Отправить чек")],
+                [KeyboardButton(text="📋 Моя заявка")],
+                [KeyboardButton(text="🔙 Главное меню")],
+            ],
+            resize_keyboard=True,
+            input_field_placeholder="Ваша заявка SCM Party..."
+        )
+
     @staticmethod
     def receipt_review_keyboard(user_id: int) -> InlineKeyboardMarkup:
         return InlineKeyboardMarkup(

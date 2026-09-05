@@ -378,10 +378,10 @@ class Database:
             if not participant or participant.receipt_status != 'pending':
                 return None
 
-            participant.pending_role = None
-            participant.pending_tickets = 0
-            participant.pending_ruby_amount = 0
-            participant.pending_total_price = 0
+            # При отклонении чека предварительная бронь НЕ снимается:
+            # пользователь остаётся в pending_role и может исправить оплату
+            # и отправить новый чек. Бронь снимается только при явной отмене
+            # заявки/сбросе участника.
             participant.receipt_file_id = None
             participant.receipt_status = 'rejected'
             self.db.commit()
