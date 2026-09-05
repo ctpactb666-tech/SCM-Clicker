@@ -7,7 +7,7 @@ from aiohttp import web
 from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton
 from database import Database
 from models import ParticipantRole
-from alice_identity import ensure_alice_code, find_by_alice_code, find_identity_candidates
+from alice_identity import ensure_alice_code, find_by_alice_code
 log = logging.getLogger("scm.alice")
 
 def _text(data: Dict[str, Any]) -> str: return str(data.get("request", {}).get("command") or "").strip()
@@ -50,7 +50,14 @@ async def _notify_admin(request: web.Request, participant, role: str, amount: in
         from handlers import get_all_admin_ids
         label="донатер" if role=="donat" else "спонсор"
         amount_text=f"🎫 Билетов: {amount}" if role=="donat" else f"💎 Рубинов: {amount}"
-        text=(f"🔔 <b>Новая заявка через Алису</b>\n\n👤 {participant.name}\n🎮 {participant.game_nickname or '—'}\n🏷 {participant.game_tag or '—'}\n🆔 Telegram: <code>{participant.user_id}</code>\n🔑 ID Алисы: <code>{alice_code}</code>\n🎟 Роль: <b>{label}</b>\n{amount_text}\n\n📌 Место предварительно забронировано\n⏳ Ожидается завершение записи, оплата и чек.\n\nОткройте SCM Party Bot и попросите клиента выбрать роль, оплатить участие и отправить чек.")
+        text=(f"🔔 <b>Новая заявка через Алису</b>\n\n"
+              f"👤 {participant.name}\n"
+              f"🔑 ID Алисы: <code>{alice_code}</code>\n"
+              f"🎟 Роль: <b>{label}</b>\n"
+              f"{amount_text}\n\n"
+              f"📌 Место предварительно забронировано\n"
+              f"⏳ Ожидается переход в SCM Party Bot, оплата и чек.\n\n"
+              f"После оплаты клиент должен отправить фото чека в боте. Администратору придёт чек на проверку, и только после подтверждения роль будет назначена окончательно.")
         markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="🤖 Открыть SCM Party Bot",url="https://t.me/SCM_Clicker_bot")]])
         for aid in get_all_admin_ids():
             try: await bot.send_message(int(aid),text,parse_mode="HTML",reply_markup=markup)
@@ -61,46 +68,41 @@ async def alice_webhook(request: web.Request) -> web.Response:
     try:
         data=await request.json(); command=_text(data); normalized=_normalize(command); state=_state(data); new_session=bool(data.get("session",{}).get("new",False))
         if new_session or not command:return _reply("Привет! Я помогу с записью на SCM Party. Спросите: есть ли сегодня запись на пати?",{})
-        if normalized in {"помощь","что ты умеешь","что умеешь"}:return _reply("Я могу проверить запись на SCM Party и принять заявку. Также я могу найти вас по персональному ID Алисы, имени или игровому тегу.",state)
+        if normalized in {"помощь","что ты умеешь","что умеешь"}:return _reply("Я могу проверить запись на SCM Party и принять заявку. Для заявки нужен ваш персональный пятизначный ID Алисы из профиля SCM Party Bot.",state)
         if any(x in normalized for x in ("есть сегодня","есть запись","есть места","кто записан","пати сегодня","на пати")) and not state.get("role"):return _reply(_status(),state)
         role=state.get("role") or _role_from_text(command)
         if not role:return _reply("Есть три варианта: донатер, спонсор или гость. Кем хотите быть?",state)
         if not state.get("role"):
             state["role"]=role
-            if role=="guest":return _reply("Хорошо. Назовите ваш персональный ID Алисы, игровой тег или имя.",state)
+            if role=="guest":return _reply("Хорошо. Назовите ваш персональный пятизначный ID Алисы из профиля SCM Party Bot.",state)
             if role=="donat":return _reply("Хорошо. Сколько билетов хотите взять?",state)
             return _reply("Хорошо. Сколько рубинов хотите внести?",state)
         if role in {"donat","ruby"} and "amount" not in state:
             amount=_extract_number(command)
             if amount is None:return _reply("Назовите количество.",state)
-            state["amount"]=amount;return _reply("Назовите ваш ID Алисы. Если его не знаете, скажите ваше имя или игровой тег.",state)
+            from handlers import get_party_info
+            party_info=get_party_info()
+            minimum=party_info["min_tickets"] if role=="donat" else party_info["min_ruby"]
+            maximum=100 if role=="donat" else 10000
+            if amount < minimum or amount > maximum:
+                unit="билетов" if role=="donat" else "рубинов"
+                return _reply(f"Количество должно быть от {minimum} до {maximum} {unit}. Назовите нужное количество.",state)
+            state["amount"]=amount;return _reply("Назовите ваш персональный пятизначный ID Алисы из профиля SCM Party Bot.",state)
         if "identity" not in state:
+            digits = re.sub(r"\D", "", command)
+            if len(digits) != 5:
+                return _reply("Назовите ваш персональный пятизначный ID Алисы из профиля SCM Party Bot.",state)
             with Database() as db:
-                code=_extract_number(command)
-                participant=find_by_alice_code(db,command) if code is not None and len(re.sub(r"\D","",command))<=5 else None
+                participant=find_by_alice_code(db,digits)
                 if not participant:
-                    tag=_extract_tag(command)
-                    if tag: participant=db.get_participant_by_tag(tag)
-                if not participant:
-                    candidates=find_identity_candidates(db,command,5)
-                    if len(candidates)==1: participant=candidates[0]
-                    elif candidates:
-                        state["candidate_ids"]=[p.user_id for p in candidates]
-                        names=[]
-                        for i,p in enumerate(candidates,1): names.append(f"{i}: {p.name}, {p.game_tag or 'тег не указан'}")
-                        return _reply("Я нашла несколько вариантов. Назовите номер нужного: " + "; ".join(names),state)
-                if not participant:
-                    return _reply("Я вас не нашла. Назовите ваш игровой тег или выберите из предложенных вариантов. Также можно назвать ID Алисы из профиля SCM Party Bot.",state)
-                state["identity"]=participant.user_id; state["identity_name"]=participant.name; state["identity_tag"]=participant.game_tag or ""
-            label={"donat":"донатер","ruby":"спонсор","guest":"гость"}[role]; amount=state.get("amount"); amount_text=f", {amount} {'билетов' if role=='donat' else 'рубинов'}" if amount else ""
-            return _reply(f"Нашла вас: {state['identity_name']}. Игровой тег {state['identity_tag'] or 'не указан'}. Вы выбрали роль {label}{amount_text}. Сказать да для подтверждения?",state)
-        if "candidate_ids" in state and normalized.isdigit():
-            idx=int(normalized)-1
-            if 0<=idx<len(state["candidate_ids"]):
-                state["identity"]=state["candidate_ids"][idx]; state.pop("candidate_ids",None)
-                with Database() as db:
-                    p=db.get_participant(state["identity"]); state["identity_name"]=p.name if p else ""; state["identity_tag"]=p.game_tag if p else ""
-                return _reply(f"Выбрано: {state['identity_name']}. Сказать да для подтверждения?",state)
+                    return _reply("Такого ID Алисы я не нашла. Проверьте пятизначный код в профиле SCM Party Bot и назовите его ещё раз.",state)
+                state["identity"]=participant.user_id
+                state["identity_name"]=participant.name
+            label={"donat":"донатер","ruby":"спонсор","guest":"гость"}[role]
+            amount=state.get("amount")
+            amount_text=f", {amount} {'билетов' if role=='donat' else 'рубинов'}" if amount else ""
+            return _reply(f"ID Алисы подтверждён. Я нашла профиль: {state['identity_name']}. Вы выбрали роль {label}{amount_text}. Сказать да для подтверждения?",state)
+
         if normalized in {"да","подтверждаю","подтвердить","верно","давай","согласен","согласна"}:
             amount=int(state.get("amount",0)); user_id=int(state["identity"])
             with Database() as db:
@@ -113,8 +115,11 @@ async def alice_webhook(request: web.Request) -> web.Response:
                     if not ok and "гост" in reason.lower():return _reply(f"Не удалось подать заявку: {reason}.",{},True)
                     db.update_participant(user_id,{"is_guest":True});return _reply("Заявка кандидата в гости принята. Если администратор выберет вас, вы получите место на пати.",{},True)
                 if not ok:return _reply(reason+". Выберите другую роль или попробуйте позже.",{},True)
-                if role=="donat":db.update_participant(user_id,{"pending_role":ParticipantRole.DONAT,"pending_tickets":amount,"pending_ruby_amount":0,"pending_total_price":0})
-                else:db.update_participant(user_id,{"pending_role":ParticipantRole.RUBY,"pending_tickets":0,"pending_ruby_amount":amount,"pending_total_price":0})
+                if role=="donat":
+                    from handlers import get_price_per_ticket
+                    db.update_participant(user_id,{"pending_role":ParticipantRole.DONAT,"pending_tickets":amount,"pending_ruby_amount":0,"pending_total_price":amount*get_price_per_ticket()})
+                else:
+                    db.update_participant(user_id,{"pending_role":ParticipantRole.RUBY,"pending_tickets":0,"pending_ruby_amount":amount,"pending_total_price":0})
                 code=ensure_alice_code(db,user_id)
                 await _notify_admin(request,participant,role,amount,code)
                 try:
@@ -124,7 +129,8 @@ async def alice_webhook(request: web.Request) -> web.Response:
                 except Exception:
                     log.exception("Не удалось обновить сообщение о свободных местах после заявки Алисы")
                 label="донатера" if role=="donat" else "спонсора"
-                return _reply(f"Заявка {label} создана. Место предварительно забронировано. Я передала информацию администратору. Для завершения регистрации откройте SCM Party Bot, выберите роль, оплатите участие и отправьте чек.",{},True)
+                bot_link=f"https://t.me/SCM_Clicker_bot?start=alice_{code}"
+                return _reply(f"Заявка {label} создана. Место предварительно забронировано. Откройте SCM Party Bot по ссылке: {bot_link}. Бот сразу покажет реквизиты для оплаты. После оплаты отправьте фото чека в боте. До подтверждения чека место остаётся за вами.",{},True)
         return _reply("Скажите да, чтобы подтвердить запись.",state)
     except Exception:
         log.exception("Ошибка Alice webhook");return _reply("Не удалось обработать запрос. Попробуйте ещё раз позже.",{},True)

@@ -1608,6 +1608,29 @@ async def cmd_start(message: Message, state: FSMContext, command: CommandObject 
                     db.close()
             await message.answer('❌ Код подключения недействителен или устарел.')
             return
+        # Заявка из Алисы: ссылка содержит персональный ID Алисы.
+        # Если клиент открыл её своим Telegram-аккаунтом, проверяем, что код
+        # действительно принадлежит этому Telegram-профилю, и сразу продолжаем
+        # оплату без повторного выбора роли.
+        if deep_link_arg and deep_link_arg.startswith('alice_'):
+            alice_code = deep_link_arg[len('alice_'):].strip()
+            if not alice_code.isdigit() or len(alice_code) != 5:
+                await message.answer('❌ Некорректный ID Алисы.')
+                return
+            try:
+                from alice_identity import find_by_alice_code
+                with Database() as db:
+                    alice_participant = find_by_alice_code(db, alice_code)
+                if not alice_participant or int(alice_participant.user_id) != int(user_id):
+                    await message.answer('❌ Этот ID Алисы не принадлежит вашему Telegram-профилю.')
+                    return
+            except Exception:
+                logger.exception('Ошибка проверки ID Алисы из deep-link')
+                await message.answer('❌ Не удалось проверить ID Алисы. Попробуйте открыть бота обычным способом.')
+                return
+            await process_join(message, state)
+            return
+
         auto_join = deep_link_arg == "join"
 
         if deep_link_arg and deep_link_arg.startswith("usercol"):
@@ -2902,11 +2925,65 @@ async def process_join(message: Message, state: FSMContext, real_user_id: int = 
             # сбросило в ожидание при закрытии сбора, при закрытом сборе не пускаем.
             collection_open = db.get_setting('collection_open', '0') == '1'
             has_pending_receipt = bool(participant and participant.receipt_status == 'pending')
-            if not collection_open and not has_pending_receipt:
+            has_alice_pending_claim = bool(
+                participant and participant.role == ParticipantRole.PENDING
+                and participant.pending_role in (ParticipantRole.DONAT, ParticipantRole.RUBY)
+                and participant.receipt_status != 'pending'
+            )
+            if not collection_open and not has_pending_receipt and not has_alice_pending_claim:
                 await message.answer(
                     "⏸ *Сбор участников ещё не открыт*\n\n"
                     "Следите за анонсами - как только регистрация откроется, "
                     "вы сможете нажать «🎟 УЧАСТВОВАТЬ» снова.",
+                    parse_mode="Markdown"
+                )
+                return
+
+            # Заявка, созданная через Алису, уже содержит выбранную роль и
+            # количество. В Telegram не заставляем человека выбирать роль заново:
+            # сразу показываем реквизиты, принимаем фото чека и запускаем штатную
+            # проверку администратора. Место при этом уже удерживается через
+            # pending_role и освобождается только при отклонении/сбросе заявки.
+            if has_alice_pending_claim:
+                role_type = 'donat' if participant.pending_role == ParticipantRole.DONAT else 'ruby'
+                tickets = participant.pending_tickets or 0
+                ruby_amount = participant.pending_ruby_amount or 0
+                total_price = participant.pending_total_price or 0
+                temp_data.setdefault(user_id, {})['role'] = role_type
+                temp_data[user_id]['tickets'] = tickets
+                temp_data[user_id]['ruby_amount'] = ruby_amount
+                temp_data[user_id]['total_price'] = total_price
+
+                pay_info = get_active_payment_info()
+                payment_info = f"\n💳 *Способ:* {pay_info['method_name']}\n📝 *Реквизиты:* {pay_info['details']}"
+                if role_type == 'donat':
+                    await message.answer(
+                        f"🔑 *Заявка найдена по ID Алисы*\n\n"
+                        f"👤 {sanitize_text(participant.name)}\n"
+                        f"🎟 *Донатер: {tickets} билетов*\n"
+                        f"💵 *К оплате: {total_price}₽*\n"
+                        f"{payment_info}\n\n"
+                        "🧾 *После оплаты пришлите сюда фото чека.*\n"
+                        "Администратор проверит чек. До подтверждения место остаётся за вами.",
+                        reply_markup=Keyboards.back_only_keyboard(), parse_mode="Markdown"
+                    )
+                else:
+                    await message.answer(
+                        f"🔑 *Заявка найдена по ID Алисы*\n\n"
+                        f"👤 {sanitize_text(participant.name)}\n"
+                        f"💎 *Спонсор: {ruby_amount} 💎*\n"
+                        f"{payment_info}\n\n"
+                        "🧾 *После оплаты пришлите сюда фото чека.*\n"
+                        "Администратор проверит чек. До подтверждения место остаётся за вами.",
+                        reply_markup=Keyboards.back_only_keyboard(), parse_mode="Markdown"
+                    )
+                await state.set_state(RegistrationStates.waiting_receipt)
+                return
+
+            if has_pending_receipt:
+                await message.answer(
+                    "🧾 *Ваш чек уже находится на проверке у администратора.*\n\n"
+                    "Пока проверка не завершена, повторно оплачивать и отправлять чек не нужно.",
                     parse_mode="Markdown"
                 )
                 return
