@@ -43,6 +43,7 @@ from models import Participant, ParticipantRole, AssistantPairing, SessionLocal
 # Кликере, никакого отдельного счётчика не заводим. Импорт безопасен: у
 # clicker_api.py нет обратной зависимости от handlers.py.
 from clicker_api import ClickerAccount
+from alice_identity import ensure_alice_code
 
 from utils import (
     validate_input, sanitize_text, validate_participant_data,
@@ -14229,59 +14230,73 @@ async def admin_create_user_confirm(callback: CallbackQuery, state: FSMContext):
     await callback.answer("✅ Создан")
 
 
+def _build_admin_preclaims_view():
+    """Собирает экран предварительных заявок и inline-клавиатуру.
+    Используется и из reply-кнопки, и из callback-навигации, чтобы кнопка
+    «К заявкам» всегда возвращала именно в этот список, а не в главное меню."""
+    with Database() as db:
+        claims = [p for p in db.get_all_participants()
+                  if p.role == ParticipantRole.PENDING and p.pending_role in (ParticipantRole.DONAT, ParticipantRole.RUBY)]
+        items = [(p, ensure_alice_code(db, p.user_id)) for p in claims]
+
+    if not items:
+        text = "🟡 *ПРЕДВАРИТЕЛЬНЫЕ ЗАЯВКИ*\n━━━━━━━━━━━━━━━━━━━━━━\n\nАктивных предварительных заявок нет."
+        markup = InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text="🔙 Назад к управлению", callback_data="admin_manage_users")]
+        ])
+        return text, markup
+
+    rows = []
+    text = "🟡 *ПРЕДВАРИТЕЛЬНЫЕ ЗАЯВКИ*\n━━━━━━━━━━━━━━━━━━━━━━\n\n"
+    for p, code in items:
+        role = "🎟 Донатер" if p.pending_role == ParticipantRole.DONAT else "💎 Спонсор"
+        amount = f"{p.pending_tickets} бил." if p.pending_role == ParticipantRole.DONAT else f"{p.pending_ruby_amount} 💎"
+        status = {"none": "⏳ оплата", "pending": "🧾 чек на проверке", "rejected": "❌ чек отклонён"}.get(p.receipt_status or "none", p.receipt_status)
+        text += f"👤 {sanitize_text(p.name)} — 🔑 `{code}`\n{role} · {amount} · {status}\n🪑 место забронировано\n\n"
+        rows.append([InlineKeyboardButton(text=f"📋 {p.name} · {code}", callback_data=f"admin_preclaim_{p.user_id}")])
+    rows.append([InlineKeyboardButton(text="🔙 Назад к управлению", callback_data="admin_manage_users")])
+    return text, InlineKeyboardMarkup(inline_keyboard=rows)
+
+
 @router.message(F.text == "🟡 Предварительные заявки")
 async def admin_preliminary_applications_btn(message: Message):
     if not is_admin(message.from_user.id):
         await message.answer("⛔ Доступ запрещен")
         return
-    await render_admin_preliminary_applications(message)
+    text, markup = _build_admin_preclaims_view()
+    await message.answer(text, reply_markup=markup, parse_mode="Markdown")
 
 
 async def render_admin_preliminary_applications(message: Message):
-    with Database() as db:
-        claims = [p for p in db.get_all_participants()
-                  if p.role == ParticipantRole.PENDING and p.pending_role in (ParticipantRole.DONAT, ParticipantRole.RUBY)]
-        from alice_identity import ensure_alice_code
-        items = []
-        for p in claims:
-            items.append((p, ensure_alice_code(db, p.user_id)))
-    if not items:
-        await message.answer("🟡 *ПРЕДВАРИТЕЛЬНЫЕ ЗАЯВКИ*\n\nАктивных предварительных заявок нет.", parse_mode="Markdown", reply_markup=Keyboards.admin_manage_users_reply())
-        return
-    rows=[]
-    text="🟡 *ПРЕДВАРИТЕЛЬНЫЕ ЗАЯВКИ*\n━━━━━━━━━━━━━━━━━━━━━━\n\n"
-    for p, code in items:
-        role = "🎟 Донатер" if p.pending_role == ParticipantRole.DONAT else "💎 Спонсор"
-        amount = f"{p.pending_tickets} бил." if p.pending_role == ParticipantRole.DONAT else f"{p.pending_ruby_amount} 💎"
-        status = {"none":"⏳ оплата", "pending":"🧾 чек на проверке", "rejected":"❌ чек отклонён"}.get(p.receipt_status or 'none', p.receipt_status)
-        text += f"👤 {sanitize_text(p.name)} — 🔑 `{code}`\n{role} · {amount} · {status}\n🪑 место забронировано\n\n"
-        rows.append([InlineKeyboardButton(text=f"📋 {p.name} · {code}", callback_data=f"admin_preclaim_{p.user_id}")])
-    rows.append([InlineKeyboardButton(text="🔙 Назад", callback_data="admin_manage_users")])
-    await message.answer(text, reply_markup=InlineKeyboardMarkup(inline_keyboard=rows), parse_mode="Markdown")
+    """Совместимый публичный helper для открытия списка из других мест."""
+    text, markup = _build_admin_preclaims_view()
+    await message.answer(text, reply_markup=markup, parse_mode="Markdown")
 
 
-@router.callback_query(F.data.startswith("admin_preclaim_"))
+@router.callback_query(F.data.regexp(r"^admin_preclaim_\d+$"))
 async def admin_preclaim_detail(callback: CallbackQuery):
     if not is_admin(callback.from_user.id):
         await callback.answer("⛔ Доступ запрещен", show_alert=True); return
-    user_id=int(callback.data[len("admin_preclaim_"):])
+    user_id = int(callback.data[len("admin_preclaim_"):])
     with Database() as db:
-        p=db.get_participant(user_id)
+        p = db.get_participant(user_id)
         if not p or p.role != ParticipantRole.PENDING or p.pending_role not in (ParticipantRole.DONAT, ParticipantRole.RUBY):
             await callback.answer("Заявка уже завершена или не найдена", show_alert=True); return
-        from alice_identity import ensure_alice_code
-        code=ensure_alice_code(db,user_id)
-        receipt_status=p.receipt_status or 'none'; file_id=p.receipt_file_id; receipt_messages=p.receipt_admin_messages
-    role="🎟 Донатер" if p.pending_role == ParticipantRole.DONAT else "💎 Спонсор"
-    amount=(f"🎫 {p.pending_tickets} билетов\n💰 {p.pending_total_price}₽" if p.pending_role == ParticipantRole.DONAT else f"💎 {p.pending_ruby_amount} рубинов")
-    status={"none":"⏳ Ожидается оплата и чек", "pending":"🧾 Чек на проверке", "rejected":"❌ Последний чек отклонён — ожидается новый"}.get(receipt_status, receipt_status)
-    text=("📋 *ПРЕДВАРИТЕЛЬНАЯ ЗАЯВКА*\n━━━━━━━━━━━━━━━━━━━━━━\n\n"
-          f"👤 {sanitize_text(p.name)}\n🔑 ID Алисы: `{code}`\n{role}\n{amount}\n\n"
-          f"🪑 Место: *предварительно забронировано*\n📌 Статус: *{status}*")
-    rows=[]
-    if file_id and receipt_status in ('pending','rejected'):
+        code = ensure_alice_code(db, user_id)
+        receipt_status = p.receipt_status or "none"
+        file_id = p.receipt_file_id
+
+    role = "🎟 Донатер" if p.pending_role == ParticipantRole.DONAT else "💎 Спонсор"
+    amount = (f"🎫 {p.pending_tickets} билетов\n💰 {p.pending_total_price}₽" if p.pending_role == ParticipantRole.DONAT
+              else f"💎 {p.pending_ruby_amount} рубинов")
+    status = {"none": "⏳ Ожидается оплата и чек", "pending": "🧾 Чек на проверке", "rejected": "❌ Последний чек отклонён — ожидается новый"}.get(receipt_status, receipt_status)
+    text = ("📋 *ПРЕДВАРИТЕЛЬНАЯ ЗАЯВКА*\n━━━━━━━━━━━━━━━━━━━━━━\n\n"
+            f"👤 {sanitize_text(p.name)}\n🔑 ID Алисы: `{code}`\n{role}\n{amount}\n\n"
+            f"🪑 Место: *предварительно забронировано*\n📌 Статус: *{status}*")
+    rows = []
+    if file_id and receipt_status in ("pending", "rejected"):
         rows.append([InlineKeyboardButton(text="🧾 Посмотреть чек", callback_data=f"admin_preclaim_receipt_{user_id}")])
-    if receipt_status == 'pending':
+    if receipt_status == "pending":
         rows.append([InlineKeyboardButton(text="✅ Подтвердить оплату", callback_data=f"receipt_approve_{user_id}")])
         rows.append([InlineKeyboardButton(text="❌ Отклонить чек", callback_data=f"receipt_reject_{user_id}")])
         rows.append([InlineKeyboardButton(text="❓ Вопрос пользователю", callback_data=f"receipt_question_{user_id}")])
@@ -14297,7 +14312,8 @@ async def admin_preclaim_detail(callback: CallbackQuery):
 async def admin_preclaims_back(callback: CallbackQuery):
     if not is_admin(callback.from_user.id):
         await callback.answer("⛔ Доступ запрещен", show_alert=True); return
-    await safe_edit_text(callback.message, "🟡 *ПРЕДВАРИТЕЛЬНЫЕ ЗАЯВКИ*\n\nОткройте раздел через кнопку «🟡 Предварительные заявки».", parse_mode="Markdown")
+    text, markup = _build_admin_preclaims_view()
+    await send_callback_with_background(callback, text, reply_markup=markup, parse_mode="Markdown")
     await callback.answer()
 
 
@@ -14325,10 +14341,12 @@ async def admin_preclaim_remind(callback: CallbackQuery):
         await callback.answer("⛔ Доступ запрещен", show_alert=True); return
     user_id=int(callback.data[len("admin_preclaim_remind_"):])
     try:
-        await callback.bot.send_message(resolve_chat_id(user_id), "🔔 *Напоминание по заявке SCM Party*\n\nВаше место предварительно забронировано. Завершите оплату и отправьте фото чека в SCM Party Bot.", reply_markup=Keyboards.alice_application_keyboard(), parse_mode="Markdown")
+        chat_id = resolve_chat_id(user_id)
+        await callback.bot.send_message(chat_id, "🔔 *Напоминание по заявке SCM Party*\n\nВаше место предварительно забронировано. Завершите оплату и отправьте фото чека в SCM Party Bot.", reply_markup=Keyboards.alice_application_keyboard(), parse_mode="Markdown")
         await callback.answer("🔔 Напоминание отправлено")
-    except Exception:
-        await callback.answer("❌ Не удалось отправить напоминание", show_alert=True)
+    except Exception as e:
+        logger.warning("Не удалось отправить напоминание пользователю %s: %s", user_id, e)
+        await callback.answer("❌ Не удалось отправить напоминание. Пользователь должен сначала открыть SCM Party Bot.", show_alert=True)
 
 
 @router.callback_query(F.data.startswith("admin_preclaim_release_"))
@@ -14345,7 +14363,8 @@ async def admin_preclaim_release(callback: CallbackQuery):
     await callback.answer("🔓 Бронь снята")
     try:
         await callback.bot.send_message(resolve_chat_id(user_id), "🔓 *Предварительная бронь снята администратором.*\n\nЕсли хотите участвовать, подайте новую заявку при открытой регистрации.", reply_markup=await main_keyboard_for(user_id), parse_mode="Markdown")
-    except Exception: pass
+    except Exception as e:
+        logger.warning("Не удалось уведомить пользователя %s о снятии брони: %s", user_id, e)
     await update_party_slots_message(callback.bot)
     await safe_edit_text(callback.message, f"✅ *Бронь снята*\n\n👤 {sanitize_text(name)}", reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="🔙 К заявкам", callback_data="admin_preclaims_back")]]), parse_mode="Markdown")
 
