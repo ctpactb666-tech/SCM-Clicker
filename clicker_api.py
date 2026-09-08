@@ -2491,7 +2491,10 @@ async def admin_assistant_settings(req):
         if not has_perm(db,uid,'settings'):return j({'error':'Forbidden'},403)
         row=db.query(ClickerSetting).filter_by(key='assistant_group_id').first()
         row2=db.query(ClickerSetting).filter_by(key='assistant_new_api_url').first()
-        return j({'group_id':row.value if row else '','new_api_url':row2.value if row2 else ''})
+        vpn=db.query(ClickerSetting).filter_by(key='assistant_vpn_link').first()
+        vpn_game=db.query(ClickerSetting).filter_by(key='assistant_vpn_game_package').first()
+        vpn_enabled=db.query(ClickerSetting).filter_by(key='assistant_vpn_enabled').first()
+        return j({'group_id':row.value if row else '','new_api_url':row2.value if row2 else '', 'vpn_link':vpn.value if vpn else '', 'vpn_game_package':vpn_game.value if vpn_game else '', 'vpn_enabled':(vpn_enabled.value=='1') if vpn_enabled else False})
     finally:db.close()
 async def admin_assistant_settings_save(req):
     uid,_=admin_guard(req);d=await req.json();db=SessionLocal()
@@ -2502,9 +2505,18 @@ async def admin_assistant_settings_save(req):
         if not row:db.add(ClickerSetting(key='assistant_group_id',value=gid))
         else:row.value=gid
         new_url=str(d.get('new_api_url','')).strip().rstrip('/')
+        vpn_link=str(d.get('vpn_link','')).strip()
+        vpn_game_package=str(d.get('vpn_game_package','')).strip()
+        vpn_enabled=bool(d.get('vpn_enabled', False))
+        if vpn_link and not (vpn_link.startswith('vless://') or vpn_link.startswith('http://') or vpn_link.startswith('https://')):
+            return j({'error':'VPN: укажите VLESS-ссылку или HTTP/HTTPS ссылку на конфигурацию'},400)
         row2=db.query(ClickerSetting).filter_by(key='assistant_new_api_url').first()
         if not row2:db.add(ClickerSetting(key='assistant_new_api_url',value=new_url))
         else:row2.value=new_url
+        for key,value in [('assistant_vpn_link',vpn_link),('assistant_vpn_game_package',vpn_game_package),('assistant_vpn_enabled','1' if vpn_enabled else '0')]:
+            r=db.query(ClickerSetting).filter_by(key=key).first()
+            if not r: db.add(ClickerSetting(key=key,value=value))
+            else: r.value=value
         db.commit();return j({'ok':True})
     finally:db.close()
 async def assistant_config(req):
@@ -2516,7 +2528,10 @@ async def assistant_config(req):
     try:
         row=db.query(ClickerSetting).filter_by(key='assistant_group_id').first()
         row2=db.query(ClickerSetting).filter_by(key='assistant_new_api_url').first()
-        return j({'group_id':row.value if row else '','new_api_url':row2.value if row2 else ''})
+        vpn=db.query(ClickerSetting).filter_by(key='assistant_vpn_link').first()
+        vpn_game=db.query(ClickerSetting).filter_by(key='assistant_vpn_game_package').first()
+        vpn_enabled=db.query(ClickerSetting).filter_by(key='assistant_vpn_enabled').first()
+        return j({'group_id':row.value if row else '','new_api_url':row2.value if row2 else '', 'vpn_link':vpn.value if vpn else '', 'vpn_game_package':vpn_game.value if vpn_game else '', 'vpn_enabled':(vpn_enabled.value=='1') if vpn_enabled else False})
     finally:db.close()
 
 async def admin_events(req):
