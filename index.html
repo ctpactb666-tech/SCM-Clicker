@@ -433,11 +433,24 @@ function openRecipientPicker(){
     <div class="field"><input id="recipientPickerSearch" placeholder="Поиск по имени, ID или тегу..." oninput="filterRecipientPicker()"></div>
     <div id="recipientPickerList"></div>
   `);
-  (async()=>{try{const d=await api('/api/private/users');window._recipientPickerCache=d.users||[];renderRecipientPicker(window._recipientPickerCache)}catch(e){toast(e.message)}})();
+  loadRecipientPicker();
 }
-function renderRecipientPicker(list){$('recipientPickerList').innerHTML=(list||[]).map(u=>`<div class="row"><div class="miniava" style="width:34px;height:34px;font-size:14px">${avaHtml(u.user_id,(u.name||'?').slice(0,1).toUpperCase())}</div><div class="grow"><b>${esc(u.name||'Игрок')}</b><div class="muted small">${u.username?'@'+esc(u.username):'без username - недоступен для перевода'}</div></div>${u.username?`<button class="btn" onclick="pickRecipient('${esc(u.username)}')">Выбрать</button>`:''}</div>`).join('')||'<div class="empty">Никого не найдено.</div>'}
+async function loadRecipientPicker(){
+  try{
+    const d=await api('/api/players');
+    window._recipientPickerCache=(d.users||[]).filter(u=>Number(u.user_id)!==Number(state?.user_id));
+    renderRecipientPicker(window._recipientPickerCache);
+  }catch(e){toast(e.message)}
+}
+function renderRecipientPicker(list){
+  $('recipientPickerList').innerHTML=(list||[]).map(u=>`<div class="row" style="cursor:pointer" onclick="pickRecipient(${Number(u.user_id)})"><div class="miniava" style="width:34px;height:34px;font-size:14px">${avaHtml(u.user_id,(u.name||'?').slice(0,1).toUpperCase())}</div><div class="grow"><b>${esc(u.name||'Игрок')}</b><div class="muted small">${u.username?'@'+esc(u.username):'без username'}${u.tag?' · 🏷 '+esc(u.tag):''} · ID ${Number(u.user_id)}</div></div><button class="btn" onclick="event.stopPropagation();pickRecipient(${Number(u.user_id)})">Выбрать</button></div>`).join('')||'<div class="empty">Никого не найдено.</div>'
+}
 function filterRecipientPicker(){const q=($('recipientPickerSearch').value||'').trim().toLowerCase();const list=(window._recipientPickerCache||[]).filter(u=>!q||String(u.user_id).includes(q)||(u.name||'').toLowerCase().includes(q)||(u.username||'').toLowerCase().includes(q)||(u.tag||'').toLowerCase().includes(q));renderRecipientPicker(list)}
-function pickRecipient(username){$('recipient').value='@'+username;closeModal();toast('Получатель выбран')}
+function pickRecipient(userId){
+  const u=(window._recipientPickerCache||[]).find(x=>Number(x.user_id)===Number(userId));
+  $('recipient').value=u?.username?'@'+u.username:String(userId);
+  closeModal();toast('Получатель выбран');
+}
 async function activateAchievement(k){try{const d=await api('/api/achievements/activate',{method:'POST',body:JSON.stringify({key:k})});apply(d.state);loadProfile();toast('Достижение активировано')}catch(e){toast(e.message)}}
 function setSend(v){$('sendAmount').value=v==='max'?Math.max(1,state.e):v;document.querySelectorAll('#sendAmount').forEach(input=>{const field=input.closest('.field');field?.querySelectorAll('.tabs button').forEach(b=>b.classList.remove('active'));const buttons=field?.querySelectorAll('.tabs button')||[];const target=v==='max'?'max':String(v);buttons.forEach(b=>{if(b.dataset.send===target)b.classList.add('active')})});updateSend()};function updateSend(){const n=Math.max(0,Number($('sendAmount').value||0));const pct=state?.transfer_commission_percent??30;const commission=Math.floor(n*pct/100);const received=n-commission;$('sendCommissionPercent').textContent=pct;$('sendCommission').textContent=fmt(commission)+' E';$('sendReceived').textContent=fmt(received)+' E';$('sendTotal').textContent=fmt(n)+' E';$('sendButtonAmount').textContent=fmt(n);$('sendBalance').textContent=fmt(state?.e)+' E'}
 async function sendE(){try{const recipient=$('recipient').value.trim();const amount=Number($('sendAmount').value);const d=await api('/api/transfer',{method:'POST',body:JSON.stringify({recipient,amount})});apply(d.state);toast('E-баллы отправлены');$('recipient').value='';updateSend()}catch(e){toast(e.message)}}
@@ -477,8 +490,41 @@ async function submitEcashTopup(){
 }
 function renderGifts(filter){if(!giftData)return;const fav=new Set(giftData.favorites||[]);let gs=giftData.gifts||[];if(filter==='favorites')gs=gs.filter(g=>fav.has(g.key));else if(filter==='E'||filter==='E-Cash')gs=gs.filter(g=>(g.currency||'E-Cash')===filter);$('giftGrid').innerHTML=gs.map(g=>{const cur=g.currency||'E-Cash';const cls=cur==='E'?'eballs':'ecash';const icon=cur==='E'?'<span class="e-icon">E</span>':'💎';const safeIcon=esc(g.icon).replace(/'/g,"\\'");const preview=g.preview_url?`<img src="${esc(g.preview_url.startsWith('/')?API_BASE+g.preview_url:g.preview_url)}" style="width:100%;height:100%;object-fit:cover;border-radius:10px" alt="" onerror="this.outerHTML='${safeIcon}'">`:esc(g.icon);return `<div class="card giftcard ${cls}"><div class="gifticon">${preview}</div><h3>${esc(g.name)}</h3><div class="gift-price">${icon} ${fmt(g.price)} ${esc(cur)}</div><div class="gift-currency">${cur==='E'?'Обычный подарок':'PREMIUM'}</div><div class="row"><button class="btn" onclick="favoriteGift('${esc(g.key)}')">${fav.has(g.key)?'★':'☆'}</button><span class="grow"></span><button class="btn gold" onclick="openGiftSend('${esc(g.key)}')">Подарить</button></div></div>`}).join('')||'<div class="empty">В этом разделе пока нет подарков.</div>'}
 async function favoriteGift(k){try{giftData=Object.assign(giftData,await api('/api/gifts/favorite',{method:'POST',body:JSON.stringify({key:k})}));renderGifts(document.querySelector('#giftTabs .active')?.dataset.filter||'all')}catch(e){toast(e.message)}}
-function openGiftSend(k){const g=giftData.gifts.find(x=>x.key===k);const cur=g.currency||'E-Cash';const icon=cur==='E'?'<span class="e-icon">E</span>':'💎';openModal('Подарить '+g.name,`<div class="field"><label>Получатель Telegram user ID</label><input id="giftRecipient" type="number" placeholder="ID пользователя"></div><p class="muted">Стоимость: ${icon} ${fmt(g.price)} ${esc(cur)}</p><button class="btn gold" style="width:100%" onclick="buyGift('${esc(k)}')">Подарить</button>`)}
-async function buyGift(k){try{const r=Number($('giftRecipient').value);const d=await api('/api/gifts/buy',{method:'POST',body:JSON.stringify({key:k,recipient_id:r})});closeModal();if(d.state)apply(d.state);else{state.e_cash=d.balance;state.e=d.e_balance??state.e;apply(state)}loadGifts();toast('Подарок отправлен')}catch(e){toast(e.message)}}
+function openGiftSend(k){
+  const g=giftData.gifts.find(x=>x.key===k);
+  if(!g)return;
+  const cur=g.currency||'E-Cash';
+  const icon=cur==='E'?'<span class="e-icon">E</span>':'💎';
+  openModal('Подарить '+g.name,`
+    <p class="muted" style="margin-top:0">Выберите игрока, которому отправить подарок.</p>
+    <div class="field"><input id="giftRecipientSearch" placeholder="Поиск по имени, ID или тегу..." oninput="filterGiftRecipientPicker()"></div>
+    <div id="giftRecipientList"></div>
+    <p class="muted small" style="margin-bottom:0">Стоимость: ${icon} ${fmt(g.price)} ${esc(cur)}</p>
+  `);
+  loadGiftRecipientPicker(k);
+}
+async function loadGiftRecipientPicker(k){
+  try{
+    const d=await api('/api/players');
+    window._giftRecipientPickerCache=(d.users||[]).filter(u=>Number(u.user_id)!==Number(state?.user_id));
+    window._giftPickerKey=k;
+    renderGiftRecipientPicker(k,window._giftRecipientPickerCache);
+  }catch(e){toast(e.message)}
+}
+function renderGiftRecipientPicker(k,list){
+  $('giftRecipientList').innerHTML=(list||[]).map(u=>`<div class="row" style="cursor:pointer" onclick="buyGift('${esc(k)}',${Number(u.user_id)})"><div class="miniava" style="width:34px;height:34px;font-size:14px">${avaHtml(u.user_id,(u.name||'?').slice(0,1).toUpperCase())}</div><div class="grow"><b>${esc(u.name||'Игрок')}</b><div class="muted small">${u.username?'@'+esc(u.username):'без username'}${u.tag?' · 🏷 '+esc(u.tag):''} · ID ${Number(u.user_id)}</div></div><button class="btn gold" onclick="event.stopPropagation();buyGift('${esc(k)}',${Number(u.user_id)})">Подарить</button></div>`).join('')||'<div class="empty">Никого не найдено.</div>'
+}
+function filterGiftRecipientPicker(){const q=($('giftRecipientSearch').value||'').trim().toLowerCase();const list=(window._giftRecipientPickerCache||[]).filter(u=>!q||String(u.user_id).includes(q)||(u.name||'').toLowerCase().includes(q)||(u.username||'').toLowerCase().includes(q)||(u.tag||'').toLowerCase().includes(q));const key=window._giftPickerKey;renderGiftRecipientPicker(key,list)}
+async function buyGift(k, recipientId){
+  try{
+    const r=Number(recipientId);
+    if(!r)throw new Error('Выберите получателя');
+    const d=await api('/api/gifts/buy',{method:'POST',body:JSON.stringify({key:k,recipient_id:r})});
+    closeModal();
+    if(d.state)apply(d.state);else{state.e_cash=d.balance;state.e=d.e_balance??state.e;apply(state)}
+    loadGifts();toast('Подарок отправлен');
+  }catch(e){toast(e.message)}
+}
 function openGiftMedia(mediaUrl,previewUrl,fallback,name){
   const overlay=$('giftMediaOverlay'),body=$('giftMediaBody');
   if(!overlay||!body)return;
