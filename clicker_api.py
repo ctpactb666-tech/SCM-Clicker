@@ -2,7 +2,7 @@ from __future__ import annotations
 import os, json, time, hmac, hashlib, urllib.parse, logging, uuid, mimetypes, re
 from datetime import datetime, timedelta
 from aiohttp import web
-from sqlalchemy import Column, Integer, String, Boolean, DateTime, Text, Float, func, inspect, text
+from sqlalchemy import Column, Integer, String, Boolean, DateTime, Text, Float, func, inspect, text, case
 from models import Base, engine, SessionLocal, Participant, PlusPoint, UserRatingStats, SalariedAdmin, Giveaway, GiveawayParticipant, Settings, AssistantPairing
 
 log = logging.getLogger('scm.clicker')
@@ -31,6 +31,7 @@ class ClickerAccount(Base):
     click_power=Column(Float, default=1)
     auto_per_sec=Column(Integer, default=0)
     multiplier=Column(Integer, default=1)
+    multiplier_expires_at=Column(DateTime, nullable=True)
     tap_fraction=Column(Float, default=0.0)  # дробный остаток тапов (например при tap_reward=0.1 E) - копится тут, в баланс уходит только целыми E, когда наберётся 1
     banned=Column(Boolean, default=False)
     display_name=Column(String(255), default='Игрок')
@@ -243,7 +244,7 @@ _ensure_clicker_chat_columns()
 def ensure_columns():
     insp=inspect(engine)
     wanted={
-      'clicker_accounts': {'display_name':'TEXT','username':'TEXT','game_tag':'TEXT','tap_fraction':'REAL','banned':'INTEGER'},
+      'clicker_accounts': {'display_name':'TEXT','username':'TEXT','game_tag':'TEXT','tap_fraction':'REAL','banned':'INTEGER','multiplier_expires_at':'DATETIME'},
       'clicker_gift_purchases': {'recipient_id':'INTEGER','status':'TEXT','currency':'TEXT'},
       'clicker_gift_favorites': {},
       'clicker_gift_catalog': {'currency':'TEXT','preview_url':'TEXT','media_url':'TEXT'},
@@ -267,7 +268,7 @@ GIFTS=[
  ('party_yacht','Яхта Luxury',1500,'🛥️','E-Cash'),('private_jet','Private Jet',2000,'✈️','E-Cash'),('wonder_globe','Чудо мира',2500,'🌍','E-Cash'),('neon_bike','Неоновый байк',1200,'🏍️','E-Cash'),('floating_heart','Плавающее сердце',700,'💖','E-Cash'),
  ('golden_rose','Золотая роза',900,'🌹','E-Cash'),('diamond_heart','Алмазное сердце',1000,'💠','E-Cash'),('vip_champagne','VIP шампанское',1000,'🍾','E-Cash'),('lamborghini_party','Ламбо Party',2500,'🏎️','E-Cash'),('phoenix','Феникс',2000,'🔥','E-Cash')
 ]
-UPGRADES=[('click','Сила клика',2300,1,'+1 E за тап'),('energy','Энергия',3200,100,'+100 макс. энергии'),('auto','Автодобыча',4750,5,'+5 E в секунду'),('multiplier','Множитель',6000,1,'+1 к множителю')]
+UPGRADES=[('click','Сила клика',2300,1,'+1 E за тап'),('energy','Энергия',3200,100,'+100 макс. энергии'),('auto','Автодобыча',4750,1,'+1 E в минуту'),('multiplier','Множитель',6000,1,'+1 к множителю на 1 час')]
 VIP=[(1,'VIP Silver',500,30,1,'Базовые VIP-привилегии'),(2,'VIP Gold',1500,30,2,'x2 награда кликера'),(3,'VIP Platinum',4000,30,3,'x3 награда и премиум-доступ')]
 TASKS=[('tap_100','100 кликов','Сделайте 100 кликов','taps',100,100,0,'daily'),('earn_1000','1000 E кликами','Заработайте 1000 E кликами','tap_gain',1000,250,0,'daily'),('gift_1','Первый подарок','Отправьте один подарок','gifts_sent',1,0,100,'once')]
 
@@ -278,6 +279,18 @@ def seed():
             row=db.query(ClickerGiftCatalog).filter_by(key=k).first()
             if not row:
                 db.add(ClickerGiftCatalog(key=k,name=n,price=p,icon=i,currency=currency,active=True))
+        # Миграция старой настройки автодобычи: прежний дефолт 2 E/день
+        # мешал новой механике 1 E/мин. Меняем только именно старый дефолт,
+        # не трогая значение, если администратор уже задавал своё.
+        legacy_auto_cap=db.query(ClickerSetting).filter_by(key='daily_e_cap_auto').first()
+        if legacy_auto_cap and str(legacy_auto_cap.value).strip()=='2':
+            legacy_auto_cap.value='0'
+        # Новая базовая прокачка: +1 E/мин на уровень. Меняем только
+        # старую встроенную запись (+5 E/сек), если она ещё не настраивалась.
+        auto_cat=db.query(ClickerUpgradeCatalog).filter_by(kind='auto').first()
+        if auto_cat and int(auto_cat.value or 0)==5 and 'в секунду' in str(auto_cat.description or ''):
+            auto_cat.value=1
+            auto_cat.description='+1 E в минуту'
             # ВАЖНО (баг, который это чинит): раньше строка ниже была
             # раскомментирована и на КАЖДОМ старте бота перезаписывала
             # name/price/icon/currency уже существующего подарка обратно на
@@ -289,12 +302,16 @@ def seed():
             # изменения через админку теперь переживают обновления.
             # else:row.name=n;row.price=p;row.icon=i;row.currency=currency;row.active=True
         for k,t,p,v,d in UPGRADES:
-            if not db.query(ClickerUpgradeCatalog).filter_by(kind=k).first(): db.add(ClickerUpgradeCatalog(kind=k,title=t,base_price=p,value=v,description=d))
+            existing_cat=db.query(ClickerUpgradeCatalog).filter_by(kind=k).first()
+            if not existing_cat:
+                db.add(ClickerUpgradeCatalog(kind=k,title=t,base_price=p,value=v,description=d))
+            elif k=='multiplier' and str(existing_cat.description or '').strip() in ('+1 к множителю','+1 к множителю на 1 час'):
+                existing_cat.description='+1 к множителю на 1 час'
         for l,t,p,days,m,d in VIP:
             if not db.query(ClickerVIPCatalog).filter_by(level=l).first(): db.add(ClickerVIPCatalog(level=l,title=t,price=p,days=days,multiplier=m,description=d))
         for k,t,d,kind,target,re,rc,period in TASKS:
             if not db.query(ClickerTask).filter_by(title=t).first(): db.add(ClickerTask(title=t,description=d,kind=kind,target=target,reward_e=re,reward_cash=rc,period=period))
-        defaults={'tap_reward':'1','max_energy':'1000','initial_e_cash':'0','daily_bonus_base':'1','daily_bonus_cap':'3','auto_enabled':'true','energy_regen_seconds':'60','daily_e_cap_tap':'4','daily_e_cap_auto':'2','transfer_commission_percent':'30','ecash_price_per_unit':'1','ecash_payment_details':'Реквизиты ещё не настроены - обратитесь к администратору.','ecash_min_amount':'50','ecash_manual_presets':'100,300,500','ecash_pay_link':'','ecash_pay_link_comment':'','ecash_pay_phone':'','ecash_pay_bank':'','ecash_pay_phone_comment':'','chat_cleanup_hours':'168','github_repo':'ctpactb666-tech/SCM-Game-Assistant','github_token':''}
+        defaults={'tap_reward':'1','max_energy':'1000','initial_e_cash':'0','daily_bonus_base':'1','daily_bonus_cap':'3','auto_enabled':'true','energy_regen_seconds':'60','daily_e_cap_tap':'4','daily_e_cap_auto':'0','transfer_commission_percent':'30','ecash_price_per_unit':'1','ecash_payment_details':'Реквизиты ещё не настроены - обратитесь к администратору.','ecash_min_amount':'50','ecash_manual_presets':'100,300,500','ecash_pay_link':'','ecash_pay_link_comment':'','ecash_pay_phone':'','ecash_pay_bank':'','ecash_pay_phone_comment':'','chat_cleanup_hours':'168','github_repo':'ctpactb666-tech/SCM-Game-Assistant','github_token':''}
         # То же самое правило для всех настроек ниже: create-if-missing,
         # НИКОГДА не перезаписываем то, что уже стоит в базе (даже если
         # значение по умолчанию в коде поменялось в новом обновлении) - раз
@@ -502,25 +519,50 @@ def regen(db,a):
         a.last_energy_at=last+timedelta(seconds=ticks*interval)
     # иначе (sec<interval) - НЕ трогаем last_energy_at, чтобы не терять прогресс.
     last_income=a.last_income_at or now; inc_sec=max(0,int((now-last_income).total_seconds()))
-    if inc_sec>0 and a.auto_per_sec>0 and setting(db,'auto_enabled','true')!='false':
-        # Автодобыча - тоже под СВОИМ дневным потолком (daily_e_cap_auto),
-        # отдельным от лимита тапа - иначе, разогнав auto_per_sec высоким
-        # уровнем прокачки, можно было бы копить очки бесконечно, просто
-        # не заходя в приложение (доход тикает и без активности игрока).
-        today_start=datetime.utcnow().replace(hour=0,minute=0,second=0,microsecond=0)
-        earned_today_auto=db.query(func.coalesce(func.sum(PlusPoint.amount),0)).filter(
-            PlusPoint.receiver_id==a.user_id, PlusPoint.reason=='clicker_auto',
-            PlusPoint.amount>0, PlusPoint.created_at>=today_start
-        ).scalar() or 0
-        daily_cap_auto=daily_cap_setting(db,'daily_e_cap_auto',2)
-        gain_full=inc_sec*a.auto_per_sec*vip_mult(db,a.user_id)
-        gain=max(0,min(gain_full,daily_cap_auto-int(earned_today_auto)))
-        if gain>0: core_delta(db,a.user_id,gain,reason='clicker_auto')
-        a.xp+=gain_full
-    a.last_income_at=now;a.e_balance=core_balance(db,a.user_id)
+    # Автодобыча работает раз в минуту: уровень 1 = 1 E/мин, уровень 2 = 2 E/мин и т.д.
+    # Используем уровень прокачки как источник истины, чтобы старые аккаунты,
+    # где раньше хранилось +5 E/сек на уровень, автоматически перешли на новую шкалу.
+    auto_upgrade=db.query(ClickerUpgrade).filter_by(user_id=a.user_id,kind='auto').first()
+    auto_level=int(auto_upgrade.level or 0) if auto_upgrade else 0
+    auto_rate_per_min=auto_level if auto_level>0 else (1 if a.auto_per_sec>0 else 0)
+    if inc_sec>0 and auto_rate_per_min>0 and setting(db,'auto_enabled','true')!='false':
+        minutes=inc_sec//60
+        if minutes>0:
+            gain_full=minutes*auto_rate_per_min*vip_mult(db,a.user_id)
+            # 0 = без дневного лимита. Существующий пользовательский лимит,
+            # если администратор его специально задал, продолжает работать.
+            today_start=datetime.utcnow().replace(hour=0,minute=0,second=0,microsecond=0)
+            earned_today_auto=db.query(func.coalesce(func.sum(PlusPoint.amount),0)).filter(
+                PlusPoint.receiver_id==a.user_id, PlusPoint.reason=='clicker_auto',
+                PlusPoint.amount>0, PlusPoint.created_at>=today_start
+            ).scalar() or 0
+            raw_cap=setting(db,'daily_e_cap_auto','0')
+            try: daily_cap_auto=int(raw_cap)
+            except (TypeError,ValueError): daily_cap_auto=0
+            gain=max(0,gain_full if daily_cap_auto<=0 else min(gain_full,daily_cap_auto-int(earned_today_auto)))
+            if gain>0: core_delta(db,a.user_id,gain,reason='clicker_auto')
+            a.xp+=gain
+            a.last_income_at=last_income+timedelta(seconds=minutes*60)
+        # Не теряем секунды до следующей полной минуты.
+    a.e_balance=core_balance(db,a.user_id)
 
 def level_up(a):
     while a.xp>=a.level*5000:a.xp-=a.level*5000;a.level+=1
+
+def active_clicker_multiplier(db, a):
+    """Возвращает временный множитель кликов. Каждая покупка действует 1 час.
+    При окончании срока временный множитель автоматически сбрасывается до x1.
+    """
+    now = datetime.utcnow()
+    expires = a.multiplier_expires_at
+    if not expires:
+        return max(1, int(a.multiplier or 1))
+    if expires <= now:
+        if (a.multiplier or 1) != 1:
+            a.multiplier = 1
+        a.multiplier_expires_at = None
+        return 1
+    return max(1, int(a.multiplier or 1))
 
 def payload(db,uid,user=None):
     a=account(db,uid,user);regen(db,a);p=profile(db,uid)
@@ -529,10 +571,11 @@ def payload(db,uid,user=None):
     regen_interval=max(1,int(setting(db,'energy_regen_seconds',1)))
     auto_enabled=setting(db,'auto_enabled','true')!='false'
     vip_multiplier=vip_mult(db,uid)
+    click_multiplier=active_clicker_multiplier(db, a)
     today_start=datetime.utcnow().replace(hour=0,minute=0,second=0,microsecond=0)
     earned_today=float(db.query(func.coalesce(func.sum(ClickerTap.gain),0)).filter(ClickerTap.user_id==uid,ClickerTap.created_at>=today_start).scalar() or 0)
     daily_cap=daily_cap_setting(db,'daily_e_cap_tap',4)+max(0,a.click_power-1)
-    real_tap_reward=max(0.01,a.click_power)*max(1,a.multiplier)*vip_multiplier
+    real_tap_reward=max(0.01,a.click_power)*click_multiplier*vip_multiplier
     available_tap_reward=round(max(0,min(real_tap_reward,daily_cap-earned_today)),2)
     bot_role=(p.role.value if p and getattr(p,'role',None) else 'pending')
     admin_role,admin_perms_set=get_role_info(db,uid)
@@ -560,12 +603,12 @@ def payload(db,uid,user=None):
     return {
       'user_id':uid,'name':a.display_name,'tag':a.game_tag,'username':a.username,
       'e':a.e_balance,'e_cash':a.e_cash,'xp':a.xp,'level':a.level,'xp_next':a.level*5000,'energy':a.energy,'max_energy':a.max_energy,
-      'click_power':a.click_power,'auto_per_sec':a.auto_per_sec,'multiplier':a.multiplier,'auto_enabled':auto_enabled,
+      'click_power':a.click_power,'auto_per_sec':(db.query(ClickerUpgrade).filter_by(user_id=uid,kind='auto').first().level if db.query(ClickerUpgrade).filter_by(user_id=uid,kind='auto').first() else (1 if a.auto_per_sec>0 else 0)),'multiplier':click_multiplier,'multiplier_expires_at':a.multiplier_expires_at.isoformat() if a.multiplier_expires_at else None,'multiplier_seconds_left':max(0,int((a.multiplier_expires_at-datetime.utcnow()).total_seconds())) if a.multiplier_expires_at else 0,'auto_enabled':auto_enabled,
       'total_taps':int(total_taps),'friends_count':int(friends_count),'rank':int(rank),
       'achievements_unlocked':int(ach_unlocked),'achievements_total':len(ach_defs),'my_gifts':my_gifts,
       'energy_regen_seconds':regen_interval,'energy_regen_progress':0 if a.energy<a.max_energy else regen_interval,
       'energy_seconds_to_next':0 if a.energy>=a.max_energy else max(0,regen_interval-int((datetime.utcnow()-(a.last_energy_at or datetime.utcnow())).total_seconds())),
-      'auto_cycle_seconds':1,'auto_cycle_progress':0,'is_admin':admin,'can_moderate_chat':has_perm(db,uid,'chat'),'is_super_admin':is_super_admin(db,uid),'transfer_commission_percent':max(0,min(100,int(setting(db,'transfer_commission_percent',30)))),
+      'auto_cycle_seconds':60,'auto_cycle_progress':0,'is_admin':admin,'can_moderate_chat':has_perm(db,uid,'chat'),'is_super_admin':is_super_admin(db,uid),'transfer_commission_percent':max(0,min(100,int(setting(db,'transfer_commission_percent',30)))),
       'is_moderator':admin_role=='moderator','admin_role':admin_role,'admin_perms':sorted(admin_perms_set),'bot_role':bot_role,
       'bot_profile':{
         'name':p.name if p else (a.display_name or 'Игрок'),
@@ -590,6 +633,7 @@ async def click(req):
         a=account(db,uid,u);ban=banned_error(a)
         if ban:return ban
         regen(db,a)
+        active_clicker_multiplier(db, a)
         if a.energy<=0:return j({'error':'Недостаточно энергии','state':payload(db,uid,u)},409)
         # БАЛАНС ЭКОНОМИКИ: энергия (max_energy=1000) намеренно оставлена
         # "богатой" визуально - тапать приятно, и дневные задания вроде
@@ -618,7 +662,7 @@ async def click(req):
         # ОТОБРАЖЕНИЕ (что видит игрок за один тап и "летящее" +E)
         # показывает честную дробную величину gain_full, а не то, что
         # реально долетело до баланса в этот конкретный клик.
-        gain_full = max(0.01, a.click_power) * max(1, a.multiplier) * vip_mult(db, uid)
+        gain_full = max(0.01, a.click_power) * active_clicker_multiplier(db, a) * vip_mult(db, uid)
         gain_display = min(gain_full, max(0, daily_cap - earned_today))
         a.energy -= 1
         a.xp += gain_full
@@ -667,7 +711,17 @@ async def upgrade(req):
         if c.kind=='click':a.click_power+=value
         elif c.kind=='energy':a.max_energy+=value;a.energy=min(a.max_energy,a.energy+value)
         elif c.kind=='auto':a.auto_per_sec+=value
-        elif c.kind=='multiplier':a.multiplier+=value
+        elif c.kind=='multiplier':
+            # Множитель — временный буст. Каждая покупка даёт +value к
+            # множителю на 1 час. Если буст уже активен, новая покупка
+            # увеличивает множитель и добавляет ещё один час к сроку.
+            now=datetime.utcnow()
+            if a.multiplier_expires_at and a.multiplier_expires_at>now:
+                a.multiplier=max(1,int(a.multiplier or 1))+value
+                a.multiplier_expires_at=a.multiplier_expires_at+timedelta(hours=1)
+            else:
+                a.multiplier=1+value
+                a.multiplier_expires_at=now+timedelta(hours=1)
         log_action(db,uid,'upgrade_purchase',detail=c.kind);db.commit();return j({'ok':True,'price':price,'state':payload(db,uid,u)})
     finally:db.close()
 async def gifts(req):
@@ -727,15 +781,68 @@ async def friends(req):
         return j({'friends':out})
     finally:db.close()
 async def private_users(req):
+    """Список личных сообщений, а не список всех зарегистрированных игроков.
+    В выдачу попадают только те пользователи, с которыми у текущего
+    пользователя действительно существует переписка (хотя бы одно сообщение
+    в любую сторону). Порядок - по последнему сообщению, новые диалоги сверху.
+    После полного удаления переписки пользователь автоматически исчезает
+    из этого списка.
+    """
     uid,_=auth(req); db=SessionLocal()
     try:
-        rows=db.query(ClickerAccount).filter(ClickerAccount.user_id!=uid).order_by(ClickerAccount.display_name.asc()).limit(200).all()
+        peer=case(
+            (ClickerPrivateMessage.sender_id==uid, ClickerPrivateMessage.recipient_id),
+            else_=ClickerPrivateMessage.sender_id
+        )
+        latest_ids=db.query(func.max(ClickerPrivateMessage.id).label('last_id')).filter(
+            (ClickerPrivateMessage.sender_id==uid)|(ClickerPrivateMessage.recipient_id==uid)
+        ).group_by(peer).subquery()
+        rows=db.query(ClickerPrivateMessage).filter(
+            ClickerPrivateMessage.id.in_(db.query(latest_ids.c.last_id))
+        ).order_by(ClickerPrivateMessage.id.desc()).all()
+        peer_ids=[]
+        for msg in rows:
+            other=msg.recipient_id if msg.sender_id==uid else msg.sender_id
+            peer_ids.append(other)
+        accounts={a.user_id:a for a in db.query(ClickerAccount).filter(ClickerAccount.user_id.in_(peer_ids)).all()} if peer_ids else {}
         out=[]
-        for a in rows:
-            out.append({'user_id':a.user_id,'name':a.display_name or f'User {a.user_id}','username':a.username or '','tag':a.game_tag or ''})
+        for msg in rows:
+            other=msg.recipient_id if msg.sender_id==uid else msg.sender_id
+            a=accounts.get(other)
+            if not a:
+                continue
+            out.append({
+                'user_id':other,
+                'name':a.display_name or f'User {other}',
+                'username':a.username or '',
+                'tag':a.game_tag or '',
+                'last_message':msg.text or '📎 Вложение',
+                'last_message_at':msg.created_at.isoformat(),
+                'last_message_id':msg.id,
+                'unread':int(msg.recipient_id==uid and msg.read_at is None)
+            })
         return j({'users':out})
     finally: db.close()
 
+async def players(req):
+    """Общий каталог игроков Clicker.
+    Это НЕ список личных сообщений: здесь показываются все зарегистрированные
+    в Clicker пользователи, чтобы любой игрок мог открыть их публичный профиль.
+    Личные диалоги по-прежнему получают данные только через /api/private/users.
+    """
+    uid,_=auth(req); db=SessionLocal()
+    try:
+        q=str(req.query.get('q') or '').strip().lower()
+        rows=db.query(ClickerAccount).filter(ClickerAccount.banned.is_(False)).all()
+        out=[]
+        for a in rows:
+            name=a.display_name or 'Игрок'; username=a.username or ''; tag=a.game_tag or ''
+            if q and q not in str(a.user_id).lower() and q not in name.lower() and q not in username.lower() and q not in tag.lower():
+                continue
+            out.append({'user_id':a.user_id,'name':name,'username':username,'tag':tag,'level':int(a.level or 1),'e':int(core_balance(db,a.user_id))})
+        out.sort(key=lambda x:(x['name'].lower(), x['user_id']))
+        return j({'users':out})
+    finally: db.close()
 async def player_profile(req):
     """Публичный профиль другого игрока: уровень, полученные достижения и
     подарки-витрина (последние полученные) - для раздела 'Игроки', плюс
@@ -751,7 +858,7 @@ async def player_profile(req):
         ach=[{'key':x['key'],'title':x['title'],'icon':x.get('icon','⭐')} for x in defs if x['key'] in got]
         catalog={c.key:c for c in db.query(ClickerGiftCatalog).all()}
         gift_rows=db.query(ClickerGiftPurchase).filter_by(recipient_id=other).order_by(ClickerGiftPurchase.id.desc()).limit(30).all()
-        gifts_out=[{'key':g.gift_key,'name':(catalog[g.gift_key].name if g.gift_key in catalog else g.gift_key),'icon':(catalog[g.gift_key].icon if g.gift_key in catalog else '🎁'),'currency':g.currency or 'E-Cash','type':'ordinary' if (g.currency or 'E-Cash')=='E' else 'premium'} for g in gift_rows]
+        gifts_out=[{'key':g.gift_key,'name':(catalog[g.gift_key].name if g.gift_key in catalog else g.gift_key),'icon':(catalog[g.gift_key].icon if g.gift_key in catalog else '🎁'),'currency':g.currency or 'E-Cash','type':'ordinary' if (g.currency or 'E-Cash')=='E' else 'premium','preview_url':(catalog[g.gift_key].preview_url or '') if g.gift_key in catalog else '','media_url':(catalog[g.gift_key].media_url or '') if g.gift_key in catalog else ''} for g in gift_rows]
         total_taps=db.query(func.count(ClickerTap.id)).filter_by(user_id=other).scalar() or 0
         friends_count=db.query(func.count(ClickerFriend.id)).filter_by(user_id=other,status='accepted').scalar() or 0
         rank_row=db.query(ClickerAccount.user_id,func.row_number().over(order_by=ClickerAccount.xp.desc()).label('rn')).subquery()
@@ -998,11 +1105,18 @@ async def toggle_subscribe(req):
         return j({'ok':True,'is_subscribed':sub,'subscribers_count':int(subscribers_count)})
     finally:db.close()
 async def transfer(req):
-    uid,u=auth(req);d=await req.json();amount=int(d.get('amount',0));target=str(d.get('recipient','')).lstrip('@');db=SessionLocal()
+    uid,u=auth(req);d=await req.json();amount=int(d.get('amount',0));recipient_id=int(d.get('recipient_id') or 0);target=str(d.get('recipient','')).lstrip('@');db=SessionLocal()
     try:
-        p=db.query(Participant).filter(Participant.username.ilike(target)).first()
-        if amount<=0 or not p:return j({'error':'Некорректный получатель или сумма'},400)
-        if p.user_id==uid:return j({'error':'Нельзя отправить самому себе'},400)
+        # Новый основной способ: перевод по ID игрока, выбранному из каталога.
+        # Старый @username оставляем как обратную совместимость для старых клиентов.
+        if recipient_id:
+            recipient=db.query(ClickerAccount).filter_by(user_id=recipient_id).first()
+            target_id=recipient_id if recipient else 0
+        else:
+            p=db.query(Participant).filter(Participant.username.ilike(target)).first()
+            target_id=p.user_id if p else 0
+        if amount<=0 or not target_id:return j({'error':'Некорректный получатель или сумма'},400)
+        if target_id==uid:return j({'error':'Нельзя отправить самому себе'},400)
         a=account(db,uid,u);ban=banned_error(a)
         if ban:return ban
         a.e_balance=core_balance(db,uid)
@@ -1017,14 +1131,19 @@ async def transfer(req):
         commission=amount*commission_percent//100
         received=amount-commission
         core_delta(db,uid,-amount,giver=uid,reason='clicker_transfer')
-        core_delta(db,p.user_id,received,giver=uid,reason='clicker_transfer')
-        db.add(ClickerTransfer(sender_id=uid,receiver_id=p.user_id,amount=received,commission=commission))
-        log_action(db,uid,'transfer',detail=f'{p.user_id}:{amount}(комиссия {commission})')
+        core_delta(db,target_id,received,giver=uid,reason='clicker_transfer')
+        db.add(ClickerTransfer(sender_id=uid,receiver_id=target_id,amount=received,commission=commission))
+        log_action(db,uid,'transfer',detail=f'{target_id}:{amount}(комиссия {commission})')
         db.commit();return j({'ok':True,'sent':amount,'commission':commission,'commission_percent':commission_percent,'received':received,'state':payload(db,uid,u)})
     finally:db.close()
 async def leaderboard(req):
     uid,_=auth(req);period=req.query.get('period','week');db=SessionLocal();since={'week':datetime.utcnow()-timedelta(days=7),'month':datetime.utcnow()-timedelta(days=30)}.get(period)
     try:
+        # Администраторы и администраторы на зарплате никогда не участвуют
+        # в пользовательском рейтинге Кликера. Это касается и общего
+        # рейтинга, и рейтингов за неделю/месяц.
+        excluded_ids = set(_bot_admin_ids(db))
+        excluded_ids.update(x.user_id for x in db.query(SalariedAdmin).all())
         rows=[]
         if period=='all':
             # БАГ, который это чинит: раньше сортировка и показанное значение
@@ -1041,7 +1160,7 @@ async def leaderboard(req):
             # По просьбе - рейтинг должен ранжироваться по Е-баллам
             # (core_balance), а не по XP - это разные метрики: XP растёт от
             # действий в игре, Е-баллы - реальный баланс (общий с ботом).
-            vals=[(a,int(a.xp or 0),core_balance(db,a.user_id)) for a in rows]
+            vals=[(a,int(a.xp or 0),core_balance(db,a.user_id)) for a in rows if a.user_id not in excluded_ids]
             vals.sort(key=lambda t:(t[2],t[1]),reverse=True)
             vals=vals[:100]
         else:
@@ -1054,9 +1173,18 @@ async def leaderboard(req):
             cid=core_chat_id(db)
             pq=db.query(PlusPoint.receiver_id,func.sum(PlusPoint.amount)).filter(PlusPoint.created_at>=since)
             if cid:pq=pq.filter(PlusPoint.chat_id==cid)
+            # Для недельного/месячного рейтинга порядок и показанное значение
+            # должны использовать ОДНУ И ТУ ЖЕ метрику. Раньше строки сортировались
+            # по заработанному за период, а в интерфейсе показывался текущий
+            # общий баланс a.e_balance. Из-за этого, например, игрок с E 288 мог
+            # оказаться выше игрока с E 316. Теперь в рейтинге за период показываем
+            # и сортируем именно по E, заработанным за выбранный период.
             q=pq.group_by(PlusPoint.receiver_id).order_by(func.sum(PlusPoint.amount).desc()).limit(100).all();vals=[]
             for u,v in q:
-                a=account(db,u);vals.append((a,int(v or 0),a.e_balance))
+                if u in excluded_ids:
+                    continue
+                a=account(db,u);period_e=int(v or 0)
+                vals.append((a,period_e,period_e))
         out=[]
         for i,(a,xp,e) in enumerate(vals,1):
             p=profile(db,a.user_id);out.append({'position':i,'user_id':a.user_id,'name':a.display_name or (p.name if p else 'Игрок'),'username':a.username or (p.username if p else ''),'tag':a.game_tag,'level':a.level,'xp':xp,'e':e})
@@ -1067,11 +1195,12 @@ async def leaderboard(req):
         # Считаем позицию по тому же полному (ещё не обрезанному до 100)
         # списку vals, что и сам рейтинг.
         me_row=None
-        for i,(a,xp,e) in enumerate(vals,1):
-            if a.user_id==uid:
-                p=profile(db,uid);me_row={'position':i,'user_id':a.user_id,'name':a.display_name or (p.name if p else 'Игрок'),'username':a.username or (p.username if p else ''),'tag':a.game_tag,'level':a.level,'xp':xp,'e':e,'is_me':True}
-                break
-        if me_row is None:
+        if uid not in excluded_ids:
+            for i,(a,xp,e) in enumerate(vals,1):
+                if a.user_id==uid:
+                    p=profile(db,uid);me_row={'position':i,'user_id':a.user_id,'name':a.display_name or (p.name if p else 'Игрок'),'username':a.username or (p.username if p else ''),'tag':a.game_tag,'level':a.level,'xp':xp,'e':e,'is_me':True}
+                    break
+        if me_row is None and uid not in excluded_ids:
             # Если пользователь вообще не встретился в списке (например, нет
             # активности за "Неделя"/"Месяц") - всё равно отдаём его текущий
             # общий баланс без точной позиции в ЭТОМ периоде, чтобы карточка
@@ -2682,7 +2811,7 @@ def make_app():
     app=web.Application(middlewares=[cors_middleware])
     app.router.add_options('/{path:.*}', lambda r: web.Response(status=204))
     routes=[
-      ('GET','/api/health',lambda r:j({'ok':True,'service':'scm-clicker','build':'assistant-integrated','bot_username':os.getenv('BOT_USERNAME',''),'miniapp_url':os.getenv('MINIAPP_URL',os.getenv('BOTHOST_PUBLIC_URL',''))})),('GET','/api/avatar/{user_id}',avatar),('GET','/api/auth/session',auth_session),('GET','/api/assistant/pair/create',assistant_pair_create),('POST','/api/assistant/pair/claim',assistant_pair_claim),('GET','/api/assistant/pair/exchange',assistant_pair_exchange),('GET','/api/assistant/topic/messages',assistant_topic_messages),('POST','/api/assistant/topic/send',assistant_topic_send),('POST','/api/assistant/topic/send_voice',assistant_topic_send_voice),('POST','/api/assistant/radio/start',assistant_radio_start),('POST','/api/assistant/radio/stop',assistant_radio_stop),('GET','/api/assistant/radio/status',assistant_radio_status),('POST','/api/assistant/radio/heartbeat',assistant_radio_heartbeat),('POST','/api/assistant/radio/leave',assistant_radio_leave),('GET','/api/assistant/radio/presence',assistant_radio_presence),('POST','/api/assistant/heartbeat',assistant_heartbeat),('GET','/api/assistant/online_count',assistant_online_count),('GET','/api/assistant/update_check',assistant_update_check),('GET','/api/assistant/update_download',assistant_update_download),('GET','/api/assistant/gather',assistant_gather_get),('POST','/api/assistant/gather/import',assistant_gather_import),('POST','/api/assistant/gather/add',assistant_gather_add),('POST','/api/assistant/gather/check',assistant_gather_check),('POST','/api/assistant/gather/remove',assistant_gather_remove),('POST','/api/assistant/gather/clear',assistant_gather_clear),('GET','/api/me',me),('POST','/api/click',click),('GET','/api/upgrades',upgrades),('POST','/api/upgrade',upgrade),('GET','/api/gifts',gifts),('POST','/api/gifts/buy',gift_buy),('GET','/api/gifts/history',gift_history),('POST','/api/gifts/favorite',gift_favorite),('GET','/api/friends',friends),('POST','/api/friends/add',add_friend),('GET','/api/friends/pending',friend_pending),('POST','/api/friends/respond',friend_respond),('POST','/api/friends/remove',friend_remove),('POST','/api/rate',rate_player),('POST','/api/subscribe',toggle_subscribe),('GET','/api/private/users',private_users),('GET','/api/players/profile',player_profile),('GET','/api/private/messages',private_get),('POST','/api/private/messages',private_post),('POST','/api/private/upload',private_upload),('POST','/api/upload/voice',voice_upload),('POST','/api/private/clear',private_clear),('POST','/api/transfer',transfer),('GET','/api/leaderboard',leaderboard),('GET','/api/events',events),('POST','/api/events/join',event_join),('POST','/api/events/register',event_register),('POST','/api/daily-bonus',daily_bonus),('GET','/api/achievements',achievements),('POST','/api/achievements/activate',achievement_activate),('GET','/api/activity',activity_feed),('GET','/api/notifications',notifications),('POST','/api/notifications/clear',notifications_clear),('GET','/api/chat',chat_get),('POST','/api/chat',chat_post),('POST','/api/chat/delete',chat_delete),('GET','/api/tasks',tasks),('POST','/api/tasks/claim',task_claim),('GET','/api/vip',vip),('POST','/api/vip/buy',vip_buy),('GET','/api/ecash/packages',ecash_packages),('POST','/api/ecash/buy',ecash_buy),('GET','/api/ecash/rate',ecash_rate),('POST','/api/ecash/request',ecash_manual_request),('GET','/api/tours',tours),('POST','/api/tours/join',tour_join),
+      ('GET','/api/health',lambda r:j({'ok':True,'service':'scm-clicker','build':'assistant-integrated','bot_username':os.getenv('BOT_USERNAME',''),'miniapp_url':os.getenv('MINIAPP_URL',os.getenv('BOTHOST_PUBLIC_URL',''))})),('GET','/api/avatar/{user_id}',avatar),('GET','/api/auth/session',auth_session),('GET','/api/assistant/pair/create',assistant_pair_create),('POST','/api/assistant/pair/claim',assistant_pair_claim),('GET','/api/assistant/pair/exchange',assistant_pair_exchange),('GET','/api/assistant/topic/messages',assistant_topic_messages),('POST','/api/assistant/topic/send',assistant_topic_send),('POST','/api/assistant/topic/send_voice',assistant_topic_send_voice),('POST','/api/assistant/radio/start',assistant_radio_start),('POST','/api/assistant/radio/stop',assistant_radio_stop),('GET','/api/assistant/radio/status',assistant_radio_status),('POST','/api/assistant/radio/heartbeat',assistant_radio_heartbeat),('POST','/api/assistant/radio/leave',assistant_radio_leave),('GET','/api/assistant/radio/presence',assistant_radio_presence),('POST','/api/assistant/heartbeat',assistant_heartbeat),('GET','/api/assistant/online_count',assistant_online_count),('GET','/api/assistant/update_check',assistant_update_check),('GET','/api/assistant/update_download',assistant_update_download),('GET','/api/assistant/gather',assistant_gather_get),('POST','/api/assistant/gather/import',assistant_gather_import),('POST','/api/assistant/gather/add',assistant_gather_add),('POST','/api/assistant/gather/check',assistant_gather_check),('POST','/api/assistant/gather/remove',assistant_gather_remove),('POST','/api/assistant/gather/clear',assistant_gather_clear),('GET','/api/me',me),('POST','/api/click',click),('GET','/api/upgrades',upgrades),('POST','/api/upgrade',upgrade),('GET','/api/gifts',gifts),('POST','/api/gifts/buy',gift_buy),('GET','/api/gifts/history',gift_history),('POST','/api/gifts/favorite',gift_favorite),('GET','/api/friends',friends),('POST','/api/friends/add',add_friend),('GET','/api/friends/pending',friend_pending),('POST','/api/friends/respond',friend_respond),('POST','/api/friends/remove',friend_remove),('POST','/api/rate',rate_player),('POST','/api/subscribe',toggle_subscribe),('GET','/api/private/users',private_users),('GET','/api/players',players),('GET','/api/players/profile',player_profile),('GET','/api/private/messages',private_get),('POST','/api/private/messages',private_post),('POST','/api/private/upload',private_upload),('POST','/api/upload/voice',voice_upload),('POST','/api/private/clear',private_clear),('POST','/api/transfer',transfer),('GET','/api/leaderboard',leaderboard),('GET','/api/events',events),('POST','/api/events/join',event_join),('POST','/api/events/register',event_register),('POST','/api/daily-bonus',daily_bonus),('GET','/api/achievements',achievements),('POST','/api/achievements/activate',achievement_activate),('GET','/api/activity',activity_feed),('GET','/api/notifications',notifications),('POST','/api/notifications/clear',notifications_clear),('GET','/api/chat',chat_get),('POST','/api/chat',chat_post),('POST','/api/chat/delete',chat_delete),('GET','/api/tasks',tasks),('POST','/api/tasks/claim',task_claim),('GET','/api/vip',vip),('POST','/api/vip/buy',vip_buy),('GET','/api/ecash/packages',ecash_packages),('POST','/api/ecash/buy',ecash_buy),('GET','/api/ecash/rate',ecash_rate),('POST','/api/ecash/request',ecash_manual_request),('GET','/api/tours',tours),('POST','/api/tours/join',tour_join),
       ('GET','/api/admin/dashboard',admin_dashboard),('GET','/api/admin/users',admin_users),('POST','/api/admin/users/adjust',admin_user_adjust),('POST','/api/admin/users/set-admin',admin_user_set_admin),('POST','/api/admin/users/set-banned',admin_user_set_banned),('GET','/api/admin/catalog',admin_catalog),('GET','/api/admin/upgrades',admin_upgrades),('POST','/api/admin/gifts/save',admin_gift_save),('POST','/api/admin/gifts/toggle',admin_gift_toggle),('POST','/api/admin/ecash/save',admin_ecash_package_save),('POST','/api/admin/ecash/toggle',admin_ecash_package_toggle),('POST','/api/admin/upgrades/save',admin_upgrade_save),('POST','/api/admin/upgrades/toggle',admin_upgrade_toggle),('GET','/api/admin/upgrade-levels',admin_upgrade_levels),('POST','/api/admin/upgrade-levels/save',admin_upgrade_level_save),('POST','/api/admin/upgrade-levels/delete',admin_upgrade_level_delete),('GET','/api/admin/achievements',admin_achievements),('POST','/api/admin/achievements/save',admin_achievement_save),('POST','/api/admin/achievements/delete',admin_achievement_delete),('GET','/api/admin/settings',admin_settings),('POST','/api/admin/settings',admin_settings_save),('GET','/api/admin/assistant-settings',admin_assistant_settings),('POST','/api/admin/assistant-settings',admin_assistant_settings_save),('GET','/api/assistant/config',assistant_config),('GET','/api/admin/events',admin_events),('POST','/api/admin/events/save',admin_event_save),('POST','/api/admin/events/toggle',admin_event_toggle),('POST','/api/admin/events/delete',admin_event_delete),('GET','/api/admin/events/participants',admin_event_participants),('GET','/api/admin/event-registrations',admin_event_registrations),('GET','/api/admin/ecash-requests',admin_ecash_requests),('POST','/api/admin/ecash-requests/approve',admin_ecash_request_approve),('POST','/api/admin/ecash-requests/clarify',admin_ecash_request_clarify),('POST','/api/admin/ecash-requests/cancel',admin_ecash_request_cancel),('GET','/api/admin/tours',admin_tours),('POST','/api/admin/tours/save',admin_tour_save),('POST','/api/admin/tours/toggle',admin_tour_toggle),('GET','/api/admin/tasks',admin_tasks),('POST','/api/admin/tasks/save',admin_task_save),('POST','/api/admin/tasks/toggle',admin_task_toggle),('GET','/api/admin/vip',admin_vip),('POST','/api/admin/vip/save',admin_vip_save),('POST','/api/admin/vip/toggle',admin_vip_toggle),('GET','/api/admin/finance',admin_finance),('GET','/api/admin/payments',admin_payments),('GET','/api/admin/security',admin_security),('GET','/api/admin/notifications',admin_notifications),('POST','/api/admin/notifications',admin_create_notification),('POST','/api/admin/notifications/delete',admin_notification_delete),('POST','/api/admin/notifications/clear-old',admin_notification_clear_old),('POST','/api/admin/upload',admin_upload),('GET','/api/admin/gift-library',admin_gift_library)]
     for method,path,fn in routes:getattr(app.router,f'add_{method.lower()}')(path,fn)
     root=os.path.dirname(__file__)
