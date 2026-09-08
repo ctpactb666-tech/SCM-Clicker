@@ -1532,12 +1532,37 @@ async def assistant_radio_presence(req):
     db=SessionLocal()
     try:
         blocked=radio_blocked_users(db)
-        users=[{'user_id':k,'name':v['name'],'speaking':k in speakers,'blocked':k in blocked} for k,v in entries.items() if now-v['last_seen']<RADIO_PRESENCE_STALE_SEC and k not in blocked]
+        users=[]
+        for k,v in entries.items():
+            if now-v['last_seen']<RADIO_PRESENCE_STALE_SEC and k not in blocked:
+                try: target_uid=int(k)
+                except (TypeError,ValueError): target_uid=0
+                role,_perms=get_role_info(db,target_uid) if target_uid else (None,set())
+                if target_uid in ROOT_ADMINS or role=='super':
+                    role_code='super'; role_label='👑 Главный администратор'
+                elif role=='admin':
+                    role_code='admin'; role_label='🛡 Администратор'
+                elif role=='moderator':
+                    role_code='moderator'; role_label='🧰 Модератор'
+                else:
+                    role_code='user'; role_label='👤 Пользователь'
+                users.append({'user_id':target_uid or k,'name':v['name'],'speaking':k in speakers,'blocked':k in blocked,'role':role_code,'role_label':role_label})
         blocked_users=[]
         if is_admin(db,uid):
             for target in sorted(blocked):
-                a=db.query(ClickerAccount).filter_by(user_id=target).first()
-                blocked_users.append({'user_id':target,'name':(a.display_name if a and getattr(a,'display_name',None) else f'User {target}')})
+                try: target_uid=int(target)
+                except (TypeError,ValueError): target_uid=0
+                a=db.query(ClickerAccount).filter_by(user_id=target_uid).first() if target_uid else None
+                role,_perms=get_role_info(db,target_uid) if target_uid else (None,set())
+                if target_uid in ROOT_ADMINS or role=='super':
+                    role_code='super'; role_label='👑 Главный администратор'
+                elif role=='admin':
+                    role_code='admin'; role_label='🛡 Администратор'
+                elif role=='moderator':
+                    role_code='moderator'; role_label='🧰 Модератор'
+                else:
+                    role_code='user'; role_label='👤 Пользователь'
+                blocked_users.append({'user_id':target_uid or target,'name':(a.display_name if a and getattr(a,'display_name',None) else f'User {target}'),'role':role_code,'role_label':role_label})
         return j({'count':len(users),'users':users,'speakers':[x for x in users if x['speaking']],'blocked_users':blocked_users})
     finally:
         db.close()
