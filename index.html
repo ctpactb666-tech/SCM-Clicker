@@ -289,7 +289,7 @@
 <section id="admin-finance" class="view"><div class="head"><div><h1>Финансы</h1><p>Операции и оплаты</p></div></div><div class="card tablewrap"><table class="table"><thead><tr><th>Дата</th><th>Тип</th><th>Пользователь</th><th>Описание</th><th>Сумма</th></tr></thead><tbody id="financeBody"></tbody></table></div></section>
 <section id="admin-security" class="view"><div class="head"><div><h1>Security Core</h1><p>Авторизация, операции и журнал</p></div></div><div class="grid three"><div class="card metric"><div class="lab">Авторизация</div><div class="val" id="secAuth">—</div></div><div class="card metric"><div class="lab">Операций</div><div class="val" id="secOps">0</div></div><div class="card metric"><div class="lab">Отклонено</div><div class="val" id="secRejected">0</div></div></div><div class="card section tablewrap"><table class="table"><thead><tr><th>Дата</th><th>User</th><th>Действие</th><th>Статус</th><th>Детали</th></tr></thead><tbody id="securityBody"></tbody></table></div></section>
 <section id="admin-settings" class="view"><div class="head"><div><h1>Система / Settings</h1><p>Настройки кликера (пороги, лимиты, курсы)</p></div></div><div class="card"><h3>Настройки кликера</h3><div id="settingsForm"></div></div></section>
-<section id="admin-assistant" class="view"><div class="head"><div><h1>Настройки ассистента</h1><p>ID группы, VPN и адрес сервера для Android-ассистента</p></div></div><div class="card"><h3>Группа SCM</h3><div class="field"><label>ID группы или ID/топик, напр. 3922341242/24</label><input id="assistantGroupId" placeholder="напр. 3922341242/24"></div></div><div class="card section" id="assistantVpnAdminCard"><h3>🎮 Настройка доступа в игру</h3><p class="muted small">Настройка доступна только супер-администратору. Пользователи получают готовый доступ к выбранным приложениям и видят только переключатель.</p><div class="field"><label>🔗 Ссылка подключения</label><input id="assistantVpnLink" type="url" autocomplete="off" placeholder="https://... или vless://..."></div><div class="field"><label>📦 Пакет игры (необязательно, можно настроить позже в Assistant)</label><input id="assistantVpnGamePackage" placeholder="com.example.game"></div><label class="row" style="cursor:pointer;gap:10px"><input id="assistantVpnEnabled" type="checkbox" style="width:auto"> <span><b>🟢 Доступ в игру разрешён пользователям</b></span></label><p class="muted small">Несколько приложений можно выбрать непосредственно в SCM Ассистенте под учётной записью супер-администратора. После сохранения список автоматически раздаётся пользователям.</p></div><div class="card section"><h3>🔀 Переезд на новый сервер</h3><p style="color:var(--muted);font-size:13px">Заполните, только если переносите бот+кликер+ассистент на другой адрес. Пока ЭТОТ (старый) сервер ещё работает, уже установленные приложения САМИ подхватят новый адрес при следующем запуске и дальше будут стучаться напрямую туда - без этого поля пришлось бы просить каждого вручную менять адрес в настройках приложения. Оставьте пустым, если никуда не переезжаете.</p><div class="field"><label>Адрес сервера (полный URL, без слэша на конце)</label><input id="assistantNewApiUrl" placeholder="https://адрес.bothost.tech"></div><button class="btn primary" onclick="saveAssistantSettings()">Сохранить всё</button></div><div class="section"><button class="btn primary" onclick="saveAssistantSettings()">💾 Сохранить настройки</button></div></section>
+<section id="admin-assistant" class="view"><div class="head"><div><h1>Настройки ассистента</h1><p>ID группы и адрес сервера для Android-ассистента</p></div></div><div class="card"><h3>Группа SCM</h3><div class="field"><label>ID группы или ID/топик, напр. 3922341242/24</label><input id="assistantGroupId" placeholder="напр. 3922341242/24"></div></div><div class="card section"><h3>🔀 Переезд на новый сервер</h3><p style="color:var(--muted);font-size:13px">Заполните, только если переносите бот+кликер+ассистент на другой адрес. Пока ЭТОТ (старый) сервер ещё работает, уже установленные приложения САМИ подхватят новый адрес при следующем запуске и дальше будут стучаться напрямую туда - без этого поля пришлось бы просить каждого вручную менять адрес в настройках приложения. Оставьте пустым, если никуда не переезжаете.</p><div class="field"><label>Адрес сервера (полный URL, без слэша на конце)</label><input id="assistantNewApiUrl" placeholder="https://адрес.bothost.tech"></div><button class="btn primary" onclick="saveAssistantSettings()">Сохранить всё</button></div><div class="section"><button class="btn primary" onclick="saveAssistantSettings()">💾 Сохранить настройки</button></div></section>
 <section id="admin-upgrades" class="view"><div class="head"><div><h1>🚀 Улучшения</h1><p>Цена и эффект каждого улучшения, по уровням</p></div></div><div class="card"><div id="adminUpgradeList"></div></div></section>
 </main></div>
 <nav class="bottom" id="bottomNav">
@@ -433,24 +433,11 @@ function openRecipientPicker(){
     <div class="field"><input id="recipientPickerSearch" placeholder="Поиск по имени, ID или тегу..." oninput="filterRecipientPicker()"></div>
     <div id="recipientPickerList"></div>
   `);
-  loadRecipientPicker();
+  (async()=>{try{const d=await api('/api/private/users');window._recipientPickerCache=d.users||[];renderRecipientPicker(window._recipientPickerCache)}catch(e){toast(e.message)}})();
 }
-async function loadRecipientPicker(){
-  try{
-    const d=await api('/api/players');
-    window._recipientPickerCache=(d.users||[]).filter(u=>Number(u.user_id)!==Number(state?.user_id));
-    renderRecipientPicker(window._recipientPickerCache);
-  }catch(e){toast(e.message)}
-}
-function renderRecipientPicker(list){
-  $('recipientPickerList').innerHTML=(list||[]).map(u=>`<div class="row" style="cursor:pointer" onclick="pickRecipient(${Number(u.user_id)})"><div class="miniava" style="width:34px;height:34px;font-size:14px">${avaHtml(u.user_id,(u.name||'?').slice(0,1).toUpperCase())}</div><div class="grow"><b>${esc(u.name||'Игрок')}</b><div class="muted small">${u.username?'@'+esc(u.username):'без username'}${u.tag?' · 🏷 '+esc(u.tag):''} · ID ${Number(u.user_id)}</div></div><button class="btn" onclick="event.stopPropagation();pickRecipient(${Number(u.user_id)})">Выбрать</button></div>`).join('')||'<div class="empty">Никого не найдено.</div>'
-}
+function renderRecipientPicker(list){$('recipientPickerList').innerHTML=(list||[]).map(u=>`<div class="row"><div class="miniava" style="width:34px;height:34px;font-size:14px">${avaHtml(u.user_id,(u.name||'?').slice(0,1).toUpperCase())}</div><div class="grow"><b>${esc(u.name||'Игрок')}</b><div class="muted small">${u.username?'@'+esc(u.username):'без username - недоступен для перевода'}</div></div>${u.username?`<button class="btn" onclick="pickRecipient('${esc(u.username)}')">Выбрать</button>`:''}</div>`).join('')||'<div class="empty">Никого не найдено.</div>'}
 function filterRecipientPicker(){const q=($('recipientPickerSearch').value||'').trim().toLowerCase();const list=(window._recipientPickerCache||[]).filter(u=>!q||String(u.user_id).includes(q)||(u.name||'').toLowerCase().includes(q)||(u.username||'').toLowerCase().includes(q)||(u.tag||'').toLowerCase().includes(q));renderRecipientPicker(list)}
-function pickRecipient(userId){
-  const u=(window._recipientPickerCache||[]).find(x=>Number(x.user_id)===Number(userId));
-  $('recipient').value=u?.username?'@'+u.username:String(userId);
-  closeModal();toast('Получатель выбран');
-}
+function pickRecipient(username){$('recipient').value='@'+username;closeModal();toast('Получатель выбран')}
 async function activateAchievement(k){try{const d=await api('/api/achievements/activate',{method:'POST',body:JSON.stringify({key:k})});apply(d.state);loadProfile();toast('Достижение активировано')}catch(e){toast(e.message)}}
 function setSend(v){$('sendAmount').value=v==='max'?Math.max(1,state.e):v;document.querySelectorAll('#sendAmount').forEach(input=>{const field=input.closest('.field');field?.querySelectorAll('.tabs button').forEach(b=>b.classList.remove('active'));const buttons=field?.querySelectorAll('.tabs button')||[];const target=v==='max'?'max':String(v);buttons.forEach(b=>{if(b.dataset.send===target)b.classList.add('active')})});updateSend()};function updateSend(){const n=Math.max(0,Number($('sendAmount').value||0));const pct=state?.transfer_commission_percent??30;const commission=Math.floor(n*pct/100);const received=n-commission;$('sendCommissionPercent').textContent=pct;$('sendCommission').textContent=fmt(commission)+' E';$('sendReceived').textContent=fmt(received)+' E';$('sendTotal').textContent=fmt(n)+' E';$('sendButtonAmount').textContent=fmt(n);$('sendBalance').textContent=fmt(state?.e)+' E'}
 async function sendE(){try{const recipient=$('recipient').value.trim();const amount=Number($('sendAmount').value);const d=await api('/api/transfer',{method:'POST',body:JSON.stringify({recipient,amount})});apply(d.state);toast('E-баллы отправлены');$('recipient').value='';updateSend()}catch(e){toast(e.message)}}
@@ -490,41 +477,8 @@ async function submitEcashTopup(){
 }
 function renderGifts(filter){if(!giftData)return;const fav=new Set(giftData.favorites||[]);let gs=giftData.gifts||[];if(filter==='favorites')gs=gs.filter(g=>fav.has(g.key));else if(filter==='E'||filter==='E-Cash')gs=gs.filter(g=>(g.currency||'E-Cash')===filter);$('giftGrid').innerHTML=gs.map(g=>{const cur=g.currency||'E-Cash';const cls=cur==='E'?'eballs':'ecash';const icon=cur==='E'?'<span class="e-icon">E</span>':'💎';const safeIcon=esc(g.icon).replace(/'/g,"\\'");const preview=g.preview_url?`<img src="${esc(g.preview_url.startsWith('/')?API_BASE+g.preview_url:g.preview_url)}" style="width:100%;height:100%;object-fit:cover;border-radius:10px" alt="" onerror="this.outerHTML='${safeIcon}'">`:esc(g.icon);return `<div class="card giftcard ${cls}"><div class="gifticon">${preview}</div><h3>${esc(g.name)}</h3><div class="gift-price">${icon} ${fmt(g.price)} ${esc(cur)}</div><div class="gift-currency">${cur==='E'?'Обычный подарок':'PREMIUM'}</div><div class="row"><button class="btn" onclick="favoriteGift('${esc(g.key)}')">${fav.has(g.key)?'★':'☆'}</button><span class="grow"></span><button class="btn gold" onclick="openGiftSend('${esc(g.key)}')">Подарить</button></div></div>`}).join('')||'<div class="empty">В этом разделе пока нет подарков.</div>'}
 async function favoriteGift(k){try{giftData=Object.assign(giftData,await api('/api/gifts/favorite',{method:'POST',body:JSON.stringify({key:k})}));renderGifts(document.querySelector('#giftTabs .active')?.dataset.filter||'all')}catch(e){toast(e.message)}}
-function openGiftSend(k){
-  const g=giftData.gifts.find(x=>x.key===k);
-  if(!g)return;
-  const cur=g.currency||'E-Cash';
-  const icon=cur==='E'?'<span class="e-icon">E</span>':'💎';
-  openModal('Подарить '+g.name,`
-    <p class="muted" style="margin-top:0">Выберите игрока, которому отправить подарок.</p>
-    <div class="field"><input id="giftRecipientSearch" placeholder="Поиск по имени, ID или тегу..." oninput="filterGiftRecipientPicker()"></div>
-    <div id="giftRecipientList"></div>
-    <p class="muted small" style="margin-bottom:0">Стоимость: ${icon} ${fmt(g.price)} ${esc(cur)}</p>
-  `);
-  loadGiftRecipientPicker(k);
-}
-async function loadGiftRecipientPicker(k){
-  try{
-    const d=await api('/api/players');
-    window._giftRecipientPickerCache=(d.users||[]).filter(u=>Number(u.user_id)!==Number(state?.user_id));
-    window._giftPickerKey=k;
-    renderGiftRecipientPicker(k,window._giftRecipientPickerCache);
-  }catch(e){toast(e.message)}
-}
-function renderGiftRecipientPicker(k,list){
-  $('giftRecipientList').innerHTML=(list||[]).map(u=>`<div class="row" style="cursor:pointer" onclick="buyGift('${esc(k)}',${Number(u.user_id)})"><div class="miniava" style="width:34px;height:34px;font-size:14px">${avaHtml(u.user_id,(u.name||'?').slice(0,1).toUpperCase())}</div><div class="grow"><b>${esc(u.name||'Игрок')}</b><div class="muted small">${u.username?'@'+esc(u.username):'без username'}${u.tag?' · 🏷 '+esc(u.tag):''} · ID ${Number(u.user_id)}</div></div><button class="btn gold" onclick="event.stopPropagation();buyGift('${esc(k)}',${Number(u.user_id)})">Подарить</button></div>`).join('')||'<div class="empty">Никого не найдено.</div>'
-}
-function filterGiftRecipientPicker(){const q=($('giftRecipientSearch').value||'').trim().toLowerCase();const list=(window._giftRecipientPickerCache||[]).filter(u=>!q||String(u.user_id).includes(q)||(u.name||'').toLowerCase().includes(q)||(u.username||'').toLowerCase().includes(q)||(u.tag||'').toLowerCase().includes(q));const key=window._giftPickerKey;renderGiftRecipientPicker(key,list)}
-async function buyGift(k, recipientId){
-  try{
-    const r=Number(recipientId);
-    if(!r)throw new Error('Выберите получателя');
-    const d=await api('/api/gifts/buy',{method:'POST',body:JSON.stringify({key:k,recipient_id:r})});
-    closeModal();
-    if(d.state)apply(d.state);else{state.e_cash=d.balance;state.e=d.e_balance??state.e;apply(state)}
-    loadGifts();toast('Подарок отправлен');
-  }catch(e){toast(e.message)}
-}
+function openGiftSend(k){const g=giftData.gifts.find(x=>x.key===k);const cur=g.currency||'E-Cash';const icon=cur==='E'?'<span class="e-icon">E</span>':'💎';openModal('Подарить '+g.name,`<div class="field"><label>Получатель Telegram user ID</label><input id="giftRecipient" type="number" placeholder="ID пользователя"></div><p class="muted">Стоимость: ${icon} ${fmt(g.price)} ${esc(cur)}</p><button class="btn gold" style="width:100%" onclick="buyGift('${esc(k)}')">Подарить</button>`)}
+async function buyGift(k){try{const r=Number($('giftRecipient').value);const d=await api('/api/gifts/buy',{method:'POST',body:JSON.stringify({key:k,recipient_id:r})});closeModal();if(d.state)apply(d.state);else{state.e_cash=d.balance;state.e=d.e_balance??state.e;apply(state)}loadGifts();toast('Подарок отправлен')}catch(e){toast(e.message)}}
 function openGiftMedia(mediaUrl,previewUrl,fallback,name){
   const overlay=$('giftMediaOverlay'),body=$('giftMediaBody');
   if(!overlay||!body)return;
@@ -927,8 +881,8 @@ const SETTINGS_INFO={
 };
 const HIDDEN_SETTINGS_KEYS=new Set(['ecash_payment_details','ecash_price_per_unit','ecash_min_amount','ecash_manual_presets','ecash_pay_link','ecash_pay_link_comment','ecash_pay_phone','ecash_pay_bank','ecash_pay_phone_comment']);
 async function loadAdminSettings(){const d=await api('/api/admin/settings');const entries=Object.entries(d.settings||{}).filter(([k])=>!HIDDEN_SETTINGS_KEYS.has(k));$('settingsForm').innerHTML=entries.map(([k,v])=>{const info=SETTINGS_INFO[k];const label=info?info.label:k;const hint=info?`<div class="muted small">${esc(info.hint)} <span class="muted" style="opacity:.6">(${esc(k)})</span></div>`:`<div class="muted small">Без описания - технический ключ.</div>`;const isDecimal=k==='tap_reward';const isSecret=k==='github_token';const inputAttrs=isDecimal?'type="number" step="0.01" min="0" inputmode="decimal"':(isSecret?'type="password" autocomplete="off"':'');return `<div class="field"><label>${esc(label)}</label><input id="set_${esc(k)}" ${inputAttrs} value="${esc(v)}">${hint}</div>`}).join('')+'<p class="muted small">Настройки оплаты E-Cash перенесены в раздел «💳 Прописка оплаты». Цены и уровни улучшений - в разделе «🚀 Улучшения».</p><button class="btn primary" onclick="saveSettings()">Сохранить</button>'}
-async function loadAdminAssistantSettings(){const d=await api('/api/admin/assistant-settings');$('assistantGroupId').value=d.group_id||'';$('assistantNewApiUrl').value=d.new_api_url||'';const vc=$('assistantVpnAdminCard');if(vc)vc.style.display=d.is_super_admin?'':'none';$('assistantVpnLink').value=d.vpn_link||'';$('assistantVpnGamePackage').value=d.vpn_game_package||'';$('assistantVpnEnabled').checked=!!d.vpn_enabled}
-async function saveAssistantSettings(){try{const vc=$('assistantVpnAdminCard');const superAdmin=vc&&vc.style.display!=='none';const payload={group_id:$('assistantGroupId').value.trim(),new_api_url:$('assistantNewApiUrl').value.trim()};if(superAdmin){payload.vpn_link=$('assistantVpnLink').value.trim();payload.vpn_game_package=$('assistantVpnGamePackage').value.trim();payload.vpn_enabled=$('assistantVpnEnabled').checked}await api('/api/admin/assistant-settings',{method:'POST',body:JSON.stringify(payload)});toast('Сохранено - у пользователей подхватится автоматически')}catch(e){toast(e.message)}}
+async function loadAdminAssistantSettings(){const d=await api('/api/admin/assistant-settings');$('assistantGroupId').value=d.group_id||'';$('assistantNewApiUrl').value=d.new_api_url||''}
+async function saveAssistantSettings(){try{const payload={group_id:$('assistantGroupId').value.trim(),new_api_url:$('assistantNewApiUrl').value.trim()};await api('/api/admin/assistant-settings',{method:'POST',body:JSON.stringify(payload)});toast('Сохранено - у пользователей подхватится автоматически')}catch(e){toast(e.message)}}
 async function loadAdminUpgradesPage(){const u=await api('/api/admin/upgrades');$('adminUpgradeList').innerHTML=u.upgrades.map(x=>`<div class="row"><div class="grow"><b>${esc(x.title)}</b><div class="muted">${x.kind} · база ${fmt(x.base_price)} · значение ${fmt(x.value)}</div></div><span class="${x.active?'ok':'danger'}">${x.active?'ACTIVE':'OFF'}</span><button class="btn" onclick='editAdminUpgrade(${JSON.stringify(x)})'>Изменить</button><button class="btn" onclick="toggleAdminUpgrade(${x.id})">${x.active?'Отключить':'Включить'}</button></div>`).join('')}
 async function saveSettings(){const d=await api('/api/admin/settings');const settings={};for(const k of Object.keys(d.settings||{})){if(HIDDEN_SETTINGS_KEYS.has(k))continue;const el=$('set_'+k);if(el)settings[k]=el.value}try{await api('/api/admin/settings',{method:'POST',body:JSON.stringify({settings})});toast('Настройки сохранены')}catch(e){toast(e.message)}}async function toggleAdminUpgrade(id){await api('/api/admin/upgrades/toggle',{method:'POST',body:JSON.stringify({id})});loadAdminUpgradesPage()}
 async function loadAdminPayments(){
