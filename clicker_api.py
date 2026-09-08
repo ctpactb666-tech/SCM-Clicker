@@ -1442,43 +1442,123 @@ RADIO_STATE={}  # (chat_id,topic_id) -> {'user_id':int,'name':str,'started_at':f
 RADIO_STALE_SEC=20
 RADIO_PRESENCE={}  # (chat_id,topic_id) -> {user_id: {'name':str,'last_seen':float}}
 RADIO_PRESENCE_STALE_SEC=45  # heartbeat раз в ~15-20с с клиента - 45с с запасом на пропущенный тик
+RADIO_BLOCKED_KEY='assistant_radio_blocked_users'
+
+def radio_blocked_users(db):
+    row=db.query(ClickerSetting).filter_by(key=RADIO_BLOCKED_KEY).first()
+    try:return {int(x) for x in json.loads(row.value)} if row and row.value else set()
+    except Exception:return set()
+
+def save_radio_blocked_users(db, users):
+    row=db.query(ClickerSetting).filter_by(key=RADIO_BLOCKED_KEY).first(); val=json.dumps(sorted(int(x) for x in users))
+    if row: row.value=val
+    else: db.add(ClickerSetting(key=RADIO_BLOCKED_KEY,value=val))
+
 ASSISTANT_PRESENCE={}  # uid -> {'name':str,'last_seen':float} - "сколько людей сейчас держат SCM Assistant открытым", не путать с рацией
 ASSISTANT_PRESENCE_STALE_SEC=90  # heartbeat раз в ~60с с клиента
 def radio_key(chat_id,topic_id):return f"{chat_id}:{topic_id or 0}"
 async def assistant_radio_start(req):
-    """Отметить, что человек начал говорить в рации (push-to-talk).
-    Раньше здесь была блокировка "говорит только один" - убрали по
-    просьбе: теперь можно говорить свободно, все толпой, без очереди.
-    Состояние используется только для индикации "кто сейчас говорит" у
-    слушателей, ничего никому не запрещает."""
+    """Отметить, что пользователь говорит. Одновременно могут говорить несколько людей."""
     uid,u=auth(req);d=await req.json()
     try:chat_id=int(d.get('chat_id',0))
     except (TypeError,ValueError):chat_id=0
     topic_raw=d.get('topic_id');topic_id=int(topic_raw) if topic_raw not in (None,'','0') else None
     if chat_id==0:return j({'error':'chat_id обязателен'},400)
-    key=radio_key(chat_id,topic_id);now=time.time()
     db=SessionLocal()
-    try:a=account(db,uid,u);name=a.display_name or f'User {uid}'
+    try:
+        if uid in radio_blocked_users(db): return j({'error':'Вы заблокированы в рации'},403)
+        a=account(db,uid,u);name=a.display_name or f'User {uid}'
     finally:db.close()
-    RADIO_STATE[key]={'user_id':uid,'name':name,'started_at':now}
+    key=radio_key(chat_id,topic_id); now=time.time()
+    RADIO_STATE.setdefault(key,{})[uid]={'user_id':uid,'name':name,'started_at':now}
     return j({'ok':True})
+
 async def assistant_radio_stop(req):
     uid,_=auth(req);d=await req.json()
     try:chat_id=int(d.get('chat_id',0))
     except (TypeError,ValueError):chat_id=0
     topic_raw=d.get('topic_id');topic_id=int(topic_raw) if topic_raw not in (None,'','0') else None
-    key=radio_key(chat_id,topic_id);cur=RADIO_STATE.get(key)
-    if cur and cur['user_id']==uid:del RADIO_STATE[key]
+    key=radio_key(chat_id,topic_id);cur=RADIO_STATE.get(key,{})
+    cur.pop(uid,None)
+    if not cur: RADIO_STATE.pop(key,None)
     return j({'ok':True})
+
 async def assistant_radio_status(req):
     uid,_=auth(req)
     try:chat_id=int(req.query.get('chat_id','0'))
     except (TypeError,ValueError):chat_id=0
     topic_raw=req.query.get('topic_id');topic_id=int(topic_raw) if topic_raw not in (None,'','0') else None
-    key=radio_key(chat_id,topic_id);cur=RADIO_STATE.get(key);now=time.time()
-    if cur and now-cur['started_at']<RADIO_STALE_SEC:
-        return j({'occupied':True,'name':cur['name'],'is_me':cur['user_id']==uid})
-    return j({'occupied':False})
+    key=radio_key(chat_id,topic_id);now=time.time();cur=RADIO_STATE.get(key,{})
+    speakers=[v for v in cur.values() if now-v['started_at']<RADIO_STALE_SEC]
+    if len(speakers)!=len(cur):
+        for k in list(cur):
+            if now-cur[k]['started_at']>=RADIO_STALE_SEC: cur.pop(k,None)
+    return j({'occupied':bool(speakers),'name':speakers[0]['name'] if speakers else '', 'is_me':any(x['user_id']==uid for x in speakers), 'speakers':speakers})
+
+async def assistant_radio_heartbeat(req):
+    """Отметить, что пользователь сейчас находится в рации."""
+    uid,u=auth(req);d=await req.json()
+    try:chat_id=int(d.get('chat_id',0))
+    except (TypeError,ValueError):chat_id=0
+    topic_raw=d.get('topic_id');topic_id=int(topic_raw) if topic_raw not in (None,'','0') else None
+    if chat_id==0:return j({'error':'chat_id обязателен'},400)
+    db=SessionLocal()
+    try:
+        if uid in radio_blocked_users(db): return j({'error':'Вы заблокированы в рации'},403)
+        a=account(db,uid,u);name=a.display_name or f'User {uid}'
+    finally:db.close()
+    key=radio_key(chat_id,topic_id)
+    RADIO_PRESENCE.setdefault(key,{})[uid]={'name':name,'last_seen':time.time()}
+    return j({'ok':True})
+
+async def assistant_radio_leave(req):
+    uid,_=auth(req);d=await req.json()
+    try:chat_id=int(d.get('chat_id',0))
+    except (TypeError,ValueError):chat_id=0
+    topic_raw=d.get('topic_id');topic_id=int(topic_raw) if topic_raw not in (None,'','0') else None
+    key=radio_key(chat_id,topic_id)
+    if key in RADIO_PRESENCE:RADIO_PRESENCE[key].pop(uid,None)
+    if key in RADIO_STATE: RADIO_STATE[key].pop(uid,None)
+    return j({'ok':True})
+
+async def assistant_radio_presence(req):
+    uid,_=auth(req)
+    try:chat_id=int(req.query.get('chat_id','0'))
+    except (TypeError,ValueError):chat_id=0
+    topic_raw=req.query.get('topic_id');topic_id=int(topic_raw) if topic_raw not in (None,'','0') else None
+    key=radio_key(chat_id,topic_id);now=time.time(); entries=RADIO_PRESENCE.get(key,{})
+    cur=RADIO_STATE.get(key,{})
+    speakers={k for k,v in cur.items() if now-v['started_at']<RADIO_STALE_SEC}
+    db=SessionLocal()
+    try:
+        blocked=radio_blocked_users(db)
+        users=[{'user_id':k,'name':v['name'],'speaking':k in speakers,'blocked':k in blocked} for k,v in entries.items() if now-v['last_seen']<RADIO_PRESENCE_STALE_SEC and k not in blocked]
+        blocked_users=[]
+        if is_super_admin(db,uid):
+            for target in sorted(blocked):
+                a=db.query(ClickerAccount).filter_by(user_id=target).first()
+                blocked_users.append({'user_id':target,'name':(a.display_name if a and getattr(a,'display_name',None) else f'User {target}')})
+        return j({'count':len(users),'users':users,'speakers':[x for x in users if x['speaking']],'blocked_users':blocked_users})
+    finally:
+        db.close()
+
+async def admin_assistant_radio_block(req):
+    uid,_=admin_guard(req);d=await req.json();db=SessionLocal()
+    try:
+        if not has_perm(db,uid,'chat') and not is_super_admin(db,uid): return j({'error':'Forbidden'},403)
+        target=int(d.get('user_id',0)); blocked=bool(d.get('blocked',True))
+        if target<=0:return j({'error':'user_id обязателен'},400)
+        users=radio_blocked_users(db)
+        if blocked: users.add(target)
+        else: users.discard(target)
+        save_radio_blocked_users(db,users);db.commit()
+        for key,entries in list(RADIO_PRESENCE.items()):
+            if blocked: entries.pop(target,None)
+        for key,entries in list(RADIO_STATE.items()):
+            if blocked: entries.pop(target,None)
+        return j({'ok':True,'user_id':target,'blocked':blocked})
+    finally:db.close()
+
 async def assistant_heartbeat(req):
     """Отметить, что человек сейчас держит SCM Assistant открытым (не
     привязано к рации - это общий счётчик "сколько людей сейчас в
@@ -1716,40 +1796,6 @@ async def assistant_online_count(req):
     now=time.time()
     active=[v for v in ASSISTANT_PRESENCE.values() if now-v['last_seen']<ASSISTANT_PRESENCE_STALE_SEC]
     return j({'count':len(active)})
-async def assistant_radio_heartbeat(req):
-    """Отметить, что человек сейчас "в рации" (открыта страница/включён
-    тумблер) - для списка "кто на связи", как онлайн-статус в Discord.
-    Не путать с /radio/start - это не про "говорит", а про "присутствует"."""
-    uid,u=auth(req);d=await req.json()
-    try:chat_id=int(d.get('chat_id',0))
-    except (TypeError,ValueError):chat_id=0
-    topic_raw=d.get('topic_id');topic_id=int(topic_raw) if topic_raw not in (None,'','0') else None
-    if chat_id==0:return j({'error':'chat_id обязателен'},400)
-    key=radio_key(chat_id,topic_id)
-    db=SessionLocal()
-    try:a=account(db,uid,u);name=a.display_name or f'User {uid}'
-    finally:db.close()
-    RADIO_PRESENCE.setdefault(key,{})[uid]={'name':name,'last_seen':time.time()}
-    return j({'ok':True})
-async def assistant_radio_leave(req):
-    """Явно уйти из присутствия (выключил тумблер) - чтобы не ждать 45с
-    устаревания, а сразу пропасть из списка "кто на связи"."""
-    uid,_=auth(req);d=await req.json()
-    try:chat_id=int(d.get('chat_id',0))
-    except (TypeError,ValueError):chat_id=0
-    topic_raw=d.get('topic_id');topic_id=int(topic_raw) if topic_raw not in (None,'','0') else None
-    key=radio_key(chat_id,topic_id)
-    if key in RADIO_PRESENCE:RADIO_PRESENCE[key].pop(uid,None)
-    return j({'ok':True})
-async def assistant_radio_presence(req):
-    uid,_=auth(req)
-    try:chat_id=int(req.query.get('chat_id','0'))
-    except (TypeError,ValueError):chat_id=0
-    topic_raw=req.query.get('topic_id');topic_id=int(topic_raw) if topic_raw not in (None,'','0') else None
-    key=radio_key(chat_id,topic_id);now=time.time()
-    entries=RADIO_PRESENCE.get(key,{})
-    active=[{'user_id':k,'name':v['name']} for k,v in entries.items() if now-v['last_seen']<RADIO_PRESENCE_STALE_SEC]
-    return j({'count':len(active),'users':active})
 async def assistant_topic_messages(req):
     """History for a specific Telegram chat_id/topic_id, so SCM Game Assistant
     can show a real Telegram group/topic right inside the overlay, without
@@ -2494,7 +2540,7 @@ async def admin_assistant_settings(req):
         vpn=db.query(ClickerSetting).filter_by(key='assistant_vpn_link').first()
         vpn_game=db.query(ClickerSetting).filter_by(key='assistant_vpn_game_package').first()
         vpn_enabled=db.query(ClickerSetting).filter_by(key='assistant_vpn_enabled').first()
-        return j({'group_id':row.value if row else '','new_api_url':row2.value if row2 else '', 'vpn_link':vpn.value if vpn else '', 'vpn_game_package':vpn_game.value if vpn_game else '', 'vpn_enabled':(vpn_enabled.value=='1') if vpn_enabled else False})
+        return j({'group_id':row.value if row else '','new_api_url':row2.value if row2 else '', 'vpn_link':vpn.value if vpn else '', 'vpn_url':vpn.value if vpn else '', 'vpn_game_package':vpn_game.value if vpn_game else '', 'vpn_game_name':'', 'vpn_enabled':(vpn_enabled.value=='1') if vpn_enabled else False, 'is_super_admin':is_super_admin(db,uid), 'is_admin':is_admin(db,uid)})
     finally:db.close()
 async def admin_assistant_settings_save(req):
     uid,_=admin_guard(req);d=await req.json();db=SessionLocal()
@@ -2531,7 +2577,7 @@ async def assistant_config(req):
         vpn=db.query(ClickerSetting).filter_by(key='assistant_vpn_link').first()
         vpn_game=db.query(ClickerSetting).filter_by(key='assistant_vpn_game_package').first()
         vpn_enabled=db.query(ClickerSetting).filter_by(key='assistant_vpn_enabled').first()
-        return j({'group_id':row.value if row else '','new_api_url':row2.value if row2 else '', 'vpn_link':vpn.value if vpn else '', 'vpn_game_package':vpn_game.value if vpn_game else '', 'vpn_enabled':(vpn_enabled.value=='1') if vpn_enabled else False})
+        return j({'group_id':row.value if row else '','new_api_url':row2.value if row2 else '', 'vpn_link':vpn.value if vpn else '', 'vpn_url':vpn.value if vpn else '', 'vpn_game_package':vpn_game.value if vpn_game else '', 'vpn_game_name':'', 'vpn_enabled':(vpn_enabled.value=='1') if vpn_enabled else False, 'is_super_admin':is_super_admin(db,uid), 'is_admin':is_admin(db,uid)})
     finally:db.close()
 
 async def admin_events(req):
@@ -2826,7 +2872,7 @@ def make_app():
     app.router.add_options('/{path:.*}', lambda r: web.Response(status=204))
     routes=[
       ('GET','/api/health',lambda r:j({'ok':True,'service':'scm-clicker','build':'assistant-integrated','bot_username':os.getenv('BOT_USERNAME',''),'miniapp_url':os.getenv('MINIAPP_URL',os.getenv('BOTHOST_PUBLIC_URL',''))})),('GET','/api/avatar/{user_id}',avatar),('GET','/api/auth/session',auth_session),('GET','/api/assistant/pair/create',assistant_pair_create),('POST','/api/assistant/pair/claim',assistant_pair_claim),('GET','/api/assistant/pair/exchange',assistant_pair_exchange),('GET','/api/assistant/topic/messages',assistant_topic_messages),('POST','/api/assistant/topic/send',assistant_topic_send),('POST','/api/assistant/topic/send_voice',assistant_topic_send_voice),('POST','/api/assistant/radio/start',assistant_radio_start),('POST','/api/assistant/radio/stop',assistant_radio_stop),('GET','/api/assistant/radio/status',assistant_radio_status),('POST','/api/assistant/radio/heartbeat',assistant_radio_heartbeat),('POST','/api/assistant/radio/leave',assistant_radio_leave),('GET','/api/assistant/radio/presence',assistant_radio_presence),('POST','/api/assistant/heartbeat',assistant_heartbeat),('GET','/api/assistant/online_count',assistant_online_count),('GET','/api/assistant/update_check',assistant_update_check),('GET','/api/assistant/update_download',assistant_update_download),('GET','/api/assistant/gather',assistant_gather_get),('POST','/api/assistant/gather/import',assistant_gather_import),('POST','/api/assistant/gather/add',assistant_gather_add),('POST','/api/assistant/gather/check',assistant_gather_check),('POST','/api/assistant/gather/remove',assistant_gather_remove),('POST','/api/assistant/gather/clear',assistant_gather_clear),('GET','/api/me',me),('POST','/api/click',click),('GET','/api/upgrades',upgrades),('POST','/api/upgrade',upgrade),('GET','/api/gifts',gifts),('POST','/api/gifts/buy',gift_buy),('GET','/api/gifts/history',gift_history),('POST','/api/gifts/favorite',gift_favorite),('GET','/api/friends',friends),('POST','/api/friends/add',add_friend),('GET','/api/friends/pending',friend_pending),('POST','/api/friends/respond',friend_respond),('POST','/api/friends/remove',friend_remove),('POST','/api/rate',rate_player),('POST','/api/subscribe',toggle_subscribe),('GET','/api/private/users',private_users),('GET','/api/players',players),('GET','/api/players/profile',player_profile),('GET','/api/private/messages',private_get),('POST','/api/private/messages',private_post),('POST','/api/private/upload',private_upload),('POST','/api/upload/voice',voice_upload),('POST','/api/private/clear',private_clear),('POST','/api/transfer',transfer),('GET','/api/leaderboard',leaderboard),('GET','/api/events',events),('POST','/api/events/join',event_join),('POST','/api/events/register',event_register),('POST','/api/daily-bonus',daily_bonus),('GET','/api/achievements',achievements),('POST','/api/achievements/activate',achievement_activate),('GET','/api/activity',activity_feed),('GET','/api/notifications',notifications),('POST','/api/notifications/clear',notifications_clear),('GET','/api/chat',chat_get),('POST','/api/chat',chat_post),('POST','/api/chat/delete',chat_delete),('GET','/api/tasks',tasks),('POST','/api/tasks/claim',task_claim),('GET','/api/vip',vip),('POST','/api/vip/buy',vip_buy),('GET','/api/ecash/packages',ecash_packages),('POST','/api/ecash/buy',ecash_buy),('GET','/api/ecash/rate',ecash_rate),('POST','/api/ecash/request',ecash_manual_request),('GET','/api/tours',tours),('POST','/api/tours/join',tour_join),
-      ('GET','/api/admin/dashboard',admin_dashboard),('GET','/api/admin/users',admin_users),('POST','/api/admin/users/adjust',admin_user_adjust),('POST','/api/admin/users/set-admin',admin_user_set_admin),('POST','/api/admin/users/set-banned',admin_user_set_banned),('GET','/api/admin/catalog',admin_catalog),('GET','/api/admin/upgrades',admin_upgrades),('POST','/api/admin/gifts/save',admin_gift_save),('POST','/api/admin/gifts/toggle',admin_gift_toggle),('POST','/api/admin/ecash/save',admin_ecash_package_save),('POST','/api/admin/ecash/toggle',admin_ecash_package_toggle),('POST','/api/admin/upgrades/save',admin_upgrade_save),('POST','/api/admin/upgrades/toggle',admin_upgrade_toggle),('GET','/api/admin/upgrade-levels',admin_upgrade_levels),('POST','/api/admin/upgrade-levels/save',admin_upgrade_level_save),('POST','/api/admin/upgrade-levels/delete',admin_upgrade_level_delete),('GET','/api/admin/achievements',admin_achievements),('POST','/api/admin/achievements/save',admin_achievement_save),('POST','/api/admin/achievements/delete',admin_achievement_delete),('GET','/api/admin/settings',admin_settings),('POST','/api/admin/settings',admin_settings_save),('GET','/api/admin/assistant-settings',admin_assistant_settings),('POST','/api/admin/assistant-settings',admin_assistant_settings_save),('GET','/api/assistant/config',assistant_config),('GET','/api/admin/events',admin_events),('POST','/api/admin/events/save',admin_event_save),('POST','/api/admin/events/toggle',admin_event_toggle),('POST','/api/admin/events/delete',admin_event_delete),('GET','/api/admin/events/participants',admin_event_participants),('GET','/api/admin/event-registrations',admin_event_registrations),('GET','/api/admin/ecash-requests',admin_ecash_requests),('POST','/api/admin/ecash-requests/approve',admin_ecash_request_approve),('POST','/api/admin/ecash-requests/clarify',admin_ecash_request_clarify),('POST','/api/admin/ecash-requests/cancel',admin_ecash_request_cancel),('GET','/api/admin/tours',admin_tours),('POST','/api/admin/tours/save',admin_tour_save),('POST','/api/admin/tours/toggle',admin_tour_toggle),('GET','/api/admin/tasks',admin_tasks),('POST','/api/admin/tasks/save',admin_task_save),('POST','/api/admin/tasks/toggle',admin_task_toggle),('GET','/api/admin/vip',admin_vip),('POST','/api/admin/vip/save',admin_vip_save),('POST','/api/admin/vip/toggle',admin_vip_toggle),('GET','/api/admin/finance',admin_finance),('GET','/api/admin/payments',admin_payments),('GET','/api/admin/security',admin_security),('GET','/api/admin/notifications',admin_notifications),('POST','/api/admin/notifications',admin_create_notification),('POST','/api/admin/notifications/delete',admin_notification_delete),('POST','/api/admin/notifications/clear-old',admin_notification_clear_old),('POST','/api/admin/upload',admin_upload),('GET','/api/admin/gift-library',admin_gift_library)]
+      ('GET','/api/admin/dashboard',admin_dashboard),('GET','/api/admin/users',admin_users),('POST','/api/admin/users/adjust',admin_user_adjust),('POST','/api/admin/users/set-admin',admin_user_set_admin),('POST','/api/admin/users/set-banned',admin_user_set_banned),('GET','/api/admin/catalog',admin_catalog),('GET','/api/admin/upgrades',admin_upgrades),('POST','/api/admin/gifts/save',admin_gift_save),('POST','/api/admin/gifts/toggle',admin_gift_toggle),('POST','/api/admin/ecash/save',admin_ecash_package_save),('POST','/api/admin/ecash/toggle',admin_ecash_package_toggle),('POST','/api/admin/upgrades/save',admin_upgrade_save),('POST','/api/admin/upgrades/toggle',admin_upgrade_toggle),('GET','/api/admin/upgrade-levels',admin_upgrade_levels),('POST','/api/admin/upgrade-levels/save',admin_upgrade_level_save),('POST','/api/admin/upgrade-levels/delete',admin_upgrade_level_delete),('GET','/api/admin/achievements',admin_achievements),('POST','/api/admin/achievements/save',admin_achievement_save),('POST','/api/admin/achievements/delete',admin_achievement_delete),('GET','/api/admin/settings',admin_settings),('POST','/api/admin/settings',admin_settings_save),('GET','/api/admin/assistant-settings',admin_assistant_settings),('POST','/api/admin/assistant-settings',admin_assistant_settings_save),('POST','/api/admin/assistant/radio/block',admin_assistant_radio_block),('GET','/api/assistant/config',assistant_config),('GET','/api/admin/events',admin_events),('POST','/api/admin/events/save',admin_event_save),('POST','/api/admin/events/toggle',admin_event_toggle),('POST','/api/admin/events/delete',admin_event_delete),('GET','/api/admin/events/participants',admin_event_participants),('GET','/api/admin/event-registrations',admin_event_registrations),('GET','/api/admin/ecash-requests',admin_ecash_requests),('POST','/api/admin/ecash-requests/approve',admin_ecash_request_approve),('POST','/api/admin/ecash-requests/clarify',admin_ecash_request_clarify),('POST','/api/admin/ecash-requests/cancel',admin_ecash_request_cancel),('GET','/api/admin/tours',admin_tours),('POST','/api/admin/tours/save',admin_tour_save),('POST','/api/admin/tours/toggle',admin_tour_toggle),('GET','/api/admin/tasks',admin_tasks),('POST','/api/admin/tasks/save',admin_task_save),('POST','/api/admin/tasks/toggle',admin_task_toggle),('GET','/api/admin/vip',admin_vip),('POST','/api/admin/vip/save',admin_vip_save),('POST','/api/admin/vip/toggle',admin_vip_toggle),('GET','/api/admin/finance',admin_finance),('GET','/api/admin/payments',admin_payments),('GET','/api/admin/security',admin_security),('GET','/api/admin/notifications',admin_notifications),('POST','/api/admin/notifications',admin_create_notification),('POST','/api/admin/notifications/delete',admin_notification_delete),('POST','/api/admin/notifications/clear-old',admin_notification_clear_old),('POST','/api/admin/upload',admin_upload),('GET','/api/admin/gift-library',admin_gift_library)]
     for method,path,fn in routes:getattr(app.router,f'add_{method.lower()}')(path,fn)
     root=os.path.dirname(__file__)
     for sub in ('','events','gifts/E','gifts/E-Cash','private','voice'):
