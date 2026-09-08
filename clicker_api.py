@@ -1534,7 +1534,7 @@ async def assistant_radio_presence(req):
         blocked=radio_blocked_users(db)
         users=[{'user_id':k,'name':v['name'],'speaking':k in speakers,'blocked':k in blocked} for k,v in entries.items() if now-v['last_seen']<RADIO_PRESENCE_STALE_SEC and k not in blocked]
         blocked_users=[]
-        if is_super_admin(db,uid):
+        if is_admin(db,uid):
             for target in sorted(blocked):
                 a=db.query(ClickerAccount).filter_by(user_id=target).first()
                 blocked_users.append({'user_id':target,'name':(a.display_name if a and getattr(a,'display_name',None) else f'User {target}')})
@@ -2539,8 +2539,16 @@ async def admin_assistant_settings(req):
         row2=db.query(ClickerSetting).filter_by(key='assistant_new_api_url').first()
         vpn=db.query(ClickerSetting).filter_by(key='assistant_vpn_link').first()
         vpn_game=db.query(ClickerSetting).filter_by(key='assistant_vpn_game_package').first()
+        vpn_games=db.query(ClickerSetting).filter_by(key='assistant_vpn_game_packages').first()
+        vpn_names=db.query(ClickerSetting).filter_by(key='assistant_vpn_game_names').first()
         vpn_enabled=db.query(ClickerSetting).filter_by(key='assistant_vpn_enabled').first()
-        return j({'group_id':row.value if row else '','new_api_url':row2.value if row2 else '', 'vpn_link':vpn.value if vpn else '', 'vpn_url':vpn.value if vpn else '', 'vpn_game_package':vpn_game.value if vpn_game else '', 'vpn_game_name':'', 'vpn_enabled':(vpn_enabled.value=='1') if vpn_enabled else False, 'is_super_admin':is_super_admin(db,uid), 'is_admin':is_admin(db,uid)})
+        packages=[]; names=[]
+        try: packages=json.loads(vpn_games.value) if vpn_games and vpn_games.value else []
+        except Exception: packages=[]
+        try: names=json.loads(vpn_names.value) if vpn_names and vpn_names.value else []
+        except Exception: names=[]
+        if not packages and vpn_game and vpn_game.value: packages=[vpn_game.value]
+        return j({'group_id':row.value if row else '','new_api_url':row2.value if row2 else '', 'vpn_link':(vpn.value if vpn and is_super_admin(db,uid) else ''), 'vpn_url':(vpn.value if vpn and is_super_admin(db,uid) else ''), 'vpn_game_package':packages[0] if packages else '', 'vpn_game_name':names[0] if names else '', 'vpn_game_packages':packages, 'vpn_game_names':names, 'vpn_enabled':(vpn_enabled.value=='1') if vpn_enabled else False, 'is_super_admin':is_super_admin(db,uid), 'is_admin':is_admin(db,uid)})
     finally:db.close()
 async def admin_assistant_settings_save(req):
     uid,_=admin_guard(req);d=await req.json();db=SessionLocal()
@@ -2551,18 +2559,29 @@ async def admin_assistant_settings_save(req):
         if not row:db.add(ClickerSetting(key='assistant_group_id',value=gid))
         else:row.value=gid
         new_url=str(d.get('new_api_url','')).strip().rstrip('/')
-        vpn_link=str(d.get('vpn_link','')).strip()
-        vpn_game_package=str(d.get('vpn_game_package','')).strip()
-        vpn_enabled=bool(d.get('vpn_enabled', False))
-        if vpn_link and not (vpn_link.startswith('vless://') or vpn_link.startswith('http://') or vpn_link.startswith('https://')):
-            return j({'error':'VPN: укажите VLESS-ссылку или HTTP/HTTPS ссылку на конфигурацию'},400)
         row2=db.query(ClickerSetting).filter_by(key='assistant_new_api_url').first()
         if not row2:db.add(ClickerSetting(key='assistant_new_api_url',value=new_url))
         else:row2.value=new_url
-        for key,value in [('assistant_vpn_link',vpn_link),('assistant_vpn_game_package',vpn_game_package),('assistant_vpn_enabled','1' if vpn_enabled else '0')]:
-            r=db.query(ClickerSetting).filter_by(key=key).first()
-            if not r: db.add(ClickerSetting(key=key,value=value))
-            else: r.value=value
+        # VPN-конфигурацию и список приложений может менять ТОЛЬКО супер-админ.
+        if any(k in d for k in ('vpn_link','vpn_game_package','vpn_game_packages','vpn_game_names','vpn_enabled')):
+            if not is_super_admin(db,uid): return j({'error':'Forbidden: VPN доступен только супер-администратору'},403)
+            vpn_link=str(d.get('vpn_link','')).strip()
+            vpn_game_package=str(d.get('vpn_game_package','')).strip()
+            vpn_enabled=bool(d.get('vpn_enabled', False))
+            packages=d.get('vpn_game_packages', None)
+            names=d.get('vpn_game_names', None)
+            if not isinstance(packages,list): packages=[vpn_game_package] if vpn_game_package else []
+            packages=[str(x).strip() for x in packages if str(x).strip()]
+            if not isinstance(names,list): names=[]
+            names=[str(x).strip() for x in names if str(x).strip()]
+            if vpn_link and not (vpn_link.startswith('vless://') or vpn_link.startswith('http://') or vpn_link.startswith('https://')):
+                return j({'error':'VPN: укажите VLESS-ссылку или HTTP/HTTPS ссылку на конфигурацию'},400)
+            if not vpn_game_package and packages: vpn_game_package=packages[0]
+            if not names and vpn_game_package: names=['Игра']
+            for key,value in [('assistant_vpn_link',vpn_link),('assistant_vpn_game_package',vpn_game_package),('assistant_vpn_game_packages',json.dumps(packages,ensure_ascii=False,separators=(',',':'))),('assistant_vpn_game_names',json.dumps(names,ensure_ascii=False,separators=(',',':'))),('assistant_vpn_enabled','1' if vpn_enabled else '0')]:
+                r=db.query(ClickerSetting).filter_by(key=key).first()
+                if not r: db.add(ClickerSetting(key=key,value=value))
+                else: r.value=value
         db.commit();return j({'ok':True})
     finally:db.close()
 async def assistant_config(req):
@@ -2576,8 +2595,16 @@ async def assistant_config(req):
         row2=db.query(ClickerSetting).filter_by(key='assistant_new_api_url').first()
         vpn=db.query(ClickerSetting).filter_by(key='assistant_vpn_link').first()
         vpn_game=db.query(ClickerSetting).filter_by(key='assistant_vpn_game_package').first()
+        vpn_games=db.query(ClickerSetting).filter_by(key='assistant_vpn_game_packages').first()
+        vpn_names=db.query(ClickerSetting).filter_by(key='assistant_vpn_game_names').first()
         vpn_enabled=db.query(ClickerSetting).filter_by(key='assistant_vpn_enabled').first()
-        return j({'group_id':row.value if row else '','new_api_url':row2.value if row2 else '', 'vpn_link':vpn.value if vpn else '', 'vpn_url':vpn.value if vpn else '', 'vpn_game_package':vpn_game.value if vpn_game else '', 'vpn_game_name':'', 'vpn_enabled':(vpn_enabled.value=='1') if vpn_enabled else False, 'is_super_admin':is_super_admin(db,uid), 'is_admin':is_admin(db,uid)})
+        packages=[]; names=[]
+        try: packages=json.loads(vpn_games.value) if vpn_games and vpn_games.value else []
+        except Exception: packages=[]
+        try: names=json.loads(vpn_names.value) if vpn_names and vpn_names.value else []
+        except Exception: names=[]
+        if not packages and vpn_game and vpn_game.value: packages=[vpn_game.value]
+        return j({'group_id':row.value if row else '','new_api_url':row2.value if row2 else '', 'vpn_link':vpn.value if vpn else '', 'vpn_url':vpn.value if vpn else '', 'vpn_game_package':packages[0] if packages else '', 'vpn_game_name':names[0] if names else '', 'vpn_game_packages':packages, 'vpn_game_names':names, 'vpn_enabled':(vpn_enabled.value=='1') if vpn_enabled else False, 'is_super_admin':is_super_admin(db,uid), 'is_admin':is_admin(db,uid)})
     finally:db.close()
 
 async def admin_events(req):
