@@ -574,6 +574,12 @@ def payload(db,uid,user=None):
     click_multiplier=active_clicker_multiplier(db, a)
     today_start=datetime.utcnow().replace(hour=0,minute=0,second=0,microsecond=0)
     earned_today=float(db.query(func.coalesce(func.sum(ClickerTap.gain),0)).filter(ClickerTap.user_id==uid,ClickerTap.created_at>=today_start).scalar() or 0)
+    # Сколько E игрок реально заработал именно внутри Clicker (тапы + автодобыча).
+    # Это отдельная статистика профиля и НЕ XP: раньше карточка "Заработано"
+    # показывала a.xp и ошибочно подписывала его как E.
+    earned_total=int(db.query(func.coalesce(func.sum(PlusPoint.amount),0)).filter(
+        PlusPoint.receiver_id==uid, PlusPoint.reason.in_(['clicker_tap','clicker_auto']), PlusPoint.amount>0
+    ).scalar() or 0)
     daily_cap=daily_cap_setting(db,'daily_e_cap_tap',4)+max(0,a.click_power-1)
     real_tap_reward=max(0.01,a.click_power)*click_multiplier*vip_multiplier
     available_tap_reward=round(max(0,min(real_tap_reward,daily_cap-earned_today)),2)
@@ -620,7 +626,7 @@ def payload(db,uid,user=None):
         'total_price':int(p.total_price or 0) if p else 0,'active_slot':active_slot,'has_second_profile':bool(second)
       },
       'tap_reward':round(real_tap_reward,2),'tap_available':available_tap_reward,'daily_tap_cap':daily_cap,
-      'earned_today':round(earned_today,2),'online':int(online),'vip_level':db.query(ClickerVIP).filter_by(user_id=uid).first().level if db.query(ClickerVIP).filter_by(user_id=uid).first() else 0
+      'earned_today':round(earned_today,2),'earned_total':earned_total,'online':int(online),'vip_level':db.query(ClickerVIP).filter_by(user_id=uid).first().level if db.query(ClickerVIP).filter_by(user_id=uid).first() else 0
     }
 
 async def me(req):
@@ -1105,18 +1111,11 @@ async def toggle_subscribe(req):
         return j({'ok':True,'is_subscribed':sub,'subscribers_count':int(subscribers_count)})
     finally:db.close()
 async def transfer(req):
-    uid,u=auth(req);d=await req.json();amount=int(d.get('amount',0));recipient_id=int(d.get('recipient_id') or 0);target=str(d.get('recipient','')).lstrip('@');db=SessionLocal()
+    uid,u=auth(req);d=await req.json();amount=int(d.get('amount',0));target=str(d.get('recipient','')).lstrip('@');db=SessionLocal()
     try:
-        # Новый основной способ: перевод по ID игрока, выбранному из каталога.
-        # Старый @username оставляем как обратную совместимость для старых клиентов.
-        if recipient_id:
-            recipient=db.query(ClickerAccount).filter_by(user_id=recipient_id).first()
-            target_id=recipient_id if recipient else 0
-        else:
-            p=db.query(Participant).filter(Participant.username.ilike(target)).first()
-            target_id=p.user_id if p else 0
-        if amount<=0 or not target_id:return j({'error':'Некорректный получатель или сумма'},400)
-        if target_id==uid:return j({'error':'Нельзя отправить самому себе'},400)
+        p=db.query(Participant).filter(Participant.username.ilike(target)).first()
+        if amount<=0 or not p:return j({'error':'Некорректный получатель или сумма'},400)
+        if p.user_id==uid:return j({'error':'Нельзя отправить самому себе'},400)
         a=account(db,uid,u);ban=banned_error(a)
         if ban:return ban
         a.e_balance=core_balance(db,uid)
@@ -1131,9 +1130,9 @@ async def transfer(req):
         commission=amount*commission_percent//100
         received=amount-commission
         core_delta(db,uid,-amount,giver=uid,reason='clicker_transfer')
-        core_delta(db,target_id,received,giver=uid,reason='clicker_transfer')
-        db.add(ClickerTransfer(sender_id=uid,receiver_id=target_id,amount=received,commission=commission))
-        log_action(db,uid,'transfer',detail=f'{target_id}:{amount}(комиссия {commission})')
+        core_delta(db,p.user_id,received,giver=uid,reason='clicker_transfer')
+        db.add(ClickerTransfer(sender_id=uid,receiver_id=p.user_id,amount=received,commission=commission))
+        log_action(db,uid,'transfer',detail=f'{p.user_id}:{amount}(комиссия {commission})')
         db.commit();return j({'ok':True,'sent':amount,'commission':commission,'commission_percent':commission_percent,'received':received,'state':payload(db,uid,u)})
     finally:db.close()
 async def leaderboard(req):

@@ -43,7 +43,6 @@ from models import Participant, ParticipantRole, AssistantPairing, SessionLocal
 # Кликере, никакого отдельного счётчика не заводим. Импорт безопасен: у
 # clicker_api.py нет обратной зависимости от handlers.py.
 from clicker_api import ClickerAccount
-from alice_identity import ensure_alice_code
 
 from utils import (
     validate_input, sanitize_text, validate_participant_data,
@@ -722,8 +721,8 @@ async def update_party_slots_message(bot):
     with Database() as db:
         participants = db.get_all_participants()
 
-    donat_count = len([p for p in participants if p.role == ParticipantRole.DONAT or p.pending_role == ParticipantRole.DONAT])
-    ruby_count = len([p for p in participants if p.role == ParticipantRole.RUBY or p.pending_role == ParticipantRole.RUBY])
+    donat_count = len([p for p in participants if p.role == ParticipantRole.DONAT])
+    ruby_count = len([p for p in participants if p.role == ParticipantRole.RUBY])
     guest_count = len([p for p in participants if p.role == ParticipantRole.GUEST])
 
     max_donat = get_max_donat()
@@ -869,9 +868,8 @@ async def maybe_trigger_auto_randomizer(bot):
         if already:
             return
 
-        participants = db.get_all_participants()
-        donat_count = len([p for p in participants if p.role == ParticipantRole.DONAT or p.pending_role == ParticipantRole.DONAT])
-        ruby_count = len([p for p in participants if p.role == ParticipantRole.RUBY or p.pending_role == ParticipantRole.RUBY])
+        donat_count = len(db.get_participants_by_role(ParticipantRole.DONAT))
+        ruby_count = len(db.get_participants_by_role(ParticipantRole.RUBY))
         max_d = get_max_donat()
         max_r = get_max_ruby()
         if donat_count < max_d or ruby_count < max_r:
@@ -1609,29 +1607,6 @@ async def cmd_start(message: Message, state: FSMContext, command: CommandObject 
                     db.close()
             await message.answer('❌ Код подключения недействителен или устарел.')
             return
-        # Заявка из Алисы: ссылка содержит персональный ID Алисы.
-        # Если клиент открыл её своим Telegram-аккаунтом, проверяем, что код
-        # действительно принадлежит этому Telegram-профилю, и сразу продолжаем
-        # оплату без повторного выбора роли.
-        if deep_link_arg and deep_link_arg.startswith('alice_'):
-            alice_code = deep_link_arg[len('alice_'):].strip()
-            if not alice_code.isdigit() or len(alice_code) != 5:
-                await message.answer('❌ Некорректный ID Алисы.')
-                return
-            try:
-                from alice_identity import find_by_alice_code
-                with Database() as db:
-                    alice_participant = find_by_alice_code(db, alice_code)
-                if not alice_participant or int(alice_participant.user_id) != int(user_id):
-                    await message.answer('❌ Этот ID Алисы не принадлежит вашему Telegram-профилю.')
-                    return
-            except Exception:
-                logger.exception('Ошибка проверки ID Алисы из deep-link')
-                await message.answer('❌ Не удалось проверить ID Алисы. Попробуйте открыть бота обычным способом.')
-                return
-            await process_join(message, state)
-            return
-
         auto_join = deep_link_arg == "join"
 
         if deep_link_arg and deep_link_arg.startswith("usercol"):
@@ -1703,29 +1678,6 @@ async def cmd_start(message: Message, state: FSMContext, command: CommandObject 
         await message.answer("❌ Произошла ошибка. Попробуйте позже.")
 
 # ===== АВТОСБОР НИКА/ТЕГА ИЗ ТЕМЫ "НИКИ И ТЕГИ" =====
-
-async def moderate_admin_only_topic(message: Message):
-    """Удаляет любое сообщение в теме приветствия/party от кого угодно, кроме
-    админов группы и самого бота - чтобы тему не засоряли другие боты и участники."""
-    if not message.from_user:
-        return
-
-    if message.from_user.id == message.bot.id:
-        return  # свои сообщения (приветствие, голосования и т.д.) не трогаем
-
-    try:
-        member = await message.bot.get_chat_member(message.chat.id, message.from_user.id)
-        if member.status in ('administrator', 'creator'):
-            return  # админам и создателю группы можно писать
-    except Exception as e:
-        logger.warning(f"Не удалось проверить статус {message.from_user.id} в party-теме: {e}")
-        return  # не смогли проверить статус - на всякий случай ничего не удаляем
-
-    try:
-        await message.delete()
-        logger.info(f"🗑 Удалено сообщение не-админа в party-теме: user={message.from_user.id}")
-    except Exception as e:
-        logger.warning(f"Не удалось удалить сообщение в party-теме: {e}")
 
 # ===== СИСТЕМА "Е" (репутация в группе) =====
 # Пользователь отвечает на чьё-то сообщение буквой "Е"/"E" (кириллица и
@@ -2160,27 +2112,6 @@ async def handle_nickname_topic_message(message: Message):
     боту также нужны права администратора с возможностью удалять сообщения.
     """
     try:
-        # ===== ЧУЖИЕ БОТЫ: не пишут в party-комнате =====
-        welcome_chat_id = get_welcome_chat_id()
-        welcome_topic_id = get_welcome_topic_id()
-
-        in_party_room = welcome_chat_id and message.chat.id == welcome_chat_id and message.message_thread_id == welcome_topic_id
-
-        if in_party_room and message.from_user and message.from_user.is_bot and message.from_user.id != message.bot.id:
-            try:
-                await message.delete()
-                logger.info(f"🗑 Удалено сообщение чужого бота: bot_id={message.from_user.id}")
-            except Exception as e:
-                logger.warning(f"Не удалось удалить сообщение чужого бота: {e}")
-            return
-
-        # ===== МОДЕРАЦИЯ ТЕМЫ ПРИВЕТСТВИЯ/PARTY: пишут только админы группы =====
-        # Любое сообщение в этой теме от кого угодно, кроме админов и самого бота
-        # (другие боты, обычные участники, команды и т.п.) - удаляется автоматически.
-        if in_party_room:
-            await moderate_admin_only_topic(message)
-            return
-
         nickname_chat_id = get_nickname_chat_id()
         if nickname_chat_id and message.chat.id != nickname_chat_id:
             return
@@ -2506,7 +2437,6 @@ KNOWN_MENU_BUTTON_TEXTS = {
     "🔄 Обновить сумму рубинов", "💰 Оплата", "💝 Поддержать проект",
     "🏆 Общий", "🏆 Победитель", "🎲 Гости", "🪙 Е-баллы",
     "💰 Донатер", "💎 Спонсор", "⬅️ Назад",
-    "💳 Оплатить участие", "🧾 Отправить чек", "📋 Моя заявка",
     "🤖 Авторежим", "🎛 Управление SCM вечеринок",
     "👥 Управление Учас/Гос", "📊 Статистика SCM", "📋 Финальный список",
     "🎮 Пригласить в игру", "🎯 Завершить сбор", "👑 Супер админ панель", "✅ Завершить/закрыть сбор",
@@ -2927,65 +2857,11 @@ async def process_join(message: Message, state: FSMContext, real_user_id: int = 
             # сбросило в ожидание при закрытии сбора, при закрытом сборе не пускаем.
             collection_open = db.get_setting('collection_open', '0') == '1'
             has_pending_receipt = bool(participant and participant.receipt_status == 'pending')
-            has_alice_pending_claim = bool(
-                participant and participant.role == ParticipantRole.PENDING
-                and participant.pending_role in (ParticipantRole.DONAT, ParticipantRole.RUBY)
-                and participant.receipt_status != 'pending'
-            )
-            if not collection_open and not has_pending_receipt and not has_alice_pending_claim:
+            if not collection_open and not has_pending_receipt:
                 await message.answer(
                     "⏸ *Сбор участников ещё не открыт*\n\n"
                     "Следите за анонсами - как только регистрация откроется, "
                     "вы сможете нажать «🎟 УЧАСТВОВАТЬ» снова.",
-                    parse_mode="Markdown"
-                )
-                return
-
-            # Заявка, созданная через Алису, уже содержит выбранную роль и
-            # количество. В Telegram не заставляем человека выбирать роль заново:
-            # сразу показываем реквизиты, принимаем фото чека и запускаем штатную
-            # проверку администратора. Место при этом уже удерживается через
-            # pending_role и освобождается только при отклонении/сбросе заявки.
-            if has_alice_pending_claim:
-                role_type = 'donat' if participant.pending_role == ParticipantRole.DONAT else 'ruby'
-                tickets = participant.pending_tickets or 0
-                ruby_amount = participant.pending_ruby_amount or 0
-                total_price = participant.pending_total_price or 0
-                temp_data.setdefault(user_id, {})['role'] = role_type
-                temp_data[user_id]['tickets'] = tickets
-                temp_data[user_id]['ruby_amount'] = ruby_amount
-                temp_data[user_id]['total_price'] = total_price
-
-                pay_info = get_active_payment_info()
-                payment_info = f"\n💳 *Способ:* {pay_info['method_name']}\n📝 *Реквизиты:* {pay_info['details']}"
-                if role_type == 'donat':
-                    await message.answer(
-                        f"🔑 *Заявка найдена по ID Алисы*\n\n"
-                        f"👤 {sanitize_text(participant.name)}\n"
-                        f"🎟 *Донатер: {tickets} билетов*\n"
-                        f"💵 *К оплате: {total_price}₽*\n"
-                        f"{payment_info}\n\n"
-                        "🧾 *После оплаты пришлите сюда фото чека.*\n"
-                        "Администратор проверит чек. До подтверждения место остаётся за вами.",
-                        reply_markup=Keyboards.alice_application_keyboard(), parse_mode="Markdown"
-                    )
-                else:
-                    await message.answer(
-                        f"🔑 *Заявка найдена по ID Алисы*\n\n"
-                        f"👤 {sanitize_text(participant.name)}\n"
-                        f"💎 *Спонсор: {ruby_amount} 💎*\n"
-                        f"{payment_info}\n\n"
-                        "🧾 *После оплаты пришлите сюда фото чека.*\n"
-                        "Администратор проверит чек. До подтверждения место остаётся за вами.",
-                        reply_markup=Keyboards.alice_application_keyboard(), parse_mode="Markdown"
-                    )
-                await state.set_state(RegistrationStates.waiting_receipt)
-                return
-
-            if has_pending_receipt:
-                await message.answer(
-                    "🧾 *Ваш чек уже находится на проверке у администратора.*\n\n"
-                    "Пока проверка не завершена, повторно оплачивать и отправлять чек не нужно.",
                     parse_mode="Markdown"
                 )
                 return
@@ -3947,7 +3823,6 @@ def build_profile_view(real_user_id: int):
             f"📌 *Имя:* {sanitize_text(participant.name)}\n"
             f"🎮 *Никнейм:* {sanitize_text(participant.game_nickname) if participant.game_nickname else 'Не указан'}\n"
             f"🏷 *Тег:* {sanitize_text(participant.game_tag) if participant.game_tag else 'Не указан'}\n"
-            f"🔑 *ID Алисы:* `{ensure_alice_code(db, user_id)}`\n"
             "━━━━━━━━━━━━━━━━━━━━━━\n"
             f"📊 *Статус:* {role_status}\n"
         )
@@ -6695,88 +6570,6 @@ async def show_support_info(message: Message):
         parse_mode="Markdown", disable_web_page_preview=True
     )
     await clear_previous_tab_after(message, real_user_id, sent.message_id)
-
-# ===== ЗАЯВКА SCM PARTY ИЗ АЛИСЫ / ПРЕДВАРИТЕЛЬНАЯ БРОНЬ =====
-
-def _alice_application_snapshot(user_id: int):
-    with Database() as db:
-        effective_id = db.get_effective_user_id(user_id)
-        p = db.get_participant(effective_id)
-        if not p or p.role != ParticipantRole.PENDING or p.pending_role not in (ParticipantRole.DONAT, ParticipantRole.RUBY):
-            return None
-        from alice_identity import ensure_alice_code
-        code = ensure_alice_code(db, effective_id)
-        return {
-            'user_id': effective_id, 'name': p.name, 'code': code,
-            'role': p.pending_role, 'tickets': p.pending_tickets or 0,
-            'ruby': p.pending_ruby_amount or 0, 'total': p.pending_total_price or 0,
-            'receipt_status': p.receipt_status or 'none',
-            'receipt_file_id': p.receipt_file_id,
-        }
-
-
-def _alice_application_text(a: dict) -> str:
-    role_line = "🎟 Донатер" if a['role'] == ParticipantRole.DONAT else "💎 Спонсор"
-    amount_line = (f"🎫 Билетов: {a['tickets']}\n💰 К оплате: {a['total']}₽"
-                   if a['role'] == ParticipantRole.DONAT else f"💎 Рубинов: {a['ruby']}")
-    status = {
-        'none': '⏳ Ожидается оплата и чек',
-        'pending': '🧾 Чек на проверке у администратора',
-        'rejected': '❌ Чек отклонён — можно отправить новый',
-    }.get(a['receipt_status'], a['receipt_status'])
-    return ("📋 *МОЯ ЗАЯВКА SCM PARTY*\n"
-            "━━━━━━━━━━━━━━━━━━━━━━\n\n"
-            f"👤 {sanitize_text(a['name'])}\n"
-            f"🔑 ID Алисы: `{a['code']}`\n"
-            f"{role_line}\n{amount_line}\n\n"
-            "🪑 *Место предварительно забронировано*\n"
-            f"📌 Статус: *{status}*\n")
-
-
-async def _show_alice_application(message: Message):
-    a = _alice_application_snapshot(message.from_user.id)
-    if not a:
-        await message.answer("ℹ️ Активной предварительной заявки нет.")
-        return
-    await message.answer(_alice_application_text(a), reply_markup=Keyboards.alice_application_keyboard(), parse_mode="Markdown")
-
-
-@router.message(F.text == "📋 Моя заявка")
-async def alice_application_button(message: Message):
-    await _show_alice_application(message)
-
-
-@router.message(F.text == "💳 Оплатить участие")
-async def alice_application_payment(message: Message):
-    a = _alice_application_snapshot(message.from_user.id)
-    if not a:
-        await message.answer("ℹ️ Активной предварительной заявки нет.")
-        return
-    pay_info = get_active_payment_info()
-    amount = f"{a['total']}₽" if a['role'] == ParticipantRole.DONAT else "по реквизитам ниже"
-    await message.answer(
-        "💳 *ОПЛАТА SCM PARTY*\n\n"
-        f"🔑 ID Алисы: `{a['code']}`\n"
-        f"💰 Сумма: *{amount}*\n\n"
-        f"💳 *Способ:* {pay_info['method_name']}\n"
-        f"📝 *Реквизиты:* {pay_info['details']}\n\n"
-        "После оплаты нажмите «🧾 Отправить чек» и пришлите фото чека.",
-        reply_markup=Keyboards.alice_application_keyboard(), parse_mode="Markdown"
-    )
-
-
-@router.message(F.text == "🧾 Отправить чек")
-async def alice_application_receipt_start(message: Message, state: FSMContext):
-    a = _alice_application_snapshot(message.from_user.id)
-    if not a:
-        await message.answer("ℹ️ Активной предварительной заявки нет.")
-        return
-    if a['receipt_status'] == 'pending':
-        await message.answer("🧾 Ваш чек уже находится на проверке у администратора. Повторно отправлять его не нужно.", reply_markup=Keyboards.alice_application_keyboard())
-        return
-    await message.answer("🧾 *Отправьте фотографию чека следующим сообщением.*\n\nМесто остаётся за вами до решения по заявке.", reply_markup=Keyboards.back_only_keyboard(), parse_mode="Markdown")
-    # штатный process_receipt уже умеет брать роль/сумму из pending-полей БД
-    await state.set_state(RegistrationStates.waiting_receipt)
 
 # ===== ОПЛАТА =====
 
@@ -14229,144 +14022,6 @@ async def admin_create_user_confirm(callback: CallbackQuery, state: FSMContext):
         )
     await callback.answer("✅ Создан")
 
-
-def _build_admin_preclaims_view():
-    """Собирает экран предварительных заявок и inline-клавиатуру.
-    Используется и из reply-кнопки, и из callback-навигации, чтобы кнопка
-    «К заявкам» всегда возвращала именно в этот список, а не в главное меню."""
-    with Database() as db:
-        claims = [p for p in db.get_all_participants()
-                  if p.role == ParticipantRole.PENDING and p.pending_role in (ParticipantRole.DONAT, ParticipantRole.RUBY)]
-        items = [(p, ensure_alice_code(db, p.user_id)) for p in claims]
-
-    if not items:
-        text = "🟡 *ПРЕДВАРИТЕЛЬНЫЕ ЗАЯВКИ*\n━━━━━━━━━━━━━━━━━━━━━━\n\nАктивных предварительных заявок нет."
-        markup = InlineKeyboardMarkup(inline_keyboard=[
-            [InlineKeyboardButton(text="🔙 Назад к управлению", callback_data="admin_manage_users")]
-        ])
-        return text, markup
-
-    rows = []
-    text = "🟡 *ПРЕДВАРИТЕЛЬНЫЕ ЗАЯВКИ*\n━━━━━━━━━━━━━━━━━━━━━━\n\n"
-    for p, code in items:
-        role = "🎟 Донатер" if p.pending_role == ParticipantRole.DONAT else "💎 Спонсор"
-        amount = f"{p.pending_tickets} бил." if p.pending_role == ParticipantRole.DONAT else f"{p.pending_ruby_amount} 💎"
-        status = {"none": "⏳ оплата", "pending": "🧾 чек на проверке", "rejected": "❌ чек отклонён"}.get(p.receipt_status or "none", p.receipt_status)
-        text += f"👤 {sanitize_text(p.name)} — 🔑 `{code}`\n{role} · {amount} · {status}\n🪑 место забронировано\n\n"
-        rows.append([InlineKeyboardButton(text=f"📋 {p.name} · {code}", callback_data=f"admin_preclaim_{p.user_id}")])
-    rows.append([InlineKeyboardButton(text="🔙 Назад к управлению", callback_data="admin_manage_users")])
-    return text, InlineKeyboardMarkup(inline_keyboard=rows)
-
-
-@router.message(F.text == "🟡 Предварительные заявки")
-async def admin_preliminary_applications_btn(message: Message):
-    if not is_admin(message.from_user.id):
-        await message.answer("⛔ Доступ запрещен")
-        return
-    text, markup = _build_admin_preclaims_view()
-    await message.answer(text, reply_markup=markup, parse_mode="Markdown")
-
-
-async def render_admin_preliminary_applications(message: Message):
-    """Совместимый публичный helper для открытия списка из других мест."""
-    text, markup = _build_admin_preclaims_view()
-    await message.answer(text, reply_markup=markup, parse_mode="Markdown")
-
-
-@router.callback_query(F.data.regexp(r"^admin_preclaim_\d+$"))
-async def admin_preclaim_detail(callback: CallbackQuery):
-    if not is_admin(callback.from_user.id):
-        await callback.answer("⛔ Доступ запрещен", show_alert=True); return
-    user_id = int(callback.data[len("admin_preclaim_"):])
-    with Database() as db:
-        p = db.get_participant(user_id)
-        if not p or p.role != ParticipantRole.PENDING or p.pending_role not in (ParticipantRole.DONAT, ParticipantRole.RUBY):
-            await callback.answer("Заявка уже завершена или не найдена", show_alert=True); return
-        code = ensure_alice_code(db, user_id)
-        receipt_status = p.receipt_status or "none"
-        file_id = p.receipt_file_id
-
-    role = "🎟 Донатер" if p.pending_role == ParticipantRole.DONAT else "💎 Спонсор"
-    amount = (f"🎫 {p.pending_tickets} билетов\n💰 {p.pending_total_price}₽" if p.pending_role == ParticipantRole.DONAT
-              else f"💎 {p.pending_ruby_amount} рубинов")
-    status = {"none": "⏳ Ожидается оплата и чек", "pending": "🧾 Чек на проверке", "rejected": "❌ Последний чек отклонён — ожидается новый"}.get(receipt_status, receipt_status)
-    text = ("📋 *ПРЕДВАРИТЕЛЬНАЯ ЗАЯВКА*\n━━━━━━━━━━━━━━━━━━━━━━\n\n"
-            f"👤 {sanitize_text(p.name)}\n🔑 ID Алисы: `{code}`\n{role}\n{amount}\n\n"
-            f"🪑 Место: *предварительно забронировано*\n📌 Статус: *{status}*")
-    rows = []
-    if file_id and receipt_status in ("pending", "rejected"):
-        rows.append([InlineKeyboardButton(text="🧾 Посмотреть чек", callback_data=f"admin_preclaim_receipt_{user_id}")])
-    if receipt_status == "pending":
-        rows.append([InlineKeyboardButton(text="✅ Подтвердить оплату", callback_data=f"receipt_approve_{user_id}")])
-        rows.append([InlineKeyboardButton(text="❌ Отклонить чек", callback_data=f"receipt_reject_{user_id}")])
-        rows.append([InlineKeyboardButton(text="❓ Вопрос пользователю", callback_data=f"receipt_question_{user_id}")])
-    else:
-        rows.append([InlineKeyboardButton(text="🔔 Напомнить об оплате", callback_data=f"admin_preclaim_remind_{user_id}")])
-    rows.append([InlineKeyboardButton(text="🔓 Снять бронь", callback_data=f"admin_preclaim_release_{user_id}")])
-    rows.append([InlineKeyboardButton(text="🔙 К заявкам", callback_data="admin_preclaims_back")])
-    await send_callback_with_background(callback, text, reply_markup=InlineKeyboardMarkup(inline_keyboard=rows), parse_mode="Markdown")
-    await callback.answer()
-
-
-@router.callback_query(F.data == "admin_preclaims_back")
-async def admin_preclaims_back(callback: CallbackQuery):
-    if not is_admin(callback.from_user.id):
-        await callback.answer("⛔ Доступ запрещен", show_alert=True); return
-    text, markup = _build_admin_preclaims_view()
-    await send_callback_with_background(callback, text, reply_markup=markup, parse_mode="Markdown")
-    await callback.answer()
-
-
-@router.callback_query(F.data.startswith("admin_preclaim_receipt_"))
-async def admin_preclaim_receipt(callback: CallbackQuery):
-    if not is_admin(callback.from_user.id):
-        await callback.answer("⛔ Доступ запрещен", show_alert=True); return
-    user_id=int(callback.data[len("admin_preclaim_receipt_"):])
-    with Database() as db:
-        p=db.get_participant(user_id)
-        file_id=p.receipt_file_id if p else None
-    if not file_id:
-        await callback.answer("❌ Чек не найден", show_alert=True); return
-    try:
-        await callback.bot.send_photo(callback.from_user.id, file_id, caption=f"🧾 Чек · {sanitize_text(p.name)} · ID Алисы {user_id}")
-        await callback.answer("🧾 Чек отправлен вам в личный чат")
-    except Exception as e:
-        logger.warning("Не удалось показать чек админу: %s", e)
-        await callback.answer("❌ Не удалось отправить чек", show_alert=True)
-
-
-@router.callback_query(F.data.startswith("admin_preclaim_remind_"))
-async def admin_preclaim_remind(callback: CallbackQuery):
-    if not is_admin(callback.from_user.id):
-        await callback.answer("⛔ Доступ запрещен", show_alert=True); return
-    user_id=int(callback.data[len("admin_preclaim_remind_"):])
-    try:
-        chat_id = resolve_chat_id(user_id)
-        await callback.bot.send_message(chat_id, "🔔 *Напоминание по заявке SCM Party*\n\nВаше место предварительно забронировано. Завершите оплату и отправьте фото чека в SCM Party Bot.", reply_markup=Keyboards.alice_application_keyboard(), parse_mode="Markdown")
-        await callback.answer("🔔 Напоминание отправлено")
-    except Exception as e:
-        logger.warning("Не удалось отправить напоминание пользователю %s: %s", user_id, e)
-        await callback.answer("❌ Не удалось отправить напоминание. Пользователь должен сначала открыть SCM Party Bot.", show_alert=True)
-
-
-@router.callback_query(F.data.startswith("admin_preclaim_release_"))
-async def admin_preclaim_release(callback: CallbackQuery):
-    if not is_admin(callback.from_user.id):
-        await callback.answer("⛔ Доступ запрещен", show_alert=True); return
-    user_id=int(callback.data[len("admin_preclaim_release_"):])
-    with Database() as db:
-        p=db.get_participant(user_id)
-        name=p.name if p else ""
-        ok=db.reset_participant_to_pending(user_id) if p else False
-    if not ok:
-        await callback.answer("❌ Заявка не найдена", show_alert=True); return
-    await callback.answer("🔓 Бронь снята")
-    try:
-        await callback.bot.send_message(resolve_chat_id(user_id), "🔓 *Предварительная бронь снята администратором.*\n\nЕсли хотите участвовать, подайте новую заявку при открытой регистрации.", reply_markup=await main_keyboard_for(user_id), parse_mode="Markdown")
-    except Exception as e:
-        logger.warning("Не удалось уведомить пользователя %s о снятии брони: %s", user_id, e)
-    await update_party_slots_message(callback.bot)
-    await safe_edit_text(callback.message, f"✅ *Бронь снята*\n\n👤 {sanitize_text(name)}", reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="🔙 К заявкам", callback_data="admin_preclaims_back")]]), parse_mode="Markdown")
 
 @router.callback_query(F.data == "admin_pending_receipts")
 async def admin_pending_receipts(callback: CallbackQuery):
