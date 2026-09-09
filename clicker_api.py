@@ -1,5 +1,5 @@
 from __future__ import annotations
-import os, json, time, hmac, hashlib, urllib.parse, logging, uuid, mimetypes, re
+import os, json, time, hmac, hashlib, urllib.parse, logging, uuid, mimetypes, re, asyncio
 from datetime import datetime, timedelta
 from aiohttp import web
 from sqlalchemy import Column, Integer, String, Boolean, DateTime, Text, Float, func, inspect, text, case
@@ -3164,6 +3164,82 @@ def _mafia_roles(n):
     import random;random.shuffle(roles)
     return roles[:n]
 
+# Presence / disconnect handling for live Mafia. A human player is considered
+# connected while the client refreshes state/heartbeat. After the grace period
+# the same player remains in the room and keeps the same role, but the bot takes
+# over temporarily. When the human returns, control is restored automatically.
+MAFIA_PRESENCE_TIMEOUT_SEC = 120
+MAFIA_PRESENCE_CHECK_SEC = 5
+
+def _mafia_touch_player(s, uid, now=None):
+    now=float(now or time.time())
+    p=_mafia_player(s,uid)
+    if not p or p.get('bot'):
+        return p
+    was_bot=bool(p.get('bot_active'))
+    p['last_seen']=now
+    p['disconnected_at']=None
+    p['bot_active']=False
+    if was_bot:
+        s.setdefault('chat',[]).append({'user_id':0,'name':'Система','text':f"{p.get('name','Игрок')} вернулся в игру — управление персонажем восстановлено.",'ts':int(now),'system':True})
+        s['chat']=s['chat'][-80:]
+    return p
+
+def _mafia_update_presence(s, now=None):
+    now=float(now or time.time())
+    humans=[p for p in s.get('players',[]) if not p.get('bot')]
+    stale=[]
+    for p in humans:
+        last=float(p.get('last_seen') or 0)
+        if not last:
+            # Old rooms get a grace period from the first server-side check.
+            p['last_seen']=now
+            continue
+        if now-last >= MAFIA_PRESENCE_TIMEOUT_SEC:
+            if not p.get('bot_active'):
+                p['bot_active']=True
+                p['disconnected_at']=now
+                s.setdefault('chat',[]).append({'user_id':0,'name':'Система','text':f"{p.get('name','Игрок')} временно не отвечает. Бот продолжает игру за его персонажа.",'ts':int(now),'system':True})
+                s['chat']=s['chat'][-80:]
+            stale.append(p)
+        elif p.get('bot_active'):
+            # A watchdog/state call can observe a player again even before the
+            # explicit touch endpoint runs; restore control immediately.
+            p['bot_active']=False
+            p['disconnected_at']=None
+    return humans, stale
+
+async def mafia_presence_watchdog():
+    """Keep Mafia progressing even when nobody is actively polling the UI.
+    Also replaces stale human players with a temporary role-preserving bot and
+    ends a running room after all real humans have been gone for the grace period."""
+    while True:
+        db=SessionLocal()
+        try:
+            rooms=db.query(MafiaRoom).filter_by(status='running').all()
+            changed=False
+            now=time.time()
+            for room in rooms:
+                s=_mafia_load(room)
+                humans, stale=_mafia_update_presence(s, now)
+                # Once every real participant is stale, there is nobody to
+                # return to the party. Stop the match rather than running a
+                # bot-only game forever.
+                if humans and len(stale)==len(humans):
+                    _mafia_finish(room,s,('city','ИГРА ОКОНЧЕНА','Все реальные игроки вышли из игры.'))
+                else:
+                    _mafia_advance(room,s)
+                _mafia_sync_reward(db,room,s)
+                _mafia_save(room,s)
+                changed=True
+            if changed: db.commit()
+        except Exception:
+            db.rollback()
+            log.exception('Mafia presence watchdog failed')
+        finally:
+            db.close()
+        await asyncio.sleep(MAFIA_PRESENCE_CHECK_SEC)
+
 def _mafia_load(room):
     try:s=json.loads(room.state_json or '{}')
     except:s={}
@@ -3181,7 +3257,7 @@ def _mafia_public(room,s,uid):
     me=_mafia_player(s,uid) or {}
     players=[]
     for p in s.get('players',[]):
-        row={'user_id':p['user_id'],'name':p['name'],'alive':bool(p.get('alive',True)),'host':bool(p.get('host')),'bot':bool(p.get('bot'))}
+        row={'user_id':p['user_id'],'name':p['name'],'alive':bool(p.get('alive',True)),'host':bool(p.get('host')),'bot':bool(p.get('bot') or p.get('bot_active')), 'bot_temporary':bool(p.get('bot_active'))}
         if int(p['user_id'])==int(uid): row['role']=p.get('role')
         players.append(row)
     vote_counts={}
@@ -3191,11 +3267,11 @@ def _mafia_public(room,s,uid):
     my_check=me.get('last_check') if me.get('last_check') else None
     if room.phase!='night' and room.phase!='day':
         my_check=None
-    public={'id':room.id,'code':room.code,'name':room.name,'host_id':room.host_id,'status':room.status,'phase':room.phase,'phase_ends_at':room.phase_ends_at.isoformat() if room.phase_ends_at else None,'max_players':int(s.get('max_players',15)),'theme_key':s.get('theme_key') or 'default','theme_name':s.get('theme_name') or 'Стандарт','players':players,'chat':s.get('chat',[])[-80:],'winner':room.winner,'winner_title':room.winner_title,'winner_text':room.winner_text,'last_night_dead':[int(x) for x in (s.get('last_night_dead') or [])],'last_exiled':s.get('last_exiled'),'votes_cast':len(s.get('votes',{})),'alive_count':sum(1 for p in players if p['alive']),'vote_counts':vote_counts,'vote_result':s.get('vote_result') or {},'selected_vote_target':s.get('votes',{}).get(str(uid)),'phase_hint':s.get('phase_hint','')}
-    return public, {'user_id':uid,'name':(me.get('name') or f'Игрок {uid}'),'alive':bool(me.get('alive',True)),'host':bool(me.get('host')),'role':me.get('role'),'can_act':bool(me.get('alive') and room.phase=='night' and me.get('role') in ('mafia','don','commissar','doctor','maniac')),'voted':str(uid) in s.get('votes',{}),'last_check':my_check}
+    public={'id':room.id,'code':room.code,'name':room.name,'host_id':room.host_id,'status':room.status,'phase':room.phase,'phase_ends_at':(room.phase_ends_at.isoformat()+'Z') if room.phase_ends_at else None,'phase_remaining':max(0,int((room.phase_ends_at-datetime.utcnow()).total_seconds()+0.999)) if room.phase_ends_at else 0,'max_players':int(s.get('max_players',15)),'theme_key':s.get('theme_key') or 'default','theme_name':s.get('theme_name') or 'Стандарт','players':players,'chat':s.get('chat',[])[-80:],'winner':room.winner,'winner_title':room.winner_title,'winner_text':room.winner_text,'last_night_dead':[int(x) for x in (s.get('last_night_dead') or [])],'last_exiled':s.get('last_exiled'),'votes_cast':len(s.get('votes',{})),'alive_count':sum(1 for p in players if p['alive']),'vote_counts':vote_counts,'vote_result':s.get('vote_result') or {},'selected_vote_target':s.get('votes',{}).get(str(uid)),'phase_hint':s.get('phase_hint','')}
+    return public, {'user_id':uid,'name':(me.get('name') or f'Игрок {uid}'),'alive':bool(me.get('alive',True)),'host':bool(me.get('host')),'role':me.get('role'),'can_act':bool(me.get('alive') and room.phase=='night' and me.get('role') in ('mafia','don','commissar','doctor','maniac')),'voted':str(uid) in s.get('votes',{}),'last_check':my_check,'bot_active':bool(me.get('bot_active')),'last_seen':me.get('last_seen')}
 
 def _mafia_bot_players(s):
-    return [p for p in s.get('players',[]) if p.get('bot')]
+    return [p for p in s.get('players',[]) if p.get('bot') or p.get('bot_active')]
 
 def _mafia_bot_target(s, bot, role):
     alive=[p for p in s.get('players',[]) if p.get('alive') and int(p.get('user_id',0))!=int(bot.get('user_id',0))]
@@ -3349,7 +3425,10 @@ def _mafia_advance(room,s):
         alive=[p for p in s['players'] if p.get('alive')]
         needed={str(p['user_id']) for p in alive if p.get('role') in ('mafia','don','commissar','doctor','maniac')}
         done=set(night_actions)
-        if now < (room.phase_ends_at or now) and (not needed.issubset(done) or ts-float(s.get('phase_started_at') or ts)<10):
+        # Ночь всегда длится полное настроенное время. Даже если все боты и
+        # игроки уже сделали выбор, не перескакиваем сразу в утро: игроку
+        # нужен понятный таймер и время увидеть/осмыслить происходящее.
+        if now < (room.phase_ends_at or now):
             return
         kills=[];heal=None
         for uid_s,target in night_actions.items():
@@ -3502,6 +3581,8 @@ def _mafia_sync_reward(db,room,s):
     s['rewarded']=True
 
 def _mafia_response(db,room,s,uid):
+    _mafia_touch_player(s,uid)
+    _mafia_update_presence(s)
     _mafia_advance(room,s);_mafia_sync_reward(db,room,s);_mafia_save(room,s);db.commit()
     pub,me=_mafia_public(room,s,uid);return j({'ok':True,'room':pub,'me':me,'e_balance':core_balance(db,uid)})
 
@@ -3624,6 +3705,24 @@ async def mafia_start(req):
         room.winner=room.winner_title=room.winner_text='';_mafia_save(room,s);db.commit();return _mafia_response(db,room,s,uid)
     finally:db.close()
 
+async def mafia_heartbeat(req):
+    db=SessionLocal()
+    try:
+        uid,u,err=_mafia_auth(req,db)
+        if err:return err
+        room=None
+        for r in db.query(MafiaRoom).filter_by(status='running').all():
+            s=_mafia_load(r)
+            if _mafia_player(s,uid): room=r;break
+        if not room:
+            return j({'ok':True,'room':None})
+        s=_mafia_load(room)
+        p=_mafia_touch_player(s,uid)
+        if p: _mafia_update_presence(s)
+        _mafia_save(room,s);db.commit()
+        return j({'ok':True,'room_id':room.id,'bot_active':bool(p.get('bot_active')) if p else False})
+    finally: db.close()
+
 async def mafia_state(req):
     db=SessionLocal()
     try:
@@ -3679,17 +3778,44 @@ async def mafia_chat(req):
     try:
         uid,u,err=_mafia_auth(req,db)
         if err:return err
-        d=await req.json();textv=str(d.get('text') or '').strip()[:300]
-        if not textv:return j({'error':'Пустое сообщение'},400)
+        d=await req.json();textv=str(d.get('text') or '').strip()[:300];attachment=str(d.get('attachment_url') or '').strip()[:500]
+        if not textv and not attachment:return j({'error':'Пустое сообщение'},400)
+        if attachment and not attachment.startswith('/assets/uploads/voice/'):
+            return j({'error':'Недопустимое голосовое вложение'},400)
         room=None
         for r in db.query(MafiaRoom).filter(MafiaRoom.status.in_(['lobby','running'])).all():
             if _mafia_player(_mafia_load(r),uid):room=r;break
         if not room:return j({'error':'Комната не найдена'},404)
         s=_mafia_load(room);p=_mafia_player(s,uid)
         if not p:return j({'error':'Игрок не найден'},404)
-        s.setdefault('chat',[]).append({'user_id':uid,'name':p.get('name','Игрок'),'text':textv,'ts':int(time.time())});s['chat']=s['chat'][-80:]
+        s.setdefault('chat',[]).append({'user_id':uid,'name':p.get('name','Игрок'),'text':textv,'attachment_url':attachment,'ts':int(time.time())});s['chat']=s['chat'][-80:]
         return _mafia_response(db,room,s,uid)
     finally:db.close()
+
+async def mafia_voice_upload(req):
+    uid,u=auth(req);db=SessionLocal()
+    try:
+        if not db.query(ClickerAccount).filter_by(user_id=uid).first():return j({'error':'Аккаунт не найден'},403)
+        room=None
+        for r in db.query(MafiaRoom).filter(MafiaRoom.status.in_(['lobby','running'])).all():
+            if _mafia_player(_mafia_load(r),uid):room=r;break
+        if not room:return j({'error':'Вы не находитесь в комнате Mafia'},403)
+    finally:db.close()
+    reader=await req.multipart();field=await reader.next()
+    if field is None or field.name!='file':return j({'error':'Файл не передан'},400)
+    ext=os.path.splitext(field.filename or '')[1].lower() or '.webm'
+    if ext not in VOICE_UPLOAD_EXT:return j({'error':'Недопустимый формат голосового сообщения'},400)
+    os.makedirs(VOICE_UPLOAD_DIR,exist_ok=True);fname=f"mafia_{uuid.uuid4().hex}{ext}";fpath=os.path.join(VOICE_UPLOAD_DIR,fname)
+    size=0;MAX=8*1024*1024
+    with open(fpath,'wb') as f:
+        while True:
+            chunk=await field.read_chunk(65536)
+            if not chunk:break
+            size+=len(chunk)
+            if size>MAX:
+                f.close();os.remove(fpath);return j({'error':'Голосовое слишком длинное (максимум 8 МБ)'},400)
+            f.write(chunk)
+    return j({'ok':True,'url':f'/assets/uploads/voice/{fname}'})
 
 async def mafia_shop(req):
     db=SessionLocal()
@@ -3722,11 +3848,86 @@ async def mafia_shop_buy(req):
 # Create additive Mafia tables after their model definitions.
 Base.metadata.create_all(engine)
 
+
+# Live Mafia voice: WebRTC signaling only. Audio itself never goes through the
+# server; browsers exchange media directly when possible. The server only
+# authenticates room members and relays SDP/ICE messages and speaking state.
+MAFIA_VOICE_PEERS={}
+
+async def mafia_voice_ws(req):
+    db=SessionLocal(); room_id=0; uid=0; ws=None
+    try:
+        uid,u,err=_mafia_auth(req,db)
+        if err:
+            ws=web.WebSocketResponse();await ws.prepare(req);await ws.close(code=4401,message=b'Unauthorized');return ws
+        try: room_id=int(req.query.get('room_id') or 0)
+        except Exception: room_id=0
+        room=db.query(MafiaRoom).filter_by(id=room_id).first()
+        if not room or room.status not in ('lobby','running'):
+            ws=web.WebSocketResponse();await ws.prepare(req);await ws.close(code=4404,message=b'Room not found');return ws
+        s=_mafia_load(room);me=_mafia_player(s,uid)
+        if not me:
+            ws=web.WebSocketResponse();await ws.prepare(req);await ws.close(code=4403,message=b'Not a room member');return ws
+        ws=web.WebSocketResponse(heartbeat=25,autoping=True)
+        await ws.prepare(req)
+        room_peers=MAFIA_VOICE_PEERS.setdefault(room_id,{})
+        old=room_peers.get(uid)
+        if old and old is not ws:
+            try: await old.close(code=4000,message=b'Replaced')
+            except Exception: pass
+        peers=[{'user_id':int(k),'name':str(v.get('name') or f'Игрок {k}') } for k,v in room_peers.items() if int(k)!=int(uid)]
+        room_peers[uid]={'ws':ws,'name':me.get('name') or f'Игрок {uid}'}
+        await ws.send_json({'type':'peers','peers':peers})
+        for pid,pdata in list(room_peers.items()):
+            if int(pid)==int(uid): continue
+            try: await pdata['ws'].send_json({'type':'peer_joined','user_id':int(uid),'name':me.get('name') or f'Игрок {uid}'})
+            except Exception: pass
+        async for msg in ws:
+            if msg.type==web.WSMsgType.TEXT:
+                try:m=json.loads(msg.data)
+                except Exception:continue
+                typ=str(m.get('type') or '')
+                if typ=='signal':
+                    try:to=int(m.get('to') or 0)
+                    except Exception:continue
+                    target=room_peers.get(to)
+                    if target:
+                        payload={'type':'signal','from':int(uid),'name':me.get('name') or f'Игрок {uid}','kind':m.get('kind'),'data':m.get('data')}
+                        try:await target['ws'].send_json(payload)
+                        except Exception:pass
+                elif typ=='speaking':
+                    payload={'type':'speaking','user_id':int(uid),'name':me.get('name') or f'Игрок {uid}','speaking':bool(m.get('speaking'))}
+                    for pid,pdata in list(room_peers.items()):
+                        if int(pid)==int(uid):continue
+                        try:await pdata['ws'].send_json(payload)
+                        except Exception:pass
+                elif typ=='ready':
+                    pass
+                elif typ=='leave':
+                    break
+            elif msg.type in (web.WSMsgType.CLOSE,web.WSMsgType.ERROR):
+                break
+    except Exception:
+        log.exception('mafia voice websocket failed')
+    finally:
+        try:
+            room_peers=MAFIA_VOICE_PEERS.get(room_id,{})
+            entry=room_peers.get(uid)
+            if entry and entry.get('ws') is ws:
+                room_peers.pop(uid,None)
+                for pid,pdata in list(room_peers.items()):
+                    try:await pdata['ws'].send_json({'type':'peer_left','user_id':int(uid)})
+                    except Exception:pass
+                if not room_peers:MAFIA_VOICE_PEERS.pop(room_id,None)
+        except Exception:pass
+        db.close()
+    return ws
+
 def make_app():
     app=web.Application(middlewares=[cors_middleware])
     app.router.add_options('/{path:.*}', lambda r: web.Response(status=204))
     routes=[
-      ('GET','/api/health',lambda r:j({'ok':True,'service':'scm-clicker','build':'assistant-integrated','bot_username':os.getenv('BOT_USERNAME',''),'miniapp_url':os.getenv('MINIAPP_URL',os.getenv('BOTHOST_PUBLIC_URL',''))})),('GET','/api/avatar/{user_id}',avatar),('GET','/api/auth/session',auth_session),('GET','/api/assistant/pair/create',assistant_pair_create),('POST','/api/assistant/pair/claim',assistant_pair_claim),('GET','/api/assistant/pair/exchange',assistant_pair_exchange),('GET','/api/assistant/topic/messages',assistant_topic_messages),('POST','/api/assistant/topic/send',assistant_topic_send),('POST','/api/assistant/topic/send_voice',assistant_topic_send_voice),('POST','/api/assistant/radio/start',assistant_radio_start),('POST','/api/assistant/radio/stop',assistant_radio_stop),('GET','/api/assistant/radio/status',assistant_radio_status),('POST','/api/assistant/radio/heartbeat',assistant_radio_heartbeat),('POST','/api/assistant/radio/leave',assistant_radio_leave),('GET','/api/assistant/radio/presence',assistant_radio_presence),('POST','/api/assistant/heartbeat',assistant_heartbeat),('GET','/api/assistant/online_count',assistant_online_count),('GET','/api/assistant/update_check',assistant_update_check),('GET','/api/assistant/update_download',assistant_update_download),('GET','/api/assistant/gather',assistant_gather_get),('POST','/api/assistant/gather/import',assistant_gather_import),('POST','/api/assistant/gather/add',assistant_gather_add),('POST','/api/assistant/gather/check',assistant_gather_check),('POST','/api/assistant/gather/remove',assistant_gather_remove),('POST','/api/assistant/gather/clear',assistant_gather_clear),('GET','/api/me',me),('POST','/api/click',click),('GET','/api/upgrades',upgrades),('POST','/api/upgrade',upgrade),('GET','/api/gifts',gifts),('POST','/api/gifts/buy',gift_buy),('GET','/api/gifts/history',gift_history),('POST','/api/gifts/favorite',gift_favorite),('GET','/api/friends',friends),('POST','/api/friends/add',add_friend),('GET','/api/friends/pending',friend_pending),('POST','/api/friends/respond',friend_respond),('POST','/api/friends/remove',friend_remove),('POST','/api/rate',rate_player),('POST','/api/subscribe',toggle_subscribe),('GET','/api/private/users',private_users),('GET','/api/players',players),('GET','/api/players/profile',player_profile),('GET','/api/private/messages',private_get),('POST','/api/private/messages',private_post),('POST','/api/private/upload',private_upload),('POST','/api/upload/voice',voice_upload),('POST','/api/private/clear',private_clear),('POST','/api/transfer',transfer),('GET','/api/leaderboard',leaderboard),('GET','/api/events',events),('POST','/api/events/join',event_join),('POST','/api/events/register',event_register),('POST','/api/daily-bonus',daily_bonus),('GET','/api/achievements',achievements),('POST','/api/achievements/activate',achievement_activate),('GET','/api/activity',activity_feed),('GET','/api/notifications',notifications),('POST','/api/notifications/clear',notifications_clear),('GET','/api/chat',chat_get),('POST','/api/chat',chat_post),('POST','/api/chat/delete',chat_delete),('GET','/api/tasks',tasks),('POST','/api/tasks/claim',task_claim),('GET','/api/vip',vip),('POST','/api/vip/buy',vip_buy),('GET','/api/ecash/packages',ecash_packages),('POST','/api/ecash/buy',ecash_buy),('GET','/api/ecash/rate',ecash_rate),('POST','/api/ecash/request',ecash_manual_request),('GET','/api/tours',tours),('POST','/api/tours/join',tour_join),('GET','/api/mafia/lobby',mafia_lobby),('GET','/api/mafia/rooms',mafia_rooms),('POST','/api/mafia/rooms/create',mafia_create),('POST','/api/mafia/rooms/join',mafia_join),('POST','/api/mafia/rooms/bots',mafia_bots),('POST','/api/mafia/rooms/leave',mafia_leave),('POST','/api/mafia/rooms/start',mafia_start),('GET','/api/mafia/state',mafia_state),('POST','/api/mafia/action',mafia_action),('POST','/api/mafia/vote',mafia_vote),('POST','/api/mafia/chat',mafia_chat),('GET','/api/mafia/shop',mafia_shop),('GET','/api/mafia/titles',mafia_titles),('POST','/api/mafia/shop/buy',mafia_shop_buy),
+      ('GET','/api/health',lambda r:j({'ok':True,'service':'scm-clicker','build':'assistant-integrated','bot_username':os.getenv('BOT_USERNAME',''),'miniapp_url':os.getenv('MINIAPP_URL',os.getenv('BOTHOST_PUBLIC_URL',''))})),('GET','/api/avatar/{user_id}',avatar),('GET','/api/auth/session',auth_session),('GET','/api/assistant/pair/create',assistant_pair_create),('POST','/api/assistant/pair/claim',assistant_pair_claim),('GET','/api/assistant/pair/exchange',assistant_pair_exchange),('GET','/api/assistant/topic/messages',assistant_topic_messages),('POST','/api/assistant/topic/send',assistant_topic_send),('POST','/api/assistant/topic/send_voice',assistant_topic_send_voice),('POST','/api/assistant/radio/start',assistant_radio_start),('POST','/api/assistant/radio/stop',assistant_radio_stop),('GET','/api/assistant/radio/status',assistant_radio_status),('POST','/api/assistant/radio/heartbeat',assistant_radio_heartbeat),('POST','/api/assistant/radio/leave',assistant_radio_leave),('GET','/api/assistant/radio/presence',assistant_radio_presence),('POST','/api/assistant/heartbeat',assistant_heartbeat),('GET','/api/assistant/online_count',assistant_online_count),('GET','/api/assistant/update_check',assistant_update_check),('GET','/api/assistant/update_download',assistant_update_download),('GET','/api/assistant/gather',assistant_gather_get),('POST','/api/assistant/gather/import',assistant_gather_import),('POST','/api/assistant/gather/add',assistant_gather_add),('POST','/api/assistant/gather/check',assistant_gather_check),('POST','/api/assistant/gather/remove',assistant_gather_remove),('POST','/api/assistant/gather/clear',assistant_gather_clear),('GET','/api/me',me),('POST','/api/click',click),('GET','/api/upgrades',upgrades),('POST','/api/upgrade',upgrade),('GET','/api/gifts',gifts),('POST','/api/gifts/buy',gift_buy),('GET','/api/gifts/history',gift_history),('POST','/api/gifts/favorite',gift_favorite),('GET','/api/friends',friends),('POST','/api/friends/add',add_friend),('GET','/api/friends/pending',friend_pending),('POST','/api/friends/respond',friend_respond),('POST','/api/friends/remove',friend_remove),('POST','/api/rate',rate_player),('POST','/api/subscribe',toggle_subscribe),('GET','/api/private/users',private_users),('GET','/api/players',players),('GET','/api/players/profile',player_profile),('GET','/api/private/messages',private_get),('POST','/api/private/messages',private_post),('POST','/api/private/upload',private_upload),('POST','/api/upload/voice',voice_upload),('POST','/api/private/clear',private_clear),('POST','/api/transfer',transfer),('GET','/api/leaderboard',leaderboard),('GET','/api/events',events),('POST','/api/events/join',event_join),('POST','/api/events/register',event_register),('POST','/api/daily-bonus',daily_bonus),('GET','/api/achievements',achievements),('POST','/api/achievements/activate',achievement_activate),('GET','/api/activity',activity_feed),('GET','/api/notifications',notifications),('POST','/api/notifications/clear',notifications_clear),('GET','/api/chat',chat_get),('POST','/api/chat',chat_post),('POST','/api/chat/delete',chat_delete),('GET','/api/tasks',tasks),('POST','/api/tasks/claim',task_claim),('GET','/api/vip',vip),('POST','/api/vip/buy',vip_buy),('GET','/api/ecash/packages',ecash_packages),('POST','/api/ecash/buy',ecash_buy),('GET','/api/ecash/rate',ecash_rate),('POST','/api/ecash/request',ecash_manual_request),('GET','/api/tours',tours),('POST','/api/tours/join',tour_join),('GET','/api/mafia/lobby',mafia_lobby),('GET','/api/mafia/rooms',mafia_rooms),('POST','/api/mafia/rooms/create',mafia_create),('POST','/api/mafia/rooms/join',mafia_join),('POST','/api/mafia/rooms/bots',mafia_bots),('POST','/api/mafia/rooms/leave',mafia_leave),('POST','/api/mafia/rooms/start',mafia_start),('GET','/api/mafia/state',mafia_state),('POST','/api/mafia/heartbeat',mafia_heartbeat),('POST','/api/mafia/action',mafia_action),('POST','/api/mafia/vote',mafia_vote),('POST','/api/mafia/chat',mafia_chat),('POST','/api/mafia/voice',mafia_voice_upload),('GET','/api/mafia/voice/ws',mafia_voice_ws),('GET','/api/mafia/shop',mafia_shop),('GET','/api/mafia/titles',mafia_titles),('POST','/api/mafia/shop/buy',mafia_shop_buy),
       
       ('GET','/api/admin/games',admin_games),('POST','/api/admin/games',admin_games_save),('GET','/api/admin/dashboard',admin_dashboard),('GET','/api/admin/users',admin_users),('POST','/api/admin/users/adjust',admin_user_adjust),('POST','/api/admin/users/set-admin',admin_user_set_admin),('POST','/api/admin/users/set-banned',admin_user_set_banned),('GET','/api/admin/catalog',admin_catalog),('GET','/api/admin/upgrades',admin_upgrades),('POST','/api/admin/gifts/save',admin_gift_save),('POST','/api/admin/gifts/toggle',admin_gift_toggle),('POST','/api/admin/ecash/save',admin_ecash_package_save),('POST','/api/admin/ecash/toggle',admin_ecash_package_toggle),('POST','/api/admin/upgrades/save',admin_upgrade_save),('POST','/api/admin/upgrades/toggle',admin_upgrade_toggle),('GET','/api/admin/upgrade-levels',admin_upgrade_levels),('POST','/api/admin/upgrade-levels/save',admin_upgrade_level_save),('POST','/api/admin/upgrade-levels/delete',admin_upgrade_level_delete),('GET','/api/admin/achievements',admin_achievements),('POST','/api/admin/achievements/save',admin_achievement_save),('POST','/api/admin/achievements/delete',admin_achievement_delete),('GET','/api/admin/settings',admin_settings),('POST','/api/admin/settings',admin_settings_save),('GET','/api/admin/assistant-settings',admin_assistant_settings),('POST','/api/admin/assistant-settings',admin_assistant_settings_save),('POST','/api/admin/assistant/radio/block',admin_assistant_radio_block),('GET','/api/assistant/config',assistant_config),('GET','/api/admin/events',admin_events),('POST','/api/admin/events/save',admin_event_save),('POST','/api/admin/events/toggle',admin_event_toggle),('POST','/api/admin/events/delete',admin_event_delete),('GET','/api/admin/events/participants',admin_event_participants),('GET','/api/admin/event-registrations',admin_event_registrations),('GET','/api/admin/ecash-requests',admin_ecash_requests),('POST','/api/admin/ecash-requests/approve',admin_ecash_request_approve),('POST','/api/admin/ecash-requests/clarify',admin_ecash_request_clarify),('POST','/api/admin/ecash-requests/cancel',admin_ecash_request_cancel),('GET','/api/admin/tours',admin_tours),('POST','/api/admin/tours/save',admin_tour_save),('POST','/api/admin/tours/toggle',admin_tour_toggle),('GET','/api/admin/tasks',admin_tasks),('POST','/api/admin/tasks/save',admin_task_save),('POST','/api/admin/tasks/toggle',admin_task_toggle),('GET','/api/admin/vip',admin_vip),('POST','/api/admin/vip/save',admin_vip_save),('POST','/api/admin/vip/toggle',admin_vip_toggle),('GET','/api/admin/finance',admin_finance),('GET','/api/admin/payments',admin_payments),('GET','/api/admin/security',admin_security),('GET','/api/admin/notifications',admin_notifications),('POST','/api/admin/notifications',admin_create_notification),('POST','/api/admin/notifications/delete',admin_notification_delete),('POST','/api/admin/notifications/clear-old',admin_notification_clear_old),('POST','/api/admin/upload',admin_upload),('GET','/api/admin/gift-library',admin_gift_library)]
     for method,path,fn in routes:getattr(app.router,f'add_{method.lower()}')(path,fn)
