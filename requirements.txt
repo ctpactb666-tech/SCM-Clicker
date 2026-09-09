@@ -1,4 +1,4 @@
-aiogram==3.2.0
+aiogram==3
 python-dotenv==1.0.0
 sqlalchemy==2.0.23
 aiofiles==23.2.1

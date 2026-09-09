@@ -2933,5 +2933,19 @@ def make_app():
     os.makedirs(os.path.join(root,'assets','avatars'),exist_ok=True)
     app.router.add_static('/assets/',os.path.join(root,'assets'),show_index=False)
     app.router.add_static('/gift_library/',GIFT_LIBRARY_ROOT,show_index=False)
-    async def index(req):return web.FileResponse(os.path.join(root,'index.html'),headers={'Cache-Control':'no-cache, no-store, must-revalidate'})
-    app.router.add_get('/',index);app.router.add_get('/index.html',index);return app
+    async def clicker_index(req):
+        index_path=os.path.abspath(os.path.join(root,'index.html'))
+        exists=os.path.isfile(index_path)
+        size=os.path.getsize(index_path) if exists else -1
+        log.warning('CLICKER_DIAG /%s -> index=%s exists=%s size=%s cwd=%s', req.path.lstrip('/'), index_path, exists, size, os.getcwd())
+        if not exists:
+            return web.Response(status=500,text='SCM Clicker index.html not found')
+        resp=web.FileResponse(index_path,headers={'Cache-Control':'no-cache, no-store, must-revalidate','X-SCM-Clicker-Build':'v55.6-DIAG'})
+        return resp
+    async def clicker_favicon(req):
+        return web.Response(status=204,headers={'Cache-Control':'no-store'})
+    async def clicker_diag(req):
+        index_path=os.path.abspath(os.path.join(root,'index.html'))
+        exists=os.path.isfile(index_path)
+        return j({'ok':True,'build':'v55.6-DIAG','root':os.path.abspath(root),'index_path':index_path,'index_exists':exists,'index_size':os.path.getsize(index_path) if exists else -1,'cwd':os.getcwd(),'python':__import__('sys').executable,'pid':os.getpid()})
+    app.router.add_get('/',clicker_index);app.router.add_get('/index.html',clicker_index);app.router.add_get('/favicon.ico',clicker_favicon);app.router.add_get('/api/debug/clicker',clicker_diag);return app
