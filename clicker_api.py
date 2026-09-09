@@ -2950,7 +2950,7 @@ def _mafia_public(room,s,uid):
         row={'user_id':p['user_id'],'name':p['name'],'alive':bool(p.get('alive',True)),'host':bool(p.get('host'))}
         if int(p['user_id'])==int(uid): row['role']=p.get('role')
         players.append(row)
-    return {'id':room.id,'code':room.code,'name':room.name,'host_id':room.host_id,'status':room.status,'phase':room.phase,'phase_ends_at':room.phase_ends_at.isoformat() if room.phase_ends_at else None,'max_players':15,'players':players,'chat':s.get('chat',[])[-80:],'winner':room.winner,'winner_title':room.winner_title,'winner_text':room.winner_text}, {'user_id':uid,'name':me.get('name',_mafia_name(None,uid)),'alive':bool(me.get('alive',True)),'host':bool(me.get('host')),'role':me.get('role'),'can_act':bool(me.get('alive') and room.phase=='night' and me.get('role') in ('mafia','don','commissar','doctor','maniac'))}
+    return {'id':room.id,'code':room.code,'name':room.name,'host_id':room.host_id,'status':room.status,'phase':room.phase,'phase_ends_at':room.phase_ends_at.isoformat() if room.phase_ends_at else None,'max_players':int(s.get('max_players',15)),'players':players,'chat':s.get('chat',[])[-80:],'winner':room.winner,'winner_title':room.winner_title,'winner_text':room.winner_text}, {'user_id':uid,'name':me.get('name',_mafia_name(None,uid)),'alive':bool(me.get('alive',True)),'host':bool(me.get('host')),'role':me.get('role'),'can_act':bool(me.get('alive') and room.phase=='night' and me.get('role') in ('mafia','don','commissar','doctor','maniac'))}
 
 def _mafia_win(s):
     alive=[p for p in s.get('players',[]) if p.get('alive')]
@@ -3027,7 +3027,7 @@ async def mafia_lobby(req):
         uid,u,err=_mafia_auth(req,db)
         if err:return err
         active=db.query(MafiaRoom).filter(MafiaRoom.status.in_(['lobby','running'])).order_by(MafiaRoom.created_at.desc()).limit(30).all()
-        return j({'e_balance':core_balance(db,uid),'rooms':[{'id':r.id,'code':r.code,'name':r.name,'status':r.status,'players':len(_mafia_load(r).get('players',[])),'max_players':15} for r in active]})
+        return j({'e_balance':core_balance(db,uid),'rooms':[{'id':r.id,'code':r.code,'name':r.name,'status':r.status,'players':len(_mafia_load(r).get('players',[])),'max_players':int(_mafia_load(r).get('max_players',15))} for r in active]})
     finally:db.close()
 
 async def mafia_rooms(req):
@@ -3038,14 +3038,14 @@ async def mafia_create(req):
     try:
         uid,u,err=_mafia_auth(req,db)
         if err:return err
-        d=await req.json();name=str(d.get('name') or 'Красная Луна').strip()[:80]
+        d=await req.json();name=str(d.get('name') or 'Красная Луна').strip()[:80];max_players=max(6,min(15,int(d.get('max_players') or 10)))
         # leave any existing lobby room owned/joined by the user
         for old in db.query(MafiaRoom).filter(MafiaRoom.status=='lobby').all():
             s=_mafia_load(old)
             if any(int(p['user_id'])==uid for p in s['players']):
                 return j({'error':'Вы уже находитесь в комнате','code':old.code},409)
         room=MafiaRoom(code=_mafia_code(db),name=name,host_id=uid,status='lobby',phase='lobby')
-        room.state_json=json.dumps({'players':[{'user_id':uid,'name':_mafia_name(db,uid),'alive':True,'host':True}],'chat':[],'actions':{},'votes':{}},ensure_ascii=False)
+        room.state_json=json.dumps({'max_players':max_players,'players':[{'user_id':uid,'name':_mafia_name(db,uid),'alive':True,'host':True}],'chat':[],'actions':{},'votes':{}},ensure_ascii=False)
         db.add(room);db.commit();return _mafia_response(db,room,_mafia_load(room),uid)
     finally:db.close()
 
@@ -3058,7 +3058,8 @@ async def mafia_join(req):
         if not room:return j({'error':'Комната не найдена'},404)
         s=_mafia_load(room);players=s['players']
         if room.status!='lobby':return j({'error':'Игра уже началась'},409)
-        if len(players)>=15:return j({'error':'Комната заполнена'},409)
+        room_max=int(s.get('max_players',15));
+        if len(players)>=room_max:return j({'error':'Комната заполнена'},409)
         if _mafia_player(s,uid):return _mafia_response(db,room,s,uid)
         # remove user from another lobby room
         for old in db.query(MafiaRoom).filter(MafiaRoom.status=='lobby').all():
@@ -3099,7 +3100,8 @@ async def mafia_start(req):
         if not room:return j({'error':'Вы не в комнате'},404)
         if room.host_id!=uid:return j({'error':'Только создатель комнаты может начать игру'},403)
         s=_mafia_load(room)
-        if not 6<=len(s['players'])<=15:return j({'error':'Для старта нужно от 6 до 15 игроков'},409)
+        room_max=int(s.get('max_players',15))
+        if not 6<=len(s['players'])<=room_max:return j({'error':f'Для старта нужно от 6 до {room_max} игроков'},409)
         roles=_mafia_roles(len(s['players']))
         for p,r in zip(s['players'],roles):p['role']=r;p['alive']=True;p['host']=int(p['user_id'])==uid
         room.status='running';room.phase='night';room.phase_ends_at=datetime.utcnow()+timedelta(seconds=30);s['actions']={};s['votes']={};s['round']=1;s['last_night_dead']=[]
