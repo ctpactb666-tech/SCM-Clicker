@@ -43,6 +43,7 @@ from models import Participant, ParticipantRole, AssistantPairing, SessionLocal
 # Кликере, никакого отдельного счётчика не заводим. Импорт безопасен: у
 # clicker_api.py нет обратной зависимости от handlers.py.
 from clicker_api import ClickerAccount
+from alice_identity import ensure_alice_code
 
 from utils import (
     validate_input, sanitize_text, validate_participant_data,
@@ -2435,7 +2436,7 @@ KNOWN_MENU_BUTTON_TEXTS = {
     "🟣 Переключиться на второй профиль", "🗑 Удалить второй профиль",
     "🔙 Главное меню", "❌ Отменить участие в сборе", "➕ Докупить билеты",
     "🔄 Обновить сумму рубинов", "💰 Оплата", "💝 Поддержать проект",
-    "🏆 Общий", "🏆 Победитель", "🎲 Гости", "🪙 Е-баллы",
+    "🏆 Общий", "🏆 Победитель", "🎲 Гости",
     "💰 Донатер", "💎 Спонсор", "⬅️ Назад",
     "🤖 Авторежим", "🎛 Управление SCM вечеринок",
     "👥 Управление Учас/Гос", "📊 Статистика SCM", "📋 Финальный список",
@@ -3816,6 +3817,9 @@ def build_profile_view(real_user_id: int):
             role_status = f"{role_emoji} {role_name}"
 
         profile_label = "🟣 *Второй профиль*" if active_slot == '2' else "🔵 *Основной профиль*"
+        # Персональный пятизначный ID Алисы выдаётся каждому зарегистрированному
+        # профилю автоматически и показывается прямо в профиле SCM Party.
+        alice_code = ensure_alice_code(db, user_id)
         text = (
             "👤 *ЛИЧНЫЙ ПРОФИЛЬ SCM PARTY*\n"
             f"{profile_label}\n"
@@ -3823,6 +3827,7 @@ def build_profile_view(real_user_id: int):
             f"📌 *Имя:* {sanitize_text(participant.name)}\n"
             f"🎮 *Никнейм:* {sanitize_text(participant.game_nickname) if participant.game_nickname else 'Не указан'}\n"
             f"🏷 *Тег:* {sanitize_text(participant.game_tag) if participant.game_tag else 'Не указан'}\n"
+            f"🔑 *ID Алисы:* `{alice_code}`\n"
             "━━━━━━━━━━━━━━━━━━━━━━\n"
             f"📊 *Статус:* {role_status}\n"
         )
@@ -3854,19 +3859,6 @@ def build_profile_view(real_user_id: int):
             finally:
                 cdb.close()
             text += f"💎 *E-Cash:* {e_cash}\n"
-
-            # Последние 3 начисления "Е" - от кого именно, чтобы человек
-            # видел, кому сказать спасибо за подарок. Только обычные
-            # person-to-person подарки (reason='group_plus' - см.
-            # get_last_received_plus_points) - зарплата и личные переводы
-            # админов сюда не попадают вообще, не только не показываются.
-            last_gifts = db.get_last_received_plus_points(plus_points_chat_id, real_user_id, limit=3)
-            if last_gifts:
-                gift_lines = []
-                for gift in last_gifts:
-                    giver_label = resolve_plus_display_name(db, plus_points_chat_id, gift.giver_id)
-                    gift_lines.append(f"  • {sanitize_text(giver_label)} ({gift.created_at.strftime('%d.%m')})")
-                text += "🎁 *Последние подарки:*\n" + "\n".join(gift_lines) + "\n"
 
         if participant.role == ParticipantRole.DONAT:
             text += f"🎫 *Билетов:* {participant.tickets}\n"
@@ -6181,33 +6173,6 @@ async def show_badge_rating(message: Message):
 async def handle_rating_tab_all_btn(message: Message):
     real_user_id = message.from_user.id
     text = build_rating_text_all(real_user_id)
-    sent = await message.answer(text, reply_markup=Keyboards.rating_menu_keyboard(), parse_mode="Markdown")
-    await clear_previous_tab_after(message, real_user_id, sent.message_id)
-
-def build_rating_text_plus(real_user_id: int) -> str:
-    """БАГ/ЗАДАЧА, которую это чинит: раньше тут был полноценный
-    соревновательный рейтинг по Е-баллам (топ-15 + твоя позиция) - по
-    просьбе убрано полностью, бот больше не показывает рейтинг по Е,
-    только личный баланс человека. Данные по-прежнему копятся через
-    Кликер (core_delta -> та же таблица PlusPoint) - если рейтинг снова
-    понадобится, его планируется сделать в самом Кликере, не в боте."""
-    chat_id = get_welcome_chat_id()
-    lines = ["🪙 *ВАШИ Е-БАЛЛЫ* 🪙", "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━", ""]
-    if not chat_id:
-        lines.append("_Группа не привязана._")
-        return "\n".join(lines)
-    with Database() as db:
-        totals = db.get_all_plus_totals(chat_id)
-        my_total = totals.get(real_user_id, 0)
-    lines.append(f"У вас сейчас: 🪙 *{my_total}* Е-баллов")
-    lines.append("")
-    lines.append("_Подробную статистику и рейтинг смотрите в SCM Clicker._")
-    return "\n".join(lines)
-
-@router.message(F.text == "🪙 Е-баллы")
-async def handle_rating_tab_plus_btn(message: Message):
-    real_user_id = message.from_user.id
-    text = build_rating_text_plus(real_user_id)
     sent = await message.answer(text, reply_markup=Keyboards.rating_menu_keyboard(), parse_mode="Markdown")
     await clear_previous_tab_after(message, real_user_id, sent.message_id)
 

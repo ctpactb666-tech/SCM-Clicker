@@ -440,7 +440,6 @@ class Keyboards:
             keyboard=[
                 [KeyboardButton(text="🏆 Общий"), KeyboardButton(text="💰 Донатеры")],
                 [KeyboardButton(text="💎 Спонсоры"), KeyboardButton(text="🎲 Гости")],
-                [KeyboardButton(text="🪙 Е-баллы")],
                 [KeyboardButton(text="🔙 Главное меню")],
             ],
             resize_keyboard=True,
