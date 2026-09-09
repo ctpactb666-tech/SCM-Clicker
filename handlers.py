@@ -1588,21 +1588,8 @@ async def cmd_start(message: Message, state: FSMContext, command: CommandObject 
     try:
         await state.clear()
         user_id = message.from_user.id
-        deep_link_arg = command.args if command else None
-        # Быстрый вход по кнопке «Перейти к боту для участия».
-        # Важно: Telegram всё равно один раз показывает пользователю системную
-        # кнопку «Запустить бота» (это нельзя нажать программно). Но после её
-        # нажатия мы НЕ должны показывать обычное приветствие, видео и ещё одну
-        # кнопку «Участвовать»: сразу передаём пользователя в тот же поток,
-        # который открывает кнопка участия. Это убирает ощущение «бот выкинул /
-        # ничего не произошло» и сокращает путь до регистрации до одного шага.
-        auto_join = deep_link_arg == "join"
-        if auto_join:
-            await process_join(message, state)
-            return
-
         await maybe_send_welcome_video(message)
-
+        deep_link_arg = command.args if command else None
         # SCM Game Assistant pairing: the Android app opens /start assistant_<nonce>.
         # The bot binds that one-time nonce to this Telegram user; the Android app
         # then exchanges it for a short-lived signed SCM session token.
@@ -1620,6 +1607,8 @@ async def cmd_start(message: Message, state: FSMContext, command: CommandObject 
                     db.close()
             await message.answer('❌ Код подключения недействителен или устарел.')
             return
+        auto_join = deep_link_arg == "join"
+
         if deep_link_arg and deep_link_arg.startswith("usercol"):
             try:
                 collection_id = int(deep_link_arg[len("usercol"):])
@@ -1650,6 +1639,11 @@ async def cmd_start(message: Message, state: FSMContext, command: CommandObject 
                     reply_markup=keyboard,
                     parse_mode="Markdown"
                 )
+                if auto_join:
+                    # Пришли по ссылке "Перейти к боту для участия" из анонса -
+                    # не заставляем ещё раз тапать "Участвовать" отдельно, сразу
+                    # делаем то же самое, что делает эта кнопка.
+                    await process_join(message, state)
                 return
 
         is_admin_user = is_admin(user_id)
@@ -1671,6 +1665,14 @@ async def cmd_start(message: Message, state: FSMContext, command: CommandObject 
             reply_markup=keyboard,
             parse_mode="Markdown"
         )
+        if auto_join:
+            # Новый человек, ещё не регистрировался - если он уже писал `+ник` в
+            # группе раньше, process_join сама подтянет его и сразу приведёт к
+            # выбору роли. Если ника/тега ещё нет - process_join сама покажет
+            # подсказку "сначала напишите +ник" (это не дублирует приветствие
+            # выше, а просто идёт следующим шагом).
+            await process_join(message, state)
+
     except Exception as e:
         logger.error(f"Ошибка в cmd_start: {e}")
         await message.answer("❌ Произошла ошибка. Попробуйте позже.")
@@ -3852,6 +3854,19 @@ def build_profile_view(real_user_id: int):
             finally:
                 cdb.close()
             text += f"💎 *E-Cash:* {e_cash}\n"
+
+            # Последние 3 начисления "Е" - от кого именно, чтобы человек
+            # видел, кому сказать спасибо за подарок. Только обычные
+            # person-to-person подарки (reason='group_plus' - см.
+            # get_last_received_plus_points) - зарплата и личные переводы
+            # админов сюда не попадают вообще, не только не показываются.
+            last_gifts = db.get_last_received_plus_points(plus_points_chat_id, real_user_id, limit=3)
+            if last_gifts:
+                gift_lines = []
+                for gift in last_gifts:
+                    giver_label = resolve_plus_display_name(db, plus_points_chat_id, gift.giver_id)
+                    gift_lines.append(f"  • {sanitize_text(giver_label)} ({gift.created_at.strftime('%d.%m')})")
+                text += "🎁 *Последние подарки:*\n" + "\n".join(gift_lines) + "\n"
 
         if participant.role == ParticipantRole.DONAT:
             text += f"🎫 *Билетов:* {participant.tickets}\n"

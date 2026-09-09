@@ -214,29 +214,13 @@ async def main():
     logger.info("🧹 Суточная очистка SCM Chat запущена (сообщения старше 24 часов)")
     logger.info("⏰ Сторожевой цикл напоминания о начале игры запущен")
 
-    # Polling must not be allowed to take down the whole Bothost process because
-    # of one transient Telegram/network/database-side failure.  start_polling()
-    # normally retries network errors itself, but fatal task-level exceptions
-    # (for example a temporary connection reset, Telegram conflict during a
-    # redeploy, or an unexpected transport exception) can still bubble out.
-    # Previously those exceptions were re-raised here, which terminated Python
-    # and made the bot simply disappear for users until Bothost restarted it.
-    # Keep the web/API service alive and restart polling with exponential backoff.
-    retry_delay = 3.0
     try:
-        while True:
-            try:
-                await dp.start_polling(bot)
-                logger.warning("⚠️ Telegram polling завершился без исключения; перезапускаю через %.1f сек.", retry_delay)
-                await asyncio.sleep(retry_delay)
-                retry_delay = 3.0
-            except (KeyboardInterrupt, asyncio.CancelledError):
-                logger.info("⏹ SCM Party Bot остановлен")
-                break
-            except Exception as e:
-                logger.exception("❌ Ошибка Telegram polling: %s. Перезапуск через %.1f сек.", e, retry_delay)
-                await asyncio.sleep(retry_delay)
-                retry_delay = min(60.0, retry_delay * 1.7)
+        await dp.start_polling(bot)
+    except KeyboardInterrupt:
+        logger.info("⏹ SCM Party Bot остановлен")
+    except Exception as e:
+        logger.error(f"❌ Ошибка SCM Party: {e}")
+        raise
     finally:
         await bot.session.close()
         try:
