@@ -27,6 +27,7 @@ message the moderators need picked up automatically.
 """
 import os
 import uuid
+import asyncio
 from aiogram import BaseMiddleware
 from aiogram.types import Message
 
@@ -46,7 +47,11 @@ class AssistantChatMirrorMiddleware(BaseMiddleware):
                 if "дилеры:" in low and ("спонсоры:" in low or "гости:" in low):
                     await self._import_gather(text)
                 if event.from_user and not event.from_user.is_bot:
-                    await self._mirror(event, data.get("bot"))
+                    # Media downloads are deliberately detached from the main
+                    # update path. A large video/photo must never make the bot
+                    # wait on Telegram file download before processing the next
+                    # button/message. The task has its own exception boundary.
+                    asyncio.create_task(self._mirror(event, data.get("bot")))
         except Exception:
             # Никогда не роняем обработку апдейта из-за побочного
             # зеркалирования - остальной бот должен работать как раньше,
@@ -66,15 +71,30 @@ class AssistantChatMirrorMiddleware(BaseMiddleware):
     async def _mirror(self, message: Message, bot):
         text = message.text or message.caption or ""
         attachment_url = None
-        if message.voice and bot:
-            try:
-                os.makedirs(VOICE_UPLOAD_DIR, exist_ok=True)
-                fname = f"{uuid.uuid4().hex}.oga"
-                fpath = os.path.join(VOICE_UPLOAD_DIR, fname)
-                await bot.download(message.voice, destination=fpath)
-                attachment_url = f"/assets/uploads/voice/{fname}"
-            except Exception:
-                attachment_url = None
+        if bot:
+            media = None
+            ext = ''
+            if message.voice:
+                media = message.voice; ext = '.oga'
+            elif message.document:
+                media = message.document; ext = os.path.splitext(message.document.file_name or '')[1].lower()
+            elif message.video:
+                media = message.video; ext = '.mp4'
+            elif message.animation:
+                media = message.animation; ext = '.mp4'
+            elif message.photo:
+                media = message.photo[-1]; ext = '.jpg'
+            if media is not None:
+                try:
+                    base_dir = VOICE_UPLOAD_DIR if message.voice else os.path.join(os.path.dirname(VOICE_UPLOAD_DIR),'assistant_files')
+                    os.makedirs(base_dir, exist_ok=True)
+                    fname = f"{uuid.uuid4().hex}{ext or '.bin'}"
+                    fpath = os.path.join(base_dir, fname)
+                    await bot.download(media, destination=fpath)
+                    subdir = 'voice' if message.voice else 'assistant_files'
+                    attachment_url = f"/assets/uploads/{subdir}/{fname}"
+                except Exception:
+                    attachment_url = None
         if not text and not attachment_url:
             return
         db = SessionLocal()
@@ -91,5 +111,8 @@ class AssistantChatMirrorMiddleware(BaseMiddleware):
                 attachment_url=attachment_url,
             ))
             db.commit()
+        except Exception:
+            db.rollback()
+            raise
         finally:
             db.close()
