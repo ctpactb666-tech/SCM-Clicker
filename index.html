@@ -678,19 +678,83 @@ setInterval(()=>{
   el.textContent=`${String(m).padStart(2,'0')}:${String(s).padStart(2,'0')}`;
 },250);
 
-// v51 interaction repair: restore user/admin navigation and core click handlers.
+
+/* SCM Clicker core restored from the last known complete working baseline. */
+function avaHtml(userId,initial){const safe=esc(initial).replace(/'/g,"\\'");return `<img src="${API_BASE}/api/avatar/${userId}" alt="" loading="lazy" style="display:block;width:100%;height:100%;max-width:100%;max-height:100%;object-fit:cover;border-radius:50%" onerror="this.parentElement.textContent='${safe}'">`}
+
+async function buyUpgrade(k){try{const d=await api('/api/upgrade',{method:'POST',body:JSON.stringify({kind:k})});apply(d.state);loadUpgrades();toast('Улучшение куплено')}catch(e){toast(e.message)}}
+
+function formatDuration(sec){sec=Math.max(0,Number(sec)||0);const h=Math.floor(sec/3600),m=Math.floor((sec%3600)/60),s=sec%60;return h?`${h} ч ${m} мин`:m?`${m} мин`:`${s} сек`}
+
+async function loadActivityFeed(){
+  try{
+    const d=await api('/api/activity');
+    $('activityFeed').innerHTML=(d.activity||[]).map(x=>`<div class="activity-item"><div class="ai-icon">${esc(x.icon)}</div><div class="ai-text">${esc(x.text)}</div><div class="ai-time">${timeAgo(x.created_at)}</div></div>`).join('')||'<div class="empty">Пока никакой активности.</div>';
+  }catch(e){toast(e.message)}
+}
+
+function loadMyGiftsShowcase(){if(state&&state.my_gifts)renderMyGiftsShowcase(state.my_gifts)}
+
+async function loadProfile(){try{const d=await api('/api/achievements');$('achievementList').innerHTML=d.achievements.map(a=>`<div class="ach-tile ${a.received?'unlocked':''}" onclick="${a.received?'':(a.value>=a.target?`activateAchievement('${esc(a.key)}')`:'')}"><div class="ach-tile-icon">${a.received?esc(a.icon||'⭐'):'🔒'}</div><b class="ach-tile-title">${esc(a.title)}</b><div class="muted small">${fmt(a.value)}/${fmt(a.target)}</div>${!a.received&&a.value>=a.target?'<div class="ach-tile-ready">Готово!</div>':''}</div>`).join('')||'<div class="empty">Достижений нет.</div>';loadFriendsList();loadFriendPending();loadMyGiftsShowcase();loadActivityFeed()}catch(e){toast(e.message)}}
+
+async function loadUpgrades(){try{const d=await api('/api/upgrades');$('upgradeBalance').textContent=fmt(state.e)+' E';const icons={click:'☝️',energy:'⚡',auto:'🤖',multiplier:'🟣'};const filter=document.querySelector('#upgradeTabs .active')?.dataset.filter||'all';const groupMap={click:['click'],auto:['auto'],boost:['energy','multiplier']};const upgrades=(filter==='all')?d.upgrades:d.upgrades.filter(x=>(groupMap[filter]||[]).includes(x.key));$('upgradeList').innerHTML=upgrades.map(x=>{const activeMult=x.key==='multiplier'&&Number(state.multiplier||1)>1&&Number(state.multiplier_seconds_left||0)>0;const multInfo=activeMult?` · активно ×${fmt(state.multiplier)}, осталось ${formatDuration(state.multiplier_seconds_left)}`:'';const levelText=x.key==='multiplier'?`Покупок: ${x.level} · 1 час за покупку${multInfo}`:`Ур. ${x.level}`;return `<div class="upgrade"><div class="upicon">${icons[x.key]||'🚀'}</div><div><b>${esc(x.title)}</b><div class="muted small">${esc(x.description)}</div><div class="muted small">${levelText}</div></div><button class="buy" ${state.e<x.price?'disabled':''} onclick="buyUpgrade('${esc(x.key)}')"><span class="e-icon">E</span> ${fmt(x.price)} E</button></div>`}).join('')||'<div class="empty">Улучшений в этой категории пока нет.</div>'}catch(e){toast(e.message)}}
+
+function filterGiftRecipientPicker(){const q=($('recipientPickerSearch').value||'').trim().toLowerCase();const list=(window._giftRecipientPickerCache||[]).filter(u=>!q||String(u.user_id).includes(q)||(u.name||'').toLowerCase().includes(q)||(u.username||'').toLowerCase().includes(q)||(u.tag||'').toLowerCase().includes(q));renderGiftRecipientPicker(list)}
+
+function openGiftRecipientPicker(giftKey){
+  window._giftRecipientGiftKey=giftKey;
+  openModal('Выбрать получателя',`
+    <div class="field"><input id="recipientPickerSearch" placeholder="Поиск по имени, ID или тегу..." oninput="filterGiftRecipientPicker()"></div>
+    <div id="recipientPickerList"></div>
+  `);
+  (async()=>{try{const d=await api('/api/players');window._giftRecipientPickerCache=(d.users||[]).filter(u=>Number(u.user_id)!==Number(state?.user_id));renderGiftRecipientPicker(window._giftRecipientPickerCache)}catch(e){toast(e.message)}})();
+}
+
+function pickGiftRecipient(userId,name){openGiftSendForUser(window._giftRecipientGiftKey,userId,name)}
+
+function renderGiftRecipientPicker(list){$('recipientPickerList').innerHTML=(list||[]).map(u=>`<div class="row"><div class="miniava" style="width:34px;height:34px;font-size:14px">${avaHtml(u.user_id,(u.name||'?').slice(0,1).toUpperCase())}</div><div class="grow"><b>${esc(u.name||'Игрок')}</b><div class="muted small">${u.username?'@'+esc(u.username):''}${u.tag?' · 🏷 '+esc(u.tag):''} · ID ${u.user_id}</div></div><button class="btn" onclick="pickGiftRecipient(${Number(u.user_id)},'${esc(u.name||'Игрок').replace(/'/g,"\'")}')">Выбрать</button></div>`).join('')||'<div class="empty">Никого не найдено.</div>'}
+
+function timeAgo(iso){
+  const diff=(Date.now()-new Date(iso).getTime())/1000;
+  if(diff<60)return 'только что';
+  if(diff<3600)return Math.floor(diff/60)+' мин назад';
+  if(diff<86400)return Math.floor(diff/3600)+' ч назад';
+  return Math.floor(diff/86400)+' дн назад';
+}
+
 function openUser(id){document.activeElement?.blur();mode='user';currentUserView=id;showView(id);syncShell();document.querySelectorAll('.mini-nav button').forEach(b=>b.classList.remove('active'));document.querySelector(`.mini-nav button[onclick*="'${id}'"]`)?.classList.add('active');document.querySelectorAll('.bottom button[data-user]').forEach(b=>b.classList.toggle('active',b.dataset.user===id));window.scrollTo(0,0);if(id==='clicker')loadTasksQuick();if(id==='upgrades')loadUpgrades();if(id==='profile')loadProfile();if(id==='gifts')loadGifts();if(id==='rating')loadRating('week',document.querySelector('#rating .tabs button'));if(id==='events')loadEvents();if(id==='players')loadPlayers();if(id==='tasks')loadTasks();if(id==='chat'){loadPrivateUsers();setTimeout(()=>{$('privateInput')?.focus();$('chat')?.scrollIntoView({block:'start'})},80)}if(id==='gatherList')loadGatherList();}
+
 function openAdmin(id){if(!state?.is_admin)return toast('Доступ только администратору');document.activeElement?.blur();mode='admin';showView(id);syncShell();document.querySelectorAll('.nav button,.admin-mobile-nav button').forEach(b=>b.classList.toggle('active',b.dataset.view===id));window.scrollTo(0,0);loadAdmin(id)}
+
 function toggleMode(){if(!state?.is_admin)return toast('Доступ к Admin доступен только администратору');if(mode==='user')openAdmin('admin-dashboard');else openUser('clicker')}
+
 async function tap(e){
 if(tapEnergyLocked||Number(state?.energy||0)<=0)return;
 if(e&&e.clientX!==undefined&&e.clientY!==undefined){const el=$('coin');const r=el.getBoundingClientRect();const cx=r.left+r.width/2,cy=r.top+r.height/2;const rr=Math.min(r.width,r.height)/2;const dx=e.clientX-cx,dy=e.clientY-cy;if(dx*dx+dy*dy>rr*rr)return;}
-try{const d=await api('/api/click',{method:'POST',body:'{}'});apply(d.state);const coin=$('coin');coin.classList.remove('tap-active');void coin.offsetWidth;coin.classList.add('tap-active');setTimeout(()=>coin.classList.remove('tap-active'),400);const burst=$('coinBurst');burst.classList.remove('active');void burst.offsetWidth;burst.classList.add('active');setTimeout(()=>burst.classList.remove('active'),540);const x=document.createElement('div');x.className='tap-floating';x.textContent='+'+fmt(d.gain||0)+' E';x.style.left=(38+Math.random()*24)+'%';x.style.top=(45+Math.random()*16)+'%';$('coinStage').appendChild(x);setTimeout(()=>x.remove(),700)}catch(e){if(e.status===409&&/энерг/i.test(e.message||'')){setTapEnergyLock(true);renderEnergyTimer();return}toast(e.message)}}
+try{const d=await api('/api/click',{method:'POST',body:'{}'});apply(d.state);
+const coin=$('coin');
+coin.classList.remove('tap-active'); void coin.offsetWidth; coin.classList.add('tap-active');
+setTimeout(()=>coin.classList.remove('tap-active'),400);
+const burst=$('coinBurst'); burst.classList.remove('active'); void burst.offsetWidth; burst.classList.add('active');
+setTimeout(()=>burst.classList.remove('active'),540);const x=document.createElement('div');x.className='tap-floating';x.textContent='+'+fmt(d.gain||0)+' E';x.style.left=(38+Math.random()*24)+'%';x.style.top=(45+Math.random()*16)+'%';$('coinStage').appendChild(x);setTimeout(()=>x.remove(),700)}catch(e){if(e.status===409&&/энерг/i.test(e.message||'')){setTapEnergyLock(true);renderEnergyTimer();return}toast(e.message)}}
+
 async function claimBonus(){try{const d=await api('/api/daily-bonus',{method:'POST',body:'{}'});apply(d.state);$('streak').textContent=d.streak;toast('Бонус получен: +'+fmt(d.reward)+' E')}catch(e){toast(e.message)}}
+
 async function loadFriendsList(){try{const d=await api('/api/friends');$('friendsList').innerHTML=(d.friends||[]).map(f=>`<div class="row"><div class="miniava" style="width:36px;height:36px;font-size:15px">${avaHtml(f.user_id,(f.name||'?').slice(0,1).toUpperCase())}</div><div class="grow"><b>${esc(f.name)}</b><div class="muted small">${f.username?'@'+esc(f.username):''}</div></div><button class="btn" onclick="openPlayerProfile(${f.user_id})">Профиль</button></div>`).join('')||'<div class="empty">Пока нет друзей - добавляйте через профиль игрока в разделе «Игроки».</div>'}catch(e){toast(e.message)}}
-function openRecipientPicker(){window._recipientPickerMode='transfer';openModal('Выбрать получателя',`<div class="field"><input id="recipientPickerSearch" placeholder="Поиск по имени, ID или тегу..." oninput="filterRecipientPicker()"></div><div id="recipientPickerList"></div>`);(async()=>{try{const d=await api('/api/players');window._recipientPickerCache=(d.users||[]).filter(u=>Number(u.user_id)!==Number(state?.user_id));renderRecipientPicker(window._recipientPickerCache)}catch(e){toast(e.message)}})()}
+
+function openRecipientPicker(){
+  window._recipientPickerMode='transfer';
+  openModal('Выбрать получателя',`
+    <div class="field"><input id="recipientPickerSearch" placeholder="Поиск по имени, ID или тегу..." oninput="filterRecipientPicker()"></div>
+    <div id="recipientPickerList"></div>
+  `);
+  (async()=>{try{const d=await api('/api/players');window._recipientPickerCache=(d.users||[]).filter(u=>Number(u.user_id)!==Number(state?.user_id));renderRecipientPicker(window._recipientPickerCache)}catch(e){toast(e.message)}})();
+}
+
 function renderRecipientPicker(list){$('recipientPickerList').innerHTML=(list||[]).map(u=>`<div class="row"><div class="miniava" style="width:34px;height:34px;font-size:14px">${avaHtml(u.user_id,(u.name||'?').slice(0,1).toUpperCase())}</div><div class="grow"><b>${esc(u.name||'Игрок')}</b><div class="muted small">${u.username?'@'+esc(u.username):''}${u.tag?' · 🏷 '+esc(u.tag):''} · ID ${u.user_id}</div></div><button class="btn" onclick="pickRecipient(${Number(u.user_id)},'${esc(u.name||'Игрок').replace(/'/g,"\'")}')">Выбрать</button></div>`).join('')||'<div class="empty">Никого не найдено.</div>'}
+
 function filterRecipientPicker(){const q=($('recipientPickerSearch').value||'').trim().toLowerCase();const list=(window._recipientPickerCache||[]).filter(u=>!q||String(u.user_id).includes(q)||(u.name||'').toLowerCase().includes(q)||(u.username||'').toLowerCase().includes(q)||(u.tag||'').toLowerCase().includes(q));renderRecipientPicker(list)}
+
 function pickRecipient(userId,name){$('recipient').value=name+' · ID '+userId;$('recipient').dataset.userId=String(userId);closeModal();toast('Получатель выбран')}
 
 function showView(id){document.querySelectorAll('.view').forEach(v=>v.classList.remove('active'));$(id)?.classList.add('active');document.querySelectorAll('.nav button').forEach(b=>b.classList.toggle('active',b.dataset.view===id));}
