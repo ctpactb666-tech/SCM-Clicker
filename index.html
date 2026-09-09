@@ -164,11 +164,12 @@
   .table td b{display:block}
 }
 /* SCM PARTY · Games switch */
-.games-switch{margin:0 0 14px;position:relative;z-index:5}
-.games-switch-btn{width:100%;display:flex;align-items:center;gap:12px;padding:11px 14px;border:1px solid #263247;border-radius:14px;background:linear-gradient(180deg,#101827,#0b111b);color:#fff;text-align:left;box-shadow:0 8px 28px rgba(0,0,0,.18);transition:.22s ease}
-.games-switch-btn:hover,.games-switch-btn.open{border-color:#385fa0;box-shadow:0 10px 34px rgba(35,115,190,.18)}
-.games-switch-icon{width:38px;height:38px;display:grid;place-items:center;border-radius:11px;background:linear-gradient(135deg,#12375b,#2a1557);font-size:21px;flex:0 0 auto}
-.games-switch-title{font-size:15px;font-weight:950;letter-spacing:.02em}.games-switch-sub{font-size:10px;color:#8290a6;margin-top:2px}.games-switch-chevron{margin-left:auto;font-size:18px;color:#8da2bd;transition:transform .25s}.games-switch-btn.open .games-switch-chevron{transform:rotate(180deg)}
+.games-switch{margin:0 0 14px;position:relative;z-index:5}.games-switch.hidden-for-user{display:none}
+.games-switch-btn{width:100%;display:block;padding:0;border:0;border-radius:18px;background:#07101d;color:#fff;overflow:hidden;cursor:pointer;box-shadow:0 10px 34px rgba(0,0,0,.28);transition:.22s ease;line-height:0}
+.games-switch-btn:hover,.games-switch-btn.open{transform:translateY(-1px);box-shadow:0 14px 42px rgba(35,115,190,.25)}
+.games-switch-btn img{display:block;width:100%;height:auto;aspect-ratio:3/1;object-fit:cover}
+.games-switch-btn:focus-visible{outline:2px solid #7f8cff;outline-offset:3px}
+.games-switch-chevron{display:none}
 .games-drawer{display:grid;grid-template-rows:0fr;opacity:0;transform:translateY(-5px);transition:grid-template-rows .28s ease,opacity .2s ease,transform .28s ease;margin-top:0}
 .games-drawer.open{grid-template-rows:1fr;opacity:1;transform:none;margin-top:8px}.games-drawer-inner{overflow:hidden;min-height:0}
 .games-list{display:flex;gap:8px;overflow-x:auto;padding:2px 1px 5px;scrollbar-width:none}.games-list::-webkit-scrollbar{display:none}
@@ -224,9 +225,9 @@
 <aside class="sidebar"><div class="side-title">SCM CLICKER · ADMIN</div><nav class="nav" id="adminNav"><button data-view="admin-dashboard">🏠 Главная</button><button data-view="admin-users">👥 Пользователи</button><button data-view="admin-gifts">🎁 Gift Engine</button><button data-view="admin-upgrades">🚀 Улучшения</button><button data-view="admin-games">🎮 Игры</button><button data-view="admin-ach">🏆 Достижения</button><button data-view="admin-events">🎉 События / Giveaway</button><button data-view="admin-notify">🔔 Уведомления</button><button data-view="admin-finance">💰 Финансы</button><button data-view="admin-payments">💳 Прописка оплаты</button><button data-view="admin-security">🛡 Security Core</button><button data-view="admin-settings">⚙ Система / Settings</button><button data-view="admin-assistant">🤖 Настройки ассистента</button></nav><div class="section"><button class="btn primary" style="width:100%" onclick="openUser('clicker')">🎮 Перейти в кликер</button></div></aside>
 <main class="main">
 <!-- USER CLICKER -->
-<section id="clicker" class="view active"><div class="user-wrap"><div class="games-switch">
-  <button id="gamesSwitchBtn" class="games-switch-btn" onclick="toggleGamesDrawer()" aria-expanded="false">
-    <span class="games-switch-icon">🎮</span><span><span class="games-switch-title">НАШИ ИГРЫ</span><span class="games-switch-sub">Открыть игровую комнату SCM Party</span></span><span class="games-switch-chevron">⌄</span>
+<section id="clicker" class="view active"><div class="user-wrap"><div class="games-switch" id="gamesSwitch">
+  <button id="gamesSwitchBtn" class="games-switch-btn" onclick="toggleGamesDrawer()" aria-expanded="false" aria-label="Наши игры">
+    <img src="assets/mafia/our-games.png" alt="НАШИ ИГРЫ">
   </button>
   <div id="gamesDrawer" class="games-drawer"><div class="games-drawer-inner"><div class="games-list">
     <button class="game-tile mafia" onclick="openMafia()"><span class="game-tile-icon">🕵️</span><span><b>MAFIA</b><small>6–15 игроков · онлайн</small></span><span class="game-tile-arrow">›</span></button>
@@ -419,7 +420,7 @@ $('statEarned')&&($('statEarned').textContent=fmt(s.earned_total||0)+' E');
 $('statFriends')&&($('statFriends').textContent=fmt(s.friends_count||0));
 $('statRank')&&($('statRank').textContent=s.rank?'#'+fmt(s.rank):'#—');
 $('achHeaderCount')&&($('achHeaderCount').textContent=fmt(s.achievements_unlocked||0)+'/'+fmt(s.achievements_total||0));
-const initial=(bp.name||s.name||'И').slice(0,1).toUpperCase();setAvatarPhoto($('pava'),initial);setAvatarPhoto($('bigava'),initial);$('sendBalance').textContent=fmt(s.e)+' E';$('sendCommissionPercent')&&updateSend();const roleLabel=s.admin_role==='moderator'?'🧰 Модератор':'⚙ Admin';$('modeBtn').textContent=s.is_admin?(mode==='admin'?roleLabel:'🎮 User'):'🎮 User';if(s.is_admin)document.querySelector('[data-admin="admin-dashboard"]')?.classList.toggle('active',mode==='admin');}
+const initial=(bp.name||s.name||'И').slice(0,1).toUpperCase();setAvatarPhoto($('pava'),initial);setAvatarPhoto($('bigava'),initial);$('sendBalance').textContent=fmt(s.e)+' E';$('sendCommissionPercent')&&updateSend();const roleLabel=s.admin_role==='moderator'?'🧰 Модератор':'⚙ Admin';$('modeBtn').textContent=s.is_admin?(mode==='admin'?roleLabel:'🎮 User'):'🎮 User';const gb=$('gamesSwitch');if(gb)gb.classList.toggle('hidden-for-user',s.games_button_visible===false&&!s.is_admin);if(s.is_admin)document.querySelector('[data-admin="admin-dashboard"]')?.classList.toggle('active',mode==='admin');}
 function setAvatarPhoto(el,initial){
   if(!el)return;
   const url=tg&&tg.initDataUnsafe&&tg.initDataUnsafe.user&&tg.initDataUnsafe.user.photo_url;
@@ -591,7 +592,7 @@ async function loadMafiaTitles(){
     $('mafiaTitleCount').textContent=fmt(d.unlocked_count||0)+' получено';
     $('mafiaCurrentTitle').innerHTML=cur?`<div class="mafia-title-current"><div class="title-icon">${esc(cur.icon||'🏆')}</div><div><small class="muted">ТЕКУЩИЙ ТИТУЛ</small><b style="display:block;font-size:19px">${esc(cur.name)}</b><small>${esc(cur.group)}</small></div></div>`:'<div class="mafia-title-current"><div class="title-icon">🔒</div><div><b>Титул ещё не получен</b><small>Сыграй первую завершённую партию Mafia.</small></div></div>';
     const groups={};for(const t of (d.titles||[]))(groups[t.group]??=[]).push(t);
-    $('mafiaTitlesList').innerHTML=Object.entries(groups).map(([g,arr])=>`<div class="mafia-title-group">${esc(g)}</div><div class="mafia-title-grid">${arr.map(t=>{const isCombo=t.stat==='games_and_wins';const pct=isCombo?Math.min(100,Math.round(Math.min(Number(t.value||0)/Math.max(1,Number(t.target||1)),Number(t.secondary_value||0)/Math.max(1,Number(t.secondary_target||1)))*100)):Math.min(100,Math.round((Number(t.value||0)/Math.max(1,Number(t.target||1)))*100));const req=isCombo?`Игр: ${fmt(t.target)} · Побед: ${fmt(t.secondary_target)}`:`${t.stat==='wins'?'Побед':'Игр'}: ${fmt(t.target)}`;const progress=isCombo?`Игр ${fmt(t.value)} / ${fmt(t.target)} · Побед ${fmt(t.secondary_value||0)} / ${fmt(t.secondary_target)}`:`Прогресс: ${fmt(t.value)} / ${fmt(t.target)}`;return `<div class="mafia-title-tile ${t.unlocked?'':'locked'}"><b>${esc(t.icon||'🏆')} ${esc(t.name)}</b><small>${t.unlocked?'Получен':progress}</small><div class="mafia-title-progress"><i style="width:${pct}%"></i></div>${t.unlocked?`<small>${req}</small>`:''}</div>`}).join('')}</div>`).join('');
+    $('mafiaTitlesList').innerHTML=Object.entries(groups).map(([g,arr])=>`<div class="mafia-title-group">${esc(g)}</div><div class="mafia-title-grid">${arr.map(t=>{const pct=Math.min(100,Math.round((Number(t.value||0)/Math.max(1,Number(t.target||1)))*100));return `<div class="mafia-title-tile ${t.unlocked?'':'locked'}"><b>${esc(t.icon||'🏆')} ${esc(t.name)}</b><small>${t.unlocked?'Получен':'Прогресс: '+fmt(t.value)+' / '+fmt(t.target)}</small><div class="mafia-title-progress"><i style="width:${pct}%"></i></div></div>`}).join('')}</div>`).join('');
     const st=d.stats||{};
     const rows=[['🎮','Игр сыграно',st.games],['🏆','Побед',st.wins],['🔪','Партий за мафию',st.mafia_games],['👑','Партий за Дона',st.don_games],['🩺','Партий за Доктора',st.doctor_games],['🛡️','Партий за Комиссара',st.commissar_games],['☠️','Партий за Маньяка',st.maniac_games],['🧑','Партий за мирного',st.civilian_games]];
     $('mafiaTitleStats').innerHTML='<div class="mafia-stats-grid">'+rows.map(x=>`<div class="mafia-stat-mini"><b>${fmt(x[2]||0)}</b><small>${x[0]} ${x[1]}</small></div>`).join('')+'</div>';
@@ -875,10 +876,12 @@ async function loadAdminGames(){
         ${isMafia?`<div class="row" style="gap:8px"><div class="field grow"><label>Мин. игроков</label><input id="game_min_${k}" type="number" min="6" max="15" value="${x.min_players}"></div><div class="field grow"><label>Макс. игроков</label><input id="game_max_${k}" type="number" min="6" max="15" value="${x.max_players}"></div></div>`:`<div class="muted small">Игра пока не реализована в игровом клиенте. Переключатель подготовлен для будущего запуска.</div>`}
       </div>`;
     }).join('');
+    const gv=d.games_button_visible!==false;
+    $('adminGamesList').insertAdjacentHTML('beforeend',`<div class="field" style="border-top:1px solid var(--line);padding-top:12px;margin-top:12px"><label style="display:flex;align-items:center;gap:8px"><input type="checkbox" id="games_button_visible" ${gv?'checked':''}> <b>Показывать кнопку «Наши игры» всем</b></label><div class="muted small" style="margin-top:5px">Если выключить — кнопку видят только администраторы и модераторы.</div></div>`);
     const cats=d.shop_categories||{};
     $('adminMafiaCats').innerHTML=Object.entries(cats).map(([k,x])=>`<div class="row" style="padding:9px 0;border-bottom:1px solid var(--line)"><label class="grow"><input type="checkbox" id="cat_${k}" ${x.enabled?'checked':''}> ${esc(x.title)}</label><span class="muted small">${(d.items||[]).filter(i=>i.category===k).length} предметов</span></div>`).join('');
     $('adminMafiaPrices').innerHTML=(d.items||[]).map(x=>`<div class="admin-mafia-price"><div><b>${esc(x.name)}</b><small>${esc((cats[x.category]||{}).title||x.category)}</small></div><input id="price_${esc(x.key)}" type="number" min="1" step="1" value="${x.price}"></div>`).join('');
-    const grouped={};for(const t of (d.titles||[]))(grouped[t.group]??=[]).push(t);$('adminMafiaTitles').innerHTML=Object.entries(grouped).map(([g,arr])=>`<div class="admin-mafia-price" style="grid-column:1/-1"><div><b>${esc(g)}</b><small>${arr.map(t=>t.stat==='games_and_wins'?`${esc(t.name)} — ${fmt(t.target)} игр + ${fmt(t.secondary_target)} побед`:t.stat==='wins'?`${esc(t.name)} — ${fmt(t.target)} побед`:t.stat==='saves'?`${esc(t.name)} — ${fmt(t.target)} спасений`:`${esc(t.name)} — ${fmt(t.target)} игр`).join(' · ')}</small></div></div>`).join('');
+    const grouped={};for(const t of (d.titles||[]))(grouped[t.group]??=[]).push(t);$('adminMafiaTitles').innerHTML=Object.entries(grouped).map(([g,arr])=>`<div class="admin-mafia-price" style="grid-column:1/-1"><div><b>${esc(g)}</b><small>${arr.map(t=>`${esc(t.name)} — ${fmt(t.target)} ${t.stat==='wins'?'побед':'партий'}`).join(' · ')}</small></div></div>`).join('');
   }catch(e){toast(e.message||'Не удалось загрузить настройки игр')}
 }
 async function saveAdminGames(){
@@ -892,7 +895,8 @@ async function saveAdminGames(){
     const shop_categories={};
     for(const k of Object.keys(gd.shop_categories||{})) shop_categories[k]={enabled:!!$(`cat_${k}`)?.checked};
     const items=(gd.items||[]).map(x=>({key:x.key,price:Number($(`price_${x.key}`)?.value||x.price)}));
-    await api('/api/admin/games',{method:'POST',body:JSON.stringify({games,shop_categories,items})});
+    const games_button_visible=!!$('games_button_visible')?.checked;
+    await api('/api/admin/games',{method:'POST',body:JSON.stringify({games,shop_categories,items,games_button_visible})});
     toast('Настройки игр и магазина сохранены');
     loadAdminGames();
     if(currentUserView==='mafia')loadMafia();

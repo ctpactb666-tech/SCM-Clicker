@@ -898,7 +898,7 @@ async def player_profile(req):
                   'total_taps':int(total_taps),'friends_count':int(friends_count),'rank':int(rank),'online':is_online,
                   'achievements_unlocked':len(ach),'achievements_total':len(defs),
                   'friend_status':friend_status,'likes':int(likes),'dislikes':int(dislikes),'my_vote':int(my_vote_row.value) if my_vote_row else 0,
-                  'subscribers_count':int(subscribers_count),'is_subscribed':is_subscribed,'mafia_title':_mafia_title_payload(db,other).get('current_title')})
+                  'subscribers_count':int(subscribers_count),'is_subscribed':is_subscribed,'games_button_visible':bool(_mafia_config(db).get('games_button_visible',True)),'mafia_title':_mafia_title_payload(db,other).get('current_title')})
     finally:db.close()
 async def private_get(req):
     uid,_=auth(req); other=int(req.query.get('user_id') or 0)
@@ -2563,7 +2563,7 @@ async def admin_games(req):
             'durak': {'title':'Дурак','enabled':bool(games.get('durak',{}).get('enabled',False)),'min_players':2,'max_players':6},
             'chess': {'title':'Шахматы','enabled':bool(games.get('chess',{}).get('enabled',False)),'min_players':2,'max_players':2},
         }
-        return j({'games':defaults,'shop_categories':cfg['shop_categories'],'items':[dict(x) for x in MAFIA_ITEMS if x['category']!='titles'],'titles':MAFIA_TITLE_DEFS})
+        return j({'games':defaults,'games_button_visible':bool(cfg.get('games_button_visible',True)),'shop_categories':cfg['shop_categories'],'items':[dict(x) for x in MAFIA_ITEMS if x['category']!='titles'],'titles':MAFIA_TITLE_DEFS})
     finally:db.close()
 
 async def admin_games_save(req):
@@ -2591,7 +2591,7 @@ async def admin_games_save(req):
             games_cfg[key]={'enabled':bool((raw or {}).get('enabled',False))}
             if key=='mafia':
                 games_cfg[key].update({'min_players':minp,'max_players':maxp})
-        cfg={'games':games_cfg,'shop_categories':cats,'prices':prices}
+        cfg={'games':games_cfg,'games_button_visible':bool(d.get('games_button_visible',True)),'shop_categories':cats,'prices':prices}
         row=db.query(ClickerSetting).filter_by(key='mafia_config').first()
         val=json.dumps(cfg,ensure_ascii=False,separators=(',',':'))
         if not row: db.add(ClickerSetting(key='mafia_config',value=val))
