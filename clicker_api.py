@@ -2940,8 +2940,21 @@ def make_app():
         log.warning('CLICKER_DIAG /%s -> index=%s exists=%s size=%s cwd=%s', req.path.lstrip('/'), index_path, exists, size, os.getcwd())
         if not exists:
             return web.Response(status=500,text='SCM Clicker index.html not found')
-        resp=web.FileResponse(index_path,headers={'Cache-Control':'no-cache, no-store, must-revalidate','X-SCM-Clicker-Build':'v55.6-DIAG'})
-        return resp
+        # v55.7: отдаём HTML непосредственно из памяти. Это исключает
+        # странное усечение FileResponse на прокси/Telegram WebView.
+        try:
+            body=open(index_path,'rb').read()
+        except Exception as exc:
+            log.exception('CLICKER_DIAG read index failed: %s', exc)
+            return web.Response(status=500,text='SCM Clicker: не удалось прочитать index.html')
+        log.warning('CLICKER_DIAG response bytes=%s expected=%s', len(body), size)
+        return web.Response(body=body, content_type='text/html', charset='utf-8', headers={
+            'Cache-Control':'no-cache, no-store, must-revalidate, max-age=0',
+            'Pragma':'no-cache',
+            'Expires':'0',
+            'X-SCM-Clicker-Build':'v55.7-FIX',
+            'Content-Length':str(len(body)),
+        })
     async def clicker_favicon(req):
         return web.Response(status=204,headers={'Cache-Control':'no-store'})
     async def clicker_diag(req):
