@@ -1,0 +1,631 @@
+
+
+from datetime import datetime
+from sqlalchemy import create_engine, Column, Integer, String, Boolean, DateTime, Float,Text, Enum
+from sqlalchemy.ext.declarative import declarative_base
+from sqlalchemy.orm import sessionmaker
+from config import config
+import enum
+
+
+Base = declarative_base()
+
+
+class ParticipantRole(enum.Enum):
+    DONAT = "donat"
+    RUBY = "ruby"
+    GUEST = "guest"
+    PENDING = "pending"
+
+
+class Participant(Base):
+    __tablename__ = 'participants'
+
+
+    id = Column(Integer, primary_key=True)
+    user_id = Column(Integer, unique=True, nullable=False)
+    name = Column(String(255), nullable=False)
+    username = Column(String(255), nullable=True, index=True)
+    phone = Column(String(20), nullable=True)
+    game_nickname = Column(String(100), nullable=True)
+    game_tag = Column(String(50), nullable=True, index=True)
+    role = Column(Enum(ParticipantRole), default=ParticipantRole.PENDING, nullable=False, index=True)
+    tickets = Column(Integer, default=0)
+    ruby_amount = Column(Integer, default=0)
+    total_price = Column(Integer, default=0)
+    is_guest = Column(Boolean, default=False)
+    # Стал гостем ИМЕННО через обмен Е-баллов (handle_guest_no_queue), а не
+    # через обычный рандомайзер/ручной список - нужно отдельно, чтобы
+    # ограничивать долю гостевых мест, которую можно занять за баллы (см.
+    # get_plus_guest_slot_limit в handlers.py). Сбрасывается вместе с
+    # is_guest при закрытии/завершении сбора (reset_participant_to_pending).
+    guest_via_plus = Column(Boolean, default=False)
+    paid = Column(Boolean, default=False)
+    invite_sent = Column(Boolean, default=False)
+    meeting_confirmed = Column(Boolean, default=False)
+
+    # Заявка на роль, ожидающая проверки чека администратором
+    pending_role = Column(Enum(ParticipantRole), nullable=True)
+    pending_tickets = Column(Integer, default=0)
+    pending_ruby_amount = Column(Integer, default=0)
+    pending_total_price = Column(Integer, default=0)
+    receipt_file_id = Column(String(255), nullable=True)
+    receipt_status = Column(String(20), default='none')  # none / pending / approved / rejected
+    receipt_admin_messages = Column(Text, nullable=True)  # JSON {admin_id: message_id} - чтобы обновить копии у ВСЕХ админов при подтверждении/отклонении
+    external_member = Column(Boolean, default=False)  # добавлен админом вручную, не состоит в нашей группе - подписка не проверяется
+    consent_given = Column(Boolean, default=False)
+    consent_date = Column(DateTime, nullable=True)
+    registered_at = Column(DateTime, default=datetime.now)
+    updated_at = Column(DateTime, default=datetime.now, onupdate=datetime.now)
+    approved_at = Column(DateTime, nullable=True)  # когда впервые одобрили как донатера/спонсора - для сортировки списков по порядку оплаты, а не регистрации ника
+
+
+class ParticipationHistory(Base):
+    __tablename__ = 'participation_history'
+
+
+    id = Column(Integer, primary_key=True)
+    user_id = Column(Integer, nullable=False, index=True)
+    event_name = Column(String(255), nullable=False)
+    event_date = Column(String(100), nullable=False)
+    role = Column(Enum(ParticipantRole), nullable=False)
+    tickets = Column(Integer, default=0)
+    ruby_amount = Column(Integer, default=0)
+    status = Column(String(50), default='active')
+    created_at = Column(DateTime, default=datetime.now)
+
+
+class UserRatingStats(Base):
+    """Бейджи/рейтинг - сколько раз человек участвовал в УСПЕШНО завершённых
+    сборах SCM Party (не считово, если сбор закрыли досрочно "⏸ Закрыть сбор" -
+    засчитывается только настоящее "🎯 Завершить сбор"). Обнуляется раз в
+    полгода целиком (см. Settings 'rating_period_start')."""
+    __tablename__ = 'user_rating_stats'
+
+    id = Column(Integer, primary_key=True)
+    user_id = Column(Integer, unique=True, nullable=False, index=True)
+    name = Column(String(255))
+    username = Column(String(255), nullable=True)
+    times_donat = Column(Integer, default=0)
+    times_ruby = Column(Integer, default=0)
+    times_guest = Column(Integer, default=0)
+    tickets_total = Column(Integer, default=0)  # суммарно куплено билетов за все игры, где был донатером
+    ruby_total = Column(Integer, default=0)     # суммарно потрачено рубинов за все игры, где был спонсором
+    updated_at = Column(DateTime, default=datetime.now, onupdate=datetime.now)
+
+
+
+class Backup(Base):
+    """Снимок всех участников (кто, роль, билеты/рубины, оплата) на момент
+    создания - для восстановления, если данные случайно затёрты."""
+    __tablename__ = 'backups'
+
+    id = Column(Integer, primary_key=True)
+    label = Column(String(255), nullable=True)
+    data_json = Column(Text, nullable=False)
+    created_at = Column(DateTime, default=datetime.now)
+
+
+class UserCollection(Base):
+    """Сбор, который создаёт ОБЫЧНЫЙ пользователь (не админ) - только за алмазы
+    (рубины), с лимитом участников, который задаёт сам создатель при создании,
+    без билетов и без привязки к номеру вечеринки общей SCM Party. Ведётся от
+    лица создателя - админы за него ответственности не несут (проговаривается
+    прямо в правилах при создании).
+
+    Проходит стадии:
+    'voting'   - идёт голосование в группе за время старта
+    'voted'    - голосование завершено, создатель ещё не нажал "Запустить сбор"
+    'active'   - сам сбор алмазов идёт, участники присоединяются и шлют чеки
+    'finished' - завершён создателем (игра запущена, финальный список отправлен)
+    'closed'   - аннулирован создателем ("Закрыть сбор") - всё сброшено
+    """
+    __tablename__ = 'user_collections'
+
+    id = Column(Integer, primary_key=True)
+    creator_id = Column(Integer, nullable=False, index=True)
+    creator_name = Column(String(255))
+    creator_username = Column(String(255), nullable=True)
+
+    status = Column(String(20), default='voting', index=True)
+    max_participants = Column(Integer, default=10)
+
+    vote_options = Column(Text, nullable=False)  # "20:00,21:00,22:00" через запятую
+    vote_duration_minutes = Column(Integer, default=30)
+    vote_chat_id = Column(Integer, nullable=True)
+    vote_message_id = Column(Integer, nullable=True)
+    vote_ends_at = Column(DateTime, nullable=True)
+    winner_time = Column(String(20), nullable=True)
+
+    announce_chat_id = Column(Integer, nullable=True)
+    announce_message_id = Column(Integer, nullable=True)
+
+    created_at = Column(DateTime, default=datetime.now)
+    started_at = Column(DateTime, nullable=True)   # когда создатель нажал "Запустить сбор"
+    finished_at = Column(DateTime, nullable=True)
+
+
+class UserCollectionVote(Base):
+    """Один голос одного пользователя за один из вариантов времени в конкретном
+    UserCollection - строго один голос на человека, изменить нельзя. Имя
+    сохраняется прямо здесь (не через join), чтобы под кнопками голосования в
+    группе можно было сразу показать "кто за что проголосовал"."""
+    __tablename__ = 'user_collection_votes'
+
+    id = Column(Integer, primary_key=True)
+    collection_id = Column(Integer, nullable=False, index=True)
+    user_id = Column(Integer, nullable=False)
+    name = Column(String(255), nullable=True)
+    time_option = Column(String(20), nullable=False)
+    voted_at = Column(DateTime, default=datetime.now)
+
+
+class UserCollectionParticipant(Base):
+    """Участник сбора пользователя - только рубины/алмазы. Чек одобряет САМ
+    создатель сбора (не админ бота) - ему в личку приходит скрин с кнопками
+    'Одобрить'/'Отклонить'."""
+    __tablename__ = 'user_collection_participants'
+
+    id = Column(Integer, primary_key=True)
+    collection_id = Column(Integer, nullable=False, index=True)
+    user_id = Column(Integer, nullable=False, index=True)
+    name = Column(String(255))
+    username = Column(String(255), nullable=True)
+    game_nickname = Column(String(100), nullable=True)
+    game_tag = Column(String(50), nullable=True)
+    ruby_amount = Column(Integer, default=0)
+    receipt_status = Column(String(20), default='pending')  # pending / approved / rejected
+    receipt_file_id = Column(String(255), nullable=True)
+    joined_at = Column(DateTime, default=datetime.now)
+
+
+class NicknameRegistry(Base):
+    """Ники и теги, автоматически собранные из темы 'Ники и теги' в группе"""
+    __tablename__ = 'nickname_registry'
+
+    id = Column(Integer, primary_key=True)
+    user_id = Column(Integer, unique=True, nullable=False)
+    name = Column(String(255), nullable=True)
+    game_nickname = Column(String(100), nullable=False)
+    game_tag = Column(String(50), nullable=False)
+    message_id = Column(Integer, nullable=True)  # id последнего сообщения "+ник/*ник" в группе - чтобы удалить его при смене ника
+    updated_at = Column(DateTime, default=datetime.now, onupdate=datetime.now)
+
+
+class AssistantPairing(Base):
+    __tablename__ = 'assistant_pairings'
+
+    id = Column(Integer, primary_key=True)
+    nonce = Column(String(128), unique=True, nullable=False, index=True)
+    user_id = Column(Integer, nullable=True, index=True)
+    created_at = Column(DateTime, default=datetime.now)
+    expires_at = Column(DateTime, nullable=False)
+    used_at = Column(DateTime, nullable=True)
+
+
+class Settings(Base):
+    __tablename__ = 'settings'
+
+
+    id = Column(Integer, primary_key=True)
+
+    key = Column(String(100), unique=True, nullable=False)
+    value = Column(Text, nullable=False)
+    updated_at = Column(DateTime, default=datetime.now, onupdate=datetime.now)
+
+
+class Statistic(Base):
+    __tablename__ = 'statistics'
+
+
+    id = Column(Integer, primary_key=True)
+    key = Column(String(100), unique=True, nullable=False)
+    value = Column(Integer, default=0)
+    updated_at = Column(DateTime, default=datetime.now, onupdate=datetime.now)
+
+
+class PartyEvent(Base):
+    __tablename__ = 'party_events'
+
+
+    id = Column(Integer, primary_key=True)
+    event_name = Column(String(255), nullable=False)
+    event_date = Column(String(100), nullable=False)
+    status = Column(String(50), default='active')
+    total_participants = Column(Integer, default=0)
+    total_donat = Column(Integer, default=0)
+    total_ruby = Column(Integer, default=0)
+    total_revenue = Column(Integer, default=0)
+    completed_at = Column(DateTime, nullable=True)
+    created_at = Column(DateTime, default=datetime.now)
+
+
+class PartyReport(Base):
+    __tablename__ = 'party_reports'
+
+
+    id = Column(Integer, primary_key=True)
+    event_id = Column(Integer, nullable=False)
+    report_data = Column(Text, nullable=True)
+    generated_at = Column(DateTime, default=datetime.now)
+
+
+class ChatMember(Base):
+    """Модуль активности группы - запись об участнике: когда пришёл, когда
+    последний раз писал. Пополняется обычными сообщениями в группе (и
+    сообщением-приветствием при входе). Админов/создателя группы модуль не
+    трогает (проверяется на лету через get_chat_member, не хранится тут
+    отдельным полем)."""
+    __tablename__ = 'activity_chat_members'
+
+    id = Column(Integer, primary_key=True)
+    chat_id = Column(Integer, nullable=False, index=True)
+    user_id = Column(Integer, nullable=False, index=True)
+    full_name = Column(String(255), default="")
+    username = Column(String(255), default="")
+    verified = Column(Boolean, default=False)
+    last_seen = Column(DateTime, default=datetime.now)
+    joined_at = Column(DateTime, default=datetime.now)
+    warned_at = Column(DateTime, nullable=True)  # больше не используется (раньше было для автокика)
+
+
+class ChatActivityDaily(Base):
+    """Сколько сообщений человек написал в группе за конкретный день - чтобы
+    понимать РЕАЛЬНУЮ активность (сколько дней из последних N реально писал),
+    а не только "когда последний раз" (last_seen может быть недавним из-за
+    одного случайного сообщения, а до этого человек молчал неделями)."""
+    __tablename__ = 'activity_daily'
+
+    id = Column(Integer, primary_key=True)
+    chat_id = Column(Integer, nullable=False, index=True)
+    user_id = Column(Integer, nullable=False, index=True)
+    date = Column(String(10), nullable=False, index=True)  # 'YYYY-MM-DD'
+    message_count = Column(Integer, default=0)
+    # Отметился ли явно кнопкой "✅ Я здесь" в этот день - отдельно от
+    # message_count, потому что это НАДЁЖНЕЕ пассивного трекинга по
+    # сообщениям: человек мог просто читать чат и ничего не написать, но
+    # реально быть "здесь" - или наоборот, написать одно случайное сообщение
+    # и на самом деле не особо следить за темой.
+    checked_in = Column(Boolean, default=False)
+    # Напоминали ли уже сегодня этому человеку про "Я здесь" (после удаления
+    # его сообщения) - чтобы не слать одно и то же на КАЖДОЕ следующее
+    # сообщение, пока он не отметится, а только один раз за день.
+    gate_nudged = Column(Boolean, default=False)
+    # id сообщения-напоминания ("🔒 Имя, отметьтесь..."), чтобы удалить его,
+    # как только человек всё-таки нажмёт "Я здесь" - не держать в чате
+    # уже неактуальное напоминание.
+    gate_nudge_message_id = Column(Integer, nullable=True)
+
+
+class PlusPoint(Base):
+    """Лог начислений "+" в группе - каждая строка = одно событие, а не
+    просто суммарный счётчик. Хранится полным логом (не просто числом в
+    Participant), чтобы можно было: (1) считать дневной лимит выдачи по
+    giver_id за конкретный день, (2) списывать баллы при обмене на награду
+    (гость без очереди) отдельной строкой с отрицательным amount, не теряя
+    историю, (3) при желании посмотреть, кто кому и когда ставил +.
+
+    Привязано к РЕАЛЬНОМУ Telegram user_id (не к синтетическому id второго
+    профиля) - система репутации касается человека в группе, а не
+    конкретного игрового профиля."""
+    __tablename__ = 'plus_points'
+
+    id = Column(Integer, primary_key=True)
+    chat_id = Column(Integer, nullable=False, index=True)
+    giver_id = Column(Integer, nullable=False, index=True)
+    receiver_id = Column(Integer, nullable=False, index=True)
+    amount = Column(Integer, default=1)  # +1 обычное начисление, отрицательное - списание/обнуление
+    reason = Column(String(30), default='group_plus')  # 'group_plus' / 'redeem_guest' / 'admin_reset' / 'admin_grant' / 'admin_deduct' / 'admin_direct_send' / 'salary'
+    created_at = Column(DateTime, default=datetime.now)
+
+
+class PlusResetRequest(Base):
+    """Заявка на обнуление баллов - в отличие от начисления/списания (прямое
+    действие любого админа из "🚫 НЕ ТРОГАТЬ"), полное обнуление считается
+    более серьёзным/необратимым шагом - оформляется заявкой с причиной и
+    требует подтверждения (принять/отказать) от кого-то из супер-админов,
+    прежде чем реально произойдёт. Это не про права доступа (заявку тоже
+    создают только из "🚫 НЕ ТРОГАТЬ", то есть тоже супер-админ) - это
+    сознательная пауза/второй взгляд перед необратимым действием."""
+    __tablename__ = 'plus_reset_requests'
+
+    id = Column(Integer, primary_key=True)
+    chat_id = Column(Integer, nullable=False, index=True)
+    requested_by = Column(Integer, nullable=False)
+    target_user_ids = Column(String(500), default="")  # через запятую
+    reason = Column(String(500), default="")
+    status = Column(String(20), default='pending', index=True)  # pending / accepted / declined
+    admin_message_ids = Column(String(500), default="")  # "chat_id:msg_id,chat_id:msg_id" - чтобы после решения убрать кнопки у ВСЕХ разосланных копий, не только у той, с которой решение приняли
+    created_at = Column(DateTime, default=datetime.now)
+    decided_at = Column(DateTime, nullable=True)
+    decided_by = Column(Integer, nullable=True)
+
+
+class PlusWeeklyRank(Base):
+    """Снимок топ-3 недели по приросту баллов "Е" - одна строка на человека
+    на неделю (кто был на 1/2/3 месте). Нужна не просто для истории, а чтобы
+    считать "удерживает позицию N недель подряд" (см. get_position_streak) -
+    если 4 недели подряд человек на 1 месте - это и есть "держит 1 место
+    месяц", начисляется бонус."""
+    __tablename__ = 'plus_weekly_ranks'
+
+    id = Column(Integer, primary_key=True)
+    chat_id = Column(Integer, nullable=False, index=True)
+    user_id = Column(Integer, nullable=False, index=True)
+    position = Column(Integer, nullable=False)  # 1 / 2 / 3
+    week_points = Column(Integer, default=0)  # прирост баллов за эту неделю - для истории/показа
+    week_start = Column(String(10), nullable=False, index=True)  # 'YYYY-MM-DD' - понедельник недели
+    created_at = Column(DateTime, default=datetime.now)
+
+
+class SalariedAdmin(Base):
+    """Админ группы "на зарплате" - раз в месяц автоматически получает
+    monthly_salary баллов "Е" (см. maybe_pay_salaries в handlers.py), плюс
+    получает доступ к личной отправке баллов другим (кнопка "📤 Отправить
+    Е-баллы" в профиле, до 50/сутки). Такие люди ИСКЛЮЧЕНЫ из рейтинга по
+    Е-баллам и еженедельного топ-3 - зарплата не должна выглядеть как
+    "выигрыш" в конкурентной системе."""
+    __tablename__ = 'salaried_admins'
+
+    id = Column(Integer, primary_key=True)
+    chat_id = Column(Integer, nullable=False, index=True)
+    user_id = Column(Integer, nullable=False, index=True)
+    monthly_salary = Column(Integer, default=0)
+    last_paid_at = Column(DateTime, nullable=True)
+    added_at = Column(DateTime, default=datetime.now)
+
+
+class Guarantor(Base):
+    """Гарант - доверенный человек, назначенный админом, который за
+    вознаграждение может зайти в игровой аккаунт дилера и поучаствовать в
+    сборе вместо него, если сам дилер занят/отсутствует. is_busy переключает
+    ТОЛЬКО сам гарант вручную (не автоматика) - см. "⭐ Мой статус: занят/
+    свободен" в профиле."""
+    __tablename__ = 'guarantors'
+
+    id = Column(Integer, primary_key=True)
+    user_id = Column(Integer, nullable=False, unique=True, index=True)
+    name = Column(String(255), default="")
+    username = Column(String(255), default="")
+    is_busy = Column(Boolean, default=False)
+    added_at = Column(DateTime, default=datetime.now)
+
+
+class GuarantorBooking(Base):
+    """Один запрос дилера к гаранту - от выбора гаранта до завершения сбора.
+    status идёт по цепочке:
+    requested -> negotiating (гарант назвал сумму/реквизиты) ->
+    awaiting_payment (дилер согласился, ждём чек) ->
+    payment_sent (дилер прислал чек) ->
+    confirmed (гарант подтвердил оплату - тут же открываются контакты друг
+    другу) -> completed (гарант нажал "Завершить" по окончании игры).
+    Отдельно cancelled, если дилер/гарант отменили до подтверждения оплаты."""
+    __tablename__ = 'guarantor_bookings'
+
+    id = Column(Integer, primary_key=True)
+    player_user_id = Column(Integer, nullable=False, index=True)
+    guarantor_user_id = Column(Integer, nullable=False, index=True)
+    status = Column(String(30), default='requested', index=True)
+
+    # Снимок данных сбора/дилера на момент запроса - чтобы у гаранта было
+    # актуальное описание, даже если сбор потом изменится/закроется.
+    party_time = Column(String(50), default="")
+    party_count = Column(Integer, default=0)
+    game_nickname = Column(String(255), default="")
+    game_tag = Column(String(255), default="")
+
+    reward_amount = Column(Integer, default=0)
+    payment_phone = Column(String(100), default="")
+    payment_bank = Column(String(100), default="")
+    receipt_photo_id = Column(String(500), default="")
+
+    created_at = Column(DateTime, default=datetime.now)
+    updated_at = Column(DateTime, default=datetime.now, onupdate=datetime.now)
+
+
+class Giveaway(Base):
+    """Розыгрыш - параллельная от основного сбора SCM Party система: за деньги
+    покупаешь "вечеринки" (билеты) на конкретный турнир/ивент, при достижении
+    порога (raffle_threshold) попадаешь в сам розыгрыш ценного приза (⭐ в
+    списке). Публикуется фото/видео + описание в привязанный топик
+    (get_giveaway_chat_id/topic_id), список участников - отдельным сообщением
+    следом, которое обновляется (редактируется) при каждом новом участнике."""
+    __tablename__ = 'giveaways'
+
+    id = Column(Integer, primary_key=True)
+    is_active = Column(Boolean, default=True)
+
+    media_file_id = Column(String(500), default="")
+    media_type = Column(String(20), default="")  # 'photo' | 'video'
+    description = Column(Text, default="")
+
+    event_day = Column(Integer, default=0)
+    event_month = Column(Integer, default=0)
+    event_year = Column(Integer, default=0)
+    event_time = Column(String(20), default="")
+
+    payment_method = Column(String(30), default="")
+    payment_phone = Column(String(100), default="")
+    payment_bank = Column(String(100), default="")
+    payment_comment = Column(String(300), default="")
+
+    total_tickets = Column(Integer, default=0)
+    min_tickets = Column(Integer, default=1)
+    raffle_threshold = Column(Integer, default=1)
+
+    media_chat_id = Column(Integer, default=0)
+    media_message_id = Column(Integer, default=0)
+    list_chat_id = Column(Integer, default=0)
+    list_message_id = Column(Integer, default=0)
+
+    created_at = Column(DateTime, default=datetime.now)
+
+
+class GiveawayParticipant(Base):
+    """Один участник розыгрыша - купленные "вечеринки" (билеты), статус
+    оплаты (pending - ждём чек/подтверждение, paid - подтверждено и уже в
+    публичном списке, rejected - чек отклонён)."""
+    __tablename__ = 'giveaway_participants'
+
+    id = Column(Integer, primary_key=True)
+    giveaway_id = Column(Integer, nullable=False, index=True)
+    user_id = Column(Integer, nullable=False, index=True)
+
+    name = Column(String(255), default="")
+    username = Column(String(255), default="")
+    game_nickname = Column(String(255), default="")
+    game_tag = Column(String(255), default="")
+
+    tickets = Column(Integer, default=0)
+    status = Column(String(20), default='pending')
+    receipt_file_id = Column(String(500), default="")
+
+    created_at = Column(DateTime, default=datetime.now)
+    updated_at = Column(DateTime, default=datetime.now, onupdate=datetime.now)
+
+
+
+# Создание движка и сессии
+# connect_args: check_same_thread=False - разрешаем использовать соединение из разных
+# asyncio-задач (бот однопоточный, но обработчики чередуются в event loop);
+# timeout=15 - если БД на секунду занята другим запросом, ждём вместо мгновенного
+# "database is locked". WAL-режим (ниже) даёт читателям и писателю работать
+# параллельно, не блокируя друг друга - именно это раньше вызывало случайные
+# "Произошла ошибка" на ровном месте при обычных нажатиях кнопок.
+_connect_args = {}
+if config.DATABASE_URL.startswith('sqlite'):
+    _connect_args = {'check_same_thread': False, 'timeout': 15}
+
+if config.DATABASE_URL.startswith('sqlite:///') and not config.DATABASE_URL.startswith('sqlite:////'):
+    import os as _os
+    _db_path = config.DATABASE_URL[len('sqlite:///'):]
+    _parent = _os.path.dirname(_db_path)
+    if _parent:
+        _os.makedirs(_parent, exist_ok=True)
+engine = create_engine(config.DATABASE_URL, echo=config.DEBUG, connect_args=_connect_args)
+
+if config.DATABASE_URL.startswith('sqlite'):
+    from sqlalchemy import event
+
+    @event.listens_for(engine, "connect")
+    def _set_sqlite_pragma(dbapi_connection, connection_record):
+        cursor = dbapi_connection.cursor()
+        cursor.execute("PRAGMA journal_mode=WAL")
+        cursor.execute("PRAGMA busy_timeout=15000")
+        cursor.close()
+
+SessionLocal = sessionmaker(bind=engine)
+
+
+def _get_sqlalchemy_column_type_sql(column) -> str:
+    """Возвращает SQL-тип колонки для ALTER TABLE ADD COLUMN (SQLite)"""
+    from sqlalchemy import Integer, String, Boolean, DateTime, Text, Enum as SAEnum
+    col_type = column.type
+    if isinstance(col_type, Integer):
+        return "INTEGER"
+    if isinstance(col_type, (String, SAEnum)):
+        return "TEXT"
+    if isinstance(col_type, Boolean):
+        return "BOOLEAN"
+    if isinstance(col_type, DateTime):
+        return "DATETIME"
+    if isinstance(col_type, Text):
+        return "TEXT"
+    return "TEXT"
+
+
+def migrate_db():
+    """
+    Автомиграция: добавляет недостающие колонки в уже существующие таблицы
+    SQLite, не удаляя и не трогая существующие данные.
+
+    Нужно, потому что Base.metadata.create_all() создаёт таблицы ТОЛЬКО если
+    их ещё нет - если модель изменилась (добавили поле), а таблица уже
+    существует, create_all() её не обновит, и будет падать
+    "no such column: ...".
+    """
+    from sqlalchemy import inspect, text
+
+    inspector = inspect(engine)
+    existing_tables = inspector.get_table_names()
+
+    # Разовая уборка "осиротевших" таблиц - остались от удалённых фич (премиум,
+    # Blackjack, голосование за время). Автомиграция раньше умела только
+    # ДОБАВЛЯТЬ колонки/индексы, но никогда не удаляла целые таблицы - они
+    # молча копились мёртвым весом в файле базы. Список зашит явно (а не
+    # "всё, чего нет в текущих моделях"), чтобы случайно не снести что-то
+    # чужое/будущее по ошибке.
+    REMOVED_TABLES = ('premium_slots', 'premium_payments', 'blackjack_teams', 'time_polls', 'time_votes', 'activity_pending_verifications', 'bot_topic_bindings', 'refund_carryover')
+    with engine.connect() as conn:
+        for table_name in REMOVED_TABLES:
+            if table_name not in existing_tables:
+                continue
+            try:
+                conn.execute(text(f'DROP TABLE IF EXISTS {table_name}'))
+                conn.commit()
+                print(f"✅ Миграция: удалена неиспользуемая таблица {table_name}")
+            except Exception as e:
+                print(f"⚠️ Миграция: не удалось удалить таблицу {table_name}: {e}")
+
+    with engine.connect() as conn:
+        for table in Base.metadata.sorted_tables:
+            if table.name not in existing_tables:
+                continue  # новую таблицу create_all() создаст сам
+
+            existing_columns = {col['name'] for col in inspector.get_columns(table.name)}
+
+            for column in table.columns:
+                if column.name in existing_columns:
+                    continue
+
+                col_type_sql = _get_sqlalchemy_column_type_sql(column)
+                default_clause = ""
+
+                if column.default is not None and column.default.is_scalar:
+                    default_val = column.default.arg
+                    if isinstance(default_val, bool):
+                        default_clause = f" DEFAULT {1 if default_val else 0}"
+                    elif isinstance(default_val, (int, float)):
+                        default_clause = f" DEFAULT {default_val}"
+                    elif isinstance(default_val, str):
+                        default_clause = f" DEFAULT '{default_val}'"
+
+                try:
+                    conn.execute(text(
+                        f'ALTER TABLE {table.name} ADD COLUMN {column.name} {col_type_sql}{default_clause}'
+                    ))
+                    conn.commit()
+                    print(f"✅ Миграция: добавлена колонка {table.name}.{column.name}")
+                except Exception as e:
+                    print(f"⚠️ Миграция {table.name}.{column.name}: {e}")
+
+            # Индексы (index=True в модели) - create_all() создаёт их только для
+            # НОВЫХ таблиц. Для уже существующих таблиц (как у всех, кто уже
+            # пользуется ботом) нужно добавлять их отдельно - иначе, например,
+            # поиск по game_tag/фильтр по role годами делают full table scan по
+            # мере роста базы (участники не удаляются, только сбрасываются в
+            # PENDING), и бот со временем начинает всё заметнее "тупить".
+            existing_indexes = {ix['name'] for ix in inspector.get_indexes(table.name)}
+            for column in table.columns:
+                if not column.index:
+                    continue
+                index_name = f"ix_{table.name}_{column.name}"
+                if index_name in existing_indexes:
+                    continue
+                try:
+                    conn.execute(text(
+                        f'CREATE INDEX IF NOT EXISTS {index_name} ON {table.name} ({column.name})'
+                    ))
+                    conn.commit()
+                    print(f"✅ Миграция: добавлен индекс {index_name}")
+                except Exception as e:
+                    print(f"⚠️ Миграция индекса {index_name}: {e}")
+
+
+def init_db():
+    """Инициализация базы данных"""
+    Base.metadata.create_all(engine)
+    migrate_db()
+    print("✅ База данных SCM Party инициализирована")
+
+

@@ -1,0 +1,7 @@
+SCM Party Bot + SCM Clicker — NO MAFIA
+
+Запуск на Bothost:
+python bot.py
+
+Все файлы приложения находятся в корне архива.
+Mafia удалена из этой сборки.
