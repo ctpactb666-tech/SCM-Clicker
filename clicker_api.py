@@ -2973,49 +2973,61 @@ class MafiaStats(Base):
 # Титулы НЕ продаются. Они выдаются автоматически только за реальные
 # результаты партий Mafia. Порог — количество завершённых партий/побед.
 MAFIA_TITLE_DEFS = [
-    {'key':'games_1','group':'Общие','name':'Новичок','icon':'🎩','stat':'games','target':1},
-    {'key':'games_10','group':'Общие','name':'Игрок','icon':'♟️','stat':'games','target':10},
-    {'key':'games_50','group':'Общие','name':'Ветеран','icon':'🏅','stat':'games','target':50},
-    {'key':'games_100','group':'Общие','name':'Легенда','icon':'👑','stat':'games','target':100},
-    {'key':'games_250','group':'Общие','name':'Мастер игры','icon':'🏆','stat':'games','target':250},
-    {'key':'games_500','group':'Общие','name':'Грандмастер','icon':'💎','stat':'games','target':500},
-    {'key':'games_1000','group':'Общие','name':'Бессмертный','icon':'💀','stat':'games','target':1000},
-    {'key':'wins_5','group':'Победы','name':'Победитель','icon':'🥇','stat':'wins','target':5},
-    {'key':'wins_25','group':'Победы','name':'Чемпион','icon':'🏆','stat':'wins','target':25},
-    {'key':'wins_50','group':'Победы','name':'Герой города','icon':'⭐','stat':'wins','target':50},
-    {'key':'wins_100','group':'Победы','name':'Легенда побед','icon':'👑','stat':'wins','target':100},
-    {'key':'wins_250','group':'Победы','name':'Император игры','icon':'💎','stat':'wins','target':250},
-    {'key':'mafia_1','group':'Мафия','name':'Мафия','icon':'🔪','stat':'mafia_games','target':1},
-    {'key':'mafia_5','group':'Мафия','name':'Крёстный брат','icon':'🕴️','stat':'mafia_games','target':5},
-    {'key':'mafia_10','group':'Мафия','name':'Босс','icon':'👑','stat':'mafia_games','target':10},
-    {'key':'mafia_25','group':'Мафия','name':'Дон города','icon':'🎩','stat':'mafia_games','target':25},
-    {'key':'mafia_50','group':'Мафия','name':'Легенда мафии','icon':'🔥','stat':'mafia_games','target':50},
-    {'key':'mafia_100','group':'Мафия','name':'Император мафии','icon':'💀','stat':'mafia_games','target':100},
-    {'key':'don_1','group':'Дон','name':'Дон','icon':'🎩','stat':'don_games','target':1},
-    {'key':'don_5','group':'Дон','name':'Крёстный отец','icon':'👑','stat':'don_games','target':5},
-    {'key':'don_10','group':'Дон','name':'Глава семьи','icon':'💼','stat':'don_games','target':10},
-    {'key':'don_25','group':'Дон','name':'Босс синдиката','icon':'🏛️','stat':'don_games','target':25},
-    {'key':'don_50','group':'Дон','name':'Легенда клана','icon':'🔥','stat':'don_games','target':50},
-    {'key':'doctor_1','group':'Доктор','name':'Доктор','icon':'🩺','stat':'doctor_games','target':1},
-    {'key':'doctor_5','group':'Доктор','name':'Спасатель','icon':'💚','stat':'doctor_games','target':5},
-    {'key':'doctor_10','group':'Доктор','name':'Хирург','icon':'🩺','stat':'doctor_games','target':10},
-    {'key':'doctor_25','group':'Доктор','name':'Целитель города','icon':'💉','stat':'doctor_games','target':25},
-    {'key':'doctor_50','group':'Доктор','name':'Легендарный доктор','icon':'🏥','stat':'doctor_games','target':50},
-    {'key':'commissar_1','group':'Комиссар','name':'Комиссар','icon':'🛡️','stat':'commissar_games','target':1},
-    {'key':'commissar_5','group':'Комиссар','name':'Следователь','icon':'🔎','stat':'commissar_games','target':5},
-    {'key':'commissar_10','group':'Комиссар','name':'Сыщик','icon':'🕵️','stat':'commissar_games','target':10},
-    {'key':'commissar_25','group':'Комиссар','name':'Главный комиссар','icon':'⭐','stat':'commissar_games','target':25},
-    {'key':'commissar_50','group':'Комиссар','name':'Око города','icon':'👁️','stat':'commissar_games','target':50},
-    {'key':'maniac_1','group':'Маньяк','name':'Маньяк','icon':'🔪','stat':'maniac_games','target':1},
-    {'key':'maniac_5','group':'Маньяк','name':'Охотник','icon':'🎯','stat':'maniac_games','target':5},
-    {'key':'maniac_10','group':'Маньяк','name':'Палач','icon':'☠️','stat':'maniac_games','target':10},
-    {'key':'maniac_25','group':'Маньяк','name':'Кошмар города','icon':'💀','stat':'maniac_games','target':25},
-    {'key':'maniac_50','group':'Маньяк','name':'Легендарный маньяк','icon':'🩸','stat':'maniac_games','target':50},
-    {'key':'civilian_1','group':'Мирные','name':'Мирный житель','icon':'🧑','stat':'civilian_games','target':1},
-    {'key':'civilian_10','group':'Мирные','name':'Гражданин','icon':'🏙️','stat':'civilian_games','target':10},
-    {'key':'civilian_25','group':'Мирные','name':'Защитник города','icon':'🛡️','stat':'civilian_games','target':25},
-    {'key':'civilian_50','group':'Мирные','name':'Опора города','icon':'⭐','stat':'civilian_games','target':50},
+    # Мафия — партии за роль + отдельный титул за победы за мафию.
+    {'key':'mafia_10','group':'Титулы мафии','name':'Новичок Тени','icon':'🎩','stat':'mafia_games','target':10},
+    {'key':'mafia_50','group':'Титулы мафии','name':'Правая Рука','icon':'🔪','stat':'mafia_games','target':50},
+    {'key':'mafia_100','group':'Титулы мафии','name':'Криминал','icon':'🕴️','stat':'mafia_games','target':100},
+    {'key':'mafia_200','group':'Титулы мафии','name':'Опасный','icon':'💥','stat':'mafia_games','target':200},
+    {'key':'mafia_500','group':'Титулы мафии','name':'Легенда Мафии','icon':'🔥','stat':'mafia_games','target':500},
+    {'key':'mafia_1000','group':'Титулы мафии','name':'Крёстный Отец','icon':'👑','stat':'mafia_games','target':1000},
+    {'key':'mafia_wins_100','group':'Титулы мафии','name':'Властелин Ночи','icon':'👑','stat':'mafia_team_wins','target':100},
+
+    # Комиссар — партии за роль + отдельный титул за победы за комиссара.
+    {'key':'commissar_10','group':'Титулы комиссара','name':'Сыщик','icon':'🛡️','stat':'commissar_games','target':10},
+    {'key':'commissar_30','group':'Титулы комиссара','name':'Следователь','icon':'🔎','stat':'commissar_games','target':30},
+    {'key':'commissar_75','group':'Титулы комиссара','name':'Око закона','icon':'👁️','stat':'commissar_games','target':75},
+    {'key':'commissar_150','group':'Титулы комиссара','name':'Охотник','icon':'🎯','stat':'commissar_games','target':150},
+    {'key':'commissar_300','group':'Титулы комиссара','name':'Гроза Мафии','icon':'⚡','stat':'commissar_games','target':300},
+    {'key':'commissar_500','group':'Титулы комиссара','name':'Легендарный Комиссар','icon':'🏆','stat':'commissar_games','target':500},
+    {'key':'commissar_wins_100','group':'Титулы комиссара','name':'Непогрешимый','icon':'👑','stat':'commissar_wins','target':100},
+
+    # Доктор — партии за роль + 100 спасённых игроков.
+    {'key':'doctor_10','group':'Титулы доктора','name':'Интерн','icon':'➕','stat':'doctor_games','target':10},
+    {'key':'doctor_30','group':'Титулы доктора','name':'Целитель','icon':'💚','stat':'doctor_games','target':30},
+    {'key':'doctor_75','group':'Титулы доктора','name':'Спасатель','icon':'🩺','stat':'doctor_games','target':75},
+    {'key':'doctor_150','group':'Титулы доктора','name':'Ангел','icon':'🪽','stat':'doctor_games','target':150},
+    {'key':'doctor_300','group':'Титулы доктора','name':'Хранитель жизни','icon':'🛡️','stat':'doctor_games','target':300},
+    {'key':'doctor_500','group':'Титулы доктора','name':'Луч надежды','icon':'🌟','stat':'doctor_games','target':500},
+    {'key':'doctor_saves_100','group':'Титулы доктора','name':'Святой','icon':'✝️','stat':'saves','target':100},
+
+    # Мирный житель — партии за роль + 500 побед за мирных.
+    {'key':'civilian_10','group':'Титулы мирного жителя','name':'Горожанин','icon':'🏙️','stat':'civilian_games','target':10},
+    {'key':'civilian_30','group':'Титулы мирного жителя','name':'Активный','icon':'👤','stat':'civilian_games','target':30},
+    {'key':'civilian_75','group':'Титулы мирного жителя','name':'Наблюдатель','icon':'👁️','stat':'civilian_games','target':75},
+    {'key':'civilian_150','group':'Титулы мирного жителя','name':'Голос города','icon':'🗣️','stat':'civilian_games','target':150},
+    {'key':'civilian_300','group':'Титулы мирного жителя','name':'Сердце команды','icon':'❤️','stat':'civilian_games','target':300},
+    {'key':'civilian_500','group':'Титулы мирного жителя','name':'Мудрый','icon':'📖','stat':'civilian_games','target':500},
+    {'key':'civilian_wins_500','group':'Титулы мирного жителя','name':'Легендарный Мирный','icon':'🕊️','stat':'civilian_wins','target':500},
+
+    # Маньяк — партии за роль + 100 побед за маньяка.
+    {'key':'maniac_10','group':'Титулы маньяка','name':'Тихий','icon':'🔪','stat':'maniac_games','target':10},
+    {'key':'maniac_30','group':'Титулы маньяка','name':'Незаметный','icon':'🎭','stat':'maniac_games','target':30},
+    {'key':'maniac_75','group':'Титулы маньяка','name':'Охотник','icon':'🎯','stat':'maniac_games','target':75},
+    {'key':'maniac_150','group':'Титулы маньяка','name':'Кровавый','icon':'🩸','stat':'maniac_games','target':150},
+    {'key':'maniac_300','group':'Титулы маньяка','name':'Безумец','icon':'☠️','stat':'maniac_games','target':300},
+    {'key':'maniac_500','group':'Титулы маньяка','name':'Ночной кошмар','icon':'💀','stat':'maniac_games','target':500},
+    {'key':'maniac_wins_100','group':'Титулы маньяка','name':'Один против всех','icon':'☠️','stat':'maniac_wins','target':100},
+
+    # Общие титулы — только за завершённые партии и победы.
+    {'key':'common_first','group':'Дополнительные титулы','name':'Первый шаг','icon':'🥉','stat':'games','target':1},
+    {'key':'common_regular','group':'Дополнительные титулы','name':'Постоянный игрок','icon':'🎮','stat':'games','target':50},
+    {'key':'common_lover','group':'Дополнительные титулы','name':'Любитель Mafia','icon':'🔥','stat':'games','target':100},
+    {'key':'common_winner','group':'Дополнительные титулы','name':'Победитель','icon':'🏆','stat':'wins','target':50},
+    {'key':'common_strategist','group':'Дополнительные титулы','name':'Стратег','icon':'♟️','stat':'wins','target':100},
+    {'key':'common_master','group':'Дополнительные титулы','name':'Мастер игры','icon':'👑','stat':'wins','target':300},
+    {'key':'common_living_legend','group':'Дополнительные титулы','name':'Живая легенда','icon':'💎','stat':'games_and_wins','target':1000,'secondary_target':300},
 ]
+
 
 MAFIA_SHOP_DEFAULTS = {
     'frames': {'title':'Рамки профиля','enabled':True},
@@ -3032,15 +3044,6 @@ MAFIA_ITEMS=[
     {'key':'frame_dark','category':'frames','name':'Темный','icon':'🖤','description':'Темная рамка профиля.','price':1000,'premium':False,'image':'assets/mafia/shop/frames_dark.jpg'},
     {'key':'frame_angelic','category':'frames','name':'Ангельская','icon':'😇','description':'Светлая ангельская рамка.','price':1000,'premium':False,'image':'assets/mafia/shop/frames_angelic.jpg'},
     {'key':'frame_fire_dragon','category':'frames','name':'Огненный Дракон','icon':'🔥','description':'Рамка с огненным драконом.','price':1200,'premium':False,'image':'assets/mafia/shop/frames_fire_dragon.jpg'},
-    # Титулы
-    {'key':'title_shadow_city','category':'titles','name':'Тень города','icon':'🕶️','description':'Покажи, кто ты в городе.','price':500,'premium':False,'image':'assets/mafia/shop/titles_shadow_city.jpg'},
-    {'key':'title_red_devil','category':'titles','name':'Красный Дьявол','icon':'😈','description':'Опасный титул для профиля.','price':750,'premium':False,'image':'assets/mafia/shop/titles_red_devil.jpg'},
-    {'key':'title_noir','category':'titles','name':'Noir','icon':'🎩','description':'Стильный титул города.','price':1200,'premium':False,'image':'assets/mafia/shop/titles_noir.jpg'},
-    {'key':'title_legend','category':'titles','name':'Легенда','icon':'👑','description':'Статус легенды.','price':1500,'premium':False,'image':'assets/mafia/shop/titles_legend.jpg'},
-    {'key':'title_player_year','category':'titles','name':'Игрок года','icon':'🏆','description':'Титул лучшего игрока.','price':2000,'premium':False,'image':'assets/mafia/shop/titles_player_year.jpg'},
-    {'key':'title_mafia','category':'titles','name':'Мафия','icon':'🕴️','description':'Титул в стиле Mafia.','price':2000,'premium':False,'image':'assets/mafia/shop/titles_mafia.jpg'},
-    {'key':'title_vip','category':'titles','name':'VIP','icon':'👑','description':'Премиальный титул.','price':3000,'premium':False,'image':'assets/mafia/shop/titles_vip.jpg'},
-    {'key':'title_immortal','category':'titles','name':'Бессмертный','icon':'💀','description':'Титул для тех, кто не сдаётся.','price':5000,'premium':False,'image':'assets/mafia/shop/titles_immortal.jpg'},
     # Эффекты голоса
     {'key':'voice_red','category':'voice','name':'Красный голос','icon':'🩸','description':'Особая анимация твоего голоса.','price':750,'premium':False,'image':'assets/mafia/shop/voice_red_voice.jpg'},
     {'key':'voice_neon','category':'voice','name':'Неоновый голос','icon':'💜','description':'Неоновый эффект голоса.','price':750,'premium':False,'image':'assets/mafia/shop/voice_neon_voice.jpg'},
@@ -3125,6 +3128,7 @@ def _mafia_load(room):
     try:s=json.loads(room.state_json or '{}')
     except:s={}
     s.setdefault('players',[]);s.setdefault('chat',[]);s.setdefault('actions',{});s.setdefault('votes',{})
+    s.setdefault('stats_events',{})
     return s
 
 def _mafia_save(room,s):
@@ -3164,18 +3168,37 @@ def _mafia_advance(room,s):
         for uid_s,target in night_actions.items():
             p=_mafia_player(s,int(uid_s));
             if not p or not p.get('alive') or not target:continue
-            if p.get('role') in ('mafia','don','maniac'):kills.append((p.get('role'),int(target)))
-            elif p.get('role')=='doctor':heal=int(target)
+            if p.get('role') in ('mafia','don','maniac'):kills.append((int(uid_s),p.get('role'),int(target)))
+            elif p.get('role')=='doctor':
+                heal=int(target);s.setdefault('stats_events',{}).setdefault(str(uid_s),{});s['stats_events'][str(uid_s)]['doctor_target']=heal
+            elif p.get('role')=='commissar':
+                s.setdefault('stats_events',{}).setdefault(str(uid_s),{});s['stats_events'][str(uid_s)]['checks']=int(s['stats_events'][str(uid_s)].get('checks',0))+1
         # majority mafia target; maniac independent
-        mafia_targets=[t for r,t in kills if r in ('mafia','don')]
+        mafia_targets=[t for _uid,r,t in kills if r in ('mafia','don')]
         target=None
         if mafia_targets:
             from collections import Counter
             target=Counter(mafia_targets).most_common(1)[0][0]
         dead=[]
+        intended=set()
+        if target:intended.add(target)
+        for _uid,r,t in kills:
+            if r=='maniac':intended.add(t)
         if target and target!=heal:dead.append(target)
-        for r,t in kills:
+        for _uid,r,t in kills:
             if r=='maniac' and t!=heal and t not in dead:dead.append(t)
+        events=s.setdefault('stats_events',{})
+        if heal and heal in intended and heal not in dead:
+            for uid_s,data in events.items():
+                if int((data or {}).get('doctor_target') or 0)==heal:
+                    data['saves']=int(data.get('saves',0))+1
+                    break
+        for killer_uid,_role,t in kills:
+            if t in dead:
+                row=events.setdefault(str(killer_uid),{})
+                row['kills']=int(row.get('kills',0))+1
+        for data in events.values():
+            data.pop('doctor_target',None)
         for t in dead:
             p=_mafia_player(s,t)
             if p:p['alive']=False
@@ -3208,10 +3231,20 @@ def _mafia_stats(db,uid):
 def _mafia_title_payload(db,uid):
     st=_mafia_stats(db,uid)
     vals={k:int(getattr(st,k,0) or 0) for k in ('games','wins','mafia_games','mafia_wins','don_games','don_wins','doctor_games','doctor_wins','commissar_games','commissar_wins','maniac_games','maniac_wins','civilian_games','civilian_wins','kills','saves','checks','votes')}
+    vals['mafia_team_wins']=vals['mafia_wins']+vals['don_wins']
     titles=[]
     for t in MAFIA_TITLE_DEFS:
-        value=vals.get(t['stat'],0)
-        titles.append(dict(t,value=value,unlocked=value>=int(t['target'])))
+        stat=t['stat']
+        if stat=='games_and_wins':
+            games_value=vals.get('games',0)
+            wins_value=vals.get('wins',0)
+            value=min(games_value, wins_value)
+            unlocked=games_value>=int(t['target']) and wins_value>=int(t.get('secondary_target',0))
+            title=dict(t,value=value,secondary_value=wins_value,unlocked=unlocked)
+        else:
+            value=vals.get(stat,0)
+            title=dict(t,value=value,unlocked=value>=int(t['target']))
+        titles.append(title)
     unlocked=[t for t in titles if t['unlocked']]
     current=max(unlocked,key=lambda x:(int(x['target']),x['key'])) if unlocked else None
     return {'stats':vals,'titles':titles,'unlocked_count':len(unlocked),'current_title':current}
@@ -3241,6 +3274,11 @@ def _mafia_sync_reward(db,room,s):
         winfield={'mafia':'mafia_wins','don':'don_wins','doctor':'doctor_wins','commissar':'commissar_wins','maniac':'maniac_wins','civilian':'civilian_wins'}.get(role)
         if field:setattr(st,field,int(getattr(st,field) or 0)+1)
         if winfield and won:setattr(st,winfield,int(getattr(st,winfield) or 0)+1)
+        ev=(s.get('stats_events') or {}).get(str(p['user_id'])) or {}
+        for metric in ('kills','saves','checks','votes'):
+            amount=int(ev.get(metric,0) or 0)
+            if amount:
+                setattr(st,metric,int(getattr(st,metric) or 0)+amount)
     s['rewarded']=True
 
 def _mafia_response(db,room,s,uid):
@@ -3382,7 +3420,10 @@ async def mafia_vote(req):
         s=_mafia_load(room);me=_mafia_player(s,uid);tp=_mafia_player(s,target)
         if room.phase!='day' or not me or not me.get('alive'):return j({'error':'Сейчас голосование недоступно'},409)
         if not tp or not tp.get('alive') or target==uid:return j({'error':'Недопустимая цель'},409)
-        s.setdefault('votes',{})[str(uid)]=target
+        if str(uid) not in s.setdefault('votes',{}):
+            row=s.setdefault('stats_events',{}).setdefault(str(uid),{})
+            row['votes']=int(row.get('votes',0))+1
+        s['votes'][str(uid)]=target
         return _mafia_response(db,room,s,uid)
     finally:db.close()
 
