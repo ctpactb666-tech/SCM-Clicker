@@ -898,7 +898,7 @@ async def player_profile(req):
                   'total_taps':int(total_taps),'friends_count':int(friends_count),'rank':int(rank),'online':is_online,
                   'achievements_unlocked':len(ach),'achievements_total':len(defs),
                   'friend_status':friend_status,'likes':int(likes),'dislikes':int(dislikes),'my_vote':int(my_vote_row.value) if my_vote_row else 0,
-                  'subscribers_count':int(subscribers_count),'is_subscribed':is_subscribed})
+                  'subscribers_count':int(subscribers_count),'is_subscribed':is_subscribed,'mafia_title':_mafia_title_payload(db,other).get('current_title')})
     finally:db.close()
 async def private_get(req):
     uid,_=auth(req); other=int(req.query.get('user_id') or 0)
@@ -2563,7 +2563,7 @@ async def admin_games(req):
             'durak': {'title':'Дурак','enabled':bool(games.get('durak',{}).get('enabled',False)),'min_players':2,'max_players':6},
             'chess': {'title':'Шахматы','enabled':bool(games.get('chess',{}).get('enabled',False)),'min_players':2,'max_players':2},
         }
-        return j({'games':defaults,'shop_categories':cfg['shop_categories'],'items':[dict(x) for x in MAFIA_ITEMS]})
+        return j({'games':defaults,'shop_categories':cfg['shop_categories'],'items':[dict(x) for x in MAFIA_ITEMS if x['category']!='titles'],'titles':MAFIA_TITLE_DEFS})
     finally:db.close()
 
 async def admin_games_save(req):
@@ -2580,9 +2580,10 @@ async def admin_games_save(req):
             raw=(d.get('shop_categories') or {}).get(key) or {}
             cats[key]={'title':MAFIA_SHOP_DEFAULTS[key]['title'],'enabled':bool(raw.get('enabled',True))}
         prices={}
+        shop_keys={i['key'] for i in MAFIA_ITEMS if i['category']!='titles'}
         for x in d.get('items') or []:
             key=str(x.get('key') or '')
-            if any(i['key']==key for i in MAFIA_ITEMS):
+            if key in shop_keys:
                 prices[key]=max(1,int(x.get('price') or 1))
         # Preserve non-Mafia game switches for future games.
         games_cfg={}
@@ -2944,9 +2945,80 @@ class MafiaPurchase(Base):
     price=Column(Integer, nullable=False)
     created_at=Column(DateTime, default=datetime.utcnow)
 
+class MafiaStats(Base):
+    __tablename__='scm_mafia_stats'
+    id=Column(Integer, primary_key=True)
+    user_id=Column(Integer, unique=True, nullable=False, index=True)
+    games=Column(Integer, default=0)
+    wins=Column(Integer, default=0)
+    mafia_games=Column(Integer, default=0)
+    mafia_wins=Column(Integer, default=0)
+    don_games=Column(Integer, default=0)
+    don_wins=Column(Integer, default=0)
+    doctor_games=Column(Integer, default=0)
+    doctor_wins=Column(Integer, default=0)
+    commissar_games=Column(Integer, default=0)
+    commissar_wins=Column(Integer, default=0)
+    maniac_games=Column(Integer, default=0)
+    maniac_wins=Column(Integer, default=0)
+    civilian_games=Column(Integer, default=0)
+    civilian_wins=Column(Integer, default=0)
+    kills=Column(Integer, default=0)
+    saves=Column(Integer, default=0)
+    checks=Column(Integer, default=0)
+    votes=Column(Integer, default=0)
+    created_at=Column(DateTime, default=datetime.utcnow)
+    updated_at=Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+# Титулы НЕ продаются. Они выдаются автоматически только за реальные
+# результаты партий Mafia. Порог — количество завершённых партий/побед.
+MAFIA_TITLE_DEFS = [
+    {'key':'games_1','group':'Общие','name':'Новичок','icon':'🎩','stat':'games','target':1},
+    {'key':'games_10','group':'Общие','name':'Игрок','icon':'♟️','stat':'games','target':10},
+    {'key':'games_50','group':'Общие','name':'Ветеран','icon':'🏅','stat':'games','target':50},
+    {'key':'games_100','group':'Общие','name':'Легенда','icon':'👑','stat':'games','target':100},
+    {'key':'games_250','group':'Общие','name':'Мастер игры','icon':'🏆','stat':'games','target':250},
+    {'key':'games_500','group':'Общие','name':'Грандмастер','icon':'💎','stat':'games','target':500},
+    {'key':'games_1000','group':'Общие','name':'Бессмертный','icon':'💀','stat':'games','target':1000},
+    {'key':'wins_5','group':'Победы','name':'Победитель','icon':'🥇','stat':'wins','target':5},
+    {'key':'wins_25','group':'Победы','name':'Чемпион','icon':'🏆','stat':'wins','target':25},
+    {'key':'wins_50','group':'Победы','name':'Герой города','icon':'⭐','stat':'wins','target':50},
+    {'key':'wins_100','group':'Победы','name':'Легенда побед','icon':'👑','stat':'wins','target':100},
+    {'key':'wins_250','group':'Победы','name':'Император игры','icon':'💎','stat':'wins','target':250},
+    {'key':'mafia_1','group':'Мафия','name':'Мафия','icon':'🔪','stat':'mafia_games','target':1},
+    {'key':'mafia_5','group':'Мафия','name':'Крёстный брат','icon':'🕴️','stat':'mafia_games','target':5},
+    {'key':'mafia_10','group':'Мафия','name':'Босс','icon':'👑','stat':'mafia_games','target':10},
+    {'key':'mafia_25','group':'Мафия','name':'Дон города','icon':'🎩','stat':'mafia_games','target':25},
+    {'key':'mafia_50','group':'Мафия','name':'Легенда мафии','icon':'🔥','stat':'mafia_games','target':50},
+    {'key':'mafia_100','group':'Мафия','name':'Император мафии','icon':'💀','stat':'mafia_games','target':100},
+    {'key':'don_1','group':'Дон','name':'Дон','icon':'🎩','stat':'don_games','target':1},
+    {'key':'don_5','group':'Дон','name':'Крёстный отец','icon':'👑','stat':'don_games','target':5},
+    {'key':'don_10','group':'Дон','name':'Глава семьи','icon':'💼','stat':'don_games','target':10},
+    {'key':'don_25','group':'Дон','name':'Босс синдиката','icon':'🏛️','stat':'don_games','target':25},
+    {'key':'don_50','group':'Дон','name':'Легенда клана','icon':'🔥','stat':'don_games','target':50},
+    {'key':'doctor_1','group':'Доктор','name':'Доктор','icon':'🩺','stat':'doctor_games','target':1},
+    {'key':'doctor_5','group':'Доктор','name':'Спасатель','icon':'💚','stat':'doctor_games','target':5},
+    {'key':'doctor_10','group':'Доктор','name':'Хирург','icon':'🩺','stat':'doctor_games','target':10},
+    {'key':'doctor_25','group':'Доктор','name':'Целитель города','icon':'💉','stat':'doctor_games','target':25},
+    {'key':'doctor_50','group':'Доктор','name':'Легендарный доктор','icon':'🏥','stat':'doctor_games','target':50},
+    {'key':'commissar_1','group':'Комиссар','name':'Комиссар','icon':'🛡️','stat':'commissar_games','target':1},
+    {'key':'commissar_5','group':'Комиссар','name':'Следователь','icon':'🔎','stat':'commissar_games','target':5},
+    {'key':'commissar_10','group':'Комиссар','name':'Сыщик','icon':'🕵️','stat':'commissar_games','target':10},
+    {'key':'commissar_25','group':'Комиссар','name':'Главный комиссар','icon':'⭐','stat':'commissar_games','target':25},
+    {'key':'commissar_50','group':'Комиссар','name':'Око города','icon':'👁️','stat':'commissar_games','target':50},
+    {'key':'maniac_1','group':'Маньяк','name':'Маньяк','icon':'🔪','stat':'maniac_games','target':1},
+    {'key':'maniac_5','group':'Маньяк','name':'Охотник','icon':'🎯','stat':'maniac_games','target':5},
+    {'key':'maniac_10','group':'Маньяк','name':'Палач','icon':'☠️','stat':'maniac_games','target':10},
+    {'key':'maniac_25','group':'Маньяк','name':'Кошмар города','icon':'💀','stat':'maniac_games','target':25},
+    {'key':'maniac_50','group':'Маньяк','name':'Легендарный маньяк','icon':'🩸','stat':'maniac_games','target':50},
+    {'key':'civilian_1','group':'Мирные','name':'Мирный житель','icon':'🧑','stat':'civilian_games','target':1},
+    {'key':'civilian_10','group':'Мирные','name':'Гражданин','icon':'🏙️','stat':'civilian_games','target':10},
+    {'key':'civilian_25','group':'Мирные','name':'Защитник города','icon':'🛡️','stat':'civilian_games','target':25},
+    {'key':'civilian_50','group':'Мирные','name':'Опора города','icon':'⭐','stat':'civilian_games','target':50},
+]
+
 MAFIA_SHOP_DEFAULTS = {
     'frames': {'title':'Рамки профиля','enabled':True},
-    'titles': {'title':'Титулы','enabled':True},
     'voice': {'title':'Эффекты голоса','enabled':True},
     'rooms': {'title':'Оформление игровой комнаты','enabled':True},
 }
@@ -3015,6 +3087,9 @@ def _mafia_config(db):
 def _mafia_items(db):
     cfg=_mafia_config(db); out=[]
     for item in MAFIA_ITEMS:
+        # Титулы больше не являются товарами магазина — они выдаются за игру.
+        if item['category']=='titles':
+            continue
         if cfg['shop_categories'].get(item['category'],{}).get('enabled',True):
             out.append(dict(item, price=int(item['price'])))
     return out
@@ -3124,12 +3199,48 @@ def _mafia_advance(room,s):
             room.status='finished';room.phase='finished';room.winner,room.winner_title,room.winner_text=win;room.phase_ends_at=None;return
         room.phase='night';room.phase_ends_at=now+timedelta(seconds=30);s['actions']={};return
 
+def _mafia_stats(db,uid):
+    st=db.query(MafiaStats).filter_by(user_id=int(uid)).first()
+    if not st:
+        st=MafiaStats(user_id=int(uid));db.add(st);db.flush()
+    return st
+
+def _mafia_title_payload(db,uid):
+    st=_mafia_stats(db,uid)
+    vals={k:int(getattr(st,k,0) or 0) for k in ('games','wins','mafia_games','mafia_wins','don_games','don_wins','doctor_games','doctor_wins','commissar_games','commissar_wins','maniac_games','maniac_wins','civilian_games','civilian_wins','kills','saves','checks','votes')}
+    titles=[]
+    for t in MAFIA_TITLE_DEFS:
+        value=vals.get(t['stat'],0)
+        titles.append(dict(t,value=value,unlocked=value>=int(t['target'])))
+    unlocked=[t for t in titles if t['unlocked']]
+    current=max(unlocked,key=lambda x:(int(x['target']),x['key'])) if unlocked else None
+    return {'stats':vals,'titles':titles,'unlocked_count':len(unlocked),'current_title':current}
+
+async def mafia_titles(req):
+    db=SessionLocal()
+    try:
+        uid,u,err=_mafia_auth(req,db)
+        if err:return err
+        return j({'ok':True,**_mafia_title_payload(db,uid)})
+    finally:db.close()
+
 def _mafia_sync_reward(db,room,s):
     if not room.winner or s.get('rewarded'):return
     for p in s['players']:
         if not p.get('alive') and p.get('role') not in ('mafia','don','maniac','commissar','doctor','civilian'):continue
-        reward=60 if ((room.winner=='mafia' and p.get('role') in ('mafia','don')) or (room.winner=='city' and p.get('role') not in ('mafia','don','maniac')) or (room.winner=='maniac' and p.get('role')=='maniac')) else 20
+        role=p.get('role')
+        won=((room.winner=='mafia' and role in ('mafia','don')) or
+             (room.winner=='city' and role not in ('mafia','don','maniac')) or
+             (room.winner=='maniac' and role=='maniac'))
+        reward=60 if won else 20
         if reward:core_delta(db,int(p['user_id']),reward,reason='mafia_reward')
+        st=_mafia_stats(db,int(p['user_id']))
+        st.games=int(st.games or 0)+1
+        if won:st.wins=int(st.wins or 0)+1
+        field={'mafia':'mafia_games','don':'don_games','doctor':'doctor_games','commissar':'commissar_games','maniac':'maniac_games','civilian':'civilian_games'}.get(role)
+        winfield={'mafia':'mafia_wins','don':'don_wins','doctor':'doctor_wins','commissar':'commissar_wins','maniac':'maniac_wins','civilian':'civilian_wins'}.get(role)
+        if field:setattr(st,field,int(getattr(st,field) or 0)+1)
+        if winfield and won:setattr(st,winfield,int(getattr(st,winfield) or 0)+1)
     s['rewarded']=True
 
 def _mafia_response(db,room,s,uid):
@@ -3327,7 +3438,7 @@ def make_app():
     app=web.Application(middlewares=[cors_middleware])
     app.router.add_options('/{path:.*}', lambda r: web.Response(status=204))
     routes=[
-      ('GET','/api/health',lambda r:j({'ok':True,'service':'scm-clicker','build':'assistant-integrated','bot_username':os.getenv('BOT_USERNAME',''),'miniapp_url':os.getenv('MINIAPP_URL',os.getenv('BOTHOST_PUBLIC_URL',''))})),('GET','/api/avatar/{user_id}',avatar),('GET','/api/auth/session',auth_session),('GET','/api/assistant/pair/create',assistant_pair_create),('POST','/api/assistant/pair/claim',assistant_pair_claim),('GET','/api/assistant/pair/exchange',assistant_pair_exchange),('GET','/api/assistant/topic/messages',assistant_topic_messages),('POST','/api/assistant/topic/send',assistant_topic_send),('POST','/api/assistant/topic/send_voice',assistant_topic_send_voice),('POST','/api/assistant/radio/start',assistant_radio_start),('POST','/api/assistant/radio/stop',assistant_radio_stop),('GET','/api/assistant/radio/status',assistant_radio_status),('POST','/api/assistant/radio/heartbeat',assistant_radio_heartbeat),('POST','/api/assistant/radio/leave',assistant_radio_leave),('GET','/api/assistant/radio/presence',assistant_radio_presence),('POST','/api/assistant/heartbeat',assistant_heartbeat),('GET','/api/assistant/online_count',assistant_online_count),('GET','/api/assistant/update_check',assistant_update_check),('GET','/api/assistant/update_download',assistant_update_download),('GET','/api/assistant/gather',assistant_gather_get),('POST','/api/assistant/gather/import',assistant_gather_import),('POST','/api/assistant/gather/add',assistant_gather_add),('POST','/api/assistant/gather/check',assistant_gather_check),('POST','/api/assistant/gather/remove',assistant_gather_remove),('POST','/api/assistant/gather/clear',assistant_gather_clear),('GET','/api/me',me),('POST','/api/click',click),('GET','/api/upgrades',upgrades),('POST','/api/upgrade',upgrade),('GET','/api/gifts',gifts),('POST','/api/gifts/buy',gift_buy),('GET','/api/gifts/history',gift_history),('POST','/api/gifts/favorite',gift_favorite),('GET','/api/friends',friends),('POST','/api/friends/add',add_friend),('GET','/api/friends/pending',friend_pending),('POST','/api/friends/respond',friend_respond),('POST','/api/friends/remove',friend_remove),('POST','/api/rate',rate_player),('POST','/api/subscribe',toggle_subscribe),('GET','/api/private/users',private_users),('GET','/api/players',players),('GET','/api/players/profile',player_profile),('GET','/api/private/messages',private_get),('POST','/api/private/messages',private_post),('POST','/api/private/upload',private_upload),('POST','/api/upload/voice',voice_upload),('POST','/api/private/clear',private_clear),('POST','/api/transfer',transfer),('GET','/api/leaderboard',leaderboard),('GET','/api/events',events),('POST','/api/events/join',event_join),('POST','/api/events/register',event_register),('POST','/api/daily-bonus',daily_bonus),('GET','/api/achievements',achievements),('POST','/api/achievements/activate',achievement_activate),('GET','/api/activity',activity_feed),('GET','/api/notifications',notifications),('POST','/api/notifications/clear',notifications_clear),('GET','/api/chat',chat_get),('POST','/api/chat',chat_post),('POST','/api/chat/delete',chat_delete),('GET','/api/tasks',tasks),('POST','/api/tasks/claim',task_claim),('GET','/api/vip',vip),('POST','/api/vip/buy',vip_buy),('GET','/api/ecash/packages',ecash_packages),('POST','/api/ecash/buy',ecash_buy),('GET','/api/ecash/rate',ecash_rate),('POST','/api/ecash/request',ecash_manual_request),('GET','/api/tours',tours),('POST','/api/tours/join',tour_join),('GET','/api/mafia/lobby',mafia_lobby),('GET','/api/mafia/rooms',mafia_rooms),('POST','/api/mafia/rooms/create',mafia_create),('POST','/api/mafia/rooms/join',mafia_join),('POST','/api/mafia/rooms/leave',mafia_leave),('POST','/api/mafia/rooms/start',mafia_start),('GET','/api/mafia/state',mafia_state),('POST','/api/mafia/action',mafia_action),('POST','/api/mafia/vote',mafia_vote),('POST','/api/mafia/chat',mafia_chat),('GET','/api/mafia/shop',mafia_shop),('POST','/api/mafia/shop/buy',mafia_shop_buy),
+      ('GET','/api/health',lambda r:j({'ok':True,'service':'scm-clicker','build':'assistant-integrated','bot_username':os.getenv('BOT_USERNAME',''),'miniapp_url':os.getenv('MINIAPP_URL',os.getenv('BOTHOST_PUBLIC_URL',''))})),('GET','/api/avatar/{user_id}',avatar),('GET','/api/auth/session',auth_session),('GET','/api/assistant/pair/create',assistant_pair_create),('POST','/api/assistant/pair/claim',assistant_pair_claim),('GET','/api/assistant/pair/exchange',assistant_pair_exchange),('GET','/api/assistant/topic/messages',assistant_topic_messages),('POST','/api/assistant/topic/send',assistant_topic_send),('POST','/api/assistant/topic/send_voice',assistant_topic_send_voice),('POST','/api/assistant/radio/start',assistant_radio_start),('POST','/api/assistant/radio/stop',assistant_radio_stop),('GET','/api/assistant/radio/status',assistant_radio_status),('POST','/api/assistant/radio/heartbeat',assistant_radio_heartbeat),('POST','/api/assistant/radio/leave',assistant_radio_leave),('GET','/api/assistant/radio/presence',assistant_radio_presence),('POST','/api/assistant/heartbeat',assistant_heartbeat),('GET','/api/assistant/online_count',assistant_online_count),('GET','/api/assistant/update_check',assistant_update_check),('GET','/api/assistant/update_download',assistant_update_download),('GET','/api/assistant/gather',assistant_gather_get),('POST','/api/assistant/gather/import',assistant_gather_import),('POST','/api/assistant/gather/add',assistant_gather_add),('POST','/api/assistant/gather/check',assistant_gather_check),('POST','/api/assistant/gather/remove',assistant_gather_remove),('POST','/api/assistant/gather/clear',assistant_gather_clear),('GET','/api/me',me),('POST','/api/click',click),('GET','/api/upgrades',upgrades),('POST','/api/upgrade',upgrade),('GET','/api/gifts',gifts),('POST','/api/gifts/buy',gift_buy),('GET','/api/gifts/history',gift_history),('POST','/api/gifts/favorite',gift_favorite),('GET','/api/friends',friends),('POST','/api/friends/add',add_friend),('GET','/api/friends/pending',friend_pending),('POST','/api/friends/respond',friend_respond),('POST','/api/friends/remove',friend_remove),('POST','/api/rate',rate_player),('POST','/api/subscribe',toggle_subscribe),('GET','/api/private/users',private_users),('GET','/api/players',players),('GET','/api/players/profile',player_profile),('GET','/api/private/messages',private_get),('POST','/api/private/messages',private_post),('POST','/api/private/upload',private_upload),('POST','/api/upload/voice',voice_upload),('POST','/api/private/clear',private_clear),('POST','/api/transfer',transfer),('GET','/api/leaderboard',leaderboard),('GET','/api/events',events),('POST','/api/events/join',event_join),('POST','/api/events/register',event_register),('POST','/api/daily-bonus',daily_bonus),('GET','/api/achievements',achievements),('POST','/api/achievements/activate',achievement_activate),('GET','/api/activity',activity_feed),('GET','/api/notifications',notifications),('POST','/api/notifications/clear',notifications_clear),('GET','/api/chat',chat_get),('POST','/api/chat',chat_post),('POST','/api/chat/delete',chat_delete),('GET','/api/tasks',tasks),('POST','/api/tasks/claim',task_claim),('GET','/api/vip',vip),('POST','/api/vip/buy',vip_buy),('GET','/api/ecash/packages',ecash_packages),('POST','/api/ecash/buy',ecash_buy),('GET','/api/ecash/rate',ecash_rate),('POST','/api/ecash/request',ecash_manual_request),('GET','/api/tours',tours),('POST','/api/tours/join',tour_join),('GET','/api/mafia/lobby',mafia_lobby),('GET','/api/mafia/rooms',mafia_rooms),('POST','/api/mafia/rooms/create',mafia_create),('POST','/api/mafia/rooms/join',mafia_join),('POST','/api/mafia/rooms/leave',mafia_leave),('POST','/api/mafia/rooms/start',mafia_start),('GET','/api/mafia/state',mafia_state),('POST','/api/mafia/action',mafia_action),('POST','/api/mafia/vote',mafia_vote),('POST','/api/mafia/chat',mafia_chat),('GET','/api/mafia/shop',mafia_shop),('GET','/api/mafia/titles',mafia_titles),('POST','/api/mafia/shop/buy',mafia_shop_buy),
       
       ('GET','/api/admin/games',admin_games),('POST','/api/admin/games',admin_games_save),('GET','/api/admin/dashboard',admin_dashboard),('GET','/api/admin/users',admin_users),('POST','/api/admin/users/adjust',admin_user_adjust),('POST','/api/admin/users/set-admin',admin_user_set_admin),('POST','/api/admin/users/set-banned',admin_user_set_banned),('GET','/api/admin/catalog',admin_catalog),('GET','/api/admin/upgrades',admin_upgrades),('POST','/api/admin/gifts/save',admin_gift_save),('POST','/api/admin/gifts/toggle',admin_gift_toggle),('POST','/api/admin/ecash/save',admin_ecash_package_save),('POST','/api/admin/ecash/toggle',admin_ecash_package_toggle),('POST','/api/admin/upgrades/save',admin_upgrade_save),('POST','/api/admin/upgrades/toggle',admin_upgrade_toggle),('GET','/api/admin/upgrade-levels',admin_upgrade_levels),('POST','/api/admin/upgrade-levels/save',admin_upgrade_level_save),('POST','/api/admin/upgrade-levels/delete',admin_upgrade_level_delete),('GET','/api/admin/achievements',admin_achievements),('POST','/api/admin/achievements/save',admin_achievement_save),('POST','/api/admin/achievements/delete',admin_achievement_delete),('GET','/api/admin/settings',admin_settings),('POST','/api/admin/settings',admin_settings_save),('GET','/api/admin/assistant-settings',admin_assistant_settings),('POST','/api/admin/assistant-settings',admin_assistant_settings_save),('POST','/api/admin/assistant/radio/block',admin_assistant_radio_block),('GET','/api/assistant/config',assistant_config),('GET','/api/admin/events',admin_events),('POST','/api/admin/events/save',admin_event_save),('POST','/api/admin/events/toggle',admin_event_toggle),('POST','/api/admin/events/delete',admin_event_delete),('GET','/api/admin/events/participants',admin_event_participants),('GET','/api/admin/event-registrations',admin_event_registrations),('GET','/api/admin/ecash-requests',admin_ecash_requests),('POST','/api/admin/ecash-requests/approve',admin_ecash_request_approve),('POST','/api/admin/ecash-requests/clarify',admin_ecash_request_clarify),('POST','/api/admin/ecash-requests/cancel',admin_ecash_request_cancel),('GET','/api/admin/tours',admin_tours),('POST','/api/admin/tours/save',admin_tour_save),('POST','/api/admin/tours/toggle',admin_tour_toggle),('GET','/api/admin/tasks',admin_tasks),('POST','/api/admin/tasks/save',admin_task_save),('POST','/api/admin/tasks/toggle',admin_task_toggle),('GET','/api/admin/vip',admin_vip),('POST','/api/admin/vip/save',admin_vip_save),('POST','/api/admin/vip/toggle',admin_vip_toggle),('GET','/api/admin/finance',admin_finance),('GET','/api/admin/payments',admin_payments),('GET','/api/admin/security',admin_security),('GET','/api/admin/notifications',admin_notifications),('POST','/api/admin/notifications',admin_create_notification),('POST','/api/admin/notifications/delete',admin_notification_delete),('POST','/api/admin/notifications/clear-old',admin_notification_clear_old),('POST','/api/admin/upload',admin_upload),('GET','/api/admin/gift-library',admin_gift_library)]
     for method,path,fn in routes:getattr(app.router,f'add_{method.lower()}')(path,fn)
