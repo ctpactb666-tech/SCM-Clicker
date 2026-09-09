@@ -2622,8 +2622,8 @@ async def admin_games_save(req):
         d=await req.json()
         games=d.get('games') or {}
         mafia=games.get('mafia') or {}
-        minp=max(6,min(15,int(mafia.get('min_players',6) or 6)))
-        maxp=max(minp,min(15,int(mafia.get('max_players',15) or 15)))
+        minp=max(6,min(10,int(mafia.get('min_players',6) or 6)))
+        maxp=max(minp,min(10,int(mafia.get('max_players',10) or 10)))
         orientation=str(mafia.get('orientation','auto') or 'auto').lower()
         if orientation not in ('auto','portrait','landscape'): orientation='auto'
         cats={}
@@ -3110,15 +3110,17 @@ MAFIA_ITEMS=[
     {'key':'voice_demonic','category':'voice','name':'Демонический','icon':'👹','description':'Демонический эффект голоса.','price':1500,'premium':False,'image':'assets/mafia/shop/voice_demonic.jpg'},
     {'key':'voice_angelic','category':'voice','name':'Ангельский','icon':'😇','description':'Ангельский эффект голоса.','price':1500,'premium':False,'image':'assets/mafia/shop/voice_angelic_voice.jpg'},
     {'key':'voice_radio','category':'voice','name':'Радио','icon':'📻','description':'Эффект радиосвязи.','price':2000,'premium':False,'image':'assets/mafia/shop/voice_radio.jpg'},
-    # Оформление игровой комнаты
-    {'key':'room_classic','category':'rooms','name':'Классика','icon':'🕯️','description':'Классическое оформление комнаты.','price':1200,'premium':False,'image':'assets/mafia/shop/rooms_classic.jpg'},
-    {'key':'room_noir','category':'rooms','name':'Noir','icon':'🌃','description':'Нуарное оформление комнаты.','price':1500,'premium':False,'image':'assets/mafia/shop/rooms_noir.jpg'},
-    {'key':'room_stone_hall','category':'rooms','name':'Каминный зал','icon':'🔥','description':'Каминный зал для игры.','price':1500,'premium':False,'image':'assets/mafia/shop/rooms_stone_hall.jpg'},
-    {'key':'room_penthouse','category':'rooms','name':'Пентхаус','icon':'🌆','description':'Современный пентхаус.','price':2000,'premium':False,'image':'assets/mafia/shop/rooms_penthouse.jpg'},
-    {'key':'room_moon_terrace','category':'rooms','name':'Лунная терраса','icon':'🌙','description':'Ночная терраса с видом на город.','price':2000,'premium':False,'image':'assets/mafia/shop/rooms_moon_terrace.jpg'},
-    {'key':'room_golden_club','category':'rooms','name':'Золотой клуб','icon':'👑','description':'Роскошное оформление клуба.','price':2500,'premium':False,'image':'assets/mafia/shop/rooms_golden_club.jpg'},
-    {'key':'room_underground','category':'rooms','name':'Подполье','icon':'💀','description':'Тёмное подполье.','price':2500,'premium':False,'image':'assets/mafia/shop/rooms_underground.jpg'},
-    {'key':'room_villa','category':'rooms','name':'Вилла','icon':'🌴','description':'Ночная вилла у воды.','price':3000,'premium':False,'image':'assets/mafia/shop/rooms_villa.jpg'},
+    # Оформление игровой комнаты — все 10 игровых тем
+    {'key':'room_classic','category':'rooms','name':'Классика','icon':'🕯️','description':'Легендарная атмосфера мафии.','price':500,'premium':False,'image':'assets/mafia/shop/rooms_classic.jpg'},
+    {'key':'room_library','category':'rooms','name':'Библиотека','icon':'📚','description':'Интеллект, стратегия и спокойствие.','price':500,'premium':False,'image':'assets/mafia/shop/rooms_library.jpg'},
+    {'key':'room_casino','category':'rooms','name':'Казино','icon':'🎰','description':'Риск, азарт и большие ставки.','price':500,'premium':False,'image':'assets/mafia/shop/rooms_casino.jpg'},
+    {'key':'room_bar','category':'rooms','name':'Бар','icon':'🍸','description':'Тёмные истории и опасные разговоры.','price':500,'premium':False,'image':'assets/mafia/shop/rooms_bar.jpg'},
+    {'key':'room_yacht','category':'rooms','name':'Яхта','icon':'🛥️','description':'Роскошь, море и большие игры.','price':700,'premium':False,'image':'assets/mafia/shop/rooms_yacht.jpg'},
+    {'key':'room_detective','category':'rooms','name':'Детектив','icon':'🕵️','description':'Улики, расследования и право где-то рядом.','price':700,'premium':False,'image':'assets/mafia/shop/rooms_detective.jpg'},
+    {'key':'room_shadow_city','category':'rooms','name':'Теневой город','icon':'🌃','description':'Город, где каждый что-то скрывает.','price':700,'premium':False,'image':'assets/mafia/shop/rooms_shadow_city.jpg'},
+    {'key':'room_vintage','category':'rooms','name':'Винтаж','icon':'🥃','description':'Элегантность прошлого и тайны настоящего.','price':700,'premium':False,'image':'assets/mafia/shop/rooms_vintage.jpg'},
+    {'key':'room_asia','category':'rooms','name':'Азия','icon':'🏮','description':'Гармония и обман. Восток — дело тонкое.','price':700,'premium':False,'image':'assets/mafia/shop/rooms_asia.jpg'},
+    {'key':'room_future','category':'rooms','name':'Будущее','icon':'🔵','description':'Новые технологии. Старые правила.','price':1000,'premium':False,'image':'assets/mafia/shop/rooms_future.jpg'},
 ]
 
 def _mafia_config(db):
@@ -3139,8 +3141,8 @@ def _mafia_config(db):
     games=cfg.get('games') or {}
     mafia_game=games.get('mafia') or {}
     enabled=bool(mafia_game.get('enabled',True))
-    min_players=max(6,min(15,int(mafia_game.get('min_players',6) or 6)))
-    max_players=max(min_players,min(15,int(mafia_game.get('max_players',15) or 15)))
+    min_players=max(6,min(10,int(mafia_game.get('min_players',6) or 6)))
+    max_players=max(min_players,min(10,int(mafia_game.get('max_players',10) or 10)))
     orientation=str(mafia_game.get('orientation','auto') or 'auto').lower()
     if orientation not in ('auto','portrait','landscape'): orientation='auto'
     raw_timings=mafia_game.get('timings') or {}
@@ -3316,7 +3318,7 @@ def _mafia_public(room,s,uid):
     my_check=me.get('last_check') if me.get('last_check') else None
     if room.phase!='night' and room.phase!='day':
         my_check=None
-    public={'id':room.id,'code':room.code,'name':room.name,'host_id':room.host_id,'status':room.status,'phase':room.phase,'phase_ends_at':(room.phase_ends_at.isoformat()+'Z') if room.phase_ends_at else None,'phase_remaining':max(0,int((room.phase_ends_at-datetime.utcnow()).total_seconds()+0.999)) if room.phase_ends_at else 0,'max_players':int(s.get('max_players',15)),'theme_key':s.get('theme_key') or 'default','theme_name':s.get('theme_name') or 'Стандарт','players':players,'chat':s.get('chat',[])[-80:],'winner':room.winner,'winner_title':room.winner_title,'winner_text':room.winner_text,'last_night_dead':[int(x) for x in (s.get('last_night_dead') or [])],'last_exiled':s.get('last_exiled'),'votes_cast':len(s.get('votes',{})),'alive_count':sum(1 for p in players if p['alive']),'vote_counts':vote_counts,'vote_result':s.get('vote_result') or {},'selected_vote_target':s.get('votes',{}).get(str(uid)),'phase_hint':s.get('phase_hint','')}
+    public={'id':room.id,'code':room.code,'name':room.name,'host_id':room.host_id,'status':room.status,'phase':room.phase,'phase_ends_at':(room.phase_ends_at.isoformat()+'Z') if room.phase_ends_at else None,'phase_remaining':max(0,int((room.phase_ends_at-datetime.utcnow()).total_seconds()+0.999)) if room.phase_ends_at else 0,'max_players':min(10,int(s.get('max_players',10))),'theme_key':s.get('theme_key') or 'default','theme_name':s.get('theme_name') or 'Стандарт','players':players,'chat':s.get('chat',[])[-80:],'winner':room.winner,'winner_title':room.winner_title,'winner_text':room.winner_text,'last_night_dead':[int(x) for x in (s.get('last_night_dead') or [])],'last_exiled':s.get('last_exiled'),'votes_cast':len(s.get('votes',{})),'alive_count':sum(1 for p in players if p['alive']),'vote_counts':vote_counts,'vote_result':s.get('vote_result') or {},'selected_vote_target':s.get('votes',{}).get(str(uid)),'phase_hint':s.get('phase_hint','')}
     return public, {'user_id':uid,'name':(me.get('name') or f'Игрок {uid}'),'alive':bool(me.get('alive',True)),'host':bool(me.get('host')),'role':me.get('role'),'can_act':bool(me.get('alive') and room.phase=='night' and me.get('role') in ('mafia','don','commissar','doctor','maniac')),'voted':str(uid) in s.get('votes',{}),'last_check':my_check,'bot_active':bool(me.get('bot_active')),'last_seen':me.get('last_seen')}
 
 def _mafia_bot_players(s):
@@ -3414,7 +3416,7 @@ def _mafia_bot_discussion(s, now=None):
     s['bot_next_discussion_at']=now+6
 
 def _mafia_add_bots(s, count):
-    max_players=int(s.get('max_players',15))
+    max_players=min(10,int(s.get('max_players',10)))
     free=max(0,max_players-len(s.get('players',[])))
     count=max(0,min(int(count),free))
     existing=sum(1 for p in s.get('players',[]) if p.get('bot'))
@@ -3435,7 +3437,10 @@ def _mafia_win(s):
     others=len(alive)-mafia-maniac
     if maniac==1 and len(alive)==1:return ('maniac','МАНЬЯК ПОБЕДИЛ','Город принадлежит одному выжившему.')
     if mafia==0:return ('city','ГОРОД ПОБЕДИЛ','Мирные жители вычислили всю мафию.')
-    if mafia>=others+maniac:return ('mafia','МАФИЯ ПОБЕДИЛА','Город оказался во власти мафии.')
+    # Строгое большинство: при равенстве сил мафия ещё НЕ победила.
+    # Это не даёт партии закончиться сразу после первого ночного убийства +
+    # одного дневного исключения в комнате на 6 игроков.
+    if mafia>others+maniac:return ('mafia','МАФИЯ ПОБЕДИЛА','Город оказался во власти мафии.')
     return None
 
 def _mafia_finish(room, s, win):
@@ -3643,7 +3648,7 @@ async def mafia_lobby(req):
         cfg=_mafia_config(db)
         if not cfg['enabled']: return j({'e_balance':core_balance(db,uid),'rooms':[],'disabled':True})
         active=db.query(MafiaRoom).filter(MafiaRoom.status.in_(['lobby','running'])).order_by(MafiaRoom.created_at.desc()).limit(30).all()
-        return j({'e_balance':core_balance(db,uid),'orientation':cfg.get('orientation','auto'),'rooms':[{'id':r.id,'code':r.code,'name':r.name,'status':r.status,'players':len(_mafia_load(r).get('players',[])),'max_players':int(_mafia_load(r).get('max_players',15)),'theme_key':_mafia_load(r).get('theme_key') or 'default','theme_name':_mafia_load(r).get('theme_name') or 'Стандарт'} for r in active]})
+        return j({'e_balance':core_balance(db,uid),'orientation':cfg.get('orientation','auto'),'rooms':[{'id':r.id,'code':r.code,'name':r.name,'status':r.status,'players':len(_mafia_load(r).get('players',[])),'max_players':min(10,int(_mafia_load(r).get('max_players',10))),'theme_key':_mafia_load(r).get('theme_key') or 'default','theme_name':_mafia_load(r).get('theme_name') or 'Стандарт'} for r in active]})
     finally:db.close()
 
 async def mafia_rooms(req):
@@ -3681,7 +3686,7 @@ async def mafia_join(req):
         if not room:return j({'error':'Комната не найдена'},404)
         s=_mafia_load(room);players=s['players']
         if room.status!='lobby':return j({'error':'Игра уже началась'},409)
-        room_max=int(s.get('max_players',15));
+        room_max=min(10,int(s.get('max_players',10)));
         if len(players)>=room_max:return j({'error':'Комната заполнена'},409)
         if _mafia_player(s,uid):return _mafia_response(db,room,s,uid)
         # remove user from another lobby room
@@ -3745,7 +3750,7 @@ async def mafia_start(req):
         if not room:return j({'error':'Вы не в комнате'},404)
         if room.host_id!=uid:return j({'error':'Только создатель комнаты может начать игру'},403)
         s=_mafia_load(room)
-        room_max=int(s.get('max_players',15))
+        room_max=min(10,int(s.get('max_players',10)))
         if not 6<=len(s['players'])<=room_max:return j({'error':f'Для старта нужно от 6 до {room_max} игроков'},409)
         roles=_mafia_roles(len(s['players']))
         for p,r in zip(s['players'],roles):p['role']=r;p['alive']=True;p['host']=int(p['user_id'])==uid

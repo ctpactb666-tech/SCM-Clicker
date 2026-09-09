@@ -208,7 +208,152 @@
 .mafia-control-bar{max-width:1050px;margin-top:8px}.mafia-control-bar button{padding:7px 4px}
 .mafia-compact-role{padding:10px 12px;border:1px solid rgba(212,172,84,.38);border-radius:11px;background:rgba(10,12,17,.72);margin-bottom:9px}.mafia-compact-role b{display:block;color:#e5c260;font-family:Georgia,serif;font-size:18px}.mafia-compact-role small{display:block;color:#8e98a8;margin-top:3px;font-size:10px}
 @media(max-width:900px){.mafia-table-surface{width:96vw!important;height:58vw!important;min-height:350px!important}.mafia-player-ref{width:108px!important}.mafia-player-ref .avatar-ref{width:48px;height:48px}.mafia-below-grid{grid-template-columns:1fr}.mafia-chat-ref{height:180px}}
-@media(max-width:560px){.mafia-room-stage{min-height:590px}.mafia-table-zone{min-height:390px}.mafia-table-surface{width:96vw!important;height:350px!important;min-height:350px!important;background-image:url('assets/mafia/table_default_portrait.jpg')!important;background-size:cover!important;background-position:center!important;border-radius:45%/38%!important}.mafia-player-ref{width:82px!important;padding:5px 3px!important}.mafia-player-ref .avatar-ref{width:38px;height:38px}.mafia-player-ref b{font-size:9px}.mafia-player-ref small,.mafia-player-ref em{font-size:7px}.mafia-phase-banner{margin:-28px 4px 0!important}.mafia-phase-banner h2{font-size:17px}.mafia-big-timer{font-size:24px}.mafia-below-grid{margin-top:7px}.mafia-control-bar button{font-size:9px}.mafia-control-bar button span{font-size:16px}}
+@media(max-width:560px){.mafia-room-stage{min-height:590px}.mafia-table-zone{min-height:390px}.mafia-table-surface{width:96vw!important;height:350px!important;min-height:350px!important;background-image:var(--mafia-room-bg)!important;background-size:cover!important;background-position:center!important;border-radius:45%/38%!important}.mafia-player-ref{width:82px!important;padding:5px 3px!important}.mafia-player-ref .avatar-ref{width:38px;height:38px}.mafia-player-ref b{font-size:9px}.mafia-player-ref small,.mafia-player-ref em{font-size:7px}.mafia-phase-banner{margin:-28px 4px 0!important}.mafia-phase-banner h2{font-size:17px}.mafia-big-timer{font-size:24px}.mafia-below-grid{margin-top:7px}.mafia-control-bar button{font-size:9px}.mafia-control-bar button span{font-size:16px}}
+/* SCM Mafia v47 — exact themed-room presentation: one shared table layout, theme-specific atmosphere */
+.mafia-table-surface{isolation:isolate;background-color:#080b10!important}
+.mafia-table-surface:before{content:'';position:absolute;inset:0;border-radius:inherit;background:linear-gradient(180deg,rgba(0,0,0,.10),rgba(0,0,0,.28) 62%,rgba(0,0,0,.52));pointer-events:none;z-index:0}
+.mafia-table-center,.mafia-player-ref{z-index:3!important}
+.mafia-player-ref .avatar-ref{position:relative;z-index:2}
+.mafia-player-ref b{position:relative;z-index:2;text-shadow:0 2px 8px #000,0 1px 2px #000}
+.mafia-player-ref small,.mafia-player-ref em{position:relative;z-index:2;text-shadow:0 2px 6px #000}
+.mafia-table-surface.theme-room_classic{--mafia-accent:#d8b15d}.mafia-table-surface.theme-room_library{--mafia-accent:#5f8f79}.mafia-table-surface.theme-room_casino{--mafia-accent:#e33d4f}.mafia-table-surface.theme-room_bar{--mafia-accent:#d15a4e}.mafia-table-surface.theme-room_yacht{--mafia-accent:#8cc7d9}.mafia-table-surface.theme-room_detective{--mafia-accent:#b88b55}.mafia-table-surface.theme-room_shadow_city{--mafia-accent:#7395d8}.mafia-table-surface.theme-room_vintage{--mafia-accent:#d2a74e}.mafia-table-surface.theme-room_asia{--mafia-accent:#d64b50}.mafia-table-surface.theme-room_future{--mafia-accent:#39c9ff}
+.mafia-table-surface .mafia-table-center{border-color:color-mix(in srgb,var(--mafia-accent,#d8b15d) 45%,transparent)!important;box-shadow:0 0 28px color-mix(in srgb,var(--mafia-accent,#d8b15d) 18%,transparent)}
+.mafia-player-ref.me .avatar-ref{border-color:var(--mafia-accent,#f0c84e)!important;box-shadow:0 0 0 2px color-mix(in srgb,var(--mafia-accent,#f0c84e) 25%,transparent),0 0 26px color-mix(in srgb,var(--mafia-accent,#f0c84e) 35%,transparent)!important}
+/* SCM Mafia Responsive v44 — phones, tablets, desktops, all orientations */
+:root{--mafia-safe-x:clamp(10px,2.2vw,28px);--mafia-player-w:132px;--mafia-avatar:60px}
+.mafia-game-head{max-width:1280px;margin-inline:auto;padding-inline:var(--mafia-safe-x);min-height:52px}
+.mafia-room-stage{width:min(1280px,100%);margin-inline:auto}
+.mafia-table-zone{width:100%;box-sizing:border-box}
+.mafia-table-surface{max-width:1100px!important;max-height:680px!important;aspect-ratio:16/9;height:auto!important;min-height:0!important}
+.mafia-phase-banner{width:min(1100px,calc(100% - 20px));box-sizing:border-box}
+.mafia-below-grid{width:min(1100px,calc(100% - 20px));box-sizing:border-box}
+.mafia-control-bar{width:min(1100px,calc(100% - 20px));box-sizing:border-box}
+.mafia-control-bar button{min-height:46px;touch-action:manipulation}
+.mafia-player-ref{width:var(--mafia-player-w)!important}
+
+/* Large desktop / landscape PC */
+@media (min-width:1200px) and (orientation:landscape){
+  .mafia-shell{padding-left:28px;padding-right:28px}
+  .mafia-room-stage{min-height:0}
+  .mafia-table-zone{min-height:clamp(560px,54vw,720px)}
+  .mafia-table-surface{width:min(1100px,86vw)!important}
+  .mafia-player-ref .avatar-ref{width:64px;height:64px}
+  .mafia-player-ref b{font-size:13px}
+  .mafia-player-ref small,.mafia-player-ref em{font-size:10px}
+  .mafia-phase-banner h2{font-size:22px}
+  .mafia-big-timer{font-size:36px}
+}
+
+/* Tablet landscape */
+@media (min-width:768px) and (max-width:1199px) and (orientation:landscape){
+  .mafia-table-zone{min-height:clamp(440px,58vw,620px)}
+  .mafia-table-surface{width:min(1000px,94vw)!important}
+  .mafia-player-ref{width:112px!important}
+  .mafia-player-ref .avatar-ref{width:52px;height:52px}
+  .mafia-player-ref b{font-size:11px}
+  .mafia-player-ref small,.mafia-player-ref em{font-size:8px}
+  .mafia-below-grid{grid-template-columns:minmax(0,1fr) minmax(260px,.75fr)}
+}
+
+/* Tablet portrait */
+@media (min-width:561px) and (max-width:1199px) and (orientation:portrait){
+  .mafia-table-zone{min-height:clamp(520px,86vh,780px);padding-inline:8px}
+  .mafia-table-surface{width:min(92vw,700px)!important;height:auto!important;aspect-ratio:3/4!important;min-height:0!important;background-image:var(--mafia-room-bg)!important;background-size:cover!important;background-position:center!important;border-radius:45%/40%!important}
+  .mafia-player-ref{width:112px!important}
+  .mafia-player-ref .avatar-ref{width:52px;height:52px}
+  .mafia-player-ref b{font-size:11px}
+  .mafia-player-ref small,.mafia-player-ref em{font-size:8px}
+  .mafia-phase-banner{margin:10px auto 0!important}
+  .mafia-below-grid{grid-template-columns:1fr}
+}
+
+/* Modern phones: portrait */
+@media (max-width:560px) and (orientation:portrait){
+  .mafia-shell{margin:-8px -8px -16px;padding:10px 8px 20px}
+  .mafia-game-head{padding-inline:4px;gap:6px}
+  .mafia-game-title{font-size:18px!important}
+  .mafia-room-info{padding:8px 10px!important;gap:7px!important;flex-wrap:wrap}
+  .mafia-room-info b{font-size:11px!important}
+  .mafia-room-info span{font-size:9px!important}
+  .mafia-table-zone{min-height:clamp(390px,72vh,620px);padding:0 3px}
+  .mafia-table-surface{width:min(96vw,520px)!important;height:auto!important;aspect-ratio:3/4!important;min-height:0!important;background-image:var(--mafia-room-bg)!important;background-size:cover!important;background-position:center!important;border-radius:45%/38%!important}
+  .mafia-player-ref{width:82px!important}
+  .mafia-player-ref .avatar-ref{width:38px;height:38px;margin-bottom:3px}
+  .mafia-player-ref b{font-size:9px;line-height:1.05}
+  .mafia-player-ref small,.mafia-player-ref em,.mafia-player-ref .seat{font-size:7px}
+  .mafia-phase-banner{width:calc(100% - 8px);margin:8px auto 0!important;padding:8px 10px!important}
+  .mafia-phase-banner h2{font-size:16px}
+  .mafia-phase-banner p{font-size:10px}
+  .mafia-big-timer{font-size:24px}
+  .mafia-below-grid{width:100%;grid-template-columns:1fr;margin-top:6px}
+  .mafia-chat-ref{height:min(32vh,220px)}
+  .mafia-control-bar{width:100%;gap:4px}
+  .mafia-control-bar button{font-size:9px;padding:6px 2px;min-height:48px}
+  .mafia-control-bar button span{font-size:16px}
+}
+
+/* Very narrow / small phones */
+@media (max-width:380px) and (orientation:portrait){
+  .mafia-table-zone{min-height:380px}
+  .mafia-player-ref{width:68px!important}
+  .mafia-player-ref .avatar-ref{width:32px;height:32px}
+  .mafia-player-ref b{font-size:8px}
+  .mafia-player-ref small,.mafia-player-ref em,.mafia-player-ref .seat{font-size:6px}
+  .mafia-control-bar button{font-size:8px}
+}
+
+/* Phone landscape */
+@media (max-width:900px) and (orientation:landscape){
+  .mafia-shell{padding:8px 10px 16px;margin:-8px -10px -18px}
+  .mafia-game-head{min-height:44px;padding-inline:4px}
+  .mafia-table-zone{min-height:calc(100vh - 190px);max-height:620px;padding:0 4px}
+  .mafia-table-surface{width:min(92vw,980px)!important;height:auto!important;aspect-ratio:16/9!important;min-height:0!important;background-image:var(--mafia-room-bg)!important;background-size:cover!important}
+  .mafia-player-ref{width:82px!important}
+  .mafia-player-ref .avatar-ref{width:36px;height:36px}
+  .mafia-player-ref b{font-size:8px}
+  .mafia-player-ref small,.mafia-player-ref em,.mafia-player-ref .seat{font-size:6px}
+  .mafia-phase-banner{width:calc(100% - 8px);margin:6px auto 0!important;padding:7px 10px!important}
+  .mafia-phase-banner h2{font-size:15px;margin:0}
+  .mafia-phase-banner p{font-size:9px;margin:2px 0}
+  .mafia-big-timer{font-size:22px}
+  .mafia-below-grid{grid-template-columns:minmax(0,1fr) minmax(220px,.7fr);width:calc(100% - 8px);margin-top:6px}
+  .mafia-chat-ref{height:150px}
+  .mafia-control-bar{width:calc(100% - 8px);margin-top:5px}
+  .mafia-control-bar button{min-height:40px;font-size:8px}
+}
+
+/* Safe-area support for edge-to-edge Android/iOS */
+@supports(padding:max(0px)){
+  .mafia-shell{padding-left:max(var(--mafia-safe-x),env(safe-area-inset-left));padding-right:max(var(--mafia-safe-x),env(safe-area-inset-right));padding-bottom:max(20px,env(safe-area-inset-bottom))}
+  .mafia-control-bar{padding-bottom:max(0px,env(safe-area-inset-bottom))}
+}
+
+/* SCM Mafia v43 — reference-style table, collapsible panels, max 10 players */
+.mafia-stage-clean{background:#05080d!important;min-height:0!important;border-color:#4e3c2f!important;overflow:visible!important}
+.mafia-stage-clean .mafia-room-info{position:relative;z-index:5;margin:0;border-bottom:1px solid rgba(110,84,53,.55)}
+.mafia-table-zone{min-height:clamp(420px,58vw,650px)!important;padding:12px 8px 0!important}
+.mafia-table-surface{background-repeat:no-repeat!important;background-size:cover!important;background-position:center!important;box-shadow:0 18px 55px rgba(0,0,0,.65),inset 0 0 0 2px rgba(218,174,89,.28)!important}
+.mafia-player-ref{width:150px!important;min-height:132px!important;padding:4px!important;z-index:4!important;border:0!important;border-radius:0!important;background:transparent!important;display:flex!important;flex-direction:column!important;align-items:center!important;justify-content:flex-end!important;text-align:center!important;pointer-events:none!important}.mafia-player-ref .seat{pointer-events:none!important}.mafia-player-ref .avatar-ref,.mafia-player-ref b,.mafia-player-ref small,.mafia-player-ref em{pointer-events:none!important}.mafia-player-ref:after{content:'';position:absolute;left:50%;bottom:0;transform:translateX(-50%);width:96px;height:28px;border-radius:50%;background:radial-gradient(ellipse,rgba(0,0,0,.72),transparent 70%);z-index:-1}
+.mafia-player-ref .avatar-ref{width:76px!important;height:76px!important;border:2px solid rgba(224,194,118,.65)!important;box-shadow:0 5px 18px rgba(0,0,0,.6)!important;background-size:cover!important;background-position:center!important;background-repeat:no-repeat!important}
+.mafia-player-ref b{font-size:13px!important;color:#f4eee6!important}.mafia-player-ref small{font-size:9px!important}.mafia-player-ref em{font-size:10px!important;color:#f1ca66!important;text-transform:uppercase;letter-spacing:.03em}
+.mafia-player-ref.me .avatar-ref{border-color:#f0c84e!important;box-shadow:0 0 0 2px rgba(240,200,78,.22),0 0 26px rgba(240,200,78,.4)!important}
+.mafia-toggle-panel{grid-column:1/-1!important;animation:mafiaPanelIn .18s ease-out}.mafia-players-panel{margin-top:0}.mafia-players-list{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:7px}.mafia-player-row{display:flex;align-items:center;gap:9px;padding:8px;border:1px solid #2b3544;border-radius:10px;background:#0b1119}.mafia-player-row.dead{opacity:.45}.mafia-player-row .avatar-ref{width:42px;height:42px;min-width:42px;background-size:cover!important}.mafia-player-row small{display:block;color:#61d98a;font-size:9px;margin-top:2px}.mafia-player-row.dead small{color:#777}.mafia-control-bar button.panel-active{border-color:#d9b35e;background:#241c10;color:#f4cf72}
+@keyframes mafiaPanelIn{from{opacity:0;transform:translateY(5px)}to{opacity:1;transform:none}}
+@media(max-width:560px){.mafia-table-zone{min-height:370px!important}.mafia-table-surface{width:96vw!important;height:350px!important}.mafia-player-ref{width:92px!important;min-height:88px!important}.mafia-player-ref .avatar-ref{width:48px!important;height:48px!important}.mafia-player-ref b{font-size:9px!important}.mafia-player-ref small,.mafia-player-ref em{font-size:7px!important}.mafia-below-grid{grid-template-columns:1fr!important}}
+/* SCM Mafia v47 final visual layer — approved reference layout */
+.mafia-stage-clean .mafia-table-surface{position:relative!important;isolation:isolate!important;background-repeat:no-repeat!important;background-position:center!important;background-size:cover!important;overflow:visible!important}
+.mafia-stage-clean .mafia-table-surface:before{content:"";position:absolute;inset:0;border-radius:inherit;background:linear-gradient(180deg,rgba(0,0,0,.08),rgba(0,0,0,.22) 58%,rgba(0,0,0,.52));pointer-events:none;z-index:0}
+.mafia-stage-clean .mafia-table-center{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);z-index:2;text-align:center;pointer-events:none}
+.mafia-stage-clean .mafia-player-ref{position:absolute!important;width:132px!important;min-height:124px!important;padding:0!important;border:0!important;border-radius:0!important;background:transparent!important;box-shadow:none!important;display:flex!important;flex-direction:column!important;align-items:center!important;justify-content:flex-end!important;text-align:center!important;z-index:4!important;pointer-events:none!important}
+.mafia-stage-clean .mafia-player-ref .avatar-ref{width:68px!important;height:68px!important;margin:0 auto 4px!important;border:2px solid rgba(224,194,118,.72)!important;background-size:cover!important;background-position:center!important;box-shadow:0 6px 18px rgba(0,0,0,.65)!important}
+.mafia-stage-clean .mafia-player-ref b{font-size:12px!important;line-height:1.05!important;color:#f4eee6!important;text-shadow:0 2px 8px #000!important;max-width:132px}
+.mafia-stage-clean .mafia-player-ref small{font-size:9px!important;line-height:1.1!important;color:#46d889!important;text-shadow:0 2px 7px #000!important}
+.mafia-stage-clean .mafia-player-ref em{font-size:9px!important;line-height:1.1!important;color:#f1ca66!important;text-shadow:0 2px 7px #000!important;font-style:normal!important;text-transform:uppercase}
+.mafia-stage-clean .mafia-player-ref .seat{position:absolute!important;left:50%!important;top:auto!important;bottom:calc(100% - 3px)!important;transform:translateX(-50%)!important;color:#f0cc78!important;font-size:9px!important;text-shadow:0 2px 6px #000!important}
+.mafia-stage-clean .mafia-player-ref.me .avatar-ref{border-color:#f0c84e!important;box-shadow:0 0 0 2px rgba(240,200,78,.24),0 0 25px rgba(240,200,78,.38)!important}
+.mafia-stage-clean .mafia-player-ref.dead{opacity:.42!important;filter:grayscale(.7)!important}
+@media(max-width:900px) and (orientation:landscape){.mafia-stage-clean .mafia-player-ref{width:94px!important;min-height:92px!important}.mafia-stage-clean .mafia-player-ref .avatar-ref{width:44px!important;height:44px!important}.mafia-stage-clean .mafia-player-ref b{font-size:8px!important}.mafia-stage-clean .mafia-player-ref small,.mafia-stage-clean .mafia-player-ref em,.mafia-stage-clean .mafia-player-ref .seat{font-size:6px!important}}
+@media(max-width:560px) and (orientation:portrait){.mafia-stage-clean .mafia-player-ref{width:86px!important;min-height:90px!important}.mafia-stage-clean .mafia-player-ref .avatar-ref{width:44px!important;height:44px!important}.mafia-stage-clean .mafia-player-ref b{font-size:8px!important}.mafia-stage-clean .mafia-player-ref small,.mafia-stage-clean .mafia-player-ref em,.mafia-stage-clean .mafia-player-ref .seat{font-size:6px!important}}
 </style>
 
 <style id="mafia-shop-admin-css">
@@ -220,6 +365,23 @@
 .mafia-shop-card{overflow:hidden}.mafia-shop-card .shop-art{width:100%;height:130px;object-fit:cover;display:block;border-radius:10px;background:#0b1018;border:1px solid #263040}
 .mafia-shop-card .shop-icon{display:none}
 @media(max-width:760px){.admin-mafia-price-grid{grid-template-columns:1fr}}
+</style>
+<style id="mafia-main-shop-css">
+.mafia-main-nav{max-width:1180px;margin:0 auto 14px;display:grid;grid-template-columns:repeat(4,1fr);gap:6px}
+.mafia-main-nav button{min-height:46px;border:1px solid #293242;background:rgba(9,13,20,.9);color:#aeb7c6;border-radius:11px;font-weight:800;letter-spacing:.03em;cursor:pointer;transition:.15s}
+.mafia-main-nav button:hover,.mafia-main-nav button.active{color:#fff;border-color:#d5aa4d;background:linear-gradient(180deg,#292117,#141922);box-shadow:0 0 18px rgba(213,170,77,.12)}
+.mafia-shop-page{max-width:1180px;margin:0 auto;display:grid;grid-template-columns:190px 1fr;gap:14px}
+.mafia-shop-sidebar{border:1px solid #342f31;border-radius:14px;background:rgba(6,10,15,.96);padding:12px;height:max-content;position:sticky;top:8px}
+.mafia-shop-sidebar h3{font-family:Georgia,serif;font-size:20px;margin:4px 8px 12px;color:#eee3cf}
+.mafia-shop-cat{width:100%;display:flex;align-items:center;gap:9px;border:0;background:transparent;color:#909bad;padding:11px 10px;border-radius:9px;text-align:left;cursor:pointer;font-size:12px}
+.mafia-shop-cat:hover,.mafia-shop-cat.active{background:#241a11;color:#fff;box-shadow:inset 3px 0 #d6ad52}
+.mafia-shop-content{min-width:0}.mafia-shop-content-head{display:flex;align-items:end;gap:10px;margin-bottom:12px}.mafia-shop-content-head h1{font-family:Georgia,serif;font-size:32px;margin:0;color:#f1e9dc}.mafia-shop-content-head p{margin:4px 0 0;color:#8d98a9;font-size:12px}.mafia-shop-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
+.mafia-shop-grid .mafia-shop-card{padding:0;overflow:hidden;border:1px solid #302f38;border-radius:13px;background:linear-gradient(180deg,#101722,#0a0f16);display:flex;flex-direction:column}
+.mafia-shop-grid .shop-art{width:100%;height:170px;object-fit:cover;display:block;border:0;border-bottom:1px solid #2a2f39;border-radius:0;background:#0a0e15}
+.mafia-shop-grid .shop-info{padding:11px;display:flex;flex-direction:column;flex:1}.mafia-shop-grid .shop-info b{font-family:Georgia,serif;font-size:15px}.mafia-shop-grid .shop-info small{color:#8792a4;line-height:1.4;margin-top:4px;min-height:34px}.mafia-shop-grid .shop-price{margin-top:auto;padding-top:10px}.mafia-shop-grid .mafia-btn{cursor:pointer}.mafia-shop-grid .mafia-btn:disabled{cursor:default;opacity:.65}
+.mafia-shop-empty{padding:40px 20px;border:1px dashed #303846;border-radius:13px;text-align:center;color:#7e899b;background:#0b1018}.mafia-shop-owned{border-color:#4e704f!important}
+@media(max-width:900px){.mafia-shop-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.mafia-shop-page{grid-template-columns:155px 1fr}}
+@media(max-width:620px){.mafia-main-nav{grid-template-columns:repeat(2,1fr)}.mafia-shop-page{grid-template-columns:1fr}.mafia-shop-sidebar{position:static;display:grid;grid-template-columns:repeat(2,1fr);gap:3px}.mafia-shop-sidebar h3{grid-column:1/-1}.mafia-shop-grid{grid-template-columns:1fr}.mafia-shop-grid .shop-art{height:190px}}
 </style>
 <style id="mafia-reference-css">
 .mafia-reference-shell{min-height:calc(100vh - var(--top-h));margin:-22px -20px -32px;padding:20px 18px 45px;position:relative;overflow:hidden;background:#07090e;color:#f5f1e9}
@@ -258,7 +420,7 @@
     <img src="assets/mafia/our-games.png" alt="Наши игры">
   </button>
   <div id="gamesDrawer" class="games-drawer"><div class="games-drawer-inner"><div class="games-list">
-    <button class="game-tile mafia" onclick="openMafia()"><span class="game-tile-icon">🕵️</span><span><b>MAFIA</b><small>6–15 игроков · онлайн</small></span><span class="game-tile-arrow">›</span></button>
+    <button class="game-tile mafia" onclick="openMafia()"><span class="game-tile-icon">🕵️</span><span><b>MAFIA</b><small>6–10 игроков · онлайн</small></span><span class="game-tile-arrow">›</span></button>
     <button class="game-tile soon" disabled><span class="game-tile-icon">🎯</span><span><b>СКОРО</b><small>Новая игра</small></span></button>
     <button class="game-tile soon" disabled><span class="game-tile-icon">🎲</span><span><b>СКОРО</b><small>Новая игра</small></span></button>
   </div></div></div>
@@ -305,6 +467,12 @@
         <button class="mafia-btn" onclick="closeMafia()">← КЛИКЕР</button>
         <div class="mafia-brand">♛ SCM <span>MAFIA</span></div><button class="mafia-btn mafia-ach-btn" onclick="openMafiaAchievements()">🏆 ДОСТИЖЕНИЯ</button>
         <div class="mafia-balance">🪙 <span id="mafiaE">0</span> E</div>
+      </div>
+      <div class="mafia-main-nav" id="mafiaMainNav">
+        <button onclick="showMafiaHome()" data-mafia-nav="home">⌂ ГЛАВНАЯ</button>
+        <button onclick="showMafiaPlay()" data-mafia-nav="play">🎮 ИГРАТЬ</button>
+        <button onclick="showMafiaShop()" data-mafia-nav="shop">🛒 МАГАЗИН</button>
+        <button onclick="openMafiaAchievements()" data-mafia-nav="ach">🏆 ДОСТИЖЕНИЯ</button>
       </div>
       <div id="mafiaRoot"></div>
     </div></div>
@@ -504,7 +672,7 @@ function showView(id){document.querySelectorAll('.view').forEach(v=>v.classList.
 function syncShell(){const admin=mode==='admin';document.querySelector('.top')?.classList.toggle('admin-top',admin);$('adminMobileNav')?.classList.remove('open');$('adminFab')?.classList.toggle('active',admin);$('adminFab')?.setAttribute('aria-hidden',admin?'false':'true');$('bottomNav')?.classList.toggle('admin-hidden',admin);$('modeBtn')?.setAttribute('aria-label',admin?'Вернуться в пользовательский режим':'Открыть админ-панель');$('chatTopBtn')?.classList.toggle('active',!admin&&currentUserView==='chat')}
 function toggleAdminMenu(){if(mode!=='admin')return;const el=$('adminMobileNav');const open=!el.classList.contains('open');el.classList.toggle('open',open);$('adminFab')?.setAttribute('aria-expanded',open?'true':'false');$('adminInlineBurger')?.setAttribute('aria-expanded',open?'true':'false')}
 /* SCM PARTY · Games / Mafia client — reference UI */
-let gamesDrawerOpen=false, mafiaTimerHandle=null, mafiaHeartbeatHandle=null, mafiaState=null, mafiaLastRenderSig='', mafiaShopCache=[], mafiaViewMode='lobby';
+let gamesDrawerOpen=false, mafiaTimerHandle=null, mafiaHeartbeatHandle=null, mafiaState=null, mafiaLastRenderSig='', mafiaShopCache=[], mafiaViewMode='lobby', mafiaPanelOpen='';
 function toggleGamesDrawer(){gamesDrawerOpen=!gamesDrawerOpen;const d=$('gamesDrawer'),b=$('gamesSwitchBtn');d?.classList.toggle('open',gamesDrawerOpen);b?.classList.toggle('open',gamesDrawerOpen);b?.setAttribute('aria-expanded',String(gamesDrawerOpen))}
 function openMafia(){mafiaLastRenderSig='';mafiaViewMode='lobby';gamesDrawerOpen=false;$('gamesDrawer')?.classList.remove('open');$('gamesSwitchBtn')?.classList.remove('open');mode='user';currentUserView='mafia';showView('mafia');syncShell();window.scrollTo(0,0);enterMafiaFullscreen('auto');loadMafia();}
 let mafiaOrientation='auto', mafiaFullscreen=false;
@@ -518,13 +686,15 @@ function mafiaEsc(x){return esc(String(x??''))}
 const MAFIA_ROOM_THEMES={
  default:{name:'Стандарт',img:'assets/mafia/table_default_landscape.jpg'},
  room_classic:{name:'Классика',img:'assets/mafia/shop/rooms_classic.jpg'},
- room_noir:{name:'Noir',img:'assets/mafia/shop/rooms_noir.jpg'},
- room_stone_hall:{name:'Каминный зал',img:'assets/mafia/shop/rooms_stone_hall.jpg'},
- room_penthouse:{name:'Пентхаус',img:'assets/mafia/shop/rooms_penthouse.jpg'},
- room_moon_terrace:{name:'Лунная терраса',img:'assets/mafia/shop/rooms_moon_terrace.jpg'},
- room_golden_club:{name:'Золотой клуб',img:'assets/mafia/shop/rooms_golden_club.jpg'},
- room_underground:{name:'Подполье',img:'assets/mafia/shop/rooms_underground.jpg'},
- room_villa:{name:'Вилла',img:'assets/mafia/shop/rooms_villa.jpg'}
+ room_library:{name:'Библиотека',img:'assets/mafia/shop/rooms_library.jpg'},
+ room_casino:{name:'Казино',img:'assets/mafia/shop/rooms_casino.jpg'},
+ room_bar:{name:'Бар',img:'assets/mafia/shop/rooms_bar.jpg'},
+ room_yacht:{name:'Яхта',img:'assets/mafia/shop/rooms_yacht.jpg'},
+ room_detective:{name:'Детектив',img:'assets/mafia/shop/rooms_detective.jpg'},
+ room_shadow_city:{name:'Теневой город',img:'assets/mafia/shop/rooms_shadow_city.jpg'},
+ room_vintage:{name:'Винтаж',img:'assets/mafia/shop/rooms_vintage.jpg'},
+ room_asia:{name:'Азия',img:'assets/mafia/shop/rooms_asia.jpg'},
+ room_future:{name:'Будущее',img:'assets/mafia/shop/rooms_future.jpg'}
 };
 function mafiaRoomTheme(room){return MAFIA_ROOM_THEMES[room?.theme_key]||MAFIA_ROOM_THEMES.default}
 const MAFIA_ROLE_UI={
@@ -538,16 +708,33 @@ const MAFIA_ROLE_UI={
 async function loadMafia(){try{mafiaViewMode='lobby';const d=await api('/api/mafia/lobby');mafiaState=d;renderMafiaLobby(d);await setMafiaOrientation(d.orientation||'auto');if(mafiaTimerHandle)clearInterval(mafiaTimerHandle);mafiaTimerHandle=null}catch(e){toast(e.message)}}
 async function loadMafiaStateOnce(){try{const d=await api('/api/mafia/state');if(d&&d.room){mafiaState=d;mafiaLastRenderSig='';if(mafiaViewMode==='game')renderMafiaState(d);return d}return d}catch(e){return null}}
 function mafiaStartPolling(){if(mafiaTimerHandle)clearInterval(mafiaTimerHandle);if(mafiaHeartbeatHandle)clearInterval(mafiaHeartbeatHandle);mafiaHeartbeatHandle=setInterval(()=>{if(currentUserView==='mafia'&&mafiaViewMode==='game')api('/api/mafia/heartbeat',{method:'POST',body:'{}'}).catch(()=>{})},15000);mafiaTimerHandle=setInterval(async()=>{if(currentUserView!=='mafia'||mafiaViewMode!=='game')return;try{const d=await api('/api/mafia/state');mafiaState=d;if(d&&d.room){const r=d.room||{},m=d.me||{};const sig=JSON.stringify({id:r.id,status:r.status,phase:r.phase,players:r.players,chat:r.chat,winner:r.winner,winner_title:r.winner_title,winner_text:r.winner_text,vote_result:r.vote_result,phase_hint:r.phase_hint,me:{user_id:m.user_id,alive:m.alive,host:m.host,role:m.role,can_act:m.can_act,voted:m.voted}});if(sig!==mafiaLastRenderSig){mafiaLastRenderSig=sig;renderMafiaState(d)}const t=$('mafiaTimer');if(t){const sec=Math.max(0,Number(r.phase_remaining||0));t.textContent=sec>0?String(Math.floor(sec/60)).padStart(2,'0')+':'+String(sec%60).padStart(2,'0'):'00:00';}}else{mafiaLastRenderSig='';renderMafiaLobby(d||{});mafiaViewMode='lobby';}}catch(e){}},1000)}
-function renderMafiaLobby(d){document.body.classList.remove('mafia-playing');mafiaLastRenderSig='';$('mafiaE').textContent=fmt(d.e_balance||0);$('mafiaRoot').innerHTML=`
+function setMafiaNav(key){document.querySelectorAll('[data-mafia-nav]').forEach(b=>b.classList.toggle('active',b.dataset.mafiaNav===key));}
+function showMafiaHome(){setMafiaNav('home');mafiaViewMode='lobby';renderMafiaLobby(mafiaState||{});}
+function showMafiaPlay(){setMafiaNav('play');mafiaViewMode='lobby';renderMafiaLobby(mafiaState||{});setTimeout(()=>document.querySelector('.mafia-lobby-grid')?.scrollIntoView({behavior:'smooth',block:'start'}),50);}
+function showMafiaShop(category='rooms'){setMafiaNav('shop');mafiaShopCategory=category;renderMafiaShopPage(category);}
+function renderMafiaLobby(d){document.body.classList.remove('mafia-playing');mafiaLastRenderSig='';setMafiaNav('home');$('mafiaE').textContent=fmt(d.e_balance||0);$('mafiaRoot').innerHTML=`
 <div class="mafia-ref-hero">
-  <div class="mafia-ref-hero-copy"><div class="mafia-kicker">SCM PARTY · SOCIAL DEDUCTION</div><div class="mafia-ref-logo">MAFIA</div><div class="mafia-trust">TRUST <span>NO ONE</span></div><p>Ночной город, тайные роли и один вопрос: кому ты поверишь, когда каждый может лгать?</p><div class="mafia-rule"><span>👥 6–15 игроков</span><span>🌙 Ночь / ☀️ День</span><span>🗳 Голосование</span><span>🏆 Командная победа</span></div></div>
+  <div class="mafia-ref-hero-copy"><div class="mafia-kicker">SCM PARTY · SOCIAL DEDUCTION</div><div class="mafia-ref-logo">MAFIA</div><div class="mafia-trust">TRUST <span>NO ONE</span></div><p>Ночной город, тайные роли и один вопрос: кому ты поверишь, когда каждый может лгать?</p><div class="mafia-rule"><span>👥 6–10 игроков</span><span>🌙 Ночь / ☀️ День</span><span>🗳 Голосование</span><span>🏆 Командная победа</span></div></div>
   <div class="mafia-ref-hero-art"></div>
 </div>
 <div class="mafia-role-gallery">${Object.entries(MAFIA_ROLE_UI).map(([k,x])=>`<div class="mafia-ref-role ${x.cls}"><img src="${x.img}" alt="${x.label}"><div class="mafia-role-overlay"><b>${x.label}</b><small>${x.desc}</small></div></div>`).join('')}</div>
 <div class="mafia-lobby-grid">
- <div class="mafia-ref-panel"><div class="mafia-section-title">ЛОББИ</div><div class="mafia-lobby-actions"><button class="mafia-btn" onclick="openMafiaAchievements()">🏆 МОИ ДОСТИЖЕНИЯ</button><span class="mafia-hint">Титулы выдаются автоматически за завершённые партии — купить их нельзя.</span></div><div class="mafia-create-ref"><input class="mafia-input" id="mafiaRoomName" maxlength="40" placeholder="Название комнаты, например «Красная Луна»"><select class="mafia-select" id="mafiaMaxPlayers"><option value="6">6</option><option value="8">8</option><option value="10" selected>10</option><option value="12">12</option><option value="15">15</option></select><select class="mafia-select" id="mafiaRoomTheme"><option value="">Стандартная тема</option></select><button type="button" class="mafia-btn mafia-red-btn" id="mafiaCreateBtn" onclick="createMafiaRoom()">СОЗДАТЬ КОМНАТУ</button></div><div class="mafia-hint">Играют только пользователи SCM Clicker. Минимум 6 игроков.</div><div id="mafiaRooms" class="mafia-rooms">Загрузка комнат…</div></div>
- <div class="mafia-ref-panel"><div class="mafia-section-title">🛒 МАГАЗИН</div><div class="mafia-hint">E-баллы — обычные предметы. Premium — отдельный уровень.</div><div class="mafia-shop mafia-shop-ref" id="mafiaShopMini"></div></div>
+ <div class="mafia-ref-panel"><div class="mafia-section-title">ЛОББИ</div><div class="mafia-lobby-actions"><button class="mafia-btn" onclick="openMafiaAchievements()">🏆 МОИ ДОСТИЖЕНИЯ</button><span class="mafia-hint">Титулы выдаются автоматически за завершённые партии — купить их нельзя.</span></div><div class="mafia-create-ref"><input class="mafia-input" id="mafiaRoomName" maxlength="40" placeholder="Название комнаты, например «Красная Луна»"><select class="mafia-select" id="mafiaMaxPlayers"><option value="6">6</option><option value="8">8</option><option value="10" selected>10</option></select><select class="mafia-select" id="mafiaRoomTheme"><option value="">Стандартная тема</option></select><button type="button" class="mafia-btn mafia-red-btn" id="mafiaCreateBtn" onclick="createMafiaRoom()">СОЗДАТЬ КОМНАТУ</button></div><div class="mafia-hint">Играют только пользователи SCM Clicker. Минимум 6 игроков.</div><div id="mafiaRooms" class="mafia-rooms">Загрузка комнат…</div></div>
+ <div class="mafia-ref-panel"><div class="mafia-section-title">🛒 ТЕМЫ КОМНАТ</div><div class="mafia-hint">Купи оформление и выбери его при создании своей комнаты.</div><button class="mafia-btn mafia-red-btn" style="margin-top:10px;width:100%" onclick="showMafiaShop('rooms')">ОТКРЫТЬ МАГАЗИН</button></div>
 </div>`;loadMafiaRooms();loadMafiaShop();loadMafiaCurrentRoomCard()}
+
+function renderMafiaShopPage(category='rooms'){
+  mafiaShopCategory=category;
+  const labels={rooms:'Темы комнат',frames:'Рамки',voice:'Эффекты'};
+  const icons={rooms:'🎨',frames:'▣',voice:'✨'};
+  $('mafiaRoot').innerHTML=`<div class="mafia-shop-page"><aside class="mafia-shop-sidebar"><h3>МАГАЗИН</h3><button class="mafia-shop-cat" data-shop-cat="rooms" onclick="renderMafiaShopPage('rooms')">🎨 Темы комнат</button><button class="mafia-shop-cat" data-shop-cat="frames" onclick="renderMafiaShopPage('frames')">▣ Рамки</button><button class="mafia-shop-cat" data-shop-cat="voice" onclick="renderMafiaShopPage('voice')">✨ Эффекты</button></aside><div class="mafia-shop-content"><div class="mafia-shop-content-head"><div><h1 id="mafiaShopTitle">${labels[category]||labels.rooms}</h1><p>Выбери оформление для своей игры</p></div><span class="spacer"></span><span class="tag">🪙 <span id="mafiaShopBalance">${fmt(mafiaState?.e_balance||0)}</span> E</span></div><div id="mafiaFullShopGrid" class="mafia-shop-grid"></div></div></div>`;
+  document.querySelectorAll('[data-shop-cat]').forEach(b=>b.classList.toggle('active',b.dataset.shopCat===category));
+  loadMafiaShopFull(category);
+}
+let mafiaShopCategory='rooms';
+async function loadMafiaShopFull(category='rooms'){
+  try{const d=await api('/api/mafia/shop');mafiaShopCache=d.items||[];if($('mafiaShopBalance'))$('mafiaShopBalance').textContent=fmt(d.e_balance||0);const items=mafiaShopCache.filter(x=>x.category===category);const grid=$('mafiaFullShopGrid');if(!grid)return;if(!items.length){grid.innerHTML=`<div class="mafia-shop-empty" style="grid-column:1/-1">${category==='rooms'?'Здесь будут темы комнат.':'Раздел пока пуст — добавим предметы позже.'}</div>`;return;}grid.innerHTML=items.map(x=>`<div class="mafia-shop-card ${x.owned?'mafia-shop-owned':''}"><img class="shop-art" src="${mafiaEsc(x.image||'')}" alt=""><div class="shop-info"><b>${mafiaEsc(x.name)}</b><small>${mafiaEsc(x.description||'')}</small><div class="shop-price"><span>🪙 ${fmt(x.price)} E</span><button class="mafia-btn ${x.owned?'':'mafia-red-btn'}" onclick="buyMafiaItem('${mafiaEsc(x.key)}')" ${x.owned?'disabled':''}>${x.owned?'КУПЛЕНО':'КУПИТЬ'}</button></div></div></div>`).join('');}catch(e){toast(e.message||'Не удалось загрузить магазин')}
+}
 async function loadMafiaRooms(){try{const d=await api('/api/mafia/rooms');const el=$('mafiaRooms');el.innerHTML=(d.rooms||[]).map(r=>`<div class="mafia-room-ref"><div class="room-icon">♟</div><div class="grow"><b>${mafiaEsc(r.name)}</b><small>Комната #${mafiaEsc(r.code)} · ${r.status==='lobby'?'ожидание игроков':'идёт игра'} · ${mafiaEsc(r.theme_name||'Стандарт')}</small></div><strong>${r.players}/${r.max_players}</strong><button class="mafia-btn" ${r.status!=='lobby'||r.players>=r.max_players?'disabled':''} onclick="joinMafiaRoom('${mafiaEsc(r.code)}')">ВОЙТИ</button></div>`).join('')||'<div class="mafia-empty">Сейчас свободных комнат нет. Создай первую.</div>'; }catch(e){toast(e.message)}}
 async function loadMafiaCurrentRoomCard(){try{const d=await api('/api/mafia/state');const r=d?.room;const el=$('mafiaRooms');if(!r||!el)return;const card=document.createElement('div');card.className='mafia-continue-card';card.innerHTML=`<div><b>🎮 У вас уже есть активная партия</b><small>Комната #${mafiaEsc(r.code)} · ${mafiaPhaseLabel(r.phase)}</small></div><button class="mafia-btn mafia-red-btn" onclick="continueMafiaGame()">ПРОДОЛЖИТЬ ИГРУ</button>`;el.prepend(card)}catch(e){}}
 function continueMafiaGame(){mafiaViewMode='game';mafiaLastRenderSig='';loadMafiaStateOnce();mafiaStartPolling()}
@@ -571,14 +758,15 @@ async function playMafiaRemoteAudio(uid,stream){mafiaVoiceEnsureAudio();let audi
 async function handleMafiaVoiceSignal(msg){const uid=String(msg.from||'');if(!uid)return;let rec=mafiaVoicePeers.get(uid);if(!rec)rec=await mafiaVoiceCreatePeer(uid,msg.name||('Игрок '+uid),false);if(msg.kind==='offer'){await rec.pc.setRemoteDescription(msg.data);const answer=await rec.pc.createAnswer();await rec.pc.setLocalDescription(answer);mafiaVoiceSend({type:'signal',to:uid,kind:'answer',data:rec.pc.localDescription})}else if(msg.kind==='answer'){await rec.pc.setRemoteDescription(msg.data)}else if(msg.kind==='candidate'&&msg.data){try{await rec.pc.addIceCandidate(msg.data)}catch(e){}}}
 function closeMafiaVoice(){if(mafiaVoiceSpeaking)mafiaVoiceSetSpeaking(false);if(mafiaVoiceSocket){try{mafiaVoiceSocket.close()}catch(e){}mafiaVoiceSocket=null}mafiaVoicePeers.forEach(p=>{try{p.pc.close()}catch(e){}});mafiaVoicePeers.clear();mafiaVoiceRoomId=null;document.querySelectorAll('audio[id^="mafiaRemoteAudio_"]').forEach(a=>a.remove());mafiaVoiceNameMap.clear();if(mafiaVoiceStream)mafiaVoiceStream.getAudioTracks().forEach(t=>t.enabled=false);updateMafiaSpeakingUI()}
 function connectMafiaVoice(roomId){if(!window.RTCPeerConnection||!window.WebSocket)return;const rid=String(roomId);if(mafiaVoiceSocket&&mafiaVoiceRoomId===rid)return;closeMafiaVoice();mafiaVoiceRoomId=rid;const ws=new WebSocket(mafiaVoiceWsUrl(roomId));mafiaVoiceSocket=ws;ws.onopen=()=>{mafiaVoiceSend({type:'ready'})};ws.onmessage=async e=>{try{const m=JSON.parse(e.data);if(m.type==='peers'){for(const p of (m.peers||[]))await mafiaVoiceCreatePeer(p.user_id,p.name,Number(mafiaState?.me?.user_id||0)<Number(p.user_id))}else if(m.type==='peer_joined'){await mafiaVoiceCreatePeer(m.user_id,m.name,Number(mafiaState?.me?.user_id||0)<Number(m.user_id))}else if(m.type==='peer_left'){const id=String(m.user_id),p=mafiaVoicePeers.get(id);if(p){try{p.pc.close()}catch(e){}mafiaVoicePeers.delete(id)}mafiaVoiceNameMap.delete(id);updateMafiaSpeakingUI()}else if(m.type==='speaking'){const p=mafiaVoicePeers.get(String(m.user_id));if(p){p.speaking=!!m.speaking;updateMafiaSpeakingUI()}}else if(m.type==='signal'){await handleMafiaVoiceSignal(m)}}catch(e){}};ws.onclose=()=>{if(mafiaVoiceSocket===ws)mafiaVoiceSocket=null};ws.onerror=()=>{if($('mafiaAudioStatus'))$('mafiaAudioStatus').textContent='Голосовой канал недоступен'}}
-async function startMafiaVoice(){if(mafiaVoiceSpeaking)return;try{mafiaVoiceEnsureAudio();if(!mafiaVoiceStream){mafiaVoiceStream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true,autoGainControl:true}})}const track=mafiaVoiceStream.getAudioTracks()[0];if(!track)throw new Error('Аудиотрек недоступен');track.enabled=true;$('mafiaControlMic')?.classList.add('mic-ready');for(const p of mafiaVoicePeers.values()){try{await p.sender?.replaceTrack(track)}catch(e){}}mafiaVoiceSetSpeaking(true);$('mafiaControlMic')?.classList.add('mic-active');if($('mafiaVoiceHint'))$('mafiaVoiceHint').textContent='● Вы говорите — отпустите кнопку, чтобы выключить микрофон'}catch(e){toast('Не удалось включить микрофон: '+(e.message||e))}}
+async function startMafiaVoice(){if(mafiaVoiceSpeaking)return;try{mafiaVoiceEnsureAudio();if(!mafiaVoiceStream){if(!navigator.mediaDevices?.getUserMedia)throw new Error('Браузер не поддерживает микрофон');mafiaVoiceStream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true,autoGainControl:true}})}const track=mafiaVoiceStream.getAudioTracks()[0];if(!track)throw new Error('Аудиотрек недоступен');track.enabled=true;$('mafiaControlMic')?.classList.add('mic-ready');for(const p of mafiaVoicePeers.values()){try{await p.sender?.replaceTrack(track)}catch(e){}}mafiaVoiceSetSpeaking(true);$('mafiaControlMic')?.classList.add('mic-active');if($('mafiaVoiceHint'))$('mafiaVoiceHint').textContent='● Вы говорите — отпустите кнопку, чтобы выключить микрофон'}catch(e){toast('Не удалось включить микрофон: '+(e.message||e))}}
 async function stopMafiaVoice(){if(!mafiaVoiceSpeaking)return;mafiaVoiceSetSpeaking(false);const track=mafiaVoiceStream?.getAudioTracks?.()[0];if(track)track.enabled=false;$('mafiaControlMic')?.classList.remove('mic-active');$('mafiaControlMic')?.classList.add('mic-ready');if($('mafiaVoiceHint'))$('mafiaVoiceHint').textContent='Зажмите 🎤 и говорите — голос слышат игроки комнаты'}
 function cancelMafiaVoice(){stopMafiaVoice()}
 function mafiaScrollTo(selector){document.querySelector(selector)?.scrollIntoView({behavior:'smooth',block:'center'})}
-function openMafiaRules(){openModal('📜 Правила SCM Mafia',`<div class="mafia-hint"><b>День:</b> обсуждение → голосование. <b>Ночь:</b> специальные роли выполняют свои действия. Голос нельзя изменить после отправки. Побеждает команда, которая первой выполняет условие победы.</div>`)}
+function toggleMafiaPanel(panel){mafiaPanelOpen=mafiaPanelOpen===panel?'':panel;renderMafiaState(mafiaState);setTimeout(()=>{const el=$(panel==='chat'?'mafiaChatPanel':'mafiaPlayersPanel');el?.scrollIntoView({behavior:'smooth',block:'center'})},40)}
+function openMafiaRules(){openModal('📜 Правила SCM Mafia',`<div class="mafia-rules-modal"><p><b>🌙 Ночь:</b> Мафия выбирает жертву, Комиссар проверяет игрока, Доктор спасает, Маньяк действует сам.</p><p><b>☀️ День:</b> сначала обсуждение, затем голосование. Каждый живой игрок имеет один голос.</p><p><b>🤖 Боты:</b> боты участвуют как полноценные персонажи, но партия не должна завершаться при равенстве сил.</p><p><b>🏆 Победа:</b> мирные побеждают, когда мафия устранена; мафия — только при строгом большинстве над всеми остальными сторонами; маньяк — когда остаётся один.</p></div>`)}
 function mafiaRoleLabel(r){return MAFIA_ROLE_UI[r]?.label||'Роль скрыта'}
 function mafiaRoleCard(role,large=false){const x=MAFIA_ROLE_UI[role];if(!x)return '';return `<div class="mafia-role-reveal ${x.cls} ${large?'large':''}"><img src="${x.img}" alt="${x.label}"><div class="mafia-role-reveal-text"><span>ВАША РОЛЬ</span><b>${x.label}</b><small>${x.desc}</small></div></div>`}
-function mafiaSeatStyle(i,total){const a=(-90+(360/Math.max(1,total))*i)*Math.PI/180;const x=50+44*Math.cos(a),y=50+40*Math.sin(a);return `left:${x}%;top:${y}%;transform:translate(-50%,-50%)`}
+function mafiaSeatStyle(i,total){const a=(-90+(360/Math.max(1,total))*i)*Math.PI/180;const portrait=window.matchMedia?.('(orientation: portrait)').matches||mafiaOrientation==='portrait';const narrow=window.innerWidth<600;const xr=portrait?(narrow?36:39):44;const yr=portrait?(narrow?42:43):40;const x=50+xr*Math.cos(a),y=50+yr*Math.sin(a);return `left:${x}%;top:${y}%;transform:translate(-50%,-50%)`}
 function mafiaPlayerAvatar(p){const initial=mafiaEsc((p.name||'?').slice(0,1).toUpperCase());if(p.bot)return `<div class="avatar-ref bot-avatar">${initial}</div>`;return `<div class="avatar-ref" style="background-image:url('${API_BASE}/api/avatar/${encodeURIComponent(p.user_id)}')">${initial}</div>`}
 function mafiaPhaseLabel(phase){return ({lobby:'ЛОББИ',role_reveal:'ВАША РОЛЬ',night:'НОЧЬ',day_discussion:'ДНЕВНОЕ ОБСУЖДЕНИЕ',day_vote:'ГОЛОСОВАНИЕ',vote_result:'ИТОГ ГОЛОСОВАНИЯ',finished:'ИТОГ ИГРЫ'})[phase]||'ИГРА'}
 function renderMafiaState(d){
@@ -611,8 +799,10 @@ else if(phase==='day_vote')actionPanel=`<div class="mafia-section-title">🗳 Г
 else if(phase==='vote_result')actionPanel=`<div class="mafia-section-title">📢 РЕЗУЛЬТАТ ГОЛОСОВАНИЯ</div>${voteResult}<p class="mafia-hint">Следующая ночь начнётся автоматически. Сейчас можно спокойно посмотреть результат.</p>`;
 const phaseText=phase==='lobby'?'Игроки собираются. Создатель запускает партию.':phase==='role_reveal'?'Ваша роль показана. Запомните её — затем начнётся ночь.':phase==='night'?(me.can_act?'Ваше действие доступно ниже.':'Вы спите. Смотрите чат и ждите утра.'):phase==='day_discussion'?'Сначала обсуждение — потом голосование.':phase==='day_vote'?'Сейчас выбирается игрок на исключение.':'Результат показан. Следующая фаза начнётся автоматически.';
 $('mafiaRoot').innerHTML=`<div class="mafia-game-head"><button class="mafia-btn" onclick="mafiaBackToLobby()">← ${phase==='lobby'?'ЛОББИ':'ВЫЙТИ'}</button><div class="mafia-game-title">MAFIA <span>TRUST NO ONE</span></div><div class="mafia-game-head-actions mafia-game-tools"><button class="mafia-btn mafia-orientation-btn" onclick="cycleMafiaOrientation()" title="Ориентация">${mafiaOrientation==='landscape'?'↔':mafiaOrientation==='portrait'?'↕':'⤢'}</button><button class="mafia-btn mafia-ach-btn" onclick="openMafiaAchievements()">🏆</button></div></div>
-<div class="mafia-room-stage"><div class="mafia-room-art" style="background-image:url('${mafiaRoomTheme(room).img||'assets/mafia/table_default_landscape.jpg'}')"></div><div class="mafia-room-overlay"></div><div class="mafia-room-info"><b>Комната #${mafiaEsc(room.code)}</b><span>${players.length}/${room.max_players} игроков</span><span>${phase==='role_reveal'?'🎭 Роли':phase==='night'?'🌙 Ночь':phase==='day_discussion'?'☀️ Обсуждение':phase==='day_vote'?'🗳 Голосование':phase==='vote_result'?'📢 Результат':'⏳ Лобби'}</span><span>🎭 ${mafiaEsc(room.theme_name||'Стандарт')}</span></div><div class="mafia-table-zone"><div class="mafia-table-surface"><div class="mafia-table-center"><b>SCM MAFIA</b><small>${phaseText}</small></div>${playerCards}</div></div><div class="mafia-phase-banner"><div><small>${mafiaEsc(room.name)}</small><h2>${mafiaPhaseLabel(phase)}</h2><p>${phaseText}</p>${room.phase_hint?`<div class="mafia-phase-hint">${mafiaEsc(room.phase_hint)}</div>`:''}</div><div id="mafiaTimer" class="mafia-big-timer">${seconds>0?'00:'+String(seconds).padStart(2,'0'):'—'}</div></div></div>
-<div class="mafia-below-grid"><div class="mafia-ref-panel">${actionPanel}</div><div class="mafia-ref-panel"><div class="mafia-section-title">💬 ЧАТ КОМНАТЫ</div><div id="mafiaSpeakingList" class="mafia-speaking-list"><span class="mafia-audio-status">Микрофон свободен</span></div><div class="mafia-chat-ref">${(room.chat||[]).map(m=>`<div class="${m.bot?'bot-message':''} ${m.system?'system-message':''}"><b>${mafiaEsc(m.name)}${m.bot?' 🤖':''}</b><span>${mafiaEsc(m.text||'')}</span></div>`).join('')||'<span class="mafia-hint">Тишина перед первой ночью…</span>'}</div><div class="mafia-compose"><input class="mafia-input" id="mafiaChatInput" maxlength="300" placeholder="Написать сообщение…" onkeydown="if(event.key==='Enter')mafiaSendChat()"><button class="mafia-btn mafia-red-btn" onclick="mafiaSendChat()">➤</button></div><div id="mafiaVoiceHint" class="mafia-voice-hint">Зажмите 🎤 и говорите — голос слышат игроки комнаты</div></div></div><div class="mafia-control-bar"><button onclick="mafiaScrollTo('.mafia-chat-ref')"><span>💬</span>Чат</button><button id="mafiaControlMic" onpointerdown="this.setPointerCapture?.(event.pointerId);startMafiaVoice()" onpointerup="stopMafiaVoice()" onpointercancel="cancelMafiaVoice()"><span>🎤</span>Микрофон</button><button onclick="mafiaScrollTo('.mafia-table-zone')"><span>👥</span>Игроки</button><button onclick="openMafiaRules()"><span>📜</span>Правила</button><button class="exit" onclick="exitMafiaFullscreen()"><span>🚪</span>Выйти</button></div>`;
+<div class="mafia-room-stage mafia-stage-clean"><div class="mafia-room-info"><b>Комната #${mafiaEsc(room.code)}</b><span>${players.length}/${room.max_players} игроков</span><span>${phase==='role_reveal'?'🎭 Роли':phase==='night'?'🌙 Ночь':phase==='day_discussion'?'☀️ Обсуждение':phase==='day_vote'?'🗳 Голосование':phase==='vote_result'?'📢 Результат':'⏳ Лобби'}</span><span>🎭 ${mafiaEsc(room.theme_name||'Стандарт')}</span></div><div class="mafia-table-zone"><div class="mafia-table-surface theme-${mafiaEsc(room.theme_key||'default')}" style="--mafia-room-bg:url('${mafiaRoomTheme(room).img||'assets/mafia/table_default_landscape.jpg'}');background-image:url('${mafiaRoomTheme(room).img||'assets/mafia/table_default_landscape.jpg'}')"><div class="mafia-table-center"><b>SCM MAFIA</b><small>${phaseText}</small></div>${playerCards}</div></div><div class="mafia-phase-banner"><div><small>${mafiaEsc(room.name)}</small><h2>${mafiaPhaseLabel(phase)}</h2><p>${phaseText}</p>${room.phase_hint?`<div class="mafia-phase-hint">${mafiaEsc(room.phase_hint)}</div>`:''}</div><div id="mafiaTimer" class="mafia-big-timer">${seconds>0?'00:'+String(seconds).padStart(2,'0'):'—'}</div></div></div>
+<div class="mafia-below-grid mafia-action-area"><div class="mafia-ref-panel">${actionPanel}</div>${mafiaPanelOpen==='chat'?`<div class="mafia-ref-panel mafia-toggle-panel" id="mafiaChatPanel"><div class="mafia-section-title">💬 ЧАТ КОМНАТЫ</div><div id="mafiaSpeakingList" class="mafia-speaking-list"><span class="mafia-audio-status">Микрофон свободен</span></div><div class="mafia-chat-ref">${(room.chat||[]).map(m=>`<div class="${m.bot?'bot-message':''} ${m.system?'system-message':''}"><b>${mafiaEsc(m.name)}${m.bot?' 🤖':''}</b><span>${mafiaEsc(m.text||'')}</span></div>`).join('')||'<span class="mafia-hint">Тишина перед первой ночью…</span>'}</div><div class="mafia-compose"><input class="mafia-input" id="mafiaChatInput" maxlength="300" placeholder="Написать сообщение…" onkeydown="if(event.key==='Enter')mafiaSendChat()"><button class="mafia-btn mafia-red-btn" onclick="mafiaSendChat()">➤</button></div><div id="mafiaVoiceHint" class="mafia-voice-hint">Зажмите 🎤 и говорите — голос слышат игроки комнаты</div></div>`:''}</div>
+${mafiaPanelOpen==='players'?`<div class="mafia-ref-panel mafia-toggle-panel mafia-players-panel" id="mafiaPlayersPanel"><div class="mafia-section-title">👥 ИГРОКИ · ${players.length}/${room.max_players}</div><div class="mafia-players-list">${players.map((p,i)=>`<div class="mafia-player-row ${p.alive?'':'dead'}">${mafiaPlayerAvatar(p)}<div><b>${i+1}. ${mafiaEsc(p.name)}${Number(p.user_id)===Number(me.user_id)?' · ВЫ':''}</b><small>${p.alive?'● В игре':'☠ Погиб'}${p.bot?' · 🤖 БОТ':''}</small></div></div>`).join('')}</div></div>`:''}
+<div class="mafia-control-bar"><button class="${mafiaPanelOpen==='chat'?'panel-active':''}" onclick="toggleMafiaPanel('chat')"><span>💬</span>Чат</button><button id="mafiaControlMic" onpointerdown="this.setPointerCapture?.(event.pointerId);startMafiaVoice()" onpointerup="stopMafiaVoice()" onpointercancel="cancelMafiaVoice()"><span>🎤</span>Микрофон</button><button class="${mafiaPanelOpen==='players'?'panel-active':''}" onclick="toggleMafiaPanel('players')"><span>👥</span>Игроки</button><button onclick="openMafiaRules()"><span>📜</span>Правила</button><button class="exit" onclick="exitMafiaFullscreen()"><span>🚪</span>Выйти</button></div>`;
 setTimeout(()=>{const c=document.querySelector('.mafia-chat-ref');if(c)c.scrollTop=c.scrollHeight;if(!mafiaVoiceSocket||mafiaVoiceRoomId!==String(room.id))connectMafiaVoice(room.id);updateMafiaSpeakingUI()},0)
 }
 async function restartMafiaFromVictory(){try{await api('/api/mafia/rooms/leave',{method:'POST',body:'{}'});}catch(e){}mafiaState=null;mafiaLastRenderSig='';await loadMafia()}
@@ -626,8 +816,8 @@ async function openMafiaAchievements(){
     openModal('🏆 Достижения SCM Mafia',`<div class="mafia-achievements-modal"><div class="mafia-current-ach">${cur?`<b>${esc(cur.icon||'🏆')} ${esc(cur.name)}</b><span>Текущий титул · ${esc(cur.group)}</span>`:'<b>Титул ещё не получен</b><span>Сыграйте первую завершённую партию.</span>'}</div><div class="mafia-stats-grid">${statCards.map(x=>`<div class="mafia-stat-mini"><b>${fmt(x[2]||0)}</b><small>${x[0]} ${x[1]}</small></div>`).join('')}</div>${Object.entries(groups).map(([g,arr])=>`<div class="mafia-ach-group"><h3>${esc(g)}</h3><div class="mafia-title-grid">${arr.map(t=>{const value=Number(t.value||0),target=Number(t.target||1),pct=Math.min(100,Math.round(value/target*100));const second=t.secondary_target?` + ${fmt(t.secondary_value||0)}/${fmt(t.secondary_target)} побед`:'';return `<div class="mafia-title-tile ${t.unlocked?'unlocked':'locked'}"><b>${esc(t.icon||'🏆')} ${esc(t.name)}</b><small>${t.unlocked?'✓ Получен':`Прогресс: ${fmt(value)} / ${fmt(target)}${second}`}</small><div class="mafia-title-progress"><i style="width:${pct}%"></i></div></div>`}).join('')}</div></div>`).join('')}</div>`);
   }catch(e){toast(e.message||'Не удалось загрузить достижения')}
 }
-async function loadMafiaShop(){try{const d=await api('/api/mafia/shop');mafiaShopCache=d.items||[];const themeSelect=$('mafiaRoomTheme');if(themeSelect){const ownedRooms=mafiaShopCache.filter(x=>x.category==='rooms'&&x.owned);themeSelect.innerHTML='<option value="">Стандартная тема</option>'+ownedRooms.map(x=>`<option value="${mafiaEsc(x.key)}">${mafiaEsc(x.name)}</option>`).join('');}const el=$('mafiaShopMini');if(!el)return;const cats=d.categories||{};el.innerHTML=Object.entries(cats).filter(([,c])=>c.enabled).map(([cat,c])=>{const items=mafiaShopCache.filter(x=>x.category===cat);if(!items.length)return '';return `<div class="mafia-shop-category"><div class="mafia-shop-category-title">${mafiaEsc(c.title)}</div><div class="mafia-shop-ref">`+items.map(x=>`<div class="mafia-shop-card"><img class="shop-art" src="${mafiaEsc(x.image||'')}" alt=""><b>${mafiaEsc(x.name)}</b><small>${mafiaEsc(x.description)}</small><div class="shop-price">🪙 ${fmt(x.price)} E<button class="mafia-btn" onclick="buyMafiaItem('${mafiaEsc(x.key)}')" ${x.owned?'disabled':''}>${x.owned?'КУПЛЕНО':'КУПИТЬ'}</button></div></div>`).join('')+`</div></div>`}).join('')||'<div class="mafia-hint">Магазин временно недоступен.</div>'; }catch(e){toast(e.message||'Не удалось загрузить магазин')}}
-async function buyMafiaItem(key){try{const d=await api('/api/mafia/shop/buy',{method:'POST',body:JSON.stringify({key})});if(d.e_balance!==undefined)$('mafiaE').textContent=fmt(d.e_balance);toast(d.message||'Предмет получен');loadMafiaShop()}catch(e){toast(e.message)}}
+async function loadMafiaShop(){try{const d=await api('/api/mafia/shop');mafiaShopCache=d.items||[];const themeSelect=$('mafiaRoomTheme');if(themeSelect){const ownedRooms=mafiaShopCache.filter(x=>x.category==='rooms'&&x.owned);themeSelect.innerHTML='<option value="">Стандартная тема</option>'+ownedRooms.map(x=>`<option value="${mafiaEsc(x.key)}">${mafiaEsc(x.name)}</option>`).join('');}if($('mafiaShopMini')){const items=mafiaShopCache.filter(x=>x.category==='rooms').slice(0,4);$('mafiaShopMini').innerHTML=items.map(x=>`<div class="mafia-shop-card"><img class="shop-art" src="${mafiaEsc(x.image||'')}" alt=""><b>${mafiaEsc(x.name)}</b><div class="shop-price">🪙 ${fmt(x.price)} E</div></div>`).join('');}}catch(e){toast(e.message||'Не удалось загрузить магазин')}}
+async function buyMafiaItem(key){try{const d=await api('/api/mafia/shop/buy',{method:'POST',body:JSON.stringify({key})});if(d.e_balance!==undefined){$('mafiaE').textContent=fmt(d.e_balance);if($('mafiaShopBalance'))$('mafiaShopBalance').textContent=fmt(d.e_balance);}toast(d.message||'Предмет получен');await loadMafiaShop();if($('mafiaFullShopGrid'))await loadMafiaShopFull(mafiaShopCategory)}catch(e){toast(e.message)}}
 
 
 function openUser(id){document.activeElement?.blur();mode='user';currentUserView=id;showView(id);syncShell();document.querySelectorAll('.mini-nav button').forEach(b=>b.classList.remove('active'));document.querySelector(`.mini-nav button[onclick*="'${id}'"]`)?.classList.add('active');document.querySelectorAll('.bottom button[data-user]').forEach(b=>b.classList.toggle('active',b.dataset.user===id));window.scrollTo(0,0);if(id==='clicker')loadTasksQuick();if(id==='upgrades')loadUpgrades();if(id==='profile')loadProfile();if(id==='gifts')loadGifts();if(id==='rating')loadRating('week',document.querySelector('#rating .tabs button'));if(id==='events')loadEvents();if(id==='players')loadPlayers();if(id==='tasks')loadTasks();if(id==='chat'){loadPrivateUsers();setTimeout(()=>{$('privateInput')?.focus();$('chat')?.scrollIntoView({block:'start'})},80)}if(id==='gatherList')loadGatherList();}
@@ -990,7 +1180,7 @@ async function saveAdminGames(){
     const games={};
     for(const [k,x] of Object.entries(gd.games||{})){
       games[k]={enabled:!!$(`game_enabled_${k}`)?.checked};
-      if(k==='mafia'){games[k].min_players=Number($(`game_min_${k}`)?.value||6);games[k].max_players=Number($(`game_max_${k}`)?.value||15);games[k].orientation=$(`game_orientation_${k}`)?.value||'auto';games[k].timings={role_reveal:Number($(`game_role_reveal_${k}`)?.value||8),night:Number($(`game_night_${k}`)?.value||45),discussion:Number($(`game_discussion_${k}`)?.value||60),vote:Number($(`game_vote_${k}`)?.value||30)};}
+      if(k==='mafia'){games[k].min_players=Number($(`game_min_${k}`)?.value||6);games[k].max_players=Math.min(10,Math.max(6,Number($(`game_max_${k}`)?.value||10)));games[k].orientation=$(`game_orientation_${k}`)?.value||'auto';games[k].timings={role_reveal:Number($(`game_role_reveal_${k}`)?.value||8),night:Number($(`game_night_${k}`)?.value||45),discussion:Number($(`game_discussion_${k}`)?.value||60),vote:Number($(`game_vote_${k}`)?.value||30)};}
     }
     const shop_categories={};
     for(const k of Object.keys(gd.shop_categories||{})) shop_categories[k]={enabled:!!$(`cat_${k}`)?.checked};
