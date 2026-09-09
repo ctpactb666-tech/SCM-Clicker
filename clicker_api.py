@@ -898,7 +898,7 @@ async def player_profile(req):
                   'total_taps':int(total_taps),'friends_count':int(friends_count),'rank':int(rank),'online':is_online,
                   'achievements_unlocked':len(ach),'achievements_total':len(defs),
                   'friend_status':friend_status,'likes':int(likes),'dislikes':int(dislikes),'my_vote':int(my_vote_row.value) if my_vote_row else 0,
-                  'subscribers_count':int(subscribers_count),'is_subscribed':is_subscribed,'games_button_visible':bool(_mafia_config(db).get('games_button_visible',True)),'mafia_title':_mafia_title_payload(db,other).get('current_title')})
+                  'subscribers_count':int(subscribers_count),'is_subscribed':is_subscribed,'games_button_visible':bool(_mafia_config(db).get('games_button_visible',True))})
     finally:db.close()
 async def private_get(req):
     uid,_=auth(req); other=int(req.query.get('user_id') or 0)
@@ -2559,7 +2559,7 @@ async def admin_games(req):
         # Keep only games represented in the product UI; future games can be enabled
         # later without changing the admin screen.
         defaults={
-            'mafia': {'title':'Mafia','enabled':cfg['enabled'],'min_players':cfg['min_players'],'max_players':cfg['max_players'],'orientation':cfg.get('orientation','auto')},
+            'mafia': {'title':'Mafia','enabled':cfg['enabled'],'min_players':cfg['min_players'],'max_players':cfg['max_players'],'orientation':cfg.get('orientation','auto'),'timings':cfg.get('timings',{})},
             'durak': {'title':'Дурак','enabled':bool(games.get('durak',{}).get('enabled',False)),'min_players':2,'max_players':6},
             'chess': {'title':'Шахматы','enabled':bool(games.get('chess',{}).get('enabled',False)),'min_players':2,'max_players':2},
         }
@@ -2592,7 +2592,12 @@ async def admin_games_save(req):
         for key,raw in games.items():
             games_cfg[key]={'enabled':bool((raw or {}).get('enabled',False))}
             if key=='mafia':
-                games_cfg[key].update({'min_players':minp,'max_players':maxp,'orientation':orientation})
+                games_cfg[key].update({'min_players':minp,'max_players':maxp,'orientation':orientation,'timings':{
+                    'role_reveal':max(3,min(20,int((mafia.get('timings') or {}).get('role_reveal',8) or 8))),
+                    'night':max(15,min(180,int((mafia.get('timings') or {}).get('night',45) or 45))),
+                    'discussion':max(15,min(300,int((mafia.get('timings') or {}).get('discussion',60) or 60))),
+                    'vote':max(10,min(180,int((mafia.get('timings') or {}).get('vote',30) or 30))),
+                }})
         cfg={'games':games_cfg,'games_button_visible':bool(d.get('games_button_visible',True)),'shop_categories':cats,'prices':prices}
         row=db.query(ClickerSetting).filter_by(key='mafia_config').first()
         val=json.dumps(cfg,ensure_ascii=False,separators=(',',':'))
@@ -3089,7 +3094,18 @@ def _mafia_config(db):
     max_players=max(min_players,min(15,int(mafia_game.get('max_players',15) or 15)))
     orientation=str(mafia_game.get('orientation','auto') or 'auto').lower()
     if orientation not in ('auto','portrait','landscape'): orientation='auto'
-    return {'enabled':enabled,'min_players':min_players,'max_players':max_players,'shop_categories':cats,'games':games,'orientation':orientation}
+    raw_timings=mafia_game.get('timings') or {}
+    def _timing(key, default, minimum, maximum):
+        try: return max(minimum, min(maximum, int(raw_timings.get(key, default))))
+        except Exception: return default
+    timings={
+        'role_reveal':_timing('role_reveal',8,3,20),
+        'night':_timing('night',45,15,180),
+        'discussion':_timing('discussion',60,15,300),
+        'vote':_timing('vote',30,10,180),
+        'vote_result':_timing('vote_result',5,2,20),
+    }
+    return {'enabled':enabled,'min_players':min_players,'max_players':max_players,'shop_categories':cats,'games':games,'orientation':orientation,'timings':timings,'games_button_visible':bool(cfg.get('games_button_visible',True))}
 
 def _mafia_items(db):
     cfg=_mafia_config(db); out=[]
@@ -3169,13 +3185,13 @@ def _mafia_public(room,s,uid):
         if int(p['user_id'])==int(uid): row['role']=p.get('role')
         players.append(row)
     vote_counts={}
-    if room.phase=='day':
+    if room.phase=='day_vote':
         from collections import Counter
         vote_counts={str(k):v for k,v in Counter(int(x) for x in s.get('votes',{}).values() if x).items()}
     my_check=me.get('last_check') if me.get('last_check') else None
     if room.phase!='night' and room.phase!='day':
         my_check=None
-    public={'id':room.id,'code':room.code,'name':room.name,'host_id':room.host_id,'status':room.status,'phase':room.phase,'phase_ends_at':room.phase_ends_at.isoformat() if room.phase_ends_at else None,'max_players':int(s.get('max_players',15)),'theme_key':s.get('theme_key') or 'default','theme_name':s.get('theme_name') or 'Стандарт','players':players,'chat':s.get('chat',[])[-80:],'winner':room.winner,'winner_title':room.winner_title,'winner_text':room.winner_text,'last_night_dead':[int(x) for x in (s.get('last_night_dead') or [])],'last_exiled':s.get('last_exiled'),'votes_cast':len(s.get('votes',{})),'alive_count':sum(1 for p in players if p['alive']),'vote_counts':vote_counts,'phase_hint':s.get('phase_hint','')}
+    public={'id':room.id,'code':room.code,'name':room.name,'host_id':room.host_id,'status':room.status,'phase':room.phase,'phase_ends_at':room.phase_ends_at.isoformat() if room.phase_ends_at else None,'max_players':int(s.get('max_players',15)),'theme_key':s.get('theme_key') or 'default','theme_name':s.get('theme_name') or 'Стандарт','players':players,'chat':s.get('chat',[])[-80:],'winner':room.winner,'winner_title':room.winner_title,'winner_text':room.winner_text,'last_night_dead':[int(x) for x in (s.get('last_night_dead') or [])],'last_exiled':s.get('last_exiled'),'votes_cast':len(s.get('votes',{})),'alive_count':sum(1 for p in players if p['alive']),'vote_counts':vote_counts,'vote_result':s.get('vote_result') or {},'selected_vote_target':s.get('votes',{}).get(str(uid)),'phase_hint':s.get('phase_hint','')}
     return public, {'user_id':uid,'name':(me.get('name') or f'Игрок {uid}'),'alive':bool(me.get('alive',True)),'host':bool(me.get('host')),'role':me.get('role'),'can_act':bool(me.get('alive') and room.phase=='night' and me.get('role') in ('mafia','don','commissar','doctor','maniac')),'voted':str(uid) in s.get('votes',{}),'last_check':my_check}
 
 def _mafia_bot_players(s):
@@ -3213,32 +3229,64 @@ def _mafia_bot_day_votes(s, now=None):
     now=float(now or time.time())
     votes=s.setdefault('votes',{})
     alive=[p for p in s.get('players',[]) if p.get('alive')]
-    # Боты не голосуют мгновенно: сначала идёт короткое обсуждение.
-    if now < float(s.get('bot_next_actions_at') or 0): return
+    # Боты голосуют по очереди, чтобы игрок видел, как постепенно формируется решение.
+    if now < float(s.get('bot_next_vote_at') or 0): return
     names={int(p['user_id']):p.get('name','Игрок') for p in alive}
-    bot_count=0
-    for bot in _mafia_bot_players(s):
-        if not bot.get('alive'):continue
-        key=str(bot.get('user_id'))
-        if key in votes:continue
-        candidates=[p for p in alive if int(p.get('user_id',0))!=int(bot.get('user_id',0))]
-        if not candidates:continue
-        role=bot.get('role')
-        if role in ('mafia','don'):
-            pool=[p for p in candidates if p.get('role') not in ('mafia','don')] or candidates
-        elif role=='maniac':
-            pool=candidates
-        else:
-            pool=[p for p in candidates if p.get('role') in ('mafia','don','maniac')] or candidates
-        import random
-        target=random.choice(pool)
-        votes[key]=int(target.get('user_id'))
-        bot_count+=1
-        # Публичная мысль бота — без раскрытия его настоящей роли.
-        suspicion=['слишком тихий','слишком активно ведёт разговор','странно голосовал раньше','много противоречит сам себе','пока выглядит подозрительно'][random.randrange(5)]
-        s.setdefault('chat',[]).append({'user_id':int(bot.get('user_id')),'name':bot.get('name','Бот'),'text':f"Мне кажется, {names.get(int(target['user_id']), 'этот игрок')} {suspicion}. Я бы проверил его голосом.",'ts':int(time.time()),'bot':True})
-    if bot_count:
-        s['chat']=s['chat'][-80:]
+    candidates_bots=[p for p in _mafia_bot_players(s) if p.get('alive') and str(p.get('user_id')) not in votes]
+    if not candidates_bots:return
+    bot=candidates_bots[0]
+    candidates=[p for p in alive if int(p.get('user_id',0))!=int(bot.get('user_id',0))]
+    if not candidates:return
+    role=bot.get('role')
+    if role in ('mafia','don'):
+        pool=[p for p in candidates if p.get('role') not in ('mafia','don')] or candidates
+    elif role=='maniac':
+        pool=candidates
+    else:
+        pool=[p for p in candidates if p.get('role') in ('mafia','don','maniac')] or candidates
+    import random
+    target=random.choice(pool)
+    votes[str(bot['user_id'])]=int(target.get('user_id'))
+    suspicion=random.choice([
+        'мне не нравится его поведение',
+        'он слишком тихий',
+        'он слишком активно уводит разговор в сторону',
+        'его версия пока не сходится',
+        'я бы проверил именно его',
+    ])
+    s.setdefault('chat',[]).append({'user_id':int(bot['user_id']),'name':bot.get('name','Бот'),'text':f"Я думаю, что {names.get(int(target['user_id']), 'этот игрок')} подозрителен: {suspicion}.",'ts':int(time.time()),'bot':True})
+    s['chat']=s['chat'][-80:]
+    s['bot_next_vote_at']=now+1.2
+
+def _mafia_bot_discussion(s, now=None):
+    now=float(now or time.time())
+    if now < float(s.get('bot_next_discussion_at') or 0): return
+    alive=[p for p in s.get('players',[]) if p.get('alive')]
+    bots=[p for p in _mafia_bot_players(s) if p.get('alive')]
+    if not bots:return
+    counts=s.setdefault('bot_discussion_counts',{})
+    bot=next((p for p in bots if int(counts.get(str(p['user_id']),0))<2),None)
+    if not bot:return
+    candidates=[p for p in alive if int(p.get('user_id',0))!=int(bot.get('user_id',0))]
+    if not candidates:return
+    import random
+    target=random.choice(candidates)
+    role=bot.get('role')
+    if role in ('mafia','don'):
+        texts=[
+            f"Я пока присматриваюсь к {target.get('name','игрок')}. Не хочу спешить с выводами.",
+            f"Мне кажется, {target.get('name','игрок')} сегодня ведёт себя странно. Надо послушать остальных.",
+        ]
+    else:
+        texts=[
+            f"Я думаю, что {target.get('name','игрок')} может быть подозрительным. Что думают остальные?",
+            f"У меня пока версия на {target.get('name','игрок')}. Но готов изменить мнение после аргументов.",
+        ]
+    text=random.choice(texts)
+    s.setdefault('chat',[]).append({'user_id':int(bot['user_id']),'name':bot.get('name','Бот'),'text':text,'ts':int(time.time()),'bot':True})
+    s['chat']=s['chat'][-80:]
+    counts[str(bot['user_id'])]=int(counts.get(str(bot['user_id']),0))+1
+    s['bot_next_discussion_at']=now+6
 
 def _mafia_add_bots(s, count):
     max_players=int(s.get('max_players',15))
@@ -3265,74 +3313,133 @@ def _mafia_win(s):
     if mafia>=others+maniac:return ('mafia','МАФИЯ ПОБЕДИЛА','Город оказался во власти мафии.')
     return None
 
+def _mafia_finish(room, s, win):
+    room.status='finished'
+    room.phase='finished'
+    room.winner,room.winner_title,room.winner_text=win
+    room.phase_ends_at=None
+
 def _mafia_advance(room,s):
     now=datetime.utcnow()
+    ts=time.time()
+    phase=room.phase
+    # Старые комнаты v32 с объединённой фазой "day" мягко переводим в новую схему.
+    if phase=='day':
+        phase='day_discussion';room.phase=phase
+        room.phase_ends_at=now+timedelta(seconds=int((s.get('timings') or {}).get('discussion',60)))
+        s['phase_started_at']=ts
+        s['bot_next_discussion_at']=ts+3
+        s['bot_discussion_counts']={}
+        s['votes']={}
+        s['phase_hint']=f"День: {int((s.get('timings') or {}).get('discussion',60))} секунд на обсуждение. Боты сначала выскажут версии, затем начнётся отдельное голосование."
+
+    timings=s.get('timings') or {'role_reveal':8,'night':45,'discussion':60,'vote':30,'vote_result':5}
+    # После выдачи роли показываем игроку полноценный экран роли, затем автоматически открываем ночь.
+    if room.phase=='role_reveal':
+        if now < (room.phase_ends_at or now): return
+        room.phase='night';room.phase_ends_at=now+timedelta(seconds=int(timings.get('night',45)))
+        s['phase_started_at']=ts;s['bot_next_actions_at']=ts+5;s['actions']={}
+        s['last_night_dead']=[];s['phase_hint']='Ночь: специальные роли выбирают действия. Каждый видит только доступные ему действия.'
+        return
+
     if room.phase=='night':
-        if time.time() >= float(s.get('bot_next_actions_at') or 0):
+        if ts >= float(s.get('bot_next_actions_at') or 0):
             _mafia_bot_night_actions(s)
-        night_actions=s.get('actions',{}); alive=[p for p in s['players'] if p.get('alive')]
+        night_actions=s.get('actions',{})
+        alive=[p for p in s['players'] if p.get('alive')]
         needed={str(p['user_id']) for p in alive if p.get('role') in ('mafia','don','commissar','doctor','maniac')}
         done=set(night_actions)
-        if now < (room.phase_ends_at or now) and (not needed.issubset(done) or time.time()-float(s.get('phase_started_at') or time.time()) < 10): return
-        # resolve night
+        if now < (room.phase_ends_at or now) and (not needed.issubset(done) or ts-float(s.get('phase_started_at') or ts)<10):
+            return
         kills=[];heal=None
         for uid_s,target in night_actions.items():
-            p=_mafia_player(s,int(uid_s));
+            p=_mafia_player(s,int(uid_s))
             if not p or not p.get('alive') or not target:continue
             if p.get('role') in ('mafia','don','maniac'):kills.append((int(uid_s),p.get('role'),int(target)))
             elif p.get('role')=='doctor':
                 heal=int(target);s.setdefault('stats_events',{}).setdefault(str(uid_s),{});s['stats_events'][str(uid_s)]['doctor_target']=heal
             elif p.get('role')=='commissar':
                 s.setdefault('stats_events',{}).setdefault(str(uid_s),{});s['stats_events'][str(uid_s)]['checks']=int(s['stats_events'][str(uid_s)].get('checks',0))+1
-        # majority mafia target; maniac independent
+        from collections import Counter
         mafia_targets=[t for _uid,r,t in kills if r in ('mafia','don')]
-        target=None
-        if mafia_targets:
-            from collections import Counter
-            target=Counter(mafia_targets).most_common(1)[0][0]
-        dead=[]
-        intended=set()
-        if target:intended.add(target)
+        target=Counter(mafia_targets).most_common(1)[0][0] if mafia_targets else None
+        intended=set([target]) if target else set()
         for _uid,r,t in kills:
             if r=='maniac':intended.add(t)
+        dead=[]
         if target and target!=heal:dead.append(target)
         for _uid,r,t in kills:
             if r=='maniac' and t!=heal and t not in dead:dead.append(t)
         events=s.setdefault('stats_events',{})
-        if heal and heal in intended and heal not in dead:
+        if heal and heal in intended:
             for uid_s,data in events.items():
                 if int((data or {}).get('doctor_target') or 0)==heal:
-                    data['saves']=int(data.get('saves',0))+1
-                    break
+                    data['saves']=int(data.get('saves',0))+1;break
         for killer_uid,_role,t in kills:
             if t in dead:
-                row=events.setdefault(str(killer_uid),{})
-                row['kills']=int(row.get('kills',0))+1
-        for data in events.values():
-            data.pop('doctor_target',None)
+                row=events.setdefault(str(killer_uid),{});row['kills']=int(row.get('kills',0))+1
+        for data in events.values():data.pop('doctor_target',None)
         for t in dead:
             p=_mafia_player(s,t)
             if p:p['alive']=False
         s['last_night_dead']=dead;s['actions']={}
         win=_mafia_win(s)
         if win:
-            room.status='finished';room.phase='finished';room.winner,room.winner_title,room.winner_text=win;room.phase_ends_at=None;return
-        room.phase='day';room.phase_ends_at=now+timedelta(seconds=35);s['phase_started_at']=time.time();s['bot_next_actions_at']=time.time()+10;s['phase_hint']='День: сначала обсудите игроков. Боты выскажут подозрения, затем начнётся подсчёт голосов.';s['votes']={};return
-    if room.phase=='day':
-        _mafia_bot_day_votes(s, time.time())
+            _mafia_finish(room,s,win);return
+        room.phase='day_discussion';room.phase_ends_at=now+timedelta(seconds=int((s.get('timings') or {}).get('discussion',60)))
+        s['phase_started_at']=ts;s['bot_next_discussion_at']=ts+3;s['bot_discussion_counts']={};s['votes']={}
+        s['phase_hint']='День: сначала обсуждение. Боты будут писать свои версии в чат. Затем откроется голосование.'
+        return
+
+    if room.phase=='day_discussion':
+        _mafia_bot_discussion(s,ts)
+        if now < (room.phase_ends_at or now):return
+        room.phase='day_vote';room.phase_ends_at=now+timedelta(seconds=int((s.get('timings') or {}).get('vote',30)))
+        s['phase_started_at']=ts;s['bot_next_vote_at']=ts+4;s['votes']={}
+        s['phase_hint']='Голосование: выберите одного живого игрока. Боты голосуют по очереди после короткого обсуждения.'
+        return
+
+    if room.phase=='day_vote':
+        _mafia_bot_day_votes(s,ts)
+        if now < (room.phase_ends_at or now):return
         alive=[p for p in s['players'] if p.get('alive')]
-        if now < (room.phase_ends_at or now): return
         from collections import Counter
         votes=[int(v) for v in s.get('votes',{}).values() if v]
-        if votes:
-            target=Counter(votes).most_common(1)[0][0]
+        counts=Counter(votes)
+        top=counts.most_common()
+        target=None;tie=False
+        if top:
+            best=top[0][1]
+            leaders=[uid for uid,c in top if c==best]
+            if len(leaders)==1:target=leaders[0]
+            else:tie=True
+        result={'target':target,'tie':tie,'counts':{str(k):int(v) for k,v in counts.items()}}
+        if target:
             p=_mafia_player(s,target)
             if p:p['alive']=False;s['last_exiled']=target
-        s['votes']={}
+            result['target_name']=p.get('name','Игрок') if p else 'Игрок'
+            result['target_role']=p.get('role','civilian') if p else 'civilian'
+            s.setdefault('chat',[]).append({'user_id':0,'name':'Система','text':f"По итогам голосования выбыл {result['target_name']}. Его роль будет раскрыта сейчас.",'ts':int(time.time()),'system':True})
+        elif tie:
+            s['last_exiled']=None
+            s.setdefault('chat',[]).append({'user_id':0,'name':'Система','text':'Голоса разделились поровну. Никто не выбывает.','ts':int(time.time()),'system':True})
+        else:
+            s['last_exiled']=None
+            s.setdefault('chat',[]).append({'user_id':0,'name':'Система','text':'Голосов недостаточно. Никто не выбывает.','ts':int(time.time()),'system':True})
+        s['vote_result']=result;s['votes']={};s['chat']=s['chat'][-80:]
+        room.phase='vote_result';room.phase_ends_at=now+timedelta(seconds=int((s.get('timings') or {}).get('vote_result',5)))
+        s['phase_started_at']=ts;s['phase_hint']='Итог голосования: результат и роль выбывшего показаны ниже. Через несколько секунд начнётся новая ночь.'
+        return
+
+    if room.phase=='vote_result':
+        if now < (room.phase_ends_at or now):return
         win=_mafia_win(s)
         if win:
-            room.status='finished';room.phase='finished';room.winner,room.winner_title,room.winner_text=win;room.phase_ends_at=None;return
-        room.phase='night';room.phase_ends_at=now+timedelta(seconds=25);s['phase_started_at']=time.time();s['bot_next_actions_at']=time.time()+5;s['phase_hint']='Ночь: выберите действие. Утром будет показан результат ночи.';s['actions']={};return
+            _mafia_finish(room,s,win);return
+        room.phase='night';room.phase_ends_at=now+timedelta(seconds=int((s.get('timings') or {}).get('night',45)))
+        s['phase_started_at']=ts;s['bot_next_actions_at']=ts+5;s['actions']={};s['last_night_dead']=[]
+        s['phase_hint']='Ночь: каждый получает только доступные ему действия. Результат будет объявлен утром.'
+        return
 
 def _mafia_stats(db,uid):
     st=db.query(MafiaStats).filter_by(user_id=int(uid)).first()
@@ -3512,7 +3619,8 @@ async def mafia_start(req):
         if not 6<=len(s['players'])<=room_max:return j({'error':f'Для старта нужно от 6 до {room_max} игроков'},409)
         roles=_mafia_roles(len(s['players']))
         for p,r in zip(s['players'],roles):p['role']=r;p['alive']=True;p['host']=int(p['user_id'])==uid
-        room.status='running';room.phase='night';room.phase_ends_at=datetime.utcnow()+timedelta(seconds=25);s['phase_started_at']=time.time();s['bot_next_actions_at']=time.time()+5;s['phase_hint']='Ночь: специальные роли выбирают действия. Боты принимают решение через несколько секунд.';s['actions']={};s['votes']={};s['round']=1;s['last_night_dead']=[]
+        cfg=_mafia_config(db);timings=dict(cfg.get('timings') or {})
+        room.status='running';room.phase='role_reveal';room.phase_ends_at=datetime.utcnow()+timedelta(seconds=int(timings.get('role_reveal',8)));s['timings']=timings;s['phase_started_at']=time.time();s['bot_next_actions_at']=time.time()+5;s['phase_hint']='Ваша роль выдана. Изучите её — затем автоматически начнётся ночь.';s['actions']={};s['votes']={};s['round']=1;s['last_night_dead']=[]
         room.winner=room.winner_title=room.winner_text='';_mafia_save(room,s);db.commit();return _mafia_response(db,room,s,uid)
     finally:db.close()
 
@@ -3557,7 +3665,7 @@ async def mafia_vote(req):
             if _mafia_player(_mafia_load(r),uid):room=r;break
         if not room:return j({'error':'Активная партия не найдена'},404)
         s=_mafia_load(room);me=_mafia_player(s,uid);tp=_mafia_player(s,target)
-        if room.phase!='day' or not me or not me.get('alive'):return j({'error':'Сейчас голосование недоступно'},409)
+        if room.phase!='day_vote' or not me or not me.get('alive'):return j({'error':'Сейчас голосование недоступно'},409)
         if not tp or not tp.get('alive') or target==uid:return j({'error':'Недопустимая цель'},409)
         if str(uid) not in s.setdefault('votes',{}):
             row=s.setdefault('stats_events',{}).setdefault(str(uid),{})
