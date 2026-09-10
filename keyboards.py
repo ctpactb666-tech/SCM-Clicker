@@ -412,7 +412,9 @@ class Keyboards:
         # только командами /nickname и /tag прямо в чате бота (так же, как
         # раньше писали "+ник .../тег ..." в теме "Ники и теги"), а не
         # отдельной кнопкой-мастером в профиле.
-        if usercol_text:
+        # Пользовательское создание сбора за алмазы отключено: функция не используется.
+        # «Мой сбор» при уже существующем старом/активном сборе остаётся доступным.
+        if usercol_text and usercol_text != "💎 Создать сбор (за алмазы)":
             keyboard.append([KeyboardButton(text=usercol_text)])
         if guarantor_status_text:
             keyboard.append([KeyboardButton(text=guarantor_status_text)])

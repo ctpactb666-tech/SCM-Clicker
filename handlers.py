@@ -2602,7 +2602,7 @@ class GroupActivityMiddleware(BaseMiddleware):
 KNOWN_MENU_BUTTON_TEXTS = {
     "🎟 УЧАСТВОВАТЬ", "👤 Профиль", "📋 Список", "📊 Статистика", "🏆 Рейтинг",
     "🆘 Поддержка", "ℹ️ Помощь", "⚙️ Панель администратора",
-    "📋 История участия", "💎 Создать сбор (за алмазы)", "💎 Мой сбор (за алмазы)",
+    "📋 История участия", "💎 Мой сбор (за алмазы)",
     "➕ Добавить второй профиль", "🔵 Переключиться на основной профиль",
     "🟣 Переключиться на второй профиль", "🗑 Удалить второй профиль",
     "🔙 Главное меню", "❌ Отменить участие в сборе", "➕ Докупить билеты",
@@ -4174,7 +4174,8 @@ def build_profile_view(real_user_id: int):
             # прячем её физически, а не просто блокируем при нажатии.
             usercol_text = ""
         else:
-            usercol_text = "💎 Создать сбор (за алмазы)"
+            # Создание пользовательского сбора за алмазы отключено.
+            usercol_text = ""
 
         switcher_rows = _profile_switcher_rows(active_slot, second_profile is not None)
         guarantor_status_text = ""
@@ -4390,6 +4391,10 @@ async def handle_history_page_nav(callback: CallbackQuery):
 
 @router.message(F.text == "💎 Создать сбор (за алмазы)")
 async def handle_usercol_start_btn(message: Message, state: FSMContext):
+    # Функция отключена в пользовательском профиле. Старые клавиатуры не должны
+    # случайно запустить создание нового пользовательского сбора.
+    await message.answer("ℹ️ Создание пользовательских сборов за алмазы отключено.")
+    return
     real_user_id = message.from_user.id
 
     with Database() as db:

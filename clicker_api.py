@@ -6,6 +6,12 @@ from sqlalchemy import Column, Integer, String, Boolean, DateTime, Text, Float, 
 from models import Base, engine, SessionLocal, Participant, PlusPoint, UserRatingStats, SalariedAdmin, Giveaway, GiveawayParticipant, Settings, AssistantPairing
 
 log = logging.getLogger('scm.clicker')
+
+# Рейтинг дорогой: «Все» пересчитывает реальные E-балансы, а недельный/месячный
+# рейтинг агрегирует PlusPoint. Кэшируем готовые строки на 60 минут.
+LEADERBOARD_CACHE_SECONDS = 3600
+_LEADERBOARD_CACHE = {}
+
 BOT_TOKEN = os.getenv('BOT_TOKEN','')
 ROOT_ADMINS = {int(x.strip()) for x in (os.getenv('SCM_ROOT_ADMINS','') + ',' + os.getenv('ADMIN_IDS','806156388,7726337190')).split(',') if x.strip().isdigit()}
 SESSION_COOKIE = 'scm_clicker_session'
@@ -98,19 +104,6 @@ class ClickerNotificationDismiss(Base):
     is None) - поэтому "очистить у себя" не должно скрывать его у других."""
     __tablename__='clicker_notification_dismiss'
     id=Column(Integer, primary_key=True); user_id=Column(Integer, nullable=False, index=True); notification_id=Column(Integer, nullable=False, index=True); created_at=Column(DateTime, default=datetime.utcnow)
-class ClickerChatMessage(Base):
-    __tablename__='clicker_chat_messages'
-    id=Column(Integer, primary_key=True); user_id=Column(Integer, nullable=False, index=True); text=Column(Text, nullable=False); created_at=Column(DateTime, default=datetime.utcnow)
-    source=Column(String(20), default='clicker', index=True)  # clicker / telegram
-    telegram_message_id=Column(Integer, nullable=True, index=True)
-    author_name=Column(String(255), nullable=True)
-    author_username=Column(String(255), nullable=True)
-    telegram_chat_id=Column(Integer, nullable=True, index=True)
-    telegram_main_message_id=Column(Integer, nullable=True, index=True)
-    reply_to_id=Column(Integer, nullable=True)
-    reply_to_user_id=Column(Integer, nullable=True)
-    reply_to_name=Column(String(255), nullable=True)
-    attachment_url=Column(String(500), nullable=True)  # голосовое сообщение (webm/ogg/mp3)
 class ClickerSecurityLog(Base):
     __tablename__='clicker_security_logs'
     id=Column(Integer, primary_key=True); user_id=Column(Integer, nullable=True, index=True); action=Column(String(80), nullable=False); status=Column(String(30), nullable=False, default='ok'); detail=Column(Text, default=''); created_at=Column(DateTime, default=datetime.utcnow, index=True)
@@ -320,7 +313,7 @@ def seed():
             if not db.query(ClickerVIPCatalog).filter_by(level=l).first(): db.add(ClickerVIPCatalog(level=l,title=t,price=p,days=days,multiplier=m,description=d))
         for k,t,d,kind,target,re,rc,period in TASKS:
             if not db.query(ClickerTask).filter_by(title=t).first(): db.add(ClickerTask(title=t,description=d,kind=kind,target=target,reward_e=re,reward_cash=rc,period=period))
-        defaults={'tap_reward':'1','max_energy':'1000','initial_e_cash':'0','daily_bonus_base':'1','daily_bonus_cap':'3','auto_enabled':'true','energy_regen_seconds':'60','daily_e_cap_tap':'4','daily_e_cap_auto':'0','transfer_commission_percent':'30','ecash_price_per_unit':'1','ecash_payment_details':'Реквизиты ещё не настроены - обратитесь к администратору.','ecash_min_amount':'50','ecash_manual_presets':'100,300,500','ecash_pay_link':'','ecash_pay_link_comment':'','ecash_pay_phone':'','ecash_pay_bank':'','ecash_pay_phone_comment':'','chat_cleanup_hours':'168','github_repo':'ctpactb666-tech/SCM-Game-Assistant','github_token':''}
+        defaults={'tap_reward':'1','max_energy':'1000','initial_e_cash':'0','daily_bonus_base':'1','daily_bonus_cap':'3','auto_enabled':'true','energy_regen_seconds':'60','daily_e_cap_tap':'4','daily_e_cap_auto':'0','transfer_commission_percent':'30','ecash_price_per_unit':'1','ecash_payment_details':'Реквизиты ещё не настроены - обратитесь к администратору.','ecash_min_amount':'50','ecash_manual_presets':'100,300,500','ecash_pay_link':'','ecash_pay_link_comment':'','ecash_pay_phone':'','ecash_pay_bank':'','ecash_pay_phone_comment':'','github_repo':'ctpactb666-tech/SCM-Game-Assistant','github_token':''}
         # То же самое правило для всех настроек ниже: create-if-missing,
         # НИКОГДА не перезаписываем то, что уже стоит в базе (даже если
         # значение по умолчанию в коде поменялось в новом обновлении) - раз
@@ -372,7 +365,7 @@ def _bot_admin_ids(db):
 def is_super_admin(db,uid): return uid in ROOT_ADMINS
 def is_admin(db,uid): return uid in _bot_admin_ids(db)
 
-ADMIN_PERMS={'users','gifts','achievements','events','notify','finance','payments','security','settings','chat','tours'}
+ADMIN_PERMS={'users','gifts','achievements','events','notify','finance','payments','security','settings','tours'}
 def _admin_roles(db):
     row=db.query(Settings).filter_by(key='clicker_admin_roles').first()
     try:return json.loads(row.value) if row and row.value else {}
@@ -623,7 +616,7 @@ def payload(db,uid,user=None):
       'achievements_unlocked':int(ach_unlocked),'achievements_total':len(ach_defs),'my_gifts':my_gifts,
       'energy_regen_seconds':regen_interval,'energy_regen_progress':0 if a.energy<a.max_energy else regen_interval,
       'energy_seconds_to_next':0 if a.energy>=a.max_energy else max(0,regen_interval-int((datetime.utcnow()-(a.last_energy_at or datetime.utcnow())).total_seconds())),
-      'auto_cycle_seconds':60,'auto_cycle_progress':0,'is_admin':admin,'can_moderate_chat':has_perm(db,uid,'chat'),'is_super_admin':is_super_admin(db,uid),'transfer_commission_percent':max(0,min(100,int(setting(db,'transfer_commission_percent',30)))),
+      'auto_cycle_seconds':60,'auto_cycle_progress':0,'is_admin':admin,'is_super_admin':is_super_admin(db,uid),'transfer_commission_percent':max(0,min(100,int(setting(db,'transfer_commission_percent',30)))),
       'is_moderator':admin_role=='moderator','admin_role':admin_role,'admin_perms':sorted(admin_perms_set),'bot_role':bot_role,
       'bot_profile':{
         'name':p.name if p else (a.display_name or 'Игрок'),
@@ -795,49 +788,6 @@ async def friends(req):
             p=profile(db,x.friend_id);out.append({'user_id':x.friend_id,'name':p.name if p else str(x.friend_id),'username':p.username if p else ''})
         return j({'friends':out})
     finally:db.close()
-async def private_users(req):
-    """Список личных сообщений, а не список всех зарегистрированных игроков.
-    В выдачу попадают только те пользователи, с которыми у текущего
-    пользователя действительно существует переписка (хотя бы одно сообщение
-    в любую сторону). Порядок - по последнему сообщению, новые диалоги сверху.
-    После полного удаления переписки пользователь автоматически исчезает
-    из этого списка.
-    """
-    uid,_=auth(req); db=SessionLocal()
-    try:
-        peer=case(
-            (ClickerPrivateMessage.sender_id==uid, ClickerPrivateMessage.recipient_id),
-            else_=ClickerPrivateMessage.sender_id
-        )
-        latest_ids=db.query(func.max(ClickerPrivateMessage.id).label('last_id')).filter(
-            (ClickerPrivateMessage.sender_id==uid)|(ClickerPrivateMessage.recipient_id==uid)
-        ).group_by(peer).subquery()
-        rows=db.query(ClickerPrivateMessage).filter(
-            ClickerPrivateMessage.id.in_(db.query(latest_ids.c.last_id))
-        ).order_by(ClickerPrivateMessage.id.desc()).all()
-        peer_ids=[]
-        for msg in rows:
-            other=msg.recipient_id if msg.sender_id==uid else msg.sender_id
-            peer_ids.append(other)
-        accounts={a.user_id:a for a in db.query(ClickerAccount).filter(ClickerAccount.user_id.in_(peer_ids)).all()} if peer_ids else {}
-        out=[]
-        for msg in rows:
-            other=msg.recipient_id if msg.sender_id==uid else msg.sender_id
-            a=accounts.get(other)
-            if not a:
-                continue
-            out.append({
-                'user_id':other,
-                'name':a.display_name or f'User {other}',
-                'username':a.username or '',
-                'tag':a.game_tag or '',
-                'last_message':msg.text or '📎 Вложение',
-                'last_message_at':msg.created_at.isoformat(),
-                'last_message_id':msg.id,
-                'unread':int(msg.recipient_id==uid and msg.read_at is None)
-            })
-        return j({'users':out})
-    finally: db.close()
 
 async def players(req):
     """Общий каталог игроков Clicker.
@@ -900,46 +850,8 @@ async def player_profile(req):
                   'friend_status':friend_status,'likes':int(likes),'dislikes':int(dislikes),'my_vote':int(my_vote_row.value) if my_vote_row else 0,
                   'subscribers_count':int(subscribers_count),'is_subscribed':is_subscribed})
     finally:db.close()
-async def private_get(req):
-    uid,_=auth(req); other=int(req.query.get('user_id') or 0)
-    if not other or other==uid:return j({'error':'Некорректный пользователь'},400)
-    db=SessionLocal()
-    try:
-        if not db.query(ClickerAccount).filter_by(user_id=other).first(): return j({'error':'Пользователь не зарегистрирован в Clicker'},404)
-        rows=db.query(ClickerPrivateMessage).filter(((ClickerPrivateMessage.sender_id==uid)&(ClickerPrivateMessage.recipient_id==other))|((ClickerPrivateMessage.sender_id==other)&(ClickerPrivateMessage.recipient_id==uid))).order_by(ClickerPrivateMessage.id.desc()).limit(100).all()
-        for x in rows:
-            if x.recipient_id==uid and x.read_at is None: x.read_at=datetime.utcnow()
-        db.commit()
-        users={a.user_id:a for a in db.query(ClickerAccount).filter(ClickerAccount.user_id.in_({uid,other})).all()}
-        out=[]
-        for x in reversed(rows):
-            a=users.get(x.sender_id)
-            out.append({'id':x.id,'sender_id':x.sender_id,'recipient_id':x.recipient_id,'text':x.text,'attachment_url':x.attachment_url,'created_at':x.created_at.isoformat(),'name':(a.display_name if a else f'User {x.sender_id}'),'username':(a.username if a else '')})
-        return j({'messages':out,'user':{'user_id':other,'name':users.get(other).display_name if users.get(other) else f'User {other}','username':users.get(other).username if users.get(other) else ''}})
-    finally: db.close()
 
-async def private_post(req):
-    uid,u=auth(req); d=await req.json(); other=int(d.get('recipient_id') or 0); textv=str(d.get('text') or '').strip()[:1000]; attachment=str(d.get('attachment_url') or '').strip()[:500]
-    if not other or other==uid:return j({'error':'Некорректный получатель'},400)
-    if not textv and not attachment:return j({'error':'Пустое сообщение'},400)
-    db=SessionLocal()
-    try:
-        ban=banned_error(account(db,uid,u))
-        if ban:return ban
-        if not db.query(ClickerAccount).filter_by(user_id=other).first():return j({'error':'Пользователь не зарегистрирован в Clicker'},404)
-        cutoff=datetime.utcnow()-timedelta(seconds=10)
-        recent=db.query(ClickerPrivateMessage).filter(ClickerPrivateMessage.sender_id==uid,ClickerPrivateMessage.created_at>=cutoff).count()
-        if recent>=5:return j({'error':'Слишком много сообщений. Подождите немного.'},429)
-        msg=ClickerPrivateMessage(sender_id=uid,recipient_id=other,text=textv or ('📎 Вложение'),attachment_url=attachment or None); db.add(msg)
-        name=str(u.get('first_name') or u.get('username') or f'User {uid}')
-        notif_text=f'{name}: {textv}' if textv else f'{name} прислал(а) вложение'
-        db.add(ClickerNotification(recipient_id=other,title='💬 Новое личное сообщение',text=notif_text,status='created'))
-        db.commit()
-        return j({'ok':True,'id':msg.id,'sender_id':uid,'recipient_id':other,'text':msg.text,'attachment_url':msg.attachment_url,'created_at':msg.created_at.isoformat(),'name':name})
-    finally: db.close()
 
-PRIVATE_UPLOAD_EXT={'.jpg','.jpeg','.png','.gif','.webp','.pdf'}
-PRIVATE_UPLOAD_DIR=os.path.join(os.path.dirname(__file__),'assets','uploads','private')
 VOICE_UPLOAD_EXT={'.webm','.ogg','.oga','.mp3','.m4a','.wav'}
 VOICE_UPLOAD_DIR=os.path.join(os.path.dirname(__file__),'assets','uploads','voice')
 async def voice_upload(req):
@@ -972,42 +884,6 @@ async def voice_upload(req):
                 return j({'error':'Голосовое слишком длинное (максимум 8 МБ)'},400)
             f.write(chunk)
     return j({'ok':True,'url':f'/assets/uploads/voice/{fname}'})
-async def private_upload(req):
-    """Вложение к личному сообщению (фото или PDF чека) - доступно ЛЮБОМУ
-    авторизованному пользователю, не только админам (в отличие от
-    admin_upload) - по просьбе: игрок должен уметь скинуть чек прямо в
-    личку, а не только фотографировать в чат с ботом."""
-    uid,_=auth(req)
-    reader=await req.multipart()
-    field=await reader.next()
-    if field is None or field.name!='file':return j({'error':'Файл не передан'},400)
-    ext=os.path.splitext(field.filename or '')[1].lower()
-    if ext not in PRIVATE_UPLOAD_EXT:return j({'error':'Допустимы только фото или PDF'},400)
-    os.makedirs(PRIVATE_UPLOAD_DIR,exist_ok=True)
-    fname=f"{uuid.uuid4().hex}{ext}"
-    fpath=os.path.join(PRIVATE_UPLOAD_DIR,fname)
-    size=0;MAX=15*1024*1024
-    with open(fpath,'wb') as f:
-        while True:
-            chunk=await field.read_chunk(65536)
-            if not chunk:break
-            size+=len(chunk)
-            if size>MAX:
-                f.close();os.remove(fpath)
-                return j({'error':'Файл слишком большой (максимум 15 МБ)'},400)
-            f.write(chunk)
-    return j({'ok':True,'url':f'/assets/uploads/private/{fname}'})
-async def private_clear(req):
-    """Удалить переписку с конкретным пользователем - доступно любому из
-    участников переписки (в том числе админу после того, как разобрался с
-    чеком/вопросом)."""
-    uid,_=auth(req);d=await req.json();other=int(d.get('user_id') or 0)
-    if not other:return j({'error':'Некорректный пользователь'},400)
-    db=SessionLocal()
-    try:
-        deleted=db.query(ClickerPrivateMessage).filter(((ClickerPrivateMessage.sender_id==uid)&(ClickerPrivateMessage.recipient_id==other))|((ClickerPrivateMessage.sender_id==other)&(ClickerPrivateMessage.recipient_id==uid))).delete(synchronize_session=False)
-        db.commit();return j({'ok':True,'deleted':deleted})
-    finally:db.close()
 
 async def add_friend(req):
     """По просьбе - заявка в друзья, а не мгновенное добавление: создаётся
@@ -1145,77 +1021,62 @@ async def transfer(req):
         db.commit();return j({'ok':True,'sent':amount,'commission':commission,'commission_percent':commission_percent,'received':received,'state':payload(db,uid,u)})
     finally:db.close()
 async def leaderboard(req):
-    uid,_=auth(req);period=req.query.get('period','week');db=SessionLocal();since={'week':datetime.utcnow()-timedelta(days=7),'month':datetime.utcnow()-timedelta(days=30)}.get(period)
+    uid,_=auth(req)
+    period=req.query.get('period','week')
+    if period not in ('week','month','all'):
+        period='week'
+    now=time.time()
+    cached=_LEADERBOARD_CACHE.get(period)
+    # Cache stores ranked rows plus generated timestamp. Per-user `me` is built
+    # below, so one cached ranking can safely serve every user.
+    if cached and now-cached['ts'] < LEADERBOARD_CACHE_SECONDS:
+        ranked=cached['rows']
+        me_row=None
+        for row in ranked:
+            if row['user_id']==uid:
+                me_row=dict(row);me_row['is_me']=True;break
+        if me_row is None:
+            db=SessionLocal()
+            try:
+                a=account(db,uid)
+                me_row={'position':0,'user_id':uid,'name':a.display_name or 'Игрок','username':a.username,'tag':a.game_tag,'level':a.level,'xp':0,'e':a.e_balance,'is_me':True}
+            finally:db.close()
+        return j({'rows':ranked,'me':me_row,'cached_for_seconds':LEADERBOARD_CACHE_SECONDS})
+
+    db=SessionLocal()
     try:
-        # Администраторы и администраторы на зарплате никогда не участвуют
-        # в пользовательском рейтинге Кликера. Это касается и общего
-        # рейтинга, и рейтингов за неделю/месяц.
-        excluded_ids = set(_bot_admin_ids(db))
+        excluded_ids=set(_bot_admin_ids(db))
         excluded_ids.update(x.user_id for x in db.query(SalariedAdmin).all())
-        rows=[]
+        vals=[]
         if period=='all':
-            # БАГ, который это чинит: раньше сортировка и показанное значение
-            # брались напрямую из ClickerAccount.e_balance - это КЕШ, который
-            # пересчитывается только когда человек сам заходит в Кликер
-            # (account()/regen()). "Е", начисленные через бота (ответ "Е" в
-            # чате), пишутся в ту же таблицу PlusPoint (единый источник
-            # истины - см. core_balance), но если человек после этого в
-            # Кликер не заходил, кеш не обновлялся - в рейтинге "Все время"
-            # у него было устаревшее (вплоть до 0) значение и неверное
-            # место. Пересчитываем живьём через core_balance() для каждого,
-            # как и everywhere else в этом файле.
             rows=db.query(ClickerAccount).all()
-            # По просьбе - рейтинг должен ранжироваться по Е-баллам
-            # (core_balance), а не по XP - это разные метрики: XP растёт от
-            # действий в игре, Е-баллы - реальный баланс (общий с ботом).
             vals=[(a,int(a.xp or 0),core_balance(db,a.user_id)) for a in rows if a.user_id not in excluded_ids]
             vals.sort(key=lambda t:(t[2],t[1]),reverse=True)
-            vals=vals[:100]
         else:
-            # БАГ, который это чинит: раньше "Неделя"/"Месяц" считались только по
-            # ClickerTap (клики внутри самого Кликера за период) - "Е", начисленные
-            # через бота (ответ "Е" в чате) за тот же период, в этот срез вообще не
-            # попадали, хотя это одна и та же система (см. core_balance/core_delta).
-            # Считаем период-активность по PlusPoint - тому же источнику, откуда
-            # берётся сам баланс - с тем же фильтром по chat_id, что и core_balance.
+            since={'week':datetime.utcnow()-timedelta(days=7),'month':datetime.utcnow()-timedelta(days=30)}[period]
             cid=core_chat_id(db)
             pq=db.query(PlusPoint.receiver_id,func.sum(PlusPoint.amount)).filter(PlusPoint.created_at>=since)
             if cid:pq=pq.filter(PlusPoint.chat_id==cid)
-            # Для недельного/месячного рейтинга порядок и показанное значение
-            # должны использовать ОДНУ И ТУ ЖЕ метрику. Раньше строки сортировались
-            # по заработанному за период, а в интерфейсе показывался текущий
-            # общий баланс a.e_balance. Из-за этого, например, игрок с E 288 мог
-            # оказаться выше игрока с E 316. Теперь в рейтинге за период показываем
-            # и сортируем именно по E, заработанным за выбранный период.
-            q=pq.group_by(PlusPoint.receiver_id).order_by(func.sum(PlusPoint.amount).desc()).limit(100).all();vals=[]
+            q=pq.group_by(PlusPoint.receiver_id).order_by(func.sum(PlusPoint.amount).desc()).limit(100).all()
             for u,v in q:
-                if u in excluded_ids:
-                    continue
-                a=account(db,u);period_e=int(v or 0)
-                vals.append((a,period_e,period_e))
+                if u in excluded_ids: continue
+                a=account(db,u);period_e=int(v or 0);vals.append((a,period_e,period_e))
         out=[]
-        for i,(a,xp,e) in enumerate(vals,1):
-            p=profile(db,a.user_id);out.append({'position':i,'user_id':a.user_id,'name':a.display_name or (p.name if p else 'Игрок'),'username':a.username or (p.username if p else ''),'tag':a.game_tag,'level':a.level,'xp':xp,'e':e})
-        # БАГ, который это чинит: раньше ответ вообще не содержал поле 'me' -
-        # ассистент ждёт его, чтобы показать твою собственную строку с
-        # позицией, если тебя нет в первой сотне (там же, где "···" разделитель
-        # в интерфейсе) - без этого поля эта строка никогда не появлялась.
-        # Считаем позицию по тому же полному (ещё не обрезанному до 100)
-        # списку vals, что и сам рейтинг.
+        for i,(a,xp,e) in enumerate(vals[:100],1):
+            p=profile(db,a.user_id)
+            out.append({'position':i,'user_id':a.user_id,'name':a.display_name or (p.name if p else 'Игрок'),'username':a.username or (p.username if p else ''),'tag':a.game_tag,'level':a.level,'xp':xp,'e':e})
+        _LEADERBOARD_CACHE[period]={'ts':now,'rows':out}
         me_row=None
-        if uid not in excluded_ids:
-            for i,(a,xp,e) in enumerate(vals,1):
-                if a.user_id==uid:
-                    p=profile(db,uid);me_row={'position':i,'user_id':a.user_id,'name':a.display_name or (p.name if p else 'Игрок'),'username':a.username or (p.username if p else ''),'tag':a.game_tag,'level':a.level,'xp':xp,'e':e,'is_me':True}
-                    break
+        for row in out:
+            if row['user_id']==uid:
+                me_row=dict(row);me_row['is_me']=True;break
         if me_row is None and uid not in excluded_ids:
-            # Если пользователь вообще не встретился в списке (например, нет
-            # активности за "Неделя"/"Месяц") - всё равно отдаём его текущий
-            # общий баланс без точной позиции в ЭТОМ периоде, чтобы карточка
-            # профиля не оставалась пустой.
-            a=account(db,uid);me_row={'position':0,'user_id':uid,'name':a.display_name or 'Игрок','username':a.username,'tag':a.game_tag,'level':a.level,'xp':0,'e':a.e_balance,'is_me':True}
-        return j({'rows':out,'me':me_row})
-    finally:db.close()
+            a=account(db,uid)
+            me_row={'position':0,'user_id':uid,'name':a.display_name or 'Игрок','username':a.username,'tag':a.game_tag,'level':a.level,'xp':0,'e':a.e_balance,'is_me':True}
+        return j({'rows':out,'me':me_row,'cached_for_seconds':LEADERBOARD_CACHE_SECONDS})
+    finally:
+        db.close()
+
 async def events(req):
     uid,_=auth(req);db=SessionLocal()
     try:
@@ -1343,69 +1204,6 @@ async def notifications_clear(req):
         db.commit();return j({'ok':True,'cleared':added})
     finally:db.close()
 
-async def cleanup_old_chat_messages(max_age_hours: int = None):
-    """Удаляет сообщения SCM Chat старше заданного срока (по умолчанию 7
-    дней = 168 часов, настраивается через ClickerSetting chat_cleanup_hours -
-    было 24 часа, по просьбе увеличено).
-
-    Чистим историю общего Clicker-чата ПОЛНОСТЬЮ (текст+голосовые), а в
-    личных сообщениях - только голосовые вложения (сам текст переписки не
-    трогаем, это не то же самое, что общий чат - по просьбе "голосовые
-    сообщения... чтобы не хранились, будут удаляться тоже в течение семи
-    дней", остальной текстовой истории личных сообщений это не касалось).
-    Заодно удаляем сами файлы голосовых с диска, а не только строки в базе.
-
-    Сообщения группы SCM / рации из SCM Game Assistant (source='telegram',
-    та же таблица) чистятся ОТДЕЛЬНО и всегда через 24 часа, независимо от
-    chat_cleanup_hours - по просьбе "раз в удаляют в чате, не в кнопку, а
-    чтобы каждые 24 часа очищался чат [ассистента]". Это не касается
-    сообщений Mini App (source='clicker') - для них срок остаётся прежним.
-    """
-    db = SessionLocal()
-    try:
-        if max_age_hours is None:
-            max_age_hours = int(setting_float(db, 'chat_cleanup_hours', 168))
-        cutoff = datetime.utcnow() - timedelta(hours=max_age_hours)
-        old_chat = db.query(ClickerChatMessage).filter(
-            ClickerChatMessage.created_at < cutoff,
-            ClickerChatMessage.source == 'clicker',
-        ).all()
-        assistant_cutoff = datetime.utcnow() - timedelta(hours=24)
-        old_assistant_chat = db.query(ClickerChatMessage).filter(
-            ClickerChatMessage.created_at < assistant_cutoff,
-            ClickerChatMessage.source == 'telegram',
-        ).all()
-        old_chat = old_chat + old_assistant_chat
-        chat_attachments = [x.attachment_url for x in old_chat if x.attachment_url]
-        deleted = len(old_chat)
-        for x in old_chat:
-            db.delete(x)
-        old_voice_private = db.query(ClickerPrivateMessage).filter(
-            ClickerPrivateMessage.created_at < cutoff,
-            ClickerPrivateMessage.attachment_url.isnot(None),
-            ClickerPrivateMessage.attachment_url.like('%/uploads/voice/%')
-        ).all()
-        private_attachments = [x.attachment_url for x in old_voice_private]
-        for x in old_voice_private:
-            db.delete(x)
-        db.commit()
-        root = os.path.dirname(__file__)
-        for rel_url in chat_attachments + private_attachments:
-            try:
-                fpath = os.path.join(root, rel_url.lstrip('/'))
-                if os.path.isfile(fpath):
-                    os.remove(fpath)
-            except Exception:
-                pass
-        if deleted or private_attachments:
-            log.info(f"🧹 SCM Chat: удалено старых сообщений: {deleted}, голосовых в личке: {len(private_attachments)}")
-        return int(deleted or 0)
-    except Exception:
-        db.rollback()
-        log.exception("Ошибка очистки старых сообщений SCM Chat")
-        return 0
-    finally:
-        db.close()
 
 
 async def assistant_pair_create(req):
@@ -1830,45 +1628,6 @@ async def assistant_online_count(req):
     now=time.time()
     active=[v for v in ASSISTANT_PRESENCE.values() if now-v['last_seen']<ASSISTANT_PRESENCE_STALE_SEC]
     return j({'count':len(active)})
-async def assistant_topic_messages(req):
-    """History for a specific Telegram chat_id/topic_id, so SCM Game Assistant
-    can show a real Telegram group/topic right inside the overlay, without
-    switching to the Telegram app. Only messages the mirror middleware has
-    already logged (AssistantChatMirrorMiddleware, see
-    assistant_group_bridge.py) are visible here - the bot must actually be a
-    member of that group to see anything."""
-    uid,_=auth(req)
-    try:chat_id=int(req.query.get('chat_id','0'))
-    except (TypeError,ValueError):chat_id=0
-    if chat_id==0:return j({'error':'chat_id обязателен'},400)
-    topic_raw=req.query.get('topic_id')
-    topic_id=int(topic_raw) if topic_raw not in (None,'','0') else None
-    db=SessionLocal()
-    try:
-        q=db.query(ClickerChatMessage).filter(ClickerChatMessage.telegram_chat_id==chat_id,ClickerChatMessage.source=='telegram')
-        q=q.filter(ClickerChatMessage.telegram_main_message_id==topic_id) if topic_id is not None else q.filter(ClickerChatMessage.telegram_main_message_id.is_(None))
-        rows=q.order_by(ClickerChatMessage.id.desc()).limit(100).all()
-        out=[{'id':x.id,'user_id':x.user_id,'name':x.author_name or f'User {x.user_id}','username':x.author_username or '','text':x.text,'attachment_url':x.attachment_url,'created_at':x.created_at.isoformat()} for x in reversed(rows)]
-        return j({'messages':out})
-    finally:db.close()
-async def assistant_topic_send(req):
-    """Post text from SCM Game Assistant into the configured Telegram topic."""
-    uid,u=auth(req);d=await req.json()
-    try:chat_id=int(d.get('chat_id',0))
-    except (TypeError,ValueError):chat_id=0
-    topic_raw=d.get('topic_id');topic_id=int(topic_raw) if topic_raw not in (None,'','0') else None
-    text_v=str(d.get('text','')).strip()
-    if chat_id==0 or not text_v:return j({'error':'chat_id и text обязательны'},400)
-    bot=req.app.get('bot')
-    if not bot:return j({'error':'Бот ещё не готов, попробуйте позже'},503)
-    db=SessionLocal()
-    try:
-        a=account(db,uid,u);display=a.display_name or f'User {uid}'
-        try:sent=await bot.send_message(chat_id,f"🎮 {display}: {text_v}",message_thread_id=topic_id)
-        except Exception as e:return j({'error':f'Telegram отклонил сообщение: {e}'},502)
-        db.add(ClickerChatMessage(user_id=uid,text=text_v,source='telegram',telegram_message_id=sent.message_id,telegram_chat_id=chat_id,telegram_main_message_id=topic_id,author_name=display,author_username=a.username))
-        db.commit();return j({'ok':True})
-    finally:db.close()
 async def assistant_topic_send_voice(req):
     """Upload+post a voice message from SCM Game Assistant into the Telegram topic."""
     uid,u=auth(req)
@@ -1900,7 +1659,7 @@ async def assistant_topic_send_voice(req):
         # внутри ассистента. У send_audio/send_voice в Telegram время от
         # времени встречается загадочная немота на некоторых устройствах;
         # пока не будет объяснения, играть голосовые надёжнее прямо в
-        # приложении (через ClickerChatMessage.attachment_url ниже), чем
+        # приложении через локальный URL, чем
         # полагаться на доставку через бота.
         telegram_message_id=None
         try:
@@ -1932,73 +1691,7 @@ async def assistant_pair_exchange(req):
     finally:
         db.close()
 
-async def chat_get(req):
-    """История для встроенного чата Mini App ('Общий чат'). Показываем
-    только source='clicker' - сообщения из рации/группы SCM Assistant
-    (source='telegram') идут через отдельные экраны в приложении и не
-    должны просачиваться сюда."""
-    uid,_=auth(req);db=SessionLocal()
-    try:
-        rows=db.query(ClickerChatMessage).filter(ClickerChatMessage.source=='clicker').order_by(ClickerChatMessage.id.desc()).limit(100).all()
-        out=[]
-        for x in reversed(rows):
-            a=db.query(ClickerAccount).filter_by(user_id=x.user_id).first();p=profile(db,x.user_id)
-            admin=is_admin(db,x.user_id)
-            out.append({'id':x.id,'user_id':x.user_id,'text':x.text,'created_at':x.created_at.isoformat(),'source':getattr(x,'source','clicker'),'telegram_message_id':getattr(x,'telegram_message_id',None),'telegram_chat_id':getattr(x,'telegram_chat_id',None),'telegram_main_message_id':getattr(x,'telegram_main_message_id',None),'reply_to_id':getattr(x,'reply_to_id',None),'reply_to_user_id':getattr(x,'reply_to_user_id',None),'reply_to_name':getattr(x,'reply_to_name',None),'attachment_url':getattr(x,'attachment_url',None),'name':(a.display_name if a else None) or (p.name if p else getattr(x,'author_name',None)) or f'User {x.user_id}','username':(a.username if a else None) or (p.username if p else getattr(x,'author_username',None) or ''),'tag':(a.game_tag if a else None) or (p.game_tag if p else ''),'bot_role':p.role.value if p and getattr(p,'role',None) else 'pending','is_admin':admin,'is_super_admin':is_super_admin(db,x.user_id),'is_moderator':admin and not is_super_admin(db,x.user_id)})
-        return j({'messages':out})
-    finally:db.close()
-async def chat_post(req):
-    """Store a Clicker-only chat message.
 
-    Messages written inside Clicker are intentionally NOT forwarded to
-    Telegram. Telegram -> Clicker mirroring is reserved for replies made
-    by users inside the configured Telegram topic.
-    """
-    uid,u=auth(req);d=await req.json();textv=str(d.get('text','')).strip();attachment=str(d.get('attachment_url') or '').strip()[:500]
-    if not textv and not attachment:return j({'error':'Пустое сообщение'},400)
-    db_check=SessionLocal()
-    try:
-        if attachment and not is_admin(db_check,uid):return j({'error':'Голосовые сообщения в чате доступны только администраторам'},403)
-    finally:db_check.close()
-    reply_id=int(d.get('reply_to_message_id') or 0) or None
-    reply_user_id=int(d.get('reply_to_user_id') or 0) or None
-    reply_name=str(d.get('reply_to_name') or '').strip()[:255]
-    db=SessionLocal()
-    try:
-        ban=banned_error(account(db,uid,u))
-        if ban:return ban
-        cutoff=datetime.utcnow()-timedelta(seconds=10)
-        recent=db.query(ClickerChatMessage).filter(ClickerChatMessage.user_id==uid,ClickerChatMessage.created_at>=cutoff).count()
-        if recent>=5:return j({'error':'Слишком много сообщений. Подождите немного.'},429)
-        reply_target=db.query(ClickerChatMessage).filter_by(id=reply_id).first() if reply_id else None
-        if reply_target:
-            reply_user_id=reply_target.user_id
-            reply_name=reply_target.author_name or reply_name
-        msg=ClickerChatMessage(
-            user_id=uid,
-            text=(textv[:1000] if textv else '🎤 Голосовое сообщение'),
-            source='clicker',
-            author_name=str(u.get('first_name') or u.get('username') or f'User {uid}'),
-            author_username=str(u.get('username') or ''),
-            reply_to_id=reply_id,
-            reply_to_user_id=reply_user_id,
-            reply_to_name=reply_name or None,
-            attachment_url=attachment or None
-        )
-        db.add(msg)
-        db.commit()
-        return await chat_get(req)
-    finally:
-        db.close()
-
-async def chat_delete(req):
-    uid,_=admin_guard(req);d=await req.json();db=SessionLocal()
-    try:
-        if not has_perm(db,uid,'chat'): return j({'error':'Forbidden'},403)
-        x=db.query(ClickerChatMessage).filter_by(id=int(d.get('id') or 0)).first()
-        if not x:return j({'error':'Сообщение не найдено'},404)
-        db.delete(x);log_action(db,uid,'chat_delete',detail=str(x.id));db.commit();return j({'ok':True})
-    finally:db.close()
 async def tasks(req):
     uid,u=auth(req);db=SessionLocal()
     try:
@@ -2215,7 +1908,7 @@ async def admin_gift_library(req):
     return j({'files':files})
 MAX_UPLOAD_BYTES=25*1024*1024  # 25 МБ - с запасом хватает на фото и короткое видео с телефона
 AVATAR_CACHE_DIR=os.path.join(os.path.dirname(__file__),'assets','avatars')
-AVATAR_CACHE_SECONDS=24*60*60  # раз в сутки на пользователя достаточно
+AVATAR_CACHE_SECONDS=7*24*60*60  # аватар хранится локально неделю; обновление не требует Telegram API на каждом открытии
 async def avatar(req):
     """Фото профиля Telegram через Bot API (getUserProfilePhotos + getFile),
     с кешем на диске. Клиентский JS Telegram Mini App не может получить ЧУЖОЕ
@@ -2235,7 +1928,7 @@ async def avatar(req):
     miss_path=os.path.join(AVATAR_CACHE_DIR,f'{target}.miss')
     try:
         if os.path.exists(cache_path) and (time.time()-os.path.getmtime(cache_path))<AVATAR_CACHE_SECONDS:
-            return web.FileResponse(cache_path,headers={'Cache-Control':'public, max-age=3600'})
+            return web.FileResponse(cache_path,headers={'Cache-Control':'public, max-age=604800, immutable'})
         if os.path.exists(miss_path) and (time.time()-os.path.getmtime(miss_path))<AVATAR_CACHE_SECONDS:
             return web.Response(status=404)
         import aiohttp as _aiohttp
@@ -2256,7 +1949,7 @@ async def avatar(req):
                     open(miss_path,'w').close();return web.Response(status=404)
                 content=await r.read()
         with open(cache_path,'wb') as f:f.write(content)
-        return web.FileResponse(cache_path,headers={'Cache-Control':'public, max-age=3600'})
+        return web.FileResponse(cache_path,headers={'Cache-Control':'public, max-age=604800, immutable'})
     except Exception as e:
         log.warning(f'avatar fetch failed for {target}: {e}')
         return web.Response(status=404)
@@ -2326,7 +2019,7 @@ async def admin_dashboard(req):
         for i in range(6,-1,-1):
             a=today-timedelta(days=i);b=a+timedelta(days=1);days.append(db.query(ClickerTap).filter(ClickerTap.created_at>=a,ClickerTap.created_at<b).count())
         payments=[{'type':'party_payment','user_id':p.user_id,'name':p.name,'username':p.username or '','amount':int(p.total_price or 0),'currency':'RUB','description':'SCM Party участие','created_at':(p.updated_at or p.registered_at or datetime.utcnow()).isoformat()} for p in db.query(Participant).filter_by(paid=True).order_by(Participant.updated_at.desc()).limit(20)]
-        return j({'players':db.query(ClickerAccount).count(),'e_total':total_e,'cash_total':int(db.query(func.coalesce(func.sum(ClickerAccount.e_cash),0)).scalar() or 0),'clicks_today':db.query(ClickerTap).filter(ClickerTap.created_at>=today).count(),'events':db.query(ClickerEvent).filter_by(active=True).count(),'tours':db.query(ClickerTour).filter_by(active=True,status='open').count(),'gifts':db.query(ClickerGiftPurchase).count(),'transfers':db.query(ClickerTransfer).count(),'messages':db.query(ClickerChatMessage).count(),'chart':days,'recent_payments':payments})
+        return j({'players':db.query(ClickerAccount).count(),'e_total':total_e,'cash_total':int(db.query(func.coalesce(func.sum(ClickerAccount.e_cash),0)).scalar() or 0),'clicks_today':db.query(ClickerTap).filter(ClickerTap.created_at>=today).count(),'events':db.query(ClickerEvent).filter_by(active=True).count(),'tours':db.query(ClickerTour).filter_by(active=True,status='open').count(),'gifts':db.query(ClickerGiftPurchase).count(),'transfers':db.query(ClickerTransfer).count(),'messages':0,'chart':days,'recent_payments':payments})
     finally:db.close()
 async def admin_users(req):
     uid,_=admin_guard(req);db=SessionLocal()
@@ -2873,7 +2566,7 @@ def make_app():
     app=web.Application(middlewares=[cors_middleware])
     app.router.add_options('/{path:.*}', lambda r: web.Response(status=204))
     routes=[
-      ('GET','/api/health',lambda r:j({'ok':True,'service':'scm-clicker','build':'assistant-integrated','bot_username':os.getenv('BOT_USERNAME',''),'miniapp_url':os.getenv('MINIAPP_URL',os.getenv('BOTHOST_PUBLIC_URL',''))})),('GET','/api/avatar/{user_id}',avatar),('GET','/api/auth/session',auth_session),('GET','/api/assistant/pair/create',assistant_pair_create),('POST','/api/assistant/pair/claim',assistant_pair_claim),('GET','/api/assistant/pair/exchange',assistant_pair_exchange),('GET','/api/assistant/topic/messages',assistant_topic_messages),('POST','/api/assistant/topic/send',assistant_topic_send),('POST','/api/assistant/topic/send_voice',assistant_topic_send_voice),('POST','/api/assistant/radio/start',assistant_radio_start),('POST','/api/assistant/radio/stop',assistant_radio_stop),('GET','/api/assistant/radio/status',assistant_radio_status),('POST','/api/assistant/radio/heartbeat',assistant_radio_heartbeat),('POST','/api/assistant/radio/leave',assistant_radio_leave),('GET','/api/assistant/radio/presence',assistant_radio_presence),('POST','/api/assistant/heartbeat',assistant_heartbeat),('GET','/api/assistant/online_count',assistant_online_count),('GET','/api/assistant/update_check',assistant_update_check),('GET','/api/assistant/update_download',assistant_update_download),('GET','/api/assistant/gather',assistant_gather_get),('POST','/api/assistant/gather/import',assistant_gather_import),('POST','/api/assistant/gather/add',assistant_gather_add),('POST','/api/assistant/gather/check',assistant_gather_check),('POST','/api/assistant/gather/remove',assistant_gather_remove),('POST','/api/assistant/gather/clear',assistant_gather_clear),('GET','/api/me',me),('POST','/api/click',click),('GET','/api/upgrades',upgrades),('POST','/api/upgrade',upgrade),('GET','/api/gifts',gifts),('POST','/api/gifts/buy',gift_buy),('GET','/api/gifts/history',gift_history),('POST','/api/gifts/favorite',gift_favorite),('GET','/api/friends',friends),('POST','/api/friends/add',add_friend),('GET','/api/friends/pending',friend_pending),('POST','/api/friends/respond',friend_respond),('POST','/api/friends/remove',friend_remove),('POST','/api/rate',rate_player),('POST','/api/subscribe',toggle_subscribe),('GET','/api/private/users',private_users),('GET','/api/players',players),('GET','/api/players/profile',player_profile),('GET','/api/private/messages',private_get),('POST','/api/private/messages',private_post),('POST','/api/private/upload',private_upload),('POST','/api/upload/voice',voice_upload),('POST','/api/private/clear',private_clear),('POST','/api/transfer',transfer),('GET','/api/leaderboard',leaderboard),('GET','/api/events',events),('POST','/api/events/join',event_join),('POST','/api/events/register',event_register),('POST','/api/daily-bonus',daily_bonus),('GET','/api/achievements',achievements),('POST','/api/achievements/activate',achievement_activate),('GET','/api/activity',activity_feed),('GET','/api/notifications',notifications),('POST','/api/notifications/clear',notifications_clear),('GET','/api/chat',chat_get),('POST','/api/chat',chat_post),('POST','/api/chat/delete',chat_delete),('GET','/api/tasks',tasks),('POST','/api/tasks/claim',task_claim),('GET','/api/vip',vip),('POST','/api/vip/buy',vip_buy),('GET','/api/ecash/packages',ecash_packages),('POST','/api/ecash/buy',ecash_buy),('GET','/api/ecash/rate',ecash_rate),('POST','/api/ecash/request',ecash_manual_request),('GET','/api/tours',tours),('POST','/api/tours/join',tour_join),
+      ('GET','/api/health',lambda r:j({'ok':True,'service':'scm-clicker','build':'assistant-integrated','bot_username':os.getenv('BOT_USERNAME',''),'miniapp_url':os.getenv('MINIAPP_URL',os.getenv('BOTHOST_PUBLIC_URL',''))})),('GET','/api/avatar/{user_id}',avatar),('GET','/api/auth/session',auth_session),('GET','/api/assistant/pair/create',assistant_pair_create),('POST','/api/assistant/pair/claim',assistant_pair_claim),('GET','/api/assistant/pair/exchange',assistant_pair_exchange),('POST','/api/assistant/topic/send_voice',assistant_topic_send_voice),('POST','/api/assistant/radio/start',assistant_radio_start),('POST','/api/assistant/radio/stop',assistant_radio_stop),('GET','/api/assistant/radio/status',assistant_radio_status),('POST','/api/assistant/radio/heartbeat',assistant_radio_heartbeat),('POST','/api/assistant/radio/leave',assistant_radio_leave),('GET','/api/assistant/radio/presence',assistant_radio_presence),('POST','/api/assistant/heartbeat',assistant_heartbeat),('GET','/api/assistant/online_count',assistant_online_count),('GET','/api/assistant/update_check',assistant_update_check),('GET','/api/assistant/update_download',assistant_update_download),('GET','/api/assistant/gather',assistant_gather_get),('POST','/api/assistant/gather/import',assistant_gather_import),('POST','/api/assistant/gather/add',assistant_gather_add),('POST','/api/assistant/gather/check',assistant_gather_check),('POST','/api/assistant/gather/remove',assistant_gather_remove),('POST','/api/assistant/gather/clear',assistant_gather_clear),('GET','/api/me',me),('POST','/api/click',click),('GET','/api/upgrades',upgrades),('POST','/api/upgrade',upgrade),('GET','/api/gifts',gifts),('POST','/api/gifts/buy',gift_buy),('GET','/api/gifts/history',gift_history),('POST','/api/gifts/favorite',gift_favorite),('GET','/api/friends',friends),('POST','/api/friends/add',add_friend),('GET','/api/friends/pending',friend_pending),('POST','/api/friends/respond',friend_respond),('POST','/api/friends/remove',friend_remove),('POST','/api/rate',rate_player),('POST','/api/subscribe',toggle_subscribe),('GET','/api/players',players),('GET','/api/players/profile',player_profile),('POST','/api/upload/voice',voice_upload),('POST','/api/transfer',transfer),('GET','/api/leaderboard',leaderboard),('GET','/api/events',events),('POST','/api/events/join',event_join),('POST','/api/events/register',event_register),('POST','/api/daily-bonus',daily_bonus),('GET','/api/achievements',achievements),('POST','/api/achievements/activate',achievement_activate),('GET','/api/activity',activity_feed),('GET','/api/notifications',notifications),('POST','/api/notifications/clear',notifications_clear),('GET','/api/tasks',tasks),('POST','/api/tasks/claim',task_claim),('GET','/api/vip',vip),('POST','/api/vip/buy',vip_buy),('GET','/api/ecash/packages',ecash_packages),('POST','/api/ecash/buy',ecash_buy),('GET','/api/ecash/rate',ecash_rate),('POST','/api/ecash/request',ecash_manual_request),('GET','/api/tours',tours),('POST','/api/tours/join',tour_join),
       ('GET','/api/admin/dashboard',admin_dashboard),('GET','/api/admin/users',admin_users),('POST','/api/admin/users/adjust',admin_user_adjust),('POST','/api/admin/users/set-admin',admin_user_set_admin),('POST','/api/admin/users/set-banned',admin_user_set_banned),('GET','/api/admin/catalog',admin_catalog),('GET','/api/admin/upgrades',admin_upgrades),('POST','/api/admin/gifts/save',admin_gift_save),('POST','/api/admin/gifts/toggle',admin_gift_toggle),('POST','/api/admin/ecash/save',admin_ecash_package_save),('POST','/api/admin/ecash/toggle',admin_ecash_package_toggle),('POST','/api/admin/upgrades/save',admin_upgrade_save),('POST','/api/admin/upgrades/toggle',admin_upgrade_toggle),('GET','/api/admin/upgrade-levels',admin_upgrade_levels),('POST','/api/admin/upgrade-levels/save',admin_upgrade_level_save),('POST','/api/admin/upgrade-levels/delete',admin_upgrade_level_delete),('GET','/api/admin/achievements',admin_achievements),('POST','/api/admin/achievements/save',admin_achievement_save),('POST','/api/admin/achievements/delete',admin_achievement_delete),('GET','/api/admin/settings',admin_settings),('POST','/api/admin/settings',admin_settings_save),('GET','/api/admin/assistant-settings',admin_assistant_settings),('POST','/api/admin/assistant-settings',admin_assistant_settings_save),('POST','/api/admin/assistant/radio/block',admin_assistant_radio_block),('GET','/api/assistant/config',assistant_config),('GET','/api/admin/events',admin_events),('POST','/api/admin/events/save',admin_event_save),('POST','/api/admin/events/toggle',admin_event_toggle),('POST','/api/admin/events/delete',admin_event_delete),('GET','/api/admin/events/participants',admin_event_participants),('GET','/api/admin/event-registrations',admin_event_registrations),('GET','/api/admin/ecash-requests',admin_ecash_requests),('POST','/api/admin/ecash-requests/approve',admin_ecash_request_approve),('POST','/api/admin/ecash-requests/clarify',admin_ecash_request_clarify),('POST','/api/admin/ecash-requests/cancel',admin_ecash_request_cancel),('GET','/api/admin/tours',admin_tours),('POST','/api/admin/tours/save',admin_tour_save),('POST','/api/admin/tours/toggle',admin_tour_toggle),('GET','/api/admin/tasks',admin_tasks),('POST','/api/admin/tasks/save',admin_task_save),('POST','/api/admin/tasks/toggle',admin_task_toggle),('GET','/api/admin/vip',admin_vip),('POST','/api/admin/vip/save',admin_vip_save),('POST','/api/admin/vip/toggle',admin_vip_toggle),('GET','/api/admin/finance',admin_finance),('GET','/api/admin/payments',admin_payments),('GET','/api/admin/security',admin_security),('GET','/api/admin/notifications',admin_notifications),('POST','/api/admin/notifications',admin_create_notification),('POST','/api/admin/notifications/delete',admin_notification_delete),('POST','/api/admin/notifications/clear-old',admin_notification_clear_old),('POST','/api/admin/upload',admin_upload),('GET','/api/admin/gift-library',admin_gift_library)]
     for method,path,fn in routes:getattr(app.router,f'add_{method.lower()}')(path,fn)
     root=os.path.dirname(__file__)

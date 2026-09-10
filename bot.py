@@ -11,7 +11,7 @@ from aiogram.client.session.aiohttp import AiohttpSession
 from aiogram.fsm.storage.memory import MemoryStorage
 from aiogram.types import Update
 from aiohttp import web
-from clicker_api import make_app, cleanup_old_chat_messages
+from clicker_api import make_app
 from assistant_api import install_assistant_api
 from ecash_payments import ecash_payments_router
 from ecash_manual_payments import ecash_manual_router
@@ -83,19 +83,7 @@ class UpdateLoggingMiddleware(BaseMiddleware):
         return await handler(event, data)
 
 
-async def clicker_chat_cleanup_watchdog():
-    """Раз в час удаляет старые сообщения SCM Chat: общий Clicker-чат - по
-    настройке chat_cleanup_hours (по умолчанию 7 дней = 168 часов), а
-    сообщения группы SCM / рации из SCM Game Assistant - всегда через
-    24 часа (см. cleanup_old_chat_messages). Раньше проверяли раз в сутки,
-    но для суточного лимита это давало разброс почти до двух суток -
-    теперь проверяем чаще, лимит соблюдается точнее."""
-    while True:
-        try:
-            await cleanup_old_chat_messages()
-        except Exception:
-            logger.exception("❌ Ошибка очистки SCM Chat")
-        await asyncio.sleep(60 * 60)
+
 
 
 async def alice_pending_cleanup_watchdog(bot):
@@ -222,9 +210,7 @@ async def main():
 
     # Сторожевой цикл напоминания "за 30 минут до игры" - тоже переживает рестарт
     asyncio.create_task(game_reminder_watchdog(bot))
-    asyncio.create_task(clicker_chat_cleanup_watchdog())
     asyncio.create_task(alice_pending_cleanup_watchdog(bot))
-    logger.info("🧹 Суточная очистка SCM Chat запущена (сообщения старше 24 часов)")
     logger.info("⏰ Сторожевой цикл напоминания о начале игры запущен")
 
     try:
