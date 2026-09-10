@@ -1,9 +1,7 @@
 """HTTP endpoints used by SCM Game Assistant pairing.
 
-The Telegram bot handler writes Telegram's user_id into AssistantPairing when
-it receives /start assistant_<nonce>. Android then polls the exchange endpoint.
-This endpoint was missing, so the Bothost proxy returned HTTP 502 after Telegram
-opened successfully.
+The Telegram bot handler writes Telegram's user_id into AssistantPairing when it receives /start assistant_<nonce>. Android then polls the exchange endpoint.
+This endpoint was missing, so the Bothost proxy returned HTTP 502 after Telegram opened successfully.
 """
 
 import hashlib
@@ -15,6 +13,7 @@ from datetime import datetime
 from aiohttp import web
 
 from models import AssistantPairing, SessionLocal
+from assistant_radio_rooms import install_radio_rooms_api
 
 
 PAIRING_TTL_SECONDS = 300
@@ -77,6 +76,7 @@ async def assistant_pair_exchange(request: web.Request):
 
 
 def install_assistant_api(app: web.Application):
-    """Mount the Assistant-only API onto the existing SCM Clicker aiohttp app."""
+    """Mount the Assistant APIs onto the existing SCM Clicker aiohttp app."""
     app.router.add_get("/api/assistant/pair/exchange", assistant_pair_exchange)
+    install_radio_rooms_api(app)
     return app
