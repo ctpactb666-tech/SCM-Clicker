@@ -43,7 +43,7 @@ from models import Participant, ParticipantRole, AssistantPairing, SessionLocal
 # Кликере, никакого отдельного счётчика не заводим. Импорт безопасен: у
 # clicker_api.py нет обратной зависимости от handlers.py.
 from clicker_api import ClickerAccount
-from alice_identity import ensure_alice_code
+from alice_identity import ensure_alice_code, find_by_alice_code
 
 from utils import (
     validate_input, sanitize_text, validate_participant_data,
@@ -1583,6 +1583,113 @@ async def maybe_send_welcome_video(message: Message):
     except Exception as e:
         logger.warning(f"Не удалось отправить приветственное видео: {e}")
 
+
+async def show_alice_pending_confirmation(message: Message, state: FSMContext, participant=None):
+    """Показывает подтверждение уже созданной заявки через Алису.
+
+    Важный сценарий: Алиса уже создала предварительную заявку и записала
+    pending_role/pending_* в Participant. После нажатия «Участвовать» человек
+    не должен снова выбирать роль и создавать вторую заявку - бот должен
+    показать именно его предварительную заявку и попросить подтвердить её.
+    """
+    with Database() as db:
+        if participant is None:
+            participant = db.get_participant(db.get_effective_user_id(message.from_user.id))
+        if not participant:
+            return False
+        pending_role = participant.pending_role
+        receipt_status = participant.receipt_status or 'none'
+        if pending_role not in (ParticipantRole.DONAT, ParticipantRole.RUBY):
+            return False
+        alice_code = ensure_alice_code(db, participant.user_id)
+        party_info = get_party_info()
+
+    if receipt_status == 'pending':
+        role_label = 'донатера' if pending_role == ParticipantRole.DONAT else 'спонсора'
+        amount_line = (f"🎫 Билетов: {participant.pending_tickets} · {participant.pending_total_price}₽"
+                       if pending_role == ParticipantRole.DONAT
+                       else f"💎 Алмазов/рубинов: {participant.pending_ruby_amount}")
+        await message.answer(
+            "🧾 *Заявка уже отправлена на проверку!\n\n*"
+            f"👤 {sanitize_text(participant.name)}\n"
+            f"🔑 ID Алисы: `{alice_code}`\n"
+            f"🎟 Роль: {role_label}\n"
+            f"{amount_line}\n\n"
+            "⏳ Чек уже у администратора. Дождитесь подтверждения.",
+            parse_mode="Markdown"
+        )
+        return True
+
+    role_label = 'Донатер' if pending_role == ParticipantRole.DONAT else 'Спонсор'
+    amount_line = (f"🎫 Билетов: *{participant.pending_tickets}*\n"
+                   f"💵 К оплате: *{participant.pending_total_price}₽*"
+                   if pending_role == ParticipantRole.DONAT
+                   else f"💎 Алмазов/рубинов: *{participant.pending_ruby_amount}*")
+    text = (
+        "🔔 *ПРЕДВАРИТЕЛЬНАЯ ЗАЯВКА ЧЕРЕЗ АЛИСУ*\n"
+        "━━━━━━━━━━━━━━━━━━━━━━\n\n"
+        f"👤 {sanitize_text(participant.name)}\n"
+        f"🔑 ID Алисы: `{alice_code}`\n"
+        f"🎟 Роль: *{role_label}*\n"
+        f"{amount_line}\n\n"
+        f"📅 SCM Party №{party_info['party_count']}\n\n"
+        "Место уже предварительно забронировано за вами.\n"
+        "Если это ваша заявка — подтвердите участие. После подтверждения бот покажет реквизиты для оплаты."
+    )
+    kb = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="✅ Подтвердить участие", callback_data=f"alice_confirm_{alice_code}")],
+        [InlineKeyboardButton(text="❌ Отменить заявку", callback_data=f"alice_cancel_{alice_code}")],
+    ])
+    await message.answer(text, reply_markup=kb, parse_mode="Markdown")
+    await state.update_data(alice_pending_code=alice_code)
+    return True
+
+async def continue_alice_payment(message: Message, state: FSMContext, participant):
+    """После подтверждения Alice-заявки переводит пользователя прямо к оплате."""
+    role = participant.pending_role
+    user_id = participant.user_id
+    if role == ParticipantRole.DONAT:
+        tickets = int(participant.pending_tickets or 0)
+        total_price = int(participant.pending_total_price or 0)
+        if tickets <= 0 or total_price <= 0:
+            await message.answer("❌ В заявке не указано корректное количество билетов. Обратитесь к администратору.")
+            return
+        temp_data.setdefault(user_id, {})['role'] = 'donat'
+        temp_data[user_id]['tickets'] = tickets
+        temp_data[user_id]['total_price'] = total_price
+        temp_data[user_id]['ruby_amount'] = 0
+        pay_info = get_active_payment_info()
+        payment_info = f"\n💳 *Способ:* {pay_info['method_name']}\n📝 *Реквизиты:* {pay_info['details']}"
+        await message.answer(
+            "💰 *РЕКВИЗИТЫ ДЛЯ ОПЛАТЫ*\n\n"
+            f"🎫 Билетов SCM: *{tickets} шт.*\n"
+            f"💵 Сумма: *{total_price}₽*\n"
+            f"{payment_info}\n\n"
+            "🧾 После оплаты пришлите сюда *фото чека*. Администратор проверит его и окончательно подтвердит участие.",
+            reply_markup=Keyboards.back_only_keyboard(), parse_mode="Markdown"
+        )
+    else:
+        amount = int(participant.pending_ruby_amount or 0)
+        if amount <= 0:
+            await message.answer("❌ В заявке не указано корректное количество алмазов/рубинов. Обратитесь к администратору.")
+            return
+        temp_data.setdefault(user_id, {})['role'] = 'ruby'
+        temp_data[user_id]['ruby_amount'] = amount
+        temp_data[user_id]['tickets'] = 0
+        temp_data[user_id]['total_price'] = 0
+        status = get_ruby_status(amount)
+        pay_info = get_active_payment_info()
+        payment_info = f"\n💳 *Способ:* {pay_info['method_name']}\n📝 *Реквизиты:* {pay_info['details']}"
+        await message.answer(
+            "💎 *СБОР ЗА АЛМАЗЫ — РЕКВИЗИТЫ*\n\n"
+            f"💎 Алмазов/рубинов SCM: *{amount}*\n"
+            f"🏅 *Статус:* {status}\n"
+            f"{payment_info}\n\n"
+            "📸 После оплаты пришлите сюда *скрин/фото оплаты*. Администратор проверит его и окончательно подтвердит участие.",
+            reply_markup=Keyboards.back_only_keyboard(), parse_mode="Markdown"
+        )
+    await state.set_state(RegistrationStates.waiting_receipt)
+
 @router.message(Command("start"))
 @require_subscription
 async def cmd_start(message: Message, state: FSMContext, command: CommandObject = None):
@@ -1609,6 +1716,27 @@ async def cmd_start(message: Message, state: FSMContext, command: CommandObject 
             await message.answer('❌ Код подключения недействителен или устарел.')
             return
         auto_join = deep_link_arg == "join"
+
+        # Alice создаёт предварительную заявку заранее. Ссылка из уведомления
+        # ведёт сюда как /start alice_49661. Мы НЕ ищем пользователя по username:
+        # код Алисы однозначно указывает на Telegram-профиль.
+        if deep_link_arg and deep_link_arg.startswith("alice_"):
+            alice_code = deep_link_arg[len("alice_"):].strip()
+            if not re.fullmatch(r"\d{5}", alice_code):
+                await message.answer("❌ Некорректный ID Алисы.")
+                return
+            with Database() as db:
+                alice_participant = find_by_alice_code(db, alice_code)
+            if not alice_participant:
+                await message.answer("❌ Заявка по этому ID Алисы не найдена. Проверьте код или обратитесь к администратору.")
+                return
+            if alice_participant.user_id != user_id:
+                await message.answer("❌ Эта заявка Алисы принадлежит другому Telegram-профилю.")
+                return
+            if await show_alice_pending_confirmation(message, state, alice_participant):
+                return
+            await message.answer("ℹ️ Для вашего профиля сейчас нет активной предварительной заявки через Алису. Нажмите «🎟 УЧАСТВОВАТЬ», чтобы начать обычную запись.")
+            return
 
         if deep_link_arg and deep_link_arg.startswith("usercol"):
             try:
@@ -2840,6 +2968,19 @@ async def process_join(message: Message, state: FSMContext, real_user_id: int = 
             is_second_profile = user_id != real_user_id
             participant = db.get_participant(user_id)
 
+            # Если роль уже предварительно выбрана (в том числе через Алису),
+            # кнопка «🎟 УЧАСТВОВАТЬ» должна открывать подтверждение этой заявки,
+            # а не заставлять человека выбирать роль заново.
+            if participant and participant.role == ParticipantRole.PENDING and participant.pending_role in (ParticipantRole.DONAT, ParticipantRole.RUBY):
+                # Внутри этой же DB-сессии объект participant ещё привязан, но
+                # helper открывает свою сессию; передаём только идентификатор.
+                pending_user_id = participant.user_id
+                db.expunge(participant)
+                participant = None
+                # helper сам повторно загрузит участника.
+                if await show_alice_pending_confirmation(message, state):
+                    return
+
             if participant and participant.role != ParticipantRole.PENDING:
                 role_name = get_role_name(participant.role)
                 role_emoji = get_role_emoji(participant.role)
@@ -2972,6 +3113,69 @@ async def process_join(message: Message, state: FSMContext, real_user_id: int = 
     except Exception as e:
         logger.error(f"Ошибка в process_join: {e}")
         await message.answer("❌ Произошла ошибка. Попробуйте позже.")
+
+
+@router.callback_query(F.data.startswith("alice_confirm_"))
+async def alice_confirm_participation(callback: CallbackQuery, state: FSMContext):
+    if not re.fullmatch(r"alice_confirm_\d{5}", callback.data or ""):
+        await callback.answer("❌ Некорректная заявка", show_alert=True)
+        return
+    code = callback.data[len("alice_confirm_"):]
+    with Database() as db:
+        participant = find_by_alice_code(db, code)
+        if not participant or participant.user_id != callback.from_user.id:
+            await callback.answer("❌ Заявка не принадлежит этому Telegram-профилю", show_alert=True)
+            return
+        if participant.role != ParticipantRole.PENDING or participant.pending_role not in (ParticipantRole.DONAT, ParticipantRole.RUBY):
+            await callback.answer("ℹ️ Активной предварительной заявки уже нет", show_alert=True)
+            return
+        if participant.receipt_status == 'pending':
+            await callback.answer("⏳ Чек уже находится на проверке у администратора", show_alert=True)
+            return
+        participant_id = participant.user_id
+        participant_name = participant.name
+        participant = db.get_participant(participant_id)
+        try:
+            await callback.message.edit_reply_markup(reply_markup=None)
+        except Exception:
+            pass
+    await callback.answer("✅ Участие подтверждено")
+    await callback.message.answer(
+        f"✅ *Участие подтверждено, {sanitize_text(participant_name)}!*\n\n"
+        "Место закреплено за вами. Сейчас покажу реквизиты для оплаты.",
+        parse_mode="Markdown"
+    )
+    await continue_alice_payment(callback.message, state, participant)
+
+@router.callback_query(F.data.startswith("alice_cancel_"))
+async def alice_cancel_participation(callback: CallbackQuery, state: FSMContext):
+    if not re.fullmatch(r"alice_cancel_\d{5}", callback.data or ""):
+        await callback.answer("❌ Некорректная заявка", show_alert=True)
+        return
+    code = callback.data[len("alice_cancel_"):]
+    with Database() as db:
+        participant = find_by_alice_code(db, code)
+        if not participant or participant.user_id != callback.from_user.id:
+            await callback.answer("❌ Заявка не принадлежит этому Telegram-профилю", show_alert=True)
+            return
+        if participant.role != ParticipantRole.PENDING or participant.pending_role not in (ParticipantRole.DONAT, ParticipantRole.RUBY):
+            await callback.answer("ℹ️ Заявка уже обработана", show_alert=True)
+            return
+        # Отмена до оплаты: снимаем только предварительную заявку, регистрацию
+        # ника/тега и сам ID Алисы не трогаем.
+        participant.pending_role = None
+        participant.pending_tickets = 0
+        participant.pending_ruby_amount = 0
+        participant.pending_total_price = 0
+        participant.receipt_status = 'none'
+        participant.receipt_file_id = None
+        db.db.commit()
+    await state.clear()
+    try:
+        await callback.message.edit_text("❌ *Предварительная заявка через Алису отменена.*\n\nВаш профиль и ID Алисы сохранены. При необходимости можно снова нажать «🎟 УЧАСТВОВАТЬ».", parse_mode="Markdown")
+    except Exception:
+        await callback.message.answer("❌ Предварительная заявка через Алису отменена.")
+    await callback.answer("Заявка отменена")
 
 @router.callback_query(F.data == "pj_join")
 async def cb_process_join(callback: CallbackQuery, state: FSMContext):
@@ -7646,6 +7850,31 @@ async def handle_admin_pending_users_btn(message: Message):
     if not is_admin(message.from_user.id):
         return
     await show_pending_users_list_reply(message, message.from_user.id, 0)
+
+
+@router.message(F.text == "🟡 Предварительные заявки")
+async def handle_admin_alice_pending_btn(message: Message):
+    """Показывает именно заявки с выбранной, но ещё не подтверждённой ролью."""
+    if not is_admin(message.from_user.id):
+        return
+    with Database() as db:
+        pending = [p for p in db.get_participants_by_role(ParticipantRole.PENDING)
+                   if p.pending_role in (ParticipantRole.DONAT, ParticipantRole.RUBY)]
+        rows = []
+        for i, p in enumerate(pending, 1):
+            code = ensure_alice_code(db, p.user_id)
+            role = "💰 Донатер" if p.pending_role == ParticipantRole.DONAT else "💎 Спонсор / сбор за алмазы"
+            amount = (f"🎫 {p.pending_tickets} билетов · {p.pending_total_price}₽"
+                      if p.pending_role == ParticipantRole.DONAT
+                      else f"💎 {p.pending_ruby_amount} алмазов/рубинов")
+            status = "🧾 чек на проверке" if p.receipt_status == 'pending' else "⏳ ждёт подтверждения"
+            rows.append(f"{i}. 👤 {sanitize_text(p.name)}\n   🔑 ID Алисы: `{code}`\n   {role}\n   {amount}\n   {status}")
+    if not rows:
+        text = "🟡 *ПРЕДВАРИТЕЛЬНЫЕ ЗАЯВКИ*\n━━━━━━━━━━━━━━━━━━━━━━\n\nНет активных предварительных заявок."
+    else:
+        text = "🟡 *ПРЕДВАРИТЕЛЬНЫЕ ЗАЯВКИ*\n━━━━━━━━━━━━━━━━━━━━━━\n\n" + "\n\n".join(rows)
+    sent = await message.answer(text, reply_markup=Keyboards.admin_back(), parse_mode="Markdown")
+    await clear_previous_tab_after(message, message.from_user.id, sent.message_id)
 
 @router.message(F.text == "🗑 Удаление участников")
 async def handle_admin_delete_participants_btn(message: Message):

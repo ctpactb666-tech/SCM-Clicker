@@ -58,7 +58,16 @@ async def _notify_admin(request: web.Request, participant, role: str, amount: in
               f"📌 Место предварительно забронировано\n"
               f"⏳ Ожидается переход в SCM Party Bot, оплата и чек.\n\n"
               f"После оплаты клиент должен отправить фото чека в боте. Администратору придёт чек на проверку, и только после подтверждения роль будет назначена окончательно.")
-        markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="🤖 Открыть SCM Party Bot",url="https://t.me/SCM_Clicker_bot")]])
+        bot_obj = request.app.get("bot")
+        bot_username = None
+        if bot_obj:
+            try:
+                bot_username = (await bot_obj.get_me()).username
+            except Exception:
+                bot_username = None
+        bot_username = bot_username or "SCM_Party_bot"
+        deep_link = f"https://t.me/{bot_username}?start=alice_{alice_code}"
+        markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="🤖 Открыть SCM Party Bot для участия",url=deep_link)]])
         for aid in get_all_admin_ids():
             try: await bot.send_message(int(aid),text,parse_mode="HTML",reply_markup=markup)
             except Exception: log.exception("Не удалось уведомить администратора %s",aid)
@@ -129,8 +138,16 @@ async def alice_webhook(request: web.Request) -> web.Response:
                 except Exception:
                     log.exception("Не удалось обновить сообщение о свободных местах после заявки Алисы")
                 label="донатера" if role=="donat" else "спонсора"
-                bot_link=f"https://t.me/SCM_Clicker_bot?start=alice_{code}"
-                return _reply(f"Заявка {label} создана. Место предварительно забронировано. Откройте SCM Party Bot по ссылке: {bot_link}. Бот сразу покажет реквизиты для оплаты. После оплаты отправьте фото чека в боте. До подтверждения чека место остаётся за вами.",{},True)
+                bot_obj = request.app.get("bot")
+                bot_username = None
+                if bot_obj:
+                    try:
+                        bot_username = (await bot_obj.get_me()).username
+                    except Exception:
+                        bot_username = None
+                bot_username = bot_username or "SCM_Party_bot"
+                bot_link=f"https://t.me/{bot_username}?start=alice_{code}"
+                return _reply(f"Заявка {label} создана. Место предварительно забронировано. Откройте SCM Party Bot по ссылке: {bot_link}. В боте вы увидите вашу заявку и кнопку «Подтвердить участие». После подтверждения бот покажет реквизиты для оплаты. После оплаты отправьте фото чека в боте. До подтверждения чека место остаётся за вами.",{},True)
         return _reply("Скажите да, чтобы подтвердить запись.",state)
     except Exception:
         log.exception("Ошибка Alice webhook");return _reply("Не удалось обработать запрос. Попробуйте ещё раз позже.",{},True)
