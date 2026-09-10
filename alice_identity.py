@@ -1,6 +1,7 @@
 from __future__ import annotations
 import random
 import re
+from datetime import datetime, timezone, timedelta
 from database import Database
 from models import Participant, Settings
 
@@ -59,3 +60,34 @@ def find_identity_candidates(db: Database, text: str, limit: int = 5):
         if score: scored.append((score, p))
     scored.sort(key=lambda x: (-x[0], x[1].id))
     return [p for _, p in scored[:limit]]
+
+
+ALICE_PENDING_TTL_SECONDS = 10 * 60
+
+
+def mark_alice_pending(db: Database, user_id: int) -> None:
+    """Запоминает момент создания/обновления предварительной заявки Алисы."""
+    db.set_setting(f"alice_pending_created_{int(user_id)}", datetime.now(timezone.utc).isoformat())
+
+
+def clear_alice_pending(db: Database, user_id: int) -> None:
+    """Снимает таймер предварительной заявки."""
+    db.set_setting(f"alice_pending_created_{int(user_id)}", "")
+
+
+def alice_pending_age_seconds(db: Database, user_id: int):
+    value = db.get_setting(f"alice_pending_created_{int(user_id)}", "")
+    if not value:
+        return None
+    try:
+        dt = datetime.fromisoformat(value)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return max(0, int((datetime.now(timezone.utc) - dt).total_seconds()))
+    except Exception:
+        return None
+
+
+def alice_pending_expired(db: Database, user_id: int) -> bool:
+    age = alice_pending_age_seconds(db, user_id)
+    return age is not None and age >= ALICE_PENDING_TTL_SECONDS

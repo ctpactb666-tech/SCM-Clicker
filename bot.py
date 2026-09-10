@@ -21,7 +21,7 @@ from alice_api import alice_webhook
 
 
 from config import config, build_miniapp_url
-from handlers import router, group_router, debug_router, game_reminder_watchdog, GroupActivityMiddleware, DeleteMenuButtonPressMiddleware
+from handlers import router, group_router, debug_router, game_reminder_watchdog, GroupActivityMiddleware, DeleteMenuButtonPressMiddleware, cleanup_expired_alice_applications
 from models import init_db
 from background import ensure_background_exists
 
@@ -96,6 +96,18 @@ async def clicker_chat_cleanup_watchdog():
         except Exception:
             logger.exception("❌ Ошибка очистки SCM Chat")
         await asyncio.sleep(60 * 60)
+
+
+async def alice_pending_cleanup_watchdog(bot):
+    """Проверяет Alice-заявки чаще минуты, чтобы 10-минутная бронь не зависала."""
+    while True:
+        try:
+            removed = await cleanup_expired_alice_applications(bot)
+            if removed:
+                logger.info("🗑 Автоудалено просроченных заявок Алисы: %s", removed)
+        except Exception:
+            logger.exception("❌ Ошибка очистки предварительных заявок Алисы")
+        await asyncio.sleep(30)
 
 
 async def main():
@@ -211,6 +223,7 @@ async def main():
     # Сторожевой цикл напоминания "за 30 минут до игры" - тоже переживает рестарт
     asyncio.create_task(game_reminder_watchdog(bot))
     asyncio.create_task(clicker_chat_cleanup_watchdog())
+    asyncio.create_task(alice_pending_cleanup_watchdog(bot))
     logger.info("🧹 Суточная очистка SCM Chat запущена (сообщения старше 24 часов)")
     logger.info("⏰ Сторожевой цикл напоминания о начале игры запущен")
 

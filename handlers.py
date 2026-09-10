@@ -43,7 +43,7 @@ from models import Participant, ParticipantRole, AssistantPairing, SessionLocal
 # Кликере, никакого отдельного счётчика не заводим. Импорт безопасен: у
 # clicker_api.py нет обратной зависимости от handlers.py.
 from clicker_api import ClickerAccount
-from alice_identity import ensure_alice_code, find_by_alice_code
+from alice_identity import ensure_alice_code, find_by_alice_code, mark_alice_pending, clear_alice_pending, alice_pending_expired, alice_pending_age_seconds
 
 from utils import (
     validate_input, sanitize_text, validate_participant_data,
@@ -1645,50 +1645,62 @@ async def show_alice_pending_confirmation(message: Message, state: FSMContext, p
     return True
 
 async def continue_alice_payment(message: Message, state: FSMContext, participant):
-    """После подтверждения Alice-заявки переводит пользователя прямо к оплате."""
-    role = participant.pending_role
-    user_id = participant.user_id
-    if role == ParticipantRole.DONAT:
+    """После подтверждения Alice-заявки переводит пользователя прямо к оплате.
+    Все значения снимаются из БД в одной сессии, чтобы не работать с
+    отсоединённым SQLAlchemy-объектом после закрытия сессии."""
+    try:
+        role = participant.pending_role
+        user_id = int(participant.user_id)
         tickets = int(participant.pending_tickets or 0)
+        ruby_amount = int(participant.pending_ruby_amount or 0)
         total_price = int(participant.pending_total_price or 0)
-        if tickets <= 0 or total_price <= 0:
-            await message.answer("❌ В заявке не указано корректное количество билетов. Обратитесь к администратору.")
+
+        if role == ParticipantRole.DONAT:
+            if tickets <= 0 or total_price <= 0:
+                await message.answer("❌ В заявке не указано корректное количество билетов. Обратитесь к администратору.")
+                return
+            temp_data.setdefault(user_id, {})['role'] = 'donat'
+            temp_data[user_id]['tickets'] = tickets
+            temp_data[user_id]['total_price'] = total_price
+            temp_data[user_id]['ruby_amount'] = 0
+            pay_info = get_active_payment_info()
+            payment_info = f"\n💳 *Способ:* {sanitize_text(pay_info['method_name'])}\n📝 *Реквизиты:* {sanitize_text(pay_info['details'])}"
+            await message.answer(
+                "💰 *РЕКВИЗИТЫ ДЛЯ ОПЛАТЫ*\n\n"
+                f"🎫 Билетов SCM: *{tickets} шт.*\n"
+                f"💵 Сумма: *{total_price}₽*\n"
+                f"{payment_info}\n\n"
+                "🧾 После оплаты пришлите сюда *фото чека*. Администратор проверит его и окончательно подтвердит участие.",
+                reply_markup=Keyboards.back_only_keyboard(), parse_mode="Markdown"
+            )
+        elif role == ParticipantRole.RUBY:
+            if ruby_amount <= 0:
+                await message.answer("❌ В заявке не указано корректное количество алмазов/рубинов. Обратитесь к администратору.")
+                return
+            temp_data.setdefault(user_id, {})['role'] = 'ruby'
+            temp_data[user_id]['ruby_amount'] = ruby_amount
+            temp_data[user_id]['tickets'] = 0
+            temp_data[user_id]['total_price'] = 0
+            status = get_ruby_status(ruby_amount)
+            pay_info = get_active_payment_info()
+            payment_info = f"\n💳 *Способ:* {sanitize_text(pay_info['method_name'])}\n📝 *Реквизиты:* {sanitize_text(pay_info['details'])}"
+            await message.answer(
+                "💎 *СБОР ЗА АЛМАЗЫ — РЕКВИЗИТЫ*\n\n"
+                f"💎 Алмазов/рубинов SCM: *{ruby_amount}*\n"
+                f"🏅 *Статус:* {sanitize_text(status)}\n"
+                f"{payment_info}\n\n"
+                "📸 После оплаты пришлите сюда *скрин/фото оплаты*. Администратор проверит его и окончательно подтвердит участие.",
+                reply_markup=Keyboards.back_only_keyboard(), parse_mode="Markdown"
+            )
+        else:
+            await message.answer("❌ Предварительная заявка больше неактивна.")
             return
-        temp_data.setdefault(user_id, {})['role'] = 'donat'
-        temp_data[user_id]['tickets'] = tickets
-        temp_data[user_id]['total_price'] = total_price
-        temp_data[user_id]['ruby_amount'] = 0
-        pay_info = get_active_payment_info()
-        payment_info = f"\n💳 *Способ:* {pay_info['method_name']}\n📝 *Реквизиты:* {pay_info['details']}"
-        await message.answer(
-            "💰 *РЕКВИЗИТЫ ДЛЯ ОПЛАТЫ*\n\n"
-            f"🎫 Билетов SCM: *{tickets} шт.*\n"
-            f"💵 Сумма: *{total_price}₽*\n"
-            f"{payment_info}\n\n"
-            "🧾 После оплаты пришлите сюда *фото чека*. Администратор проверит его и окончательно подтвердит участие.",
-            reply_markup=Keyboards.back_only_keyboard(), parse_mode="Markdown"
-        )
-    else:
-        amount = int(participant.pending_ruby_amount or 0)
-        if amount <= 0:
-            await message.answer("❌ В заявке не указано корректное количество алмазов/рубинов. Обратитесь к администратору.")
-            return
-        temp_data.setdefault(user_id, {})['role'] = 'ruby'
-        temp_data[user_id]['ruby_amount'] = amount
-        temp_data[user_id]['tickets'] = 0
-        temp_data[user_id]['total_price'] = 0
-        status = get_ruby_status(amount)
-        pay_info = get_active_payment_info()
-        payment_info = f"\n💳 *Способ:* {pay_info['method_name']}\n📝 *Реквизиты:* {pay_info['details']}"
-        await message.answer(
-            "💎 *СБОР ЗА АЛМАЗЫ — РЕКВИЗИТЫ*\n\n"
-            f"💎 Алмазов/рубинов SCM: *{amount}*\n"
-            f"🏅 *Статус:* {status}\n"
-            f"{payment_info}\n\n"
-            "📸 После оплаты пришлите сюда *скрин/фото оплаты*. Администратор проверит его и окончательно подтвердит участие.",
-            reply_markup=Keyboards.back_only_keyboard(), parse_mode="Markdown"
-        )
-    await state.set_state(RegistrationStates.waiting_receipt)
+        with Database() as db:
+            clear_alice_pending(db, user_id)
+        await state.set_state(RegistrationStates.waiting_receipt)
+    except Exception as e:
+        logger.exception("Ошибка перехода Alice-заявки к оплате: user_id=%s", getattr(participant, 'user_id', '?'))
+        await message.answer("❌ Не удалось открыть оплату по предварительной заявке. Заявка сохранена — попробуйте ещё раз или обратитесь к администратору.")
 
 @router.message(Command("start"))
 @require_subscription
@@ -3121,31 +3133,59 @@ async def alice_confirm_participation(callback: CallbackQuery, state: FSMContext
         await callback.answer("❌ Некорректная заявка", show_alert=True)
         return
     code = callback.data[len("alice_confirm_"):]
-    with Database() as db:
-        participant = find_by_alice_code(db, code)
-        if not participant or participant.user_id != callback.from_user.id:
-            await callback.answer("❌ Заявка не принадлежит этому Telegram-профилю", show_alert=True)
-            return
-        if participant.role != ParticipantRole.PENDING or participant.pending_role not in (ParticipantRole.DONAT, ParticipantRole.RUBY):
-            await callback.answer("ℹ️ Активной предварительной заявки уже нет", show_alert=True)
-            return
-        if participant.receipt_status == 'pending':
-            await callback.answer("⏳ Чек уже находится на проверке у администратора", show_alert=True)
-            return
-        participant_id = participant.user_id
-        participant_name = participant.name
-        participant = db.get_participant(participant_id)
+    try:
+        with Database() as db:
+            participant = find_by_alice_code(db, code)
+            if not participant or participant.user_id != callback.from_user.id:
+                await callback.answer("❌ Заявка не принадлежит этому Telegram-профилю", show_alert=True)
+                return
+            if alice_pending_expired(db, participant.user_id):
+                # Автоматически очищаем просроченную бронь.
+                participant.pending_role = None
+                participant.pending_tickets = 0
+                participant.pending_ruby_amount = 0
+                participant.pending_total_price = 0
+                participant.receipt_status = 'none'
+                participant.receipt_file_id = None
+                db.db.commit()
+                clear_alice_pending(db, participant.user_id)
+                await callback.answer("⏰ Срок подтверждения 10 минут истёк", show_alert=True)
+                try: await callback.message.edit_text("⏰ *Срок предварительной заявки истёк.*\n\nЗаявка Алисы автоматически удалена. Нажмите «🎟 УЧАСТВОВАТЬ», чтобы подать новую заявку.", parse_mode="Markdown")
+                except Exception: pass
+                return
+            if participant.role != ParticipantRole.PENDING or participant.pending_role not in (ParticipantRole.DONAT, ParticipantRole.RUBY):
+                await callback.answer("ℹ️ Активной предварительной заявки уже нет", show_alert=True)
+                return
+            if participant.receipt_status == 'pending':
+                await callback.answer("⏳ Чек уже находится на проверке у администратора", show_alert=True)
+                return
+            participant_id = participant.user_id
+            participant_name = participant.name
+            role = participant.pending_role
+            tickets = int(participant.pending_tickets or 0)
+            ruby_amount = int(participant.pending_ruby_amount or 0)
+            total_price = int(participant.pending_total_price or 0)
+            # Убираем таймер сразу после подтверждения Алисы.
+            clear_alice_pending(db, participant_id)
+            db.db.commit()
         try:
             await callback.message.edit_reply_markup(reply_markup=None)
         except Exception:
             pass
-    await callback.answer("✅ Участие подтверждено")
-    await callback.message.answer(
-        f"✅ *Участие подтверждено, {sanitize_text(participant_name)}!*\n\n"
-        "Место закреплено за вами. Сейчас покажу реквизиты для оплаты.",
-        parse_mode="Markdown"
-    )
-    await continue_alice_payment(callback.message, state, participant)
+        await callback.answer("✅ Участие подтверждено")
+        await callback.message.answer(
+            f"✅ *Участие подтверждено, {sanitize_text(participant_name)}!*\n\n"
+            "Место закреплено за вами. Сейчас покажу реквизиты для оплаты.",
+            parse_mode="Markdown"
+        )
+        # Свежий объект из БД - никаких detached ORM объектов.
+        with Database() as db:
+            fresh = db.get_participant(participant_id)
+        await continue_alice_payment(callback.message, state, fresh)
+    except Exception as e:
+        logger.exception("Ошибка подтверждения Alice-заявки %s: %s", code, e)
+        try: await callback.answer("❌ Не удалось подтвердить заявку. Попробуйте ещё раз.", show_alert=True)
+        except Exception: pass
 
 @router.callback_query(F.data.startswith("alice_cancel_"))
 async def alice_cancel_participation(callback: CallbackQuery, state: FSMContext):
@@ -3169,6 +3209,7 @@ async def alice_cancel_participation(callback: CallbackQuery, state: FSMContext)
         participant.pending_total_price = 0
         participant.receipt_status = 'none'
         participant.receipt_file_id = None
+        clear_alice_pending(db, participant.user_id)
         db.db.commit()
     await state.clear()
     try:
@@ -7854,27 +7895,104 @@ async def handle_admin_pending_users_btn(message: Message):
 
 @router.message(F.text == "🟡 Предварительные заявки")
 async def handle_admin_alice_pending_btn(message: Message):
-    """Показывает именно заявки с выбранной, но ещё не подтверждённой ролью."""
+    """Список Alice-заявок с индивидуальным управлением."""
     if not is_admin(message.from_user.id):
         return
     with Database() as db:
         pending = [p for p in db.get_participants_by_role(ParticipantRole.PENDING)
                    if p.pending_role in (ParticipantRole.DONAT, ParticipantRole.RUBY)]
         rows = []
+        buttons = []
         for i, p in enumerate(pending, 1):
             code = ensure_alice_code(db, p.user_id)
+            if alice_pending_expired(db, p.user_id):
+                continue
+            age = alice_pending_age_seconds(db, p.user_id)
+            left = max(0, 600 - int(age or 0))
+            minutes, seconds = divmod(left, 60)
             role = "💰 Донатер" if p.pending_role == ParticipantRole.DONAT else "💎 Спонсор / сбор за алмазы"
             amount = (f"🎫 {p.pending_tickets} билетов · {p.pending_total_price}₽"
                       if p.pending_role == ParticipantRole.DONAT
                       else f"💎 {p.pending_ruby_amount} алмазов/рубинов")
-            status = "🧾 чек на проверке" if p.receipt_status == 'pending' else "⏳ ждёт подтверждения"
-            rows.append(f"{i}. 👤 {sanitize_text(p.name)}\n   🔑 ID Алисы: `{code}`\n   {role}\n   {amount}\n   {status}")
+            rows.append(f"{i}. 👤 {sanitize_text(p.name)}\n   🔑 ID Алисы: `{code}`\n   {role}\n   {amount}\n   ⏳ осталось: {minutes}:{seconds:02d}")
+            buttons.append([InlineKeyboardButton(text=f"🗑 Удалить заявку {p.name[:25]}", callback_data=f"alice_admin_delete_{p.user_id}")])
     if not rows:
         text = "🟡 *ПРЕДВАРИТЕЛЬНЫЕ ЗАЯВКИ*\n━━━━━━━━━━━━━━━━━━━━━━\n\nНет активных предварительных заявок."
+        markup = Keyboards.admin_back()
     else:
         text = "🟡 *ПРЕДВАРИТЕЛЬНЫЕ ЗАЯВКИ*\n━━━━━━━━━━━━━━━━━━━━━━\n\n" + "\n\n".join(rows)
-    sent = await message.answer(text, reply_markup=Keyboards.admin_back(), parse_mode="Markdown")
+        buttons.append([InlineKeyboardButton(text="🔄 Обновить список", callback_data="alice_admin_refresh")])
+        buttons.append([InlineKeyboardButton(text="🔙 Назад в админку SCM", callback_data="admin_manage_scm")])
+        markup = InlineKeyboardMarkup(inline_keyboard=buttons)
+    sent = await message.answer(text, reply_markup=markup, parse_mode="Markdown")
     await clear_previous_tab_after(message, message.from_user.id, sent.message_id)
+
+@router.callback_query(F.data == "alice_admin_refresh")
+async def alice_admin_refresh(callback: CallbackQuery):
+    if not is_admin(callback.from_user.id):
+        await callback.answer("❌ Нет доступа", show_alert=True); return
+    try: await callback.message.delete()
+    except Exception: pass
+    await callback.answer("🔄 Обновлено")
+    # Используем тот же экран через временное сообщение нельзя вызвать message handler напрямую.
+    with Database() as db:
+        pending = [p for p in db.get_participants_by_role(ParticipantRole.PENDING) if p.pending_role in (ParticipantRole.DONAT, ParticipantRole.RUBY)]
+        rows=[]; buttons=[]
+        for i,p in enumerate(pending,1):
+            if alice_pending_expired(db,p.user_id): continue
+            code=ensure_alice_code(db,p.user_id); age=alice_pending_age_seconds(db,p.user_id); left=max(0,600-int(age or 0)); m,s=divmod(left,60)
+            role="💰 Донатер" if p.pending_role==ParticipantRole.DONAT else "💎 Спонсор / сбор за алмазы"
+            amount=f"🎫 {p.pending_tickets} билетов · {p.pending_total_price}₽" if p.pending_role==ParticipantRole.DONAT else f"💎 {p.pending_ruby_amount} алмазов/рубинов"
+            rows.append(f"{i}. 👤 {sanitize_text(p.name)}\n   🔑 ID Алисы: `{code}`\n   {role}\n   {amount}\n   ⏳ осталось: {m}:{s:02d}")
+            buttons.append([InlineKeyboardButton(text=f"🗑 Удалить заявку {p.name[:25]}", callback_data=f"alice_admin_delete_{p.user_id}")])
+    text="🟡 *ПРЕДВАРИТЕЛЬНЫЕ ЗАЯВКИ*\n━━━━━━━━━━━━━━━━━━━━━━\n\n" + ("\n\n".join(rows) if rows else "Нет активных предварительных заявок.")
+    buttons.append([InlineKeyboardButton(text="🔄 Обновить список", callback_data="alice_admin_refresh")])
+    buttons.append([InlineKeyboardButton(text="🔙 Назад в админку SCM", callback_data="admin_manage_scm")])
+    await callback.message.answer(text, reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons), parse_mode="Markdown")
+
+@router.callback_query(F.data.startswith("alice_admin_delete_"))
+async def alice_admin_delete_pending(callback: CallbackQuery):
+    if not is_admin(callback.from_user.id):
+        await callback.answer("❌ Нет доступа", show_alert=True); return
+    try:
+        user_id=int(callback.data[len("alice_admin_delete_"):])
+    except ValueError:
+        await callback.answer("❌ Некорректная заявка", show_alert=True); return
+    try:
+        with Database() as db:
+            p=db.get_participant(user_id)
+            if not p or p.role != ParticipantRole.PENDING or p.pending_role not in (ParticipantRole.DONAT, ParticipantRole.RUBY):
+                await callback.answer("ℹ️ Заявка уже отсутствует", show_alert=True); return
+            code=ensure_alice_code(db,user_id)
+            name=p.name
+            # Снимаем только предварительную заявку, профиль/ID Алисы сохраняем.
+            p.pending_role=None; p.pending_tickets=0; p.pending_ruby_amount=0; p.pending_total_price=0
+            p.receipt_status='none'; p.receipt_file_id=None
+            clear_alice_pending(db,user_id)
+            msg_json=db.get_setting(f"alice_pending_admin_messages_{code}", "")
+            db.set_setting(f"alice_pending_admin_messages_{code}", "")
+            db.db.commit()
+        # Удаляем старые уведомления у администраторов, если они ещё доступны.
+        try:
+            import json as _json
+            message_map=_json.loads(msg_json or "{}")
+            for aid,mid in message_map.items():
+                try: await callback.bot.delete_message(int(aid), int(mid))
+                except Exception: pass
+        except Exception: pass
+        try:
+            await callback.message.edit_text(f"🗑 *Предварительная заявка удалена*\n\n👤 {sanitize_text(name)}\n🔑 ID Алисы: `{code}`\n\nПрофиль и ID Алисы сохранены. При необходимости пользователь может подать заявку заново.", parse_mode="Markdown", reply_markup=Keyboards.admin_back())
+        except Exception: pass
+        try:
+            await callback.bot.send_message(user_id, "🗑 Ваша предварительная заявка через Алису была удалена администратором. Профиль и ID Алисы сохранены — при необходимости можно подать заявку заново.")
+        except Exception: pass
+        try:
+            await update_party_slots_message(callback.bot)
+        except Exception: pass
+        await callback.answer("🗑 Заявка удалена")
+    except Exception as e:
+        logger.exception("Ошибка удаления Alice-заявки: %s", e)
+        await callback.answer("❌ Не удалось удалить заявку", show_alert=True)
 
 @router.message(F.text == "🗑 Удаление участников")
 async def handle_admin_delete_participants_btn(message: Message):
@@ -18832,3 +18950,36 @@ async def error_handler(event: ErrorEvent):
         logger.error(f"❌ Ошибка внутри error_handler: {inner_e}")
 
     return True
+
+
+async def cleanup_expired_alice_applications(bot=None):
+    """Удаляет неподтверждённые Alice-заявки через 10 минут."""
+    expired=[]
+    with Database() as db:
+        pending=[p for p in db.get_participants_by_role(ParticipantRole.PENDING) if p.pending_role in (ParticipantRole.DONAT, ParticipantRole.RUBY)]
+        for p in pending:
+            if not alice_pending_expired(db,p.user_id):
+                continue
+            code=ensure_alice_code(db,p.user_id); name=p.name
+            msg_json=db.get_setting(f"alice_pending_admin_messages_{code}", "")
+            p.pending_role=None; p.pending_tickets=0; p.pending_ruby_amount=0; p.pending_total_price=0
+            p.receipt_status='none'; p.receipt_file_id=None
+            clear_alice_pending(db,p.user_id)
+            db.set_setting(f"alice_pending_admin_messages_{code}", "")
+            expired.append((p.user_id, name, code, msg_json))
+        if expired: db.db.commit()
+    if bot:
+        import json as _json
+        for user_id,name,code,msg_json in expired:
+            try:
+                mm=_json.loads(msg_json or "{}")
+                for aid,mid in mm.items():
+                    try: await bot.delete_message(int(aid),int(mid))
+                    except Exception: pass
+            except Exception: pass
+            try: await bot.send_message(user_id, "⏰ Предварительная заявка через Алису автоматически удалена: вы не подтвердили участие в течение 10 минут. Профиль и ID Алисы сохранены.")
+            except Exception: pass
+        if expired:
+            try: await update_party_slots_message(bot)
+            except Exception: pass
+    return len(expired)

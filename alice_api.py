@@ -7,7 +7,7 @@ from aiohttp import web
 from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton
 from database import Database
 from models import ParticipantRole
-from alice_identity import ensure_alice_code, find_by_alice_code
+from alice_identity import ensure_alice_code, find_by_alice_code, mark_alice_pending, clear_alice_pending
 log = logging.getLogger("scm.alice")
 
 def _text(data: Dict[str, Any]) -> str: return str(data.get("request", {}).get("command") or "").strip()
@@ -49,28 +49,32 @@ async def _notify_admin(request: web.Request, participant, role: str, amount: in
     try:
         from handlers import get_all_admin_ids
         label="донатер" if role=="donat" else "спонсор"
-        amount_text=f"🎫 Билетов: {amount}" if role=="donat" else f"💎 Рубинов: {amount}"
+        amount_text=f"🎫 Билетов: {amount}" if role=="donat" else f"💎 Алмазов/рубинов: {amount}"
         text=(f"🔔 <b>Новая заявка через Алису</b>\n\n"
               f"👤 {participant.name}\n"
               f"🔑 ID Алисы: <code>{alice_code}</code>\n"
               f"🎟 Роль: <b>{label}</b>\n"
               f"{amount_text}\n\n"
               f"📌 Место предварительно забронировано\n"
-              f"⏳ Ожидается переход в SCM Party Bot, оплата и чек.\n\n"
-              f"После оплаты клиент должен отправить фото чека в боте. Администратору придёт чек на проверку, и только после подтверждения роль будет назначена окончательно.")
-        bot_obj = request.app.get("bot")
+              f"⏳ На подтверждение в боте даётся 10 минут.\n\n"
+              f"После подтверждения участия клиент получит реквизиты для оплаты и отправит чек в боте.")
         bot_username = None
-        if bot_obj:
-            try:
-                bot_username = (await bot_obj.get_me()).username
-            except Exception:
-                bot_username = None
+        try:
+            bot_username = (await bot.get_me()).username
+        except Exception:
+            pass
         bot_username = bot_username or "SCM_Party_bot"
         deep_link = f"https://t.me/{bot_username}?start=alice_{alice_code}"
         markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="🤖 Открыть SCM Party Bot для участия",url=deep_link)]])
+        message_map = {}
         for aid in get_all_admin_ids():
-            try: await bot.send_message(int(aid),text,parse_mode="HTML",reply_markup=markup)
-            except Exception: log.exception("Не удалось уведомить администратора %s",aid)
+            try:
+                sent = await bot.send_message(int(aid),text,parse_mode="HTML",reply_markup=markup)
+                message_map[str(int(aid))] = sent.message_id
+            except Exception:
+                log.exception("Не удалось уведомить администратора %s",aid)
+        with Database() as db:
+            db.set_setting(f"alice_pending_admin_messages_{alice_code}", __import__('json').dumps(message_map, ensure_ascii=False))
     except Exception: log.exception("Ошибка уведомления админов")
 
 async def alice_webhook(request: web.Request) -> web.Response:
@@ -129,6 +133,7 @@ async def alice_webhook(request: web.Request) -> web.Response:
                     db.update_participant(user_id,{"pending_role":ParticipantRole.DONAT,"pending_tickets":amount,"pending_ruby_amount":0,"pending_total_price":amount*get_price_per_ticket()})
                 else:
                     db.update_participant(user_id,{"pending_role":ParticipantRole.RUBY,"pending_tickets":0,"pending_ruby_amount":amount,"pending_total_price":0})
+                mark_alice_pending(db, user_id)
                 code=ensure_alice_code(db,user_id)
                 await _notify_admin(request,participant,role,amount,code)
                 try:
