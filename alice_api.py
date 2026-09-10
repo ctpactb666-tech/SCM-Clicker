@@ -26,22 +26,80 @@ def _extract_tag(s: str) -> str | None:
     return m.group(0) if m else None
 def _role_from_text(s: str) -> str | None:
     n=_normalize(s)
-    if "донат" in n:return "donat"
-    if "спонсор" in n or "рубин" in n:return "ruby"
-    if "гост" in n:return "guest"
+    if any(x in n for x in ("донат", "дилер")): return "donat"
+    if "спонсор" in n or "рубин" in n or "алмаз" in n: return "ruby"
+    if "гост" in n: return "guest"
     return None
+
+def _current_collection() -> dict:
+    """Возвращает фактический набор ролей для текущего SCM-сбора.
+
+    Используем те же лимиты, что и кнопка «УЧАСТВОВАТЬ» в Telegram,
+    чтобы Алиса никогда не предлагала роль, которой в текущем сборе нет.
+    Гости доступны только если в сборе участвуют донатеры — это та же
+    логика, что используется ботом.
+    """
+    from handlers import get_max_donat, get_max_ruby, get_max_guest, get_min_tickets_effective, get_min_ruby_effective
+    max_donat = get_max_donat()
+    max_ruby = get_max_ruby()
+    max_guest = get_max_guest()
+    roles = []
+    if max_donat > 0: roles.append("donat")
+    if max_ruby > 0: roles.append("ruby")
+    if max_guest > 0 and max_donat > 0: roles.append("guest")
+    if max_donat > 0 and max_ruby > 0:
+        label = "донатеры и спонсоры"
+    elif max_donat > 0:
+        label = "донатеры"
+    elif max_ruby > 0:
+        label = "спонсоры / сбор за алмазы"
+    elif roles:
+        label = "гости"
+    else:
+        label = "роли сейчас не настроены"
+    return {
+        "roles": roles,
+        "label": label,
+        "max_donat": max_donat,
+        "max_ruby": max_ruby,
+        "max_guest": max_guest,
+        "min_tickets": get_min_tickets_effective(),
+        "min_ruby": get_min_ruby_effective(),
+    }
+
+def _role_label(role: str) -> str:
+    return {"donat":"донатер", "ruby":"спонсор", "guest":"гость"}.get(role, role)
+
+def _allowed_roles_text(collection: dict) -> str:
+    parts=[]
+    if "donat" in collection["roles"]: parts.append(f"💰 донатер — от {collection['min_tickets']} билетов")
+    if "ruby" in collection["roles"]: parts.append(f"💎 спонсор — от {collection['min_ruby']} алмазов/рубинов")
+    if "guest" in collection["roles"]: parts.append("🎲 гость")
+    return "\n".join(parts) if parts else "Сейчас ни одна роль не доступна."
+
 
 def _status() -> str:
     with Database() as db:
-        open_=db.get_setting("collection_open","0")=="1"; date_text=db.get_setting("party_date","Сегодня")
+        open_=db.get_setting("collection_open","0")=="1"
+        date_text=db.get_setting("party_date","Сегодня")
         participants=db.get_all_participants()
         donat=len([p for p in participants if p.role==ParticipantRole.DONAT or p.pending_role==ParticipantRole.DONAT])
         ruby=len([p for p in participants if p.role==ParticipantRole.RUBY or p.pending_role==ParticipantRole.RUBY])
         guest=len([p for p in participants if p.role==ParticipantRole.GUEST])
-        from handlers import get_max_donat,get_max_ruby,get_max_guest,get_min_tickets_effective,get_min_ruby_effective
-        max_donat=get_max_donat(); max_ruby=get_max_ruby(); max_guest=get_max_guest(); min_tickets=get_min_tickets_effective(); min_ruby=get_min_ruby_effective()
+    collection=_current_collection()
     if not open_: return "Сейчас запись на SCM Party закрыта. Следите за следующим сбором."
-    return " ".join([f"Да, запись на SCM Party открыта. {date_text}.",f"Донатеры: свободно {max(0,max_donat-donat)} мест, от {min_tickets} билетов.",f"Спонсоры: свободно {max(0,max_ruby-ruby)} мест, от {min_ruby} рубинов.",f"Гости: занято {guest} из {max_guest}.","Кем вы хотите быть?"])
+    lines=[f"Да, запись на SCM Party открыта. {date_text}.", f"Текущий сбор: {collection['label']}."]
+    if "donat" in collection["roles"]:
+        lines.append(f"Донатеры: свободно {max(0,collection['max_donat']-donat)} мест, от {collection['min_tickets']} билетов.")
+    if "ruby" in collection["roles"]:
+        lines.append(f"Спонсоры: свободно {max(0,collection['max_ruby']-ruby)} мест, от {collection['min_ruby']} алмазов/рубинов.")
+    if "guest" in collection["roles"]:
+        lines.append(f"Гости: занято {guest} из {collection['max_guest']}.")
+    lines.append("Доступные роли:")
+    lines.append(_allowed_roles_text(collection))
+    lines.append("Кем хотите записаться?")
+    return " ".join(lines[:2]) + " " + " ".join(lines[2:])
+
 
 async def _notify_admin(request: web.Request, participant, role: str, amount: int, alice_code: str):
     bot=request.app.get("bot")
@@ -81,24 +139,64 @@ async def alice_webhook(request: web.Request) -> web.Response:
     try:
         data=await request.json(); command=_text(data); normalized=_normalize(command); state=_state(data); new_session=bool(data.get("session",{}).get("new",False))
         if new_session or not command:return _reply("Привет! Я помогу с записью на SCM Party. Спросите: есть ли сегодня запись на пати?",{})
+        # Глобальная отмена Алисы: сбрасывает текущий диалог и, если уже
+        # существует предварительная заявка, отменяет именно её.
+        if any(x in normalized for x in ("алиса отмена", "отмена", "отменить заявку", "отменить запись")):
+            user_id = state.get("identity")
+            cancelled_pending = False
+            if user_id:
+                try:
+                    with Database() as db:
+                        participant = db.get_participant(int(user_id))
+                        if participant and participant.role == ParticipantRole.PENDING and participant.pending_role in (ParticipantRole.DONAT, ParticipantRole.RUBY):
+                            code = ensure_alice_code(db, int(user_id))
+                            msg_json = db.get_setting(f"alice_pending_admin_messages_{code}", "")
+                            participant.pending_role=None; participant.pending_tickets=0; participant.pending_ruby_amount=0; participant.pending_total_price=0
+                            participant.receipt_status='none'; participant.receipt_file_id=None
+                            clear_alice_pending(db, int(user_id))
+                            db.set_setting(f"alice_pending_admin_messages_{code}", "")
+                            db.db.commit()
+                            cancelled_pending = True
+                            try:
+                                import json as _json
+                                mm=_json.loads(msg_json or "{}")
+                                bot=request.app.get("bot")
+                                if bot:
+                                    for aid,mid in mm.items():
+                                        try: await bot.delete_message(int(aid), int(mid))
+                                        except Exception: pass
+                                    try:
+                                        from handlers import update_party_slots_message
+                                        await update_party_slots_message(bot)
+                                    except Exception: pass
+                            except Exception:
+                                log.exception("Не удалось очистить уведомления отменённой Alice-заявки")
+                except Exception:
+                    log.exception("Ошибка отмены Alice-заявки")
+            text = "❌ Запись отменена. Ничего подтверждать не нужно." if cancelled_pending else "❌ Хорошо, отменяю текущую запись. Можете начать заново в любой момент."
+            return _reply(text, {}, True)
         if normalized in {"помощь","что ты умеешь","что умеешь"}:return _reply("Я могу проверить запись на SCM Party и принять заявку. Для заявки нужен ваш персональный пятизначный ID Алисы из профиля SCM Party Bot.",state)
         if any(x in normalized for x in ("есть сегодня","есть запись","есть места","кто записан","пати сегодня","на пати")) and not state.get("role"):return _reply(_status(),state)
+        collection = _current_collection()
         role=state.get("role") or _role_from_text(command)
-        if not role:return _reply("Есть три варианта: донатер, спонсор или гость. Кем хотите быть?",state)
+        if not role:
+            if not collection["roles"]:
+                return _reply("Сейчас активный сбор не настроен. Обратитесь к администратору SCM Party.", state)
+            return _reply(f"Сейчас идёт сбор: {collection['label']}. Доступны только эти роли:\n{_allowed_roles_text(collection)}\nКем хотите записаться?",state)
+        if role not in collection["roles"]:
+            return _reply(f"Сейчас идёт сбор: {collection['label']}. Роль «{_role_label(role)}» сейчас недоступна. Доступны:\n{_allowed_roles_text(collection)}",state)
         if not state.get("role"):
             state["role"]=role
             if role=="guest":return _reply("Хорошо. Назовите ваш персональный пятизначный ID Алисы из профиля SCM Party Bot.",state)
-            if role=="donat":return _reply("Хорошо. Сколько билетов хотите взять?",state)
-            return _reply("Хорошо. Сколько рубинов хотите внести?",state)
+            if role=="donat":return _reply(f"Хорошо. Сейчас сбор за донатеров. Минимум {collection['min_tickets']} билета. Сколько билетов хотите взять?",state)
+            return _reply(f"Хорошо. Сейчас сбор за алмазы. Минимум {collection['min_ruby']} алмазов/рубинов. Сколько хотите внести?",state)
         if role in {"donat","ruby"} and "amount" not in state:
             amount=_extract_number(command)
             if amount is None:return _reply("Назовите количество.",state)
-            from handlers import get_party_info
-            party_info=get_party_info()
-            minimum=party_info["min_tickets"] if role=="donat" else party_info["min_ruby"]
+            minimum=collection["min_tickets"] if role=="donat" else collection["min_ruby"]
             maximum=100 if role=="donat" else 10000
             if amount < minimum or amount > maximum:
-                unit="билетов" if role=="donat" else "рубинов"
+                unit="билетов" if role=="donat" else "алмазов/рубинов"
                 return _reply(f"Количество должно быть от {minimum} до {maximum} {unit}. Назовите нужное количество.",state)
             state["amount"]=amount;return _reply("Назовите ваш персональный пятизначный ID Алисы из профиля SCM Party Bot.",state)
         if "identity" not in state:
@@ -113,7 +211,7 @@ async def alice_webhook(request: web.Request) -> web.Response:
                 state["identity_name"]=participant.name
             label={"donat":"донатер","ruby":"спонсор","guest":"гость"}[role]
             amount=state.get("amount")
-            amount_text=f", {amount} {'билетов' if role=='donat' else 'рубинов'}" if amount else ""
+            amount_text=f", {amount} {'билетов' if role=='donat' else 'алмазов/рубинов'}" if amount else ""
             return _reply(f"ID Алисы подтверждён. Я нашла профиль: {state['identity_name']}. Вы выбрали роль {label}{amount_text}. Сказать да для подтверждения?",state)
 
         if normalized in {"да","подтверждаю","подтвердить","верно","давай","согласен","согласна"}:

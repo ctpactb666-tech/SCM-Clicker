@@ -1585,33 +1585,59 @@ async def maybe_send_welcome_video(message: Message):
 
 
 async def show_alice_pending_confirmation(message: Message, state: FSMContext, participant=None):
-    """Показывает подтверждение уже созданной заявки через Алису.
+    """Показывает активную предварительную заявку Алисы.
 
-    Важный сценарий: Алиса уже создала предварительную заявку и записала
-    pending_role/pending_* в Participant. После нажатия «Участвовать» человек
-    не должен снова выбирать роль и создавать вторую заявку - бот должен
-    показать именно его предварительную заявку и попросить подтвердить её.
+    ВАЖНО: все значения участника копируются в обычные Python-переменные до
+    выхода из Database(). Это исключает detached/expired SQLAlchemy object,
+    из-за которого на кнопке «🎟 УЧАСТВОВАТЬ» мог появляться общий ответ
+    «Произошла ошибка. Попробуйте позже.».
     """
     with Database() as db:
         if participant is None:
             participant = db.get_participant(db.get_effective_user_id(message.from_user.id))
         if not participant:
             return False
+
         pending_role = participant.pending_role
         receipt_status = participant.receipt_status or 'none'
         if pending_role not in (ParticipantRole.DONAT, ParticipantRole.RUBY):
             return False
-        alice_code = ensure_alice_code(db, participant.user_id)
-        party_info = get_party_info()
+
+        user_id = int(participant.user_id)
+        participant_name = str(participant.name or '')
+        pending_tickets = int(participant.pending_tickets or 0)
+        pending_ruby_amount = int(participant.pending_ruby_amount or 0)
+        pending_total_price = int(participant.pending_total_price or 0)
+        alice_code = ensure_alice_code(db, user_id)
+        party_count = int(get_party_info().get('party_count', 0))
+
+    if alice_pending_expired_for_user(user_id):
+        with Database() as db:
+            p = db.get_participant(user_id)
+            if p and p.role == ParticipantRole.PENDING and p.pending_role in (ParticipantRole.DONAT, ParticipantRole.RUBY):
+                p.pending_role = None
+                p.pending_tickets = 0
+                p.pending_ruby_amount = 0
+                p.pending_total_price = 0
+                p.receipt_status = 'none'
+                p.receipt_file_id = None
+                clear_alice_pending(db, user_id)
+                db.db.commit()
+        await message.answer(
+            "⏰ *Срок предварительной заявки Алисы истёк.*\n\n"
+            "Заявка автоматически удалена. Нажмите «🎟 УЧАСТВОВАТЬ», чтобы подать новую.",
+            parse_mode="Markdown"
+        )
+        return True
 
     if receipt_status == 'pending':
         role_label = 'донатера' if pending_role == ParticipantRole.DONAT else 'спонсора'
-        amount_line = (f"🎫 Билетов: {participant.pending_tickets} · {participant.pending_total_price}₽"
+        amount_line = (f"🎫 Билетов: {pending_tickets} · {pending_total_price}₽"
                        if pending_role == ParticipantRole.DONAT
-                       else f"💎 Алмазов/рубинов: {participant.pending_ruby_amount}")
+                       else f"💎 Алмазов/рубинов: {pending_ruby_amount}")
         await message.answer(
-            "🧾 *Заявка уже отправлена на проверку!\n\n*"
-            f"👤 {sanitize_text(participant.name)}\n"
+            "🧾 *Заявка уже отправлена на проверку!*\n\n"
+            f"👤 {sanitize_text(participant_name)}\n"
             f"🔑 ID Алисы: `{alice_code}`\n"
             f"🎟 Роль: {role_label}\n"
             f"{amount_line}\n\n"
@@ -1621,18 +1647,18 @@ async def show_alice_pending_confirmation(message: Message, state: FSMContext, p
         return True
 
     role_label = 'Донатер' if pending_role == ParticipantRole.DONAT else 'Спонсор'
-    amount_line = (f"🎫 Билетов: *{participant.pending_tickets}*\n"
-                   f"💵 К оплате: *{participant.pending_total_price}₽*"
+    amount_line = (f"🎫 Билетов: *{pending_tickets}*\n"
+                   f"💵 К оплате: *{pending_total_price}₽*"
                    if pending_role == ParticipantRole.DONAT
-                   else f"💎 Алмазов/рубинов: *{participant.pending_ruby_amount}*")
+                   else f"💎 Алмазов/рубинов: *{pending_ruby_amount}*")
     text = (
         "🔔 *ПРЕДВАРИТЕЛЬНАЯ ЗАЯВКА ЧЕРЕЗ АЛИСУ*\n"
         "━━━━━━━━━━━━━━━━━━━━━━\n\n"
-        f"👤 {sanitize_text(participant.name)}\n"
+        f"👤 {sanitize_text(participant_name)}\n"
         f"🔑 ID Алисы: `{alice_code}`\n"
         f"🎟 Роль: *{role_label}*\n"
         f"{amount_line}\n\n"
-        f"📅 SCM Party №{party_info['party_count']}\n\n"
+        f"📅 SCM Party №{party_count}\n\n"
         "Место уже предварительно забронировано за вами.\n"
         "Если это ваша заявка — подтвердите участие. После подтверждения бот покажет реквизиты для оплаты."
     )
@@ -1643,6 +1669,11 @@ async def show_alice_pending_confirmation(message: Message, state: FSMContext, p
     await message.answer(text, reply_markup=kb, parse_mode="Markdown")
     await state.update_data(alice_pending_code=alice_code)
     return True
+
+
+def alice_pending_expired_for_user(user_id: int) -> bool:
+    with Database() as db:
+        return alice_pending_expired(db, int(user_id))
 
 async def continue_alice_payment(message: Message, state: FSMContext, participant):
     """После подтверждения Alice-заявки переводит пользователя прямо к оплате.
