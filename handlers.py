@@ -16678,6 +16678,10 @@ async def final_compact(callback: CallbackQuery):
                 name_bits.append(sanitize_text(p.game_nickname))
             if p.game_tag:
                 name_bits.append(sanitize_text(p.game_tag))
+            # Если ник/тег ещё не заполнены, обязательно показываем имя
+            # участника. Раньше строка оставалась только с короной и номером.
+            if not name_bits:
+                name_bits.append(sanitize_text(p.name))
             line = f"{i}. {crown}" + " | ".join(name_bits)
             if amount:
                 line += f" — {amount}"
