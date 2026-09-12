@@ -35,11 +35,19 @@ def _bot_token() -> str:
 
 
 def _session_token(user_id: int) -> str:
-    secret = _bot_token() or "scm-assistant"
-    nonce = secrets.token_urlsafe(24)
-    payload = f"{user_id}:{nonce}"
-    signature = hmac.new(secret.encode(), payload.encode(), hashlib.sha256).hexdigest()
-    return f"scm1.{payload}.{signature}"
+    """Issue the same 30-day session token used by SCM Clicker.
+
+    The Assistant must use the Clicker session format so cap.auth() accepts
+    the token for radio/update endpoints. Clicker enforces SESSION_TTL=30 days
+    and the token is stored by the Android app, so installing a newer APK does
+    not require pairing again. After 30 days the token expires and a fresh
+    Telegram pairing is required.
+    """
+    issued = int(datetime.utcnow().timestamp())
+    payload = f"{int(user_id)}:{issued}"
+    secret = hmac.new(_bot_token().encode(), b"SCM_CLICKER_SESSION", hashlib.sha256).digest()
+    signature = hmac.new(secret, payload.encode(), hashlib.sha256).hexdigest()
+    return f"{payload}:{signature}"
 
 
 async def assistant_pair_start(request: web.Request):
