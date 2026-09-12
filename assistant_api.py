@@ -11,6 +11,7 @@ from datetime import datetime, timedelta
 from aiohttp import web, ClientSession
 
 import clicker_api as cap
+from config import config
 from models import AssistantPairing, SessionLocal
 from assistant_radio_rooms import install_radio_rooms_api
 
@@ -22,8 +23,19 @@ def _json(data, status=200):
     return web.json_response(data, status=status, headers={"Cache-Control": "no-store"})
 
 
+def _bot_token() -> str:
+    """Use the same loaded .env/config value as the running SCM bot.
+
+    Do not rely on os.getenv() here: config.py calls load_dotenv(), while
+    assistant_api.py can be imported before bot.py imports config. In that
+    order os.getenv('BOT_TOKEN') may still be empty even though the bot has a
+    valid configured token.
+    """
+    return str(getattr(config, "BOT_TOKEN", "") or os.getenv("BOT_TOKEN", "")).strip()
+
+
 def _session_token(user_id: int) -> str:
-    secret = os.getenv("BOT_TOKEN", "scm-assistant")
+    secret = _bot_token() or "scm-assistant"
     nonce = secrets.token_urlsafe(24)
     payload = f"{user_id}:{nonce}"
     signature = hmac.new(secret.encode(), payload.encode(), hashlib.sha256).hexdigest()
@@ -44,7 +56,7 @@ async def assistant_pair_start(request: web.Request):
     finally:
         db.close()
 
-    token = os.getenv("BOT_TOKEN", "").strip()
+    token = _bot_token()
     if not token:
         return _json({"ok": False, "error": "BOT_TOKEN не настроен"}, 500)
     try:
