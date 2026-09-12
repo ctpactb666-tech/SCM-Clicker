@@ -1,8 +1,6 @@
 """HTTP endpoints used by SCM Game Assistant pairing, radio and updates."""
 
 import base64
-import hashlib
-import hmac
 import os
 import re
 import secrets
@@ -33,13 +31,12 @@ def _bot_token() -> str:
 
 
 def _session_token(user_id: int) -> str:
-    """Issue the same 30-day session token as SCM Clicker."""
-    token = _bot_token()
-    issued = int(datetime.utcnow().timestamp())
-    payload = f"{int(user_id)}:{issued}"
-    secret = hmac.new(token.encode(), b"SCM_CLICKER_SESSION", hashlib.sha256).digest()
-    signature = hmac.new(secret, payload.encode(), hashlib.sha256).hexdigest()
-    return f"{payload}:{signature}"
+    """Issue exactly the same session token SCM Clicker auth() validates."""
+    # Do not maintain a second token implementation here. The Assistant and
+    # SCM Clicker must speak the same authentication format; otherwise pairing
+    # can succeed in Telegram while the first /radio request gets HTTP 401.
+    _bot_token()
+    return cap._session_token(int(user_id))
 
 
 async def assistant_pair_start(request: web.Request):
@@ -140,7 +137,8 @@ async def _latest_assistant_release(session, repo, token):
         version_name = tag or "unknown"
         if isinstance(gradle, dict) and gradle.get("content"):
             try:
-                source = base64.b64decode(gradle["content"]).decode("utf-8", "replace")
+                import base64 as _base64
+                source = _base64.b64decode(gradle["content"]).decode("utf-8", "replace")
                 match_code = re.search(r"versionCode\s*=\s*(\d+)", source)
                 match_name = re.search(r'versionName\s*=\s*"([^"]+)"', source)
                 if match_code: version_code = int(match_code.group(1))
