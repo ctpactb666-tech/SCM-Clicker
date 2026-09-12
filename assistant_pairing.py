@@ -1,7 +1,7 @@
 from aiogram import Router
 from aiogram.filters import CommandStart
 from aiogram.types import Message
-from models import AssistantPairing, SessionLocal
+from models import AssistantPairing, SessionLocal, Participant
 from datetime import datetime
 
 assistant_pair_router = Router()
@@ -24,7 +24,14 @@ async def assistant_pair_start(message: Message, command):
         if row.expires_at < datetime.utcnow() or row.used_at is not None:
             await message.answer('❌ Код подключения истёк. Откройте SCM Assistant и повторите привязку.')
             return
-        row.user_id = int(message.from_user.id)
+
+        user_id = int(message.from_user.id)
+        participant = db.query(Participant).filter_by(user_id=user_id).first()
+        if participant is None:
+            await message.answer('❌ Подключение доступно только пользователям SCM Clicker. Сначала подключитесь к SCM Clicker, затем повторите привязку.')
+            return
+
+        row.user_id = user_id
         db.commit()
         await message.answer('✅ SCM Assistant успешно подключён! Вернитесь в приложение — данные SCM загрузятся автоматически.')
     except Exception:
