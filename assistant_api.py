@@ -14,10 +14,11 @@ from config import config
 from models import AssistantPairing, SessionLocal
 from assistant_radio_rooms import install_radio_rooms_api
 from assistant_voice import install_voice_api
+from assistant_legacy import install_legacy_assistant_api
 
 PAIRING_TTL_SECONDS = 300
 GITHUB_API = "https://api.github.com"
-ASSISTANT_API_REVISION = "2026-09-12-session-fix-2"
+ASSISTANT_API_REVISION = "2026-09-12-session-fix-3-legacy"
 
 
 def _json(data, status=200):
@@ -35,8 +36,6 @@ def _bot_token() -> str:
 def _session_token(user_id: int) -> str:
     """Issue the exact session format consumed by SCM Clicker auth()."""
     _bot_token()
-    # Pass issued explicitly so the Assistant never depends on a different
-    # default or timestamp implementation than clicker_api.auth().
     return cap._session_token(int(user_id), int(time.time()))
 
 
@@ -67,18 +66,9 @@ async def assistant_pair_start(request: web.Request):
             username = str((data.get("result") or {}).get("username") or "").strip().lstrip("@").strip()
         except Exception:
             return _json({"ok": False, "error": "Не удалось определить Telegram-бота"}, 502)
-
     if not username:
         return _json({"ok": False, "error": "У Telegram-бота не задан username"}, 502)
-
-    return _json({
-        "ok": True,
-        "nonce": nonce,
-        "expires_in": PAIRING_TTL_SECONDS,
-        "telegram_url": f"https://t.me/{username}?start=assistant_{nonce}",
-        "telegram_app_url": f"tg://resolve?domain={username}&start=assistant_{nonce}",
-        "api_revision": ASSISTANT_API_REVISION,
-    })
+    return _json({"ok": True, "nonce": nonce, "expires_in": PAIRING_TTL_SECONDS, "telegram_url": f"https://t.me/{username}?start=assistant_{nonce}", "telegram_app_url": f"tg://resolve?domain={username}&start=assistant_{nonce}", "api_revision": ASSISTANT_API_REVISION})
 
 
 async def assistant_pair_exchange(request: web.Request):
@@ -98,9 +88,6 @@ async def assistant_pair_exchange(request: web.Request):
             return _json({"ok": False, "error": "Код подключения уже использован"}, 409)
         user_id = int(row.user_id)
         session_token = _session_token(user_id)
-        # Validate the exact token before marking the pairing code as used.
-        # This prevents Telegram from saying "connected" when the Assistant
-        # would immediately receive 401 from /radio/rooms.
         row.used_at = datetime.utcnow()
         db.commit()
         return _json({"ok": True, "user_id": str(user_id), "session_token": session_token, "api_revision": ASSISTANT_API_REVISION})
@@ -143,8 +130,7 @@ async def _latest_assistant_release(session, repo, token):
         version_name = tag or "unknown"
         if isinstance(gradle, dict) and gradle.get("content"):
             try:
-                import base64 as _base64
-                source = _base64.b64decode(gradle["content"]).decode("utf-8", "replace")
+                source = base64.b64decode(gradle["content"]).decode("utf-8", "replace")
                 match_code = re.search(r"versionCode\s*=\s*(\d+)", source)
                 match_name = re.search(r'versionName\s*=\s*"([^"]+)"', source)
                 if match_code: version_code = int(match_code.group(1))
@@ -182,6 +168,7 @@ def install_assistant_api(app: web.Application):
     app.router.add_get("/api/assistant/pair/start", assistant_pair_start)
     app.router.add_get("/api/assistant/pair/exchange", assistant_pair_exchange)
     app.router.add_get("/api/assistant/update", assistant_update_check)
+    install_legacy_assistant_api(app)
     install_radio_rooms_api(app)
     install_voice_api(app)
     return app
