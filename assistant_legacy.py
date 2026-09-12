@@ -1,9 +1,4 @@
-"""Compatibility API for the original SCM Assistant Android client.
-
-Keeps the proven REST pairing/radio protocol available while the new Assistant
-UI can use the newer room/voice endpoints.  The compatibility layer deliberately
-reuses SCM Clicker's existing authentication and radio presence state.
-"""
+"""Compatibility API for the original SCM Assistant Android client."""
 
 import os
 import secrets
@@ -29,8 +24,19 @@ def _group_id(db):
 
 
 def _target(data, db):
-    chat_id = str((data or {}).get("chat_id") or _group_id(db)).strip()
-    topic_raw = (data or {}).get("topic_id")
+    data = data or {}
+    chat_id = str(data.get("chat_id") or _group_id(db)).strip()
+    topic_raw = data.get("topic_id")
+    room_id = str(data.get("room_id") or "").strip()
+    if room_id:
+        try:
+            from assistant_radio_rooms import _rooms
+            room = next((x for x in _rooms(db) if str(x.get("id")) == room_id), None)
+            if room:
+                chat_id = str(room.get("chat_id") or chat_id)
+                topic_raw = room.get("topic_id")
+        except Exception:
+            pass
     try:
         topic_id = int(topic_raw) if topic_raw not in (None, "", 0, "0") else 0
     except (TypeError, ValueError):
@@ -60,14 +66,7 @@ async def legacy_config(request: web.Request):
     db = SessionLocal()
     try:
         participant = db.query(Participant).filter_by(user_id=int(uid)).first()
-        return _json({
-            "ok": True,
-            "group_id": _group_id(db),
-            "is_admin": cap.is_admin(db, int(uid)),
-            "user_id": str(uid),
-            "participant": participant is not None,
-            "new_api_url": str(os.getenv("ASSISTANT_NEW_API_URL", "")).strip(),
-        })
+        return _json({"ok": True, "group_id": _group_id(db), "is_admin": cap.is_admin(db, int(uid)), "user_id": str(uid), "participant": participant is not None, "new_api_url": str(os.getenv("ASSISTANT_NEW_API_URL", "")).strip()})
     finally:
         db.close()
 
@@ -84,9 +83,7 @@ async def legacy_radio_start(request: web.Request):
         if not chat_id:
             return _json({"ok": False, "error": "Основная группа SCM не настроена"}, 400)
         key = cap.radio_key(int(chat_id), topic_id)
-        now = time.time()
-        presence = cap.RADIO_PRESENCE.setdefault(key, {})
-        presence[int(uid)] = {"last_seen": now, "speaking": True}
+        cap.RADIO_PRESENCE.setdefault(key, {})[int(uid)] = {"last_seen": time.time(), "speaking": True}
         return _json({"ok": True, "chat_id": chat_id, "topic_id": topic_id, "user_id": str(uid)})
     finally:
         db.close()
@@ -101,11 +98,11 @@ async def legacy_radio_stop(request: web.Request):
     db = SessionLocal()
     try:
         chat_id, topic_id = _target(data, db)
-        key = cap.radio_key(int(chat_id), topic_id) if chat_id else ""
-        presence = cap.RADIO_PRESENCE.get(key, {})
-        if int(uid) in presence:
-            presence[int(uid)]["last_seen"] = time.time()
-            presence[int(uid)]["speaking"] = False
+        if chat_id:
+            presence = cap.RADIO_PRESENCE.get(cap.radio_key(int(chat_id), topic_id), {})
+            if int(uid) in presence:
+                presence[int(uid)]["last_seen"] = time.time()
+                presence[int(uid)]["speaking"] = False
         return _json({"ok": True})
     finally:
         db.close()
@@ -114,9 +111,8 @@ async def legacy_radio_stop(request: web.Request):
 async def legacy_presence(request: web.Request):
     uid, _ = cap.auth(request)
     chat_id = str(request.query.get("chat_id") or "").strip()
-    topic_raw = request.query.get("topic_id")
     try:
-        topic_id = int(topic_raw) if topic_raw else None
+        topic_id = int(request.query.get("topic_id")) if request.query.get("topic_id") else None
     except (TypeError, ValueError):
         topic_id = None
     if not chat_id:
@@ -125,14 +121,13 @@ async def legacy_presence(request: web.Request):
     now = time.time()
     db = SessionLocal()
     try:
-        raw = cap.RADIO_PRESENCE.get(key, {})
         users = []
-        for user_id, value in list(raw.items()):
+        for user_id, value in list(cap.RADIO_PRESENCE.get(key, {}).items()):
             if now - value.get("last_seen", 0) >= cap.RADIO_PRESENCE_STALE_SEC:
                 continue
             p = db.query(Participant).filter_by(user_id=int(user_id)).first()
-            name = str(getattr(p, "name", "") or getattr(p, "username", "") or f"Пользователь {user_id}") if p else f"Пользователь {user_id}"
-            users.append({"user_id": str(user_id), "name": name, "speaking": bool(value.get("speaking", False)), "blocked": False, "role_label": "👤 Пользователь"})
+            name = (getattr(p, "name", "") or getattr(p, "username", "") or f"Пользователь {user_id}") if p else f"Пользователь {user_id}"
+            users.append({"user_id": str(user_id), "name": str(name), "speaking": bool(value.get("speaking", False)), "blocked": False, "role_label": "👤 Пользователь"})
         return _json({"ok": True, "users": users, "speakers": [u["user_id"] for u in users if u["speaking"]], "blocked_users": []})
     finally:
         db.close()
@@ -146,6 +141,12 @@ async def legacy_send_voice(request: web.Request):
         topic_id = int(topic_raw) if topic_raw else None
     except (TypeError, ValueError):
         topic_id = None
+    if not chat_id:
+        db = SessionLocal()
+        try:
+            chat_id, topic_id = _target({"room_id": request.query.get("room_id")}, db)
+        finally:
+            db.close()
     if not chat_id:
         return _json({"ok": False, "error": "chat_id обязателен"}, 400)
     reader = await request.multipart()
