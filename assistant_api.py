@@ -14,6 +14,7 @@ import clicker_api as cap
 from config import config
 from models import AssistantPairing, SessionLocal
 from assistant_radio_rooms import install_radio_rooms_api
+from assistant_voice import install_voice_api
 
 PAIRING_TTL_SECONDS = 300
 GITHUB_API = "https://api.github.com"
@@ -26,9 +27,6 @@ def _json(data, status=200):
 def _bot_token() -> str:
     """Return the exact BOT_TOKEN used by the running SCM Clicker process."""
     token = str(getattr(config, "BOT_TOKEN", "") or os.getenv("BOT_TOKEN", "")).strip()
-    # clicker_api.auth() verifies session tokens with its module-level token.
-    # Keep it synchronized with config so Assistant pairing works regardless
-    # of import order during bot startup.
     if token:
         cap.BOT_TOKEN = token
     return token
@@ -62,8 +60,6 @@ async def assistant_pair_start(request: web.Request):
     if not token:
         return _json({"ok": False, "error": "BOT_TOKEN не настроен"}, 500)
 
-    # bot.py publishes BOT_USERNAME after getMe(). Prefer that value so a
-    # pairing request does not make an unnecessary second Telegram API call.
     username = str(os.getenv("BOT_USERNAME", "")).strip().lstrip("@").strip()
     if not username:
         try:
@@ -183,4 +179,5 @@ def install_assistant_api(app: web.Application):
     app.router.add_get("/api/assistant/pair/exchange", assistant_pair_exchange)
     app.router.add_get("/api/assistant/update", assistant_update_check)
     install_radio_rooms_api(app)
+    install_voice_api(app)
     return app
