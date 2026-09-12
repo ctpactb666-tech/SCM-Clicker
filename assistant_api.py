@@ -24,34 +24,28 @@ def _json(data, status=200):
 
 
 def _bot_token() -> str:
-    """Use the same loaded .env/config value as the running SCM bot.
-
-    Do not rely on os.getenv() here: config.py calls load_dotenv(), while
-    assistant_api.py can be imported before bot.py imports config. In that
-    order os.getenv('BOT_TOKEN') may still be empty even though the bot has a
-    valid configured token.
-    """
-    return str(getattr(config, "BOT_TOKEN", "") or os.getenv("BOT_TOKEN", "")).strip()
+    """Return the exact BOT_TOKEN used by the running SCM Clicker process."""
+    token = str(getattr(config, "BOT_TOKEN", "") or os.getenv("BOT_TOKEN", "")).strip()
+    # clicker_api.auth() verifies session tokens with its module-level token.
+    # Keep it synchronized with config so Assistant pairing works regardless
+    # of import order during bot startup.
+    if token:
+        cap.BOT_TOKEN = token
+    return token
 
 
 def _session_token(user_id: int) -> str:
-    """Issue the same 30-day session token used by SCM Clicker.
-
-    The Assistant must use the Clicker session format so cap.auth() accepts
-    the token for radio/update endpoints. Clicker enforces SESSION_TTL=30 days
-    and the token is stored by the Android app, so installing a newer APK does
-    not require pairing again. After 30 days the token expires and a fresh
-    Telegram pairing is required.
-    """
+    """Issue the same 30-day session token as SCM Clicker."""
+    token = _bot_token()
     issued = int(datetime.utcnow().timestamp())
     payload = f"{int(user_id)}:{issued}"
-    secret = hmac.new(_bot_token().encode(), b"SCM_CLICKER_SESSION", hashlib.sha256).digest()
+    secret = hmac.new(token.encode(), b"SCM_CLICKER_SESSION", hashlib.sha256).digest()
     signature = hmac.new(secret, payload.encode(), hashlib.sha256).hexdigest()
     return f"{payload}:{signature}"
 
 
 async def assistant_pair_start(request: web.Request):
-    """Create a short-lived pairing code and Telegram deep link."""
+    """Create a short-lived pairing code and a Telegram deep link."""
     nonce = secrets.token_urlsafe(32)
     expires_at = datetime.utcnow() + timedelta(seconds=PAIRING_TTL_SECONDS)
     db = SessionLocal()
@@ -67,21 +61,29 @@ async def assistant_pair_start(request: web.Request):
     token = _bot_token()
     if not token:
         return _json({"ok": False, "error": "BOT_TOKEN не настроен"}, 500)
-    try:
-        async with ClientSession() as session:
-            async with session.get(f"https://api.telegram.org/bot{token}/getMe", timeout=10) as response:
-                data = await response.json(content_type=None)
-        username = str((data.get("result") or {}).get("username") or "").strip()
-        if not username:
+
+    # bot.py publishes BOT_USERNAME after getMe(). Prefer that value so a
+    # pairing request does not make an unnecessary second Telegram API call.
+    username = str(os.getenv("BOT_USERNAME", "")).strip().lstrip("@").strip()
+    if not username:
+        try:
+            async with ClientSession() as session:
+                async with session.get(f"https://api.telegram.org/bot{token}/getMe", timeout=10) as response:
+                    data = await response.json(content_type=None)
+            username = str((data.get("result") or {}).get("username") or "").strip().lstrip("@").strip()
+        except Exception:
             return _json({"ok": False, "error": "Не удалось определить Telegram-бота"}, 502)
-        return _json({
-            "ok": True,
-            "nonce": nonce,
-            "expires_in": PAIRING_TTL_SECONDS,
-            "telegram_url": f"https://t.me/{username}?start=assistant_{nonce}",
-        })
-    except Exception:
-        return _json({"ok": False, "error": "Не удалось открыть Telegram-подключение"}, 502)
+
+    if not username:
+        return _json({"ok": False, "error": "У Telegram-бота не задан username"}, 502)
+
+    return _json({
+        "ok": True,
+        "nonce": nonce,
+        "expires_in": PAIRING_TTL_SECONDS,
+        "telegram_url": f"https://t.me/{username}?start=assistant_{nonce}",
+        "telegram_app_url": f"tg://resolve?domain={username}&start=assistant_{nonce}",
+    })
 
 
 async def assistant_pair_exchange(request: web.Request):
