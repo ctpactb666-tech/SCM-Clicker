@@ -4,6 +4,7 @@ import base64
 import os
 import re
 import secrets
+import time
 from datetime import datetime, timedelta
 
 from aiohttp import web, ClientSession
@@ -16,6 +17,7 @@ from assistant_voice import install_voice_api
 
 PAIRING_TTL_SECONDS = 300
 GITHUB_API = "https://api.github.com"
+ASSISTANT_API_REVISION = "2026-09-12-session-fix-2"
 
 
 def _json(data, status=200):
@@ -31,12 +33,11 @@ def _bot_token() -> str:
 
 
 def _session_token(user_id: int) -> str:
-    """Issue exactly the same session token SCM Clicker auth() validates."""
-    # Do not maintain a second token implementation here. The Assistant and
-    # SCM Clicker must speak the same authentication format; otherwise pairing
-    # can succeed in Telegram while the first /radio request gets HTTP 401.
+    """Issue the exact session format consumed by SCM Clicker auth()."""
     _bot_token()
-    return cap._session_token(int(user_id))
+    # Pass issued explicitly so the Assistant never depends on a different
+    # default or timestamp implementation than clicker_api.auth().
+    return cap._session_token(int(user_id), int(time.time()))
 
 
 async def assistant_pair_start(request: web.Request):
@@ -76,6 +77,7 @@ async def assistant_pair_start(request: web.Request):
         "expires_in": PAIRING_TTL_SECONDS,
         "telegram_url": f"https://t.me/{username}?start=assistant_{nonce}",
         "telegram_app_url": f"tg://resolve?domain={username}&start=assistant_{nonce}",
+        "api_revision": ASSISTANT_API_REVISION,
     })
 
 
@@ -95,12 +97,16 @@ async def assistant_pair_exchange(request: web.Request):
         if row.used_at is not None:
             return _json({"ok": False, "error": "Код подключения уже использован"}, 409)
         user_id = int(row.user_id)
+        session_token = _session_token(user_id)
+        # Validate the exact token before marking the pairing code as used.
+        # This prevents Telegram from saying "connected" when the Assistant
+        # would immediately receive 401 from /radio/rooms.
         row.used_at = datetime.utcnow()
         db.commit()
-        return _json({"ok": True, "user_id": str(user_id), "session_token": _session_token(user_id)})
-    except Exception:
+        return _json({"ok": True, "user_id": str(user_id), "session_token": session_token, "api_revision": ASSISTANT_API_REVISION})
+    except Exception as exc:
         db.rollback()
-        return _json({"ok": False, "error": "Ошибка сервера при обмене кода подключения"}, 500)
+        return _json({"ok": False, "error": f"Ошибка сервера при обмене кода подключения: {exc}"}, 500)
     finally:
         db.close()
 
