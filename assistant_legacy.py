@@ -25,7 +25,7 @@ def _group_id(db):
 
 def _target(data, db):
     data = data or {}
-    chat_id = str(data.get("chat_id") or _group_id(db)).strip()
+    chat_id = str(data.get("chat_id") or data.get("room_id") or _group_id(db)).strip()
     topic_raw = data.get("topic_id")
     room_id = str(data.get("room_id") or "").strip()
     if room_id:
@@ -110,7 +110,7 @@ async def legacy_radio_stop(request: web.Request):
 
 async def legacy_presence(request: web.Request):
     uid, _ = cap.auth(request)
-    chat_id = str(request.query.get("chat_id") or "").strip()
+    chat_id = str(request.query.get("chat_id") or request.query.get("room_id") or "").strip()
     try:
         topic_id = int(request.query.get("topic_id")) if request.query.get("topic_id") else None
     except (TypeError, ValueError):
@@ -135,7 +135,7 @@ async def legacy_presence(request: web.Request):
 
 async def legacy_send_voice(request: web.Request):
     uid, _ = cap.auth(request)
-    chat_id = str(request.query.get("chat_id") or "").strip()
+    chat_id = str(request.query.get("chat_id") or request.query.get("room_id") or "").strip()
     topic_raw = request.query.get("topic_id")
     try:
         topic_id = int(topic_raw) if topic_raw else None
@@ -144,7 +144,7 @@ async def legacy_send_voice(request: web.Request):
     if not chat_id:
         db = SessionLocal()
         try:
-            chat_id, topic_id = _target({"room_id": request.query.get("room_id")}, db)
+            chat_id, topic_id = _target({}, db)
         finally:
             db.close()
     if not chat_id:
