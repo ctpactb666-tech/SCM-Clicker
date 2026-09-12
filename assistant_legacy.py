@@ -84,7 +84,7 @@ async def legacy_radio_start(request: web.Request):
             return _json({"ok": False, "error": "Основная группа SCM не настроена"}, 400)
         key = cap.radio_key(int(chat_id), topic_id)
         cap.RADIO_PRESENCE.setdefault(key, {})[int(uid)] = {"last_seen": time.time(), "speaking": True}
-        return _json({"ok": True, "chat_id": chat_id, "topic_id": topic_id, "user_id": str(uid)})
+        return _json({"ok": True, "chat_id": chat_id, "room_id": chat_id, "topic_id": topic_id, "user_id": str(uid)})
     finally:
         db.close()
 
