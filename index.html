@@ -164,7 +164,7 @@
 <main class="main">
 <!-- USER CLICKER -->
 <section id="clicker" class="view active"><div class="user-wrap"><div class="game-grid">
-<div class="card game-card"><div class="player-panel"><div class="playerbar"><div class="pava" id="pava">И</div><div class="grow" style="min-width:0"><div class="name-line" id="uname">Иван</div><span class="tag lvl-badge" id="lvlBadge">Lvl 1</span></div><div class="balance"><span class="e-icon">E</span> <span id="topE">0</span></div></div><div class="energy"><div class="energy-head"><b>⚡ <span id="energy">0</span> / <span id="maxEnergy">1000</span></b><button class="energy-plus" onclick="openUser('upgrades')" aria-label="Улучшить энергию">＋</button><span class="spacer"></span><span class="muted small" id="energyTimer">ГОТОВО</span></div><div class="energybar"><i id="energyFill"></i></div></div></div><div class="coin-stage" id="coinStage"><div class="coin-burst" id="coinBurst"></div><div class="coin-art-wrap" id="coin" role="button" tabindex="0" aria-label="Нажать и получить E-баллы" onclick="tap(event)"><svg class="coin-svg" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+<div class="card game-card"><div class="player-panel"><div class="playerbar"><div class="pava" id="pava">?</div><div class="grow" style="min-width:0"><div class="name-line" id="uname">Игрок</div><span class="tag lvl-badge" id="lvlBadge">Lvl 1</span></div><div class="balance"><span class="e-icon">E</span> <span id="topE">0</span></div></div><div class="energy"><div class="energy-head"><b>⚡ <span id="energy">0</span> / <span id="maxEnergy">1000</span></b><button class="energy-plus" onclick="openUser('upgrades')" aria-label="Улучшить энергию">＋</button><span class="spacer"></span><span class="muted small" id="energyTimer">ГОТОВО</span></div><div class="energybar"><i id="energyFill"></i></div></div></div><div class="coin-stage" id="coinStage"><div class="coin-burst" id="coinBurst"></div><div class="coin-art-wrap" id="coin" role="button" tabindex="0" aria-label="Нажать и получить E-баллы" onclick="tap(event)"><svg class="coin-svg" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
 <defs>
  <radialGradient id="face" cx="32%" cy="24%" r="78%"><stop offset="0" stop-color="#fffce0"/><stop offset=".26" stop-color="#ffe58a"/><stop offset=".55" stop-color="#ffc736"/><stop offset=".8" stop-color="#e8990f"/><stop offset="1" stop-color="#a9650a"/></radialGradient>
  <linearGradient id="rimLight" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#fff3b0"/><stop offset=".5" stop-color="#e79c12"/><stop offset="1" stop-color="#7a4906"/></linearGradient>
@@ -390,7 +390,31 @@ function toggleMode(){if(!state?.is_admin)return toast('Доступ к Admin д
 async function tap(e){
 if(tapEnergyLocked||Number(state?.energy||0)<=0)return;
 if(e&&e.clientX!==undefined&&e.clientY!==undefined){const el=$('coin');const r=el.getBoundingClientRect();const cx=r.left+r.width/2,cy=r.top+r.height/2;const rr=Math.min(r.width,r.height)/2;const dx=e.clientX-cx,dy=e.clientY-cy;if(dx*dx+dy*dy>rr*rr)return;}
-try{const d=await api('/api/click',{method:'POST',body:'{}'});apply(d.state);
+try{
+let d;
+try{
+  d=await api('/api/click',{method:'POST',body:'{}'});
+}catch(err){
+  // Если сервер успел записать клик, но упал при формировании полного
+  // ответа state, не показываем пользователю ложный HTTP 500. Обновляем
+  // состояние через /api/me и продолжаем обычную tap-анимацию.
+  if(err&&err.status===500){
+    try{
+      const beforeEnergy=Number(state?.energy||0);
+      const beforeXp=Number(state?.xp||0);
+      const beforeE=Number(state?.e||0);
+      const fresh=await api('/api/me');
+      if(fresh){
+        const changed=Number(fresh.energy||0)<beforeEnergy || Number(fresh.xp||0)>beforeXp || Number(fresh.e||0)>beforeE;
+        apply(fresh);
+        if(changed){
+          d={gain:Number(fresh.tap_reward??fresh.click_power??1),state:fresh};
+        }else{throw err}
+      }else{throw err}
+    }catch(_){throw err}
+  }else{throw err}
+}
+apply(d.state);
 const coin=$('coin');
 coin.classList.remove('tap-active'); void coin.offsetWidth; coin.classList.add('tap-active');
 setTimeout(()=>coin.classList.remove('tap-active'),400);

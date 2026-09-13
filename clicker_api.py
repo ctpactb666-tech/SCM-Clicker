@@ -682,9 +682,86 @@ async def click(req):
             if credited > 0:
                 core_delta(db, uid, credited, reason='clicker_tap')
         db.add(ClickerTap(user_id=uid, gain=gain_display))
-        level_up(a); log_action(db, uid, 'click'); db.commit()
-        return j({'ok': True, 'gain': round(gain_display, 2), 'capped': gain_display < gain_full, 'daily_cap': daily_cap, 'earned_today': earned_today + gain_display, 'state': payload(db, uid, u)})
-    except Exception as e:db.rollback();log.exception('click failed');return j({'error':str(e)},500)
+        level_up(a)
+        log_action(db, uid, 'click')
+
+        # Сначала гарантированно фиксируем сам клик. Раньше здесь commit() и
+        # формирование полного state были одним выражением: если любой
+        # дополнительный запрос внутри payload() падал на старой/частично
+        # обновлённой БД, уже совершённый клик превращался для фронтенда в
+        # HTTP 500. В итоге монета визуально не реагировала, хотя проблема
+        # была уже после записи клика.
+        db.commit()
+
+        try:
+            state = payload(db, uid, u)
+        except Exception:
+            # Сам клик уже сохранён. Возвращаем минимально необходимое
+            # состояние, чтобы UI не показывал ложный HTTP 500 и продолжал
+            # работать даже при проблеме в дополнительной статистике.
+            log.exception('click state refresh failed for uid=%s', uid)
+            a = account(db, uid, u)
+            regen(db, a)
+            a.e_balance = core_balance(db, uid)
+            state = {
+                'user_id': uid,
+                'name': a.display_name or u.get('first_name', 'Игрок'),
+                'tag': a.game_tag or '',
+                'username': a.username or u.get('username', ''),
+                'e': a.e_balance,
+                'e_cash': int(a.e_cash or 0),
+                'xp': int(a.xp or 0),
+                'level': int(a.level or 1),
+                'xp_next': int((a.level or 1) * 5000),
+                'energy': int(a.energy or 0),
+                'max_energy': int(a.max_energy or 1000),
+                'click_power': float(a.click_power or 1),
+                'tap_reward': round(float(a.click_power or 1), 2),
+                'tap_available': round(float(gain_display), 2),
+                'daily_tap_cap': daily_cap,
+                'earned_today': round(float(earned_today + gain_display), 2),
+                'earned_total': 0,
+                'online': 0,
+                'auto_per_sec': 0,
+                'auto_enabled': True,
+                'multiplier': int(a.multiplier or 1),
+                'multiplier_expires_at': None,
+                'multiplier_seconds_left': 0,
+                'energy_regen_seconds': max(1, int(setting(db, 'energy_regen_seconds', 60))),
+                'energy_seconds_to_next': 0,
+                'total_taps': 0,
+                'friends_count': 0,
+                'rank': 0,
+                'achievements_unlocked': 0,
+                'achievements_total': 0,
+                'my_gifts': [],
+                'is_admin': is_admin(db, uid),
+                'is_super_admin': is_super_admin(db, uid),
+                'is_moderator': False,
+                'admin_role': None,
+                'admin_perms': [],
+                'bot_role': 'pending',
+                'bot_profile': {
+                    'name': a.display_name or u.get('first_name', 'Игрок'),
+                    'nickname': '',
+                    'tag': a.game_tag or '',
+                    'username': a.username or u.get('username', ''),
+                    'status': '⏳ Ожидает выбора роли',
+                    'role': 'pending',
+                    'paid': False,
+                    'tickets': 0,
+                    'ruby_amount': 0,
+                    'total_price': 0,
+                    'active_slot': '1',
+                    'has_second_profile': False,
+                },
+            }
+
+        return j({'ok': True, 'gain': round(gain_display, 2), 'capped': gain_display < gain_full, 'daily_cap': daily_cap, 'earned_today': earned_today + gain_display, 'state': state})
+    except Exception as e:
+        db.rollback()
+        log.exception('click failed for uid=%s', uid)
+        return j({'error': str(e)}, 500)
     finally:db.close()
 def resolve_upgrade_level(db,c,level):
     """Цена/эффект для покупки уровня (level+1) улучшения c. Если админ
