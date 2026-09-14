@@ -1,0 +1,2 @@
+Запуск: python bot.py
+Диагностика: /api/debug/clicker
