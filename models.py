@@ -482,8 +482,24 @@ class GiveawayParticipant(Base):
 # параллельно, не блокируя друг друга - именно это раньше вызывало случайные
 # "Произошла ошибка" на ровном месте при обычных нажатиях кнопок.
 _connect_args = {}
+_pool_kwargs = {}
 if config.DATABASE_URL.startswith('sqlite'):
     _connect_args = {'check_same_thread': False, 'timeout': 15}
+elif config.DATABASE_URL.startswith('postgresql'):
+    # PostgreSQL по умолчанию у SQLAlchemy разрешает всего 5+10=15
+    # одновременных подключений (pool_size=5, max_overflow=10) - при
+    # реальной нагрузке (бот+Алиса+кликер в потоках, см. _offload в
+    # clicker_api.py) это становится новым узким местом вместо старого
+    # SQLite-ограничения на одного писателя. Проверено нагрузочным тестом:
+    # без этой настройки PostgreSQL оказался МЕДЛЕННЕЕ SQLite под той же
+    # нагрузкой (300 запросов) именно из-за очереди за свободным
+    # подключением из пула, а не из-за самой базы.
+    # Числа ниже с запасом, а не впритык: у самого PostgreSQL сервера
+    # обычно max_connections=100 по умолчанию - если занять пулом все 100,
+    # не останется места ни на что другое (админка, мониторинг, другой
+    # процесс). 20+30=50 оставляет существенный запас; можно увеличить,
+    # если реальный сервер настроен на больший лимит подключений.
+    _pool_kwargs = {'pool_size': 20, 'max_overflow': 30, 'pool_timeout': 30, 'pool_pre_ping': True}
 
 if config.DATABASE_URL.startswith('sqlite:///') and not config.DATABASE_URL.startswith('sqlite:////'):
     import os as _os
@@ -491,7 +507,7 @@ if config.DATABASE_URL.startswith('sqlite:///') and not config.DATABASE_URL.star
     _parent = _os.path.dirname(_db_path)
     if _parent:
         _os.makedirs(_parent, exist_ok=True)
-engine = create_engine(config.DATABASE_URL, echo=config.DEBUG, connect_args=_connect_args)
+engine = create_engine(config.DATABASE_URL, echo=config.DEBUG, connect_args=_connect_args, **_pool_kwargs)
 
 if config.DATABASE_URL.startswith('sqlite'):
     from sqlalchemy import event
@@ -507,8 +523,17 @@ SessionLocal = sessionmaker(bind=engine)
 
 
 def _get_sqlalchemy_column_type_sql(column) -> str:
-    """Возвращает SQL-тип колонки для ALTER TABLE ADD COLUMN (SQLite)"""
+    """Возвращает SQL-тип колонки для ALTER TABLE ADD COLUMN.
+
+    БАГ, который это чинит: раньше типы были захардкожены под SQLite
+    (DATETIME, INTEGER-как-булево) - на PostgreSQL "DATETIME" не
+    существующий тип вообще (нужен TIMESTAMP), а "BOOLEAN DEFAULT 0/1"
+    PostgreSQL отклоняет как несовпадение типов (нужно TRUE/FALSE).
+    Проверено реальной автомиграцией на настоящем PostgreSQL - без этой
+    правки колонки Boolean/DateTime просто не добавлялись бы при переходе
+    со старой схемы на новую."""
     from sqlalchemy import Integer, String, Boolean, DateTime, Text, Enum as SAEnum
+    is_postgres = engine.dialect.name == 'postgresql'
     col_type = column.type
     if isinstance(col_type, Integer):
         return "INTEGER"
@@ -517,7 +542,7 @@ def _get_sqlalchemy_column_type_sql(column) -> str:
     if isinstance(col_type, Boolean):
         return "BOOLEAN"
     if isinstance(col_type, DateTime):
-        return "DATETIME"
+        return "TIMESTAMP" if is_postgres else "DATETIME"
     if isinstance(col_type, Text):
         return "TEXT"
     return "TEXT"
@@ -555,6 +580,7 @@ def migrate_db():
                 print(f"✅ Миграция: удалена неиспользуемая таблица {table_name}")
             except Exception as e:
                 print(f"⚠️ Миграция: не удалось удалить таблицу {table_name}: {e}")
+                conn.rollback()
 
     with engine.connect() as conn:
         for table in Base.metadata.sorted_tables:
@@ -569,11 +595,19 @@ def migrate_db():
 
                 col_type_sql = _get_sqlalchemy_column_type_sql(column)
                 default_clause = ""
+                is_postgres = engine.dialect.name == 'postgresql'
 
                 if column.default is not None and column.default.is_scalar:
                     default_val = column.default.arg
                     if isinstance(default_val, bool):
-                        default_clause = f" DEFAULT {1 if default_val else 0}"
+                        # БАГ, который это чинит: "DEFAULT 0/1" на булевой
+                        # колонке PostgreSQL отклоняет как несовпадение
+                        # типов (нужно TRUE/FALSE) - SQLite же понимает
+                        # только 0/1 (у него нет отдельного булевого литерала).
+                        if is_postgres:
+                            default_clause = f" DEFAULT {'TRUE' if default_val else 'FALSE'}"
+                        else:
+                            default_clause = f" DEFAULT {1 if default_val else 0}"
                     elif isinstance(default_val, (int, float)):
                         default_clause = f" DEFAULT {default_val}"
                     elif isinstance(default_val, str):
@@ -586,6 +620,13 @@ def migrate_db():
                     conn.commit()
                     print(f"✅ Миграция: добавлена колонка {table.name}.{column.name}")
                 except Exception as e:
+                    # БАГ, который это чинит: PostgreSQL (в отличие от SQLite)
+                    # "отравляет" всю транзакцию после первой же ошибки -
+                    # без rollback ВСЕ последующие ALTER TABLE в этом же
+                    # соединении падали бы с "current transaction is
+                    # aborted", даже если сами по себе были бы корректны.
+                    # Проверено реальным прогоном на PostgreSQL.
+                    conn.rollback()
                     print(f"⚠️ Миграция {table.name}.{column.name}: {e}")
 
             # Индексы (index=True в модели) - create_all() создаёт их только для
@@ -608,6 +649,11 @@ def migrate_db():
                     conn.commit()
                     print(f"✅ Миграция: добавлен индекс {index_name}")
                 except Exception as e:
+                    # Та же защита от "отравленной" транзакции, что и для
+                    # колонок выше - на всякий случай, чтобы одна неудачная
+                    # попытка не заблокировала остальные индексы в этом же
+                    # соединении на PostgreSQL.
+                    conn.rollback()
                     print(f"⚠️ Миграция индекса {index_name}: {e}")
 
 

@@ -3001,7 +3001,7 @@ async def process_join(message: Message, state: FSMContext, real_user_id: int = 
                 # Внутри этой же DB-сессии объект participant ещё привязан, но
                 # helper открывает свою сессию; передаём только идентификатор.
                 pending_user_id = participant.user_id
-                db.expunge(participant)
+                db.db.expunge(participant)
                 participant = None
                 # helper сам повторно загрузит участника.
                 if await show_alice_pending_confirmation(message, state):

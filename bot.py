@@ -11,7 +11,7 @@ from aiogram.client.session.aiohttp import AiohttpSession
 from aiogram.fsm.storage.memory import MemoryStorage
 from aiogram.types import Update
 from aiohttp import web
-from clicker_api import make_app
+from clicker_api import make_app, offload_db_handler
 from ecash_payments import ecash_payments_router
 from ecash_manual_payments import ecash_manual_router
 from alice_api import alice_webhook
@@ -108,7 +108,7 @@ async def main():
 
     # SCM Clicker Mini App + API: один процесс Bothost обслуживает и бота, и web API.
     web_app = make_app()
-    web_app.router.add_post('/api/alice/webhook', alice_webhook)
+    web_app.router.add_post('/api/alice/webhook', offload_db_handler(alice_webhook))
     web_runner = web.AppRunner(web_app)
     await web_runner.setup()
     web_site = web.TCPSite(web_runner, config.WEB_HOST, config.WEB_PORT)
