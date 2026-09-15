@@ -323,7 +323,28 @@ seed()
 
 def j(data,status=200): return web.json_response(data,status=status)
 def setting(db,k,d):
-    x=db.query(ClickerSetting).filter_by(key=k).first(); return x.value if x else str(d)
+    # БАГ, который это чинит: каждый вызов setting() раньше делал отдельный
+    # SQL-запрос, даже если та же самая настройка уже читалась секунду
+    # назад в этом же запросе. На локальном SQLite (доли миллисекунды на
+    # запрос) это было незаметно, но после переезда на сетевой PostgreSQL
+    # каждое такое обращение стало стоить реальное время (round-trip по
+    # сети). Один вызов payload() (происходит на каждый тап) делает 42
+    # отдельных запроса к базе.
+    #
+    # ВАЖНОЕ УТОЧНЕНИЕ: простое кэширование "по одному ключу при первом
+    # обращении" почти не помогло (42->41) - потому что payload() читает
+    # МНОГО РАЗНЫХ настроек, а не одну и ту же повторно. Настоящее решение -
+    # забрать ВСЕ настройки ОДНИМ запросом при первом же обращении за любой
+    # из них (таблица маленькая, ~20 строк), а не по одной штуке лениво.
+    # Кэш живёт только в пределах ОДНОЙ сессии (db) - то есть одного
+    # запроса/действия игрока - новый запрос создаёт новую сессию и
+    # получает свежий кэш, так что админ, поменявший настройку, увидит
+    # эффект уже со следующего же действия любого игрока.
+    cache = db.info.get('_settings_cache')
+    if cache is None:
+        cache = {row.key: row.value for row in db.query(ClickerSetting).all()}
+        db.info['_settings_cache'] = cache
+    return cache[k] if k in cache else str(d)
 def setting_float(db,k,d):
     """Как setting(), но безопасно парсит дробные числа - если админ ввёл
     0,1 через запятую (обычная русская запись), а не 0.1 через точку,
@@ -617,7 +638,12 @@ def payload(db,uid,user=None):
     role_labels={'pending':'⏳ Ожидает выбора роли','donat':'💳 Донатер','ruby':'💎 Спонсор','guest':'🎲 Приглашенный гость'}
     role_status = role_labels.get(bot_role, bot_role.upper())
     second = db.query(Participant).filter_by(user_id=-uid).first()
-    active_slot = '2' if second and db.query(Settings).filter_by(key=f'active_profile_{uid}').first() and db.query(Settings).filter_by(key=f'active_profile_{uid}').first().value == '2' else '1'
+    # БАГ, который это чинит: тот же самый запрос выполнялся ДВАЖДЫ подряд
+    # для одного и того же значения - на локальном SQLite разница была
+    # незаметна, но на сетевой PostgreSQL (после переезда на bothost)
+    # каждый лишний запрос - это отдельный round-trip по сети.
+    active_profile_setting = db.query(Settings).filter_by(key=f'active_profile_{uid}').first()
+    active_slot = '2' if second and active_profile_setting and active_profile_setting.value == '2' else '1'
     # Профильная статистика (тапы всего, друзья, место в рейтинге,
     # достижения) - для карточек в стиле "Тапов / Заработано / Друзей /
     # Рейтинг" на странице профиля.
@@ -630,10 +656,14 @@ def payload(db,uid,user=None):
     catalog={c.key:c for c in db.query(ClickerGiftCatalog).all()}
     gift_rows=db.query(ClickerGiftPurchase).filter_by(recipient_id=uid).order_by(ClickerGiftPurchase.id.desc()).limit(12).all()
     my_gifts=[{'key':g.gift_key,'name':(catalog[g.gift_key].name if g.gift_key in catalog else g.gift_key),'icon':(catalog[g.gift_key].icon if g.gift_key in catalog else '🎁'),'type':'ordinary' if (g.currency or 'E-Cash')=='E' else 'premium'} for g in gift_rows]
+    # Тот же класс бага, что и с active_slot выше - убираем повторный
+    # запрос той же самой строки.
+    auto_upgrade_row = db.query(ClickerUpgrade).filter_by(user_id=uid,kind='auto').first()
+    auto_per_sec_display = auto_upgrade_row.level if auto_upgrade_row else (1 if a.auto_per_sec>0 else 0)
     return {
       'user_id':uid,'name':a.display_name,'tag':a.game_tag,'username':a.username,
       'e':a.e_balance,'e_cash':a.e_cash,'xp':a.xp,'level':a.level,'xp_next':a.level*5000,'energy':a.energy,'max_energy':a.max_energy,
-      'click_power':a.click_power,'auto_per_sec':(db.query(ClickerUpgrade).filter_by(user_id=uid,kind='auto').first().level if db.query(ClickerUpgrade).filter_by(user_id=uid,kind='auto').first() else (1 if a.auto_per_sec>0 else 0)),'multiplier':click_multiplier,'multiplier_expires_at':a.multiplier_expires_at.isoformat() if a.multiplier_expires_at else None,'multiplier_seconds_left':max(0,int((a.multiplier_expires_at-datetime.utcnow()).total_seconds())) if a.multiplier_expires_at else 0,'auto_enabled':auto_enabled,
+      'click_power':a.click_power,'auto_per_sec':auto_per_sec_display,'multiplier':click_multiplier,'multiplier_expires_at':a.multiplier_expires_at.isoformat() if a.multiplier_expires_at else None,'multiplier_seconds_left':max(0,int((a.multiplier_expires_at-datetime.utcnow()).total_seconds())) if a.multiplier_expires_at else 0,'auto_enabled':auto_enabled,
       'total_taps':int(total_taps),'friends_count':int(friends_count),'rank':int(rank),
       'achievements_unlocked':int(ach_unlocked),'achievements_total':len(ach_defs),'my_gifts':my_gifts,
       'energy_regen_seconds':regen_interval,'energy_regen_progress':0 if a.energy<a.max_energy else regen_interval,
