@@ -1,7 +1,7 @@
 
 
 from datetime import datetime
-from sqlalchemy import create_engine, Column, Integer, String, Boolean, DateTime, Float,Text, Enum
+from sqlalchemy import create_engine, Column, Integer, BigInteger, String, Boolean, DateTime, Float,Text, Enum
 from sqlalchemy.ext.declarative import declarative_base
 from sqlalchemy.orm import sessionmaker
 from config import config
@@ -23,7 +23,7 @@ class Participant(Base):
 
 
     id = Column(Integer, primary_key=True)
-    user_id = Column(Integer, unique=True, nullable=False)
+    user_id = Column(BigInteger, unique=True, nullable=False)
     name = Column(String(255), nullable=False)
     username = Column(String(255), nullable=True, index=True)
     phone = Column(String(20), nullable=True)
@@ -65,7 +65,7 @@ class ParticipationHistory(Base):
 
 
     id = Column(Integer, primary_key=True)
-    user_id = Column(Integer, nullable=False, index=True)
+    user_id = Column(BigInteger, nullable=False, index=True)
     event_name = Column(String(255), nullable=False)
     event_date = Column(String(100), nullable=False)
     role = Column(Enum(ParticipantRole), nullable=False)
@@ -83,7 +83,7 @@ class UserRatingStats(Base):
     __tablename__ = 'user_rating_stats'
 
     id = Column(Integer, primary_key=True)
-    user_id = Column(Integer, unique=True, nullable=False, index=True)
+    user_id = Column(BigInteger, unique=True, nullable=False, index=True)
     name = Column(String(255))
     username = Column(String(255), nullable=True)
     times_donat = Column(Integer, default=0)
@@ -123,7 +123,7 @@ class UserCollection(Base):
     __tablename__ = 'user_collections'
 
     id = Column(Integer, primary_key=True)
-    creator_id = Column(Integer, nullable=False, index=True)
+    creator_id = Column(BigInteger, nullable=False, index=True)
     creator_name = Column(String(255))
     creator_username = Column(String(255), nullable=True)
 
@@ -132,13 +132,13 @@ class UserCollection(Base):
 
     vote_options = Column(Text, nullable=False)  # "20:00,21:00,22:00" через запятую
     vote_duration_minutes = Column(Integer, default=30)
-    vote_chat_id = Column(Integer, nullable=True)
-    vote_message_id = Column(Integer, nullable=True)
+    vote_chat_id = Column(BigInteger, nullable=True)
+    vote_message_id = Column(BigInteger, nullable=True)
     vote_ends_at = Column(DateTime, nullable=True)
     winner_time = Column(String(20), nullable=True)
 
-    announce_chat_id = Column(Integer, nullable=True)
-    announce_message_id = Column(Integer, nullable=True)
+    announce_chat_id = Column(BigInteger, nullable=True)
+    announce_message_id = Column(BigInteger, nullable=True)
 
     created_at = Column(DateTime, default=datetime.now)
     started_at = Column(DateTime, nullable=True)   # когда создатель нажал "Запустить сбор"
@@ -154,7 +154,7 @@ class UserCollectionVote(Base):
 
     id = Column(Integer, primary_key=True)
     collection_id = Column(Integer, nullable=False, index=True)
-    user_id = Column(Integer, nullable=False)
+    user_id = Column(BigInteger, nullable=False)
     name = Column(String(255), nullable=True)
     time_option = Column(String(20), nullable=False)
     voted_at = Column(DateTime, default=datetime.now)
@@ -168,7 +168,7 @@ class UserCollectionParticipant(Base):
 
     id = Column(Integer, primary_key=True)
     collection_id = Column(Integer, nullable=False, index=True)
-    user_id = Column(Integer, nullable=False, index=True)
+    user_id = Column(BigInteger, nullable=False, index=True)
     name = Column(String(255))
     username = Column(String(255), nullable=True)
     game_nickname = Column(String(100), nullable=True)
@@ -184,11 +184,11 @@ class NicknameRegistry(Base):
     __tablename__ = 'nickname_registry'
 
     id = Column(Integer, primary_key=True)
-    user_id = Column(Integer, unique=True, nullable=False)
+    user_id = Column(BigInteger, unique=True, nullable=False)
     name = Column(String(255), nullable=True)
     game_nickname = Column(String(100), nullable=False)
     game_tag = Column(String(50), nullable=False)
-    message_id = Column(Integer, nullable=True)  # id последнего сообщения "+ник/*ник" в группе - чтобы удалить его при смене ника
+    message_id = Column(BigInteger, nullable=True)  # id последнего сообщения "+ник/*ник" в группе - чтобы удалить его при смене ника
     updated_at = Column(DateTime, default=datetime.now, onupdate=datetime.now)
 
 
@@ -248,8 +248,8 @@ class ChatMember(Base):
     __tablename__ = 'activity_chat_members'
 
     id = Column(Integer, primary_key=True)
-    chat_id = Column(Integer, nullable=False, index=True)
-    user_id = Column(Integer, nullable=False, index=True)
+    chat_id = Column(BigInteger, nullable=False, index=True)
+    user_id = Column(BigInteger, nullable=False, index=True)
     full_name = Column(String(255), default="")
     username = Column(String(255), default="")
     verified = Column(Boolean, default=False)
@@ -266,8 +266,8 @@ class ChatActivityDaily(Base):
     __tablename__ = 'activity_daily'
 
     id = Column(Integer, primary_key=True)
-    chat_id = Column(Integer, nullable=False, index=True)
-    user_id = Column(Integer, nullable=False, index=True)
+    chat_id = Column(BigInteger, nullable=False, index=True)
+    user_id = Column(BigInteger, nullable=False, index=True)
     date = Column(String(10), nullable=False, index=True)  # 'YYYY-MM-DD'
     message_count = Column(Integer, default=0)
     # Отметился ли явно кнопкой "✅ Я здесь" в этот день - отдельно от
@@ -283,7 +283,7 @@ class ChatActivityDaily(Base):
     # id сообщения-напоминания ("🔒 Имя, отметьтесь..."), чтобы удалить его,
     # как только человек всё-таки нажмёт "Я здесь" - не держать в чате
     # уже неактуальное напоминание.
-    gate_nudge_message_id = Column(Integer, nullable=True)
+    gate_nudge_message_id = Column(BigInteger, nullable=True)
 
 
 class PlusPoint(Base):
@@ -300,9 +300,9 @@ class PlusPoint(Base):
     __tablename__ = 'plus_points'
 
     id = Column(Integer, primary_key=True)
-    chat_id = Column(Integer, nullable=False, index=True)
-    giver_id = Column(Integer, nullable=False, index=True)
-    receiver_id = Column(Integer, nullable=False, index=True)
+    chat_id = Column(BigInteger, nullable=False, index=True)
+    giver_id = Column(BigInteger, nullable=False, index=True)
+    receiver_id = Column(BigInteger, nullable=False, index=True)
     amount = Column(Integer, default=1)  # +1 обычное начисление, отрицательное - списание/обнуление
     reason = Column(String(30), default='group_plus')  # 'group_plus' / 'redeem_guest' / 'admin_reset' / 'admin_grant' / 'admin_deduct' / 'admin_direct_send' / 'salary'
     created_at = Column(DateTime, default=datetime.now)
@@ -319,15 +319,15 @@ class PlusResetRequest(Base):
     __tablename__ = 'plus_reset_requests'
 
     id = Column(Integer, primary_key=True)
-    chat_id = Column(Integer, nullable=False, index=True)
-    requested_by = Column(Integer, nullable=False)
+    chat_id = Column(BigInteger, nullable=False, index=True)
+    requested_by = Column(BigInteger, nullable=False)
     target_user_ids = Column(String(500), default="")  # через запятую
     reason = Column(String(500), default="")
     status = Column(String(20), default='pending', index=True)  # pending / accepted / declined
     admin_message_ids = Column(String(500), default="")  # "chat_id:msg_id,chat_id:msg_id" - чтобы после решения убрать кнопки у ВСЕХ разосланных копий, не только у той, с которой решение приняли
     created_at = Column(DateTime, default=datetime.now)
     decided_at = Column(DateTime, nullable=True)
-    decided_by = Column(Integer, nullable=True)
+    decided_by = Column(BigInteger, nullable=True)
 
 
 class PlusWeeklyRank(Base):
@@ -339,8 +339,8 @@ class PlusWeeklyRank(Base):
     __tablename__ = 'plus_weekly_ranks'
 
     id = Column(Integer, primary_key=True)
-    chat_id = Column(Integer, nullable=False, index=True)
-    user_id = Column(Integer, nullable=False, index=True)
+    chat_id = Column(BigInteger, nullable=False, index=True)
+    user_id = Column(BigInteger, nullable=False, index=True)
     position = Column(Integer, nullable=False)  # 1 / 2 / 3
     week_points = Column(Integer, default=0)  # прирост баллов за эту неделю - для истории/показа
     week_start = Column(String(10), nullable=False, index=True)  # 'YYYY-MM-DD' - понедельник недели
@@ -357,8 +357,8 @@ class SalariedAdmin(Base):
     __tablename__ = 'salaried_admins'
 
     id = Column(Integer, primary_key=True)
-    chat_id = Column(Integer, nullable=False, index=True)
-    user_id = Column(Integer, nullable=False, index=True)
+    chat_id = Column(BigInteger, nullable=False, index=True)
+    user_id = Column(BigInteger, nullable=False, index=True)
     monthly_salary = Column(Integer, default=0)
     last_paid_at = Column(DateTime, nullable=True)
     added_at = Column(DateTime, default=datetime.now)
@@ -373,7 +373,7 @@ class Guarantor(Base):
     __tablename__ = 'guarantors'
 
     id = Column(Integer, primary_key=True)
-    user_id = Column(Integer, nullable=False, unique=True, index=True)
+    user_id = Column(BigInteger, nullable=False, unique=True, index=True)
     name = Column(String(255), default="")
     username = Column(String(255), default="")
     is_busy = Column(Boolean, default=False)
@@ -392,8 +392,8 @@ class GuarantorBooking(Base):
     __tablename__ = 'guarantor_bookings'
 
     id = Column(Integer, primary_key=True)
-    player_user_id = Column(Integer, nullable=False, index=True)
-    guarantor_user_id = Column(Integer, nullable=False, index=True)
+    player_user_id = Column(BigInteger, nullable=False, index=True)
+    guarantor_user_id = Column(BigInteger, nullable=False, index=True)
     status = Column(String(30), default='requested', index=True)
 
     # Снимок данных сбора/дилера на момент запроса - чтобы у гаранта было
@@ -442,10 +442,10 @@ class Giveaway(Base):
     min_tickets = Column(Integer, default=1)
     raffle_threshold = Column(Integer, default=1)
 
-    media_chat_id = Column(Integer, default=0)
-    media_message_id = Column(Integer, default=0)
-    list_chat_id = Column(Integer, default=0)
-    list_message_id = Column(Integer, default=0)
+    media_chat_id = Column(BigInteger, default=0)
+    media_message_id = Column(BigInteger, default=0)
+    list_chat_id = Column(BigInteger, default=0)
+    list_message_id = Column(BigInteger, default=0)
 
     created_at = Column(DateTime, default=datetime.now)
 
@@ -458,7 +458,7 @@ class GiveawayParticipant(Base):
 
     id = Column(Integer, primary_key=True)
     giveaway_id = Column(Integer, nullable=False, index=True)
-    user_id = Column(Integer, nullable=False, index=True)
+    user_id = Column(BigInteger, nullable=False, index=True)
 
     name = Column(String(255), default="")
     username = Column(String(255), default="")
@@ -532,9 +532,16 @@ def _get_sqlalchemy_column_type_sql(column) -> str:
     Проверено реальной автомиграцией на настоящем PostgreSQL - без этой
     правки колонки Boolean/DateTime просто не добавлялись бы при переходе
     со старой схемы на новую."""
-    from sqlalchemy import Integer, String, Boolean, DateTime, Text, Enum as SAEnum
+    from sqlalchemy import Integer, BigInteger, String, Boolean, DateTime, Text, Enum as SAEnum
     is_postgres = engine.dialect.name == 'postgresql'
     col_type = column.type
+    # ВАЖНО: BigInteger - подклассIntegerа в SQLAlchemy, поэтому проверка
+    # именно BigInteger должна идти ДО общей проверки Integer - иначе
+    # BigInteger-колонка (chat_id и т.п.) при автодобавлении получила бы
+    # обычный INTEGER (32 бита) вместо BIGINT, и ровно та же ошибка
+    # "integer out of range" повторилась бы уже для будущих обновлений схемы.
+    if isinstance(col_type, BigInteger):
+        return "BIGINT"
     if isinstance(col_type, Integer):
         return "INTEGER"
     if isinstance(col_type, (String, SAEnum)):

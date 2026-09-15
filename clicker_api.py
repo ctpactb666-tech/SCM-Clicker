@@ -2,7 +2,7 @@ from __future__ import annotations
 import os, json, time, hmac, hashlib, urllib.parse, logging, uuid, mimetypes, re
 from datetime import datetime, timedelta
 from aiohttp import web
-from sqlalchemy import Column, Integer, String, Boolean, DateTime, Text, Float, func, inspect, text, case
+from sqlalchemy import Column, Integer, BigInteger, String, Boolean, DateTime, Text, Float, func, inspect, text, case
 from sqlalchemy.exc import IntegrityError
 from models import Base, engine, SessionLocal, Participant, PlusPoint, UserRatingStats, SalariedAdmin, Giveaway, GiveawayParticipant, Settings
 
@@ -28,7 +28,7 @@ DEV_USER_ID = int(os.getenv('CLICKER_DEV_USER_ID','0') or 0)
 class ClickerAccount(Base):
     __tablename__='clicker_accounts'
     id=Column(Integer, primary_key=True)
-    user_id=Column(Integer, unique=True, nullable=False, index=True)
+    user_id=Column(BigInteger, unique=True, nullable=False, index=True)
     e_balance=Column(Integer, default=0)
     e_cash=Column(Integer, default=0)
     xp=Column(Integer, default=0)
@@ -51,27 +51,27 @@ class ClickerAccount(Base):
 
 class ClickerUpgrade(Base):
     __tablename__='clicker_upgrades'
-    id=Column(Integer, primary_key=True); user_id=Column(Integer, nullable=False, index=True); kind=Column(String(30), nullable=False); level=Column(Integer, default=0); updated_at=Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    id=Column(Integer, primary_key=True); user_id=Column(BigInteger, nullable=False, index=True); kind=Column(String(30), nullable=False); level=Column(Integer, default=0); updated_at=Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 class ClickerGiftPurchase(Base):
     __tablename__='clicker_gift_purchases'
-    id=Column(Integer, primary_key=True); user_id=Column(Integer, nullable=False, index=True); recipient_id=Column(Integer, nullable=True, index=True); gift_key=Column(String(50), nullable=False); price=Column(Integer, nullable=False); currency=Column(String(10), default='E-Cash'); status=Column(String(20), default='sent'); created_at=Column(DateTime, default=datetime.utcnow)
+    id=Column(Integer, primary_key=True); user_id=Column(BigInteger, nullable=False, index=True); recipient_id=Column(BigInteger, nullable=True, index=True); gift_key=Column(String(50), nullable=False); price=Column(Integer, nullable=False); currency=Column(String(10), default='E-Cash'); status=Column(String(20), default='sent'); created_at=Column(DateTime, default=datetime.utcnow)
 class ClickerGiftFavorite(Base):
     __tablename__='clicker_gift_favorites'
-    id=Column(Integer, primary_key=True); user_id=Column(Integer, nullable=False, index=True); gift_key=Column(String(50), nullable=False, index=True); created_at=Column(DateTime, default=datetime.utcnow)
+    id=Column(Integer, primary_key=True); user_id=Column(BigInteger, nullable=False, index=True); gift_key=Column(String(50), nullable=False, index=True); created_at=Column(DateTime, default=datetime.utcnow)
 class ClickerActivityLog(Base):
     """Лента 'Последняя активность' на странице профиля (получил подарок,
     выполнил задание, открыл достижение, собрал бонус) - записывается в
     момент события, поэтому история настоящая, а не придуманная."""
     __tablename__='clicker_activity_log'
-    id=Column(Integer, primary_key=True); user_id=Column(Integer, nullable=False, index=True); icon=Column(String(10), default='⭐'); text=Column(String(255), nullable=False); created_at=Column(DateTime, default=datetime.utcnow, index=True)
+    id=Column(Integer, primary_key=True); user_id=Column(BigInteger, nullable=False, index=True); icon=Column(String(10), default='⭐'); text=Column(String(255), nullable=False); created_at=Column(DateTime, default=datetime.utcnow, index=True)
 def log_activity(db,uid,icon,text):
     db.add(ClickerActivityLog(user_id=uid,icon=icon,text=text[:255]))
 class ClickerTap(Base):
     __tablename__='clicker_taps'
-    id=Column(Integer, primary_key=True); user_id=Column(Integer, nullable=False, index=True); gain=Column(Float, nullable=False); created_at=Column(DateTime, default=datetime.utcnow, index=True)
+    id=Column(Integer, primary_key=True); user_id=Column(BigInteger, nullable=False, index=True); gain=Column(Float, nullable=False); created_at=Column(DateTime, default=datetime.utcnow, index=True)
 class ClickerTransfer(Base):
     __tablename__='clicker_transfers'
-    id=Column(Integer, primary_key=True); sender_id=Column(Integer, nullable=False, index=True); receiver_id=Column(Integer, nullable=False, index=True); amount=Column(Integer, nullable=False); commission=Column(Integer, default=0); created_at=Column(DateTime, default=datetime.utcnow)
+    id=Column(Integer, primary_key=True); sender_id=Column(BigInteger, nullable=False, index=True); receiver_id=Column(BigInteger, nullable=False, index=True); amount=Column(Integer, nullable=False); commission=Column(Integer, default=0); created_at=Column(DateTime, default=datetime.utcnow)
 class ClickerEvent(Base):
     __tablename__='clicker_events'
     id=Column(Integer, primary_key=True); title=Column(String(255), nullable=False); description=Column(Text, default=''); button_text=Column(String(80), default='Участвовать'); button_url=Column(String(500), default=''); active=Column(Boolean, default=True); created_at=Column(DateTime, default=datetime.utcnow)
@@ -79,22 +79,22 @@ class ClickerEvent(Base):
     has_form=Column(Boolean, default=False)  # требовать форму (имя/телефон/участие) вместо простой кнопки
 class ClickerEventRegistration(Base):
     __tablename__='clicker_event_registrations'
-    id=Column(Integer, primary_key=True); event_id=Column(Integer, nullable=False, index=True); user_id=Column(Integer, nullable=False, index=True); name=Column(String(255), default=''); phone=Column(String(50), default=''); wants=Column(Boolean, default=True); created_at=Column(DateTime, default=datetime.utcnow)
+    id=Column(Integer, primary_key=True); event_id=Column(Integer, nullable=False, index=True); user_id=Column(BigInteger, nullable=False, index=True); name=Column(String(255), default=''); phone=Column(String(50), default=''); wants=Column(Boolean, default=True); created_at=Column(DateTime, default=datetime.utcnow)
 class ClickerEventParticipation(Base):
     __tablename__='clicker_event_participation'
-    id=Column(Integer, primary_key=True); event_id=Column(Integer, nullable=False, index=True); user_id=Column(Integer, nullable=False, index=True); created_at=Column(DateTime, default=datetime.utcnow)
+    id=Column(Integer, primary_key=True); event_id=Column(Integer, nullable=False, index=True); user_id=Column(BigInteger, nullable=False, index=True); created_at=Column(DateTime, default=datetime.utcnow)
 class ClickerDailyClaim(Base):
     __tablename__='clicker_daily_claims'
-    id=Column(Integer, primary_key=True); user_id=Column(Integer, nullable=False, unique=True, index=True); streak=Column(Integer, default=0); last_claim=Column(DateTime, nullable=True)
+    id=Column(Integer, primary_key=True); user_id=Column(BigInteger, nullable=False, unique=True, index=True); streak=Column(Integer, default=0); last_claim=Column(DateTime, nullable=True)
 class ClickerAchievement(Base):
     __tablename__='clicker_achievements'
-    id=Column(Integer, primary_key=True); user_id=Column(Integer, nullable=False, index=True); key=Column(String(50), nullable=False); activated_at=Column(DateTime, default=datetime.utcnow)
+    id=Column(Integer, primary_key=True); user_id=Column(BigInteger, nullable=False, index=True); key=Column(String(50), nullable=False); activated_at=Column(DateTime, default=datetime.utcnow)
 class ClickerSetting(Base):
     __tablename__='clicker_settings'
     id=Column(Integer, primary_key=True); key=Column(String(80), unique=True, nullable=False); value=Column(String(255), nullable=False); updated_at=Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 class ClickerNotification(Base):
     __tablename__='clicker_notifications'
-    id=Column(Integer, primary_key=True); recipient_id=Column(Integer, nullable=True, index=True); title=Column(String(255), nullable=False); text=Column(Text, nullable=False); status=Column(String(30), default='created'); delivered=Column(Integer, default=0); created_at=Column(DateTime, default=datetime.utcnow)
+    id=Column(Integer, primary_key=True); recipient_id=Column(BigInteger, nullable=True, index=True); title=Column(String(255), nullable=False); text=Column(Text, nullable=False); status=Column(String(30), default='created'); delivered=Column(Integer, default=0); created_at=Column(DateTime, default=datetime.utcnow)
     tag=Column(String(50), nullable=True)  # копируемый игровой тег (например, сборщика), если применимо
     button_text=Column(String(80), nullable=True)
     button_url=Column(String(500), nullable=True)
@@ -104,10 +104,10 @@ class ClickerNotificationDismiss(Base):
     удаляя саму запись (уведомление может быть общим для всех, recipient_id
     is None) - поэтому "очистить у себя" не должно скрывать его у других."""
     __tablename__='clicker_notification_dismiss'
-    id=Column(Integer, primary_key=True); user_id=Column(Integer, nullable=False, index=True); notification_id=Column(Integer, nullable=False, index=True); created_at=Column(DateTime, default=datetime.utcnow)
+    id=Column(Integer, primary_key=True); user_id=Column(BigInteger, nullable=False, index=True); notification_id=Column(Integer, nullable=False, index=True); created_at=Column(DateTime, default=datetime.utcnow)
 class ClickerSecurityLog(Base):
     __tablename__='clicker_security_logs'
-    id=Column(Integer, primary_key=True); user_id=Column(Integer, nullable=True, index=True); action=Column(String(80), nullable=False); status=Column(String(30), nullable=False, default='ok'); detail=Column(Text, default=''); created_at=Column(DateTime, default=datetime.utcnow, index=True)
+    id=Column(Integer, primary_key=True); user_id=Column(BigInteger, nullable=True, index=True); action=Column(String(80), nullable=False); status=Column(String(30), nullable=False, default='ok'); detail=Column(Text, default=''); created_at=Column(DateTime, default=datetime.utcnow, index=True)
 class ClickerGiftCatalog(Base):
     __tablename__='clicker_gift_catalog'
     id=Column(Integer, primary_key=True); key=Column(String(50), unique=True, nullable=False); name=Column(String(120), nullable=False); price=Column(Integer, nullable=False); icon=Column(String(20), default='🎁'); currency=Column(String(10), default='E-Cash'); active=Column(Boolean, default=True); created_at=Column(DateTime, default=datetime.utcnow)
@@ -129,13 +129,13 @@ class ClickerTour(Base):
     id=Column(Integer, primary_key=True); city=Column(String(120), nullable=False); title=Column(String(255), nullable=False); venue=Column(String(255), default=''); price=Column(Integer, default=100); capacity=Column(Integer, default=100); status=Column(String(30), default='open'); start_at=Column(DateTime, nullable=True); description=Column(Text, default=''); active=Column(Boolean, default=True); created_at=Column(DateTime, default=datetime.utcnow)
 class ClickerTourParticipant(Base):
     __tablename__='clicker_tour_participants'
-    id=Column(Integer, primary_key=True); tour_id=Column(Integer, nullable=False, index=True); user_id=Column(Integer, nullable=False, index=True); paid_e=Column(Integer, default=0); created_at=Column(DateTime, default=datetime.utcnow)
+    id=Column(Integer, primary_key=True); tour_id=Column(Integer, nullable=False, index=True); user_id=Column(BigInteger, nullable=False, index=True); paid_e=Column(Integer, default=0); created_at=Column(DateTime, default=datetime.utcnow)
 class ClickerTask(Base):
     __tablename__='clicker_tasks'
     id=Column(Integer, primary_key=True); title=Column(String(255), nullable=False); description=Column(Text, default=''); kind=Column(String(30), nullable=False); target=Column(Integer, default=1); reward_e=Column(Integer, default=0); reward_cash=Column(Integer, default=0); period=Column(String(20), default='once'); active=Column(Boolean, default=True); created_at=Column(DateTime, default=datetime.utcnow)
 class ClickerTaskClaim(Base):
     __tablename__='clicker_task_claims'
-    id=Column(Integer, primary_key=True); task_id=Column(Integer, nullable=False, index=True); user_id=Column(Integer, nullable=False, index=True); period_key=Column(String(30), nullable=False); claimed_at=Column(DateTime, default=datetime.utcnow)
+    id=Column(Integer, primary_key=True); task_id=Column(Integer, nullable=False, index=True); user_id=Column(BigInteger, nullable=False, index=True); period_key=Column(String(30), nullable=False); claimed_at=Column(DateTime, default=datetime.utcnow)
 class ClickerVIPCatalog(Base):
     __tablename__='clicker_vip_catalog'
     id=Column(Integer, primary_key=True); level=Column(Integer, unique=True, nullable=False); title=Column(String(120), nullable=False); price=Column(Integer, default=0); days=Column(Integer, default=30); multiplier=Column(Integer, default=1); description=Column(Text, default=''); active=Column(Boolean, default=True)
@@ -154,7 +154,7 @@ class ClickerEcashPurchase(Base):
     E-Cash никогда не делает сам фронтенд, только сервер после
     подтверждённой оплаты."""
     __tablename__='clicker_ecash_purchases'
-    id=Column(Integer, primary_key=True); user_id=Column(Integer, nullable=False, index=True); package_key=Column(String(50), nullable=False); amount=Column(Integer, nullable=False); stars_price=Column(Integer, nullable=False); payload=Column(String(120), unique=True, nullable=False); status=Column(String(20), default='pending'); created_at=Column(DateTime, default=datetime.utcnow); paid_at=Column(DateTime, nullable=True)
+    id=Column(Integer, primary_key=True); user_id=Column(BigInteger, nullable=False, index=True); package_key=Column(String(50), nullable=False); amount=Column(Integer, nullable=False); stars_price=Column(Integer, nullable=False); payload=Column(String(120), unique=True, nullable=False); status=Column(String(20), default='pending'); created_at=Column(DateTime, default=datetime.utcnow); paid_at=Column(DateTime, nullable=True)
 class ClickerEcashManualRequest(Base):
     """Покупка E-Cash СВОБОДНОЙ суммой с оплатой по реквизитам (карта/СБП/
     ссылка) вне Telegram и проверкой чека админом вручную - тот же принцип,
@@ -165,7 +165,7 @@ class ClickerEcashManualRequest(Base):
     pending_review (чек прислан, ждёт решения админа) -> approved/rejected."""
     __tablename__='clicker_ecash_manual_requests'
     id=Column(Integer, primary_key=True)
-    user_id=Column(Integer, nullable=False, index=True)
+    user_id=Column(BigInteger, nullable=False, index=True)
     amount=Column(Integer, nullable=False)  # сколько E-Cash запросили
     price_rub=Column(Integer, nullable=False)  # посчитанная стоимость в рублях на момент создания заявки
     status=Column(String(20), default='awaiting_receipt', index=True)
@@ -173,29 +173,29 @@ class ClickerEcashManualRequest(Base):
     admin_message_ids=Column(String(1000), default="")  # "admin_id:msg_id,..." - чтобы снять кнопки со всех копий после решения
     created_at=Column(DateTime, default=datetime.utcnow)
     reviewed_at=Column(DateTime, nullable=True)
-    reviewed_by=Column(Integer, nullable=True)
+    reviewed_by=Column(BigInteger, nullable=True)
 class ClickerVIP(Base):
     __tablename__='clicker_vip'
-    id=Column(Integer, primary_key=True); user_id=Column(Integer, unique=True, nullable=False, index=True); level=Column(Integer, default=0); expires_at=Column(DateTime, nullable=True); multiplier=Column(Integer, default=1); updated_at=Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    id=Column(Integer, primary_key=True); user_id=Column(BigInteger, unique=True, nullable=False, index=True); level=Column(Integer, default=0); expires_at=Column(DateTime, nullable=True); multiplier=Column(Integer, default=1); updated_at=Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 class ClickerFriend(Base):
     __tablename__='clicker_friends'
-    id=Column(Integer, primary_key=True); user_id=Column(Integer, nullable=False, index=True); friend_id=Column(Integer, nullable=False, index=True); status=Column(String(20), default='accepted'); created_at=Column(DateTime, default=datetime.utcnow)
+    id=Column(Integer, primary_key=True); user_id=Column(BigInteger, nullable=False, index=True); friend_id=Column(BigInteger, nullable=False, index=True); status=Column(String(20), default='accepted'); created_at=Column(DateTime, default=datetime.utcnow)
 class ClickerVote(Base):
     """Лайк/дизлайк на аккаунт игрока - value=1 (лайк) или -1 (дизлайк), не
     требует подтверждения, в отличие от заявки в друзья. Один голос на пару
     (voter_id,target_id) - повторный голос просто меняет value."""
     __tablename__='clicker_votes'
-    id=Column(Integer, primary_key=True); voter_id=Column(Integer, nullable=False, index=True); target_id=Column(Integer, nullable=False, index=True); value=Column(Integer, nullable=False, default=0); created_at=Column(DateTime, default=datetime.utcnow)
+    id=Column(Integer, primary_key=True); voter_id=Column(BigInteger, nullable=False, index=True); target_id=Column(BigInteger, nullable=False, index=True); value=Column(Integer, nullable=False, default=0); created_at=Column(DateTime, default=datetime.utcnow)
 class ClickerSubscription(Base):
     """Подписка на игрока - односторонняя, без подтверждения (в отличие от
     друзей). subscriber_id следит за target_id."""
     __tablename__='clicker_subscriptions'
-    id=Column(Integer, primary_key=True); subscriber_id=Column(Integer, nullable=False, index=True); target_id=Column(Integer, nullable=False, index=True); created_at=Column(DateTime, default=datetime.utcnow)
+    id=Column(Integer, primary_key=True); subscriber_id=Column(BigInteger, nullable=False, index=True); target_id=Column(BigInteger, nullable=False, index=True); created_at=Column(DateTime, default=datetime.utcnow)
 class ClickerPrivateMessage(Base):
     __tablename__='clicker_private_messages'
     id=Column(Integer, primary_key=True)
-    sender_id=Column(Integer, nullable=False, index=True)
-    recipient_id=Column(Integer, nullable=False, index=True)
+    sender_id=Column(BigInteger, nullable=False, index=True)
+    recipient_id=Column(BigInteger, nullable=False, index=True)
     text=Column(Text, nullable=False)
     created_at=Column(DateTime, default=datetime.utcnow, index=True)
     read_at=Column(DateTime, nullable=True)
