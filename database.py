@@ -7,6 +7,7 @@ from typing import Optional, List, Dict, Tuple
 from datetime import datetime, timedelta
 import json
 import logging
+import time
 
 
 logger = logging.getLogger(__name__)
@@ -1157,14 +1158,32 @@ class Database:
     # ===== НАСТРОЙКИ =====
 
 
+    # БАГ, который это чинит: раньше get_setting() открывал новый запрос к
+    # базе НА КАЖДЫЙ вызов, а несколько функций (get_activity_module_enabled,
+    # is_checkin_gate_enabled и другие) вызывают его на КАЖДОЕ сообщение в
+    # группе через middleware - то есть даже обычная переписка людей друг
+    # с другом ("Погоди", "Обана" и т.п.), не команды боту, каждый раз
+    # тянула за собой несколько отдельных сетевых запросов к PostgreSQL
+    # (~90 мс каждый). В реальных логах это давало больше 1 секунды на
+    # ОБЫЧНОЕ сообщение в группе. Настройки меняются крайне редко (админ
+    # переключает что-то раз в день-неделю, не каждую секунду) - поэтому
+    # кэшируем на короткое время вместо запроса на каждый вызов.
+    _settings_cache = {}  # key -> (raw_value_or_None, fetched_at)
+    _SETTINGS_CACHE_TTL = 30  # секунд
+
     def get_setting(self, key: str, default: str = '') -> str:
-        setting = self.db.query(Settings).filter(Settings.key == key).first()
+        now = time.monotonic()
+        cached = Database._settings_cache.get(key)
+        if cached and now - cached[1] < Database._SETTINGS_CACHE_TTL:
+            raw = cached[0]
+        else:
+            setting = self.db.query(Settings).filter(Settings.key == key).first()
+            raw = setting.value if setting else None
+            Database._settings_cache[key] = (raw, now)
         # Пустая строка в БД означает "сброшено на авто/дефолт" (так пишут функции
         # вида "сбросить порог") - в этом случае тоже отдаём default, а не пустоту,
         # иначе вызывающий код, ожидающий int(...), падает на пустой строке.
-        if setting and setting.value:
-            return setting.value
-        return default
+        return raw if raw else default
 
 
     def set_setting(self, key: str, value: str):
@@ -1176,6 +1195,9 @@ class Database:
                 setting = Settings(key=key, value=value)
                 self.db.add(setting)
             self.db.commit()
+            # Обновляем кэш СРАЗУ - админ, переключивший настройку, не должен
+            # ждать до 30 секунд, чтобы увидеть эффект.
+            Database._settings_cache[key] = (value, time.monotonic())
             logger.info(f"✅ Настройка обновлена: {key} = {value}")
         except Exception as e:
             self.db.rollback()

@@ -48,7 +48,8 @@ from alice_identity import ensure_alice_code, find_by_alice_code, mark_alice_pen
 from utils import (
     validate_input, sanitize_text, validate_participant_data,
     check_rate_limit, get_ruby_status, admin_only, validate_data,
-    require_subscription, check_subscription, is_admin, is_super_admin
+    require_subscription, check_subscription, is_admin, is_super_admin,
+    invalidate_dynamic_admin_cache
 )
 
 logger = logging.getLogger(__name__)
@@ -10389,6 +10390,7 @@ async def process_add_admin_id(message: Message, state: FSMContext):
         already_added = str(new_admin_id) in ids
         ids.add(str(new_admin_id))
         db.set_setting('dynamic_admin_ids', ','.join(sorted(ids, key=int)))
+    invalidate_dynamic_admin_cache()
 
     if not already_added:
         await announce_new_admin(message.bot, new_admin_id, appointed_by_name=message.from_user.full_name)
@@ -10462,6 +10464,7 @@ async def handle_remove_dynamic_admin_cb(callback: CallbackQuery):
         current = db.get_setting('dynamic_admin_ids', '')
         ids = [x.strip() for x in current.split(',') if x.strip() and x.strip() != target_id]
         db.set_setting('dynamic_admin_ids', ','.join(ids))
+    invalidate_dynamic_admin_cache()
     await callback.answer(f"✅ Убран из администраторов: {target_id}")
     text, keyboard = build_remove_admin_screen()
     await send_callback_with_background(callback, text, reply_markup=keyboard, parse_mode="Markdown")

@@ -61,17 +61,43 @@ def is_admin(user_id: int) -> bool:
     """Проверяет является ли пользователь администратором - либо "супер-админ"
     из .env (ADMIN_IDS), либо администратор, добавленный динамически через
     бота (НЕ ТРОГАТЬ -> Добавить администратора, хранится в settings под
-    ключом 'dynamic_admin_ids')."""
+    ключом 'dynamic_admin_ids').
+
+    БАГ, который это чинит: раньше КАЖДЫЙ вызов открывал новое подключение
+    к базе и делал запрос - а эта функция вызывается ~285 раз по всему
+    коду, буквально на каждую команду/кнопку. После переезда бота на
+    сетевой PostgreSQL (~90 мс на один запрос) это стало ощутимой частью
+    общей задержки бота. Список динамических админов меняется КРАЙНЕ редко
+    (только когда кто-то явно добавляет/убирает админа через панель) -
+    поэтому кэшируем его на короткое время (60 сек) вместо запроса на
+    каждый вызов. Худший случай - новый админ подождёт до минуты, прежде
+    чем бот его "узнает" - совершенно приемлемо для того, как редко это
+    происходит."""
     from config import config
     if user_id in config.ADMIN_IDS:
         return True
-    from database import Database
-    with Database() as db:
-        dynamic_str = db.get_setting('dynamic_admin_ids', '')
-    if not dynamic_str:
-        return False
-    dynamic_ids = {int(x) for x in dynamic_str.split(',') if x.strip().lstrip('-').isdigit()}
+    dynamic_ids = _get_dynamic_admin_ids_cached()
     return user_id in dynamic_ids
+
+_dynamic_admin_ids_cache = {'ids': set(), 'fetched_at': 0.0}
+
+def _get_dynamic_admin_ids_cached() -> set:
+    import time
+    now = time.monotonic()
+    if now - _dynamic_admin_ids_cache['fetched_at'] > 60:
+        from database import Database
+        with Database() as db:
+            dynamic_str = db.get_setting('dynamic_admin_ids', '')
+        dynamic_ids = {int(x) for x in dynamic_str.split(',') if x.strip().lstrip('-').isdigit()} if dynamic_str else set()
+        _dynamic_admin_ids_cache['ids'] = dynamic_ids
+        _dynamic_admin_ids_cache['fetched_at'] = now
+    return _dynamic_admin_ids_cache['ids']
+
+def invalidate_dynamic_admin_cache():
+    """Вызывать сразу после изменения dynamic_admin_ids (добавление/удаление
+    администратора) - чтобы новый список подхватился немедленно, а не ждать
+    до минуты."""
+    _dynamic_admin_ids_cache['fetched_at'] = 0.0
 
 
 def is_super_admin(user_id: int) -> bool:
