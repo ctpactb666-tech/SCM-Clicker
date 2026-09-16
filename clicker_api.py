@@ -40,6 +40,8 @@ class ClickerAccount(Base):
     multiplier=Column(Integer, default=1)
     multiplier_expires_at=Column(DateTime, nullable=True)
     tap_fraction=Column(Float, default=0.0)  # дробный остаток тапов (например при tap_reward=0.1 E) - копится тут, в баланс уходит только целыми E, когда наберётся 1
+    pending_sync_e=Column(Integer, default=0)  # накоплено локально тапами, ещё не отправлено как PlusPoint в общий бот (см. sync_pending_to_core)
+    last_synced_at=Column(DateTime, nullable=True)  # когда последний раз сверяли локальный баланс с общей историей PlusPoint (переводы/ручные подарки из группы)
     banned=Column(Boolean, default=False)
     display_name=Column(String(255), default='Игрок')
     username=Column(String(255), default='')
@@ -48,6 +50,20 @@ class ClickerAccount(Base):
     last_income_at=Column(DateTime, default=datetime.utcnow)
     created_at=Column(DateTime, default=datetime.utcnow)
     updated_at=Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+class ClickerWithdrawalRequest(Base):
+    """Заявка на вывод накопленных локально баллов "Е" в общий счёт бота -
+    по просьбе Ивана перевод НЕ автоматический, игрок сам подаёт заявку,
+    админ подтверждает её прямо в кликере, и именно тогда происходит
+    зачисление. Статусы: pending / approved / rejected."""
+    __tablename__='clicker_withdrawal_requests'
+    id=Column(Integer, primary_key=True)
+    user_id=Column(BigInteger, nullable=False, index=True)
+    amount=Column(Integer, nullable=False)
+    status=Column(String(20), default='pending', index=True)
+    created_at=Column(DateTime, default=datetime.utcnow)
+    reviewed_at=Column(DateTime, nullable=True)
+    reviewed_by=Column(BigInteger, nullable=True)
 
 class ClickerUpgrade(Base):
     __tablename__='clicker_upgrades'
@@ -488,6 +504,150 @@ def core_delta(db,uid,amount,giver=None,reason='clicker'):
     if not amount:return
     db.add(PlusPoint(chat_id=core_chat_id(db),giver_id=int(giver or uid),receiver_id=uid,amount=int(amount),reason=reason))
 
+# ===== ЛОКАЛЬНЫЙ БАЛАНС + ПЕРИОДИЧЕСКАЯ СИНХРОНИЗАЦИЯ С БОТОМ =====
+# ПРОБЛЕМА: раньше на КАЖДЫЙ тап ходили в PlusPoint (таблица бота, теперь
+# на отдельном сетевом PostgreSQL) - и через core_delta() (запись), и через
+# core_balance() (чтение, причём ПЕРЕСЧИТЫВАЯ ВСЮ ИСТОРИЮ заново каждый
+# раз - запрос, который растёт и дорожает с каждым днём игры). При ~90 мс
+# на один сетевой запрос это и давало те самые 3-4 секунды на 5 тапов.
+#
+# РЕШЕНИЕ (по предложению Ивана): баллы от тапов копятся МГНОВЕННО и
+# ЛОКАЛЬНО (в самой БД кликера, без обращения к боту вообще), а в общий
+# счёт бота уходят одним запросом, когда накопится заметная сумма - не на
+# каждый тап. Внешние изменения баланса (перевод от другого игрока, ручной
+# подарок "+Е" в группе) подтягиваются ДЁШЕВО - проверяем только то, что
+# появилось С МОМЕНТА последней сверки, а не всю историю заново. По
+# просьбе Ивана - перевод в общий счёт бота НЕ автоматический по порогу, а
+# только по заявке на вывод, которую подтверждает админ (см.
+# create_withdrawal_request/approve_withdrawal ниже).
+
+def sync_pending_to_core(db, a):
+    """Отправляет ВСЕ накопленные локально баллы в общий счёт бота одним
+    запросом. Используется для принудительной полной сверки - для
+    обычного вывода по заявке игрока смотри approve_withdrawal(), которая
+    списывает именно запрошенную сумму, а не весь текущий остаток."""
+    if a.pending_sync_e and a.pending_sync_e > 0:
+        core_delta(db, a.user_id, a.pending_sync_e, reason='clicker_tap')
+        a.pending_sync_e = 0
+    a.last_synced_at = datetime.utcnow()
+
+def approve_withdrawal(db, request):
+    """Подтверждённая админом заявка на вывод - списывает ИМЕННО
+    запрошенную сумму из pending_sync_e (не весь текущий остаток - игрок
+    мог натапать ещё после подачи заявки, это остаётся ждать следующую
+    заявку) и одной записью зачисляет её в общий счёт бота."""
+    a = db.query(ClickerAccount).filter_by(user_id=request.user_id).first()
+    if a:
+        a.pending_sync_e = max(0, (a.pending_sync_e or 0) - request.amount)
+        core_delta(db, request.user_id, request.amount, reason='clicker_tap')
+
+async def request_withdrawal(req):
+    """Игрок подаёт заявку на вывод накопленных локально баллов в общий
+    счёт бота. Одна активная заявка за раз - повторный вызов, пока
+    предыдущая ещё не решена, просто возвращает её же, не плодя дубли."""
+    uid,u=auth(req);db=SessionLocal()
+    try:
+        a=account(db,uid,u)
+        existing=db.query(ClickerWithdrawalRequest).filter_by(user_id=uid,status='pending').first()
+        if existing:
+            return j({'ok':True,'request_id':existing.id,'amount':existing.amount,
+                       'note':'У вас уже есть заявка на вывод, ожидающая решения админа.'})
+        amount=int(a.pending_sync_e or 0)
+        if amount<=0:
+            return j({'error':'Нечего выводить - пока нет накопленных баллов'},400)
+        r=ClickerWithdrawalRequest(user_id=uid,amount=amount,status='pending')
+        db.add(r);db.commit();db.refresh(r)
+        log_action(db,uid,'withdrawal_request_created',detail=str(amount))
+        db.commit()
+        # Уведомляем админов текстом (без интерактивных кнопок - решение
+        # принимается в самом кликере, здесь только оповещение).
+        if BOT_TOKEN:
+            import aiohttp
+            p=profile(db,uid)
+            name=(p.name if p else u.get('first_name','Игрок'))
+            url=f'https://api.telegram.org/bot{BOT_TOKEN}/sendMessage'
+            text=f'💰 Новая заявка на вывод баллов «Е»\\n\\nОт: {name} (ID {uid})\\nСумма: {amount}\\n\\nПодтвердите или отклоните в панели кликера (Заявки на вывод).'
+            async with aiohttp.ClientSession() as s:
+                for admin_id in ROOT_ADMINS:
+                    try:
+                        async with s.post(url,json={'chat_id':admin_id,'text':text},timeout=8):pass
+                    except Exception:pass
+        return j({'ok':True,'request_id':r.id,'amount':amount})
+    finally:db.close()
+
+async def admin_withdrawals_list(req):
+    """Список заявок на вывод для панели кликера - по умолчанию только
+    ожидающие решения, чтобы не листать уже закрытые."""
+    uid,_=admin_guard(req);db=SessionLocal()
+    try:
+        if not has_perm(db,uid,'finance'):return j({'error':'Forbidden'},403)
+        status_filter=req.query.get('status','pending')
+        q=db.query(ClickerWithdrawalRequest)
+        if status_filter!='all':q=q.filter_by(status=status_filter)
+        rows=q.order_by(ClickerWithdrawalRequest.created_at.desc()).limit(100).all()
+        out=[]
+        for r in rows:
+            p=db.query(Participant).filter_by(user_id=r.user_id).first()
+            out.append({'id':r.id,'user_id':r.user_id,'name':(p.name if p else ''),
+                        'username':(p.username if p else ''),'amount':r.amount,
+                        'status':r.status,'created_at':r.created_at.isoformat() if r.created_at else None})
+        return j({'requests':out})
+    finally:db.close()
+
+async def admin_withdrawal_decide(req):
+    """Подтвердить или отклонить заявку на вывод. approve=true - деньги
+    реально зачисляются в общий счёт бота ИМЕННО в этот момент, не раньше."""
+    uid,_=admin_guard(req);d=await req.json();db=SessionLocal()
+    try:
+        if not has_perm(db,uid,'finance'):return j({'error':'Forbidden'},403)
+        r=db.query(ClickerWithdrawalRequest).filter_by(id=int(d.get('id') or 0)).first()
+        if not r:return j({'error':'Заявка не найдена'},404)
+        if r.status!='pending':return j({'error':'Заявка уже обработана'},409)
+        approve=bool(d.get('approve'))
+        if approve:
+            approve_withdrawal(db,r)
+            r.status='approved'
+        else:
+            r.status='rejected'
+        r.reviewed_at=datetime.utcnow();r.reviewed_by=uid
+        db.commit()
+        if BOT_TOKEN:
+            import aiohttp
+            url=f'https://api.telegram.org/bot{BOT_TOKEN}/sendMessage'
+            text=(f'✅ Ваша заявка на вывод {r.amount} баллов «Е» подтверждена и зачислена.' if approve
+                  else f'❌ Ваша заявка на вывод {r.amount} баллов «Е» отклонена администратором.')
+            async with aiohttp.ClientSession() as s:
+                try:
+                    async with s.post(url,json={'chat_id':r.user_id,'text':text},timeout=8):pass
+                except Exception:pass
+        return j({'ok':True,'status':r.status})
+    finally:db.close()
+
+def refresh_external_balance(db, a):
+    """Дешёвая проверка - что нового прилетело в общий счёт бота СНАРУЖИ
+    (перевод от другого игрока, ручной подарок в группе) с момента
+    последней сверки. НЕ пересчитывает всю историю - только то, что
+    добавилось с last_synced_at, поэтому запрос остаётся быстрым и
+    одинаково дешёвым независимо от того, сколько игрок играет."""
+    if a.last_synced_at is None:
+        # Совсем новый аккаунт - разово вычисляем полный баланс из истории
+        # (иначе не увидели бы баллы, начисленные ДО того, как человек
+        # вообще открыл кликер - например ручные подарки в группе раньше).
+        a.e_balance = core_balance(db, a.user_id)
+        a.last_synced_at = datetime.utcnow()
+        return
+    cid = core_chat_id(db)
+    q = db.query(func.coalesce(func.sum(PlusPoint.amount), 0)).filter(
+        PlusPoint.receiver_id == a.user_id,
+        PlusPoint.created_at > a.last_synced_at,
+        PlusPoint.reason != 'clicker_tap',  # свои же тап-начисления не считаем "внешними" второй раз
+    )
+    if cid: q = q.filter(PlusPoint.chat_id == cid)
+    external_delta = q.scalar() or 0
+    if external_delta:
+        a.e_balance = max(0, a.e_balance + int(external_delta))
+    a.last_synced_at = datetime.utcnow()
+
 def profile(db,uid):
     return db.query(Participant).filter_by(user_id=uid).first()
 def account(db,uid,user=None):
@@ -528,8 +688,14 @@ def account(db,uid,user=None):
         if a.display_name != new_display_name: a.display_name = new_display_name
         if a.username != new_username: a.username = new_username
         if a.game_tag != new_game_tag: a.game_tag = new_game_tag
-    new_e_balance = core_balance(db,uid)
-    if a.e_balance != new_e_balance: a.e_balance = new_e_balance
+    # БАГ, который это чинит: раньше здесь на КАЖДЫЙ вызов account()
+    # (то есть буквально на каждое открытие профиля, каждый тап) полностью
+    # пересчитывался баланс через core_balance() - суммируя ВСЮ историю
+    # начислений заново, запросом к отдельному сетевому PostgreSQL. Теперь
+    # локальный баланс поддерживается инкрементально (см. click() и
+    # sync_pending_to_core), а сюда - только дешёвая проверка "не прилетело
+    # ли что-то новое ИЗВНЕ" (перевод, ручной подарок в группе).
+    refresh_external_balance(db, a)
     return a
 
 def banned_error(a):
@@ -585,11 +751,16 @@ def regen(db,a):
             try: daily_cap_auto=int(raw_cap)
             except (TypeError,ValueError): daily_cap_auto=0
             gain=max(0,gain_full if daily_cap_auto<=0 else min(gain_full,daily_cap_auto-int(earned_today_auto)))
-            if gain>0: core_delta(db,a.user_id,gain,reason='clicker_auto')
+            if gain>0:
+                # По просьбе Ивана: баллы копятся ЛОКАЛЬНО (мгновенно видны
+                # игроку), а в общий счёт бота уходят ТОЛЬКО по заявке на
+                # вывод, которую подтверждает админ - не автоматически по
+                # порогу. См. create_withdrawal_request/approve_withdrawal.
+                a.e_balance=(a.e_balance or 0)+int(gain)
+                a.pending_sync_e=(a.pending_sync_e or 0)+int(gain)
             a.xp+=gain
             a.last_income_at=last_income+timedelta(seconds=minutes*60)
         # Не теряем секунды до следующей полной минуты.
-    a.e_balance=core_balance(db,a.user_id)
 
 def level_up(a):
     while a.xp>=a.level*5000:a.xp-=a.level*5000;a.level+=1
@@ -732,7 +903,15 @@ async def click(req):
             credited = int(a.tap_fraction)
             a.tap_fraction -= credited
             if credited > 0:
-                core_delta(db, uid, credited, reason='clicker_tap')
+                # БАГ, который это чинит: раньше каждый тап, который что-то
+                # засчитывал, СРАЗУ писал в PlusPoint (таблица бота, теперь
+                # на отдельном сетевом PostgreSQL) - отдельный запрос на
+                # КАЖДЫЙ такой тап. Теперь баллы сразу видны игроку
+                # (локальный e_balance обновляется мгновенно), а в общий
+                # счёт бота уходят ТОЛЬКО по заявке на вывод, которую
+                # подтверждает админ - не автоматически.
+                a.e_balance = (a.e_balance or 0) + credited
+                a.pending_sync_e = (a.pending_sync_e or 0) + credited
         db.add(ClickerTap(user_id=uid, gain=gain_display))
         level_up(a)
         log_action(db, uid, 'click')
@@ -2263,8 +2442,8 @@ def make_app():
     app=web.Application(middlewares=[cors_middleware])
     app.router.add_options('/{path:.*}', lambda r: web.Response(status=204))
     routes=[
-      ('GET','/api/health',lambda r:j({'ok':True,'service':'scm-clicker','build':'scm-clicker','bot_username':os.getenv('BOT_USERNAME',''),'miniapp_url':os.getenv('MINIAPP_URL',os.getenv('BOTHOST_PUBLIC_URL',''))})),('GET','/api/avatar/{user_id}',avatar),('GET','/api/auth/session',auth_session),('GET','/api/me',me),('POST','/api/click',click),('GET','/api/upgrades',upgrades),('POST','/api/upgrade',upgrade),('GET','/api/gifts',gifts),('POST','/api/gifts/buy',gift_buy),('GET','/api/gifts/history',gift_history),('POST','/api/gifts/favorite',gift_favorite),('GET','/api/friends',friends),('POST','/api/friends/add',add_friend),('GET','/api/friends/pending',friend_pending),('POST','/api/friends/respond',friend_respond),('POST','/api/friends/remove',friend_remove),('POST','/api/rate',rate_player),('POST','/api/subscribe',toggle_subscribe),('GET','/api/players',players),('GET','/api/players/profile',player_profile),('POST','/api/upload/voice',voice_upload),('POST','/api/transfer',transfer),('GET','/api/leaderboard',leaderboard),('GET','/api/events',events),('POST','/api/events/join',event_join),('POST','/api/events/register',event_register),('POST','/api/daily-bonus',daily_bonus),('GET','/api/achievements',achievements),('POST','/api/achievements/activate',achievement_activate),('GET','/api/activity',activity_feed),('GET','/api/notifications',notifications),('POST','/api/notifications/clear',notifications_clear),('GET','/api/tasks',tasks),('POST','/api/tasks/claim',task_claim),('GET','/api/vip',vip),('POST','/api/vip/buy',vip_buy),('GET','/api/ecash/packages',ecash_packages),('POST','/api/ecash/buy',ecash_buy),('GET','/api/ecash/rate',ecash_rate),('POST','/api/ecash/request',ecash_manual_request),('GET','/api/tours',tours),('POST','/api/tours/join',tour_join),
-      ('GET','/api/admin/dashboard',admin_dashboard),('GET','/api/admin/users',admin_users),('POST','/api/admin/users/adjust',admin_user_adjust),('POST','/api/admin/users/set-admin',admin_user_set_admin),('POST','/api/admin/users/set-banned',admin_user_set_banned),('GET','/api/admin/catalog',admin_catalog),('GET','/api/admin/upgrades',admin_upgrades),('POST','/api/admin/gifts/save',admin_gift_save),('POST','/api/admin/gifts/toggle',admin_gift_toggle),('POST','/api/admin/ecash/save',admin_ecash_package_save),('POST','/api/admin/ecash/toggle',admin_ecash_package_toggle),('POST','/api/admin/upgrades/save',admin_upgrade_save),('POST','/api/admin/upgrades/toggle',admin_upgrade_toggle),('GET','/api/admin/upgrade-levels',admin_upgrade_levels),('POST','/api/admin/upgrade-levels/save',admin_upgrade_level_save),('POST','/api/admin/upgrade-levels/delete',admin_upgrade_level_delete),('GET','/api/admin/achievements',admin_achievements),('POST','/api/admin/achievements/save',admin_achievement_save),('POST','/api/admin/achievements/delete',admin_achievement_delete),('GET','/api/admin/settings',admin_settings),('POST','/api/admin/settings',admin_settings_save),('GET','/api/admin/events',admin_events),('POST','/api/admin/events/save',admin_event_save),('POST','/api/admin/events/toggle',admin_event_toggle),('POST','/api/admin/events/delete',admin_event_delete),('GET','/api/admin/events/participants',admin_event_participants),('GET','/api/admin/event-registrations',admin_event_registrations),('GET','/api/admin/ecash-requests',admin_ecash_requests),('POST','/api/admin/ecash-requests/approve',admin_ecash_request_approve),('POST','/api/admin/ecash-requests/clarify',admin_ecash_request_clarify),('POST','/api/admin/ecash-requests/cancel',admin_ecash_request_cancel),('GET','/api/admin/tours',admin_tours),('POST','/api/admin/tours/save',admin_tour_save),('POST','/api/admin/tours/toggle',admin_tour_toggle),('GET','/api/admin/tasks',admin_tasks),('POST','/api/admin/tasks/save',admin_task_save),('POST','/api/admin/tasks/toggle',admin_task_toggle),('GET','/api/admin/vip',admin_vip),('POST','/api/admin/vip/save',admin_vip_save),('POST','/api/admin/vip/toggle',admin_vip_toggle),('GET','/api/admin/finance',admin_finance),('GET','/api/admin/payments',admin_payments),('GET','/api/admin/security',admin_security),('GET','/api/admin/notifications',admin_notifications),('POST','/api/admin/notifications',admin_create_notification),('POST','/api/admin/notifications/delete',admin_notification_delete),('POST','/api/admin/notifications/clear-old',admin_notification_clear_old),('POST','/api/admin/upload',admin_upload),('GET','/api/admin/gift-library',admin_gift_library)]
+      ('GET','/api/health',lambda r:j({'ok':True,'service':'scm-clicker','build':'scm-clicker','bot_username':os.getenv('BOT_USERNAME',''),'miniapp_url':os.getenv('MINIAPP_URL',os.getenv('BOTHOST_PUBLIC_URL',''))})),('GET','/api/avatar/{user_id}',avatar),('GET','/api/auth/session',auth_session),('GET','/api/me',me),('POST','/api/click',click),('POST','/api/withdraw',request_withdrawal),('GET','/api/upgrades',upgrades),('POST','/api/upgrade',upgrade),('GET','/api/gifts',gifts),('POST','/api/gifts/buy',gift_buy),('GET','/api/gifts/history',gift_history),('POST','/api/gifts/favorite',gift_favorite),('GET','/api/friends',friends),('POST','/api/friends/add',add_friend),('GET','/api/friends/pending',friend_pending),('POST','/api/friends/respond',friend_respond),('POST','/api/friends/remove',friend_remove),('POST','/api/rate',rate_player),('POST','/api/subscribe',toggle_subscribe),('GET','/api/players',players),('GET','/api/players/profile',player_profile),('POST','/api/upload/voice',voice_upload),('POST','/api/transfer',transfer),('GET','/api/leaderboard',leaderboard),('GET','/api/events',events),('POST','/api/events/join',event_join),('POST','/api/events/register',event_register),('POST','/api/daily-bonus',daily_bonus),('GET','/api/achievements',achievements),('POST','/api/achievements/activate',achievement_activate),('GET','/api/activity',activity_feed),('GET','/api/notifications',notifications),('POST','/api/notifications/clear',notifications_clear),('GET','/api/tasks',tasks),('POST','/api/tasks/claim',task_claim),('GET','/api/vip',vip),('POST','/api/vip/buy',vip_buy),('GET','/api/ecash/packages',ecash_packages),('POST','/api/ecash/buy',ecash_buy),('GET','/api/ecash/rate',ecash_rate),('POST','/api/ecash/request',ecash_manual_request),('GET','/api/tours',tours),('POST','/api/tours/join',tour_join),
+      ('GET','/api/admin/dashboard',admin_dashboard),('GET','/api/admin/users',admin_users),('POST','/api/admin/users/adjust',admin_user_adjust),('POST','/api/admin/users/set-admin',admin_user_set_admin),('POST','/api/admin/users/set-banned',admin_user_set_banned),('GET','/api/admin/catalog',admin_catalog),('GET','/api/admin/upgrades',admin_upgrades),('POST','/api/admin/gifts/save',admin_gift_save),('POST','/api/admin/gifts/toggle',admin_gift_toggle),('POST','/api/admin/ecash/save',admin_ecash_package_save),('POST','/api/admin/ecash/toggle',admin_ecash_package_toggle),('POST','/api/admin/upgrades/save',admin_upgrade_save),('POST','/api/admin/upgrades/toggle',admin_upgrade_toggle),('GET','/api/admin/upgrade-levels',admin_upgrade_levels),('POST','/api/admin/upgrade-levels/save',admin_upgrade_level_save),('POST','/api/admin/upgrade-levels/delete',admin_upgrade_level_delete),('GET','/api/admin/achievements',admin_achievements),('POST','/api/admin/achievements/save',admin_achievement_save),('POST','/api/admin/achievements/delete',admin_achievement_delete),('GET','/api/admin/settings',admin_settings),('POST','/api/admin/settings',admin_settings_save),('GET','/api/admin/withdrawals',admin_withdrawals_list),('POST','/api/admin/withdrawals/decide',admin_withdrawal_decide),('GET','/api/admin/events',admin_events),('POST','/api/admin/events/save',admin_event_save),('POST','/api/admin/events/toggle',admin_event_toggle),('POST','/api/admin/events/delete',admin_event_delete),('GET','/api/admin/events/participants',admin_event_participants),('GET','/api/admin/event-registrations',admin_event_registrations),('GET','/api/admin/ecash-requests',admin_ecash_requests),('POST','/api/admin/ecash-requests/approve',admin_ecash_request_approve),('POST','/api/admin/ecash-requests/clarify',admin_ecash_request_clarify),('POST','/api/admin/ecash-requests/cancel',admin_ecash_request_cancel),('GET','/api/admin/tours',admin_tours),('POST','/api/admin/tours/save',admin_tour_save),('POST','/api/admin/tours/toggle',admin_tour_toggle),('GET','/api/admin/tasks',admin_tasks),('POST','/api/admin/tasks/save',admin_task_save),('POST','/api/admin/tasks/toggle',admin_task_toggle),('GET','/api/admin/vip',admin_vip),('POST','/api/admin/vip/save',admin_vip_save),('POST','/api/admin/vip/toggle',admin_vip_toggle),('GET','/api/admin/finance',admin_finance),('GET','/api/admin/payments',admin_payments),('GET','/api/admin/security',admin_security),('GET','/api/admin/notifications',admin_notifications),('POST','/api/admin/notifications',admin_create_notification),('POST','/api/admin/notifications/delete',admin_notification_delete),('POST','/api/admin/notifications/clear-old',admin_notification_clear_old),('POST','/api/admin/upload',admin_upload),('GET','/api/admin/gift-library',admin_gift_library)]
     for method,path,fn in routes:
         # Оборачиваем только настоящие async def - health-check (обычная
         # синхронная lambda, без обращения к БД) в обёртке не нуждается и
