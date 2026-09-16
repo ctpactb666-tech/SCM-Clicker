@@ -12,8 +12,6 @@ from aiogram.fsm.storage.memory import MemoryStorage
 from aiogram.types import Update
 from aiohttp import web
 from clicker_api import make_app, offload_db_handler
-from ecash_payments import ecash_payments_router
-from ecash_manual_payments import ecash_manual_router
 from alice_api import alice_webhook
 
 
@@ -151,15 +149,6 @@ async def main():
     dp.message.middleware(GroupActivityMiddleware())
     dp.message.middleware(DeleteMenuButtonPressMiddleware())
 
-    # Роутер оплаты E-Cash - регистрируем ПЕРВЫМ, до остальных, чтобы
-    # successful_payment/pre_checkout_query гарантированно обрабатывались
-    # именно здесь, а не терялись в общих обработчиках.
-    dp.include_router(ecash_payments_router)
-    # Роутер ручной проверки чеков E-Cash - тоже ДО общих обработчиков,
-    # чтобы фото от человека с незавершённой заявкой перехватывалось
-    # именно здесь (и только если заявка реально есть - иначе handler
-    # просто return'ится, не мешая остальным).
-    dp.include_router(ecash_manual_router)
     dp.include_router(router)
     dp.include_router(group_router)
     dp.include_router(debug_router)

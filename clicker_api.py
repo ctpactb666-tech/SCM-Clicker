@@ -152,47 +152,6 @@ class ClickerTask(Base):
 class ClickerTaskClaim(Base):
     __tablename__='clicker_task_claims'
     id=Column(Integer, primary_key=True); task_id=Column(Integer, nullable=False, index=True); user_id=Column(BigInteger, nullable=False, index=True); period_key=Column(String(30), nullable=False); claimed_at=Column(DateTime, default=datetime.utcnow)
-class ClickerVIPCatalog(Base):
-    __tablename__='clicker_vip_catalog'
-    id=Column(Integer, primary_key=True); level=Column(Integer, unique=True, nullable=False); title=Column(String(120), nullable=False); price=Column(Integer, default=0); days=Column(Integer, default=30); multiplier=Column(Integer, default=1); description=Column(Text, default=''); active=Column(Boolean, default=True)
-class ClickerEcashPackage(Base):
-    """Каталог пакетов E-Cash на покупку за Telegram Stars (XTR) - реальные
-    деньги внутри Telegram, без внешнего платёжного провайдера. E-Cash сам
-    по себе НЕ баллы "Е" (та же валюта, что и в остальном боте) - это
-    отдельная, чисто внутриигровая валюта, тратится только на подарки/VIP
-    внутри кликера, не смешивается с репутационной системой "Е"."""
-    __tablename__='clicker_ecash_packages'
-    id=Column(Integer, primary_key=True); key=Column(String(50), unique=True, nullable=False); title=Column(String(120), nullable=False); amount=Column(Integer, nullable=False); stars_price=Column(Integer, nullable=False); active=Column(Boolean, default=True); created_at=Column(DateTime, default=datetime.utcnow)
-class ClickerEcashPurchase(Base):
-    """Лог покупок E-Cash - создаётся при выставлении счёта, помечается
-    оплаченным ТОЛЬКО после реального подтверждения оплаты от Telegram
-    (successful_payment на стороне бота, см. handlers.py) - зачисление
-    E-Cash никогда не делает сам фронтенд, только сервер после
-    подтверждённой оплаты."""
-    __tablename__='clicker_ecash_purchases'
-    id=Column(Integer, primary_key=True); user_id=Column(BigInteger, nullable=False, index=True); package_key=Column(String(50), nullable=False); amount=Column(Integer, nullable=False); stars_price=Column(Integer, nullable=False); payload=Column(String(120), unique=True, nullable=False); status=Column(String(20), default='pending'); created_at=Column(DateTime, default=datetime.utcnow); paid_at=Column(DateTime, nullable=True)
-class ClickerEcashManualRequest(Base):
-    """Покупка E-Cash СВОБОДНОЙ суммой с оплатой по реквизитам (карта/СБП/
-    ссылка) вне Telegram и проверкой чека админом вручную - тот же принцип,
-    что уже работает в самом боте для донатеров/спонсоров, просто для
-    E-Cash. Сумму игрок вводит сам (не выбирает из фиксированных пакетов),
-    стоимость считается по курсу (ecash_price_per_unit в ClickerSetting).
-    Статусы: awaiting_receipt (создана заявка, ждём фото чека в чате бота) ->
-    pending_review (чек прислан, ждёт решения админа) -> approved/rejected."""
-    __tablename__='clicker_ecash_manual_requests'
-    id=Column(Integer, primary_key=True)
-    user_id=Column(BigInteger, nullable=False, index=True)
-    amount=Column(Integer, nullable=False)  # сколько E-Cash запросили
-    price_rub=Column(Integer, nullable=False)  # посчитанная стоимость в рублях на момент создания заявки
-    status=Column(String(20), default='awaiting_receipt', index=True)
-    receipt_file_id=Column(String(255), nullable=True)
-    admin_message_ids=Column(String(1000), default="")  # "admin_id:msg_id,..." - чтобы снять кнопки со всех копий после решения
-    created_at=Column(DateTime, default=datetime.utcnow)
-    reviewed_at=Column(DateTime, nullable=True)
-    reviewed_by=Column(BigInteger, nullable=True)
-class ClickerVIP(Base):
-    __tablename__='clicker_vip'
-    id=Column(Integer, primary_key=True); user_id=Column(BigInteger, unique=True, nullable=False, index=True); level=Column(Integer, default=0); expires_at=Column(DateTime, nullable=True); multiplier=Column(Integer, default=1); updated_at=Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 class ClickerFriend(Base):
     __tablename__='clicker_friends'
     id=Column(Integer, primary_key=True); user_id=Column(BigInteger, nullable=False, index=True); friend_id=Column(BigInteger, nullable=False, index=True); status=Column(String(20), default='accepted'); created_at=Column(DateTime, default=datetime.utcnow)
@@ -207,15 +166,10 @@ class ClickerSubscription(Base):
     друзей). subscriber_id следит за target_id."""
     __tablename__='clicker_subscriptions'
     id=Column(Integer, primary_key=True); subscriber_id=Column(BigInteger, nullable=False, index=True); target_id=Column(BigInteger, nullable=False, index=True); created_at=Column(DateTime, default=datetime.utcnow)
-class ClickerPrivateMessage(Base):
-    __tablename__='clicker_private_messages'
-    id=Column(Integer, primary_key=True)
-    sender_id=Column(BigInteger, nullable=False, index=True)
-    recipient_id=Column(BigInteger, nullable=False, index=True)
-    text=Column(Text, nullable=False)
-    created_at=Column(DateTime, default=datetime.utcnow, index=True)
-    read_at=Column(DateTime, nullable=True)
-    attachment_url=Column(String(500), nullable=True)  # фото/PDF чека и т.п.
+# ClickerPrivateMessage убран по просьбе Ивана - личные сообщения между
+# игроками/админами через кликер отключены как функция (таблица в базе
+# была никогда не задействована ни одним реальным эндпоинтом - это была
+# незавершённая заготовка, а не рабочая функция).
 
 Base.metadata.create_all(engine)
 
@@ -261,7 +215,6 @@ def ensure_columns():
       'clicker_gift_catalog': {'currency':'TEXT','preview_url':'TEXT','media_url':'TEXT'},
       'clicker_notifications': {'recipient_id':'INTEGER','tag':'TEXT','button_text':'TEXT','button_url':'TEXT','media_url':'TEXT'},
       'clicker_events': {'media_url':'TEXT','has_form':'INTEGER'},
-      'clicker_private_messages': {'attachment_url':'TEXT'},
     }
     with engine.begin() as conn:
         for table, cols in wanted.items():
@@ -280,7 +233,6 @@ GIFTS=[
  ('golden_rose','Золотая роза',900,'🌹','E-Cash'),('diamond_heart','Алмазное сердце',1000,'💠','E-Cash'),('vip_champagne','VIP шампанское',1000,'🍾','E-Cash'),('lamborghini_party','Ламбо Party',2500,'🏎️','E-Cash'),('phoenix','Феникс',2000,'🔥','E-Cash')
 ]
 UPGRADES=[('click','Сила клика',2300,1,'+1 E за тап'),('energy','Энергия',3200,100,'+100 макс. энергии'),('auto','Автодобыча',4750,1,'+1 E в минуту'),('multiplier','Множитель',6000,1,'+1 к множителю на 1 час')]
-VIP=[(1,'VIP Silver',500,30,1,'Базовые VIP-привилегии'),(2,'VIP Gold',1500,30,2,'x2 награда кликера'),(3,'VIP Platinum',4000,30,3,'x3 награда и премиум-доступ')]
 TASKS=[('tap_100','100 кликов','Сделайте 100 кликов','taps',100,100,0,'daily'),('earn_1000','1000 E кликами','Заработайте 1000 E кликами','tap_gain',1000,250,0,'daily'),('gift_1','Первый подарок','Отправьте один подарок','gifts_sent',1,0,100,'once')]
 
 def seed():
@@ -318,11 +270,9 @@ def seed():
                 db.add(ClickerUpgradeCatalog(kind=k,title=t,base_price=p,value=v,description=d))
             elif k=='multiplier' and str(existing_cat.description or '').strip() in ('+1 к множителю','+1 к множителю на 1 час'):
                 existing_cat.description='+1 к множителю на 1 час'
-        for l,t,p,days,m,d in VIP:
-            if not db.query(ClickerVIPCatalog).filter_by(level=l).first(): db.add(ClickerVIPCatalog(level=l,title=t,price=p,days=days,multiplier=m,description=d))
         for k,t,d,kind,target,re,rc,period in TASKS:
             if not db.query(ClickerTask).filter_by(title=t).first(): db.add(ClickerTask(title=t,description=d,kind=kind,target=target,reward_e=re,reward_cash=rc,period=period))
-        defaults={'tap_reward':'1','max_energy':'1000','initial_e_cash':'0','daily_bonus_base':'1','daily_bonus_cap':'3','auto_enabled':'true','energy_regen_seconds':'60','daily_e_cap_tap':'4','daily_e_cap_auto':'0','transfer_commission_percent':'30','ecash_price_per_unit':'1','ecash_payment_details':'Реквизиты ещё не настроены - обратитесь к администратору.','ecash_min_amount':'50','ecash_manual_presets':'100,300,500','ecash_pay_link':'','ecash_pay_link_comment':'','ecash_pay_phone':'','ecash_pay_bank':'','ecash_pay_phone_comment':''}
+        defaults={'tap_reward':'1','max_energy':'1000','initial_e_cash':'0','daily_bonus_base':'1','daily_bonus_cap':'3','auto_enabled':'true','energy_regen_seconds':'60','daily_e_cap_tap':'4','daily_e_cap_auto':'0','transfer_commission_percent':'30'}
         # То же самое правило для всех настроек ниже: create-if-missing,
         # НИКОГДА не перезаписываем то, что уже стоит в базе (даже если
         # значение по умолчанию в коде поменялось в новом обновлении) - раз
@@ -330,9 +280,6 @@ def seed():
         # его данные, а не то, что можно тихо откатить обновлением кода.
         for k,v in defaults.items():
             if not db.query(ClickerSetting).filter_by(key=k).first(): db.add(ClickerSetting(key=k,value=v))
-        ECASH_PACKAGES=[('cash_100','100 E-Cash',100,50),('cash_500','500 E-Cash',500,220),('cash_1000','1000 E-Cash',1000,400)]
-        for k,t,amt,stars in ECASH_PACKAGES:
-            if not db.query(ClickerEcashPackage).filter_by(key=k).first(): db.add(ClickerEcashPackage(key=k,title=t,amount=amt,stars_price=stars))
         db.commit()
     finally: db.close()
 seed()
@@ -712,12 +659,6 @@ def banned_error(a):
         return j({'error':'Ваш аккаунт заблокирован администратором в SCM Clicker'},403)
     return None
 
-def vip_mult(db,uid):
-    v=db.query(ClickerVIP).filter_by(user_id=uid).first()
-    if not v:return 1
-    if v.expires_at and v.expires_at<=datetime.utcnow(): v.level=0;v.multiplier=1;db.commit();return 1
-    return max(1,int(v.multiplier or 1))
-
 def regen(db,a):
     now=datetime.utcnow(); last=a.last_energy_at or now; interval=max(1,int(setting(db,'energy_regen_seconds',1)))
     sec=max(0,int((now-last).total_seconds()))
@@ -744,7 +685,7 @@ def regen(db,a):
     if inc_sec>0 and auto_rate_per_min>0 and setting(db,'auto_enabled','true')!='false':
         minutes=inc_sec//60
         if minutes>0:
-            gain_full=minutes*auto_rate_per_min*vip_mult(db,a.user_id)
+            gain_full=minutes*auto_rate_per_min
             # 0 = без дневного лимита. Существующий пользовательский лимит,
             # если администратор его специально задал, продолжает работать.
             today_start=datetime.utcnow().replace(hour=0,minute=0,second=0,microsecond=0)
@@ -791,7 +732,7 @@ def payload(db,uid,user=None):
     online=db.query(func.count(func.distinct(ClickerTap.user_id))).filter(ClickerTap.created_at>=datetime.utcnow()-timedelta(minutes=5)).scalar() or 0
     regen_interval=max(1,int(setting(db,'energy_regen_seconds',1)))
     auto_enabled=setting(db,'auto_enabled','true')!='false'
-    vip_multiplier=vip_mult(db,uid)
+    vip_multiplier=1  # VIP-система убрана по просьбе Ивана - см. историю правок
     click_multiplier=active_clicker_multiplier(db, a)
     today_start=datetime.utcnow().replace(hour=0,minute=0,second=0,microsecond=0)
     earned_today=float(db.query(func.coalesce(func.sum(ClickerTap.gain),0)).filter(ClickerTap.user_id==uid,ClickerTap.created_at>=today_start).scalar() or 0)
@@ -856,7 +797,7 @@ def payload(db,uid,user=None):
         'total_price':int(p.total_price or 0) if p else 0,'active_slot':active_slot,'has_second_profile':bool(second)
       },
       'tap_reward':round(real_tap_reward,2),'tap_available':available_tap_reward,'daily_tap_cap':daily_cap,
-      'earned_today':round(earned_today,2),'earned_total':earned_total,'online':int(online),'vip_level':db.query(ClickerVIP).filter_by(user_id=uid).first().level if db.query(ClickerVIP).filter_by(user_id=uid).first() else 0
+      'earned_today':round(earned_today,2),'earned_total':earned_total,'online':int(online)
     }
 
 async def me(req):
@@ -898,7 +839,7 @@ async def click(req):
         # ОТОБРАЖЕНИЕ (что видит игрок за один тап и "летящее" +E)
         # показывает честную дробную величину gain_full, а не то, что
         # реально долетело до баланса в этот конкретный клик.
-        gain_full = max(0.01, a.click_power) * active_clicker_multiplier(db, a) * vip_mult(db, uid)
+        gain_full = max(0.01, a.click_power) * active_clicker_multiplier(db, a)
         gain_display = min(gain_full, max(0, daily_cap - earned_today))
         a.energy -= 1
         a.xp += gain_full
@@ -1048,11 +989,15 @@ async def upgrade(req):
 async def gifts(req):
     uid,u=auth(req);db=SessionLocal()
     try:
-        account(db,uid,u);rows=db.query(ClickerGiftCatalog).filter_by(active=True).order_by(ClickerGiftCatalog.id).all()
+        # По просьбе Ивана: премиум-подарки (за E-Cash) убраны - показываем
+        # игрокам только обычные подарки за баллы "Е". Сами строки премиум-
+        # подарков в базе не трогаем (старая история покупок должна
+        # остаться читаемой), просто не показываем их для новой покупки.
+        account(db,uid,u);rows=db.query(ClickerGiftCatalog).filter_by(active=True,currency='E').order_by(ClickerGiftCatalog.id).all()
         friend_ids=[x.friend_id for x in db.query(ClickerFriend).filter_by(user_id=uid,status='accepted').all()]
         fav=[x.gift_key for x in db.query(ClickerGiftFavorite).filter_by(user_id=uid).all()]
         friend_gifts=[x.gift_key for x in db.query(ClickerGiftPurchase).filter(ClickerGiftPurchase.user_id==uid,ClickerGiftPurchase.recipient_id.in_(friend_ids)).distinct().all()] if friend_ids else []
-        return j({'balance':db.query(ClickerAccount).filter_by(user_id=uid).first().e_cash,'e_balance':core_balance(db,uid),'gifts':[{'key':x.key,'name':x.name,'price':x.price,'icon':x.icon,'currency':x.currency or 'E-Cash','type':'ordinary' if (x.currency or 'E-Cash')=='E' else 'premium','preview_url':x.preview_url or ''} for x in rows],'friends':friend_ids,'favorites':fav,'friend_gifts':friend_gifts})
+        return j({'e_balance':core_balance(db,uid),'gifts':[{'key':x.key,'name':x.name,'price':x.price,'icon':x.icon,'currency':'E','type':'ordinary','preview_url':x.preview_url or ''} for x in rows],'friends':friend_ids,'favorites':fav,'friend_gifts':friend_gifts})
     finally:db.close()
 async def gift_favorite(req):
     uid,_=auth(req);d=await req.json();key=str(d.get('key','')).strip();db=SessionLocal()
@@ -1073,20 +1018,20 @@ async def gift_buy(req):
         if recipient==uid:return j({'error':'Нельзя подарить самому себе'},400)
         a=account(db,uid,u);ban=banned_error(a)
         if ban:return ban
-        currency=g.currency or 'E-Cash'
-        if currency=='E':
-            balance=core_balance(db,uid)
-            if balance<g.price:return j({'error':'Недостаточно E-баллов'},409)
-            core_delta(db,uid,-g.price,giver=uid,reason='gift_purchase')
-        else:
-            if a.e_cash<g.price:return j({'error':'Недостаточно E-Cash'},409)
-            a.e_cash-=g.price
+        currency=g.currency or 'E'
+        # По просьбе Ивана: премиум-подарки (за E-Cash) убраны - валюты,
+        # кроме "Е", больше не поддерживаются на покупку (даже если старая
+        # запись подарка в каталоге как-то ещё помечена E-Cash).
+        if currency!='E':return j({'error':'Этот подарок больше недоступен'},410)
+        balance=core_balance(db,uid)
+        if balance<g.price:return j({'error':'Недостаточно E-баллов'},409)
+        core_delta(db,uid,-g.price,giver=uid,reason='gift_purchase')
         db.add(ClickerGiftPurchase(user_id=uid,recipient_id=recipient,gift_key=g.key,price=g.price,currency=currency));
         db.add(ClickerNotification(recipient_id=recipient,title='🎁 Вам отправили подарок!',text=f'{a.display_name or u.get("first_name", "Игрок")} отправил вам «{g.name}» за {g.price} {currency}.',status='created',media_url=g.media_url or ''))
         log_activity(db,recipient,'🎁',f'Получил «{g.name}» от {a.display_name or "игрока"}')
         log_activity(db,uid,'🎁',f'Отправил «{g.name}»')
         db.commit()
-        return j({'ok':True,'balance':a.e_cash,'e_balance':core_balance(db,uid),'currency':currency,'state':payload(db,uid,u)})
+        return j({'ok':True,'e_balance':core_balance(db,uid),'currency':currency,'state':payload(db,uid,u)})
     finally:db.close()
 async def gift_history(req):
     uid,_=auth(req);db=SessionLocal()
@@ -1450,7 +1395,7 @@ async def daily_bonus(req):
                 db.rollback()
                 r=db.query(ClickerDailyClaim).filter_by(user_id=uid).first()
         if r.last_claim and (now-r.last_claim).total_seconds()<86400:return j({'error':'Бонус уже получен','next_in':int(86400-(now-r.last_claim).total_seconds())},409)
-        r.streak=r.streak+1 if r.last_claim and (now-r.last_claim).total_seconds()<172800 else 1;base=int(setting(db,'daily_bonus_base',1));cap=int(setting(db,'daily_bonus_cap',30));reward=min(cap,base*r.streak)*vip_mult(db,uid);core_delta(db,uid,reward,reason='daily_bonus');a.xp+=reward;level_up(a);r.last_claim=now
+        r.streak=r.streak+1 if r.last_claim and (now-r.last_claim).total_seconds()<172800 else 1;base=int(setting(db,'daily_bonus_base',1));cap=int(setting(db,'daily_bonus_cap',30));reward=min(cap,base*r.streak);core_delta(db,uid,reward,reason='daily_bonus');a.xp+=reward;level_up(a);r.last_claim=now
         log_activity(db,uid,'🎁',f'Собрал ежедневный бонус +{int(reward)} E (серия {r.streak})')
         db.commit();return j({'ok':True,'reward':reward,'streak':r.streak,'state':payload(db,uid,u)})
     finally:db.close()
@@ -1554,145 +1499,6 @@ async def task_claim(req):
         log_activity(db,uid,'✅',f'Выполнил задание «{t.title}»')
         db.commit();return j({'ok':True,'state':payload(db,uid,u)})
     finally:db.close()
-async def vip(req):
-    uid,_=auth(req);db=SessionLocal()
-    try:
-        rows=db.query(ClickerVIPCatalog).filter_by(active=True).order_by(ClickerVIPCatalog.level).all();v=db.query(ClickerVIP).filter_by(user_id=uid).first();return j({'current':{'level':v.level,'expires_at':v.expires_at.isoformat() if v and v.expires_at else None} if v else {'level':0,'expires_at':None},'levels':[{'level':x.level,'title':x.title,'price':x.price,'days':x.days,'multiplier':x.multiplier,'description':x.description} for x in rows]})
-    finally:db.close()
-async def vip_buy(req):
-    uid,u=auth(req);d=await req.json();db=SessionLocal()
-    try:
-        c=db.query(ClickerVIPCatalog).filter_by(level=int(d.get('level')),active=True).first();
-        if not c:return j({'error':'VIP не найден'},404)
-        a=account(db,uid,u);ban=banned_error(a)
-        if ban:return ban
-        if a.e_cash<c.price:return j({'error':'Недостаточно E-Cash'},409)
-        a.e_cash-=c.price;v=db.query(ClickerVIP).filter_by(user_id=uid).first();start=max(datetime.utcnow(),v.expires_at) if v and v.expires_at else datetime.utcnow()
-        if not v:
-            v=ClickerVIP(user_id=uid);db.add(v)
-            try:
-                db.flush()
-            except IntegrityError:
-                # Та же гонка - двойной клик "Купить VIP" мог создать два
-                # параллельных потока, оба видящих "записи VIP ещё нет".
-                # После rollback все несохранённые изменения в этой сессии
-                # (включая списание a.e_cash выше) отменяются - применяем
-                # списание заново к свежепрочитанным записям.
-                db.rollback()
-                a=account(db,uid,u)
-                a.e_cash-=c.price
-                v=db.query(ClickerVIP).filter_by(user_id=uid).first()
-                start=max(datetime.utcnow(),v.expires_at) if v.expires_at else datetime.utcnow()
-        v.level=c.level;v.multiplier=c.multiplier;v.expires_at=start+timedelta(days=c.days);db.commit();return j({'ok':True,'state':payload(db,uid,u)})
-    finally:db.close()
-
-async def ecash_packages(req):
-    uid,_=auth(req);db=SessionLocal()
-    try:
-        rows=db.query(ClickerEcashPackage).filter_by(active=True).order_by(ClickerEcashPackage.stars_price).all()
-        return j({'packages':[{'key':x.key,'title':x.title,'amount':x.amount,'stars_price':x.stars_price} for x in rows]})
-    finally:db.close()
-
-async def ecash_buy(req):
-    """Создаёт настоящий счёт в Telegram Stars (createInvoiceLink) - оплата
-    происходит ВНУТРИ Telegram, никаких сторонних платёжных страниц. E-Cash
-    зачисляется НЕ отсюда - только после того, как бот (handlers.py)
-    получит подтверждённый successful_payment от Telegram. Фронтенд после
-    получения invoice_link должен вызвать Telegram.WebApp.openInvoice(...)."""
-    uid,u=auth(req);d=await req.json();db=SessionLocal()
-    try:
-        pkg=db.query(ClickerEcashPackage).filter_by(key=str(d.get('key')),active=True).first()
-        if not pkg:return j({'error':'Пакет не найден'},404)
-        if not BOT_TOKEN:return j({'error':'Оплата временно недоступна'},503)
-        payload=f'ecash:{uid}:{pkg.key}:{int(time.time())}'
-        import aiohttp as _aiohttp
-        async with _aiohttp.ClientSession() as s:
-            async with s.post(f'https://api.telegram.org/bot{BOT_TOKEN}/createInvoiceLink', json={
-                'title': pkg.title,
-                'description': f'{pkg.amount} E-Cash для SCM Clicker - внутриигровая валюта на подарки и VIP.',
-                'payload': payload,
-                'currency': 'XTR',
-                'prices': [{'label': pkg.title, 'amount': pkg.stars_price}],
-            }) as r:
-                tg_resp=await r.json()
-        if not tg_resp.get('ok'):
-            log_action(db,uid,'ecash_invoice_failed',status='error',detail=str(tg_resp.get('description','')))
-            db.commit()
-            return j({'error': tg_resp.get('description','Не удалось создать счёт')},502)
-        db.add(ClickerEcashPurchase(user_id=uid,package_key=pkg.key,amount=pkg.amount,stars_price=pkg.stars_price,payload=payload,status='pending'))
-        log_action(db,uid,'ecash_invoice_created',detail=pkg.key)
-        db.commit()
-        return j({'ok':True,'invoice_link':tg_resp['result']})
-    finally:db.close()
-
-async def ecash_rate(req):
-    """Курс и реквизиты для покупки E-Cash СВОБОДНОЙ суммой (оплата вне
-    Telegram переводом, с проверкой чека админом) - отдельная от пакетов на
-    Stars выше ветка, по просьбе: "вводят сумму, им считает стоимость".
-    presets - готовые "наборы" (например 100/300/500 E-Cash) настраиваются
-    админом одной строкой через запятую в Settings (ecash_manual_presets) -
-    показываются в мини-приложении как кнопки быстрого выбора суммы.
-    Реквизиты теперь СТРУКТУРИРОВАНЫ (ссылка+комментарий, телефон+банк+
-    комментарий) вместо одного текстового поля - чтобы ссылку и номер можно
-    было сделать кликабельными на экране игрока."""
-    uid,u=auth(req);db=SessionLocal()
-    try:
-        price_per_unit=float(setting(db,'ecash_price_per_unit',1))
-        min_amount=int(setting(db,'ecash_min_amount',50))
-        payment_details=setting(db,'ecash_payment_details','')
-        pay_link=setting(db,'ecash_pay_link','')
-        pay_link_comment=setting(db,'ecash_pay_link_comment','')
-        pay_phone=setting(db,'ecash_pay_phone','')
-        pay_bank=setting(db,'ecash_pay_bank','')
-        pay_phone_comment=setting(db,'ecash_pay_phone_comment','')
-        presets_raw=setting(db,'ecash_manual_presets','')
-        presets=[]
-        for part in str(presets_raw).split(','):
-            part=part.strip()
-            if part.isdigit() and int(part)>0:
-                presets.append(int(part))
-        return j({'price_per_unit':price_per_unit,'min_amount':min_amount,'payment_details':payment_details,
-                  'pay_link':pay_link,'pay_link_comment':pay_link_comment,'pay_phone':pay_phone,'pay_bank':pay_bank,'pay_phone_comment':pay_phone_comment,
-                  'presets':presets})
-    finally:db.close()
-
-async def ecash_manual_request(req):
-    """Создаёт заявку на покупку E-Cash свободной суммой - считает цену по
-    курсу и возвращает реквизиты + id заявки. Дальше игрок платит ВНЕ
-    Telegram (перевод по реквизитам) и присылает чек (фото) прямо боту в
-    личку - см. ecash_manual_payments.py, который слушает фото именно от
-    людей с незавершённой заявкой, а не вообще все фото в личке."""
-    uid,u=auth(req);d=await req.json();db=SessionLocal()
-    try:
-        ban=banned_error(account(db,uid,u))
-        if ban:return ban
-        amount=int(d.get('amount') or 0)
-        min_amount=int(setting(db,'ecash_min_amount',50))
-        if amount<min_amount:return j({'error':f'Минимальная сумма - {min_amount} E-Cash'},400)
-        # Если уже есть незавершённая заявка - не плодим новые, отдаём ту же.
-        existing=db.query(ClickerEcashManualRequest).filter(
-            ClickerEcashManualRequest.user_id==uid,
-            ClickerEcashManualRequest.status.in_(['awaiting_receipt','pending_review'])
-        ).first()
-        if existing:
-            return j({'ok':True,'request_id':existing.id,'amount':existing.amount,'price_rub':existing.price_rub,
-                       'payment_details':setting(db,'ecash_payment_details',''),
-                       'pay_link':setting(db,'ecash_pay_link',''),'pay_link_comment':setting(db,'ecash_pay_link_comment',''),
-                       'pay_phone':setting(db,'ecash_pay_phone',''),'pay_bank':setting(db,'ecash_pay_bank',''),'pay_phone_comment':setting(db,'ecash_pay_phone_comment',''),
-                       'status':existing.status,
-                       'note':'У вас уже есть незавершённая заявка - оплатите её или дождитесь решения.'})
-        price_per_unit=float(setting(db,'ecash_price_per_unit',1))
-        price_rub=max(1,round(amount*price_per_unit))
-        req_row=ClickerEcashManualRequest(user_id=uid,amount=amount,price_rub=price_rub,status='awaiting_receipt')
-        db.add(req_row);db.commit();db.refresh(req_row)
-        log_action(db,uid,'ecash_manual_request_created',detail=f'{amount} E-Cash / {price_rub}\u20bd')
-        db.commit()
-        return j({'ok':True,'request_id':req_row.id,'amount':amount,'price_rub':price_rub,
-                   'payment_details':setting(db,'ecash_payment_details',''),
-                   'pay_link':setting(db,'ecash_pay_link',''),'pay_link_comment':setting(db,'ecash_pay_link_comment',''),
-                   'pay_phone':setting(db,'ecash_pay_phone',''),'pay_bank':setting(db,'ecash_pay_bank',''),'pay_phone_comment':setting(db,'ecash_pay_phone_comment','')})
-    finally:db.close()
-
 async def tours(req):
     uid,_=auth(req);db=SessionLocal()
     try:
@@ -1944,45 +1750,14 @@ async def admin_catalog(req):
     uid,_=admin_guard(req);db=SessionLocal()
     try:
         if not is_admin(db,uid):return j({'error':'Forbidden'},403)
-        gifts=[{'id':x.id,'key':x.key,'name':x.name,'price':x.price,'icon':x.icon,'currency':x.currency or 'E-Cash','active':x.active,'preview_url':x.preview_url or '','media_url':x.media_url or ''} for x in db.query(ClickerGiftCatalog).all()];ups=[{'id':x.id,'kind':x.kind,'title':x.title,'base_price':x.base_price,'value':x.value,'description':x.description,'active':x.active} for x in db.query(ClickerUpgradeCatalog).all()];vip=[{'id':x.id,'level':x.level,'title':x.title,'price':x.price,'days':x.days,'multiplier':x.multiplier,'description':x.description,'active':x.active} for x in db.query(ClickerVIPCatalog).all()];tasks=[{'id':x.id,'title':x.title,'description':x.description,'kind':x.kind,'target':x.target,'reward_e':x.reward_e,'reward_cash':x.reward_cash,'period':x.period,'active':x.active} for x in db.query(ClickerTask).all()];ecash=[{'id':x.id,'key':x.key,'title':x.title,'amount':x.amount,'stars_price':x.stars_price,'active':x.active} for x in db.query(ClickerEcashPackage).all()];return j({'gifts':gifts,'upgrades':ups,'vip':vip,'tasks':tasks,'ecash_packages':ecash})
-    finally:db.close()
-async def admin_ecash_package_save(req):
-    """Настройка пакетов E-Cash из админки - те же поля, что видит игрок при
-    покупке (заголовок, сколько E-Cash дают, цена в Stars). Ключ (key)
-    должен совпадать с тем, что используется в /api/ecash/buy - если это
-    НОВЫЙ пакет (id не передан), ключ придумывает админ и вводит вручную;
-    если редактирование существующего - id уже известен, key менять можно,
-    но осторожно (старые незавершённые счета ссылаются на старый key)."""
-    uid,_=admin_guard(req);d=await req.json();db=SessionLocal()
-    try:
-        if not has_perm(db,uid,'settings'):return j({'error':'Forbidden'},403)
-        key=str(d.get('key','')).strip()
-        if not key:return j({'error':'Ключ обязателен'},400)
-        amount=int(d.get('amount') or 0); stars_price=int(d.get('stars_price') or 0)
-        if amount<=0 or stars_price<=0:return j({'error':'Сумма E-Cash и цена в Stars должны быть больше 0'},400)
-        x=db.query(ClickerEcashPackage).filter_by(id=int(d.get('id') or 0)).first()
-        if not x:
-            if db.query(ClickerEcashPackage).filter_by(key=key).first():return j({'error':'Пакет с таким ключом уже есть'},400)
-            x=ClickerEcashPackage(key=key,title=str(d.get('title') or key),amount=amount,stars_price=stars_price);db.add(x)
-        else:
-            x.key=key;x.title=str(d.get('title') or key);x.amount=amount;x.stars_price=stars_price;x.active=bool(d.get('active',x.active))
-        db.commit();return j({'ok':True,'id':x.id})
-    finally:db.close()
-async def admin_ecash_package_toggle(req):
-    uid,_=admin_guard(req);d=await req.json();db=SessionLocal()
-    try:
-        if not has_perm(db,uid,'settings'):return j({'error':'Forbidden'},403)
-        x=db.query(ClickerEcashPackage).filter_by(id=int(d.get('id'))).first()
-        if not x:return j({'error':'Пакет не найден'},404)
-        x.active=not x.active;db.commit();return j({'ok':True,'active':x.active})
+        gifts=[{'id':x.id,'key':x.key,'name':x.name,'price':x.price,'icon':x.icon,'currency':x.currency or 'E-Cash','active':x.active,'preview_url':x.preview_url or '','media_url':x.media_url or ''} for x in db.query(ClickerGiftCatalog).all()];ups=[{'id':x.id,'kind':x.kind,'title':x.title,'base_price':x.base_price,'value':x.value,'description':x.description,'active':x.active} for x in db.query(ClickerUpgradeCatalog).all()];tasks=[{'id':x.id,'title':x.title,'description':x.description,'kind':x.kind,'target':x.target,'reward_e':x.reward_e,'reward_cash':x.reward_cash,'period':x.period,'active':x.active} for x in db.query(ClickerTask).all()];return j({'gifts':gifts,'upgrades':ups,'tasks':tasks})
     finally:db.close()
 async def admin_gift_save(req):
     uid,_=admin_guard(req);d=await req.json();db=SessionLocal()
     try:
         if not has_perm(db,uid,'gifts'):return j({'error':'Forbidden'},403)
-        x=db.query(ClickerGiftCatalog).filter_by(id=int(d.get('id') or 0)).first();key=str(d.get('key')).strip(); currency=str(d.get('currency','E-Cash')).strip()
+        x=db.query(ClickerGiftCatalog).filter_by(id=int(d.get('id') or 0)).first();key=str(d.get('key')).strip(); currency='E'
         if not key:return j({'error':'Ключ обязателен'},400)
-        if currency not in {'E','E-Cash'}:return j({'error':'Валюта подарка: E или E-Cash'},400)
         price=max(1,int(d.get('price') or 0))
         if not x:x=ClickerGiftCatalog(key=key,name=str(d.get('name')),price=price,icon=str(d.get('icon','🎁')),currency=currency,preview_url=str(d.get('preview_url','')),media_url=str(d.get('media_url','')));db.add(x)
         else:x.key=key;x.name=str(d.get('name'));x.price=price;x.icon=str(d.get('icon','🎁'));x.currency=currency;x.active=bool(d.get('active',x.active));x.preview_url=str(d.get('preview_url',''));x.media_url=str(d.get('media_url',''))
@@ -2208,86 +1983,6 @@ async def admin_task_toggle(req):
         if not has_perm(db,uid,'achievements'): return j({'error':'Forbidden'},403)
         x=db.query(ClickerTask).filter_by(id=int(d.get('id'))).first();x.active=not x.active;db.commit();return j({'ok':True,'active':x.active})
     finally:db.close()
-async def admin_ecash_requests(req):
-    """Заявки на пополнение E-Cash свободной суммой - для раздела "💳
-    Прописка оплаты" в веб-админке (дублирует то, что уже приходит
-    админам в личку от бота, но так админ видит все заявки списком)."""
-    uid,_=admin_guard(req);db=SessionLocal()
-    try:
-        if not is_admin(db,uid):return j({'error':'Forbidden'},403)
-        rows=db.query(ClickerEcashManualRequest).filter(ClickerEcashManualRequest.status.in_(['awaiting_receipt','pending_review','clarifying'])).order_by(ClickerEcashManualRequest.id.desc()).all()
-        out=[]
-        for r in rows:
-            a=db.query(ClickerAccount).filter_by(user_id=r.user_id).first()
-            out.append({'id':r.id,'user_id':r.user_id,'name':(a.display_name if a else '') or f'User {r.user_id}','username':(a.username if a else ''),'amount':r.amount,'price_rub':r.price_rub,'status':r.status,'has_receipt':bool(r.receipt_file_id),'created_at':r.created_at.isoformat()})
-        return j({'requests':out})
-    finally:db.close()
-async def admin_ecash_request_approve(req):
-    uid,_=admin_guard(req);d=await req.json();db=SessionLocal()
-    try:
-        if not has_perm(db,uid,'payments'):return j({'error':'Forbidden'},403)
-        r=db.query(ClickerEcashManualRequest).filter_by(id=int(d.get('id'))).first()
-        if not r:return j({'error':'Заявка не найдена'},404)
-        if r.status in ('approved','rejected'):return j({'error':'Заявка уже обработана'},409)
-        a=db.query(ClickerAccount).filter_by(user_id=r.user_id).first()
-        if not a:a=ClickerAccount(user_id=r.user_id,e_balance=core_balance(db,r.user_id),e_cash=0);db.add(a);db.flush()
-        a.e_cash=(a.e_cash or 0)+r.amount
-        r.status='approved';r.reviewed_at=datetime.utcnow();r.reviewed_by=uid
-        db.add(ClickerNotification(recipient_id=r.user_id,title='✅ E-Cash зачислен',text=f'Начислено {r.amount} E-Cash по вашей заявке №{r.id}.',status='created'))
-        log_action(db,uid,'admin_ecash_approve',detail=f'req={r.id} user={r.user_id} amount={r.amount}');db.commit()
-        return j({'ok':True})
-    finally:db.close()
-async def admin_ecash_request_clarify(req):
-    """"Уточнить" - если админ не видит оплату, а хочет спросить игрока,
-    прежде чем отменять заявку окончательно. Заявка остаётся видна в
-    очереди (статус clarifying), игроку уходит личное уведомление с
-    вопросом администратора."""
-    uid,_=admin_guard(req);d=await req.json();db=SessionLocal()
-    try:
-        if not has_perm(db,uid,'payments'):return j({'error':'Forbidden'},403)
-        r=db.query(ClickerEcashManualRequest).filter_by(id=int(d.get('id'))).first()
-        if not r:return j({'error':'Заявка не найдена'},404)
-        if r.status in ('approved','rejected'):return j({'error':'Заявка уже обработана'},409)
-        r.status='clarifying'
-        msg=str(d.get('message') or 'Не видим вашу оплату по заявке на E-Cash - пришлите, пожалуйста, чек ещё раз.')
-        db.add(ClickerNotification(recipient_id=r.user_id,title='❓ Уточнение по заявке на E-Cash',text=msg,status='created',button_text='✉️ Написать администратору',button_url=f'clicker://private/{uid}'))
-        log_action(db,uid,'admin_ecash_clarify',detail=f'req={r.id} user={r.user_id}');db.commit()
-        return j({'ok':True})
-    finally:db.close()
-async def admin_ecash_request_cancel(req):
-    uid,_=admin_guard(req);d=await req.json();db=SessionLocal()
-    try:
-        if not has_perm(db,uid,'payments'):return j({'error':'Forbidden'},403)
-        r=db.query(ClickerEcashManualRequest).filter_by(id=int(d.get('id'))).first()
-        if not r:return j({'error':'Заявка не найдена'},404)
-        if r.status in ('approved','rejected'):return j({'error':'Заявка уже обработана'},409)
-        r.status='rejected';r.reviewed_at=datetime.utcnow();r.reviewed_by=uid
-        db.add(ClickerNotification(recipient_id=r.user_id,title='❌ Заявка на E-Cash отменена',text=f'Заявка №{r.id} на {r.amount} E-Cash отменена администратором - оплата не найдена. Если это ошибка, создайте новую заявку или напишите администратору.',status='created'))
-        log_action(db,uid,'admin_ecash_cancel',detail=f'req={r.id} user={r.user_id}');db.commit()
-        return j({'ok':True})
-    finally:db.close()
-async def admin_vip(req):
-    uid,_=admin_guard(req);db=SessionLocal()
-    try:
-        if not has_perm(db,uid,'settings'): return j({'error':'Forbidden'},403)
-        return j({'levels':[{'id':x.id,'level':x.level,'title':x.title,'price':x.price,'days':x.days,'multiplier':x.multiplier,'description':x.description,'active':x.active} for x in db.query(ClickerVIPCatalog).order_by(ClickerVIPCatalog.level)]})
-    finally:db.close()
-async def admin_vip_save(req):
-    uid,_=admin_guard(req);d=await req.json();db=SessionLocal()
-    try:
-        if not has_perm(db,uid,'settings'):return j({'error':'Forbidden'},403)
-        x=db.query(ClickerVIPCatalog).filter_by(id=int(d.get('id') or 0)).first();kwargs={'level':int(d.get('level')),'title':str(d.get('title')),'price':int(d.get('price')),'days':int(d.get('days',30)),'multiplier':int(d.get('multiplier',1)),'description':str(d.get('description',''))}
-        if not x:x=ClickerVIPCatalog(**kwargs);db.add(x)
-        else:
-            for k,v in kwargs.items():setattr(x,k,v)
-        db.commit();return j({'ok':True})
-    finally:db.close()
-async def admin_vip_toggle(req):
-    uid,_=admin_guard(req);d=await req.json();db=SessionLocal()
-    try:
-        if not has_perm(db,uid,'settings'): return j({'error':'Forbidden'},403)
-        x=db.query(ClickerVIPCatalog).filter_by(id=int(d.get('id'))).first();x.active=not x.active;db.commit();return j({'ok':True,'active':x.active})
-    finally:db.close()
 async def admin_payments(req):
     uid,_=admin_guard(req);db=SessionLocal()
     try:
@@ -2451,8 +2146,8 @@ def make_app():
     app=web.Application(middlewares=[cors_middleware])
     app.router.add_options('/{path:.*}', lambda r: web.Response(status=204))
     routes=[
-      ('GET','/api/health',lambda r:j({'ok':True,'service':'scm-clicker','build':'scm-clicker','bot_username':os.getenv('BOT_USERNAME',''),'miniapp_url':os.getenv('MINIAPP_URL',os.getenv('BOTHOST_PUBLIC_URL',''))})),('GET','/api/avatar/{user_id}',avatar),('GET','/api/auth/session',auth_session),('GET','/api/me',me),('POST','/api/click',click),('POST','/api/withdraw',request_withdrawal),('GET','/api/upgrades',upgrades),('POST','/api/upgrade',upgrade),('GET','/api/gifts',gifts),('POST','/api/gifts/buy',gift_buy),('GET','/api/gifts/history',gift_history),('POST','/api/gifts/favorite',gift_favorite),('GET','/api/friends',friends),('POST','/api/friends/add',add_friend),('GET','/api/friends/pending',friend_pending),('POST','/api/friends/respond',friend_respond),('POST','/api/friends/remove',friend_remove),('POST','/api/rate',rate_player),('POST','/api/subscribe',toggle_subscribe),('GET','/api/players',players),('GET','/api/players/profile',player_profile),('POST','/api/upload/voice',voice_upload),('POST','/api/transfer',transfer),('GET','/api/leaderboard',leaderboard),('GET','/api/events',events),('POST','/api/events/join',event_join),('POST','/api/events/register',event_register),('POST','/api/daily-bonus',daily_bonus),('GET','/api/achievements',achievements),('POST','/api/achievements/activate',achievement_activate),('GET','/api/activity',activity_feed),('GET','/api/notifications',notifications),('POST','/api/notifications/clear',notifications_clear),('GET','/api/tasks',tasks),('POST','/api/tasks/claim',task_claim),('GET','/api/vip',vip),('POST','/api/vip/buy',vip_buy),('GET','/api/ecash/packages',ecash_packages),('POST','/api/ecash/buy',ecash_buy),('GET','/api/ecash/rate',ecash_rate),('POST','/api/ecash/request',ecash_manual_request),('GET','/api/tours',tours),('POST','/api/tours/join',tour_join),
-      ('GET','/api/admin/dashboard',admin_dashboard),('GET','/api/admin/users',admin_users),('POST','/api/admin/users/adjust',admin_user_adjust),('POST','/api/admin/users/set-admin',admin_user_set_admin),('POST','/api/admin/users/set-banned',admin_user_set_banned),('GET','/api/admin/catalog',admin_catalog),('GET','/api/admin/upgrades',admin_upgrades),('POST','/api/admin/gifts/save',admin_gift_save),('POST','/api/admin/gifts/toggle',admin_gift_toggle),('POST','/api/admin/ecash/save',admin_ecash_package_save),('POST','/api/admin/ecash/toggle',admin_ecash_package_toggle),('POST','/api/admin/upgrades/save',admin_upgrade_save),('POST','/api/admin/upgrades/toggle',admin_upgrade_toggle),('GET','/api/admin/upgrade-levels',admin_upgrade_levels),('POST','/api/admin/upgrade-levels/save',admin_upgrade_level_save),('POST','/api/admin/upgrade-levels/delete',admin_upgrade_level_delete),('GET','/api/admin/achievements',admin_achievements),('POST','/api/admin/achievements/save',admin_achievement_save),('POST','/api/admin/achievements/delete',admin_achievement_delete),('GET','/api/admin/settings',admin_settings),('POST','/api/admin/settings',admin_settings_save),('GET','/api/admin/withdrawals',admin_withdrawals_list),('POST','/api/admin/withdrawals/decide',admin_withdrawal_decide),('GET','/api/admin/events',admin_events),('POST','/api/admin/events/save',admin_event_save),('POST','/api/admin/events/toggle',admin_event_toggle),('POST','/api/admin/events/delete',admin_event_delete),('GET','/api/admin/events/participants',admin_event_participants),('GET','/api/admin/event-registrations',admin_event_registrations),('GET','/api/admin/ecash-requests',admin_ecash_requests),('POST','/api/admin/ecash-requests/approve',admin_ecash_request_approve),('POST','/api/admin/ecash-requests/clarify',admin_ecash_request_clarify),('POST','/api/admin/ecash-requests/cancel',admin_ecash_request_cancel),('GET','/api/admin/tours',admin_tours),('POST','/api/admin/tours/save',admin_tour_save),('POST','/api/admin/tours/toggle',admin_tour_toggle),('GET','/api/admin/tasks',admin_tasks),('POST','/api/admin/tasks/save',admin_task_save),('POST','/api/admin/tasks/toggle',admin_task_toggle),('GET','/api/admin/vip',admin_vip),('POST','/api/admin/vip/save',admin_vip_save),('POST','/api/admin/vip/toggle',admin_vip_toggle),('GET','/api/admin/finance',admin_finance),('GET','/api/admin/payments',admin_payments),('GET','/api/admin/security',admin_security),('GET','/api/admin/notifications',admin_notifications),('POST','/api/admin/notifications',admin_create_notification),('POST','/api/admin/notifications/delete',admin_notification_delete),('POST','/api/admin/notifications/clear-old',admin_notification_clear_old),('POST','/api/admin/upload',admin_upload),('GET','/api/admin/gift-library',admin_gift_library)]
+      ('GET','/api/health',lambda r:j({'ok':True,'service':'scm-clicker','build':'scm-clicker','bot_username':os.getenv('BOT_USERNAME',''),'miniapp_url':os.getenv('MINIAPP_URL',os.getenv('BOTHOST_PUBLIC_URL',''))})),('GET','/api/avatar/{user_id}',avatar),('GET','/api/auth/session',auth_session),('GET','/api/me',me),('POST','/api/click',click),('POST','/api/withdraw',request_withdrawal),('GET','/api/upgrades',upgrades),('POST','/api/upgrade',upgrade),('GET','/api/gifts',gifts),('POST','/api/gifts/buy',gift_buy),('GET','/api/gifts/history',gift_history),('POST','/api/gifts/favorite',gift_favorite),('GET','/api/friends',friends),('POST','/api/friends/add',add_friend),('GET','/api/friends/pending',friend_pending),('POST','/api/friends/respond',friend_respond),('POST','/api/friends/remove',friend_remove),('POST','/api/rate',rate_player),('POST','/api/subscribe',toggle_subscribe),('GET','/api/players',players),('GET','/api/players/profile',player_profile),('POST','/api/upload/voice',voice_upload),('POST','/api/transfer',transfer),('GET','/api/leaderboard',leaderboard),('GET','/api/events',events),('POST','/api/events/join',event_join),('POST','/api/events/register',event_register),('POST','/api/daily-bonus',daily_bonus),('GET','/api/achievements',achievements),('POST','/api/achievements/activate',achievement_activate),('GET','/api/activity',activity_feed),('GET','/api/notifications',notifications),('POST','/api/notifications/clear',notifications_clear),('GET','/api/tasks',tasks),('POST','/api/tasks/claim',task_claim),('GET','/api/tours',tours),('POST','/api/tours/join',tour_join),
+      ('GET','/api/admin/dashboard',admin_dashboard),('GET','/api/admin/users',admin_users),('POST','/api/admin/users/adjust',admin_user_adjust),('POST','/api/admin/users/set-admin',admin_user_set_admin),('POST','/api/admin/users/set-banned',admin_user_set_banned),('GET','/api/admin/catalog',admin_catalog),('GET','/api/admin/upgrades',admin_upgrades),('POST','/api/admin/gifts/save',admin_gift_save),('POST','/api/admin/gifts/toggle',admin_gift_toggle),('POST','/api/admin/upgrades/save',admin_upgrade_save),('POST','/api/admin/upgrades/toggle',admin_upgrade_toggle),('GET','/api/admin/upgrade-levels',admin_upgrade_levels),('POST','/api/admin/upgrade-levels/save',admin_upgrade_level_save),('POST','/api/admin/upgrade-levels/delete',admin_upgrade_level_delete),('GET','/api/admin/achievements',admin_achievements),('POST','/api/admin/achievements/save',admin_achievement_save),('POST','/api/admin/achievements/delete',admin_achievement_delete),('GET','/api/admin/settings',admin_settings),('POST','/api/admin/settings',admin_settings_save),('GET','/api/admin/withdrawals',admin_withdrawals_list),('POST','/api/admin/withdrawals/decide',admin_withdrawal_decide),('GET','/api/admin/events',admin_events),('POST','/api/admin/events/save',admin_event_save),('POST','/api/admin/events/toggle',admin_event_toggle),('POST','/api/admin/events/delete',admin_event_delete),('GET','/api/admin/events/participants',admin_event_participants),('GET','/api/admin/event-registrations',admin_event_registrations),('GET','/api/admin/tours',admin_tours),('POST','/api/admin/tours/save',admin_tour_save),('POST','/api/admin/tours/toggle',admin_tour_toggle),('GET','/api/admin/tasks',admin_tasks),('POST','/api/admin/tasks/save',admin_task_save),('POST','/api/admin/tasks/toggle',admin_task_toggle),('GET','/api/admin/finance',admin_finance),('GET','/api/admin/payments',admin_payments),('GET','/api/admin/security',admin_security),('GET','/api/admin/notifications',admin_notifications),('POST','/api/admin/notifications',admin_create_notification),('POST','/api/admin/notifications/delete',admin_notification_delete),('POST','/api/admin/notifications/clear-old',admin_notification_clear_old),('POST','/api/admin/upload',admin_upload),('GET','/api/admin/gift-library',admin_gift_library)]
     for method,path,fn in routes:
         # Оборачиваем только настоящие async def - health-check (обычная
         # синхронная lambda, без обращения к БД) в обёртке не нуждается и
