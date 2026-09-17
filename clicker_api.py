@@ -2,11 +2,58 @@ from __future__ import annotations
 import os, json, time, hmac, hashlib, urllib.parse, logging, uuid, mimetypes, re
 from datetime import datetime, timedelta
 from aiohttp import web
-from sqlalchemy import Column, Integer, BigInteger, String, Boolean, DateTime, Text, Float, func, inspect, text, case
+from sqlalchemy import create_engine, Column, Integer, BigInteger, String, Boolean, DateTime, Text, Float, func, inspect, text, case
 from sqlalchemy.exc import IntegrityError
-from models import Base, engine, SessionLocal, Participant, PlusPoint, UserRatingStats, SalariedAdmin, Giveaway, GiveawayParticipant, Settings
+from sqlalchemy.orm import sessionmaker, declarative_base
+# ВАЖНО: Base/engine/SessionLocal бота импортируются под ДРУГИМИ именами -
+# ниже они ПЕРЕОПРЕДЕЛЯЮТСЯ (те же имена Base/SessionLocal, но указывают
+# уже на ОТДЕЛЬНУЮ локальную базу кликера). Это сделано специально: весь
+# остальной код в этом файле (~170 функций, ~50 классов таблиц) продолжает
+# писать `db=SessionLocal()` и `class ClickerXxx(Base)` без единого
+# изменения - но теперь это автоматически означает "локальная быстрая база
+# кликера", а не "та же база, что и у бота". Функции, которым ДЕЙСТВИТЕЛЬНО
+# нужна база бота (баланс "Е", участники, настройки, зарплатные админы,
+# розыгрыши) - используют BotSessionLocal()/_bot_db() явно, отдельно.
+from models import Base as BotBase, engine as bot_engine, SessionLocal as BotSessionLocal, Participant, PlusPoint, UserRatingStats, SalariedAdmin, Giveaway, GiveawayParticipant, Settings
 
 log = logging.getLogger('scm.clicker')
+
+# ===== ОТДЕЛЬНАЯ БАЗА КЛИКЕРА (по просьбе Ивана) =====
+# ПРОБЛЕМА: после переезда ВСЕГО (бот + кликер + Алиса) на общий сетевой
+# PostgreSQL кликер начал ощутимо тормозить на каждом тапе (~90 мс на
+# каждое из ~30 обращений к базе за один payload()). Бот тоже стал
+# немного медленнее, но для него это не так критично - он не требует
+# мгновенного отклика на КАЖДОЕ нажатие, как игра с тапами.
+# РЕШЕНИЕ: у кликера своя, отдельная (по умолчанию локальная SQLite) база
+# для ВСЕХ его собственных таблиц - без сетевой задержки вообще. Общий с
+# ботом баланс "Е" (таблица PlusPoint) и данные участников по-прежнему
+# читаются с сервера бота - см. _bot_db()/BotSessionLocal выше - но НЕ на
+# каждый тап (см. refresh_external_balance), а по необходимости.
+CLICKER_DATABASE_URL = os.getenv('CLICKER_DATABASE_URL', 'sqlite:///data/clicker.db')
+_clicker_connect_args = {}
+if CLICKER_DATABASE_URL.startswith('sqlite'):
+    _clicker_connect_args = {'check_same_thread': False, 'timeout': 15}
+    if CLICKER_DATABASE_URL.startswith('sqlite:///') and not CLICKER_DATABASE_URL.startswith('sqlite:////'):
+        _clicker_db_path = CLICKER_DATABASE_URL[len('sqlite:///'):]
+        _clicker_db_parent = os.path.dirname(_clicker_db_path)
+        if _clicker_db_parent:
+            os.makedirs(_clicker_db_parent, exist_ok=True)
+
+engine = create_engine(
+    CLICKER_DATABASE_URL, connect_args=_clicker_connect_args,
+    **({'pool_size': 20, 'max_overflow': 30, 'pool_timeout': 30, 'pool_pre_ping': True} if CLICKER_DATABASE_URL.startswith('postgresql') else {})
+)
+if CLICKER_DATABASE_URL.startswith('sqlite'):
+    from sqlalchemy import event as _sa_event
+    @_sa_event.listens_for(engine, "connect")
+    def _clicker_sqlite_pragma(dbapi_connection, connection_record):
+        cursor = dbapi_connection.cursor()
+        cursor.execute("PRAGMA journal_mode=WAL")
+        cursor.execute("PRAGMA busy_timeout=15000")
+        cursor.close()
+
+SessionLocal = sessionmaker(bind=engine)
+Base = declarative_base()
 
 # Рейтинг дорогой: «Все» пересчитывает реальные E-балансы, а недельный/месячный
 # рейтинг агрегирует PlusPoint. Кэшируем готовые строки на 60 минут.
@@ -41,6 +88,9 @@ class ClickerAccount(Base):
     multiplier_expires_at=Column(DateTime, nullable=True)
     tap_fraction=Column(Float, default=0.0)  # дробный остаток тапов (например при tap_reward=0.1 E) - копится тут, в баланс уходит только целыми E, когда наберётся 1
     pending_sync_e=Column(Integer, default=0)  # накоплено локально тапами, ещё не отправлено как PlusPoint в общий бот (см. sync_pending_to_core)
+    auto_earned_today=Column(Float, default=0)  # сколько заработано автодоходом СЕГОДНЯ - локально, для дневного лимита (раньше считалось через PlusPoint бота, но теперь начисления идут локально и попадают в PlusPoint только по одобренной заявке на вывод - лимит по PlusPoint давно не отражал бы реальность)
+    auto_earned_date=Column(String(10), nullable=True)  # 'YYYY-MM-DD' - на какой день считается auto_earned_today, сбрасывается при смене даты
+    lifetime_clicker_earned=Column(Integer, default=0)  # всего заработано тапами+автодоходом за всё время - для карточки "Заработано" в профиле (та же причина не считать через PlusPoint, что и у auto_earned_today)
     last_synced_at=Column(DateTime, nullable=True)  # когда последний раз сверяли локальный баланс с общей историей PlusPoint (переводы/ручные подарки из группы)
     banned=Column(Boolean, default=False)
     display_name=Column(String(255), default='Игрок')
@@ -338,24 +388,61 @@ def daily_cap_setting(db,k,d):
         val=int(d)
     return val if val>0 else 10**9
 def _bot_admin_ids(db):
-    ids=set(ROOT_ADMINS)
-    row=db.query(Settings).filter_by(key='dynamic_admin_ids').first()
-    if row and row.value:
-        ids.update(int(x.strip()) for x in str(row.value).split(',') if x.strip().lstrip('-').isdigit())
-    return ids
+    # БАГ, который это чинит: dynamic_admin_ids - настройка ОБЩАЯ с самим
+    # ботом (тот же ключ, что читает utils.is_admin() в handlers.py) -
+    # значит она обязана читаться из базы БОТА, а не локальной базы
+    # кликера. is_admin() вызывается здесь буквально на каждую админ-
+    # проверку по всему файлу, поэтому кэшируем на короткое время - той же
+    # логикой, что уже применена для самого бота в utils.py.
+    now = time.monotonic()
+    if now - _bot_admin_ids_cache['fetched_at'] > 60:
+        session = _bot_db()
+        try:
+            ids=set(ROOT_ADMINS)
+            row=session.query(Settings).filter_by(key='dynamic_admin_ids').first()
+            if row and row.value:
+                ids.update(int(x.strip()) for x in str(row.value).split(',') if x.strip().lstrip('-').isdigit())
+            _bot_admin_ids_cache['ids'] = ids
+            _bot_admin_ids_cache['fetched_at'] = now
+        finally:
+            session.close()
+    return _bot_admin_ids_cache['ids']
+
+_bot_admin_ids_cache = {'ids': set(ROOT_ADMINS), 'fetched_at': 0.0}
 
 def is_super_admin(db,uid): return uid in ROOT_ADMINS
 def is_admin(db,uid): return uid in _bot_admin_ids(db)
 
 ADMIN_PERMS={'users','gifts','achievements','events','notify','finance','payments','security','settings','tours'}
 def _admin_roles(db):
-    row=db.query(Settings).filter_by(key='clicker_admin_roles').first()
-    try:return json.loads(row.value) if row and row.value else {}
-    except Exception:return {}
+    # clicker_admin_roles - своя, чисто клиkерная настройка (роли модераторов
+    # ВНУТРИ кликера, не связана с ботом напрямую) - но исторически хранится
+    # в общей таблице Settings бота вместе с dynamic_admin_ids, поэтому тоже
+    # читаем оттуда же, через базу бота, с тем же кэшем.
+    now = time.monotonic()
+    if now - _admin_roles_cache['fetched_at'] > 60:
+        session = _bot_db()
+        try:
+            row=session.query(Settings).filter_by(key='clicker_admin_roles').first()
+            try:_admin_roles_cache['roles'] = json.loads(row.value) if row and row.value else {}
+            except Exception:_admin_roles_cache['roles'] = {}
+            _admin_roles_cache['fetched_at'] = now
+        finally:
+            session.close()
+    return _admin_roles_cache['roles']
+
+_admin_roles_cache = {'roles': {}, 'fetched_at': 0.0}
+
 def _save_admin_roles(db,roles):
-    row=db.query(Settings).filter_by(key='clicker_admin_roles').first();val=json.dumps(roles)
-    if row:row.value=val
-    else:db.add(Settings(key='clicker_admin_roles',value=val))
+    session = _bot_db()
+    try:
+        row=session.query(Settings).filter_by(key='clicker_admin_roles').first();val=json.dumps(roles)
+        if row:row.value=val
+        else:session.add(Settings(key='clicker_admin_roles',value=val))
+        session.commit()
+    finally:
+        session.close()
+    _admin_roles_cache['fetched_at'] = 0.0  # сбрасываем кэш - следующий read увидит новые роли сразу
 def get_role_info(db,uid):
     """Возвращает (роль, набор_прав). 'super' - из ROOT_ADMINS (.env), всегда
     полный доступ. 'admin' - полный доступ ко всем разделам панели.
@@ -437,24 +524,63 @@ def auth(req):
     if DEV_USER_ID and os.getenv('DEBUG','').lower()=='true':return DEV_USER_ID,{'id':DEV_USER_ID,'first_name':'Dev','username':'dev'}
     raise web.HTTPUnauthorized(text=json.dumps({'error':'Telegram authorization required'}),content_type='application/json')
 
-def core_chat_id(db):
+def _bot_db():
+    """Открывает отдельное подключение именно к базе БОТА (PostgreSQL), а не
+    к локальной базе кликера. Нужно для операций с общим балансом "Е"
+    (таблица PlusPoint) и настройками бота - они должны попадать в ту же
+    базу, что видит сам бот, даже когда весь остальной кликер работает на
+    своей отдельной (локальной, быстрой) базе. Каждый вызов ниже без
+    явно переданной bot_db - короткое самостоятельное подключение, которое
+    сразу закрывается: эти функции, в отличие от тапов, вызываются
+    относительно нечасто (см. refresh_external_balance - основной путь
+    вообще не трогает PlusPoint при каждом действии), так что цена такого
+    похода по сети оправдана."""
+    return BotSessionLocal()
+
+def core_chat_id(bot_db=None):
     # Единый источник истины для E-баллов — настройки основного SCM Party Bot.
     # В V6 кликер читал собственную таблицу clicker_settings, поэтому мог
     # писать PlusPoint в другой chat_id и профиль бота видел другой баланс.
-    for key in ('plus_points_chat_id','welcome_chat_id'):
-        raw=db.query(Settings).filter_by(key=key).first()
-        if raw and str(raw.value).strip().lstrip('-').isdigit(): return int(raw.value)
-    return int(os.getenv('REQUIRED_CHAT_ID','0') or 0)
+    own_session = bot_db is None
+    session = bot_db or _bot_db()
+    try:
+        for key in ('plus_points_chat_id','welcome_chat_id'):
+            raw=session.query(Settings).filter_by(key=key).first()
+            if raw and str(raw.value).strip().lstrip('-').isdigit(): return int(raw.value)
+        return int(os.getenv('REQUIRED_CHAT_ID','0') or 0)
+    finally:
+        if own_session: session.close()
 
-def core_balance(db,uid):
-    cid=core_chat_id(db)
-    q=db.query(PlusPoint).filter(PlusPoint.receiver_id==uid)
-    if cid: q=q.filter(PlusPoint.chat_id==cid)
-    return max(0,sum(int(x.amount or 0) for x in q.all()))
+def core_balance(bot_db,uid):
+    # ПРИМЕЧАНИЕ: первый параметр исторически назывался "db" - его больше
+    # НЕ используют для запроса (раньше это была та же сессия, что и у
+    # остального кликера; теперь PlusPoint живёт в отдельной базе бота).
+    # Сигнатура сохранена, чтобы не трогать 25+ мест вызова по всему файлу.
+    session = _bot_db()
+    try:
+        cid=core_chat_id(session)
+        q=session.query(PlusPoint).filter(PlusPoint.receiver_id==uid)
+        if cid: q=q.filter(PlusPoint.chat_id==cid)
+        return max(0,sum(int(x.amount or 0) for x in q.all()))
+    finally:
+        session.close()
 
-def core_delta(db,uid,amount,giver=None,reason='clicker'):
+def core_delta(db,uid,amount,giver=None,reason='clicker',bot_db=None):
+    """bot_db: явно передать открытую сессию к базе БОТА, если эта
+    конкретная операция должна закоммититься вместе с ДРУГИМ core_delta
+    атомарно (например перевод баллов - списание у одного и зачисление
+    другому обязаны либо оба пройти, либо ни один). Без bot_db - каждый
+    вызов открывает, коммитит и закрывает своё собственное подключение
+    (безопасно для одиночных начислений, но НЕ атомарно при нескольких
+    подряд идущих вызовах - для таких мест передавайте общую bot_db)."""
     if not amount:return
-    db.add(PlusPoint(chat_id=core_chat_id(db),giver_id=int(giver or uid),receiver_id=uid,amount=int(amount),reason=reason))
+    own_session = bot_db is None
+    session = bot_db or _bot_db()
+    try:
+        session.add(PlusPoint(chat_id=core_chat_id(session),giver_id=int(giver or uid),receiver_id=uid,amount=int(amount),reason=reason))
+        if own_session: session.commit()
+    finally:
+        if own_session: session.close()
 
 # ===== ЛОКАЛЬНЫЙ БАЛАНС + ПЕРИОДИЧЕСКАЯ СИНХРОНИЗАЦИЯ С БОТОМ =====
 # ПРОБЛЕМА: раньше на КАЖДЫЙ тап ходили в PlusPoint (таблица бота, теперь
@@ -539,7 +665,7 @@ async def admin_withdrawals_list(req):
         rows=q.order_by(ClickerWithdrawalRequest.created_at.desc()).limit(100).all()
         out=[]
         for r in rows:
-            p=db.query(Participant).filter_by(user_id=r.user_id).first()
+            p=profile(db,r.user_id)
             out.append({'id':r.id,'user_id':r.user_id,'name':(p.name if p else ''),
                         'username':(p.username if p else ''),'amount':r.amount,
                         'status':r.status,'created_at':r.created_at.isoformat() if r.created_at else None})
@@ -580,28 +706,59 @@ def refresh_external_balance(db, a):
     (перевод от другого игрока, ручной подарок в группе) с момента
     последней сверки. НЕ пересчитывает всю историю - только то, что
     добавилось с last_synced_at, поэтому запрос остаётся быстрым и
-    одинаково дешёвым независимо от того, сколько игрок играет."""
+    одинаково дешёвым независимо от того, сколько игрок играет.
+
+    ПРИМЕЧАНИЕ: параметр db (локальная база кликера) здесь больше не
+    используется для запроса самого баланса - PlusPoint живёт в отдельной
+    базе бота, открываем под неё своё подключение."""
     if a.last_synced_at is None:
         # Совсем новый аккаунт - разово вычисляем полный баланс из истории
         # (иначе не увидели бы баллы, начисленные ДО того, как человек
         # вообще открыл кликер - например ручные подарки в группе раньше).
-        a.e_balance = core_balance(db, a.user_id)
+        a.e_balance = core_balance(None, a.user_id)
         a.last_synced_at = datetime.utcnow()
         return
-    cid = core_chat_id(db)
-    q = db.query(func.coalesce(func.sum(PlusPoint.amount), 0)).filter(
-        PlusPoint.receiver_id == a.user_id,
-        PlusPoint.created_at > a.last_synced_at,
-        PlusPoint.reason != 'clicker_tap',  # свои же тап-начисления не считаем "внешними" второй раз
-    )
-    if cid: q = q.filter(PlusPoint.chat_id == cid)
-    external_delta = q.scalar() or 0
+    session = _bot_db()
+    try:
+        cid = core_chat_id(session)
+        q = session.query(func.coalesce(func.sum(PlusPoint.amount), 0)).filter(
+            PlusPoint.receiver_id == a.user_id,
+            PlusPoint.created_at > a.last_synced_at,
+            PlusPoint.reason != 'clicker_tap',  # свои же тап-начисления не считаем "внешними" второй раз
+        )
+        if cid: q = q.filter(PlusPoint.chat_id == cid)
+        external_delta = q.scalar() or 0
+    finally:
+        session.close()
     if external_delta:
         a.e_balance = max(0, a.e_balance + int(external_delta))
     a.last_synced_at = datetime.utcnow()
 
 def profile(db,uid):
-    return db.query(Participant).filter_by(user_id=uid).first()
+    # БАГ, который это чинит: Participant (имя, ник, роль в боте) - таблица
+    # БОТА, а не кликера - вызывается на каждый тап через account(), значит
+    # обязана идти в отдельную сетевую базу на КАЖДОЕ действие, если не
+    # кэшировать. Имя/роль игрока меняются очень редко - кэшируем на
+    # короткое время. session.expunge() "отвязывает" объект от закрытой
+    # сессии, но оставляет уже загруженные поля читаемыми - весь код по
+    # файлу только ЧИТАЕТ profile(), не пишет обратно, так что это безопасно.
+    now = time.monotonic()
+    cached = _profile_cache.get(uid)
+    if cached and now - cached[1] < _PROFILE_CACHE_TTL:
+        return cached[0]
+    session = _bot_db()
+    try:
+        p = session.query(Participant).filter_by(user_id=uid).first()
+        if p is not None:
+            session.expunge(p)
+        _profile_cache[uid] = (p, now)
+        return p
+    finally:
+        session.close()
+
+_profile_cache = {}  # user_id -> (Participant | None, fetched_at)
+_PROFILE_CACHE_TTL = 60  # секунд
+
 def account(db,uid,user=None):
     a=db.query(ClickerAccount).filter_by(user_id=uid).first()
     p=profile(db,uid)
@@ -688,15 +845,21 @@ def regen(db,a):
             gain_full=minutes*auto_rate_per_min
             # 0 = без дневного лимита. Существующий пользовательский лимит,
             # если администратор его специально задал, продолжает работать.
-            today_start=datetime.utcnow().replace(hour=0,minute=0,second=0,microsecond=0)
-            earned_today_auto=db.query(func.coalesce(func.sum(PlusPoint.amount),0)).filter(
-                PlusPoint.receiver_id==a.user_id, PlusPoint.reason=='clicker_auto',
-                PlusPoint.amount>0, PlusPoint.created_at>=today_start
-            ).scalar() or 0
+            # БАГ, который это чинит: раньше "сколько заработано автодоходом
+            # сегодня" считалось суммированием PlusPoint (таблица бота) - это
+            # работало, пока всё было на одной базе, но перестало отражать
+            # реальность после перехода на локальный баланс с выводом по
+            # заявке (см. withdrawal request) - PlusPoint теперь пополняется
+            # только при одобрении заявки, а не в реальном времени. Дневной
+            # лимит автодохода фактически перестал бы работать. Теперь
+            # считаем локально, в самой записи аккаунта.
+            today_str=datetime.utcnow().strftime('%Y-%m-%d')
+            if a.auto_earned_date!=today_str:
+                a.auto_earned_today=0;a.auto_earned_date=today_str
             raw_cap=setting(db,'daily_e_cap_auto','0')
             try: daily_cap_auto=int(raw_cap)
             except (TypeError,ValueError): daily_cap_auto=0
-            gain=max(0,gain_full if daily_cap_auto<=0 else min(gain_full,daily_cap_auto-int(earned_today_auto)))
+            gain=max(0,gain_full if daily_cap_auto<=0 else min(gain_full,daily_cap_auto-a.auto_earned_today))
             if gain>0:
                 # По просьбе Ивана: баллы копятся ЛОКАЛЬНО (мгновенно видны
                 # игроку), а в общий счёт бота уходят ТОЛЬКО по заявке на
@@ -704,6 +867,8 @@ def regen(db,a):
                 # порогу. См. create_withdrawal_request/approve_withdrawal.
                 a.e_balance=(a.e_balance or 0)+int(gain)
                 a.pending_sync_e=(a.pending_sync_e or 0)+int(gain)
+                a.auto_earned_today=(a.auto_earned_today or 0)+gain
+                a.lifetime_clicker_earned=(a.lifetime_clicker_earned or 0)+int(gain)
             a.xp+=gain
             a.last_income_at=last_income+timedelta(seconds=minutes*60)
         # Не теряем секунды до следующей полной минуты.
@@ -739,9 +904,7 @@ def payload(db,uid,user=None):
     # Сколько E игрок реально заработал именно внутри Clicker (тапы + автодобыча).
     # Это отдельная статистика профиля и НЕ XP: раньше карточка "Заработано"
     # показывала a.xp и ошибочно подписывала его как E.
-    earned_total=int(db.query(func.coalesce(func.sum(PlusPoint.amount),0)).filter(
-        PlusPoint.receiver_id==uid, PlusPoint.reason.in_(['clicker_tap','clicker_auto']), PlusPoint.amount>0
-    ).scalar() or 0)
+    earned_total=int(a.lifetime_clicker_earned or 0)
     daily_cap=daily_cap_setting(db,'daily_e_cap_tap',4)+max(0,a.click_power-1)
     real_tap_reward=max(0.01,a.click_power)*click_multiplier*vip_multiplier
     available_tap_reward=round(max(0,min(real_tap_reward,daily_cap-earned_today)),2)
@@ -754,13 +917,18 @@ def payload(db,uid,user=None):
     # в 'ADMIN').
     role_labels={'pending':'⏳ Ожидает выбора роли','donat':'💳 Донатер','ruby':'💎 Спонсор','guest':'🎲 Приглашенный гость'}
     role_status = role_labels.get(bot_role, bot_role.upper())
-    second = db.query(Participant).filter_by(user_id=-uid).first()
+    second = profile(db, -uid)
     # БАГ, который это чинит: тот же самый запрос выполнялся ДВАЖДЫ подряд
     # для одного и того же значения - на локальном SQLite разница была
     # незаметна, но на сетевой PostgreSQL (после переезда на bothost)
     # каждый лишний запрос - это отдельный round-trip по сети.
-    active_profile_setting = db.query(Settings).filter_by(key=f'active_profile_{uid}').first()
-    active_slot = '2' if second and active_profile_setting and active_profile_setting.value == '2' else '1'
+    bot_session = _bot_db()
+    try:
+        active_profile_setting = bot_session.query(Settings).filter_by(key=f'active_profile_{uid}').first()
+        active_profile_value = active_profile_setting.value if active_profile_setting else None
+    finally:
+        bot_session.close()
+    active_slot = '2' if second and active_profile_value == '2' else '1'
     # Профильная статистика (тапы всего, друзья, место в рейтинге,
     # достижения) - для карточек в стиле "Тапов / Заработано / Друзей /
     # Рейтинг" на странице профиля.
@@ -858,6 +1026,7 @@ async def click(req):
                 # подтверждает админ - не автоматически.
                 a.e_balance = (a.e_balance or 0) + credited
                 a.pending_sync_e = (a.pending_sync_e or 0) + credited
+                a.lifetime_clicker_earned = (a.lifetime_clicker_earned or 0) + credited
         db.add(ClickerTap(user_id=uid, gain=gain_display))
         level_up(a)
         log_action(db, uid, 'click')
@@ -1013,7 +1182,7 @@ async def gift_buy(req):
     try:
         g=db.query(ClickerGiftCatalog).filter_by(key=str(d.get('key')),active=True).first();
         if not g:return j({'error':'Подарок не найден'},404)
-        recipient=int(d.get('recipient_id') or 0);ruser=db.query(Participant).filter_by(user_id=recipient).first() if recipient else None
+        recipient=int(d.get('recipient_id') or 0);ruser=profile(db,recipient) if recipient else None
         if not ruser:return j({'error':'Укажите реального получателя'},400)
         if recipient==uid:return j({'error':'Нельзя подарить самому себе'},400)
         a=account(db,uid,u);ban=banned_error(a)
@@ -1147,7 +1316,12 @@ async def add_friend(req):
     или отклонить. Обе стороны становятся друзьями только после friend_respond."""
     uid,u=auth(req);d=await req.json();target=str(d.get('username','')).lstrip('@');db=SessionLocal()
     try:
-        p=db.query(Participant).filter(Participant.username.ilike(target)).first()
+        bot_session=_bot_db()
+        try:
+            p=bot_session.query(Participant).filter(Participant.username.ilike(target)).first()
+            if p is not None: bot_session.expunge(p)
+        finally:
+            bot_session.close()
         if not p or p.user_id==uid:return j({'error':'Пользователь не найден'},404)
         other=p.user_id
         mine=db.query(ClickerFriend).filter_by(user_id=uid,friend_id=other).first()
@@ -1253,7 +1427,15 @@ async def toggle_subscribe(req):
 async def transfer(req):
     uid,u=auth(req);d=await req.json();amount=int(d.get('amount',0));recipient_id=int(d.get('recipient_id') or 0);target=str(d.get('recipient','')).lstrip('@');db=SessionLocal()
     try:
-        p=db.query(Participant).filter_by(user_id=recipient_id).first() if recipient_id else db.query(Participant).filter(Participant.username.ilike(target)).first()
+        if recipient_id:
+            p=profile(db,recipient_id)
+        else:
+            bot_session=_bot_db()
+            try:
+                p=bot_session.query(Participant).filter(Participant.username.ilike(target)).first()
+                if p is not None: bot_session.expunge(p)
+            finally:
+                bot_session.close()
         if amount<=0 or not p:return j({'error':'Некорректный получатель или сумма'},400)
         if p.user_id==uid:return j({'error':'Нельзя отправить самому себе'},400)
         a=account(db,uid,u);ban=banned_error(a)
@@ -1269,8 +1451,20 @@ async def transfer(req):
         commission_percent=max(0,min(100,int(setting(db,'transfer_commission_percent',30))))
         commission=amount*commission_percent//100
         received=amount-commission
-        core_delta(db,uid,-amount,giver=uid,reason='clicker_transfer')
-        core_delta(db,p.user_id,received,giver=uid,reason='clicker_transfer')
+        # Списание и зачисление должны пройти ОБА или НИ ОДНО - передаём
+        # одну и ту же сессию к базе бота в оба core_delta, чтобы они
+        # закоммитились одной атомарной транзакцией (по умолчанию каждый
+        # core_delta коммитит сам за себя, что небезопасно при паре
+        # взаимосвязанных списание+зачисление).
+        transfer_bot_session=_bot_db()
+        try:
+            core_delta(db,uid,-amount,giver=uid,reason='clicker_transfer',bot_db=transfer_bot_session)
+            core_delta(db,p.user_id,received,giver=uid,reason='clicker_transfer',bot_db=transfer_bot_session)
+            transfer_bot_session.commit()
+        except Exception:
+            transfer_bot_session.rollback();raise
+        finally:
+            transfer_bot_session.close()
         db.add(ClickerTransfer(sender_id=uid,receiver_id=p.user_id,amount=received,commission=commission))
         log_action(db,uid,'transfer',detail=f'{p.user_id}:{amount}(комиссия {commission})')
         db.commit();return j({'ok':True,'sent':amount,'commission':commission,'commission_percent':commission_percent,'received':received,'state':payload(db,uid,u)})
@@ -1301,18 +1495,28 @@ async def leaderboard(req):
     db=SessionLocal()
     try:
         excluded_ids=set(_bot_admin_ids(db))
-        excluded_ids.update(x.user_id for x in db.query(SalariedAdmin).all())
+        bot_session=_bot_db()
+        try:
+            excluded_ids.update(x.user_id for x in bot_session.query(SalariedAdmin).all())
+        finally:
+            bot_session.close()
         vals=[]
         if period=='all':
             rows=db.query(ClickerAccount).all()
             vals=[(a,int(a.xp or 0),core_balance(db,a.user_id)) for a in rows if a.user_id not in excluded_ids]
             vals.sort(key=lambda t:(t[2],t[1]),reverse=True)
         else:
+            # БАГ, который это чинит: раньше недельный/месячный рейтинг
+            # считался суммированием PlusPoint (таблица бота) за период -
+            # работало, пока всё было на одной базе. После перехода на
+            # локальный баланс с выводом по заявке PlusPoint обновляется
+            # только при одобрении заявки, а не в реальном времени - рейтинг
+            # почти не показывал бы недавнюю активность. Считаем по местным
+            # тапам (ClickerTap) за тот же период - показывает реальную
+            # активность игрока в кликере, а не когда админ успел одобрить
+            # его заявку на вывод.
             since={'week':datetime.utcnow()-timedelta(days=7),'month':datetime.utcnow()-timedelta(days=30)}[period]
-            cid=core_chat_id(db)
-            pq=db.query(PlusPoint.receiver_id,func.sum(PlusPoint.amount)).filter(PlusPoint.created_at>=since)
-            if cid:pq=pq.filter(PlusPoint.chat_id==cid)
-            q=pq.group_by(PlusPoint.receiver_id).order_by(func.sum(PlusPoint.amount).desc()).limit(100).all()
+            q=db.query(ClickerTap.user_id,func.sum(ClickerTap.gain)).filter(ClickerTap.created_at>=since).group_by(ClickerTap.user_id).order_by(func.sum(ClickerTap.gain).desc()).limit(100).all()
             for u,v in q:
                 if u in excluded_ids: continue
                 a=account(db,u);period_e=int(v or 0);vals.append((a,period_e,period_e))
@@ -1338,8 +1542,12 @@ async def events(req):
         out=[]
         for x in db.query(ClickerEvent).filter_by(active=True).all():
             joined=bool(db.query(ClickerEventParticipation).filter_by(event_id=x.id,user_id=uid).first());out.append({'id':x.id,'source':'clicker','title':x.title,'description':x.description,'button_text':'Участвуете' if joined else x.button_text,'button_url':x.button_url,'media_url':x.media_url,'has_form':bool(x.has_form),'joined':joined})
-        for g in db.query(Giveaway).filter_by(is_active=True).order_by(Giveaway.id.desc()).limit(50):
-            joined=bool(db.query(GiveawayParticipant).filter_by(giveaway_id=g.id,user_id=uid).first());out.append({'id':g.id,'source':'giveaway','title':g.description or f'SCM Giveaway #{g.id}','description':f'{g.event_day:02d}.{g.event_month:02d}.{g.event_year} {g.event_time}','button_text':'Участвуете' if joined else 'Участвовать','button_url':'','joined':joined})
+        bot_session=_bot_db()
+        try:
+            for g in bot_session.query(Giveaway).filter_by(is_active=True).order_by(Giveaway.id.desc()).limit(50):
+                joined=bool(bot_session.query(GiveawayParticipant).filter_by(giveaway_id=g.id,user_id=uid).first());out.append({'id':g.id,'source':'giveaway','title':g.description or f'SCM Giveaway #{g.id}','description':f'{g.event_day:02d}.{g.event_month:02d}.{g.event_year} {g.event_time}','button_text':'Участвуете' if joined else 'Участвовать','button_url':'','joined':joined})
+        finally:
+            bot_session.close()
         return j({'events':out})
     finally:db.close()
 async def event_join(req):
@@ -1348,10 +1556,17 @@ async def event_join(req):
         ban=banned_error(account(db,uid,u))
         if ban:return ban
         if source=='giveaway':
-            g=db.query(Giveaway).filter_by(id=eid,is_active=True).first()
-            if not g:return j({'error':'Розыгрыш не найден'},404)
-            if not db.query(GiveawayParticipant).filter_by(giveaway_id=eid,user_id=uid).first():
-                p=profile(db,uid);db.add(GiveawayParticipant(giveaway_id=eid,user_id=uid,name=p.name if p else '',username=p.username if p else '',tickets=1,status='pending'))
+            bot_session=_bot_db()
+            try:
+                g=bot_session.query(Giveaway).filter_by(id=eid,is_active=True).first()
+                if not g:return j({'error':'Розыгрыш не найден'},404)
+                if not bot_session.query(GiveawayParticipant).filter_by(giveaway_id=eid,user_id=uid).first():
+                    p=profile(db,uid);bot_session.add(GiveawayParticipant(giveaway_id=eid,user_id=uid,name=p.name if p else '',username=p.username if p else '',tickets=1,status='pending'))
+                bot_session.commit()
+            except Exception:
+                bot_session.rollback();raise
+            finally:
+                bot_session.close()
         else:
             e=db.query(ClickerEvent).filter_by(id=eid,active=True).first()
             if not e:return j({'error':'Событие не найдено'},404)
@@ -1674,7 +1889,11 @@ async def admin_dashboard(req):
         total_e=sum(core_balance(db,a.user_id) for a in db.query(ClickerAccount).all());today=datetime.utcnow().replace(hour=0,minute=0,second=0,microsecond=0);days=[]
         for i in range(6,-1,-1):
             a=today-timedelta(days=i);b=a+timedelta(days=1);days.append(db.query(ClickerTap).filter(ClickerTap.created_at>=a,ClickerTap.created_at<b).count())
-        payments=[{'type':'party_payment','user_id':p.user_id,'name':p.name,'username':p.username or '','amount':int(p.total_price or 0),'currency':'RUB','description':'SCM Party участие','created_at':(p.updated_at or p.registered_at or datetime.utcnow()).isoformat()} for p in db.query(Participant).filter_by(paid=True).order_by(Participant.updated_at.desc()).limit(20)]
+        bot_session=_bot_db()
+        try:
+            payments=[{'type':'party_payment','user_id':p.user_id,'name':p.name,'username':p.username or '','amount':int(p.total_price or 0),'currency':'RUB','description':'SCM Party участие','created_at':(p.updated_at or p.registered_at or datetime.utcnow()).isoformat()} for p in bot_session.query(Participant).filter_by(paid=True).order_by(Participant.updated_at.desc()).limit(20)]
+        finally:
+            bot_session.close()
         return j({'players':db.query(ClickerAccount).count(),'e_total':total_e,'cash_total':int(db.query(func.coalesce(func.sum(ClickerAccount.e_cash),0)).scalar() or 0),'clicks_today':db.query(ClickerTap).filter(ClickerTap.created_at>=today).count(),'events':db.query(ClickerEvent).filter_by(active=True).count(),'tours':db.query(ClickerTour).filter_by(active=True,status='open').count(),'gifts':db.query(ClickerGiftPurchase).count(),'transfers':db.query(ClickerTransfer).count(),'messages':0,'chart':days,'recent_payments':payments})
     finally:db.close()
 async def admin_users(req):
@@ -1682,7 +1901,12 @@ async def admin_users(req):
     try:
         if not has_perm(db,uid,'users'):return j({'error':'Forbidden'},403)
         out=[]
-        ids=sorted({p.user_id for p in db.query(Participant).all()} | {a.user_id for a in db.query(ClickerAccount).all()}, reverse=True)
+        bot_session=_bot_db()
+        try:
+            bot_ids={p.user_id for p in bot_session.query(Participant).all()}
+        finally:
+            bot_session.close()
+        ids=sorted(bot_ids | {a.user_id for a in db.query(ClickerAccount).all()}, reverse=True)
         for user_id in ids[:500]:
             a=account(db,user_id);p=profile(db,user_id);role,perms=get_role_info(db,user_id)
             out.append({'user_id':user_id,'name':a.display_name or (p.name if p else 'Игрок'),'username':a.username or (p.username if p else ''),'tag':a.game_tag or (p.game_tag if p else ''),'e':core_balance(db,user_id),'cash':a.e_cash,'level':a.level,'auto':a.auto_per_sec,'bot_role':p.role.value if p and getattr(p,'role',None) else 'pending','is_admin':is_admin(db,user_id),'is_moderator':role=='moderator','is_super_admin':is_super_admin(db,user_id),'admin_role':role,'admin_perms':sorted(perms) if role=='moderator' else [],'banned':bool(getattr(a,'banned',False))})
@@ -1728,20 +1952,28 @@ async def admin_user_set_admin(req):
         target=int(d.get('user_id'));role=d.get('role')  # 'admin' | 'moderator' | None
         if target in ROOT_ADMINS:return j({'error':'Супер-администраторов нельзя менять здесь - они заданы в настройках сервера'},400)
         roles=_admin_roles(db)
-        row=db.query(Settings).filter_by(key='dynamic_admin_ids').first()
-        ids={int(x.strip()) for x in (row.value if row and row.value else '').split(',') if x.strip().lstrip('-').isdigit()}
-        if role in ('admin','moderator'):
-            ids.add(target)
-            entry={'role':role}
-            if role=='moderator':
-                perms=[p for p in (d.get('perms') or []) if p in ADMIN_PERMS]
-                entry['perms']=perms
-            roles[str(target)]=entry
-        else:
-            ids.discard(target);roles.pop(str(target),None)
-        value=','.join(str(x) for x in sorted(ids))
-        if row:row.value=value
-        else:db.add(Settings(key='dynamic_admin_ids',value=value))
+        bot_session=_bot_db()
+        try:
+            row=bot_session.query(Settings).filter_by(key='dynamic_admin_ids').first()
+            ids={int(x.strip()) for x in (row.value if row and row.value else '').split(',') if x.strip().lstrip('-').isdigit()}
+            if role in ('admin','moderator'):
+                ids.add(target)
+                entry={'role':role}
+                if role=='moderator':
+                    perms=[p for p in (d.get('perms') or []) if p in ADMIN_PERMS]
+                    entry['perms']=perms
+                roles[str(target)]=entry
+            else:
+                ids.discard(target);roles.pop(str(target),None)
+            value=','.join(str(x) for x in sorted(ids))
+            if row:row.value=value
+            else:bot_session.add(Settings(key='dynamic_admin_ids',value=value))
+            bot_session.commit()
+        except Exception:
+            bot_session.rollback();raise
+        finally:
+            bot_session.close()
+        _bot_admin_ids_cache['fetched_at']=0.0  # сбрасываем кэш - изменение прав видно сразу, не через минуту
         _save_admin_roles(db,roles)
         log_action(db,uid,'admin_set_role',detail=f'{target}:{role}');db.commit()
         return j({'ok':True,'role':role})
@@ -1987,9 +2219,13 @@ async def admin_payments(req):
     uid,_=admin_guard(req);db=SessionLocal()
     try:
         if not has_perm(db,uid,'payments'): return j({'error':'Forbidden'},403)
-        rows=[]
-        for p in db.query(Participant).order_by(Participant.updated_at.desc()).limit(300):
-            rows.append({'user_id':p.user_id,'name':p.name,'username':p.username or '','status':'paid' if p.paid else ('pending' if p.receipt_status=='pending' else 'unpaid'),'amount':int(p.total_price or 0),'tickets':int(p.tickets or 0),'receipt_status':p.receipt_status or 'none','updated_at':(p.updated_at or p.registered_at or datetime.utcnow()).isoformat()})
+        bot_session=_bot_db()
+        try:
+            rows=[]
+            for p in bot_session.query(Participant).order_by(Participant.updated_at.desc()).limit(300):
+                rows.append({'user_id':p.user_id,'name':p.name,'username':p.username or '','status':'paid' if p.paid else ('pending' if p.receipt_status=='pending' else 'unpaid'),'amount':int(p.total_price or 0),'tickets':int(p.tickets or 0),'receipt_status':p.receipt_status or 'none','updated_at':(p.updated_at or p.registered_at or datetime.utcnow()).isoformat()})
+        finally:
+            bot_session.close()
         return j({'payments':rows})
     finally: db.close()
 
@@ -1998,7 +2234,11 @@ async def admin_finance(req):
     try:
         if not has_perm(db,uid,'finance'):return j({'error':'Forbidden'},403)
         ops=[]
-        for p in db.query(Participant).filter_by(paid=True).order_by(Participant.updated_at.desc()).limit(100):ops.append({'type':'party_payment','user_id':p.user_id,'name':p.name,'username':p.username or '','amount':int(p.total_price or 0),'currency':'RUB','description':'SCM Party участие','created_at':(p.updated_at or p.registered_at or datetime.utcnow()).isoformat()})
+        bot_session=_bot_db()
+        try:
+            for p in bot_session.query(Participant).filter_by(paid=True).order_by(Participant.updated_at.desc()).limit(100):ops.append({'type':'party_payment','user_id':p.user_id,'name':p.name,'username':p.username or '','amount':int(p.total_price or 0),'currency':'RUB','description':'SCM Party участие','created_at':(p.updated_at or p.registered_at or datetime.utcnow()).isoformat()})
+        finally:
+            bot_session.close()
         for x in db.query(ClickerTransfer).order_by(ClickerTransfer.id.desc()).limit(100):ops.append({'type':'transfer','user_id':x.sender_id,'name':str(x.sender_id),'username':'','amount':x.amount,'currency':'E','description':f'Перевод → {x.receiver_id}','created_at':x.created_at.isoformat()})
         for x in db.query(ClickerGiftPurchase).order_by(ClickerGiftPurchase.id.desc()).limit(100):
             g=db.query(ClickerGiftCatalog).filter_by(key=x.gift_key).first(); currency=getattr(x,'currency',None) or (g.currency if g else 'E-Cash')
@@ -2052,7 +2292,12 @@ async def admin_create_notification(req):
         title=str(d.get('title','')).strip();textv=str(d.get('text','')).strip();n=ClickerNotification(title=title,text=textv,status='sending');db.add(n);db.commit();db.refresh(n);delivered=0
         if BOT_TOKEN:
             import aiohttp
-            targets=sorted({p.user_id for p in db.query(Participant).all()} | {a.user_id for a in db.query(ClickerAccount).all()});url=f'https://api.telegram.org/bot{BOT_TOKEN}/sendMessage'
+            bot_session=_bot_db()
+            try:
+                bot_ids={p.user_id for p in bot_session.query(Participant).all()}
+            finally:
+                bot_session.close()
+            targets=sorted(bot_ids | {a.user_id for a in db.query(ClickerAccount).all()});url=f'https://api.telegram.org/bot{BOT_TOKEN}/sendMessage'
             async with aiohttp.ClientSession() as s:
                 for target in targets:
                     try:
