@@ -4123,18 +4123,6 @@ def build_profile_view(real_user_id: int):
             # лишнего сообщения.
             text += f"🪙 *Баллов:* {plus_total} ({get_plus_redeem_cost()} = гость без очереди)\n"
 
-            # E-Cash - тот же баланс, что в самом Кликере (ClickerAccount.e_cash),
-            # привязан к реальному Telegram id, как и Е-баллы выше, не к слоту
-            # профиля - показываем рядом, чтобы не заходить отдельно в Кликер
-            # только ради того, чтобы посмотреть баланс.
-            cdb = SessionLocal()
-            try:
-                acc = cdb.query(ClickerAccount).filter_by(user_id=real_user_id).first()
-                e_cash = int(acc.e_cash or 0) if acc else 0
-            finally:
-                cdb.close()
-            text += f"💎 *E-Cash:* {e_cash}\n"
-
         if participant.role == ParticipantRole.DONAT:
             text += f"🎫 *Билетов:* {participant.tickets}\n"
             text += f"💵 *Сумма:* {participant.total_price}₽\n"
@@ -12550,7 +12538,13 @@ async def process_giveaway_buy_diamonds(message: Message, state: FSMContext):
     # отдельная короткая сессия, списание и создание участника делаем внутри
     # неё атомарно, чтобы не списать баланс, если что-то пойдёт не так с
     # созданием записи участника, и наоборот.
-    cdb = SessionLocal()
+    # E-Cash живёт в базе Кликера (ClickerAccount) - она теперь ОТДЕЛЬНАЯ от
+    # базы бота (SessionLocal тут - и есть, и не та: до разделения баз это
+    # был один и тот же SessionLocal, сейчас модульный SessionLocal здесь -
+    # это база БОТА, а ClickerAccount живёт в базе кликера - нужен именно
+    # ClickerSessionLocal, иначе упадёт с ошибкой не туда).
+    from clicker_api import SessionLocal as ClickerSessionLocal
+    cdb = ClickerSessionLocal()
     try:
         acc = cdb.query(ClickerAccount).filter_by(user_id=user_id).first()
         balance = int(acc.e_cash or 0) if acc else 0
