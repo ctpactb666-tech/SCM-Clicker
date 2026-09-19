@@ -496,6 +496,14 @@ def _session_user(req):
     except Exception:
         return None
 
+async def client_error(req):
+    try:
+        d=await req.json()
+    except Exception:
+        d={}
+    log.error('CLICKER_CLIENT_ERROR kind=%s message=%s stack=%s ua=%s', str(d.get('kind',''))[:40], str(d.get('message',''))[:500], str(d.get('stack',''))[:1500], str(d.get('ua',''))[:300])
+    return j({'ok':True})
+
 async def auth_session(req):
     u=valid_init(req.headers.get('X-Telegram-Init-Data',''))
     if not u:
