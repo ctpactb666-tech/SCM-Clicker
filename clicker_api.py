@@ -1398,10 +1398,6 @@ async def rate_player(req):
             # ниже) - тот, кому поставили оценку, никак об этом не узнавал.
             if row:row.value=value
             else:db.add(ClickerVote(voter_id=uid,target_id=other,value=value))
-            a=account(db,uid,u)
-            name=a.display_name or u.get('first_name') or f'User {uid}'
-            if value==1:db.add(ClickerNotification(recipient_id=other,title='👍 Вам поставили лайк',text=f'{name} оценил(а) ваш профиль',button_text='Открыть профиль',button_url=f'clicker://profile/{uid}'))
-            else:db.add(ClickerNotification(recipient_id=other,title='👎 Вам поставили дизлайк',text=f'{name} поставил(а) дизлайк вашему профилю',button_text='Открыть профиль',button_url=f'clicker://profile/{uid}'))
         db.commit()
         likes=db.query(func.count(ClickerVote.id)).filter_by(target_id=other,value=1).scalar() or 0
         dislikes=db.query(func.count(ClickerVote.id)).filter_by(target_id=other,value=-1).scalar() or 0
@@ -1415,9 +1411,6 @@ async def toggle_subscribe(req):
         row=db.query(ClickerSubscription).filter_by(subscriber_id=uid,target_id=other).first()
         if sub and not row:
             db.add(ClickerSubscription(subscriber_id=uid,target_id=other))
-            a=account(db,uid,u)
-            name=a.display_name or u.get('first_name') or f'User {uid}'
-            db.add(ClickerNotification(recipient_id=other,title='🔔 Новый подписчик',text=f'{name} подписался(-ась) на вас',button_text='Открыть профиль',button_url=f'clicker://profile/{uid}'))
         elif not sub and row:
             db.delete(row)
         db.commit()
@@ -1472,125 +1465,54 @@ async def transfer(req):
 async def leaderboard(req):
     uid,_=auth(req)
     period=req.query.get('period','week')
-    if period not in ('week','month','all'):
-        period='week'
-    now=time.time()
-    cached=_LEADERBOARD_CACHE.get(period)
-    # Cache stores ranked rows plus generated timestamp. Per-user `me` is built
-    # below, so one cached ranking can safely serve every user.
+    if period not in ('week','month','all'): period='week'
+    now=time.time(); cached=_LEADERBOARD_CACHE.get(period)
     if cached and now-cached['ts'] < LEADERBOARD_CACHE_SECONDS:
-        ranked=cached['rows']
-        me_row=None
-        for row in ranked:
-            if row['user_id']==uid:
-                me_row=dict(row);me_row['is_me']=True;break
-        if me_row is None:
-            db=SessionLocal()
-            try:
-                a=account(db,uid)
-                me_row={'position':0,'user_id':uid,'name':a.display_name or 'Игрок','username':a.username,'tag':a.game_tag,'level':a.level,'xp':0,'e':a.e_balance,'is_me':True}
-            finally:db.close()
+        ranked=cached['rows']; me_row=next((dict(x) for x in ranked if x['user_id']==uid),None)
+        if me_row: me_row['is_me']=True
         return j({'rows':ranked,'me':me_row,'cached_for_seconds':LEADERBOARD_CACHE_SECONDS})
 
     db=SessionLocal()
     try:
-        excluded_ids=set(_bot_admin_ids(db))
-        bot_session=_bot_db()
-        try:
-            excluded_ids.update(x.user_id for x in bot_session.query(SalariedAdmin).all())
-        finally:
-            bot_session.close()
+        excluded=hidden_staff_ids(db)
         vals=[]
         if period=='all':
-            rows=db.query(ClickerAccount).all()
-            vals=[(a,int(a.xp or 0),core_balance(db,a.user_id)) for a in rows if a.user_id not in excluded_ids]
+            rows=db.query(ClickerAccount).filter(ClickerAccount.banned.is_(False)).all()
+            rows=[a for a in rows if a.user_id not in excluded]
+            ids=[int(a.user_id) for a in rows]
+            balances={}
+            if ids:
+                bot_session=_bot_db()
+                try:
+                    cid=core_chat_id(bot_session)
+                    bq=bot_session.query(PlusPoint.receiver_id,func.coalesce(func.sum(PlusPoint.amount),0)).filter(PlusPoint.receiver_id.in_(ids))
+                    if cid: bq=bq.filter(PlusPoint.chat_id==cid)
+                    balances={int(k):max(0,int(v or 0)) for k,v in bq.group_by(PlusPoint.receiver_id).all()}
+                finally: bot_session.close()
+            vals=[(a,int(a.xp or 0),balances.get(int(a.user_id),int(a.e_balance or 0))) for a in rows]
             vals.sort(key=lambda t:(t[2],t[1]),reverse=True)
         else:
-            # БАГ, который это чинит: раньше недельный/месячный рейтинг
-            # считался суммированием PlusPoint (таблица бота) за период -
-            # работало, пока всё было на одной базе. После перехода на
-            # локальный баланс с выводом по заявке PlusPoint обновляется
-            # только при одобрении заявки, а не в реальном времени - рейтинг
-            # почти не показывал бы недавнюю активность. Считаем по местным
-            # тапам (ClickerTap) за тот же период - показывает реальную
-            # активность игрока в кликере, а не когда админ успел одобрить
-            # его заявку на вывод.
             since={'week':datetime.utcnow()-timedelta(days=7),'month':datetime.utcnow()-timedelta(days=30)}[period]
-            q=db.query(ClickerTap.user_id,func.sum(ClickerTap.gain)).filter(ClickerTap.created_at>=since).group_by(ClickerTap.user_id).order_by(func.sum(ClickerTap.gain).desc()).limit(100).all()
+            q=db.query(ClickerTap.user_id,func.sum(ClickerTap.gain)).filter(ClickerTap.created_at>=since).group_by(ClickerTap.user_id).order_by(func.sum(ClickerTap.gain).desc()).limit(150).all()
+            ids=[int(u) for u,_ in q if int(u) not in excluded]
+            accounts={int(a.user_id):a for a in db.query(ClickerAccount).filter(ClickerAccount.user_id.in_(ids)).all()} if ids else {}
             for u,v in q:
-                if u in excluded_ids: continue
-                a=account(db,u);period_e=int(v or 0);vals.append((a,period_e,period_e))
+                u=int(u)
+                if u in excluded: continue
+                a=accounts.get(u)
+                if a and not a.banned:
+                    period_e=int(v or 0); vals.append((a,period_e,period_e))
         out=[]
         for i,(a,xp,e) in enumerate(vals[:100],1):
-            p=profile(db,a.user_id)
-            out.append({'position':i,'user_id':a.user_id,'name':a.display_name or (p.name if p else 'Игрок'),'username':a.username or (p.username if p else ''),'tag':a.game_tag,'level':a.level,'xp':xp,'e':e})
+            out.append({'position':i,'user_id':a.user_id,'name':a.display_name or 'Игрок','username':a.username or '',
+                        'tag':a.game_tag or '','level':int(a.level or 1),'xp':xp,'e':e})
         _LEADERBOARD_CACHE[period]={'ts':now,'rows':out}
-        me_row=None
-        for row in out:
-            if row['user_id']==uid:
-                me_row=dict(row);me_row['is_me']=True;break
-        if me_row is None and uid not in excluded_ids:
-            a=account(db,uid)
-            me_row={'position':0,'user_id':uid,'name':a.display_name or 'Игрок','username':a.username,'tag':a.game_tag,'level':a.level,'xp':0,'e':a.e_balance,'is_me':True}
+        me_row=next((dict(x) for x in out if x['user_id']==uid),None)
+        if me_row: me_row['is_me']=True
+        # Staff accounts intentionally have no public `me` row either.
         return j({'rows':out,'me':me_row,'cached_for_seconds':LEADERBOARD_CACHE_SECONDS})
-    finally:
-        db.close()
+    finally: db.close()
 
-async def events(req):
-    uid,_=auth(req);db=SessionLocal()
-    try:
-        out=[]
-        for x in db.query(ClickerEvent).filter_by(active=True).all():
-            joined=bool(db.query(ClickerEventParticipation).filter_by(event_id=x.id,user_id=uid).first());out.append({'id':x.id,'source':'clicker','title':x.title,'description':x.description,'button_text':'Участвуете' if joined else x.button_text,'button_url':x.button_url,'media_url':x.media_url,'has_form':bool(x.has_form),'joined':joined})
-        bot_session=_bot_db()
-        try:
-            for g in bot_session.query(Giveaway).filter_by(is_active=True).order_by(Giveaway.id.desc()).limit(50):
-                joined=bool(bot_session.query(GiveawayParticipant).filter_by(giveaway_id=g.id,user_id=uid).first());out.append({'id':g.id,'source':'giveaway','title':g.description or f'SCM Giveaway #{g.id}','description':f'{g.event_day:02d}.{g.event_month:02d}.{g.event_year} {g.event_time}','button_text':'Участвуете' if joined else 'Участвовать','button_url':'','joined':joined})
-        finally:
-            bot_session.close()
-        return j({'events':out})
-    finally:db.close()
-async def event_join(req):
-    uid,u=auth(req);d=await req.json();eid=int(d.get('event_id',0));source=d.get('source','clicker');db=SessionLocal()
-    try:
-        ban=banned_error(account(db,uid,u))
-        if ban:return ban
-        if source=='giveaway':
-            bot_session=_bot_db()
-            try:
-                g=bot_session.query(Giveaway).filter_by(id=eid,is_active=True).first()
-                if not g:return j({'error':'Розыгрыш не найден'},404)
-                if not bot_session.query(GiveawayParticipant).filter_by(giveaway_id=eid,user_id=uid).first():
-                    p=profile(db,uid);bot_session.add(GiveawayParticipant(giveaway_id=eid,user_id=uid,name=p.name if p else '',username=p.username if p else '',tickets=1,status='pending'))
-                bot_session.commit()
-            except Exception:
-                bot_session.rollback();raise
-            finally:
-                bot_session.close()
-        else:
-            e=db.query(ClickerEvent).filter_by(id=eid,active=True).first()
-            if not e:return j({'error':'Событие не найдено'},404)
-            if not db.query(ClickerEventParticipation).filter_by(event_id=eid,user_id=uid).first():db.add(ClickerEventParticipation(event_id=eid,user_id=uid))
-        db.commit();return j({'ok':True,'joined':True})
-    finally:db.close()
-async def event_register(req):
-    """Регистрация на событие с формой (имя/телефон/участие) - для событий с
-    has_form=True. Отдельно от простого event_join (кнопка без формы)."""
-    uid,u=auth(req);d=await req.json();eid=int(d.get('event_id',0));db=SessionLocal()
-    try:
-        ban=banned_error(account(db,uid,u))
-        if ban:return ban
-        e=db.query(ClickerEvent).filter_by(id=eid,active=True).first()
-        if not e:return j({'error':'Событие не найдено'},404)
-        name=str(d.get('name','')).strip()[:255];phone=str(d.get('phone','')).strip()[:50]
-        if not name or not phone:return j({'error':'Укажите имя и номер телефона'},400)
-        wants=bool(d.get('wants',True))
-        existing=db.query(ClickerEventRegistration).filter_by(event_id=eid,user_id=uid).first()
-        if existing:existing.name=name;existing.phone=phone;existing.wants=wants
-        else:db.add(ClickerEventRegistration(event_id=eid,user_id=uid,name=name,phone=phone,wants=wants))
-        if not db.query(ClickerEventParticipation).filter_by(event_id=eid,user_id=uid).first():db.add(ClickerEventParticipation(event_id=eid,user_id=uid))
-        db.commit();return j({'ok':True})
-    finally:db.close()
 async def daily_bonus(req):
     uid,u=auth(req);db=SessionLocal()
     try:
@@ -1652,9 +1574,7 @@ async def achievement_activate(req):
             # не дублировать проверку лимита мест в двух местах и не
             # разойтись с ней. Достижение сбрасывается заново при каждом
             # новом открытии сбора - см. mark_collection_opened в handlers.py.
-            db.add(ClickerNotification(recipient_id=uid,title='🎟 Гость без очереди',
-                text='Если сейчас идёт сбор и есть места гостям - откройте бота и нажмите «🎖 Гость без очереди (100+)» в главном меню, чтобы записаться.',
-                status='created'))
+            pass
         db.commit();return j({'ok':True,'state':payload(db,uid,u)})
     finally:db.close()
 async def activity_feed(req):
@@ -1663,35 +1583,10 @@ async def activity_feed(req):
         rows=db.query(ClickerActivityLog).filter_by(user_id=uid).order_by(ClickerActivityLog.id.desc()).limit(15).all()
         return j({'activity':[{'icon':x.icon,'text':x.text,'created_at':x.created_at.isoformat()} for x in rows]})
     finally:db.close()
-async def notifications(req):
-    uid,_=auth(req);db=SessionLocal()
-    try:
-        dismissed={d.notification_id for d in db.query(ClickerNotificationDismiss).filter_by(user_id=uid).all()}
-        rows=db.query(ClickerNotification).filter((ClickerNotification.recipient_id.is_(None))|(ClickerNotification.recipient_id==uid)).order_by(ClickerNotification.id.desc()).limit(50).all()
-        rows=[x for x in rows if x.id not in dismissed]
-        return j({'notifications':[{'id':x.id,'recipient_id':x.recipient_id,'title':x.title,'text':x.text,'tag':x.tag,'button_text':x.button_text,'button_url':x.button_url,'media_url':x.media_url,'status':x.status,'created_at':x.created_at.isoformat()} for x in rows]})
-    finally:db.close()
-async def notifications_clear(req):
-    """Игрок чистит СВОИ уведомления в профиле - не удаляет их из базы (они
-    могут быть общими для всех), просто больше не показывает у себя."""
-    uid,_=auth(req);db=SessionLocal()
-    try:
-        rows=db.query(ClickerNotification).filter((ClickerNotification.recipient_id.is_(None))|(ClickerNotification.recipient_id==uid)).all()
-        already={d.notification_id for d in db.query(ClickerNotificationDismiss).filter_by(user_id=uid).all()}
-        added=0
-        for x in rows:
-            if x.id not in already:
-                db.add(ClickerNotificationDismiss(user_id=uid,notification_id=x.id));added+=1
-        db.commit();return j({'ok':True,'cleared':added})
-    finally:db.close()
-
-
-
-
 async def tasks(req):
     uid,u=auth(req);db=SessionLocal()
     try:
-        a=account(db,uid,u);today=datetime.utcnow().strftime('%Y-%m-%d');taps=db.query(ClickerTap).filter_by(user_id=uid).filter(ClickerTap.created_at>=datetime.utcnow()-timedelta(days=1)).count();gifts=db.query(ClickerGiftPurchase).filter_by(user_id=uid).filter(ClickerGiftPurchase.created_at>=datetime.utcnow()-timedelta(days=1)).count();gain=db.query(func.coalesce(func.sum(ClickerTap.gain),0)).filter(ClickerTap.user_id==uid,ClickerTap.created_at>=datetime.utcnow()-timedelta(days=1)).scalar() or 0;out=[]
+        a=account(db,uid,u);today=datetime.utcnow().strftime('%Y-%m-%d');taps=int(db.query(func.coalesce(func.sum(ClickerTap.tap_count),0)).filter_by(user_id=uid).filter(ClickerTap.created_at>=datetime.utcnow()-timedelta(days=1)).scalar() or 0);gifts=db.query(ClickerGiftPurchase).filter_by(user_id=uid).filter(ClickerGiftPurchase.created_at>=datetime.utcnow()-timedelta(days=1)).count();gain=db.query(func.coalesce(func.sum(ClickerTap.gain),0)).filter(ClickerTap.user_id==uid,ClickerTap.created_at>=datetime.utcnow()-timedelta(days=1)).scalar() or 0;out=[]
         for t in db.query(ClickerTask).filter_by(active=True).all():
             val={'taps':taps,'tap_gain':int(gain),'gifts_sent':gifts}.get(t.kind,0);period=today if t.period=='daily' else 'once';claimed=bool(db.query(ClickerTaskClaim).filter_by(task_id=t.id,user_id=uid,period_key=period).first());out.append({'id':t.id,'title':t.title,'description':t.description,'progress':val,'target':t.target,'reward_e':t.reward_e,'reward_cash':t.reward_cash,'claimed':claimed})
         return j({'tasks':out})
@@ -1705,7 +1600,7 @@ async def task_claim(req):
         if ban:return ban
         period=datetime.utcnow().strftime('%Y-%m-%d') if t.period=='daily' else 'once'
         if db.query(ClickerTaskClaim).filter_by(task_id=t.id,user_id=uid,period_key=period).first():return j({'error':'Уже получено'},409)
-        if t.kind=='taps':val=db.query(ClickerTap).filter_by(user_id=uid).filter(ClickerTap.created_at>=datetime.utcnow()-timedelta(days=1)).count()
+        if t.kind=='taps':val=int(db.query(func.coalesce(func.sum(ClickerTap.tap_count),0)).filter_by(user_id=uid).filter(ClickerTap.created_at>=datetime.utcnow()-timedelta(days=1)).scalar() or 0)
         elif t.kind=='tap_gain':val=db.query(func.coalesce(func.sum(ClickerTap.gain),0)).filter(ClickerTap.user_id==uid,ClickerTap.created_at>=datetime.utcnow()-timedelta(days=1)).scalar() or 0
         else:val=db.query(ClickerGiftPurchase).filter_by(user_id=uid).count()
         if val<t.target:return j({'error':'Задание ещё не выполнено'},409)
@@ -1741,7 +1636,7 @@ def admin_guard(req):
 
 UPLOAD_DIR=os.path.join(os.path.dirname(__file__),'assets','uploads')
 ALLOWED_UPLOAD_EXT={'.jpg','.jpeg','.png','.gif','.webp','.mp4','.webm','.mov','.m4v'}
-ALLOWED_UPLOAD_FOLDERS={'events','gifts/E','gifts/E-Cash'}
+ALLOWED_UPLOAD_FOLDERS={'gifts/E','gifts/E-Cash'}
 
 # "Библиотека подарков" - постоянные папки ВНУТРИ самого бота (не runtime-
 # аплоады, которые многие хостинги стирают при перезапуске/обновлении).
@@ -1750,7 +1645,7 @@ ALLOWED_UPLOAD_FOLDERS={'events','gifts/E','gifts/E-Cash'}
 # такая, как просили: "обычные" (E-баллы) и "премиум" (E-Cash), в каждой
 # отдельно PNG (заставка ДО покупки) и медиа (GIF/WebM/MP4 - ПОСЛЕ покупки).
 GIFT_LIBRARY_ROOT=os.path.join(os.path.dirname(__file__),'gift_library')
-GIFT_LIBRARY_CATEGORIES={'ordinary','premium','events'}
+GIFT_LIBRARY_CATEGORIES={'ordinary','premium'}
 GIFT_LIBRARY_KINDS={'png':{'.png','.jpg','.jpeg','.webp'},'media':{'.gif','.webm','.mp4','.mov','.m4v'}}
 def _ensure_gift_library():
     for cat in GIFT_LIBRARY_CATEGORIES:
