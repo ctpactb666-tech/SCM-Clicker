@@ -754,7 +754,7 @@ function applyAdminPermGating(){
   const tourBtn=$('createTourBtn');
   if(tourBtn)tourBtn.style.display=perms.has('tours')?'':'none';
 }
-['pointerdown','touchstart','keydown'].forEach(ev=>document.addEventListener(ev,ensureAudio,{once:true,passive:true}));
+// Audio bootstrap removed: ensureAudio no longer exists and was aborting all startup JS.
 document.querySelectorAll('#adminMobileNav .admin-mobile-grid button').forEach(b=>b.addEventListener('click',()=>{openAdmin(b.dataset.view);$('adminMobileNav')?.classList.remove('open');$('adminFab')?.setAttribute('aria-expanded','false');$('adminInlineBurger')?.setAttribute('aria-expanded','false')}));
 function bindChatInput(inputId,fn){const input=$(inputId);if(!input)return;input.addEventListener('keydown',async e=>{if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();if(!input.value.trim())return;await fn()}});input.addEventListener('input',()=>{input.setCustomValidity('')})}
 // Голосовые сообщения (запись с микрофона) - для общего чата и личных
