@@ -295,8 +295,39 @@ function api(path,opt={}){opt.headers=Object.assign({'Content-Type':'application
 function toast(s){const t=$('toast');t.textContent=s;t.style.display='block';clearTimeout(window.__toast);window.__toast=setTimeout(()=>t.style.display='none',2800)}
 let tapEnergyLocked=false;
 function setTapEnergyLock(locked){tapEnergyLocked=!!locked;const el=$('coin');if(el){el.classList.toggle('energy-locked',tapEnergyLocked);el.setAttribute('aria-disabled',tapEnergyLocked?'true':'false')}}
-function apply(s){state=s;setTapEnergyLock(Number(s.energy||0)<=0);['topE','statE','profileE','sendBalance','upgradeBalance'].forEach(id=>$(id)&&($(id).textContent=fmt(s.e)+' E'));$('energy').textContent=fmt(s.energy);$('maxEnergy').textContent=fmt(s.max_energy);$('energyFill').style.width=Math.min(100,s.max_energy?s.energy/s.max_energy*100:0)+'%';energySecondsLeft=s.energy>=s.max_energy?0:(s.energy_seconds_to_next??s.energy_regen_seconds??0);renderEnergyTimer();$('tapPower').textContent=fmt(s.tap_reward??s.click_power??1);const tapCapped=s.tap_available===0&&(s.tap_reward>0||s.click_power>0)&&s.daily_tap_cap>0;const tapCapEl=$('tapCapNote');if(tapCapEl){tapCapEl.style.display=tapCapped?'block':'none';tapCapEl.textContent=s.is_admin?'Дневной лимит E тапами исчерпан (обычные игроки этого пояснения не видят) - настраивается в Settings, 0 = без лимита':'Загляните завтра 🙂'}$('auto')&&($('auto').textContent=fmt(s.auto_per_sec));$('autoStripIcon')&&($('autoStripIcon').title='+'+fmt(s.auto_per_sec)+' E в минуту');$('autoStatus').textContent=s.auto_per_sec>0?(s.auto_enabled?'РАБОТАЕТ':'ОТКЛЮЧЕНО'):'НЕ КУПЛЕНО';autoPulseActive=!!(s.auto_enabled&&s.auto_per_sec>0);autoHasRate=(s.auto_per_sec>0);if(autoPulseActive)syncAutoCycle(s.auto_cycle_progress??0);$('online').textContent=fmt(s.online);$('gameXP').textContent=fmt(s.xp);$('gameLevel').textContent=s.level;$('profileLevel')&&( $('profileLevel').textContent=s.level );const bp=s.bot_profile||{};$('profileBotStatus')&&($('profileBotStatus').textContent=bp.status||'⏳ Ожидает выбора роли');$('profileBotPoints')&&($('profileBotPoints').textContent=fmt(s.e)+' E');$('profileNickname')&&($('profileNickname').textContent=bp.nickname||'Не указан');$('profileSlot')&&($('profileSlot').textContent=bp.active_slot==='2'?'🟣 Второй профиль':'🔵 Основной профиль');$('uname').textContent=s.name||'Игрок';$('profileName').textContent=bp.name||s.name||'Игрок';$('utag')&&($('utag').textContent=bp.tag||s.tag||'SCM#0000');$('lvlBadge')&&($('lvlBadge').textContent='Lvl '+(s.level||1));$('profileTag').textContent=bp.tag||s.tag||'SCM#0000';$('profileUsername').textContent=(bp.username||s.username)?'@'+(bp.username||s.username):'@—';
-$('profileLvlChip')&&($('profileLvlChip').textContent='Lvl '+(s.level||1));
+function apply(s){
+  state=s;
+  setTapEnergyLock(Number(s.energy||0)<=0);
+  ['topE','statE','profileE','sendBalance','upgradeBalance'].forEach(id=>{const el=$(id);if(el)el.textContent=fmt(s.e)+' E'});
+  const energyEl=$('energy'),maxEnergyEl=$('maxEnergy'),energyFill=$('energyFill');
+  if(energyEl)energyEl.textContent=fmt(s.energy);
+  if(maxEnergyEl)maxEnergyEl.textContent=fmt(s.max_energy);
+  if(energyFill)energyFill.style.width=Math.min(100,s.max_energy?s.energy/s.max_energy*100:0)+'%';
+  energySecondsLeft=s.energy>=s.max_energy?0:(s.energy_seconds_to_next??s.energy_regen_seconds??0);
+  renderEnergyTimer();
+  if($('tapPower'))$('tapPower').textContent=fmt(s.tap_reward??s.click_power??1);
+  const tapCapped=s.tap_available===0&&(s.tap_reward>0||s.click_power>0)&&s.daily_tap_cap>0;
+  const tapCapEl=$('tapCapNote');
+  if(tapCapEl){tapCapEl.style.display=tapCapped?'block':'none';tapCapEl.textContent=s.is_admin?'Дневной лимит E тапами исчерпан (обычные игроки этого пояснения не видят) - настраивается в Settings, 0 = без лимита':'Загляните завтра 🙂'}
+  if($('auto'))$('auto').textContent=fmt(s.auto_per_sec);
+  if($('autoStripIcon'))$('autoStripIcon').title='+'+fmt(s.auto_per_sec)+' E в минуту';
+  if($('autoStatus'))$('autoStatus').textContent=s.auto_per_sec>0?(s.auto_enabled?'РАБОТАЕТ':'ОТКЛЮЧЕНО'):'НЕ КУПЛЕНО';
+  autoPulseActive=!!(s.auto_enabled&&s.auto_per_sec>0);autoHasRate=(s.auto_per_sec>0);if(autoPulseActive)syncAutoCycle(s.auto_cycle_progress??0);
+  if($('online'))$('online').textContent=fmt(s.online);
+  if($('gameXP'))$('gameXP').textContent=fmt(s.xp);
+  if($('gameLevel'))$('gameLevel').textContent=s.level;
+  if($('profileLevel'))$('profileLevel').textContent=s.level;
+  const bp=s.bot_profile||{};
+  if($('profileBotStatus'))$('profileBotStatus').textContent=bp.status||'⏳ Ожидает выбора роли';
+  if($('profileBotPoints'))$('profileBotPoints').textContent=fmt(s.e)+' E';
+  if($('profileNickname'))$('profileNickname').textContent=bp.nickname||'Не указан';
+  if($('profileSlot'))$('profileSlot').textContent=bp.active_slot==='2'?'🟣 Второй профиль':'🔵 Основной профиль';
+  if($('uname'))$('uname').textContent=s.name||'Игрок';
+  if($('profileName'))$('profileName').textContent=bp.name||s.name||'Игрок';
+  if($('utag'))$('utag').textContent=bp.tag||s.tag||'SCM#0000';
+  if($('lvlBadge'))$('lvlBadge').textContent='Lvl '+(s.level||1);
+  if($('profileTag'))$('profileTag').textContent=bp.tag||s.tag||'SCM#0000';
+  if($('profileUsername'))$('profileUsername').textContent=(bp.username||s.username)?'@'+(bp.username||s.username):'@—';
 $('profileHeroE')&&($('profileHeroE').textContent=fmt(s.e));
 $('profileTapPower')&&($('profileTapPower').textContent='+'+fmt(s.tap_reward??s.click_power??1)+' E');
 $('profileEnergyVal')&&($('profileEnergyVal').textContent=fmt(s.energy));
