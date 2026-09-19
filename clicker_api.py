@@ -1824,7 +1824,7 @@ async def avatar(req):
     except Exception as e:
         log.warning(f'avatar fetch failed for {target}: {e}')
         return web.Response(status=404)
-GIFT_FOLDER_TO_CATEGORY={'gifts/E':'ordinary','gifts/E-Cash':'premium','events':'events'}
+GIFT_FOLDER_TO_CATEGORY={'gifts/E':'ordinary','gifts/E-Cash':'premium'}
 async def admin_upload(req):
     """Загрузка файла с телефона - для событий и для подарков (превью PNG
     показывается ДО покупки, GIF/WebM/MP4 со звуком - ПОСЛЕ).
@@ -1832,7 +1832,7 @@ async def admin_upload(req):
     защита от произвольных путей).
 
     Файл (и для подарков, и для событий) автоматически уходит ПРЯМО в
-    постоянную библиотеку gift_library/<ordinary|premium|events>/<png|media>/
+    постоянную библиотеку gift_library/<ordinary|premium>/<png|media>/
     - не в assets/uploads (временную папку, которую некоторые хостинги
     стирают при перезапуске/обновлении бота) - по просьбе: "загружаю файлы,
     и они автоматом доставляются в те папки... и остаются там сохранно".
@@ -1840,9 +1840,9 @@ async def admin_upload(req):
     символов), а не случайным - чтобы библиотеку было видно и вручную
     (через файловый менеджер хостинга)."""
     uid,_=admin_guard(req);db=SessionLocal()
-    folder=req.query.get('folder','events')
-    if folder not in ALLOWED_UPLOAD_FOLDERS:folder='events'
-    perm='gifts' if folder.startswith('gifts/') else 'events'
+    folder=req.query.get('folder','gifts/E')
+    if folder not in ALLOWED_UPLOAD_FOLDERS:folder='gifts/E'
+    perm='gifts'
     try:
         if not has_perm(db,uid,perm):return j({'error':'Forbidden'},403)
     finally:db.close()
@@ -1886,32 +1886,88 @@ async def admin_dashboard(req):
     uid,_=admin_guard(req);db=SessionLocal()
     try:
         if not is_admin(db,uid):return j({'error':'Forbidden'},403)
-        total_e=sum(core_balance(db,a.user_id) for a in db.query(ClickerAccount).all());today=datetime.utcnow().replace(hour=0,minute=0,second=0,microsecond=0);days=[]
-        for i in range(6,-1,-1):
-            a=today-timedelta(days=i);b=a+timedelta(days=1);days.append(db.query(ClickerTap).filter(ClickerTap.created_at>=a,ClickerTap.created_at<b).count())
+        account_ids=[int(x[0]) for x in db.query(ClickerAccount.user_id).all()]
+        total_e=0
         bot_session=_bot_db()
         try:
-            payments=[{'type':'party_payment','user_id':p.user_id,'name':p.name,'username':p.username or '','amount':int(p.total_price or 0),'currency':'RUB','description':'SCM Party участие','created_at':(p.updated_at or p.registered_at or datetime.utcnow()).isoformat()} for p in bot_session.query(Participant).filter_by(paid=True).order_by(Participant.updated_at.desc()).limit(20)]
-        finally:
-            bot_session.close()
-        return j({'players':db.query(ClickerAccount).count(),'e_total':total_e,'cash_total':int(db.query(func.coalesce(func.sum(ClickerAccount.e_cash),0)).scalar() or 0),'clicks_today':db.query(ClickerTap).filter(ClickerTap.created_at>=today).count(),'events':db.query(ClickerEvent).filter_by(active=True).count(),'tours':db.query(ClickerTour).filter_by(active=True,status='open').count(),'gifts':db.query(ClickerGiftPurchase).count(),'transfers':db.query(ClickerTransfer).count(),'messages':0,'chart':days,'recent_payments':payments})
+            if account_ids:
+                cid=core_chat_id(bot_session)
+                bq=bot_session.query(func.coalesce(func.sum(PlusPoint.amount),0)).filter(PlusPoint.receiver_id.in_(account_ids))
+                if cid:bq=bq.filter(PlusPoint.chat_id==cid)
+                total_e=max(0,int(bq.scalar() or 0))
+            bot_ids={int(x[0]) for x in bot_session.query(Participant.user_id).all()} | {int(x[0]) for x in bot_session.query(ChatMember.user_id).distinct().all()}
+        finally: bot_session.close()
+        today=datetime.utcnow().replace(hour=0,minute=0,second=0,microsecond=0);days=[]
+        for i in range(6,-1,-1):
+            a=today-timedelta(days=i);b=a+timedelta(days=1);days.append(int(db.query(func.coalesce(func.sum(ClickerTap.tap_count),0)).filter(ClickerTap.created_at>=a,ClickerTap.created_at<b).scalar() or 0))
+        all_ids=bot_ids | set(_bot_admin_ids(db)) | set(account_ids)
+        clicks_today=int(db.query(func.coalesce(func.sum(ClickerTap.tap_count),0)).filter(ClickerTap.created_at>=today).scalar() or 0)
+        return j({'players':len(all_ids),'e_total':total_e,'cash_total':int(db.query(func.coalesce(func.sum(ClickerAccount.e_cash),0)).scalar() or 0),'clicks_today':clicks_today,'tours':db.query(ClickerTour).filter_by(active=True,status='open').count(),'gifts':db.query(ClickerGiftPurchase).count(),'transfers':db.query(ClickerTransfer).count(),'messages':0,'chart':days})
     finally:db.close()
 async def admin_users(req):
-    uid,_=admin_guard(req);db=SessionLocal()
+    """Server-side paginated/searchable user list for the admin panel.
+
+    Only one page is loaded at a time; balances and 30-day activity are
+    aggregated for that page instead of scanning every SCM Party user.
+    """
+    uid,_=admin_guard(req); db=SessionLocal()
     try:
-        if not has_perm(db,uid,'users'):return j({'error':'Forbidden'},403)
-        out=[]
+        if not has_perm(db,uid,'users'): return j({'error':'Forbidden'},403)
+        try: page=max(1,int(req.query.get('page','1')))
+        except Exception: page=1
+        try: limit=max(10,min(100,int(req.query.get('limit','25'))))
+        except Exception: limit=25
+        search=(req.query.get('q') or '').strip()[:100]
         bot_session=_bot_db()
         try:
-            bot_ids={p.user_id for p in bot_session.query(Participant).all()}
-        finally:
-            bot_session.close()
-        ids=sorted(bot_ids | {a.user_id for a in db.query(ClickerAccount).all()}, reverse=True)
-        for user_id in ids[:500]:
-            a=account(db,user_id);p=profile(db,user_id);role,perms=get_role_info(db,user_id)
-            out.append({'user_id':user_id,'name':a.display_name or (p.name if p else 'Игрок'),'username':a.username or (p.username if p else ''),'tag':a.game_tag or (p.game_tag if p else ''),'e':core_balance(db,user_id),'cash':a.e_cash,'level':a.level,'auto':a.auto_per_sec,'bot_role':p.role.value if p and getattr(p,'role',None) else 'pending','is_admin':is_admin(db,user_id),'is_moderator':role=='moderator','is_super_admin':is_super_admin(db,user_id),'admin_role':role,'admin_perms':sorted(perms) if role=='moderator' else [],'banned':bool(getattr(a,'banned',False))})
-        db.commit();return j({'rows':out})
-    finally:db.close()
+            q=bot_session.query(Participant)
+            if search:
+                like=f'%{search}%'
+                cond=[Participant.name.ilike(like),Participant.username.ilike(like),Participant.game_nickname.ilike(like),Participant.game_tag.ilike(like)]
+                if search.lstrip('-').isdigit(): cond.append(Participant.user_id==int(search))
+                q=q.filter(or_(*cond))
+            base_total=q.count()
+            participants=q.order_by(Participant.id.desc()).offset((page-1)*limit).limit(limit).all()
+            participant_ids={int(x.user_id) for x in participants}
+            admin_ids=set(_bot_admin_ids(db))
+            missing_admin_ids=[]
+            if page==1 and admin_ids:
+                existing_all={int(x[0]) for x in bot_session.query(Participant.user_id).filter(Participant.user_id.in_(admin_ids)).all()}
+                missing_admin_ids=sorted(admin_ids-existing_all)
+                if search:
+                    like=f'%{search}%'
+                    mq=bot_session.query(ChatMember).filter(ChatMember.user_id.in_(missing_admin_ids))
+                    cond=[ChatMember.full_name.ilike(like),ChatMember.username.ilike(like)]
+                    if search.lstrip('-').isdigit():cond.append(ChatMember.user_id==int(search))
+                    matched={int(x.user_id) for x in mq.filter(or_(*cond)).all()}
+                    missing_admin_ids=[x for x in missing_admin_ids if x in matched or str(x)==search]
+                missing_admin_ids=missing_admin_ids[:max(0,limit-len(participants))]
+            ids=[int(x.user_id) for x in participants]+missing_admin_ids
+            total=base_total + (len(missing_admin_ids) if page==1 else 0)
+            members={}
+            if ids:
+                for m in bot_session.query(ChatMember).filter(ChatMember.user_id.in_(ids)).order_by(ChatMember.last_seen.desc()).all():
+                    members.setdefault(int(m.user_id),m)
+            cutoff=(datetime.utcnow()-timedelta(days=30)).strftime('%Y-%m-%d')
+            activity=dict(bot_session.query(ChatActivityDaily.user_id,func.coalesce(func.sum(ChatActivityDaily.message_count),0)).filter(ChatActivityDaily.user_id.in_(ids),ChatActivityDaily.date>=cutoff).group_by(ChatActivityDaily.user_id).all()) if ids else {}
+            cid=core_chat_id(bot_session)
+            bq=bot_session.query(PlusPoint.receiver_id,func.coalesce(func.sum(PlusPoint.amount),0)).filter(PlusPoint.receiver_id.in_(ids)) if ids else None
+            if bq is not None and cid: bq=bq.filter(PlusPoint.chat_id==cid)
+            balances=dict(bq.group_by(PlusPoint.receiver_id).all()) if bq is not None else {}
+            out=[]
+            participant_map={int(p.user_id):p for p in participants}
+            clicker_accounts={int(a.user_id):a for a in db.query(ClickerAccount).filter(ClickerAccount.user_id.in_(ids)).all()} if ids else {}
+            for user_id in ids:
+                p=participant_map.get(user_id); m=members.get(user_id); a=clicker_accounts.get(user_id)
+                role,perms=get_role_info(db,user_id)
+                out.append({'user_id':user_id,'name':(p.name if p else '') or (m.full_name if m else '') or 'Администратор','username':(p.username if p else '') or (m.username if m else '') or '',
+                    'tag':(p.game_tag if p else '') or '','e':max(0,int(balances.get(user_id,0) or 0)),'cash':int(a.e_cash or 0) if a else 0,'level':int(a.level or 1) if a else 1,
+                    'auto':int(a.auto_per_sec or 0) if a else 0,'bot_role':(p.role.value if p is not None and getattr(p,'role',None) else 'user'),'is_admin':is_admin(db,user_id),
+                    'is_moderator':role=='moderator','is_super_admin':is_super_admin(db,user_id),'admin_role':role,'admin_perms':sorted(perms) if role=='moderator' else [],
+                    'banned':bool(getattr(a,'banned',False)) if a else False,'last_seen':m.last_seen.isoformat() if m and m.last_seen else None,'messages_30d':int(activity.get(user_id,0) or 0)})
+            return j({'rows':out,'page':page,'limit':limit,'total':total,'pages':max(1,(total+limit-1)//limit)})
+        finally: bot_session.close()
+    finally: db.close()
 async def admin_user_adjust(req):
     uid,_=admin_guard(req);d=await req.json();db=SessionLocal()
     try:
@@ -2079,12 +2135,15 @@ async def admin_settings(req):
     uid,_=admin_guard(req);db=SessionLocal()
     try:
         if not has_perm(db,uid,'settings'): return j({'error':'Forbidden'},403)
-        return j({'settings':{x.key:x.value for x in db.query(ClickerSetting).all()}})
+        return j({'settings':{x.key:x.value for x in db.query(ClickerSetting).all() if x.key not in {'github_repo','github_token'}}})
     finally:db.close()
 async def admin_settings_save(req):
     uid,_=admin_guard(req);d=await req.json();db=SessionLocal()
     try:
-        keys=set(d.get('settings',{}).keys())
+        forbidden_keys={'github_repo','github_token'}
+        incoming=d.get('settings',{}) or {}
+        if any(str(k) in forbidden_keys for k in incoming): return j({'error':'Эти настройки недоступны через панель'},400)
+        keys=set(incoming.keys())
         payment_keys={'ecash_pay_link','ecash_pay_link_comment','ecash_pay_phone','ecash_pay_bank','ecash_pay_phone_comment','ecash_price_per_unit','ecash_min_amount','ecash_manual_presets','ecash_payment_details'}
         # Экран "Прописка оплаты" тоже сохраняет через этот же эндпоинт - модератору
         # достаточно прав 'payments' для ЭТИХ ключей, полный 'settings' не нужен.
@@ -2105,72 +2164,6 @@ async def admin_settings_save(req):
         return j({'ok':True})
     finally:db.close()
 
-async def admin_events(req):
-    uid,_=admin_guard(req);db=SessionLocal()
-    try:
-        if not has_perm(db,uid,'events'): return j({'error':'Forbidden'},403)
-        return j({'events':[{'id':x.id,'title':x.title,'description':x.description,'button_text':x.button_text,'button_url':x.button_url,'active':x.active,'participants':db.query(ClickerEventParticipation).filter_by(event_id=x.id).count()} for x in db.query(ClickerEvent).order_by(ClickerEvent.id.desc())]})
-    finally:db.close()
-async def admin_event_save(req):
-    uid,_=admin_guard(req);d=await req.json();db=SessionLocal()
-    try:
-        if not has_perm(db,uid,'events'):return j({'error':'Forbidden'},403)
-        x=db.query(ClickerEvent).filter_by(id=int(d.get('id') or 0)).first();
-        if not x:x=ClickerEvent(title=str(d.get('title')),description=str(d.get('description','')),button_text=str(d.get('button_text','Участвовать')),button_url=str(d.get('button_url','')),media_url=str(d.get('media_url','')),has_form=bool(d.get('has_form',False)));db.add(x)
-        else:x.title=str(d.get('title'));x.description=str(d.get('description',''));x.button_text=str(d.get('button_text','Участвовать'));x.button_url=str(d.get('button_url',''));x.media_url=str(d.get('media_url',''));x.has_form=bool(d.get('has_form',False))
-        db.commit();return j({'ok':True})
-    finally:db.close()
-async def admin_event_toggle(req):
-    uid,_=admin_guard(req);d=await req.json();db=SessionLocal()
-    try:
-        if not has_perm(db,uid,'events'): return j({'error':'Forbidden'},403)
-        x=db.query(ClickerEvent).filter_by(id=int(d.get('id'))).first();x.active=not x.active;db.commit();return j({'ok':True,'active':x.active})
-    finally:db.close()
-async def admin_event_delete(req):
-    """Полное удаление события (не просто выключение) - вместе с заявками
-    на регистрацию и отметками участия по этому событию, чтобы не копился
-    мусор в базе."""
-    uid,_=admin_guard(req);d=await req.json();db=SessionLocal()
-    try:
-        if not has_perm(db,uid,'events'): return j({'error':'Forbidden'},403)
-        eid=int(d.get('id'))
-        x=db.query(ClickerEvent).filter_by(id=eid).first()
-        if not x:return j({'error':'Событие не найдено'},404)
-        db.query(ClickerEventRegistration).filter_by(event_id=eid).delete(synchronize_session=False)
-        db.query(ClickerEventParticipation).filter_by(event_id=eid).delete(synchronize_session=False)
-        db.delete(x);db.commit()
-        return j({'ok':True})
-    finally:db.close()
-async def admin_event_participants(req):
-    """Список участников конкретного события - и просто нажавших
-    "Участвовать" (ClickerEventParticipation), и заполнивших форму
-    регистрации (ClickerEventRegistration, если у события есть форма) -
-    с ID пользователя, именем и (если есть) телефоном."""
-    uid,_=admin_guard(req);eid=int(req.query.get('event_id') or 0);db=SessionLocal()
-    try:
-        if not has_perm(db,uid,'events'): return j({'error':'Forbidden'},403)
-        out=[]
-        reg_ids=set()
-        for r in db.query(ClickerEventRegistration).filter_by(event_id=eid).order_by(ClickerEventRegistration.id.desc()).all():
-            reg_ids.add(r.user_id)
-            out.append({'user_id':r.user_id,'name':r.name,'phone':r.phone,'wants':r.wants,'created_at':r.created_at.isoformat(),'via_form':True})
-        for p in db.query(ClickerEventParticipation).filter_by(event_id=eid).order_by(ClickerEventParticipation.id.desc()).all():
-            if p.user_id in reg_ids:continue
-            a=db.query(ClickerAccount).filter_by(user_id=p.user_id).first()
-            out.append({'user_id':p.user_id,'name':(a.display_name if a else '') or f'User {p.user_id}','phone':'','wants':True,'created_at':p.created_at.isoformat(),'via_form':False})
-        return j({'participants':out,'total':len(out)})
-    finally:db.close()
-async def admin_event_registrations(req):
-    """Список заявок (имя/телефон/хочет участвовать) по всем событиям с
-    формой - раздел 'Участие в событиях' в админке."""
-    uid,_=admin_guard(req);db=SessionLocal()
-    try:
-        if not has_perm(db,uid,'events'):return j({'error':'Forbidden'},403)
-        events={e.id:e.title for e in db.query(ClickerEvent).all()}
-        rows=db.query(ClickerEventRegistration).order_by(ClickerEventRegistration.id.desc()).limit(300).all()
-        out=[{'id':r.id,'event_title':events.get(r.event_id,f'Событие #{r.event_id}'),'user_id':r.user_id,'name':r.name,'phone':r.phone,'wants':r.wants,'created_at':r.created_at.isoformat()} for r in rows]
-        return j({'registrations':out})
-    finally:db.close()
 async def admin_tours(req):
     uid,_=admin_guard(req);db=SessionLocal()
     try:
@@ -2215,98 +2208,12 @@ async def admin_task_toggle(req):
         if not has_perm(db,uid,'achievements'): return j({'error':'Forbidden'},403)
         x=db.query(ClickerTask).filter_by(id=int(d.get('id'))).first();x.active=not x.active;db.commit();return j({'ok':True,'active':x.active})
     finally:db.close()
-async def admin_payments(req):
-    uid,_=admin_guard(req);db=SessionLocal()
-    try:
-        if not has_perm(db,uid,'payments'): return j({'error':'Forbidden'},403)
-        bot_session=_bot_db()
-        try:
-            rows=[]
-            for p in bot_session.query(Participant).order_by(Participant.updated_at.desc()).limit(300):
-                rows.append({'user_id':p.user_id,'name':p.name,'username':p.username or '','status':'paid' if p.paid else ('pending' if p.receipt_status=='pending' else 'unpaid'),'amount':int(p.total_price or 0),'tickets':int(p.tickets or 0),'receipt_status':p.receipt_status or 'none','updated_at':(p.updated_at or p.registered_at or datetime.utcnow()).isoformat()})
-        finally:
-            bot_session.close()
-        return j({'payments':rows})
-    finally: db.close()
-
-async def admin_finance(req):
-    uid,_=admin_guard(req);db=SessionLocal()
-    try:
-        if not has_perm(db,uid,'finance'):return j({'error':'Forbidden'},403)
-        ops=[]
-        bot_session=_bot_db()
-        try:
-            for p in bot_session.query(Participant).filter_by(paid=True).order_by(Participant.updated_at.desc()).limit(100):ops.append({'type':'party_payment','user_id':p.user_id,'name':p.name,'username':p.username or '','amount':int(p.total_price or 0),'currency':'RUB','description':'SCM Party участие','created_at':(p.updated_at or p.registered_at or datetime.utcnow()).isoformat()})
-        finally:
-            bot_session.close()
-        for x in db.query(ClickerTransfer).order_by(ClickerTransfer.id.desc()).limit(100):ops.append({'type':'transfer','user_id':x.sender_id,'name':str(x.sender_id),'username':'','amount':x.amount,'currency':'E','description':f'Перевод → {x.receiver_id}','created_at':x.created_at.isoformat()})
-        for x in db.query(ClickerGiftPurchase).order_by(ClickerGiftPurchase.id.desc()).limit(100):
-            g=db.query(ClickerGiftCatalog).filter_by(key=x.gift_key).first(); currency=getattr(x,'currency',None) or (g.currency if g else 'E-Cash')
-            ops.append({'type':'gift','user_id':x.user_id,'name':str(x.user_id),'username':'','amount':x.price,'currency':currency,'description':f'{x.gift_key} → {x.recipient_id}','created_at':x.created_at.isoformat()})
-        ops.sort(key=lambda x:x['created_at'],reverse=True);return j({'operations':ops[:200],'payments':[x for x in ops if x['type']=='party_payment'],'party_revenue':sum(x['amount'] for x in ops if x['type']=='party_payment'),'e_transfers':sum(x['amount'] for x in ops if x['type']=='transfer'),'gift_sales':sum(x['amount'] for x in ops if x['type']=='gift')})
-    finally:db.close()
 async def admin_security(req):
     uid,_=admin_guard(req);db=SessionLocal()
     try:
         if not has_perm(db,uid,'security'): return j({'error':'Forbidden'},403)
         logs=db.query(ClickerSecurityLog).order_by(ClickerSecurityLog.id.desc()).limit(200).all();return j({'auth':'ON' if BOT_TOKEN else 'NOT_CONFIGURED','operations':db.query(ClickerSecurityLog).count(),'rejected':db.query(ClickerSecurityLog).filter_by(status='rejected').count(),'logs':[{'id':x.id,'user_id':x.user_id,'action':x.action,'status':x.status,'detail':x.detail,'created_at':x.created_at.isoformat()} for x in logs]})
     finally:db.close()
-async def admin_notifications(req):
-    uid,_=admin_guard(req);db=SessionLocal()
-    try:
-        if not has_perm(db,uid,'notify'): return j({'error':'Forbidden'},403)
-        # БАГ, который это чинит: раньше отдавались АБСОЛЮТНО ВСЕ строки
-        # ClickerNotification - включая личные (кому-то поставили лайк,
-        # пришло сообщение, начислен E-Cash по заявке и т.п., у них
-        # recipient_id заполнен конкретным пользователем). Админы видели
-        # чужую личную переписку/уведомления о деньгах, хотя этот экран
-        # предназначен только для управления СОБСТВЕННЫМИ рассылками
-        # (recipient_id у них пустой - см. admin_notification_send ниже).
-        rows=db.query(ClickerNotification).filter(ClickerNotification.recipient_id.is_(None)).order_by(ClickerNotification.id.desc()).limit(100).all();return j({'notifications':[{'id':x.id,'recipient_id':x.recipient_id,'title':x.title,'text':x.text,'status':x.status,'delivered':x.delivered,'created_at':x.created_at.isoformat()} for x in rows]})
-    finally:db.close()
-async def admin_notification_delete(req):
-    uid,_=admin_guard(req);d=await req.json();db=SessionLocal()
-    try:
-        if not has_perm(db,uid,'notify'):return j({'error':'Forbidden'},403)
-        # Та же граница, что и в admin_notifications() выше - удалять отсюда
-        # можно только свои рассылки, не чужие личные уведомления по ID.
-        x=db.query(ClickerNotification).filter_by(id=int(d.get('id')),recipient_id=None).first()
-        if x:db.delete(x);db.commit()
-        return j({'ok':True})
-    finally:db.close()
-async def admin_notification_clear_old(req):
-    """Массовая очистка старых уведомлений (по просьбе - "уведомления
-    старые как-то можно чистить"). days задаётся из формы, по умолчанию 7."""
-    uid,_=admin_guard(req);d=await req.json();db=SessionLocal()
-    try:
-        if not has_perm(db,uid,'notify'):return j({'error':'Forbidden'},403)
-        days=max(1,int(d.get('days',7)))
-        cutoff=datetime.utcnow()-timedelta(days=days)
-        deleted=db.query(ClickerNotification).filter(ClickerNotification.created_at<cutoff).delete(synchronize_session=False)
-        db.commit();return j({'ok':True,'deleted':deleted})
-    finally:db.close()
-async def admin_create_notification(req):
-    uid,_=admin_guard(req);d=await req.json();db=SessionLocal()
-    try:
-        if not has_perm(db,uid,'notify'):return j({'error':'Forbidden'},403)
-        title=str(d.get('title','')).strip();textv=str(d.get('text','')).strip();n=ClickerNotification(title=title,text=textv,status='sending');db.add(n);db.commit();db.refresh(n);delivered=0
-        if BOT_TOKEN:
-            import aiohttp
-            bot_session=_bot_db()
-            try:
-                bot_ids={p.user_id for p in bot_session.query(Participant).all()}
-            finally:
-                bot_session.close()
-            targets=sorted(bot_ids | {a.user_id for a in db.query(ClickerAccount).all()});url=f'https://api.telegram.org/bot{BOT_TOKEN}/sendMessage'
-            async with aiohttp.ClientSession() as s:
-                for target in targets:
-                    try:
-                        async with s.post(url,json={'chat_id':target,'text':f'{title}\n\n{textv}'},timeout=8) as r:
-                            if r.status==200:delivered+=1
-                    except:pass
-        n.delivered=delivered;n.status='sent' if BOT_TOKEN else 'queued_no_token';db.commit();return j({'ok':True,'delivered':delivered})
-    finally:db.close()
-
 @web.middleware
 async def cors_middleware(request, handler):
     # Mini App часто находится на GitHub Pages, поэтому API может быть
