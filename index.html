@@ -339,7 +339,15 @@ $('statEarned')&&($('statEarned').textContent=fmt(s.earned_total||0)+' E');
 $('statFriends')&&($('statFriends').textContent=fmt(s.friends_count||0));
 $('statRank')&&($('statRank').textContent=s.rank?'#'+fmt(s.rank):'#—');
 $('achHeaderCount')&&($('achHeaderCount').textContent=fmt(s.achievements_unlocked||0)+'/'+fmt(s.achievements_total||0));
-const initial=(bp.name||s.name||'И').slice(0,1).toUpperCase();setAvatarPhoto($('pava'),initial);setAvatarPhoto($('bigava'),initial);$('sendBalance').textContent=fmt(s.e)+' E';$('sendCommissionPercent')&&updateSend();const roleLabel=s.admin_role==='moderator'?'🧰 Модератор':'⚙ Admin';$('modeBtn').textContent=s.is_admin?(mode==='admin'?roleLabel:'🎮 User'):'🎮 User';if(s.is_admin)document.querySelector('[data-admin="admin-dashboard"]')?.classList.toggle('active',mode==='admin');}
+  const initial=(bp.name||s.name||'И').slice(0,1).toUpperCase();
+  setAvatarPhoto($('pava'),initial);
+  setAvatarPhoto($('bigava'),initial);
+  if($('sendBalance'))$('sendBalance').textContent=fmt(s.e)+' E';
+  if($('sendCommissionPercent'))updateSend();
+  const roleLabel=s.admin_role==='moderator'?'🧰 Модератор':'⚙ Admin';
+  if($('modeBtn'))$('modeBtn').textContent=s.is_admin?(mode==='admin'?roleLabel:'🎮 User'):'🎮 User';
+  if(s.is_admin)document.querySelector('[data-admin="admin-dashboard"]')?.classList.toggle('active',mode==='admin');
+}
 function setAvatarPhoto(el,initial){
   if(!el)return;
   const url=tg&&tg.initDataUnsafe&&tg.initDataUnsafe.user&&tg.initDataUnsafe.user.photo_url;
