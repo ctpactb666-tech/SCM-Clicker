@@ -525,135 +525,20 @@ async function loadRating(period,btn){
     $('ratingList').innerHTML=listHtml;
   }catch(e){toast(e.message)}
 }
-async function loadEvents(){try{const d=await api('/api/events');const ev=d.events||[];if(ev.length){const maxId=Math.max(...ev.map(x=>Number(x.id)||0));notificationState.lastEventId=maxId;notificationState.eventReady=true;localStorage.setItem('scm_event_seen_id',String(maxId));const badge=$('eventsBadge');if(badge)badge.hidden=true}$('eventGrid').innerHTML=ev.map(x=>{const media=x.media_url?renderEventMedia(x.media_url):'';const action=x.joined?'<span class="ok">Участвуете</span>':(x.has_form&&x.source==='clicker'?`<button class="btn primary" onclick="openEventRegisterForm(${x.id},'${esc(x.title).replace(/'/g,"\\'")}')">${esc(x.button_text||'Участвовать')}</button>`:`<button class="btn primary" onclick="joinEvent(${x.id},'${esc(x.source)}')">${esc(x.button_text||'Участвовать')}</button>`);return `<div class="card">${media}<h2>${x.source==='giveaway'?'🎁':'🎉'} ${esc(x.title)}</h2><p class="muted">${esc(x.description)}</p><div class="row"><span class="grow"></span>${action}</div></div>`}).join('')||'<div class="empty">Активных событий нет.</div>'}catch(e){toast(e.message)}}
-function openEventRegisterForm(eventId,title){
-  openModal(title,`
-    <div class="field"><label>Ваше имя</label><input id="evRegName"></div>
-    <div class="field"><label>Номер телефона</label><input id="evRegPhone" type="tel" placeholder="+7..."></div>
-    <div class="field"><label style="display:flex;align-items:center;gap:8px"><input type="checkbox" id="evRegWants" style="width:auto" checked> Хочу участвовать</label></div>
-    <button class="btn primary" style="width:100%" onclick="submitEventRegister(${eventId})">Отправить заявку</button>
-  `);
-}
-async function submitEventRegister(eventId){
-  try{
-    const name=$('evRegName').value.trim(),phone=$('evRegPhone').value.trim();
-    if(!name||!phone){toast('Укажите имя и телефон');return}
-    await api('/api/events/register',{method:'POST',body:JSON.stringify({event_id:eventId,name,phone,wants:$('evRegWants').checked})});
-    closeModal();loadEvents();toast('Заявка отправлена');
-  }catch(e){toast(e.message)}
-}
-function renderEventMedia(url){const full=url.startsWith('/')?API_BASE+url:url;const clean=esc(full);const isVideo=/\.(mp4|webm|mov|m4v)(\?|$)/i.test(url);const style='width:100%;max-height:220px;object-fit:cover;border-radius:10px;margin-bottom:10px;display:block';return isVideo?`<video src="${clean}" style="${style}" controls playsinline onerror="this.remove()"></video>`:`<img src="${clean}" style="${style}" alt="" loading="lazy" onerror="this.remove()">`}
-async function joinEvent(id,source){try{await api('/api/events/join',{method:'POST',body:JSON.stringify({event_id:id,source})});loadEvents();toast('Участие подтверждено')}catch(e){toast(e.message)}}
 async function loadTasks(){try{const d=await api('/api/tasks');$('taskGrid').innerHTML=d.tasks.map(t=>`<div class="card"><h3>${esc(t.title)}</h3><p class="muted">${esc(t.description)}</p><div class="row"><span>Прогресс</span><span class="grow"></span><b>${fmt(t.progress)} / ${fmt(t.target)}</b></div><div class="progress"><i style="width:${Math.min(100,t.target?t.progress/t.target*100:0)}%"></i></div><div class="row"><span class="muted">Награда</span><span class="grow"></span><b>+${fmt(t.reward_e)} E ${t.reward_cash?'· +'+fmt(t.reward_cash)+' E-Cash':''}</b></div><button class="btn gold" ${t.claimed||t.progress<t.target?'disabled':''} onclick="claimTask(${t.id})">${t.claimed?'Получено':'Забрать'}</button></div>`).join('')||'<div class="empty">Заданий нет.</div>'}catch(e){toast(e.message)}}
 async function loadTasksQuick(){try{const d=await api('/api/tasks');$('quickTasks').innerHTML=d.tasks.slice(0,3).map(t=>`<div class="row"><div class="grow"><b>${esc(t.title)}</b><div class="muted small">${fmt(t.progress)} / ${fmt(t.target)}</div></div><span class="${t.claimed?'ok':'tag'}">${t.claimed?'Получено':'Задание'}</span></div>`).join('')||'<div class="empty">Активных заданий нет.</div>'}catch(e){}}
 async function claimTask(id){try{const d=await api('/api/tasks/claim',{method:'POST',body:JSON.stringify({task_id:id})});apply(d.state);loadTasks();loadTasksQuick();toast('Награда получена')}catch(e){toast(e.message)}}
-let notificationState={notifyReady:false,lastNotifyId:Number(localStorage.getItem('scm_notify_seen_id')||0),lastEventId:Number(localStorage.getItem('scm_event_seen_id')||0),eventReady:false,notifyUnread:0};
-let audioCtx=null;
-function ensureAudio(){try{audioCtx=audioCtx||new (window.AudioContext||window.webkitAudioContext)();if(audioCtx.state==='suspended')audioCtx.resume();return true}catch(e){return false}}
-function ding(count=1){if(!ensureAudio())return;let t=audioCtx.currentTime;for(let i=0;i<count;i++){const o=audioCtx.createOscillator(),g=audioCtx.createGain();o.type='sine';o.frequency.setValueAtTime(i?1046:880,t+i*.16);o.frequency.exponentialRampToValueAtTime((i?740:620),t+i*.16+.16);g.gain.setValueAtTime(.0001,t+i*.16);g.gain.exponentialRampToValueAtTime(.12,t+i*.16+.02);g.gain.exponentialRampToValueAtTime(.0001,t+i*.16+.18);o.connect(g);g.connect(audioCtx.destination);o.start(t+i*.16);o.stop(t+i*.16+.2)}}
-function setUnread(type,count){count=Math.max(0,Number(count)||0);notificationState.notifyUnread=count;const b=$('bellBadge');if(b){b.textContent=count>99?'99+':count;b.hidden=count===0;$('bell').textContent=count}}
-
-let playersCache=[];
-async function addFriendByUsername(username){try{await api('/api/friends/add',{method:'POST',body:JSON.stringify({username})});toast('Заявка отправлена');if(lastOpenedProfileId)openPlayerProfile(lastOpenedProfileId)}catch(e){toast(e.message)}}
-async function respondFriendRequest(otherId,accept){try{await api('/api/friends/respond',{method:'POST',body:JSON.stringify({user_id:otherId,accept})});toast(accept?'Заявка принята':'Заявка отклонена');loadFriendPending();loadFriendsList();if(lastOpenedProfileId)openPlayerProfile(lastOpenedProfileId)}catch(e){toast(e.message)}}
-async function removeFriend(otherId){if(!confirm('Удалить из друзей?'))return;try{await api('/api/friends/remove',{method:'POST',body:JSON.stringify({user_id:otherId})});toast('Удалено из друзей');loadFriendsList();if(lastOpenedProfileId)openPlayerProfile(lastOpenedProfileId)}catch(e){toast(e.message)}}
-async function ratePlayer(otherId,value){try{const d=await api('/api/rate',{method:'POST',body:JSON.stringify({user_id:otherId,value})});if(lastOpenedProfileId)openPlayerProfile(lastOpenedProfileId)}catch(e){toast(e.message)}}
-async function toggleSubscribe(otherId,sub){try{await api('/api/subscribe',{method:'POST',body:JSON.stringify({user_id:otherId,subscribe:sub})});if(lastOpenedProfileId)openPlayerProfile(lastOpenedProfileId)}catch(e){toast(e.message)}}
-async function loadFriendPending(){try{const d=await api('/api/friends/pending');const el=$('friendPending');if(!el)return;const list=d.pending||[];el.innerHTML=list.length?list.map(f=>`<div class="row"><div class="miniava" style="width:36px;height:36px;font-size:15px">${avaHtml(f.user_id,(f.name||'?').slice(0,1).toUpperCase())}</div><div class="grow"><b>${esc(f.name)}</b><div class="muted small">${f.username?'@'+esc(f.username):''} хочет добавить вас в друзья</div></div><button class="btn primary" onclick="respondFriendRequest(${f.user_id},true)">✅</button><button class="btn" onclick="respondFriendRequest(${f.user_id},false)">✖️</button></div>`).join(''):'';const card=$('friendPendingCard');if(card)card.hidden=list.length===0}catch(e){}}
-async function loadPlayers(){
-  try{
-    const d=await api('/api/players');
-    playersCache=d.users||[];
-    renderPlayersList(playersCache);
-  }catch(e){toast(e.message)}
-}
-function renderPlayersList(list){
-  $('playersList').innerHTML=(list||[]).map(u=>`<div class="row"><div class="miniava" style="width:42px;height:42px;font-size:17px">${avaHtml(u.user_id,(u.name||'?').slice(0,1).toUpperCase())}</div><div class="grow"><b>${esc(u.name||'Игрок')}</b><div class="muted small">${u.username?'@'+esc(u.username):''} ${u.tag?'· 🏷 '+esc(u.tag):''} · ID ${u.user_id}</div></div><button class="btn" onclick="openPlayerProfile(${u.user_id})">Профиль</button></div>`).join('')||'<div class="empty">Ничего не найдено.</div>';
-}
-function filterPlayers(){
-  const q=($('playersSearch').value||'').trim().toLowerCase();
-  if(!q){renderPlayersList(playersCache);return}
-  const filtered=playersCache.filter(u=>String(u.user_id).includes(q)||(u.name||'').toLowerCase().includes(q)||(u.username||'').toLowerCase().includes(q)||(u.tag||'').toLowerCase().includes(q));
-  renderPlayersList(filtered);
-}
-let playerProfileReturnTo='players';let lastOpenedProfileId=null;
-async function openPlayerProfile(id,returnTo){
-  lastOpenedProfileId=id;
-  if(returnTo)playerProfileReturnTo=returnTo;
-  else if(mode==='user'&&currentUserView&&currentUserView!=='player-profile')playerProfileReturnTo=currentUserView;
-  try{
-    const p=await api('/api/players/profile?user_id='+encodeURIComponent(id));
-    const bits=[];if(p.username)bits.push('@'+esc(p.username));if(p.tag)bits.push('🏷 '+esc(p.tag));
-    const ach=(p.achievements||[]).length?`<div class="ach-grid">${p.achievements.map(a=>`<div class="ach-tile unlocked"><div class="ach-tile-icon">${esc(a.icon)}</div><b class="ach-tile-title">${esc(a.title)}</b></div>`).join('')}</div>`:'<p class="muted small">Пока нет полученных достижений.</p>';
-    const gifts=(p.gifts||[]).length?`<div style="display:flex;flex-wrap:wrap;gap:10px">${p.gifts.map(g=>{const preview=g.preview_url?`${esc(g.preview_url.startsWith('/')?API_BASE+g.preview_url:g.preview_url)}`:'';const media=g.media_url?`${esc(g.media_url.startsWith('/')?API_BASE+g.media_url:g.media_url)}`:'';const fallback=esc(g.icon||'🎁').replace(/'/g,"\'");return `<button class="profile-gift" title="${esc(g.name)}" onclick="openGiftMedia('${media}','${preview}','${fallback}','${esc(g.name).replace(/'/g, "\\'")}')"><div class="profile-gift-art">${preview?`<img src="${preview}" alt="" onerror="this.outerHTML='${fallback}'">`:fallback}</div><div class="profile-gift-name">${esc(g.name)}</div></button>`}).join('')}</div>`:'<p class="muted small">Подарков пока нет.</p>';
-    // Кнопка дружбы зависит от текущего статуса: none - предложить добавить,
-    // pending_out - заявка уже отправлена (ждём), pending_in - нужно
-    // ответить прямо тут, friends - можно удалить из друзей.
-    let friendBtn='';
-    if(p.friend_status==='friends'){friendBtn=`<button class="btn" style="flex:1" onclick="removeFriend(${p.user_id})">✖️ Удалить из друзей</button>`}
-    else if(p.friend_status==='pending_out'){friendBtn=`<button class="btn" style="flex:1" disabled>⏳ Заявка отправлена</button>`}
-    else if(p.friend_status==='pending_in'){friendBtn=`<button class="btn primary" style="flex:1" onclick="respondFriendRequest(${p.user_id},true)">✅ Принять заявку</button>`}
-    else if(p.username){friendBtn=`<button class="btn" style="flex:1" onclick="addFriendByUsername('${esc(p.username)}')">➕ В друзья</button>`}
-    const subBtn=`<button class="btn" style="flex:1" onclick="toggleSubscribe(${p.user_id},${p.is_subscribed?'false':'true'})">${p.is_subscribed?'🔕 Отписаться':'🔔 Подписаться'} (${fmt(p.subscribers_count||0)})</button>`;
-    const likeActive=p.my_vote===1?' primary':'';const dislikeActive=p.my_vote===-1?' red':'';
-    const voteBtns=`<button class="btn${likeActive}" style="flex:1" onclick="ratePlayer(${p.user_id},${p.my_vote===1?0:1})">👍 ${fmt(p.likes||0)}</button><button class="btn${dislikeActive}" style="flex:1" onclick="ratePlayer(${p.user_id},${p.my_vote===-1?0:-1})">👎 ${fmt(p.dislikes||0)}</button>`;
-    $('playerProfileBody').innerHTML=`
-      <div class="profile-hero-top" style="margin-bottom:6px">
-        <div class="ava-ring"><div class="ava-ring-inner"><div class="miniava" style="width:64px;height:64px;font-size:28px">${avaHtml(p.user_id,(p.name||'?').slice(0,1).toUpperCase())}</div></div><div class="lvl-chip-overlay">Lvl ${p.level}</div></div>
-        <div class="grow"><h2 style="margin:8px 0 0">${p.online?'<span class="online-dot"></span>':''}${esc(p.name)}</h2><p class="muted small" style="margin:4px 0 0">${bits.join(' · ')}${p.online?' · <span style="color:#27d47e">в сети</span>':''}</p></div>
-      </div>
-      <div class="stat-row" style="margin-top:16px">
-        <div class="card stat-card"><div class="stat-icon">👆</div><b>${fmt(p.total_taps||0)}</b><div class="muted small">Тапов</div></div>
-        <div class="card stat-card"><div class="stat-icon"><span class="e-icon lg">E</span></div><b>${fmt(p.earned_total||0)} E</b><div class="muted small">Заработано</div></div>
-        <div class="card stat-card"><div class="stat-icon">👫</div><b>${fmt(p.friends_count||0)}</b><div class="muted small">Друзей</div></div>
-        <div class="card stat-card"><div class="stat-icon">🏆</div><b>${p.rank?'#'+fmt(p.rank):'#—'}</b><div class="muted small">В рейтинге</div></div>
-      </div>
-      <div class="row" style="margin-top:16px"><h3 class="grow" style="margin:0">⭐ Достижения</h3><b class="muted">${fmt(p.achievements_unlocked||0)}/${fmt(p.achievements_total||0)}</b></div>${ach}
-      <h3 style="margin-top:14px">🎁 Подарки</h3>${gifts}
-      <div style="display:flex;gap:8px;margin-top:14px;flex-wrap:wrap">
-        <button class="btn gold" style="flex:1;min-width:180px" onclick="openGiftSendToUser(${p.user_id},'${esc(p.name||'Игрок').replace(/'/g,"\'")}')">🎁 Подарить подарок</button>
-        ${friendBtn}
-      </div>
-      <div style="display:flex;gap:8px;margin-top:8px">
-        ${subBtn}
-        ${voteBtns}
-      </div>
-    `;
-    showView('player-profile');mode='user';currentUserView='player-profile';syncShell();window.scrollTo(0,0);
-  }catch(e){toast(e.message)}
-}
-function closePlayerProfile(){openUser(playerProfileReturnTo||'players')}
-
-function copyText(t){try{navigator.clipboard.writeText(t);toast('Скопировано: '+t)}catch(e){const ta=document.createElement('textarea');ta.value=t;document.body.appendChild(ta);ta.select();try{document.execCommand('copy');toast('Скопировано: '+t)}catch(e2){toast('Не удалось скопировать')}ta.remove()}}
-async function loadNotificationsForUser(){try{const d=await api('/api/notifications');const ns=d.notifications||[];const oldSeen=notificationState.lastNotifyId||0;const latest=ns.length?Number(ns[0].id):0;notificationState.lastNotifyId=latest;localStorage.setItem('scm_notify_seen_id',String(latest));setUnread('notify',0);const clearBtn=ns.length?`<button class="btn" style="width:100%;margin-bottom:10px" onclick="clearMyNotifications()">🗑 Очистить все</button>`:'';openModal('Уведомления',clearBtn+ns.map(x=>{const isRead=Number(x.id)<=oldSeen;const tagChip=x.tag?`<div class="tag" style="cursor:pointer;margin-top:6px;display:inline-flex" onclick="copyText('${esc(x.tag).replace(/'/g,"\\'")}')">🏷 ${esc(x.tag)} <span class="muted small">(нажмите, скопировать)</span></div>`:'';let btn='';if(x.button_url&&x.button_url.startsWith('clicker://private/')){const adminId=x.button_url.split('/').pop();btn=`<div style="margin-top:8px"><button class="btn primary" onclick="closeModal();openPlayerProfile(${adminId})">${esc(x.button_text||'Открыть профиль')}</button></div>`}else if(x.button_url&&x.button_url.startsWith('clicker://profile/')){const pid=x.button_url.split('/').pop();btn=`<div style="margin-top:8px"><button class="btn primary" onclick="closeModal();openPlayerProfile(${pid})">${esc(x.button_text||'Открыть профиль')}</button></div>`}else if(x.button_url){btn=`<div style="margin-top:8px"><a class="btn primary" href="${esc(x.button_url)}" target="_blank" rel="noopener">${esc(x.button_text||'Открыть')}</a></div>`}const media=x.media_url?renderEventMedia(x.media_url):'';return `<div class="row" style="opacity:${isRead?'.6':'1'}"><div class="grow">${media}<b>${isRead?'':'🆕 '}${esc(x.title)}</b><div class="muted small">${esc(x.text)}</div>${tagChip}${btn}<div class="muted small">${new Date(x.created_at).toLocaleString('ru-RU')}${isRead?' · прочитано':''}</div></div></div>`}).join('')||'<div class="empty">Уведомлений нет.</div>')}catch(e){toast(e.message)}}
-async function clearMyNotifications(){if(!confirm('Очистить все ваши уведомления? Действие необратимо.'))return;try{await api('/api/notifications/clear',{method:'POST',body:'{}'});closeModal();toast('Уведомления очищены')}catch(e){toast(e.message)}}
-async function pollNotifications(){try{const d=await api('/api/notifications');const ns=d.notifications||[];const unseen=ns.filter(x=>Number(x.id)>notificationState.lastNotifyId);if(notificationState.notifyReady&&unseen.length){const personal=unseen.some(x=>x.recipient_id!=null&&String(x.recipient_id)===String(state?.user_id));ding(personal?2:1)}if(unseen.length&&!document.querySelector('.modal.open')){setUnread('notify',unseen.length)}if(ns.length&&!notificationState.notifyReady){notificationState.lastNotifyId=Math.max(notificationState.lastNotifyId,Number(ns[0].id));localStorage.setItem('scm_notify_seen_id',String(notificationState.lastNotifyId));setUnread('notify',0)}notificationState.notifyReady=true}catch(e){}}
-function startNotificationPolling(){pollNotifications();pollEvents();setInterval(()=>{if(document.hidden)return;pollNotifications();pollEvents()},15000)}
-async function pollEvents(){
-  try{
-    const d=await api('/api/events');const ev=d.events||[];if(!ev.length)return;
-    const maxId=Math.max(...ev.map(x=>Number(x.id)||0));
-    const badge=$('eventsBadge');
-    if(notificationState.eventReady){
-      const unseen=ev.filter(x=>Number(x.id)>notificationState.lastEventId).length;
-      if(badge){badge.textContent=unseen>9?'9+':unseen;badge.hidden=unseen===0||currentUserView==='events'}
-      if(unseen>0&&currentUserView!=='events')ding(1);
-    }
-    if(!notificationState.eventReady){notificationState.eventReady=true;if(!notificationState.lastEventId){notificationState.lastEventId=maxId;localStorage.setItem('scm_event_seen_id',String(maxId))}}
-  }catch(e){}
-}
 function openModal(title,body){$('modalTitle').textContent=title;$('modalBody').innerHTML=body;$('modal').classList.add('open')}function closeModal(){$('modal').classList.remove('open')}
-async function loadAdmin(id){try{if(id==='admin-dashboard')return loadAdminDashboard();if(id==='admin-users')return loadAdminUsers();if(id==='admin-gifts')return loadAdminGifts();if(id==='admin-upgrades')return loadAdminUpgradesPage();if(id==='admin-ach')return loadAdminAchievements();if(id==='admin-events')return loadAdminEvents();if(id==='admin-notify')return loadAdminNotifications();if(id==='admin-finance')return loadAdminFinance();if(id==='admin-security')return loadAdminSecurity();if(id==='admin-settings')return loadAdminSettings()}catch(e){toast(e.message)}}
-async function loadAdminDashboard(){const d=await api('/api/admin/dashboard'),f=await api('/api/admin/finance'),c=await api('/api/admin/catalog');$('aPlayers').textContent=fmt(d.players);$('aE').textContent=fmt(d.e_total)+' E';$('aClicks').textContent=fmt(d.clicks_today);$('aTours').textContent=fmt(d.tours);$('aRevenue').textContent=fmt(f.party_revenue||0)+' ₽';$('dashTapReward').textContent=fmt(1)+' E';$('dashMaxEnergy').textContent=fmt(1000);$('dashClickUp').textContent=c.upgrades.find(x=>x.kind==='click')?.title||'—';$('dashAutoUp').textContent=c.upgrades.find(x=>x.kind==='auto')?.title||'—';$('dashGiftCount').textContent=fmt(c.gifts.length);const max=Math.max(1,...(d.chart||[0]));$('adminChart').innerHTML=(d.chart||[]).map(v=>`<div class="bar" style="height:${Math.max(4,Math.round(v/max*100))}%"></div>`).join('');$('recentPayments').innerHTML=(f.payments||[]).slice(0,5).map(x=>`<div class="row"><div class="grow"><b>${esc(x.username?'@'+x.username:x.name)}</b><div class="muted small">${esc(x.description)}</div></div><b class="delta">+${fmt(x.amount)} ₽</b></div>`).join('')||'<div class="empty">Оплат пока нет.</div>'}
-async function loadAdminUsers(){const d=await api('/api/admin/users');adminUsersCache=d.rows;renderAdminUsersList(adminUsersCache)}
-function renderAdminUsersList(rows){$('adminUsersBody').innerHTML=rows.map(x=>{const roleLabel=(x.is_super_admin?'👑 супер-админ':(x.admin_role==='admin'?'🛡 админ':(x.admin_role==='moderator'?'🧰 модератор':'—')))+(x.banned?' · ⛔ БАН':'');return `<tr><td data-label="Пользователь"><div style="display:flex;align-items:center;gap:8px"><div class="miniava" style="width:28px;height:28px;font-size:12px;flex:0 0 auto">${avaHtml(x.user_id,(x.name||'?').slice(0,1).toUpperCase())}</div><div><b>${esc(x.name)}</b><div class="muted small">${x.username?'@'+esc(x.username):''} ${x.tag?'· 🏷 '+esc(x.tag):''} · ID ${x.user_id}</div></div></div></td><td data-label="E">${fmt(x.e)} E</td><td data-label="LVL">${x.level}</td><td data-label="Роль">${roleLabel}</td><td data-label="Действия"><button class="btn" onclick="openUserDetail(${x.user_id})">Подробнее</button></td></tr>`}).join('')||'<tr><td colspan="5" class="empty">Ничего не найдено.</td></tr>'}
-function filterAdminUsers(){
-  const q=($('adminUsersSearch').value||'').trim().toLowerCase();
-  if(!q){renderAdminUsersList(adminUsersCache);return}
-  renderAdminUsersList((adminUsersCache||[]).filter(x=>String(x.user_id).includes(q)||(x.name||'').toLowerCase().includes(q)||(x.username||'').toLowerCase().includes(q)||(x.tag||'').toLowerCase().includes(q)));
-}
+async function loadAdmin(id){try{if(id==='admin-dashboard')return loadAdminDashboard();if(id==='admin-users')return loadAdminUsers();if(id==='admin-gifts')return loadAdminGifts();if(id==='admin-upgrades')return loadAdminUpgradesPage();if(id==='admin-ach')return loadAdminAchievements();if(id==='admin-security')return loadAdminSecurity();if(id==='admin-settings')return loadAdminSettings()}catch(e){toast(e.message)}}
+async function loadAdminDashboard(){const d=await api('/api/admin/dashboard'),c=await api('/api/admin/catalog');$('aPlayers').textContent=fmt(d.players);$('aE').textContent=fmt(d.e_total)+' E';$('aClicks').textContent=fmt(d.clicks_today);$('aTours').textContent=fmt(d.tours);$('dashTapReward').textContent=fmt(1)+' E';$('dashMaxEnergy').textContent=fmt(1000);$('dashClickUp').textContent=c.upgrades.find(x=>x.kind==='click')?.title||'—';$('dashAutoUp').textContent=c.upgrades.find(x=>x.kind==='auto')?.title||'—';$('dashGiftCount').textContent=fmt(c.gifts.length);const max=Math.max(1,...(d.chart||[0]));$('adminChart').innerHTML=(d.chart||[]).map(v=>`<div class="bar" style="height:${Math.max(4,Math.round(v/max*100))}%"></div>`).join('')}
+let adminUsersPage=1,adminUsersPages=1,adminUsersSearchTimer=null;
+async function loadAdminUsers(page=adminUsersPage){adminUsersPage=Math.max(1,page);const q=encodeURIComponent(($('adminUsersSearch')?.value||'').trim());const d=await api(`/api/admin/users?page=${adminUsersPage}&limit=25&q=${q}`);adminUsersCache=d.rows||[];adminUsersPage=d.page||1;adminUsersPages=d.pages||1;renderAdminUsersList(adminUsersCache);if($('adminUsersPageInfo'))$('adminUsersPageInfo').textContent=`Страница ${adminUsersPage} из ${adminUsersPages} · пользователей: ${d.total||0}`;if($('adminUsersPrev'))$('adminUsersPrev').disabled=adminUsersPage<=1;if($('adminUsersNext'))$('adminUsersNext').disabled=adminUsersPage>=adminUsersPages}
+function scheduleAdminUsersSearch(){clearTimeout(adminUsersSearchTimer);adminUsersSearchTimer=setTimeout(()=>loadAdminUsers(1),300)}
+function adminUsersPageChange(delta){loadAdminUsers(Math.max(1,Math.min(adminUsersPages,adminUsersPage+delta)))}
+function renderAdminUsersList(rows){$('adminUsersBody').innerHTML=rows.map(x=>{const roleLabel=(x.is_super_admin?'👑 супер-админ':(x.admin_role==='admin'?'🛡 админ':(x.admin_role==='moderator'?'🧰 модератор':'—')))+(x.banned?' · ⛔ БАН':'');return `<tr><td data-label="Пользователь"><div style="display:flex;align-items:center;gap:8px"><div class="miniava" style="width:28px;height:28px;font-size:12px;flex:0 0 auto">${avaHtml(x.user_id,(x.name||'?').slice(0,1).toUpperCase())}</div><div><b>${esc(x.name)}</b><div class="muted small">${x.username?'@'+esc(x.username):''} ${x.tag?'· 🏷 '+esc(x.tag):''} · ID ${x.user_id}</div></div></div></td><td data-label="E">${fmt(x.e)} E</td><td data-label="LVL">${x.level}</td><td data-label="Активность"><b>${fmt(x.messages_30d||0)}</b> сообщ. / 30д<div class="muted small">${x.last_seen?'был '+new Date(x.last_seen).toLocaleString('ru-RU'):'нет данных'}</div></td><td data-label="Роль">${roleLabel}</td><td data-label="Действия"><button class="btn" onclick="openUserDetail(${x.user_id})">Подробнее</button></td></tr>`}).join('')||'<tr><td colspan="6" class="empty">Ничего не найдено.</td></tr>'}
+function filterAdminUsers(){scheduleAdminUsersSearch()}
 let adminUsersCache=[];
-const ADMIN_PERM_LABELS={users:'👥 Пользователи',gifts:'🎁 Gift Engine',achievements:'🏆 Достижения и задания',events:'🎉 События',notify:'🔔 Уведомления',finance:'💰 Финансы (просмотр)',payments:'💳 Прописка оплаты',security:'🛡 Security Core',settings:'⚙ Settings',tours:'🚌 Туры'};
+const ADMIN_PERM_LABELS={users:'👥 Пользователи',gifts:'🎁 Gift Engine',achievements:'🏆 Достижения и задания',payments:'💳 Прописка оплаты',security:'🛡 Security Core',settings:'⚙ Settings',tours:'🚌 Туры'};
 function openUserDetail(userId){
   const x=(adminUsersCache||[]).find(u=>u.user_id===userId);if(!x)return;
   const isSuper=x.is_super_admin;
@@ -764,41 +649,6 @@ async function loadAdminTasks(){try{const d=await api('/api/admin/tasks');$('adm
 function editAdminTask(t){t=t||{};const kindOptions=Object.entries(TASK_KIND_LABELS);openModal(t.id?'Задание':'Новое задание',`<div class="field"><label>Название</label><input id="taskTitle" value="${esc(t.title||'')}"></div><div class="field"><label>Описание</label><textarea id="taskDesc">${esc(t.description||'')}</textarea></div><div class="field"><label>Условие</label><select id="taskKind">${kindOptions.map(([v,l])=>`<option value="${v}" ${t.kind===v?'selected':''}>${l}</option>`).join('')}</select></div><div class="field"><label>Цель (порог)</label><input id="taskTarget" type="number" min="1" value="${t.target||1}"></div><div class="field"><label>Награда, E-баллы</label><input id="taskRewardE" type="number" min="0" value="${t.reward_e||0}"></div><div class="field"><label>Награда, E-Cash</label><input id="taskRewardCash" type="number" min="0" value="${t.reward_cash||0}"></div><div class="field"><label>Период</label><select id="taskPeriod"><option value="daily" ${t.period==='daily'?'selected':''}>Ежедневное (сбрасывается каждый день)</option><option value="once" ${t.period==='once'?'selected':''}>Разовое (один раз навсегда)</option></select></div><button class="btn primary" onclick="saveAdminTask(${t.id||0})">Сохранить</button>`)}
 async function saveAdminTask(id){try{await api('/api/admin/tasks/save',{method:'POST',body:JSON.stringify({id:id||0,title:$('taskTitle').value,description:$('taskDesc').value,kind:$('taskKind').value,target:Number($('taskTarget').value),reward_e:Number($('taskRewardE').value),reward_cash:Number($('taskRewardCash').value),period:$('taskPeriod').value})});closeModal();loadAdminTasks();toast('Задание сохранено')}catch(e){toast(e.message)}}
 async function toggleAdminTask(id){await api('/api/admin/tasks/toggle',{method:'POST',body:JSON.stringify({id})});loadAdminTasks()}
-async function loadAdminEvents(){const d=await api('/api/admin/events');$('adminEventList').innerHTML=d.events.map(x=>`<div class="row" style="flex-wrap:wrap"><div class="grow"><b>${esc(x.title)}</b><div class="muted">${esc(x.description)}</div>${x.media_url?`<div class="muted small">📎 ${esc(x.media_url)}</div>`:''}${x.has_form?'<div class="muted small">📝 с формой регистрации</div>':''}</div><span class="${x.active?'ok':'danger'}">${x.active?'ACTIVE':'OFF'}</span><div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:6px"><button class="btn" onclick='openEventModal(${JSON.stringify(x)})'>Изменить</button><button class="btn" onclick="toggleAdminEvent(${x.id})">${x.active?'Отключить':'Включить'}</button><button class="btn" onclick="viewEventParticipants(${x.id},'${esc(x.title).replace(/'/g,"\\'")}')">👥 Участники</button><button class="btn red" onclick="deleteAdminEvent(${x.id})">Удалить</button></div></div>`).join('')||'<div class="empty">Событий нет.</div>'}
-async function deleteAdminEvent(id){if(!confirm('Удалить это событие полностью? Заявки и отметки участия тоже удалятся. Действие необратимо.'))return;try{await api('/api/admin/events/delete',{method:'POST',body:JSON.stringify({id})});loadAdminEvents();toast('Событие удалено')}catch(e){toast(e.message)}}
-async function viewEventParticipants(id,title){
-  try{
-    const d=await api('/api/admin/events/participants?event_id='+id);
-    const rows=d.participants||[];
-    openModal('Участники: '+title,`<p class="muted small">Всего: ${rows.length}</p>`+rows.map(p=>`<div class="row"><div class="grow"><b>${esc(p.name||'Игрок')}</b><div class="muted small">ID ${p.user_id}${p.phone?' · '+esc(p.phone):''}${p.via_form?' · через форму':' · кнопка «Участвовать»'} · участвовать: ${p.wants?'да':'нет'}</div></div><div class="muted small">${new Date(p.created_at).toLocaleString('ru-RU')}</div></div>`).join('')||'<div class="empty">Пока никто не записался.</div>');
-  }catch(e){toast(e.message)}
-}
-function openEventModal(x){x=x||{};openModal('Событие',`<div class="field"><label>Название</label><input id="evTitle" value="${esc(x.title||'')}"></div><div class="field"><label>Описание</label><textarea id="evDesc">${esc(x.description||'')}</textarea></div><div class="field"><label>Фото или видео</label><input type="file" id="evMediaFile" accept="image/*,video/*" onchange="uploadEventMedia()"><div id="evMediaStatus" class="muted small" style="margin-top:6px">${x.media_url?'Загружено: '+esc(x.media_url):'Файл не выбран'}</div><input id="evMedia" type="hidden" value="${esc(x.media_url||'')}"></div><div class="field"><label>Текст кнопки</label><input id="evBtn" value="${esc(x.button_text||'Участвовать')}"></div><div class="field"><label>URL кнопки</label><input id="evUrl" value="${esc(x.button_url||'')}"></div><div class="field"><label style="display:flex;align-items:center;gap:8px"><input type="checkbox" id="evHasForm" style="width:auto" ${x.has_form?'checked':''}> Требовать форму регистрации (имя, телефон, участие) вместо простой кнопки</label></div><button class="btn primary" onclick="saveAdminEvent(${x.id||0})">Сохранить</button>${x.id?`<button class="btn" style="margin-top:8px;width:100%" onclick="closeModal();loadEventRegistrations()">📝 Посмотреть заявки по всем событиям</button>`:''}`)}
-async function uploadEventMedia(){
-  const inp=$('evMediaFile'),status=$('evMediaStatus');const file=inp.files&&inp.files[0];if(!file)return;
-  status.textContent='Загрузка...';
-  try{
-    const fd=new FormData();fd.append('file',file);
-    const resp=await fetch(API_BASE+'/api/admin/upload?folder=events',{method:'POST',body:fd,credentials:'include',headers:(tg&&tg.initData)?{'X-Telegram-Init-Data':tg.initData}:{}});
-    const d=await resp.json();
-    if(!resp.ok||d.error)throw new Error(d.error||'Ошибка загрузки');
-    $('evMedia').value=d.url;
-    const fullUrl=d.url.startsWith('/')?API_BASE+d.url:d.url;
-    status.innerHTML=`Сохранено: ${esc(d.url)}<br><img src="${esc(fullUrl)}" style="max-width:80px;max-height:80px;margin-top:6px;border-radius:6px" onerror="this.insertAdjacentHTML('afterend','<div class=\\'danger small\\'>⚠️ Не открывается обратно с сервера</div>')">`;
-    toast('Файл загружен');
-  }catch(e){status.textContent='Ошибка загрузки';toast(e.message)}
-}async function saveAdminEvent(id){try{await api('/api/admin/events/save',{method:'POST',body:JSON.stringify({id:id||0,title:$('evTitle').value,description:$('evDesc').value,media_url:$('evMedia').value,button_text:$('evBtn').value,button_url:$('evUrl').value,has_form:$('evHasForm').checked,active:true})});closeModal();loadAdminEvents();toast('Событие сохранено')}catch(e){toast(e.message)}}async function toggleAdminEvent(id){await api('/api/admin/events/toggle',{method:'POST',body:JSON.stringify({id})});loadAdminEvents()}
-async function loadEventRegistrations(){
-  try{
-    const d=await api('/api/admin/event-registrations');
-    openModal('Заявки на события',(d.registrations||[]).map(r=>`<div class="row"><div class="grow"><b>${esc(r.event_title)}</b><div class="muted small">${esc(r.name)} · ${esc(r.phone)} · участвовать: ${r.wants?'да':'нет'}</div><div class="muted small">${new Date(r.created_at).toLocaleString('ru-RU')}</div></div></div>`).join('')||'<div class="empty">Заявок пока нет.</div>');
-  }catch(e){toast(e.message)}
-}
-async function loadAdminNotifications(){const d=await api('/api/admin/notifications');$('notifyList').innerHTML=d.notifications.map(x=>`<div class="row"><div class="grow"><b>${esc(x.title)}</b><div class="muted small">${esc(x.text)}</div><div class="muted small">${x.recipient_id?'Получатель: '+x.recipient_id:'Всем игрокам'} · ${new Date(x.created_at).toLocaleString('ru-RU')}</div></div><span class="${x.status==='sent'?'ok':'warn'}">${esc(x.status)}</span><button class="btn red" onclick="deleteAdminNotification(${x.id})">Удалить</button></div>`).join('')||'<div class="empty">Уведомлений нет.</div>'}
-async function createNotification(){try{await api('/api/admin/notifications',{method:'POST',body:JSON.stringify({title:$('notifyTitle').value,text:$('notifyText').value})});$('notifyTitle').value='';$('notifyText').value='';loadAdminNotifications();toast('Уведомление отправлено')}catch(e){toast(e.message)}}
-async function deleteAdminNotification(id){if(!confirm('Удалить это уведомление?'))return;try{await api('/api/admin/notifications/delete',{method:'POST',body:JSON.stringify({id})});loadAdminNotifications();toast('Удалено')}catch(e){toast(e.message)}}
-async function clearOldNotifications(){const days=Number(prompt('Удалить уведомления старше скольки дней?','7'));if(!days||days<=0)return;if(!confirm(`Удалить все уведомления старше ${days} дн.?`))return;try{const d=await api('/api/admin/notifications/clear-old',{method:'POST',body:JSON.stringify({days})});toast(`Удалено: ${d.deleted}`);loadAdminNotifications()}catch(e){toast(e.message)}}
-async function loadAdminFinance(){const d=await api('/api/admin/finance');$('financeBody').innerHTML=(d.operations||[]).map(x=>`<tr><td data-label="Дата">${new Date(x.created_at).toLocaleString('ru-RU')}</td><td data-label="Тип">${esc(x.type)}</td><td data-label="Пользователь">${esc(x.username||x.name||x.user_id)}</td><td data-label="Описание">${esc(x.description)}</td><td data-label="Сумма">${fmt(x.amount)} ${esc(x.currency)}</td></tr>`).join('')||'<tr><td colspan="5" class="empty">Операций нет.</td></tr>'}
 async function loadAdminSecurity(){const d=await api('/api/admin/security');$('secAuth').textContent=d.auth;$('secOps').textContent=fmt(d.operations);$('secRejected').textContent=fmt(d.rejected);$('securityBody').innerHTML=(d.logs||[]).map(x=>`<tr><td data-label="Дата">${new Date(x.created_at).toLocaleString('ru-RU')}</td><td data-label="User">${x.user_id||'—'}</td><td data-label="Действие">${esc(x.action)}</td><td data-label="Статус">${esc(x.status)}</td><td data-label="Детали">${esc(x.detail)}</td></tr>`).join('')||'<tr><td colspan="5" class="empty">Лог пуст.</td></tr>'}
 const SETTINGS_INFO={
   tap_reward:{label:'Награда за 1 тап',hint:'Сколько E-баллов начисляется игроку за один клик по монетке (до множителей улучшений). Можно дробное, например 0.1 - реальный баланс копит дробные тапы и списывает целыми E.'},
@@ -821,7 +671,6 @@ function editAdminUpgradeLevel(level,price,value){$('upNewLevel').value=level;$(
 async function saveAdminUpgradeLevel(kind){try{const level=Number($('upNewLevel').value),price=Number($('upNewPrice').value),value=Number($('upNewValue').value);if(!level||!price||!value)throw new Error('Заполните уровень, цену и эффект');await api('/api/admin/upgrade-levels/save',{method:'POST',body:JSON.stringify({kind,level,price,value})});$('upNewLevel').value='';$('upNewPrice').value='';$('upNewValue').value='';loadAdminUpgradeLevels(kind);toast('Уровень сохранён')}catch(e){toast(e.message)}}
 async function deleteAdminUpgradeLevel(id,kind){try{await api('/api/admin/upgrade-levels/delete',{method:'POST',body:JSON.stringify({id})});loadAdminUpgradeLevels(kind);toast('Уровень удалён')}catch(e){toast(e.message)}}
 async function saveAdminUpgrade(id){try{await api('/api/admin/upgrades/save',{method:'POST',body:JSON.stringify({id,kind:$('upKind').value,title:$('upTitle').value,base_price:Number($('upPrice').value),value:Number($('upValue').value),description:$('upDesc').value})});closeModal();loadAdminUpgradesPage();toast('Улучшение сохранено')}catch(e){toast(e.message)}}
-function openTourModal(){openModal('Тур',`<div class="field"><label>Город</label><input id="tourCity"></div><div class="field"><label>Название</label><input id="tourTitle"></div><div class="field"><label>Место</label><input id="tourVenue"></div><div class="field"><label>Цена E</label><input id="tourPrice" type="number" value="100"></div><div class="field"><label>Мест</label><input id="tourCap" type="number" value="100"></div><div class="field"><label>Описание</label><textarea id="tourDesc"></textarea></div><button class="btn primary" onclick="saveTour()">Создать</button>`)}async function saveTour(){try{await api('/api/admin/tours/save',{method:'POST',body:JSON.stringify({id:0,city:$('tourCity').value,title:$('tourTitle').value,venue:$('tourVenue').value,price:Number($('tourPrice').value),capacity:Number($('tourCap').value),description:$('tourDesc').value})});closeModal();loadAdminDashboard();toast('Тур создан')}catch(e){toast(e.message)}}
 async function load(){try{if(!tg||!tg.initData){throw new Error('Откройте SCM Clicker через кнопку в боте Telegram')}await api('/api/auth/session');state=await api('/api/me');apply(state);openUser('clicker');if(state.is_admin){document.querySelectorAll('#adminNav button').forEach(b=>b.onclick=()=>openAdmin(b.dataset.view));applyAdminPermGating()}loadTasksQuick()}catch(e){toast(e.message)}}
 function applyAdminPermGating(){
   // Супер-админ и полный админ видят всё (get_role_info на сервере отдаёт
@@ -830,7 +679,7 @@ function applyAdminPermGating(){
   // действий, до которых у них нет доступа, чтобы не натыкаться на
   // "Forbidden" после клика по кнопке, которую вообще не должно быть видно.
   const perms=new Set(state.admin_perms||[]);
-  const navPermMap={'admin-users':'users','admin-gifts':'gifts','admin-upgrades':'settings','admin-ach':'achievements','admin-events':'events','admin-notify':'notify','admin-finance':'finance','admin-security':'security','admin-settings':'settings'};
+  const navPermMap={'admin-users':'users','admin-gifts':'gifts','admin-upgrades':'settings','admin-ach':'achievements','admin-security':'security','admin-settings':'settings'};
   document.querySelectorAll('#adminNav button[data-view]').forEach(b=>{
     const need=navPermMap[b.dataset.view];
     // admin-dashboard (без записи в navPermMap) остаётся видна всем с доступом в админку
@@ -856,9 +705,9 @@ function bindChatInput(inputId,fn){const input=$(inputId);if(!input)return;input
 // отправляется. Доступно только администраторам (проверка на сервере
 // в /api/upload/voice) - у обычных игроков сервер вернёт ошибку 403.
 let voiceRecorder=null,voiceChunks=[],voiceActive=null,voiceStartedAt=0;
-setInterval(()=>{if(document.hidden)return;api('/api/me').then(s=>{apply(s);if(currentUserView==='clicker')loadTasksQuick()}).catch(()=>{})},30000);
+let lastFullRefreshAt=Date.now();document.addEventListener('visibilitychange',()=>{if(document.hidden)return;if(Date.now()-lastFullRefreshAt<60000)return;lastFullRefreshAt=Date.now();api('/api/me').then(s=>{apply(s);if(currentUserView==='clicker')loadTasksQuick()}).catch(()=>{})});
 $('upgradeTabs').addEventListener('click',e=>{const b=e.target.closest('button[data-filter]');if(b){document.querySelectorAll('#upgradeTabs button').forEach(x=>x.classList.remove('active'));b.classList.add('active');loadUpgrades()}});$('giftTabs').addEventListener('click',e=>{const b=e.target.closest('button[data-filter]');if(b){document.querySelectorAll('#giftTabs button').forEach(x=>x.classList.remove('active'));b.classList.add('active');renderGifts(b.dataset.filter)}});
 load();
-setTimeout(startNotificationPolling,1200);
+
 </script>
 </body></html>
