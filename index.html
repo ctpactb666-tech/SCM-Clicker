@@ -309,22 +309,22 @@ function apply(s){
   const tapCapped=s.tap_available===0&&(s.tap_reward>0||s.click_power>0)&&s.daily_tap_cap>0;
   const tapCapEl=$('tapCapNote');
   if(tapCapEl){tapCapEl.style.display=tapCapped?'block':'none';tapCapEl.textContent=s.is_admin?'Дневной лимит E тапами исчерпан (обычные игроки этого пояснения не видят) - настраивается в Settings, 0 = без лимита':'Загляните завтра 🙂'}
-  if($('auto'))$('auto').textContent=fmt(s.auto_per_sec);
+  const autoEl=$('auto');if(autoEl)autoEl.textContent=fmt(s.auto_per_sec);
   if($('autoStripIcon'))$('autoStripIcon').title='+'+fmt(s.auto_per_sec)+' E в минуту';
   if($('autoStatus'))$('autoStatus').textContent=s.auto_per_sec>0?(s.auto_enabled?'РАБОТАЕТ':'ОТКЛЮЧЕНО'):'НЕ КУПЛЕНО';
   autoPulseActive=!!(s.auto_enabled&&s.auto_per_sec>0);autoHasRate=(s.auto_per_sec>0);if(autoPulseActive)syncAutoCycle(s.auto_cycle_progress??0);
   if($('online'))$('online').textContent=fmt(s.online);
   if($('gameXP'))$('gameXP').textContent=fmt(s.xp);
   if($('gameLevel'))$('gameLevel').textContent=s.level;
-  if($('profileLevel'))$('profileLevel').textContent=s.level;
+  const profileLevelEl=$('profileLevel');if(profileLevelEl)profileLevelEl.textContent=s.level;
   const bp=s.bot_profile||{};
   if($('profileBotStatus'))$('profileBotStatus').textContent=bp.status||'⏳ Ожидает выбора роли';
-  if($('profileBotPoints'))$('profileBotPoints').textContent=fmt(s.e)+' E';
+  const profileBotPointsEl=$('profileBotPoints');if(profileBotPointsEl)profileBotPointsEl.textContent=fmt(s.e)+' E';
   if($('profileNickname'))$('profileNickname').textContent=bp.nickname||'Не указан';
   if($('profileSlot'))$('profileSlot').textContent=bp.active_slot==='2'?'🟣 Второй профиль':'🔵 Основной профиль';
   if($('uname'))$('uname').textContent=s.name||'Игрок';
   if($('profileName'))$('profileName').textContent=bp.name||s.name||'Игрок';
-  if($('utag'))$('utag').textContent=bp.tag||s.tag||'SCM#0000';
+  const utagEl=$('utag');if(utagEl)utagEl.textContent=bp.tag||s.tag||'SCM#0000';
   if($('lvlBadge'))$('lvlBadge').textContent='Lvl '+(s.level||1);
   if($('profileTag'))$('profileTag').textContent=bp.tag||s.tag||'SCM#0000';
   if($('profileUsername'))$('profileUsername').textContent=(bp.username||s.username)?'@'+(bp.username||s.username):'@—';
@@ -761,7 +761,7 @@ function bindChatInput(inputId,fn){const input=$(inputId);if(!input)return;input
 // в /api/upload/voice) - у обычных игроков сервер вернёт ошибку 403.
 let voiceRecorder=null,voiceChunks=[],voiceActive=null,voiceStartedAt=0;
 let lastFullRefreshAt=Date.now();document.addEventListener('visibilitychange',()=>{if(document.hidden)return;if(Date.now()-lastFullRefreshAt<60000)return;lastFullRefreshAt=Date.now();api('/api/me').then(s=>{apply(s);if(currentUserView==='clicker')loadTasksQuick()}).catch(()=>{})});
-$('upgradeTabs').addEventListener('click',e=>{const b=e.target.closest('button[data-filter]');if(b){document.querySelectorAll('#upgradeTabs button').forEach(x=>x.classList.remove('active'));b.classList.add('active');loadUpgrades()}});$('giftTabs').addEventListener('click',e=>{const b=e.target.closest('button[data-filter]');if(b){document.querySelectorAll('#giftTabs button').forEach(x=>x.classList.remove('active'));b.classList.add('active');renderGifts(b.dataset.filter)}});
+const upgradeTabsEl=$('upgradeTabs');if(upgradeTabsEl)upgradeTabsEl.addEventListener('click',e=>{const b=e.target.closest('button[data-filter]');if(b){document.querySelectorAll('#upgradeTabs button').forEach(x=>x.classList.remove('active'));b.classList.add('active');loadUpgrades()}});const giftTabsEl=$('giftTabs');if(giftTabsEl)giftTabsEl.addEventListener('click',e=>{const b=e.target.closest('button[data-filter]');if(b){document.querySelectorAll('#giftTabs button').forEach(x=>x.classList.remove('active'));b.classList.add('active');renderGifts(b.dataset.filter)}});
 load();
 
 </script>
