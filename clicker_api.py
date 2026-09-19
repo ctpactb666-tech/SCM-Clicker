@@ -975,61 +975,44 @@ async def me(req):
 async def click(req):
     uid,u=auth(req);db=SessionLocal()
     try:
+        try:d=await req.json()
+        except Exception:d={}
+        count=max(1,min(20,int(d.get('count',1) or 1)))
         a=account(db,uid,u);ban=banned_error(a)
         if ban:return ban
         regen(db,a)
-        active_clicker_multiplier(db, a)
-        if a.energy<=0:return j({'error':'Недостаточно энергии','state':payload(db,uid,u)},409)
-        # БАЛАНС ЭКОНОМИКИ: энергия (max_energy=1000) намеренно оставлена
-        # "богатой" визуально - тапать приятно, и дневные задания вроде
-        # "100 кликов" остаются выполнимыми. Но РЕАЛЬНЫЙ заработок баллов
-        # "Е" от тапа ограничен ОТДЕЛЬНЫМ суточным лимитом
-        # (daily_e_cap_tap) - именно он не даёт набрать 100 баллов за
-        # полчаса. XP насчитывается полностью всегда (прогресс уровня не
-        # должен упираться в лимит по деньгам), а вот сами баллы "Е" -
-        # только до дневного потолка, дальше тапы всё ещё тратят энергию
-        # и дают XP, но баллов уже не приносят (до следующих суток).
-        today_start = datetime.utcnow().replace(hour=0, minute=0, second=0, microsecond=0)
-        earned_today = db.query(func.coalesce(func.sum(ClickerTap.gain), 0)).filter(
-            ClickerTap.user_id == uid, ClickerTap.created_at >= today_start
-        ).scalar() or 0
-        # Потолок растёт вместе с прокачкой click_power (+1 к потолку за
-        # каждый уровень сверх базового) - иначе прокачка вообще не влияла
-        # бы на скорость, только позволяла бы упираться в тот же потолок
-        # за меньшее число тапов. Именно так прокачанный игрок реально
-        # добирается до 100 баллов быстрее, а не просто удобнее.
-        daily_cap = daily_cap_setting(db, 'daily_e_cap_tap', 4) + max(0, a.click_power - 1)
-        # tap_reward можно настроить дробным (например 0.1 E за тап) - по
-        # просьбе. Реальный баланс E в базе - ВСЕГДА целые числа (общий
-        # счёт с репутацией "+" в группе, туда дробные записывать нельзя),
-        # поэтому дробная часть копится в a.tap_fraction и списывается в
-        # баланс только когда наберётся хотя бы 1 целая E - а вот
-        # ОТОБРАЖЕНИЕ (что видит игрок за один тап и "летящее" +E)
-        # показывает честную дробную величину gain_full, а не то, что
-        # реально долетело до баланса в этот конкретный клик.
-        gain_full = max(0.01, a.click_power) * active_clicker_multiplier(db, a)
-        gain_display = min(gain_full, max(0, daily_cap - earned_today))
-        a.energy -= 1
-        a.xp += gain_full
-        credited = 0
-        if gain_display > 0:
-            a.tap_fraction = (a.tap_fraction or 0.0) + gain_display
-            credited = int(a.tap_fraction)
-            a.tap_fraction -= credited
-            if credited > 0:
-                # БАГ, который это чинит: раньше каждый тап, который что-то
-                # засчитывал, СРАЗУ писал в PlusPoint (таблица бота, теперь
-                # на отдельном сетевом PostgreSQL) - отдельный запрос на
-                # КАЖДЫЙ такой тап. Теперь баллы сразу видны игроку
-                # (локальный e_balance обновляется мгновенно), а в общий
-                # счёт бота уходят ТОЛЬКО по заявке на вывод, которую
-                # подтверждает админ - не автоматически.
-                a.e_balance = (a.e_balance or 0) + credited
-                a.pending_sync_e = (a.pending_sync_e or 0) + credited
-                a.lifetime_clicker_earned = (a.lifetime_clicker_earned or 0) + credited
-        db.add(ClickerTap(user_id=uid, gain=gain_display))
-        level_up(a)
-        log_action(db, uid, 'click')
+        if a.energy<=0:return j({'error':'Недостаточно энергии'},409)
+        count=min(count,int(a.energy))
+        today_start=datetime.utcnow().replace(hour=0,minute=0,second=0,microsecond=0)
+        earned_today=float(db.query(func.coalesce(func.sum(ClickerTap.gain),0)).filter(ClickerTap.user_id==uid,ClickerTap.created_at>=today_start).scalar() or 0)
+        daily_cap=daily_cap_setting(db,'daily_e_cap_tap',4)+max(0,a.click_power-1)
+        gain_each=max(0.01,a.click_power)*active_clicker_multiplier(db,a)
+        remaining=max(0,float(daily_cap)-earned_today)
+        total_display=min(gain_each*count,remaining)
+        a.energy-=count;a.xp+=gain_each*count
+        credited=0
+        if total_display>0:
+            a.tap_fraction=(a.tap_fraction or 0.0)+total_display
+            credited=int(a.tap_fraction);a.tap_fraction-=credited
+            if credited>0:
+                a.e_balance=(a.e_balance or 0)+credited
+                # Clicker E is the same E balance shown by SCM Party Bot.
+                # Write the earned integer amount to PlusPoint immediately, so the
+                # bot profile reflects clicks without any withdrawal/admin approval.
+                core_delta(db, uid, credited, reason='clicker_tap')
+                a.pending_sync_e=0
+                a.last_synced_at=datetime.utcnow()
+                a.lifetime_clicker_earned=(a.lifetime_clicker_earned or 0)+credited
+        # Одна агрегированная запись на пачку тапов резко уменьшает число INSERT/commit.
+        # gain хранит заработок; число тапов для UI возвращается отдельно.
+        db.add(ClickerTap(user_id=uid,gain=total_display,tap_count=count))
+        level_up(a);log_action(db,uid,'click',detail=f'x{count}');db.commit()
+        regen_interval=max(1,int(setting(db,'energy_regen_seconds',60)))
+        compact={'e':int(a.e_balance or 0),'xp':int(a.xp or 0),'level':int(a.level or 1),'xp_next':int((a.level or 1)*5000),'energy':int(a.energy or 0),'max_energy':int(a.max_energy or 1000),'click_power':float(a.click_power or 1),'tap_reward':round(float(gain_each),2),'tap_available':round(max(0,min(gain_each,float(daily_cap)-(earned_today+total_display))),2),'daily_tap_cap':daily_cap,'earned_today':round(earned_today+total_display,2),'earned_total':int(a.lifetime_clicker_earned or 0),'energy_regen_seconds':regen_interval,'energy_seconds_to_next':0 if a.energy>=a.max_energy else max(0,regen_interval-int((datetime.utcnow()-(a.last_energy_at or datetime.utcnow())).total_seconds()))}
+        return j({'ok':True,'count':count,'gain':round(total_display,2),'credited':credited,'capped':total_display < gain_each*count,'state':compact})
+    except Exception as e:
+        db.rollback();log.exception('click failed for uid=%s',uid);return j({'error':str(e)},500)
+    finally:db.close()
 
 def resolve_upgrade_level(db,c,level):
     """Цена/эффект для покупки уровня (level+1) улучшения c. Если админ
