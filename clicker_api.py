@@ -2,7 +2,7 @@ from __future__ import annotations
 import os, json, time, hmac, hashlib, urllib.parse, logging, uuid, mimetypes, re
 from datetime import datetime, timedelta
 from aiohttp import web
-from sqlalchemy import create_engine, Column, Integer, BigInteger, String, Boolean, DateTime, Text, Float, func, inspect, text, case
+from sqlalchemy import create_engine, Column, Integer, BigInteger, String, Boolean, DateTime, Text, Float, func, inspect, text, case, or_
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import sessionmaker, declarative_base
 # ВАЖНО: Base/engine/SessionLocal бота импортируются под ДРУГИМИ именами -
@@ -14,7 +14,7 @@ from sqlalchemy.orm import sessionmaker, declarative_base
 # кликера", а не "та же база, что и у бота". Функции, которым ДЕЙСТВИТЕЛЬНО
 # нужна база бота (баланс "Е", участники, настройки, зарплатные админы,
 # розыгрыши) - используют BotSessionLocal()/_bot_db() явно, отдельно.
-from models import Base as BotBase, engine as bot_engine, SessionLocal as BotSessionLocal, Participant, PlusPoint, UserRatingStats, SalariedAdmin, Giveaway, GiveawayParticipant, Settings
+from models import Base as BotBase, engine as bot_engine, SessionLocal as BotSessionLocal, Participant, PlusPoint, UserRatingStats, SalariedAdmin, Giveaway, GiveawayParticipant, Settings, ChatMember, ChatActivityDaily
 
 log = logging.getLogger('scm.clicker')
 
@@ -87,8 +87,8 @@ class ClickerAccount(Base):
     multiplier=Column(Integer, default=1)
     multiplier_expires_at=Column(DateTime, nullable=True)
     tap_fraction=Column(Float, default=0.0)  # дробный остаток тапов (например при tap_reward=0.1 E) - копится тут, в баланс уходит только целыми E, когда наберётся 1
-    pending_sync_e=Column(Integer, default=0)  # накоплено локально тапами, ещё не отправлено как PlusPoint в общий бот (см. sync_pending_to_core)
-    auto_earned_today=Column(Float, default=0)  # сколько заработано автодоходом СЕГОДНЯ - локально, для дневного лимита (раньше считалось через PlusPoint бота, но теперь начисления идут локально и попадают в PlusPoint только по одобренной заявке на вывод - лимит по PlusPoint давно не отражал бы реальность)
+    pending_sync_e=Column(Integer, default=0)  # legacy column; kept for DB compatibility, no withdrawal flow
+    auto_earned_today=Column(Float, default=0)  # local daily counter for auto-income cap
     auto_earned_date=Column(String(10), nullable=True)  # 'YYYY-MM-DD' - на какой день считается auto_earned_today, сбрасывается при смене даты
     lifetime_clicker_earned=Column(Integer, default=0)  # всего заработано тапами+автодоходом за всё время - для карточки "Заработано" в профиле (та же причина не считать через PlusPoint, что и у auto_earned_today)
     last_synced_at=Column(DateTime, nullable=True)  # когда последний раз сверяли локальный баланс с общей историей PlusPoint (переводы/ручные подарки из группы)
@@ -100,20 +100,6 @@ class ClickerAccount(Base):
     last_income_at=Column(DateTime, default=datetime.utcnow)
     created_at=Column(DateTime, default=datetime.utcnow)
     updated_at=Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
-
-class ClickerWithdrawalRequest(Base):
-    """Заявка на вывод накопленных локально баллов "Е" в общий счёт бота -
-    по просьбе Ивана перевод НЕ автоматический, игрок сам подаёт заявку,
-    админ подтверждает её прямо в кликере, и именно тогда происходит
-    зачисление. Статусы: pending / approved / rejected."""
-    __tablename__='clicker_withdrawal_requests'
-    id=Column(Integer, primary_key=True)
-    user_id=Column(BigInteger, nullable=False, index=True)
-    amount=Column(Integer, nullable=False)
-    status=Column(String(20), default='pending', index=True)
-    created_at=Column(DateTime, default=datetime.utcnow)
-    reviewed_at=Column(DateTime, nullable=True)
-    reviewed_by=Column(BigInteger, nullable=True)
 
 class ClickerUpgrade(Base):
     __tablename__='clicker_upgrades'
@@ -134,21 +120,10 @@ def log_activity(db,uid,icon,text):
     db.add(ClickerActivityLog(user_id=uid,icon=icon,text=text[:255]))
 class ClickerTap(Base):
     __tablename__='clicker_taps'
-    id=Column(Integer, primary_key=True); user_id=Column(BigInteger, nullable=False, index=True); gain=Column(Float, nullable=False); created_at=Column(DateTime, default=datetime.utcnow, index=True)
+    id=Column(Integer, primary_key=True); user_id=Column(BigInteger, nullable=False, index=True); gain=Column(Float, nullable=False); tap_count=Column(Integer, default=1, nullable=False); created_at=Column(DateTime, default=datetime.utcnow, index=True)
 class ClickerTransfer(Base):
     __tablename__='clicker_transfers'
     id=Column(Integer, primary_key=True); sender_id=Column(BigInteger, nullable=False, index=True); receiver_id=Column(BigInteger, nullable=False, index=True); amount=Column(Integer, nullable=False); commission=Column(Integer, default=0); created_at=Column(DateTime, default=datetime.utcnow)
-class ClickerEvent(Base):
-    __tablename__='clicker_events'
-    id=Column(Integer, primary_key=True); title=Column(String(255), nullable=False); description=Column(Text, default=''); button_text=Column(String(80), default='Участвовать'); button_url=Column(String(500), default=''); active=Column(Boolean, default=True); created_at=Column(DateTime, default=datetime.utcnow)
-    media_url=Column(String(500), default='')  # ссылка на фото/видео для карточки события
-    has_form=Column(Boolean, default=False)  # требовать форму (имя/телефон/участие) вместо простой кнопки
-class ClickerEventRegistration(Base):
-    __tablename__='clicker_event_registrations'
-    id=Column(Integer, primary_key=True); event_id=Column(Integer, nullable=False, index=True); user_id=Column(BigInteger, nullable=False, index=True); name=Column(String(255), default=''); phone=Column(String(50), default=''); wants=Column(Boolean, default=True); created_at=Column(DateTime, default=datetime.utcnow)
-class ClickerEventParticipation(Base):
-    __tablename__='clicker_event_participation'
-    id=Column(Integer, primary_key=True); event_id=Column(Integer, nullable=False, index=True); user_id=Column(BigInteger, nullable=False, index=True); created_at=Column(DateTime, default=datetime.utcnow)
 class ClickerDailyClaim(Base):
     __tablename__='clicker_daily_claims'
     id=Column(Integer, primary_key=True); user_id=Column(BigInteger, nullable=False, unique=True, index=True); streak=Column(Integer, default=0); last_claim=Column(DateTime, nullable=True)
@@ -158,19 +133,6 @@ class ClickerAchievement(Base):
 class ClickerSetting(Base):
     __tablename__='clicker_settings'
     id=Column(Integer, primary_key=True); key=Column(String(80), unique=True, nullable=False); value=Column(String(255), nullable=False); updated_at=Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
-class ClickerNotification(Base):
-    __tablename__='clicker_notifications'
-    id=Column(Integer, primary_key=True); recipient_id=Column(BigInteger, nullable=True, index=True); title=Column(String(255), nullable=False); text=Column(Text, nullable=False); status=Column(String(30), default='created'); delivered=Column(Integer, default=0); created_at=Column(DateTime, default=datetime.utcnow)
-    tag=Column(String(50), nullable=True)  # копируемый игровой тег (например, сборщика), если применимо
-    button_text=Column(String(80), nullable=True)
-    button_url=Column(String(500), nullable=True)
-    media_url=Column(String(500), nullable=True)  # GIF/WebM/MP4 подарка - показывается в уведомлении о получении
-class ClickerNotificationDismiss(Base):
-    """Кто из игроков "почистил" у себя это уведомление - персонально, не
-    удаляя саму запись (уведомление может быть общим для всех, recipient_id
-    is None) - поэтому "очистить у себя" не должно скрывать его у других."""
-    __tablename__='clicker_notification_dismiss'
-    id=Column(Integer, primary_key=True); user_id=Column(BigInteger, nullable=False, index=True); notification_id=Column(Integer, nullable=False, index=True); created_at=Column(DateTime, default=datetime.utcnow)
 class ClickerSecurityLog(Base):
     __tablename__='clicker_security_logs'
     id=Column(Integer, primary_key=True); user_id=Column(BigInteger, nullable=True, index=True); action=Column(String(80), nullable=False); status=Column(String(30), nullable=False, default='ok'); detail=Column(Text, default=''); created_at=Column(DateTime, default=datetime.utcnow, index=True)
@@ -263,8 +225,7 @@ def ensure_columns():
       'clicker_gift_purchases': {'recipient_id':'INTEGER','status':'TEXT','currency':'TEXT'},
       'clicker_gift_favorites': {},
       'clicker_gift_catalog': {'currency':'TEXT','preview_url':'TEXT','media_url':'TEXT'},
-      'clicker_notifications': {'recipient_id':'INTEGER','tag':'TEXT','button_text':'TEXT','button_url':'TEXT','media_url':'TEXT'},
-      'clicker_events': {'media_url':'TEXT','has_form':'INTEGER'},
+      'clicker_taps': {'tap_count':'INTEGER NOT NULL DEFAULT 1'},
     }
     with engine.begin() as conn:
         for table, cols in wanted.items():
@@ -273,6 +234,22 @@ def ensure_columns():
             for col, typ in cols.items():
                 if col not in existing: conn.execute(text(f'ALTER TABLE {table} ADD COLUMN {col} {typ}'))
 ensure_columns()
+
+def ensure_performance_indexes():
+    # Hot-path composite indexes: daily tap sums/counts and recent activity
+    # all filter by user_id + created_at. Single-column indexes force extra
+    # work once clicker_taps grows large.
+    statements=(
+        'CREATE INDEX IF NOT EXISTS ix_clicker_taps_user_created ON clicker_taps (user_id, created_at)',
+        'CREATE INDEX IF NOT EXISTS ix_clicker_taps_created_user ON clicker_taps (created_at, user_id)',
+        'CREATE INDEX IF NOT EXISTS ix_clicker_gifts_recipient_created ON clicker_gift_purchases (recipient_id, created_at)',
+        'CREATE INDEX IF NOT EXISTS ix_clicker_activity_user_created ON clicker_activity_log (user_id, created_at)',
+    )
+    with engine.begin() as conn:
+        for stmt in statements:
+            try: conn.execute(text(stmt))
+            except Exception: log.exception('Could not create performance index: %s', stmt)
+ensure_performance_indexes()
 
 GIFTS=[
  ('bronze_coin','Бронзовая монета',100,'🪙','E'),('silver_coin','Серебряная монета',500,'🥈','E'),('gold_coin','Золотая монета',1000,'🟡','E'),('e_bag','Мешок Е-баллов',2000,'💰','E'),('e_chest','Сундук с E',5000,'🧰','E'),
@@ -413,7 +390,23 @@ _bot_admin_ids_cache = {'ids': set(ROOT_ADMINS), 'fetched_at': 0.0}
 def is_super_admin(db,uid): return uid in ROOT_ADMINS
 def is_admin(db,uid): return uid in _bot_admin_ids(db)
 
-ADMIN_PERMS={'users','gifts','achievements','events','notify','finance','payments','security','settings','tours'}
+def hidden_staff_ids(db):
+    """IDs that must stay out of public Clicker lists/ratings.
+    Admins/moderators remain manageable from the admin panel, but are not
+    visible to ordinary players.
+    """
+    ids=set(_bot_admin_ids(db))
+    try:
+        session=_bot_db()
+        try:
+            ids.update(int(x.user_id) for x in session.query(SalariedAdmin.user_id).all())
+        finally:
+            session.close()
+    except Exception:
+        pass
+    return ids
+
+ADMIN_PERMS={'users','gifts','achievements','payments','security','settings','tours'}
 def _admin_roles(db):
     # clicker_admin_roles - своя, чисто клиkерная настройка (роли модераторов
     # ВНУТРИ кликера, не связана с ботом напрямую) - но исторически хранится
@@ -596,110 +589,7 @@ def core_delta(db,uid,amount,giver=None,reason='clicker',bot_db=None):
 # подарок "+Е" в группе) подтягиваются ДЁШЕВО - проверяем только то, что
 # появилось С МОМЕНТА последней сверки, а не всю историю заново. По
 # просьбе Ивана - перевод в общий счёт бота НЕ автоматический по порогу, а
-# только по заявке на вывод, которую подтверждает админ (см.
-# create_withdrawal_request/approve_withdrawal ниже).
-
-def sync_pending_to_core(db, a):
-    """Отправляет ВСЕ накопленные локально баллы в общий счёт бота одним
-    запросом. Используется для принудительной полной сверки - для
-    обычного вывода по заявке игрока смотри approve_withdrawal(), которая
-    списывает именно запрошенную сумму, а не весь текущий остаток."""
-    if a.pending_sync_e and a.pending_sync_e > 0:
-        core_delta(db, a.user_id, a.pending_sync_e, reason='clicker_tap')
-        a.pending_sync_e = 0
-    a.last_synced_at = datetime.utcnow()
-
-def approve_withdrawal(db, request):
-    """Подтверждённая админом заявка на вывод - списывает ИМЕННО
-    запрошенную сумму из pending_sync_e (не весь текущий остаток - игрок
-    мог натапать ещё после подачи заявки, это остаётся ждать следующую
-    заявку) и одной записью зачисляет её в общий счёт бота."""
-    a = db.query(ClickerAccount).filter_by(user_id=request.user_id).first()
-    if a:
-        a.pending_sync_e = max(0, (a.pending_sync_e or 0) - request.amount)
-        core_delta(db, request.user_id, request.amount, reason='clicker_tap')
-
-async def request_withdrawal(req):
-    """Игрок подаёт заявку на вывод накопленных локально баллов в общий
-    счёт бота. Одна активная заявка за раз - повторный вызов, пока
-    предыдущая ещё не решена, просто возвращает её же, не плодя дубли."""
-    uid,u=auth(req);db=SessionLocal()
-    try:
-        a=account(db,uid,u)
-        existing=db.query(ClickerWithdrawalRequest).filter_by(user_id=uid,status='pending').first()
-        if existing:
-            return j({'ok':True,'request_id':existing.id,'amount':existing.amount,
-                       'note':'У вас уже есть заявка на вывод, ожидающая решения админа.'})
-        amount=int(a.pending_sync_e or 0)
-        if amount<=0:
-            return j({'error':'Нечего выводить - пока нет накопленных баллов'},400)
-        r=ClickerWithdrawalRequest(user_id=uid,amount=amount,status='pending')
-        db.add(r);db.commit();db.refresh(r)
-        log_action(db,uid,'withdrawal_request_created',detail=str(amount))
-        db.commit()
-        # Уведомляем админов текстом (без интерактивных кнопок - решение
-        # принимается в самом кликере, здесь только оповещение).
-        if BOT_TOKEN:
-            import aiohttp
-            p=profile(db,uid)
-            name=(p.name if p else u.get('first_name','Игрок'))
-            url=f'https://api.telegram.org/bot{BOT_TOKEN}/sendMessage'
-            text=f'💰 Новая заявка на вывод баллов «Е»\\n\\nОт: {name} (ID {uid})\\nСумма: {amount}\\n\\nПодтвердите или отклоните в панели кликера (Заявки на вывод).'
-            async with aiohttp.ClientSession() as s:
-                for admin_id in ROOT_ADMINS:
-                    try:
-                        async with s.post(url,json={'chat_id':admin_id,'text':text},timeout=8):pass
-                    except Exception:pass
-        return j({'ok':True,'request_id':r.id,'amount':amount})
-    finally:db.close()
-
-async def admin_withdrawals_list(req):
-    """Список заявок на вывод для панели кликера - по умолчанию только
-    ожидающие решения, чтобы не листать уже закрытые."""
-    uid,_=admin_guard(req);db=SessionLocal()
-    try:
-        if not has_perm(db,uid,'finance'):return j({'error':'Forbidden'},403)
-        status_filter=req.query.get('status','pending')
-        q=db.query(ClickerWithdrawalRequest)
-        if status_filter!='all':q=q.filter_by(status=status_filter)
-        rows=q.order_by(ClickerWithdrawalRequest.created_at.desc()).limit(100).all()
-        out=[]
-        for r in rows:
-            p=profile(db,r.user_id)
-            out.append({'id':r.id,'user_id':r.user_id,'name':(p.name if p else ''),
-                        'username':(p.username if p else ''),'amount':r.amount,
-                        'status':r.status,'created_at':r.created_at.isoformat() if r.created_at else None})
-        return j({'requests':out})
-    finally:db.close()
-
-async def admin_withdrawal_decide(req):
-    """Подтвердить или отклонить заявку на вывод. approve=true - деньги
-    реально зачисляются в общий счёт бота ИМЕННО в этот момент, не раньше."""
-    uid,_=admin_guard(req);d=await req.json();db=SessionLocal()
-    try:
-        if not has_perm(db,uid,'finance'):return j({'error':'Forbidden'},403)
-        r=db.query(ClickerWithdrawalRequest).filter_by(id=int(d.get('id') or 0)).first()
-        if not r:return j({'error':'Заявка не найдена'},404)
-        if r.status!='pending':return j({'error':'Заявка уже обработана'},409)
-        approve=bool(d.get('approve'))
-        if approve:
-            approve_withdrawal(db,r)
-            r.status='approved'
-        else:
-            r.status='rejected'
-        r.reviewed_at=datetime.utcnow();r.reviewed_by=uid
-        db.commit()
-        if BOT_TOKEN:
-            import aiohttp
-            url=f'https://api.telegram.org/bot{BOT_TOKEN}/sendMessage'
-            text=(f'✅ Ваша заявка на вывод {r.amount} баллов «Е» подтверждена и зачислена.' if approve
-                  else f'❌ Ваша заявка на вывод {r.amount} баллов «Е» отклонена администратором.')
-            async with aiohttp.ClientSession() as s:
-                try:
-                    async with s.post(url,json={'chat_id':r.user_id,'text':text},timeout=8):pass
-                except Exception:pass
-        return j({'ok':True,'status':r.status})
-    finally:db.close()
+# только сразу отражаются в общем E-балансе SCM Party Bot.
 
 def refresh_external_balance(db, a):
     """Дешёвая проверка - что нового прилетело в общий счёт бота СНАРУЖИ
@@ -849,7 +739,7 @@ def regen(db,a):
             # сегодня" считалось суммированием PlusPoint (таблица бота) - это
             # работало, пока всё было на одной базе, но перестало отражать
             # реальность после перехода на локальный баланс с выводом по
-            # заявке (см. withdrawal request) - PlusPoint теперь пополняется
+            # общему балансу SCM Party Bot
             # только при одобрении заявки, а не в реальном времени. Дневной
             # лимит автодохода фактически перестал бы работать. Теперь
             # считаем локально, в самой записи аккаунта.
@@ -864,9 +754,13 @@ def regen(db,a):
                 # По просьбе Ивана: баллы копятся ЛОКАЛЬНО (мгновенно видны
                 # игроку), а в общий счёт бота уходят ТОЛЬКО по заявке на
                 # вывод, которую подтверждает админ - не автоматически по
-                # порогу. См. create_withdrawal_request/approve_withdrawal.
-                a.e_balance=(a.e_balance or 0)+int(gain)
-                a.pending_sync_e=(a.pending_sync_e or 0)+int(gain)
+                # балансу бота напрямую.
+                credited_auto=int(gain)
+                a.e_balance=(a.e_balance or 0)+credited_auto
+                if credited_auto>0:
+                    core_delta(db,a.user_id,credited_auto,reason='clicker_auto')
+                    a.pending_sync_e=0
+                    a.last_synced_at=datetime.utcnow()
                 a.auto_earned_today=(a.auto_earned_today or 0)+gain
                 a.lifetime_clicker_earned=(a.lifetime_clicker_earned or 0)+int(gain)
             a.xp+=gain
@@ -932,7 +826,7 @@ def payload(db,uid,user=None):
     # Профильная статистика (тапы всего, друзья, место в рейтинге,
     # достижения) - для карточек в стиле "Тапов / Заработано / Друзей /
     # Рейтинг" на странице профиля.
-    total_taps=db.query(func.count(ClickerTap.id)).filter_by(user_id=uid).scalar() or 0
+    total_taps=db.query(func.coalesce(func.sum(ClickerTap.tap_count),0)).filter_by(user_id=uid).scalar() or 0
     friends_count=db.query(func.count(ClickerFriend.id)).filter_by(user_id=uid).scalar() or 0
     ach_defs=achievement_defs(db)
     ach_unlocked=db.query(func.count(ClickerAchievement.id)).filter_by(user_id=uid).scalar() or 0
