@@ -1031,84 +1031,6 @@ async def click(req):
         level_up(a)
         log_action(db, uid, 'click')
 
-        # Сначала гарантированно фиксируем сам клик. Раньше здесь commit() и
-        # формирование полного state были одним выражением: если любой
-        # дополнительный запрос внутри payload() падал на старой/частично
-        # обновлённой БД, уже совершённый клик превращался для фронтенда в
-        # HTTP 500. В итоге монета визуально не реагировала, хотя проблема
-        # была уже после записи клика.
-        db.commit()
-
-        try:
-            state = payload(db, uid, u)
-        except Exception:
-            # Сам клик уже сохранён. Возвращаем минимально необходимое
-            # состояние, чтобы UI не показывал ложный HTTP 500 и продолжал
-            # работать даже при проблеме в дополнительной статистике.
-            log.exception('click state refresh failed for uid=%s', uid)
-            a = account(db, uid, u)
-            regen(db, a)
-            a.e_balance = core_balance(db, uid)
-            state = {
-                'user_id': uid,
-                'name': a.display_name or u.get('first_name', 'Игрок'),
-                'tag': a.game_tag or '',
-                'username': a.username or u.get('username', ''),
-                'e': a.e_balance,
-                'e_cash': int(a.e_cash or 0),
-                'xp': int(a.xp or 0),
-                'level': int(a.level or 1),
-                'xp_next': int((a.level or 1) * 5000),
-                'energy': int(a.energy or 0),
-                'max_energy': int(a.max_energy or 1000),
-                'click_power': float(a.click_power or 1),
-                'tap_reward': round(float(a.click_power or 1), 2),
-                'tap_available': round(float(gain_display), 2),
-                'daily_tap_cap': daily_cap,
-                'earned_today': round(float(earned_today + gain_display), 2),
-                'earned_total': 0,
-                'online': 0,
-                'auto_per_sec': 0,
-                'auto_enabled': True,
-                'multiplier': int(a.multiplier or 1),
-                'multiplier_expires_at': None,
-                'multiplier_seconds_left': 0,
-                'energy_regen_seconds': max(1, int(setting(db, 'energy_regen_seconds', 60))),
-                'energy_seconds_to_next': 0,
-                'total_taps': 0,
-                'friends_count': 0,
-                'rank': 0,
-                'achievements_unlocked': 0,
-                'achievements_total': 0,
-                'my_gifts': [],
-                'is_admin': is_admin(db, uid),
-                'is_super_admin': is_super_admin(db, uid),
-                'is_moderator': False,
-                'admin_role': None,
-                'admin_perms': [],
-                'bot_role': 'pending',
-                'bot_profile': {
-                    'name': a.display_name or u.get('first_name', 'Игрок'),
-                    'nickname': '',
-                    'tag': a.game_tag or '',
-                    'username': a.username or u.get('username', ''),
-                    'status': '⏳ Ожидает выбора роли',
-                    'role': 'pending',
-                    'paid': False,
-                    'tickets': 0,
-                    'ruby_amount': 0,
-                    'total_price': 0,
-                    'active_slot': '1',
-                    'has_second_profile': False,
-                },
-            }
-
-        return j({'ok': True, 'gain': round(gain_display, 2), 'capped': gain_display < gain_full, 'daily_cap': daily_cap, 'earned_today': earned_today + gain_display, 'state': state})
-    except Exception as e:
-        db.rollback()
-        log.exception('click failed for uid=%s', uid)
-        return j({'error': str(e)}, 500)
-    finally:db.close()
 def resolve_upgrade_level(db,c,level):
     """Цена/эффект для покупки уровня (level+1) улучшения c. Если админ
     настроил конкретный уровень в ClickerUpgradeLevel - берём его, иначе
@@ -1196,7 +1118,6 @@ async def gift_buy(req):
         if balance<g.price:return j({'error':'Недостаточно E-баллов'},409)
         core_delta(db,uid,-g.price,giver=uid,reason='gift_purchase')
         db.add(ClickerGiftPurchase(user_id=uid,recipient_id=recipient,gift_key=g.key,price=g.price,currency=currency));
-        db.add(ClickerNotification(recipient_id=recipient,title='🎁 Вам отправили подарок!',text=f'{a.display_name or u.get("first_name", "Игрок")} отправил вам «{g.name}» за {g.price} {currency}.',status='created',media_url=g.media_url or ''))
         log_activity(db,recipient,'🎁',f'Получил «{g.name}» от {a.display_name or "игрока"}')
         log_activity(db,uid,'🎁',f'Отправил «{g.name}»')
         db.commit()
@@ -1205,7 +1126,10 @@ async def gift_buy(req):
 async def gift_history(req):
     uid,_=auth(req);db=SessionLocal()
     try:
-        rows=db.query(ClickerGiftPurchase).filter((ClickerGiftPurchase.user_id==uid)|(ClickerGiftPurchase.recipient_id==uid)).order_by(ClickerGiftPurchase.id.desc()).limit(100).all();return j({'rows':[{'id':x.id,'sender':x.user_id,'recipient':x.recipient_id,'gift_key':x.gift_key,'price':x.price,'currency':getattr(x,'currency',None) or (db.query(ClickerGiftCatalog).filter_by(key=x.gift_key).first().currency if db.query(ClickerGiftCatalog).filter_by(key=x.gift_key).first() else 'E-Cash'),'created_at':x.created_at.isoformat()} for x in rows]})
+        rows=db.query(ClickerGiftPurchase).filter((ClickerGiftPurchase.user_id==uid)|(ClickerGiftPurchase.recipient_id==uid)).order_by(ClickerGiftPurchase.id.desc()).limit(100).all()
+        keys={x.gift_key for x in rows}; currencies={}
+        if keys: currencies={x.key:x.currency for x in db.query(ClickerGiftCatalog).filter(ClickerGiftCatalog.key.in_(keys)).all()}
+        return j({'rows':[{'id':x.id,'sender':x.user_id,'recipient':x.recipient_id,'gift_key':x.gift_key,'price':x.price,'currency':getattr(x,'currency',None) or currencies.get(x.gift_key,'E-Cash'),'created_at':x.created_at.isoformat()} for x in rows]})
     finally:db.close()
 async def friends(req):
     uid,_=auth(req);db=SessionLocal()
@@ -1217,23 +1141,30 @@ async def friends(req):
     finally:db.close()
 
 async def players(req):
-    """Общий каталог игроков Clicker.
-    Это НЕ список личных сообщений: здесь показываются все зарегистрированные
-    в Clicker пользователи, чтобы любой игрок мог открыть их публичный профиль.
-    Личные диалоги по-прежнему получают данные только через /api/private/users.
+    """Paginated public player directory. Admins/moderators are deliberately
+    excluded from all public Clicker lists. Search is server-side, so mobile
+    clients never download the entire user base.
     """
     uid,_=auth(req); db=SessionLocal()
     try:
-        q=str(req.query.get('q') or '').strip().lower()
-        rows=db.query(ClickerAccount).filter(ClickerAccount.banned.is_(False)).all()
-        out=[]
-        for a in rows:
-            name=a.display_name or 'Игрок'; username=a.username or ''; tag=a.game_tag or ''
-            if q and q not in str(a.user_id).lower() and q not in name.lower() and q not in username.lower() and q not in tag.lower():
-                continue
-            out.append({'user_id':a.user_id,'name':name,'username':username,'tag':tag,'level':int(a.level or 1),'e':int(core_balance(db,a.user_id))})
-        out.sort(key=lambda x:(x['name'].lower(), x['user_id']))
-        return j({'users':out})
+        try: page=max(1,int(req.query.get('page','1')))
+        except Exception: page=1
+        try: limit=max(10,min(50,int(req.query.get('limit','25'))))
+        except Exception: limit=25
+        qtext=str(req.query.get('q') or '').strip()[:100]
+        excluded=hidden_staff_ids(db)
+        q=db.query(ClickerAccount).filter(ClickerAccount.banned.is_(False))
+        if excluded: q=q.filter(~ClickerAccount.user_id.in_(excluded))
+        if qtext:
+            like=f'%{qtext}%'
+            cond=[ClickerAccount.display_name.ilike(like),ClickerAccount.username.ilike(like),ClickerAccount.game_tag.ilike(like)]
+            if qtext.lstrip('-').isdigit(): cond.append(ClickerAccount.user_id==int(qtext))
+            q=q.filter(or_(*cond))
+        total=q.count()
+        rows=q.order_by(ClickerAccount.display_name.asc(),ClickerAccount.user_id.asc()).offset((page-1)*limit).limit(limit).all()
+        out=[{'user_id':a.user_id,'name':a.display_name or 'Игрок','username':a.username or '',
+              'tag':a.game_tag or '','level':int(a.level or 1),'e':int(a.e_balance or 0)} for a in rows]
+        return j({'users':out,'page':page,'limit':limit,'total':total,'pages':max(1,(total+limit-1)//limit)})
     finally: db.close()
 async def player_profile(req):
     """Публичный профиль другого игрока: уровень, полученные достижения и
@@ -1243,6 +1174,7 @@ async def player_profile(req):
     if not other:return j({'error':'Некорректный пользователь'},400)
     db=SessionLocal()
     try:
+        if other in hidden_staff_ids(db): return j({'error':'Игрок не найден'},404)
         a=db.query(ClickerAccount).filter_by(user_id=other).first()
         if not a:return j({'error':'Игрок не найден'},404)
         defs=achievement_defs(db)
@@ -1251,7 +1183,7 @@ async def player_profile(req):
         catalog={c.key:c for c in db.query(ClickerGiftCatalog).all()}
         gift_rows=db.query(ClickerGiftPurchase).filter_by(recipient_id=other).order_by(ClickerGiftPurchase.id.desc()).limit(30).all()
         gifts_out=[{'key':g.gift_key,'name':(catalog[g.gift_key].name if g.gift_key in catalog else g.gift_key),'icon':(catalog[g.gift_key].icon if g.gift_key in catalog else '🎁'),'currency':g.currency or 'E-Cash','type':'ordinary' if (g.currency or 'E-Cash')=='E' else 'premium','preview_url':(catalog[g.gift_key].preview_url or '') if g.gift_key in catalog else '','media_url':(catalog[g.gift_key].media_url or '') if g.gift_key in catalog else ''} for g in gift_rows]
-        total_taps=db.query(func.count(ClickerTap.id)).filter_by(user_id=other).scalar() or 0
+        total_taps=db.query(func.coalesce(func.sum(ClickerTap.tap_count),0)).filter_by(user_id=other).scalar() or 0
         friends_count=db.query(func.count(ClickerFriend.id)).filter_by(user_id=other,status='accepted').scalar() or 0
         rank_row=db.query(ClickerAccount.user_id,func.row_number().over(order_by=ClickerAccount.xp.desc()).label('rn')).subquery()
         rank=db.query(rank_row.c.rn).filter(rank_row.c.user_id==other).scalar() or 0
@@ -1333,11 +1265,6 @@ async def add_friend(req):
             # это тот же случай что и "заявка уже отправлена".
             return j({'error':'Заявка уже отправлена, ждите ответа'},409)
         db.add(ClickerFriend(user_id=uid,friend_id=other,status='pending'))
-        a=account(db,uid,u)
-        name=a.display_name or u.get('first_name') or f'User {uid}'
-        db.add(ClickerNotification(recipient_id=other,title='👥 Новая заявка в друзья',
-                                    text=f'{name} хочет добавить вас в друзья',
-                                    button_text='Открыть профиль',button_url=f'clicker://profile/{uid}'))
         db.commit();return j({'ok':True,'status':'pending'})
     finally:db.close()
 async def friend_pending(req):
@@ -1362,11 +1289,6 @@ async def friend_respond(req):
             reverse=db.query(ClickerFriend).filter_by(user_id=uid,friend_id=other).first()
             if reverse:reverse.status='accepted'
             else:db.add(ClickerFriend(user_id=uid,friend_id=other,status='accepted'))
-            a=account(db,uid,u)
-            name=a.display_name or u.get('first_name') or f'User {uid}'
-            db.add(ClickerNotification(recipient_id=other,title='✅ Заявка в друзья принята',
-                                        text=f'{name} принял(а) вашу заявку в друзья',
-                                        button_text='Открыть профиль',button_url=f'clicker://profile/{uid}'))
         else:
             db.delete(incoming)
         db.commit();return j({'ok':True})
@@ -1393,9 +1315,6 @@ async def rate_player(req):
         if value==0:
             if row:db.delete(row)
         else:
-            # БАГ, который это чинит: лайк/дизлайк раньше вообще не создавал
-            # ClickerNotification (в отличие от подписки, см. toggle_subscribe
-            # ниже) - тот, кому поставили оценку, никак об этом не узнавал.
             if row:row.value=value
             else:db.add(ClickerVote(voter_id=uid,target_id=other,value=value))
         db.commit()
