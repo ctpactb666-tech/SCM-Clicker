@@ -191,6 +191,14 @@ def validate_data(func):
 
 # ===== ПРОВЕРКА ПОДПИСКИ =====
 
+# Проверка членства требует сетевого вызова Telegram getChatMember и раньше
+# выполнялась при КАЖДОМ открытии профиля/команды. На обычном соединении это
+# легко добавляет 0.3-2+ секунды к любой кнопке. Членство не меняется каждую
+# секунду, поэтому короткий кэш резко ускоряет повторные переходы, сохраняя
+# достаточно быстрое обнаружение выхода из группы.
+_subscription_cache = {}  # (chat_id, user_id) -> (is_subscribed, error_msg, monotonic_ts)
+_SUBSCRIPTION_CACHE_TTL = 120.0
+
 async def check_subscription(bot, user_id: int, chat_id=None) -> tuple:
     """Проверяет подписан ли пользователь на обязательную группу.
     chat_id, если не передан явно, берётся с учётом ручной привязки из админ-панели
@@ -224,6 +232,14 @@ async def check_subscription(bot, user_id: int, chat_id=None) -> tuple:
     if not chat_id:
         return True, ""
 
+    # Не дёргаем Telegram API повторно при каждом нажатии кнопки.
+    import time as _time
+    cache_key = (str(chat_id), int(user_id))
+    cached = _subscription_cache.get(cache_key)
+    now_mono = _time.monotonic()
+    if cached and now_mono - cached[2] < _SUBSCRIPTION_CACHE_TTL:
+        return cached[0], cached[1]
+
     try:
         # БАГ, который это чинит: bot.get_chat_member() без таймаута мог
         # виснуть на минуту+ при сетевых проблемах между bothost.ru и
@@ -240,9 +256,11 @@ async def check_subscription(bot, user_id: int, chat_id=None) -> tuple:
         )
 
         if chat_member.status in ['member', 'administrator', 'creator']:
-            return True, ""
+            result = (True, "")
         else:
-            return False, f"❌ Вы не подписаны на {config.REQUIRED_CHAT_NAME}!"
+            result = (False, f"❌ Вы не подписаны на {config.REQUIRED_CHAT_NAME}!")
+        _subscription_cache[cache_key] = (result[0], result[1], now_mono)
+        return result
 
     except Exception as e:
         logger.error(f"Ошибка проверки подписки для {user_id}: {e}")

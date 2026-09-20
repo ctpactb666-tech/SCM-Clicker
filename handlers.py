@@ -331,6 +331,13 @@ def admin_display_name(user) -> str:
 
 # ===== ВСПОМОГАТЕЛЬНЫЕ ФУНКЦИИ =====
 
+# ID последнего экрана вкладки - эфемерное UI-состояние, ему не место в
+# сетевом PostgreSQL. Раньше каждое нажатие Профиль/Список/Статистика делало
+# SELECT + COMMIT в settings (last_tab_msgs_<id>), добавляя лишнюю сетевую
+# задержку. После рестарта эти ID не критичны: максимум останется одно старое
+# сообщение в чате.
+_last_tab_messages: dict[int, list[int]] = {}
+
 def get_role_emoji(role: ParticipantRole) -> str:
     if role == ParticipantRole.DONAT:
         return "💰"
@@ -359,11 +366,10 @@ async def clear_previous_tab(message: Message, user_id: int = None):
     которую этот человек открывал последней - чтобы при частом
     переключении между вкладками чат не захламлялся старыми ответами бота."""
     user_id = user_id or message.from_user.id
-    with Database() as db:
-        old_ids_str = db.get_setting(f'last_tab_msgs_{user_id}', '')
-    if not old_ids_str:
+    old_ids = _last_tab_messages.get(int(user_id), [])
+    if not old_ids:
         return
-    for mid in old_ids_str.split(','):
+    for mid in old_ids:
         try:
             await message.bot.delete_message(message.chat.id, int(mid))
         except Exception:
@@ -373,8 +379,7 @@ async def track_tab_messages(message: Message, message_ids: list, user_id: int =
     """Запоминает id сообщений(-я), которыми ответили на открытие вкладки -
     их удалит clear_previous_tab при следующем переключении вкладки."""
     user_id = user_id or message.from_user.id
-    with Database() as db:
-        db.set_setting(f'last_tab_msgs_{user_id}', ','.join(str(i) for i in message_ids))
+    _last_tab_messages[int(user_id)] = [int(i) for i in message_ids]
 
 def back_to_menu_row() -> list:
     """Строка с кнопкой возврата в главное меню - добавляется отдельной строкой
@@ -4043,8 +4048,10 @@ def build_profile_view(real_user_id: int):
     with Database() as db:
         active_slot = db.get_active_profile_slot(real_user_id)
         second_profile = db.get_second_profile(real_user_id)
-        user_id = db.get_effective_user_id(real_user_id)
-        participant = db.get_participant(user_id)
+        # second_profile уже загружен выше: не вызываем get_effective_user_id(),
+        # который делал ещё один такой же SELECT к сетевому PostgreSQL.
+        user_id = -real_user_id if active_slot == '2' and second_profile is not None else real_user_id
+        participant = second_profile if user_id == -real_user_id else db.get_participant(user_id)
 
         if not participant:
             return None
@@ -4120,20 +4127,10 @@ def build_profile_view(real_user_id: int):
             elif participant.role == ParticipantRole.RUBY and participant.receipt_status != 'pending':
                 topup_text = "🔄 Обновить сумму рубинов"
 
-        active_uc = db.get_active_user_collection()
-        if active_uc and active_uc.creator_id == real_user_id:
-            usercol_text = "💎 Мой сбор (за алмазы)"
-        elif active_uc:
-            # БАГ, который это чинит: сейчас может быть активен только ОДИН
-            # сбор за алмазы одновременно (get_active_user_collection не
-            # принимает user_id - он глобальный). Раньше кнопка "Создать
-            # сбор" всё равно показывалась всем остальным, хотя нажатие всё
-            # равно ни к чему бы не привело, пока чужой сбор ещё идёт -
-            # прячем её физически, а не просто блокируем при нажатии.
-            usercol_text = ""
-        else:
-            # Создание пользовательского сбора за алмазы отключено.
-            usercol_text = ""
+        # Создание пользовательского сбора за алмазы отключено, поэтому
+        # запрос активного сбора здесь был бесполезным SELECT при каждом
+        # открытии профиля.
+        usercol_text = ""
 
         switcher_rows = _profile_switcher_rows(active_slot, second_profile is not None)
         guarantor_status_text = ""
@@ -8201,14 +8198,13 @@ async def clear_previous_tab_after(message: Message, user_id: int, sent_message_
 
     sent_message_id принимает как один id, так и список id (например список
     участников, порезанный на несколько сообщений через send_long_text)."""
-    new_ids = sent_message_id if isinstance(sent_message_id, list) else [sent_message_id]
-    with Database() as db:
-        old_ids_str = db.get_setting(f'last_tab_msgs_{user_id}', '')
-    await track_tab_messages(message, new_ids, user_id=user_id)
-    if not old_ids_str:
+    new_ids = [int(i) for i in (sent_message_id if isinstance(sent_message_id, list) else [sent_message_id])]
+    old_ids = _last_tab_messages.get(int(user_id), [])
+    _last_tab_messages[int(user_id)] = new_ids
+    if not old_ids:
         return
-    for mid in old_ids_str.split(','):
-        if mid and int(mid) not in new_ids:
+    for mid in old_ids:
+        if mid not in new_ids:
             try:
                 await message.bot.delete_message(message.chat.id, int(mid))
             except Exception:
