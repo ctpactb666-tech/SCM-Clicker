@@ -1819,7 +1819,7 @@ async def admin_achievement_save(req):
         row=db.query(ClickerSetting).filter_by(key='achievement_config').first()
         if not row:db.add(ClickerSetting(key='achievement_config',value=json.dumps(defs,ensure_ascii=False)))
         else:row.value=json.dumps(defs,ensure_ascii=False)
-        db.commit();return j({'ok':True})
+        db.commit();_clicker_settings_cache['fetched_at']=0.0;return j({'ok':True})
     finally:db.close()
 async def admin_achievement_delete(req):
     uid,_=admin_guard(req);d=await req.json();db=SessionLocal()
@@ -1828,13 +1828,23 @@ async def admin_achievement_delete(req):
         defs=[a for a in achievement_defs(db) if a['key']!=d.get('key')];row=db.query(ClickerSetting).filter_by(key='achievement_config').first();
         if not row: db.add(ClickerSetting(key='achievement_config',value=json.dumps(defs,ensure_ascii=False)))
         else: row.value=json.dumps(defs,ensure_ascii=False)
-        db.commit();return j({'ok':True})
+        db.commit();_clicker_settings_cache['fetched_at']=0.0;return j({'ok':True})
     finally:db.close()
+CLICKER_EDITABLE_SETTINGS={
+    'tap_reward','max_energy','daily_bonus_base','daily_bonus_cap','auto_enabled',
+    'energy_regen_seconds','daily_e_cap_tap','daily_e_cap_auto','transfer_commission_percent'
+}
+
 async def admin_settings(req):
     uid,_=admin_guard(req);db=SessionLocal()
     try:
         if not has_perm(db,uid,'settings'): return j({'error':'Forbidden'},403)
-        return j({'settings':{x.key:x.value for x in db.query(ClickerSetting).all() if x.key not in {'github_repo','github_token'}}})
+        # Показываем только реальные настройки Clicker. Исторические/технические
+        # ключи (mafia_config, assistant_*, achievement_config и т.п.) могут
+        # оставаться в старой БД, но больше не торчат в админке и не могут
+        # случайно быть испорчены с этого экрана.
+        rows=db.query(ClickerSetting).filter(ClickerSetting.key.in_(CLICKER_EDITABLE_SETTINGS)).all()
+        return j({'settings':{x.key:x.value for x in rows}})
     finally:db.close()
 async def admin_settings_save(req):
     uid,_=admin_guard(req);d=await req.json();db=SessionLocal()
@@ -1847,8 +1857,9 @@ async def admin_settings_save(req):
         # Экран "Прописка оплаты" тоже сохраняет через этот же эндпоинт - модератору
         # достаточно прав 'payments' для ЭТИХ ключей, полный 'settings' не нужен.
         only_payment_keys=keys and keys.issubset(payment_keys)
-        allowed=has_perm(db,uid,'settings') or (only_payment_keys and has_perm(db,uid,'payments'))
-        if not allowed:return j({'error':'Forbidden'},403)
+        normal_keys=keys and keys.issubset(CLICKER_EDITABLE_SETTINGS)
+        allowed=(normal_keys and has_perm(db,uid,'settings')) or (only_payment_keys and has_perm(db,uid,'payments'))
+        if not allowed:return j({'error':'Недоступные или технические настройки'},403)
         for k,v in {str(k):str(v) for k,v in d.get('settings',{}).items()}.items():
             row=db.query(ClickerSetting).filter_by(key=k).first();
             if not row:db.add(ClickerSetting(key=k,value=v))
@@ -1895,7 +1906,13 @@ async def admin_task_save(req):
     uid,_=admin_guard(req);d=await req.json();db=SessionLocal()
     try:
         if not has_perm(db,uid,'achievements'):return j({'error':'Forbidden'},403)
-        x=db.query(ClickerTask).filter_by(id=int(d.get('id') or 0)).first();kwargs={'title':str(d.get('title')),'description':str(d.get('description','')),'kind':str(d.get('kind','taps')),'target':max(1,int(d.get('target',1))),'reward_e':max(0,int(d.get('reward_e',0))),'reward_cash':max(0,int(d.get('reward_cash',0))),'period':str(d.get('period','daily'))}
+        task_id=int(d.get('id') or 0);title=str(d.get('title') or '').strip();kind=str(d.get('kind') or 'taps');period=str(d.get('period') or 'daily')
+        if not title:return j({'error':'Укажите название задания'},400)
+        if kind not in {'taps','tap_gain','gifts_sent'}:return j({'error':'Неизвестное условие задания'},400)
+        if period not in {'daily','once'}:return j({'error':'Неизвестный период задания'},400)
+        x=db.query(ClickerTask).filter_by(id=task_id).first() if task_id else None
+        if task_id and not x:return j({'error':'Задание не найдено'},404)
+        kwargs={'title':title,'description':str(d.get('description','')),'kind':kind,'target':max(1,int(d.get('target',1))),'reward_e':max(0,int(d.get('reward_e',0))),'reward_cash':max(0,int(d.get('reward_cash',0))),'period':period}
         if not x:x=ClickerTask(**kwargs);db.add(x)
         else:
             for k,v in kwargs.items():setattr(x,k,v)
@@ -1905,7 +1922,9 @@ async def admin_task_toggle(req):
     uid,_=admin_guard(req);d=await req.json();db=SessionLocal()
     try:
         if not has_perm(db,uid,'achievements'): return j({'error':'Forbidden'},403)
-        x=db.query(ClickerTask).filter_by(id=int(d.get('id'))).first();x.active=not x.active;db.commit();return j({'ok':True,'active':x.active})
+        x=db.query(ClickerTask).filter_by(id=int(d.get('id') or 0)).first()
+        if not x:return j({'error':'Задание не найдено'},404)
+        x.active=not bool(x.active);db.commit();return j({'ok':True,'active':x.active})
     finally:db.close()
 async def admin_security(req):
     uid,_=admin_guard(req);db=SessionLocal()
