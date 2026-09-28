@@ -836,9 +836,9 @@ def payload(db,uid,user=None):
     ach_unlocked=db.query(func.count(ClickerAchievement.id)).filter_by(user_id=uid).scalar() or 0
     rank_row=db.query(ClickerAccount.user_id,func.row_number().over(order_by=ClickerAccount.xp.desc()).label('rn')).subquery()
     rank=db.query(rank_row.c.rn).filter(rank_row.c.user_id==uid).scalar() or 0
-    catalog={c.key:c for c in db.query(ClickerGiftCatalog).all()}
-    gift_rows=db.query(ClickerGiftPurchase).filter_by(recipient_id=uid).order_by(ClickerGiftPurchase.id.desc()).limit(12).all()
-    my_gifts=[{'key':g.gift_key,'name':(catalog[g.gift_key].name if g.gift_key in catalog else g.gift_key),'icon':(catalog[g.gift_key].icon if g.gift_key in catalog else '🎁'),'type':'ordinary' if True else 'premium'} for g in gift_rows]
+    catalog={c.key:c for c in db.query(ClickerGiftCatalog).filter_by(currency='E').all()}
+    gift_rows=db.query(ClickerGiftPurchase).filter_by(recipient_id=uid,currency='E').order_by(ClickerGiftPurchase.id.desc()).limit(12).all()
+    my_gifts=[{'key':g.gift_key,'name':(catalog[g.gift_key].name if g.gift_key in catalog else g.gift_key),'icon':(catalog[g.gift_key].icon if g.gift_key in catalog else '🎁'),'type':'ordinary'} for g in gift_rows]
     # Тот же класс бага, что и с active_slot выше - убираем повторный
     # запрос той же самой строки.
     auto_upgrade_row = db.query(ClickerUpgrade).filter_by(user_id=uid,kind='auto').first()
@@ -1007,7 +1007,7 @@ async def gift_buy(req):
 async def gift_history(req):
     uid,_=auth(req);db=SessionLocal()
     try:
-        rows=db.query(ClickerGiftPurchase).filter((ClickerGiftPurchase.user_id==uid)|(ClickerGiftPurchase.recipient_id==uid)).order_by(ClickerGiftPurchase.id.desc()).limit(100).all()
+        rows=db.query(ClickerGiftPurchase).filter(ClickerGiftPurchase.currency=='E').filter((ClickerGiftPurchase.user_id==uid)|(ClickerGiftPurchase.recipient_id==uid)).order_by(ClickerGiftPurchase.id.desc()).limit(100).all()
         keys={x.gift_key for x in rows}; currencies={}
         if keys: currencies={x.key:x.currency for x in db.query(ClickerGiftCatalog).filter(ClickerGiftCatalog.key.in_(keys)).all()}
         return j({'rows':[{'id':x.id,'sender':x.user_id,'recipient':x.recipient_id,'gift_key':x.gift_key,'price':x.price,'currency':getattr(x,'currency',None) or 'E','created_at':x.created_at.isoformat()} for x in rows]})
@@ -1062,8 +1062,8 @@ async def player_profile(req):
         got={x.key for x in db.query(ClickerAchievement).filter_by(user_id=other)}
         ach=[{'key':x['key'],'title':x['title'],'icon':x.get('icon','⭐')} for x in defs if x['key'] in got]
         catalog={c.key:c for c in db.query(ClickerGiftCatalog).all()}
-        gift_rows=db.query(ClickerGiftPurchase).filter_by(recipient_id=other).order_by(ClickerGiftPurchase.id.desc()).limit(30).all()
-        gifts_out=[{'key':g.gift_key,'name':(catalog[g.gift_key].name if g.gift_key in catalog else g.gift_key),'icon':(catalog[g.gift_key].icon if g.gift_key in catalog else '🎁'),'currency':'E','type':'ordinary' if True else 'premium','preview_url':(catalog[g.gift_key].preview_url or '') if g.gift_key in catalog else '','media_url':(catalog[g.gift_key].media_url or '') if g.gift_key in catalog else ''} for g in gift_rows]
+        gift_rows=db.query(ClickerGiftPurchase).filter_by(recipient_id=other,currency='E').order_by(ClickerGiftPurchase.id.desc()).limit(30).all()
+        gifts_out=[{'key':g.gift_key,'name':(catalog[g.gift_key].name if g.gift_key in catalog else g.gift_key),'icon':(catalog[g.gift_key].icon if g.gift_key in catalog else '🎁'),'currency':'E','type':'ordinary','preview_url':(catalog[g.gift_key].preview_url or '') if g.gift_key in catalog else '','media_url':(catalog[g.gift_key].media_url or '') if g.gift_key in catalog else ''} for g in gift_rows]
         total_taps=db.query(func.coalesce(func.sum(ClickerTap.tap_count),0)).filter_by(user_id=other).scalar() or 0
         friends_count=db.query(func.count(ClickerFriend.id)).filter_by(user_id=other,status='accepted').scalar() or 0
         rank_row=db.query(ClickerAccount.user_id,func.row_number().over(order_by=ClickerAccount.xp.desc()).label('rn')).subquery()
@@ -1527,7 +1527,7 @@ async def admin_upload(req):
     защита от произвольных путей).
 
     Файл (и для подарков, и для событий) автоматически уходит ПРЯМО в
-    постоянную библиотеку gift_library/<ordinary|premium>/<png|media>/
+    постоянную библиотеку gift_library/ordinary/<png|media>/
     - не в assets/uploads (временную папку, которую некоторые хостинги
     стирают при перезапуске/обновлении бота) - по просьбе: "загружаю файлы,
     и они автоматом доставляются в те папки... и остаются там сохранно".
@@ -1733,7 +1733,7 @@ async def admin_catalog(req):
     uid,_=admin_guard(req);db=SessionLocal()
     try:
         if not is_admin(db,uid):return j({'error':'Forbidden'},403)
-        gifts=[{'id':x.id,'key':x.key,'name':x.name,'price':x.price,'icon':x.icon,'currency':'E','active':x.active,'preview_url':x.preview_url or '','media_url':x.media_url or ''} for x in db.query(ClickerGiftCatalog).all()];ups=[{'id':x.id,'kind':x.kind,'title':x.title,'base_price':x.base_price,'value':x.value,'description':x.description,'active':x.active} for x in db.query(ClickerUpgradeCatalog).all()];tasks=[{'id':x.id,'title':x.title,'description':x.description,'kind':x.kind,'target':x.target,'reward_e':x.reward_e,'period':x.period,'active':x.active} for x in db.query(ClickerTask).all()];return j({'gifts':gifts,'upgrades':ups,'tasks':tasks})
+        gifts=[{'id':x.id,'key':x.key,'name':x.name,'price':x.price,'icon':x.icon,'currency':'E','active':x.active,'preview_url':x.preview_url or '','media_url':x.media_url or ''} for x in db.query(ClickerGiftCatalog).filter_by(currency='E').all()];ups=[{'id':x.id,'kind':x.kind,'title':x.title,'base_price':x.base_price,'value':x.value,'description':x.description,'active':x.active} for x in db.query(ClickerUpgradeCatalog).all()];tasks=[{'id':x.id,'title':x.title,'description':x.description,'kind':x.kind,'target':x.target,'reward_e':x.reward_e,'period':x.period,'active':x.active} for x in db.query(ClickerTask).all()];return j({'gifts':gifts,'upgrades':ups,'tasks':tasks})
     finally:db.close()
 async def admin_gift_save(req):
     uid,_=admin_guard(req);d=await req.json();db=SessionLocal()
