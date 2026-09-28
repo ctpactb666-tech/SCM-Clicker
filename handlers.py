@@ -39,10 +39,6 @@ from keyboards import Keyboards
 from background import send_message_with_background, send_callback_with_background
 from config import config, get_min_tickets, get_min_ruby
 from models import Participant, ParticipantRole, SessionLocal
-# Для розыгрышей с оплатой "алмазами" (E-Cash) - тот же баланс, что и в самом
-# Кликере, никакого отдельного счётчика не заводим. Импорт безопасен: у
-# clicker_api.py нет обратной зависимости от handlers.py.
-from clicker_api import ClickerAccount
 from alice_identity import ensure_alice_code, find_by_alice_code, mark_alice_pending, clear_alice_pending, alice_pending_expired, alice_pending_age_seconds
 
 from utils import (
@@ -1331,11 +1327,9 @@ class GiveawayStates(StatesGroup):
     waiting_total_tickets = State()
     waiting_min_tickets = State()
     waiting_raffle_threshold = State()
-    waiting_min_diamonds = State()  # ветка "алмазы" - один вопрос вместо min_tickets+raffle_threshold
     # ----- покупка билетов участником -----
     waiting_buy_tickets_amount = State()
     waiting_buy_receipt_photo = State()
-    waiting_buy_diamonds_amount = State()  # ветка "алмазы" - без чека, сразу списание
     # ----- ручное добавление админом -----
     waiting_manual_add_nick = State()
     waiting_manual_add_tag = State()
@@ -12157,42 +12151,16 @@ async def process_giveaway_time(message: Message, state: FSMContext):
     if not re.match(r'^\d{1,2}:\d{2}$', time_str):
         await message.answer("❌ Формат времени: ЧЧ:ММ, например `12:00`. Введите ещё раз:", parse_mode="Markdown")
         return
-    await state.update_data(gw_time=time_str)
+    await state.update_data(gw_time=time_str, gw_payment_type='money')
     await message.answer(
-        "*Шаг 7.* Как участники оплачивают вход?",
+        "*Шаг 7 из 12.* Выберите способ оплаты:",
         reply_markup=InlineKeyboardMarkup(inline_keyboard=[
-            [InlineKeyboardButton(text="💳 Деньгами (билеты)", callback_data="gw_paytype_money")],
-            [InlineKeyboardButton(text="💎 Алмазами (E-Cash)", callback_data="gw_paytype_diamond")],
+            [InlineKeyboardButton(text="💳 СБП", callback_data="gw_payment_sbp")],
+            [InlineKeyboardButton(text="🏢 Самозанятый", callback_data="gw_payment_self_employed")],
+            [InlineKeyboardButton(text="🏛 ИП", callback_data="gw_payment_ip")],
         ]),
         parse_mode="Markdown"
     )
-
-@router.callback_query(F.data.startswith("gw_paytype_"))
-async def process_giveaway_payment_type(callback: CallbackQuery, state: FSMContext):
-    """Развилка мастера по просьбе - розыгрыш либо за деньги (билеты,
-    реквизиты оплаты + чек, как раньше), либо за алмазы (E-Cash из Кликера,
-    списывается напрямую с баланса участника, без чека и без реквизитов)."""
-    if not is_admin(callback.from_user.id):
-        await callback.answer("⛔ Доступ запрещен", show_alert=True)
-        return
-    ptype = callback.data[len("gw_paytype_"):]
-    await state.update_data(gw_payment_type=ptype)
-    if ptype == 'money':
-        await safe_edit_text(
-            callback.message,
-            "✅ Оплата: 💳 Деньгами\n\n*Шаг 8.* Выберите способ оплаты:",
-            reply_markup=InlineKeyboardMarkup(inline_keyboard=[
-                [InlineKeyboardButton(text="💳 СБП", callback_data="gw_payment_sbp")],
-                [InlineKeyboardButton(text="🏢 Самозанятый", callback_data="gw_payment_self_employed")],
-                [InlineKeyboardButton(text="🏛 ИП", callback_data="gw_payment_ip")],
-            ]),
-            parse_mode="Markdown"
-        )
-    else:
-        await state.update_data(gw_payment_method='', gw_payment_method_name='', gw_payment_phone='', gw_payment_bank='', gw_payment_comment='')
-        await safe_edit_text(callback.message, "✅ Оплата: 💎 Алмазами\n\n*Шаг 8.* Сколько всего вечеринок доступно?", parse_mode="Markdown")
-        await state.set_state(GiveawayStates.waiting_total_tickets)
-    await callback.answer()
 
 @router.callback_query(F.data.startswith("gw_payment_"))
 async def process_giveaway_payment_method(callback: CallbackQuery, state: FSMContext):
@@ -12254,29 +12222,8 @@ async def process_giveaway_total_tickets(message: Message, state: FSMContext):
         await message.answer("❌ Введите целое число")
         return
     await state.update_data(gw_total_tickets=total)
-    data = await state.get_data()
-    if data.get('gw_payment_type') == 'diamond':
-        await message.answer("*Шаг 9.* Сколько минимум алмазов для участия?", parse_mode="Markdown")
-        await state.set_state(GiveawayStates.waiting_min_diamonds)
-    else:
-        await message.answer("*Шаг 11.5 из 12.* Сколько минимум для покупки (за один раз)?", parse_mode="Markdown")
-        await state.set_state(GiveawayStates.waiting_min_tickets)
-
-@router.message(GiveawayStates.waiting_min_diamonds)
-async def process_giveaway_min_diamonds(message: Message, state: FSMContext):
-    """Ветка "алмазы" - ОДИН вопрос вместо отдельных min_tickets и
-    raffle_threshold: минимум алмазов = порог для звёздочки в списке (для
-    алмазов "купил минимум" и "попал в сам розыгрыш" - одно и то же, в
-    отличие от денег, где можно купить билетов больше минимума, но всё ещё не
-    дотянуть до порога звёздочки)."""
-    if not is_admin(message.from_user.id):
-        return
-    min_d = validate_input(message.text.strip() if message.text else "", 1, 1000000)
-    if min_d is None:
-        await message.answer("❌ Введите целое число")
-        return
-    await state.update_data(gw_min_tickets=min_d, gw_raffle_threshold=min_d)
-    await show_giveaway_confirm(message, state)
+    await message.answer("*Шаг 11.5 из 12.* Сколько минимум для покупки (за один раз)?", parse_mode="Markdown")
+    await state.set_state(GiveawayStates.waiting_min_tickets)
 
 @router.message(GiveawayStates.waiting_min_tickets)
 async def process_giveaway_min_tickets(message: Message, state: FSMContext):
@@ -12310,8 +12257,6 @@ async def show_giveaway_confirm(message: Message, state: FSMContext):
     months_ru = ['', 'января', 'февраля', 'марта', 'апреля', 'мая', 'июня', 'июля',
                  'августа', 'сентября', 'октября', 'ноября', 'декабря']
     date_label = f"{data['gw_day']} {months_ru[data['gw_month']]} {data['gw_year']}"
-    is_diamond = data.get('gw_payment_type') == 'diamond'
-
     text = (
         "🔎 *ПРОВЕРЬТЕ ПЕРЕД ПУБЛИКАЦИЕЙ*\n"
         "━━━━━━━━━━━━━━━━━━━━━━\n\n"
@@ -12319,28 +12264,18 @@ async def show_giveaway_confirm(message: Message, state: FSMContext):
         f"📅 *Дата:* {date_label}\n"
         f"🕐 *Время:* {data['gw_time']}\n\n"
     )
-    if is_diamond:
-        text += "💎 *Оплата:* Алмазами (E-Cash)\n"
-    else:
-        text += (
-            f"💳 *Оплата:* {data['gw_payment_method_name']}\n"
-            f"📱 {sanitize_text(data['gw_payment_phone'])}\n🏦 {sanitize_text(data['gw_payment_bank'])}"
-        )
-        if data.get('gw_payment_comment'):
-            text += f"\n💬 {sanitize_text(data['gw_payment_comment'])}"
-    if is_diamond:
-        text += (
-            f"\n\n🎫 *Всего вечеринок:* {data['gw_total_tickets']}\n"
-            f"💎 *Мин. алмазов для участия:* {data['gw_min_tickets']}\n\n"
-            "Опубликовать?"
-        )
-    else:
-        text += (
-            f"\n\n🎫 *Всего вечеринок:* {data['gw_total_tickets']}\n"
-            f"🎫 *Мин. для покупки:* {data['gw_min_tickets']}\n"
-            f"⭐ *Порог для розыгрыша:* {data['gw_raffle_threshold']}\n\n"
-            "Опубликовать?"
-        )
+    text += (
+        f"💳 *Оплата:* {data['gw_payment_method_name']}\n"
+        f"📱 {sanitize_text(data['gw_payment_phone'])}\n🏦 {sanitize_text(data['gw_payment_bank'])}"
+    )
+    if data.get('gw_payment_comment'):
+        text += f"\n💬 {sanitize_text(data['gw_payment_comment'])}"
+    text += (
+        f"\n\n🎫 *Всего вечеринок:* {data['gw_total_tickets']}\n"
+        f"🎫 *Мин. для покупки:* {data['gw_min_tickets']}\n"
+        f"⭐ *Порог для розыгрыша:* {data['gw_raffle_threshold']}\n\n"
+        "Опубликовать?"
+    )
     kb = InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text="✅ Опубликовать", callback_data="gw_publish_confirm")],
         [InlineKeyboardButton(text="✏️ Ввести заново", callback_data="gw_restart")],
@@ -12392,8 +12327,6 @@ async def gw_publish_confirm(callback: CallbackQuery, state: FSMContext):
         return
 
     await callback.answer("⏳ Публикую...")
-    is_diamond = data.get('gw_payment_type') == 'diamond'
-
     with Database() as db:
         # Сначала создаём запись, чтобы получить id для диплинка кнопки
         # "🎫 Купить" - message_id медиа/списка допишем следующим шагом,
@@ -12404,7 +12337,6 @@ async def gw_publish_confirm(callback: CallbackQuery, state: FSMContext):
             description=data['gw_description'],
             event_day=data['gw_day'], event_month=data['gw_month'], event_year=data['gw_year'],
             event_time=data['gw_time'],
-            payment_type=data.get('gw_payment_type', 'money'),
             payment_method=data['gw_payment_method'],
             # Сохраняем УЖЕ очищенными - эти поля потом попадают в анонс
             # розыгрыша и в детали для каждого покупателя с parse_mode=
@@ -12426,19 +12358,13 @@ async def gw_publish_confirm(callback: CallbackQuery, state: FSMContext):
         f"{sanitize_text(data['gw_description'])}\n\n"
         f"📅 {date_label} в {data['gw_time']}\n\n"
     )
-    if is_diamond:
-        caption += f"💎 Оплата: Алмазами (мин. {data['gw_min_tickets']})"
-    else:
-        caption += f"💳 Оплата: {data['gw_payment_method_name']}\n📱 {sanitize_text(data['gw_payment_phone'])}\n🏦 {sanitize_text(data['gw_payment_bank'])}"
-        if data.get('gw_payment_comment'):
-            caption += f"\n💬 {sanitize_text(data['gw_payment_comment'])}"
-    if is_diamond:
-        caption += f"\n\n🎫 Всего вечеринок: {data['gw_total_tickets']}"
-    else:
-        caption += (
-            f"\n\n🎫 Мин. для покупки: {data['gw_min_tickets']}\n"
-            f"⭐ От {data['gw_raffle_threshold']} вечеринок - участие в розыгрыше приза!"
-        )
+    caption += f"💳 Оплата: {data['gw_payment_method_name']}\n📱 {sanitize_text(data['gw_payment_phone'])}\n🏦 {sanitize_text(data['gw_payment_bank'])}"
+    if data.get('gw_payment_comment'):
+        caption += f"\n💬 {sanitize_text(data['gw_payment_comment'])}"
+    caption += (
+        f"\n\n🎫 Мин. для покупки: {data['gw_min_tickets']}\n"
+        f"⭐ От {data['gw_raffle_threshold']} вечеринок - участие в розыгрыше приза!"
+    )
 
     bot_info = await callback.bot.get_me()
     buy_kb = InlineKeyboardMarkup(inline_keyboard=[
@@ -12547,88 +12473,16 @@ async def handle_giveaway_buy_start(message: Message, state: FSMContext):
         giveaway = db.get_active_giveaway()
 
     await state.update_data(gw_buy_giveaway_id=giveaway.id)
-    if giveaway.payment_type == 'diamond':
-        await message.answer(
-            f"🎁 *РОЗЫГРЫШ*\n"
-            "━━━━━━━━━━━━━━━━━━━━━━\n\n"
-            f"{sanitize_text(giveaway.description)}\n\n"
-            f"💎 Минимум алмазов для участия: *{giveaway.min_tickets}*\n\n"
-            "Сколько алмазов хотите потратить?",
-            parse_mode="Markdown"
-        )
-        await state.set_state(GiveawayStates.waiting_buy_diamonds_amount)
-    else:
-        await message.answer(
-            f"🎁 *РОЗЫГРЫШ*\n"
-            "━━━━━━━━━━━━━━━━━━━━━━\n\n"
-            f"{sanitize_text(giveaway.description)}\n\n"
-            f"🎫 Минимум для покупки: *{giveaway.min_tickets}*\n"
-            f"⭐ От {giveaway.raffle_threshold} вечеринок - участие в розыгрыше приза!\n\n"
-            "Сколько вечеринок хотите купить?",
-            parse_mode="Markdown"
-        )
-        await state.set_state(GiveawayStates.waiting_buy_tickets_amount)
-
-@router.message(GiveawayStates.waiting_buy_diamonds_amount)
-async def process_giveaway_buy_diamonds(message: Message, state: FSMContext):
-    """Ветка "алмазы" - без чека и без ожидания подтверждения от админа:
-    баланс E-Cash (тот же, что в самом Кликере) проверяется и списывается
-    сразу же, участник мгновенно попадает в список."""
-    data = await state.get_data()
-    giveaway_id = data.get('gw_buy_giveaway_id')
-    with Database() as db:
-        giveaway = db.get_giveaway(giveaway_id)
-    if not giveaway or not giveaway.is_active or giveaway.payment_type != 'diamond':
-        await message.answer("❌ Розыгрыш уже не активен.")
-        await state.clear()
-        return
-
-    amount = validate_input(message.text.strip() if message.text else "", giveaway.min_tickets, 1000000)
-    if amount is None:
-        await message.answer(f"❌ Введите целое число, не меньше {giveaway.min_tickets}")
-        return
-
-    real_user_id = message.from_user.id
-    with Database() as db:
-        user_id = db.get_effective_user_id(real_user_id)
-        p = db.get_participant(user_id)
-        nickname = p.game_nickname if p else ""
-        tag = p.game_tag if p else ""
-
-    # E-Cash живёт в базе Кликера (ClickerAccount, тот же SessionLocal) -
-    # отдельная короткая сессия, списание и создание участника делаем внутри
-    # неё атомарно, чтобы не списать баланс, если что-то пойдёт не так с
-    # созданием записи участника, и наоборот.
-    # E-Cash живёт в базе Кликера (ClickerAccount) - она теперь ОТДЕЛЬНАЯ от
-    # базы бота (SessionLocal тут - и есть, и не та: до разделения баз это
-    # был один и тот же SessionLocal, сейчас модульный SessionLocal здесь -
-    # это база БОТА, а ClickerAccount живёт в базе кликера - нужен именно
-    # ClickerSessionLocal, иначе упадёт с ошибкой не туда).
-    from clicker_api import SessionLocal as ClickerSessionLocal
-    cdb = ClickerSessionLocal()
-    try:
-        acc = cdb.query(ClickerAccount).filter_by(user_id=user_id).first()
-        balance = int(acc.e_cash or 0) if acc else 0
-        if balance < amount:
-            await message.answer(f"❌ Недостаточно алмазов. Ваш баланс: 💎 {balance}, нужно: {amount}")
-            return
-        acc.e_cash = balance - amount
-        cdb.commit()
-    finally:
-        cdb.close()
-
-    with Database() as db:
-        gp = db.create_giveaway_participant(
-            giveaway_id=giveaway_id, user_id=user_id,
-            name=sanitize_text(message.from_user.full_name),
-            username=message.from_user.username or "",
-            game_nickname=nickname, game_tag=tag,
-            tickets=amount, status='paid', receipt_file_id="",
-        )
-
-    await state.clear()
-    await message.answer(f"✅ Списано 💎 {amount}. Вы участвуете в розыгрыше! Удачи! 🎉")
-    await update_giveaway_list_message(message.bot, giveaway_id)
+    await message.answer(
+        f"🎁 *РОЗЫГРЫШ*\n"
+        "━━━━━━━━━━━━━━━━━━━━━━\n\n"
+        f"{sanitize_text(giveaway.description)}\n\n"
+        f"🎫 Минимум для покупки: *{giveaway.min_tickets}*\n"
+        f"⭐ От {giveaway.raffle_threshold} вечеринок - участие в розыгрыше приза!\n\n"
+        "Сколько вечеринок хотите купить?",
+        parse_mode="Markdown"
+    )
+    await state.set_state(GiveawayStates.waiting_buy_tickets_amount)
 
 @router.message(GiveawayStates.waiting_buy_tickets_amount)
 async def process_giveaway_buy_amount(message: Message, state: FSMContext):
