@@ -2971,17 +2971,73 @@ async def process_join(message: Message, state: FSMContext, real_user_id: int = 
             is_second_profile = user_id != real_user_id
             participant = db.get_participant(user_id)
 
-            # Если роль уже предварительно выбрана (в том числе через Алису),
-            # кнопка «🎟 УЧАСТВОВАТЬ» должна открывать подтверждение этой заявки,
-            # а не заставлять человека выбирать роль заново.
+            # Если роль уже предварительно выбрана, сначала различаем
+            # ОБЫЧНУЮ заявку и заявку, пришедшую через Алису. Раньше любая
+            # pending_role ошибочно отправлялась в show_alice_pending_confirmation:
+            # после отклонённого обычного чека пользователь видел «Заявка через
+            # Алису» и застревал в чужом сценарии.
             if participant and participant.role == ParticipantRole.PENDING and participant.pending_role in (ParticipantRole.DONAT, ParticipantRole.RUBY):
-                # Внутри этой же DB-сессии объект participant ещё привязан, но
-                # helper открывает свою сессию; передаём только идентификатор.
-                pending_user_id = participant.user_id
-                db.db.expunge(participant)
-                participant = None
-                # helper сам повторно загрузит участника.
-                if await show_alice_pending_confirmation(message, state):
+                pending_user_id = int(participant.user_id)
+                is_alice_pending = alice_pending_age_seconds(db, pending_user_id) is not None
+
+                if is_alice_pending:
+                    db.db.expunge(participant)
+                    participant = None
+                    if await show_alice_pending_confirmation(message, state):
+                        return
+                else:
+                    pending_role = participant.pending_role
+                    receipt_status = participant.receipt_status or 'none'
+                    pending_tickets = int(participant.pending_tickets or 0)
+                    pending_ruby_amount = int(participant.pending_ruby_amount or 0)
+                    pending_total_price = int(participant.pending_total_price or 0)
+
+                    if receipt_status == 'pending':
+                        role_label = 'донатера' if pending_role == ParticipantRole.DONAT else 'спонсора'
+                        amount_line = (
+                            f"🎫 Билетов: {pending_tickets} · {pending_total_price}₽"
+                            if pending_role == ParticipantRole.DONAT
+                            else f"💎 Рубинов: {pending_ruby_amount}"
+                        )
+                        await message.answer(
+                            "🧾 *Ваш чек уже на проверке.*\n\n"
+                            f"Роль: {role_label}\n{amount_line}\n\n"
+                            "Повторно отправлять чек не нужно. Администратор увидит его в «🧾 Все чеки».",
+                            parse_mode="Markdown"
+                        )
+                        return
+
+                    # rejected/none: восстанавливаем обычный сценарий отправки
+                    # чека с уже выбранной ролью и суммой. Никакой Алисы.
+                    temp_data.setdefault(pending_user_id, {})
+                    temp_data[pending_user_id]['role'] = (
+                        'donat' if pending_role == ParticipantRole.DONAT else 'ruby'
+                    )
+                    temp_data[pending_user_id]['tickets'] = pending_tickets
+                    temp_data[pending_user_id]['ruby_amount'] = pending_ruby_amount
+                    temp_data[pending_user_id]['total_price'] = pending_total_price
+
+                    if pending_role == ParticipantRole.DONAT:
+                        pay_info = get_active_payment_info()
+                        await message.answer(
+                            "🧾 *Отправьте чек повторно*\n\n"
+                            f"🎫 Билетов: *{pending_tickets}*\n"
+                            f"💵 Сумма: *{pending_total_price}₽*\n"
+                            f"💳 Способ: {sanitize_text(pay_info['method_name'])}\n"
+                            f"📝 Реквизиты: {sanitize_text(pay_info['details'])}\n\n"
+                            "Пришлите сюда фото чека.",
+                            reply_markup=Keyboards.back_only_keyboard(),
+                            parse_mode="Markdown"
+                        )
+                    else:
+                        await message.answer(
+                            "🧾 *Отправьте скрин рубинов повторно*\n\n"
+                            f"💎 Спонсор: *{pending_ruby_amount} рубинов*\n\n"
+                            "Пришлите сюда фото/скрин рубинов — администратор проверит его.",
+                            reply_markup=Keyboards.back_only_keyboard(),
+                            parse_mode="Markdown"
+                        )
+                    await state.set_state(RegistrationStates.waiting_receipt)
                     return
 
             if participant and participant.role != ParticipantRole.PENDING:
@@ -3619,7 +3675,10 @@ async def process_ticket_count(message: Message, state: FSMContext):
 async def receipt_back(message: Message, state: FSMContext):
     with Database() as db:
         user_id = db.get_effective_user_id(message.from_user.id)
+        participant = db.get_participant(user_id)
     role_type = temp_data.get(user_id, {}).get('role')
+    if not role_type and participant and participant.pending_role in (ParticipantRole.DONAT, ParticipantRole.RUBY):
+        role_type = 'donat' if participant.pending_role == ParticipantRole.DONAT else 'ruby'
 
     if role_type == 'donat':
         party_info = get_party_info()
@@ -3769,17 +3828,9 @@ async def process_receipt(message: Message, state: FSMContext):
         # "Отклонить" им и так были разрешены (is_admin, не is_super_admin) -
         # физически нечего было подтверждать, чек до них не доходил.
         admin_messages = {}
-        for admin_id_str in get_all_admin_ids():
-            admin_id = int(admin_id_str)
+
+        async def _send_receipt_to_admin(admin_id: int):
             try:
-                # БАГ, который это чинит: send_photo без таймаута мог зависать
-                # на минуту+ при сетевых проблемах хостинга (реальный случай в
-                # логах: "Request timeout error"). Это не только держало
-                # пользователя без ответа на присланный чек, но и задерживало
-                # рассылку ОСТАЛЬНЫМ админам в этом же цикле, а заодно
-                # блокировало обработку последующих апдейтов других людей.
-                # 10 секунд на попытку - если Telegram не ответил, идём к
-                # следующему админу вместо того, чтобы виснуть.
                 sent = await asyncio.wait_for(
                     message.bot.send_photo(
                         admin_id, file_id,
@@ -3789,9 +3840,24 @@ async def process_receipt(message: Message, state: FSMContext):
                     ),
                     timeout=10
                 )
-                admin_messages[str(admin_id)] = sent.message_id
+                return admin_id, sent.message_id, None
             except Exception as e:
-                logger.warning(f"Не удалось отправить чек админу {admin_id}: {e}")
+                return admin_id, None, e
+
+        # Раньше админы обрабатывались последовательно: если 3 адресата по
+        # 10 секунд таймаута, пользователь мог ждать до 30 секунд и считать,
+        # что бот завис. Теперь отправляем всем параллельно; общая задержка
+        # ограничена одной попыткой (~10 сек), а не суммой таймаутов.
+        admin_ids = [int(x) for x in get_all_admin_ids()]
+        results = await asyncio.gather(
+            *[_send_receipt_to_admin(admin_id) for admin_id in admin_ids]
+        ) if admin_ids else []
+
+        for admin_id, message_id, error in results:
+            if message_id is not None:
+                admin_messages[str(admin_id)] = message_id
+            elif error is not None:
+                logger.warning(f"Не удалось отправить чек админу {admin_id}: {error}")
 
         with Database() as db:
             db.update_participant(user_id, {'receipt_admin_messages': json.dumps(admin_messages)})
