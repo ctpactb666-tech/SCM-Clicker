@@ -114,7 +114,7 @@ def is_super_admin(user_id: int) -> bool:
 
 # ===== АНТИ-СПАМ =====
 
-user_request_tracker: Dict[int, List[datetime]] = {}
+user_request_tracker: Dict[tuple[str, int], List[datetime]] = {}
 
 
 def check_rate_limit(user_id: int, limit: int = 5, window: int = 60, scope: str = "default") -> bool:
