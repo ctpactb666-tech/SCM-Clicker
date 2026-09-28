@@ -330,52 +330,63 @@ class Database:
             raise
 
     def approve_payment(self, user_id: int) -> tuple[Optional[Participant], str]:
-        """Подтверждает чек: присваивает роль/билеты/рубины из pending-полей.
+        """Подтверждает чек ровно один раз даже при одновременном нажатии
+        нескольких администраторов.
 
-        Если участник уже был в этой же роли (докупка билетов/рубинов) -
-        новое количество ДОБАВЛЯЕТСЯ к уже имеющемуся, а не затирает его.
-        Для первой регистрации в роль (role был PENDING) - устанавливается как есть.
-
-        Возвращает (participant, "OK") при успехе или (None, причина) при отказе.
-        Лимит мест проверяется ЗАНОВО здесь (а не только при выборе роли),
-        чтобы несколько одновременных заявок не превысили MAX_DONAT/MAX_RUBY,
-        если админ подтверждает их одну за другой. При докупке лимит не проверяется -
-        участник уже занимает своё место.
+        Раньше два админа могли оба прочитать receipt_status='pending' до
+        первого commit. Для докупки это означало двойное прибавление рубинов/
+        билетов. Сначала атомарно "захватываем" чек UPDATE ... WHERE pending,
+        затем в той же транзакции применяем изменения и переводим в approved.
         """
         from config import config
         try:
-            participant = self.get_participant(user_id)
-            if not participant or participant.receipt_status != 'pending':
+            claimed = (
+                self.db.query(Participant)
+                .filter(Participant.user_id == user_id, Participant.receipt_status == 'pending')
+                .update({Participant.receipt_status: 'processing'}, synchronize_session=False)
+            )
+            if claimed != 1:
+                self.db.rollback()
                 return None, "Заявка не найдена или уже обработана"
 
+            participant = self.get_participant(user_id)
+            if not participant:
+                self.db.rollback()
+                return None, "Пользователь не найден"
+
             role = participant.pending_role
+            if role not in (ParticipantRole.DONAT, ParticipantRole.RUBY):
+                self.db.rollback()
+                return None, "В заявке не указана роль"
+
             is_topup = participant.role == role
 
             if not is_topup:
                 if role == ParticipantRole.DONAT:
                     count = len(self.get_participants_by_role(ParticipantRole.DONAT))
-                    # Собственное предварительное место уже зарезервировано этим участником.
-                    # Поэтому проверяем только активных сверх лимита.
                     max_donat = int(self.get_setting('max_donat', str(config.MAX_DONAT)))
                     if count >= max_donat:
+                        self.db.rollback()
                         return None, "Места для донатеров уже заняты - подтвердить нельзя"
                 elif role == ParticipantRole.RUBY:
                     count = len(self.get_participants_by_role(ParticipantRole.RUBY))
                     max_ruby = int(self.get_setting('max_ruby', str(config.MAX_RUBY)))
                     if count >= max_ruby:
+                        self.db.rollback()
                         return None, "Места для спонсоров уже заняты - подтвердить нельзя"
 
             participant.role = role
             if is_topup:
-                participant.tickets += participant.pending_tickets
-                participant.ruby_amount += participant.pending_ruby_amount
-                participant.total_price += participant.pending_total_price
+                participant.tickets = int(participant.tickets or 0) + int(participant.pending_tickets or 0)
+                participant.ruby_amount = int(participant.ruby_amount or 0) + int(participant.pending_ruby_amount or 0)
+                participant.total_price = int(participant.total_price or 0) + int(participant.pending_total_price or 0)
             else:
-                participant.tickets = participant.pending_tickets
-                participant.ruby_amount = participant.pending_ruby_amount
-                participant.total_price = participant.pending_total_price
+                participant.tickets = int(participant.pending_tickets or 0)
+                participant.ruby_amount = int(participant.pending_ruby_amount or 0)
+                participant.total_price = int(participant.pending_total_price or 0)
                 if participant.approved_at is None:
                     participant.approved_at = datetime.now()
+
             participant.paid = True
             participant.receipt_status = 'approved'
             self.db.commit()
@@ -387,19 +398,25 @@ class Database:
             raise
 
     def reject_payment(self, user_id: int) -> Optional[Participant]:
-        """Отклоняет чек: очищает pending-поля, роль остаётся PENDING.
-        Если чек уже обработан (подтверждён или отклонён ранее) - ничего не делает,
-        чтобы второй админ случайно не отменил уже одобренную заявку своей
-        устаревшей копией сообщения."""
+        """Отклоняет чек атомарно. Одновременное подтверждение/отклонение
+        одного чека теперь может выиграть только один обработчик."""
         try:
-            participant = self.get_participant(user_id)
-            if not participant or participant.receipt_status != 'pending':
+            claimed = (
+                self.db.query(Participant)
+                .filter(Participant.user_id == user_id, Participant.receipt_status == 'pending')
+                .update({Participant.receipt_status: 'processing'}, synchronize_session=False)
+            )
+            if claimed != 1:
+                self.db.rollback()
                 return None
 
-            # При отклонении чека предварительная бронь НЕ снимается:
-            # пользователь остаётся в pending_role и может исправить оплату
-            # и отправить новый чек. Бронь снимается только при явной отмене
-            # заявки/сбросе участника.
+            participant = self.get_participant(user_id)
+            if not participant:
+                self.db.rollback()
+                return None
+
+            # pending_role и сумма сохраняются, чтобы пользователь мог просто
+            # прислать исправленный чек, не проходя выбор роли заново.
             participant.receipt_file_id = None
             participant.receipt_status = 'rejected'
             self.db.commit()
