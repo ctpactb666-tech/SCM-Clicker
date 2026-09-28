@@ -117,21 +117,28 @@ def is_super_admin(user_id: int) -> bool:
 user_request_tracker: Dict[int, List[datetime]] = {}
 
 
-def check_rate_limit(user_id: int, limit: int = 5, window: int = 60) -> bool:
-    """Проверяет не превысил ли пользователь лимит запросов"""
-    now = datetime.now()
-    if user_id not in user_request_tracker:
-        user_request_tracker[user_id] = []
+def check_rate_limit(user_id: int, limit: int = 5, window: int = 60, scope: str = "default") -> bool:
+    """Проверяет лимит запросов независимо для разных действий.
 
-    user_request_tracker[user_id] = [
-        t for t in user_request_tracker[user_id]
+    Раньше один общий список использовался и для изменения ника/тега, и для
+    отправки чека. Несколько попыток в теме ников могли неожиданно заблокировать
+    чек спонсора на 5 минут. scope сохраняет обратную совместимость и разделяет
+    независимые пользовательские действия.
+    """
+    now = datetime.now()
+    key = (str(scope), int(user_id))
+    if key not in user_request_tracker:
+        user_request_tracker[key] = []
+
+    user_request_tracker[key] = [
+        t for t in user_request_tracker[key]
         if (now - t).total_seconds() < window
     ]
 
-    if len(user_request_tracker[user_id]) >= limit:
+    if len(user_request_tracker[key]) >= limit:
         return False
 
-    user_request_tracker[user_id].append(now)
+    user_request_tracker[key].append(now)
     return True
 
 
