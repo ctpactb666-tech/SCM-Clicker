@@ -305,21 +305,30 @@ async def update_all_admin_receipt_copies(bot, admin_messages_raw, base_caption,
 
     new_caption = (base_caption or "") + suffix_text
 
-    for admin_id_str, message_id in admin_messages.items():
+    async def _update_one_copy(admin_id_str, message_id):
         try:
             admin_id = int(admin_id_str)
-        except ValueError:
-            continue
+        except (TypeError, ValueError):
+            return
         try:
-            await bot.edit_message_caption(
-                chat_id=admin_id,
-                message_id=message_id,
-                caption=new_caption,
-                reply_markup=None,
-                parse_mode="Markdown"
+            await asyncio.wait_for(
+                bot.edit_message_caption(
+                    chat_id=admin_id,
+                    message_id=message_id,
+                    caption=new_caption,
+                    reply_markup=None,
+                    parse_mode="Markdown"
+                ),
+                timeout=7
             )
         except Exception as e:
             logger.debug(f"Не удалось обновить копию чека у админа {admin_id} (не критично): {e}")
+
+    if admin_messages:
+        await asyncio.gather(
+            *[_update_one_copy(admin_id_str, message_id)
+              for admin_id_str, message_id in admin_messages.items()]
+        )
 
 def admin_display_name(user) -> str:
     """Читаемое имя админа для подписи под решением по чеку - 'Имя (@username)',
@@ -3537,7 +3546,7 @@ async def process_ruby_custom(message: Message, state: FSMContext):
         status = get_ruby_status(amount)
 
         pay_info = get_active_payment_info()
-        payment_info = f"\n💳 *Способ:* {pay_info['method_name']}\n📝 *Реквизиты:* {pay_info['details']}"
+        payment_info = f"\n💳 *Способ:* {sanitize_text(pay_info['method_name'])}\n📝 *Реквизиты:* {sanitize_text(pay_info['details'])}"
 
         await message.answer(
             f"💎 *Реквизиты для оплаты:*\n\n"
@@ -3551,8 +3560,11 @@ async def process_ruby_custom(message: Message, state: FSMContext):
         await state.set_state(RegistrationStates.waiting_receipt)
 
     except Exception as e:
-        logger.error(f"Ошибка в process_ruby_custom: {e}")
-        await message.answer("❌ Произошла ошибка. Попробуйте позже.")
+        logger.exception("Ошибка в process_ruby_custom для user_id=%s", message.from_user.id)
+        await message.answer(
+            "❌ Не удалось продолжить регистрацию спонсора. Попробуйте ещё раз через «🎟 УЧАСТВОВАТЬ». "
+            "Если ошибка повторится, выбранная сумма сохранится в заявке."
+        )
 
 # ===== ВВОД БИЛЕТОВ =====
 
@@ -3651,7 +3663,7 @@ async def process_ticket_count(message: Message, state: FSMContext):
             })
 
         pay_info = get_active_payment_info()
-        payment_info = f"\n💳 *Способ:* {pay_info['method_name']}\n📝 *Реквизиты:* {pay_info['details']}"
+        payment_info = f"\n💳 *Способ:* {sanitize_text(pay_info['method_name'])}\n📝 *Реквизиты:* {sanitize_text(pay_info['details'])}"
 
         await message.answer(
             f"💰 *Реквизиты для оплаты билетов:*\n\n"
@@ -3759,7 +3771,7 @@ async def process_receipt(message: Message, state: FSMContext):
         # заведомо обречённые на отказ. Проверяем ЗАНОВО прямо тут (только для
         # ПЕРВОЙ заявки на роль - докупка билетов/рубинов у уже принятого
         # участника лимит мест не расходует, он их не проверяет).
-        is_new_role_claim = participant.role != role
+        is_new_role_claim = (participant is None) or (participant.role != role)
         if is_new_role_claim:
             with Database() as db:
                 collection_open = db.get_setting('collection_open', '0') == '1'
@@ -3889,8 +3901,11 @@ async def process_receipt(message: Message, state: FSMContext):
         await state.clear()
 
     except Exception as e:
-        logger.error(f"Ошибка в process_receipt: {e}")
-        await message.answer("❌ Произошла ошибка. Попробуйте позже.")
+        logger.exception("Ошибка в process_receipt для user_id=%s", message.from_user.id)
+        await message.answer(
+            "❌ Не удалось обработать чек. Нажмите «🎟 УЧАСТВОВАТЬ» и отправьте его повторно. "
+            "Если заявка уже сохранилась, бот восстановит выбранную роль и сумму автоматически."
+        )
 
 @router.message(RegistrationStates.waiting_receipt)
 async def receipt_wrong_type(message: Message, state: FSMContext):
