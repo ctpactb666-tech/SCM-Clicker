@@ -2290,7 +2290,7 @@ async def handle_nickname_topic_message(message: Message):
 
         user_id = message.from_user.id
 
-        if not check_rate_limit(user_id, limit=5, window=60):
+        if not check_rate_limit(user_id, limit=5, window=60, scope="nickname"):
             return  # Молча игнорируем - не отвечаем спамеру в общей теме
 
         nickname, tag = match.group(1), match.group(2)
@@ -3716,7 +3716,7 @@ async def process_receipt(message: Message, state: FSMContext):
     try:
         real_user_id = message.from_user.id
 
-        if not check_rate_limit(real_user_id, limit=3, window=300):
+        if not check_rate_limit(real_user_id, limit=5, window=300, scope="receipt"):
             await message.answer(
                 "⏳ Слишком много попыток отправки чека. Подождите немного и попробуйте снова."
             )
@@ -3842,8 +3842,8 @@ async def process_receipt(message: Message, state: FSMContext):
         admin_messages = {}
 
         async def _send_receipt_to_admin(admin_id: int):
-            try:
-                sent = await asyncio.wait_for(
+            async def _do_send():
+                return await asyncio.wait_for(
                     message.bot.send_photo(
                         admin_id, file_id,
                         caption=caption,
@@ -3852,7 +3852,20 @@ async def process_receipt(message: Message, state: FSMContext):
                     ),
                     timeout=10
                 )
+
+            try:
+                sent = await _do_send()
                 return admin_id, sent.message_id, None
+            except TelegramRetryAfter as e:
+                # Короткий flood-control Telegram не должен превращаться в
+                # «чек не дошёл». Один раз ждём указанное Telegram время и
+                # повторяем отправку именно этому админу.
+                try:
+                    await asyncio.sleep(float(e.retry_after) + 0.3)
+                    sent = await _do_send()
+                    return admin_id, sent.message_id, None
+                except Exception as retry_error:
+                    return admin_id, None, retry_error
             except Exception as e:
                 return admin_id, None, e
 
