@@ -287,12 +287,29 @@ class Database:
         from config import config
 
         if role == ParticipantRole.DONAT:
-            count = len(self.get_participants_by_role(ParticipantRole.DONAT)) + self.db.query(Participant).filter(Participant.role == ParticipantRole.PENDING, Participant.pending_role == ParticipantRole.DONAT, Participant.user_id != user_id).count()
+            # Место резервирует только реально отправленный чек, который сейчас
+            # ждёт решения администратора. Раньше сюда попадал ЛЮБОЙ pending_role:
+            # человек мог выбрать роль, не прислать чек (или получить reject) и
+            # навсегда занять последнее место. Отсюда визуально было 1-2 места,
+            # а следующий пользователь получал «мест нет».
+            pending_count = self.db.query(Participant).filter(
+                Participant.role == ParticipantRole.PENDING,
+                Participant.pending_role == ParticipantRole.DONAT,
+                Participant.receipt_status == 'pending',
+                Participant.user_id != user_id
+            ).count()
+            count = len(self.get_participants_by_role(ParticipantRole.DONAT)) + pending_count
             max_donat = int(self.get_setting('max_donat', str(config.MAX_DONAT)))
             if count >= max_donat:
                 return False, "Места для донатеров заняты"
         elif role == ParticipantRole.RUBY:
-            count = len(self.get_participants_by_role(ParticipantRole.RUBY)) + self.db.query(Participant).filter(Participant.role == ParticipantRole.PENDING, Participant.pending_role == ParticipantRole.RUBY, Participant.user_id != user_id).count()
+            pending_count = self.db.query(Participant).filter(
+                Participant.role == ParticipantRole.PENDING,
+                Participant.pending_role == ParticipantRole.RUBY,
+                Participant.receipt_status == 'pending',
+                Participant.user_id != user_id
+            ).count()
+            count = len(self.get_participants_by_role(ParticipantRole.RUBY)) + pending_count
             max_ruby = int(self.get_setting('max_ruby', str(config.MAX_RUBY)))
             if count >= max_ruby:
                 return False, "Места для спонсоров заняты"
