@@ -708,6 +708,21 @@ async def update_party_slots_message(bot):
     ruby_count = len([p for p in participants if p.role == ParticipantRole.RUBY])
     guest_count = len([p for p in participants if p.role == ParticipantRole.GUEST])
 
+    # Живые заявки с уже отправленным чеком временно резервируют место.
+    # Брошенные выборы роли и rejected-чеки сюда НЕ входят.
+    donat_pending = len([
+        p for p in participants
+        if p.role == ParticipantRole.PENDING
+        and p.pending_role == ParticipantRole.DONAT
+        and p.receipt_status == 'pending'
+    ])
+    ruby_pending = len([
+        p for p in participants
+        if p.role == ParticipantRole.PENDING
+        and p.pending_role == ParticipantRole.RUBY
+        and p.receipt_status == 'pending'
+    ])
+
     max_donat = get_max_donat()
     max_ruby = get_max_ruby()
     max_guest = get_max_guest()
@@ -715,19 +730,21 @@ async def update_party_slots_message(bot):
 
     total_tickets = sum(p.tickets for p in participants if p.role == ParticipantRole.DONAT)
 
-    def slots_line(emoji, label, count, mx, empty_word="мест"):
-        left = max(mx - count, 0)
+    def slots_line(emoji, label, confirmed, pending, mx, empty_word="мест"):
+        occupied = confirmed + pending
+        left = max(mx - occupied, 0)
         status = f"осталось {left}" if left > 0 else f"{empty_word} нет"
-        return f"{emoji} *{label}:* {count}/{mx} ({status})"
+        pending_note = f", на проверке {pending}" if pending > 0 else ""
+        return f"{emoji} *{label}:* {confirmed}/{mx}{pending_note} ({status})"
 
     # Если лимит роли = 0 (роль не участвует в текущем "Ручном сборе"/
     # авторежиме) - строка вообще не показывается, а не "0/0 (мест нет)".
     lines = []
     if max_donat > 0:
-        lines.append(slots_line('💰', 'Донатер', donat_count, max_donat))
-        lines.append(slots_line('🎫', 'Билетов', total_tickets, max_tickets, empty_word='билетов'))
+        lines.append(slots_line('💰', 'Донатер', donat_count, donat_pending, max_donat))
+        lines.append(slots_line('🎫', 'Билетов', total_tickets, 0, max_tickets, empty_word='билетов'))
     if max_ruby > 0:
-        lines.append(slots_line('💎', 'Спонсор', ruby_count, max_ruby))
+        lines.append(slots_line('💎', 'Спонсор', ruby_count, ruby_pending, max_ruby))
 
     text = (
         "📊 *СВОБОДНЫЕ МЕСТА SCM PARTY* 📊\n"
@@ -3136,15 +3153,25 @@ async def process_join(message: Message, state: FSMContext, real_user_id: int = 
             donat_count = len(db.get_participants_by_role(ParticipantRole.DONAT))
             ruby_count = len(db.get_participants_by_role(ParticipantRole.RUBY))
             guest_count = len(db.get_participants_by_role(ParticipantRole.GUEST))
+            donat_pending = db.db.query(Participant).filter(
+                Participant.role == ParticipantRole.PENDING,
+                Participant.pending_role == ParticipantRole.DONAT,
+                Participant.receipt_status == 'pending'
+            ).count()
+            ruby_pending = db.db.query(Participant).filter(
+                Participant.role == ParticipantRole.PENDING,
+                Participant.pending_role == ParticipantRole.RUBY,
+                Participant.receipt_status == 'pending'
+            ).count()
 
             max_donat = get_max_donat()
             max_ruby = get_max_ruby()
             max_guest = get_max_guest()
-            if donat_count >= max_donat and ruby_count >= max_ruby:
+            if donat_count + donat_pending >= max_donat and ruby_count + ruby_pending >= max_ruby:
                 await message.answer(
                     "😢 *К сожалению, все места на SCM Party заняты!*\n\n"
-                    f"💰 Донатеры: {donat_count}/{max_donat}\n"
-                    f"💎 Спонсоры: {ruby_count}/{max_ruby}\n\n"
+                    f"💰 Донатеры: {donat_count}/{max_donat}" + (f" (+{donat_pending} на проверке)" if donat_pending else "") + "\n"
+                    f"💎 Спонсоры: {ruby_count}/{max_ruby}" + (f" (+{ruby_pending} на проверке)" if ruby_pending else "") + "\n\n"
                     "Следите за анонсами следующих SCM Party 🔥",
                     parse_mode="Markdown"
                 )
@@ -3906,6 +3933,7 @@ async def process_receipt(message: Message, state: FSMContext):
         if user_id in temp_data:
             del temp_data[user_id]
         await state.clear()
+        await update_party_slots_message(message.bot)
 
     except Exception as e:
         logger.exception("Ошибка в process_receipt для user_id=%s", message.from_user.id)
@@ -4036,6 +4064,8 @@ async def receipt_reject(callback: CallbackQuery):
             )
         except Exception:
             pass
+
+    await update_party_slots_message(callback.bot)
 
 @router.callback_query(F.data.startswith("receipt_question_"))
 async def receipt_question_start(callback: CallbackQuery, state: FSMContext):
