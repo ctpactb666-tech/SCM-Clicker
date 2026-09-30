@@ -3168,13 +3168,16 @@ async def process_join(message: Message, state: FSMContext, real_user_id: int = 
             max_ruby = get_max_ruby()
             max_guest = get_max_guest()
             if donat_count + donat_pending >= max_donat and ruby_count + ruby_pending >= max_ruby:
-                await message.answer(
+                full_text = (
                     "😢 *К сожалению, все места на SCM Party заняты!*\n\n"
-                    f"💰 Донатеры: {donat_count}/{max_donat}" + (f" (+{donat_pending} на проверке)" if donat_pending else "") + "\n"
-                    f"💎 Спонсоры: {ruby_count}/{max_ruby}" + (f" (+{ruby_pending} на проверке)" if ruby_pending else "") + "\n\n"
-                    "Следите за анонсами следующих SCM Party 🔥",
-                    parse_mode="Markdown"
+                    + f"💰 Донатеры: {donat_count}/{max_donat}"
+                    + (f" (+{donat_pending} на проверке)" if donat_pending else "")
+                    + "\n"
+                    + f"💎 Спонсоры: {ruby_count}/{max_ruby}"
+                    + (f" (+{ruby_pending} на проверке)" if ruby_pending else "")
+                    + "\n\nСледите за анонсами следующих SCM Party 🔥"
                 )
+                await message.answer(full_text, parse_mode="Markdown")
                 return
 
             party_info = get_party_info()
