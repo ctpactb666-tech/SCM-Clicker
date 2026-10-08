@@ -8004,6 +8004,7 @@ async def admin_rfc_execute(callback: CallbackQuery):
         parse_mode="Markdown"
     )
     await safe_callback_answer(callback)
+    await update_party_slots_message(callback.bot)
 
 def build_pending_users_page_text(page: int) -> tuple:
     per_page = 15
@@ -14934,6 +14935,7 @@ async def admin_remove_guest_action(callback: CallbackQuery):
             )
 
     await callback.answer()
+    await update_party_slots_message(callback.bot)
 
 @router.callback_query(F.data == "admin_random_guests")
 async def admin_random_guests(callback: CallbackQuery):
