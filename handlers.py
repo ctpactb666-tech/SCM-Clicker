@@ -2535,6 +2535,75 @@ async def handle_activity_check_verify(callback: CallbackQuery):
 
     await callback.answer("✅ Отмечено!")
 
+class PartyTopicCleanMiddleware(BaseMiddleware):
+    """Держит Party-топик только для служебных сообщений и администраторов.
+
+    Любое сообщение обычного пользователя в привязанном Party-топике удаляется
+    до обработки хендлерами. Администратор определяется по фактическому статусу
+    Telegram (creator/administrator), а не только по внутреннему списку SCM.
+    Анонимные сообщения администратора от имени группы (sender_chat) сохраняем.
+    """
+    async def __call__(self, handler, event: Message, data):
+        try:
+            if event.chat.type not in ("group", "supergroup"):
+                return await handler(event, data)
+
+            party_chat_id = get_welcome_chat_id()
+            party_topic_id = get_welcome_topic_id()
+            if (
+                not party_chat_id
+                or event.chat.id != party_chat_id
+                or event.message_thread_id != party_topic_id
+            ):
+                return await handler(event, data)
+
+            # Служебные сообщения/сообщения от имени чата (в т.ч. анонимный
+            # администратор) и сообщения ботов не удаляем.
+            if event.sender_chat is not None:
+                return await handler(event, data)
+            if not event.from_user or event.from_user.is_bot:
+                return await handler(event, data)
+
+            is_group_admin = False
+            try:
+                member = await event.bot.get_chat_member(event.chat.id, event.from_user.id)
+                is_group_admin = member.status in (
+                    ChatMemberStatus.CREATOR,
+                    ChatMemberStatus.ADMINISTRATOR,
+                )
+            except Exception as e:
+                # При временной ошибке Telegram безопаснее НЕ удалить сообщение,
+                # чем случайно стереть сообщение администратора.
+                logger.warning(
+                    "Не удалось проверить права пользователя %s в Party-топике: %s",
+                    event.from_user.id, e
+                )
+                return await handler(event, data)
+
+            if is_group_admin:
+                return await handler(event, data)
+
+            try:
+                await event.delete()
+                logger.info(
+                    "Удалено сообщение обычного пользователя из Party-топика: user=%s message=%s",
+                    event.from_user.id, event.message_id
+                )
+            except Exception as e:
+                logger.warning(
+                    "Не удалось удалить сообщение пользователя %s из Party-топика "
+                    "(проверьте право бота «Удаление сообщений»): %s",
+                    event.from_user.id, e
+                )
+
+            # Не передаём удалённое сообщение дальше: оно не должно запускать
+            # регистрацию ника, активность или другие групповые обработчики.
+            return None
+        except Exception as e:
+            logger.exception("Ошибка очистки Party-топика: %s", e)
+            return await handler(event, data)
+
+
 class GroupActivityMiddleware(BaseMiddleware):
     """Модуль активности группы - на любое сообщение от человека в группе
     обновляет last_seen (создаёт запись, если её ещё нет - например бот
