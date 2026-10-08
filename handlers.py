@@ -673,102 +673,145 @@ def get_price_per_ticket() -> int:
     except ValueError:
         return config.PRICE_PER_TICKET
 
+_party_slots_update_lock = asyncio.Lock()
+
 async def update_party_slots_message(bot):
-    """Публикует в party-комнате сообщение "сколько мест осталось" по каждой роли.
-    Старое сообщение удаляется, отправляется новое (не редактируется) - так оно
-    всплывает в верх ленты при каждом изменении, а не тихо меняется где-то внизу.
-    Вызывается при подтверждении оплаты, назначении гостя, удалении участника
-    и изменении лимитов - т.е. в любой момент, когда состав/лимиты меняются.
+    """Надёжно переопубликовывает актуальные остатки в Party-топике.
 
-    Пока сбор закрыт - ничего не публикует и удаляет старое сообщение, если оно
-    осталось висеть: пока нет активного набора, эта информация не нужна в группе."""
-    chat_id = get_welcome_chat_id()
-    topic_id = get_welcome_topic_id()
-    if not chat_id:
-        return
+    Обновления сериализованы lock-ом: если два чека подтверждаются почти
+    одновременно, второе обновление ждёт первое и пересчитывает уже свежую БД.
+    Сначала публикуется НОВОЕ сообщение, затем удаляется старое — поэтому
+    временная ошибка Telegram больше не оставит топик вообще без табло.
+    """
+    async with _party_slots_update_lock:
+        chat_id = get_welcome_chat_id()
+        topic_id = get_welcome_topic_id()
+        if not chat_id:
+            logger.warning("Не обновлены свободные места: welcome_chat_id не настроен")
+            return False
 
-    with Database() as db:
-        collection_open = db.get_setting('collection_open', '0') == '1'
-        old_message_id = db.get_setting('slots_message_id', '')
+        with Database() as db:
+            collection_open = db.get_setting('collection_open', '0') == '1'
+            old_message_id = db.get_setting('slots_message_id', '')
 
-    if not collection_open:
-        if old_message_id:
-            try:
-                await bot.delete_message(chat_id, int(old_message_id))
-            except Exception:
-                pass
-            with Database() as db:
-                db.set_setting('slots_message_id', '')
-        return
+        if not collection_open:
+            if old_message_id:
+                try:
+                    await bot.delete_message(chat_id, int(old_message_id))
+                except Exception as e:
+                    logger.debug(f"Не удалось удалить старое сообщение о местах при закрытии сбора: {e}")
+                with Database() as db:
+                    db.set_setting('slots_message_id', '')
+            return True
 
-    with Database() as db:
-        participants = db.get_all_participants()
+        with Database() as db:
+            participants = db.get_all_participants()
 
-    donat_count = len([p for p in participants if p.role == ParticipantRole.DONAT])
-    ruby_count = len([p for p in participants if p.role == ParticipantRole.RUBY])
-    guest_count = len([p for p in participants if p.role == ParticipantRole.GUEST])
+        donat_count = len([p for p in participants if p.role == ParticipantRole.DONAT])
+        ruby_count = len([p for p in participants if p.role == ParticipantRole.RUBY])
 
-    # Живые заявки с уже отправленным чеком временно резервируют место.
-    # Брошенные выборы роли и rejected-чеки сюда НЕ входят.
-    donat_pending = len([
-        p for p in participants
-        if p.role == ParticipantRole.PENDING
-        and p.pending_role == ParticipantRole.DONAT
-        and p.receipt_status == 'pending'
-    ])
-    ruby_pending = len([
-        p for p in participants
-        if p.role == ParticipantRole.PENDING
-        and p.pending_role == ParticipantRole.RUBY
-        and p.receipt_status == 'pending'
-    ])
+        donat_pending_rows = [
+            p for p in participants
+            if p.role == ParticipantRole.PENDING
+            and p.pending_role == ParticipantRole.DONAT
+            and p.receipt_status == 'pending'
+        ]
+        ruby_pending_rows = [
+            p for p in participants
+            if p.role == ParticipantRole.PENDING
+            and p.pending_role == ParticipantRole.RUBY
+            and p.receipt_status == 'pending'
+        ]
+        donat_pending = len(donat_pending_rows)
+        ruby_pending = len(ruby_pending_rows)
 
-    max_donat = get_max_donat()
-    max_ruby = get_max_ruby()
-    max_guest = get_max_guest()
-    max_tickets = get_max_tickets()
+        max_donat = get_max_donat()
+        max_ruby = get_max_ruby()
+        max_tickets = get_max_tickets()
 
-    total_tickets = sum(p.tickets for p in participants if p.role == ParticipantRole.DONAT)
+        confirmed_tickets = sum(int(p.tickets or 0) for p in participants if p.role == ParticipantRole.DONAT)
+        pending_tickets = sum(int(p.pending_tickets or 0) for p in donat_pending_rows)
+        occupied_tickets = confirmed_tickets + pending_tickets
 
-    def slots_line(emoji, label, confirmed, pending, mx, empty_word="мест"):
-        occupied = confirmed + pending
-        left = max(mx - occupied, 0)
-        status = f"осталось {left}" if left > 0 else f"{empty_word} нет"
-        pending_note = f", на проверке {pending}" if pending > 0 else ""
-        return f"{emoji} *{label}:* {confirmed}/{mx}{pending_note} ({status})"
+        def slots_line(emoji, label, confirmed, pending, mx, empty_word="мест"):
+            occupied = confirmed + pending
+            left = max(mx - occupied, 0)
+            status = f"осталось {left}" if left > 0 else f"{empty_word} нет"
+            pending_note = f", на проверке {pending}" if pending > 0 else ""
+            return f"{emoji} *{label}:* {confirmed}/{mx}{pending_note} ({status})"
 
-    # Если лимит роли = 0 (роль не участвует в текущем "Ручном сборе"/
-    # авторежиме) - строка вообще не показывается, а не "0/0 (мест нет)".
-    lines = []
-    if max_donat > 0:
-        lines.append(slots_line('💰', 'Донатер', donat_count, donat_pending, max_donat))
-        lines.append(slots_line('🎫', 'Билетов', total_tickets, 0, max_tickets, empty_word='билетов'))
-    if max_ruby > 0:
-        lines.append(slots_line('💎', 'Спонсор', ruby_count, ruby_pending, max_ruby))
+        def tickets_line():
+            left = max(max_tickets - occupied_tickets, 0)
+            status = f"осталось {left}" if left > 0 else "билетов нет"
+            pending_note = f", на проверке {pending_tickets}" if pending_tickets > 0 else ""
+            return f"🎫 *Билетов:* {confirmed_tickets}/{max_tickets}{pending_note} ({status})"
 
-    text = (
-        "📊 *СВОБОДНЫЕ МЕСТА SCM PARTY* 📊\n"
-        "━━━━━━━━━━━━━━━━━━━━━━\n\n"
-        + (f"🕺 *Вечеринок:* {get_party_count()}\n\n" if max_donat > 0 else "")
-        + "\n".join(lines)
-    )
+        lines = []
+        if max_donat > 0:
+            lines.append(slots_line('💰', 'Дилеры', donat_count, donat_pending, max_donat))
+            lines.append(tickets_line())
+        if max_ruby > 0:
+            lines.append(slots_line('💎', 'Спонсоры', ruby_count, ruby_pending, max_ruby))
 
-    if old_message_id:
-        try:
-            await bot.delete_message(chat_id, int(old_message_id))
-        except Exception as e:
-            logger.debug(f"Не удалось удалить старое сообщение о местах (не критично): {e}")
-
-    try:
-        sent = await bot.send_message(
-            chat_id, text,
-            message_thread_id=topic_id,
-            parse_mode="Markdown"
+        text = (
+            "📊 *СВОБОДНЫЕ МЕСТА SCM PARTY* 📊\n"
+            "━━━━━━━━━━━━━━━━━━━━━━\n\n"
+            + (f"🕺 *Вечеринок:* {get_party_count()}\n\n" if max_donat > 0 else "")
+            + "\n".join(lines)
         )
+
+        # ВАЖНО: сначала отправляем новое, а старое удаляем только после
+        # успешной публикации. Иначе любой timeout Telegram оставлял топик
+        # без актуального сообщения.
+        try:
+            sent = await asyncio.wait_for(
+                bot.send_message(
+                    chat_id,
+                    text,
+                    message_thread_id=topic_id,
+                    parse_mode="Markdown"
+                ),
+                timeout=12
+            )
+        except TelegramRetryAfter as e:
+            try:
+                await asyncio.sleep(float(e.retry_after) + 0.3)
+                sent = await asyncio.wait_for(
+                    bot.send_message(
+                        chat_id,
+                        text,
+                        message_thread_id=topic_id,
+                        parse_mode="Markdown"
+                    ),
+                    timeout=12
+                )
+            except Exception as retry_error:
+                logger.exception("Не удалось переопубликовать свободные места после RetryAfter: %s", retry_error)
+                return False
+        except Exception as e:
+            logger.exception(
+                "Не удалось переопубликовать свободные места в Party-топик chat=%s topic=%s: %s",
+                chat_id, topic_id, e
+            )
+            return False
+
         with Database() as db:
             db.set_setting('slots_message_id', str(sent.message_id))
-    except Exception as e:
-        logger.warning(f"Не удалось отправить сообщение о местах: {e}")
+
+        if old_message_id and str(old_message_id) != str(sent.message_id):
+            try:
+                await bot.delete_message(chat_id, int(old_message_id))
+            except Exception as e:
+                logger.debug(f"Не удалось удалить предыдущее сообщение о местах {old_message_id}: {e}")
+
+        logger.info(
+            "Свободные места обновлены: chat=%s topic=%s message=%s; dealers=%s+%s/%s; tickets=%s+%s/%s; sponsors=%s+%s/%s",
+            chat_id, topic_id, sent.message_id,
+            donat_count, donat_pending, max_donat,
+            confirmed_tickets, pending_tickets, max_tickets,
+            ruby_count, ruby_pending, max_ruby
+        )
+        return True
 
 async def notify_guests_selected(bot, confirmed_ids: list, source: str):
     """Общий хвост для обоих способов выбора гостей (авто-рандомайзер И
