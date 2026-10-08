@@ -16,7 +16,7 @@ from alice_api import alice_webhook
 
 
 from config import config, build_miniapp_url
-from handlers import router, group_router, debug_router, game_reminder_watchdog, GroupActivityMiddleware, DeleteMenuButtonPressMiddleware, cleanup_expired_alice_applications
+from handlers import router, group_router, debug_router, game_reminder_watchdog, PartyTopicCleanMiddleware, GroupActivityMiddleware, DeleteMenuButtonPressMiddleware, cleanup_expired_alice_applications
 from models import init_db
 from background import ensure_background_exists
 
@@ -146,6 +146,9 @@ async def main():
     dp = Dispatcher(storage=storage)
 
     dp.update.outer_middleware(UpdateLoggingMiddleware())
+    # Party-топик чистим первым: сообщения обычных пользователей удаляются
+    # до активности/остальных групповых обработчиков.
+    dp.message.middleware(PartyTopicCleanMiddleware())
     dp.message.middleware(GroupActivityMiddleware())
     dp.message.middleware(DeleteMenuButtonPressMiddleware())
 
