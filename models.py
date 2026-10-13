@@ -364,54 +364,6 @@ class SalariedAdmin(Base):
     added_at = Column(DateTime, default=datetime.now)
 
 
-class Guarantor(Base):
-    """Гарант - доверенный человек, назначенный админом, который за
-    вознаграждение может зайти в игровой аккаунт дилера и поучаствовать в
-    сборе вместо него, если сам дилер занят/отсутствует. is_busy переключает
-    ТОЛЬКО сам гарант вручную (не автоматика) - см. "⭐ Мой статус: занят/
-    свободен" в профиле."""
-    __tablename__ = 'guarantors'
-
-    id = Column(Integer, primary_key=True)
-    user_id = Column(BigInteger, nullable=False, unique=True, index=True)
-    name = Column(String(255), default="")
-    username = Column(String(255), default="")
-    is_busy = Column(Boolean, default=False)
-    added_at = Column(DateTime, default=datetime.now)
-
-
-class GuarantorBooking(Base):
-    """Один запрос дилера к гаранту - от выбора гаранта до завершения сбора.
-    status идёт по цепочке:
-    requested -> negotiating (гарант назвал сумму/реквизиты) ->
-    awaiting_payment (дилер согласился, ждём чек) ->
-    payment_sent (дилер прислал чек) ->
-    confirmed (гарант подтвердил оплату - тут же открываются контакты друг
-    другу) -> completed (гарант нажал "Завершить" по окончании игры).
-    Отдельно cancelled, если дилер/гарант отменили до подтверждения оплаты."""
-    __tablename__ = 'guarantor_bookings'
-
-    id = Column(Integer, primary_key=True)
-    player_user_id = Column(BigInteger, nullable=False, index=True)
-    guarantor_user_id = Column(BigInteger, nullable=False, index=True)
-    status = Column(String(30), default='requested', index=True)
-
-    # Снимок данных сбора/дилера на момент запроса - чтобы у гаранта было
-    # актуальное описание, даже если сбор потом изменится/закроется.
-    party_time = Column(String(50), default="")
-    party_count = Column(Integer, default=0)
-    game_nickname = Column(String(255), default="")
-    game_tag = Column(String(255), default="")
-
-    reward_amount = Column(Integer, default=0)
-    payment_phone = Column(String(100), default="")
-    payment_bank = Column(String(100), default="")
-    receipt_photo_id = Column(String(500), default="")
-
-    created_at = Column(DateTime, default=datetime.now)
-    updated_at = Column(DateTime, default=datetime.now, onupdate=datetime.now)
-
-
 class Giveaway(Base):
     """Розыгрыш - параллельная от основного сбора SCM Party система: за деньги
     покупаешь "вечеринки" (билеты) на конкретный турнир/ивент, при достижении
