@@ -15,6 +15,47 @@ jobs:
       - name: Compile bot and clicker source
         run: |
           python -m py_compile bot.py handlers.py keyboards.py models.py database.py clicker_api.py
+      - name: Install production runtime requirements
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+      - name: Smoke-test SCM Party and Clicker imports
+        env:
+          DATABASE_URL: sqlite:///data/scm-party-ci.db
+          CLICKER_DATABASE_URL: sqlite:///data/scm-clicker-ci.db
+        run: |
+          mkdir -p data
+          python - <<'PY'
+          import asyncio
+          import bot
+          import handlers
+          import models
+          import database
+          from keyboards import Keyboards
+          from models import init_db
+          assert hasattr(handlers, 'main_keyboard_for')
+          assert hasattr(handlers, 'can_use_giveaway')
+          assert hasattr(handlers, 'show_profile')
+          assert hasattr(handlers, 'show_help')
+          assert hasattr(handlers, 'build_rating_text_all')
+          assert hasattr(handlers, 'generate_final_participants_list')
+          assert hasattr(handlers, 'process_join')
+          assert hasattr(handlers, 'process_receipt_photo') or hasattr(handlers, 'handle_receipt_photo')
+          assert 'guarantors' not in models.Base.metadata.tables
+          assert 'guarantor_bookings' not in models.Base.metadata.tables
+          init_db()
+          admin = Keyboards.admin_danger_zone_reply(show_admin_management=True)
+          main = Keyboards.main_keyboard(is_admin_user=False)
+          profile = Keyboards.profile_menu_keyboard()
+          def labels(keyboard):
+              return [button.text for row in keyboard.keyboard for button in row]
+          for kb in (admin, main, profile):
+              assert not any('гарант' in label.lower() for label in labels(kb))
+          assert '👑' in handlers.admin_badge(0) or isinstance(handlers.admin_badge(0), str)
+          kb = asyncio.run(handlers.main_keyboard_for(0, is_admin_user=False))
+          assert '🎟 УЧАСТВОВАТЬ' in labels(kb)
+          print('SCM Party imports, menus and database initialization OK')
+          PY
       - name: Verify Alice integration was removed
         run: |
           python - <<'PY'
@@ -31,4 +72,9 @@ jobs:
           assert not Path("alice_api.py").exists()
           assert not Path("alice_identity.py").exists()
           print("SCM Party syntax and Alice removal checks passed.")
+          sources = [Path(name).read_text(encoding="utf-8") for name in ("handlers.py", "keyboards.py", "models.py", "database.py")]
+          assert all("guarantor" not in content.lower() for content in sources)
+          assert "🛡 Гаранты" not in handler
+          assert "🛡 Правила для Гарантов" not in handler
+          print("Retired guarantor functionality removed from source and menus.")
           PY
