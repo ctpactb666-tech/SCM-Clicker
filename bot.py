@@ -12,11 +12,10 @@ from aiogram.fsm.storage.memory import MemoryStorage
 from aiogram.types import Update
 from aiohttp import web
 from clicker_api import make_app, offload_db_handler
-from alice_api import alice_webhook
 
 
 from config import config, build_miniapp_url
-from handlers import router, group_router, debug_router, game_reminder_watchdog, PartyTopicCleanMiddleware, GroupActivityMiddleware, DeleteMenuButtonPressMiddleware, cleanup_expired_alice_applications
+from handlers import router, group_router, debug_router, game_reminder_watchdog, PartyTopicCleanMiddleware, GroupActivityMiddleware, DeleteMenuButtonPressMiddleware
 from models import init_db
 from background import ensure_background_exists
 
@@ -81,18 +80,6 @@ class UpdateLoggingMiddleware(BaseMiddleware):
 
 
 
-async def alice_pending_cleanup_watchdog(bot):
-    """Проверяет Alice-заявки чаще минуты, чтобы 10-минутная бронь не зависала."""
-    while True:
-        try:
-            removed = await cleanup_expired_alice_applications(bot)
-            if removed:
-                logger.info("🗑 Автоудалено просроченных заявок Алисы: %s", removed)
-        except Exception:
-            logger.exception("❌ Ошибка очистки предварительных заявок Алисы")
-        await asyncio.sleep(30)
-
-
 async def main():
     """Запуск SCM Party Bot"""
     logger.info("🚀 Запуск SCM Party Bot...")
@@ -106,7 +93,6 @@ async def main():
 
     # SCM Clicker Mini App + API: один процесс Bothost обслуживает и бота, и web API.
     web_app = make_app()
-    web_app.router.add_post('/api/alice/webhook', offload_db_handler(alice_webhook))
     web_runner = web.AppRunner(web_app)
     await web_runner.setup()
     web_site = web.TCPSite(web_runner, config.WEB_HOST, config.WEB_PORT)
@@ -179,7 +165,6 @@ async def main():
 
     # Сторожевой цикл напоминания "за 30 минут до игры" - тоже переживает рестарт
     asyncio.create_task(game_reminder_watchdog(bot))
-    asyncio.create_task(alice_pending_cleanup_watchdog(bot))
     logger.info("⏰ Сторожевой цикл напоминания о начале игры запущен")
 
     try:
