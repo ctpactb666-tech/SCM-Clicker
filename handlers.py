@@ -3,7 +3,7 @@ from aiogram.filters import Command, StateFilter, CommandObject
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.storage.base import StorageKey
 from aiogram.fsm.state import State, StatesGroup
-from aiogram.types import Message, CallbackQuery, ReplyKeyboardMarkup, KeyboardButton, InlineKeyboardMarkup, InlineKeyboardButton, ErrorEvent, LabeledPrice, PreCheckoutQuery, FSInputFile
+from aiogram.types import Message, CallbackQuery, ReplyKeyboardMarkup, KeyboardButton, InlineKeyboardMarkup, InlineKeyboardButton, ErrorEvent, FSInputFile
 from aiogram.enums import ChatMemberStatus
 from aiogram.exceptions import TelegramRetryAfter
 from aiogram.utils.keyboard import InlineKeyboardBuilder
@@ -14,7 +14,6 @@ import logging
 import re
 import asyncio
 import hashlib
-import base64
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 from io import BytesIO
@@ -83,22 +82,6 @@ def now_local() -> datetime:
     везде так же, как обычный datetime.now(), без переделки остального кода
     под timezone-aware сравнения."""
     return datetime.now(ZoneInfo(config.BOT_TIMEZONE)).replace(tzinfo=None)
-
-# Ссылка на поддержку проекта - дефолт хранится в закодированном виде (не
-# открытым текстом), чтобы не бросался в глаза при беглом просмотре кода на
-# GitHub. ВАЖНО: это не защита от пользователя бота - он всё равно увидит и
-# нажмёт саму ссылку в кнопке, иначе оплатить не получится. Это просто чтобы
-# её не было видно как обычную строку в исходниках репозитория. Админ может
-# в любой момент заменить её на свою через "👑 Супер админ панель" -> "💝 Ссылка
-# «Поддержать проект»" - тогда используется уже она, а не дефолт ниже.
-_SUPPORT_LINK_B64 = "aHR0cHM6Ly92dGIucGF5bW8ucnUvY29sbGVjdC1tb25leS8/dHJhbnNhY3Rpb249Nzk1YjQ4ZDAtZjEzNS00NTk2LWE5YzEtYzJiNjhiNjU5Yjhi"
-
-def get_support_link() -> str:
-    with Database() as db:
-        custom = db.get_setting('support_project_link', '')
-    if custom:
-        return custom
-    return base64.b64decode(_SUPPORT_LINK_B64).decode()
 
 async def safe_send_message(bot, chat_id: int, text: str, **kwargs) -> bool:
     """Обёртка над bot.send_message для МАССОВЫХ рассылок (напоминание за 30 минут,
@@ -1255,7 +1238,6 @@ class RegistrationStates(StatesGroup):
     waiting_usercol_max_participants = State()
     waiting_usercol_ruby_amount = State()
     waiting_usercol_receipt = State()
-    waiting_support_stars_custom = State()
 
 class AdminStates(StatesGroup):
     waiting_edit_announce = State()
@@ -1265,7 +1247,6 @@ class AdminStates(StatesGroup):
     waiting_update_broadcast_text = State()
     waiting_external_user_id = State()
     waiting_invite_by_id = State()
-    waiting_support_link = State()
     waiting_guest_winners_paste = State()
     waiting_invite_manual_nick = State()
     waiting_invite_manual_tag = State()
@@ -2497,7 +2478,7 @@ KNOWN_MENU_BUTTON_TEXTS = {
     "➕ Добавить второй профиль", "🔵 Переключиться на основной профиль",
     "🟣 Переключиться на второй профиль", "🗑 Удалить второй профиль",
     "🔙 Главное меню", "❌ Отменить участие в сборе", "➕ Докупить билеты",
-    "🔄 Обновить сумму рубинов", "💰 Оплата", "💝 Поддержать проект",
+    "🔄 Обновить сумму рубинов", "💰 Оплата",
     "🏆 Общий", "🏆 Победитель", "🎲 Гости",
     "💰 Донатер", "💎 Спонсор", "⬅️ Назад",
     "🤖 Авторежим", "🎛 Управление SCM вечеринок",
@@ -2518,7 +2499,6 @@ KNOWN_MENU_BUTTON_TEXTS = {
     "🧪 Тестовый сбор", "🔍 Сбор проверка", "✅ Перевести в реальный сбор", "❌ Завершить тестовый сбор",
     "💾 Бэкапы", "📤 Экспорт SCM", "📥 Импорт SCM", "👥 Привязка к группе", "🔄 Рассылка обновлений",
     "🔄 Сброс SCM", "📌 Привязка чата рассылок", "🕹 Ручной сбор", "🔁 Повторить анонс сбора", "🔗 Пригласить по ID",
-    "💝 Ссылка «Поддержать проект»",
     "➕ Управление системой +", "➕ Начислить баллы", "➖ Удалить баллы", "📩 Заявки на обнуление",
     "✏️ Редактор лимита для гостя", "🎯 Лимиты гостем",
     "💼 Зарплата админов группы", "➕ Добавить админа группы", "➖ Удалить админа группы",
@@ -5961,125 +5941,6 @@ async def handle_stats_button(message: Message):
 async def handle_rating_button(message: Message):
     await show_badge_rating(message)
 
-STAR_SUPPORT_AMOUNTS = (50, 100, 250, 500, 1000)
-
-@router.message(F.text == "💝 Поддержать проект")
-@require_subscription
-async def handle_support_button(message: Message):
-    kb = InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="💳 Перейти к оплате", url=get_support_link())],
-        [InlineKeyboardButton(text="⭐ Оплатить звёздами Telegram", callback_data="support_stars_menu")],
-    ])
-    await message.answer(
-        "💝 *ПОДДЕРЖАТЬ ПРОЕКТ*\n\n"
-        "Если хотите поддержать развитие бота и проекта - будем благодарны "
-        "за любую сумму. Спасибо! ❤️",
-        reply_markup=kb,
-        parse_mode="Markdown"
-    )
-
-@router.callback_query(F.data == "support_stars_menu")
-async def support_stars_menu(callback: CallbackQuery):
-    rows = []
-    for i in range(0, len(STAR_SUPPORT_AMOUNTS), 2):
-        rows.append([
-            InlineKeyboardButton(text=f"⭐ {amt}", callback_data=f"support_stars_pick_{amt}")
-            for amt in STAR_SUPPORT_AMOUNTS[i:i + 2]
-        ])
-    rows.append([InlineKeyboardButton(text="✏️ Своя сумма", callback_data="support_stars_custom")])
-    rows.append([InlineKeyboardButton(text="🔙 Назад", callback_data="support_stars_back")])
-
-    await safe_edit_text(
-        callback.message,
-        "⭐ *ОПЛАТА ЗВЁЗДАМИ TELEGRAM*\n\n"
-        "Выберите сумму или введите свою:",
-        reply_markup=InlineKeyboardMarkup(inline_keyboard=rows),
-        parse_mode="Markdown"
-    )
-    await callback.answer()
-
-@router.callback_query(F.data == "support_stars_back")
-async def support_stars_back(callback: CallbackQuery):
-    kb = InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="💳 Перейти к оплате", url=get_support_link())],
-        [InlineKeyboardButton(text="⭐ Оплатить звёздами Telegram", callback_data="support_stars_menu")],
-    ])
-    await safe_edit_text(
-        callback.message,
-        "💝 *ПОДДЕРЖАТЬ ПРОЕКТ*\n\n"
-        "Если хотите поддержать развитие бота и проекта - будем благодарны "
-        "за любую сумму. Спасибо! ❤️",
-        reply_markup=kb,
-        parse_mode="Markdown"
-    )
-    await callback.answer()
-
-@router.callback_query(F.data == "support_stars_custom")
-async def support_stars_custom(callback: CallbackQuery, state: FSMContext):
-    await safe_edit_text(
-        callback.message,
-        "✏️ *Введите количество звёзд* (целое число, минимум 1):",
-        reply_markup=InlineKeyboardMarkup(
-            inline_keyboard=[[InlineKeyboardButton(text="❌ Отмена", callback_data="support_stars_back")]]
-        ),
-        parse_mode="Markdown"
-    )
-    await state.set_state(RegistrationStates.waiting_support_stars_custom)
-    await callback.answer()
-
-@router.message(RegistrationStates.waiting_support_stars_custom)
-async def process_support_stars_custom(message: Message, state: FSMContext):
-    amount = validate_input(message.text.strip() if message.text else "", 1, 1000000)
-    if amount is None:
-        await message.answer("❌ Введите целое число звёзд (от 1):")
-        return
-    await state.clear()
-    await send_stars_support_invoice(message.bot, message.chat.id, amount)
-
-@router.callback_query(F.data.startswith("support_stars_pick_"))
-async def support_stars_pick(callback: CallbackQuery):
-    amount = int(callback.data[len("support_stars_pick_"):])
-    await callback.answer()
-    await send_stars_support_invoice(callback.bot, callback.message.chat.id, amount)
-
-async def send_stars_support_invoice(bot, chat_id: int, amount: int):
-    """Счёт на оплату звёздами Telegram - валюта XTR, provider_token пустой
-    (для звёзд он не нужен), сумма в LabeledPrice - это количество звёзд
-    напрямую (не копейки/центы, как у обычных валют)."""
-    await bot.send_invoice(
-        chat_id=chat_id,
-        title="Поддержка SCM Party bot",
-        description=f"Спасибо за поддержку проекта! ⭐ {amount}",
-        payload=f"support_{amount}_{chat_id}",
-        provider_token="",
-        currency="XTR",
-        prices=[LabeledPrice(label="Поддержка проекта", amount=amount)],
-    )
-
-@router.pre_checkout_query()
-async def process_support_pre_checkout(pre_checkout_query: PreCheckoutQuery):
-    await pre_checkout_query.answer(ok=True)
-
-@router.message(F.successful_payment)
-async def process_support_successful_payment(message: Message):
-    payment = message.successful_payment
-    await message.answer(
-        f"🎉 *Спасибо большое за поддержку - {payment.total_amount} ⭐!*\n\n"
-        "Это очень помогает развитию проекта. ❤️",
-        parse_mode="Markdown"
-    )
-    for admin_id_str in get_all_admin_ids():
-        admin_id = int(admin_id_str)
-        try:
-            uname = f"@{message.from_user.username}" if message.from_user.username else message.from_user.full_name
-            await message.bot.send_message(
-                admin_id,
-                f"⭐ *Донат {payment.total_amount} звёзд*\n\nОт: {sanitize_text(message.from_user.full_name)} ({sanitize_text(uname)})",
-                parse_mode="Markdown"
-            )
-        except Exception as e:
-            logger.warning(f"Не удалось уведомить админа {admin_id} о донате звёздами: {e}")
-
 @router.callback_query(F.data == "back_to_main_menu")
 async def handle_back_to_main_menu(callback: CallbackQuery):
     """БАГ, который это чинит: кнопка "🔙 Главное меню" (back_to_menu_row(),
@@ -6772,9 +6633,6 @@ async def handle_help_section_user(message: Message):
 
 *🎁 Розыгрыши*
 Условия активного розыгрыша, участие и отправка чека. Если розыгрыша нет, бот об этом сообщит.
-
-*💝 Поддержать проект*
-Добровольная поддержка через ссылку на оплату или звёзды Telegram.
 
 *🆘 Поддержка*
 Напишите администратору или разработчику, если возник вопрос или ошибка.
@@ -8633,38 +8491,6 @@ async def process_invite_by_id(message: Message, state: FSMContext):
             f"случай, если захотите отправить её сами: {link_url}",
             parse_mode="Markdown"
         )
-
-@router.message(F.text == "💝 Ссылка «Поддержать проект»")
-async def handle_support_link_settings_btn(message: Message, state: FSMContext):
-    if not is_super_admin(message.from_user.id):
-        return
-    current = get_support_link()
-    await message.answer(
-        f"💝 *ССЫЛКА «ПОДДЕРЖАТЬ ПРОЕКТ»*\n\n"
-        f"Сейчас: {current}\n\n"
-        "Пришлите новую ссылку на оплату (то, что откроется по кнопке «💳 Перейти к оплате»):",
-        parse_mode="Markdown"
-    )
-    await state.set_state(AdminStates.waiting_support_link)
-
-@router.message(AdminStates.waiting_support_link)
-async def process_support_link(message: Message, state: FSMContext):
-    if not is_super_admin(message.from_user.id):
-        return
-    if message.text in KNOWN_MENU_BUTTON_TEXTS:
-        await state.clear()
-        return
-
-    link = (message.text or "").strip()
-    if not link.startswith(("http://", "https://")):
-        await message.answer("❌ Похоже, это не ссылка - должна начинаться с http:// или https://. Введите ещё раз:")
-        return
-
-    with Database() as db:
-        db.set_setting('support_project_link', link)
-
-    await state.clear()
-    await message.answer(f"✅ Ссылка «Поддержать проект» обновлена:\n{link}")
 
 # ===== "👑 Супер админ панель" -> УПРАВЛЕНИЕ СИСТЕМОЙ + =====
 # Три сценария на общем чекбокс-списке получателей (тот же паттерн, что и
