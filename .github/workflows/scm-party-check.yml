@@ -46,6 +46,19 @@ jobs:
           assert 'guarantors' not in models.Base.metadata.tables
           assert 'guarantor_bookings' not in models.Base.metadata.tables
           init_db()
+          from database import Database
+          with Database() as db:
+              db.set_setting('collection_open', '0')
+              db.increment_stat('total_revenue', 3960)
+              db.increment_stat('total_registrations', 15)
+              assert handlers.get_active_collection_stat(db, 'total_revenue') == 0
+              assert handlers.get_active_collection_stat(db, 'total_registrations') == 0
+              db.set_setting('collection_open', '1')
+              assert handlers.get_active_collection_stat(db, 'total_revenue') == 3960
+              assert handlers.get_active_collection_stat(db, 'total_registrations') == 15
+              db.reset_stats()
+              assert handlers.get_active_collection_stat(db, 'total_revenue') == 0
+              db.set_setting('collection_open', '0')
           admin = Keyboards.admin_danger_zone_reply(show_admin_management=True)
           main = Keyboards.main_keyboard(is_admin_user=False)
           profile = Keyboards.profile_menu_keyboard()
