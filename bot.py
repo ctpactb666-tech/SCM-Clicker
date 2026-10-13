@@ -80,6 +80,56 @@ class UpdateLoggingMiddleware(BaseMiddleware):
 
 
 
+def cleanup_legacy_voice_assistant_data():
+    """Remove retired assistant IDs and release only unconfirmed voice bookings.
+
+    Do not alter already paid roles or receipts awaiting an admin decision.
+    The operation is idempotent and runs only after database initialization.
+    """
+    from models import SessionLocal, Settings, Participant, ParticipantRole
+
+    prefixes = ("alice_id_", "alice_pending_created_", "alice_pending_admin_messages_")
+    cleaned = 0
+    reservations_released = 0
+    with SessionLocal() as session:
+        # Filter in Python too: SQL LIKE treats underscores as wildcards.
+        rows = session.query(Settings).filter(Settings.key.like("alice%")).all()
+        for setting in rows:
+            key = setting.key
+            if not key.startswith(prefixes):
+                continue
+            if key.startswith("alice_pending_created_") and setting.value:
+                suffix = key[len("alice_pending_created_"):]
+                try:
+                    profile_id = int(suffix)
+                except ValueError:
+                    profile_id = None
+                if profile_id is not None:
+                    participant = session.query(Participant).filter(
+                        Participant.user_id == profile_id
+                    ).first()
+                    if (participant
+                            and participant.role == ParticipantRole.PENDING
+                            and participant.pending_role in (ParticipantRole.DONAT, ParticipantRole.RUBY)
+                            and participant.receipt_status not in ("pending", "approved")):
+                        participant.pending_role = None
+                        participant.pending_tickets = 0
+                        participant.pending_ruby_amount = 0
+                        participant.pending_total_price = 0
+                        participant.receipt_status = "none"
+                        participant.receipt_file_id = None
+                        reservations_released += 1
+            session.delete(setting)
+            cleaned += 1
+        if cleaned:
+            session.commit()
+            logger.info(
+                "🧹 Удалено устаревших настроек голосового помощника: %s; "
+                "освобождено неподтверждённых броней: %s",
+                cleaned, reservations_released
+            )
+
+
 async def main():
     """Запуск SCM Party Bot"""
     logger.info("🚀 Запуск SCM Party Bot...")
@@ -87,6 +137,7 @@ async def main():
 
     # Инициализация базы данных
     init_db()
+    cleanup_legacy_voice_assistant_data()
     logger.info("✅ База данных SCM Party инициализирована")
 
     ensure_background_exists()
