@@ -2,7 +2,7 @@
 
 from sqlalchemy.orm import Session
 from sqlalchemy import func
-from models import SessionLocal, Participant, Settings, Statistic, ParticipationHistory,PartyEvent, PartyReport, ParticipantRole, NicknameRegistry, Backup, UserCollection, UserCollectionVote, UserCollectionParticipant, UserRatingStats, ChatMember, ChatActivityDaily, Guarantor, GuarantorBooking, Giveaway, GiveawayParticipant, PlusPoint, PlusResetRequest, PlusWeeklyRank, SalariedAdmin
+from models import SessionLocal, Participant, Settings, Statistic, ParticipationHistory,PartyEvent, PartyReport, ParticipantRole, NicknameRegistry, Backup, UserCollection, UserCollectionVote, UserCollectionParticipant, UserRatingStats, ChatMember, ChatActivityDaily, Giveaway, GiveawayParticipant, PlusPoint, PlusResetRequest, PlusWeeklyRank, SalariedAdmin
 from typing import Optional, List, Dict, Tuple
 from datetime import datetime, timedelta
 import json
@@ -1610,80 +1610,6 @@ class Database:
         logger.info(f"✅ Бэкап сбора пользователя: {label} ({len(snapshot)} участников)")
         self.cleanup_old_backups(days=3)
         return backup
-
-    # ===== ГАРАНТЫ =====
-
-    def is_guarantor(self, user_id: int) -> bool:
-        return self.db.query(Guarantor).filter(Guarantor.user_id == user_id).first() is not None
-
-    def get_guarantor(self, user_id: int) -> Optional[Guarantor]:
-        return self.db.query(Guarantor).filter(Guarantor.user_id == user_id).first()
-
-    def get_all_guarantors(self) -> List[Guarantor]:
-        return self.db.query(Guarantor).order_by(Guarantor.added_at).all()
-
-    def add_guarantor(self, user_id: int, name: str = "", username: str = "") -> Guarantor:
-        existing = self.get_guarantor(user_id)
-        if existing:
-            return existing
-        g = Guarantor(user_id=user_id, name=name, username=username, is_busy=False)
-        self.db.add(g)
-        self.db.commit()
-        self.db.refresh(g)
-        return g
-
-    def remove_guarantor(self, user_id: int) -> bool:
-        g = self.get_guarantor(user_id)
-        if not g:
-            return False
-        self.db.delete(g)
-        self.db.commit()
-        return True
-
-    def set_guarantor_busy(self, user_id: int, is_busy: bool) -> Optional[Guarantor]:
-        g = self.get_guarantor(user_id)
-        if g:
-            g.is_busy = is_busy
-            self.db.commit()
-        return g
-
-    def create_guarantor_booking(self, player_user_id: int, guarantor_user_id: int, **kwargs) -> GuarantorBooking:
-        booking = GuarantorBooking(
-            player_user_id=player_user_id,
-            guarantor_user_id=guarantor_user_id,
-            status='requested',
-            **kwargs
-        )
-        self.db.add(booking)
-        self.db.commit()
-        self.db.refresh(booking)
-        return booking
-
-    def get_guarantor_booking(self, booking_id: int) -> Optional[GuarantorBooking]:
-        return self.db.query(GuarantorBooking).filter(GuarantorBooking.id == booking_id).first()
-
-    def get_active_booking_for_player(self, player_user_id: int) -> Optional[GuarantorBooking]:
-        """Незавершённая (и неотменённая) бронь гаранта у этого дилера, если
-        есть - используется чтобы не дать создать вторую бронь параллельно."""
-        return self.db.query(GuarantorBooking).filter(
-            GuarantorBooking.player_user_id == player_user_id,
-            GuarantorBooking.status.notin_(['completed', 'cancelled'])
-        ).order_by(GuarantorBooking.created_at.desc()).first()
-
-    def get_active_booking_for_guarantor(self, guarantor_user_id: int) -> Optional[GuarantorBooking]:
-        return self.db.query(GuarantorBooking).filter(
-            GuarantorBooking.guarantor_user_id == guarantor_user_id,
-            GuarantorBooking.status.notin_(['completed', 'cancelled'])
-        ).order_by(GuarantorBooking.created_at.desc()).first()
-
-    def update_guarantor_booking(self, booking_id: int, data: Dict) -> Optional[GuarantorBooking]:
-        booking = self.get_guarantor_booking(booking_id)
-        if booking:
-            for key, value in data.items():
-                setattr(booking, key, value)
-            self.db.commit()
-            self.db.refresh(booking)
-        return booking
 
     # ===== РОЗЫГРЫШ =====
 
