@@ -390,39 +390,13 @@ def back_to_menu_row() -> list:
     в конец клавиатуры экранов, у которых иначе нет способа быстро вернуться."""
     return [InlineKeyboardButton(text="🔙 Главное меню", callback_data="back_to_main_menu")]
 
-def admin_badge(user_id: int, guarantor_ids: set = None) -> str:
-    """Значок(и) рядом с именем в списках: 👑 у "супер-админов" из .env,
-    Ⓜ️ (буква M - модератор) у динамически добавленных через "➕ Добавить
-    администратора", 🛡 у гарантов (независимо от админства - можно быть и
-    тем, и другим сразу). Обычным участникам - ничего.
-
-    guarantor_ids: необязательный ПРЕДЗАГРУЖЕННЫЙ набор id гарантов. Если не
-    передан - функция сама сходит в базу (старое поведение, для одиночных
-    вызовов вне списков). Если функция вызывается в цикле по списку из N
-    участников (список/рейтинг/экспорт) - раньше это значило N отдельных
-    походов в базу подряд (по одному на каждого), и с ростом истории участников
-    (таблица не чистится, только сбрасывается в PENDING - строк с каждой
-    вечеринкой становится больше) список открывался всё медленнее с каждой
-    неделей. Вызывающий код теперь достаёт гарантов ОДНИМ запросом до цикла
-    и передаёт сюда готовый набор."""
-    badge = ""
+def admin_badge(user_id: int) -> str:
+    """Значок супер-админа или модератора в списках."""
     if is_super_admin(user_id):
-        badge += "👑 "
-    elif is_admin(user_id):
-        badge += "Ⓜ️ "
-    if guarantor_ids is not None:
-        if user_id in guarantor_ids:
-            badge += "🛡 "
-    else:
-        with Database() as db:
-            if db.is_guarantor(user_id):
-                badge += "🛡 "
-    return badge
-
-def get_guarantor_ids_set(db) -> set:
-    """Набор id всех гарантов одним запросом - передавать в admin_badge()
-    внутри циклов по спискам участников вместо похода в базу на каждого."""
-    return {g.user_id for g in db.get_all_guarantors()}
+        return "👑 "
+    if is_admin(user_id):
+        return "Ⓜ️ "
+    return ""
 
 def generate_synthetic_user_id() -> int:
     """ID для участника "без регистрации" (занимает место без реального
@@ -1347,7 +1321,6 @@ class AdminStates(StatesGroup):
     waiting_addcol_amount = State()
     waiting_announcement_edit = State()
     waiting_add_admin_id = State()
-    waiting_add_guarantor_id = State()
     waiting_plus_reset_target = State()
     waiting_plus_reset_reason = State()
     waiting_plus_redeem_cost = State()
@@ -1361,14 +1334,6 @@ class AdminStates(StatesGroup):
     waiting_delete_participant_search = State()
     waiting_plus_amount_or_reason = State()
     waiting_import_json = State()
-
-class GuarantorStates(StatesGroup):
-    """Флоу переговоров дилер <-> гарант - гарант не обязательно админ,
-    поэтому отдельная группа состояний, не AdminStates."""
-    waiting_reward_amount = State()
-    waiting_reward_phone = State()
-    waiting_reward_bank = State()
-    waiting_receipt_photo = State()
 
 class GiveawayStates(StatesGroup):
     """Мастер создания розыгрыша (админ) + покупка билетов розыгрыша
@@ -2561,8 +2526,7 @@ KNOWN_MENU_BUTTON_TEXTS = {
     "🎁 Розыгрыш", "🎁 Привязка топика (розыгрыш)", "⭐️ Привязка топика (Е-баллы)",
     "➕ Создать розыгрыш", "📋 Список розыгрыша", "➕ Добавить вручную", "❌ Удалить из списка",
     "🎁 Розыгрыши", "🧾 Все чеки", "🏁 Завершить розыгрыш",
-    "🛡 Гаранты",
-    "👤 Раздел участника", "🛡 Правила для Гарантов", "⚙️ Раздел администратора", "🆕 Что нового",
+    "👤 Раздел участника", "📌 Полезные возможности", "⚙️ Раздел администратора", "🆕 Что нового", "🛡 Правила для Гарантов",
     "🔙 К разделам помощи", "🗑 Удалить с текущего сбора",
     "🎲 Хочу быть гостем", "🎖 Гость без очереди",
     "💎 Купить премиум", "💎 1 месяц", "💎 6 месяцев (-35%)", "💎 12 месяцев (-40%)",
@@ -4093,12 +4057,6 @@ def build_profile_view(real_user_id: int):
         usercol_text = ""
 
         switcher_rows = _profile_switcher_rows(active_slot, second_profile is not None)
-        guarantor_status_text = ""
-        g = db.get_guarantor(real_user_id)
-        if g:
-            # Тот же принцип, что и у "🔴 Выключить модуль"/"🟢 Включить модуль" -
-            # текст кнопки это ДЕЙСТВИЕ, доступное сейчас, а не текущий статус.
-            guarantor_status_text = "🟢 Отметиться свободным (гарант)" if g.is_busy else "🔴 Отметиться занятым (гарант)"
         # Профиль должен использовать тот же chat_id, что и остальные
         # операции с системой E. Раньше здесь переменная welcome_chat_id
         # использовалась без локального определения, из-за чего нажатие
@@ -4108,7 +4066,7 @@ def build_profile_view(real_user_id: int):
         keyboard = Keyboards.profile_menu_keyboard(
             topup_text=topup_text, show_cancel=show_cancel,
             usercol_text=usercol_text, switcher_rows=switcher_rows,
-            guarantor_status_text=guarantor_status_text, show_send_plus=show_send_plus
+            show_send_plus=show_send_plus
         )
 
     return text, keyboard
@@ -4276,21 +4234,6 @@ async def render_participation_history(real_user_id: int, page: int) -> tuple:
     rows = _activity_nav_row("history_page_", page, total_pages)
     keyboard = InlineKeyboardMarkup(inline_keyboard=rows) if rows else None
     return text, keyboard
-
-@router.message(F.text.in_({"🟢 Отметиться свободным (гарант)", "🔴 Отметиться занятым (гарант)"}))
-async def handle_guarantor_status_toggle_btn(message: Message):
-    real_user_id = message.from_user.id
-    with Database() as db:
-        g = db.get_guarantor(real_user_id)
-        if not g:
-            return
-        new_busy = not g.is_busy
-        db.set_guarantor_busy(real_user_id, new_busy)
-    await show_profile(message, real_user_id)
-    await message.answer(
-        "🔴 Статус: занят - вас не будут видеть в списке доступных гарантов." if new_busy
-        else "🟢 Статус: свободен - теперь вас видно в списке доступных гарантов."
-    )
 
 @router.message(F.text == "📋 История участия")
 async def handle_profile_history_btn(message: Message):
@@ -5258,7 +5201,6 @@ async def usercol_mylist(callback: CallbackQuery):
             await callback.answer("⛔ Это не ваш сбор", show_alert=True)
             return
         approved = db.get_user_collection_participants(collection_id, approved_only=True)
-        guarantor_ids = get_guarantor_ids_set(db)
 
     if not approved:
         text = "📋 *УЧАСТНИКИ СБОРА*\n\nПока никого нет."
@@ -5266,7 +5208,7 @@ async def usercol_mylist(callback: CallbackQuery):
         lines = ["📋 *УЧАСТНИКИ СБОРА*", "━━━━━━━━━━━━━━━━━━━━━━", ""]
         total = 0
         for i, p in enumerate(approved, 1):
-            crown = admin_badge(abs(p.user_id), guarantor_ids)
+            crown = admin_badge(abs(p.user_id))
             lines.append(
                 f"{i}. {crown}{sanitize_text(p.name)}"
                 + (f" (@{sanitize_text(p.username)})" if p.username else "")
@@ -6211,7 +6153,6 @@ def build_rating_text_all(real_user_id: int) -> str:
         top = db.get_badge_leaderboard(limit=15)
         my_stats = db.get_user_badge_stats(real_user_id)
         my_rank = db.get_user_badge_rank(real_user_id)
-        guarantor_ids = get_guarantor_ids_set(db)
     period_note = build_rating_period_note()
     season = datetime.now().year
 
@@ -6237,7 +6178,7 @@ def build_rating_text_all(real_user_id: int) -> str:
             total = e.times_donat + e.times_ruby + e.times_guest
             bar = _progress_bar_milestones(total, _RATING_MILESTONES_OVERALL, rank=i)
             rank_label = medals[i - 1] if i <= 3 else f"{i:>2} "
-            crown = admin_badge(abs(e.user_id), guarantor_ids)
+            crown = admin_badge(abs(e.user_id))
             you_mark = " 🔸 *(это вы)*" if e.user_id == real_user_id else ""
             lines.append(f"{rank_label}  {crown}*{sanitize_text(e.name)}*{you_mark}")
             lines.append(f"    {bar}  {total} сб")
@@ -6285,7 +6226,6 @@ def build_rating_text_role(real_user_id: int, role_key: str) -> str:
         top = db.get_badge_leaderboard_by_role(role_key, limit=15)
         my_stats = db.get_user_badge_stats(real_user_id)
         my_rank = db.get_user_badge_rank_by_role(role_key, real_user_id)
-        guarantor_ids = get_guarantor_ids_set(db)
     period_note = build_rating_period_note()
 
     def games_label(n: int) -> str:
@@ -6325,7 +6265,7 @@ def build_rating_text_role(real_user_id: int, role_key: str) -> str:
             n = getattr(e, meta['field'])
             bar = _progress_bar_milestones(bar_value(e), milestones, rank=i)
             rank_label = medals[i - 1] if i <= 3 else f"{i:>2} "
-            crown = admin_badge(abs(e.user_id), guarantor_ids)
+            crown = admin_badge(abs(e.user_id))
             you_mark = " 🔸 *(это вы)*" if e.user_id == real_user_id else ""
             lines.append(f"{rank_label}  {crown}*{sanitize_text(e.name)}*{you_mark}")
             lines.append(f"    {bar}  {games_label(n)}{amount_label(e)}")
@@ -6477,11 +6417,11 @@ async def cmd_list(message: Message):
 async def handle_list_button(message: Message):
     await show_list(message)
 
-def format_participant_line(i: int, p, guarantor_ids: set = None) -> str:
+def format_participant_line(i: int, p: set = None) -> str:
     """Строка списка вида '1. 👑 Имя (@user) ник `Nick` тег `Tag`' -
     ник/тег в кавычках-коде, чтобы Telegram давал скопировать их по тапу.
     Админам (config.ADMIN_IDS) - корона перед именем, во всех списках."""
-    crown = admin_badge(abs(p.user_id), guarantor_ids)
+    crown = admin_badge(abs(p.user_id))
     line = f"{i}. {crown}{sanitize_text(p.name)}"
     if p.username:
         line += f" (@{sanitize_text(p.username)})"
@@ -6493,11 +6433,11 @@ def format_participant_line(i: int, p, guarantor_ids: set = None) -> str:
         line += f" тег `{tag}`"
     return line
 
-def format_pending_user_block(i: int, p, guarantor_ids: set = None) -> str:
+def format_pending_user_block(i: int, p: set = None) -> str:
     """Как format_participant_line, но в 2 строки вместо одной длинной -
     имя (ID кликабельный) сверху, ник+тег снизу - удобнее читать список
     "Пользователи бота" (те, кто ещё не выбрал роль)."""
-    crown = admin_badge(abs(p.user_id), guarantor_ids)
+    crown = admin_badge(abs(p.user_id))
     lines = [f"{i}. {crown}{sanitize_text(p.name)} (`{abs(p.user_id)}`)"]
     nick_tag_bits = []
     if p.game_nickname:
@@ -6528,13 +6468,6 @@ async def show_list(message: Message):
         ruby = [p for p in participants if p.role == ParticipantRole.RUBY]
         guests = [p for p in participants if p.role == ParticipantRole.GUEST]
         # БАГ, который это чинит: раньше admin_badge() внутри каждого вызова
-        # format_participant_line() сам ходил в базу за "гарант или нет" - на
-        # список из N участников это N отдельных запросов подряд ВНУТРИ уже
-        # открытой сессии. Таблица участников не чистится (только сбрасывается
-        # в PENDING каждую неделю) - с каждой прошедшей вечеринкой список
-        # становился ощутимо медленнее. Один запрос на весь список вместо
-        # одного на человека.
-        guarantor_ids = get_guarantor_ids_set(db)
 
         text = "📋 *СПИСОК УЧАСТНИКОВ SCM PARTY* 📋\n"
         text += "━━━━━━━━━━━━━━━━━━━━━━\n\n"
@@ -6542,7 +6475,7 @@ async def show_list(message: Message):
         if donat:
             text += "💰 *Донатеры:*\n"
             for i, p in enumerate(donat, 1):
-                text += format_participant_line(i, p, guarantor_ids)
+                text += format_participant_line(i, p)
                 text += f" — 🎫 {p.tickets}\n"
 
         if ruby:
@@ -6550,7 +6483,7 @@ async def show_list(message: Message):
                 text += "\n"
             text += "💎 *Спонсоры:*\n"
             for i, p in enumerate(ruby, 1):
-                text += format_participant_line(i, p, guarantor_ids)
+                text += format_participant_line(i, p)
                 text += f" — 💎 {p.ruby_amount}\n"
 
         if guests and is_admin(message.from_user.id):
@@ -6558,7 +6491,7 @@ async def show_list(message: Message):
                 text += "\n"
             text += "🎲 *Гости:*\n"
             for i, p in enumerate(guests, 1):
-                text += format_participant_line(i, p, guarantor_ids)
+                text += format_participant_line(i, p)
                 text += "\n"
 
         text += "\n━━━━━━━━━━━━━━━━━━━━━━\n"
@@ -6889,12 +6822,6 @@ async def handle_help_section_features(message: Message):
 Чтобы вернуться, нажмите «🔙 К разделам помощи»."""
     sent = await message.answer(text, reply_markup=Keyboards.help_back_reply(), parse_mode="Markdown")
     await clear_previous_tab_after(message, message.from_user.id, sent.message_id)
-
-@router.message(F.text == "🛡 Правила для Гарантов")
-async def handle_old_help_section(message: Message):
-    """На старых Telegram-клавиатурах кнопка может остаться до обновления меню."""
-    await message.answer("ℹ️ Справка обновилась. Показываю актуальные разделы.")
-    await show_help(message)
 
 @router.message(F.text == "⚙️ Раздел администратора")
 async def handle_help_section_admin(message: Message):
@@ -7705,7 +7632,6 @@ def build_pending_users_page_text(page: int) -> tuple:
     per_page = 15
     with Database() as db:
         pending = db.get_participants_by_role(ParticipantRole.PENDING)
-        guarantor_ids = get_guarantor_ids_set(db)
 
     total_pages = max(1, (len(pending) + per_page - 1) // per_page)
     page = max(0, min(page, total_pages - 1))
@@ -7719,7 +7645,7 @@ def build_pending_users_page_text(page: int) -> tuple:
         text += "Сейчас никто не ожидает выбора роли."
     else:
         for i, p in enumerate(chunk, page * per_page + 1):
-            text += format_pending_user_block(i, p, guarantor_ids)
+            text += format_pending_user_block(i, p)
             text += "\n\n"
         text += f"━━━━━━━━━━━━━━━━━━━━━━\n🎯 *Всего: {len(pending)}*"
     return text, page, total_pages
@@ -10183,160 +10109,11 @@ async def handle_remove_dynamic_admin_cb(callback: CallbackQuery):
     text, keyboard = build_remove_admin_screen()
     await send_callback_with_background(callback, text, reply_markup=keyboard, parse_mode="Markdown")
 
-# ===== АДМИН: ГАРАНТЫ =====
-
-def build_guarantors_menu_text() -> str:
-    with Database() as db:
-        guarantors = db.get_all_guarantors()
-    text = "🛡 *ГАРАНТЫ*\n━━━━━━━━━━━━━━━━━━━━━━\n\n"
-    if not guarantors:
-        text += "Пока никого не назначено."
-    else:
-        for i, g in enumerate(guarantors, 1):
-            status = "🔴 занят" if g.is_busy else "🟢 свободен"
-            uname = f" (@{sanitize_text(g.username)})" if g.username else ""
-            text += f"{i}. {sanitize_text(g.name)}{uname} — {status}\n"
-    return text
-
-@router.message(F.text == "🛡 Гаранты")
-async def handle_admin_guarantors_btn(message: Message):
-    if not is_super_admin(message.from_user.id):
-        return
-    real_user_id = message.from_user.id
-    temp_data.setdefault(real_user_id, {})['admin_back_target'] = 'danger_zone'
-    sent = await message.answer(build_guarantors_menu_text(), reply_markup=Keyboards.admin_guarantors_reply(), parse_mode="Markdown")
-    await clear_previous_tab_after(message, real_user_id, sent.message_id)
-
-async def announce_new_guarantor(bot, guarantor_id: int, display_name: str, username: str):
-    """Объявляет нового гаранта в группе и всем участникам бота в личку -
-    та же логика, что и announce_new_admin (всем зарегистрированным, не
-    только "ожидающим роли")."""
-    uname_part = f" (@{sanitize_text(username)})" if username else ""
-    text = (
-        "🥰 *НОВЫЙ ГАРАНТ SCM PARTY* 🥰\n"
-        "━━━━━━━━━━━━━━━━━━━━━━\n\n"
-        f"На должность Гаранта игровых процессов и помощи нуждающимся за "
-        f"вознаграждение назначается {sanitize_text(display_name)}{uname_part}.\n"
-        "Прошу любить и жаловать! 🥰"
-    )
-
-    welcome_chat_id = get_welcome_chat_id()
-    if welcome_chat_id:
-        try:
-            await bot.send_message(welcome_chat_id, text, parse_mode="Markdown", message_thread_id=get_welcome_topic_id())
-        except Exception as e:
-            logger.warning(f"Не удалось объявить нового гаранта в группе: {e}")
-
-    with Database() as db:
-        all_ids = [p.user_id for p in db.get_all_participants()]
-    for uid in all_ids:
-        await send_freeform_text_safe(bot, resolve_chat_id(uid), text)
-        await asyncio.sleep(0.05)
-
-@router.message(F.text == "➕ Добавить гаранта")
-async def handle_add_guarantor_btn(message: Message, state: FSMContext):
-    if not is_super_admin(message.from_user.id):
-        return
-    sent = await message.answer(
-        "➕ *ДОБАВИТЬ ГАРАНТА*\n"
-        "━━━━━━━━━━━━━━━━━━━━━━\n\n"
-        "Пришлите Telegram ID пользователя, которого нужно назначить гарантом:",
-        reply_markup=InlineKeyboardMarkup(
-            inline_keyboard=[[InlineKeyboardButton(text="❌ Отмена", callback_data="admin_danger_zone")]]
-        ),
-        parse_mode="Markdown"
-    )
-    await state.update_data(add_guarantor_prompt_msg_id=sent.message_id)
-    await state.set_state(AdminStates.waiting_add_guarantor_id)
-
-@router.message(AdminStates.waiting_add_guarantor_id)
-async def process_add_guarantor_id(message: Message, state: FSMContext):
-    real_user_id = message.from_user.id
-    if not is_super_admin(real_user_id):
-        await state.clear()
-        return
-
-    raw = (message.text or '').strip()
-    if not raw.lstrip('-').isdigit():
-        await message.answer("❌ Это не похоже на Telegram ID (должно быть просто число). Попробуйте ещё раз:")
-        return
-    new_guarantor_id = int(raw)
-
-    try:
-        chat = await message.bot.get_chat(new_guarantor_id)
-        display_name = chat.full_name if getattr(chat, 'full_name', None) else (chat.first_name or f"ID {new_guarantor_id}")
-        username = chat.username or ""
-    except Exception:
-        display_name = f"ID {new_guarantor_id}"
-        username = ""
-
-    with Database() as db:
-        already = db.is_guarantor(new_guarantor_id)
-        db.add_guarantor(new_guarantor_id, name=display_name, username=username)
-
-    data = await state.get_data()
-    prompt_msg_id = data.get('add_guarantor_prompt_msg_id')
-    await state.clear()
-    if prompt_msg_id:
-        try:
-            await message.bot.delete_message(message.chat.id, prompt_msg_id)
-        except Exception:
-            pass
-
-    if not already:
-        await announce_new_guarantor(message.bot, new_guarantor_id, display_name, username)
-        note = f"✅ {sanitize_text(display_name)} назначен(а) гарантом."
-    else:
-        note = "ℹ️ Этот пользователь уже был гарантом."
-
-    text = build_guarantors_menu_text() + f"\n\n{note}"
-    sent = await message.answer(text, reply_markup=Keyboards.admin_guarantors_reply(), parse_mode="Markdown")
-    try:
-        await message.bot.delete_message(message.chat.id, message.message_id)
-    except Exception:
-        pass
-    await clear_previous_tab_after(message, real_user_id, sent.message_id)
-
-def build_remove_guarantor_screen() -> tuple:
-    with Database() as db:
-        guarantors = db.get_all_guarantors()
-    if not guarantors:
-        text = "➖ *УДАЛИТЬ ГАРАНТА*\n━━━━━━━━━━━━━━━━━━━━━━\n\n❌ Гарантов пока нет."
-        rows = [[InlineKeyboardButton(text="🔙 Назад", callback_data="admin_danger_zone")]]
-    else:
-        text = "➖ *УДАЛИТЬ ГАРАНТА*\n━━━━━━━━━━━━━━━━━━━━━━\n\nВыберите, кого снять с должности гаранта:"
-        rows = [
-            [InlineKeyboardButton(text=f"🛡 {sanitize_text(g.name)}", callback_data=f"admin_remove_guarantor_{g.user_id}")]
-            for g in guarantors
-        ]
-        rows.append([InlineKeyboardButton(text="🔙 Назад", callback_data="admin_danger_zone")])
-    return text, InlineKeyboardMarkup(inline_keyboard=rows)
-
-@router.message(F.text == "➖ Удалить гаранта")
-async def handle_remove_guarantor_btn(message: Message):
-    if not is_super_admin(message.from_user.id):
-        return
-    text, keyboard = build_remove_guarantor_screen()
-    await message.answer(text, reply_markup=keyboard, parse_mode="Markdown")
-
-@router.callback_query(F.data.startswith("admin_remove_guarantor_"))
-async def handle_remove_guarantor_cb(callback: CallbackQuery):
-    if not is_super_admin(callback.from_user.id):
-        await callback.answer("⛔ Доступ запрещен", show_alert=True)
-        return
-    target_id = int(callback.data[len("admin_remove_guarantor_"):])
-    with Database() as db:
-        db.remove_guarantor(target_id)
-    await callback.answer("✅ Снят с должности гаранта")
-    text, keyboard = build_remove_guarantor_screen()
-    await send_callback_with_background(callback, text, reply_markup=keyboard, parse_mode="Markdown")
-
 # ===== АДМИН: ПОДСВЕТКА =====
 
 async def _admin_display_label(bot, user_id: int) -> str:
     """Читаемое имя человека по Telegram ID для списков выбора - живьём через
-    get_chat (у нас не для всех админов/модераторов сохранено имя, в отличие
-    от гарантов - те регистрируются с именем сразу)."""
+    get_chat (не для всех админов/модераторов сохранено отображаемое имя)."""
     try:
         chat = await bot.get_chat(user_id)
         name = chat.full_name if getattr(chat, 'full_name', None) else (chat.first_name or f"ID {user_id}")
@@ -10346,456 +10123,18 @@ async def _admin_display_label(bot, user_id: int) -> str:
     except Exception:
         return f"ID {user_id}"
 
-# ===== ГАРАНТ: ФЛОУ ДИЛЕР <-> ГАРАНТ =====
-
-def user_link(user_id: int, label: str) -> str:
-    """Кликабельная ссылка на личку человека (tg://user?id=...) - работает
-    даже если у человека нет username. Используется для сведения дилера и
-    гаранта друг с другом напрямую."""
-    return f"[{sanitize_text(label)}](tg://user?id={abs(user_id)})"
-
-async def can_use_find_guarantor(real_user_id: int) -> bool:
-    """Только для дилеров, реально записанных в ТЕКУЩИЙ открытый сбор - не
-    для спонсоров/гостей и не когда сбор закрыт (см. обсуждение фичи)."""
-    with Database() as db:
-        user_id = db.get_effective_user_id(real_user_id)
-        p = db.get_participant(user_id)
-        collection_open = db.get_setting('collection_open', '0') == '1'
-    return bool(collection_open and p and p.role == ParticipantRole.DONAT)
-
 async def can_use_giveaway(real_user_id: int) -> bool:
+    """Доступность активного розыгрыша."""
     with Database() as db:
         return db.get_active_giveaway() is not None
 
+
 async def main_keyboard_for(real_user_id: int, is_admin_user: bool = None) -> ReplyKeyboardMarkup:
-    """Обёртка над Keyboards.main_keyboard() - сама считает, нужно ли
-    показывать "🤝 Найти гаранта" (см. can_use_find_guarantor), чтобы не
-    дублировать эту проверку в каждом из мест, где строится главное меню.
-    "🎁 Розыгрыши" теперь видна всегда, отдельной проверки не требует."""
+    """Обычное меню SCM Party с учётом административных прав."""
     if is_admin_user is None:
         is_admin_user = is_admin(real_user_id)
-    show_find_guarantor = await can_use_find_guarantor(real_user_id)
-    return Keyboards.main_keyboard(is_admin_user, show_find_guarantor)
+    return Keyboards.main_keyboard(is_admin_user)
 
-@router.message(F.text == "🤝 Найти гаранта")
-async def handle_find_guarantor_btn(message: Message):
-    real_user_id = message.from_user.id
-    if not await can_use_find_guarantor(real_user_id):
-        await message.answer(
-            "❌ Найти гаранта можно только если вы записаны *дилером* в "
-            "текущий открытый сбор.",
-            parse_mode="Markdown"
-        )
-        return
-
-    with Database() as db:
-        user_id = db.get_effective_user_id(real_user_id)
-        existing = db.get_active_booking_for_player(user_id)
-        guarantors = db.get_all_guarantors()
-
-    if existing:
-        with Database() as db:
-            g = db.get_guarantor(existing.guarantor_user_id)
-        g_label = sanitize_text(g.name) if g else "гаранту"
-        await message.answer(
-            f"ℹ️ У вас уже есть активная заявка к {g_label} (статус: "
-            f"{guarantor_booking_status_label(existing.status)}). Дождитесь "
-            "завершения, прежде чем искать нового.",
-            parse_mode="Markdown"
-        )
-        return
-
-    free_guarantors = [g for g in guarantors if not g.is_busy]
-    if not free_guarantors:
-        await message.answer("❌ Сейчас нет свободных гарантов. Попробуйте позже.")
-        return
-
-    rows = []
-    for g in free_guarantors:
-        uname = f" (@{g.username})" if g.username else ""
-        rows.append([InlineKeyboardButton(text=f"🛡 {g.name}{uname}", callback_data=f"guarantor_pick_{g.user_id}")])
-
-    await message.answer(
-        "🤝 *НАЙТИ ГАРАНТА*\n"
-        "━━━━━━━━━━━━━━━━━━━━━━\n\n"
-        "Гарант - это человек, который сможет зайти в ваш игровой аккаунт и "
-        "поучаствовать в сборе вместо вас, если сами вы не сможете (заняты/"
-        "отсутствуете). Услуга платная - сумму вознаграждения вы обсудите "
-        "напрямую с выбранным гарантом.\n\n"
-        "Выберите свободного гаранта:",
-        reply_markup=InlineKeyboardMarkup(inline_keyboard=rows),
-        parse_mode="Markdown"
-    )
-
-def guarantor_booking_status_label(status: str) -> str:
-    return {
-        'requested': '⏳ ждём ответа гаранта',
-        'negotiating': '💬 обсуждается вознаграждение',
-        'awaiting_payment': '💳 ожидается оплата',
-        'payment_sent': '🧾 чек отправлен, ждём подтверждения',
-        'confirmed': '✅ подтверждено, контакты обменены',
-        'completed': '🏁 завершено',
-        'cancelled': '❌ отменено',
-    }.get(status, status)
-
-@router.callback_query(F.data.startswith("guarantor_pick_"))
-async def handle_guarantor_pick(callback: CallbackQuery):
-    real_user_id = callback.from_user.id
-    guarantor_id = int(callback.data[len("guarantor_pick_"):])
-
-    if not await can_use_find_guarantor(real_user_id):
-        await callback.answer("❌ Сбор уже не активен, или вы не дилер в нём", show_alert=True)
-        return
-
-    with Database() as db:
-        user_id = db.get_effective_user_id(real_user_id)
-        p = db.get_participant(user_id)
-        existing = db.get_active_booking_for_player(user_id)
-        g = db.get_guarantor(guarantor_id)
-
-    if existing:
-        await callback.answer("❌ У вас уже есть активная заявка", show_alert=True)
-        return
-    if not g or g.is_busy:
-        await callback.answer("❌ Этот гарант уже занят, выберите другого", show_alert=True)
-        await callback.message.delete()
-        return
-
-    with Database() as db:
-        booking = db.create_guarantor_booking(
-            player_user_id=user_id,
-            guarantor_user_id=guarantor_id,
-            party_time=get_party_date(),
-            party_count=get_party_count(),
-            game_nickname=p.game_nickname or "",
-            game_tag=p.game_tag or "",
-        )
-
-    await safe_edit_text(
-        callback.message,
-        f"✅ *Запрос отправлен гаранту {sanitize_text(g.name)}!*\n\n"
-        "Ожидайте, он свяжется по поводу вознаграждения.",
-        parse_mode="Markdown"
-    )
-    await callback.answer()
-
-    text = (
-        "🔔 *НОВЫЙ ЗАПРОС НА ГАРАНТИЮ*\n"
-        "━━━━━━━━━━━━━━━━━━━━━━\n\n"
-        "Участник:\n"
-        f"🆔 ID: `{abs(user_id)}`\n"
-        f"🎮 Ник: `{sanitize_for_code_span(p.game_nickname or '')}`\n"
-        f"🏷 Тег: `{sanitize_for_code_span(p.game_tag or '')}`\n\n"
-        f"🕺 Мероприятие: SCM Party №{get_party_count()}\n"
-        f"🕐 Время: {get_party_date()}\n"
-        "💰 Роль: Дилер\n\n"
-        "Он ищет гаранта, который сможет зайти в его аккаунт и поучаствовать "
-        "в сборе вместо него, если сам он не сможет."
-    )
-    kb = InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="💬 Обговорить вознаграждение", callback_data=f"guarantor_negotiate_{booking.id}")],
-        [InlineKeyboardButton(text="❌ Отклонить", callback_data=f"guarantor_reject_{booking.id}")]
-    ])
-    try:
-        await callback.bot.send_message(resolve_chat_id(guarantor_id), text, reply_markup=kb, parse_mode="Markdown")
-    except Exception as e:
-        logger.warning(f"Не удалось уведомить гаранта {guarantor_id} о новом запросе: {e}")
-
-@router.callback_query(F.data.startswith("guarantor_reject_"))
-async def handle_guarantor_reject(callback: CallbackQuery):
-    booking_id = int(callback.data[len("guarantor_reject_"):])
-    with Database() as db:
-        booking = db.get_guarantor_booking(booking_id)
-        if not booking or booking.guarantor_user_id != callback.from_user.id:
-            await callback.answer("❌ Заявка не найдена", show_alert=True)
-            return
-        if booking.status not in ('requested',):
-            await callback.answer("❌ Уже не актуально", show_alert=True)
-            return
-        db.update_guarantor_booking(booking_id, {'status': 'cancelled'})
-
-    await safe_edit_text(callback.message, "❌ Вы отклонили запрос.")
-    await callback.answer()
-    try:
-        await callback.bot.send_message(
-            resolve_chat_id(booking.player_user_id),
-            "❌ Гарант отклонил ваш запрос. Можете выбрать другого через «🤝 Найти гаранта».",
-        )
-    except Exception:
-        pass
-
-@router.callback_query(F.data.startswith("guarantor_negotiate_"))
-async def handle_guarantor_negotiate(callback: CallbackQuery, state: FSMContext):
-    booking_id = int(callback.data[len("guarantor_negotiate_"):])
-    with Database() as db:
-        booking = db.get_guarantor_booking(booking_id)
-    if not booking or booking.guarantor_user_id != callback.from_user.id or booking.status != 'requested':
-        await callback.answer("❌ Заявка не найдена или уже обработана", show_alert=True)
-        return
-
-    await state.update_data(guarantor_booking_id=booking_id)
-    await safe_edit_text(
-        callback.message,
-        "💬 *ОБГОВОРИТЬ ВОЗНАГРАЖДЕНИЕ*\n\n"
-        "Введите сумму вознаграждения (в рублях, только число):",
-        parse_mode="Markdown"
-    )
-    await state.set_state(GuarantorStates.waiting_reward_amount)
-    await callback.answer()
-
-@router.message(GuarantorStates.waiting_reward_amount)
-async def process_reward_amount(message: Message, state: FSMContext):
-    amount = validate_input(message.text.strip() if message.text else "", 1, 1000000)
-    if amount is None:
-        await message.answer("❌ Введите целое число")
-        return
-    await state.update_data(guarantor_reward_amount=amount)
-    await message.answer("Введите номер телефона для получения оплаты:")
-    await state.set_state(GuarantorStates.waiting_reward_phone)
-
-@router.message(GuarantorStates.waiting_reward_phone)
-async def process_reward_phone(message: Message, state: FSMContext):
-    phone = message.text.strip() if message.text else ""
-    if not phone:
-        await message.answer("❌ Введите номер телефона:")
-        return
-    await state.update_data(guarantor_reward_phone=phone)
-    await message.answer("Введите банк для перевода:")
-    await state.set_state(GuarantorStates.waiting_reward_bank)
-
-@router.message(GuarantorStates.waiting_reward_bank)
-async def process_reward_bank(message: Message, state: FSMContext):
-    bank = message.text.strip() if message.text else ""
-    if not bank:
-        await message.answer("❌ Введите банк:")
-        return
-
-    data = await state.get_data()
-    booking_id = data.get('guarantor_booking_id')
-    amount = data.get('guarantor_reward_amount')
-    # БАГ, который это чинит: телефон/банк вводит ОБЫЧНЫЙ участник (гарант),
-    # без какой-либо проверки на спецсимволы Markdown, и раньше эти значения
-    # шли прямо в сообщения с parse_mode="Markdown" (в т.ч. дилеру). Одиночное
-    # "_" в названии банка ("Тинькофф_Банк" и т.п.) роняло отправку - причём
-    # ключевое сообщение с реквизитами дилеру отправлялось БЕЗ try/except
-    # выше по коду, дилер зависал без единой подсказки, что делать. Сохраняем
-    # сразу очищенными, чтобы это не повторялось нигде, где потом читается
-    # booking.payment_phone/payment_bank.
-    phone = sanitize_text(data.get('guarantor_reward_phone', ''))
-    bank = sanitize_text(bank)
-
-    with Database() as db:
-        booking = db.get_guarantor_booking(booking_id)
-        if not booking or booking.status != 'requested':
-            await message.answer("❌ Заявка уже не актуальна.")
-            await state.clear()
-            return
-        db.update_guarantor_booking(booking_id, {
-            'status': 'negotiating',
-            'reward_amount': amount,
-            'payment_phone': phone,
-            'payment_bank': bank,
-        })
-
-    await state.clear()
-    await message.answer(
-        f"✅ *Предложение отправлено!*\n\n"
-        f"💵 Сумма: {amount}₽\n📱 Телефон: {phone}\n🏦 Банк: {bank}\n\n"
-        "Ждём ответа дилера.",
-        parse_mode="Markdown"
-    )
-
-    kb = InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="✅ Согласен, оплачу", callback_data=f"guarantor_offer_accept_{booking_id}")],
-        [InlineKeyboardButton(text="❌ Отказаться", callback_data=f"guarantor_offer_decline_{booking_id}")]
-    ])
-    try:
-        await message.bot.send_message(
-            resolve_chat_id(booking.player_user_id),
-            "💬 *ГАРАНТ НАЗВАЛ СУММУ ВОЗНАГРАЖДЕНИЯ*\n"
-            "━━━━━━━━━━━━━━━━━━━━━━\n\n"
-            f"Вам нужно оплатить вознаграждение гаранту за участие в сборе:\n\n"
-            f"💵 Сумма: *{amount}₽*\n📱 Телефон: `{phone}`\n🏦 Банк: {bank}\n\n"
-            "Согласны?",
-            reply_markup=kb,
-            parse_mode="Markdown"
-        )
-    except Exception as e:
-        logger.warning(f"Не удалось уведомить дилера {booking.player_user_id} о предложении гаранта: {e}")
-
-@router.callback_query(F.data.startswith("guarantor_offer_decline_"))
-async def handle_guarantor_offer_decline(callback: CallbackQuery):
-    booking_id = int(callback.data[len("guarantor_offer_decline_"):])
-    with Database() as db:
-        booking = db.get_guarantor_booking(booking_id)
-        if not booking or booking.player_user_id != db.get_effective_user_id(callback.from_user.id):
-            await callback.answer("❌ Заявка не найдена", show_alert=True)
-            return
-        db.update_guarantor_booking(booking_id, {'status': 'cancelled'})
-
-    await safe_edit_text(callback.message, "❌ Вы отказались от предложения гаранта.")
-    await callback.answer()
-    try:
-        await callback.bot.send_message(
-            resolve_chat_id(booking.guarantor_user_id),
-            "❌ Дилер отказался от вашего предложения по вознаграждению. Заявка закрыта."
-        )
-    except Exception:
-        pass
-
-@router.callback_query(F.data.startswith("guarantor_offer_accept_"))
-async def handle_guarantor_offer_accept(callback: CallbackQuery, state: FSMContext):
-    booking_id = int(callback.data[len("guarantor_offer_accept_"):])
-    with Database() as db:
-        booking = db.get_guarantor_booking(booking_id)
-        if not booking or booking.player_user_id != db.get_effective_user_id(callback.from_user.id) or booking.status != 'negotiating':
-            await callback.answer("❌ Заявка не найдена или уже обработана", show_alert=True)
-            return
-        db.update_guarantor_booking(booking_id, {'status': 'awaiting_payment'})
-
-    await state.update_data(guarantor_booking_id=booking_id)
-    await state.set_state(GuarantorStates.waiting_receipt_photo)
-
-    # sanitize_text тут повторно защищает брони, созданные ДО фикса в
-    # process_reward_bank (там уже сохраняем очищенными) - двойное применение
-    # безопасно/идемпотентно. Плюс: статус брони УЖЕ переведён в
-    # 'awaiting_payment' выше - если отправка всё равно упадёт (например по
-    # другой причине), дилер должен хотя бы увидеть понятную ошибку вместо
-    # тихого зависания без единой подсказки, поэтому оборачиваем в try/except
-    # с фолбэком без Markdown вместо того, чтобы дать упасть наверх.
-    text = (
-        "✅ Вы согласились.\n\n"
-        f"Переведите *{booking.reward_amount}₽* на телефон `{sanitize_for_code_span(booking.payment_phone)}` "
-        f"({sanitize_text(booking.payment_bank)}), затем пришлите сюда *фото чека* об оплате."
-    )
-    try:
-        await safe_edit_text(callback.message, text, parse_mode="Markdown")
-    except Exception as e:
-        logger.warning(f"Не удалось показать реквизиты гаранта дилеру {booking.player_user_id} (Markdown): {e}")
-        try:
-            await safe_edit_text(callback.message, text.replace("*", "").replace("`", ""))
-        except Exception as e2:
-            logger.error(f"Не удалось показать реквизиты гаранта дилеру {booking.player_user_id} даже без Markdown: {e2}")
-            await callback.message.answer(
-                "✅ Вы согласились. Не удалось показать реквизиты автоматически - "
-                "напишите гаранту напрямую, чтобы уточнить их."
-            )
-    await callback.answer()
-
-@router.message(GuarantorStates.waiting_receipt_photo, F.photo)
-async def process_guarantor_receipt_photo(message: Message, state: FSMContext):
-    data = await state.get_data()
-    booking_id = data.get('guarantor_booking_id')
-    with Database() as db:
-        booking = db.get_guarantor_booking(booking_id)
-        if not booking or booking.status != 'awaiting_payment':
-            await message.answer("❌ Заявка уже не актуальна.")
-            await state.clear()
-            return
-        photo_id = message.photo[-1].file_id
-        db.update_guarantor_booking(booking_id, {'status': 'payment_sent', 'receipt_photo_id': photo_id})
-
-    await state.clear()
-    await message.answer("✅ Чек отправлен гаранту, ждём подтверждения оплаты.")
-
-    kb = InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="✅ Подтверждаю оплату", callback_data=f"guarantor_confirm_payment_{booking_id}")]
-    ])
-    try:
-        await message.bot.send_photo(
-            resolve_chat_id(booking.guarantor_user_id),
-            photo_id,
-            caption=f"🧾 *Чек об оплате вознаграждения* ({booking.reward_amount}₽)\n\nПроверьте и подтвердите:",
-            reply_markup=kb,
-            parse_mode="Markdown"
-        )
-    except Exception as e:
-        logger.warning(f"Не удалось переслать чек гаранту {booking.guarantor_user_id}: {e}")
-
-@router.message(GuarantorStates.waiting_receipt_photo)
-async def process_guarantor_receipt_not_photo(message: Message, state: FSMContext):
-    await message.answer("❌ Пришлите именно фото чека об оплате.")
-
-@router.callback_query(F.data.startswith("guarantor_confirm_payment_"))
-async def handle_guarantor_confirm_payment(callback: CallbackQuery):
-    booking_id = int(callback.data[len("guarantor_confirm_payment_"):])
-    with Database() as db:
-        booking = db.get_guarantor_booking(booking_id)
-        if not booking or booking.guarantor_user_id != callback.from_user.id or booking.status != 'payment_sent':
-            await callback.answer("❌ Заявка не найдена или уже обработана", show_alert=True)
-            return
-        db.update_guarantor_booking(booking_id, {'status': 'confirmed'})
-        player = db.get_participant(booking.player_user_id)
-        guarantor = db.get_guarantor(booking.guarantor_user_id)
-
-    try:
-        await callback.message.edit_caption(
-            caption=(callback.message.caption or "") + "\n\n✅ *ОПЛАТА ПОДТВЕРЖДЕНА*",
-            parse_mode="Markdown"
-        )
-    except Exception:
-        pass
-    await callback.answer("✅ Подтверждено")
-
-    guarantor_label = sanitize_text(guarantor.name) if guarantor else "Гарант"
-    player_label = sanitize_text(player.name) if player else "Дилер"
-    complete_kb = InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="🏁 Завершить", callback_data=f"guarantor_complete_{booking_id}")]
-    ])
-
-    try:
-        await callback.bot.send_message(
-            resolve_chat_id(booking.guarantor_user_id),
-            "✅ *ОПЛАТА ПОДТВЕРЖДЕНА - ВЫ ПРИНЯЛИ НА СЕБЯ ОТВЕТСТВЕННОСТЬ*\n"
-            "━━━━━━━━━━━━━━━━━━━━━━\n\n"
-            f"Вы участвуете в сборе SCM Party №{booking.party_count} за "
-            f"{user_link(booking.player_user_id, player_label)}.\n\n"
-            f"🕐 Время: {booking.party_time}\n"
-            f"🎮 Ник: `{sanitize_for_code_span(booking.game_nickname)}`\n"
-            f"🏷 Тег: `{sanitize_for_code_span(booking.game_tag)}`\n\n"
-            "❗️ Не опаздывайте и отнеситесь ответственно - от вас теперь "
-            "зависит участие человека в сборе.\n\n"
-            f"Связаться с дилером напрямую: {user_link(booking.player_user_id, player_label)}\n\n"
-            "Когда игра закончится - нажмите «🏁 Завершить».",
-            reply_markup=complete_kb,
-            parse_mode="Markdown"
-        )
-    except Exception as e:
-        logger.warning(f"Не удалось отправить гаранту итоговую сводку: {e}")
-
-    try:
-        await callback.bot.send_message(
-            resolve_chat_id(booking.player_user_id),
-            "✅ *ГАРАНТ ПОДТВЕРДИЛ ОПЛАТУ*\n"
-            "━━━━━━━━━━━━━━━━━━━━━━\n\n"
-            f"Свяжитесь с гарантом, чтобы передать данные для входа: "
-            f"{user_link(booking.guarantor_user_id, guarantor_label)}\n\n"
-            "По завершении игры гарант подтвердит это в боте.",
-            parse_mode="Markdown"
-        )
-    except Exception as e:
-        logger.warning(f"Не удалось уведомить дилера {booking.player_user_id} о подтверждении оплаты: {e}")
-
-@router.callback_query(F.data.startswith("guarantor_complete_"))
-async def handle_guarantor_complete(callback: CallbackQuery):
-    booking_id = int(callback.data[len("guarantor_complete_"):])
-    with Database() as db:
-        booking = db.get_guarantor_booking(booking_id)
-        if not booking or booking.guarantor_user_id != callback.from_user.id or booking.status != 'confirmed':
-            await callback.answer("❌ Заявка не найдена или уже завершена", show_alert=True)
-            return
-        db.update_guarantor_booking(booking_id, {'status': 'completed'})
-
-    await safe_edit_text(callback.message, "🏁 *Готово, сбор завершён!* Спасибо за помощь 🥰", parse_mode="Markdown")
-    await callback.answer("✅ Завершено")
-    try:
-        await callback.bot.send_message(
-            resolve_chat_id(booking.player_user_id),
-            "🏁 *Гарант отметил, что всё завершено.* Спасибо, что воспользовались услугой гаранта!",
-            parse_mode="Markdown"
-        )
-    except Exception:
-        pass
 
 def is_synthetic_no_id(user_id: int) -> bool:
     """Отличает "Без регистрации" (синтетический ID из generate_synthetic_user_id,
@@ -13430,7 +12769,6 @@ async def render_pending_users_page(callback: CallbackQuery, page: int):
     per_page = 15
     with Database() as db:
         pending = db.get_participants_by_role(ParticipantRole.PENDING)
-        guarantor_ids = get_guarantor_ids_set(db)
 
     if not pending:
         await send_callback_with_background(
@@ -13455,7 +12793,7 @@ async def render_pending_users_page(callback: CallbackQuery, page: int):
         "━━━━━━━━━━━━━━━━━━━━━━\n\n"
     )
     for i, p in enumerate(chunk, page * per_page + 1):
-        text += format_pending_user_block(i, p, guarantor_ids)
+        text += format_pending_user_block(i, p)
         text += "\n\n"
     text += f"\n━━━━━━━━━━━━━━━━━━━━━━\n🎯 *Всего: {len(pending)}*"
 
@@ -15959,7 +15297,7 @@ async def admin_export_data(callback: CallbackQuery):
     переустановке/переносе: участники (с user_id! - без него нельзя
     привязать обратно к конкретным Telegram-аккаунтам), ВСЕ настройки (не
     куратируемый список нескольких ключевых), ники/теги из активности
-    группы, зарплатные админы, гаранты, полная история баллов "Е" (не
+    группы, зарплатные админы, полная история баллов "Е" (не
     просто итоговые суммы - иначе сломались бы "последние подарки" в
     профиле и стрик по еженедельному топ-3)."""
     if not is_super_admin(callback.from_user.id):
@@ -15971,7 +15309,6 @@ async def admin_export_data(callback: CallbackQuery):
         chat_id = get_welcome_chat_id()
         chat_members = db.get_all_chat_members_activity(chat_id) if chat_id else []
         salaried_admins = db.get_all_salaried_admins(chat_id) if chat_id else []
-        guarantors = db.get_all_guarantors()
         plus_points = db.get_all_plus_points_raw(chat_id) if chat_id else []
 
         data = {
@@ -16017,10 +15354,6 @@ async def admin_export_data(callback: CallbackQuery):
                 }
                 for s in salaried_admins
             ],
-            'guarantors': [
-                {'user_id': g.user_id, 'name': g.name, 'username': g.username, 'is_busy': g.is_busy}
-                for g in guarantors
-            ],
             'plus_points': [
                 {
                     'chat_id': pp.chat_id, 'giver_id': pp.giver_id, 'receiver_id': pp.receiver_id,
@@ -16046,7 +15379,7 @@ async def admin_export_data(callback: CallbackQuery):
                     f"👥 Участников: {len(participants)}\n"
                     f"🏷 Ников/тегов из активности: {len(chat_members)}\n"
                     f"💼 Зарплатных админов: {len(salaried_admins)}\n"
-                    f"🛡 Гарантов: {len(guarantors)}\n"
+
                     f"➕ Записей баллов «Е»: {len(plus_points)}\n"
                     f"⚙️ Настроек: {len(data['settings'])}\n\n"
                     f"💵 Собрано: {db.get_stat('total_revenue')}₽\n\n"
@@ -16095,7 +15428,7 @@ async def handle_admin_import_file(message: Message, state: FSMContext):
     await state.clear()
     status_msg = await message.answer("⏳ Восстанавливаю данные...")
 
-    counts = {'settings': 0, 'participants': 0, 'chat_members': 0, 'salaried_admins': 0, 'guarantors': 0, 'plus_points': 0}
+    counts = {'settings': 0, 'participants': 0, 'chat_members': 0, 'salaried_admins': 0, 'plus_points': 0}
     errors = []
 
     with Database() as db:
@@ -16140,14 +15473,6 @@ async def handle_admin_import_file(message: Message, state: FSMContext):
             except Exception as e:
                 errors.append(f"зарплатный админ {s.get('user_id')}: {e}")
 
-        for g in payload.get('guarantors', []):
-            try:
-                if not db.get_guarantor(g['user_id']):
-                    db.add_guarantor(g['user_id'], g.get('name', ''), g.get('username', ''))
-                counts['guarantors'] += 1
-            except Exception as e:
-                errors.append(f"гарант {g.get('user_id')}: {e}")
-
         for pp in payload.get('plus_points', []):
             try:
                 pp = dict(pp)
@@ -16165,7 +15490,7 @@ async def handle_admin_import_file(message: Message, state: FSMContext):
         f"👥 Участников: {counts['participants']}\n"
         f"🏷 Ников/тегов из активности: {counts['chat_members']}\n"
         f"💼 Зарплатных админов: {counts['salaried_admins']}\n"
-        f"🛡 Гарантов: {counts['guarantors']}\n"
+
         f"➕ Записей баллов «Е»: {counts['plus_points']}\n"
     )
     if errors:
@@ -16214,7 +15539,6 @@ async def cmd_final_list(message: Message):
 def generate_final_participants_list() -> str:
     with Database() as db:
         participants = db.get_all_participants()
-        guarantor_ids = get_guarantor_ids_set(db)
 
         donat = [p for p in participants if p.role == ParticipantRole.DONAT]
         ruby = [p for p in participants if p.role == ParticipantRole.RUBY]
@@ -16224,7 +15548,7 @@ def generate_final_participants_list() -> str:
         """Один участник - несколько строк подряд (id, ник+тег, билеты/рубины),
         а не всё в одну длинную строку, чтобы помещалось на экране и легче
         читалось при большом списке."""
-        crown = admin_badge(abs(p.user_id), guarantor_ids)
+        crown = admin_badge(abs(p.user_id))
         lines = [f"{i}. {crown}ID: `{abs(p.user_id)}`"]
         nick_tag_bits = []
         if p.game_nickname:
@@ -16276,7 +15600,6 @@ async def final_compact(callback: CallbackQuery):
 
     with Database() as db:
         participants = db.get_all_participants()
-        guarantor_ids = get_guarantor_ids_set(db)
         donat = [p for p in participants if p.role == ParticipantRole.DONAT]
         ruby = [p for p in participants if p.role == ParticipantRole.RUBY]
         guests = [p for p in participants if p.role == ParticipantRole.GUEST]
@@ -16285,7 +15608,7 @@ async def final_compact(callback: CallbackQuery):
         # без ID и без разбивки на отдельные строки, как в "Финальном списке" -
         # именно так, чтобы быстро скопировать/просмотреть, не листая много.
         def player_line(i: int, p, amount: str = None) -> str:
-            crown = admin_badge(abs(p.user_id), guarantor_ids)
+            crown = admin_badge(abs(p.user_id))
             name_bits = []
             if p.game_nickname:
                 name_bits.append(sanitize_text(p.game_nickname))
