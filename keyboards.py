@@ -18,18 +18,13 @@ class Keyboards:
 
     # ===== ГЛАВНОЕ МЕНЮ (кнопки ПОД полем ввода текста) =====
     @staticmethod
-    def main_keyboard(is_admin_user: bool = False, show_find_guarantor: bool = False) -> ReplyKeyboardMarkup:
+    def main_keyboard(is_admin_user: bool = False) -> ReplyKeyboardMarkup:
         """
         Постоянное меню внизу экрана (Reply-клавиатура).
         Показывается после /start и остаётся под полем ввода.
 
         Победитель/Оплата/Гости убраны отсюда - это функции админ-панели,
         не нужны как быстрый доступ в общем меню.
-
-        show_find_guarantor - "🤝 Найти гаранта" видна ТОЛЬКО дилерам, реально
-        записанным в ТЕКУЩИЙ открытый сбор (не спонсорам/гостям, не когда
-        сбор закрыт) - см. main_keyboard_for в handlers.py, который считает
-        этот флаг.
 
         "🎁 Розыгрыши" - ВСЕГДА видна всем (не только пока есть активный
         розыгрыш), чтобы не пропадала/появлялась непредсказуемо - при
@@ -51,9 +46,6 @@ class Keyboards:
         # Telegram (значок слева от поля ввода, рядом со смайликами) - см.
         # bot.set_chat_menu_button в bot.py. Reply-кнопку отсюда убрали
         # совсем, чтобы Mini App не дублировался в двух местах одновременно.
-
-        if show_find_guarantor:
-            keyboard.append([KeyboardButton(text="🤝 Найти гаранта")])
 
         if is_admin_user:
             keyboard.append([KeyboardButton(text="⚙️ Панель администратора")])
@@ -271,7 +263,6 @@ class Keyboards:
         if show_admin_management:
             keyboard.append([KeyboardButton(text="➕ Добавить администратора")])
             keyboard.append([KeyboardButton(text="➖ Удалить админа")])
-            keyboard.append([KeyboardButton(text="🛡 Гаранты")])
             keyboard.append([KeyboardButton(text="➕ Управление системой +")])
         keyboard.append([KeyboardButton(text="🔙 Назад к панели")])
         return ReplyKeyboardMarkup(
@@ -355,18 +346,6 @@ class Keyboards:
         )
 
     @staticmethod
-    def admin_guarantors_reply() -> ReplyKeyboardMarkup:
-        return ReplyKeyboardMarkup(
-            keyboard=[
-                [KeyboardButton(text="➕ Добавить гаранта")],
-                [KeyboardButton(text="➖ Удалить гаранта")],
-                [KeyboardButton(text="🔙 Назад")],
-            ],
-            resize_keyboard=True,
-            input_field_placeholder="Гаранты..."
-        )
-
-    @staticmethod
     def admin_activity_reply(enabled: bool, gate_enabled: bool = False) -> ReplyKeyboardMarkup:
         """Подраздел "Активность пользователей" - тоже статичный набор пунктов
         (не список с ID), поэтому тоже переведён на reply-кнопки, вложен на
@@ -394,11 +373,10 @@ class Keyboards:
     @staticmethod
     def profile_menu_keyboard(topup_text: str = "", show_cancel: bool = False,
                                usercol_text: str = "", switcher_rows: Optional[List[List[str]]] = None,
-                               guarantor_status_text: str = "", show_send_plus: bool = False) -> ReplyKeyboardMarkup:
+                               show_send_plus: bool = False) -> ReplyKeyboardMarkup:
         """Функции профиля (История/Сбор за алмазы/Докупка/Переключение профилей)
         снизу экрана вместо инлайн-кнопок под сообщением - выход обратно кнопкой
-        "🔙 Главное меню". guarantor_status_text - кнопка переключения занят/
-        свободен, показывается только гарантам (см. is_guarantor).
+        "🔙 Главное меню".
         show_send_plus - "📤 Отправить Е-баллы" - только зарплатным админам
         группы (см. is_salaried_admin), обычным участникам недоступно."""
         keyboard = []
@@ -415,8 +393,6 @@ class Keyboards:
         # «Мой сбор» при уже существующем старом/активном сборе остаётся доступным.
         if usercol_text and usercol_text != "💎 Создать сбор (за алмазы)":
             keyboard.append([KeyboardButton(text=usercol_text)])
-        if guarantor_status_text:
-            keyboard.append([KeyboardButton(text=guarantor_status_text)])
         # По просьбе - кнопка "📤 Отправить Е-баллы" убрана из профиля.
         # "Е"-баллы теперь только через Кликер, ручная отправка не нужна
         # (show_send_plus параметр оставлен в сигнатуре ради обратной
