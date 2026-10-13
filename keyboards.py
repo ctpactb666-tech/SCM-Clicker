@@ -37,7 +37,6 @@ class Keyboards:
             [KeyboardButton(text="👤 Профиль"), KeyboardButton(text="📋 Список")],
             [KeyboardButton(text="📊 Статистика"), KeyboardButton(text="🏆 Рейтинг")],
             [KeyboardButton(text="🆘 Поддержка"), KeyboardButton(text="ℹ️ Помощь")],
-            [KeyboardButton(text="💝 Поддержать проект")],
         ]
 
         # БАГ, который это чинит: кнопка "🎮 SCM Clicker" раньше жила прямо в
@@ -257,7 +256,6 @@ class Keyboards:
             [KeyboardButton(text="🔄 Рассылка обновлений")],
             [KeyboardButton(text="🔁 Повторить анонс сбора")],
             [KeyboardButton(text="🔗 Пригласить по ID")],
-            [KeyboardButton(text="💝 Ссылка «Поддержать проект»")],
             [KeyboardButton(text="🔄 Сброс SCM")],
         ]
         if show_admin_management:
@@ -426,8 +424,7 @@ class Keyboards:
     # ===== МЕНЮ ПОДДЕРЖКИ =====
     @staticmethod
     def support_menu_keyboard() -> ReplyKeyboardMarkup:
-        """"Поддержать проект" переехала в главное меню - здесь остался
-        только выход обратно."""
+        """Меню обращения в поддержку: возврат в главное меню."""
         return ReplyKeyboardMarkup(
             keyboard=[
                 [KeyboardButton(text="🔙 Главное меню")],
