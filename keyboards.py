@@ -470,8 +470,7 @@ class Keyboards:
         для остальных, а не просто спрятанный текст."""
         keyboard = [
             [KeyboardButton(text="👤 Раздел участника")],
-            [KeyboardButton(text="🛡 Правила для Гарантов")],
-            [KeyboardButton(text="🆕 Что нового")],
+            [KeyboardButton(text="📌 Полезные возможности")],
         ]
         if is_admin_user:
             keyboard.append([KeyboardButton(text="⚙️ Раздел администратора")])
@@ -484,7 +483,7 @@ class Keyboards:
 
     @staticmethod
     def help_back_reply() -> ReplyKeyboardMarkup:
-        """Клавиатура для конкретного раздела помощи (участник/гарант/админ) -
+        """Клавиатура для конкретного раздела помощи (участник/возможности/админ) -
         назад к списку разделов или сразу в главное меню."""
         return ReplyKeyboardMarkup(
             keyboard=[
