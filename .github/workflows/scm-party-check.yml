@@ -53,6 +53,10 @@ jobs:
               return [button.text for row in keyboard.keyboard for button in row]
           for kb in (admin, main, profile):
               assert not any('гарант' in label.lower() for label in labels(kb))
+              assert not any('Поддержать проект' in label for label in labels(kb))
+          assert '🆘 Поддержка' in labels(main)
+          assert '🎟 УЧАСТВОВАТЬ' in labels(main)
+          assert '👑 Супер админ панель' in labels(Keyboards.admin_root_keyboard())
           assert isinstance(handlers.admin_badge(0), str)
           kb = asyncio.run(handlers.main_keyboard_for(0, is_admin_user=False))
           assert '🎟 УЧАСТВОВАТЬ' in labels(kb)
@@ -79,4 +83,13 @@ jobs:
           assert "🛡 Гаранты" not in handler
           assert "🛡 Правила для Гарантов" not in handler
           print("Retired guarantor functionality removed from source and menus.")
+          assert "Поддержать проект" not in handler
+          assert "Поддержать проект" not in keyboard
+          assert "support_project_link" not in handler
+          assert "support_stars" not in handler
+          assert "send_invoice(" not in handler
+          assert "🆘 Поддержка" in keyboard
+          assert "show_support_info" in handler
+          assert "receipt_approve" in handler
+          print("Donation feature retired while user support and receipt review remain available.")
           PY
