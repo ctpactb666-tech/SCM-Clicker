@@ -40,7 +40,9 @@ jobs:
           assert hasattr(handlers, 'build_rating_text_all')
           assert hasattr(handlers, 'generate_final_participants_list')
           assert hasattr(handlers, 'process_join')
-          assert hasattr(handlers, 'process_receipt_photo') or hasattr(handlers, 'handle_receipt_photo')
+          assert hasattr(handlers, 'process_receipt')
+          assert hasattr(handlers, 'receipt_approve')
+          assert hasattr(handlers, 'receipt_reject')
           assert 'guarantors' not in models.Base.metadata.tables
           assert 'guarantor_bookings' not in models.Base.metadata.tables
           init_db()
@@ -51,7 +53,7 @@ jobs:
               return [button.text for row in keyboard.keyboard for button in row]
           for kb in (admin, main, profile):
               assert not any('гарант' in label.lower() for label in labels(kb))
-          assert '👑' in handlers.admin_badge(0) or isinstance(handlers.admin_badge(0), str)
+          assert isinstance(handlers.admin_badge(0), str)
           kb = asyncio.run(handlers.main_keyboard_for(0, is_admin_user=False))
           assert '🎟 УЧАСТВОВАТЬ' in labels(kb)
           print('SCM Party imports, menus and database initialization OK')
