@@ -6234,6 +6234,18 @@ async def show_personal_stats(message: Message):
 
     await message.answer(text, parse_mode="Markdown")
 
+def get_active_collection_stat(db: Database, key: str) -> int:
+    """Показывать сборовые счётчики только для открытого сбора.
+
+    Автозакрытие старых сборов могло оставить в statistics деньги и
+    регистрации прошлого сбора. В закрытом состоянии они не относятся к
+    текущей вечеринке, даже если значение пока осталось в базе.
+    """
+    if db.get_setting('collection_open', '0') != '1':
+        return 0
+    return db.get_stat(key)
+
+
 async def show_stats(message: Message, real_user_id: int = None):
     real_user_id = real_user_id or message.from_user.id
     with Database() as db:
@@ -6243,8 +6255,8 @@ async def show_stats(message: Message, real_user_id: int = None):
         guest_count = len([p for p in participants if p.role == ParticipantRole.GUEST])
         total_tickets = sum(p.tickets for p in participants)
         total_ruby = sum(p.ruby_amount for p in participants)
-        total_revenue = db.get_stat('total_revenue')
-        total_registrations = db.get_stat('total_registrations')
+        total_revenue = get_active_collection_stat(db, 'total_revenue')
+        total_registrations = get_active_collection_stat(db, 'total_registrations')
 
     guest_line = f"🎲 *Гости SCM:* {guest_count}\n" if is_admin(real_user_id) else ""
 
@@ -6760,7 +6772,7 @@ def build_admin_panel_view() -> str:
     инлайн под этим сообщением - навигация по разделам идёт через них."""
     with Database() as db:
         participants = db.get_all_participants()
-        total_revenue = db.get_stat('total_revenue')
+        total_revenue = get_active_collection_stat(db, 'total_revenue')
         guest_count = len([p for p in participants if p.role == ParticipantRole.GUEST])
         donat_count = len([p for p in participants if p.role == ParticipantRole.DONAT])
         ruby_count = len([p for p in participants if p.role == ParticipantRole.RUBY])
@@ -7131,7 +7143,7 @@ async def handle_admin_close_collection_btn(message: Message, state: FSMContext)
 def build_scm_settings_text() -> str:
     with Database() as db:
         participants = db.get_all_participants()
-        total_revenue = db.get_stat('total_revenue')
+        total_revenue = get_active_collection_stat(db, 'total_revenue')
         guest_count = len([p for p in participants if p.role == ParticipantRole.GUEST])
         donat_count = len([p for p in participants if p.role == ParticipantRole.DONAT])
         ruby_count = len([p for p in participants if p.role == ParticipantRole.RUBY])
@@ -12540,6 +12552,9 @@ async def close_collection_after_invite(bot, delay_seconds: int = 300):
             reset_ids = [p.user_id for p in paid_participants]
             for uid in reset_ids:
                 db.reset_participant_to_pending(uid)
+            # Как при ручном завершении: не переносить деньги и регистрации
+            # прошедшего сбора в статистику следующего. Бэкап выше уже создан.
+            db.reset_stats()
             db.set_setting('collection_open', '0')
 
         welcome_chat_id = get_welcome_chat_id()
@@ -13924,7 +13939,7 @@ async def admin_full_settings(callback: CallbackQuery):
 
     with Database() as db:
         participants = db.get_all_participants()
-        total_revenue = db.get_stat('total_revenue')
+        total_revenue = get_active_collection_stat(db, 'total_revenue')
         guest_count = len([p for p in participants if p.role == ParticipantRole.GUEST])
         donat_count = len([p for p in participants if p.role == ParticipantRole.DONAT])
         ruby_count = len([p for p in participants if p.role == ParticipantRole.RUBY])
