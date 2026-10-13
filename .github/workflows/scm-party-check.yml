@@ -1,0 +1,34 @@
+name: SCM Party check
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  syntax-and-retired-features:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Compile bot and clicker source
+        run: |
+          python -m py_compile bot.py handlers.py keyboards.py models.py database.py clicker_api.py
+      - name: Verify Alice integration was removed
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          handler = Path("handlers.py").read_text(encoding="utf-8")
+          bot = Path("bot.py").read_text(encoding="utf-8")
+          keyboard = Path("keyboards.py").read_text(encoding="utf-8")
+          assert "ID Алисы" not in handler
+          assert "ensure_alice_code" not in handler
+          assert "alice_pending_" not in handler
+          assert "/api/alice/webhook" not in bot
+          assert "alice_webhook" not in bot
+          assert "Предварительные заявки" not in keyboard
+          assert not Path("alice_api.py").exists()
+          assert not Path("alice_identity.py").exists()
+          print("SCM Party syntax and Alice removal checks passed.")
+          PY
