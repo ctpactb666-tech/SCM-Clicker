@@ -2564,6 +2564,11 @@ class PartyTopicCleanMiddleware(BaseMiddleware):
             if not event.from_user or event.from_user.is_bot:
                 return await handler(event, data)
 
+            # SCM-админов тоже оставляем: они могут быть назначены в самом
+            # боте, даже если Telegram-роль администратора группы ещё не выдана.
+            if is_admin(event.from_user.id):
+                return await handler(event, data)
+
             is_group_admin = False
             try:
                 member = await event.bot.get_chat_member(event.chat.id, event.from_user.id)
@@ -2592,7 +2597,7 @@ class PartyTopicCleanMiddleware(BaseMiddleware):
             except Exception as e:
                 logger.warning(
                     "Не удалось удалить сообщение пользователя %s из Party-топика "
-                    "(проверьте право бота «Удаление сообщений»): %s",
+                    "(бот должен быть администратором группы с правом «Удалять сообщения»): %s",
                     event.from_user.id, e
                 )
 
