@@ -1620,13 +1620,39 @@ class Database:
         return self.db.query(Giveaway).filter(Giveaway.id == giveaway_id).first()
 
     def create_giveaway(self, **kwargs) -> Giveaway:
-        # Новый розыгрыш всегда один активный - гасим предыдущие (если вдруг остались).
-        self.db.query(Giveaway).filter(Giveaway.is_active == True).update({'is_active': False})
-        g = Giveaway(is_active=True, **kwargs)
+        """Черновик розыгрыша: старый активный не трогаем до успешной публикации."""
+        g = Giveaway(is_active=False, **kwargs)
         self.db.add(g)
         self.db.commit()
         self.db.refresh(g)
         return g
+
+    def activate_published_giveaway(self, giveaway_id: int, media_message_id: int,
+                                   list_message_id: int) -> Giveaway:
+        """Атомарно активируем опубликованный розыгрыш и закрываем предыдущий."""
+        g = self.get_giveaway(giveaway_id)
+        if not g or g.is_active:
+            raise ValueError("Черновик розыгрыша не найден либо уже активен")
+        if not media_message_id or not list_message_id:
+            raise ValueError("Не все сообщения розыгрыша опубликованы")
+        self.db.query(Giveaway).filter(
+            Giveaway.is_active == True, Giveaway.id != giveaway_id
+        ).update({'is_active': False}, synchronize_session=False)
+        g.media_message_id = media_message_id
+        g.list_message_id = list_message_id
+        g.is_active = True
+        self.db.commit()
+        self.db.refresh(g)
+        return g
+
+    def delete_giveaway_draft(self, giveaway_id: int) -> bool:
+        """Удалить не опубликованный черновик, не затрагивая действующие розыгрыши."""
+        g = self.get_giveaway(giveaway_id)
+        if not g or g.is_active or g.media_message_id or g.list_message_id:
+            return False
+        self.db.delete(g)
+        self.db.commit()
+        return True
 
     def update_giveaway(self, giveaway_id: int, data: Dict) -> Optional[Giveaway]:
         g = self.get_giveaway(giveaway_id)
