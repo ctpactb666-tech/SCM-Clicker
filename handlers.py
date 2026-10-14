@@ -5,7 +5,7 @@ from aiogram.fsm.storage.base import StorageKey
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import Message, CallbackQuery, ReplyKeyboardMarkup, KeyboardButton, InlineKeyboardMarkup, InlineKeyboardButton, ErrorEvent, FSInputFile
 from aiogram.enums import ChatMemberStatus
-from aiogram.exceptions import TelegramRetryAfter
+from aiogram.exceptions import TelegramRetryAfter, TelegramBadRequest
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 from typing import Dict, Optional, List
 import random
@@ -10913,8 +10913,11 @@ async def handle_admin_giveaway_btn(message: Message):
 async def handle_giveaway_create_start(message: Message, state: FSMContext):
     if not is_admin(message.from_user.id):
         return
-    if not get_giveaway_chat_id():
-        await message.answer("❌ Сначала привяжите топик через «📌 Привязка топика».")
+    if not get_giveaway_chat_id() or not get_giveaway_topic_id():
+        await message.answer(
+            "❌ Сначала привяжите тему розыгрышей: «👑 Супер админ панель» "
+            "→ «👥 Привязка к группе» → «🎁 Привязка топика (розыгрыш)»."
+        )
         return
     await state.clear()
     await message.answer(
@@ -11161,6 +11164,48 @@ async def gw_restart(callback: CallbackQuery, state: FSMContext):
     await state.set_state(GiveawayStates.waiting_media)
     await callback.answer()
 
+def _giveaway_topic_closed(error: Exception) -> bool:
+    return "TOPIC_CLOSED" in str(error).upper() or "TOPIC IS CLOSED" in str(error).upper()
+
+
+def _giveaway_publish_error(error: Exception) -> str:
+    """Понятное администратору объяснение ошибок привязанного топика."""
+    msg = str(error).upper()
+    if _giveaway_topic_closed(error) or "НЕТ ПРАВ ОТКРЫТЬ" in msg:
+        return (
+            "Топик розыгрышей закрыт. Откройте его в Telegram или выдайте "
+            "боту право «Управление темами». Затем повторите публикацию."
+        )
+    if "TOPIC_ID_INVALID" in msg or "THREAD NOT FOUND" in msg or "MESSAGE THREAD NOT FOUND" in msg:
+        return (
+            "Привязанный топик розыгрышей не найден. Откройте «👑 Супер админ "
+            "панель» → «👥 Привязка к группе» → «🎁 Привязка топика "
+            "(розыгрыш)» и задайте актуальные ID группы и темы."
+        )
+    return str(error)
+
+
+async def _send_to_giveaway_topic(bot, chat_id: int, topic_id: int, send):
+    """При TOPIC_CLOSED однократно открывает топик и повторяет отправку.
+
+    Другие ошибки не скрываем и не отправляем пост в общий чат вместо топика.
+    """
+    try:
+        return await send()
+    except TelegramBadRequest as error:
+        if not _giveaway_topic_closed(error):
+            raise
+        try:
+            await bot.reopen_forum_topic(chat_id=chat_id, message_thread_id=topic_id)
+            logger.info("Открыт закрытый топик розыгрыша: %s/%s", chat_id, topic_id)
+        except TelegramBadRequest as reopen_error:
+            if "TOPIC_NOT_MODIFIED" not in str(reopen_error).upper():
+                raise RuntimeError(
+                    "Топик закрыт, и у бота нет прав открыть тему автоматически"
+                ) from reopen_error
+        return await send()
+
+
 @router.callback_query(F.data == "gw_publish_confirm")
 async def gw_publish_confirm(callback: CallbackQuery, state: FSMContext):
     if not is_admin(callback.from_user.id):
@@ -11170,11 +11215,37 @@ async def gw_publish_confirm(callback: CallbackQuery, state: FSMContext):
     data = await state.get_data()
     chat_id = get_giveaway_chat_id()
     topic_id = get_giveaway_topic_id()
-    if not chat_id:
-        await callback.answer("❌ Топик не привязан", show_alert=True)
+    if not chat_id or not topic_id:
+        await callback.answer(
+            "❌ Тема не привязана. Проверьте её в «Привязка к группе».",
+            show_alert=True
+        )
+        return
+    if not data.get('gw_media_file_id'):
+        await callback.answer("❌ Данные розыгрыша потеряны, начните создание заново.", show_alert=True)
         return
 
     await callback.answer("⏳ Публикую...")
+
+    # Предварительная проверка: Telegram проверяет привязку и закрытый топик.
+    # Если тема закрыта, пробуем открыть её только при наличии прав у бота.
+    try:
+        await _send_to_giveaway_topic(
+            callback.bot, chat_id, topic_id,
+            lambda: callback.bot.send_chat_action(
+                chat_id=chat_id, action="typing", message_thread_id=topic_id
+            )
+        )
+        bot_info = await callback.bot.get_me()
+    except Exception as error:
+        logger.warning("Невозможно публиковать розыгрыш в %s/%s: %s", chat_id, topic_id, error)
+        await callback.message.answer(
+            f"❌ *Розыгрыш не опубликован.*\\n\\n{sanitize_text(_giveaway_publish_error(error))}\\n\\n"
+            "Ваши ответы сохранены — после исправления темы снова нажмите «✅ Опубликовать».",
+            parse_mode="Markdown"
+        )
+        return
+
     with Database() as db:
         # Сначала создаём запись, чтобы получить id для диплинка кнопки
         # "🎫 Купить" - message_id медиа/списка допишем следующим шагом,
@@ -11214,55 +11285,84 @@ async def gw_publish_confirm(callback: CallbackQuery, state: FSMContext):
         f"⭐ От {data['gw_raffle_threshold']} вечеринок - участие в розыгрыше приза!"
     )
 
-    bot_info = await callback.bot.get_me()
     buy_kb = InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text="🎫 Купить", url=f"https://t.me/{bot_info.username}?start=giveaway{giveaway.id}")]
     ])
 
-    # БАГ, который это чинит: раньше весь текст объявления (описание +
-    # оплата + пороги) пихался в ПОДПИСЬ к фото/видео - у Telegram подпись
-    # ограничена 1024 символами, и любое достаточно длинное объявление
-    # (обычный текст вечеринки на несколько абзацев легко превышает лимит)
-    # просто НЕ публиковалось вообще - падало с ошибкой на send_photo/
-    # send_video, а розыгрыш при этом уже создавался в базе и оставался
-    # "зависшим" неактивным. Теперь фото/видео публикуется БЕЗ подписи, а
-    # весь текст целиком - отдельным обычным сообщением сразу следом (у
-    # обычных сообщений лимит 4096 символов, туда влезает практически
-    # любое объявление).
+    # Черновик в базе неактивен: прежний розыгрыш остаётся доступным,
+    # пока Telegram не подтвердил публикацию всех трёх сообщений.
+    sent_media = None
+    sent_text = None
+    sent_list = None
     try:
         if data['gw_media_type'] == 'photo':
-            sent_media = await callback.bot.send_photo(
-                chat_id, data['gw_media_file_id'],
-                message_thread_id=topic_id
+            sent_media = await _send_to_giveaway_topic(
+                callback.bot, chat_id, topic_id,
+                lambda: callback.bot.send_photo(
+                    chat_id, data['gw_media_file_id'], message_thread_id=topic_id
+                )
             )
         else:
-            sent_media = await callback.bot.send_video(
-                chat_id, data['gw_media_file_id'],
-                message_thread_id=topic_id
+            sent_media = await _send_to_giveaway_topic(
+                callback.bot, chat_id, topic_id,
+                lambda: callback.bot.send_video(
+                    chat_id, data['gw_media_file_id'], message_thread_id=topic_id
+                )
             )
-        sent_text = await callback.bot.send_message(
-            chat_id, caption,
-            message_thread_id=topic_id, reply_markup=buy_kb, parse_mode="Markdown"
+        # Медиа без подписи (у подписи лимит 1024 символа), текст отдельно.
+        sent_text = await _send_to_giveaway_topic(
+            callback.bot, chat_id, topic_id,
+            lambda: callback.bot.send_message(
+                chat_id, caption, message_thread_id=topic_id,
+                reply_markup=buy_kb, parse_mode="Markdown"
+            )
         )
-    except Exception as e:
-        await callback.message.answer(f"❌ Не удалось опубликовать: {e}")
+        sent_list = await _send_to_giveaway_topic(
+            callback.bot, chat_id, topic_id,
+            lambda: callback.bot.send_message(
+                chat_id, build_giveaway_list_text([]),
+                message_thread_id=topic_id, parse_mode="Markdown"
+            )
+        )
         with Database() as db:
-            db.update_giveaway(giveaway.id, {'is_active': False})
+            db.activate_published_giveaway(
+                giveaway.id, sent_media.message_id, sent_list.message_id
+            )
+    except Exception as error:
+        logger.exception(
+            "Ошибка публикации розыгрыша id=%s, chat=%s, topic=%s",
+            giveaway.id, chat_id, topic_id
+        )
+        # Не оставлять в топике половину объявления после ошибки.
+        # Если чат не позволяет удалять сообщения, это попадёт в лог.
+        for published in (sent_list, sent_text, sent_media):
+            if published is not None:
+                try:
+                    await callback.bot.delete_message(
+                        chat_id=chat_id, message_id=published.message_id
+                    )
+                except Exception as cleanup_error:
+                    logger.warning(
+                        "Не удалось удалить частично опубликованное сообщение розыгрыша %s: %s",
+                        published.message_id, cleanup_error
+                    )
+        try:
+            with Database() as db:
+                db.delete_giveaway_draft(giveaway.id)
+        except Exception:
+            logger.exception("Не удалось очистить черновик розыгрыша %s", giveaway.id)
+        await callback.message.answer(
+            f"❌ *Розыгрыш не опубликован.*\\n\\n{sanitize_text(_giveaway_publish_error(error))}\\n\\n"
+            "Проверьте тему и повторите публикацию кнопкой «✅ Опубликовать». "
+            "Данные мастера сохранены.",
+            parse_mode="Markdown"
+        )
         return
 
-    sent_list = await callback.bot.send_message(
-        chat_id, build_giveaway_list_text([]),
-        message_thread_id=topic_id, parse_mode="Markdown"
-    )
-
-    with Database() as db:
-        db.update_giveaway(giveaway.id, {
-            'media_message_id': sent_media.message_id,
-            'list_message_id': sent_list.message_id,
-        })
-
     await state.clear()
-    await callback.message.answer(f"✅ *Розыгрыш опубликован!* (ID: {giveaway.id})", parse_mode="Markdown")
+    await callback.message.answer(
+        f"✅ *Розыгрыш опубликован!* (ID: {giveaway.id})", parse_mode="Markdown"
+    )
 
 def build_giveaway_list_text(participants: list) -> str:
     """participants - список GiveawayParticipant (status='paid'), уже
