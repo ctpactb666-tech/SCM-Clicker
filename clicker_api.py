@@ -1497,7 +1497,8 @@ async def avatar(req):
         target=int(req.match_info.get('user_id',0))
     except (TypeError,ValueError):
         return web.Response(status=404)
-    if not target or not BOT_TOKEN:
+    # Reject negative and out-of-range Telegram IDs before touching the cache or network.
+    if not 0 < target < (1 << 63) or not BOT_TOKEN:
         return web.Response(status=404)
     os.makedirs(AVATAR_CACHE_DIR,exist_ok=True)
     cache_path=os.path.join(AVATAR_CACHE_DIR,f'{target}.jpg')
@@ -1508,7 +1509,9 @@ async def avatar(req):
         if os.path.exists(miss_path) and (time.time()-os.path.getmtime(miss_path))<AVATAR_CACHE_SECONDS:
             return web.Response(status=404)
         import aiohttp as _aiohttp
-        async with _aiohttp.ClientSession() as s:
+        # Remote avatar requests must never keep server resources busy indefinitely.
+        timeout = _aiohttp.ClientTimeout(total=12, connect=4)
+        async with _aiohttp.ClientSession(timeout=timeout) as s:
             async with s.get(f'https://api.telegram.org/bot{BOT_TOKEN}/getUserProfilePhotos',params={'user_id':target,'limit':1}) as r:
                 data=await r.json()
             photos=(data.get('result') or {}).get('photos') or []
@@ -1529,7 +1532,8 @@ async def avatar(req):
         with open(cache_path,'wb') as f:f.write(content)
         return web.FileResponse(cache_path,headers={'Cache-Control':'public, max-age=604800, immutable'})
     except Exception as e:
-        log.warning(f'avatar fetch failed for {target}: {e}')
+        # Library exceptions may include Telegram API URLs containing BOT_TOKEN.
+        log.warning('avatar fetch failed for %s (%s)', target, type(e).__name__)
         return web.Response(status=404)
 GIFT_FOLDER_TO_CATEGORY={'gifts/E':'ordinary'}
 async def admin_upload(req):
@@ -2011,6 +2015,9 @@ def check_api_rate_limit(request, now=None):
 @web.middleware
 async def cors_middleware(request, handler):
     """Restrict origin access and cross-site cookie mutations."""
+    # No private uploaded file may be served by the public /assets/ static mount.
+    if request.path.startswith(("/assets/private/", "/assets/uploads/private/")):
+        raise web.HTTPNotFound()
     origin = request.headers.get("Origin")
     if origin and origin not in allowed_miniapp_origins():
         raise web.HTTPForbidden(text="Untrusted request origin")
@@ -2091,11 +2098,15 @@ def _offload(handler):
             if req.content_length is not None and req.content_length > 131072:
                 raise web.HTTPRequestEntityTooLarge(max_size=131072, actual_size=req.content_length)
             try:
-                await req.json()
+                data = await req.json()
             except web.HTTPRequestEntityTooLarge:
                 raise
-            except Exception:
-                pass
+            except (ValueError, UnicodeError) as exc:
+                raise web.HTTPBadRequest(text="Invalid JSON request body") from exc
+            # Every JSON endpoint expects a mapping. Reject scalar/list bodies
+            # before handlers access .get() and trigger a server error.
+            if not isinstance(data, dict):
+                raise web.HTTPBadRequest(text="JSON object required")
 
         def _run_in_own_loop():
             loop = _asyncio.new_event_loop()
