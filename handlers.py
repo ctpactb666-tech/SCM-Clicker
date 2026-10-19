@@ -7467,7 +7467,7 @@ async def collection_two_time_start(callback: CallbackQuery, state: FSMContext):
     await callback.message.answer(
         f"🕒 Введите время сбора №2 в формате ЧЧ:ММ (например, 21:00). "
         f"Часовой пояс бота: {config.BOT_TIMEZONE}. Отмена: /cancel. "
-        "Это время для отображения, а не автоматический запуск."
+        "При включённом автооткрытии сбор №2 запустится в указанную минуту, если его статус — «Подготовка»."
     )
     await callback.answer()
 
@@ -7491,7 +7491,7 @@ async def collection_two_time_save(message: Message, state: FSMContext):
     await state.clear()
     await message.answer(
         f"✅ Время сбора №2: {value} ({config.BOT_TIMEZONE}). "
-        "Автоматический запуск пока не настроен."
+        "Время используется при включённом автооткрытии из панели сборов."
     )
 
 
@@ -7710,7 +7710,7 @@ async def collection_two_auto_open_toggle(callback: CallbackQuery):
         await callback.answer(str(exc)[:180], show_alert=True)
         return
     await callback.answer("Настройка сохранена.")
-    await callback.message.answer("⏰ Автооткрытие сбора №2 " + ("включено." if value == "on" else "выключено."))
+    await callback.message.answer("⏰ Автооткрытие сбора №2 " + ("включено. В заданную минуту откроется только сбор в статусе «Подготовка» (при настроенных тарифах и топике)." if value == "on" else "выключено."))
 
 
 @router.callback_query(F.data == "scm2_auto_open_menu")
@@ -7784,11 +7784,13 @@ async def admin_collection_topics(message: Message):
     with Database() as db:
         second_summary = db.get_collection_summary(2)
         second_time = db.get_collection_two_time()
+        second_auto_open = db.get_collection_two_auto_open()
     text = (
         "📂 *ТОПИКИ СБОРОВ*\n\n"
         f"🟢 Сбор №1: `{primary_chat}/{primary_topic}`\n"
         f"🔵 Сбор №2: `{second_chat}/{second_topic}`\n"
-        f"🕒 Время сбора №2: {second_time or 'не задано'} ({config.BOT_TIMEZONE}; без автоматического запуска)\n"
+        f"🕒 Время сбора №2: {second_time or 'не задано'} ({config.BOT_TIMEZONE})\n"
+        f"⏰ Автооткрытие сбора №2: {'включено' if second_auto_open else 'выключено'}\n"
         f"📊 Сбор №2: статус {second_summary['status']}, "
         f"участников {second_summary['total']}, "
         f"дилеров {second_summary['dealers']}, "
