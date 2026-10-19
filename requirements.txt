@@ -1,11 +1,11 @@
-aiogram==3.2.0
-python-dotenv==1.0.0
-sqlalchemy==2.0.23
-aiofiles==23.2.1
+aiogram==3.31.0
+python-dotenv==1.2.1
+sqlalchemy==2.0.52
+aiofiles==24.1.0
 openpyxl==3.1.5
 
-aiohttp==3.9.5
+aiohttp==3.14.5
 
 # Драйвер PostgreSQL - нужен, только если DATABASE_URL начинается с postgresql://
 # (для SQLite он не требуется, но лишним не мешает - можно оставить всегда)
-psycopg2-binary==2.9.9
+psycopg2-binary==2.9.11
