@@ -7048,6 +7048,18 @@ async def handle_collection_slot_choice(callback: CallbackQuery, state: FSMConte
         await callback.answer("Некорректный выбор", show_alert=True)
         return
     if slot == 2:
+        if action == "final":
+            with Database() as db:
+                entries = db.get_collection_entries(2)
+                rows = []
+                for entry in entries:
+                    profile = db.get_participant(entry.user_id)
+                    label = sanitize_text(profile.game_nickname or profile.name) if profile else str(entry.user_id)
+                    rows.append(f"{len(rows)+1}. {label} — {entry.role} — {entry.receipt_status}")
+            result = "🔵 *СПИСОК СБОРА №2*\n\n" + ("\n".join(rows) if rows else "Участников пока нет.")
+            await callback.message.answer(result, parse_mode="Markdown")
+            await callback.answer()
+            return
         await callback.answer(
             "Сбор №2 пока недоступен: сначала нужно разделить участников и оплаты.",
             show_alert=True,
