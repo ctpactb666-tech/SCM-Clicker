@@ -126,8 +126,20 @@ class Database:
                    "receipt_file_id", "receipt_status", "is_guest", "approved_at"}
         if set(changes) - allowed:
             raise ValueError("Недопустимые поля участника сбора")
-        if not isinstance(user_id, int) or user_id == 0:
+        if not isinstance(user_id, int) or user_id <= 0:
             raise ValueError("Некорректный ID пользователя")
+        if "role" in changes and changes["role"] not in ("pending", "donat", "ruby", "guest"):
+            raise ValueError("Недопустимая роль участника")
+        if "tickets" in changes and (not isinstance(changes["tickets"], int) or changes["tickets"] < 0):
+            raise ValueError("Количество билетов не может быть отрицательным")
+        if "ruby_amount" in changes and (not isinstance(changes["ruby_amount"], int) or changes["ruby_amount"] < 0):
+            raise ValueError("Количество рубинов не может быть отрицательным")
+        if "total_price" in changes and (not isinstance(changes["total_price"], int) or changes["total_price"] < 0):
+            raise ValueError("Стоимость не может быть отрицательной")
+        if "receipt_status" in changes and changes["receipt_status"] not in (
+            "pending", "approved", "rejected", "not_required", "not_submitted"
+        ):
+            raise ValueError("Недопустимый статус чека")
         slot = self.get_collection_slot(slot_number)
         if slot is None:
             raise ValueError("Сначала настройте выбранный сбор")
