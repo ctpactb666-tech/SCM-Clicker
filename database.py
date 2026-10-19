@@ -92,6 +92,34 @@ class Database:
         self.db.commit()
         return time_hhmm
 
+    def set_collection_two_auto_open(self, enabled: bool):
+        """Explicit opt-in for automatic opening of slot 2."""
+        import json
+        if type(enabled) is not bool:
+            raise ValueError("Некорректное значение автозапуска")
+        slot = self.get_collection_slot(2)
+        if slot is None:
+            raise ValueError("Сначала настройте сбор №2")
+        if enabled and not self.get_collection_two_time():
+            raise ValueError("Сначала установите время сбора №2")
+        settings = json.loads(slot.settings_json or "{}")
+        if not isinstance(settings, dict):
+            raise ValueError("Некорректные настройки сбора")
+        settings["auto_open"] = enabled
+        slot.settings_json = json.dumps(settings, ensure_ascii=False)
+        self.db.commit()
+        return enabled
+
+    def get_collection_two_auto_open(self):
+        import json
+        slot = self.get_collection_slot(2)
+        if slot is None:
+            return False
+        try:
+            return json.loads(slot.settings_json or "{}").get("auto_open") is True
+        except (ValueError, TypeError, AttributeError):
+            return False
+
     def get_collection_two_time(self):
         """Return the configured wall-clock label for slot 2, if any."""
         import json
