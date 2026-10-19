@@ -153,7 +153,7 @@ def get_min_ruby(party_count: int) -> int:
 # SCM Clicker / SCM Core integration. The bot remains the source of truth for
 # game nickname/tag and Party data. E-Cash is intentionally not stored here.
 SCM_ROOT_ADMINS = [
-    int(x.strip()) for x in os.getenv('SCM_ROOT_ADMINS', '806156388,7726337190').split(',')
+    int(x.strip()) for x in os.getenv('SCM_ROOT_ADMINS', os.getenv('ADMIN_IDS', '')).split(',')
     if x.strip().isdigit()
 ]
 SCM_CORE_BRIDGE_ENABLED = os.getenv('SCM_CORE_BRIDGE_ENABLED', 'True').lower() == 'true'
