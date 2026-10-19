@@ -1,0 +1,50 @@
+# Local secrets and service credentials
+.env
+.env.*
+!.env.example
+!.env.sample
+*.pem
+*.key
+*.p12
+*.pfx
+secrets/
+credentials/
+
+# Databases, local state, SQLite journals and backups
+data/
+*.db
+*.db-*
+*.sqlite
+*.sqlite3
+*.sqlite3-*
+*.sql
+*.dump
+*.bak
+*.backup
+
+# Generated and user-uploaded media
+assets/avatars/
+assets/uploads/
+gift_library/ordinary/png/*
+gift_library/ordinary/media/*
+!gift_library/ordinary/png/.gitkeep
+!gift_library/ordinary/media/.gitkeep
+
+# Python cache and local test state
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.coverage*
+htmlcov/
+.venv/
+venv/
+.envrc
+
+# Editor, OS and temporary files
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+*.log
+*.tmp
+*.swp
