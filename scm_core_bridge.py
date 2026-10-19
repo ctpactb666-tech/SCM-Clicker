@@ -15,7 +15,7 @@ from models import SessionLocal, Participant, UserRatingStats, PlusPoint, Salari
 
 
 ROOT_ADMINS = {
-    int(x.strip()) for x in os.getenv("SCM_ROOT_ADMINS", "806156388,7726337190").split(",")
+    int(x.strip()) for x in os.getenv("SCM_ROOT_ADMINS", os.getenv("ADMIN_IDS", "")).split(",")
     if x.strip().isdigit()
 }
 
