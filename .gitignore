@@ -11,7 +11,7 @@ secrets/
 credentials/
 
 # Databases, local state, SQLite journals and backups
-data/
+data/*.db
 *.db
 *.db-*
 *.sqlite
@@ -25,10 +25,6 @@ data/
 # Generated and user-uploaded media
 assets/avatars/
 assets/uploads/
-gift_library/ordinary/png/*
-gift_library/ordinary/media/*
-!gift_library/ordinary/png/.gitkeep
-!gift_library/ordinary/media/.gitkeep
 
 # Python cache and local test state
 __pycache__/
