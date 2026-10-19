@@ -1,7 +1,7 @@
 
 
 from datetime import datetime
-from sqlalchemy import create_engine, Column, Integer, BigInteger, String, Boolean, DateTime, Float,Text, Enum
+from sqlalchemy import create_engine, Column, Integer, BigInteger, String, Boolean, DateTime, Float,Text, Enum, UniqueConstraint
 from sqlalchemy.ext.declarative import declarative_base
 from sqlalchemy.orm import sessionmaker
 from config import config
@@ -211,6 +211,7 @@ class CollectionSlot(Base):
 class CollectionEntry(Base):
     """Collection-specific registration and payment state; user profile stays global."""
     __tablename__ = 'collection_entries'
+    __table_args__ = (UniqueConstraint('collection_id', 'user_id', name='uq_collection_entry_user'),)
 
     id = Column(Integer, primary_key=True)
     collection_id = Column(Integer, nullable=False, index=True)
