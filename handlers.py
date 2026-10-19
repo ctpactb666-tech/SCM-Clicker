@@ -7588,10 +7588,19 @@ async def collection_two_add_participant_save(message: Message, state: FSMContex
     )
 
 
+@router.callback_query(F.data.startswith("collection_two_pending_receipts:"))
 @router.callback_query(F.data == "collection_two_pending_receipts")
 async def collection_two_pending_receipts(callback: CallbackQuery):
     if not is_super_admin(callback.from_user.id):
         await callback.answer("⛔ Доступ запрещён", show_alert=True)
+        return
+    try:
+        page = int(callback.data.partition(":")[2]) if ":" in callback.data else 0
+    except (ValueError, TypeError):
+        await callback.answer("Некорректная страница.", show_alert=True)
+        return
+    if page < 0:
+        await callback.answer("Некорректная страница.", show_alert=True)
         return
     with Database() as db:
         pending = [
@@ -7601,8 +7610,12 @@ async def collection_two_pending_receipts(callback: CallbackQuery):
     if not pending:
         await callback.message.answer("🔵 Сбор №2: чеков на проверке нет.")
     else:
-        await callback.message.answer(f"🔵 Чеки сбора №2 на проверке: {len(pending)}")
-        for entry in pending[:20]:
+        total_pages = (len(pending) + 19) // 20
+        if page >= total_pages:
+            await callback.answer("Эта страница больше не доступна.", show_alert=True)
+            return
+        await callback.message.answer(f"🔵 Чеки сбора №2 на проверке: {len(pending)}. Страница {page + 1}/{total_pages}.")
+        for entry in pending[page * 20:(page + 1) * 20]:
             markup = InlineKeyboardMarkup(inline_keyboard=[
                 [
                     InlineKeyboardButton(text="✅ Подтвердить", callback_data=f"scm2_receipt:yes:{entry.user_id}"),
@@ -7635,8 +7648,13 @@ async def collection_two_pending_receipts(callback: CallbackQuery):
                         "Не подтверждайте оплату до проверки документа.",
                         parse_mode=None,
                     )
-        if len(pending) > 20:
-            await callback.message.answer("Показаны первые 20 чеков. Остальные пока доступны только в базе.")
+        if total_pages > 1:
+            nav = []
+            if page > 0:
+                nav.append(InlineKeyboardButton(text="⬅️ Назад", callback_data=f"collection_two_pending_receipts:{page - 1}"))
+            if page + 1 < total_pages:
+                nav.append(InlineKeyboardButton(text="Далее ➡️", callback_data=f"collection_two_pending_receipts:{page + 1}"))
+            await callback.message.answer("📄 Другие чеки:", reply_markup=InlineKeyboardMarkup(inline_keyboard=[nav]))
     await callback.answer()
 
 
