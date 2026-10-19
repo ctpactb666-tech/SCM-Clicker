@@ -7056,12 +7056,16 @@ async def handle_collection_slot_choice(callback: CallbackQuery, state: FSMConte
     await callback.answer()
     if action == "auto":
         await admin_auto_mode_start(callback, state)
-    elif action == "manual":
-        await handle_admin_manual_collection_btn(callback.message)
-    elif action == "test":
-        await handle_admin_test_collection_btn(callback.message)
-    elif action == "final":
-        await cmd_final_list(callback.message)
+    else:
+        # Callback messages are authored by the bot; pass the verified
+        # requesting admin identity to existing message-based handlers.
+        admin_message = callback.message.model_copy(update={"from_user": callback.from_user})
+        if action == "manual":
+            await handle_admin_manual_collection_btn(admin_message)
+        elif action == "test":
+            await handle_admin_test_collection_btn(admin_message)
+        elif action == "final":
+            await cmd_final_list(admin_message)
 
 
 @router.message(F.text == "🤖 Авторежим")
