@@ -7220,6 +7220,70 @@ async def handle_admin_danger_zone_btn(message: Message):
     )
     await clear_previous_tab_after(message, real_user_id, sent.message_id)
 
+class SecondCollectionAdminStates(StatesGroup):
+    waiting_participant = State()
+
+
+@router.callback_query(F.data == "collection_two_add_participant")
+async def collection_two_add_participant_start(callback: CallbackQuery, state: FSMContext):
+    if not is_super_admin(callback.from_user.id):
+        await callback.answer("⛔ Доступ запрещён", show_alert=True)
+        return
+    with Database() as db:
+        slot = db.get_collection_slot(2)
+    if slot is None or not slot.chat_id or not slot.topic_id:
+        await callback.answer("Сначала привяжите топик сбора №2.", show_alert=True)
+        return
+    await state.set_state(SecondCollectionAdminStates.waiting_participant)
+    await callback.message.answer(
+        "🔵 Добавление участника в сбор №2\n\n"
+        "Введите Telegram ID и роль через пробел.\n"
+        "Роли: donat, ruby, guest.\n"
+        "Пример: 123456789 donat\n\n"
+        "Для отмены отправьте /cancel."
+    )
+    await callback.answer()
+
+
+@router.message(SecondCollectionAdminStates.waiting_participant)
+async def collection_two_add_participant_save(message: Message, state: FSMContext):
+    if not is_super_admin(message.from_user.id):
+        await state.clear()
+        return
+    raw = (message.text or "").strip()
+    if raw.lower() in ("/cancel", "отмена"):
+        await state.clear()
+        await message.answer("Добавление отменено.")
+        return
+    fields = raw.split()
+    if len(fields) != 2 or not fields[0].isdigit() or fields[1].lower() not in ("donat", "ruby", "guest"):
+        await message.answer("❌ Формат: Telegram_ID donat/ruby/guest. Например: 123456789 donat")
+        return
+    user_id = int(fields[0])
+    if user_id <= 0:
+        await message.answer("❌ Telegram ID должен быть положительным.")
+        return
+    role = fields[1].lower()
+    with Database() as db:
+        slot = db.get_collection_slot(2)
+        if slot is None or not slot.chat_id or not slot.topic_id:
+            await state.clear()
+            await message.answer("❌ Топик второго сбора не привязан.")
+            return
+        if db.get_collection_entry(2, user_id):
+            await message.answer("❌ Этот участник уже есть в сборе №2. Повторное добавление запрещено.")
+            return
+        db.upsert_collection_entry(
+            2, user_id, role=role, is_guest=(role == "guest"),
+            receipt_status="not_required" if role == "guest" else "not_submitted",
+        )
+    await state.clear()
+    await message.answer(
+        f"✅ Участник {user_id} добавлен в сбор №2 (роль: {role}).\n"
+        "⚠️ Это ручная запись в отдельной базе. Оплата и выдача билетов пока не подключены."
+    )
+
+
 @router.message(F.text == "📂 Топики сборов")
 async def admin_collection_topics(message: Message):
     if not is_super_admin(message.from_user.id):
@@ -7246,6 +7310,7 @@ async def admin_collection_topics(message: Message):
         text,
         reply_markup=InlineKeyboardMarkup(inline_keyboard=[
             [InlineKeyboardButton(text="🔵 Привязать топик №2", callback_data="admin_bind_collection_two")],
+            [InlineKeyboardButton(text="➕ Участник сбора №2", callback_data="collection_two_add_participant")],
             [InlineKeyboardButton(text="🟢 Изменить топик №1", callback_data="admin_bind_welcome_room")],
         ]),
         parse_mode="Markdown",
