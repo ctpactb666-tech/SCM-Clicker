@@ -192,6 +192,40 @@ class NicknameRegistry(Base):
     updated_at = Column(DateTime, default=datetime.now, onupdate=datetime.now)
 
 
+class CollectionSlot(Base):
+    """Independent collection instance; slot 1 is legacy until handlers migrate."""
+    __tablename__ = 'collection_slots'
+
+    id = Column(Integer, primary_key=True)
+    slot_number = Column(Integer, nullable=False, unique=True, index=True)
+    status = Column(String(30), nullable=False, default='closed')
+    mode = Column(String(30), nullable=True)
+    chat_id = Column(BigInteger, nullable=True)
+    topic_id = Column(Integer, nullable=True)
+    announcement_message_id = Column(Integer, nullable=True)
+    settings_json = Column(Text, nullable=False, default='{}')
+    created_at = Column(DateTime, default=datetime.now)
+    updated_at = Column(DateTime, default=datetime.now, onupdate=datetime.now)
+
+
+class CollectionEntry(Base):
+    """Collection-specific registration and payment state; user profile stays global."""
+    __tablename__ = 'collection_entries'
+
+    id = Column(Integer, primary_key=True)
+    collection_id = Column(Integer, nullable=False, index=True)
+    user_id = Column(BigInteger, nullable=False, index=True)
+    role = Column(String(30), nullable=False, default='pending')
+    tickets = Column(Integer, nullable=False, default=0)
+    ruby_amount = Column(Integer, nullable=False, default=0)
+    total_price = Column(Integer, nullable=False, default=0)
+    receipt_file_id = Column(String(512), nullable=True)
+    receipt_status = Column(String(30), nullable=False, default='pending')
+    is_guest = Column(Boolean, nullable=False, default=False)
+    joined_at = Column(DateTime, default=datetime.now)
+    approved_at = Column(DateTime, nullable=True)
+
+
 class Settings(Base):
     __tablename__ = 'settings'
 
