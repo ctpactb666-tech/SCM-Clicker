@@ -1965,6 +1965,43 @@ def allowed_miniapp_origins():
     return origins
 
 
+from collections import deque as _deque
+
+_RATE_BUCKETS = {}
+_RATE_SWEEP = 0
+
+def check_api_rate_limit(request, now=None):
+    """In-process abuse throttle; key by verified Telegram account or peer IP."""
+    global _RATE_SWEEP
+    now = time.monotonic() if now is None else now
+    path = request.path
+    if not path.startswith("/api/") or path.startswith("/api/avatar/"):
+        return True
+    signed = valid_init(request.headers.get("X-Telegram-Init-Data", ""))
+    uid = signed["id"] if signed else _session_user(request)
+    principal = ("user", uid) if uid else ("peer", request.remote or "unknown")
+    key = (principal, path)
+    limit = 120 if path == "/api/click" else 60 if request.method == "POST" else 180
+    if path in ("/api/client-error", "/api/auth/session"):
+        limit = 25
+    times = _RATE_BUCKETS.setdefault(key, _deque())
+    while times and now - times[0] >= 60:
+        times.popleft()
+    if len(times) >= limit:
+        return False
+    times.append(now)
+    _RATE_SWEEP += 1
+    if _RATE_SWEEP % 512 == 0 or len(_RATE_BUCKETS) > 10000:
+        expired = [bucket for bucket, events in _RATE_BUCKETS.items()
+                   if not events or now - events[-1] >= 60]
+        for bucket in expired:
+            _RATE_BUCKETS.pop(bucket, None)
+        if len(_RATE_BUCKETS) > 10000:
+            # Only keep recent keys so a flood cannot grow the dictionary forever.
+            for bucket in list(_RATE_BUCKETS)[:len(_RATE_BUCKETS) - 10000]:
+                _RATE_BUCKETS.pop(bucket, None)
+    return True
+
 @web.middleware
 async def cors_middleware(request, handler):
     """Restrict origin access and cross-site cookie mutations."""
@@ -1980,6 +2017,8 @@ async def cors_middleware(request, handler):
     if request.method == "OPTIONS":
         resp = web.Response(status=204)
     else:
+        if not check_api_rate_limit(request):
+            raise web.HTTPTooManyRequests(text="Rate limit exceeded", headers={"Retry-After": "5"})
         resp = await handler(request)
     if request.path.startswith("/api/"):
         resp.headers["Cache-Control"] = "no-store"
@@ -2035,9 +2074,17 @@ def _offload(handler):
     0.22 сек вместо 2.0 сек при честной последовательной блокировке)."""
     @_functools.wraps(handler)
     async def _wrapped(req):
-        if req.can_read_body:
+        # Multipart readers belong to the aiohttp request event loop.
+        # Do not consume uploaded content as JSON or move its stream to another loop.
+        if req.path in ("/api/upload/voice", "/api/admin/upload"):
+            return await handler(req)
+        if req.can_read_body and req.content_type == "application/json":
+            if req.content_length is not None and req.content_length > 131072:
+                raise web.HTTPRequestEntityTooLarge(max_size=131072, actual_size=req.content_length)
             try:
                 await req.json()
+            except web.HTTPRequestEntityTooLarge:
+                raise
             except Exception:
                 pass
 
