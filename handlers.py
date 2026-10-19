@@ -2338,17 +2338,32 @@ class PartyTopicCleanMiddleware(BaseMiddleware):
             party_topic_id = get_welcome_topic_id()
             second_chat_id, second_topic_id = get_collection_two_topic()
             protected_topics = {
-                (party_chat_id, party_topic_id),
-                (second_chat_id, second_topic_id),
+                (chat_id, topic_id)
+                for chat_id, topic_id in (
+                    (party_chat_id, party_topic_id),
+                    (second_chat_id, second_topic_id),
+                )
+                if isinstance(chat_id, int) and chat_id != 0
+                and isinstance(topic_id, int) and topic_id > 0
             }
-            protected_topics.discard((None, None))
             if (event.chat.id, event.message_thread_id) not in protected_topics:
                 return await handler(event, data)
 
-            # Служебные сообщения/сообщения от имени чата (в т.ч. анонимный
-            # администратор) и сообщения ботов не удаляем.
+            # Сообщение от имени самого чата — анонимный администратор.
+            # Но обычный пользователь может писать от имени своего канала:
+            # такие сообщения не должны обходить запрет.
             if event.sender_chat is not None:
-                return await handler(event, data)
+                if event.sender_chat.id == event.chat.id:
+                    return await handler(event, data)
+                try:
+                    await event.delete()
+                except Exception as exc:
+                    logger.warning(
+                        "Не удалось удалить сообщение от канала %s из защищённого топика: %s",
+                        event.sender_chat.id, exc,
+                    )
+                return None
+            # Служебные сообщения и сообщения ботов не трогаем.
             if not event.from_user or event.from_user.is_bot:
                 return await handler(event, data)
 
