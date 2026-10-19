@@ -133,6 +133,25 @@ class ClickerSecurityTests(unittest.TestCase):
                     asyncio.run(api._offload(handler)(req))
                 handler.assert_not_awaited()
 
+    def test_transfer_input_rejects_overflows_malformed_numbers_and_boolean_flags(self):
+        self.assertEqual(
+            api.parse_transfer_input({"amount": "123", "recipient_id": "345", "recipient": "@tester"}),
+            (123, 345, "tester"),
+        )
+        for bad in (
+            {"amount": "not-number", "recipient_id": "345"},
+            {"amount": True, "recipient_id": 345},
+            {"amount": 1, "recipient_id": False},
+            {"amount": -1, "recipient_id": 345},
+            {"amount": 0, "recipient_id": 345},
+            {"amount": 2**63, "recipient_id": 345},
+            {"amount": 1, "recipient_id": 2**63},
+            {"amount": 1, "recipient": "x" * 65},
+        ):
+            with self.subTest(bad=bad):
+                with self.assertRaises(ValueError):
+                    api.parse_transfer_input(bad)
+
     def test_multipart_upload_is_not_moved_to_another_event_loop(self):
         req = request("/api/admin/upload")
         req.can_read_body = True
