@@ -1226,8 +1226,37 @@ async def toggle_subscribe(req):
         subscribers_count=db.query(func.count(ClickerSubscription.id)).filter_by(target_id=other).scalar() or 0
         return j({'ok':True,'is_subscribed':sub,'subscribers_count':int(subscribers_count)})
     finally:db.close()
+def parse_transfer_input(d):
+    """Validate transfer fields before any database access or balance mutation."""
+    if not isinstance(d, dict):
+        raise ValueError("Invalid transfer request")
+    amount_raw = d.get("amount", 0)
+    recipient_raw = d.get("recipient_id") or 0
+    if type(amount_raw) is bool or type(recipient_raw) is bool:
+        raise ValueError("Invalid numeric fields")
+    try:
+        amount = int(amount_raw)
+        recipient_id = int(recipient_raw)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError("Invalid numeric fields") from exc
+    # PlusPoint uses signed BIGINT on PostgreSQL; amounts outside its range
+    # cannot be safely represented, even if Python supports larger integers.
+    if not 0 < amount <= (1 << 63) - 1 or not 0 <= recipient_id <= (1 << 63) - 1:
+        raise ValueError("Invalid amount or recipient ID")
+    target = str(d.get("recipient") or "").lstrip("@")
+    if len(target) > 64:
+        raise ValueError("Recipient username is too long")
+    return amount, recipient_id, target
+
+
 async def transfer(req):
-    uid,u=auth(req);d=await req.json();amount=int(d.get('amount',0));recipient_id=int(d.get('recipient_id') or 0);target=str(d.get('recipient','')).lstrip('@');db=SessionLocal()
+    uid,u=auth(req)
+    d=await req.json()
+    try:
+        amount,recipient_id,target=parse_transfer_input(d)
+    except ValueError:
+        return j({'error':'Некорректный получатель или сумма'},400)
+    db=SessionLocal()
     try:
         if recipient_id:
             p=profile(db,recipient_id)
