@@ -120,6 +120,58 @@ class Database:
         except (ValueError, TypeError, AttributeError):
             return False
 
+    def auto_open_collection_two_if_due(self, now):
+        """Open slot 2 at its configured local minute, at most once per calendar day.
+
+        Only prepared/draft collections can open. The compare-and-swap UPDATE
+        makes the status and last-open date change in one transaction. No late
+        catch-up after missed minutes, and no automatic re-open on the same day.
+        Returns the (chat_id, topic_id) for a newly opened collection or None.
+        """
+        import re
+        from models import CollectionSlot
+        if not isinstance(now, datetime) or now.tzinfo is None or now.utcoffset() is None:
+            raise ValueError("Нужно локальное время с указанным часовым поясом")
+        slot = self.get_collection_slot(2)
+        if slot is None or slot.status != "draft":
+            return None
+        initial_json = slot.settings_json
+        try:
+            settings = json.loads(initial_json or "{}")
+        except (TypeError, ValueError):
+            return None
+        if not isinstance(settings, dict) or settings.get("auto_open") is not True:
+            return None
+        configured_time = settings.get("start_time")
+        if not isinstance(configured_time, str) or not re.fullmatch(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]", configured_time):
+            return None
+        local_day = now.strftime("%Y-%m-%d")
+        if (now.strftime("%H:%M") != configured_time
+                or settings.get("last_auto_open_date") == local_day
+                or not slot.chat_id or not slot.topic_id):
+            return None
+        ticket, ruby = settings.get("ticket_price"), settings.get("ruby_price")
+        if (type(ticket) is not int or type(ruby) is not int
+                or not 0 < ticket <= 1000000 or not 0 < ruby <= 1000000):
+            return None
+        settings["last_auto_open_date"] = local_day
+        next_json = json.dumps(settings, ensure_ascii=False)
+        try:
+            count = (self.db.query(CollectionSlot)
+                     .filter(CollectionSlot.id == slot.id,
+                             CollectionSlot.status == "draft",
+                             CollectionSlot.settings_json == initial_json)
+                     .update({"status": "open", "settings_json": next_json},
+                             synchronize_session=False))
+            if count != 1:
+                self.db.rollback()
+                return None
+            self.db.commit()
+        except Exception:
+            self.db.rollback()
+            raise
+        return slot.chat_id, slot.topic_id
+
     def get_collection_two_time(self):
         """Return the configured wall-clock label for slot 2, if any."""
         import json
