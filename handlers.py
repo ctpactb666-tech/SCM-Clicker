@@ -1062,6 +1062,17 @@ def get_welcome_topic_id() -> Optional[int]:
             pass
     return config.TOPIC_ID
 
+def get_collection_two_topic() -> tuple:
+    """Отдельная тема для второго сбора. Пока не меняет общую логику сборов."""
+    with Database() as db:
+        chat_raw = db.get_setting('collection_two_chat_id', '')
+        topic_raw = db.get_setting('collection_two_topic_id', '')
+    try:
+        return (int(chat_raw), int(topic_raw)) if chat_raw and topic_raw else (None, None)
+    except (ValueError, TypeError):
+        return None, None
+
+
 def get_broadcast_pin_chat_id() -> Optional[int]:
     """chat_id темы, куда ВСЕГДА дублируются 📣 Рассылка и 🔄 Рассылка
     обновлений - отдельно от welcome_chat_id (основная группа/приветствия) и
@@ -2325,11 +2336,13 @@ class PartyTopicCleanMiddleware(BaseMiddleware):
 
             party_chat_id = get_welcome_chat_id()
             party_topic_id = get_welcome_topic_id()
-            if (
-                not party_chat_id
-                or event.chat.id != party_chat_id
-                or event.message_thread_id != party_topic_id
-            ):
+            second_chat_id, second_topic_id = get_collection_two_topic()
+            protected_topics = {
+                (party_chat_id, party_topic_id),
+                (second_chat_id, second_topic_id),
+            }
+            protected_topics.discard((None, None))
+            if (event.chat.id, event.message_thread_id) not in protected_topics:
                 return await handler(event, data)
 
             # Служебные сообщения/сообщения от имени чата (в т.ч. анонимный
@@ -7129,6 +7142,30 @@ async def handle_admin_danger_zone_btn(message: Message):
         parse_mode="Markdown"
     )
     await clear_previous_tab_after(message, real_user_id, sent.message_id)
+
+@router.message(F.text == "📂 Топики сборов")
+async def admin_collection_topics(message: Message):
+    if not is_super_admin(message.from_user.id):
+        return
+    primary_chat, primary_topic = get_welcome_chat_id(), get_welcome_topic_id()
+    second_chat, second_topic = get_collection_two_topic()
+    text = (
+        "📂 *ТОПИКИ СБОРОВ*\n\n"
+        f"🟢 Сбор №1: \`{primary_chat}/{primary_topic}\`\n"
+        f"🔵 Сбор №2: \`{second_chat}/{second_topic}\`\n\n"
+        "🔒 В обоих привязанных топиках бот удаляет сообщения обычных пользователей.\n"
+        "⚠️ Два одновременных независимых сбора пока не включены: "
+        "для этого ещё нужно разделить участников, оплаты и статусы."
+    )
+    await message.answer(
+        text,
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text="🔵 Привязать топик №2", callback_data="admin_bind_collection_two")],
+            [InlineKeyboardButton(text="🟢 Изменить топик №1", callback_data="admin_bind_welcome_room")],
+        ]),
+        parse_mode="Markdown",
+    )
+
 
 # ----- "ЗАКРЫТИЕ СБОРА" -----
 
@@ -15908,6 +15945,13 @@ async def process_required_chat_edit(message: Message, state: FSMContext):
     await show_admin_panel(message)
 
 ROOM_BINDING_KINDS = {
+    'collection_two': {
+        'title': 'ПРИВЯЗКА ТОПИКА СБОРА №2',
+        'usage': "Тема №2 будет защищена от сообщений обычных пользователей, как и первая. ВНИМАНИЕ: независимый параллельный сбор пока не включён — участники и оплаты ещё используют общую базу.",
+        'chat_key': 'collection_two_chat_id',
+        'topic_key': 'collection_two_topic_id',
+        'confirm_usage': "Топик №2 привязан и защищён от сообщений обычных пользователей. Параллельный сбор пока не включён.",
+    },
     'nickname': {
         'title': 'ПРИВЯЗКА К КОМНАТЕ (НИКИ/ТЕГИ)',
         'usage': "После привязки бот будет читать `+ник`/`*ник` именно из этой комнаты/темы.",
@@ -15977,6 +16021,14 @@ async def start_room_binding(callback: CallbackQuery, state: FSMContext, kind: s
     await state.update_data(room_binding_kind=kind)
     await state.set_state(AdminStates.waiting_room_binding)
     await callback.answer()
+
+@router.callback_query(F.data == "admin_bind_collection_two")
+async def admin_bind_collection_two(callback: CallbackQuery, state: FSMContext):
+    if not is_super_admin(callback.from_user.id):
+        await callback.answer("⛔ Доступ запрещен", show_alert=True)
+        return
+    await start_room_binding(callback, state, 'collection_two')
+
 
 @router.callback_query(F.data == "admin_bind_room")
 async def admin_bind_room(callback: CallbackQuery, state: FSMContext):
