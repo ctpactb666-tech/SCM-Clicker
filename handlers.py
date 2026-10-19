@@ -7447,6 +7447,37 @@ async def collection_two_receipt_save(message: Message, state: FSMContext):
 class SecondCollectionAdminStates(StatesGroup):
     waiting_participant = State()
     waiting_tariffs = State()
+    waiting_start_time = State()
+
+
+@router.callback_query(F.data == "collection_two_set_time")
+async def collection_two_time_start(callback: CallbackQuery, state: FSMContext):
+    if not is_super_admin(callback.from_user.id) or callback.message.chat.type != "private":
+        await callback.answer("⛔ Доступ запрещён", show_alert=True)
+        return
+    await state.set_state(SecondCollectionAdminStates.waiting_start_time)
+    await callback.message.answer("🕒 Введите время сбора №2 в формате ЧЧ:ММ (например, 21:00). Отмена: /cancel. Это время для отображения, а не автоматический запуск.")
+    await callback.answer()
+
+
+@router.message(SecondCollectionAdminStates.waiting_start_time)
+async def collection_two_time_save(message: Message, state: FSMContext):
+    if message.chat.type != "private" or not is_super_admin(message.from_user.id):
+        await state.clear()
+        return
+    value = (message.text or "").strip()
+    if value.lower() in ("/cancel", "отмена"):
+        await state.clear()
+        await message.answer("Настройка времени отменена.")
+        return
+    try:
+        with Database() as db:
+            db.set_collection_two_time(value)
+    except ValueError as exc:
+        await message.answer(f"❌ {exc}")
+        return
+    await state.clear()
+    await message.answer(f"✅ Время сбора №2: {value}. Автоматический запуск пока не настроен.")
 
 
 @router.callback_query(F.data == "collection_two_set_tariffs")
@@ -7605,10 +7636,12 @@ async def admin_collection_topics(message: Message):
     second_chat, second_topic = get_collection_two_topic()
     with Database() as db:
         second_summary = db.get_collection_summary(2)
+        second_time = db.get_collection_two_time()
     text = (
         "📂 *ТОПИКИ СБОРОВ*\n\n"
         f"🟢 Сбор №1: `{primary_chat}/{primary_topic}`\n"
         f"🔵 Сбор №2: `{second_chat}/{second_topic}`\n"
+        f"🕒 Время сбора №2: {second_time or 'не задано'} (без автоматического запуска)\n"
         f"📊 Сбор №2: статус {second_summary['status']}, "
         f"участников {second_summary['total']}, "
         f"дилеров {second_summary['dealers']}, "
@@ -7625,6 +7658,7 @@ async def admin_collection_topics(message: Message):
             [InlineKeyboardButton(text="🔵 Привязать топик №2", callback_data="admin_bind_collection_two")],
             [InlineKeyboardButton(text="➕ Участник сбора №2", callback_data="collection_two_add_participant")],
             [InlineKeyboardButton(text="💰 Тарифы сбора №2", callback_data="collection_two_set_tariffs")],
+            [InlineKeyboardButton(text="🕒 Время сбора №2", callback_data="collection_two_set_time")],
             [InlineKeyboardButton(text="🧾 Чеки сбора №2", callback_data="collection_two_pending_receipts")],
             [InlineKeyboardButton(text="🟢 Изменить топик №1", callback_data="admin_bind_welcome_room")],
         ]),
