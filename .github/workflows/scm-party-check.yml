@@ -19,6 +19,12 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           python -m pip install -r requirements.txt
+      - name: Verify dependency compatibility
+        run: python -m pip check
+      - name: Audit production Python dependencies
+        run: |
+          python -m pip install pip-audit
+          python -m pip_audit -r requirements.txt
       - name: Smoke-test SCM Party and Clicker imports
         env:
           DATABASE_URL: sqlite:///data/scm-party-ci.db
