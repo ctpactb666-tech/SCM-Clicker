@@ -16182,6 +16182,17 @@ async def process_room_binding(message: Message, state: FSMContext):
         chat_id = int(f"-100{chat_part}")
 
     topic_id = int(topic_part)
+    if topic_id <= 0:
+        await message.answer("❌ Номер темы должен быть положительным числом.")
+        return
+
+    # Two collection topics must never point to the same Telegram thread.
+    if kind == 'collection_two' and (chat_id, topic_id) == (get_welcome_chat_id(), get_welcome_topic_id()):
+        await message.answer("❌ Это уже топик сбора №1. Выберите другую тему для сбора №2.")
+        return
+    if kind == 'welcome' and (chat_id, topic_id) == get_collection_two_topic():
+        await message.answer("❌ Эта тема уже привязана к сбору №2. Выберите другую.")
+        return
 
     with Database() as db:
         db.set_setting(cfg['chat_key'], str(chat_id))
