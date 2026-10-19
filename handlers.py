@@ -7054,10 +7054,11 @@ async def handle_collection_slot_choice(callback: CallbackQuery, state: FSMConte
                 rows = []
                 for entry in entries:
                     profile = db.get_participant(entry.user_id)
-                    label = sanitize_text(profile.game_nickname or profile.name) if profile else str(entry.user_id)
+                    label = (profile.game_nickname or profile.name) if profile else str(entry.user_id)
+                    label = str(label).replace("\\n", " ").replace("\\r", " ")
                     rows.append(f"{len(rows)+1}. {label} — {entry.role} — {entry.receipt_status}")
-            result = "🔵 *СПИСОК СБОРА №2*\n\n" + ("\n".join(rows) if rows else "Участников пока нет.")
-            await callback.message.answer(result, parse_mode="Markdown")
+            result = "🔵 СПИСОК СБОРА №2\n\n" + ("\n".join(rows) if rows else "Участников пока нет.")
+            await callback.message.answer(result, parse_mode=None)
             await callback.answer()
             return
         await callback.answer(
@@ -16197,6 +16198,8 @@ async def process_room_binding(message: Message, state: FSMContext):
     with Database() as db:
         db.set_setting(cfg['chat_key'], str(chat_id))
         db.set_setting(cfg['topic_key'], str(topic_id))
+        if kind == 'collection_two':
+            db.configure_collection_slot(2, chat_id=chat_id, topic_id=topic_id)
 
     await state.clear()
     await message.answer(
