@@ -6891,7 +6891,7 @@ async def show_admin_panel(message: Message):
     text = build_admin_panel_view()
     with Database() as db:
         collection_already_open = db.get_setting('collection_open', '0') == '1'
-    sent = await send_message_with_background(message, text, parse_mode="Markdown", reply_markup=Keyboards.admin_root_keyboard(is_super_admin(real_user_id), show_collection_start=not collection_already_open))
+    sent = await send_message_with_background(message, text, parse_mode="Markdown", reply_markup=Keyboards.admin_root_keyboard(is_super_admin(real_user_id), show_collection_start=True))
     await clear_previous_tab_after(message, real_user_id, sent.message_id)
 
 @router.callback_query(F.data == "admin_warning_ack")
@@ -6991,7 +6991,7 @@ async def handle_admin_back_to_panel(message: Message):
     text = build_admin_panel_view()
     with Database() as db:
         collection_already_open = db.get_setting('collection_open', '0') == '1'
-    sent = await send_message_with_background(message, text, parse_mode="Markdown", reply_markup=Keyboards.admin_root_keyboard(is_super_admin(real_user_id), show_collection_start=not collection_already_open))
+    sent = await send_message_with_background(message, text, parse_mode="Markdown", reply_markup=Keyboards.admin_root_keyboard(is_super_admin(real_user_id), show_collection_start=True))
     await clear_previous_tab_after(message, real_user_id, sent.message_id)
 
 # ----- КОРЕНЬ АДМИНКИ: 9 ПУНКТОВ REPLY-КЛАВИАТУРЫ -----
