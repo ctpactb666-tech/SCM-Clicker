@@ -61,7 +61,7 @@ LEADERBOARD_CACHE_SECONDS = 3600
 _LEADERBOARD_CACHE = {}
 
 BOT_TOKEN = os.getenv('BOT_TOKEN','')
-ROOT_ADMINS = {int(x.strip()) for x in (os.getenv('SCM_ROOT_ADMINS','') + ',' + os.getenv('ADMIN_IDS','806156388,7726337190')).split(',') if x.strip().isdigit()}
+ROOT_ADMINS = {int(x.strip()) for x in (os.getenv('SCM_ROOT_ADMINS','') + ',' + os.getenv('ADMIN_IDS','')).split(',') if x.strip().isdigit() and int(x.strip()) > 0}
 SESSION_COOKIE = 'scm_clicker_session'
 # БАГ, который это чинит: сессия ассистента жила всего 24 часа (86400с), и
 # при этом нигде не было автопродления токена - через сутки у КАЖДОГО
@@ -461,15 +461,26 @@ def has_perm(db,uid,perm):
 def log_action(db,uid,action,status='ok',detail=''): db.add(ClickerSecurityLog(user_id=uid,action=action,status=status,detail=str(detail)[:2000]))
 
 def valid_init(s):
-    if not s or not BOT_TOKEN: return None
+    if not s or not BOT_TOKEN or len(s) > 16384: return None
     try:
-        d=dict(urllib.parse.parse_qsl(s,keep_blank_values=True)); received=d.pop('hash',None)
-        if not received:return None
-        check='\n'.join(f'{k}={d[k]}' for k in sorted(d)); secret=hmac.new(b'WebAppData',BOT_TOKEN.encode(),hashlib.sha256).digest(); calc=hmac.new(secret,check.encode(),hashlib.sha256).hexdigest()
-        if not hmac.compare_digest(calc,received):return None
-        if int(time.time())-int(d.get('auth_date','0'))>86400:return None
-        u=json.loads(d.get('user','{}')); return u if u.get('id') else None
-    except Exception:return None
+        pairs = urllib.parse.parse_qsl(s, keep_blank_values=True)
+        if len(pairs) > 64 or len({key for key, _ in pairs}) != len(pairs):
+            return None
+        d = dict(pairs)
+        received = d.pop('hash', None)
+        if not received or len(received) != 64: return None
+        check = '\n'.join(f'{k}={d[k]}' for k in sorted(d))
+        secret = hmac.new(b'WebAppData', BOT_TOKEN.encode(), hashlib.sha256).digest()
+        calc = hmac.new(secret, check.encode(), hashlib.sha256).hexdigest()
+        if not hmac.compare_digest(calc, received): return None
+        age = int(time.time()) - int(d.get('auth_date', '0'))
+        if not -300 <= age <= 86400: return None
+        u = json.loads(d.get('user', '{}'))
+        if not isinstance(u, dict) or type(u.get('id')) is not int or u['id'] <= 0:
+            return None
+        return u
+    except (ValueError, TypeError, KeyError, json.JSONDecodeError):
+        return None
 
 def _session_token(uid, issued=None):
     issued=int(issued or time.time())
@@ -485,7 +496,7 @@ def _session_user(req):
         if authz.lower().startswith('bearer '): raw=authz[7:].strip()
     try:
         uid_s,issued_s,sig=raw.split(':',2); uid=int(uid_s); issued=int(issued_s)
-        if issued<=0 or time.time()-issued>SESSION_TTL or not BOT_TOKEN:return None
+        if uid<=0 or issued<=0 or not -300 <= time.time()-issued <= SESSION_TTL or not BOT_TOKEN:return None
         expected=_session_token(uid,issued).rsplit(':',1)[1]
         if not hmac.compare_digest(sig,expected):return None
         return uid
@@ -518,7 +529,6 @@ def auth(req):
         return uid,u
     uid=_session_user(req)
     if uid:return uid,{'id':uid}
-    if DEV_USER_ID and os.getenv('DEBUG','').lower()=='true':return DEV_USER_ID,{'id':DEV_USER_ID,'first_name':'Dev','username':'dev'}
     raise web.HTTPUnauthorized(text=json.dumps({'error':'Telegram authorization required'}),content_type='application/json')
 
 def _bot_db():
@@ -909,7 +919,7 @@ async def click(req):
         compact={'e':int(a.e_balance or 0),'xp':int(a.xp or 0),'level':int(a.level or 1),'xp_next':int((a.level or 1)*5000),'energy':int(a.energy or 0),'max_energy':int(a.max_energy or 1000),'click_power':float(a.click_power or 1),'tap_reward':round(float(gain_each),2),'tap_available':round(max(0,min(gain_each,float(daily_cap)-(earned_today+total_display))),2),'daily_tap_cap':daily_cap,'earned_today':round(earned_today+total_display,2),'earned_total':int(a.lifetime_clicker_earned or 0),'energy_regen_seconds':regen_interval,'energy_seconds_to_next':0 if a.energy>=a.max_energy else max(0,regen_interval-int((datetime.utcnow()-(a.last_energy_at or datetime.utcnow())).total_seconds()))}
         return j({'ok':True,'count':count,'gain':round(total_display,2),'credited':credited,'capped':total_display < gain_each*count,'state':compact})
     except Exception as e:
-        db.rollback();log.exception('click failed for uid=%s',uid);return j({'error':str(e)},500)
+        db.rollback();log.exception('click failed for uid=%s',uid);return j({'error':'Внутренняя ошибка сервера'},500)
     finally:db.close()
 
 def resolve_upgrade_level(db,c,level):
