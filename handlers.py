@@ -7641,6 +7641,50 @@ async def collection_two_review_receipt(callback: CallbackQuery):
     await callback.answer()
 
 
+@router.callback_query(F.data == "collection_two_status_menu")
+async def collection_two_status_menu(callback: CallbackQuery):
+    if not is_super_admin(callback.from_user.id) or callback.message.chat.type != "private":
+        await callback.answer("⛔ Доступ запрещён", show_alert=True)
+        return
+    with Database() as db:
+        slot = db.get_collection_slot(2)
+    if slot is None:
+        await callback.answer("Сначала привяжите топик сбора №2.", show_alert=True)
+        return
+    transitions = {
+        "closed": ("draft",),
+        "draft": ("open", "closed"),
+        "open": ("finished", "closed"),
+        "finished": ("draft",),
+    }
+    labels = {"closed": "Закрыт", "draft": "Подготовка", "open": "Открыт", "finished": "Завершён"}
+    buttons = [[InlineKeyboardButton(text=f"➡️ {labels[value]}", callback_data=f"scm2_status:{value}")]
+               for value in transitions.get(slot.status, ())]
+    await callback.message.answer(f"🔵 Сбор №2: {labels.get(slot.status, slot.status)}. Выберите новый статус:",
+                                  reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons))
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith("scm2_status:"))
+async def collection_two_status_change(callback: CallbackQuery):
+    if not is_super_admin(callback.from_user.id) or callback.message.chat.type != "private":
+        await callback.answer("⛔ Доступ запрещён", show_alert=True)
+        return
+    status = callback.data.partition(":")[2]
+    if status not in ("closed", "draft", "open", "finished"):
+        await callback.answer("Недопустимый статус.", show_alert=True)
+        return
+    try:
+        with Database() as db:
+            db.change_collection_status(2, status)
+    except ValueError as exc:
+        await callback.answer(str(exc)[:180], show_alert=True)
+        return
+    await callback.message.edit_reply_markup(reply_markup=None)
+    await callback.message.answer(f"✅ Статус сбора №2 изменён: {status}. Сбор №1 не затронут.")
+    await callback.answer()
+
+
 @router.message(F.text == "📂 Топики сборов")
 async def admin_collection_topics(message: Message):
     if not is_super_admin(message.from_user.id):
@@ -7672,6 +7716,7 @@ async def admin_collection_topics(message: Message):
             [InlineKeyboardButton(text="➕ Участник сбора №2", callback_data="collection_two_add_participant")],
             [InlineKeyboardButton(text="💰 Тарифы сбора №2", callback_data="collection_two_set_tariffs")],
             [InlineKeyboardButton(text="🕒 Время сбора №2", callback_data="collection_two_set_time")],
+            [InlineKeyboardButton(text="🔵 Статус сбора №2", callback_data="collection_two_status_menu")],
             [InlineKeyboardButton(text="🧾 Чеки сбора №2", callback_data="collection_two_pending_receipts")],
             [InlineKeyboardButton(text="🟢 Изменить топик №1", callback_data="admin_bind_welcome_room")],
         ]),
