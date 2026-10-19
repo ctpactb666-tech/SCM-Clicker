@@ -1,0 +1,20 @@
+FROM python:3.11-slim
+
+WORKDIR /app
+
+# PostgreSQL client and build dependencies for psycopg2.
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    libpq-dev gcc python3-dev postgresql-client \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY requirements.txt /app/requirements.txt
+RUN python -m pip install --no-cache-dir -r /app/requirements.txt \
+    && python -c "import aiogram, dotenv; print('aiogram:', aiogram.__version__)"
+
+COPY . /app
+
+# Persist application data through the configured Bothost volume.
+ENV DATA_DIR=/app/data
+RUN mkdir -p /app/data
+
+CMD ["python", "bot.py"]
