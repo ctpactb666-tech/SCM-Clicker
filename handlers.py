@@ -7151,8 +7151,8 @@ async def admin_collection_topics(message: Message):
     second_chat, second_topic = get_collection_two_topic()
     text = (
         "📂 *ТОПИКИ СБОРОВ*\n\n"
-        f"🟢 Сбор №1: \`{primary_chat}/{primary_topic}\`\n"
-        f"🔵 Сбор №2: \`{second_chat}/{second_topic}\`\n\n"
+        f"🟢 Сбор №1: `{primary_chat}/{primary_topic}`\n"
+        f"🔵 Сбор №2: `{second_chat}/{second_topic}`\n\n"
         "🔒 В обоих привязанных топиках бот удаляет сообщения обычных пользователей.\n"
         "⚠️ Два одновременных независимых сбора пока не включены: "
         "для этого ещё нужно разделить участников, оплаты и статусы."
