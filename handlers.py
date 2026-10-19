@@ -16205,10 +16205,14 @@ async def process_room_binding(message: Message, state: FSMContext):
         return
 
     with Database() as db:
+        if kind == 'collection_two':
+            slot = db.get_collection_slot(2)
+            if slot and slot.status == 'open':
+                await message.answer("❌ Нельзя менять топик открытого сбора №2. Сначала завершите его.")
+                return
+            db.configure_collection_slot(2, chat_id=chat_id, topic_id=topic_id)
         db.set_setting(cfg['chat_key'], str(chat_id))
         db.set_setting(cfg['topic_key'], str(topic_id))
-        if kind == 'collection_two':
-            db.configure_collection_slot(2, chat_id=chat_id, topic_id=topic_id)
 
     await state.clear()
     await message.answer(
