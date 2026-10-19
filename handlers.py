@@ -2956,16 +2956,60 @@ async def collection_two_select_role(callback: CallbackQuery):
         if db.get_collection_entry(2, callback.from_user.id):
             await callback.answer("Вы уже подали заявку в сбор №2.", show_alert=True)
             return
-        # Role is retained, but a paid application is not an approved payment.
+        if role == "guest":
+            db.upsert_collection_entry(
+                2, callback.from_user.id, role="guest", is_guest=True,
+                receipt_status="not_required",
+            )
+    if role == "guest":
+        await callback.message.answer("🔵 Вы в списке кандидатов в гости сбора №2.")
+    else:
+        await callback.message.answer(
+            "🔵 Выберите количество " + ("билетов:" if role == "donat" else "рубинов:"),
+            reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+                [InlineKeyboardButton(
+                    text=f"{amount} " + ("билетов" if role == "donat" else "рубинов"),
+                    callback_data=f"scm2_quantity:{role}:{amount}",
+                )] for amount in (1, 3, 5, 10)
+            ]),
+        )
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith("scm2_quantity:"))
+async def collection_two_select_quantity(callback: CallbackQuery):
+    if callback.message.chat.type != "private":
+        await callback.answer("Откройте личный чат с ботом.", show_alert=True)
+        return
+    try:
+        _, role, raw_amount = callback.data.split(":")
+        amount = int(raw_amount)
+    except (ValueError, AttributeError):
+        await callback.answer("Неверное количество.", show_alert=True)
+        return
+    if role not in ("donat", "ruby") or amount not in (1, 3, 5, 10):
+        await callback.answer("Недопустимый вариант.", show_alert=True)
+        return
+    with Database() as db:
+        slot = db.get_collection_slot(2)
+        if slot is None or slot.status != "open":
+            await callback.answer("Сбор №2 закрыт.", show_alert=True)
+            return
+        if db.get_collection_entry(2, callback.from_user.id):
+            await callback.answer("Вы уже подали заявку во второй сбор.", show_alert=True)
+            return
         db.upsert_collection_entry(
-            2, callback.from_user.id,
-            role=role, is_guest=(role == "guest"),
-            receipt_status="not_required" if role == "guest" else "not_submitted",
+            2, callback.from_user.id, role=role,
+            tickets=amount if role == "donat" else 0,
+            ruby_amount=amount if role == "ruby" else 0,
+            total_price=0,
+            receipt_status="not_submitted",
         )
     await callback.message.answer(
-        "🔵 Ваша заявка в сбор №2 сохранена. "
-        + ("Вы в списке кандидатов в гости." if role == "guest" else
-           "Для платной роли администратор должен уточнить условия и подтвердить участие.")
+        "🔵 Заявка сохранена. " + (
+            f"Билетов: {amount}." if role == "donat" else f"Рубинов: {amount}."
+        ) + "\nСтоимость пока не рассчитана: тарифы второго сбора ещё не настроены. "
+        "Не переводите деньги до подтверждения условий администратором."
     )
     await callback.answer()
 
