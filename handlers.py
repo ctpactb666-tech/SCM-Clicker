@@ -16159,6 +16159,13 @@ async def process_room_binding(message: Message, state: FSMContext):
         with Database() as db:
             db.set_setting(cfg['chat_key'], '')
             db.set_setting(cfg['topic_key'], '')
+            if kind == 'collection_two':
+                slot = db.get_collection_slot(2)
+                if slot and slot.status == 'open':
+                    await message.answer("❌ Нельзя отвязать топик открытого сбора №2.")
+                    return
+                if slot:
+                    db.configure_collection_slot(2, chat_id=None, topic_id=None)
         await state.clear()
         await message.answer("♻️ Привязка сброшена - снова используется группа из `.env`", parse_mode="Markdown")
         await show_admin_panel(message)
