@@ -1,0 +1,122 @@
+"""Security regressions for SCM Clicker HTTP auth, CORS and overload handling."""
+import asyncio
+import hashlib
+import hmac
+import json
+import time
+import unittest
+import urllib.parse
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
+
+from aiohttp import web
+import clicker_api as api
+
+TEST_TOKEN = "unit-test-secret"
+
+
+def signed_init(user_id=123456, auth_date=None, extra=None):
+    d = {
+        "auth_date": str(int(time.time()) if auth_date is None else auth_date),
+        "user": json.dumps({"id": user_id, "first_name": "Tester"}),
+    }
+    d.update(extra or {})
+    check = "\n".join(f"{k}={d[k]}" for k in sorted(d))
+    secret = hmac.new(b"WebAppData", TEST_TOKEN.encode(), hashlib.sha256).digest()
+    d["hash"] = hmac.new(secret, check.encode(), hashlib.sha256).hexdigest()
+    return urllib.parse.urlencode(d)
+
+
+def request(path="/api/click", method="POST", origin=None, cookies=None):
+    headers = {}
+    if origin is not None:
+        headers["Origin"] = origin
+    return SimpleNamespace(
+        path=path, method=method, headers=headers, cookies=cookies or {},
+        remote="127.0.0.2",
+    )
+
+
+class ClickerSecurityTests(unittest.TestCase):
+    def setUp(self):
+        api._RATE_BUCKETS.clear()
+
+    def test_telegram_signature_timestamp_and_identity(self):
+        with patch.object(api, "BOT_TOKEN", TEST_TOKEN):
+            self.assertEqual(api.valid_init(signed_init())["id"], 123456)
+            self.assertIsNone(api.valid_init(signed_init(auth_date=int(time.time()) - 86401)))
+            self.assertIsNone(api.valid_init(signed_init(auth_date=int(time.time()) + 301)))
+            self.assertIsNone(api.valid_init(signed_init(user_id=-3)))
+            self.assertIsNone(api.valid_init(signed_init(user_id="not-an-integer")))
+            self.assertIsNone(api.valid_init(signed_init() + "&auth_date=1"))
+            self.assertIsNone(api.valid_init(signed_init() + "changed"))
+            self.assertIsNone(api.valid_init("a" * 20000))
+
+    def test_signed_session_expiry_and_no_dev_identity(self):
+        with patch.object(api, "BOT_TOKEN", TEST_TOKEN):
+            good = request(cookies={api.SESSION_COOKIE: api._session_token(123456)})
+            self.assertEqual(api._session_user(good), 123456)
+            future = request(cookies={api.SESSION_COOKIE: api._session_token(123456, int(time.time()) + 600)})
+            self.assertIsNone(api._session_user(future))
+            expired = request(cookies={api.SESSION_COOKIE: api._session_token(123456, int(time.time()) - api.SESSION_TTL - 2)})
+            self.assertIsNone(api._session_user(expired))
+            with patch.dict(api.os.environ, {"DEBUG": "true", "CLICKER_DEV_USER_ID": "123456"}):
+                with self.assertRaises(web.HTTPUnauthorized):
+                    api.auth(request())
+
+    def test_rejects_untrusted_origin_and_cookie_post_without_origin(self):
+        async def handler(_):
+            return web.Response(status=200)
+        with patch.dict(api.os.environ, {"MINIAPP_ALLOWED_ORIGINS": "https://trusted.example"}):
+            trusted = request(origin="https://trusted.example")
+            response = asyncio.run(api.cors_middleware(trusted, handler))
+            self.assertEqual(response.headers["Access-Control-Allow-Origin"], "https://trusted.example")
+            with self.assertRaises(web.HTTPForbidden):
+                asyncio.run(api.cors_middleware(request(origin="https://attacker.example"), handler))
+            with self.assertRaises(web.HTTPForbidden):
+                asyncio.run(api.cors_middleware(request(cookies={api.SESSION_COOKIE: "forged"}), handler))
+
+    def test_client_error_and_click_rate_limits(self):
+        errors = request("/api/client-error")
+        for number in range(25):
+            self.assertTrue(api.check_api_rate_limit(errors, now=100 + number / 100))
+        self.assertFalse(api.check_api_rate_limit(errors, now=105))
+        self.assertTrue(api.check_api_rate_limit(errors, now=162))
+        click = request("/api/click")
+        for number in range(120):
+            self.assertTrue(api.check_api_rate_limit(click, now=200 + number / 100))
+        self.assertFalse(api.check_api_rate_limit(click, now=205))
+
+    def test_multipart_upload_is_not_moved_to_another_event_loop(self):
+        req = request("/api/admin/upload")
+        req.can_read_body = True
+        req.content_type = "multipart/form-data"
+        handler = AsyncMock(return_value="uploaded")
+        result = asyncio.run(api._offload(handler)(req))
+        self.assertEqual(result, "uploaded")
+        handler.assert_awaited_once_with(req)
+
+    def test_parallel_clicks_for_same_account_run_serially(self):
+        active = 0
+        maximum = 0
+        async def handler(_):
+            nonlocal active, maximum
+            active += 1
+            maximum = max(maximum, active)
+            await asyncio.sleep(0.03)
+            active -= 1
+            return "done"
+        async def run():
+            req1 = request("/api/click")
+            req2 = request("/api/click")
+            for req in (req1, req2):
+                req.can_read_body = False
+                req.content_type = ""
+            with patch.object(api, "_session_user", return_value=123456):
+                return await asyncio.gather(api._offload(handler)(req1), api._offload(handler)(req2))
+        self.assertEqual(asyncio.run(run()), ["done", "done"])
+        self.assertEqual(maximum, 1)
+
+
+if __name__ == "__main__":
+    unittest.main()
