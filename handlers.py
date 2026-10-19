@@ -7459,7 +7459,11 @@ async def collection_two_time_start(callback: CallbackQuery, state: FSMContext):
         await callback.answer("⛔ Доступ запрещён", show_alert=True)
         return
     await state.set_state(SecondCollectionAdminStates.waiting_start_time)
-    await callback.message.answer("🕒 Введите время сбора №2 в формате ЧЧ:ММ (например, 21:00). Отмена: /cancel. Это время для отображения, а не автоматический запуск.")
+    await callback.message.answer(
+        f"🕒 Введите время сбора №2 в формате ЧЧ:ММ (например, 21:00). "
+        f"Часовой пояс бота: {config.BOT_TIMEZONE}. Отмена: /cancel. "
+        "Это время для отображения, а не автоматический запуск."
+    )
     await callback.answer()
 
 
@@ -7480,7 +7484,10 @@ async def collection_two_time_save(message: Message, state: FSMContext):
         await message.answer(f"❌ {exc}")
         return
     await state.clear()
-    await message.answer(f"✅ Время сбора №2: {value}. Автоматический запуск пока не настроен.")
+    await message.answer(
+        f"✅ Время сбора №2: {value} ({config.BOT_TIMEZONE}). "
+        "Автоматический запуск пока не настроен."
+    )
 
 
 @router.callback_query(F.data == "collection_two_set_tariffs")
@@ -7698,7 +7705,7 @@ async def admin_collection_topics(message: Message):
         "📂 *ТОПИКИ СБОРОВ*\n\n"
         f"🟢 Сбор №1: `{primary_chat}/{primary_topic}`\n"
         f"🔵 Сбор №2: `{second_chat}/{second_topic}`\n"
-        f"🕒 Время сбора №2: {second_time or 'не задано'} (без автоматического запуска)\n"
+        f"🕒 Время сбора №2: {second_time or 'не задано'} ({config.BOT_TIMEZONE}; без автоматического запуска)\n"
         f"📊 Сбор №2: статус {second_summary['status']}, "
         f"участников {second_summary['total']}, "
         f"дилеров {second_summary['dealers']}, "
