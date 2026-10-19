@@ -7044,20 +7044,23 @@ async def handle_collection_slot_choice(callback: CallbackQuery, state: FSMConte
     except (ValueError, AttributeError):
         await callback.answer("Некорректный выбор", show_alert=True)
         return
-    if action not in ("auto", "manual", "test", "final") or slot not in (1, 2):
+    if action not in ("auto", "manual", "test", "final", "guests") or slot not in (1, 2):
         await callback.answer("Некорректный выбор", show_alert=True)
         return
     if slot == 2:
-        if action == "final":
+        if action in ("final", "guests"):
             with Database() as db:
                 entries = db.get_collection_entries(2)
+                if action == "guests":
+                    entries = [e for e in entries if e.is_guest]
                 rows = []
                 for entry in entries:
                     profile = db.get_participant(entry.user_id)
                     label = (profile.game_nickname or profile.name) if profile else str(entry.user_id)
                     label = str(label).replace("\\n", " ").replace("\\r", " ")
                     rows.append(f"{len(rows)+1}. {label} — {entry.role} — {entry.receipt_status}")
-            result = "🔵 СПИСОК СБОРА №2\n\n" + ("\n".join(rows) if rows else "Участников пока нет.")
+            title = "🔵 КАНДИДАТЫ В ГОСТИ — СБОР №2" if action == "guests" else "🔵 СПИСОК СБОРА №2"
+            result = title + "\n\n" + ("\n".join(rows) if rows else "Список пока пуст.")
             await callback.message.answer(result, parse_mode=None)
             await callback.answer()
             return
@@ -7079,6 +7082,8 @@ async def handle_collection_slot_choice(callback: CallbackQuery, state: FSMConte
             await handle_admin_test_collection_btn(admin_message)
         elif action == "final":
             await cmd_final_list(admin_message)
+        elif action == "guests":
+            await handle_guest_preliminary_list_btn(admin_message)
 
 
 @router.message(F.text == "🤖 Авторежим")
@@ -7699,6 +7704,12 @@ async def handle_admin_guest_run_randomizer_btn(message: Message, state: FSMCont
     await _admin_open_via_message(message, admin_guest_run_randomizer, state)
 
 @router.message(F.text == "📋 Предварительный список гостей")
+async def handle_guest_preliminary_list_picker(message: Message):
+    if not is_admin(message.from_user.id):
+        return
+    await prompt_collection_slot(message, "guests")
+
+
 async def handle_guest_preliminary_list_btn(message: Message):
     """Для админов, которые запускают свой ВНЕШНИЙ рандомайзер (не встроенный
     в бота) - показывает кандидатов (нажавших "🎲 Хочу быть гостем") с ником и
