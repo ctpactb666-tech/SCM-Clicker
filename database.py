@@ -70,6 +70,39 @@ class Database:
         self.db.commit()
         return settings
 
+    def set_collection_two_time(self, time_hhmm: str):
+        """Store display time for slot 2; does not schedule automatic opening."""
+        import json
+        import re
+        if not isinstance(time_hhmm, str) or not re.fullmatch(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]", time_hhmm):
+            raise ValueError("Время должно быть в формате ЧЧ:ММ (00:00–23:59)")
+        slot = self.get_collection_slot(2)
+        if slot is None:
+            raise ValueError("Сначала настройте сбор №2")
+        try:
+            settings = json.loads(slot.settings_json or "{}")
+        except (ValueError, TypeError) as exc:
+            raise ValueError("Некорректные настройки сбора") from exc
+        if not isinstance(settings, dict):
+            raise ValueError("Некорректные настройки сбора")
+        settings["start_time"] = time_hhmm
+        slot.settings_json = json.dumps(settings, ensure_ascii=False)
+        self.db.commit()
+        return time_hhmm
+
+    def get_collection_two_time(self):
+        """Return the configured wall-clock label for slot 2, if any."""
+        import json
+        import re
+        slot = self.get_collection_slot(2)
+        if slot is None:
+            return None
+        try:
+            value = json.loads(slot.settings_json or "{}").get("start_time")
+            return value if isinstance(value, str) and re.fullmatch(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]", value) else None
+        except (ValueError, TypeError, AttributeError):
+            return None
+
     def get_collection_two_tariffs(self):
         """Return tariffs only when both are valid positive integers."""
         import json
