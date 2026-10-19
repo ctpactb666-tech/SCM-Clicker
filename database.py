@@ -171,8 +171,8 @@ class Database:
                 raise ValueError("Участник не зарегистрирован для оплаты")
             if entry.role == "donat" and (entry.tickets <= 0 or entry.total_price <= 0):
                 raise ValueError("Для дилера сначала нужно указать билеты и стоимость")
-            if entry.role == "ruby" and entry.ruby_amount <= 0:
-                raise ValueError("Для спонсора сначала нужно указать количество рубинов")
+            if entry.role == "ruby" and (entry.ruby_amount <= 0 or entry.total_price <= 0):
+                raise ValueError("Для спонсора сначала нужно указать количество рубинов и стоимость")
             if entry.receipt_status == "approved":
                 raise ValueError("Чек уже подтверждён")
             entry.receipt_file_id = file_id.strip()
