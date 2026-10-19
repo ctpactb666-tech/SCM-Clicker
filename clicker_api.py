@@ -70,7 +70,6 @@ SESSION_COOKIE = 'scm_clicker_session'
 # должно оставаться подключённым подолгу, поэтому срок жизни увеличен до
 # 30 дней вместо суток.
 SESSION_TTL = 2592000
-DEV_USER_ID = int(os.getenv('CLICKER_DEV_USER_ID','0') or 0)
 
 class ClickerAccount(Base):
     __tablename__='clicker_accounts'
@@ -2069,7 +2068,16 @@ import asyncio as _asyncio
 from concurrent.futures import ThreadPoolExecutor as _ThreadPoolExecutor
 import functools as _functools
 
-_DB_EXECUTOR = _ThreadPoolExecutor(max_workers=int(os.getenv('CLICKER_DB_WORKERS','16')), thread_name_prefix='scm-clicker-db')
+def _configured_db_workers():
+    """Avoid startup crashes or resource exhaustion from a bad hosting ENV value."""
+    try:
+        configured = int(os.getenv("CLICKER_DB_WORKERS", "16"))
+    except (TypeError, ValueError):
+        log.warning("Invalid CLICKER_DB_WORKERS value; using 16 workers")
+        return 16
+    return max(1, min(64, configured))
+
+_DB_EXECUTOR = _ThreadPoolExecutor(max_workers=_configured_db_workers(), thread_name_prefix='scm-clicker-db')
 # Stripe per-account locks bound to the main aiohttp event loop. Serialize
 # competing clicks, bonuses, upgrades and transfers within this worker process.
 _USER_LOCKS = [_asyncio.Lock() for _ in range(512)]
