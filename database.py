@@ -51,6 +51,37 @@ class Database:
         self.db.refresh(slot)
         return slot
 
+    def change_collection_status(self, slot_number: int, new_status: str):
+        """Atomic status transition; never alters the other collection."""
+        from models import CollectionSlot
+        transitions = {
+            "closed": {"draft"},
+            "draft": {"open", "closed"},
+            "open": {"finished", "closed"},
+            "finished": {"draft"},
+        }
+        if new_status not in {"closed", "draft", "open", "finished"}:
+            raise ValueError("Недопустимый статус сбора")
+        if slot_number not in (1, 2):
+            raise ValueError("Недопустимый номер сбора")
+        try:
+            slot = (self.db.query(CollectionSlot)
+                    .filter_by(slot_number=slot_number)
+                    .with_for_update().first())
+            if slot is None:
+                raise ValueError("Сбор ещё не настроен")
+            if new_status not in transitions.get(slot.status, set()):
+                raise ValueError(f"Переход {slot.status} → {new_status} запрещён")
+            if new_status == "open" and (not slot.chat_id or not slot.topic_id):
+                raise ValueError("Перед запуском привяжите топик сбора")
+            slot.status = new_status
+            self.db.commit()
+            self.db.refresh(slot)
+            return slot
+        except Exception:
+            self.db.rollback()
+            raise
+
     def get_collection_entries(self, slot_number: int):
         from models import CollectionEntry
         slot = self.get_collection_slot(slot_number)
