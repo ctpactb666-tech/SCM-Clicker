@@ -7694,6 +7694,43 @@ async def collection_two_review_receipt(callback: CallbackQuery):
     await callback.answer()
 
 
+@router.callback_query(F.data.startswith("scm2_auto_open:"))
+async def collection_two_auto_open_toggle(callback: CallbackQuery):
+    if not is_super_admin(callback.from_user.id) or callback.message.chat.type != "private":
+        await callback.answer("⛔ Доступ запрещён", show_alert=True)
+        return
+    value = callback.data.partition(":")[2]
+    if value not in ("on", "off"):
+        await callback.answer("Некорректное действие.", show_alert=True)
+        return
+    try:
+        with Database() as db:
+            db.set_collection_two_auto_open(value == "on")
+    except ValueError as exc:
+        await callback.answer(str(exc)[:180], show_alert=True)
+        return
+    await callback.answer("Настройка сохранена.")
+    await callback.message.answer("⏰ Автооткрытие сбора №2 " + ("включено." if value == "on" else "выключено."))
+
+
+@router.callback_query(F.data == "scm2_auto_open_menu")
+async def collection_two_auto_open_menu(callback: CallbackQuery):
+    if not is_super_admin(callback.from_user.id) or callback.message.chat.type != "private":
+        await callback.answer("⛔ Доступ запрещён", show_alert=True)
+        return
+    with Database() as db:
+        enabled = db.get_collection_two_auto_open()
+        start = db.get_collection_two_time()
+    await callback.message.answer(
+        f"⏰ Автооткрытие сбора №2: {'включено' if enabled else 'выключено'}. Время: {start or 'не задано'} ({config.BOT_TIMEZONE}).",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
+            InlineKeyboardButton(text="✅ Включить", callback_data="scm2_auto_open:on"),
+            InlineKeyboardButton(text="⛔ Выключить", callback_data="scm2_auto_open:off"),
+        ]]),
+    )
+    await callback.answer()
+
+
 @router.callback_query(F.data == "collection_two_status_menu")
 async def collection_two_status_menu(callback: CallbackQuery):
     if not is_super_admin(callback.from_user.id) or callback.message.chat.type != "private":
@@ -7769,6 +7806,7 @@ async def admin_collection_topics(message: Message):
             [InlineKeyboardButton(text="➕ Участник сбора №2", callback_data="collection_two_add_participant")],
             [InlineKeyboardButton(text="💰 Тарифы сбора №2", callback_data="collection_two_set_tariffs")],
             [InlineKeyboardButton(text="🕒 Время сбора №2", callback_data="collection_two_set_time")],
+            [InlineKeyboardButton(text="⏰ Автооткрытие сбора №2", callback_data="scm2_auto_open_menu")],
             [InlineKeyboardButton(text="🔵 Статус сбора №2", callback_data="collection_two_status_menu")],
             [InlineKeyboardButton(text="🧾 Чеки сбора №2", callback_data="collection_two_pending_receipts")],
             [InlineKeyboardButton(text="🟢 Изменить топик №1", callback_data="admin_bind_welcome_room")],
