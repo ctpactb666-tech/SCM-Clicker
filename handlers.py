@@ -7673,7 +7673,10 @@ async def collection_two_review_receipt(callback: CallbackQuery):
     except (ValueError, TypeError) as exc:
         await callback.answer(str(exc)[:180], show_alert=True)
         return
-    await callback.message.edit_reply_markup(reply_markup=None)
+    try:
+        await callback.message.edit_reply_markup(reply_markup=None)
+    except Exception:
+        logger.exception("Не удалось убрать кнопки проверки чека сбора №2: %s", user_id)
     await callback.message.answer(
         f"🔵 Сбор №2: чек пользователя {user_id} "
         + ("подтверждён." if decision == "yes" else "отклонён.")
