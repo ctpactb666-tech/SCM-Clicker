@@ -18,6 +18,7 @@ from config import config, build_miniapp_url
 from handlers import router, group_router, debug_router, game_reminder_watchdog, PartyTopicCleanMiddleware, GroupActivityMiddleware, DeleteMenuButtonPressMiddleware
 from models import init_db
 from background import ensure_background_exists
+from collection_scheduler import collection_two_auto_open_watchdog
 
 
 # Создаем папку для данных
@@ -215,8 +216,12 @@ async def main():
             logger.warning(f"⚠️ Не удалось установить menu-button SCM Clicker: {e}")
 
     # Сторожевой цикл напоминания "за 30 минут до игры" - тоже переживает рестарт
-    asyncio.create_task(game_reminder_watchdog(bot))
+    background_tasks = [
+        asyncio.create_task(game_reminder_watchdog(bot)),
+        asyncio.create_task(collection_two_auto_open_watchdog(bot)),
+    ]
     logger.info("⏰ Сторожевой цикл напоминания о начале игры запущен")
+    logger.info("⏰ Планировщик автооткрытия сбора №2 запущен (по умолчанию отключён)")
 
     try:
         await dp.start_polling(bot)
@@ -226,6 +231,9 @@ async def main():
         logger.error(f"❌ Ошибка SCM Party: {e}")
         raise
     finally:
+        for task in background_tasks:
+            task.cancel()
+        await asyncio.gather(*background_tasks, return_exceptions=True)
         await bot.session.close()
         try:
             await web_runner.cleanup()
