@@ -244,6 +244,8 @@ class Database:
                 raise ValueError("Для спонсора сначала нужно указать количество рубинов и стоимость")
             if entry.receipt_status == "approved":
                 raise ValueError("Чек уже подтверждён")
+            if entry.receipt_status == "pending" and entry.receipt_file_id:
+                raise ValueError("Чек уже ожидает проверки администратором")
             entry.receipt_file_id = file_id.strip()
             entry.receipt_status = "pending"
             entry.approved_at = None
