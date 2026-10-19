@@ -87,6 +87,16 @@ class ClickerSecurityTests(unittest.TestCase):
             self.assertTrue(api.check_api_rate_limit(click, now=200 + number / 100))
         self.assertFalse(api.check_api_rate_limit(click, now=205))
 
+    def test_avatar_rate_limit_cannot_be_bypassed_with_new_user_ids(self):
+        # Dynamic avatar IDs must share one bucket per calling principal.
+        first = request("/api/avatar/100")
+        second = request("/api/avatar/200")
+        for index in range(150):
+            path = first if index % 2 else second
+            self.assertTrue(api.check_api_rate_limit(path, now=300 + index / 100))
+        self.assertFalse(api.check_api_rate_limit(request("/api/avatar/999"), now=305))
+        self.assertTrue(api.check_api_rate_limit(request("/api/avatar/999"), now=362))
+
     def test_multipart_upload_is_not_moved_to_another_event_loop(self):
         req = request("/api/admin/upload")
         req.can_read_body = True
