@@ -2885,14 +2885,19 @@ async def handle_join_button(message: Message, state: FSMContext):
     # are independently supported. Offer selection only when slot 2 is open.
     with Database() as db:
         slot_two = db.get_collection_slot(2)
+        slot_two_time = db.get_collection_two_time()
     if slot_two is None or slot_two.status != "open":
         await process_join(message, state)
         return
+    second_label = "🔵 Сбор №2"
+    if slot_two_time:
+        second_label += f" — {slot_two_time}"
     await message.answer(
-        "🎉 Выберите сбор, в котором хотите участвовать:",
+        "🎉 Выберите сбор, в котором хотите участвовать:"
+        + (f"\nВремя сбора №2 указано по {config.BOT_TIMEZONE}." if slot_two_time else ""),
         reply_markup=InlineKeyboardMarkup(inline_keyboard=[
             [InlineKeyboardButton(text="🟢 Сбор №1", callback_data="scm_choose:1")],
-            [InlineKeyboardButton(text="🔵 Сбор №2", callback_data="scm_choose:2")],
+            [InlineKeyboardButton(text=second_label, callback_data="scm_choose:2")],
         ]),
     )
 
