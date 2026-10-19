@@ -153,6 +153,59 @@ class Database:
         self.db.refresh(entry)
         return entry
 
+    def submit_collection_receipt(self, slot_number: int, user_id: int, file_id: str):
+        """Store a receipt in the selected collection only; no auto-approval."""
+        if slot_number not in (1, 2) or not isinstance(user_id, int) or user_id <= 0:
+            raise ValueError("Некорректный сбор или пользователь")
+        if not isinstance(file_id, str) or not file_id.strip() or len(file_id) > 512:
+            raise ValueError("Некорректный файл чека")
+        try:
+            from models import CollectionEntry
+            slot = self.get_collection_slot(slot_number)
+            if slot is None or slot.status != "open":
+                raise ValueError("Сбор закрыт для отправки чеков")
+            entry = (self.db.query(CollectionEntry)
+                     .filter_by(collection_id=slot.id, user_id=user_id)
+                     .with_for_update().first())
+            if entry is None or entry.role not in ("donat", "ruby"):
+                raise ValueError("Участник не зарегистрирован для оплаты")
+            if entry.receipt_status == "approved":
+                raise ValueError("Чек уже подтверждён")
+            entry.receipt_file_id = file_id.strip()
+            entry.receipt_status = "pending"
+            entry.approved_at = None
+            self.db.commit()
+            self.db.refresh(entry)
+            return entry
+        except Exception:
+            self.db.rollback()
+            raise
+
+    def review_collection_receipt(self, slot_number: int, user_id: int, approve: bool):
+        """Approve/reject only an actually pending receipt in the given slot."""
+        if slot_number not in (1, 2) or not isinstance(user_id, int) or user_id <= 0:
+            raise ValueError("Некорректный сбор или пользователь")
+        if not isinstance(approve, bool):
+            raise ValueError("Решение должно быть логическим значением")
+        try:
+            from models import CollectionEntry
+            slot = self.get_collection_slot(slot_number)
+            if slot is None:
+                raise ValueError("Сбор не найден")
+            entry = (self.db.query(CollectionEntry)
+                     .filter_by(collection_id=slot.id, user_id=user_id)
+                     .with_for_update().first())
+            if entry is None or entry.receipt_status != "pending" or not entry.receipt_file_id:
+                raise ValueError("Нет чека, ожидающего проверки")
+            entry.receipt_status = "approved" if approve else "rejected"
+            entry.approved_at = datetime.now() if approve else None
+            self.db.commit()
+            self.db.refresh(entry)
+            return entry
+        except Exception:
+            self.db.rollback()
+            raise
+
     # ===== УЧАСТНИКИ =====
 
 
