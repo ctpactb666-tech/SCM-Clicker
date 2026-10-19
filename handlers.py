@@ -7446,6 +7446,40 @@ async def collection_two_receipt_save(message: Message, state: FSMContext):
 
 class SecondCollectionAdminStates(StatesGroup):
     waiting_participant = State()
+    waiting_tariffs = State()
+
+
+@router.callback_query(F.data == "collection_two_set_tariffs")
+async def collection_two_tariffs_start(callback: CallbackQuery, state: FSMContext):
+    if not is_super_admin(callback.from_user.id) or callback.message.chat.type != "private":
+        await callback.answer("⛔ Доступ запрещён", show_alert=True)
+        return
+    await state.set_state(SecondCollectionAdminStates.waiting_tariffs)
+    await callback.message.answer("🔵 Укажите цены билета и рубина через пробел (например: 100 50). Отмена: /cancel.")
+    await callback.answer()
+
+
+@router.message(SecondCollectionAdminStates.waiting_tariffs)
+async def collection_two_tariffs_save(message: Message, state: FSMContext):
+    if message.chat.type != "private" or not is_super_admin(message.from_user.id):
+        await state.clear()
+        return
+    values = (message.text or "").strip().split()
+    if len(values) == 1 and values[0].lower() in ("/cancel", "отмена"):
+        await state.clear()
+        await message.answer("Настройка тарифов отменена.")
+        return
+    if len(values) != 2 or not all(v.isascii() and v.isdecimal() for v in values):
+        await message.answer("❌ Укажите две положительные целые цены, например: 100 50.")
+        return
+    try:
+        with Database() as db:
+            db.set_collection_two_tariffs(int(values[0]), int(values[1]))
+    except ValueError as exc:
+        await message.answer(f"❌ {exc}")
+        return
+    await state.clear()
+    await message.answer(f"✅ Тарифы сбора №2 сохранены. Билет: {values[0]}; рубин: {values[1]}. Ранее созданные заявки не пересчитаны.")
 
 
 @router.callback_query(F.data == "collection_two_add_participant")
@@ -7590,6 +7624,7 @@ async def admin_collection_topics(message: Message):
         reply_markup=InlineKeyboardMarkup(inline_keyboard=[
             [InlineKeyboardButton(text="🔵 Привязать топик №2", callback_data="admin_bind_collection_two")],
             [InlineKeyboardButton(text="➕ Участник сбора №2", callback_data="collection_two_add_participant")],
+            [InlineKeyboardButton(text="💰 Тарифы сбора №2", callback_data="collection_two_set_tariffs")],
             [InlineKeyboardButton(text="🧾 Чеки сбора №2", callback_data="collection_two_pending_receipts")],
             [InlineKeyboardButton(text="🟢 Изменить топик №1", callback_data="admin_bind_welcome_room")],
         ]),
