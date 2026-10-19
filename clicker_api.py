@@ -2057,6 +2057,9 @@ from concurrent.futures import ThreadPoolExecutor as _ThreadPoolExecutor
 import functools as _functools
 
 _DB_EXECUTOR = _ThreadPoolExecutor(max_workers=int(os.getenv('CLICKER_DB_WORKERS','16')), thread_name_prefix='scm-clicker-db')
+# Stripe per-account locks bound to the main aiohttp event loop. Serialize
+# competing clicks, bonuses, upgrades and transfers within this worker process.
+_USER_LOCKS = [_asyncio.Lock() for _ in range(512)]
 
 def _offload(handler):
     """Оборачивает async-хендлер aiohttp так, чтобы его выполнение (включая
@@ -2095,7 +2098,12 @@ def _offload(handler):
             finally:
                 loop.close()
 
-        current_loop = _asyncio.get_event_loop()
+        current_loop = _asyncio.get_running_loop()
+        signed_user = valid_init(req.headers.get("X-Telegram-Init-Data", ""))
+        uid = signed_user["id"] if signed_user else _session_user(req)
+        if uid:
+            async with _USER_LOCKS[int(uid) % len(_USER_LOCKS)]:
+                return await current_loop.run_in_executor(_DB_EXECUTOR, _run_in_own_loop)
         return await current_loop.run_in_executor(_DB_EXECUTOR, _run_in_own_loop)
     return _wrapped
 
