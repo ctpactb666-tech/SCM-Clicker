@@ -2998,18 +2998,21 @@ async def collection_two_select_quantity(callback: CallbackQuery):
         if db.get_collection_entry(2, callback.from_user.id):
             await callback.answer("Вы уже подали заявку во второй сбор.", show_alert=True)
             return
+        tariffs = db.get_collection_two_tariffs()
+        price = amount * (tariffs[0] if role == "donat" else tariffs[1]) if tariffs else 0
         db.upsert_collection_entry(
             2, callback.from_user.id, role=role,
             tickets=amount if role == "donat" else 0,
             ruby_amount=amount if role == "ruby" else 0,
-            total_price=0,
+            total_price=price,
             receipt_status="not_submitted",
         )
     await callback.message.answer(
         "🔵 Заявка сохранена. " + (
             f"Билетов: {amount}." if role == "donat" else f"Рубинов: {amount}."
-        ) + "\nСтоимость пока не рассчитана: тарифы второго сбора ещё не настроены. "
-        "Не переводите деньги до подтверждения условий администратором."
+        ) + (f"\nСтоимость: {price}. Для отправки чека используйте /scm2." if price else
+             "\nСтоимость пока не рассчитана: тарифы второго сбора ещё не настроены. "
+             "Не переводите деньги до подтверждения условий администратором.")
     )
     await callback.answer()
 
