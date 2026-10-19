@@ -51,6 +51,42 @@ class Database:
         self.db.refresh(slot)
         return slot
 
+    def set_collection_two_tariffs(self, ticket_price: int, ruby_price: int):
+        """Persist validated tariffs for slot 2 without touching the legacy slot."""
+        import json
+        if (type(ticket_price) is not int or type(ruby_price) is not int
+                or not 0 < ticket_price <= 1000000
+                or not 0 < ruby_price <= 1000000):
+            raise ValueError("Тарифы должны быть целыми числами от 1 до 1000000")
+        slot = self.get_collection_slot(2)
+        if slot is None:
+            raise ValueError("Сначала настройте сбор №2")
+        settings = json.loads(slot.settings_json or "{}")
+        if not isinstance(settings, dict):
+            raise ValueError("Некорректные настройки сбора")
+        settings["ticket_price"] = ticket_price
+        settings["ruby_price"] = ruby_price
+        slot.settings_json = json.dumps(settings, ensure_ascii=False)
+        self.db.commit()
+        return settings
+
+    def get_collection_two_tariffs(self):
+        """Return tariffs only when both are valid positive integers."""
+        import json
+        slot = self.get_collection_slot(2)
+        if slot is None:
+            return None
+        try:
+            settings = json.loads(slot.settings_json or "{}")
+            ticket = settings.get("ticket_price")
+            ruby = settings.get("ruby_price")
+            if (type(ticket) is int and type(ruby) is int
+                    and 0 < ticket <= 1000000 and 0 < ruby <= 1000000):
+                return ticket, ruby
+        except (ValueError, TypeError, AttributeError):
+            pass
+        return None
+
     def get_collection_summary(self, slot_number: int) -> dict:
         """Collection-local counters; never mixes entries from the other slot."""
         from models import CollectionEntry
