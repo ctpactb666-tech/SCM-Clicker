@@ -1231,9 +1231,11 @@ def parse_transfer_input(d):
     if not isinstance(d, dict):
         raise ValueError("Invalid transfer request")
     amount_raw = d.get("amount", 0)
-    recipient_raw = d.get("recipient_id") or 0
+    recipient_raw = d.get("recipient_id", 0)
     if type(amount_raw) is bool or type(recipient_raw) is bool:
         raise ValueError("Invalid numeric fields")
+    if recipient_raw is None or recipient_raw == "":
+        recipient_raw = 0
     try:
         amount = int(amount_raw)
         recipient_id = int(recipient_raw)
