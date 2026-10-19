@@ -27,6 +27,67 @@ class Database:
         self.db.close()
 
 
+    # ===== НЕЗАВИСИМЫЕ СБОРЫ: ИЗОЛИРОВАННОЕ ХРАНИЛИЩЕ =====
+    # Не заменяет legacy Participant до переноса всех обработчиков.
+
+    def get_collection_slot(self, slot_number: int):
+        from models import CollectionSlot
+        if slot_number not in (1, 2):
+            raise ValueError("Допустимы только сборы №1 и №2")
+        return self.db.query(CollectionSlot).filter_by(slot_number=slot_number).first()
+
+    def configure_collection_slot(self, slot_number: int, **changes):
+        from models import CollectionSlot
+        allowed = {"status", "mode", "chat_id", "topic_id", "announcement_message_id", "settings_json"}
+        if set(changes) - allowed:
+            raise ValueError("Недопустимые поля настроек сбора")
+        slot = self.get_collection_slot(slot_number)
+        if slot is None:
+            slot = CollectionSlot(slot_number=slot_number)
+            self.db.add(slot)
+        for field, value in changes.items():
+            setattr(slot, field, value)
+        self.db.commit()
+        self.db.refresh(slot)
+        return slot
+
+    def get_collection_entries(self, slot_number: int):
+        from models import CollectionEntry
+        slot = self.get_collection_slot(slot_number)
+        if slot is None:
+            return []
+        return (self.db.query(CollectionEntry)
+                .filter_by(collection_id=slot.id)
+                .order_by(CollectionEntry.approved_at.is_(None),
+                          CollectionEntry.approved_at, CollectionEntry.id).all())
+
+    def get_collection_entry(self, slot_number: int, user_id: int):
+        from models import CollectionEntry
+        slot = self.get_collection_slot(slot_number)
+        if slot is None:
+            return None
+        return (self.db.query(CollectionEntry)
+                .filter_by(collection_id=slot.id, user_id=user_id).first())
+
+    def upsert_collection_entry(self, slot_number: int, user_id: int, **changes):
+        from models import CollectionEntry
+        allowed = {"role", "tickets", "ruby_amount", "total_price",
+                   "receipt_file_id", "receipt_status", "is_guest", "approved_at"}
+        if set(changes) - allowed:
+            raise ValueError("Недопустимые поля участника сбора")
+        slot = self.get_collection_slot(slot_number)
+        if slot is None:
+            raise ValueError("Сначала настройте выбранный сбор")
+        entry = self.get_collection_entry(slot_number, user_id)
+        if entry is None:
+            entry = CollectionEntry(collection_id=slot.id, user_id=user_id)
+            self.db.add(entry)
+        for field, value in changes.items():
+            setattr(entry, field, value)
+        self.db.commit()
+        self.db.refresh(entry)
+        return entry
+
     # ===== УЧАСТНИКИ =====
 
 
