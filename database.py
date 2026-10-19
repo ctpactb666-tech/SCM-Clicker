@@ -61,6 +61,8 @@ class Database:
         slot = self.get_collection_slot(2)
         if slot is None:
             raise ValueError("Сначала настройте сбор №2")
+        if slot.status == "open":
+            raise ValueError("Закройте приём заявок сбора №2 перед изменением тарифов")
         settings = json.loads(slot.settings_json or "{}")
         if not isinstance(settings, dict):
             raise ValueError("Некорректные настройки сбора")
