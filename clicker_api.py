@@ -1938,22 +1938,61 @@ async def admin_security(req):
         if not has_perm(db,uid,'security'): return j({'error':'Forbidden'},403)
         logs=db.query(ClickerSecurityLog).order_by(ClickerSecurityLog.id.desc()).limit(200).all();return j({'auth':'ON' if BOT_TOKEN else 'NOT_CONFIGURED','operations':db.query(ClickerSecurityLog).count(),'rejected':db.query(ClickerSecurityLog).filter_by(status='rejected').count(),'logs':[{'id':x.id,'user_id':x.user_id,'action':x.action,'status':x.status,'detail':x.detail,'created_at':x.created_at.isoformat()} for x in logs]})
     finally:db.close()
+def allowed_miniapp_origins():
+    """Only explicitly configured Mini App/API browser origins get credentialed CORS."""
+    configured = [
+        os.getenv("MINIAPP_URL", ""),
+        os.getenv("MINIAPP_API_URL", ""),
+        os.getenv("BOTHOST_PUBLIC_URL", ""),
+    ]
+    configured.extend(x.strip() for x in os.getenv("MINIAPP_ALLOWED_ORIGINS", "").split(","))
+    # config.MINIAPP_URL can have a fallback when the environment lacks MINIAPP_URL.
+    from config import config as _config
+    configured.append(_config.MINIAPP_URL)
+    origins = set()
+    for raw in configured:
+        try:
+            parsed = urllib.parse.urlsplit(raw.strip())
+            host = (parsed.hostname or "").lower()
+            if not host or parsed.username or parsed.password:
+                continue
+            if parsed.scheme != "https" and not (
+                    parsed.scheme == "http" and host in ("localhost", "127.0.0.1", "::1")):
+                continue
+            origins.add(f"{parsed.scheme}://{parsed.netloc.lower()}")
+        except (ValueError, AttributeError):
+            continue
+    return origins
+
+
 @web.middleware
 async def cors_middleware(request, handler):
-    # Mini App часто находится на GitHub Pages, поэтому API может быть
-    # кросс-доменным. Авторизация всё равно идёт через подписанный Telegram
-    # initData, поэтому credentials/cookies для CORS не требуются.
-    if request.method == 'OPTIONS':
+    """Restrict origin access and cross-site cookie mutations."""
+    origin = request.headers.get("Origin")
+    if origin and origin not in allowed_miniapp_origins():
+        raise web.HTTPForbidden(text="Untrusted request origin")
+    if (request.method in ("POST", "PUT", "PATCH", "DELETE")
+            and not origin
+            and request.cookies.get(SESSION_COOKIE)
+            and not request.headers.get("X-Telegram-Init-Data")
+            and not request.headers.get("Authorization")):
+        raise web.HTTPForbidden(text="Origin or signed authorization required")
+    if request.method == "OPTIONS":
         resp = web.Response(status=204)
     else:
         resp = await handler(request)
-    origin = request.headers.get('Origin')
+    if request.path.startswith("/api/"):
+        resp.headers["Cache-Control"] = "no-store"
+    resp.headers["X-Content-Type-Options"] = "nosniff"
+    resp.headers["Referrer-Policy"] = "no-referrer"
     if origin:
-        resp.headers['Access-Control-Allow-Origin'] = origin
-        resp.headers['Vary'] = 'Origin'
-        resp.headers['Access-Control-Allow-Headers'] = 'Content-Type, X-Telegram-Init-Data'
-        resp.headers['Access-Control-Allow-Methods'] = 'GET, POST, OPTIONS'
-        resp.headers['Access-Control-Allow-Credentials'] = 'true'
+        resp.headers["Access-Control-Allow-Origin"] = origin
+        resp.headers["Vary"] = "Origin"
+        resp.headers["Access-Control-Allow-Headers"] = (
+            "Content-Type, X-Telegram-Init-Data, Authorization"
+        )
+        resp.headers["Access-Control-Allow-Methods"] = "GET, POST, OPTIONS"
+        resp.headers["Access-Control-Allow-Credentials"] = "true"
     return resp
 
 # ===== ОФФЛОАД БЛОКИРУЮЩЕЙ РАБОТЫ С БАЗОЙ В ОТДЕЛЬНЫЕ ПОТОКИ =====
@@ -2019,7 +2058,7 @@ def _offload(handler):
 offload_db_handler = _offload
 
 def make_app():
-    app=web.Application(middlewares=[cors_middleware])
+    app=web.Application(middlewares=[cors_middleware], client_max_size=28*1024*1024)
     app.router.add_options('/{path:.*}', lambda r: web.Response(status=204))
     routes=[
       ('GET','/api/health',lambda r:j({'ok':True,'service':'scm-clicker','build':'scm-clicker','bot_username':os.getenv('BOT_USERNAME',''),'miniapp_url':os.getenv('MINIAPP_URL',os.getenv('BOTHOST_PUBLIC_URL',''))})),('GET','/api/avatar/{user_id}',avatar),('POST','/api/client-error',client_error),('GET','/api/auth/session',auth_session),('GET','/api/me',me),('POST','/api/click',click),('GET','/api/upgrades',upgrades),('POST','/api/upgrade',upgrade),('GET','/api/gifts',gifts),('POST','/api/gifts/buy',gift_buy),('GET','/api/gifts/history',gift_history),('POST','/api/gifts/favorite',gift_favorite),('GET','/api/friends',friends),('POST','/api/friends/add',add_friend),('GET','/api/friends/pending',friend_pending),('POST','/api/friends/respond',friend_respond),('POST','/api/friends/remove',friend_remove),('POST','/api/rate',rate_player),('POST','/api/subscribe',toggle_subscribe),('GET','/api/players',players),('GET','/api/players/profile',player_profile),('POST','/api/upload/voice',voice_upload),('POST','/api/transfer',transfer),('GET','/api/leaderboard',leaderboard),('POST','/api/daily-bonus',daily_bonus),('GET','/api/achievements',achievements),('POST','/api/achievements/activate',achievement_activate),('GET','/api/activity',activity_feed),('GET','/api/tasks',tasks),('POST','/api/tasks/claim',task_claim),('GET','/api/tours',tours),('POST','/api/tours/join',tour_join),
