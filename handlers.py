@@ -7368,8 +7368,9 @@ async def collection_two_user_menu(message: Message):
     if entry is None:
         await message.answer(
             "🔵 Сбор №2\n\n"
-            "Регистрация во второй сбор пока доступна только через администратора. "
-            "После добавления участника здесь можно отправить чек."
+            "Для участия нажмите «🎟 УЧАСТВОВАТЬ» и выберите сбор №2. "
+            "После выбора роли и количества здесь можно проверить заявку и отправить чек, "
+            "когда администратор настроит стоимость."
         )
         return
     if entry.role == "guest":
@@ -7397,9 +7398,9 @@ async def collection_two_receipt_start(callback: CallbackQuery, state: FSMContex
     if entry.receipt_status == "approved":
         await callback.answer("Чек уже подтверждён.", show_alert=True)
         return
-    if entry.role == "donat" and (entry.total_price or 0) <= 0:
+    if (entry.total_price or 0) <= 0:
         await callback.answer(
-            "Стоимость билетов ещё не настроена. Не оплачивайте заявку.",
+            "Стоимость заявки ещё не настроена. Не оплачивайте заявку.",
             show_alert=True,
         )
         return
