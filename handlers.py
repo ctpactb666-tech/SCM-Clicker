@@ -7140,7 +7140,7 @@ async def handle_admin_back_to_panel(message: Message):
 # ----- КОРЕНЬ АДМИНКИ: 9 ПУНКТОВ REPLY-КЛАВИАТУРЫ -----
 
 def collection_slot_picker(action: str) -> InlineKeyboardMarkup:
-    """Choose collection before entering admin flows; slot 2 is gated until isolated handlers exist."""
+    """Choose a collection; only supported slot-2 admin actions are enabled."""
     return InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text="🟢 Сбор №1 — основной", callback_data=f"collection_slot:{action}:1")],
         [InlineKeyboardButton(text="🔵 Сбор №2 — дополнительный", callback_data=f"collection_slot:{action}:2")],
@@ -7157,8 +7157,9 @@ async def prompt_collection_slot(message: Message, action: str):
         "📂 *ВЫБЕРИТЕ СБОР*\n\n"
         "🟢 №1 — действующая система.\n"
         f"🔵 №2 — {second_status}.\n\n"
-        "⚠️ Второй сбор станет доступен после подключения независимой "
-        "регистрации, оплаты и завершения. Сейчас он заблокирован во избежание смешивания данных.",
+        "ℹ️ Для сбора №2 доступны отдельные списки и регистрация. "
+        "Автоматический, ручной и тестовый режимы пока не подключены. "
+        "Оплату не принимайте до настройки тарифов.",
         reply_markup=collection_slot_picker(action), parse_mode="Markdown",
     )
 
@@ -7195,7 +7196,7 @@ async def handle_collection_slot_choice(callback: CallbackQuery, state: FSMConte
             await callback.answer()
             return
         await callback.answer(
-            "Сбор №2 пока недоступен: сначала нужно разделить участников и оплаты.",
+            "Для сбора №2 этот режим ещё не реализован. Доступны списки участников и гостей.",
             show_alert=True,
         )
         return
