@@ -51,6 +51,26 @@ class Database:
         self.db.refresh(slot)
         return slot
 
+    def get_collection_summary(self, slot_number: int) -> dict:
+        """Collection-local counters; never mixes entries from the other slot."""
+        from models import CollectionEntry
+        slot = self.get_collection_slot(slot_number)
+        if slot is None:
+            return {"slot": slot_number, "status": "not_configured",
+                    "total": 0, "dealers": 0, "sponsors": 0,
+                    "guests": 0, "pending_receipts": 0}
+        entries = (self.db.query(CollectionEntry)
+                   .filter_by(collection_id=slot.id).all())
+        return {
+            "slot": slot_number,
+            "status": slot.status,
+            "total": len(entries),
+            "dealers": sum(e.role == "donat" for e in entries),
+            "sponsors": sum(e.role == "ruby" for e in entries),
+            "guests": sum(bool(e.is_guest) for e in entries),
+            "pending_receipts": sum(e.receipt_status == "pending" for e in entries),
+        }
+
     def change_collection_status(self, slot_number: int, new_status: str):
         """Atomic status transition; never alters the other collection."""
         from models import CollectionSlot
