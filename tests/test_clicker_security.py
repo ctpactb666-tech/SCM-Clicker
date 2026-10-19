@@ -41,6 +41,14 @@ class ClickerSecurityTests(unittest.TestCase):
     def setUp(self):
         api._RATE_BUCKETS.clear()
 
+    def test_worker_configuration_is_safe_for_invalid_hosting_values(self):
+        self.assertFalse(hasattr(api, "DEV_USER_ID"))
+        examples = {"invalid": 16, "": 16, "0": 1, "-50": 1, "8": 8, "10000": 64}
+        for env_value, expected in examples.items():
+            with self.subTest(value=env_value):
+                with patch.dict(api.os.environ, {"CLICKER_DB_WORKERS": env_value}):
+                    self.assertEqual(api._configured_db_workers(), expected)
+
     def test_telegram_signature_timestamp_and_identity(self):
         with patch.object(api, "BOT_TOKEN", TEST_TOKEN):
             self.assertEqual(api.valid_init(signed_init())["id"], 123456)
