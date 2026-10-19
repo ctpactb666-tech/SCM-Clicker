@@ -7401,6 +7401,9 @@ async def collection_two_receipt_start(callback: CallbackQuery, state: FSMContex
     if entry.receipt_status == "approved":
         await callback.answer("Чек уже подтверждён.", show_alert=True)
         return
+    if entry.receipt_status == "pending" and entry.receipt_file_id:
+        await callback.answer("Чек уже ожидает проверки администратором.", show_alert=True)
+        return
     if (entry.total_price or 0) <= 0:
         await callback.answer(
             "Стоимость заявки ещё не настроена. Не оплачивайте заявку.",
