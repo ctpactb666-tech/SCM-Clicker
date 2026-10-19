@@ -2881,7 +2881,58 @@ async def admin_activity_kick(callback: CallbackQuery):
 @router.message(F.text == "🎟 УЧАСТВОВАТЬ")
 @require_subscription
 async def handle_join_button(message: Message, state: FSMContext):
-    await process_join(message, state)
+    # Preserve the legacy first-collection registration until both flows
+    # are independently supported. Offer selection only when slot 2 is open.
+    with Database() as db:
+        slot_two = db.get_collection_slot(2)
+    if slot_two is None or slot_two.status != "open":
+        await process_join(message, state)
+        return
+    await message.answer(
+        "🎉 Выберите сбор, в котором хотите участвовать:",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text="🟢 Сбор №1", callback_data="scm_choose:1")],
+            [InlineKeyboardButton(text="🔵 Сбор №2", callback_data="scm_choose:2")],
+        ]),
+    )
+
+
+@router.callback_query(F.data.startswith("scm_choose:"))
+async def collection_participation_choice(callback: CallbackQuery, state: FSMContext):
+    if callback.message.chat.type != "private":
+        await callback.answer("Откройте личный чат с ботом.", show_alert=True)
+        return
+    choice = callback.data.split(":")[-1]
+    if choice not in ("1", "2"):
+        await callback.answer("Неизвестный сбор.", show_alert=True)
+        return
+    if choice == "1":
+        await callback.answer()
+        await process_join(
+            callback.message, state,
+            real_user_id=callback.from_user.id,
+            full_name=callback.from_user.full_name,
+            username=callback.from_user.username,
+        )
+        return
+    with Database() as db:
+        slot = db.get_collection_slot(2)
+        entry = db.get_collection_entry(2, callback.from_user.id)
+    if slot is None or slot.status != "open":
+        await callback.answer("Сбор №2 сейчас закрыт.", show_alert=True)
+        return
+    if entry is None:
+        await callback.message.answer(
+            "🔵 Сбор №2. Самостоятельная регистрация ещё не включена. "
+            "Попросите администратора добавить вас в сбор."
+        )
+    else:
+        await callback.message.answer(
+            f"🔵 Вы уже добавлены в сбор №2. Роль: {entry.role}. "
+            f"Статус чека: {entry.receipt_status}. "
+            "Для отправки чека используйте /scm2."
+        )
+    await callback.answer()
 
 async def process_join(message: Message, state: FSMContext, real_user_id: int = None, full_name: str = None, username: str = None):
     try:
