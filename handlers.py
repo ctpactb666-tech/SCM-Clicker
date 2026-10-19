@@ -7545,7 +7545,7 @@ async def collection_two_tariffs_save(message: Message, state: FSMContext):
 
 @router.callback_query(F.data == "collection_two_add_participant")
 async def collection_two_add_participant_start(callback: CallbackQuery, state: FSMContext):
-    if not is_super_admin(callback.from_user.id):
+    if not is_super_admin(callback.from_user.id) or callback.message.chat.type != "private":
         await callback.answer("⛔ Доступ запрещён", show_alert=True)
         return
     with Database() as db:
@@ -7606,7 +7606,7 @@ async def collection_two_add_participant_save(message: Message, state: FSMContex
 @router.callback_query(F.data.startswith("collection_two_pending_receipts:"))
 @router.callback_query(F.data == "collection_two_pending_receipts")
 async def collection_two_pending_receipts(callback: CallbackQuery):
-    if not is_super_admin(callback.from_user.id):
+    if not is_super_admin(callback.from_user.id) or callback.message.chat.type != "private":
         await callback.answer("⛔ Доступ запрещён", show_alert=True)
         return
     try:
@@ -7675,7 +7675,7 @@ async def collection_two_pending_receipts(callback: CallbackQuery):
 
 @router.callback_query(F.data.startswith("scm2_receipt:"))
 async def collection_two_review_receipt(callback: CallbackQuery):
-    if not is_super_admin(callback.from_user.id):
+    if not is_super_admin(callback.from_user.id) or callback.message.chat.type != "private":
         await callback.answer("⛔ Доступ запрещён", show_alert=True)
         return
     try:
@@ -7792,7 +7792,7 @@ async def collection_two_status_change(callback: CallbackQuery):
 
 @router.message(F.text == "📂 Топики сборов")
 async def admin_collection_topics(message: Message):
-    if not is_super_admin(message.from_user.id):
+    if message.chat.type != "private" or not is_super_admin(message.from_user.id):
         return
     primary_chat, primary_topic = get_welcome_chat_id(), get_welcome_topic_id()
     second_chat, second_topic = get_collection_two_topic()
