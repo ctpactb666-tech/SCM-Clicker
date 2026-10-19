@@ -97,6 +97,34 @@ class ClickerSecurityTests(unittest.TestCase):
         self.assertFalse(api.check_api_rate_limit(request("/api/avatar/999"), now=305))
         self.assertTrue(api.check_api_rate_limit(request("/api/avatar/999"), now=362))
 
+    def test_private_upload_paths_are_not_publicly_served(self):
+        async def handler(_):
+            return web.Response(status=200)
+        for path in ("/assets/private/secret.txt", "/assets/uploads/private/secret.jpg"):
+            with self.subTest(path=path):
+                with self.assertRaises(web.HTTPNotFound):
+                    asyncio.run(api.cors_middleware(request(path, method="GET"), handler))
+
+    def test_invalid_avatar_id_rejected_before_remote_fetch(self):
+        with patch.object(api, "BOT_TOKEN", TEST_TOKEN):
+            for value in ("0", "-123", str(2**63), "not-an-id"):
+                with self.subTest(value=value):
+                    result = asyncio.run(api.avatar(SimpleNamespace(match_info={"user_id": value})))
+                    self.assertEqual(result.status, 404)
+
+    def test_malformed_or_non_object_json_is_rejected_before_handler(self):
+        for bad_value in (ValueError("bad json"), [1, 2], None):
+            with self.subTest(value=repr(bad_value)):
+                req = request("/api/transfer")
+                req.can_read_body = True
+                req.content_type = "application/json"
+                req.content_length = 50
+                req.json = AsyncMock(side_effect=bad_value) if isinstance(bad_value, Exception) else AsyncMock(return_value=bad_value)
+                handler = AsyncMock(return_value="unsafe")
+                with self.assertRaises(web.HTTPBadRequest):
+                    asyncio.run(api._offload(handler)(req))
+                handler.assert_not_awaited()
+
     def test_multipart_upload_is_not_moved_to_another_event_loop(self):
         req = request("/api/admin/upload")
         req.can_read_body = True
