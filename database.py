@@ -163,6 +163,8 @@ class Database:
                 raise ValueError(f"Переход {slot.status} → {new_status} запрещён")
             if new_status == "open" and (not slot.chat_id or not slot.topic_id):
                 raise ValueError("Перед запуском привяжите топик сбора")
+            if new_status == "open" and slot_number == 2 and not self.get_collection_two_tariffs():
+                raise ValueError("Перед открытием сбора №2 настройте тарифы билетов и рубинов")
             slot.status = new_status
             self.db.commit()
             self.db.refresh(slot)
