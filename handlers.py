@@ -2954,13 +2954,12 @@ async def collection_two_select_role(callback: CallbackQuery):
             await callback.answer("Сбор №2 закрыт.", show_alert=True)
             return
         if db.get_collection_entry(2, callback.from_user.id):
-            await callback.answer("Вы уже зарегистрированы в сборе №2.", show_alert=True)
+            await callback.answer("Вы уже подали заявку в сбор №2.", show_alert=True)
             return
-        # Payment-dependent roles remain pending until amounts and
-        # payment terms have been configured and verified by the admin.
+        # Role is retained, but a paid application is not an approved payment.
         db.upsert_collection_entry(
             2, callback.from_user.id,
-            role="pending", is_guest=(role == "guest"),
+            role=role, is_guest=(role == "guest"),
             receipt_status="not_required" if role == "guest" else "not_submitted",
         )
     await callback.message.answer(
