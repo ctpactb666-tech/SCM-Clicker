@@ -106,6 +106,8 @@ class Database:
                    "receipt_file_id", "receipt_status", "is_guest", "approved_at"}
         if set(changes) - allowed:
             raise ValueError("Недопустимые поля участника сбора")
+        if not isinstance(user_id, int) or user_id == 0:
+            raise ValueError("Некорректный ID пользователя")
         slot = self.get_collection_slot(slot_number)
         if slot is None:
             raise ValueError("Сначала настройте выбранный сбор")
