@@ -7609,12 +7609,32 @@ async def collection_two_pending_receipts(callback: CallbackQuery):
                     InlineKeyboardButton(text="❌ Отклонить", callback_data=f"scm2_receipt:no:{entry.user_id}"),
                 ]
             ])
-            await callback.message.answer(
+            details = (
+                f"🔵 Сбор №2 — чек на проверку\n"
                 f"Пользователь: {entry.user_id}\nРоль: {entry.role}\n"
-                f"Билетов: {entry.tickets}\nСумма: {entry.total_price}\n"
-                f"Чек Telegram file_id: {entry.receipt_file_id}",
-                reply_markup=markup, parse_mode=None,
+                f"Билетов: {entry.tickets}\nРубинов: {entry.ruby_amount}\n"
+                f"Сумма: {entry.total_price}"
             )
+            try:
+                await callback.message.answer_document(
+                    document=entry.receipt_file_id,
+                    caption=details,
+                    reply_markup=markup,
+                )
+            except Exception:
+                try:
+                    await callback.message.answer_photo(
+                        photo=entry.receipt_file_id,
+                        caption=details,
+                        reply_markup=markup,
+                    )
+                except Exception:
+                    logger.exception("Не удалось показать чек сбора №2 пользователя %s", entry.user_id)
+                    await callback.message.answer(
+                        details + "\n⚠️ Не удалось загрузить файл чека. "
+                        "Не подтверждайте оплату до проверки документа.",
+                        parse_mode=None,
+                    )
         if len(pending) > 20:
             await callback.message.answer("Показаны первые 20 чеков. Остальные пока доступны только в базе.")
     await callback.answer()
