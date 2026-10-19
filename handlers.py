@@ -7396,6 +7396,12 @@ async def collection_two_receipt_start(callback: CallbackQuery, state: FSMContex
     if entry.receipt_status == "approved":
         await callback.answer("Чек уже подтверждён.", show_alert=True)
         return
+    if entry.role == "donat" and (entry.total_price or 0) <= 0:
+        await callback.answer(
+            "Стоимость билетов ещё не настроена. Не оплачивайте заявку.",
+            show_alert=True,
+        )
+        return
     await state.set_state(SecondCollectionUserStates.waiting_receipt)
     await callback.message.answer(
         "🧾 Отправьте фото чека или документ одним сообщением. "
