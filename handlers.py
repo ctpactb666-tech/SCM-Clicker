@@ -7220,6 +7220,89 @@ async def handle_admin_danger_zone_btn(message: Message):
     )
     await clear_previous_tab_after(message, real_user_id, sent.message_id)
 
+class SecondCollectionUserStates(StatesGroup):
+    waiting_receipt = State()
+
+
+@router.message(Command("scm2"))
+async def collection_two_user_menu(message: Message):
+    if message.chat.type != "private":
+        return
+    with Database() as db:
+        slot = db.get_collection_slot(2)
+        entry = db.get_collection_entry(2, message.from_user.id)
+    if slot is None or slot.status != "open":
+        await message.answer("🔵 Сбор №2 сейчас не принимает заявки.")
+        return
+    if entry is None:
+        await message.answer(
+            "🔵 Сбор №2\n\n"
+            "Регистрация во второй сбор пока доступна только через администратора. "
+            "После добавления участника здесь можно отправить чек."
+        )
+        return
+    if entry.role == "guest":
+        await message.answer("🔵 Вы зарегистрированы гостем во втором сборе. Чек не требуется.")
+        return
+    await message.answer(
+        f"🔵 Сбор №2. Ваша роль: {entry.role}. Статус чека: {entry.receipt_status}.",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text="🧾 Отправить чек во второй сбор", callback_data="scm2_send_receipt")]
+        ]),
+    )
+
+
+@router.callback_query(F.data == "scm2_send_receipt")
+async def collection_two_receipt_start(callback: CallbackQuery, state: FSMContext):
+    if callback.message.chat.type != "private":
+        await callback.answer("Откройте личный чат с ботом.", show_alert=True)
+        return
+    with Database() as db:
+        slot = db.get_collection_slot(2)
+        entry = db.get_collection_entry(2, callback.from_user.id)
+    if slot is None or slot.status != "open" or entry is None or entry.role not in ("donat", "ruby"):
+        await callback.answer("Отправка чека недоступна.", show_alert=True)
+        return
+    if entry.receipt_status == "approved":
+        await callback.answer("Чек уже подтверждён.", show_alert=True)
+        return
+    await state.set_state(SecondCollectionUserStates.waiting_receipt)
+    await callback.message.answer(
+        "🧾 Отправьте фото чека или документ одним сообщением. "
+        "Для отмены: /cancel."
+    )
+    await callback.answer()
+
+
+@router.message(SecondCollectionUserStates.waiting_receipt)
+async def collection_two_receipt_save(message: Message, state: FSMContext):
+    if message.chat.type != "private":
+        return
+    if (message.text or "").strip().lower() == "/cancel":
+        await state.clear()
+        await message.answer("Отправка чека отменена.")
+        return
+    file_id = (
+        message.photo[-1].file_id if message.photo else
+        message.document.file_id if message.document else None
+    )
+    if not file_id:
+        await message.answer("❌ Пришлите фото чека или файл документа.")
+        return
+    try:
+        with Database() as db:
+            db.submit_collection_receipt(2, message.from_user.id, file_id)
+    except ValueError as exc:
+        await message.answer(f"❌ {exc}")
+        await state.clear()
+        return
+    await state.clear()
+    await message.answer(
+        "✅ Чек сохранён в сборе №2 и ожидает проверки администратором. "
+        "Подтверждение оплаты пока не выполнено."
+    )
+
+
 class SecondCollectionAdminStates(StatesGroup):
     waiting_participant = State()
 
