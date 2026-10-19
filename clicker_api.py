@@ -1523,7 +1523,9 @@ async def avatar(req):
             async with s.get(f'https://api.telegram.org/file/bot{BOT_TOKEN}/{file_path}') as r:
                 if r.status!=200:
                     open(miss_path,'w').close();return web.Response(status=404)
-                content=await r.read()
+                content=await r.content.read(5*1024*1024+1)
+                if len(content)>5*1024*1024:
+                    return web.Response(status=404)
         with open(cache_path,'wb') as f:f.write(content)
         return web.FileResponse(cache_path,headers={'Cache-Control':'public, max-age=604800, immutable'})
     except Exception as e:
@@ -1975,8 +1977,10 @@ def check_api_rate_limit(request, now=None):
     global _RATE_SWEEP
     now = time.monotonic() if now is None else now
     path = request.path
-    if not path.startswith("/api/") or path.startswith("/api/avatar/"):
+    if not path.startswith("/api/"):
         return True
+    if path.startswith("/api/avatar/"):
+        path = "/api/avatar/*"
     signed = valid_init(request.headers.get("X-Telegram-Init-Data", ""))
     uid = signed["id"] if signed else _session_user(request)
     principal = ("user", uid) if uid else ("peer", request.remote or "unknown")
@@ -1984,6 +1988,8 @@ def check_api_rate_limit(request, now=None):
     limit = 120 if path == "/api/click" else 60 if request.method == "POST" else 180
     if path in ("/api/client-error", "/api/auth/session"):
         limit = 25
+    if path == "/api/avatar/*":
+        limit = 150
     times = _RATE_BUCKETS.setdefault(key, _deque())
     while times and now - times[0] >= 60:
         times.popleft()
