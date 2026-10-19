@@ -7009,11 +7009,66 @@ async def handle_admin_back_to_panel(message: Message):
 
 # ----- КОРЕНЬ АДМИНКИ: 9 ПУНКТОВ REPLY-КЛАВИАТУРЫ -----
 
+def collection_slot_picker(action: str) -> InlineKeyboardMarkup:
+    """Choose collection before entering admin flows; slot 2 is gated until isolated handlers exist."""
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="🟢 Сбор №1 — основной", callback_data=f"collection_slot:{action}:1")],
+        [InlineKeyboardButton(text="🔵 Сбор №2 — дополнительный", callback_data=f"collection_slot:{action}:2")],
+    ])
+
+
+async def prompt_collection_slot(message: Message, action: str):
+    second_chat, second_topic = get_collection_two_topic()
+    second_status = (
+        f"Привязан: {second_chat}/{second_topic}" if second_chat and second_topic
+        else "Топик пока не привязан"
+    )
+    await message.answer(
+        "📂 *ВЫБЕРИТЕ СБОР*\n\n"
+        "🟢 №1 — действующая система.\n"
+        f"🔵 №2 — {second_status}.\n\n"
+        "⚠️ Второй сбор станет доступен после подключения независимой "
+        "регистрации, оплаты и завершения. Сейчас он заблокирован во избежание смешивания данных.",
+        reply_markup=collection_slot_picker(action), parse_mode="Markdown",
+    )
+
+
+@router.callback_query(F.data.startswith("collection_slot:"))
+async def handle_collection_slot_choice(callback: CallbackQuery, state: FSMContext):
+    if not is_admin(callback.from_user.id):
+        await callback.answer("⛔ Доступ запрещён", show_alert=True)
+        return
+    try:
+        _, action, slot_str = callback.data.split(":")
+        slot = int(slot_str)
+    except (ValueError, AttributeError):
+        await callback.answer("Некорректный выбор", show_alert=True)
+        return
+    if action not in ("auto", "manual", "test", "final") or slot not in (1, 2):
+        await callback.answer("Некорректный выбор", show_alert=True)
+        return
+    if slot == 2:
+        await callback.answer(
+            "Сбор №2 пока недоступен: сначала нужно разделить участников и оплаты.",
+            show_alert=True,
+        )
+        return
+    await callback.answer()
+    if action == "auto":
+        await admin_auto_mode_start(callback, state)
+    elif action == "manual":
+        await handle_admin_manual_collection_btn(callback.message)
+    elif action == "test":
+        await handle_admin_test_collection_btn(callback.message)
+    elif action == "final":
+        await cmd_final_list(callback.message)
+
+
 @router.message(F.text == "🤖 Авторежим")
 async def handle_admin_auto_mode_btn(message: Message, state: FSMContext):
     if not is_admin(message.from_user.id):
         return
-    await _admin_open_via_message(message, admin_auto_mode_start, state)
+    await prompt_collection_slot(message, "auto")
 
 def build_manage_scm_menu_text() -> str:
     return (
@@ -7060,7 +7115,7 @@ async def handle_admin_stats_btn(message: Message):
 async def handle_admin_final_list_btn(message: Message):
     if not is_admin(message.from_user.id):
         return
-    await cmd_final_list(message)
+    await prompt_collection_slot(message, "final")
 
 @router.message(F.text == "📋 Компактный список")
 async def handle_final_compact_btn(message: Message):
@@ -11905,6 +11960,12 @@ async def gw_finish_confirm(callback: CallbackQuery):
 # ===== РУЧНОЙ СБОР (выбор ролей - дилеры/спонсоры/оба, настройка каждый раз заново) =====
 
 @router.message(F.text == "🕹 Ручной сбор")
+async def handle_admin_manual_collection_picker(message: Message):
+    if not is_admin(message.from_user.id):
+        return
+    await prompt_collection_slot(message, "manual")
+
+
 async def handle_admin_manual_collection_btn(message: Message):
     if not is_admin(message.from_user.id):
         return
@@ -17569,6 +17630,12 @@ async def admin_backup_restore_confirm(callback: CallbackQuery):
 # использует УЖЕ заполненные тут реквизиты - вводить их второй раз не нужно.
 
 @router.message(F.text == "🧪 Тестовый сбор")
+async def handle_admin_test_collection_picker(message: Message):
+    if not is_admin(message.from_user.id):
+        return
+    await prompt_collection_slot(message, "test")
+
+
 async def handle_admin_test_collection_btn(message: Message):
     if not is_admin(message.from_user.id):
         return
