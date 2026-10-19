@@ -7628,6 +7628,16 @@ async def collection_two_review_receipt(callback: CallbackQuery):
         f"🔵 Сбор №2: чек пользователя {user_id} "
         + ("подтверждён." if decision == "yes" else "отклонён.")
     )
+    try:
+        await callback.bot.send_message(
+            user_id,
+            "🔵 Сбор №2: ваш чек подтверждён администратором. ✅"
+            if decision == "yes" else
+            "🔵 Сбор №2: ваш чек отклонён администратором. ❌ "
+            "Вы можете отправить исправленный чек через /scm2."
+        )
+    except Exception:
+        logging.exception("Could not notify user %s about collection 2 receipt review", user_id)
     await callback.answer()
 
 
