@@ -7284,6 +7284,61 @@ async def collection_two_add_participant_save(message: Message, state: FSMContex
     )
 
 
+@router.callback_query(F.data == "collection_two_pending_receipts")
+async def collection_two_pending_receipts(callback: CallbackQuery):
+    if not is_super_admin(callback.from_user.id):
+        await callback.answer("⛔ Доступ запрещён", show_alert=True)
+        return
+    with Database() as db:
+        pending = [
+            entry for entry in db.get_collection_entries(2)
+            if entry.receipt_status == "pending" and entry.receipt_file_id
+        ]
+    if not pending:
+        await callback.message.answer("🔵 Сбор №2: чеков на проверке нет.")
+    else:
+        await callback.message.answer(f"🔵 Чеки сбора №2 на проверке: {len(pending)}")
+        for entry in pending[:20]:
+            markup = InlineKeyboardMarkup(inline_keyboard=[
+                [
+                    InlineKeyboardButton(text="✅ Подтвердить", callback_data=f"scm2_receipt:yes:{entry.user_id}"),
+                    InlineKeyboardButton(text="❌ Отклонить", callback_data=f"scm2_receipt:no:{entry.user_id}"),
+                ]
+            ])
+            await callback.message.answer(
+                f"Пользователь: {entry.user_id}\nРоль: {entry.role}\n"
+                f"Билетов: {entry.tickets}\nСумма: {entry.total_price}\n"
+                f"Чек Telegram file_id: {entry.receipt_file_id}",
+                reply_markup=markup, parse_mode=None,
+            )
+        if len(pending) > 20:
+            await callback.message.answer("Показаны первые 20 чеков. Остальные пока доступны только в базе.")
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith("scm2_receipt:"))
+async def collection_two_review_receipt(callback: CallbackQuery):
+    if not is_super_admin(callback.from_user.id):
+        await callback.answer("⛔ Доступ запрещён", show_alert=True)
+        return
+    try:
+        _, decision, user_id_raw = callback.data.split(":")
+        if decision not in ("yes", "no"):
+            raise ValueError("Некорректное решение")
+        user_id = int(user_id_raw)
+        with Database() as db:
+            db.review_collection_receipt(2, user_id, approve=(decision == "yes"))
+    except (ValueError, TypeError) as exc:
+        await callback.answer(str(exc)[:180], show_alert=True)
+        return
+    await callback.message.edit_reply_markup(reply_markup=None)
+    await callback.message.answer(
+        f"🔵 Сбор №2: чек пользователя {user_id} "
+        + ("подтверждён." if decision == "yes" else "отклонён.")
+    )
+    await callback.answer()
+
+
 @router.message(F.text == "📂 Топики сборов")
 async def admin_collection_topics(message: Message):
     if not is_super_admin(message.from_user.id):
@@ -7311,6 +7366,7 @@ async def admin_collection_topics(message: Message):
         reply_markup=InlineKeyboardMarkup(inline_keyboard=[
             [InlineKeyboardButton(text="🔵 Привязать топик №2", callback_data="admin_bind_collection_two")],
             [InlineKeyboardButton(text="➕ Участник сбора №2", callback_data="collection_two_add_participant")],
+            [InlineKeyboardButton(text="🧾 Чеки сбора №2", callback_data="collection_two_pending_receipts")],
             [InlineKeyboardButton(text="🟢 Изменить топик №1", callback_data="admin_bind_welcome_room")],
         ]),
         parse_mode="Markdown",
