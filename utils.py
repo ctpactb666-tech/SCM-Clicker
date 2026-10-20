@@ -304,18 +304,24 @@ def require_subscription(func):
                 chat_link = db.get_setting('required_chat_link', '') or config.REQUIRED_CHAT_LINK
                 chat_name = db.get_setting('required_chat_name', '') or config.REQUIRED_CHAT_NAME
 
-            keyboard = InlineKeyboardMarkup(
-                inline_keyboard=[
-                    [InlineKeyboardButton(
+            # Telegram rejects URL="#" and crashes the handler when there
+            # is no configured invite link. Show only a valid link button.
+            from urllib.parse import urlsplit
+            buttons = []
+            try:
+                parsed_link = urlsplit(chat_link.strip())
+                if parsed_link.scheme in ("https", "http") and parsed_link.netloc:
+                    buttons.append([InlineKeyboardButton(
                         text=f"📢 Подписаться на {chat_name}",
-                        url=chat_link if chat_link else "#"
-                    )],
-                    [InlineKeyboardButton(
-                        text="✅ Проверить подписку",
-                        callback_data="check_subscription"
-                    )]
-                ]
-            )
+                        url=chat_link.strip()
+                    )])
+            except (ValueError, AttributeError):
+                pass
+            buttons.append([InlineKeyboardButton(
+                text="✅ Проверить подписку",
+                callback_data="check_subscription"
+            )])
+            keyboard = InlineKeyboardMarkup(inline_keyboard=buttons)
 
             await message.answer(
                 f"{error_msg}\n\n"
