@@ -7430,6 +7430,18 @@ class SecondCollectionUserStates(StatesGroup):
     waiting_receipt = State()
 
 
+async def notify_collection_two_superadmins(bot, text: str, callback_data: str):
+    """Inform only env-configured SCM superadmins; never disclose receipts in groups."""
+    keyboard = InlineKeyboardMarkup(inline_keyboard=[[
+        InlineKeyboardButton(text="🔎 Открыть заявки №2", callback_data=callback_data)
+    ]])
+    for admin_id in sorted(set(config.ADMIN_IDS)):
+        if admin_id > 0:
+            await safe_send_message(
+                bot, admin_id, text, reply_markup=keyboard, parse_mode=None,
+            )
+
+
 @router.message(Command("scm2"))
 async def collection_two_user_menu(message: Message):
     if message.chat.type != "private":
