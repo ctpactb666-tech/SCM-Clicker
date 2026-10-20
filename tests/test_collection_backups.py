@@ -1,6 +1,8 @@
 """Backup isolation and restore regression tests for SCM collection #1/#2."""
+import asyncio
 import json
 import unittest
+from unittest.mock import patch
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
@@ -124,6 +126,35 @@ class CollectionBackupTests(unittest.TestCase):
             )
             self.assertIn("Сбор №1 — 14:00", backup.label)
             self.assertIsInstance(json.loads(backup.data_json), list)
+
+    def test_active_collections_get_periodic_snapshots(self):
+        from collection_scheduler import collection_backup_watchdog
+
+        with Database() as db:
+            db.set_setting("collection_open", "1")
+            db.configure_collection_slot(2, status="open")
+            for number in (1, 2):
+                last = db.get_named_collection_backups(number, limit=1)
+                if last:
+                    last[0].created_at = datetime.now() - timedelta(hours=1)
+            db.db.commit()
+            before = {
+                number: {b.id for b in db.get_named_collection_backups(number, 100)}
+                for number in (1, 2)
+            }
+
+        # One watchdog iteration, then emulate normal task cancellation.
+        with patch("collection_scheduler.asyncio.sleep", side_effect=asyncio.CancelledError):
+            with self.assertRaises(asyncio.CancelledError):
+                asyncio.run(collection_backup_watchdog(interval_seconds=900))
+
+        with Database() as db:
+            for number in (1, 2):
+                new = [b for b in db.get_named_collection_backups(number, 100)
+                       if b.id not in before[number]]
+                self.assertEqual(len(new), 1)
+                self.assertIn("Автосохранение", new[0].label)
+            db.set_setting("collection_open", "0")
 
     def test_collection_backups_survive_ordinary_three_day_cleanup(self):
         with Database() as db:
