@@ -7198,8 +7198,8 @@ def collection_two_roster_text(db, *, guests_only: bool = False, include_pending
         if not include_pending and not (entry.is_guest and entry.approved_at or not entry.is_guest and entry.receipt_status == "approved"):
             continue
         person = db.get_participant(entry.user_id)
-        label = (entry.game_nickname or (person.game_nickname if person else "") or
-                 entry.display_name or (person.name if person else "") or str(entry.user_id))
+        label = (getattr(entry, "game_nickname", "") or (person.game_nickname if person else "") or
+                 getattr(entry, "display_name", "") or (person.name if person else "") or str(entry.user_id))
         label = re.sub(r"[\r\n\t]+", " ", str(label)).strip()[:80]
         role_label = {"donat": "🎟 Дилер", "ruby": "💎 Спонсор", "guest": "🎲 Гость"}.get(entry.role, entry.role)
         count_label = (f" · {entry.tickets} бил." if entry.role == "donat"
