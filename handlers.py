@@ -11882,6 +11882,7 @@ async def admin_auto_mode_confirm(callback: CallbackQuery, state: FSMContext):
         db.set_setting('announcement_message_id', str(sent.message_id))
         db.set_setting('announcement_chat_id', str(chat_id))
         mark_collection_opened(db)
+        db.create_collection_backup(1, "Старт", time_override=data['auto_time'])
         # БАГ, который это чинит: "Собрано SCM" (total_revenue) - накопительный
         # счётчик, который раньше обнулялся ТОЛЬКО при явном закрытии/
         # завершении предыдущего сбора. Если предыдущий сбор не закрывали
@@ -13407,6 +13408,7 @@ async def admin_manual_collection_confirm(callback: CallbackQuery, state: FSMCon
         db.set_setting('announcement_message_id', str(sent.message_id))
         db.set_setting('announcement_chat_id', str(chat_id))
         mark_collection_opened(db)
+        db.create_collection_backup(1, "Старт", time_override=data['manual_time'])
         db.set_setting('collection_created_by', str(callback.from_user.id))
         db.set_setting('collection_created_by_name', callback.from_user.full_name)
         # См. тот же комментарий в admin_auto_mode_confirm - "Собрано SCM"
@@ -13513,7 +13515,7 @@ async def admin_close_collection_really(callback: CallbackQuery, state: FSMConte
     await state.clear()
 
     with Database() as db:
-        db.create_backup("Авто: перед закрытием сбора")
+        db.create_collection_backup(1, "Перед закрытием")
         db.set_setting('collection_open', '0')
         mark_collection_closed_early(db)
         announce_msg_id = db.get_setting('announcement_message_id', '')
@@ -13698,7 +13700,7 @@ async def close_collection_after_invite(bot, delay_seconds: int = 300):
             if db.get_setting('collection_open', '0') != '1':
                 return  # уже закрыт вручную/по-другому - ничего не делаем
 
-            db.create_backup("Авто: закрытие через 5 мин после 'Войти в игру'")
+            db.create_collection_backup(1, "Автозакрытие после входа в игру")
             # См. тот же комментарий про баг с "чек отклонён - попробуйте
             # снова", застревающий навсегда - сбрасываем и тех, кто ещё
             # PENDING с чеком на проверке/отклонённым, не только уже
@@ -17916,7 +17918,7 @@ async def complete_finalize(callback: CallbackQuery):
                 'status': 'active'
             })
 
-        db.create_backup("Авто: перед завершением сбора (🎯 Завершить сбор)")
+        db.create_collection_backup(1, "Перед завершением")
 
         # БАГ, который это чинит: раньше здесь не было сброса участников обратно
         # в PENDING (в отличие от "⏸ Закрыть сбор", где этот цикл есть) - роль/
@@ -18167,7 +18169,7 @@ async def process_reset_password(message: Message, state: FSMContext):
     await state.clear()
 
     with Database() as db:
-        db.create_backup("Авто: перед полным сбросом SCM")
+        db.create_collection_backup(1, "Перед полным сбросом")
         db.clear_all_participants()
         db.reset_stats()
 
@@ -18431,165 +18433,244 @@ async def admin_update_broadcast_send(callback: CallbackQuery):
         parse_mode="Markdown"
     )
 
+
+def _backup_entries(backup):
+    from collection_backups import collection_backup_payload
+    data = collection_backup_payload(backup)
+    if data is not None:
+        if not isinstance(data.get("entries"), list):
+            raise ValueError("Снимок №2 повреждён")
+        return 2, data["entries"], data
+    entries = json.loads(backup.data_json)
+    if not isinstance(entries, list):
+        raise ValueError("Неподдерживаемый формат бэкапа")
+    return 1, entries, None
+
+
 def format_backup_label(b) -> str:
     when = b.created_at.strftime("%d.%m %H:%M") if b.created_at else "?"
     label = b.label or "Ручной бэкап"
     try:
-        count = len(json.loads(b.data_json))
-    except Exception:
+        _, entries, _ = _backup_entries(b)
+        count = len(entries)
+    except (TypeError, ValueError, KeyError):
         count = "?"
     return f"#{b.id} · {when} · {label} · {count} чел."
 
+
 @router.callback_query(F.data == "admin_backups")
 async def admin_backups(callback: CallbackQuery):
-    if not is_super_admin(callback.from_user.id):
+    if not is_super_admin(callback.from_user.id) or callback.message.chat.type != "private":
         await callback.answer("⛔ Доступ запрещен", show_alert=True)
         return
-
     with Database() as db:
-        backups = db.get_backups()
-
+        first = db.get_named_collection_backups(1, limit=10)
+        second = db.get_named_collection_backups(2, limit=10)
+        selected = {b.id for b in first + second}
+        other = [b for b in db.get_backups(limit=20) if b.id not in selected][:5]
     text = (
-        "💾 *БЭКАПЫ*\n"
+        "💾 *РЕЗЕРВНЫЕ КОПИИ СБОРОВ*\n"
         "━━━━━━━━━━━━━━━━━━━━━━\n\n"
-        "Выберите бэкап, чтобы посмотреть его или восстановить."
+        "🟢 №1 и 🔵 №2 сохраняются отдельно, с датой и временем.\n"
+        "Автобэкап создаётся при запуске, перед закрытием и завершением.\n"
+        "Снимки сборов хранятся 30 дней в БД Party.\n"
+        "❗ Для защиты от потери самой БД нужен внешний экспорт.\n\n"
+        "Выберите копию, чтобы посмотреть или восстановить."
     )
-    rows = [[InlineKeyboardButton(text="➕ Создать бэкап сейчас", callback_data="admin_backup_create")]]
-    for b in backups:
-        rows.append([InlineKeyboardButton(text=format_backup_label(b), callback_data=f"admin_backup_view_{b.id}")])
+    rows = [
+        [InlineKeyboardButton(text="🟢 Создать бэкап №1", callback_data="admin_backup_create_slot:1")],
+        [InlineKeyboardButton(text="🔵 Создать бэкап №2", callback_data="admin_backup_create_slot:2")],
+    ]
+    for title, group in (("🟢 СБОР №1", first), ("🔵 СБОР №2", second),
+                         ("📁 Прежние и прочие бэкапы", other)):
+        if group:
+            rows.append([InlineKeyboardButton(text=title, callback_data="admin_backups")])
+            for b in group:
+                rows.append([InlineKeyboardButton(
+                    text=format_backup_label(b)[:63], callback_data=f"admin_backup_view_{b.id}"
+                )])
     rows.append([InlineKeyboardButton(text="🔙 Назад", callback_data="admin_danger_zone")])
-
-    await send_callback_with_background(callback, text, reply_markup=InlineKeyboardMarkup(inline_keyboard=rows), parse_mode="Markdown")
+    await send_callback_with_background(
+        callback, text, reply_markup=InlineKeyboardMarkup(inline_keyboard=rows),
+        parse_mode="Markdown",
+    )
     await callback.answer()
 
-@router.callback_query(F.data == "admin_backup_create")
-async def admin_backup_create(callback: CallbackQuery):
-    if not is_super_admin(callback.from_user.id):
+
+@router.callback_query(F.data.startswith("admin_backup_create_slot:"))
+async def admin_backup_create_slot(callback: CallbackQuery):
+    if not is_super_admin(callback.from_user.id) or callback.message.chat.type != "private":
         await callback.answer("⛔ Доступ запрещен", show_alert=True)
         return
-
-    with Database() as db:
-        backup = db.create_backup("Ручной бэкап")
-
+    try:
+        slot = int(callback.data.rsplit(":", 1)[1])
+        if slot not in (1, 2):
+            raise ValueError("Некорректный номер сбора")
+        with Database() as db:
+            backup = db.create_collection_backup(slot, "Ручной")
+    except (ValueError, TypeError) as exc:
+        await callback.answer(str(exc)[:180], show_alert=True)
+        return
     await callback.answer(f"✅ Бэкап #{backup.id} создан")
     await admin_backups(callback)
 
-@router.callback_query(F.data.startswith("admin_backup_view_"))
-async def admin_backup_view(callback: CallbackQuery):
-    if not is_super_admin(callback.from_user.id):
+
+@router.callback_query(F.data == "admin_backup_create")
+async def admin_backup_create(callback: CallbackQuery):
+    """Keep old callback buttons usable; create a labelled slot-1 backup."""
+    if not is_super_admin(callback.from_user.id) or callback.message.chat.type != "private":
         await callback.answer("⛔ Доступ запрещен", show_alert=True)
         return
+    with Database() as db:
+        backup = db.create_collection_backup(1, "Ручной")
+    await callback.answer(f"✅ Бэкап #{backup.id} создан")
+    await admin_backups(callback)
 
+
+@router.callback_query(F.data.startswith("admin_backup_view_"))
+async def admin_backup_view(callback: CallbackQuery):
+    if not is_super_admin(callback.from_user.id) or callback.message.chat.type != "private":
+        await callback.answer("⛔ Доступ запрещен", show_alert=True)
+        return
     backup_id = int(callback.data[len("admin_backup_view_"):])
     with Database() as db:
         backup = db.get_backup(backup_id)
-
     if not backup:
         await callback.answer("❌ Бэкап не найден", show_alert=True)
         return
-
-    snapshot = json.loads(backup.data_json)
-    when = backup.created_at.strftime("%d.%m.%Y %H:%M") if backup.created_at else "?"
-
+    try:
+        slot, snapshot, meta = _backup_entries(backup)
+    except (ValueError, TypeError, KeyError) as exc:
+        await callback.answer(f"❌ {exc}"[:180], show_alert=True)
+        return
+    when = (meta.get("saved_at", "")[:16].replace("T", " ")
+            if meta else backup.created_at.strftime("%d.%m.%Y %H:%M"))
     text = (
-        f"💾 *БЭКАП #{backup.id}*\n"
+        f"💾 *БЭКАП #{backup.id} — СБОР №{slot}*\n"
         "━━━━━━━━━━━━━━━━━━━━━━\n\n"
         f"🕐 {when}\n"
-        f"📝 {backup.label or 'Ручной бэкап'}\n"
-        f"👥 Всего в снимке: {len(snapshot)}\n\n"
+        f"📝 {sanitize_text(backup.label or 'Ручной бэкап')}\n"
+        f"👥 В снимке: {len(snapshot)} участников\n\n"
     )
+    if meta:
+        text += f"📌 Статус: {meta.get('status', '?')}\n"
+        text += f"🕒 Время: {meta.get('scheduled_time') or 'не задано'}\n\n"
     for role_key, role_label, emoji in (
-        ('donat', 'Донатеры', '💰'), ('ruby', 'Спонсоры', '💎'), ('guest', 'Гости', '🎲')
+        ("donat", "Дилеры", "💰"), ("ruby", "Спонсоры", "💎"), ("guest", "Гости", "🎲"),
     ):
-        items = [s for s in snapshot if s.get('role') == role_key]
+        items = [item for item in snapshot if item.get("role") == role_key]
         if not items:
             continue
         text += f"{emoji} *{role_label} ({len(items)}):*\n"
-        for s in items[:15]:
-            amount = f"{s.get('tickets', 0)} билетов" if role_key == 'donat' else (
-                f"{s.get('ruby_amount', 0)} 💎" if role_key == 'ruby' else ""
-            )
-            text += f"• {sanitize_text(s.get('name') or '?')}"
+        for item in items[:15]:
+            amount = (f"{item.get('tickets', 0)} билетов" if role_key == "donat" else
+                      f"{item.get('ruby_amount', 0)} 💎" if role_key == "ruby" else "")
+            text += f"• {sanitize_text(item.get('name') or item.get('display_name') or '?')}"
             if amount:
-                text += f" - {amount}"
+                text += f" — {amount}"
             text += "\n"
         if len(items) > 15:
             text += f"...и ещё {len(items) - 15}\n"
         text += "\n"
-
     keyboard = InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text="♻️ Восстановить этот бэкап", callback_data=f"admin_backup_restore_{backup.id}")],
-        [InlineKeyboardButton(text="🔙 Назад к списку", callback_data="admin_backups")]
+        [InlineKeyboardButton(text="🔙 Назад к списку", callback_data="admin_backups")],
     ])
     await send_long_text(callback.message, text)
     await callback.message.answer("👆 Данные бэкапа выше", reply_markup=keyboard)
     await callback.answer()
 
+
 @router.callback_query(F.data.startswith("admin_backup_restore_") & ~F.data.startswith("admin_backup_restore_confirm_"))
 async def admin_backup_restore_warning(callback: CallbackQuery):
-    if not is_super_admin(callback.from_user.id):
+    if not is_super_admin(callback.from_user.id) or callback.message.chat.type != "private":
         await callback.answer("⛔ Доступ запрещен", show_alert=True)
         return
-
     backup_id = int(callback.data[len("admin_backup_restore_"):])
     with Database() as db:
         backup = db.get_backup(backup_id)
-
     if not backup:
         await callback.answer("❌ Бэкап не найден", show_alert=True)
         return
-
-    snapshot = json.loads(backup.data_json)
+    if (backup.label or "").startswith("👤 Сбор пользователя:"):
+        await callback.answer("Старый бэкап личного сбора нельзя восстановить через этот раздел.", show_alert=True)
+        return
+    try:
+        slot, snapshot, meta = _backup_entries(backup)
+    except (ValueError, TypeError, KeyError) as exc:
+        await callback.answer(f"❌ {exc}"[:180], show_alert=True)
+        return
+    warning = (
+        "❗ При восстановлении №2 текущий состав №2 будет полностью заменён "
+        "снимком, вернутся статус и тарифы/время №2. Сбор №1 не затронут."
+        if slot == 2 else
+        "❗ При восстановлении №1 у сохранённых участников будут перезаписаны "
+        "роли, билеты и сведения о чеках. Новые пользователи не удаляются. "
+        "Сбор №2 не затронут."
+    )
     when = backup.created_at.strftime("%d.%m.%Y %H:%M") if backup.created_at else "?"
-
     await callback.message.answer(
-        f"⚠️ *ВОССТАНОВИТЬ БЭКАП #{backup.id}?*\n"
-        "━━━━━━━━━━━━━━━━━━━━━━\n\n"
-        f"🕐 От {when} ({backup.label or 'ручной'})\n"
-        f"👥 {len(snapshot)} участников\n\n"
-        "❗️ Это перезапишет текущие роли/билеты/рубины у всех, кто есть в "
-        "этом бэкапе, на данные из него. Действие необратимо (кроме как "
-        "восстановить другой бэкап).\n\n"
-        "Точно восстановить?",
+        f"⚠️ *ВОССТАНОВИТЬ СБОР №{slot} ИЗ БЭКАПА #{backup.id}?*\n"
+        f"🕐 {when} — {sanitize_text(backup.label or 'ручной')}\n"
+        f"👥 {len(snapshot)} участников\n\n{warning}\n\n"
+        "Перед восстановлением сохранится отдельный снимок текущего состояния.",
         reply_markup=InlineKeyboardMarkup(inline_keyboard=[
             [InlineKeyboardButton(text="✅ Да, восстановить", callback_data=f"admin_backup_restore_confirm_{backup.id}")],
-            [InlineKeyboardButton(text="❌ Отмена", callback_data="admin_backups")]
+            [InlineKeyboardButton(text="❌ Отмена", callback_data="admin_backups")],
         ]),
-        parse_mode="Markdown"
+        parse_mode="Markdown",
     )
     await callback.answer()
 
+
 @router.callback_query(F.data.startswith("admin_backup_restore_confirm_"))
 async def admin_backup_restore_confirm(callback: CallbackQuery):
-    if not is_super_admin(callback.from_user.id):
+    if not is_super_admin(callback.from_user.id) or callback.message.chat.type != "private":
         await callback.answer("⛔ Доступ запрещен", show_alert=True)
         return
-
     backup_id = int(callback.data[len("admin_backup_restore_confirm_"):])
-
-    with Database() as db:
-        # Бэкапим ТЕКУЩЕЕ состояние перед восстановлением - на случай, если
-        # восстановили не тот бэкап, можно откатиться обратно.
-        db.create_backup(f"Авто: перед восстановлением бэкапа #{backup_id}")
-        restored = db.restore_backup(backup_id)
-        if restored:
-            mark_collection_opened(db)
-
-    if not restored:
-        await callback.answer("❌ Не удалось восстановить (бэкап не найден)", show_alert=True)
+    try:
+        with Database() as db:
+            backup = db.get_backup(backup_id)
+            if backup is None:
+                raise ValueError("Бэкап не найден")
+            if (backup.label or "").startswith("👤 Сбор пользователя:"):
+                raise ValueError("Бэкап личного сбора несовместим")
+            slot, _, _ = _backup_entries(backup)
+            db.create_collection_backup(slot, f"Перед восстановлением #{backup_id}")
+            if slot == 2:
+                count = db.restore_collection_backup(backup_id)
+                restored = []
+            else:
+                restored = db.restore_backup(backup_id)
+                count = len(restored)
+                if restored:
+                    mark_collection_opened(db)
+    except (ValueError, KeyError, TypeError) as exc:
+        await callback.answer(f"❌ {exc}"[:180], show_alert=True)
         return
-
+    if slot == 2:
+        await safe_edit_text(
+            callback.message,
+            f"✅ *Сбор №2 восстановлен из бэкапа #{backup_id}!*\n"
+            f"👥 Восстановлено записей: {count}.\n"
+            "Сбор №1 и Clicker не изменены. Перед восстановлением сохранён отдельный бэкап.",
+            parse_mode="Markdown",
+        )
+        await callback.answer("✅ Сбор №2 восстановлен")
+        return
+    if not restored:
+        await callback.answer("В выбранном бэкапе нет участников", show_alert=True)
+        return
     await safe_edit_text(
         callback.message,
-        f"✅ *Восстановлено!*\n\nИз бэкапа #{backup_id} восстановлено участников: {len(restored)}.\n"
-        "Сбор снова открыт (продолжается).\n\n"
-        "Текущее состояние (до восстановления) тоже сохранено отдельным бэкапом - "
-        "если что-то не так, можно откатиться обратно.",
-        parse_mode="Markdown"
+        f"✅ *Сбор №1 восстановлен!*\n\nИз бэкапа #{backup_id} "
+        f"восстановлено участников: {len(restored)}. Сбор снова открыт.\n"
+        "Текущее состояние перед восстановлением сохранено отдельным бэкапом.",
+        parse_mode="Markdown",
     )
     await callback.answer("✅ Восстановлено")
     await update_party_slots_message(callback.bot)
-
     for user_id, role, amount in restored:
         if role not in (ParticipantRole.DONAT, ParticipantRole.RUBY, ParticipantRole.GUEST):
             continue
@@ -18601,10 +18682,11 @@ async def admin_backup_restore_confirm(callback: CallbackQuery):
                 f"✅ *Ваша роль восстановлена!*\n\n"
                 f"🏷 Роль: {get_role_emoji(role)} {get_role_name(role)}{amount_line}\n\n"
                 "Сбор продолжается, всё как было.",
-                parse_mode="Markdown"
+                parse_mode="Markdown",
             )
-        except Exception as e:
-            logger.warning(f"Не удалось уведомить {user_id} о восстановлении роли: {e}")
+        except Exception as exc:
+            logger.warning(f"Не удалось уведомить {user_id} о восстановлении роли: {exc}")
+
 
 # ===== ТЕСТОВЫЙ СБОР =====
 # Не отдельный мастер - буквально ТОТ ЖЕ мастер, что и Авторежим (см.
@@ -18700,7 +18782,7 @@ async def handle_test_collection_cancel_btn(message: Message):
         return
 
     with Database() as db:
-        db.create_backup("Авто: перед завершением тестового сбора")
+        db.create_collection_backup(1, "Перед завершением теста")
         db.set_setting('collection_open', '0')
         db.set_setting('collection_test_mode', '0')
         mark_collection_closed_early(db)
