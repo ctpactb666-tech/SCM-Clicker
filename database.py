@@ -461,6 +461,30 @@ class Database:
             self.db.rollback()
             raise
 
+    def cancel_collection_two_application(self, user_id: int):
+        """Let a user withdraw an unapproved application to free a role place."""
+        from models import CollectionEntry
+        if type(user_id) is not int or user_id <= 0:
+            raise ValueError("Некорректный пользователь")
+        try:
+            slot = self.get_collection_slot(2)
+            if slot is None or slot.status != "open":
+                raise ValueError("Приём заявок сбора №2 закрыт")
+            entry = (self.db.query(CollectionEntry)
+                     .filter_by(collection_id=slot.id, user_id=user_id)
+                     .with_for_update().first())
+            if entry is None:
+                raise ValueError("Заявка не найдена")
+            if entry.approved_at is not None or entry.receipt_status not in (
+                    "not_submitted", "not_required", "rejected"):
+                raise ValueError("Подтверждённую заявку или чек на проверке может отменить только администратор")
+            self.db.delete(entry)
+            self.db.commit()
+            return True
+        except Exception:
+            self.db.rollback()
+            raise
+
     def submit_collection_receipt(self, slot_number: int, user_id: int, file_id: str):
         """Store a receipt in the selected collection only; no auto-approval."""
         if slot_number not in (1, 2) or not isinstance(user_id, int) or user_id <= 0:
