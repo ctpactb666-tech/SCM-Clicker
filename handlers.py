@@ -3003,6 +3003,11 @@ async def collection_two_select_role(callback: CallbackQuery):
                 return
     if role == "guest":
         await callback.message.answer("🔵 Вы подали заявку на гостевое место сбора №2. Дождитесь подтверждения администратора.")
+        await notify_collection_two_superadmins(
+            callback.bot,
+            f"🎲 Новая заявка гостя во второй сбор от {callback.from_user.id}.",
+            "collection_two_guest_candidates",
+        )
     else:
         await callback.message.answer(
             "🔵 Выберите количество " + ("билетов:" if role == "donat" else "рубинов:"),
@@ -7536,6 +7541,11 @@ async def collection_two_receipt_save(message: Message, state: FSMContext):
     await message.answer(
         "✅ Чек сохранён в сборе №2 и ожидает проверки администратором. "
         "Подтверждение оплаты пока не выполнено."
+    )
+    await notify_collection_two_superadmins(
+        message.bot,
+        f"🧾 Новый чек во второй сбор от {message.from_user.id}. Проверьте его в панели.",
+        "collection_two_pending_receipts",
     )
 
 
