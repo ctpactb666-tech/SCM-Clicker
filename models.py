@@ -227,6 +227,31 @@ class CollectionEntry(Base):
     approved_at = Column(DateTime, nullable=True)
 
 
+
+class CollectionEntryArchive(Base):
+    """Immutable snapshot of a second-collection entry before a new round starts.
+
+    Do not re-use old approved receipts in later rounds.
+    """
+    __tablename__ = "collection_entry_archive"
+
+    id = Column(Integer, primary_key=True)
+    collection_id = Column(Integer, nullable=False, index=True)
+    user_id = Column(BigInteger, nullable=False, index=True)
+    role = Column(String(30), nullable=False)
+    tickets = Column(Integer, nullable=False, default=0)
+    ruby_amount = Column(Integer, nullable=False, default=0)
+    total_price = Column(Integer, nullable=False, default=0)
+    receipt_file_id = Column(String(512), nullable=True)
+    receipt_status = Column(String(30), nullable=False)
+    is_guest = Column(Boolean, nullable=False, default=False)
+    joined_at = Column(DateTime, nullable=True)
+    approved_at = Column(DateTime, nullable=True)
+    outcome = Column(String(30), nullable=False)
+    archived_at = Column(DateTime, default=datetime.now, nullable=False)
+
+
+
 class Settings(Base):
     __tablename__ = 'settings'
 
