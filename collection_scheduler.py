@@ -48,3 +48,46 @@ async def collection_two_auto_open_watchdog(bot, interval_seconds=20):
         except Exception:
             logger.exception("Error checking scheduled opening of collection 2")
         await asyncio.sleep(interval_seconds)
+
+
+# While collection registration is open, its start snapshot may still be
+# empty. Periodic snapshots protect applications and reviewed receipts added
+# after launch. They use the SAME slot-scoped backup/restore implementation.
+async def collection_backup_watchdog(interval_seconds=900):
+    """Refresh active collection snapshots every 15 minutes, independently.
+
+    On restart an active collection is checked immediately; a snapshot from
+    the last interval is reused to avoid unnecessary near-duplicates.
+    Non-open collections are not modified. Failures are logged and retried.
+    """
+    if interval_seconds <= 0:
+        raise ValueError("interval_seconds must be positive")
+    from datetime import timedelta
+    from models import Backup
+    from collection_backups import SLOT_PREFIXES
+    while True:
+        try:
+            current = datetime.now()
+            with Database() as db:
+                for number in (1, 2):
+                    active = (
+                        db.get_setting("collection_open", "0") == "1"
+                        if number == 1 else bool(
+                            (slot := db.get_collection_slot(2))
+                            and slot.status == "open"
+                        )
+                    )
+                    if not active:
+                        continue
+                    latest = db.get_named_collection_backups(number, limit=1)
+                    if (latest and latest[0].created_at
+                            and current - latest[0].created_at
+                            < timedelta(seconds=interval_seconds)):
+                        continue
+                    db.create_collection_backup(number, "Автосохранение")
+                    logger.info("Created periodic snapshot for collection #%s", number)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception("Error creating periodic Party collection snapshots")
+        await asyncio.sleep(interval_seconds)
