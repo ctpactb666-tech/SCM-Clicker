@@ -7608,9 +7608,9 @@ async def collection_two_add_participant_start(callback: CallbackQuery, state: F
     await state.set_state(SecondCollectionAdminStates.waiting_participant)
     await callback.message.answer(
         "🔵 Добавление участника в сбор №2\n\n"
-        "Введите Telegram ID и роль через пробел.\n"
+        "Введите Telegram ID, роль и количество через пробел.\n"
         "Роли: donat, ruby, guest.\n"
-        "Пример: 123456789 donat\n\n"
+        "Пример: 123456789 donat 3\nДля гостя: 123456789 guest.\n\n"
         "Для отмены отправьте /cancel."
     )
     await callback.answer()
@@ -16779,10 +16779,10 @@ async def process_required_chat_edit(message: Message, state: FSMContext):
 ROOM_BINDING_KINDS = {
     'collection_two': {
         'title': 'ПРИВЯЗКА ТОПИКА СБОРА №2',
-        'usage': "Тема №2 будет защищена от сообщений обычных пользователей, как и первая. ВНИМАНИЕ: независимый параллельный сбор пока не включён — участники и оплаты ещё используют общую базу.",
+        'usage': "Тема №2 будет защищена от сообщений обычных пользователей, как и первая. ВНИМАНИЕ: заявки и чеки сбора №2 хранятся независимо от первого.",
         'chat_key': 'collection_two_chat_id',
         'topic_key': 'collection_two_topic_id',
-        'confirm_usage': "Топик №2 привязан и защищён от сообщений обычных пользователей. Параллельный сбор пока не включён.",
+        'confirm_usage': "Топик №2 привязан и защищён от сообщений обычных пользователей. Вторым сбором можно управлять отдельно через панель.",
     },
     'nickname': {
         'title': 'ПРИВЯЗКА К КОМНАТЕ (НИКИ/ТЕГИ)',
