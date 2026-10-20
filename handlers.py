@@ -8101,7 +8101,7 @@ async def admin_collection_topics(message: Message):
         f"🔵 Сбор №2: `{second_chat}/{second_topic}`\n"
         f"🕒 Время сбора №2: {second_time or 'не задано'} ({config.BOT_TIMEZONE})\n"
         f"⏰ Автооткрытие сбора №2: {'включено' if second_auto_open else 'выключено'}\n"
-        f"👥 Лимиты №2: дилеров {limits_two['donat']}, спонсоров {limits_two['ruby']}, гостей {limits_two['guest']}\\n"
+        f"👥 Лимиты №2: дилеров {limits_two['donat']}, спонсоров {limits_two['ruby']}, гостей {limits_two['guest']}\n"
         f"📊 Сбор №2: статус {second_summary['status']}, "
         f"участников {second_summary['total']}, "
         f"дилеров {second_summary['dealers']}, "
