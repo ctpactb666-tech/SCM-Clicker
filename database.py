@@ -72,6 +72,48 @@ class Database:
         self.db.commit()
         return settings
 
+    def get_collection_two_limits(self):
+        """Independent slot-two maxima, with defaults from bot configuration."""
+        from config import config
+        defaults = {
+            "donat": max(0, int(config.MAX_DONAT)),
+            "ruby": max(0, int(config.MAX_RUBY)),
+            "guest": max(0, int(config.MAX_GUEST)),
+        }
+        slot = self.get_collection_slot(2)
+        if slot is None:
+            return defaults
+        try:
+            settings = json.loads(slot.settings_json or "{}")
+        except (ValueError, TypeError):
+            return defaults
+        if not isinstance(settings, dict):
+            return defaults
+        for role, field in (("donat", "max_donat"), ("ruby", "max_ruby"), ("guest", "max_guest")):
+            val = settings.get(field)
+            if type(val) is int and 0 <= val <= 1000:
+                defaults[role] = val
+        return defaults
+
+    def set_collection_two_limits(self, donat: int, ruby: int, guest: int):
+        if any(type(n) is not int or not 0 <= n <= 1000 for n in (donat, ruby, guest)):
+            raise ValueError("Лимиты должны быть целыми числами от 0 до 1000")
+        slot = self.get_collection_slot(2)
+        if slot is None:
+            raise ValueError("Сначала настройте сбор №2")
+        if slot.status == "open":
+            raise ValueError("Закройте приём заявок сбора №2 перед изменением лимитов")
+        try:
+            settings = json.loads(slot.settings_json or "{}")
+        except (ValueError, TypeError) as exc:
+            raise ValueError("Повреждены настройки сбора №2") from exc
+        if not isinstance(settings, dict):
+            raise ValueError("Повреждены настройки сбора №2")
+        settings.update(max_donat=donat, max_ruby=ruby, max_guest=guest)
+        slot.settings_json = json.dumps(settings, ensure_ascii=False)
+        self.db.commit()
+        return self.get_collection_two_limits()
+
     def set_collection_two_time(self, time_hhmm: str):
         """Store display time for slot 2; does not schedule automatic opening."""
         import json
