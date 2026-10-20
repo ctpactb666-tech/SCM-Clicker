@@ -7588,6 +7588,7 @@ async def collection_two_receipt_save(message: Message, state: FSMContext):
 class SecondCollectionAdminStates(StatesGroup):
     waiting_participant = State()
     waiting_tariffs = State()
+    waiting_limits = State()
     waiting_start_time = State()
 
 
@@ -7659,6 +7660,49 @@ async def collection_two_tariffs_save(message: Message, state: FSMContext):
         return
     await state.clear()
     await message.answer(f"✅ Тарифы сбора №2 сохранены. Билет: {values[0]}; рубин: {values[1]}. Ранее созданные заявки не пересчитаны.")
+
+
+@router.callback_query(F.data == "collection_two_set_limits")
+async def collection_two_limits_start(callback: CallbackQuery, state: FSMContext):
+    if not is_super_admin(callback.from_user.id) or callback.message.chat.type != "private":
+        await callback.answer("⛔ Доступ запрещён", show_alert=True)
+        return
+    with Database() as db:
+        limits = db.get_collection_two_limits()
+    await state.set_state(SecondCollectionAdminStates.waiting_limits)
+    await callback.message.answer(
+        "👥 Лимиты второго сбора: дилеры / спонсоры / подтверждённые гости.\n"
+        f"Сейчас: {limits['donat']} {limits['ruby']} {limits['guest']}.\n"
+        "Отправьте три целых числа через пробел, например 15 4 3.\n"
+        "Ноль запрещает новые места этой роли. Для изменения закройте приём заявок. /cancel",
+    )
+    await callback.answer()
+
+
+@router.message(SecondCollectionAdminStates.waiting_limits)
+async def collection_two_limits_save(message: Message, state: FSMContext):
+    if message.chat.type != "private" or not is_super_admin(message.from_user.id):
+        await state.clear()
+        return
+    parts = (message.text or "").strip().split()
+    if parts == ["/cancel"] or parts == ["отмена"]:
+        await state.clear()
+        await message.answer("Изменение лимитов отменено.")
+        return
+    if len(parts) != 3 or not all(p.isascii() and p.isdecimal() for p in parts):
+        await message.answer("❌ Укажите три целых числа: дилеры спонсоры гости.")
+        return
+    try:
+        with Database() as db:
+            limits = db.set_collection_two_limits(*(int(p) for p in parts))
+    except ValueError as exc:
+        await message.answer(f"❌ {exc}")
+        return
+    await state.clear()
+    await message.answer(
+        f"✅ Лимиты второго сбора: {limits['donat']} дилеров, "
+        f"{limits['ruby']} спонсоров, {limits['guest']} гостей."
+    )
 
 
 @router.callback_query(F.data == "collection_two_add_participant")
@@ -8048,6 +8092,7 @@ async def admin_collection_topics(message: Message):
     second_chat, second_topic = get_collection_two_topic()
     with Database() as db:
         second_summary = db.get_collection_summary(2)
+        limits_two = db.get_collection_two_limits()
         second_time = db.get_collection_two_time()
         second_auto_open = db.get_collection_two_auto_open()
     text = (
@@ -8056,6 +8101,7 @@ async def admin_collection_topics(message: Message):
         f"🔵 Сбор №2: `{second_chat}/{second_topic}`\n"
         f"🕒 Время сбора №2: {second_time or 'не задано'} ({config.BOT_TIMEZONE})\n"
         f"⏰ Автооткрытие сбора №2: {'включено' if second_auto_open else 'выключено'}\n"
+        f"👥 Лимиты №2: дилеров {limits_two['donat']}, спонсоров {limits_two['ruby']}, гостей {limits_two['guest']}\\n"
         f"📊 Сбор №2: статус {second_summary['status']}, "
         f"участников {second_summary['total']}, "
         f"дилеров {second_summary['dealers']}, "
@@ -8073,6 +8119,7 @@ async def admin_collection_topics(message: Message):
             [InlineKeyboardButton(text="🔵 Привязать топик №2", callback_data="admin_bind_collection_two")],
             [InlineKeyboardButton(text="➕ Участник сбора №2", callback_data="collection_two_add_participant")],
             [InlineKeyboardButton(text="💰 Тарифы сбора №2", callback_data="collection_two_set_tariffs")],
+            [InlineKeyboardButton(text="👥 Лимиты сбора №2", callback_data="collection_two_set_limits")],
             [InlineKeyboardButton(text="🕒 Время сбора №2", callback_data="collection_two_set_time")],
             [InlineKeyboardButton(text="⏰ Автооткрытие сбора №2", callback_data="scm2_auto_open_menu")],
             [InlineKeyboardButton(text="🔵 Статус сбора №2", callback_data="collection_two_status_menu")],
