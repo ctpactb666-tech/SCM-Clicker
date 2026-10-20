@@ -16,7 +16,7 @@ class CollectionReceiptTests(unittest.TestCase):
             db.configure_collection_slot(1, status="open", chat_id=-100111, topic_id=11)
             db.configure_collection_slot(2, status="open", chat_id=-100222, topic_id=22)
             for slot in (1, 2):
-                for user_id in (812345001, 812345002, 812345003, 812345004, 812345005):
+                for user_id in (812345001, 812345002, 812345003, 812345004, 812345005, 812345006):
                     entry = db.get_collection_entry(slot, user_id)
                     if entry is not None:
                         db.db.delete(entry)
@@ -117,6 +117,19 @@ class CollectionReceiptTests(unittest.TestCase):
                 db.register_collection_two(812345004, "ruby", 10)
             self.assertEqual(db.get_collection_entry(2, 812345004).ruby_amount, 3)
             self.assertIsNone(db.get_collection_entry(1, 812345004))
+
+
+    def test_cannot_finish_with_unreviewed_checks_or_empty_final_list(self):
+        with Database() as db:
+            db.register_collection_two(812345006, "donat", 1)
+            db.submit_collection_receipt(2, 812345006, "awaiting_admin")
+            with self.assertRaisesRegex(ValueError, "Проверьте все ожидающие чеки"):
+                db.change_collection_status(2, "finished")
+            self.assertEqual(db.get_collection_slot(2).status, "open")
+            db.review_collection_receipt(2, 812345006, False)
+            with self.assertRaisesRegex(ValueError, "без подтверждённых участников"):
+                db.change_collection_status(2, "finished")
+            self.assertEqual(db.get_collection_slot(2).status, "open")
 
 
 if __name__ == "__main__":
