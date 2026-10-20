@@ -7245,7 +7245,7 @@ async def handle_collection_slot_choice(callback: CallbackQuery, state: FSMConte
     except (ValueError, AttributeError):
         await callback.answer("Некорректный выбор", show_alert=True)
         return
-    if action not in ("auto", "manual", "test", "final", "guests") or slot not in (1, 2):
+    if action not in ("auto", "manual", "test", "final", "guests", "complete", "close") or slot not in (1, 2):
         await callback.answer("Некорректный выбор", show_alert=True)
         return
     if slot == 2:
@@ -7260,6 +7260,27 @@ async def handle_collection_slot_choice(callback: CallbackQuery, state: FSMConte
             return
         if action == "manual":
             await collection_two_status_menu(callback)
+            return
+        if action in ("complete", "close"):
+            if not is_super_admin(callback.from_user.id):
+                await callback.answer("Сбор №2 может завершать только супер-администратор.", show_alert=True)
+                return
+            with Database() as db:
+                second = db.get_collection_slot(2)
+            if second is None or second.status != "open":
+                await callback.answer("Сбор №2 сейчас не открыт.", show_alert=True)
+                return
+            target = "finished" if action == "complete" else "closed"
+            await callback.message.answer(
+                ("🎯 Завершить сбор №2? Будет опубликован финальный список подтверждённых участников."
+                 if action == "complete" else
+                 "⏸ Закрыть сбор №2? Приём заявок остановится. Возможные возвраты выполняются вручную."),
+                reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
+                    InlineKeyboardButton(text="✅ Подтвердить", callback_data=f"scm2_confirm:{target}"),
+                    InlineKeyboardButton(text="❌ Отмена", callback_data="collection_two_status_menu"),
+                ]]),
+            )
+            await callback.answer()
             return
         if action == "test":
             with Database() as db:
@@ -7283,6 +7304,10 @@ async def handle_collection_slot_choice(callback: CallbackQuery, state: FSMConte
     await callback.answer()
     if action == "auto":
         await admin_auto_mode_start(callback, state)
+    elif action == "complete":
+        await admin_complete(callback, state)
+    elif action == "close":
+        await admin_close_collection_start(callback, state)
     else:
         # Callback messages are authored by the bot; pass the verified
         # requesting admin identity to existing message-based handlers.
@@ -7404,7 +7429,7 @@ async def handle_admin_finish_close_menu_btn(message: Message):
 async def handle_admin_complete_btn(message: Message, state: FSMContext):
     if not is_admin(message.from_user.id):
         return
-    await _admin_open_via_message(message, admin_complete, state)
+    await prompt_collection_slot(message, "complete")
 
 def build_danger_zone_menu_text() -> str:
     return (
@@ -8023,7 +8048,7 @@ async def admin_collection_topics(message: Message):
 async def handle_admin_close_collection_btn(message: Message, state: FSMContext):
     if not is_admin(message.from_user.id):
         return
-    await _admin_open_via_message(message, admin_close_collection_start, state)
+    await prompt_collection_slot(message, "close")
 
 # ----- "УПРАВЛЕНИЕ SCM ВЕЧЕРИНОК": 4 ПУНКТА -----
 
