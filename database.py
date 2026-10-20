@@ -214,6 +214,11 @@ class Database:
             if count != 1:
                 self.db.rollback()
                 return None
+            # Snapshot must commit atomically with the CAS status update.
+            self.create_collection_backup(
+                2, "Автостарт", status_override="open",
+                settings_override=next_json, commit=False,
+            )
             self.db.commit()
         except Exception:
             self.db.rollback()
@@ -307,6 +312,13 @@ class Database:
                 )]
                 if not eligible:
                     raise ValueError("Нельзя завершить сбор №2 без подтверждённых участников. Для отмены выберите закрытие.")
+            if slot_number == 2 and new_status in ("closed", "finished", "draft"):
+                reason = {
+                    "closed": "Перед закрытием",
+                    "finished": "Перед завершением",
+                    "draft": "Перед новым раундом",
+                }[new_status]
+                self.create_collection_backup(2, reason, commit=False)
             # A new round must not inherit old participants, approved receipts,
             # or prices from a completed/cancelled round. Archive before clearing,
             # in the SAME transaction as switching back to draft.
@@ -335,6 +347,8 @@ class Database:
                     self.db.delete(entry)
                 self.db.flush()
             slot.status = new_status
+            if slot_number == 2 and new_status == "open":
+                self.create_collection_backup(2, "Старт", commit=False)
             self.db.commit()
             self.db.refresh(slot)
             return slot
@@ -1902,6 +1916,22 @@ class Database:
 
     # ===== БЭКАПЫ =====
 
+    def create_collection_backup(self, slot_number: int, reason: str = "Вручную", **kwargs):
+        from collection_backups import create_collection_backup
+        return create_collection_backup(self, slot_number, reason, **kwargs)
+
+    def restore_collection_backup(self, backup_id: int) -> int:
+        from collection_backups import restore_collection_backup
+        return restore_collection_backup(self, backup_id)
+
+    def get_named_collection_backups(self, slot_number: int, limit: int = 12):
+        from collection_backups import SLOT_PREFIXES
+        if slot_number not in SLOT_PREFIXES:
+            raise ValueError("Недопустимый номер сбора")
+        return (self.db.query(Backup)
+                .filter(Backup.label.like(SLOT_PREFIXES[slot_number] + "%"))
+                .order_by(Backup.id.desc()).limit(limit).all())
+
     def create_backup(self, label: str = "") -> Backup:
         """Снимает текущее состояние ВСЕХ участников (роль, билеты, рубины,
         оплата, ник/тег) в JSON. Не трогает саму таблицу участников."""
@@ -1938,8 +1968,18 @@ class Database:
     def cleanup_old_backups(self, days: int = 3) -> int:
         """Удаляет бэкапы старше N дней. Возвращает, сколько удалено."""
         try:
-            cutoff = datetime.now() - timedelta(days=days)
-            deleted = self.db.query(Backup).filter(Backup.created_at < cutoff).delete()
+            # Keep labelled collection snapshots for 30 days; short-lived
+            # legacy auto-snapshots still follow the original 3-day policy.
+            from collection_backups import SLOT_PREFIXES
+            name = func.coalesce(Backup.label, "")
+            named = (name.like(SLOT_PREFIXES[1] + "%") |
+                     name.like(SLOT_PREFIXES[2] + "%"))
+            ordinary_cutoff = datetime.now() - timedelta(days=days)
+            collection_cutoff = datetime.now() - timedelta(days=max(days, 30))
+            deleted = (self.db.query(Backup)
+                       .filter(((~named) & (Backup.created_at < ordinary_cutoff)) |
+                               (named & (Backup.created_at < collection_cutoff)))
+                       .delete(synchronize_session=False))
             if deleted:
                 self.db.commit()
                 logger.info(f"🗑 Автоочистка бэкапов: удалено {deleted} старше {days} дн.")
