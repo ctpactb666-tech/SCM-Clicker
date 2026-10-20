@@ -248,6 +248,17 @@ class Database:
                 raise ValueError("Перед запуском привяжите топик сбора")
             if new_status == "open" and slot_number == 2 and not self.get_collection_two_tariffs():
                 raise ValueError("Перед открытием сбора №2 настройте тарифы билетов и рубинов")
+            if slot_number == 2 and new_status == "finished":
+                from models import CollectionEntry
+                entries = self.db.query(CollectionEntry).filter_by(collection_id=slot.id).all()
+                if any(e.receipt_status == "pending" and e.receipt_file_id for e in entries):
+                    raise ValueError("Проверьте все ожидающие чеки сбора №2 перед завершением")
+                eligible = [e for e in entries if (
+                    e.is_guest and e.approved_at is not None or
+                    not e.is_guest and e.receipt_status == "approved"
+                )]
+                if not eligible:
+                    raise ValueError("Нельзя завершить сбор №2 без подтверждённых участников. Для отмены выберите закрытие.")
             # A new round must not inherit old participants, approved receipts,
             # or prices from a completed/cancelled round. Archive before clearing,
             # in the SAME transaction as switching back to draft.
