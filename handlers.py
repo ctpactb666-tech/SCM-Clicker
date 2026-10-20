@@ -7936,14 +7936,9 @@ async def collection_two_status_menu(callback: CallbackQuery):
     await callback.answer()
 
 
-@router.callback_query(F.data.startswith("scm2_status:"))
-async def collection_two_status_change(callback: CallbackQuery):
+async def _apply_collection_two_status(callback: CallbackQuery, status: str):
     if not is_super_admin(callback.from_user.id) or callback.message.chat.type != "private":
         await callback.answer("⛔ Доступ запрещён", show_alert=True)
-        return
-    status = callback.data.partition(":")[2]
-    if status not in ("closed", "draft", "open", "finished"):
-        await callback.answer("Недопустимый статус.", show_alert=True)
         return
     try:
         with Database() as db:
@@ -7958,12 +7953,10 @@ async def collection_two_status_change(callback: CallbackQuery):
     except Exception:
         logger.warning("Не удалось убрать старые кнопки статуса второго сбора")
     await callback.message.answer(f"✅ Статус сбора №2 изменён: {status}. Сбор №1 не затронут.")
-    # Announce ONLY in slot 2's bound thread after the DB commit. A failed
-    # Telegram request cannot roll back registration or modify collection 1.
     announcements = {
         "open": "🔵 Сбор №2 открыт! Нажмите «🎟 УЧАСТВОВАТЬ» в личном чате с ботом и выберите сбор №2.",
         "closed": "⏸ Сбор №2 закрыт администратором. Приём заявок и чеков остановлен.",
-        "finished": "✅ Сбор №2 завершён!\n\n" + published_roster,
+        "finished": "✅ Сбор №2 завершён!\\n\\n" + published_roster,
     }
     if status in announcements and target_chat and target_topic:
         delivered = await safe_send_message(
@@ -7976,6 +7969,45 @@ async def collection_two_status_change(callback: CallbackQuery):
                 "Проверьте права бота на публикацию в теме.",
             )
     await callback.answer()
+
+
+@router.callback_query(F.data.startswith("scm2_status:"))
+async def collection_two_status_change(callback: CallbackQuery):
+    if not is_super_admin(callback.from_user.id) or callback.message.chat.type != "private":
+        await callback.answer("⛔ Доступ запрещён", show_alert=True)
+        return
+    status = callback.data.partition(":")[2]
+    if status not in ("closed", "draft", "open", "finished"):
+        await callback.answer("Недопустимый статус.", show_alert=True)
+        return
+    if status in ("closed", "draft", "finished"):
+        explanations = {
+            "closed": "⏸ Закрыть сбор №2? Приём заявок прекратится. Возвраты по оплатам выполняются вручную.",
+            "draft": "🗂 Начать новую подготовку №2? Предыдущие заявки и чеки перейдут в архив, текущий список станет пустым.",
+            "finished": "🎯 Завершить сбор №2? В его топике появится финальный список только подтверждённых участников.",
+        }
+        await callback.message.answer(
+            explanations[status],
+            reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
+                InlineKeyboardButton(text="✅ Подтвердить", callback_data=f"scm2_confirm:{status}"),
+                InlineKeyboardButton(text="❌ Отмена", callback_data="collection_two_status_menu"),
+            ]]),
+        )
+        await callback.answer()
+        return
+    await _apply_collection_two_status(callback, status)
+
+
+@router.callback_query(F.data.startswith("scm2_confirm:"))
+async def collection_two_status_confirm(callback: CallbackQuery):
+    if not is_super_admin(callback.from_user.id) or callback.message.chat.type != "private":
+        await callback.answer("⛔ Доступ запрещён", show_alert=True)
+        return
+    status = callback.data.partition(":")[2]
+    if status not in ("closed", "draft", "finished"):
+        await callback.answer("Недопустимое действие.", show_alert=True)
+        return
+    await _apply_collection_two_status(callback, status)
 
 
 @router.callback_query(F.data == "collection_two_archive")
