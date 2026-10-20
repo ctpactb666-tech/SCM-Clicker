@@ -7503,20 +7503,28 @@ async def collection_two_user_menu(message: Message):
         return
     if entry.role == "guest":
         if entry.receipt_status == "rejected":
-            await message.answer("❌ Ваша заявка гостя во второй сбор отклонена.")
+            status_text = "❌ Ваша заявка гостя во второй сбор отклонена."
         elif entry.approved_at is None:
-            await message.answer("🔵 Ваша заявка гостя во второй сбор ожидает решения администратора.")
+            status_text = "🔵 Ваша заявка гостя во второй сбор ожидает решения администратора."
         else:
-            await message.answer("✅ Вы подтверждены гостем во втором сборе. Чек не требуется.")
+            status_text = "✅ Вы подтверждены гостем во втором сборе. Чек не требуется."
+        cancel_guest = (slot is not None and slot.status == "open"
+                        and entry.approved_at is None)
+        guest_markup = InlineKeyboardMarkup(inline_keyboard=[[
+            InlineKeyboardButton(text="🚫 Отозвать заявку №2", callback_data="scm2_cancel_request")
+        ]]) if cancel_guest else None
+        await message.answer(status_text, reply_markup=guest_markup)
         return
     can_send = (slot is not None and slot.status == "open"
                 and entry.receipt_status in ("not_submitted", "rejected"))
+    options = ([
+        [InlineKeyboardButton(text="🧾 Отправить чек во второй сбор", callback_data="scm2_send_receipt")],
+        [InlineKeyboardButton(text="🚫 Отозвать заявку №2", callback_data="scm2_cancel_request")],
+    ] if can_send else [])
     await message.answer(
         f"🔵 Сбор №2. Ваша роль: {entry.role}. Статус чека: {entry.receipt_status}. "
         f"Стоимость: {entry.total_price} ₽.",
-        reply_markup=(InlineKeyboardMarkup(inline_keyboard=[[
-            InlineKeyboardButton(text="🧾 Отправить чек во второй сбор", callback_data="scm2_send_receipt")
-        ]]) if can_send else None),
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=options) if options else None,
     )
 
 
