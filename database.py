@@ -247,6 +247,29 @@ class Database:
                 raise ValueError("Перед запуском привяжите топик сбора")
             if new_status == "open" and slot_number == 2 and not self.get_collection_two_tariffs():
                 raise ValueError("Перед открытием сбора №2 настройте тарифы билетов и рубинов")
+            # A new round must not inherit old participants, approved receipts,
+            # or prices from a completed/cancelled round. Archive before clearing,
+            # in the SAME transaction as switching back to draft.
+            if slot_number == 2 and new_status == "draft" and slot.status in ("closed", "finished"):
+                from models import CollectionEntry, CollectionEntryArchive
+                old_entries = self.db.query(CollectionEntry).filter_by(collection_id=slot.id).all()
+                for entry in old_entries:
+                    self.db.add(CollectionEntryArchive(
+                        collection_id=entry.collection_id,
+                        user_id=entry.user_id,
+                        role=entry.role,
+                        tickets=entry.tickets,
+                        ruby_amount=entry.ruby_amount,
+                        total_price=entry.total_price,
+                        receipt_file_id=entry.receipt_file_id,
+                        receipt_status=entry.receipt_status,
+                        is_guest=entry.is_guest,
+                        joined_at=entry.joined_at,
+                        approved_at=entry.approved_at,
+                        outcome=slot.status,
+                    ))
+                    self.db.delete(entry)
+                self.db.flush()
             slot.status = new_status
             self.db.commit()
             self.db.refresh(slot)
@@ -305,6 +328,52 @@ class Database:
         self.db.commit()
         self.db.refresh(entry)
         return entry
+
+    def register_collection_two(self, user_id: int, role: str, amount: int = 1):
+        """Insert a slot-2 application exactly once, never modifying old approvals.
+
+        The unique DB constraint prevents duplicate applications from parallel
+        Telegram callbacks, even if both callbacks checked before either commit.
+        """
+        from sqlalchemy.exc import IntegrityError
+        from models import CollectionEntry
+        if type(user_id) is not int or not 0 < user_id < (1 << 63):
+            raise ValueError("Некорректный Telegram ID")
+        if role not in ("donat", "ruby", "guest"):
+            raise ValueError("Выберите допустимую роль")
+        if type(amount) is not int or (role != "guest" and amount not in (1, 3, 5, 10)):
+            raise ValueError("Недопустимое количество")
+        try:
+            slot = (self.db.query(__import__("models").CollectionSlot)
+                    .filter_by(slot_number=2).with_for_update().first())
+            if slot is None or slot.status != "open":
+                raise ValueError("Сбор №2 сейчас закрыт")
+            if self.get_collection_entry(2, user_id):
+                raise ValueError("Вы уже зарегистрированы в сборе №2")
+            tariffs = self.get_collection_two_tariffs()
+            if not tariffs:
+                raise ValueError("Тарифы сбора №2 не настроены")
+            cost = 0 if role == "guest" else amount * (tariffs[0] if role == "donat" else tariffs[1])
+            entry = CollectionEntry(
+                collection_id=slot.id,
+                user_id=user_id,
+                role=role,
+                tickets=amount if role == "donat" else 0,
+                ruby_amount=amount if role == "ruby" else 0,
+                total_price=cost,
+                is_guest=(role == "guest"),
+                receipt_status="not_required" if role == "guest" else "not_submitted",
+            )
+            self.db.add(entry)
+            self.db.commit()
+            self.db.refresh(entry)
+            return entry
+        except IntegrityError as exc:
+            self.db.rollback()
+            raise ValueError("Вы уже зарегистрированы в сборе №2") from exc
+        except Exception:
+            self.db.rollback()
+            raise
 
     def submit_collection_receipt(self, slot_number: int, user_id: int, file_id: str):
         """Store a receipt in the selected collection only; no auto-approval."""
