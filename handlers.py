@@ -18573,12 +18573,45 @@ async def admin_backup_view(callback: CallbackQuery):
             text += f"...и ещё {len(items) - 15}\n"
         text += "\n"
     keyboard = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="⬇️ Скачать JSON-копию", callback_data=f"admin_backup_download_{backup.id}")],
         [InlineKeyboardButton(text="♻️ Восстановить этот бэкап", callback_data=f"admin_backup_restore_{backup.id}")],
         [InlineKeyboardButton(text="🔙 Назад к списку", callback_data="admin_backups")],
     ])
     await send_long_text(callback.message, text)
     await callback.message.answer("👆 Данные бэкапа выше", reply_markup=keyboard)
     await callback.answer()
+
+
+@router.callback_query(F.data.startswith("admin_backup_download_"))
+async def admin_backup_download(callback: CallbackQuery):
+    """An admin can keep an OFF-DATABASE copy if Party storage is lost."""
+    if not is_super_admin(callback.from_user.id) or callback.message.chat.type != "private":
+        await callback.answer("⛔ Доступ запрещен", show_alert=True)
+        return
+    backup_id = int(callback.data[len("admin_backup_download_"):])
+    with Database() as db:
+        backup = db.get_backup(backup_id)
+    if backup is None:
+        await callback.answer("❌ Бэкап не найден", show_alert=True)
+        return
+    try:
+        slot, _, _ = _backup_entries(backup)
+        from aiogram.types import BufferedInputFile
+        document = BufferedInputFile(
+            backup.data_json.encode("utf-8"),
+            filename=f"scm_party_collection_{slot}_backup_{backup.id}.json",
+        )
+        await callback.message.answer_document(
+            document, caption=(
+                f"💾 {backup.label or 'Резервная копия'}\\n"
+                "Храните в защищённом месте: файл содержит данные участников. "
+                "Для восстановления из файла при полной потере БД нужна процедура импорта."
+            ),
+        )
+    except (ValueError, TypeError, KeyError) as exc:
+        await callback.answer(f"❌ {exc}"[:180], show_alert=True)
+        return
+    await callback.answer("✅ Файл отправлен")
 
 
 @router.callback_query(F.data.startswith("admin_backup_restore_") & ~F.data.startswith("admin_backup_restore_confirm_"))
