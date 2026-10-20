@@ -7618,43 +7618,42 @@ async def collection_two_add_participant_start(callback: CallbackQuery, state: F
 
 @router.message(SecondCollectionAdminStates.waiting_participant)
 async def collection_two_add_participant_save(message: Message, state: FSMContext):
-    if not is_super_admin(message.from_user.id):
+    if message.chat.type != "private" or not is_super_admin(message.from_user.id):
         await state.clear()
         return
-    raw = (message.text or "").strip()
-    if raw.lower() in ("/cancel", "отмена"):
+    fields = (message.text or "").strip().split()
+    if fields and fields[0].lower() in ("/cancel", "отмена"):
         await state.clear()
         await message.answer("Добавление отменено.")
         return
-    fields = raw.split()
-    if len(fields) != 2 or not fields[0].isdigit() or fields[1].lower() not in ("donat", "ruby", "guest"):
-        await message.answer("❌ Формат: Telegram_ID donat/ruby/guest. Например: 123456789 donat")
+    if (len(fields) not in (2, 3) or not fields[0].isascii()
+            or not fields[0].isdigit() or fields[1].lower() not in ("donat", "ruby", "guest")):
+        await message.answer("❌ Формат: Telegram_ID donat/ruby/guest [количество]. Например: 123456789 donat 3")
         return
-    user_id = int(fields[0])
-    if user_id <= 0:
-        await message.answer("❌ Telegram ID должен быть положительным.")
+    user_id, role = int(fields[0]), fields[1].lower()
+    try:
+        if role == "guest":
+            if len(fields) != 2:
+                raise ValueError("Для гостя количество не требуется")
+            amount = 1
+        else:
+            if len(fields) != 3 or not fields[2].isascii() or not fields[2].isdecimal():
+                raise ValueError("Укажите количество: 1, 3, 5 или 10")
+            amount = int(fields[2])
+        with Database() as db:
+            entry = db.register_collection_two(user_id, role, amount)
+            if role == "guest":
+                db.review_collection_guest(user_id, True)
+    except ValueError as exc:
+        await message.answer(f"❌ {exc}")
         return
-    role = fields[1].lower()
-    with Database() as db:
-        slot = db.get_collection_slot(2)
-        if slot is None or not slot.chat_id or not slot.topic_id:
-            await state.clear()
-            await message.answer("❌ Топик второго сбора не привязан.")
-            return
-        if db.get_collection_entry(2, user_id):
-            await message.answer("❌ Этот участник уже есть в сборе №2. Повторное добавление запрещено.")
-            return
-        db.upsert_collection_entry(
-            2, user_id, role=role, is_guest=(role == "guest"),
-            receipt_status="not_required" if role == "guest" else "not_submitted",
-            approved_at=datetime.now() if role == "guest" else None,
-        )
     await state.clear()
     await message.answer(
-        f"✅ Участник {user_id} добавлен в сбор №2 (роль: {role}).\n"
-        "⚠️ Это ручная запись в отдельной базе. Оплата и выдача билетов пока не подключены."
+        f"✅ Пользователь {user_id} внесён в сбор №2. "
+        + ("Гость подтверждён администратором." if role == "guest" else
+           f"Количество: {amount}, стоимость: {entry.total_price} ₽. "
+           "Участие будет подтверждено только после проверки чека.")
     )
-
 
 @router.callback_query(F.data == "collection_two_guest_candidates")
 async def collection_two_guest_candidates(callback: CallbackQuery):
