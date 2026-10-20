@@ -16,7 +16,7 @@ class CollectionReceiptTests(unittest.TestCase):
             db.configure_collection_slot(1, status="open", chat_id=-100111, topic_id=11)
             db.configure_collection_slot(2, status="open", chat_id=-100222, topic_id=22)
             for slot in (1, 2):
-                for user_id in (812345001, 812345002, 812345003):
+                for user_id in (812345001, 812345002, 812345003, 812345004, 812345005):
                     entry = db.get_collection_entry(slot, user_id)
                     if entry is not None:
                         db.db.delete(entry)
@@ -73,6 +73,50 @@ class CollectionReceiptTests(unittest.TestCase):
             db.submit_collection_receipt(2, user, "separate")
             self.assertEqual(db.get_collection_entry(1, user).receipt_status, "not_required")
             self.assertEqual(db.get_collection_entry(2, user).receipt_status, "pending")
+
+
+    def test_guest_candidates_require_admin_approval(self):
+        with Database() as db:
+            entry = db.register_collection_two(812345004, "guest")
+            self.assertEqual(entry.role, "guest")
+            self.assertIsNone(entry.approved_at)
+            self.assertEqual(db.get_collection_summary(2)["guest_candidates"], 1)
+            self.assertEqual(db.get_collection_summary(2)["guests"], 0)
+            approved = db.review_collection_guest(812345004, True)
+            self.assertIsNotNone(approved.approved_at)
+            self.assertEqual(db.get_collection_summary(2)["guest_candidates"], 0)
+            self.assertEqual(db.get_collection_summary(2)["guests"], 1)
+            with self.assertRaises(ValueError):
+                db.review_collection_guest(812345004, True)
+
+    def test_reopen_archives_previous_round_and_never_reuses_approved_receipts(self):
+        with Database() as db:
+            db.register_collection_two(812345005, "donat", 3)
+            db.upsert_collection_entry(1, 812345005, role="guest", is_guest=True,
+                                       receipt_status="not_required")
+            db.submit_collection_receipt(2, 812345005, "first_round_receipt")
+            db.review_collection_receipt(2, 812345005, True)
+            db.change_collection_status(2, "finished")
+            db.change_collection_status(2, "draft")
+            self.assertIsNone(db.get_collection_entry(2, 812345005))
+            self.assertIsNotNone(db.get_collection_entry(1, 812345005))
+            archived = db.get_collection_two_archive()
+            self.assertTrue(any(x.user_id == 812345005 and
+                                x.receipt_status == "approved" and
+                                x.outcome == "finished" for x in archived))
+            db.change_collection_status(2, "open")
+            self.assertEqual(db.register_collection_two(812345005, "donat", 1).receipt_status, "not_submitted")
+            with self.assertRaises(ValueError):
+                db.review_collection_receipt(2, 812345005, True)
+
+    def test_duplicate_callback_cannot_change_paid_registration(self):
+        with Database() as db:
+            first = db.register_collection_two(812345004, "ruby", 3)
+            self.assertEqual(first.ruby_amount, 3)
+            with self.assertRaises(ValueError):
+                db.register_collection_two(812345004, "ruby", 10)
+            self.assertEqual(db.get_collection_entry(2, 812345004).ruby_amount, 3)
+            self.assertIsNone(db.get_collection_entry(1, 812345004))
 
 
 if __name__ == "__main__":
