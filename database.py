@@ -510,6 +510,12 @@ class Database:
             if (entry is None or not entry.is_guest or entry.role != "guest"
                     or entry.approved_at is not None or entry.receipt_status == "rejected"):
                 raise ValueError("Заявка гостя уже обработана или не существует")
+            if approve:
+                accepted = (self.db.query(CollectionEntry)
+                            .filter_by(collection_id=slot.id, is_guest=True)
+                            .filter(CollectionEntry.approved_at.is_not(None)).count())
+                if accepted >= self.get_collection_two_limits()["guest"]:
+                    raise ValueError("Лимит гостей сбора №2 исчерпан")
             entry.approved_at = datetime.now() if approve else None
             entry.receipt_status = "not_required" if approve else "rejected"
             self.db.commit()
