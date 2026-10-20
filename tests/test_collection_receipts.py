@@ -170,5 +170,22 @@ class CollectionReceiptTests(unittest.TestCase):
             self.assertEqual(db.get_collection_summary(2)["guests"], 1)
 
 
+    def test_capacity_limits_and_withdrawal(self):
+        with Database() as db:
+            db.set_collection_two_limits(1, 1, 1) if db.get_collection_slot(2).status != "open" else None
+            limits = db.get_collection_two_limits()
+            self.assertGreaterEqual(limits["donat"], 1)
+            first = db.register_collection_two(812345007, "donat", 1)
+            self.assertEqual(first.receipt_status, "not_submitted")
+            self.assertTrue(db.cancel_collection_two_application(812345007))
+            self.assertIsNone(db.get_collection_entry(2, 812345007))
+            self.assertTrue(any(x.user_id == 812345007 and x.outcome == "withdrawn"
+                                for x in db.get_collection_two_archive(200)))
+            db.register_collection_two(812345007, "donat", 3)
+            db.submit_collection_receipt(2, 812345007, "awaiting_check")
+            with self.assertRaises(ValueError):
+                db.cancel_collection_two_application(812345007)
+
+
 if __name__ == "__main__":
     unittest.main()
