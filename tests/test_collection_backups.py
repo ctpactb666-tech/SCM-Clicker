@@ -132,10 +132,11 @@ class CollectionBackupTests(unittest.TestCase):
             old = datetime.now() - timedelta(days=10)
             keep.created_at = old
             remove.created_at = old
+            keep_id, remove_id = keep.id, remove.id
             db.db.commit()
             db.cleanup_old_backups(days=3)
-            self.assertIsNotNone(db.get_backup(keep.id))
-            self.assertIsNone(db.get_backup(remove.id))
+            self.assertIsNotNone(db.get_backup(keep_id))
+            self.assertIsNone(db.get_backup(remove_id))
 
 
 if __name__ == "__main__":
