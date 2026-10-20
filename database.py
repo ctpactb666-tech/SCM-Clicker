@@ -336,7 +336,7 @@ class Database:
         Telegram callbacks, even if both callbacks checked before either commit.
         """
         from sqlalchemy.exc import IntegrityError
-        from models import CollectionEntry
+        from models import CollectionEntry, CollectionSlot
         if type(user_id) is not int or not 0 < user_id < (1 << 63):
             raise ValueError("Некорректный Telegram ID")
         if role not in ("donat", "ruby", "guest"):
@@ -344,7 +344,7 @@ class Database:
         if type(amount) is not int or (role != "guest" and amount not in (1, 3, 5, 10)):
             raise ValueError("Недопустимое количество")
         try:
-            slot = (self.db.query(__import__("models").CollectionSlot)
+            slot = (self.db.query(CollectionSlot)
                     .filter_by(slot_number=2).with_for_update().first())
             if slot is None or slot.status != "open":
                 raise ValueError("Сбор №2 сейчас закрыт")
