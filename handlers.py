@@ -7461,13 +7461,21 @@ async def collection_two_user_menu(message: Message):
         )
         return
     if entry.role == "guest":
-        await message.answer("🔵 Ваша заявка на гостевое место во втором сборе сохранена. Подтверждение администратора ещё требуется." if entry.approved_at is None else "✅ Вы подтверждены гостем во втором сборе. Чек не требуется.")
+        if entry.receipt_status == "rejected":
+            await message.answer("❌ Ваша заявка гостя во второй сбор отклонена.")
+        elif entry.approved_at is None:
+            await message.answer("🔵 Ваша заявка гостя во второй сбор ожидает решения администратора.")
+        else:
+            await message.answer("✅ Вы подтверждены гостем во втором сборе. Чек не требуется.")
         return
+    can_send = (slot is not None and slot.status == "open"
+                and entry.receipt_status in ("not_submitted", "rejected"))
     await message.answer(
-        f"🔵 Сбор №2. Ваша роль: {entry.role}. Статус чека: {entry.receipt_status}.",
-        reply_markup=InlineKeyboardMarkup(inline_keyboard=[
-            [InlineKeyboardButton(text="🧾 Отправить чек во второй сбор", callback_data="scm2_send_receipt")]
-        ]),
+        f"🔵 Сбор №2. Ваша роль: {entry.role}. Статус чека: {entry.receipt_status}. "
+        f"Стоимость: {entry.total_price} ₽.",
+        reply_markup=(InlineKeyboardMarkup(inline_keyboard=[[
+            InlineKeyboardButton(text="🧾 Отправить чек во второй сбор", callback_data="scm2_send_receipt")
+        ]]) if can_send else None),
     )
 
 
