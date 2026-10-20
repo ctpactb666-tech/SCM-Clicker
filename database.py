@@ -463,11 +463,12 @@ class Database:
 
     def cancel_collection_two_application(self, user_id: int):
         """Let a user withdraw an unapproved application to free a role place."""
-        from models import CollectionEntry, CollectionEntryArchive
+        from models import CollectionEntry, CollectionEntryArchive, CollectionSlot
         if type(user_id) is not int or user_id <= 0:
             raise ValueError("Некорректный пользователь")
         try:
-            slot = self.get_collection_slot(2)
+            slot = (self.db.query(CollectionSlot)
+                    .filter_by(slot_number=2).with_for_update().first())
             if slot is None or slot.status != "open":
                 raise ValueError("Приём заявок сбора №2 закрыт")
             entry = (self.db.query(CollectionEntry)
@@ -502,8 +503,9 @@ class Database:
         if not isinstance(file_id, str) or not file_id.strip() or len(file_id) > 512:
             raise ValueError("Некорректный файл чека")
         try:
-            from models import CollectionEntry
-            slot = self.get_collection_slot(slot_number)
+            from models import CollectionEntry, CollectionSlot
+            slot = (self.db.query(CollectionSlot)
+                    .filter_by(slot_number=slot_number).with_for_update().first())
             if slot is None or slot.status != "open":
                 raise ValueError("Сбор закрыт для отправки чеков")
             entry = (self.db.query(CollectionEntry)
@@ -531,11 +533,12 @@ class Database:
 
     def review_collection_guest(self, user_id: int, approve: bool):
         """Approve or reject a guest candidate without requiring payment."""
-        from models import CollectionEntry
+        from models import CollectionEntry, CollectionSlot
         if type(user_id) is not int or user_id <= 0 or type(approve) is not bool:
             raise ValueError("Некорректное решение по гостю")
         try:
-            slot = self.get_collection_slot(2)
+            slot = (self.db.query(CollectionSlot)
+                    .filter_by(slot_number=2).with_for_update().first())
             if slot is None or slot.status != "open":
                 raise ValueError("Гостевые заявки можно проверять только в открытом сборе")
             entry = (self.db.query(CollectionEntry)
