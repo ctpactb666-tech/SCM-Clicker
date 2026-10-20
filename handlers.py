@@ -7528,6 +7528,43 @@ async def collection_two_user_menu(message: Message):
     )
 
 
+@router.callback_query(F.data == "scm2_cancel_request")
+async def collection_two_cancel_request(callback: CallbackQuery):
+    if callback.message.chat.type != "private":
+        await callback.answer("Откройте личный чат с ботом.", show_alert=True)
+        return
+    await callback.message.answer(
+        "🚫 Отозвать неподтверждённую заявку во второй сбор? "
+        "Это освободит место, а текущий выбор роли и количества будет удалён.",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
+            InlineKeyboardButton(text="✅ Да, отозвать", callback_data="scm2_cancel_confirm"),
+            InlineKeyboardButton(text="❌ Нет", callback_data="scm_choose:2"),
+        ]]),
+    )
+    await callback.answer()
+
+
+@router.callback_query(F.data == "scm2_cancel_confirm")
+async def collection_two_cancel_confirm(callback: CallbackQuery):
+    if callback.message.chat.type != "private":
+        await callback.answer("Откройте личный чат с ботом.", show_alert=True)
+        return
+    try:
+        with Database() as db:
+            db.cancel_collection_two_application(callback.from_user.id)
+    except ValueError as exc:
+        await callback.answer(str(exc)[:180], show_alert=True)
+        return
+    try:
+        await callback.message.edit_reply_markup(reply_markup=None)
+    except Exception:
+        pass
+    await callback.message.answer(
+        "✅ Заявка в сбор №2 отозвана. Чтобы выбрать роль заново, нажмите «🎟 УЧАСТВОВАТЬ»."
+    )
+    await callback.answer()
+
+
 @router.callback_query(F.data == "scm2_send_receipt")
 async def collection_two_receipt_start(callback: CallbackQuery, state: FSMContext):
     if callback.message.chat.type != "private":
