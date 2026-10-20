@@ -3002,7 +3002,7 @@ async def collection_two_select_role(callback: CallbackQuery):
                 await callback.answer(str(exc)[:180], show_alert=True)
                 return
     if role == "guest":
-        await callback.message.answer("🔵 Вы в списке кандидатов в гости сбора №2.")
+        await callback.message.answer("🔵 Вы подали заявку на гостевое место сбора №2. Дождитесь подтверждения администратора.")
     else:
         await callback.message.answer(
             "🔵 Выберите количество " + ("билетов:" if role == "donat" else "рубинов:"),
@@ -7182,7 +7182,7 @@ def collection_two_roster_text(db, *, guests_only: bool = False, include_pending
     for entry in db.get_collection_entries(2):
         if guests_only and not entry.is_guest:
             continue
-        if not include_pending and not (entry.is_guest or entry.receipt_status == "approved"):
+        if not include_pending and not (entry.is_guest and entry.approved_at or not entry.is_guest and entry.receipt_status == "approved"):
             continue
         person = db.get_participant(entry.user_id)
         label = (person.game_nickname or person.name) if person else str(entry.user_id)
@@ -7190,7 +7190,12 @@ def collection_two_roster_text(db, *, guests_only: bool = False, include_pending
         role_label = {"donat": "🎟 Дилер", "ruby": "💎 Спонсор", "guest": "🎲 Гость"}.get(entry.role, entry.role)
         count_label = (f" · {entry.tickets} бил." if entry.role == "donat"
                        else f" · {entry.ruby_amount} руб." if entry.role == "ruby" else "")
-        pending_label = f" · чек: {entry.receipt_status}" if include_pending else ""
+        pending_label = (
+            (" · гость подтверждён" if entry.approved_at else
+             " · гость отклонён" if entry.receipt_status == "rejected" else
+             " · кандидат в гости") if entry.is_guest else
+            f" · чек: {entry.receipt_status}" if include_pending else ""
+        )
         rows.append(f"{len(rows) + 1}. {label} — {role_label}{count_label}{pending_label}")
     title = ("🔵 КАНДИДАТЫ В ГОСТИ — СБОР №2" if guests_only else
              "🔵 ВСЕ ЗАЯВКИ СБОРА №2" if include_pending else "🔵 ФИНАЛЬНЫЙ СПИСОК СБОРА №2")
@@ -7444,7 +7449,7 @@ async def collection_two_user_menu(message: Message):
         )
         return
     if entry.role == "guest":
-        await message.answer("🔵 Вы зарегистрированы гостем во втором сборе. Чек не требуется.")
+        await message.answer("🔵 Ваша заявка на гостевое место во втором сборе сохранена. Подтверждение администратора ещё требуется." if entry.approved_at is None else "✅ Вы подтверждены гостем во втором сборе. Чек не требуется.")
         return
     await message.answer(
         f"🔵 Сбор №2. Ваша роль: {entry.role}. Статус чека: {entry.receipt_status}.",
@@ -7642,6 +7647,7 @@ async def collection_two_add_participant_save(message: Message, state: FSMContex
         db.upsert_collection_entry(
             2, user_id, role=role, is_guest=(role == "guest"),
             receipt_status="not_required" if role == "guest" else "not_submitted",
+            approved_at=datetime.now() if role == "guest" else None,
         )
     await state.clear()
     await message.answer(
@@ -7857,7 +7863,8 @@ async def admin_collection_topics(message: Message):
         f"участников {second_summary['total']}, "
         f"дилеров {second_summary['dealers']}, "
         f"спонсоров {second_summary['sponsors']}, "
-        f"гостей {second_summary['guests']}, "
+        f"подтверждённых гостей {second_summary['guests']}, "
+        f"кандидатов в гости {second_summary.get('guest_candidates', 0)}, "
         f"чеков на проверке {second_summary['pending_receipts']}\n\n"
         "🔒 В обоих привязанных топиках бот удаляет сообщения обычных пользователей.\n"
         "ℹ️ Участники и чеки сбора №2 хранятся отдельно. "
