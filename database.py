@@ -258,6 +258,10 @@ class Database:
                     self.db.add(CollectionEntryArchive(
                         collection_id=entry.collection_id,
                         user_id=entry.user_id,
+                        display_name=entry.display_name,
+                        username=entry.username,
+                        game_nickname=entry.game_nickname,
+                        game_tag=entry.game_tag,
                         role=entry.role,
                         tickets=entry.tickets,
                         ruby_amount=entry.ruby_amount,
@@ -338,7 +342,7 @@ class Database:
         self.db.refresh(entry)
         return entry
 
-    def register_collection_two(self, user_id: int, role: str, amount: int = 1):
+    def register_collection_two(self, user_id: int, role: str, amount: int = 1, *, display_name: str = "", username: str = ""):
         """Insert a slot-2 application exactly once, never modifying old approvals.
 
         The unique DB constraint prevents duplicate applications from parallel
@@ -363,9 +367,23 @@ class Database:
             if not tariffs:
                 raise ValueError("Тарифы сбора №2 не настроены")
             cost = 0 if role == "guest" else amount * (tariffs[0] if role == "donat" else tariffs[1])
+            registry = self.get_nickname_tag(user_id)
+            participant = self.get_participant(user_id)
+            game_nickname = (
+                (registry.game_nickname if registry else None) or
+                (participant.game_nickname if participant else None) or ""
+            )
+            game_tag = (
+                (registry.game_tag if registry else None) or
+                (participant.game_tag if participant else None) or ""
+            )
             entry = CollectionEntry(
                 collection_id=slot.id,
                 user_id=user_id,
+                display_name=str(display_name or (participant.name if participant else "") or "")[:255],
+                username=str(username or (participant.username if participant else "") or "")[:255],
+                game_nickname=str(game_nickname)[:100],
+                game_tag=str(game_tag)[:50],
                 role=role,
                 tickets=amount if role == "donat" else 0,
                 ruby_amount=amount if role == "ruby" else 0,
