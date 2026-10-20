@@ -7893,12 +7893,53 @@ async def collection_two_status_change(callback: CallbackQuery):
         return
     try:
         with Database() as db:
-            db.change_collection_status(2, status)
+            updated = db.change_collection_status(2, status)
+            target_chat, target_topic = updated.chat_id, updated.topic_id
+            published_roster = collection_two_roster_text(db) if status == "finished" else ""
     except ValueError as exc:
         await callback.answer(str(exc)[:180], show_alert=True)
         return
-    await callback.message.edit_reply_markup(reply_markup=None)
+    try:
+        await callback.message.edit_reply_markup(reply_markup=None)
+    except Exception:
+        logger.warning("Не удалось убрать старые кнопки статуса второго сбора")
     await callback.message.answer(f"✅ Статус сбора №2 изменён: {status}. Сбор №1 не затронут.")
+    # Announce ONLY in slot 2's bound thread after the DB commit. A failed
+    # Telegram request cannot roll back registration or modify collection 1.
+    announcements = {
+        "open": "🔵 Сбор №2 открыт! Нажмите «🎟 УЧАСТВОВАТЬ» в личном чате с ботом и выберите сбор №2.",
+        "closed": "⏸ Сбор №2 закрыт администратором. Приём заявок и чеков остановлен.",
+        "finished": "✅ Сбор №2 завершён!\n\n" + published_roster,
+    }
+    if status in announcements and target_chat and target_topic:
+        delivered = await safe_send_message(
+            callback.bot, target_chat, announcements[status][:3950],
+            message_thread_id=target_topic, parse_mode=None,
+        )
+        if not delivered:
+            await callback.message.answer(
+                "⚠️ Статус сохранён, но сообщение в топик №2 не отправлено. "
+                "Проверьте права бота на публикацию в теме.",
+            )
+    await callback.answer()
+
+
+@router.callback_query(F.data == "collection_two_archive")
+async def collection_two_archive(callback: CallbackQuery):
+    if not is_super_admin(callback.from_user.id) or callback.message.chat.type != "private":
+        await callback.answer("⛔ Доступ запрещён", show_alert=True)
+        return
+    with Database() as db:
+        rows = db.get_collection_two_archive(50)
+    messages = ["📜 Последние 50 архивных заявок сборов №2:", ""]
+    for row in rows:
+        label = {"donat": "Дилер", "ruby": "Спонсор", "guest": "Гость"}.get(row.role, row.role)
+        messages.append(
+            f"{row.archived_at:%d.%m.%Y %H:%M} · {row.user_id} · {label} · "
+            f"{row.receipt_status} · {row.outcome}"
+        )
+    result = "\n".join(messages) if rows else "📜 История второго сбора пока пуста."
+    await callback.message.answer(result[:3950], parse_mode=None)
     await callback.answer()
 
 
@@ -7940,6 +7981,7 @@ async def admin_collection_topics(message: Message):
             [InlineKeyboardButton(text="🔵 Статус сбора №2", callback_data="collection_two_status_menu")],
             [InlineKeyboardButton(text="🎲 Кандидаты в гости №2", callback_data="collection_two_guest_candidates")],
             [InlineKeyboardButton(text="🧾 Чеки сбора №2", callback_data="collection_two_pending_receipts")],
+            [InlineKeyboardButton(text="📜 История сбора №2", callback_data="collection_two_archive")],
             [InlineKeyboardButton(text="🟢 Изменить топик №1", callback_data="admin_bind_welcome_room")],
         ]),
         parse_mode="Markdown",
