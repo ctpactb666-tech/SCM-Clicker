@@ -7956,7 +7956,7 @@ async def _apply_collection_two_status(callback: CallbackQuery, status: str):
     announcements = {
         "open": "🔵 Сбор №2 открыт! Нажмите «🎟 УЧАСТВОВАТЬ» в личном чате с ботом и выберите сбор №2.",
         "closed": "⏸ Сбор №2 закрыт администратором. Приём заявок и чеков остановлен.",
-        "finished": "✅ Сбор №2 завершён!\\n\\n" + published_roster,
+        "finished": "✅ Сбор №2 завершён!\n\n" + published_roster,
     }
     if status in announcements and target_chat and target_topic:
         delivered = await safe_send_message(
