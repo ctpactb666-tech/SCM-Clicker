@@ -270,8 +270,13 @@ async def check_subscription(bot, user_id: int, chat_id=None) -> tuple:
         return result
 
     except Exception as e:
-        logger.error(f"Ошибка проверки подписки для {user_id}: {e}")
-        return True, ""
+        # Нельзя считать пользователя подписанным, когда Telegram не ответил:
+        # это обход обязательной проверки членства через сетевой сбой.
+        logger.warning("Проверка подписки не удалась для %s: %s", user_id, e)
+        return False, (
+            "⚠️ Сейчас не удалось проверить подписку через Telegram. "
+            "Попробуйте повторить проверку чуть позже."
+        )
 
 
 def require_subscription(func):
