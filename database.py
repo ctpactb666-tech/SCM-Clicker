@@ -1924,13 +1924,18 @@ class Database:
         from collection_backups import restore_collection_backup
         return restore_collection_backup(self, backup_id)
 
-    def get_named_collection_backups(self, slot_number: int, limit: int = 12):
+    def get_named_collection_backups(self, slot_number: int, limit: int = 12, *, autosave=None):
         from collection_backups import SLOT_PREFIXES
         if slot_number not in SLOT_PREFIXES:
             raise ValueError("Недопустимый номер сбора")
-        return (self.db.query(Backup)
-                .filter(Backup.label.like(SLOT_PREFIXES[slot_number] + "%"))
-                .order_by(Backup.id.desc()).limit(limit).all())
+        query = (self.db.query(Backup)
+                 .filter(Backup.label.like(SLOT_PREFIXES[slot_number] + "%")))
+        periodic = Backup.label.like("% · Автосохранение")
+        if autosave is True:
+            query = query.filter(periodic)
+        elif autosave is False:
+            query = query.filter(~periodic)
+        return query.order_by(Backup.id.desc()).limit(limit).all()
 
     def create_backup(self, label: str = "") -> Backup:
         """Снимает текущее состояние ВСЕХ участников (роль, билеты, рубины,
@@ -1968,17 +1973,19 @@ class Database:
     def cleanup_old_backups(self, days: int = 3) -> int:
         """Удаляет бэкапы старше N дней. Возвращает, сколько удалено."""
         try:
-            # Keep labelled collection snapshots for 30 days; short-lived
-            # legacy auto-snapshots still follow the original 3-day policy.
+            # Preserve important named snapshots for 30 days; high-frequency
+            # checkpoints and ordinary legacy snapshots are limited to 3 days.
             from collection_backups import SLOT_PREFIXES
             name = func.coalesce(Backup.label, "")
             named = (name.like(SLOT_PREFIXES[1] + "%") |
                      name.like(SLOT_PREFIXES[2] + "%"))
+            periodic = named & name.like("% · Автосохранение")
+            important = named & ~periodic
             ordinary_cutoff = datetime.now() - timedelta(days=days)
             collection_cutoff = datetime.now() - timedelta(days=max(days, 30))
             deleted = (self.db.query(Backup)
-                       .filter(((~named) & (Backup.created_at < ordinary_cutoff)) |
-                               (named & (Backup.created_at < collection_cutoff)))
+                       .filter(((~important) & (Backup.created_at < ordinary_cutoff)) |
+                               (important & (Backup.created_at < collection_cutoff)))
                        .delete(synchronize_session=False))
             if deleted:
                 self.db.commit()
