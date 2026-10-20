@@ -218,8 +218,9 @@ class Database:
             "total": len(entries),
             "dealers": sum(e.role == "donat" for e in entries),
             "sponsors": sum(e.role == "ruby" for e in entries),
-            "guests": sum(bool(e.is_guest) for e in entries),
-            "pending_receipts": sum(e.receipt_status == "pending" for e in entries),
+            "guests": sum(bool(e.is_guest and e.approved_at) for e in entries),
+            "guest_candidates": sum(bool(e.is_guest and not e.approved_at and e.receipt_status != "rejected") for e in entries),
+            "pending_receipts": sum(e.receipt_status == "pending" and not e.is_guest for e in entries),
         }
 
     def change_collection_status(self, slot_number: int, new_status: str):
@@ -410,6 +411,30 @@ class Database:
             entry.receipt_file_id = file_id.strip()
             entry.receipt_status = "pending"
             entry.approved_at = None
+            self.db.commit()
+            self.db.refresh(entry)
+            return entry
+        except Exception:
+            self.db.rollback()
+            raise
+
+    def review_collection_guest(self, user_id: int, approve: bool):
+        """Approve or reject a guest candidate without requiring payment."""
+        from models import CollectionEntry
+        if type(user_id) is not int or user_id <= 0 or type(approve) is not bool:
+            raise ValueError("Некорректное решение по гостю")
+        try:
+            slot = self.get_collection_slot(2)
+            if slot is None or slot.status != "open":
+                raise ValueError("Гостевые заявки можно проверять только в открытом сборе")
+            entry = (self.db.query(CollectionEntry)
+                     .filter_by(collection_id=slot.id, user_id=user_id)
+                     .with_for_update().first())
+            if (entry is None or not entry.is_guest or entry.role != "guest"
+                    or entry.approved_at is not None or entry.receipt_status == "rejected"):
+                raise ValueError("Заявка гостя уже обработана или не существует")
+            entry.approved_at = datetime.now() if approve else None
+            entry.receipt_status = "not_required" if approve else "rejected"
             self.db.commit()
             self.db.refresh(entry)
             return entry
