@@ -7656,6 +7656,65 @@ async def collection_two_add_participant_save(message: Message, state: FSMContex
     )
 
 
+@router.callback_query(F.data == "collection_two_guest_candidates")
+async def collection_two_guest_candidates(callback: CallbackQuery):
+    if not is_super_admin(callback.from_user.id) or callback.message.chat.type != "private":
+        await callback.answer("⛔ Доступ запрещён", show_alert=True)
+        return
+    with Database() as db:
+        pending = [entry for entry in db.get_collection_entries(2)
+                   if entry.is_guest and entry.approved_at is None and entry.receipt_status != "rejected"]
+        approved = [entry for entry in db.get_collection_entries(2)
+                    if entry.is_guest and entry.approved_at is not None]
+    await callback.message.answer(
+        f"🎲 Кандидатов в гости №2: {len(pending)}. Подтверждено: {len(approved)}.\n"
+        "Одобрение гостя не подтверждает какую-либо оплату.",
+        parse_mode=None,
+    )
+    for entry in pending[:20]:
+        await callback.message.answer(
+            f"🎲 Заявка гостя: {entry.user_id}",
+            reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
+                InlineKeyboardButton(text="✅ Принять", callback_data=f"scm2_guest:yes:{entry.user_id}"),
+                InlineKeyboardButton(text="❌ Отклонить", callback_data=f"scm2_guest:no:{entry.user_id}"),
+            ]]),
+        )
+    if len(pending) > 20:
+        await callback.message.answer("Показаны первые 20 кандидатов. После обработки откройте список заново.")
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith("scm2_guest:"))
+async def collection_two_guest_review(callback: CallbackQuery):
+    if not is_super_admin(callback.from_user.id) or callback.message.chat.type != "private":
+        await callback.answer("⛔ Доступ запрещён", show_alert=True)
+        return
+    try:
+        _, decision, raw_user = callback.data.split(":")
+        if decision not in ("yes", "no"):
+            raise ValueError("Недопустимое решение")
+        user_id = int(raw_user)
+        with Database() as db:
+            db.review_collection_guest(user_id, approve=(decision == "yes"))
+    except (ValueError, TypeError) as exc:
+        await callback.answer(str(exc)[:180], show_alert=True)
+        return
+    try:
+        await callback.message.edit_reply_markup(reply_markup=None)
+    except Exception:
+        logger.warning("Не удалось обновить кнопку гостя %s", user_id)
+    await callback.message.answer("✅ Заявка гостя обновлена.")
+    try:
+        await callback.bot.send_message(
+            user_id,
+            "✅ Вы приняты гостем в сбор №2." if decision == "yes"
+            else "❌ Ваша заявка гостя во второй сбор отклонена.",
+        )
+    except Exception:
+        logger.warning("Не удалось уведомить гостя %s", user_id)
+    await callback.answer()
+
+
 @router.callback_query(F.data.startswith("collection_two_pending_receipts:"))
 @router.callback_query(F.data == "collection_two_pending_receipts")
 async def collection_two_pending_receipts(callback: CallbackQuery):
@@ -7867,8 +7926,8 @@ async def admin_collection_topics(message: Message):
         f"кандидатов в гости {second_summary.get('guest_candidates', 0)}, "
         f"чеков на проверке {second_summary['pending_receipts']}\n\n"
         "🔒 В обоих привязанных топиках бот удаляет сообщения обычных пользователей.\n"
-        "ℹ️ Участники и чеки сбора №2 хранятся отдельно. "
-        "Автоматический запуск, тарифы и завершение второго сбора ещё дорабатываются."
+        "ℹ️ Сбор №2 имеет отдельные заявки, тарифы и проверку чеков. "
+        "Кандидаты в гости проходят одобрение администратора."
     )
     await message.answer(
         text,
@@ -7879,6 +7938,7 @@ async def admin_collection_topics(message: Message):
             [InlineKeyboardButton(text="🕒 Время сбора №2", callback_data="collection_two_set_time")],
             [InlineKeyboardButton(text="⏰ Автооткрытие сбора №2", callback_data="scm2_auto_open_menu")],
             [InlineKeyboardButton(text="🔵 Статус сбора №2", callback_data="collection_two_status_menu")],
+            [InlineKeyboardButton(text="🎲 Кандидаты в гости №2", callback_data="collection_two_guest_candidates")],
             [InlineKeyboardButton(text="🧾 Чеки сбора №2", callback_data="collection_two_pending_receipts")],
             [InlineKeyboardButton(text="🟢 Изменить топик №1", callback_data="admin_bind_welcome_room")],
         ]),
