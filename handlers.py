@@ -7193,9 +7193,11 @@ def collection_two_roster_text(db, *, guests_only: bool = False, include_pending
     """Produce a collection-2-only roster; unpaid entries never reach the final list."""
     rows = []
     for entry in db.get_collection_entries(2):
-        if guests_only and not entry.is_guest:
+        if guests_only and (not entry.is_guest or entry.approved_at is not None or entry.receipt_status == "rejected"):
             continue
-        if not include_pending and not (entry.is_guest and entry.approved_at or not entry.is_guest and entry.receipt_status == "approved"):
+        if not include_pending and not guests_only and not (
+                (entry.is_guest and entry.approved_at) or
+                (not entry.is_guest and entry.receipt_status == "approved")):
             continue
         person = db.get_participant(entry.user_id)
         label = (getattr(entry, "game_nickname", "") or (person.game_nickname if person else "") or
