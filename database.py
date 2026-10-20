@@ -463,7 +463,7 @@ class Database:
 
     def cancel_collection_two_application(self, user_id: int):
         """Let a user withdraw an unapproved application to free a role place."""
-        from models import CollectionEntry
+        from models import CollectionEntry, CollectionEntryArchive
         if type(user_id) is not int or user_id <= 0:
             raise ValueError("Некорректный пользователь")
         try:
@@ -478,6 +478,16 @@ class Database:
             if entry.approved_at is not None or entry.receipt_status not in (
                     "not_submitted", "not_required", "rejected"):
                 raise ValueError("Подтверждённую заявку или чек на проверке может отменить только администратор")
+            self.db.add(CollectionEntryArchive(
+                collection_id=entry.collection_id, user_id=entry.user_id,
+                display_name=entry.display_name, username=entry.username,
+                game_nickname=entry.game_nickname, game_tag=entry.game_tag,
+                role=entry.role, tickets=entry.tickets, ruby_amount=entry.ruby_amount,
+                total_price=entry.total_price, receipt_file_id=entry.receipt_file_id,
+                receipt_status=entry.receipt_status, is_guest=entry.is_guest,
+                joined_at=entry.joined_at, approved_at=entry.approved_at,
+                outcome="withdrawn",
+            ))
             self.db.delete(entry)
             self.db.commit()
             return True
