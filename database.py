@@ -288,6 +288,14 @@ class Database:
                 .order_by(CollectionEntry.approved_at.is_(None),
                           CollectionEntry.approved_at, CollectionEntry.id).all())
 
+    def get_collection_two_archive(self, limit: int = 50):
+        """Inspect archived rounds without exposing them as current participants."""
+        from models import CollectionEntryArchive
+        limit = max(1, min(200, int(limit)))
+        return (self.db.query(CollectionEntryArchive)
+                .order_by(CollectionEntryArchive.id.desc())
+                .limit(limit).all())
+
     def get_collection_entry(self, slot_number: int, user_id: int):
         from models import CollectionEntry
         slot = self.get_collection_slot(slot_number)
