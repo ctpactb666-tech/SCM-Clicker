@@ -19,7 +19,7 @@ class CollectionReceiptTests(unittest.TestCase):
                                          settings_json=json.dumps({"ticket_price": 100, "ruby_price": 50,
                                                                    "max_donat": 15, "max_ruby": 4, "max_guest": 3}))
             for slot in (1, 2):
-                for user_id in (812345001, 812345002, 812345003, 812345004, 812345005, 812345006):
+                for user_id in (812345001, 812345002, 812345003, 812345004, 812345005, 812345006, 812345007, 812345008):
                     entry = db.get_collection_entry(slot, user_id)
                     if entry is not None:
                         db.db.delete(entry)
@@ -133,6 +133,39 @@ class CollectionReceiptTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "без подтверждённых участников"):
                 db.change_collection_status(2, "finished")
             self.assertEqual(db.get_collection_slot(2).status, "open")
+
+
+    def test_second_collection_role_caps_and_applicant_withdrawal(self):
+        with Database() as db:
+            db.configure_collection_slot(2, status="draft")
+            db.set_collection_two_limits(0, 1, 1)
+            db.configure_collection_slot(2, status="open")
+            with self.assertRaisesRegex(ValueError, "Места"):
+                db.register_collection_two(812345007, "donat", 1)
+            db.register_collection_two(812345007, "ruby", 1)
+            with self.assertRaisesRegex(ValueError, "Места"):
+                db.register_collection_two(812345008, "ruby", 1)
+            db.cancel_collection_two_application(812345007)
+            self.assertIsNone(db.get_collection_entry(2, 812345007))
+            db.register_collection_two(812345008, "ruby", 1)
+            db.submit_collection_receipt(2, 812345008, "pending")
+            with self.assertRaises(ValueError):
+                db.cancel_collection_two_application(812345008)
+            db.review_collection_receipt(2, 812345008, True)
+            with self.assertRaises(ValueError):
+                db.cancel_collection_two_application(812345008)
+
+    def test_second_collection_guest_approval_respects_separate_limit(self):
+        with Database() as db:
+            db.configure_collection_slot(2, status="draft")
+            db.set_collection_two_limits(15, 4, 1)
+            db.configure_collection_slot(2, status="open")
+            db.register_collection_two(812345007, "guest")
+            db.register_collection_two(812345008, "guest")
+            db.review_collection_guest(812345007, True)
+            with self.assertRaisesRegex(ValueError, "Лимит гостей"):
+                db.review_collection_guest(812345008, True)
+            self.assertEqual(db.get_collection_summary(2)["guests"], 1)
 
 
 if __name__ == "__main__":
