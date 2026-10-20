@@ -7449,7 +7449,7 @@ async def collection_two_user_menu(message: Message):
     with Database() as db:
         slot = db.get_collection_slot(2)
         entry = db.get_collection_entry(2, message.from_user.id)
-    if slot is None or slot.status != "open":
+    if entry is None and (slot is None or slot.status != "open"):
         await message.answer("🔵 Сбор №2 сейчас не принимает заявки.")
         return
     if entry is None:
