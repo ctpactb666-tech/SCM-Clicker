@@ -101,14 +101,20 @@ class Database:
         slot = self.get_collection_slot(2)
         if slot is None:
             raise ValueError("Сначала настройте сбор №2")
-        if slot.status == "open":
-            raise ValueError("Закройте приём заявок сбора №2 перед изменением лимитов")
+        if slot.status != "draft":
+            raise ValueError("Лимиты можно менять только в подготовке сбора №2")
         try:
             settings = json.loads(slot.settings_json or "{}")
         except (ValueError, TypeError) as exc:
             raise ValueError("Повреждены настройки сбора №2") from exc
         if not isinstance(settings, dict):
             raise ValueError("Повреждены настройки сбора №2")
+        from models import CollectionEntry
+        existing = self.db.query(CollectionEntry).filter_by(collection_id=slot.id).all()
+        if (sum(e.role == "donat" for e in existing) > donat or
+                sum(e.role == "ruby" for e in existing) > ruby or
+                sum(bool(e.is_guest and e.approved_at) for e in existing) > guest):
+            raise ValueError("Новые лимиты меньше уже подтверждённых или занятых мест")
         settings.update(max_donat=donat, max_ruby=ruby, max_guest=guest)
         slot.settings_json = json.dumps(settings, ensure_ascii=False)
         self.db.commit()
