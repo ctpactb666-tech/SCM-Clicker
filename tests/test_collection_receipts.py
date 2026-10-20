@@ -147,6 +147,8 @@ class CollectionReceiptTests(unittest.TestCase):
                 db.register_collection_two(812345008, "ruby", 1)
             db.cancel_collection_two_application(812345007)
             self.assertIsNone(db.get_collection_entry(2, 812345007))
+            self.assertTrue(any(e.user_id == 812345007 and e.outcome == "withdrawn"
+                                for e in db.get_collection_two_archive()))
             db.register_collection_two(812345008, "ruby", 1)
             db.submit_collection_receipt(2, 812345008, "pending")
             with self.assertRaises(ValueError):
