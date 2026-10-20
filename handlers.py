@@ -1063,8 +1063,12 @@ def get_welcome_topic_id() -> Optional[int]:
     return config.TOPIC_ID
 
 def get_collection_two_topic() -> tuple:
-    """Отдельная тема для второго сбора. Пока не меняет общую логику сборов."""
+    """Read slot 2 from the authoritative configuration, not two stale keys."""
     with Database() as db:
+        slot = db.get_collection_slot(2)
+        if slot is not None:
+            return (slot.chat_id, slot.topic_id)
+        # Older versions stored room binding only in Settings.
         chat_raw = db.get_setting('collection_two_chat_id', '')
         topic_raw = db.get_setting('collection_two_topic_id', '')
     try:
@@ -2896,23 +2900,30 @@ async def admin_activity_kick(callback: CallbackQuery):
 @router.message(F.text == "🎟 УЧАСТВОВАТЬ")
 @require_subscription
 async def handle_join_button(message: Message, state: FSMContext):
-    # Preserve the legacy first-collection registration until both flows
-    # are independently supported. Offer selection only when slot 2 is open.
+    # Show both choices regardless of whether the other collection is active.
+    # This menu must not vanish when collection 1 is already in progress.
+    if message.chat.type != "private":
+        await message.answer("Чтобы записаться на сбор, откройте личный чат с ботом.")
+        return
     with Database() as db:
         slot_two = db.get_collection_slot(2)
         slot_two_time = db.get_collection_two_time()
-    if slot_two is None or slot_two.status != "open":
-        await process_join(message, state)
-        return
-    second_label = "🔵 Сбор №2"
-    if slot_two_time:
-        second_label += f" — {slot_two_time}"
+        first_open = db.get_setting('collection_open', '0') == '1'
+        first_time = db.get_setting('party_time', '')
+    second_open = slot_two is not None and slot_two.status == "open"
+    first_label = "🟢 Сбор №1" + (f" — {first_time}" if first_time else "")
+    second_label = "🔵 Сбор №2" + (f" — {slot_two_time}" if slot_two_time else "")
+    if not first_open:
+        first_label += " (закрыт)"
+    if not second_open:
+        second_label += " (закрыт)"
     await message.answer(
-        "🎉 Выберите сбор, в котором хотите участвовать:"
-        + (f"\nВремя сбора №2 указано по {config.BOT_TIMEZONE}." if slot_two_time else ""),
+        "🎉 Выберите сбор, в котором хотите участвовать.\n"
+        "Оба сбора независимы: можно подать заявку в каждый отдельно.\n"
+        f"Время по {config.BOT_TIMEZONE}.",
         reply_markup=InlineKeyboardMarkup(inline_keyboard=[
-            [InlineKeyboardButton(text="🟢 Сбор №1", callback_data="scm_choose:1")],
-            [InlineKeyboardButton(text=second_label, callback_data="scm_choose:2")],
+            [InlineKeyboardButton(text=first_label[:64], callback_data="scm_choose:1")],
+            [InlineKeyboardButton(text=second_label[:64], callback_data="scm_choose:2")],
         ]),
     )
 
@@ -2925,6 +2936,10 @@ async def collection_participation_choice(callback: CallbackQuery, state: FSMCon
     choice = callback.data.split(":")[-1]
     if choice not in ("1", "2"):
         await callback.answer("Неизвестный сбор.", show_alert=True)
+        return
+    subscribed, reason = await check_subscription(callback.bot, callback.from_user.id)
+    if not subscribed:
+        await callback.answer(reason[:180], show_alert=True)
         return
     if choice == "1":
         await callback.answer()
@@ -2968,6 +2983,10 @@ async def collection_two_select_role(callback: CallbackQuery):
     if role not in ("donat", "ruby", "guest"):
         await callback.answer("Некорректная роль.", show_alert=True)
         return
+    subscribed, reason = await check_subscription(callback.bot, callback.from_user.id)
+    if not subscribed:
+        await callback.answer(reason[:180], show_alert=True)
+        return
     with Database() as db:
         slot = db.get_collection_slot(2)
         if slot is None or slot.status != "open":
@@ -2977,10 +2996,11 @@ async def collection_two_select_role(callback: CallbackQuery):
             await callback.answer("Вы уже подали заявку в сбор №2.", show_alert=True)
             return
         if role == "guest":
-            db.upsert_collection_entry(
-                2, callback.from_user.id, role="guest", is_guest=True,
-                receipt_status="not_required",
-            )
+            try:
+                db.register_collection_two(callback.from_user.id, "guest")
+            except ValueError as exc:
+                await callback.answer(str(exc)[:180], show_alert=True)
+                return
     if role == "guest":
         await callback.message.answer("🔵 Вы в списке кандидатов в гости сбора №2.")
     else:
@@ -3010,23 +3030,17 @@ async def collection_two_select_quantity(callback: CallbackQuery):
     if role not in ("donat", "ruby") or amount not in (1, 3, 5, 10):
         await callback.answer("Недопустимый вариант.", show_alert=True)
         return
-    with Database() as db:
-        slot = db.get_collection_slot(2)
-        if slot is None or slot.status != "open":
-            await callback.answer("Сбор №2 закрыт.", show_alert=True)
-            return
-        if db.get_collection_entry(2, callback.from_user.id):
-            await callback.answer("Вы уже подали заявку во второй сбор.", show_alert=True)
-            return
-        tariffs = db.get_collection_two_tariffs()
-        price = amount * (tariffs[0] if role == "donat" else tariffs[1]) if tariffs else 0
-        db.upsert_collection_entry(
-            2, callback.from_user.id, role=role,
-            tickets=amount if role == "donat" else 0,
-            ruby_amount=amount if role == "ruby" else 0,
-            total_price=price,
-            receipt_status="not_submitted",
-        )
+    subscribed, reason = await check_subscription(callback.bot, callback.from_user.id)
+    if not subscribed:
+        await callback.answer(reason[:180], show_alert=True)
+        return
+    try:
+        with Database() as db:
+            entry = db.register_collection_two(callback.from_user.id, role, amount)
+            price = entry.total_price
+    except ValueError as exc:
+        await callback.answer(str(exc)[:180], show_alert=True)
+        return
     await callback.message.answer(
         "🔵 Заявка сохранена. " + (
             f"Билетов: {amount}." if role == "donat" else f"Рубинов: {amount}."
