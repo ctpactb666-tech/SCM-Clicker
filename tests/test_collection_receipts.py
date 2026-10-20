@@ -71,7 +71,9 @@ class CollectionReceiptTests(unittest.TestCase):
             )
             self.assertEqual(db.get_collection_entry(1, user).role, "guest")
             self.assertEqual(db.get_collection_entry(2, user).role, "donat")
-            self.assertEqual(db.get_collection_summary(1)["guests"], 1)
+            # Without admin confirmation a guest is still a candidate.
+            self.assertEqual(db.get_collection_summary(1)["guests"], 0)
+            self.assertEqual(db.get_collection_summary(1)["guest_candidates"], 1)
             self.assertEqual(db.get_collection_summary(2)["dealers"], 1)
             db.submit_collection_receipt(2, user, "separate")
             self.assertEqual(db.get_collection_entry(1, user).receipt_status, "not_required")

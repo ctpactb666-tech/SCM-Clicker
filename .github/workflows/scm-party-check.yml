@@ -2,6 +2,8 @@ name: SCM Party check
 on:
   push:
     branches: [main]
+  pull_request:
+    branches: [main]
   workflow_dispatch:
 
 jobs:
@@ -14,7 +16,7 @@ jobs:
           python-version: '3.11'
       - name: Compile bot and clicker source
         run: |
-          python -m py_compile bot.py handlers.py keyboards.py models.py database.py clicker_api.py collection_scheduler.py tests/test_collection_two_scheduler.py tests/test_protected_collection_topics.py tests/test_clicker_security.py tests/test_collection_receipts.py tests/test_two_collection_ui.py tests/test_subscription_security.py
+          python -m py_compile bot.py handlers.py keyboards.py models.py database.py clicker_api.py collection_scheduler.py tests/test_collection_two_scheduler.py tests/test_protected_collection_topics.py tests/test_clicker_security.py tests/test_collection_receipts.py tests/test_two_collection_ui.py tests/test_subscription_security.py tests/test_collection_backups.py collection_backups.py
       - name: Install production runtime requirements
         run: |
           python -m pip install --upgrade pip
@@ -110,6 +112,13 @@ jobs:
         run: |
           mkdir -p data
           python -m unittest discover -s tests -p "test_collection_receipts.py" -v
+      - name: Verify independent collection snapshots and restore
+        env:
+          DATABASE_URL: sqlite:///data/scm-party-backups-test.db
+          CLICKER_DATABASE_URL: sqlite:///data/scm-clicker-backups-test.db
+        run: |
+          mkdir -p data
+          python -m unittest discover -s tests -p "test_collection_backups.py" -v
       - name: Verify Clicker API authentication and hardening
         env:
           DATABASE_URL: sqlite:///data/scm-party-api-security.db

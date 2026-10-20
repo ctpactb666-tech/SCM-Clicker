@@ -18,7 +18,7 @@ from config import config, build_miniapp_url
 from handlers import router, group_router, debug_router, game_reminder_watchdog, PartyTopicCleanMiddleware, GroupActivityMiddleware, DeleteMenuButtonPressMiddleware
 from models import init_db
 from background import ensure_background_exists
-from collection_scheduler import collection_two_auto_open_watchdog
+from collection_scheduler import collection_two_auto_open_watchdog, collection_backup_watchdog
 
 
 # Создаем папку для данных
@@ -219,9 +219,11 @@ async def main():
     background_tasks = [
         asyncio.create_task(game_reminder_watchdog(bot)),
         asyncio.create_task(collection_two_auto_open_watchdog(bot)),
+        asyncio.create_task(collection_backup_watchdog()),
     ]
     logger.info("⏰ Сторожевой цикл напоминания о начале игры запущен")
     logger.info("⏰ Планировщик автооткрытия сбора №2 запущен (по умолчанию отключён)")
+    logger.info("💾 Автосохранение активных сборов №1/№2 каждые 15 минут запущено")
 
     try:
         await dp.start_polling(bot)
