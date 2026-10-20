@@ -7176,6 +7176,30 @@ async def handle_admin_back_to_panel(message: Message):
 
 # ----- КОРЕНЬ АДМИНКИ: 9 ПУНКТОВ REPLY-КЛАВИАТУРЫ -----
 
+def collection_two_roster_text(db, *, guests_only: bool = False, include_pending: bool = False) -> str:
+    """Produce a collection-2-only roster; unpaid entries never reach the final list."""
+    rows = []
+    for entry in db.get_collection_entries(2):
+        if guests_only and not entry.is_guest:
+            continue
+        if not include_pending and not (entry.is_guest or entry.receipt_status == "approved"):
+            continue
+        person = db.get_participant(entry.user_id)
+        label = (person.game_nickname or person.name) if person else str(entry.user_id)
+        label = re.sub(r"[\\r\\n\\t]+", " ", str(label)).strip()[:80]
+        role_label = {"donat": "🎟 Дилер", "ruby": "💎 Спонсор", "guest": "🎲 Гость"}.get(entry.role, entry.role)
+        count_label = (f" · {entry.tickets} бил." if entry.role == "donat"
+                       else f" · {entry.ruby_amount} руб." if entry.role == "ruby" else "")
+        pending_label = f" · чек: {entry.receipt_status}" if include_pending else ""
+        rows.append(f"{len(rows) + 1}. {label} — {role_label}{count_label}{pending_label}")
+    title = ("🔵 КАНДИДАТЫ В ГОСТИ — СБОР №2" if guests_only else
+             "🔵 ВСЕ ЗАЯВКИ СБОРА №2" if include_pending else "🔵 ФИНАЛЬНЫЙ СПИСОК СБОРА №2")
+    description = ("В финальный список включены только гости и участники с подтверждённым чеком.\n"
+                   if not guests_only and not include_pending else "")
+    result = title + "\n\n" + description + ("\n".join(rows) if rows else "Список пока пуст.")
+    return result[:3950] + ("\n… список сокращён" if len(result) > 3950 else "")
+
+
 def collection_slot_picker(action: str) -> InlineKeyboardMarkup:
     """Choose a collection; only supported slot-2 admin actions are enabled."""
     return InlineKeyboardMarkup(inline_keyboard=[
@@ -7186,17 +7210,16 @@ def collection_slot_picker(action: str) -> InlineKeyboardMarkup:
 
 async def prompt_collection_slot(message: Message, action: str):
     second_chat, second_topic = get_collection_two_topic()
-    second_status = (
-        f"Привязан: {second_chat}/{second_topic}" if second_chat and second_topic
-        else "Топик пока не привязан"
-    )
+    second_status = (f"Привязан: {second_chat}/{second_topic}"
+                     if second_chat and second_topic else "Топик пока не привязан")
+    with Database() as db:
+        two = db.get_collection_summary(2)
     await message.answer(
         "📂 *ВЫБЕРИТЕ СБОР*\n\n"
-        "🟢 №1 — действующая система.\n"
-        f"🔵 №2 — {second_status}.\n\n"
-        "ℹ️ Для сбора №2 доступны отдельные списки и регистрация. "
-        "Автоматический, ручной и тестовый режимы пока не подключены. "
-        "Оплату не принимайте до настройки тарифов.",
+        "🟢 №1 — основная система, собственные участники и чеки.\n"
+        f"🔵 №2 — {second_status}; статус: {two['status']}.\n\n"
+        "Сбор №2 имеет независимые заявки, отдельные чеки, тарифы, топик "
+        "и управление запуском/закрытием.",
         reply_markup=collection_slot_picker(action), parse_mode="Markdown",
     )
 
@@ -7218,25 +7241,35 @@ async def handle_collection_slot_choice(callback: CallbackQuery, state: FSMConte
     if slot == 2:
         if action in ("final", "guests"):
             with Database() as db:
-                entries = db.get_collection_entries(2)
-                if action == "guests":
-                    entries = [e for e in entries if e.is_guest]
-                rows = []
-                for entry in entries:
-                    profile = db.get_participant(entry.user_id)
-                    label = (profile.game_nickname or profile.name) if profile else str(entry.user_id)
-                    label = str(label).replace("\\n", " ").replace("\\r", " ")
-                    rows.append(f"{len(rows)+1}. {label} — {entry.role} — {entry.receipt_status}")
-            title = "🔵 КАНДИДАТЫ В ГОСТИ — СБОР №2" if action == "guests" else "🔵 СПИСОК СБОРА №2"
-            result = title + "\n\n" + ("\n".join(rows) if rows else "Список пока пуст.")
-            await callback.message.answer(result, parse_mode=None)
+                roster = collection_two_roster_text(db, guests_only=(action == "guests"))
+            await callback.message.answer(roster, parse_mode=None)
             await callback.answer()
             return
-        await callback.answer(
-            "Для сбора №2 этот режим ещё не реализован. Доступны списки участников и гостей.",
-            show_alert=True,
-        )
-        return
+        if action == "auto":
+            await collection_two_auto_open_menu(callback)
+            return
+        if action == "manual":
+            await collection_two_status_menu(callback)
+            return
+        if action == "test":
+            with Database() as db:
+                summary = db.get_collection_summary(2)
+                tariffs = db.get_collection_two_tariffs()
+                tim = db.get_collection_two_time()
+                room = db.get_collection_slot(2)
+                ready = bool(room and room.chat_id and room.topic_id and tariffs)
+            await callback.message.answer(
+                "🧪 ТЕСТ НАСТРОЕК СБОРА №2\n"
+                f"Статус: {summary['status']}\n"
+                f"Топик: {'привязан' if ready else 'проверьте привязку и тарифы'}\n"
+                f"Время: {tim or 'не задано'}\n"
+                f"Тарифы: {tariffs or 'не заданы'}\n"
+                f"Заявок: {summary['total']}\n"
+                "Проверка безопасна: реальная регистрация и оплата не изменялись.",
+                parse_mode=None,
+            )
+            await callback.answer()
+            return
     await callback.answer()
     if action == "auto":
         await admin_auto_mode_start(callback, state)
