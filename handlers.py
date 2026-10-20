@@ -2997,7 +2997,11 @@ async def collection_two_select_role(callback: CallbackQuery):
             return
         if role == "guest":
             try:
-                db.register_collection_two(callback.from_user.id, "guest")
+                db.register_collection_two(
+                    callback.from_user.id, "guest",
+                    display_name=callback.from_user.full_name,
+                    username=callback.from_user.username or "",
+                )
             except ValueError as exc:
                 await callback.answer(str(exc)[:180], show_alert=True)
                 return
@@ -3041,7 +3045,11 @@ async def collection_two_select_quantity(callback: CallbackQuery):
         return
     try:
         with Database() as db:
-            entry = db.register_collection_two(callback.from_user.id, role, amount)
+            entry = db.register_collection_two(
+                callback.from_user.id, role, amount,
+                display_name=callback.from_user.full_name,
+                username=callback.from_user.username or "",
+            )
             price = entry.total_price
     except ValueError as exc:
         await callback.answer(str(exc)[:180], show_alert=True)
@@ -7190,7 +7198,8 @@ def collection_two_roster_text(db, *, guests_only: bool = False, include_pending
         if not include_pending and not (entry.is_guest and entry.approved_at or not entry.is_guest and entry.receipt_status == "approved"):
             continue
         person = db.get_participant(entry.user_id)
-        label = (person.game_nickname or person.name) if person else str(entry.user_id)
+        label = (entry.game_nickname or (person.game_nickname if person else "") or
+                 entry.display_name or (person.name if person else "") or str(entry.user_id))
         label = re.sub(r"[\r\n\t]+", " ", str(label)).strip()[:80]
         role_label = {"donat": "🎟 Дилер", "ruby": "💎 Спонсор", "guest": "🎲 Гость"}.get(entry.role, entry.role)
         count_label = (f" · {entry.tickets} бил." if entry.role == "donat"
