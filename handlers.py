@@ -18464,8 +18464,17 @@ async def admin_backups(callback: CallbackQuery):
         await callback.answer("⛔ Доступ запрещен", show_alert=True)
         return
     with Database() as db:
-        first = db.get_named_collection_backups(1, limit=10)
-        second = db.get_named_collection_backups(2, limit=10)
+        # Always show start/finish/manual copies even after many autosaves.
+        first = sorted(
+            db.get_named_collection_backups(1, limit=10, autosave=False)
+            + db.get_named_collection_backups(1, limit=5, autosave=True),
+            key=lambda row: row.id, reverse=True,
+        )
+        second = sorted(
+            db.get_named_collection_backups(2, limit=10, autosave=False)
+            + db.get_named_collection_backups(2, limit=5, autosave=True),
+            key=lambda row: row.id, reverse=True,
+        )
         selected = {b.id for b in first + second}
         other = [b for b in db.get_backups(limit=20) if b.id not in selected][:5]
     text = (
