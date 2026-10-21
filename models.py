@@ -192,6 +192,34 @@ class NicknameRegistry(Base):
     updated_at = Column(DateTime, default=datetime.now, onupdate=datetime.now)
 
 
+class NicknameTopicMessage(Base):
+    """A user-owned command posted in the registration topic.
+
+    Telegram Bot API does not allow searching historical group messages,
+    so we persist command IDs for later best-effort deletion.
+    """
+    __tablename__ = "nickname_topic_messages"
+    __table_args__ = (UniqueConstraint('chat_id', 'message_id', name='uq_nick_command_chat_message'),)
+
+    id = Column(Integer, primary_key=True)
+    user_id = Column(BigInteger, nullable=False, index=True)
+    chat_id = Column(BigInteger, nullable=False)
+    message_id = Column(BigInteger, nullable=False)
+    created_at = Column(DateTime, default=datetime.now, nullable=False)
+
+
+class NicknameDeletePrompt(Base):
+    """The sole active user-confirmed deletion dialog in a group topic."""
+    __tablename__ = "nickname_delete_prompts"
+
+    user_id = Column(BigInteger, primary_key=True)
+    chat_id = Column(BigInteger, nullable=False)
+    topic_id = Column(BigInteger, nullable=False)
+    command_message_id = Column(BigInteger, nullable=False)
+    prompt_message_id = Column(BigInteger, nullable=False)
+    created_at = Column(DateTime, default=datetime.now, nullable=False)
+
+
 class BotUserBlock(Base):
     """Persistent SCM bot ban, independent from profile deletion."""
     __tablename__ = 'bot_user_blocks'
