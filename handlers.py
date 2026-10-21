@@ -7665,20 +7665,28 @@ async def handle_collection_slot_choice(callback: CallbackQuery, state: FSMConte
             await callback.answer()
             return
         if action == "test":
+            # Read-only diagnostic: never create participants, charges or active collections.
             with Database() as db:
                 summary = db.get_collection_summary(2)
                 tariffs = db.get_collection_two_tariffs()
                 tim = db.get_collection_two_time()
                 room = db.get_collection_slot(2)
-                ready = bool(room and room.chat_id and room.topic_id and tariffs)
+            topic_ready = bool(room and room.chat_id and room.topic_id)
+            tariffs_ready = bool(tariffs)
+            time_ready = bool(tim)
             await callback.message.answer(
-                "🧪 ТЕСТ НАСТРОЕК СБОРА №2\n"
-                f"Статус: {summary['status']}\n"
-                f"Топик: {'привязан' if ready else 'проверьте привязку и тарифы'}\n"
-                f"Время: {tim or 'не задано'}\n"
-                f"Тарифы: {tariffs or 'не заданы'}\n"
-                f"Заявок: {summary['total']}\n"
-                "Проверка безопасна: реальная регистрация и оплата не изменялись.",
+                "🧪 ПРОВЕРКА СБОРА №2 (БЕЗ ЗАПУСКА)\n\n"
+                f"{'✅' if topic_ready else '❌'} Топик: "
+                f"{'привязан' if topic_ready else 'не привязан'}\n"
+                f"{'✅' if time_ready else '❌'} Время: {tim or 'не задано'}\n"
+                f"{'✅' if tariffs_ready else '❌'} Тарифы: "
+                f"{'заданы' if tariffs_ready else 'не заданы'}\n"
+                f"📊 Статус: {summary['status']}\n"
+                f"👥 Текущих заявок: {summary['total']}\n\n"
+                + ("✅ Основные настройки заполнены.\n"
+                   if topic_ready and tariffs_ready and time_ready
+                   else "⚠️ Заполните отсутствующие настройки перед запуском.\n")
+                + "Это только проверка: сбор, заявки и платежи не меняются.",
                 parse_mode=None,
             )
             await callback.answer()
