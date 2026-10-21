@@ -17,7 +17,7 @@ class CollectionReceiptTests(unittest.TestCase):
             db.configure_collection_slot(1, status="open", chat_id=-100111, topic_id=11)
             db.configure_collection_slot(2, status="open", chat_id=-100222, topic_id=22,
                                          settings_json=json.dumps({"ticket_price": 100, "ruby_price": 50,
-                                                                   "max_donat": 15, "max_ruby": 4, "max_guest": 3}))
+                                                                   "max_donat": 15, "max_ruby": 4, "max_guest": 3, "start_time": "21:00"}))
             for slot in (1, 2):
                 for user_id in (812345001, 812345002, 812345003, 812345004, 812345005, 812345006, 812345007, 812345008):
                     entry = db.get_collection_entry(slot, user_id)
