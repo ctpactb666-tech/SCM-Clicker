@@ -7621,11 +7621,30 @@ async def handle_collection_slot_choice(callback: CallbackQuery, state: FSMConte
             await callback.message.answer(roster, parse_mode=None)
             await callback.answer()
             return
-        if action == "auto":
-            await collection_two_auto_open_menu(callback)
-            return
-        if action == "manual":
-            await collection_two_status_menu(callback)
+        if action in ("auto", "manual"):
+            with Database() as db:
+                tim = db.get_collection_two_time()
+                tariffs = db.get_collection_two_tariffs()
+                limits = db.get_collection_two_limits()
+            await callback.message.answer(
+                ("🤖 АВТОРЕЖИМ" if action == "auto" else "🛠 РУЧНОЙ СБОР")
+                + " — СБОР №2\n\n"
+                + f"🕒 Время: {tim or 'не задано'}\n"
+                + f"💰 Тарифы: {tariffs or 'не заданы'}\n"
+                + f"👥 Лимиты: {limits}\n\n"
+                + "Настройте параметры, затем откройте управление запуском.",
+                reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+                    [InlineKeyboardButton(text="🕒 Установить время", callback_data="collection_two_set_time")],
+                    [InlineKeyboardButton(text="💰 Настроить тарифы", callback_data="collection_two_set_tariffs")],
+                    [InlineKeyboardButton(text="👥 Настроить лимиты", callback_data="collection_two_set_limits")],
+                    [InlineKeyboardButton(text=("⏰ Настроить автозапуск" if action == "auto"
+                                               else "▶️ Ручной запуск"),
+                                         callback_data=("scm2_auto_open_menu" if action == "auto"
+                                                        else "collection_two_status_menu"))],
+                ]),
+                parse_mode=None,
+            )
+            await callback.answer()
             return
         if action in ("complete", "close"):
             with Database() as db:
@@ -7991,7 +8010,7 @@ class SecondCollectionAdminStates(StatesGroup):
 
 @router.callback_query(F.data == "collection_two_set_time")
 async def collection_two_time_start(callback: CallbackQuery, state: FSMContext):
-    if not is_super_admin(callback.from_user.id) or callback.message.chat.type != "private":
+    if not is_admin(callback.from_user.id) or callback.message.chat.type != "private":
         await callback.answer("⛔ Доступ запрещён", show_alert=True)
         return
     await state.set_state(SecondCollectionAdminStates.waiting_start_time)
@@ -8005,7 +8024,7 @@ async def collection_two_time_start(callback: CallbackQuery, state: FSMContext):
 
 @router.message(SecondCollectionAdminStates.waiting_start_time)
 async def collection_two_time_save(message: Message, state: FSMContext):
-    if message.chat.type != "private" or not is_super_admin(message.from_user.id):
+    if message.chat.type != "private" or not is_admin(message.from_user.id):
         await state.clear()
         return
     value = (message.text or "").strip()
@@ -8028,7 +8047,7 @@ async def collection_two_time_save(message: Message, state: FSMContext):
 
 @router.callback_query(F.data == "collection_two_set_tariffs")
 async def collection_two_tariffs_start(callback: CallbackQuery, state: FSMContext):
-    if not is_super_admin(callback.from_user.id) or callback.message.chat.type != "private":
+    if not is_admin(callback.from_user.id) or callback.message.chat.type != "private":
         await callback.answer("⛔ Доступ запрещён", show_alert=True)
         return
     await state.set_state(SecondCollectionAdminStates.waiting_tariffs)
@@ -8038,7 +8057,7 @@ async def collection_two_tariffs_start(callback: CallbackQuery, state: FSMContex
 
 @router.message(SecondCollectionAdminStates.waiting_tariffs)
 async def collection_two_tariffs_save(message: Message, state: FSMContext):
-    if message.chat.type != "private" or not is_super_admin(message.from_user.id):
+    if message.chat.type != "private" or not is_admin(message.from_user.id):
         await state.clear()
         return
     values = (message.text or "").strip().split()
@@ -8061,7 +8080,7 @@ async def collection_two_tariffs_save(message: Message, state: FSMContext):
 
 @router.callback_query(F.data == "collection_two_set_limits")
 async def collection_two_limits_start(callback: CallbackQuery, state: FSMContext):
-    if not is_super_admin(callback.from_user.id) or callback.message.chat.type != "private":
+    if not is_admin(callback.from_user.id) or callback.message.chat.type != "private":
         await callback.answer("⛔ Доступ запрещён", show_alert=True)
         return
     with Database() as db:
@@ -8078,7 +8097,7 @@ async def collection_two_limits_start(callback: CallbackQuery, state: FSMContext
 
 @router.message(SecondCollectionAdminStates.waiting_limits)
 async def collection_two_limits_save(message: Message, state: FSMContext):
-    if message.chat.type != "private" or not is_super_admin(message.from_user.id):
+    if message.chat.type != "private" or not is_admin(message.from_user.id):
         await state.clear()
         return
     parts = (message.text or "").strip().split()
@@ -8329,7 +8348,7 @@ async def collection_two_review_receipt(callback: CallbackQuery):
 
 @router.callback_query(F.data.startswith("scm2_auto_open:"))
 async def collection_two_auto_open_toggle(callback: CallbackQuery):
-    if not is_super_admin(callback.from_user.id) or callback.message.chat.type != "private":
+    if not is_admin(callback.from_user.id) or callback.message.chat.type != "private":
         await callback.answer("⛔ Доступ запрещён", show_alert=True)
         return
     value = callback.data.partition(":")[2]
@@ -8348,7 +8367,7 @@ async def collection_two_auto_open_toggle(callback: CallbackQuery):
 
 @router.callback_query(F.data == "scm2_auto_open_menu")
 async def collection_two_auto_open_menu(callback: CallbackQuery):
-    if not is_super_admin(callback.from_user.id) or callback.message.chat.type != "private":
+    if not is_admin(callback.from_user.id) or callback.message.chat.type != "private":
         await callback.answer("⛔ Доступ запрещён", show_alert=True)
         return
     with Database() as db:
