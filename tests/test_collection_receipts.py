@@ -112,6 +112,17 @@ class CollectionReceiptTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 db.review_collection_receipt(2, 812345005, True)
 
+    def test_pending_receipt_cannot_be_approved_after_collection_closes(self):
+        with Database() as db:
+            db.register_collection_two(812345099, "donat", 1)
+            db.submit_collection_receipt(2, 812345099, "receipt_for_closed_round")
+            db.change_collection_status(2, "closed")
+            with self.assertRaisesRegex(ValueError, "только пока сбор открыт"):
+                db.review_collection_receipt(2, 812345099, True)
+            entry = db.get_collection_entry(2, 812345099)
+            self.assertEqual(entry.receipt_status, "pending")
+            self.assertIsNone(entry.approved_at)
+
     def test_duplicate_callback_cannot_change_paid_registration(self):
         with Database() as db:
             first = db.register_collection_two(812345004, "ruby", 3)
