@@ -3290,7 +3290,7 @@ async def collection_two_select_role(callback: CallbackQuery):
         await callback.message.answer("🔵 Вы подали заявку на гостевое место сбора №2. Дождитесь подтверждения администратора.")
         await notify_collection_two_superadmins(
             callback.bot,
-            f"🎲 Новая заявка гостя во второй сбор от {callback.from_user.id}.",
+            f"🎲 Новая заявка гостя: сбор №2, пользователь {callback.from_user.id}.",
             "collection_two_guest_candidates",
         )
     else:
@@ -7992,9 +7992,13 @@ async def collection_two_receipt_save(message: Message, state: FSMContext):
         "✅ Чек сохранён в сборе №2 и ожидает проверки администратором. "
         "Подтверждение оплаты пока не выполнено."
     )
+    with Database() as db:
+        scheduled_time = db.get_collection_two_time()
     await notify_collection_two_superadmins(
         message.bot,
-        f"🧾 Новый чек во второй сбор от {message.from_user.id}. Проверьте его в панели.",
+        f"🧾 Чек: сбор №2, начало {scheduled_time or 'не задано'} "
+        f"({config.BOT_TIMEZONE}). Пользователь: {message.from_user.id}. "
+        "Ожидает проверки и подтверждения администратором.",
         "collection_two_pending_receipts",
     )
 
@@ -8322,6 +8326,7 @@ async def collection_two_pending_receipts(callback: CallbackQuery):
         await callback.answer("Некорректная страница.", show_alert=True)
         return
     with Database() as db:
+        scheduled_time = db.get_collection_two_time()
         pending = [
             entry for entry in db.get_collection_entries(2)
             if entry.receipt_status == "pending" and entry.receipt_file_id
@@ -8343,6 +8348,7 @@ async def collection_two_pending_receipts(callback: CallbackQuery):
             ])
             details = (
                 f"🔵 Сбор №2 — чек на проверку\n"
+                f"🕒 Начало: {scheduled_time or 'не задано'} ({config.BOT_TIMEZONE})\n"
                 f"Пользователь: {entry.user_id}\nРоль: {entry.role}\n"
                 f"Билетов: {entry.tickets}\nРубинов: {entry.ruby_amount}\n"
                 f"Сумма: {entry.total_price}"
