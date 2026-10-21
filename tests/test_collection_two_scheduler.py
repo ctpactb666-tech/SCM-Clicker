@@ -70,6 +70,23 @@ class CollectionTwoScheduleTests(unittest.TestCase):
             db.configure_collection_slot(2, status="closed", topic_id=22)
             self.assertIsNone(db.auto_open_collection_two_if_due(self.instant()))
 
+    def test_second_announcement_persists_and_never_changes_first_slot(self):
+        with Database() as db:
+            original_first = db.get_collection_slot(1).settings_json
+            db.set_collection_two_announcement("Сбор №2 в 20:00, регистрация открыта!")
+            self.assertEqual(
+                db.get_collection_two_announcement(),
+                "Сбор №2 в 20:00, регистрация открыта!",
+            )
+            self.assertEqual(db.get_collection_slot(1).settings_json, original_first)
+            for bad in ("", " " * 5, "x" * 3001):
+                with self.assertRaises(ValueError):
+                    db.set_collection_two_announcement(bad)
+            self.assertEqual(
+                db.get_collection_two_announcement(),
+                "Сбор №2 в 20:00, регистрация открыта!",
+            )
+
     def test_rejects_naive_utc_clock(self):
         with Database() as db:
             with self.assertRaises(ValueError):
