@@ -120,6 +120,40 @@ class Database:
         self.db.commit()
         return self.get_collection_two_limits()
 
+    def set_collection_two_announcement(self, text: str) -> str:
+        """Save the second collection announcement separately from slot 1."""
+        if not isinstance(text, str):
+            raise ValueError("Некорректный текст анонса")
+        text = text.strip()
+        if not 1 <= len(text) <= 3000:
+            raise ValueError("Анонс должен содержать от 1 до 3000 символов")
+        slot = self.get_collection_slot(2)
+        if slot is None:
+            raise ValueError("Сначала привяжите топик сбора №2")
+        if slot.status == "open":
+            raise ValueError("Нельзя менять анонс открытого сбора")
+        try:
+            settings = json.loads(slot.settings_json or "{}")
+        except (ValueError, TypeError) as exc:
+            raise ValueError("Некорректные настройки сбора №2") from exc
+        if not isinstance(settings, dict):
+            raise ValueError("Некорректные настройки сбора №2")
+        settings["announcement"] = text
+        slot.settings_json = json.dumps(settings, ensure_ascii=False)
+        self.db.commit()
+        return text
+
+    def get_collection_two_announcement(self) -> str:
+        slot = self.get_collection_slot(2)
+        if slot is None:
+            return ""
+        try:
+            settings = json.loads(slot.settings_json or "{}")
+            value = settings.get("announcement", "") if isinstance(settings, dict) else ""
+            return value if isinstance(value, str) else ""
+        except (ValueError, TypeError):
+            return ""
+
     def set_collection_two_time(self, time_hhmm: str):
         """Store display time for slot 2; does not schedule automatic opening."""
         import json
