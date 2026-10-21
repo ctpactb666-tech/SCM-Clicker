@@ -1379,6 +1379,12 @@ class BlockedUserMiddleware(BaseMiddleware):
         user = getattr(event, 'from_user', None)
         if not user or user.is_bot:
             return await handler(event, data)
+        # Group chatter is extremely frequent: check the ban only when a
+        # message attempts a nickname registration. Private events and all
+        # Telegram callback actions must always be checked.
+        if isinstance(event, Message) and event.chat.type != "private":
+            if not event.text or not re.match(r"^\\s*[+*]\\s*ник\\b", event.text, re.IGNORECASE):
+                return await handler(event, data)
         with Database() as db:
             blocked = db.is_user_blocked(user.id)
         if not blocked:
@@ -6936,7 +6942,7 @@ async def handle_help_section_user(message: Message):
 /list — список
 /stats — статистика
 /info — информация о вечеринке
-/help — помощь"""
+/help — помощь\n/delete_me — удалить собственную регистрацию"""
     sent = await message.answer(text, reply_markup=Keyboards.help_back_reply(), parse_mode="Markdown")
     await clear_previous_tab_after(message, message.from_user.id, sent.message_id)
 
@@ -6950,7 +6956,7 @@ async def handle_help_section_features(message: Message):
 Используйте команды в личном чате с ботом:
 /nickname НовыйНик
 /tag НовыйТег
-Если ник и тег привязаны к теме группы, бот обновит запись.
+Если ник и тег привязаны к теме группы, бот обновит запись.\nДля удаления своей регистрации (оба профиля и ник/тег) используйте /delete_me с подтверждением.
 
 *🎲 Гости*
 Нажмите «🎲 Хочу быть гостем» при выборе роли. Гостей выбирает администратор или рандомайзер. «🎖 Гость без очереди» доступен при выполнении условий по баллам и наличии гостевых мест.
@@ -14915,7 +14921,7 @@ async def admin_remove_participant(callback: CallbackQuery):
         return
     await send_callback_with_background(
         callback,
-        f"⚠️ *Удалить всю регистрацию пользователя* `{user_id}`?\\n\\n"
+        f"⚠️ *Удалить всю регистрацию пользователя* `{user_id}`?\n\n"
         "Удалятся оба игровых профиля, ник, тег и текущие заявки по двум сборам. "
         "Финансовые архивы, бэкапы и баланс Clicker останутся.",
         parse_mode="Markdown",
