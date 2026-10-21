@@ -1,7 +1,7 @@
 name: SCM Party check
 on:
   push:
-    branches: [main]
+    branches: [main, feature/dual-collection-admin-flow]
   workflow_dispatch:
 
 jobs:
