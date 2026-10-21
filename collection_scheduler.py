@@ -40,7 +40,8 @@ async def collection_two_auto_open_watchdog(bot, interval_seconds=20):
                               + (f"🕒 Начало: {start_time} ({config.BOT_TIMEZONE})\n" if start_time else "")
                               + (announcement[:3000] + "\n\n" if announcement else "")
                               + "Чтобы подать заявку, откройте личный чат с ботом "
-                                "и нажмите «🎟 УЧАСТВОВАТЬ».")
+                                "и нажмите «🎟 УЧАСТВОВАТЬ»."),
+                        parse_mode=None,
                     )
                 except Exception:
                     logger.exception(
