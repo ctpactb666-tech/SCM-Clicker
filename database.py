@@ -130,8 +130,8 @@ class Database:
         slot = self.get_collection_slot(2)
         if slot is None:
             raise ValueError("Сначала привяжите топик сбора №2")
-        if slot.status == "open":
-            raise ValueError("Нельзя менять анонс открытого сбора")
+        if slot.status != "draft":
+            raise ValueError("Анонс можно менять только в подготовке сбора №2")
         try:
             settings = json.loads(slot.settings_json or "{}")
         except (ValueError, TypeError) as exc:
@@ -163,6 +163,8 @@ class Database:
         slot = self.get_collection_slot(2)
         if slot is None:
             raise ValueError("Сначала настройте сбор №2")
+        if slot.status != "draft":
+            raise ValueError("Время можно менять только в подготовке сбора №2")
         try:
             settings = json.loads(slot.settings_json or "{}")
         except (ValueError, TypeError) as exc:
