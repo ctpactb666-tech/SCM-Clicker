@@ -8474,12 +8474,35 @@ async def collection_two_auto_open_menu(callback: CallbackQuery):
     with Database() as db:
         enabled = db.get_collection_two_auto_open()
         start = db.get_collection_two_time()
+        slot = db.get_collection_slot(2)
+        tariffs = db.get_collection_two_tariffs()
+    status = slot.status if slot is not None else "not_configured"
+    topic_ready = bool(slot and slot.chat_id and slot.topic_id)
+    ready = status == "draft" and bool(start) and bool(tariffs) and topic_ready
+    buttons = [[
+        InlineKeyboardButton(text="✅ Включить", callback_data="scm2_auto_open:on"),
+        InlineKeyboardButton(text="⛔ Выключить", callback_data="scm2_auto_open:off"),
+    ]]
+    if status in ("closed", "finished"):
+        buttons.append([InlineKeyboardButton(
+            text="🗂 Подготовить сбор №2", callback_data="scm2_status:draft"
+        )])
+    elif status == "draft":
+        buttons.append([InlineKeyboardButton(
+            text="▶️ Управление сбором №2", callback_data="collection_two_status_menu"
+        )])
     await callback.message.answer(
-        f"⏰ Автооткрытие сбора №2: {'включено' if enabled else 'выключено'}. Время: {start or 'не задано'} ({config.BOT_TIMEZONE}).",
-        reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
-            InlineKeyboardButton(text="✅ Включить", callback_data="scm2_auto_open:on"),
-            InlineKeyboardButton(text="⛔ Выключить", callback_data="scm2_auto_open:off"),
-        ]]),
+        f"⏰ Автооткрытие сбора №2: {'включено' if enabled else 'выключено'}.\n"
+        f"🕒 Время: {start or 'не задано'} ({config.BOT_TIMEZONE}).\n"
+        f"📋 Статус: {status}.\n"
+        f"🔗 Топик: {'привязан' if topic_ready else 'не привязан'}.\n"
+        f"💰 Тарифы: {'заданы' if tariffs else 'не заданы'}.\n\n"
+        + ("✅ Готов к открытию в заданную минуту." if enabled and ready else
+           "⚠️ Для автоматического открытия необходимы: статус «Подготовка», "
+           "привязанный топик, время и тарифы. Включённый переключатель сам "
+           "по себе НЕ открывает закрытый или завершённый сбор."),
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons),
+        parse_mode=None,
     )
     await callback.answer()
 
