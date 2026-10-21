@@ -201,6 +201,22 @@ class Keyboards:
         )
 
     @staticmethod
+    def admin_users_list_reply(page: int, total_pages: int) -> ReplyKeyboardMarkup:
+        keyboard = [[KeyboardButton(text="🔎 Поиск по нику/тегу")]]
+        nav_row = []
+        if page > 0:
+            nav_row.append(KeyboardButton(text="◀️ Пред"))
+        if page < total_pages - 1:
+            nav_row.append(KeyboardButton(text="След ▶️"))
+        if nav_row:
+            keyboard.append(nav_row)
+        keyboard.append([KeyboardButton(text="🔙 Назад")])
+        return ReplyKeyboardMarkup(
+            keyboard=keyboard, resize_keyboard=True,
+            input_field_placeholder="Поиск по нику или тегу..."
+        )
+
+    @staticmethod
     def admin_manage_users_reply() -> ReplyKeyboardMarkup:
         return ReplyKeyboardMarkup(
             keyboard=[
@@ -220,6 +236,8 @@ class Keyboards:
         return ReplyKeyboardMarkup(
             keyboard=[
                 [KeyboardButton(text="👥 Пользователи бота")],
+                [KeyboardButton(text="🔎 Поиск по нику/тегу")],
+                [KeyboardButton(text="⛔ Заблокированные")],
                 [KeyboardButton(text="🗑 Удаление участников")],
                 [KeyboardButton(text="🔙 Назад")],
             ],
