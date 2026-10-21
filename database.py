@@ -284,6 +284,13 @@ class Database:
             raise ValueError("Недопустимый статус сбора")
         if slot_number not in (1, 2):
             raise ValueError("Недопустимый номер сбора")
+        if slot_number == 2 and new_status in ("open", "finished", "closed", "draft"):
+            # Snapshot prior to lifecycle changes, including archival/clearing.
+            # This is intentionally separate from the legacy slot-1 backups.
+            current = self.get_collection_slot(2)
+            if current is not None and new_status in transitions.get(current.status, set()):
+                self.create_collection_two_backup(
+                    f"перед сменой статуса {current.status} → {new_status}")
         try:
             slot = (self.db.query(CollectionSlot)
                     .filter_by(slot_number=slot_number)
