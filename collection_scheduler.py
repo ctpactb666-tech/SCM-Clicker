@@ -24,6 +24,8 @@ async def collection_two_auto_open_watchdog(bot, interval_seconds=20):
             local_now = datetime.now(ZoneInfo(config.BOT_TIMEZONE))
             with Database() as db:
                 opened_topic = db.auto_open_collection_two_if_due(local_now)
+                announcement = db.get_collection_two_announcement() if opened_topic else ""
+                start_time = db.get_collection_two_time() if opened_topic else None
             if opened_topic is not None:
                 chat_id, topic_id = opened_topic
                 logger.info(
@@ -35,8 +37,10 @@ async def collection_two_auto_open_watchdog(bot, interval_seconds=20):
                         chat_id=chat_id,
                         message_thread_id=topic_id,
                         text=("🔵 Сбор №2 открыт! 🎟\n"
-                              "Чтобы подать заявку, откройте личный чат с ботом "
-                              "и нажмите «🎟 УЧАСТВОВАТЬ».")
+                              + (f"🕒 Начало: {start_time} ({config.BOT_TIMEZONE})\n" if start_time else "")
+                              + (announcement[:3000] + "\n\n" if announcement else "")
+                              + "Чтобы подать заявку, откройте личный чат с ботом "
+                                "и нажмите «🎟 УЧАСТВОВАТЬ».")
                     )
                 except Exception:
                     logger.exception(
