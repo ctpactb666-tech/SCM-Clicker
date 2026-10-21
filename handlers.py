@@ -8661,6 +8661,273 @@ async def handle_admin_delete_participants_btn(message: Message):
         return
     await _admin_open_via_message(message, admin_delete_participants_warning)
 
+
+# ===== ПОИСК И МОДЕРАЦИЯ ПОЛЬЗОВАТЕЛЕЙ БОТА =====
+
+@router.message(F.text == "🔎 Поиск по нику/тегу")
+async def admin_bot_users_search_button(message: Message, state: FSMContext):
+    if not is_admin(message.from_user.id):
+        return
+    temp_data.setdefault(message.from_user.id, {})['admin_back_target'] = 'manage_users_users'
+    await state.set_state(AdminStates.waiting_bot_user_search)
+    await message.answer(
+        "🔎 *ПОИСК ПОЛЬЗОВАТЕЛЯ*\n\nВведите игровой ник, тег, @username или Telegram ID. "
+        "Поиск работает среди всех ролей, включая второй игровой профиль.\n"
+        "Для возврата нажмите «🔙 Назад».",
+        parse_mode="Markdown",
+        reply_markup=Keyboards.admin_manage_users_users_reply()
+    )
+
+
+@router.message(AdminStates.waiting_bot_user_search)
+async def admin_bot_users_search_process(message: Message, state: FSMContext):
+    if not is_admin(message.from_user.id):
+        await state.clear()
+        return
+    if message.text == "🔙 Назад":
+        await state.clear()
+        await _render_back_manage_users_users(message, message.from_user.id)
+        return
+    if not message.text or message.text in KNOWN_MENU_BUTTON_TEXTS:
+        await state.clear()
+        await message.answer("Поиск отменён. Откройте его заново через меню.")
+        return
+    query = message.text.strip()
+    if not 2 <= len(query) <= 80:
+        await message.answer("Введите от 2 до 80 символов ника, тега или ID.")
+        return
+    with Database() as db:
+        results = db.search_bot_users(query, limit=20)
+    await state.clear()
+    temp_data.setdefault(message.from_user.id, {})['bot_user_last_query'] = query
+    if not results:
+        await message.answer(
+            "❌ По запросу ничего не найдено.",
+            reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+                [InlineKeyboardButton(text="🔎 Искать ещё", callback_data="admin_user_search_again")]
+            ])
+        )
+        return
+    rows = []
+    description = []
+    for idx, p in enumerate(results, 1):
+        real_id = abs(p.user_id)
+        profile_no = "②" if p.user_id < 0 else "①"
+        description.append(
+            f"{idx}. {profile_no} {sanitize_text(p.game_nickname or p.name)} "
+            f"— тег {sanitize_text(p.game_tag or '—')} "
+            f"(ID {real_id})"
+        )
+        rows.append([InlineKeyboardButton(
+            text=f"👤 {profile_no} {(p.game_nickname or p.name or str(real_id))[:30]}",
+            callback_data=f"admin_user_view_{real_id}"
+        )])
+    rows.append([InlineKeyboardButton(text="🔎 Искать ещё", callback_data="admin_user_search_again")])
+    await message.answer(
+        "🔎 *НАЙДЕНО* (до 20 результатов)\n\n" + "\n".join(description),
+        parse_mode="Markdown", reply_markup=InlineKeyboardMarkup(inline_keyboard=rows)
+    )
+
+
+@router.callback_query(F.data == "admin_user_search_again")
+async def admin_bot_users_search_again(callback: CallbackQuery, state: FSMContext):
+    if not is_admin(callback.from_user.id):
+        await callback.answer("Доступ запрещён", show_alert=True)
+        return
+    await state.set_state(AdminStates.waiting_bot_user_search)
+    await callback.message.answer("🔎 Введите ник, тег, @username или Telegram ID:")
+    await callback.answer()
+
+
+@router.message(F.text == "⛔ Заблокированные")
+async def admin_bot_users_blocked_list(message: Message):
+    if not is_admin(message.from_user.id):
+        return
+    with Database() as db:
+        bans = db.get_blocked_users(limit=40)
+    if not bans:
+        await message.answer("✅ Заблокированных пользователей нет.")
+        return
+    lines = ["⛔ *ЗАБЛОКИРОВАННЫЕ ПОЛЬЗОВАТЕЛИ*"]
+    rows = []
+    for record in bans:
+        lines.append(f"• Telegram ID: `{record.user_id}`")
+        rows.append([InlineKeyboardButton(
+            text=f"🔓 Управление {record.user_id}",
+            callback_data=f"admin_user_view_{record.user_id}"
+        )])
+    await message.answer(
+        "\n".join(lines), parse_mode="Markdown",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=rows)
+    )
+
+
+@router.callback_query(F.data.startswith("admin_user_view_"))
+async def admin_bot_user_view(callback: CallbackQuery):
+    if not is_admin(callback.from_user.id):
+        await callback.answer("Доступ запрещён", show_alert=True)
+        return
+    try:
+        user_id = int(callback.data.rsplit("_", 1)[1])
+    except (ValueError, IndexError):
+        await callback.answer("Некорректный ID", show_alert=True)
+        return
+    if user_id <= 0:
+        await callback.answer("Некорректный ID", show_alert=True)
+        return
+    with Database() as db:
+        main = db.get_participant(user_id)
+        second = db.get_second_profile(user_id)
+        blocked = db.is_user_blocked(user_id)
+    if not (main or second or blocked):
+        await callback.answer("Профиль удалён или не найден.", show_alert=True)
+        return
+    sections = [f"👤 *ПОЛЬЗОВАТЕЛЬ SCM*\n🆔 ID: `{user_id}`"]
+    for number, p in ((1, main), (2, second)):
+        if not p:
+            continue
+        sections.append(
+            f"\n*Профиль №{number}*\n"
+            f"Имя: {sanitize_text(p.name)}\n"
+            f"Ник: {sanitize_text(p.game_nickname or '—')}\n"
+            f"Тег: {sanitize_text(p.game_tag or '—')}\n"
+            f"Роль: {p.role.value if p.role else 'pending'}"
+        )
+    sections.append("\n⛔ *ЗАБЛОКИРОВАН*" if blocked else "\n✅ *Доступ разрешён*")
+    action = "unblock" if blocked else "block"
+    rows = [
+        [InlineKeyboardButton(
+            text="🔓 Разблокировать" if blocked else "⛔ Заблокировать",
+            callback_data=f"admin_user_action_{action}_{user_id}"
+        )],
+        [InlineKeyboardButton(text="🗑 Удалить из базы бота",
+                              callback_data=f"admin_user_action_delete_{user_id}")],
+        [InlineKeyboardButton(text="🔎 Поиск", callback_data="admin_user_search_again")],
+    ]
+    await send_callback_with_background(
+        callback, "\n".join(sections),
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=rows),
+        parse_mode="Markdown"
+    )
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith("admin_user_action_"))
+async def admin_bot_user_action_warning(callback: CallbackQuery):
+    if not is_admin(callback.from_user.id):
+        await callback.answer("Доступ запрещён", show_alert=True)
+        return
+    try:
+        action, id_text = callback.data[len("admin_user_action_"):].rsplit("_", 1)
+        user_id = int(id_text)
+    except (ValueError, IndexError):
+        await callback.answer("Некорректный запрос", show_alert=True)
+        return
+    if action not in ("block", "unblock", "delete") or user_id <= 0:
+        await callback.answer("Некорректный запрос", show_alert=True)
+        return
+    if user_id == callback.from_user.id or is_admin(user_id):
+        await callback.answer("Нельзя изменять доступ администратора или себя.", show_alert=True)
+        return
+    labels = {
+        "block": "заблокировать доступ к SCM боту и Clicker",
+        "unblock": "разблокировать доступ к SCM боту и Clicker",
+        "delete": "УДАЛИТЬ регистрацию, оба профиля, ник/тег и текущие заявки в двух сборах"
+    }
+    extra = (
+        "\n\nУдаление необратимо. Исторические финансовые архивы, бэкапы, баллы группы "
+        "и прогресс Clicker останутся. Заблокированный пользователь после удаления "
+        "останется заблокированным."
+        if action == "delete" else ""
+    )
+    await send_callback_with_background(
+        callback,
+        f"⚠️ *ПОДТВЕРЖДЕНИЕ*\n\nID `{user_id}`\nДействие: {labels[action]}{extra}",
+        parse_mode="Markdown",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text="✅ Подтвердить", callback_data=f"admin_user_confirm_{action}_{user_id}")],
+            [InlineKeyboardButton(text="❌ Отмена", callback_data=f"admin_user_view_{user_id}")]
+        ])
+    )
+    await callback.answer()
+
+
+def _sync_clicker_ban(user_id: int, blocked: bool):
+    """Synchronize SCM bot ban to the separate local Clicker DB."""
+    from clicker_api import SessionLocal as ClickerSessionLocal, ClickerAccount
+    session = ClickerSessionLocal()
+    try:
+        acc = session.query(ClickerAccount).filter_by(user_id=user_id).first()
+        if not acc and blocked:
+            acc = ClickerAccount(user_id=user_id)
+            session.add(acc)
+        if acc:
+            acc.banned = blocked
+        session.commit()
+    except Exception:
+        session.rollback()
+        raise
+    finally:
+        session.close()
+
+
+@router.callback_query(F.data.startswith("admin_user_confirm_"))
+async def admin_bot_user_action_confirm(callback: CallbackQuery):
+    if not is_admin(callback.from_user.id):
+        await callback.answer("Доступ запрещён", show_alert=True)
+        return
+    try:
+        action, id_text = callback.data[len("admin_user_confirm_"):].rsplit("_", 1)
+        user_id = int(id_text)
+    except (ValueError, IndexError):
+        await callback.answer("Некорректный запрос", show_alert=True)
+        return
+    if action not in ("block", "unblock", "delete") or user_id <= 0:
+        await callback.answer("Некорректный запрос", show_alert=True)
+        return
+    if user_id == callback.from_user.id or is_admin(user_id):
+        await callback.answer("Нельзя изменять доступ администратора или себя.", show_alert=True)
+        return
+    try:
+        with Database() as db:
+            if action == "delete":
+                success, old_post = db.delete_user_registration(user_id)
+            else:
+                success = db.set_user_blocked(user_id, callback.from_user.id, action == "block")
+                old_post = None
+    except Exception as exc:
+        logger.exception("Admin bot user action failed: %s", exc)
+        await callback.answer("Ошибка базы SCM. Изменения не завершены.", show_alert=True)
+        return
+    clicker_warning = ""
+    if action in ("block", "unblock"):
+        try:
+            _sync_clicker_ban(user_id, action == "block")
+        except Exception:
+            logger.exception("Clicker ban sync failed for %s", user_id)
+            clicker_warning = "\n⚠️ Clicker не удалось синхронизировать. Проверьте Clicker отдельно."
+    elif success:
+        await _delete_nickname_topic_post(callback.bot, old_post)
+        try:
+            await update_party_slots_message(callback.bot)
+        except Exception as exc:
+            logger.warning("Не удалось обновить места после удаления: %s", exc)
+    text = (
+        ("✅ Регистрация пользователя удалена." if success else "Пользователь уже отсутствует в базе.")
+        if action == "delete" else
+        ("⛔ Пользователь заблокирован." if action == "block" else "✅ Пользователь разблокирован.")
+    )
+    await send_callback_with_background(
+        callback, f"{text}\n🆔 `{user_id}`{clicker_warning}",
+        parse_mode="Markdown",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text="👤 Карточка", callback_data=f"admin_user_view_{user_id}")],
+            [InlineKeyboardButton(text="🔎 Новый поиск", callback_data="admin_user_search_again")]
+        ])
+    )
+    await callback.answer()
+
+
 def build_guests_menu_text() -> str:
     with Database() as db:
         guests = db.get_participants_by_role(ParticipantRole.GUEST)
