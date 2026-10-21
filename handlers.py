@@ -7572,7 +7572,34 @@ def collection_two_roster_text(db, *, guests_only: bool = False, include_pending
     description = ("В финальный список включены только гости и участники с подтверждённым чеком.\n"
                    if not guests_only and not include_pending else "")
     result = title + "\n\n" + description + ("\n".join(rows) if rows else "Список пока пуст.")
-    return result[:3950] + ("\n… список сокращён" if len(result) > 3950 else "")
+    return result
+
+
+def split_collection_roster(text: str, max_chars: int = 3500) -> list[str]:
+    """Telegram-safe pages without silently dropping participants."""
+    if not text:
+        return ["Список пока пуст."]
+    pages = []
+    page = ""
+    for line in text.splitlines(keepends=True):
+        if len(line) > max_chars:
+            # Defensive split for unexpected oversized source fields.
+            if page:
+                pages.append(page.rstrip())
+                page = ""
+            while len(line) > max_chars:
+                pages.append(line[:max_chars])
+                line = line[max_chars:]
+        if len(page) + len(line) > max_chars and page:
+            pages.append(page.rstrip())
+            page = ""
+        page += line
+    if page.strip():
+        pages.append(page.rstrip())
+    if len(pages) <= 1:
+        return pages or ["Список пока пуст."]
+    return [f"📋 Сбор №2 · часть {index}/{len(pages)}\n\n{part}"
+            for index, part in enumerate(pages, 1)]
 
 
 def collection_slot_picker(action: str) -> InlineKeyboardMarkup:
@@ -7618,7 +7645,8 @@ async def handle_collection_slot_choice(callback: CallbackQuery, state: FSMConte
         if action in ("final", "guests"):
             with Database() as db:
                 roster = collection_two_roster_text(db, guests_only=(action == "guests"))
-            await callback.message.answer(roster, parse_mode=None)
+            for part in split_collection_roster(roster):
+                await callback.message.answer(part, parse_mode=None)
             await callback.answer()
             return
         if action in ("auto", "manual"):
@@ -8503,14 +8531,22 @@ async def _apply_collection_two_status(callback: CallbackQuery, status: str):
         "finished": "✅ Сбор №2 завершён!\n\n" + published_roster,
     }
     if status in announcements and target_chat and target_topic:
-        delivered = await safe_send_message(
-            callback.bot, target_chat, announcements[status][:3950],
-            message_thread_id=target_topic, parse_mode=None,
-        )
-        if not delivered:
+        parts = (split_collection_roster(announcements[status])
+                 if status == "finished" else [announcements[status]])
+        failed_parts = []
+        for index, part in enumerate(parts, 1):
+            delivered = await safe_send_message(
+                callback.bot, target_chat, part,
+                message_thread_id=target_topic, parse_mode=None,
+            )
+            if not delivered:
+                failed_parts.append(index)
+        if failed_parts:
             await callback.message.answer(
-                "⚠️ Статус сохранён, но сообщение в топик №2 не отправлено. "
+                "⚠️ Статус сохранён, но не все сообщения доставлены в топик №2. "
+                f"Части с ошибками: {', '.join(map(str, failed_parts))}. "
                 "Проверьте права бота на публикацию в теме.",
+                parse_mode=None,
             )
     await callback.answer()
 
