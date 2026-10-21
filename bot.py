@@ -15,7 +15,7 @@ from clicker_api import make_app, offload_db_handler
 
 
 from config import config, build_miniapp_url
-from handlers import router, group_router, debug_router, game_reminder_watchdog, PartyTopicCleanMiddleware, GroupActivityMiddleware, DeleteMenuButtonPressMiddleware
+from handlers import router, group_router, debug_router, game_reminder_watchdog, PartyTopicCleanMiddleware, GroupActivityMiddleware, DeleteMenuButtonPressMiddleware, BlockedUserMiddleware
 from models import init_db
 from background import ensure_background_exists
 from collection_scheduler import collection_two_auto_open_watchdog
@@ -186,6 +186,9 @@ async def main():
     dp.update.outer_middleware(UpdateLoggingMiddleware())
     # Party-топик чистим первым: сообщения обычных пользователей удаляются
     # до активности/остальных групповых обработчиков.
+    # Persistent SCM user ban applies to commands, callbacks and nickname registration.
+    dp.message.outer_middleware(BlockedUserMiddleware())
+    dp.callback_query.outer_middleware(BlockedUserMiddleware())
     dp.message.middleware(PartyTopicCleanMiddleware())
     dp.message.middleware(GroupActivityMiddleware())
     dp.message.middleware(DeleteMenuButtonPressMiddleware())
