@@ -8533,6 +8533,21 @@ async def collection_two_status_change(callback: CallbackQuery):
         )
         await callback.answer()
         return
+    # Do not open a collection with an incomplete configuration.
+    if status == "open":
+        with Database() as db:
+            slot = db.get_collection_slot(2)
+            scheduled_time = db.get_collection_two_time()
+            tariffs = db.get_collection_two_tariffs()
+        if not slot or not slot.chat_id or not slot.topic_id:
+            await callback.answer("Сначала привяжите топик сбора №2.", show_alert=True)
+            return
+        if not scheduled_time:
+            await callback.answer("Сначала задайте время сбора №2.", show_alert=True)
+            return
+        if not tariffs:
+            await callback.answer("Сначала задайте тарифы сбора №2.", show_alert=True)
+            return
     await _apply_collection_two_status(callback, status)
 
 
