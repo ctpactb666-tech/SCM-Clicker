@@ -1066,6 +1066,90 @@ class Database:
         return len(rows)
 
 
+
+    # ===== ПОИСК, УДАЛЕНИЕ РЕГИСТРАЦИИ И БЛОКИРОВКА =====
+
+    def search_bot_users(self, query: str, limit: int = 20) -> List[Participant]:
+        """Search ALL roles and both in-bot profiles, not only pending users."""
+        from sqlalchemy import or_
+        value = query.strip().lstrip('@')[:80]
+        if not value:
+            return []
+        clauses = [
+            Participant.game_nickname.ilike(f"%{value}%"),
+            Participant.game_tag.ilike(f"%{value}%"),
+            Participant.name.ilike(f"%{value}%"),
+            Participant.username.ilike(f"%{value}%"),
+        ]
+        if value.isdigit():
+            clauses.append(Participant.user_id == int(value))
+        return (self.db.query(Participant).filter(or_(*clauses))
+                .order_by(Participant.user_id).limit(limit).all())
+
+    def is_user_blocked(self, user_id: int) -> bool:
+        from models import BotUserBlock
+        return self.db.query(BotUserBlock.id).filter_by(user_id=abs(user_id)).first() is not None
+
+    def get_blocked_users(self, limit: int = 40):
+        from models import BotUserBlock
+        return self.db.query(BotUserBlock).order_by(BotUserBlock.created_at.desc()).limit(limit).all()
+
+    def set_user_blocked(self, user_id: int, admin_id: int, blocked: bool) -> bool:
+        from models import BotUserBlock
+        if user_id <= 0 or admin_id <= 0:
+            raise ValueError("Required positive Telegram IDs")
+        row = self.db.query(BotUserBlock).filter_by(user_id=user_id).first()
+        try:
+            if blocked and row is None:
+                self.db.add(BotUserBlock(user_id=user_id, admin_id=admin_id))
+            elif not blocked and row is not None:
+                self.db.delete(row)
+            self.db.commit()
+            return True
+        except Exception:
+            self.db.rollback()
+            raise
+
+    def delete_user_registration(self, user_id: int) -> tuple:
+        """Atomically remove bot registration and BOTH game profiles.
+
+        Active slot-2 entries and user-collection registrations are removed.
+        Backups, completed collection archives, group plus-points, and
+        Clicker game progress are retained (shared accounting/history).
+        Returns (changed, group_nickname_message_id).
+        """
+        from models import (
+            CollectionEntry, UserRatingStats, UserCollectionVote,
+            UserCollectionParticipant, GiveawayParticipant
+        )
+        if user_id <= 0:
+            raise ValueError("Telegram user_id must be positive")
+        ids = (user_id, -user_id)
+        registry = self.get_nickname_tag(user_id)
+        message_id = registry.message_id if registry else None
+        exists = (
+            registry is not None or
+            self.db.query(Participant.id).filter(Participant.user_id.in_(ids)).first() is not None or
+            self.db.query(CollectionEntry.id).filter(CollectionEntry.user_id.in_(ids)).first() is not None
+        )
+        if not exists:
+            return False, None
+        try:
+            for model in (Participant, ParticipationHistory, UserRatingStats,
+                          CollectionEntry, UserCollectionVote, UserCollectionParticipant,
+                          GiveawayParticipant):
+                self.db.query(model).filter(model.user_id.in_(ids)).delete(synchronize_session=False)
+            self.db.query(NicknameRegistry).filter_by(user_id=user_id).delete(synchronize_session=False)
+            self.db.query(Settings).filter_by(key=f'active_profile_{user_id}').delete(synchronize_session=False)
+            self.db.commit()
+            Database._settings_cache.pop(f'active_profile_{user_id}', None)
+            logger.info("SCM bot registration deleted for Telegram ID %s", user_id)
+            return True, message_id
+        except Exception:
+            self.db.rollback()
+            logger.exception("Registration deletion failed for Telegram ID %s", user_id)
+            raise
+
     # ===== НИКИ И ТЕГИ ИЗ ГРУППЫ =====
 
     def save_nickname_tag(self, user_id: int, name: str, nickname: str, tag: str, message_id: int = None) -> NicknameRegistry:
