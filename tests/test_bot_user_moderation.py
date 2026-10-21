@@ -89,6 +89,32 @@ class BotUsersModerationTests(unittest.TestCase):
             db.set_user_blocked(USER_ID, 777, False)
             self.assertFalse(db.is_user_blocked(USER_ID))
 
+    def test_clicker_ban_sync_and_passive_income_stopped(self):
+        from datetime import datetime, timedelta
+        from handlers import _sync_clicker_ban
+        from clicker_api import SessionLocal as ClickerSession, ClickerAccount, regen
+        _sync_clicker_ban(USER_ID, True)
+        session = ClickerSession()
+        try:
+            player = session.query(ClickerAccount).filter_by(user_id=USER_ID).one()
+            self.assertTrue(player.banned)
+            player.e_balance = 10
+            player.auto_per_sec = 3
+            player.last_income_at = datetime.utcnow() - timedelta(hours=5)
+            session.commit()
+            regen(session, player)
+            self.assertEqual(player.e_balance, 10)
+            self.assertLess((datetime.utcnow() - player.last_income_at).total_seconds(), 5)
+            session.commit()
+        finally:
+            session.close()
+        _sync_clicker_ban(USER_ID, False)
+        session = ClickerSession()
+        try:
+            self.assertFalse(session.query(ClickerAccount).filter_by(user_id=USER_ID).one().banned)
+        finally:
+            session.close()
+
 
 if __name__ == '__main__':
     unittest.main()
