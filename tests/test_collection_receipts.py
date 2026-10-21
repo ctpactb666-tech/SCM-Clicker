@@ -19,7 +19,7 @@ class CollectionReceiptTests(unittest.TestCase):
                                          settings_json=json.dumps({"ticket_price": 100, "ruby_price": 50,
                                                                    "max_donat": 15, "max_ruby": 4, "max_guest": 3, "start_time": "21:00"}))
             for slot in (1, 2):
-                for user_id in (812345001, 812345002, 812345003, 812345004, 812345005, 812345006, 812345007, 812345008):
+                for user_id in (812345001, 812345002, 812345003, 812345004, 812345005, 812345006, 812345007, 812345008, 812345099):
                     entry = db.get_collection_entry(slot, user_id)
                     if entry is not None:
                         db.db.delete(entry)
