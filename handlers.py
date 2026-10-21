@@ -7585,16 +7585,17 @@ def collection_slot_picker(action: str) -> InlineKeyboardMarkup:
 
 async def prompt_collection_slot(message: Message, action: str):
     second_chat, second_topic = get_collection_two_topic()
-    second_status = (f"Привязан: {second_chat}/{second_topic}"
-                     if second_chat and second_topic else "Топик пока не привязан")
+    second_status = ("топик привязан" if second_chat and second_topic
+                     else "топик не привязан")
     with Database() as db:
         two = db.get_collection_summary(2)
+        second_time = db.get_collection_two_time()
     await message.answer(
         "📂 ВЫБЕРИТЕ СБОР\n\n"
-        "🟢 №1 — основная система, собственные участники и чеки.\n"
-        f"🔵 №2 — {second_status}; статус: {two['status']}.\n\n"
-        "Сбор №2 имеет независимые заявки, отдельные чеки, тарифы, топик "
-        "и управление запуском/закрытием.",
+        "🟢 №1 — основной сбор.\n"
+        f"🔵 №2 — дополнительный сбор, время: {second_time or 'не задано'} "
+        f"({second_status}; статус: {two['status']}).\n\n"
+        "У каждого сбора свои участники, чеки и финальные списки.",
         reply_markup=collection_slot_picker(action), parse_mode=None,
     )
 
