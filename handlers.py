@@ -1388,6 +1388,8 @@ class BlockedUserMiddleware(BaseMiddleware):
                 NICKNAME_TAG_PATTERN.search(event.text)
                 or NICKNAME_TAG_CHANGE_PATTERN.search(event.text)
                 or re.match(r"^\s*[+*]\s*ник\b", event.text, re.IGNORECASE)
+                or re.fullmatch(r"\s*-\s*ник\s*", event.text, re.IGNORECASE)
+                or re.match(r"\s*/delete_me(?:@\w+)?(?:\s|$)", event.text, re.IGNORECASE)
             ):
                 return await handler(event, data)
         with Database() as db:
@@ -2088,8 +2090,16 @@ NICKNAME_COMMANDS_HELP = (
     "• <code>/profile</code> — профиль.\n"
     "• <code>/nickname НовыйНик</code> — сменить ник.\n"
     "• <code>/tag НовыйТег</code> — сменить тег.\n"
+    "• <code>/list</code> — список участников.\n"
+    "• <code>/stats</code> — статистика.\n"
+    "• <code>/info</code> — информация о вечеринке.\n"
+    "• <code>/payment</code> — информация об оплате.\n"
+    "• <code>/guests</code> — раздел гостей.\n"
     "• <code>/help</code> — справка.\n"
+    "• <code>/support</code> — поддержка.\n"
     "• <code>/delete_me</code> — удалить регистрацию с подтверждением.\n\n"
+    "👑 <b>Только для администраторов:</b> <code>/admin</code> — управление SCM, "
+    "<code>/scm2</code> — управление сбором №2.\n\n"
     "ℹ️ Укажите реальные игровой ник и тег. "
     "Для команд в теме бот должен иметь права удаления сообщений."
 )
