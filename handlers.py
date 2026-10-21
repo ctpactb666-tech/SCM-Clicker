@@ -2119,6 +2119,18 @@ async def _delete_nickname_message_refs(bot, refs):
     return deleted
 
 
+def _nickname_registration_cleanup_refs(db, user_id: int):
+    """All recorded user-owned topic posts, including a pending delete dialog."""
+    refs = db.get_nickname_topic_messages(user_id, get_nickname_chat_id())
+    pending = db.get_nickname_delete_prompt(user_id)
+    if pending:
+        refs.extend([
+            (pending.chat_id, pending.command_message_id),
+            (pending.chat_id, pending.prompt_message_id),
+        ])
+    return refs
+
+
 async def publish_nickname_commands_if_due(bot, current_time=None):
     """Only one current help message in the configured nickname topic.
 
@@ -2277,7 +2289,7 @@ async def group_nickname_delete_confirmation(callback: CallbackQuery):
             return
         cmd_chat = prompt.chat_id
         cmd_id, prompt_id = prompt.command_message_id, prompt.prompt_message_id
-        command_refs = db.get_nickname_topic_messages(owner_id, get_nickname_chat_id()) if action == 'yes' else []
+        command_refs = _nickname_registration_cleanup_refs(db, owner_id) if action == 'yes' else []
         if action == 'yes':
             try:
                 changed, old_post_id = db.delete_user_registration(owner_id)
@@ -4412,13 +4424,16 @@ async def confirm_self_delete(callback: CallbackQuery, state: FSMContext):
     user_id = callback.from_user.id  # NEVER trust a user_id from callback payload.
     try:
         with Database() as db:
+            cleanup_refs = _nickname_registration_cleanup_refs(db, user_id)
             deleted, old_post = db.delete_user_registration(user_id)
     except Exception:
         await callback.answer("Ошибка базы данных. Попробуйте позже.", show_alert=True)
         return
     await state.clear()
     if deleted:
-        await _delete_nickname_topic_post(callback.bot, old_post)
+        if old_post and get_nickname_chat_id():
+            cleanup_refs.append((get_nickname_chat_id(), old_post))
+        await _delete_nickname_message_refs(callback.bot, cleanup_refs)
         try:
             await update_party_slots_message(callback.bot)
         except Exception as exc:
@@ -9178,8 +9193,10 @@ async def admin_bot_user_action_confirm(callback: CallbackQuery):
     try:
         with Database() as db:
             if action == "delete":
+                cleanup_refs = _nickname_registration_cleanup_refs(db, user_id)
                 success, old_post = db.delete_user_registration(user_id)
             else:
+                cleanup_refs = []
                 success = db.set_user_blocked(user_id, callback.from_user.id, action == "block")
                 old_post = None
     except Exception as exc:
@@ -9194,7 +9211,9 @@ async def admin_bot_user_action_confirm(callback: CallbackQuery):
             logger.exception("Clicker ban sync failed for %s", user_id)
             clicker_warning = "\n⚠️ Clicker не удалось синхронизировать. Проверьте Clicker отдельно."
     elif success:
-        await _delete_nickname_topic_post(callback.bot, old_post)
+        if old_post and get_nickname_chat_id():
+            cleanup_refs.append((get_nickname_chat_id(), old_post))
+        await _delete_nickname_message_refs(callback.bot, cleanup_refs)
         try:
             await update_party_slots_message(callback.bot)
         except Exception as exc:
