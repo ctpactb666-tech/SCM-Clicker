@@ -8519,29 +8519,17 @@ async def admin_collection_topics(message: Message):
         return
     primary_chat, primary_topic = get_welcome_chat_id(), get_welcome_topic_id()
     second_chat, second_topic = get_collection_two_topic()
-    with Database() as db:
-        second_summary = db.get_collection_summary(2)
-        limits_two = db.get_collection_two_limits()
-        second_time = db.get_collection_two_time()
-        second_auto_open = db.get_collection_two_auto_open()
-    text = build_collection_topics_text(
-        primary_chat, primary_topic, second_chat, second_topic,
-        second_time, second_auto_open, second_summary, limits_two, config.BOT_TIMEZONE,
+    text = (
+        "📂 <b>ПРИВЯЗКА ТОПИКОВ СБОРОВ</b>\n\n"
+        f"🟢 Сбор №1: {'привязан' if primary_chat and primary_topic else 'не привязан'}\n"
+        f"🔵 Сбор №2: {'привязан' if second_chat and second_topic else 'не привязан'}\n\n"
+        "Выберите топик для привязки."
     )
     await message.answer(
         text,
         reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text="🟢 Привязать топик №1", callback_data="admin_bind_welcome_room")],
             [InlineKeyboardButton(text="🔵 Привязать топик №2", callback_data="admin_bind_collection_two")],
-            [InlineKeyboardButton(text="➕ Участник сбора №2", callback_data="collection_two_add_participant")],
-            [InlineKeyboardButton(text="💰 Тарифы сбора №2", callback_data="collection_two_set_tariffs")],
-            [InlineKeyboardButton(text="👥 Лимиты сбора №2", callback_data="collection_two_set_limits")],
-            [InlineKeyboardButton(text="🕒 Время сбора №2", callback_data="collection_two_set_time")],
-            [InlineKeyboardButton(text="⏰ Автооткрытие сбора №2", callback_data="scm2_auto_open_menu")],
-            [InlineKeyboardButton(text="🔵 Статус сбора №2", callback_data="collection_two_status_menu")],
-            [InlineKeyboardButton(text="🎲 Кандидаты в гости №2", callback_data="collection_two_guest_candidates")],
-            [InlineKeyboardButton(text="🧾 Чеки сбора №2", callback_data="collection_two_pending_receipts")],
-            [InlineKeyboardButton(text="📜 История сбора №2", callback_data="collection_two_archive")],
-            [InlineKeyboardButton(text="🟢 Изменить топик №1", callback_data="admin_bind_welcome_room")],
         ]),
         parse_mode="HTML",
     )
