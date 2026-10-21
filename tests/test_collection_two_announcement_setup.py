@@ -37,6 +37,18 @@ class AnnouncementStorageTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 db.set_collection_two_announcement("a" * 3001)
 
+    def test_tariffs_cannot_change_after_open_or_finish(self):
+        with Database() as db:
+            db.set_collection_two_tariffs(100, 50)
+            db.configure_collection_slot(2, status="open")
+            with self.assertRaisesRegex(ValueError, "только в подготовке"):
+                db.set_collection_two_tariffs(999, 999)
+            db.configure_collection_slot(2, status="finished")
+            with self.assertRaisesRegex(ValueError, "только в подготовке"):
+                db.set_collection_two_tariffs(999, 999)
+            db.configure_collection_slot(2, status="draft")
+            self.assertEqual(db.get_collection_two_tariffs(), (100, 50))
+
     def test_open_collection_cannot_change_announcement(self):
         with Database() as db:
             db.configure_collection_slot(2, status="open")
