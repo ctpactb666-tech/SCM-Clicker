@@ -2109,6 +2109,114 @@ class Database:
 
         return backup
 
+    def create_collection_two_backup(self, label: str = "") -> Backup:
+        """Save a complete, independently restorable slot-2 snapshot.
+
+        Does not reuse the legacy slot-1 participant backup format.
+        Keep receipts as Telegram file IDs so the records can be restored.
+        """
+        from models import CollectionEntry
+        slot = self.get_collection_slot(2)
+        if slot is None:
+            raise ValueError("Сначала привяжите топик сбора №2")
+        entries = self.get_collection_entries(2)
+        fields = (
+            "user_id", "display_name", "username", "game_nickname",
+            "game_tag", "role", "tickets", "ruby_amount", "total_price",
+            "receipt_file_id", "receipt_status", "is_guest",
+            "joined_at", "approved_at",
+        )
+        payload = {
+            "format": "scm_collection_slot_backup_v1",
+            "slot": 2,
+            "status": slot.status,
+            "time": self.get_collection_two_time(),
+            "settings_json": slot.settings_json,
+            "entries": [
+                {
+                    name: (getattr(entry, name).isoformat()
+                           if name in ("joined_at", "approved_at")
+                           and getattr(entry, name) is not None
+                           else getattr(entry, name))
+                    for name in fields
+                }
+                for entry in entries
+            ],
+        }
+        stamp = datetime.now().strftime("%Y-%m-%d %H:%M")
+        backup = Backup(
+            label=f"🔵 Сбор №2 · {payload['time'] or 'время не задано'} · {stamp}"
+                  + (f" · {label[:80]}" if label else ""),
+            data_json=json.dumps(payload, ensure_ascii=False),
+        )
+        self.db.add(backup)
+        self.db.commit()
+        self.db.refresh(backup)
+        logger.info("Сохранён независимый бэкап сбора №2: #%s (%s заявок)",
+                    backup.id, len(entries))
+        return backup
+
+    def restore_collection_two_backup(self, backup_id: int) -> int:
+        """Restore only slot-2 entries, never touching slot 1 or global profiles.
+
+        Restore is forbidden while the second collection is open. A separate
+        safety snapshot of the current state is saved first, before replacing
+        entries. Status and global settings are intentionally not rolled back.
+        """
+        from models import CollectionSlot, CollectionEntry
+        backup = self.get_backup(backup_id)
+        if backup is None:
+            raise ValueError("Резервная копия не найдена")
+        try:
+            payload = json.loads(backup.data_json)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("Повреждённая резервная копия") from exc
+        if (not isinstance(payload, dict)
+                or payload.get("format") != "scm_collection_slot_backup_v1"
+                or payload.get("slot") != 2
+                or not isinstance(payload.get("entries"), list)):
+            raise ValueError("Это не резервная копия сбора №2")
+        rows = payload["entries"]
+        allowed = {
+            "user_id", "display_name", "username", "game_nickname",
+            "game_tag", "role", "tickets", "ruby_amount", "total_price",
+            "receipt_file_id", "receipt_status", "is_guest",
+            "joined_at", "approved_at",
+        }
+        if len(rows) > 50000 or any(
+            not isinstance(row, dict) or not allowed.issuperset(row)
+            or "user_id" not in row for row in rows
+        ):
+            raise ValueError("Некорректные данные резервной копии")
+        user_ids = [row["user_id"] for row in rows]
+        if len(user_ids) != len(set(user_ids)):
+            raise ValueError("В резервной копии повторяются участники")
+        # Preserve previous data before any destructive operation.
+        slot = self.get_collection_slot(2)
+        if slot is None or slot.status == "open":
+            raise ValueError("Закройте сбор №2 перед восстановлением")
+        self.create_collection_two_backup(f"перед восстановлением #{backup_id}")
+        try:
+            slot = (self.db.query(CollectionSlot)
+                    .filter_by(slot_number=2).with_for_update().one())
+            if slot.status == "open":
+                raise ValueError("Сбор №2 открыт — восстановление запрещено")
+            self.db.query(CollectionEntry).filter_by(collection_id=slot.id).delete(
+                synchronize_session=False)
+            for row in rows:
+                restored = dict(row)
+                for key in ("joined_at", "approved_at"):
+                    if restored.get(key):
+                        restored[key] = datetime.fromisoformat(restored[key])
+                self.db.add(CollectionEntry(collection_id=slot.id, **restored))
+            self.db.commit()
+            logger.warning("Восстановлено %s заявок второго сбора из копии #%s",
+                           len(rows), backup_id)
+            return len(rows)
+        except Exception:
+            self.db.rollback()
+            raise
+
     def cleanup_old_backups(self, days: int = 3) -> int:
         """Удаляет бэкапы старше N дней. Возвращает, сколько удалено."""
         try:
