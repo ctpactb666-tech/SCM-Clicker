@@ -7628,9 +7628,6 @@ async def handle_collection_slot_choice(callback: CallbackQuery, state: FSMConte
             await collection_two_status_menu(callback)
             return
         if action in ("complete", "close"):
-            if not is_super_admin(callback.from_user.id):
-                await callback.answer("Сбор №2 может завершать только супер-администратор.", show_alert=True)
-                return
             with Database() as db:
                 second = db.get_collection_slot(2)
             if second is None or second.status != "open":
@@ -8227,7 +8224,7 @@ async def collection_two_guest_review(callback: CallbackQuery):
 @router.callback_query(F.data.startswith("collection_two_pending_receipts:"))
 @router.callback_query(F.data == "collection_two_pending_receipts")
 async def collection_two_pending_receipts(callback: CallbackQuery):
-    if not is_super_admin(callback.from_user.id) or callback.message.chat.type != "private":
+    if not is_admin(callback.from_user.id) or callback.message.chat.type != "private":
         await callback.answer("⛔ Доступ запрещён", show_alert=True)
         return
     try:
@@ -8296,7 +8293,7 @@ async def collection_two_pending_receipts(callback: CallbackQuery):
 
 @router.callback_query(F.data.startswith("scm2_receipt:"))
 async def collection_two_review_receipt(callback: CallbackQuery):
-    if not is_super_admin(callback.from_user.id) or callback.message.chat.type != "private":
+    if not is_admin(callback.from_user.id) or callback.message.chat.type != "private":
         await callback.answer("⛔ Доступ запрещён", show_alert=True)
         return
     try:
@@ -8369,7 +8366,7 @@ async def collection_two_auto_open_menu(callback: CallbackQuery):
 
 @router.callback_query(F.data == "collection_two_status_menu")
 async def collection_two_status_menu(callback: CallbackQuery):
-    if not is_super_admin(callback.from_user.id) or callback.message.chat.type != "private":
+    if not is_admin(callback.from_user.id) or callback.message.chat.type != "private":
         await callback.answer("⛔ Доступ запрещён", show_alert=True)
         return
     with Database() as db:
@@ -8392,7 +8389,7 @@ async def collection_two_status_menu(callback: CallbackQuery):
 
 
 async def _apply_collection_two_status(callback: CallbackQuery, status: str):
-    if not is_super_admin(callback.from_user.id) or callback.message.chat.type != "private":
+    if not is_admin(callback.from_user.id) or callback.message.chat.type != "private":
         await callback.answer("⛔ Доступ запрещён", show_alert=True)
         return
     try:
@@ -8428,7 +8425,7 @@ async def _apply_collection_two_status(callback: CallbackQuery, status: str):
 
 @router.callback_query(F.data.startswith("scm2_status:"))
 async def collection_two_status_change(callback: CallbackQuery):
-    if not is_super_admin(callback.from_user.id) or callback.message.chat.type != "private":
+    if not is_admin(callback.from_user.id) or callback.message.chat.type != "private":
         await callback.answer("⛔ Доступ запрещён", show_alert=True)
         return
     status = callback.data.partition(":")[2]
@@ -8455,7 +8452,7 @@ async def collection_two_status_change(callback: CallbackQuery):
 
 @router.callback_query(F.data.startswith("scm2_confirm:"))
 async def collection_two_status_confirm(callback: CallbackQuery):
-    if not is_super_admin(callback.from_user.id) or callback.message.chat.type != "private":
+    if not is_admin(callback.from_user.id) or callback.message.chat.type != "private":
         await callback.answer("⛔ Доступ запрещён", show_alert=True)
         return
     status = callback.data.partition(":")[2]
