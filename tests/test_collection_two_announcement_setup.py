@@ -49,6 +49,26 @@ class AnnouncementStorageTests(unittest.TestCase):
             db.configure_collection_slot(2, status="draft")
             self.assertEqual(db.get_collection_two_tariffs(), (100, 50))
 
+    def test_time_is_locked_when_collection_open_or_finished(self):
+        with Database() as db:
+            db.set_collection_two_time("21:00")
+            db.configure_collection_slot(2, status="open")
+            with self.assertRaisesRegex(ValueError, "только в подготовке"):
+                db.set_collection_two_time("22:00")
+            db.configure_collection_slot(2, status="finished")
+            with self.assertRaisesRegex(ValueError, "только в подготовке"):
+                db.set_collection_two_time("22:00")
+            db.configure_collection_slot(2, status="draft")
+            self.assertEqual(db.get_collection_two_time(), "21:00")
+
+    def test_announcement_is_locked_when_collection_finished(self):
+        with Database() as db:
+            db.set_collection_two_announcement("До открытия")
+            db.configure_collection_slot(2, status="finished")
+            with self.assertRaisesRegex(ValueError, "только в подготовке"):
+                db.set_collection_two_announcement("После завершения")
+            self.assertEqual(db.get_collection_two_announcement(), "До открытия")
+
     def test_open_collection_cannot_change_announcement(self):
         with Database() as db:
             db.configure_collection_slot(2, status="open")
