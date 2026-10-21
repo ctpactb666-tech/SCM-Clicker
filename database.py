@@ -1120,7 +1120,8 @@ class Database:
         """
         from models import (
             CollectionEntry, UserRatingStats, UserCollectionVote,
-            UserCollectionParticipant, GiveawayParticipant
+            UserCollectionParticipant, GiveawayParticipant,
+            NicknameTopicMessage, NicknameDeletePrompt
         )
         if user_id <= 0:
             raise ValueError("Telegram user_id must be positive")
@@ -1140,6 +1141,8 @@ class Database:
                           GiveawayParticipant):
                 self.db.query(model).filter(model.user_id.in_(ids)).delete(synchronize_session=False)
             self.db.query(NicknameRegistry).filter_by(user_id=user_id).delete(synchronize_session=False)
+            self.db.query(NicknameTopicMessage).filter_by(user_id=user_id).delete(synchronize_session=False)
+            self.db.query(NicknameDeletePrompt).filter_by(user_id=user_id).delete(synchronize_session=False)
             self.db.query(Settings).filter_by(key=f'active_profile_{user_id}').delete(synchronize_session=False)
             self.db.commit()
             Database._settings_cache.pop(f'active_profile_{user_id}', None)
@@ -1148,6 +1151,93 @@ class Database:
         except Exception:
             self.db.rollback()
             logger.exception("Registration deletion failed for Telegram ID %s", user_id)
+            raise
+
+    # ===== СЛУЖЕБНЫЕ СООБЩЕНИЯ ТОПИКА «НИКИ И ТЕГИ» =====
+
+    def remember_nickname_topic_message(self, user_id: int, chat_id: int, message_id: int):
+        """Persist command message IDs so /delete_me can remove old posts."""
+        from models import NicknameTopicMessage
+        if not (user_id > 0 and chat_id < 0 and message_id > 0):
+            raise ValueError("Invalid nickname topic message metadata")
+        if self.db.query(NicknameTopicMessage.id).filter_by(
+                chat_id=chat_id, message_id=message_id).first():
+            return
+        try:
+            self.db.add(NicknameTopicMessage(
+                user_id=user_id, chat_id=chat_id, message_id=message_id))
+            self.db.commit()
+        except Exception:
+            self.db.rollback()
+            raise
+
+    def get_nickname_topic_messages(self, user_id: int, nickname_chat_id: int = None):
+        """Return stored (chat_id, message_id) plus legacy registry last post."""
+        from models import NicknameTopicMessage
+        refs = {
+            (row.chat_id, row.message_id)
+            for row in self.db.query(NicknameTopicMessage).filter_by(user_id=user_id).all()
+        }
+        reg = self.get_nickname_tag(user_id)
+        if reg and reg.message_id and nickname_chat_id:
+            refs.add((nickname_chat_id, reg.message_id))
+        return sorted(refs)
+
+    def get_nickname_delete_prompt(self, user_id: int):
+        from models import NicknameDeletePrompt
+        return self.db.query(NicknameDeletePrompt).filter_by(user_id=user_id).first()
+
+    def save_nickname_delete_prompt(self, user_id: int, chat_id: int, topic_id: int,
+                                    command_message_id: int, prompt_message_id: int):
+        """Exactly one currently valid dialog per user, restart-safe."""
+        from models import NicknameDeletePrompt
+        if not (user_id > 0 and chat_id < 0 and topic_id > 0
+                and command_message_id > 0 and prompt_message_id > 0):
+            raise ValueError("Invalid topic deletion prompt")
+        try:
+            row = self.get_nickname_delete_prompt(user_id)
+            if row is None:
+                row = NicknameDeletePrompt(user_id=user_id)
+                self.db.add(row)
+            row.chat_id = chat_id
+            row.topic_id = topic_id
+            row.command_message_id = command_message_id
+            row.prompt_message_id = prompt_message_id
+            row.created_at = datetime.now()
+            self.db.commit()
+        except Exception:
+            self.db.rollback()
+            raise
+
+    def clear_nickname_delete_prompt(self, user_id: int, prompt_message_id: int = None):
+        from models import NicknameDeletePrompt
+        query = self.db.query(NicknameDeletePrompt).filter_by(user_id=user_id)
+        if prompt_message_id is not None:
+            query = query.filter_by(prompt_message_id=prompt_message_id)
+        try:
+            changed = query.delete(synchronize_session=False)
+            self.db.commit()
+            return bool(changed)
+        except Exception:
+            self.db.rollback()
+            raise
+
+    def expire_nickname_delete_prompts(self, minutes: int = 15):
+        from models import NicknameDeletePrompt
+        cutoff = datetime.now() - timedelta(minutes=minutes)
+        try:
+            expired = self.db.query(NicknameDeletePrompt).filter(
+                NicknameDeletePrompt.created_at < cutoff).all()
+            refs = [
+                (row.chat_id, row.command_message_id, row.prompt_message_id)
+                for row in expired
+            ]
+            for row in expired:
+                self.db.delete(row)
+            self.db.commit()
+            return refs
+        except Exception:
+            self.db.rollback()
             raise
 
     # ===== НИКИ И ТЕГИ ИЗ ГРУППЫ =====
