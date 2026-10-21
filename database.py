@@ -266,8 +266,8 @@ class Database:
             "total": len(entries),
             "dealers": sum(e.role == "donat" for e in entries),
             "sponsors": sum(e.role == "ruby" for e in entries),
-            "guests": sum(bool(e.is_guest and e.approved_at) for e in entries),
-            "guest_candidates": sum(bool(e.is_guest and not e.approved_at and e.receipt_status != "rejected") for e in entries),
+            "guests": sum(bool(e.is_guest and (slot_number == 1 or e.approved_at)) for e in entries),
+            "guest_candidates": sum(bool(slot_number == 2 and e.is_guest and not e.approved_at and e.receipt_status != "rejected") for e in entries),
             "pending_receipts": sum(e.receipt_status == "pending" and not e.is_guest for e in entries),
         }
 
