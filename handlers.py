@@ -8224,14 +8224,17 @@ async def collection_two_archive(callback: CallbackQuery):
             f"{row.receipt_status} · {row.outcome}"
         )
     result = "\n".join(messages) if rows else "📜 История второго сбора пока пуста."
-    await callback.message.answer(result[:3950], parse_modef build_collection_topics_text(primary_chat, primary_topic, second_chat, second_topic,
+    await callback.message.answer(result[:3950], parse_mode=None)
+    await callback.answer()
+
+
+def build_collection_topics_text(primary_chat, primary_topic, second_chat, second_topic,
                                  second_time, second_auto_open, second_summary,
                                  limits_two, timezone) -> str:
-    """Format topic status with HTML-safe dynamic values.
+    """Format topics panel using HTML-safe dynamic values.
 
-    The previous Markdown formatter failed when the second slot had status
-    'not_configured': its underscore was parsed as an unclosed entity.
-    Escape *all* dynamic fields and use Telegram HTML mode instead.
+    Markdown failed on 'not_configured' (unmatched underscore) when
+    the second collection was not configured.
     """
     safe = lambda value: html_escape(str(value), quote=False)
     return (
@@ -8268,8 +8271,7 @@ async def admin_collection_topics(message: Message):
         second_auto_open = db.get_collection_two_auto_open()
     text = build_collection_topics_text(
         primary_chat, primary_topic, second_chat, second_topic,
-        second_time, second_auto_open, second_summary, limits_two,
-        config.BOT_TIMEZONE,
+        second_time, second_auto_open, second_summary, limits_two, config.BOT_TIMEZONE,
     )
     await message.answer(
         text,
@@ -8287,10 +8289,6 @@ async def admin_collection_topics(message: Message):
             [InlineKeyboardButton(text="🟢 Изменить топик №1", callback_data="admin_bind_welcome_room")],
         ]),
         parse_mode="HTML",
-    )
-
-
-        parse_mode="Markdown",
     )
 
 
