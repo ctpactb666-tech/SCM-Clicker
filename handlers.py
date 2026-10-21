@@ -1383,7 +1383,11 @@ class BlockedUserMiddleware(BaseMiddleware):
         # message attempts a nickname registration. Private events and all
         # Telegram callback actions must always be checked.
         if isinstance(event, Message) and event.chat.type != "private":
-            if not event.text or not re.match(r"^\s*[+*]\s*ник\b", event.text, re.IGNORECASE):
+            if not event.text or not (
+                NICKNAME_TAG_PATTERN.search(event.text)
+                or NICKNAME_TAG_CHANGE_PATTERN.search(event.text)
+                or re.match(r"^\s*[+*]\s*ник\b", event.text, re.IGNORECASE)
+            ):
                 return await handler(event, data)
         with Database() as db:
             blocked = db.is_user_blocked(user.id)
