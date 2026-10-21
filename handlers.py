@@ -19223,13 +19223,97 @@ async def admin_backups(callback: CallbackQuery):
         "━━━━━━━━━━━━━━━━━━━━━━\n\n"
         "Выберите бэкап, чтобы посмотреть его или восстановить."
     )
-    rows = [[InlineKeyboardButton(text="➕ Создать бэкап сейчас", callback_data="admin_backup_create")]]
+    rows = [
+        [InlineKeyboardButton(text="➕ Бэкап сбора №1", callback_data="admin_backup_create")],
+        [InlineKeyboardButton(text="🔵 Создать бэкап сбора №2", callback_data="scm2_backup_create")],
+    ]
     for b in backups:
         rows.append([InlineKeyboardButton(text=format_backup_label(b), callback_data=f"admin_backup_view_{b.id}")])
     rows.append([InlineKeyboardButton(text="🔙 Назад", callback_data="admin_danger_zone")])
 
     await send_callback_with_background(callback, text, reply_markup=InlineKeyboardMarkup(inline_keyboard=rows), parse_mode="Markdown")
     await callback.answer()
+
+@router.callback_query(F.data == "scm2_backup_create")
+async def scm2_backup_create(callback: CallbackQuery):
+    if callback.message.chat.type != "private" or not is_super_admin(callback.from_user.id):
+        await callback.answer("⛔ Доступ запрещён", show_alert=True)
+        return
+    try:
+        with Database() as db:
+            backup = db.create_collection_two_backup("ручная копия")
+    except Exception:
+        logger.exception("Не удалось создать бэкап сбора №2")
+        await callback.answer("Ошибка создания копии. Проверьте логи.", show_alert=True)
+        return
+    await callback.message.answer(
+        f"✅ Сохранена копия сбора №2: #{backup.id}. "
+        "Восстановление доступно в разделе «Бэкапы».", parse_mode=None)
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith("scm2_backup_restore_confirm:"))
+async def scm2_backup_restore_confirm(callback: CallbackQuery):
+    if callback.message.chat.type != "private" or not is_super_admin(callback.from_user.id):
+        await callback.answer("⛔ Доступ запрещён", show_alert=True)
+        return
+    try:
+        backup_id = int(callback.data.rsplit(":", 1)[1])
+        with Database() as db:
+            restored = db.restore_collection_two_backup(backup_id)
+    except (ValueError, TypeError) as exc:
+        await callback.answer(str(exc)[:180], show_alert=True)
+        return
+    except Exception:
+        logger.exception("Не удалось восстановить резервную копию сбора №2")
+        await callback.answer("Ошибка восстановления. Проверьте логи.", show_alert=True)
+        return
+    await callback.message.answer(
+        f"✅ Сбор №2: восстановлено заявок — {restored}.\n"
+        "Сбор №1 не изменялся. Статус и настройки сбора №2 не менялись.",
+        parse_mode=None,
+    )
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith("scm2_backup_restore:"))
+async def scm2_backup_restore_warning(callback: CallbackQuery):
+    if callback.message.chat.type != "private" or not is_super_admin(callback.from_user.id):
+        await callback.answer("⛔ Доступ запрещён", show_alert=True)
+        return
+    try:
+        backup_id = int(callback.data.rsplit(":", 1)[1])
+        with Database() as db:
+            backup = db.get_backup(backup_id)
+            current = db.get_collection_slot(2)
+        if backup is None:
+            raise ValueError("Резервная копия не найдена")
+        payload = json.loads(backup.data_json)
+        if (not isinstance(payload, dict)
+                or payload.get("format") != "scm_collection_slot_backup_v1"
+                or payload.get("slot") != 2
+                or not isinstance(payload.get("entries"), list)):
+            raise ValueError("Это не копия сбора №2")
+        if current is None or current.status == "open":
+            raise ValueError("Сначала закройте сбор №2")
+    except (ValueError, TypeError) as exc:
+        await callback.answer(str(exc)[:180], show_alert=True)
+        return
+    await callback.message.answer(
+        f"⚠️ ВОССТАНОВИТЬ СБОР №2 ИЗ КОПИИ #{backup_id}?\n\n"
+        f"Будут заменены только заявки сбора №2: {len(payload['entries'])} записей.\n"
+        "Текущее состояние предварительно сохранится. "
+        "Восстановление не затронет сбор №1 и не откроет сбор №2.\n\n"
+        "Подтвердите действие.",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text="✅ Восстановить сбор №2",
+                                  callback_data=f"scm2_backup_restore_confirm:{backup_id}")],
+            [InlineKeyboardButton(text="❌ Отмена", callback_data="admin_backups")],
+        ]),
+        parse_mode=None,
+    )
+    await callback.answer()
+
 
 @router.callback_query(F.data == "admin_backup_create")
 async def admin_backup_create(callback: CallbackQuery):
@@ -19258,6 +19342,29 @@ async def admin_backup_view(callback: CallbackQuery):
         return
 
     snapshot = json.loads(backup.data_json)
+    if isinstance(snapshot, dict) and snapshot.get("format") == "scm_collection_slot_backup_v1":
+        if snapshot.get("slot") != 2 or not isinstance(snapshot.get("entries"), list):
+            await callback.answer("Некорректный формат копии", show_alert=True)
+            return
+        when = backup.created_at.strftime("%d.%m.%Y %H:%M") if backup.created_at else "?"
+        await callback.message.answer(
+            f"🔵 КОПИЯ СБОРА №2 — #{backup.id}\n"
+            f"🕒 Создана: {when}\n"
+            f"⏰ Время сбора: {snapshot.get('time') or 'не задано'}\n"
+            f"👥 Заявок: {len(snapshot['entries'])}\n"
+            "Сбор №1 не затрагивается.",
+            reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+                [InlineKeyboardButton(text="♻️ Восстановить сбор №2",
+                                      callback_data=f"scm2_backup_restore:{backup.id}")],
+                [InlineKeyboardButton(text="🔙 К списку", callback_data="admin_backups")],
+            ]),
+            parse_mode=None,
+        )
+        await callback.answer()
+        return
+    if not isinstance(snapshot, list):
+        await callback.answer("Неизвестный формат резервной копии", show_alert=True)
+        return
     when = backup.created_at.strftime("%d.%m.%Y %H:%M") if backup.created_at else "?"
 
     text = (
@@ -19309,6 +19416,9 @@ async def admin_backup_restore_warning(callback: CallbackQuery):
         return
 
     snapshot = json.loads(backup.data_json)
+    if not isinstance(snapshot, list):
+        await callback.answer("Используйте восстановление сбора №2 для этой копии.", show_alert=True)
+        return
     when = backup.created_at.strftime("%d.%m.%Y %H:%M") if backup.created_at else "?"
 
     await callback.message.answer(
@@ -19335,6 +19445,16 @@ async def admin_backup_restore_confirm(callback: CallbackQuery):
         return
 
     backup_id = int(callback.data[len("admin_backup_restore_confirm_"):])
+
+    with Database() as db:
+        backup = db.get_backup(backup_id)
+        if backup is None:
+            await callback.answer("Бэкап не найден", show_alert=True)
+            return
+        snapshot = json.loads(backup.data_json)
+        if not isinstance(snapshot, list):
+            await callback.answer("Для сбора №2 используйте отдельное восстановление", show_alert=True)
+            return
 
     with Database() as db:
         # Бэкапим ТЕКУЩЕЕ состояние перед восстановлением - на случай, если
