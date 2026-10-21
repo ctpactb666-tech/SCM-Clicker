@@ -7590,12 +7590,12 @@ async def prompt_collection_slot(message: Message, action: str):
     with Database() as db:
         two = db.get_collection_summary(2)
     await message.answer(
-        "📂 *ВЫБЕРИТЕ СБОР*\n\n"
+        "📂 ВЫБЕРИТЕ СБОР\n\n"
         "🟢 №1 — основная система, собственные участники и чеки.\n"
         f"🔵 №2 — {second_status}; статус: {two['status']}.\n\n"
         "Сбор №2 имеет независимые заявки, отдельные чеки, тарифы, топик "
         "и управление запуском/закрытием.",
-        reply_markup=collection_slot_picker(action), parse_mode="Markdown",
+        reply_markup=collection_slot_picker(action), parse_mode=None,
     )
 
 
