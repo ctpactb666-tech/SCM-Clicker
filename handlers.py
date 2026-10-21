@@ -1373,6 +1373,23 @@ group_router = Router()
 # Подключается ПОСЛЕДНИМ в bot.py/server.py.
 debug_router = Router()
 
+class BlockedUserMiddleware(BaseMiddleware):
+    """Prevent blocked Telegram users from using SCM commands/callbacks."""
+    async def __call__(self, handler, event, data):
+        user = getattr(event, 'from_user', None)
+        if not user or user.is_bot:
+            return await handler(event, data)
+        with Database() as db:
+            blocked = db.is_user_blocked(user.id)
+        if not blocked:
+            return await handler(event, data)
+        if isinstance(event, CallbackQuery):
+            await event.answer("⛔ Доступ к SCM Party заблокирован администратором.", show_alert=True)
+        elif isinstance(event, Message) and event.chat.type == "private":
+            await event.answer("⛔ Ваш доступ к SCM Party заблокирован. Обратитесь к администратору.")
+        return None
+
+
 # ===== ЕЖЕДНЕВНАЯ ОТМЕТКА "Я ЗДЕСЬ" =====
 # Публикуется автоматически раз в сутки (см. watchdog) в тему привязанной
 # группы (get_welcome_chat_id/topic - та же, что и остальной модуль
@@ -4151,7 +4168,10 @@ async def confirm_self_delete(callback: CallbackQuery, state: FSMContext):
     await state.clear()
     if deleted:
         await _delete_nickname_topic_post(callback.bot, old_post)
-        await update_party_slots_message(callback.bot)
+        try:
+            await update_party_slots_message(callback.bot)
+        except Exception as exc:
+            logger.warning("Не удалось обновить места после self-delete: %s", exc)
     await safe_edit_text(
         callback.message,
         "✅ Ваша регистрация, ник и тег удалены из SCM Party." if deleted
@@ -14742,7 +14762,7 @@ async def admin_delete_participants_warning(callback: CallbackQuery):
         "За что отвечает этот раздел:\n"
         "Здесь показан список всех зарегистрированных участников SCM Party.\n\n"
         "❗️ *Последствия нажатия на участника в списке:*\n"
-        "• Он удаляется из базы *мгновенно*, без дополнительного подтверждения\n"
+        "• Окончательное удаление требует *дополнительного подтверждения*\n"
         "• Его место (донат/рубины/гость) сразу освобождается для других\n"
         "• Сам участник *не получает уведомления* об удалении\n"
         "• Действие *необратимо* - вернуть его можно только повторной регистрацией с нуля\n\n"
@@ -14810,7 +14830,7 @@ async def process_delete_participant_search(message: Message, state: FSMContext)
         f"🔍 *Найден участник:*\n\n"
         f"{sanitize_text(p.name)}{username_note}\n"
         f"{role_note}{tag_note}\n\n"
-        "❌ Нажмите ниже, чтобы удалить (мгновенно, без подтверждения):",
+        "❌ Нажмите ниже, чтобы перейти к подтверждению удаления:",
         reply_markup=InlineKeyboardMarkup(inline_keyboard=[
             [InlineKeyboardButton(text=f"❌ Удалить {sanitize_text(p.name)}", callback_data=f"admin_remove_{p.user_id}")],
             [InlineKeyboardButton(text="🔍 Искать ещё", callback_data="admin_participants_search")],
@@ -14881,34 +14901,31 @@ async def render_admin_participants_page(callback: CallbackQuery, page: int):
 
 @router.callback_query(F.data.startswith("admin_remove_") & ~F.data.startswith("admin_remove_guest"))
 async def admin_remove_participant(callback: CallbackQuery):
+    """Legacy delete-list action: show confirmation; never remove on first tap."""
     if not is_admin(callback.from_user.id):
         await callback.answer("⛔ Доступ запрещен", show_alert=True)
         return
-
-    user_id = int(callback.data.split("_")[2])
-
-    with Database() as db:
-        participant = db.get_participant(user_id)
-        participant_name = participant.name if participant else None
-        removed = participant and db.delete_participant(user_id)
-        if removed:
-            await send_callback_with_background(callback, 
-                f"✅ *Участник SCM удален*\n\n"
-                f"👤 {sanitize_text(participant_name)}",
-                reply_markup=Keyboards.admin_back(),
-                parse_mode="Markdown"
-            )
-        else:
-            await send_callback_with_background(callback, 
-                "❌ *Ошибка при удалении участника SCM*",
-                reply_markup=Keyboards.admin_back(),
-                parse_mode="Markdown"
-            )
-
+    try:
+        user_id = abs(int(callback.data[len("admin_remove_"):]))
+    except ValueError:
+        await callback.answer("Некорректный ID", show_alert=True)
+        return
+    if user_id <= 0 or user_id == callback.from_user.id or is_admin(user_id):
+        await callback.answer("Нельзя удалять администратора.", show_alert=True)
+        return
+    await send_callback_with_background(
+        callback,
+        f"⚠️ *Удалить всю регистрацию пользователя* `{user_id}`?\\n\\n"
+        "Удалятся оба игровых профиля, ник, тег и текущие заявки по двум сборам. "
+        "Финансовые архивы, бэкапы и баланс Clicker останутся.",
+        parse_mode="Markdown",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text="🗑 Подтвердить удаление", callback_data=f"admin_user_confirm_delete_{user_id}")],
+            [InlineKeyboardButton(text="❌ Отмена", callback_data="admin_participants")],
+        ])
+    )
     await callback.answer()
 
-    if removed:
-        await update_party_slots_message(callback.bot)
 
 # ===== АДМИН: ГОСТИ =====
 
