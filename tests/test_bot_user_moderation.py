@@ -2,7 +2,7 @@
 import unittest
 
 from database import Database
-from models import init_db, ParticipantRole, ParticipationHistory
+from models import init_db, ParticipantRole, ParticipationHistory, CollectionEntry
 
 
 USER_ID = 957731402
@@ -54,8 +54,11 @@ class BotUsersModerationTests(unittest.TestCase):
                                        receipt_status='not_required')
             db.upsert_collection_entry(2, USER_ID, role='ruby', ruby_amount=2,
                                        receipt_status='not_submitted')
-            db.upsert_collection_entry(2, -USER_ID, role='guest', is_guest=True,
-                                       receipt_status='not_required')
+            db.db.add(CollectionEntry(
+                collection_id=db.get_collection_slot(2).id,
+                user_id=-USER_ID, role='guest', is_guest=True,
+                receipt_status='not_required'
+            ))
             db.db.add(ParticipationHistory(
                 user_id=USER_ID, event_name='test', event_date='2026-10-21',
                 role=ParticipantRole.GUEST
