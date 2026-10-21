@@ -7653,7 +7653,7 @@ async def handle_collection_slot_choice(callback: CallbackQuery, state: FSMConte
             await callback.message.answer(
                 ("🤖 АВТОРЕЖИМ" if action == "auto" else "🛠 РУЧНОЙ СБОР")
                 + " — СБОР №2\n\n"
-                "Заполните настройки по порядку: время → тарифы → лимиты. "
+                "Заполните настройки по порядку: анонс → время → тарифы → лимиты. "
                 "До подтверждения сбор не запускается.",
                 reply_markup=InlineKeyboardMarkup(inline_keyboard=[
                     [InlineKeyboardButton(text="▶️ Начать настройку",
@@ -8032,6 +8032,7 @@ async def collection_two_receipt_save(message: Message, state: FSMContext):
 
 
 class SecondCollectionAdminStates(StatesGroup):
+    waiting_announcement = State()
     waiting_participant = State()
     waiting_tariffs = State()
     waiting_limits = State()
@@ -8049,14 +8050,39 @@ async def collection_two_wizard_start(callback: CallbackQuery, state: FSMContext
         return
     await state.clear()
     await state.update_data(collection_two_wizard_mode=mode)
-    await state.set_state(SecondCollectionAdminStates.waiting_start_time)
+    await state.set_state(SecondCollectionAdminStates.waiting_announcement)
     await callback.message.answer(
-        f"🔵 СБОР №2 — ШАГ 1/3\n"
-        f"Введите время начала в формате ЧЧ:ММ ({config.BOT_TIMEZONE}).\n"
-        "Например: 20:00. Для отмены: /cancel.",
+        "🔵 СБОР №2 — ШАГ 1/4\n"
+        "Введите текст анонса сбора для выбранного топика. "
+        "От 1 до 3000 символов. Отмена: /cancel.",
         parse_mode=None,
     )
     await callback.answer()
+
+
+@router.message(SecondCollectionAdminStates.waiting_announcement)
+async def collection_two_announcement_save(message: Message, state: FSMContext):
+    if message.chat.type != "private" or not is_admin(message.from_user.id):
+        await state.clear()
+        return
+    value = (message.text or "").strip()
+    if value.lower() in ("/cancel", "отмена"):
+        await state.clear()
+        await message.answer("Настройка сбора №2 отменена.")
+        return
+    try:
+        with Database() as db:
+            db.set_collection_two_announcement(value)
+    except ValueError as exc:
+        await message.answer(f"❌ {exc}", parse_mode=None)
+        return
+    await state.set_state(SecondCollectionAdminStates.waiting_start_time)
+    await message.answer(
+        f"✅ Анонс сохранён.\n🔵 СБОР №2 — ШАГ 2/4\n"
+        f"Введите время начала ЧЧ:ММ ({config.BOT_TIMEZONE}), например 20:00. "
+        "Отмена: /cancel.",
+        parse_mode=None,
+    )
 
 
 @router.callback_query(F.data == "collection_two_set_time")
@@ -8095,7 +8121,7 @@ async def collection_two_time_save(message: Message, state: FSMContext):
         await state.update_data(collection_two_wizard_mode=wizard_mode)
         await state.set_state(SecondCollectionAdminStates.waiting_tariffs)
         await message.answer(
-            f"✅ Время: {value}.\n🔵 СБОР №2 — ШАГ 2/3\n"
+            f"✅ Время: {value}.\n🔵 СБОР №2 — ШАГ 3/4\n"
             "Укажите цену билета и рубина через пробел, например: 100 50. "
             "Для отмены: /cancel.",
             parse_mode=None,
@@ -8145,7 +8171,7 @@ async def collection_two_tariffs_save(message: Message, state: FSMContext):
         await state.set_state(SecondCollectionAdminStates.waiting_limits)
         await message.answer(
             f"✅ Тарифы: {values[0]} / {values[1]}.\n"
-            "🔵 СБОР №2 — ШАГ 3/3\n"
+            "🔵 СБОР №2 — ШАГ 4/4\n"
             "Введите лимиты для дилеров, спонсоров и гостей (три числа через пробел).\n"
             f"Сейчас: {limits['donat']} {limits['ruby']} {limits['guest']}. "
             "Например: 15 4 3. Для отмены: /cancel.",
@@ -8197,8 +8223,10 @@ async def collection_two_limits_save(message: Message, state: FSMContext):
         with Database() as db:
             tim = db.get_collection_two_time()
             tariffs = db.get_collection_two_tariffs()
+            announcement = db.get_collection_two_announcement()
         await message.answer(
             "✅ НАСТРОЙКА СБОРА №2 ЗАВЕРШЕНА\n\n"
+            f"📣 Анонс: {announcement[:200] or 'не задан'}\n"
             f"🕒 Время: {tim or 'не задано'}\n"
             f"💰 Тарифы: {tariffs or 'не заданы'}\n"
             f"👥 Лимиты: {limits['donat']} / {limits['ruby']} / {limits['guest']}\n\n"
