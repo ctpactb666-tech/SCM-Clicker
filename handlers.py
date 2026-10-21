@@ -2072,6 +2072,230 @@ async def maybe_post_plus_weekly_stats(bot):
     except Exception as e:
         logger.warning(f"Не удалось опубликовать еженедельный топ-3 Е-баллов: {e}")
 
+# ===== КОМАНДЫ В ТЕМЕ «НИКИ И ТЕГИ» =====
+
+NICKNAME_DELETE_DIALOG_TTL_MINUTES = 15
+NICKNAME_COMMANDS_POST_INTERVAL = timedelta(hours=4)
+
+NICKNAME_COMMANDS_HELP = (
+    "📌 <b>КОМАНДЫ ТЕМЫ «НИКИ И ТЕГИ»</b>\n\n"
+    "➕ <code>+ник ВашНик тег ВашТег</code> — зарегистрировать игровой ник и тег.\n"
+    "✏️ <code>*ник НовыйНик тег НовыйТег</code> — изменить ник и тег.\n"
+    "🗑 <code>/delete_me</code> или <code>-ник</code> — удалить свою регистрацию "
+    "<b>после подтверждения</b>. При отмене ник и тег остаются.\n\n"
+    "🤖 <b>В личном чате с ботом:</b>\n"
+    "• <code>/start</code> — главное меню.\n"
+    "• <code>/profile</code> — профиль.\n"
+    "• <code>/nickname НовыйНик</code> — сменить ник.\n"
+    "• <code>/tag НовыйТег</code> — сменить тег.\n"
+    "• <code>/help</code> — справка.\n"
+    "• <code>/delete_me</code> — удалить регистрацию с подтверждением.\n\n"
+    "ℹ️ Укажите реальные игровой ник и тег. "
+    "Для команд в теме бот должен иметь права удаления сообщений."
+)
+
+
+async def _delete_nickname_message_refs(bot, refs):
+    """Best-effort deletion; Telegram may reject posts older than 48 hours."""
+    deleted = 0
+    for chat_id, message_id in sorted(set(refs)):
+        if not chat_id or not message_id:
+            continue
+        try:
+            await bot.delete_message(chat_id, message_id)
+            deleted += 1
+        except Exception as e:
+            logger.warning("Не удалось очистить сообщение топика %s/%s: %s", chat_id, message_id, e)
+    return deleted
+
+
+async def publish_nickname_commands_if_due(bot, current_time=None):
+    """Only one current help message in the configured nickname topic.
+
+    Persist the last successful send across restarts; publish first, then
+    remove the old help post so failures do not leave the topic without help.
+    """
+    from datetime import timezone
+    utc_now = current_time or datetime.now(timezone.utc)
+    if utc_now.tzinfo is None:
+        raise ValueError("Expected timezone-aware UTC datetime")
+    chat_id = get_nickname_chat_id()
+    topic_id = get_nickname_topic_id()
+    if not chat_id or not topic_id or chat_id >= 0:
+        return False
+    with Database() as db:
+        raw = db.get_setting('nickname_commands_help_publication', '')
+    previous = {}
+    if raw:
+        try:
+            previous = json.loads(raw)
+            last_sent = datetime.fromisoformat(previous['timestamp'])
+            if last_sent.tzinfo is not None and (
+                utc_now - last_sent < NICKNAME_COMMANDS_POST_INTERVAL
+                and previous.get('chat_id') == chat_id
+                and previous.get('topic_id') == topic_id
+            ):
+                return False
+        except (ValueError, TypeError, KeyError, AttributeError):
+            previous = {}
+    sent = await bot.send_message(
+        chat_id=chat_id, message_thread_id=topic_id,
+        text=NICKNAME_COMMANDS_HELP, parse_mode="HTML"
+    )
+    new = {
+        "chat_id": chat_id, "topic_id": topic_id,
+        "message_id": sent.message_id, "timestamp": utc_now.isoformat()
+    }
+    try:
+        with Database() as db:
+            db.set_setting('nickname_commands_help_publication', json.dumps(new))
+            if db.get_setting('nickname_commands_help_publication', '') != json.dumps(new):
+                raise RuntimeError("Failed to persist nickname command publication metadata")
+    except Exception:
+        logger.exception("Не удалось сохранить ID нового сообщения со справкой")
+        return True  # The new message is already visible. Retry can replace it.
+    if previous.get('chat_id') and previous.get('message_id') and (
+        previous['chat_id'] != chat_id or previous['message_id'] != sent.message_id
+    ):
+        await _delete_nickname_message_refs(bot, [(previous['chat_id'], previous['message_id'])])
+    return True
+
+
+async def nickname_commands_watchdog(bot):
+    """Publish the nickname command cheatsheet every four hours.
+
+    Also remove unanswered confirmation dialogs after 15 minutes. Database
+    metadata survives bot restarts, so restarting never resets the 4h timer.
+    """
+    while True:
+        try:
+            with Database() as db:
+                expired = db.expire_nickname_delete_prompts(NICKNAME_DELETE_DIALOG_TTL_MINUTES)
+            for chat_id, cmd_id, prompt_id in expired:
+                await _delete_nickname_message_refs(bot, [(chat_id, cmd_id), (chat_id, prompt_id)])
+            await publish_nickname_commands_if_due(bot)
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            logger.warning("Не удалось обновить справку темы «Ники и теги»: %s", e)
+        await asyncio.sleep(60)
+
+
+def _nickname_delete_group_payload(data: str):
+    """(action, owner_id) from a callback; never trust it for authorization."""
+    match = re.fullmatch(r"nickname_delete_(yes|no)_(\\d+)", data or "")
+    if not match:
+        return None
+    return match.group(1), int(match.group(2))
+
+
+@group_router.message(Command("delete_me"))
+@group_router.message(F.text.regexp(r"(?i)^\\s*-\\s*ник\\s*$"))
+async def group_nickname_delete_request(message: Message):
+    """Only the nickname-tag topic accepts public /delete_me or -ник."""
+    chat_id, topic_id = get_nickname_chat_id(), get_nickname_topic_id()
+    if not (chat_id and topic_id and message.chat.id == chat_id and
+            message.message_thread_id == topic_id and message.from_user):
+        return
+    user_id = message.from_user.id
+    if not check_rate_limit(user_id, limit=3, window=60, scope="nickname_delete_prompt"):
+        await _delete_nickname_message_refs(message.bot, [(chat_id, message.message_id)])
+        return
+    with Database() as db:
+        has_profile = bool(db.get_participant(user_id) or db.get_second_profile(user_id)
+                           or db.get_nickname_tag(user_id))
+        old_prompt = db.get_nickname_delete_prompt(user_id)
+        old_ref = ((old_prompt.chat_id, old_prompt.command_message_id,
+                    old_prompt.prompt_message_id) if old_prompt else None)
+    if not has_profile:
+        try:
+            reply = await message.reply("ℹ️ У вас нет регистрации в SCM Party.")
+            asyncio.create_task(delete_message_after_delay(message.bot, chat_id, reply.message_id, 8))
+        finally:
+            await _delete_nickname_message_refs(message.bot, [(chat_id, message.message_id)])
+        return
+    reply = await message.reply(
+        "⚠️ <b>УДАЛИТЬ РЕГИСТРАЦИЮ SCM PARTY?</b>\n\n"
+        "Будут удалены ник и тег, оба игровых профиля и текущие заявки "
+        "первого и второго сборов. История завершённых сборов, резервные "
+        "копии, баллы группы и прогресс Clicker сохраняются.\n\n"
+        "Удаление не возвращает оплату автоматически.\n"
+        "После ответа это сообщение и команда исчезнут из темы.\n"
+        "<b>Подтверждаете удаление?</b>",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text="✅ Да, удалить",
+                                  callback_data=f"nickname_delete_yes_{user_id}")],
+            [InlineKeyboardButton(text="❌ Нет, оставить",
+                                  callback_data=f"nickname_delete_no_{user_id}")],
+        ]),
+        parse_mode="HTML"
+    )
+    try:
+        with Database() as db:
+            db.save_nickname_delete_prompt(
+                user_id, chat_id, topic_id, message.message_id, reply.message_id
+            )
+    except Exception:
+        await _delete_nickname_message_refs(
+            message.bot, [(chat_id, message.message_id), (chat_id, reply.message_id)]
+        )
+        raise
+    if old_ref:
+        await _delete_nickname_message_refs(message.bot, [
+            (old_ref[0], old_ref[1]), (old_ref[0], old_ref[2])
+        ])
+
+
+@group_router.callback_query(F.data.regexp(r"^nickname_delete_(yes|no)_\\d+$"))
+async def group_nickname_delete_confirmation(callback: CallbackQuery):
+    parsed = _nickname_delete_group_payload(callback.data)
+    if not parsed or not callback.message or not callback.from_user:
+        await callback.answer("Недействительная команда.", show_alert=True)
+        return
+    action, owner_id = parsed
+    if callback.from_user.id != owner_id:
+        await callback.answer("⛔ Это подтверждение другого пользователя.", show_alert=True)
+        return
+    with Database() as db:
+        prompt = db.get_nickname_delete_prompt(owner_id)
+        valid = bool(prompt and prompt.chat_id == callback.message.chat.id
+                     and prompt.prompt_message_id == callback.message.message_id
+                     and prompt.created_at >= datetime.now() -
+                     timedelta(minutes=NICKNAME_DELETE_DIALOG_TTL_MINUTES))
+        if not valid:
+            await callback.answer("Подтверждение устарело. Введите команду заново.", show_alert=True)
+            return
+        cmd_chat = prompt.chat_id
+        cmd_id, prompt_id = prompt.command_message_id, prompt.prompt_message_id
+        command_refs = db.get_nickname_topic_messages(owner_id, get_nickname_chat_id()) if action == 'yes' else []
+        if action == 'yes':
+            try:
+                changed, old_post_id = db.delete_user_registration(owner_id)
+            except Exception:
+                logger.exception("Ошибка удаления SCM регистрации из топика для %s", owner_id)
+                await callback.answer("Ошибка базы данных. Попробуйте ещё раз.", show_alert=True)
+                return
+            if old_post_id:
+                command_refs.append((cmd_chat, old_post_id))
+            # If a deleted registry had already been removed, the prompt
+            # itself was cleared by delete_user_registration().
+        else:
+            db.clear_nickname_delete_prompt(owner_id, prompt_id)
+            changed = False
+    if action == 'yes':
+        await callback.answer("✅ Регистрация удалена.", show_alert=True)
+    else:
+        await callback.answer("✅ Удаление отменено. Ник и тег сохранены.", show_alert=True)
+    await _delete_nickname_message_refs(
+        callback.bot, command_refs + [(cmd_chat, cmd_id), (cmd_chat, prompt_id)]
+    )
+    if action == 'yes' and changed:
+        try:
+            await update_party_slots_message(callback.bot)
+        except Exception as e:
+            logger.warning("Не удалось обновить списки после удаления из темы: %s", e)
+
+
 # ===== АДМИН: УДАЛЕНИЕ СООБЩЕНИЙ КОМАНДОЙ =====
 # Любой админ группы отвечает на чьё-то сообщение командой "/удалить" (или
 # "/delete") - бот удаляет то сообщение, на которое ответили, а следом и
