@@ -720,6 +720,13 @@ def banned_error(a):
     return None
 
 def regen(db,a):
+    # A blocked Clicker player must not earn passive E/XP merely by viewing
+    # their profile. Advancing both clocks prevents back-pay after unblocking.
+    if getattr(a, 'banned', False):
+        now = datetime.utcnow()
+        a.last_energy_at = now
+        a.last_income_at = now
+        return
     now=datetime.utcnow(); last=a.last_energy_at or now; interval=max(1,int(setting(db,'energy_regen_seconds',1)))
     sec=max(0,int((now-last).total_seconds()))
     if a.energy>=a.max_energy:
