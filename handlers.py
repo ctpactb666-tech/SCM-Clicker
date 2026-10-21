@@ -2183,14 +2183,14 @@ async def nickname_commands_watchdog(bot):
 
 def _nickname_delete_group_payload(data: str):
     """(action, owner_id) from a callback; never trust it for authorization."""
-    match = re.fullmatch(r"nickname_delete_(yes|no)_(\\d+)", data or "")
+    match = re.fullmatch(r"nickname_delete_(yes|no)_(\d+)", data or "")
     if not match:
         return None
     return match.group(1), int(match.group(2))
 
 
 @group_router.message(Command("delete_me"))
-@group_router.message(F.text.regexp(r"(?i)^\\s*-\\s*ник\\s*$"))
+@group_router.message(F.text.regexp(r"(?i)^\s*-\s*ник\s*$"))
 async def group_nickname_delete_request(message: Message):
     """Only the nickname-tag topic accepts public /delete_me or -ник."""
     chat_id, topic_id = get_nickname_chat_id(), get_nickname_topic_id()
@@ -2246,7 +2246,7 @@ async def group_nickname_delete_request(message: Message):
         ])
 
 
-@group_router.callback_query(F.data.regexp(r"^nickname_delete_(yes|no)_\\d+$"))
+@group_router.callback_query(F.data.regexp(r"^nickname_delete_(yes|no)_\d+$"))
 async def group_nickname_delete_confirmation(callback: CallbackQuery):
     parsed = _nickname_delete_group_payload(callback.data)
     if not parsed or not callback.message or not callback.from_user:
@@ -2426,6 +2426,12 @@ async def handle_nickname_topic_message(message: Message):
             old_message_id = old_registry.message_id if old_registry else None
 
             db.save_nickname_tag(user_id, name, nickname, tag, message_id=message.message_id)
+            try:
+                db.remember_nickname_topic_message(user_id, message.chat.id, message.message_id)
+            except Exception as exc:
+                # The nickname was already saved; do not invalidate a good
+                # registration merely because optional cleanup tracking failed.
+                logger.warning("Не удалось сохранить ID команды регистрации %s: %s", message.message_id, exc)
 
             # Раньше человек попадал в список участников (в ожидание) только когда
             # САМ нажимал "УЧАСТВОВАТЬ" в личке с ботом - если он этого не делал,
