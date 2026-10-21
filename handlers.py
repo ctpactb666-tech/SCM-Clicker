@@ -18,6 +18,7 @@ from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 from io import BytesIO
 from pathlib import Path
+from html import escape as html_escape
 # openpyxl - опциональная зависимость (только для "📊 Экспорт в Excel").
 # Импорт обёрнут в try/except: если библиотеку забыли поставить на сервере
 # (pip install -r requirements.txt не прогнали после обновления) - это НЕ
@@ -8223,8 +8224,35 @@ async def collection_two_archive(callback: CallbackQuery):
             f"{row.receipt_status} · {row.outcome}"
         )
     result = "\n".join(messages) if rows else "📜 История второго сбора пока пуста."
-    await callback.message.answer(result[:3950], parse_mode=None)
-    await callback.answer()
+    await callback.message.answer(result[:3950], parse_modef build_collection_topics_text(primary_chat, primary_topic, second_chat, second_topic,
+                                 second_time, second_auto_open, second_summary,
+                                 limits_two, timezone) -> str:
+    """Format topic status with HTML-safe dynamic values.
+
+    The previous Markdown formatter failed when the second slot had status
+    'not_configured': its underscore was parsed as an unclosed entity.
+    Escape *all* dynamic fields and use Telegram HTML mode instead.
+    """
+    safe = lambda value: html_escape(str(value), quote=False)
+    return (
+        "📂 <b>ТОПИКИ СБОРОВ</b>\n\n"
+        f"🟢 Сбор №1: <code>{safe(primary_chat)}/{safe(primary_topic)}</code>\n"
+        f"🔵 Сбор №2: <code>{safe(second_chat)}/{safe(second_topic)}</code>\n"
+        f"🕒 Время сбора №2: {safe(second_time or 'не задано')} ({safe(timezone)})\n"
+        f"⏰ Автооткрытие сбора №2: {'включено' if second_auto_open else 'выключено'}\n"
+        f"👥 Лимиты №2: дилеров {safe(limits_two['donat'])}, "
+        f"спонсоров {safe(limits_two['ruby'])}, гостей {safe(limits_two['guest'])}\n"
+        f"📊 Сбор №2: статус {safe(second_summary['status'])}, "
+        f"участников {safe(second_summary['total'])}, "
+        f"дилеров {safe(second_summary['dealers'])}, "
+        f"спонсоров {safe(second_summary['sponsors'])}, "
+        f"подтверждённых гостей {safe(second_summary['guests'])}, "
+        f"кандидатов в гости {safe(second_summary.get('guest_candidates', 0))}, "
+        f"чеков на проверке {safe(second_summary['pending_receipts'])}\n\n"
+        "🔒 В обоих привязанных топиках бот удаляет сообщения обычных пользователей.\n"
+        "ℹ️ Сбор №2 имеет отдельные заявки, тарифы и проверку чеков. "
+        "Кандидаты в гости проходят одобрение администратора."
+    )
 
 
 @router.message(F.text == "📂 Топики сборов")
@@ -8238,23 +8266,10 @@ async def admin_collection_topics(message: Message):
         limits_two = db.get_collection_two_limits()
         second_time = db.get_collection_two_time()
         second_auto_open = db.get_collection_two_auto_open()
-    text = (
-        "📂 *ТОПИКИ СБОРОВ*\n\n"
-        f"🟢 Сбор №1: `{primary_chat}/{primary_topic}`\n"
-        f"🔵 Сбор №2: `{second_chat}/{second_topic}`\n"
-        f"🕒 Время сбора №2: {second_time or 'не задано'} ({config.BOT_TIMEZONE})\n"
-        f"⏰ Автооткрытие сбора №2: {'включено' if second_auto_open else 'выключено'}\n"
-        f"👥 Лимиты №2: дилеров {limits_two['donat']}, спонсоров {limits_two['ruby']}, гостей {limits_two['guest']}\n"
-        f"📊 Сбор №2: статус {second_summary['status']}, "
-        f"участников {second_summary['total']}, "
-        f"дилеров {second_summary['dealers']}, "
-        f"спонсоров {second_summary['sponsors']}, "
-        f"подтверждённых гостей {second_summary['guests']}, "
-        f"кандидатов в гости {second_summary.get('guest_candidates', 0)}, "
-        f"чеков на проверке {second_summary['pending_receipts']}\n\n"
-        "🔒 В обоих привязанных топиках бот удаляет сообщения обычных пользователей.\n"
-        "ℹ️ Сбор №2 имеет отдельные заявки, тарифы и проверку чеков. "
-        "Кандидаты в гости проходят одобрение администратора."
+    text = build_collection_topics_text(
+        primary_chat, primary_topic, second_chat, second_topic,
+        second_time, second_auto_open, second_summary, limits_two,
+        config.BOT_TIMEZONE,
     )
     await message.answer(
         text,
@@ -8271,6 +8286,10 @@ async def admin_collection_topics(message: Message):
             [InlineKeyboardButton(text="📜 История сбора №2", callback_data="collection_two_archive")],
             [InlineKeyboardButton(text="🟢 Изменить топик №1", callback_data="admin_bind_welcome_room")],
         ]),
+        parse_mode="HTML",
+    )
+
+
         parse_mode="Markdown",
     )
 
