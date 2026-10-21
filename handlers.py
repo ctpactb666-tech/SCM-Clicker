@@ -7622,25 +7622,15 @@ async def handle_collection_slot_choice(callback: CallbackQuery, state: FSMConte
             await callback.answer()
             return
         if action in ("auto", "manual"):
-            with Database() as db:
-                tim = db.get_collection_two_time()
-                tariffs = db.get_collection_two_tariffs()
-                limits = db.get_collection_two_limits()
             await callback.message.answer(
                 ("🤖 АВТОРЕЖИМ" if action == "auto" else "🛠 РУЧНОЙ СБОР")
                 + " — СБОР №2\n\n"
-                + f"🕒 Время: {tim or 'не задано'}\n"
-                + f"💰 Тарифы: {tariffs or 'не заданы'}\n"
-                + f"👥 Лимиты: {limits}\n\n"
-                + "Настройте параметры, затем откройте управление запуском.",
+                "Заполните настройки по порядку: время → тарифы → лимиты. "
+                "До подтверждения сбор не запускается.",
                 reply_markup=InlineKeyboardMarkup(inline_keyboard=[
-                    [InlineKeyboardButton(text="🕒 Установить время", callback_data="collection_two_set_time")],
-                    [InlineKeyboardButton(text="💰 Настроить тарифы", callback_data="collection_two_set_tariffs")],
-                    [InlineKeyboardButton(text="👥 Настроить лимиты", callback_data="collection_two_set_limits")],
-                    [InlineKeyboardButton(text=("⏰ Настроить автозапуск" if action == "auto"
-                                               else "▶️ Ручной запуск"),
-                                         callback_data=("scm2_auto_open_menu" if action == "auto"
-                                                        else "collection_two_status_menu"))],
+                    [InlineKeyboardButton(text="▶️ Начать настройку",
+                                          callback_data=f"collection_two_wizard:{action}")],
+                    [InlineKeyboardButton(text="❌ Отмена", callback_data="admin_main")],
                 ]),
                 parse_mode=None,
             )
@@ -8016,6 +8006,27 @@ class SecondCollectionAdminStates(StatesGroup):
     waiting_start_time = State()
 
 
+@router.callback_query(F.data.startswith("collection_two_wizard:"))
+async def collection_two_wizard_start(callback: CallbackQuery, state: FSMContext):
+    if callback.message.chat.type != "private" or not is_admin(callback.from_user.id):
+        await callback.answer("⛔ Доступ запрещён", show_alert=True)
+        return
+    mode = callback.data.partition(":")[2]
+    if mode not in ("auto", "manual"):
+        await callback.answer("Некорректный режим", show_alert=True)
+        return
+    await state.clear()
+    await state.update_data(collection_two_wizard_mode=mode)
+    await state.set_state(SecondCollectionAdminStates.waiting_start_time)
+    await callback.message.answer(
+        f"🔵 СБОР №2 — ШАГ 1/3\n"
+        f"Введите время начала в формате ЧЧ:ММ ({config.BOT_TIMEZONE}).\n"
+        "Например: 20:00. Для отмены: /cancel.",
+        parse_mode=None,
+    )
+    await callback.answer()
+
+
 @router.callback_query(F.data == "collection_two_set_time")
 async def collection_two_time_start(callback: CallbackQuery, state: FSMContext):
     if not is_admin(callback.from_user.id) or callback.message.chat.type != "private":
@@ -8046,7 +8057,18 @@ async def collection_two_time_save(message: Message, state: FSMContext):
     except ValueError as exc:
         await message.answer(f"❌ {exc}")
         return
+    wizard_mode = (await state.get_data()).get("collection_two_wizard_mode")
     await state.clear()
+    if wizard_mode in ("auto", "manual"):
+        await state.update_data(collection_two_wizard_mode=wizard_mode)
+        await state.set_state(SecondCollectionAdminStates.waiting_tariffs)
+        await message.answer(
+            f"✅ Время: {value}.\n🔵 СБОР №2 — ШАГ 2/3\n"
+            "Укажите цену билета и рубина через пробел, например: 100 50. "
+            "Для отмены: /cancel.",
+            parse_mode=None,
+        )
+        return
     await message.answer(
         f"✅ Время сбора №2: {value} ({config.BOT_TIMEZONE}). "
         "Время используется при включённом автооткрытии из панели сборов."
@@ -8082,7 +8104,22 @@ async def collection_two_tariffs_save(message: Message, state: FSMContext):
     except ValueError as exc:
         await message.answer(f"❌ {exc}")
         return
+    wizard_mode = (await state.get_data()).get("collection_two_wizard_mode")
     await state.clear()
+    if wizard_mode in ("auto", "manual"):
+        with Database() as db:
+            limits = db.get_collection_two_limits()
+        await state.update_data(collection_two_wizard_mode=wizard_mode)
+        await state.set_state(SecondCollectionAdminStates.waiting_limits)
+        await message.answer(
+            f"✅ Тарифы: {values[0]} / {values[1]}.\n"
+            "🔵 СБОР №2 — ШАГ 3/3\n"
+            "Введите лимиты для дилеров, спонсоров и гостей (три числа через пробел).\n"
+            f"Сейчас: {limits['donat']} {limits['ruby']} {limits['guest']}. "
+            "Например: 15 4 3. Для отмены: /cancel.",
+            parse_mode=None,
+        )
+        return
     await message.answer(f"✅ Тарифы сбора №2 сохранены. Билет: {values[0]}; рубин: {values[1]}. Ранее созданные заявки не пересчитаны.")
 
 
@@ -8122,7 +8159,29 @@ async def collection_two_limits_save(message: Message, state: FSMContext):
     except ValueError as exc:
         await message.answer(f"❌ {exc}")
         return
+    wizard_mode = (await state.get_data()).get("collection_two_wizard_mode")
     await state.clear()
+    if wizard_mode in ("auto", "manual"):
+        with Database() as db:
+            tim = db.get_collection_two_time()
+            tariffs = db.get_collection_two_tariffs()
+        await message.answer(
+            "✅ НАСТРОЙКА СБОРА №2 ЗАВЕРШЕНА\n\n"
+            f"🕒 Время: {tim or 'не задано'}\n"
+            f"💰 Тарифы: {tariffs or 'не заданы'}\n"
+            f"👥 Лимиты: {limits['donat']} / {limits['ruby']} / {limits['guest']}\n\n"
+            "Сбор пока НЕ запущен. Проверьте параметры и выберите запуск.",
+            reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+                [InlineKeyboardButton(
+                    text=("⏰ Настроить автозапуск" if wizard_mode == "auto" else "▶️ Управление запуском"),
+                    callback_data=("scm2_auto_open_menu" if wizard_mode == "auto"
+                                   else "collection_two_status_menu"),
+                )],
+                [InlineKeyboardButton(text="❌ В админ-панель", callback_data="admin_main")],
+            ]),
+            parse_mode=None,
+        )
+        return
     await message.answer(
         f"✅ Лимиты второго сбора: {limits['donat']} дилеров, "
         f"{limits['ruby']} спонсоров, {limits['guest']} гостей."
