@@ -8568,6 +8568,8 @@ async def _apply_collection_two_status(callback: CallbackQuery, status: str):
             updated = db.change_collection_status(2, status)
             target_chat, target_topic = updated.chat_id, updated.topic_id
             published_roster = collection_two_roster_text(db) if status == "finished" else ""
+            announcement = db.get_collection_two_announcement() if status == "open" else ""
+            start_time = db.get_collection_two_time() if status == "open" else None
     except ValueError as exc:
         await callback.answer(str(exc)[:180], show_alert=True)
         return
@@ -8577,7 +8579,10 @@ async def _apply_collection_two_status(callback: CallbackQuery, status: str):
         logger.warning("Не удалось убрать старые кнопки статуса второго сбора")
     await callback.message.answer(f"✅ Статус сбора №2 изменён: {status}. Сбор №1 не затронут.")
     announcements = {
-        "open": "🔵 Сбор №2 открыт! Нажмите «🎟 УЧАСТВОВАТЬ» в личном чате с ботом и выберите сбор №2.",
+        "open": ("🔵 Сбор №2 открыт!\n"
+                 + (f"🕒 Начало: {start_time} ({config.BOT_TIMEZONE})\n" if start_time else "")
+                 + (announcement[:3000] + "\n\n" if announcement else "")
+                 + "Нажмите «🎟 УЧАСТВОВАТЬ» в личном чате с ботом и выберите сбор №2."),
         "closed": "⏸ Сбор №2 закрыт администратором. Приём заявок и чеков остановлен.",
         "finished": "✅ Сбор №2 завершён!\n\n" + published_roster,
     }
