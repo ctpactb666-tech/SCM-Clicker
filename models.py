@@ -192,6 +192,16 @@ class NicknameRegistry(Base):
     updated_at = Column(DateTime, default=datetime.now, onupdate=datetime.now)
 
 
+class BotUserBlock(Base):
+    """Persistent SCM bot ban, independent from profile deletion."""
+    __tablename__ = 'bot_user_blocks'
+
+    id = Column(Integer, primary_key=True)
+    user_id = Column(BigInteger, unique=True, nullable=False, index=True)
+    admin_id = Column(BigInteger, nullable=False)
+    created_at = Column(DateTime, default=datetime.now, nullable=False)
+
+
 class CollectionSlot(Base):
     """Independent collection instance; slot 1 is legacy until handlers migrate."""
     __tablename__ = 'collection_slots'
