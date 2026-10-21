@@ -2253,6 +2253,8 @@ class Database:
             return []
 
         snapshot = json.loads(backup.data_json)
+        if not isinstance(snapshot, list):
+            raise ValueError("Это не бэкап основного сбора; используйте восстановление сбора №2")
         restored = []
         for item in snapshot:
             role = ParticipantRole(item['role']) if item.get('role') else ParticipantRole.PENDING
