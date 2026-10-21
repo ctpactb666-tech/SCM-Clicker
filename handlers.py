@@ -1328,6 +1328,7 @@ class AdminStates(StatesGroup):
     waiting_admin_send_amount = State()
     waiting_admin_send_comment = State()
     waiting_delete_participant_search = State()
+    waiting_bot_user_search = State()
     waiting_plus_amount_or_reason = State()
     waiting_import_json = State()
 
@@ -2520,7 +2521,7 @@ KNOWN_MENU_BUTTON_TEXTS = {
     "💰 Настройка оплаты/доп. пакетов", "📝 Настройка Анонса", "📣 Рассылка", "🎮 Сборы игроков",
     "➕ Система +", "📋 Список баллов", "🔄 Обнулить пользователю", "➕ Добавить в текущий сбор",
     "➕ Создать пользователя", "➕ Добавить в участники сбора", "➕ Создать / Добавить участников бота",
-    "👥 Пользователи бота", "🗑 Удаление участников", "👤 Управление пользователями", "🎲 Гости SCM",
+    "👥 Пользователи бота", "🔎 Поиск по нику/тегу", "⛔ Заблокированные", "🗑 Удаление участников", "👤 Управление пользователями", "🎲 Гости SCM",
     "📋 Предварительный список гостей", "✍️ Вставить список гостей",
     "🧾 Неподтверждённые чеки", "👥 Активность пользователей",
     "📊 Посмотреть активность", "✅ Список отметившихся", "❌ Список НЕ отметившихся",
@@ -2552,7 +2553,7 @@ KNOWN_MENU_BUTTON_TEXTS = {
 # ниже). Список сверен со всеми @router.message(Command("...")) в файле.
 KNOWN_SLASH_COMMANDS = {
     "/start", "/profile", "/stats", "/list", "/guests", "/winner", "/info",
-    "/support", "/payment", "/help", "/admin", "/finallist", "/invite",
+    "/support", "/payment", "/help", "/admin", "/finallist", "/invite", "/delete_me", "/nickname", "/tag",
 }
 
 def _is_known_slash_command(text: str) -> bool:
@@ -4091,6 +4092,73 @@ async def receipt_question_send(message: Message, state: FSMContext):
     await state.clear()
 
 # ===== ПРОФИЛЬ =====
+
+
+
+# ===== САМОСТОЯТЕЛЬНОЕ УДАЛЕНИЕ РЕГИСТРАЦИИ =====
+
+async def _delete_nickname_topic_post(bot, message_id: int):
+    if not message_id:
+        return
+    chat_id = get_nickname_chat_id()
+    if not chat_id:
+        return
+    try:
+        await bot.delete_message(chat_id, message_id)
+    except Exception as exc:
+        logger.warning("Не удалось убрать сообщение ника из топика: %s", exc)
+
+
+@router.message(Command("delete_me"))
+async def cmd_delete_me(message: Message):
+    user_id = message.from_user.id
+    with Database() as db:
+        has_profile = bool(db.get_participant(user_id) or db.get_second_profile(user_id) or db.get_nickname_tag(user_id))
+    if not has_profile:
+        await message.answer("У вас нет регистрации SCM Party. Удалять нечего.")
+        return
+    await message.answer(
+        "⚠️ *УДАЛЕНИЕ РЕГИСТРАЦИИ SCM PARTY*\n\n"
+        "Удалятся ваш ник, тег, основной и второй игровые профили, "
+        "текущие заявки в сборах №1 и №2 и доступные в боте записи участия. "
+        "Уже оплаченные места могут освободиться; возврат средств автоматически НЕ производится.\n\n"
+        "Финансовые архивы, резервные копии, баллы группы и прогресс отдельного Clicker сохраняются. "
+        "Удаление не означает выход из Telegram-группы или блокировку аккаунта.\n\n"
+        "*Точно удалить регистрацию?*",
+        parse_mode="Markdown",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text="🗑 Да, удалить мою регистрацию", callback_data="self_delete_confirm")],
+            [InlineKeyboardButton(text="❌ Отмена", callback_data="self_delete_cancel")]
+        ])
+    )
+
+
+@router.callback_query(F.data == "self_delete_cancel")
+async def cancel_self_delete(callback: CallbackQuery):
+    await safe_edit_text(callback.message, "✅ Удаление регистрации отменено.", reply_markup=None)
+    await callback.answer()
+
+
+@router.callback_query(F.data == "self_delete_confirm")
+async def confirm_self_delete(callback: CallbackQuery, state: FSMContext):
+    user_id = callback.from_user.id  # NEVER trust a user_id from callback payload.
+    try:
+        with Database() as db:
+            deleted, old_post = db.delete_user_registration(user_id)
+    except Exception:
+        await callback.answer("Ошибка базы данных. Попробуйте позже.", show_alert=True)
+        return
+    await state.clear()
+    if deleted:
+        await _delete_nickname_topic_post(callback.bot, old_post)
+        await update_party_slots_message(callback.bot)
+    await safe_edit_text(
+        callback.message,
+        "✅ Ваша регистрация, ник и тег удалены из SCM Party." if deleted
+        else "Регистрация уже удалена. Повторного удаления не требуется.",
+        reply_markup=None
+    )
+    await callback.answer()
 
 
 @router.message(Command("profile"))
@@ -8576,7 +8644,7 @@ async def show_pending_users_list_reply(message: Message, real_user_id: int, pag
     text, page, total_pages = build_pending_users_page_text(page)
     temp_data.setdefault(real_user_id, {})['pending_users_page'] = page
     temp_data[real_user_id]['admin_back_target'] = 'pending_users_list'
-    keyboard = Keyboards.admin_activity_list_nav_reply(page, total_pages)
+    keyboard = Keyboards.admin_users_list_reply(page, total_pages)
     sent = await message.answer(text, reply_markup=keyboard, parse_mode="Markdown")
     await clear_previous_tab_after(message, real_user_id, sent.message_id)
 
@@ -9200,7 +9268,9 @@ async def _render_back_manage_users_users(message: Message, real_user_id: int):
         "👤 *УПРАВЛЕНИЕ ПОЛЬЗОВАТЕЛЯМИ*\n"
         "━━━━━━━━━━━━━━━━━━━━━━\n\n"
         "👥 Пользователи бота - все, кто ещё не выбрал роль (написал ник/тег, но не оплатил)\n"
-        "🗑 Удаление участников - список всех участников с возможностью удалить",
+        "🔎 Поиск по нику/тегу - все роли, два игровых профиля, блокировка и удаление\n"
+        "⛔ Заблокированные - список банов и разблокировка\n"
+        "🗑 Удаление участников - список всех участников с возможностью удаления",
         reply_markup=Keyboards.admin_manage_users_users_reply(), parse_mode="Markdown"
     )
     await clear_previous_tab_after(message, real_user_id, sent.message_id)
