@@ -49,7 +49,7 @@ class CollectionTopicsScreenTests(unittest.TestCase):
         parser.close()
         self.assertEqual(parser.open_tags, [])
 
-    def test_real_screen_uses_html_with_all_existing_buttons(self):
+    def test_real_screen_contains_only_topic_binding_buttons(self):
         fake = SimpleNamespace(
             chat=SimpleNamespace(type='private'),
             from_user=SimpleNamespace(id=1234567),
@@ -72,15 +72,9 @@ class CollectionTopicsScreenTests(unittest.TestCase):
         fake.answer.assert_awaited_once()
         args, kwargs = fake.answer.await_args
         self.assertEqual(kwargs['parse_mode'], 'HTML')
-        self.assertIn('not_configured', args[0])
-        expected = [
-            'admin_bind_collection_two', 'collection_two_add_participant',
-            'collection_two_set_tariffs', 'collection_two_set_limits',
-            'collection_two_set_time', 'scm2_auto_open_menu',
-            'collection_two_status_menu', 'collection_two_guest_candidates',
-            'collection_two_pending_receipts', 'collection_two_archive',
-            'admin_bind_welcome_room',
-        ]
+        self.assertIn('Сбор №1: привязан', args[0])
+        self.assertIn('Сбор №2: привязан', args[0])
+        expected = ['admin_bind_welcome_room', 'admin_bind_collection_two']
         callbacks = [
             button.callback_data
             for row in kwargs['reply_markup'].inline_keyboard
