@@ -335,8 +335,11 @@ class Database:
                 raise ValueError(f"Переход {slot.status} → {new_status} запрещён")
             if new_status == "open" and (not slot.chat_id or not slot.topic_id):
                 raise ValueError("Перед запуском привяжите топик сбора")
-            if new_status == "open" and slot_number == 2 and not self.get_collection_two_tariffs():
-                raise ValueError("Перед открытием сбора №2 настройте тарифы билетов и рубинов")
+            if new_status == "open" and slot_number == 2:
+                if not self.get_collection_two_time():
+                    raise ValueError("Перед открытием сбора №2 укажите время начала")
+                if not self.get_collection_two_tariffs():
+                    raise ValueError("Перед открытием сбора №2 настройте тарифы билетов и рубинов")
             if slot_number == 2 and new_status == "finished":
                 from models import CollectionEntry
                 entries = self.db.query(CollectionEntry).filter_by(collection_id=slot.id).all()
