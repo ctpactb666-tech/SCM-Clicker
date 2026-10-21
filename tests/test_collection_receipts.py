@@ -112,6 +112,28 @@ class CollectionReceiptTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 db.review_collection_receipt(2, 812345005, True)
 
+    def test_same_user_receipts_are_reviewed_in_selected_collection_only(self):
+        with Database() as db:
+            user = 812345008
+            db.upsert_collection_entry(1, user, role="donat", tickets=1,
+                                       total_price=100, receipt_status="not_submitted")
+            db.upsert_collection_entry(2, user, role="ruby", ruby_amount=3,
+                                       total_price=150, receipt_status="not_submitted")
+            db.submit_collection_receipt(1, user, "receipt_for_slot_one")
+            db.submit_collection_receipt(2, user, "receipt_for_slot_two")
+            db.review_collection_receipt(2, user, True)
+            first = db.get_collection_entry(1, user)
+            second = db.get_collection_entry(2, user)
+            self.assertEqual(first.receipt_status, "pending")
+            self.assertEqual(first.receipt_file_id, "receipt_for_slot_one")
+            self.assertIsNone(first.approved_at)
+            self.assertEqual(second.receipt_status, "approved")
+            self.assertEqual(second.receipt_file_id, "receipt_for_slot_two")
+            self.assertIsNotNone(second.approved_at)
+            db.review_collection_receipt(1, user, False)
+            self.assertEqual(db.get_collection_entry(1, user).receipt_status, "rejected")
+            self.assertEqual(db.get_collection_entry(2, user).receipt_status, "approved")
+
     def test_pending_receipt_cannot_be_approved_after_collection_closes(self):
         with Database() as db:
             db.register_collection_two(812345099, "donat", 1)
