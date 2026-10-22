@@ -433,11 +433,10 @@ class Database:
             if not tariffs:
                 raise ValueError("Тарифы сбора №2 не настроены")
             limits = self.get_collection_two_limits()
-            if role in ("donat", "ruby"):
-                registered = (self.db.query(CollectionEntry)
-                              .filter_by(collection_id=slot.id, role=role).count())
-                if registered >= limits[role]:
-                    raise ValueError("Места для выбранной роли во втором сборе закончились")
+            registered = (self.db.query(CollectionEntry)
+                          .filter_by(collection_id=slot.id, role=role).count())
+            if registered >= limits[role]:
+                raise ValueError("Места для выбранной роли во втором сборе закончились")
             cost = 0 if role == "guest" else amount * (tariffs[0] if role == "donat" else tariffs[1])
             registry = self.get_nickname_tag(user_id)
             participant = self.get_participant(user_id)
