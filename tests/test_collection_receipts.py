@@ -1,18 +1,30 @@
 """Database regressions for independent collection registration and receipt review."""
 import unittest
 import json
+import os
+import tempfile
+from unittest.mock import patch
+
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
 
 from database import Database
-from models import init_db
+from models import Base
 
 
 class CollectionReceiptTests(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        init_db()
-
     def setUp(self):
-        # Independent fixed slots: never manipulate legacy Participant records.
+        # NEVER run tests against config.DATABASE_URL (which can be production).
+        # Every test owns its own temporary SQLite database and SQLAlchemy engine.
+        temp = tempfile.TemporaryDirectory(prefix="scm-receipts-")
+        self.addCleanup(temp.cleanup)
+        engine = create_engine("sqlite:///" + os.path.join(temp.name, "test.sqlite3"))
+        self.addCleanup(engine.dispose)
+        Base.metadata.create_all(engine)
+        sessions = sessionmaker(bind=engine)
+        local_sessions = patch("database.SessionLocal", sessions)
+        local_sessions.start()
+        self.addCleanup(local_sessions.stop)
         with Database() as db:
             db.configure_collection_slot(1, status="open", chat_id=-100111, topic_id=11)
             db.configure_collection_slot(2, status="open", chat_id=-100222, topic_id=22,
