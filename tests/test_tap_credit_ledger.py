@@ -1,0 +1,78 @@
+"""Atomic and idempotent tap E posting regressions (SCM Bot DB only)."""
+import os
+import tempfile
+import unittest
+
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+
+from models import Base, ClickerTapCreditReceipt, PlusPoint
+from tap_credit_ledger import post_tap_credit_once
+
+
+class TapCreditLedgerTests(unittest.TestCase):
+    def setUp(self):
+        fd, self.path = tempfile.mkstemp(prefix="scm-tap-ledger-", suffix=".db")
+        os.close(fd)
+        self.engine = create_engine("sqlite:///" + self.path)
+        Base.metadata.create_all(self.engine)
+        self.sessions = sessionmaker(bind=self.engine)
+
+    def tearDown(self):
+        self.engine.dispose()
+        os.unlink(self.path)
+
+    def test_credit_commits_with_receipt_and_retry_is_noop(self):
+        with self.sessions() as session:
+            self.assertTrue(post_tap_credit_once(
+                session, user_id=111, event_key="tap-event-001", amount=3, chat_id=-100
+            ))
+        with self.sessions() as session:
+            self.assertFalse(post_tap_credit_once(
+                session, user_id=111, event_key="tap-event-001", amount=3, chat_id=-100
+            ))
+            self.assertEqual(session.query(ClickerTapCreditReceipt).count(), 1)
+            self.assertEqual(session.query(PlusPoint).count(), 1)
+            self.assertEqual(session.query(PlusPoint).one().amount, 3)
+
+    def test_key_reuse_for_different_amount_fails_without_extra_credits(self):
+        with self.sessions() as session:
+            post_tap_credit_once(
+                session, user_id=111, event_key="tap-event-002", amount=1, chat_id=-100
+            )
+        with self.sessions() as session:
+            with self.assertRaises(ValueError):
+                post_tap_credit_once(
+                    session, user_id=111, event_key="tap-event-002", amount=9, chat_id=-100
+                )
+            self.assertEqual(session.query(PlusPoint).count(), 1)
+
+    def test_different_keys_and_users_are_separate(self):
+        with self.sessions() as session:
+            for user_id, key in (
+                (111, "tap-event-003"), (111, "tap-event-004"),
+                (222, "tap-event-003"),
+            ):
+                self.assertTrue(post_tap_credit_once(
+                    session, user_id=user_id, event_key=key, amount=1, chat_id=-100
+                ))
+            self.assertEqual(session.query(PlusPoint).count(), 3)
+
+    def test_invalid_inputs_do_not_write(self):
+        payloads = [
+            dict(user_id=True, event_key="tap-event-005", amount=1, chat_id=-100),
+            dict(user_id=111, event_key="short", amount=1, chat_id=-100),
+            dict(user_id=111, event_key="tap-event-005", amount=0, chat_id=-100),
+            dict(user_id=111, event_key="tap-event-005", amount=1.5, chat_id=-100),
+        ]
+        with self.sessions() as session:
+            for payload in payloads:
+                with self.subTest(payload=payload):
+                    with self.assertRaises(ValueError):
+                        post_tap_credit_once(session, **payload)
+            self.assertEqual(session.query(PlusPoint).count(), 0)
+            self.assertEqual(session.query(ClickerTapCreditReceipt).count(), 0)
+
+
+if __name__ == "__main__":
+    unittest.main()
