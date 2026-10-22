@@ -2187,13 +2187,14 @@ async def publish_nickname_commands_if_due(bot, current_time=None):
 async def nickname_commands_watchdog(bot):
     """Publish the nickname command cheatsheet every four hours.
 
-    Also remove unanswered confirmation dialogs after 15 minutes. Database
+    Also expire unanswered private and group confirmation dialogs after 15 minutes. Database
     metadata survives bot restarts, so restarting never resets the 4h timer.
     """
     while True:
         try:
             with Database() as db:
                 expired = db.expire_nickname_delete_prompts(NICKNAME_DELETE_DIALOG_TTL_MINUTES)
+                db.expire_private_delete_prompts(NICKNAME_DELETE_DIALOG_TTL_MINUTES)
             for chat_id, cmd_id, prompt_id in expired:
                 await _delete_nickname_message_refs(bot, [(chat_id, cmd_id), (chat_id, prompt_id)])
             await publish_nickname_commands_if_due(bot)
@@ -4398,7 +4399,7 @@ async def cmd_delete_me(message: Message):
     if not has_profile:
         await message.answer("У вас нет регистрации SCM Party. Удалять нечего.")
         return
-    await message.answer(
+    sent = await message.answer(
         "⚠️ *УДАЛЕНИЕ РЕГИСТРАЦИИ SCM PARTY*\n\n"
         "Удалятся ваш ник, тег, основной и второй игровые профили, "
         "текущие заявки в сборах №1 и №2 и доступные в боте записи участия. "
@@ -4412,23 +4413,55 @@ async def cmd_delete_me(message: Message):
             [InlineKeyboardButton(text="❌ Отмена", callback_data="self_delete_cancel")]
         ])
     )
+    try:
+        with Database() as db:
+            db.save_private_delete_prompt(user_id, message.chat.id, sent.message_id)
+    except Exception:
+        logger.exception("Не удалось сохранить /delete_me подтверждение для %s", user_id)
+        try:
+            await safe_edit_text(
+                sent, "❌ Не удалось подготовить удаление. Попробуйте /delete_me ещё раз.",
+                reply_markup=None
+            )
+        except Exception:
+            logger.warning("Не удалось убрать кнопки неподтверждённого /delete_me")
+        return
 
 
 @router.callback_query(F.data == "self_delete_cancel")
 async def cancel_self_delete(callback: CallbackQuery):
+    user_id = callback.from_user.id
+    chat_id = callback.message.chat.id
+    message_id = callback.message.message_id
+    with Database() as db:
+        if not db.is_private_delete_prompt_valid(user_id, chat_id, message_id):
+            await safe_callback_answer(
+                callback, "Это подтверждение устарело. Введите /delete_me заново.", show_alert=True
+            )
+            return
+        db.clear_private_delete_prompt(user_id, chat_id, message_id)
     await safe_edit_text(callback.message, "✅ Удаление регистрации отменено.", reply_markup=None)
-    await callback.answer()
+    await safe_callback_answer(callback)
 
 
 @router.callback_query(F.data == "self_delete_confirm")
 async def confirm_self_delete(callback: CallbackQuery, state: FSMContext):
     user_id = callback.from_user.id  # NEVER trust a user_id from callback payload.
+    chat_id = callback.message.chat.id
+    message_id = callback.message.message_id
     try:
         with Database() as db:
+            if not db.is_private_delete_prompt_valid(user_id, chat_id, message_id):
+                await safe_callback_answer(
+                    callback, "Это подтверждение устарело. Введите /delete_me заново.", show_alert=True
+                )
+                return
             cleanup_refs = _nickname_registration_cleanup_refs(db, user_id)
             deleted, old_post = db.delete_user_registration(user_id)
+            if not deleted:
+                db.clear_private_delete_prompt(user_id, chat_id, message_id)
     except Exception:
-        await callback.answer("Ошибка базы данных. Попробуйте позже.", show_alert=True)
+        await safe_callback_answer(callback, "Ошибка базы данных. Попробуйте позже.", show_alert=True)
         return
     await state.clear()
     if deleted:
