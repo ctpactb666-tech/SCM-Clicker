@@ -1,0 +1,119 @@
+"""Regression checks for independent SCM collection backups.
+
+Runs against an isolated SQLite database; never touches production data.
+"""
+import json
+import unittest
+
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
+
+from database import Database
+from models import Base, Backup, CollectionEntry
+
+
+class CollectionTwoBackupTests(unittest.TestCase):
+    def setUp(self):
+        self.engine = create_engine(
+            "sqlite://",
+            connect_args={"check_same_thread": False},
+            poolclass=StaticPool,
+        )
+        Base.metadata.create_all(self.engine)
+        self.db = Database()
+        self.db.db.close()
+        self.db.db = sessionmaker(bind=self.engine)()
+        self.db.configure_collection_slot(
+            1, status="draft", chat_id=-100111, topic_id=11, settings_json="{}"
+        )
+        self.db.configure_collection_slot(
+            2, status="draft", chat_id=-100222, topic_id=22,
+            settings_json=json.dumps({"ticket_price": 12, "ruby_price": 34}),
+        )
+        self.slot1 = self.db.get_collection_slot(1).id
+        self.slot2 = self.db.get_collection_slot(2).id
+        self.db.db.add_all([
+            CollectionEntry(
+                collection_id=self.slot1, user_id=1001,
+                display_name="first", role="guest", is_guest=True,
+                receipt_status="not_required",
+            ),
+            CollectionEntry(
+                collection_id=self.slot2, user_id=2002,
+                display_name="second", role="donat", tickets=3,
+                total_price=36, receipt_status="approved",
+                game_nickname="Nickname", game_tag="ABCD",
+            ),
+        ])
+        self.db.db.commit()
+
+    def tearDown(self):
+        self.db.db.close()
+        self.engine.dispose()
+
+    def test_restore_round_trip_does_not_touch_first_collection(self):
+        backup = self.db.create_collection_two_backup("21:00")
+        backup_id = backup.id
+        entry = self.db.db.query(CollectionEntry).filter_by(
+            collection_id=self.slot2, user_id=2002
+        ).one()
+        entry.display_name = "modified"
+        entry.receipt_status = "not_submitted"
+        self.db.db.add(CollectionEntry(
+            collection_id=self.slot2, user_id=2003,
+            display_name="extra", role="guest", is_guest=True
+        ))
+        self.db.db.commit()
+
+        self.assertEqual(self.db.restore_collection_two_backup(backup_id), 1)
+        entries2 = self.db.db.query(CollectionEntry).filter_by(
+            collection_id=self.slot2
+        ).all()
+        self.assertEqual(len(entries2), 1)
+        self.assertEqual(entries2[0].display_name, "second")
+        self.assertEqual(entries2[0].receipt_status, "approved")
+        self.assertEqual(entries2[0].tickets, 3)
+        self.assertEqual(entries2[0].game_nickname, "Nickname")
+        entries1 = self.db.db.query(CollectionEntry).filter_by(
+            collection_id=self.slot1
+        ).all()
+        self.assertEqual([(x.user_id, x.display_name) for x in entries1],
+                         [(1001, "first")])
+
+    def test_invalid_or_duplicate_snapshot_keeps_existing_data(self):
+        backup = self.db.create_collection_two_backup("safe")
+        original = json.loads(backup.data_json)
+        for damaged in (
+            {"format": "wrong", "slot_number": 2, "slot": original["slot"],
+             "entries": original["entries"]},
+            {**original, "entries": original["entries"] * 2},
+            {**original, "entries": [{**original["entries"][0],
+                                     "joined_at": "not-a-date"}]},
+        ):
+            candidate = Backup(label="damaged", data_json=json.dumps(damaged))
+            self.db.db.add(candidate)
+            self.db.db.commit()
+            with self.assertRaises(ValueError):
+                self.db.restore_collection_two_backup(candidate.id)
+            current = self.db.db.query(CollectionEntry).filter_by(
+                collection_id=self.slot2
+            ).all()
+            self.assertEqual([(e.user_id, e.display_name) for e in current],
+                             [(2002, "second")])
+
+    def test_legacy_backup_cannot_be_restored_as_collection_two(self):
+        legacy = Backup(label="legacy", data_json="[]")
+        self.db.db.add(legacy)
+        self.db.db.commit()
+        with self.assertRaisesRegex(ValueError, "не резервная копия"):
+            self.db.restore_collection_two_backup(legacy.id)
+        self.assertEqual(
+            self.db.db.query(CollectionEntry).filter_by(
+                collection_id=self.slot2
+            ).count(), 1
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()
