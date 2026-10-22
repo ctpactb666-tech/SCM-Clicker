@@ -7832,8 +7832,10 @@ async def notify_collection_two_superadmins(bot, text: str, callback_data: str):
     keyboard = InlineKeyboardMarkup(inline_keyboard=[[
         InlineKeyboardButton(text="🔎 Открыть заявки №2", callback_data=callback_data)
     ]])
+    # ADMIN_IDS also contains ordinary admins. Sensitive receipt/application
+    # notifications must go only to superadmins, as the function promises.
     for admin_id in sorted(set(config.ADMIN_IDS)):
-        if admin_id > 0:
+        if admin_id > 0 and is_super_admin(admin_id):
             await safe_send_message(
                 bot, admin_id, text, reply_markup=keyboard, parse_mode=None,
             )
