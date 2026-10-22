@@ -85,6 +85,24 @@ class TapOutboxTests(unittest.TestCase):
             self.assertEqual(db.query(PlusPoint).count(), 1)
             self.assertEqual(db.query(PlusPoint).one().amount, 3)
 
+    def test_profile_returns_success_if_bot_database_is_offline(self):
+        self.add_pending()
+        req = SimpleNamespace()
+        with patch.object(api, "auth", return_value=(777, {"id": 777})):
+            with patch.object(api, "SessionLocal", side_effect=self.local_sessions):
+                with patch.object(api, "payload", return_value={"ok": True}):
+                    with patch.object(api, "_bot_db", side_effect=ConnectionError("offline")):
+                        response = asyncio.run(api.me(req))
+        import json
+        result = json.loads(response.body)
+        self.assertEqual(response.status, 200)
+        self.assertTrue(result["sync_pending"])
+        with self.local_sessions() as db:
+            self.assertEqual(db.query(api.ClickerTapOutbox).filter_by(
+                delivered_at=None).count(), 1)
+        with self.bot_sessions() as db:
+            self.assertEqual(db.query(PlusPoint).count(), 0)
+
     def test_bot_failure_preserves_pending_event(self):
         self.add_pending()
         with patch.object(api, "_bot_db", side_effect=ConnectionError("bot offline")):
