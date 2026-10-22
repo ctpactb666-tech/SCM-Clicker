@@ -1,27 +1,38 @@
 """Regression tests: self-deletion, both collection slots, search and bans."""
+import os
+import tempfile
 import unittest
+from unittest.mock import patch
 
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+
+import clicker_api
 from database import Database
-from models import init_db, ParticipantRole, ParticipationHistory, CollectionEntry
+from models import Base, ParticipantRole, ParticipationHistory, CollectionEntry
 
 
 USER_ID = 957731402
 
 
 class BotUsersModerationTests(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        init_db()
-
     def setUp(self):
-        with Database() as db:
-            db.delete_user_registration(USER_ID)
-            db.set_user_blocked(USER_ID, 777, False)
-
-    def tearDown(self):
-        with Database() as db:
-            db.delete_user_registration(USER_ID)
-            db.set_user_blocked(USER_ID, 777, False)
+        # These are destructive moderation tests. NEVER use DATABASE_URL or
+        # CLICKER_DATABASE_URL from the hosting environment.
+        temp = tempfile.TemporaryDirectory(prefix="scm-moderation-")
+        self.addCleanup(temp.cleanup)
+        bot_engine = create_engine("sqlite:///" + os.path.join(temp.name, "bot.sqlite3"))
+        clicker_engine = create_engine("sqlite:///" + os.path.join(temp.name, "clicker.sqlite3"))
+        self.addCleanup(bot_engine.dispose)
+        self.addCleanup(clicker_engine.dispose)
+        Base.metadata.create_all(bot_engine)
+        clicker_api.Base.metadata.create_all(clicker_engine)
+        bot_sessions = patch("database.SessionLocal", sessionmaker(bind=bot_engine))
+        clicker_sessions = patch("clicker_api.SessionLocal", sessionmaker(bind=clicker_engine))
+        bot_sessions.start()
+        clicker_sessions.start()
+        self.addCleanup(bot_sessions.stop)
+        self.addCleanup(clicker_sessions.stop)
 
     def _register_two_profiles(self):
         with Database() as db:
