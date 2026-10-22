@@ -486,7 +486,35 @@ function filterGiftRecipientPicker(){clearTimeout(recipientPickerTimer);recipien
 function pickGiftRecipient(userId,name){openGiftSendForUser(window._giftRecipientGiftKey,userId,name)}
 async function activateAchievement(k){try{const d=await api('/api/achievements/activate',{method:'POST',body:JSON.stringify({key:k})});apply(d.state);loadProfile();toast('Достижение активировано')}catch(e){toast(e.message)}}
 function setSend(v){$('sendAmount').value=v==='max'?Math.max(1,state.e):v;document.querySelectorAll('#sendAmount').forEach(input=>{const field=input.closest('.field');field?.querySelectorAll('.tabs button').forEach(b=>b.classList.remove('active'));const buttons=field?.querySelectorAll('.tabs button')||[];const target=v==='max'?'max':String(v);buttons.forEach(b=>{if(b.dataset.send===target)b.classList.add('active')})});updateSend()};function updateSend(){const n=Math.max(0,Number($('sendAmount').value||0));const pct=state?.transfer_commission_percent??30;const commission=Math.floor(n*pct/100);const received=n-commission;$('sendCommissionPercent').textContent=pct;$('sendCommission').textContent=fmt(commission)+' E';$('sendReceived').textContent=fmt(received)+' E';$('sendTotal').textContent=fmt(n)+' E';$('sendButtonAmount').textContent=fmt(n);$('sendBalance').textContent=fmt(state?.e)+' E'}
-async function sendE(){try{const recipientId=Number($('recipient').dataset.userId||0);const amount=Number($('sendAmount').value);if(!recipientId)return toast('Сначала выберите получателя');const d=await api('/api/transfer',{method:'POST',body:JSON.stringify({recipient_id:recipientId,amount})});apply(d.state);toast('E-баллы отправлены');$('recipient').value='';delete $('recipient').dataset.userId;updateSend()}catch(e){toast(e.message)}}
+let scmTransferInFlight=false;
+async function sendE(){
+ if(scmTransferInFlight)return;
+ const recipientId=Number($('recipient').dataset.userId||0),amount=Number($('sendAmount').value);
+ if(!recipientId)return toast('Сначала выберите получателя');
+ if(!Number.isSafeInteger(amount)||amount<=0)return toast('Введите правильную сумму');
+ const fingerprint=recipientId+':'+amount;
+ const storageKey='scm_pending_e_transfer_v1';
+ let pending=null;
+ try{pending=JSON.parse(sessionStorage.getItem(storageKey)||'null')}catch(_){}
+ if(!pending||pending.fingerprint!==fingerprint){
+   if(!window.crypto||!crypto.randomUUID)return toast('Для безопасного перевода необходим HTTPS');
+   pending={fingerprint,request_id:crypto.randomUUID().replace(/-/g,'')};
+   try{sessionStorage.setItem(storageKey,JSON.stringify(pending))}catch(_){}
+ }
+ scmTransferInFlight=true;
+ try{
+   const d=await api('/api/transfer',{method:'POST',body:JSON.stringify({
+     recipient_id:recipientId,amount,request_id:pending.request_id
+   })});
+   try{sessionStorage.removeItem(storageKey)}catch(_){}
+   if(d.state)apply(d.state);
+   toast(d.duplicate?'Этот перевод уже выполнен':'E-баллы отправлены');
+   $('recipient').value='';delete $('recipient').dataset.userId;updateSend();
+ }catch(e){
+   // Keep request_id across network failures; repeating must not debit again.
+   toast(e.message);
+ }finally{scmTransferInFlight=false}
+}
 async function loadGifts(){try{giftData=await api('/api/gifts');renderGifts('all')}catch(e){toast(e.message)}}
 function renderGifts(filter){if(!giftData)return;const fav=new Set(giftData.favorites||[]);let gs=giftData.gifts||[];if(filter==='favorites')gs=gs.filter(g=>fav.has(g.key));$('giftGrid').innerHTML=gs.map(g=>{const safeIcon=esc(g.icon).replace(/'/g,"\\'");const preview=g.preview_url?`<img src="${esc(g.preview_url.startsWith('/')?API_BASE+g.preview_url:g.preview_url)}" style="width:100%;height:100%;object-fit:cover;border-radius:10px" alt="" onerror="this.outerHTML='${safeIcon}'">`:esc(g.icon);return `<div class="card giftcard eballs"><div class="gifticon">${preview}</div><h3>${esc(g.name)}</h3><div class="gift-price"><span class="e-icon">E</span> ${fmt(g.price)} E</div><div class="row"><button class="btn" onclick="favoriteGift('${esc(g.key)}')">${fav.has(g.key)?'★':'☆'}</button><span class="grow"></span><button class="btn gold" onclick="openGiftSend(${esc(JSON.stringify(g.key))})">Подарить</button></div></div>`}).join('')||'<div class="empty">В этом разделе пока нет подарков.</div>'}
 async function favoriteGift(k){try{giftData=Object.assign(giftData,await api('/api/gifts/favorite',{method:'POST',body:JSON.stringify({key:k})}));renderGifts(document.querySelector('#giftTabs .active')?.dataset.filter||'all')}catch(e){toast(e.message)}}
