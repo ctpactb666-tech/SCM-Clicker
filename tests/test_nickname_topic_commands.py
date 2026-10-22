@@ -1,13 +1,17 @@
 """Four-hour nickname topic help, clean deletion prompts and command cleanup."""
 import asyncio
+import os
+import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 from aiogram import F
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
 from database import Database
-from models import init_db, ParticipantRole
+from models import Base, ParticipantRole
 from handlers import (
     _nickname_delete_group_payload, group_nickname_delete_confirmation,
     group_nickname_delete_request, publish_nickname_commands_if_due,
@@ -21,11 +25,17 @@ TOPIC = 51
 
 
 class NicknameTopicDeletionTests(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        init_db()
-
     def setUp(self):
+        # Deletion commands and scheduled-help tests must NEVER operate on
+        # the configured production participant/registry database.
+        temp = tempfile.TemporaryDirectory(prefix="scm-nickname-")
+        self.addCleanup(temp.cleanup)
+        engine = create_engine("sqlite:///" + os.path.join(temp.name, "test.sqlite3"))
+        self.addCleanup(engine.dispose)
+        Base.metadata.create_all(engine)
+        sessions = patch("database.SessionLocal", sessionmaker(bind=engine))
+        sessions.start()
+        self.addCleanup(sessions.stop)
         with Database() as db:
             db.delete_user_registration(USER)
             db.clear_nickname_delete_prompt(USER)
