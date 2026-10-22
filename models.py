@@ -392,6 +392,26 @@ class ChatActivityDaily(Base):
     gate_nudge_message_id = Column(BigInteger, nullable=True)
 
 
+
+class ClickerTransferReceipt(Base):
+    """Deduplication ledger in the BOT database, committed with E postings.
+
+    One caller-generated key per sender; unique constraint survives restarts.
+    """
+    __tablename__ = "clicker_transfer_receipts"
+    id = Column(Integer, primary_key=True)
+    sender_id = Column(BigInteger, nullable=False)
+    request_key = Column(String(80), nullable=False)
+    receiver_id = Column(BigInteger, nullable=False)
+    debit_amount = Column(Integer, nullable=False)
+    credited_amount = Column(Integer, nullable=False)
+    commission_amount = Column(Integer, nullable=False)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    __table_args__ = (
+        UniqueConstraint("sender_id", "request_key", name="uq_clicker_transfer_receipt"),
+    )
+
+
 class PlusPoint(Base):
     """Лог начислений "+" в группе - каждая строка = одно событие, а не
     просто суммарный счётчик. Хранится полным логом (не просто числом в
