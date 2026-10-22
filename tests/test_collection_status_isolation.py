@@ -1,5 +1,6 @@
 """State transition isolation and lifecycle checks for SCM's two slots."""
 import json
+from datetime import datetime
 import os
 import tempfile
 import unittest
@@ -72,6 +73,31 @@ class CollectionStatusIsolationTests(unittest.TestCase):
             ))
             db.db.commit()
             with self.assertRaisesRegex(ValueError, "ожидающие чеки"):
+                db.change_collection_status(2, "finished")
+            self.assertEqual(db.get_collection_slot(2).status, "open")
+
+    def test_finishing_second_only_affects_second_and_requires_approval(self):
+        with self.db() as db:
+            db.change_collection_status(1, "open")
+            db.change_collection_status(2, "open")
+            second = db.get_collection_slot(2)
+            db.db.add(CollectionEntry(
+                collection_id=second.id, user_id=940001,
+                role="guest", display_name="approved guest",
+                is_guest=True, receipt_status="not_required",
+                approved_at=datetime.utcnow(),
+            ))
+            db.db.commit()
+            db.change_collection_status(2, "finished")
+            self.assertEqual(db.get_collection_slot(1).status, "open")
+            self.assertEqual(db.get_collection_slot(2).status, "finished")
+            self.assertEqual(db.db.query(CollectionEntry).filter_by(
+                collection_id=second.id).count(), 1)
+
+    def test_finish_second_without_confirmed_participants_fails(self):
+        with self.db() as db:
+            db.change_collection_status(2, "open")
+            with self.assertRaisesRegex(ValueError, "без подтверждённых участников"):
                 db.change_collection_status(2, "finished")
             self.assertEqual(db.get_collection_slot(2).status, "open")
 
