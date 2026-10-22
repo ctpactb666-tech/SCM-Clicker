@@ -16,7 +16,7 @@ class CollectionTwoBackupTests(unittest.TestCase):
         self.db = Database.__new__(Database)
         self.db.db = self.session
         self.slot1 = CollectionSlot(slot_number=1, status="draft", settings_json="{}")
-        self.slot2 = CollectionSlot(slot_number=2, status="open", settings_json='{"ticket_price":120}')
+        self.slot2 = CollectionSlot(slot_number=2, status="open", chat_id=-100222222, topic_id=22, settings_json='{"ticket_price":120,"ruby_price":50}')
         self.session.add_all([self.slot1, self.slot2])
         self.session.commit()
         self.session.add(CollectionEntry(collection_id=self.slot1.id, user_id=1001, role="donat"))
