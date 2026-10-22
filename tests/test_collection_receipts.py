@@ -25,6 +25,23 @@ class CollectionReceiptTests(unittest.TestCase):
                         db.db.delete(entry)
             db.db.commit()
 
+    def test_receipt_api_rejects_boolean_identifiers_and_nonboolean_decisions(self):
+        with Database() as db:
+            db.upsert_collection_entry(2, 812345007, role="donat", tickets=1,
+                                       total_price=100, receipt_status="not_submitted")
+            for invalid_slot, invalid_user in ((True, 812345007), (2, True), (False, 812345007)):
+                with self.subTest(slot=invalid_slot, user=invalid_user):
+                    with self.assertRaises(ValueError):
+                        db.submit_collection_receipt(invalid_slot, invalid_user, "receipt")
+                    with self.assertRaises(ValueError):
+                        db.review_collection_receipt(invalid_slot, invalid_user, True)
+            db.submit_collection_receipt(2, 812345007, "valid_receipt")
+            for decision in (1, 0, "true", None):
+                with self.subTest(decision=decision):
+                    with self.assertRaises(ValueError):
+                        db.review_collection_receipt(2, 812345007, decision)
+            self.assertEqual(db.get_collection_entry(2, 812345007).receipt_status, "pending")
+
     def test_second_collection_receipt_approval_is_one_time(self):
         with Database() as db:
             user = 812345001
