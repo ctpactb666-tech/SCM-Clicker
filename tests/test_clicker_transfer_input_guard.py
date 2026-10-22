@@ -1,5 +1,10 @@
 """Reject lossy or ambiguous E-transfer amounts before database access."""
+import asyncio
+import json
 import unittest
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
+import clicker_api as api
 
 from clicker_api import parse_transfer_input
 
@@ -42,6 +47,15 @@ class TransferInputValidationTests(unittest.TestCase):
             with self.subTest(field="recipient_id", value=repr(bad)):
                 with self.assertRaises(ValueError):
                     parse_transfer_input({"amount": 10, "recipient_id": bad})
+
+    def test_transfer_malformed_json_returns_400_without_db(self):
+        req = SimpleNamespace(json=AsyncMock(side_effect=ValueError("bad JSON")))
+        with patch.object(api, "auth", return_value=(123, {"id": 123})):
+            with patch.object(api, "SessionLocal") as db_factory:
+                response = asyncio.run(api.transfer(req))
+        self.assertEqual(response.status, 400)
+        self.assertIn("JSON", json.loads(response.body)["error"])
+        db_factory.assert_not_called()
 
     def test_invalid_body_rejected(self):
         for body in (None, [], "request", 10):
