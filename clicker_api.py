@@ -122,6 +122,27 @@ class ClickerTap(Base):
 class ClickerTransfer(Base):
     __tablename__='clicker_transfers'
     id=Column(Integer, primary_key=True); sender_id=Column(BigInteger, nullable=False, index=True); receiver_id=Column(BigInteger, nullable=False, index=True); amount=Column(Integer, nullable=False); commission=Column(Integer, default=0); created_at=Column(DateTime, default=datetime.utcnow)
+class ClickerTransferAudit(Base):
+    """Local mirror of transfers confirmed in the BOT DB.
+
+    The BOT's ClickerTransferReceipt is authoritative. This record exists
+    for displaying history and can be reconstructed after a network failure.
+    """
+    __tablename__='clicker_transfer_audit'
+    id=Column(Integer, primary_key=True)
+    sender_id=Column(BigInteger, nullable=False)
+    request_key=Column(String(80), nullable=False)
+    receiver_id=Column(BigInteger, nullable=False)
+    amount=Column(Integer, nullable=False)
+    commission=Column(Integer, nullable=False)
+    created_at=Column(DateTime, default=datetime.utcnow)
+    __table_args__=(
+        __import__('sqlalchemy').UniqueConstraint(
+            'sender_id','request_key',name='uq_clicker_transfer_audit'
+        ),
+    )
+
+
 class ClickerDailyClaim(Base):
     __tablename__='clicker_daily_claims'
     id=Column(Integer, primary_key=True); user_id=Column(BigInteger, nullable=False, unique=True, index=True); streak=Column(Integer, default=0); last_claim=Column(DateTime, nullable=True)
@@ -1312,6 +1333,38 @@ def find_transfer_receipt(session, sender_id, key, receiver_id, amount):
     return receipt
 
 
+def mirror_committed_transfer(db, sender_id, request_key, receipt):
+    """Repair/create local history from an authoritative committed BOT receipt.
+
+    This operation is a single local transaction. A retry may safely call it
+    again after the BOT transfer succeeded but the local commit failed.
+    """
+    if not request_key:
+        raise ValueError("Зеркалирование доступно только переводам с request_id")
+    if receipt.sender_id != sender_id or receipt.request_key != request_key:
+        raise ValueError("Неверная квитанция перевода")
+    prior = db.query(ClickerTransferAudit).filter_by(
+        sender_id=sender_id, request_key=request_key
+    ).first()
+    if prior is not None:
+        if (prior.receiver_id != receipt.receiver_id or
+                prior.amount != receipt.credited_amount or
+                prior.commission != receipt.commission_amount):
+            raise ValueError("История перевода не соответствует основной базе")
+        return False
+    db.add(ClickerTransfer(
+        sender_id=sender_id, receiver_id=receipt.receiver_id,
+        amount=receipt.credited_amount, commission=receipt.commission_amount
+    ))
+    db.add(ClickerTransferAudit(
+        sender_id=sender_id, request_key=request_key,
+        receiver_id=receipt.receiver_id, amount=receipt.credited_amount,
+        commission=receipt.commission_amount
+    ))
+    db.commit()
+    return True
+
+
 def locked_transfer_balance(bot_session, user_id: int) -> int:
     """Lock the sender's transfer lane, then read E inside that transaction.
 
@@ -1392,6 +1445,9 @@ async def transfer(req):
                 return j({'error':'Идентификатор операции уже использован'},409)
             if prior is not None:
                 transfer_bot_session.rollback()
+                # Previous request may have committed BOT E but crashed before
+                # persisting the history entry to the local Clicker database.
+                mirror_committed_transfer(db, int(uid), request_key, prior)
                 return j({
                     'ok':True, 'duplicate':True, 'sent':prior.debit_amount,
                     'commission':prior.commission_amount,
@@ -1414,9 +1470,19 @@ async def transfer(req):
             transfer_bot_session.rollback();raise
         finally:
             transfer_bot_session.close()
-        db.add(ClickerTransfer(sender_id=uid,receiver_id=p.user_id,amount=received,commission=commission))
-        log_action(db,uid,'transfer',detail=f'{p.user_id}:{amount}(комиссия {commission})')
-        db.commit();return j({'ok':True,'sent':amount,'commission':commission,'commission_percent':commission_percent,'received':received,'state':payload(db,uid,u)})
+        if request_key:
+            # The BOT receipt is authoritative; repairable local write.
+            mirror_committed_transfer(db, int(uid), request_key, ClickerTransferReceipt(
+                sender_id=int(uid), request_key=request_key, receiver_id=int(p.user_id),
+                debit_amount=amount, credited_amount=received,
+                commission_amount=commission,
+            ))
+        else:
+            # Legacy clients without request_id are still supported.
+            db.add(ClickerTransfer(sender_id=uid,receiver_id=p.user_id,amount=received,commission=commission))
+            log_action(db,uid,'transfer',detail=f'{p.user_id}:{amount}(комиссия {commission})')
+            db.commit()
+        return j({'ok':True,'sent':amount,'commission':commission,'commission_percent':commission_percent,'received':received,'state':payload(db,uid,u)})
     finally:db.close()
 async def leaderboard(req):
     uid,_=auth(req)
