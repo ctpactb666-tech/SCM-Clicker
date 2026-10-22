@@ -1147,7 +1147,7 @@ class Database:
         from models import (
             CollectionEntry, UserRatingStats, UserCollectionVote,
             UserCollectionParticipant, GiveawayParticipant,
-            NicknameTopicMessage, NicknameDeletePrompt
+            NicknameTopicMessage, NicknameDeletePrompt, PrivateDeletePrompt
         )
         if user_id <= 0:
             raise ValueError("Telegram user_id must be positive")
@@ -1169,6 +1169,7 @@ class Database:
             self.db.query(NicknameRegistry).filter_by(user_id=user_id).delete(synchronize_session=False)
             self.db.query(NicknameTopicMessage).filter_by(user_id=user_id).delete(synchronize_session=False)
             self.db.query(NicknameDeletePrompt).filter_by(user_id=user_id).delete(synchronize_session=False)
+            self.db.query(PrivateDeletePrompt).filter_by(user_id=user_id).delete(synchronize_session=False)
             self.db.query(Settings).filter_by(key=f'active_profile_{user_id}').delete(synchronize_session=False)
             self.db.commit()
             Database._settings_cache.pop(f'active_profile_{user_id}', None)
@@ -1244,6 +1245,65 @@ class Database:
             changed = query.delete(synchronize_session=False)
             self.db.commit()
             return bool(changed)
+        except Exception:
+            self.db.rollback()
+            raise
+
+    # ===== PRIVATE /delete_me CONFIRMATIONS =====
+
+    def save_private_delete_prompt(self, user_id: int, chat_id: int, message_id: int):
+        """Persist only the newest active private deletion confirmation."""
+        from models import PrivateDeletePrompt
+        if user_id <= 0 or chat_id != user_id or message_id <= 0:
+            raise ValueError("Deletion prompt must be in user's own private chat")
+        try:
+            row = self.db.query(PrivateDeletePrompt).filter_by(user_id=user_id).first()
+            if row is None:
+                row = PrivateDeletePrompt(user_id=user_id)
+                self.db.add(row)
+            row.chat_id = chat_id
+            row.message_id = message_id
+            row.created_at = datetime.now()
+            self.db.commit()
+        except Exception:
+            self.db.rollback()
+            raise
+
+    def is_private_delete_prompt_valid(self, user_id: int, chat_id: int,
+                                       message_id: int, minutes: int = 15) -> bool:
+        from models import PrivateDeletePrompt
+        if user_id <= 0 or chat_id != user_id or message_id <= 0:
+            return False
+        row = self.db.query(PrivateDeletePrompt).filter_by(
+            user_id=user_id, chat_id=chat_id, message_id=message_id
+        ).first()
+        return bool(row and row.created_at >= datetime.now() - timedelta(minutes=minutes))
+
+    def clear_private_delete_prompt(self, user_id: int, chat_id: int = None,
+                                    message_id: int = None) -> bool:
+        """Clear only the prompt that the user actually clicked."""
+        from models import PrivateDeletePrompt
+        try:
+            q = self.db.query(PrivateDeletePrompt).filter_by(user_id=user_id)
+            if chat_id is not None:
+                q = q.filter_by(chat_id=chat_id)
+            if message_id is not None:
+                q = q.filter_by(message_id=message_id)
+            result = q.delete(synchronize_session=False)
+            self.db.commit()
+            return bool(result)
+        except Exception:
+            self.db.rollback()
+            raise
+
+    def expire_private_delete_prompts(self, minutes: int = 15) -> int:
+        from models import PrivateDeletePrompt
+        try:
+            old = self.db.query(PrivateDeletePrompt).filter(
+                PrivateDeletePrompt.created_at < datetime.now() - timedelta(minutes=minutes)
+            ).delete(synchronize_session=False)
+            self.db.commit()
+            return old
         except Exception:
             self.db.rollback()
             raise
