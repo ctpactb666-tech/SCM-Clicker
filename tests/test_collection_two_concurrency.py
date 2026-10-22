@@ -93,6 +93,32 @@ class ConcurrentCollectionTwoTests(unittest.TestCase):
                 2,
             )
 
+    def test_concurrent_sponsors_limit_one(self):
+        workers = 12
+        barrier = threading.Barrier(workers)
+
+        def signup(index):
+            barrier.wait(timeout=20)
+            try:
+                with self.db() as db:
+                    db.register_collection_two(710000 + index, "ruby", 1)
+                return True
+            except ValueError as exc:
+                if "Места" not in str(exc):
+                    raise
+                return False
+
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            results = list(pool.map(signup, range(workers)))
+        self.assertEqual(sum(results), 1)
+        with self.db() as db:
+            slot = db.get_collection_slot(2)
+            self.assertEqual(
+                db.db.query(CollectionEntry).filter_by(
+                    collection_id=slot.id, role="ruby",
+                ).count(), 1,
+            )
+
     def test_independent_role_caps(self):
         with self.db() as db:
             db.register_collection_two(700001, "ruby", 1)
