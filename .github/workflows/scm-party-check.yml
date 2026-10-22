@@ -88,6 +88,7 @@ jobs:
           python -m unittest discover -s tests -p "test_collection_final_summary.py" -v
           python -m unittest discover -s tests -p "test_roster_pagination.py" -v
           python -m unittest discover -s tests -p "test_collection_roster_integration.py" -v
+          python -m unittest discover -s tests -p "test_collection_telegram_ui_guards.py" -v
       - name: Verify fail-closed Telegram membership checks
         env:
           DATABASE_URL: sqlite:///data/scm-party-subscription-test.db
