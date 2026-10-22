@@ -59,15 +59,17 @@ class CollectionRegistrationIntegrityTests(unittest.TestCase):
             self.db.register_collection_two(910006, "guest", 10)
         self.assertIsNone(self.db.get_collection_entry(2, 910006))
 
-    def test_guest_capacity_is_enforced(self):
+    def test_guest_candidates_are_unlimited_but_approvals_are_capped(self):
         self.db.register_collection_two(910010, "guest")
         self.db.register_collection_two(910011, "guest")
-        with self.assertRaisesRegex(ValueError, "закончились"):
-            self.db.register_collection_two(910012, "guest")
-        self.assertIsNone(self.db.get_collection_entry(2, 910012))
-        self.assertEqual(self.session.query(CollectionEntry).filter_by(
-            collection_id=self.db.get_collection_slot(2).id, role="guest"
-        ).count(), 2)
+        self.db.register_collection_two(910012, "guest")
+        self.db.review_collection_guest(910010, True)
+        self.db.review_collection_guest(910011, True)
+        with self.assertRaisesRegex(ValueError, "Лимит гостей"):
+            self.db.review_collection_guest(910012, True)
+        self.assertIsNone(self.db.get_collection_entry(2, 910012).approved_at)
+        self.assertEqual(self.db.get_collection_summary(2)["guests"], 2)
+        self.assertEqual(self.db.get_collection_summary(2)["guest_candidates"], 1)
 
     def test_closed_collection_does_not_accept_applications(self):
         self.db.configure_collection_slot(2, status="closed")
