@@ -1286,15 +1286,19 @@ def parse_transfer_input(d):
         raise ValueError("Invalid transfer request")
     amount_raw = d.get("amount", 0)
     recipient_raw = d.get("recipient_id", 0)
-    if type(amount_raw) is bool or type(recipient_raw) is bool:
-        raise ValueError("Invalid numeric fields")
     if recipient_raw is None or recipient_raw == "":
         recipient_raw = 0
-    try:
-        amount = int(amount_raw)
-        recipient_id = int(recipient_raw)
-    except (TypeError, ValueError, OverflowError) as exc:
-        raise ValueError("Invalid numeric fields") from exc
+    # int(float) silently truncates values (e.g. 1.9 -> 1). Transfers must
+    # accept integers only: JSON integer or an ASCII decimal digit string.
+    def decimal_integer(value):
+        if type(value) is int:
+            return value
+        if (isinstance(value, str) and 1 <= len(value) <= 19 and
+                value.isascii() and value.isdecimal()):
+            return int(value)
+        raise ValueError("Invalid numeric fields")
+    amount = decimal_integer(amount_raw)
+    recipient_id = decimal_integer(recipient_raw)
     # PlusPoint uses signed BIGINT on PostgreSQL; amounts outside its range
     # cannot be safely represented, even if Python supports larger integers.
     if not 0 < amount <= (1 << 63) - 1 or not 0 <= recipient_id <= (1 << 63) - 1:
