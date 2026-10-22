@@ -11,6 +11,7 @@ from models import init_db, ParticipantRole
 from handlers import (
     _nickname_delete_group_payload, group_nickname_delete_confirmation,
     group_nickname_delete_request, publish_nickname_commands_if_due,
+    cmd_delete_me, cancel_self_delete, confirm_self_delete,
 )
 
 USER = 912455771
@@ -158,6 +159,96 @@ class NicknameTopicDeletionTests(unittest.TestCase):
         bot.delete_message.assert_awaited_once_with(CHAT, 1001)
         with Database() as db:
             self.assertIsNotNone(db.get_nickname_tag(USER))
+
+    def _private_callback(self, message_id=4101):
+        bot = SimpleNamespace(delete_message=AsyncMock())
+        msg = SimpleNamespace(
+            chat=SimpleNamespace(id=USER, type="private"), message_id=message_id,
+            edit_text=AsyncMock(),
+        )
+        return SimpleNamespace(
+            from_user=SimpleNamespace(id=USER),
+            message=msg, answer=AsyncMock(), bot=bot,
+        )
+
+    def test_private_self_delete_buttons_require_newest_prompt(self):
+        # Two deletion requests: the first buttons must never remove the
+        # registration once a newer confirmation message replaces them.
+        message = SimpleNamespace(
+            from_user=SimpleNamespace(id=USER),
+            chat=SimpleNamespace(id=USER, type="private"),
+            answer=AsyncMock(side_effect=[
+                SimpleNamespace(message_id=4101),
+                SimpleNamespace(message_id=4102),
+            ]),
+        )
+        asyncio.run(cmd_delete_me(message))
+        asyncio.run(cmd_delete_me(message))
+        with Database() as db:
+            self.assertFalse(db.is_private_delete_prompt_valid(USER, USER, 4101))
+            self.assertTrue(db.is_private_delete_prompt_valid(USER, USER, 4102))
+        old = self._private_callback(message_id=4101)
+        asyncio.run(confirm_self_delete(old, SimpleNamespace(clear=AsyncMock())))
+        old.answer.assert_awaited()
+        self.assertIn("устарело", old.answer.await_args.args[0])
+        with Database() as db:
+            self.assertIsNotNone(db.get_participant(USER))
+            self.assertTrue(db.is_private_delete_prompt_valid(USER, USER, 4102))
+
+    def test_private_cancel_preserves_profile_and_invalidates_confirmation(self):
+        with Database() as db:
+            db.save_private_delete_prompt(USER, USER, 4102)
+        callback = self._private_callback(message_id=4102)
+        asyncio.run(cancel_self_delete(callback))
+        callback.message.edit_text.assert_awaited_once()
+        with Database() as db:
+            self.assertIsNotNone(db.get_nickname_tag(USER))
+            self.assertFalse(db.is_private_delete_prompt_valid(USER, USER, 4102))
+        replay = self._private_callback(message_id=4102)
+        asyncio.run(confirm_self_delete(replay, SimpleNamespace(clear=AsyncMock())))
+        with Database() as db:
+            self.assertIsNotNone(db.get_participant(USER))
+        replay.bot.delete_message.assert_not_awaited()
+
+    def test_private_confirm_removes_registration_and_cannot_be_replayed(self):
+        with Database() as db:
+            db.save_private_delete_prompt(USER, USER, 4103)
+        callback = self._private_callback(message_id=4103)
+        with patch("handlers.update_party_slots_message", new_callable=AsyncMock):
+            asyncio.run(confirm_self_delete(
+                callback, SimpleNamespace(clear=AsyncMock())
+            ))
+        with Database() as db:
+            self.assertIsNone(db.get_participant(USER))
+            self.assertFalse(db.is_private_delete_prompt_valid(USER, USER, 4103))
+        self.assertEqual(callback.bot.delete_message.await_count, 2)
+        # Re-registering must not make the old confirmation button dangerous.
+        with Database() as db:
+            db.add_participant({
+                "user_id": USER, "name": "New User",
+                "game_nickname": "NewNickname", "game_tag": "NewTag",
+                "role": ParticipantRole.PENDING,
+            })
+        replay = self._private_callback(message_id=4103)
+        asyncio.run(confirm_self_delete(
+            replay, SimpleNamespace(clear=AsyncMock())
+        ))
+        with Database() as db:
+            self.assertIsNotNone(db.get_participant(USER))
+
+    def test_private_prompt_expires_after_fifteen_minutes(self):
+        from models import PrivateDeletePrompt
+        with Database() as db:
+            db.save_private_delete_prompt(USER, USER, 4104)
+            row = db.db.query(PrivateDeletePrompt).filter_by(user_id=USER).one()
+            row.created_at = datetime.now() - timedelta(minutes=16)
+            db.db.commit()
+            self.assertFalse(db.is_private_delete_prompt_valid(USER, USER, 4104))
+            self.assertEqual(db.expire_private_delete_prompts(minutes=15), 1)
+        cb = self._private_callback(message_id=4104)
+        asyncio.run(confirm_self_delete(cb, SimpleNamespace(clear=AsyncMock())))
+        with Database() as db:
+            self.assertIsNotNone(db.get_participant(USER))
 
 
 if __name__ == "__main__":
