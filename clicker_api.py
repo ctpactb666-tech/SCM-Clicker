@@ -921,7 +921,6 @@ def payload(db,uid,user=None):
 async def me(req):
     uid,u=auth(req);db=SessionLocal()
     try:
-        state = payload(db,uid,u)
         # A user may stop clicking after a temporary BOT DB outage. Recover
         # persisted tap awards when the player next opens their profile, too.
         # The outbox event key prevents repeat E postings across DB restarts.
@@ -933,6 +932,9 @@ async def me(req):
             db.rollback()
             sync_pending = True
             log.exception('Deferred tap recovery from /api/me for uid=%s',uid)
+        # Build the profile AFTER replay so the current balance reflects
+        # newly recovered E credits instead of showing a stale snapshot.
+        state = payload(db,uid,u)
         if isinstance(state,dict):
             state["sync_pending"] = sync_pending
         return j(state)
