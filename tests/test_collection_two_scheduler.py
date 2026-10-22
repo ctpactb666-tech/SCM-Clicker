@@ -1,19 +1,31 @@
 """Regression tests for independent collection 2 scheduling and transitions."""
 import json
+import os
+import tempfile
 import unittest
 from datetime import datetime
+from unittest.mock import patch
 from zoneinfo import ZoneInfo
 
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+
 from database import Database
-from models import init_db
+from models import Base
 
 
 class CollectionTwoScheduleTests(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        init_db()
-
     def setUp(self):
+        # Never reset scheduled collections in the configured bot database.
+        temp = tempfile.TemporaryDirectory(prefix="scm-scheduler-")
+        self.addCleanup(temp.cleanup)
+        engine = create_engine("sqlite:///" + os.path.join(temp.name, "test.sqlite3"))
+        self.addCleanup(engine.dispose)
+        Base.metadata.create_all(engine)
+        sessions = sessionmaker(bind=engine)
+        isolated = patch("database.SessionLocal", sessions)
+        isolated.start()
+        self.addCleanup(isolated.stop)
         self.tz = ZoneInfo("Europe/Moscow")
         self.settings = {
             "auto_open": True,
