@@ -308,6 +308,11 @@ class Database:
         if slot_number not in (1, 2):
             raise ValueError("Недопустимый номер сбора")
         try:
+            # SQLite ignores SELECT FOR UPDATE. Serialize status transitions
+            # with registration, guest approvals and receipt processing.
+            if slot_number == 2 and self.db.get_bind().dialect.name == "sqlite":
+                from sqlalchemy import text
+                self.db.execute(text("BEGIN IMMEDIATE"))
             slot = (self.db.query(CollectionSlot)
                     .filter_by(slot_number=slot_number)
                     .with_for_update().first())
