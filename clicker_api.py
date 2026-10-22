@@ -614,12 +614,15 @@ def refresh_external_balance(db, a):
     ПРИМЕЧАНИЕ: параметр db (локальная база кликера) здесь больше не
     используется для запроса самого баланса - PlusPoint живёт в отдельной
     базе бота, открываем под неё своё подключение."""
+    # Fix the end of the window before any remote query. Otherwise a transfer
+    # committed between SELECT and the later utcnow() can be skipped forever.
+    watermark = datetime.utcnow()
     if a.last_synced_at is None:
         # Совсем новый аккаунт - разово вычисляем полный баланс из истории
         # (иначе не увидели бы баллы, начисленные ДО того, как человек
         # вообще открыл кликер - например ручные подарки в группе раньше).
         a.e_balance = core_balance(None, a.user_id)
-        a.last_synced_at = datetime.utcnow()
+        a.last_synced_at = watermark
         return
     session = _bot_db()
     try:
@@ -627,6 +630,7 @@ def refresh_external_balance(db, a):
         q = session.query(func.coalesce(func.sum(PlusPoint.amount), 0)).filter(
             PlusPoint.receiver_id == a.user_id,
             PlusPoint.created_at > a.last_synced_at,
+            PlusPoint.created_at <= watermark,
             PlusPoint.reason != 'clicker_tap',  # свои же тап-начисления не считаем "внешними" второй раз
         )
         if cid: q = q.filter(PlusPoint.chat_id == cid)
@@ -635,7 +639,7 @@ def refresh_external_balance(db, a):
         session.close()
     if external_delta:
         a.e_balance = max(0, a.e_balance + int(external_delta))
-    a.last_synced_at = datetime.utcnow()
+    a.last_synced_at = watermark
 
 def profile(db,uid):
     # БАГ, который это чинит: Participant (имя, ник, роль в боте) - таблица
