@@ -119,6 +119,17 @@ def log_activity(db,uid,icon,text):
 class ClickerTap(Base):
     __tablename__='clicker_taps'
     id=Column(Integer, primary_key=True); user_id=Column(BigInteger, nullable=False, index=True); gain=Column(Float, nullable=False); tap_count=Column(Integer, default=1, nullable=False); created_at=Column(DateTime, default=datetime.utcnow, index=True)
+class ClickerTapOutbox(Base):
+    """Durable local award intent; a BOT receipt prevents repeat credits."""
+    __tablename__ = 'clicker_tap_outbox'
+    id = Column(Integer, primary_key=True)
+    user_id = Column(BigInteger, nullable=False, index=True)
+    event_key = Column(String(80), nullable=False, unique=True)
+    amount = Column(Integer, nullable=False)
+    delivered_at = Column(DateTime, nullable=True, index=True)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+
+
 class ClickerTransfer(Base):
     __tablename__='clicker_transfers'
     id=Column(Integer, primary_key=True); sender_id=Column(BigInteger, nullable=False, index=True); receiver_id=Column(BigInteger, nullable=False, index=True); amount=Column(Integer, nullable=False); commission=Column(Integer, default=0); created_at=Column(DateTime, default=datetime.utcnow)
@@ -911,6 +922,43 @@ async def me(req):
     uid,u=auth(req);db=SessionLocal()
     try:return j(payload(db,uid,u))
     finally:db.close()
+def dispatch_pending_tap_credits(db, user_id, *, max_events=100):
+    """Deliver committed local award intents exactly once to the BOT ledger.
+
+    A failure leaves the outbox entry pending. Never reverse already-committed
+    clicks; a retry will use the same event key. Called AFTER the local click
+    transaction commits. Return counts for status and diagnostics.
+    """
+    from tap_credit_ledger import post_tap_credit_once
+    if type(user_id) is not int or user_id <= 0:
+        raise ValueError("Invalid user ID")
+    if type(max_events) is not int or not 1 <= max_events <= 1000:
+        raise ValueError("Invalid batch limit")
+    pending = (db.query(ClickerTapOutbox)
+               .filter_by(user_id=user_id, delivered_at=None)
+               .order_by(ClickerTapOutbox.id)
+               .limit(max_events).all())
+    delivered = 0
+    for row in pending:
+        bot_session = _bot_db()
+        try:
+            chat_id = core_chat_id(bot_session)
+            post_tap_credit_once(
+                bot_session, user_id=row.user_id, event_key=row.event_key,
+                amount=row.amount, chat_id=chat_id,
+            )
+        finally:
+            bot_session.close()
+        # Posting to BOT is authoritative; a local commit failure is safe:
+        # the next retry sees the BOT receipt and cannot credit twice.
+        row.delivered_at = datetime.utcnow()
+        db.commit()
+        delivered += 1
+    return {"delivered": delivered, "remaining": (
+        db.query(ClickerTapOutbox).filter_by(user_id=user_id, delivered_at=None).count()
+    )}
+
+
 def parse_click_count(data):
     """Validate a click batch before touching balances, energy or database."""
     if not isinstance(data, dict):
@@ -957,10 +1005,11 @@ async def click(req):
             credited=int(a.tap_fraction);a.tap_fraction-=credited
             if credited>0:
                 a.e_balance=(a.e_balance or 0)+credited
-                # Clicker E is the same E balance shown by SCM Party Bot.
-                # Write the earned integer amount to PlusPoint immediately, so the
-                # bot profile reflects clicks without any withdrawal/admin approval.
-                core_delta(db, uid, credited, reason='clicker_tap')
+                # Persist the award intent atomically with the click and
+                # local balance. Never credit the BOT before this transaction.
+                db.add(ClickerTapOutbox(
+                    user_id=uid, event_key=uuid.uuid4().hex, amount=credited
+                ))
                 a.pending_sync_e=0
                 a.last_synced_at=datetime.utcnow()
                 a.lifetime_clicker_earned=(a.lifetime_clicker_earned or 0)+credited
@@ -968,9 +1017,19 @@ async def click(req):
         # gain хранит заработок; число тапов для UI возвращается отдельно.
         db.add(ClickerTap(user_id=uid,gain=total_display,tap_count=count))
         level_up(a);log_action(db,uid,'click',detail=f'x{count}');db.commit()
+        # Local click is durable. BOT may be temporarily unavailable; never
+        # return a 500 that encourages resubmitting the already-applied click.
+        sync_pending = False
+        try:
+            result = dispatch_pending_tap_credits(db, int(uid))
+            sync_pending = bool(result["remaining"])
+        except Exception:
+            db.rollback()
+            sync_pending = True
+            log.exception('Tap award sync deferred for uid=%s', uid)
         regen_interval=max(1,int(setting(db,'energy_regen_seconds',60)))
         compact={'e':int(a.e_balance or 0),'xp':int(a.xp or 0),'level':int(a.level or 1),'xp_next':int((a.level or 1)*5000),'energy':int(a.energy or 0),'max_energy':int(a.max_energy or 1000),'click_power':float(a.click_power or 1),'tap_reward':round(float(gain_each),2),'tap_available':round(max(0,min(gain_each,float(daily_cap)-(earned_today+total_display))),2),'daily_tap_cap':daily_cap,'earned_today':round(earned_today+total_display,2),'earned_total':int(a.lifetime_clicker_earned or 0),'energy_regen_seconds':regen_interval,'energy_seconds_to_next':0 if a.energy>=a.max_energy else max(0,regen_interval-int((datetime.utcnow()-(a.last_energy_at or datetime.utcnow())).total_seconds()))}
-        return j({'ok':True,'count':count,'gain':round(total_display,2),'credited':credited,'capped':total_display < gain_each*count,'state':compact})
+        return j({'ok':True,'count':count,'gain':round(total_display,2),'credited':credited,'sync_pending':sync_pending,'capped':total_display < gain_each*count,'state':compact})
     except Exception as e:
         db.rollback();log.exception('click failed for uid=%s',uid);return j({'error':'Внутренняя ошибка сервера'},500)
     finally:db.close()
