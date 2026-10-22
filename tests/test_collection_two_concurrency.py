@@ -65,6 +65,52 @@ class ConcurrentCollectionTwoTests(unittest.TestCase):
             self.assertEqual(db.db.query(CollectionEntry).filter_by(
                 collection_id=slot.id, user_id=555001).count(), 1)
 
+    def test_many_users_never_exceed_role_capacity(self):
+        workers = 24
+        barrier = threading.Barrier(workers)
+
+        def signup(index):
+            barrier.wait(timeout=20)
+            try:
+                with self.db() as db:
+                    db.register_collection_two(600000 + index, "donat", 1)
+                return True
+            except ValueError as exc:
+                if "Места" not in str(exc):
+                    raise
+                return False
+
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            results = list(pool.map(signup, range(workers)))
+
+        self.assertEqual(sum(results), 2)
+        with self.db() as db:
+            slot = db.get_collection_slot(2)
+            self.assertEqual(
+                db.db.query(CollectionEntry).filter_by(
+                    collection_id=slot.id, role="donat"
+                ).count(),
+                2,
+            )
+
+    def test_independent_role_caps(self):
+        with self.db() as db:
+            db.register_collection_two(700001, "ruby", 1)
+        with self.db() as db:
+            with self.assertRaisesRegex(ValueError, "Места"):
+                db.register_collection_two(700002, "ruby", 1)
+        with self.db() as db:
+            db.register_collection_two(700003, "donat", 1)
+        with self.db() as db:
+            slot = db.get_collection_slot(2)
+            entries = db.db.query(CollectionEntry).filter_by(
+                collection_id=slot.id
+            ).all()
+            self.assertEqual(
+                sorted((entry.user_id, entry.role) for entry in entries),
+                [(700001, "ruby"), (700003, "donat")],
+            )
+
     def test_independent_first_collection_is_not_modified(self):
         with self.db() as db:
             slot1 = db.get_collection_slot(1)
