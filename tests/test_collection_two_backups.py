@@ -40,6 +40,16 @@ class CollectionTwoBackupTests(unittest.TestCase):
         self.assertEqual(self.db.get_collection_entry(1, 1001).role, "donat")
         self.assertEqual(self.db.get_collection_slot(1).status, "draft")
 
+    def test_new_round_creates_backup_before_clearing(self):
+        self.db.configure_collection_slot(2, status="finished")
+        before = self.session.query(Backup).count()
+        self.db.change_collection_status(2, "draft")
+        self.assertEqual(self.session.query(Backup).count(), before + 1)
+        self.assertIsNone(self.db.get_collection_entry(2, 2001))
+        latest = self.session.query(Backup).order_by(Backup.id.desc()).first()
+        self.assertEqual(json.loads(latest.data_json)["entries"][0]["user_id"], 2001)
+        self.assertEqual(self.db.get_collection_entry(1, 1001).role, "donat")
+
     def test_legacy_backup_rejects_slot_two_format(self):
         backup = self.db.create_collection_two_backup("test")
         with self.assertRaises(ValueError):
