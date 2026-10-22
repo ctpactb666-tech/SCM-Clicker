@@ -85,6 +85,21 @@ class TapOutboxTests(unittest.TestCase):
             self.assertEqual(db.query(PlusPoint).count(), 1)
             self.assertEqual(db.query(PlusPoint).one().amount, 3)
 
+    def test_profile_is_built_after_pending_credits_are_delivered(self):
+        self.add_pending()
+        req = SimpleNamespace()
+        with patch.object(api, "auth", return_value=(777, {"id": 777})):
+            with patch.object(api, "SessionLocal", side_effect=self.local_sessions):
+                with patch.object(api, "payload", return_value={"ok": True}) as build:
+                    def verify_credit_is_visible(_db, _uid, _user):
+                        with self.bot_sessions() as bot_db:
+                            self.assertEqual(bot_db.query(PlusPoint).count(), 1)
+                        return {"ok": True}
+                    build.side_effect = verify_credit_is_visible
+                    response = asyncio.run(api.me(req))
+        self.assertEqual(response.status, 200)
+        build.assert_called_once()
+
     def test_profile_returns_success_if_bot_database_is_offline(self):
         self.add_pending()
         req = SimpleNamespace()
