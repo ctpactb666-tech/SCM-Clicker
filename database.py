@@ -420,7 +420,7 @@ class Database:
             raise ValueError("Некорректный Telegram ID")
         if role not in ("donat", "ruby", "guest"):
             raise ValueError("Выберите допустимую роль")
-        if type(amount) is not int or (role != "guest" and amount not in (1, 3, 5, 10)):
+        if type(amount) is not int or (amount != 1 if role == "guest" else amount not in (1, 3, 5, 10)):
             raise ValueError("Недопустимое количество")
         try:
             slot = (self.db.query(CollectionSlot)
