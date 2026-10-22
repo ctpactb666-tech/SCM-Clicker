@@ -257,7 +257,9 @@ class Database:
         if slot is None:
             return {"slot": slot_number, "status": "not_configured",
                     "total": 0, "dealers": 0, "sponsors": 0,
-                    "guests": 0, "pending_receipts": 0}
+                    "guests": 0, "pending_receipts": 0, "guest_candidates": 0,
+                    "final_total": 0, "final_dealers": 0,
+                    "final_sponsors": 0, "final_guests": 0}
         entries = (self.db.query(CollectionEntry)
                    .filter_by(collection_id=slot.id).all())
         return {
