@@ -2074,6 +2074,114 @@ class Database:
             PartyReport.generated_at.desc()
         ).first()
 
+    def create_collection_two_backup(self, label: str = ""):
+        """Save slot 2 and its registrations independently of the legacy party."""
+        from models import Backup, CollectionEntry
+        slot = self.get_collection_slot(2)
+        if slot is None:
+            raise ValueError("Сбор №2 ещё не создан")
+        entries = self.db.query(CollectionEntry).filter_by(collection_id=slot.id).all()
+        fields = (
+            "user_id", "display_name", "username", "game_nickname", "game_tag",
+            "role", "tickets", "ruby_amount", "total_price", "receipt_file_id",
+            "receipt_status", "is_guest", "joined_at", "approved_at",
+        )
+        saved_entries = []
+        for entry in entries:
+            item = {}
+            for name in fields:
+                value = getattr(entry, name)
+                item[name] = value.isoformat() if isinstance(value, datetime) else value
+            saved_entries.append(item)
+        slot_fields = (
+            "status", "mode", "chat_id", "topic_id", "announcement_message_id",
+            "settings_json",
+        )
+        snapshot = {
+            "format": "scm_collection_2_v1",
+            "slot_number": 2,
+            "slot": {name: getattr(slot, name) for name in slot_fields},
+            "entries": saved_entries,
+        }
+        backup = Backup(
+            label=f"Сбор №2 — {label}"[:255],
+            data_json=json.dumps(snapshot, ensure_ascii=False),
+        )
+        self.db.add(backup)
+        self.db.commit()
+        self.db.refresh(backup)
+        return backup
+
+    def restore_collection_two_backup(self, backup_id: int) -> int:
+        """Validate completely before replacing registrations for slot 2."""
+        from models import CollectionEntry
+        backup = self.get_backup(backup_id)
+        if backup is None:
+            raise ValueError("Резервная копия не найдена")
+        try:
+            snapshot = json.loads(backup.data_json)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("Некорректный JSON резервной копии") from exc
+        if (not isinstance(snapshot, dict) or
+                snapshot.get("format") != "scm_collection_2_v1" or
+                snapshot.get("slot_number") != 2):
+            raise ValueError("Это не резервная копия второго сбора")
+        data = snapshot.get("slot")
+        entries = snapshot.get("entries")
+        slot_fields = (
+            "status", "mode", "chat_id", "topic_id", "announcement_message_id",
+            "settings_json",
+        )
+        entry_fields = (
+            "user_id", "display_name", "username", "game_nickname", "game_tag",
+            "role", "tickets", "ruby_amount", "total_price", "receipt_file_id",
+            "receipt_status", "is_guest", "joined_at", "approved_at",
+        )
+        if (not isinstance(data, dict) or set(data) != set(slot_fields) or
+                not isinstance(entries, list) or len(entries) > 100000):
+            raise ValueError("Резервная копия повреждена")
+        if not isinstance(data["settings_json"], str):
+            raise ValueError("Повреждены настройки сбора")
+        try:
+            settings = json.loads(data["settings_json"])
+        except (TypeError, ValueError) as exc:
+            raise ValueError("Повреждены настройки сбора") from exc
+        if not isinstance(settings, dict):
+            raise ValueError("Повреждены настройки сбора")
+        prepared = []
+        seen = set()
+        for item in entries:
+            if not isinstance(item, dict) or set(item) != set(entry_fields):
+                raise ValueError("Повреждена запись участника")
+            uid = item["user_id"]
+            if type(uid) is not int or uid <= 0 or uid in seen:
+                raise ValueError("Некорректный или повторяющийся ID участника")
+            seen.add(uid)
+            cleaned = dict(item)
+            for field in ("joined_at", "approved_at"):
+                if cleaned[field] is not None:
+                    try:
+                        cleaned[field] = datetime.fromisoformat(cleaned[field])
+                    except (TypeError, ValueError) as exc:
+                        raise ValueError("Повреждена дата регистрации") from exc
+            prepared.append(cleaned)
+        slot = self.get_collection_slot(2)
+        if slot is None:
+            raise ValueError("Сбор №2 не найден")
+        try:
+            self.db.query(CollectionEntry).filter_by(collection_id=slot.id).delete(
+                synchronize_session=False
+            )
+            for field in slot_fields:
+                setattr(slot, field, data[field])
+            for item in prepared:
+                self.db.add(CollectionEntry(collection_id=slot.id, **item))
+            self.db.commit()
+        except Exception:
+            self.db.rollback()
+            raise
+        return len(prepared)
+
     # ===== БЭКАПЫ =====
 
     def create_backup(self, label: str = "") -> Backup:
