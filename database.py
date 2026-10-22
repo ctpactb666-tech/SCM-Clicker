@@ -2247,6 +2247,9 @@ class Database:
                     for value in (data["chat_id"], data["topic_id"],
                                   data["announcement_message_id"]))):
             raise ValueError("Повреждено состояние второго сбора")
+        if data["status"] == "open" and (
+                not data["chat_id"] or not data["topic_id"]):
+            raise ValueError("Открытый сбор в резервной копии не привязан к топику")
         prepared = []
         seen = set()
         for item in entries:
