@@ -136,6 +136,22 @@ class CollectionStatusIsolationTests(unittest.TestCase):
                 db.change_collection_status(2, "finished")
             self.assertEqual(db.get_collection_slot(2).status, "open")
 
+    def test_legacy_auto_cleanup_preserves_second_collection_backups(self):
+        from models import Backup
+        from unittest.mock import patch
+        from datetime import timedelta
+        with self.db() as db:
+            old = datetime.now() - timedelta(days=10)
+            first = Backup(label="Первый сбор", data_json="[]", created_at=old)
+            second = Backup(label="Сбор №2 — восстановление", data_json="{}", created_at=old)
+            db.db.add_all([first, second])
+            db.db.commit()
+            with patch.dict(os.environ, {"SCM_AUTO_DELETE_BACKUPS": "true"}):
+                removed = db.cleanup_old_backups(days=3)
+            self.assertEqual(removed, 1)
+            self.assertEqual(db.db.query(Backup).count(), 1)
+            self.assertEqual(db.db.query(Backup).one().label, "Сбор №2 — восстановление")
+
     def test_empty_second_round_still_has_backup_before_reset(self):
         with self.db() as db:
             db.change_collection_status(1, "open")
