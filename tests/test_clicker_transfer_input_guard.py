@@ -32,7 +32,9 @@ class TransferInputValidationTests(unittest.TestCase):
                         parse_transfer_input({"amount": 10, "recipient_id": bad})
 
     def test_nonpositive_and_out_of_range_values_rejected(self):
-        for bad in (0, -1, 1 << 63, "9" * 30):
+        self.assertEqual(parse_transfer_input({"amount": (1 << 31) - 1,
+                                               "recipient_id": 1})[0], (1 << 31) - 1)
+        for bad in (0, -1, 1 << 31, 1 << 63, "9" * 30):
             with self.subTest(field="amount", value=repr(bad)):
                 with self.assertRaises(ValueError):
                     parse_transfer_input({"amount": bad, "recipient_id": 1})
