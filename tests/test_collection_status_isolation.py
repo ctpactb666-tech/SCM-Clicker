@@ -50,6 +50,31 @@ class CollectionStatusIsolationTests(unittest.TestCase):
             self.assertEqual(db.get_collection_slot(1).status, "open")
             self.assertEqual(db.get_collection_slot(2).status, "draft")
 
+    def test_second_collection_cannot_open_without_topic(self):
+        with self.db() as db:
+            first_before = db.get_collection_slot(1).status
+            second = db.get_collection_slot(2)
+            second.topic_id = None
+            db.db.commit()
+            with self.assertRaisesRegex(ValueError, "привяжите топик"):
+                db.change_collection_status(2, "open")
+            self.assertEqual(db.get_collection_slot(1).status, first_before)
+            self.assertEqual(db.get_collection_slot(2).status, "draft")
+
+    def test_second_collection_cannot_finish_with_pending_receipt(self):
+        with self.db() as db:
+            db.change_collection_status(2, "open")
+            second = db.get_collection_slot(2)
+            db.db.add(CollectionEntry(
+                collection_id=second.id, user_id=930001,
+                role="donat", display_name="awaiting receipt",
+                receipt_status="pending", receipt_file_id="telegram-file",
+            ))
+            db.db.commit()
+            with self.assertRaisesRegex(ValueError, "ожидающие чеки"):
+                db.change_collection_status(2, "finished")
+            self.assertEqual(db.get_collection_slot(2).status, "open")
+
     def test_second_round_reset_preserves_first_and_creates_backup(self):
         with self.db() as db:
             first = db.get_collection_slot(1)
