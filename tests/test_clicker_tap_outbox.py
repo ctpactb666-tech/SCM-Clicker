@@ -1,7 +1,10 @@
 """Outbox recovery tests for tap credits across Clicker and SCM Bot DBs."""
 import os
 import tempfile
+import asyncio
 import unittest
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 from unittest.mock import patch
 
 from sqlalchemy import create_engine
@@ -68,6 +71,19 @@ class TapOutboxTests(unittest.TestCase):
             self.assertEqual(api.dispatch_pending_tap_credits(db, 777)["delivered"], 1)
         with self.bot_sessions() as db:
             self.assertEqual(db.query(PlusPoint).count(), 1)
+
+    def test_profile_retries_outbox_without_new_click(self):
+        self.add_pending()
+        req = SimpleNamespace()
+        with patch.object(api, "auth", return_value=(777, {"id": 777})):
+            with patch.object(api, "SessionLocal", side_effect=self.local_sessions):
+                with patch.object(api, "payload", return_value={"ok": True}):
+                    response = asyncio.run(api.me(req))
+        import json
+        self.assertFalse(json.loads(response.body)["sync_pending"])
+        with self.bot_sessions() as db:
+            self.assertEqual(db.query(PlusPoint).count(), 1)
+            self.assertEqual(db.query(PlusPoint).one().amount, 3)
 
     def test_bot_failure_preserves_pending_event(self):
         self.add_pending()
