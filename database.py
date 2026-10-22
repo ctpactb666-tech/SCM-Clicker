@@ -313,6 +313,13 @@ class Database:
             if slot_number == 2 and new_status == "draft" and slot.status in ("closed", "finished"):
                 from models import CollectionEntry, CollectionEntryArchive
                 old_entries = self.db.query(CollectionEntry).filter_by(collection_id=slot.id).all()
+                # Save the old round before deleting entries, atomically with
+                # the status transition. Never commit halfway through a reset.
+                if old_entries:
+                    self.create_collection_two_backup(
+                        label=f"перед новым раундом {datetime.now():%Y-%m-%d %H:%M:%S}",
+                        _commit=False,
+                    )
                 for entry in old_entries:
                     self.db.add(CollectionEntryArchive(
                         collection_id=entry.collection_id,
@@ -2074,7 +2081,7 @@ class Database:
             PartyReport.generated_at.desc()
         ).first()
 
-    def create_collection_two_backup(self, label: str = ""):
+    def create_collection_two_backup(self, label: str = "", *, _commit: bool = True):
         """Save slot 2 and its registrations independently of the legacy party."""
         from models import Backup, CollectionEntry
         slot = self.get_collection_slot(2)
@@ -2108,8 +2115,11 @@ class Database:
             data_json=json.dumps(snapshot, ensure_ascii=False),
         )
         self.db.add(backup)
-        self.db.commit()
-        self.db.refresh(backup)
+        if _commit:
+            self.db.commit()
+            self.db.refresh(backup)
+        else:
+            self.db.flush()
         return backup
 
     def restore_collection_two_backup(self, backup_id: int) -> int:
