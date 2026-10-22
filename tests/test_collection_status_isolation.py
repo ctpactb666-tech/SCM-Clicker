@@ -1,0 +1,81 @@
+"""State transition isolation and lifecycle checks for SCM's two slots."""
+import json
+import os
+import tempfile
+import unittest
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+from models import Base, CollectionEntry, CollectionSlot
+from database import Database
+
+
+class CollectionStatusIsolationTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix="scm-status-")
+        self.engine = create_engine("sqlite:///" + os.path.join(self.temp.name, "db.sqlite3"))
+        Base.metadata.create_all(self.engine)
+        self.Session = sessionmaker(bind=self.engine)
+        with self.db() as db:
+            db.configure_collection_slot(
+                1, status="draft", chat_id=-100111, topic_id=11, settings_json="{}"
+            )
+            db.configure_collection_slot(
+                2, status="draft", chat_id=-100222, topic_id=22,
+                settings_json=json.dumps({"ticket_price": 10, "ruby_price": 20}),
+            )
+
+    def db(self):
+        db = Database.__new__(Database)
+        db.db = self.Session()
+        return db
+
+    def tearDown(self):
+        self.engine.dispose()
+        self.temp.cleanup()
+
+    def test_opening_and_closing_second_never_changes_first(self):
+        with self.db() as db:
+            db.change_collection_status(1, "open")
+            db.change_collection_status(2, "open")
+            self.assertEqual(db.get_collection_slot(1).status, "open")
+            db.change_collection_status(2, "closed")
+            self.assertEqual(db.get_collection_slot(1).status, "open")
+            self.assertEqual(db.get_collection_slot(2).status, "closed")
+
+    def test_invalid_transition_rolls_back_without_touching_other_slot(self):
+        with self.db() as db:
+            db.change_collection_status(1, "open")
+            with self.assertRaises(ValueError):
+                db.change_collection_status(2, "finished")
+            self.assertEqual(db.get_collection_slot(1).status, "open")
+            self.assertEqual(db.get_collection_slot(2).status, "draft")
+
+    def test_second_round_reset_preserves_first_and_creates_backup(self):
+        with self.db() as db:
+            first = db.get_collection_slot(1)
+            second = db.get_collection_slot(2)
+            db.db.add(CollectionEntry(
+                collection_id=first.id, user_id=910001,
+                role="guest", display_name="first", is_guest=True
+            ))
+            db.db.add(CollectionEntry(
+                collection_id=second.id, user_id=920002,
+                role="donat", display_name="second", tickets=1,
+                receipt_status="approved",
+            ))
+            db.db.commit()
+            db.change_collection_status(2, "open")
+            db.change_collection_status(2, "closed")
+            db.change_collection_status(2, "draft")
+            self.assertEqual(db.get_collection_slot(1).status, "draft")
+            self.assertEqual(db.db.query(CollectionEntry).filter_by(
+                collection_id=first.id).count(), 1)
+            self.assertEqual(db.db.query(CollectionEntry).filter_by(
+                collection_id=second.id).count(), 0)
+            from models import Backup
+            copies = db.db.query(Backup).all()
+            self.assertTrue(any('Сбор №2' in copy.label for copy in copies))
+
+
+if __name__ == "__main__":
+    unittest.main()
