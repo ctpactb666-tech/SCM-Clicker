@@ -78,6 +78,14 @@ class CollectionReceiptTests(unittest.TestCase):
             self.assertEqual(db.get_collection_entry(2, user).receipt_status, "pending")
 
 
+    def test_guest_registration_rejects_extra_places_and_boolean_amounts(self):
+        with Database() as db:
+            for amount in (0, 2, -1, True, False, 1000000):
+                with self.subTest(amount=amount):
+                    with self.assertRaisesRegex(ValueError, "Недопустимое количество"):
+                        db.register_collection_two(812345007, "guest", amount)
+            self.assertIsNone(db.get_collection_entry(2, 812345007))
+
     def test_guest_candidates_require_admin_approval(self):
         with Database() as db:
             entry = db.register_collection_two(812345004, "guest")
