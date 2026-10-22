@@ -920,7 +920,22 @@ def payload(db,uid,user=None):
 
 async def me(req):
     uid,u=auth(req);db=SessionLocal()
-    try:return j(payload(db,uid,u))
+    try:
+        state = payload(db,uid,u)
+        # A user may stop clicking after a temporary BOT DB outage. Recover
+        # persisted tap awards when the player next opens their profile, too.
+        # The outbox event key prevents repeat E postings across DB restarts.
+        sync_pending = False
+        try:
+            result = dispatch_pending_tap_credits(db,int(uid),max_events=50)
+            sync_pending = bool(result["remaining"])
+        except Exception:
+            db.rollback()
+            sync_pending = True
+            log.exception('Deferred tap recovery from /api/me for uid=%s',uid)
+        if isinstance(state,dict):
+            state["sync_pending"] = sync_pending
+        return j(state)
     finally:db.close()
 def dispatch_pending_tap_credits(db, user_id, *, max_events=100):
     """Deliver committed local award intents exactly once to the BOT ledger.
