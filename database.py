@@ -620,6 +620,11 @@ class Database:
             raise ValueError("Решение должно быть логическим значением")
         try:
             from models import CollectionEntry, CollectionSlot
+            # SQLite ignores SELECT FOR UPDATE, so take the write lock before
+            # reading collection status and the pending receipt.
+            if slot_number == 2 and self.db.get_bind().dialect.name == "sqlite":
+                from sqlalchemy import text
+                self.db.execute(text("BEGIN IMMEDIATE"))
             # Lock collection status before entry, matching collection closing
             # lock order. A late review cannot race with finalization.
             slot = (self.db.query(CollectionSlot)
