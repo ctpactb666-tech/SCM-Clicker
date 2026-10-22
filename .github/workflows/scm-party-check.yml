@@ -151,6 +151,7 @@ jobs:
           python -m unittest discover -s tests -p "test_clicker_transfer_idempotency.py" -v
           python -m unittest discover -s tests -p "test_clicker_transfer_ui_idempotency.py" -v
           python -m unittest discover -s tests -p "test_clicker_transfer_recovery.py" -v
+          python -m unittest discover -s tests -p "test_clicker_transfer_reconciliation.py" -v
       - name: Test closed giveaway topic recovery and publication safety
         env:
           DATABASE_URL: sqlite:///data/scm-party-giveaway-test.db
