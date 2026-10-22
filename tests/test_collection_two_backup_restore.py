@@ -21,8 +21,8 @@ class CollectionTwoBackupTests(unittest.TestCase):
             poolclass=StaticPool,
         )
         Base.metadata.create_all(self.engine)
-        self.db = Database()
-        self.db.db.close()
+        # Do not open the configured application database, even briefly.
+        self.db = Database.__new__(Database)
         self.db.db = sessionmaker(bind=self.engine)()
         self.db.configure_collection_slot(
             1, status="draft", chat_id=-100111, topic_id=11, settings_json="{}"
