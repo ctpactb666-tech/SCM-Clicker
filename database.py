@@ -41,6 +41,18 @@ class Database:
         allowed = {"status", "mode", "chat_id", "topic_id", "announcement_message_id", "settings_json"}
         if set(changes) - allowed:
             raise ValueError("Недопустимые поля настроек сбора")
+        if "status" in changes and changes["status"] not in ("closed", "draft", "open", "finished"):
+            raise ValueError("Недопустимый статус сбора")
+        if "settings_json" in changes:
+            raw_settings = changes["settings_json"]
+            if not isinstance(raw_settings, str):
+                raise ValueError("Настройки сбора должны быть JSON-строкой")
+            try:
+                decoded_settings = json.loads(raw_settings)
+            except (ValueError, TypeError) as exc:
+                raise ValueError("Повреждены настройки сбора") from exc
+            if not isinstance(decoded_settings, dict):
+                raise ValueError("Настройки сбора должны быть объектом JSON")
         slot = self.get_collection_slot(slot_number)
         if slot is None:
             slot = CollectionSlot(slot_number=slot_number)
