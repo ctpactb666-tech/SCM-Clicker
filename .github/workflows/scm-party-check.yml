@@ -82,6 +82,7 @@ jobs:
         run: |
           mkdir -p data
           python -m unittest discover -s tests -p "test_collection_two_scheduler.py" -v
+          python -m unittest discover -s tests -p "test_collection_two_backups.py" -v
       - name: Verify fail-closed Telegram membership checks
         env:
           DATABASE_URL: sqlite:///data/scm-party-subscription-test.db
