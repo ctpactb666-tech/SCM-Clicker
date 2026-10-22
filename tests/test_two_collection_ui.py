@@ -40,6 +40,33 @@ class DualCollectionMenuTests(unittest.TestCase):
             with self.subTest(first=first, second=second):
                 asyncio.run(run(first, second))
 
+    def test_participation_choices_survive_repeated_menu_open(self):
+        async def run():
+            db = MagicMock()
+            db.get_setting.side_effect = (
+                lambda key, default="": "1" if key == "collection_open"
+                else "14:00" if key == "party_time" else default
+            )
+            db.get_collection_slot.return_value = SimpleNamespace(status="open")
+            db.get_collection_two_time.return_value = "21:00"
+            ctx = MagicMock()
+            ctx.__enter__.return_value = db
+            msg = SimpleNamespace(
+                chat=SimpleNamespace(type="private"),
+                answer=AsyncMock(),
+                from_user=SimpleNamespace(id=123456789),
+            )
+            with patch.object(handlers, "Database", return_value=ctx):
+                for _ in range(3):
+                    await handlers.handle_join_button.__wrapped__(msg, None)
+            self.assertEqual(msg.answer.await_count, 3)
+            for call in msg.answer.await_args_list:
+                markup = call.kwargs["reply_markup"]
+                callbacks = [button.callback_data
+                             for row in markup.inline_keyboard for button in row]
+                self.assertEqual(callbacks, ["scm_choose:1", "scm_choose:2"])
+        asyncio.run(run())
+
     def test_second_final_list_excludes_unapproved_and_unpaid_entries(self):
         def entry(user_id, role, paid, guest=False, approved=False):
             return SimpleNamespace(
