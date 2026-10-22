@@ -1375,7 +1375,7 @@ def parse_transfer_request_key(data):
         raise ValueError("Некорректный запрос перевода")
     key = data.get("request_id")
     if key is None:
-        return None  # Old clients remain supported, without retry guarantees.
+        raise ValueError("Для перевода требуется request_id; обновите страницу кликера")
     if not isinstance(key, str) or not 8 <= len(key) <= 80:
         raise ValueError("Некорректный идентификатор операции")
     if not re.fullmatch(r"[A-Za-z0-9_-]{8,80}", key):
