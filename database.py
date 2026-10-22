@@ -338,11 +338,12 @@ class Database:
                 old_entries = self.db.query(CollectionEntry).filter_by(collection_id=slot.id).all()
                 # Save the old round before deleting entries, atomically with
                 # the status transition. Never commit halfway through a reset.
-                if old_entries:
-                    self.create_collection_two_backup(
-                        label=f"перед новым раундом {datetime.now():%Y-%m-%d %H:%M:%S}",
-                        _commit=False,
-                    )
+                # Back up the round even when it has zero registrations:
+                # the slot status, time, tariffs and topic still matter.
+                self.create_collection_two_backup(
+                    label=f"перед новым раундом {datetime.now():%Y-%m-%d %H:%M:%S}",
+                    _commit=False,
+                )
                 for entry in old_entries:
                     self.db.add(CollectionEntryArchive(
                         collection_id=entry.collection_id,
