@@ -58,6 +58,16 @@ class ClickerSecurityTests(unittest.TestCase):
             self.assertIsNone(api.valid_init(signed_init(user_id="not-an-integer")))
             self.assertIsNone(api.valid_init(signed_init() + "&auth_date=1"))
             self.assertIsNone(api.valid_init(signed_init() + "changed"))
+            # A previously valid Telegram signature must not authenticate
+            # a changed user or an additional unsigned field.
+            valid = signed_init(user_id=123456)
+            tampered = valid.replace("123456", "123457")
+            self.assertIsNone(api.valid_init(tampered))
+            self.assertIsNone(api.valid_init(valid + "&role=admin"))
+            unsigned = urllib.parse.parse_qs(valid)
+            unsigned.pop("hash")
+            self.assertIsNone(api.valid_init(urllib.parse.urlencode(unsigned, doseq=True)))
+
             self.assertIsNone(api.valid_init("a" * 20000))
 
     def test_signed_session_expiry_and_no_dev_identity(self):
