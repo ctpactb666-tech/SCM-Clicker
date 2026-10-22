@@ -13,7 +13,7 @@ from models import Base, CollectionEntry, CollectionSlot
 
 
 class ConcurrentRegistrationTests(unittest.TestCase):
-    def test_ten_callbacks_competing_for_one_guest_place(self):
+    def test_ten_callbacks_competing_for_one_donat_place(self):
         fd, path = tempfile.mkstemp(prefix="scm-reg-", suffix=".sqlite3")
         os.close(fd)
         engine = create_engine("sqlite:///" + path, connect_args={"timeout": 20})
@@ -24,7 +24,7 @@ class ConcurrentRegistrationTests(unittest.TestCase):
                 session.add(CollectionSlot(
                     slot_number=2, status="open",
                     settings_json=json.dumps({
-                        "ticket_price": 100, "ruby_price": 50, "max_guest": 1,
+                        "ticket_price": 100, "ruby_price": 50, "max_donat": 1,
                     }),
                 ))
                 session.commit()
@@ -34,7 +34,7 @@ class ConcurrentRegistrationTests(unittest.TestCase):
                     db = Database.__new__(Database)
                     db.db = session
                     try:
-                        db.register_collection_two(user_id, "guest")
+                        db.register_collection_two(user_id, "donat", 1)
                         return "accepted"
                     except ValueError:
                         return "full"
