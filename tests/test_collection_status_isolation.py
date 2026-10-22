@@ -136,6 +136,20 @@ class CollectionStatusIsolationTests(unittest.TestCase):
                 db.change_collection_status(2, "finished")
             self.assertEqual(db.get_collection_slot(2).status, "open")
 
+    def test_empty_second_round_still_has_backup_before_reset(self):
+        with self.db() as db:
+            db.change_collection_status(1, "open")
+            db.change_collection_status(2, "closed")
+            db.change_collection_status(2, "draft")
+            from models import Backup
+            backups = db.db.query(Backup).all()
+            self.assertEqual(len(backups), 1)
+            snapshot = json.loads(backups[0].data_json)
+            self.assertEqual(snapshot["format"], "scm_collection_2_v1")
+            self.assertEqual(snapshot["entries"], [])
+            self.assertEqual(snapshot["slot"]["status"], "closed")
+            self.assertEqual(db.get_collection_slot(1).status, "open")
+
     def test_second_round_reset_preserves_first_and_creates_backup(self):
         with self.db() as db:
             first = db.get_collection_slot(1)
