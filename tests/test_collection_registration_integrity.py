@@ -59,6 +59,16 @@ class CollectionRegistrationIntegrityTests(unittest.TestCase):
             self.db.register_collection_two(910006, "guest", 10)
         self.assertIsNone(self.db.get_collection_entry(2, 910006))
 
+    def test_guest_capacity_is_enforced(self):
+        self.db.register_collection_two(910010, "guest")
+        self.db.register_collection_two(910011, "guest")
+        with self.assertRaisesRegex(ValueError, "закончились"):
+            self.db.register_collection_two(910012, "guest")
+        self.assertIsNone(self.db.get_collection_entry(2, 910012))
+        self.assertEqual(self.session.query(CollectionEntry).filter_by(
+            collection_id=self.db.get_collection_slot(2).id, role="guest"
+        ).count(), 2)
+
     def test_closed_collection_does_not_accept_applications(self):
         self.db.configure_collection_slot(2, status="closed")
         with self.assertRaisesRegex(ValueError, "закрыт"):
