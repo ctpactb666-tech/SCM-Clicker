@@ -550,7 +550,7 @@ class Database:
 
     def submit_collection_receipt(self, slot_number: int, user_id: int, file_id: str):
         """Store a receipt in the selected collection only; no auto-approval."""
-        if slot_number not in (1, 2) or not isinstance(user_id, int) or user_id <= 0:
+        if type(slot_number) is not int or slot_number not in (1, 2) or type(user_id) is not int or user_id <= 0:
             raise ValueError("Некорректный сбор или пользователь")
         if not isinstance(file_id, str) or not file_id.strip() or len(file_id) > 512:
             raise ValueError("Некорректный файл чека")
@@ -616,9 +616,9 @@ class Database:
 
     def review_collection_receipt(self, slot_number: int, user_id: int, approve: bool):
         """Approve/reject only an actually pending receipt in the given slot."""
-        if slot_number not in (1, 2) or not isinstance(user_id, int) or user_id <= 0:
+        if type(slot_number) is not int or slot_number not in (1, 2) or type(user_id) is not int or user_id <= 0:
             raise ValueError("Некорректный сбор или пользователь")
-        if not isinstance(approve, bool):
+        if type(approve) is not bool:
             raise ValueError("Решение должно быть логическим значением")
         try:
             from models import CollectionEntry
