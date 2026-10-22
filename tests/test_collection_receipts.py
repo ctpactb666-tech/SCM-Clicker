@@ -153,6 +153,29 @@ class CollectionReceiptTests(unittest.TestCase):
             self.assertEqual(entry.receipt_status, "pending")
             self.assertIsNone(entry.approved_at)
 
+    def test_guest_registration_rejects_extra_amount_without_creating_entry(self):
+        with Database() as db:
+            user = 812345099
+            for amount in (0, 2, 3, 10, -1):
+                with self.subTest(amount=amount):
+                    with self.assertRaisesRegex(ValueError, "количество"):
+                        db.register_collection_two(user, "guest", amount)
+                    self.assertIsNone(db.get_collection_entry(2, user))
+            guest = db.register_collection_two(user, "guest", 1)
+            self.assertEqual(guest.total_price, 0)
+            self.assertEqual(guest.receipt_status, "not_required")
+
+    def test_closed_collection_rejects_new_applications_without_touching_first(self):
+        with Database() as db:
+            user = 812345099
+            db.upsert_collection_entry(1, user, role="donat", tickets=1,
+                                       total_price=100, receipt_status="not_submitted")
+            db.change_collection_status(2, "closed")
+            with self.assertRaisesRegex(ValueError, "закрыт"):
+                db.register_collection_two(user, "donat", 1)
+            self.assertIsNone(db.get_collection_entry(2, user))
+            self.assertEqual(db.get_collection_entry(1, user).total_price, 100)
+
     def test_duplicate_callback_cannot_change_paid_registration(self):
         with Database() as db:
             first = db.register_collection_two(812345004, "ruby", 3)
