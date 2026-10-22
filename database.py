@@ -269,6 +269,15 @@ class Database:
             "guests": sum(bool(e.is_guest and (slot_number == 1 or e.approved_at)) for e in entries),
             "guest_candidates": sum(bool(slot_number == 2 and e.is_guest and not e.approved_at and e.receipt_status != "rejected") for e in entries),
             "pending_receipts": sum(e.receipt_status == "pending" and not e.is_guest for e in entries),
+            # Final roster contains *approved* applications only. Keep the legacy
+            # total/dealers/sponsors counters as application counts for UI callers.
+            "final_total": sum(bool(
+                (e.is_guest and e.approved_at is not None) or
+                (not e.is_guest and e.receipt_status == "approved")
+            ) for e in entries),
+            "final_dealers": sum(e.role == "donat" and e.receipt_status == "approved" for e in entries),
+            "final_sponsors": sum(e.role == "ruby" and e.receipt_status == "approved" for e in entries),
+            "final_guests": sum(e.role == "guest" and e.approved_at is not None for e in entries),
         }
 
     def change_collection_status(self, slot_number: int, new_status: str):
