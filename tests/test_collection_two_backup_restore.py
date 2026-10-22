@@ -81,6 +81,33 @@ class CollectionTwoBackupTests(unittest.TestCase):
         self.assertEqual([(x.user_id, x.display_name) for x in entries1],
                          [(1001, "first")])
 
+    def test_restore_failure_rolls_back_entries_and_slot_settings(self):
+        from sqlalchemy import event
+        backup = self.db.create_collection_two_backup("before restore")
+        slot = self.db.get_collection_slot(2)
+        original_json = slot.settings_json
+        entry = self.db.get_collection_entry(2, 2002)
+        entry.display_name = "keep after failure"
+        slot.settings_json = json.dumps({"ticket_price": 99, "ruby_price": 99})
+        self.db.db.commit()
+
+        def reject_insert(_mapper, _connection, _target):
+            raise RuntimeError("simulated failed restore")
+
+        event.listen(CollectionEntry, "before_insert", reject_insert)
+        try:
+            with self.assertRaisesRegex(RuntimeError, "simulated failed restore"):
+                self.db.restore_collection_two_backup(backup.id)
+        finally:
+            event.remove(CollectionEntry, "before_insert", reject_insert)
+        self.db.db.expire_all()
+        self.assertEqual(self.db.get_collection_entry(2, 2002).display_name,
+                         "keep after failure")
+        self.assertNotEqual(self.db.get_collection_slot(2).settings_json, original_json)
+        self.assertEqual(
+            self.db.db.query(CollectionEntry).filter_by(collection_id=self.slot1).count(), 1
+        )
+
     def test_invalid_or_duplicate_snapshot_keeps_existing_data(self):
         backup = self.db.create_collection_two_backup("safe")
         original = json.loads(backup.data_json)
