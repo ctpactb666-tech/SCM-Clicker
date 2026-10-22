@@ -886,12 +886,34 @@ async def me(req):
     uid,u=auth(req);db=SessionLocal()
     try:return j(payload(db,uid,u))
     finally:db.close()
+def parse_click_count(data):
+    """Validate a click batch before touching balances, energy or database."""
+    if not isinstance(data, dict):
+        raise ValueError("Некорректный запрос нажатий")
+    raw = data.get("count", 1)
+    if type(raw) is int:
+        count = raw
+    elif isinstance(raw, str) and raw.isascii() and raw.isdecimal() and len(raw) <= 3:
+        count = int(raw)
+    else:
+        raise ValueError("Количество нажатий должно быть целым числом")
+    if count <= 0:
+        raise ValueError("Количество нажатий должно быть положительным")
+    return min(count, 20)
+
+
 async def click(req):
-    uid,u=auth(req);db=SessionLocal()
+    uid,u=auth(req)
     try:
-        try:d=await req.json()
-        except Exception:d={}
-        count=max(1,min(20,int(d.get('count',1) or 1)))
+        data=await req.json()
+    except (ValueError, TypeError):
+        return j({'error':'Некорректный JSON'},400)
+    try:
+        count=parse_click_count(data)
+    except ValueError as exc:
+        return j({'error':str(exc)},400)
+    db=SessionLocal()
+    try:
         a=account(db,uid,u);ban=banned_error(a)
         if ban:return ban
         regen(db,a)
