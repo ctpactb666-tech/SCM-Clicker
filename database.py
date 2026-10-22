@@ -617,6 +617,8 @@ class Database:
             slot = self.get_collection_slot(slot_number)
             if slot is None:
                 raise ValueError("Сбор не найден")
+            if slot_number == 2 and slot.status != "open":
+                raise ValueError("Чеки второго сбора можно проверять только пока сбор открыт")
             entry = (self.db.query(CollectionEntry)
                      .filter_by(collection_id=slot.id, user_id=user_id)
                      .with_for_update().first())
