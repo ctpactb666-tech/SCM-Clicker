@@ -1299,9 +1299,10 @@ def parse_transfer_input(d):
         raise ValueError("Invalid numeric fields")
     amount = decimal_integer(amount_raw)
     recipient_id = decimal_integer(recipient_raw)
-    # PlusPoint uses signed BIGINT on PostgreSQL; amounts outside its range
-    # cannot be safely represented, even if Python supports larger integers.
-    if not 0 < amount <= (1 << 63) - 1 or not 0 <= recipient_id <= (1 << 63) - 1:
+    # Existing PlusPoint.amount and ClickerTransferReceipt.debit_amount are
+    # SQLAlchemy Integer (signed 32-bit on PostgreSQL), unlike Telegram IDs.
+    # Reject larger amounts *before* modifying either balance.
+    if not 0 < amount <= (1 << 31) - 1 or not 0 <= recipient_id <= (1 << 63) - 1:
         raise ValueError("Invalid amount or recipient ID")
     target = str(d.get("recipient") or "").lstrip("@")
     if len(target) > 64:
