@@ -34,6 +34,21 @@ class CollectionStatusIsolationTests(unittest.TestCase):
         self.engine.dispose()
         self.temp.cleanup()
 
+    def test_invalid_slot_settings_do_not_corrupt_either_collection(self):
+        with self.db() as db:
+            previous = db.get_collection_slot(2).settings_json
+            for changes in (
+                {"status": "broken"},
+                {"settings_json": "not json"},
+                {"settings_json": "[]"},
+                {"settings_json": 123},
+            ):
+                with self.subTest(changes=changes):
+                    with self.assertRaises(ValueError):
+                        db.configure_collection_slot(2, **changes)
+                    self.assertEqual(db.get_collection_slot(2).settings_json, previous)
+                    self.assertEqual(db.get_collection_slot(1).status, "draft")
+
     def test_opening_and_closing_second_never_changes_first(self):
         with self.db() as db:
             db.change_collection_status(1, "open")
