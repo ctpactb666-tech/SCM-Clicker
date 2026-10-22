@@ -2111,6 +2111,9 @@ class Database:
 
     def cleanup_old_backups(self, days: int = 3) -> int:
         """Удаляет бэкапы старше N дней. Возвращает, сколько удалено."""
+        import os
+        if os.getenv("SCM_AUTO_DELETE_BACKUPS", "false").lower() != "true":
+            return 0
         try:
             cutoff = datetime.now() - timedelta(days=days)
             deleted = self.db.query(Backup).filter(Backup.created_at < cutoff).delete()
@@ -2138,6 +2141,8 @@ class Database:
             return []
 
         snapshot = json.loads(backup.data_json)
+        if not isinstance(snapshot, list):
+            raise ValueError("Резервная копия относится к другому типу сбора")
         restored = []
         for item in snapshot:
             role = ParticipantRole(item['role']) if item.get('role') else ParticipantRole.PENDING
