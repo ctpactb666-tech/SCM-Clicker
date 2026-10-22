@@ -14,7 +14,7 @@ from sqlalchemy.orm import sessionmaker, declarative_base
 # кликера", а не "та же база, что и у бота". Функции, которым ДЕЙСТВИТЕЛЬНО
 # нужна база бота (баланс "Е", участники, настройки, зарплатные админы,
 # розыгрыши) - используют BotSessionLocal()/_bot_db() явно, отдельно.
-from models import Base as BotBase, engine as bot_engine, SessionLocal as BotSessionLocal, Participant, PlusPoint, UserRatingStats, SalariedAdmin, Giveaway, GiveawayParticipant, Settings, ChatMember, ChatActivityDaily
+from models import Base as BotBase, engine as bot_engine, SessionLocal as BotSessionLocal, Participant, PlusPoint, UserRatingStats, SalariedAdmin, Giveaway, GiveawayParticipant, Settings, ChatMember, ChatActivityDaily, ClickerTransferReceipt
 
 log = logging.getLogger('scm.clicker')
 
@@ -1284,6 +1284,34 @@ def parse_transfer_input(d):
     return amount, recipient_id, target
 
 
+def parse_transfer_request_key(data):
+    """Optional client-generated idempotency key (same key on network retry)."""
+    if not isinstance(data, dict):
+        raise ValueError("Некорректный запрос перевода")
+    key = data.get("request_id")
+    if key is None:
+        return None  # Old clients remain supported, without retry guarantees.
+    if not isinstance(key, str) or not 8 <= len(key) <= 80:
+        raise ValueError("Некорректный идентификатор операции")
+    if not re.fullmatch(r"[A-Za-z0-9_-]{8,80}", key):
+        raise ValueError("Некорректный идентификатор операции")
+    return key
+
+
+def find_transfer_receipt(session, sender_id, key, receiver_id, amount):
+    """Reject key reuse with different transfer details, never debit twice."""
+    if key is None:
+        return None
+    receipt = session.query(ClickerTransferReceipt).filter_by(
+        sender_id=sender_id, request_key=key
+    ).first()
+    if receipt is not None and (
+        receipt.receiver_id != receiver_id or receipt.debit_amount != amount
+    ):
+        raise ValueError("Идентификатор операции уже использован для другого перевода")
+    return receipt
+
+
 def locked_transfer_balance(bot_session, user_id: int) -> int:
     """Lock the sender's transfer lane, then read E inside that transaction.
 
@@ -1315,6 +1343,7 @@ async def transfer(req):
     d=await req.json()
     try:
         amount,recipient_id,target=parse_transfer_input(d)
+        request_key=parse_transfer_request_key(d)
     except ValueError:
         return j({'error':'Некорректный получатель или сумма'},400)
     db=SessionLocal()
@@ -1332,8 +1361,8 @@ async def transfer(req):
         if p.user_id==uid:return j({'error':'Нельзя отправить самому себе'},400)
         a=account(db,uid,u);ban=banned_error(a)
         if ban:return ban
-        a.e_balance=core_balance(db,uid)
-        if a.e_balance<amount:return j({'error':'Недостаточно E-баллов'},409)
+        # A retry may arrive after the previous transfer lowered the balance.
+        # Check the receipt under lock instead of rejecting from stale balance.
         # По просьбе: лимита на СУММУ/частоту переводов внутри кликера нет
         # (можно переводить сколько угодно, было бы на балансе), но берётся
         # заметная комиссия - именно она, а не потолок, защищает экономику
@@ -1354,11 +1383,32 @@ async def transfer(req):
             # A previous balance check alone is vulnerable to overspending
             # when two API requests spend the same E concurrently.
             available = locked_transfer_balance(transfer_bot_session, int(uid))
+            try:
+                prior = find_transfer_receipt(
+                    transfer_bot_session, int(uid), request_key, int(p.user_id), amount
+                )
+            except ValueError:
+                transfer_bot_session.rollback()
+                return j({'error':'Идентификатор операции уже использован'},409)
+            if prior is not None:
+                transfer_bot_session.rollback()
+                return j({
+                    'ok':True, 'duplicate':True, 'sent':prior.debit_amount,
+                    'commission':prior.commission_amount,
+                    'received':prior.credited_amount,
+                    'state':payload(db,uid,u),
+                })
             if available < amount:
                 transfer_bot_session.rollback()
                 return j({'error':'Недостаточно E-баллов'},409)
             core_delta(db,uid,-amount,giver=uid,reason='clicker_transfer',bot_db=transfer_bot_session)
             core_delta(db,p.user_id,received,giver=uid,reason='clicker_transfer',bot_db=transfer_bot_session)
+            if request_key:
+                transfer_bot_session.add(ClickerTransferReceipt(
+                    sender_id=int(uid), request_key=request_key,
+                    receiver_id=int(p.user_id), debit_amount=amount,
+                    credited_amount=received, commission_amount=commission,
+                ))
             transfer_bot_session.commit()
         except Exception:
             transfer_bot_session.rollback();raise
