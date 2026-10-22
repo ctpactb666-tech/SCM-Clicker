@@ -53,6 +53,35 @@ class FinalRosterSummaryTests(unittest.TestCase):
         self.assertEqual(first["final_total"], 1)
         self.assertEqual(first["final_dealers"], 1)
 
+    def test_rejected_receipts_and_guest_candidates_not_in_final_totals(self):
+        self.session.add_all([
+            CollectionEntry(collection_id=self.slot2.id, user_id=32001,
+                            role="donat", receipt_status="rejected"),
+            CollectionEntry(collection_id=self.slot2.id, user_id=32002,
+                            role="ruby", receipt_status="pending",
+                            receipt_file_id="unreviewed"),
+            CollectionEntry(collection_id=self.slot2.id, user_id=32003,
+                            role="guest", is_guest=True,
+                            receipt_status="not_required"),
+            CollectionEntry(collection_id=self.slot2.id, user_id=32004,
+                            role="guest", is_guest=True,
+                            receipt_status="not_required",
+                            approved_at=datetime(2026, 10, 22)),
+            CollectionEntry(collection_id=self.slot1.id, user_id=12001,
+                            role="ruby", receipt_status="approved"),
+        ])
+        self.session.commit()
+        second = self.db.get_collection_summary(2)
+        self.assertEqual(second["total"], 4)
+        self.assertEqual(second["final_total"], 1)
+        self.assertEqual(second["final_dealers"], 0)
+        self.assertEqual(second["final_sponsors"], 0)
+        self.assertEqual(second["final_guests"], 1)
+        self.assertEqual(second["guest_candidates"], 1)
+        first = self.db.get_collection_summary(1)
+        self.assertEqual(first["final_total"], 1)
+        self.assertEqual(first["final_sponsors"], 1)
+
     def test_not_configured_summary_has_zero_final_counters(self):
         self.session.query(CollectionSlot).filter_by(slot_number=2).delete()
         self.session.commit()
