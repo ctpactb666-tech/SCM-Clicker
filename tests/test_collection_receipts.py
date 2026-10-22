@@ -198,6 +198,33 @@ class CollectionReceiptTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 db.cancel_collection_two_application(812345008)
 
+    def test_withdrawal_of_second_collection_preserves_first_collection(self):
+        with Database() as db:
+            user = 812345007
+            db.upsert_collection_entry(1, user, role="donat", tickets=1,
+                                       total_price=100, receipt_status="not_submitted")
+            db.submit_collection_receipt(1, user, "slot_one_payment")
+            db.register_collection_two(user, "ruby", 3)
+            self.assertTrue(db.cancel_collection_two_application(user))
+            self.assertIsNone(db.get_collection_entry(2, user))
+            first = db.get_collection_entry(1, user)
+            self.assertIsNotNone(first)
+            self.assertEqual(first.receipt_status, "pending")
+            self.assertEqual(first.receipt_file_id, "slot_one_payment")
+            self.assertTrue(any(
+                x.user_id == user and x.role == "ruby" and x.outcome == "withdrawn"
+                for x in db.get_collection_two_archive(200)
+            ))
+
+    def test_withdrawal_is_blocked_after_second_collection_closes(self):
+        with Database() as db:
+            user = 812345008
+            db.register_collection_two(user, "donat", 1)
+            db.change_collection_status(2, "closed")
+            with self.assertRaisesRegex(ValueError, "закрыт"):
+                db.cancel_collection_two_application(user)
+            self.assertIsNotNone(db.get_collection_entry(2, user))
+
     def test_second_collection_guest_approval_respects_separate_limit(self):
         with Database() as db:
             db.configure_collection_slot(2, status="draft")
