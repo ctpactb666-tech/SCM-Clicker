@@ -92,6 +92,8 @@ class CollectionTwoBackupTests(unittest.TestCase):
                                      "joined_at": "not-a-date"}]},
             {**original, "slot": {**original["slot"], "status": "invalid"}},
             {**original, "slot": {**original["slot"], "topic_id": "bad"}},
+            {**original, "slot": {**original["slot"], "status": "open",
+                                   "topic_id": None}},
             {**original, "entries": [{**original["entries"][0],
                                       "role": "superadmin"}]},
             {**original, "entries": [{**original["entries"][0],
