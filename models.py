@@ -393,6 +393,24 @@ class ChatActivityDaily(Base):
 
 
 
+
+class ClickerTapCreditReceipt(Base):
+    """Unique tap credit posting in the BOT DB, committed with PlusPoint.
+
+    A future Clicker outbox will store the matching event key locally before
+    sending the award. The receipt makes retries safe without double credits.
+    """
+    __tablename__ = "clicker_tap_credit_receipts"
+    id = Column(Integer, primary_key=True)
+    user_id = Column(BigInteger, nullable=False)
+    event_key = Column(String(80), nullable=False)
+    credited_amount = Column(Integer, nullable=False)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    __table_args__ = (
+        UniqueConstraint("user_id", "event_key", name="uq_clicker_tap_credit"),
+    )
+
+
 class ClickerTransferReceipt(Base):
     """Deduplication ledger in the BOT database, committed with E postings.
 
