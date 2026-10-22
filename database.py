@@ -2364,7 +2364,12 @@ class Database:
             return 0
         try:
             cutoff = datetime.now() - timedelta(days=days)
-            deleted = self.db.query(Backup).filter(Backup.created_at < cutoff).delete()
+            # Collection №2 snapshots may be the only way to restore an older
+            # completed round. Never prune them through the legacy cleanup.
+            deleted = (self.db.query(Backup)
+                       .filter(Backup.created_at < cutoff)
+                       .filter(~Backup.label.like("Сбор №2%"))
+                       .delete(synchronize_session=False))
             if deleted:
                 self.db.commit()
                 logger.info(f"🗑 Автоочистка бэкапов: удалено {deleted} старше {days} дн.")
