@@ -614,8 +614,12 @@ class Database:
         if not isinstance(approve, bool):
             raise ValueError("Решение должно быть логическим значением")
         try:
-            from models import CollectionEntry
-            slot = self.get_collection_slot(slot_number)
+            from models import CollectionEntry, CollectionSlot
+            # Lock collection status before entry, matching collection closing
+            # lock order. A late review cannot race with finalization.
+            slot = (self.db.query(CollectionSlot)
+                    .filter_by(slot_number=slot_number)
+                    .with_for_update().first())
             if slot is None:
                 raise ValueError("Сбор не найден")
             if slot_number == 2 and slot.status != "open":
