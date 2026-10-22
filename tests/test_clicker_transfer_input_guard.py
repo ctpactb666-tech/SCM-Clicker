@@ -57,6 +57,20 @@ class TransferInputValidationTests(unittest.TestCase):
         self.assertIn("JSON", json.loads(response.body)["error"])
         db_factory.assert_not_called()
 
+    def test_missing_or_invalid_request_id_never_opens_database(self):
+        for body in (
+            {"amount": 10, "recipient_id": 12345},
+            {"amount": 10, "recipient_id": 12345, "request_id": ""},
+            {"amount": 10, "recipient_id": 12345, "request_id": "short"},
+        ):
+            with self.subTest(body=body):
+                req = SimpleNamespace(json=AsyncMock(return_value=body))
+                with patch.object(api, "auth", return_value=(123, {"id": 123})):
+                    with patch.object(api, "SessionLocal") as db_factory:
+                        response = asyncio.run(api.transfer(req))
+                self.assertEqual(response.status, 400)
+                db_factory.assert_not_called()
+
     def test_invalid_body_rejected(self):
         for body in (None, [], "request", 10):
             with self.subTest(body=repr(body)):
