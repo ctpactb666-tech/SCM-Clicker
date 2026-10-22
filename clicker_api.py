@@ -1457,7 +1457,10 @@ def locked_transfer_balance(bot_session, user_id: int) -> int:
 
 async def transfer(req):
     uid,u=auth(req)
-    d=await req.json()
+    try:
+        d=await req.json()
+    except (ValueError, TypeError):
+        return j({'error':'Некорректный JSON'},400)
     try:
         amount,recipient_id,target=parse_transfer_input(d)
         request_key=parse_transfer_request_key(d)
