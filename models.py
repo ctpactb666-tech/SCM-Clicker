@@ -220,6 +220,20 @@ class NicknameDeletePrompt(Base):
     created_at = Column(DateTime, default=datetime.now, nullable=False)
 
 
+class PrivateDeletePrompt(Base):
+    """One short-lived /delete_me confirmation for a private Telegram chat.
+
+    The message identity prevents replay of old confirmation buttons after
+    a user creates a new profile.
+    """
+    __tablename__ = "private_delete_prompts"
+
+    user_id = Column(BigInteger, primary_key=True)
+    chat_id = Column(BigInteger, nullable=False)
+    message_id = Column(BigInteger, nullable=False)
+    created_at = Column(DateTime, default=datetime.now, nullable=False)
+
+
 class BotUserBlock(Base):
     """Persistent SCM bot ban, independent from profile deletion."""
     __tablename__ = 'bot_user_blocks'
