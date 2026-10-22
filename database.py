@@ -2361,48 +2361,77 @@ class Database:
         if not backup:
             return []
 
-        snapshot = json.loads(backup.data_json)
+        try:
+            snapshot = json.loads(backup.data_json)
+        except (ValueError, TypeError) as exc:
+            raise ValueError("Повреждён JSON резервной копии первого сбора") from exc
         if not isinstance(snapshot, list):
             raise ValueError("Резервная копия относится к другому типу сбора")
-        restored = []
+        if len(snapshot) > 100000:
+            raise ValueError("Слишком много участников в резервной копии")
+        # Validate all entries before modifying a single participant.
+        prepared = []
+        seen = set()
         for item in snapshot:
-            role = ParticipantRole(item['role']) if item.get('role') else ParticipantRole.PENDING
-            participant = self.get_participant(item['user_id'])
-            if participant:
-                participant.name = item.get('name') or participant.name
-                participant.username = item.get('username')
-                participant.role = role
-                participant.tickets = item.get('tickets', 0)
-                participant.ruby_amount = item.get('ruby_amount', 0)
-                participant.total_price = item.get('total_price', 0)
-                participant.paid = item.get('paid', False)
-                participant.game_nickname = item.get('game_nickname')
-                participant.game_tag = item.get('game_tag')
-                participant.external_member = item.get('external_member', False)
-                participant.receipt_status = item.get('receipt_status', 'none')
-            else:
-                participant = Participant(
-                    user_id=item['user_id'],
-                    name=item.get('name') or 'Без имени',
-                    username=item.get('username'),
-                    role=role,
-                    tickets=item.get('tickets', 0),
-                    ruby_amount=item.get('ruby_amount', 0),
-                    total_price=item.get('total_price', 0),
-                    paid=item.get('paid', False),
-                    game_nickname=item.get('game_nickname'),
-                    game_tag=item.get('game_tag'),
-                    external_member=item.get('external_member', False),
-                    receipt_status=item.get('receipt_status', 'none'),
+            if not isinstance(item, dict):
+                raise ValueError("Повреждена запись участника в резервной копии")
+            uid = item.get("user_id")
+            if type(uid) is not int or not 0 < uid < (1 << 63) or uid in seen:
+                raise ValueError("Некорректный или повторяющийся ID участника")
+            seen.add(uid)
+            try:
+                role = ParticipantRole(item.get("role") or ParticipantRole.PENDING.value)
+            except (ValueError, TypeError) as exc:
+                raise ValueError("Недопустимая роль в резервной копии") from exc
+            for field in ("tickets", "ruby_amount", "total_price"):
+                amount = item.get(field, 0)
+                if type(amount) is not int or not 0 <= amount <= 1000000000:
+                    raise ValueError("Некорректное количество или стоимость в резервной копии")
+            if item.get("name") is not None and not isinstance(item["name"], str):
+                raise ValueError("Повреждено имя участника в резервной копии")
+            prepared.append((item, role))
+        restored = []
+        try:
+            for item, role in prepared:
+                participant = self.get_participant(item['user_id'])
+                if participant:
+                    participant.name = item.get('name') or participant.name
+                    participant.username = item.get('username')
+                    participant.role = role
+                    participant.tickets = item.get('tickets', 0)
+                    participant.ruby_amount = item.get('ruby_amount', 0)
+                    participant.total_price = item.get('total_price', 0)
+                    participant.paid = item.get('paid', False)
+                    participant.game_nickname = item.get('game_nickname')
+                    participant.game_tag = item.get('game_tag')
+                    participant.external_member = item.get('external_member', False)
+                    participant.receipt_status = item.get('receipt_status', 'none')
+                else:
+                    participant = Participant(
+                        user_id=item['user_id'],
+                        name=item.get('name') or 'Без имени',
+                        username=item.get('username'),
+                        role=role,
+                        tickets=item.get('tickets', 0),
+                        ruby_amount=item.get('ruby_amount', 0),
+                        total_price=item.get('total_price', 0),
+                        paid=item.get('paid', False),
+                        game_nickname=item.get('game_nickname'),
+                        game_tag=item.get('game_tag'),
+                        external_member=item.get('external_member', False),
+                        receipt_status=item.get('receipt_status', 'none'),
+                    )
+                    self.db.add(participant)
+
+                amount = item.get('tickets', 0) if role == ParticipantRole.DONAT else (
+                    item.get('ruby_amount', 0) if role == ParticipantRole.RUBY else 0
                 )
-                self.db.add(participant)
+                restored.append((item['user_id'], role, amount))
 
-            amount = item.get('tickets', 0) if role == ParticipantRole.DONAT else (
-                item.get('ruby_amount', 0) if role == ParticipantRole.RUBY else 0
-            )
-            restored.append((item['user_id'], role, amount))
-
-        self.db.commit()
+            self.db.commit()
+        except Exception:
+            self.db.rollback()
+            raise
         logger.info(f"✅ Восстановлено из бэкапа #{backup_id}: {len(restored)} участников")
         return restored
 
