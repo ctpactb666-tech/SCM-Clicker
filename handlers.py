@@ -1,3 +1,4 @@
+from roster_pagination import split_roster_message
 from aiogram import Router, types, F, BaseMiddleware
 from aiogram.filters import Command, StateFilter, CommandObject
 from aiogram.fsm.context import FSMContext
@@ -7572,7 +7573,7 @@ def collection_two_roster_text(db, *, guests_only: bool = False, include_pending
     description = ("В финальный список включены только гости и участники с подтверждённым чеком.\n"
                    if not guests_only and not include_pending else "")
     result = title + "\n\n" + description + ("\n".join(rows) if rows else "Список пока пуст.")
-    return result[:3950] + ("\n… список сокращён" if len(result) > 3950 else "")
+    return result
 
 
 def collection_slot_picker(action: str) -> InlineKeyboardMarkup:
@@ -7617,7 +7618,8 @@ async def handle_collection_slot_choice(callback: CallbackQuery, state: FSMConte
         if action in ("final", "guests"):
             with Database() as db:
                 roster = collection_two_roster_text(db, guests_only=(action == "guests"))
-            await callback.message.answer(roster, parse_mode=None)
+            for page in split_roster_message(roster):
+                await callback.message.answer(page, parse_mode=None)
             await callback.answer()
             return
         if action == "auto":
@@ -8413,10 +8415,14 @@ async def _apply_collection_two_status(callback: CallbackQuery, status: str):
         "finished": "✅ Сбор №2 завершён!\n\n" + published_roster,
     }
     if status in announcements and target_chat and target_topic:
-        delivered = await safe_send_message(
-            callback.bot, target_chat, announcements[status][:3950],
-            message_thread_id=target_topic, parse_mode=None,
-        )
+        delivered = True
+        for page in split_roster_message(announcements[status]):
+            if not await safe_send_message(
+                callback.bot, target_chat, page,
+                message_thread_id=target_topic, parse_mode=None,
+            ):
+                delivered = False
+                break
         if not delivered:
             await callback.message.answer(
                 "⚠️ Статус сохранён, но сообщение в топик №2 не отправлено. "
