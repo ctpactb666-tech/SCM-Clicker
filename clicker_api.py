@@ -1284,6 +1284,32 @@ def parse_transfer_input(d):
     return amount, recipient_id, target
 
 
+def locked_transfer_balance(bot_session, user_id: int) -> int:
+    """Lock the sender's transfer lane, then read E inside that transaction.
+
+    PostgreSQL uses a per-sender transaction advisory lock. SQLite uses a
+    writer transaction because SELECT FOR UPDATE is ignored by SQLite.
+    Only transfers following this protocol are serialized; other types of
+    balance mutation need separate review.
+    """
+    if type(user_id) is not int or not 0 < user_id < (1 << 63):
+        raise ValueError("Некорректный Telegram ID")
+    dialect = bot_session.get_bind().dialect.name
+    if dialect == "postgresql":
+        bot_session.execute(text("SELECT pg_advisory_xact_lock(:uid)"), {"uid": user_id})
+    elif dialect == "sqlite":
+        bot_session.execute(text("BEGIN IMMEDIATE"))
+    else:
+        raise RuntimeError("Неподдерживаемая база данных для безопасных переводов E")
+    chat_id = core_chat_id(bot_session)
+    query = bot_session.query(func.coalesce(func.sum(PlusPoint.amount), 0)).filter(
+        PlusPoint.receiver_id == user_id
+    )
+    if chat_id:
+        query = query.filter(PlusPoint.chat_id == chat_id)
+    return max(0, int(query.scalar() or 0))
+
+
 async def transfer(req):
     uid,u=auth(req)
     d=await req.json()
@@ -1324,6 +1350,13 @@ async def transfer(req):
         # взаимосвязанных списание+зачисление).
         transfer_bot_session=_bot_db()
         try:
+            # Re-check under the same sender lock used by other transfers.
+            # A previous balance check alone is vulnerable to overspending
+            # when two API requests spend the same E concurrently.
+            available = locked_transfer_balance(transfer_bot_session, int(uid))
+            if available < amount:
+                transfer_bot_session.rollback()
+                return j({'error':'Недостаточно E-баллов'},409)
             core_delta(db,uid,-amount,giver=uid,reason='clicker_transfer',bot_db=transfer_bot_session)
             core_delta(db,p.user_id,received,giver=uid,reason='clicker_transfer',bot_db=transfer_bot_session)
             transfer_bot_session.commit()
