@@ -111,6 +111,47 @@ class ConcurrentCollectionTwoTests(unittest.TestCase):
                 [(700001, "ruby"), (700003, "donat")],
             )
 
+    def test_restart_reopens_persisted_collections_without_data_loss(self):
+        # A separate engine/session simulates a process restarting while the
+        # same database file remains on disk. No Telegram or production DB used.
+        with self.db() as db:
+            first = db.get_collection_slot(1)
+            db.db.add(CollectionEntry(
+                collection_id=first.id, user_id=810001,
+                display_name="first participant", role="guest",
+                is_guest=True, receipt_status="not_required",
+            ))
+            db.db.commit()
+            db.register_collection_two(810002, "donat", 3)
+            second = db.get_collection_entry(2, 810002)
+            second.receipt_status = "approved"
+            db.db.commit()
+
+        restarted_engine = create_engine(
+            "sqlite:///" + self.path,
+            connect_args={"timeout": 30, "check_same_thread": False},
+        )
+        restarted_session = sessionmaker(bind=restarted_engine)
+        try:
+            restarted_db = Database.__new__(Database)
+            restarted_db.db = restarted_session()
+            with restarted_db as db:
+                first = db.get_collection_slot(1)
+                second = db.get_collection_slot(2)
+                self.assertEqual(first.status, "open")
+                self.assertEqual(second.status, "open")
+                first_entry = db.db.query(CollectionEntry).filter_by(
+                    collection_id=first.id, user_id=810001,
+                ).one()
+                second_entry = db.get_collection_entry(2, 810002)
+                self.assertEqual(first_entry.display_name, "first participant")
+                self.assertEqual(second_entry.receipt_status, "approved")
+                self.assertEqual(second_entry.tickets, 3)
+                with self.assertRaisesRegex(ValueError, "уже зарегистрированы"):
+                    db.register_collection_two(810002, "donat", 3)
+        finally:
+            restarted_engine.dispose()
+
     def test_independent_first_collection_is_not_modified(self):
         with self.db() as db:
             slot1 = db.get_collection_slot(1)
