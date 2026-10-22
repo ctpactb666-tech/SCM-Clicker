@@ -91,6 +91,26 @@ class CollectionStatusIsolationTests(unittest.TestCase):
                 db.change_collection_status(2, "finished")
             self.assertEqual(db.get_collection_slot(2).status, "open")
 
+    def test_second_receipt_cannot_be_approved_after_closure(self):
+        with self.db() as db:
+            db.change_collection_status(1, "open")
+            db.change_collection_status(2, "open")
+            second = db.get_collection_slot(2)
+            db.db.add(CollectionEntry(
+                collection_id=second.id, user_id=950001,
+                role="donat", display_name="late receipt", tickets=1,
+                total_price=10, receipt_status="pending",
+                receipt_file_id="uploaded-check",
+            ))
+            db.db.commit()
+            db.change_collection_status(2, "closed")
+            with self.assertRaisesRegex(ValueError, "пока сбор открыт"):
+                db.review_collection_receipt(2, 950001, True)
+            entry = db.get_collection_entry(2, 950001)
+            self.assertEqual(entry.receipt_status, "pending")
+            self.assertIsNone(entry.approved_at)
+            self.assertEqual(db.get_collection_slot(1).status, "open")
+
     def test_finishing_second_only_affects_second_and_requires_approval(self):
         with self.db() as db:
             db.change_collection_status(1, "open")
