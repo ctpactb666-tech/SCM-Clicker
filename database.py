@@ -423,6 +423,11 @@ class Database:
         if type(amount) is not int or (amount != 1 if role == "guest" else amount not in (1, 3, 5, 10)):
             raise ValueError("Недопустимое количество")
         try:
+            # SQLite ignores SELECT ... FOR UPDATE. Acquire the writer lock
+            # before reading capacity so concurrent callbacks cannot oversubscribe.
+            if self.db.get_bind().dialect.name == "sqlite":
+                from sqlalchemy import text
+                self.db.execute(text("BEGIN IMMEDIATE"))
             slot = (self.db.query(CollectionSlot)
                     .filter_by(slot_number=2).with_for_update().first())
             if slot is None or slot.status != "open":
