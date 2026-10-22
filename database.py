@@ -2237,15 +2237,39 @@ class Database:
             raise ValueError("Повреждены настройки сбора") from exc
         if not isinstance(settings, dict):
             raise ValueError("Повреждены настройки сбора")
+        # Validate the complete payload *before* deleting the current entries.
+        # SQLite does not enforce String column lengths, so verify those here.
+        if (data["status"] not in ("draft", "open", "closed", "finished") or
+                (data["mode"] is not None and
+                 (not isinstance(data["mode"], str) or len(data["mode"]) > 30)) or
+                any(value is not None and
+                    (type(value) is not int or not -(1 << 63) < value < (1 << 63))
+                    for value in (data["chat_id"], data["topic_id"],
+                                  data["announcement_message_id"]))):
+            raise ValueError("Повреждено состояние второго сбора")
         prepared = []
         seen = set()
         for item in entries:
             if not isinstance(item, dict) or set(item) != set(entry_fields):
                 raise ValueError("Повреждена запись участника")
             uid = item["user_id"]
-            if type(uid) is not int or uid <= 0 or uid in seen:
+            if type(uid) is not int or not 0 < uid < (1 << 63) or uid in seen:
                 raise ValueError("Некорректный или повторяющийся ID участника")
             seen.add(uid)
+            if (item["role"] not in ("donat", "ruby", "guest", "pending") or
+                    type(item["is_guest"]) is not bool or
+                    any(type(item[field]) is not int or not 0 <= item[field] <= 1000000000
+                        for field in ("tickets", "ruby_amount", "total_price")) or
+                    any(not isinstance(item[field], str) or
+                        len(item[field]) > limit
+                        for field, limit in (
+                            ("display_name", 255), ("username", 255),
+                            ("game_nickname", 100), ("game_tag", 50),
+                            ("receipt_status", 30))) or
+                    (item["receipt_file_id"] is not None and
+                     (not isinstance(item["receipt_file_id"], str) or
+                      len(item["receipt_file_id"]) > 512))):
+                raise ValueError("Повреждены поля участника в резервной копии")
             cleaned = dict(item)
             for field in ("joined_at", "approved_at"):
                 if cleaned[field] is not None:
