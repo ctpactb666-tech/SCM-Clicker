@@ -35,6 +35,22 @@ class TelegramCollectionUiGuardsTests(unittest.TestCase):
         self.assertIn('is_super_admin(callback.from_user.id)', code)
         self.assertIn('scm2_confirm:', code)
 
+    def test_admin_slot_callback_rejects_unauthorized_before_db_access(self):
+        func = self.function("handle_collection_slot_choice")
+        guard = func.body[0]
+        self.assertIsInstance(guard, ast.If)
+        self.assertIn("not is_admin(callback.from_user.id)", ast.unparse(guard.test))
+        self.assertTrue(any(
+            isinstance(node, (ast.Return, ast.Raise))
+            for statement in guard.body for node in ast.walk(statement)
+        ), "Unauthorized callback must stop before dispatch")
+        first_db_use = next(
+            (i for i, statement in enumerate(func.body)
+             if "Database(" in ast.unparse(statement)), None
+        )
+        if first_db_use is not None:
+            self.assertGreater(first_db_use, 0)
+
     def test_sensitive_notifications_only_go_to_env_superadmins(self):
         code = ast.unparse(self.function("notify_collection_two_superadmins"))
         self.assertIn('config.ADMIN_IDS', code)
