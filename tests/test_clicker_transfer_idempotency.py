@@ -23,12 +23,10 @@ class TransferReceiptTests(unittest.TestCase):
         self.engine.dispose()
 
     def test_request_id_validation(self):
-        self.assertIsNone(parse_transfer_request_key({}))
+        with self.assertRaises(ValueError):
+            parse_transfer_request_key({})
         self.assertEqual(parse_transfer_request_key({"request_id": "ABCD_1234"}), "ABCD_1234")
         for key in ("", "123", "bad key 9", True, None, []):
-            if key is None:
-                self.assertIsNone(parse_transfer_request_key({"request_id": key}))
-                continue
             with self.subTest(key=repr(key)):
                 with self.assertRaises(ValueError):
                     parse_transfer_request_key({"request_id": key})
