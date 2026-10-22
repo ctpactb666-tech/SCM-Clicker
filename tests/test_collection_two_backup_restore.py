@@ -90,6 +90,20 @@ class CollectionTwoBackupTests(unittest.TestCase):
             {**original, "entries": original["entries"] * 2},
             {**original, "entries": [{**original["entries"][0],
                                      "joined_at": "not-a-date"}]},
+            {**original, "slot": {**original["slot"], "status": "invalid"}},
+            {**original, "slot": {**original["slot"], "topic_id": "bad"}},
+            {**original, "entries": [{**original["entries"][0],
+                                      "role": "superadmin"}]},
+            {**original, "entries": [{**original["entries"][0],
+                                      "tickets": -1}]},
+            {**original, "entries": [{**original["entries"][0],
+                                      "total_price": True}]},
+            {**original, "entries": [{**original["entries"][0],
+                                      "is_guest": "false"}]},
+            {**original, "entries": [{**original["entries"][0],
+                                      "receipt_status": "X" * 31}]},
+            {**original, "entries": [{**original["entries"][0],
+                                      "user_id": 1 << 63}]},
         ):
             candidate = Backup(label="damaged", data_json=json.dumps(damaged))
             self.db.db.add(candidate)
