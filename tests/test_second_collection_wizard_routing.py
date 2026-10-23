@@ -5,7 +5,7 @@ Publication of slot two stays fail-closed until its independent writer exists.
 import asyncio
 import unittest
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import handlers
 
@@ -56,9 +56,16 @@ class SecondCollectionWizardRoutingTests(unittest.TestCase):
                     cb = fake_callback(action)
                     state = MemoryState(unrelated_key="old")
                     starter = AsyncMock()
+                    db = MagicMock()
+                    db.get_collection_slot.return_value = SimpleNamespace(
+                        status="draft", chat_id=-100222, topic_id=22,
+                    )
+                    ctx = MagicMock()
+                    ctx.__enter__.return_value = db
                     with (
                         patch.object(handlers, "is_admin", return_value=True),
                         patch.object(handlers, "is_super_admin", return_value=True),
+                        patch.object(handlers, "Database", return_value=ctx),
                         patch.object(handlers, handler_name, starter),
                     ):
                         await handlers.handle_collection_slot_choice(cb, state)
@@ -70,9 +77,16 @@ class SecondCollectionWizardRoutingTests(unittest.TestCase):
     def test_manual_second_collects_roles_before_announcement(self):
         async def run():
             cb = fake_callback("manual")
+            db = MagicMock()
+            db.get_collection_slot.return_value = SimpleNamespace(
+                status="draft", chat_id=-100222, topic_id=22,
+            )
+            ctx = MagicMock()
+            ctx.__enter__.return_value = db
             with (
                 patch.object(handlers, "is_admin", return_value=True),
                 patch.object(handlers, "is_super_admin", return_value=True),
+                patch.object(handlers, "Database", return_value=ctx),
             ):
                 await handlers.handle_collection_slot_choice(cb, MemoryState())
             buttons = [
@@ -138,7 +152,7 @@ class SecondCollectionWizardRoutingTests(unittest.TestCase):
             self.assertIn("waiting_manual_announce", str(state.active_state))
         asyncio.run(run())
 
-    def test_slot_two_cannot_write_into_legacy_main_collection(self):
+    def test_second_confirmation_uses_isolated_publisher_not_legacy_settings(self):
         async def run():
             auto = {
                 "collection_slot": 2, "auto_announce": "Test", "auto_time": "21:00",
@@ -154,19 +168,21 @@ class SecondCollectionWizardRoutingTests(unittest.TestCase):
                 "manual_time": "21:00", "manual_include_donat": False,
                 "manual_include_ruby": True,
             }
-            for fn, payload in (
-                (handlers.admin_auto_mode_confirm, auto),
-                (handlers.admin_manual_collection_confirm, manual),
+            for fn, payload, expected in (
+                (handlers.admin_auto_mode_confirm, auto, "auto"),
+                (handlers.admin_manual_collection_confirm, manual, "manual"),
             ):
                 with self.subTest(fn=fn.__name__):
                     cb = fake_callback()
+                    publisher = AsyncMock()
                     with (
                         patch.object(handlers, "is_admin", return_value=True),
-                        patch.object(handlers, "Database", side_effect=AssertionError("slot 1 database write")),
+                        patch.object(handlers, "Database", side_effect=AssertionError("legacy DB touched")),
+                        patch.object(handlers, "publish_collection_two_from_wizard", publisher),
                     ):
                         await fn(cb, MemoryState(**payload))
-                    cb.answer.assert_awaited_once()
-                    self.assertTrue(cb.answer.await_args.kwargs["show_alert"])
+                    self.assertEqual(publisher.await_args.kwargs["mode"], expected)
+                    cb.answer.assert_not_awaited()
         asyncio.run(run())
 
 
