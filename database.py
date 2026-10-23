@@ -63,6 +63,39 @@ class Database:
         self.db.refresh(slot)
         return slot
 
+    def convert_collection_two_test_to_real(self):
+        """Convert test signups to payment review without touching collection 1.
+
+        Save a restorable snapshot in the same transaction. Paid-role test
+        approvals are revoked until the participants submit real receipts.
+        """
+        from models import CollectionEntry, CollectionSlot
+        try:
+            if self.db.get_bind().dialect.name == "sqlite":
+                from sqlalchemy import text
+                self.db.execute(text("BEGIN IMMEDIATE"))
+            slot = (self.db.query(CollectionSlot)
+                    .filter_by(slot_number=2).with_for_update().first())
+            if slot is None or slot.status != "open" or slot.mode != "test":
+                raise ValueError("Второй сбор сейчас не в тестовом режиме")
+            self.create_collection_two_backup(
+                label="перед переводом тестового сбора №2 в реальный", _commit=False
+            )
+            entries = (self.db.query(CollectionEntry)
+                       .filter_by(collection_id=slot.id).all())
+            users = []
+            for entry in entries:
+                if entry.role in ("donat", "ruby") and entry.receipt_status == "not_required":
+                    entry.receipt_status = "not_submitted"
+                    entry.approved_at = None
+                    users.append(entry.user_id)
+            slot.mode = "auto"
+            self.db.commit()
+            return users
+        except Exception:
+            self.db.rollback()
+            raise
+
     def launch_collection_two_from_wizard(self, *, mode: str, settings: dict,
                                           announcement_message_id: int):
         """Atomically open slot 2 with its own wizard settings.
