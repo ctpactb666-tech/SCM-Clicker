@@ -164,9 +164,9 @@ class SecondCollectionInvitationTests(unittest.TestCase):
             self.assertNotIn(999, addresses)
             self.assertNotIn(-100111, addresses)
             published = next(c for c in sent.await_args_list
-                             if c.kwargs.get("chat_id") == -100222)
+                             if c.args and c.args[0] == -100222)
             self.assertEqual(published.kwargs["message_thread_id"], 22)
-            self.assertIn("СБОР №2", published.args[0])
+            self.assertIn("СБОР №2", published.args[1])
             state.clear.assert_awaited()
             with self.db() as db:
                 batch = json.loads(db.get_collection_slot(2).settings_json)["game_invitation"]
