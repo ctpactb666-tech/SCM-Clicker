@@ -12607,8 +12607,10 @@ def build_collection_two_wizard_settings(data: dict, mode: str, existing: dict) 
         raise ValueError("Недопустимый режим")
     prefix = "manual" if mode == "manual" else "auto"
     is_manual = mode == "manual"
-    donat_enabled = bool(data.get("manual_include_donat")) if is_manual else True
-    ruby_enabled = bool(data.get("manual_include_ruby")) if is_manual else True
+    donat_enabled = (bool(data.get("manual_include_donat")) if is_manual
+                     else bool(data.get("auto_max_donat", 0)))
+    ruby_enabled = (bool(data.get("manual_include_ruby")) if is_manual
+                    else bool(data.get("auto_max_ruby", 0)))
 
     def whole(name, minimum=0, maximum=1000000, default=None):
         value = data.get(f"{prefix}_{name}", default)
@@ -12631,9 +12633,9 @@ def build_collection_two_wizard_settings(data: dict, mode: str, existing: dict) 
     max_donat = whole("max_donat", 0, 1000) if donat_enabled else 0
     max_ruby = whole("max_ruby", 0, 1000) if ruby_enabled else 0
     max_guest = whole("max_guest", 0, 1000, 0)
-    min_tickets = whole("min_tickets", 0, 1000000) if donat_enabled else 0
+    min_tickets = whole("min_tickets", 0, 1000) if donat_enabled else 0
     max_tickets = whole("max_tickets", 0, 1000000) if donat_enabled else 0
-    min_ruby = whole("min_ruby", 0, 1000000) if ruby_enabled else 0
+    min_ruby = whole("min_ruby", 0, 1000) if ruby_enabled else 0
     if donat_enabled and (max_donat < 1 or max_tickets < 1 or
                           min_tickets < 1 or min_tickets > max_tickets):
         raise ValueError("Проверьте лимиты и минимальное количество билетов")
@@ -12657,17 +12659,16 @@ def build_collection_two_wizard_settings(data: dict, mode: str, existing: dict) 
     if donat_enabled and (not payment_method or not payment_phone or not payment_bank):
         raise ValueError("Заполните реквизиты оплаты второго сбора")
     payment_details = (
-        f"📱 {sanitize_text(str(payment_phone))}\n"
-        f"🏦 {sanitize_text(str(payment_bank))}"
+        f"📱 {str(payment_phone)}\n"
+        f"🏦 {str(payment_bank)}"
     ) if donat_enabled else ""
     if donat_enabled and payment_comment:
-        payment_details += f"\n💬 {sanitize_text(str(payment_comment))}"
+        payment_details += f"\n💬 {str(payment_comment)}"
 
-    sponsor_payment_required = (
-        existing.get("sponsor_payment_required")
-        if type(existing.get("sponsor_payment_required")) is bool
-        else type(old_ruby_rate) is int and old_ruby_rate > 0
-    )
+    # SCM Party sponsor registrations use in-game rubies: confirmation is a
+    # screenshot, not a cash transfer. Keep legacy ruby_price for schema
+    # compatibility, but do not invent a new monetary charge in this wizard.
+    sponsor_payment_required = False
     return {
         "start_time": start_time,
         "announcement_text": announce.strip(),
