@@ -12471,6 +12471,172 @@ async def process_auto_randomizer_choice(callback: CallbackQuery, state: FSMCont
     await safe_edit_text(callback.message, text, reply_markup=keyboard, parse_mode="Markdown")
     await callback.answer()
 
+
+def build_collection_two_wizard_settings(data: dict, mode: str, existing: dict) -> dict:
+    """Translate the existing №1 wizard answers into №2-local settings.
+
+    Never read or write global party_* settings. Old standalone second-collection
+    tariffs are retained where present; no monetary tariff is invented for
+    sponsors who are showing in-game rubies rather than paying cash.
+    """
+    if mode not in ("auto", "manual", "test"):
+        raise ValueError("Недопустимый режим")
+    prefix = "manual" if mode == "manual" else "auto"
+    is_manual = mode == "manual"
+    donat_enabled = bool(data.get("manual_include_donat")) if is_manual else True
+    ruby_enabled = bool(data.get("manual_include_ruby")) if is_manual else True
+
+    def whole(name, minimum=0, maximum=1000000, default=None):
+        value = data.get(f"{prefix}_{name}", default)
+        if type(value) is not int or not minimum <= value <= maximum:
+            raise ValueError(f"Укажите корректное число: {name} ({minimum}–{maximum})")
+        return value
+
+    raw_time = data.get(f"{prefix}_time", "")
+    if not isinstance(raw_time, str) or not re.fullmatch(r"\\d{1,2}:\\d{2}", raw_time):
+        raise ValueError("Введите время начала в формате ЧЧ:ММ")
+    hour, minute = map(int, raw_time.split(":"))
+    if hour > 23 or minute > 59:
+        raise ValueError("Время начала должно быть от 00:00 до 23:59")
+    start_time = f"{hour:02d}:{minute:02d}"
+
+    announce = data.get(f"{prefix}_announce", "")
+    if not isinstance(announce, str) or not announce.strip():
+        raise ValueError("Введите анонс второго сбора")
+
+    max_donat = whole("max_donat", 0, 1000) if donat_enabled else 0
+    max_ruby = whole("max_ruby", 0, 1000) if ruby_enabled else 0
+    max_guest = whole("max_guest", 0, 1000, 0)
+    min_tickets = whole("min_tickets", 0, 1000000) if donat_enabled else 0
+    max_tickets = whole("max_tickets", 0, 1000000) if donat_enabled else 0
+    min_ruby = whole("min_ruby", 0, 1000000) if ruby_enabled else 0
+    if donat_enabled and (max_donat < 1 or max_tickets < 1 or
+                          min_tickets < 1 or min_tickets > max_tickets):
+        raise ValueError("Проверьте лимиты и минимальное количество билетов")
+    if ruby_enabled and (max_ruby < 1 or min_ruby < 1):
+        raise ValueError("Проверьте лимит спонсоров и минимум рубинов")
+
+    # The manual sponsors-only wizard has no ticket price; no dealer can
+    # register in that mode, so retain the previous rate or a non-used sentinel.
+    previous_ticket = existing.get("ticket_price")
+    ticket_price = (
+        whole("price_per_ticket", 1, 1000000) if donat_enabled else
+        previous_ticket if type(previous_ticket) is int and previous_ticket > 0 else 1
+    )
+    old_ruby_rate = existing.get("ruby_price")
+    ruby_price = (old_ruby_rate if type(old_ruby_rate) is int and
+                  1 <= old_ruby_rate <= 1000000 else 1)
+    payment_method = data.get(f"{prefix}_payment_method", "") if donat_enabled else ""
+    payment_phone = data.get(f"{prefix}_payment_phone", "") if donat_enabled else ""
+    payment_bank = data.get(f"{prefix}_payment_bank", "") if donat_enabled else ""
+    payment_comment = data.get(f"{prefix}_payment_comment", "") if donat_enabled else ""
+    if donat_enabled and (not payment_method or not payment_phone or not payment_bank):
+        raise ValueError("Заполните реквизиты оплаты второго сбора")
+    payment_details = (
+        f"📱 {sanitize_text(str(payment_phone))}\\n"
+        f"🏦 {sanitize_text(str(payment_bank))}"
+    ) if donat_enabled else ""
+    if donat_enabled and payment_comment:
+        payment_details += f"\\n💬 {sanitize_text(str(payment_comment))}"
+
+    sponsor_payment_required = (
+        existing.get("sponsor_payment_required")
+        if type(existing.get("sponsor_payment_required")) is bool
+        else type(old_ruby_rate) is int and old_ruby_rate > 0
+    )
+    return {
+        "start_time": start_time,
+        "announcement_text": announce.strip(),
+        "ticket_price": ticket_price,
+        "ruby_price": ruby_price,
+        "max_donat": max_donat, "max_ruby": max_ruby, "max_guest": max_guest,
+        "max_tickets": max_tickets, "min_tickets": min_tickets, "min_ruby": min_ruby,
+        "party_count": whole("party_count", 1, 1000000) if donat_enabled else 0,
+        "payment_method": payment_method or "",
+        "payment_details": payment_details,
+        "auto_randomizer_enabled": bool(data.get(f"{prefix}_randomizer_enabled", False)),
+        "sponsor_payment_required": bool(sponsor_payment_required),
+        "auto_open_enabled": False,
+        "test_mode": mode == "test",
+        "allow_donat": donat_enabled,
+        "allow_ruby": ruby_enabled,
+    }
+
+
+async def publish_collection_two_from_wizard(callback: CallbackQuery, state: FSMContext,
+                                              data: dict, *, mode: str):
+    """Publish the selected second round without touching SCM Party №1."""
+    if not is_super_admin(callback.from_user.id) or callback.message.chat.type != "private":
+        await callback.answer("⛔ Доступ запрещён", show_alert=True)
+        return
+    try:
+        with Database() as db:
+            slot = db.get_collection_slot(2)
+            if slot is None or not slot.chat_id or not slot.topic_id:
+                raise ValueError("Сначала привяжите топик сбора №2")
+            if slot.status != "draft":
+                raise ValueError("Сбор №2 уже активен или не подготовлен; создайте новый раунд")
+            settings = build_collection_two_wizard_settings(
+                data, mode, json.loads(slot.settings_json or "{}")
+            )
+            chat_id, topic_id = slot.chat_id, slot.topic_id
+        if (chat_id == get_welcome_chat_id() and topic_id == get_welcome_topic_id()):
+            raise ValueError("Для сбора №2 привяжите отдельный топик, не топик №1")
+    except (ValueError, TypeError, AttributeError) as exc:
+        await callback.answer(str(exc)[:180], show_alert=True)
+        return
+
+    announcement = settings["announcement_text"]
+    if settings["max_donat"]:
+        announcement += f"\\n🎫 Минимум билетов для дилера: {settings['min_tickets']}"
+    if settings["max_ruby"]:
+        announcement += f"\\n💎 Минимум рубинов для участия: {settings['min_ruby']}"
+    await callback.answer("⏳ Публикую второй сбор...")
+    try:
+        await safe_edit_text(callback.message, "⏳ Публикация анонса сбора №2...",
+                             parse_mode=None)
+    except Exception:
+        pass
+    try:
+        bot_info = await callback.bot.get_me()
+        markup = InlineKeyboardMarkup(inline_keyboard=[[
+            InlineKeyboardButton(
+                text="🎟 Перейти к боту для участия",
+                url=f"https://t.me/{bot_info.username}?start=join",
+            ),
+        ]])
+        sent = await callback.bot.send_message(
+            chat_id, announcement, message_thread_id=topic_id,
+            reply_markup=markup, parse_mode=None,
+        )
+    except Exception as exc:
+        logger.exception("Не удалось опубликовать второй сбор")
+        await callback.message.answer(f"❌ Анонс сбора №2 не опубликован: {str(exc)[:180]}")
+        return
+    try:
+        with Database() as db:
+            db.launch_collection_two_from_wizard(
+                mode=mode, settings=settings, announcement_message_id=sent.message_id,
+            )
+    except Exception as exc:
+        logger.exception("Не удалось сохранить запуск второго сбора")
+        try:
+            await callback.bot.delete_message(chat_id, sent.message_id)
+        except Exception:
+            logger.exception("Не удалось удалить неподтверждённый анонс сбора №2")
+        await callback.message.answer(
+            "❌ Сбор №2 не открыт: " + str(exc)[:180] +
+            ". Данные сбора №1 не изменены. Проверьте привязку топика и попробуйте снова."
+        )
+        return
+    await state.clear()
+    await callback.message.answer(
+        f"✅ 🔵 Сбор №2 ({'Тестовый' if mode == 'test' else 'Ручной' if mode == 'manual' else 'Авторежим'}) "
+        f"открыт на {settings['start_time']}. Анонс опубликован в топике №2. "
+        "Первый сбор не затронут."
+    )
+
+
 @router.callback_query(F.data == "admin_auto_mode_confirm")
 async def admin_auto_mode_confirm(callback: CallbackQuery, state: FSMContext):
     if not is_admin(callback.from_user.id):
