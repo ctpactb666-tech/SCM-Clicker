@@ -3358,15 +3358,15 @@ async def collection_two_select_quantity(callback: CallbackQuery):
         await callback.answer(str(exc)[:180], show_alert=True)
         return
     if test:
-        instructions = "\\n🧪 Тестовый сбор: вы записаны без оплаты и чека."
+        instructions = "\n🧪 Тестовый сбор: вы записаны без оплаты и чека."
     elif role == "ruby" and settings.get("sponsor_payment_required") is False:
-        instructions = "\\n💎 Денежный перевод не нужен. Пришлите скриншот рубинов через /scm2."
+        instructions = "\n💎 Денежный перевод не нужен. Пришлите скриншот рубинов через /scm2."
     elif price:
         details = settings.get("payment_details", "") if role == "donat" else ""
-        instructions = (f"\\nСтоимость: {price} ₽. Отправьте чек через /scm2."
-                        + (f"\\n{details}" if details else ""))
+        instructions = (f"\nСтоимость: {price} ₽. Отправьте чек через /scm2."
+                        + (f"\n{details}" if details else ""))
     else:
-        instructions = "\\nРеквизиты не настроены. Не переводите деньги."
+        instructions = "\nРеквизиты не настроены. Не переводите деньги."
     await callback.message.answer(
         "🔵 Заявка сохранена. " +
         (f"Билетов: {amount}." if role == "donat" else f"Рубинов: {amount}.") +
