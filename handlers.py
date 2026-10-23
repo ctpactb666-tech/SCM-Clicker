@@ -7659,11 +7659,23 @@ async def handle_collection_slot_choice(callback: CallbackQuery, state: FSMConte
             if not is_super_admin(callback.from_user.id):
                 await callback.answer("Сбор №2 настраивается супер-администратором.", show_alert=True)
                 return
-            await admin_auto_mode_start(callback, state)
+            await state.clear()
             await state.update_data(collection_slot=2)
+            await admin_auto_mode_start(callback, state)
             return
         if action == "manual":
-            await collection_two_status_menu(callback)
+            if not is_super_admin(callback.from_user.id):
+                await callback.answer("Сбор №2 настраивается супер-администратором.", show_alert=True)
+                return
+            await callback.message.answer(
+                "🔵 РУЧНОЙ СБОР №2\n\nВыберите роли, затем настройте анонс и остальные параметры:",
+                reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+                    [InlineKeyboardButton(text="🎫 Только дилеры", callback_data="scm2_manual_roles:donat")],
+                    [InlineKeyboardButton(text="💎 Только спонсоры", callback_data="scm2_manual_roles:ruby")],
+                    [InlineKeyboardButton(text="🎫💎 Дилеры и спонсоры", callback_data="scm2_manual_roles:both")],
+                ]),
+            )
+            await callback.answer()
             return
         if action in ("complete", "close"):
             if not is_super_admin(callback.from_user.id):
@@ -7687,23 +7699,12 @@ async def handle_collection_slot_choice(callback: CallbackQuery, state: FSMConte
             await callback.answer()
             return
         if action == "test":
-            with Database() as db:
-                summary = db.get_collection_summary(2)
-                tariffs = db.get_collection_two_tariffs()
-                tim = db.get_collection_two_time()
-                room = db.get_collection_slot(2)
-                ready = bool(room and room.chat_id and room.topic_id and tariffs)
-            await callback.message.answer(
-                "🧪 ТЕСТ НАСТРОЕК СБОРА №2\n"
-                f"Статус: {summary['status']}\n"
-                f"Топик: {'привязан' if ready else 'проверьте привязку и тарифы'}\n"
-                f"Время: {tim or 'не задано'}\n"
-                f"Тарифы: {tariffs or 'не заданы'}\n"
-                f"Заявок: {summary['total']}\n"
-                "Проверка безопасна: реальная регистрация и оплата не изменялись.",
-                parse_mode=None,
-            )
-            await callback.answer()
+            if not is_super_admin(callback.from_user.id):
+                await callback.answer("Сбор №2 настраивается супер-администратором.", show_alert=True)
+                return
+            await state.clear()
+            await state.update_data(collection_slot=2)
+            await admin_test_mode_start(callback, state)
             return
     await callback.answer()
     if action == "auto":
@@ -7724,6 +7725,24 @@ async def handle_collection_slot_choice(callback: CallbackQuery, state: FSMConte
             await cmd_final_list(admin_message)
         elif action == "guests":
             await handle_guest_preliminary_list_btn(admin_message)
+
+
+@router.callback_query(F.data.startswith("scm2_manual_roles:"))
+async def collection_two_manual_roles(callback: CallbackQuery, state: FSMContext):
+    if not is_super_admin(callback.from_user.id) or callback.message.chat.type != "private":
+        await callback.answer("⛔ Доступ запрещён", show_alert=True)
+        return
+    choices = {"donat": (True, False), "ruby": (False, True), "both": (True, True)}
+    roles = choices.get(callback.data.partition(":")[2])
+    if roles is None:
+        await callback.answer("Некорректный тип сбора", show_alert=True)
+        return
+    admin_message = callback.message.model_copy(update={"from_user": callback.from_user})
+    await start_manual_collection_wizard(
+        admin_message, state, include_donat=roles[0],
+        include_ruby=roles[1], collection_slot=2,
+    )
+    await callback.answer()
 
 
 @router.message(F.text == "🤖 Авторежим")
@@ -12116,8 +12135,9 @@ async def admin_auto_mode_start(callback: CallbackQuery, state: FSMContext):
         await callback.answer("⛔ Доступ запрещён", show_alert=True)
         return
 
+    slot = (await state.get_data()).get("collection_slot", 1)
     await state.clear()
-    await state.update_data(collection_slot=1)
+    await state.update_data(collection_slot=slot)
     await send_callback_with_background(
         callback,
         "🤖 *АВТОРЕЖИМ - КАК ЭТО РАБОТАЕТ*\n"
@@ -13651,9 +13671,15 @@ async def handle_manual_both_btn(message: Message, state: FSMContext):
         return
     await start_manual_collection_wizard(message, state, include_donat=True, include_ruby=True)
 
-async def start_manual_collection_wizard(message: Message, state: FSMContext, include_donat: bool, include_ruby: bool):
+async def start_manual_collection_wizard(message: Message, state: FSMContext, include_donat: bool, include_ruby: bool, collection_slot: int = 1):
+    if collection_slot not in (1, 2):
+        raise ValueError("Некорректный номер сбора")
     await state.clear()
-    await state.update_data(manual_include_donat=include_donat, manual_include_ruby=include_ruby)
+    await state.update_data(
+        manual_include_donat=include_donat,
+        manual_include_ruby=include_ruby,
+        collection_slot=collection_slot,
+    )
     await message.answer(
         "📝 *Шаг 1.* Введите текст анонса (то, что увидят в группе):",
         reply_markup=InlineKeyboardMarkup(
@@ -14000,6 +14026,11 @@ async def admin_manual_collection_confirm(callback: CallbackQuery, state: FSMCon
     if not all(k in data for k in required):
         await callback.answer("❌ Данные потерялись, начните заново", show_alert=True)
         await state.clear()
+        return
+
+    # Slot 2 has a separate database; never run slot-1 settings or publisher.
+    if data.get("collection_slot") == 2:
+        await callback.answer("Публикация №2 пока заблокирована ради сохранности данных №1.", show_alert=True)
         return
 
     chat_id = get_welcome_chat_id()
@@ -19349,8 +19380,9 @@ async def admin_test_mode_start(callback: CallbackQuery, state: FSMContext):
     if not is_admin(callback.from_user.id):
         await callback.answer("⛔ Доступ запрещён", show_alert=True)
         return
+    slot = (await state.get_data()).get("collection_slot", 1)
     await state.clear()
-    await state.update_data(test_mode=True)
+    await state.update_data(test_mode=True, collection_slot=slot)
     await send_callback_with_background(
         callback,
         "🧪 *СБОР ПРОВЕРКА - КАК ЭТО РАБОТАЕТ*\n"
