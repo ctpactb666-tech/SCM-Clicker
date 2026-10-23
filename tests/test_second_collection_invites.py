@@ -197,5 +197,120 @@ class SecondCollectionInvitationTests(unittest.TestCase):
         asyncio.run(run())
 
 
+    def test_five_minute_finish_survives_restart_and_preserves_first_collection(self):
+        from datetime import timedelta
+        from models import Backup
+        with self.db() as db:
+            batch = db.start_collection_two_game_invites(COLLECTOR)
+            for uid in batch["recipients"]:
+                self.assertTrue(db.mark_collection_two_invite_attempt(uid))
+                db.mark_collection_two_invite_attempt(uid, result=True)
+            self.assertEqual(db.claim_collection_two_game_post()[:2], (-100222, 22))
+            db.record_collection_two_game_post(600)
+            saved = json.loads(db.get_collection_slot(2).settings_json)
+            posted_at = datetime.fromisoformat(saved["game_invitation"]["group_posted_at"])
+            self.assertIsNone(db.finish_collection_two_after_invite_if_due(
+                now=posted_at + timedelta(seconds=299)
+            ))
+            self.assertEqual(db.get_collection_slot(2).status, "open")
+
+        # A separate DB connection simulates restarting the bot/worker.
+        with self.db() as db:
+            finished = db.finish_collection_two_after_invite_if_due(
+                now=posted_at + timedelta(seconds=301)
+            )
+            self.assertEqual(finished["status"], "finished")
+            self.assertEqual((finished["chat_id"], finished["topic_id"]), (-100222, 22))
+            self.assertEqual(db.get_collection_slot(2).status, "finished")
+            self.assertEqual(db.get_collection_slot(1).status, "open")
+            self.assertEqual(db.get_setting("party_time"), "14:00")
+            self.assertGreaterEqual(db.db.query(Backup).count(), 1)
+            self.assertIsNone(db.finish_collection_two_after_invite_if_due(
+                now=posted_at + timedelta(seconds=600)
+            ))
+
+    def test_pending_receipt_blocks_automatic_finalization(self):
+        from datetime import timedelta
+        with self.db() as db:
+            batch = db.start_collection_two_game_invites(COLLECTOR)
+            for uid in batch["recipients"]:
+                db.mark_collection_two_invite_attempt(uid)
+                db.mark_collection_two_invite_attempt(uid, result=True)
+            db.claim_collection_two_game_post()
+            db.record_collection_two_game_post(700)
+            posted = datetime.fromisoformat(
+                json.loads(db.get_collection_slot(2).settings_json)["game_invitation"]["group_posted_at"]
+            )
+            db.upsert_collection_entry(
+                2, 106, role="donat", receipt_status="pending",
+                receipt_file_id="telegram-receipt-106",
+            )
+            self.assertIsNone(db.finish_collection_two_after_invite_if_due(
+                now=posted + timedelta(minutes=6)
+            ))
+            self.assertEqual(db.get_collection_slot(2).status, "open")
+            db.review_collection_receipt(2, 106, True)
+        with self.db() as db:
+            finished = db.finish_collection_two_after_invite_if_due(
+                now=posted + timedelta(minutes=7)
+            )
+            self.assertEqual(finished["status"], "finished")
+            self.assertEqual(db.get_collection_entry(1, 999).receipt_status, "approved")
+
+    def test_test_collection_invite_auto_closes_without_modifying_real_collection(self):
+        from datetime import timedelta
+        with self.db() as db:
+            slot = db.get_collection_slot(2)
+            slot.mode = "test"
+            db.db.commit()
+            batch = db.start_collection_two_game_invites(COLLECTOR)
+            for uid in batch["recipients"]:
+                db.mark_collection_two_invite_attempt(uid)
+                db.mark_collection_two_invite_attempt(uid, result=True)
+            db.claim_collection_two_game_post()
+            db.record_collection_two_game_post(800)
+            posted = datetime.fromisoformat(
+                json.loads(db.get_collection_slot(2).settings_json)["game_invitation"]["group_posted_at"]
+            )
+        with self.db() as db:
+            closed = db.finish_collection_two_after_invite_if_due(
+                now=posted + timedelta(minutes=6)
+            )
+            self.assertEqual(closed["status"], "closed")
+            self.assertEqual(db.get_collection_slot(2).status, "closed")
+            self.assertEqual(db.get_collection_slot(1).status, "open")
+            self.assertEqual(db.get_setting("party_time"), "14:00")
+
+    def test_finalizer_posts_only_to_second_collection_topic(self):
+        from collection_scheduler import collection_two_invitation_finish_once
+
+        async def run():
+            bot = SimpleNamespace(send_message=AsyncMock())
+            fake = SimpleNamespace(
+                finish_collection_two_after_invite_if_due=lambda: {
+                    "status": "finished", "chat_id": -100222, "topic_id": 22
+                },
+                __enter__=None,
+            )
+            from unittest.mock import MagicMock
+            db = MagicMock()
+            db.finish_collection_two_after_invite_if_due.return_value = {
+                "status": "finished", "chat_id": -100222, "topic_id": 22
+            }
+            ctx = MagicMock()
+            ctx.__enter__.return_value = db
+            with patch("collection_scheduler.Database", return_value=ctx), \
+                 patch.object(handlers, "collection_two_roster_text", return_value="Список №2"), \
+                 patch.object(handlers, "split_roster_message", side_effect=lambda txt: [txt]):
+                await collection_two_invitation_finish_once(bot)
+            bot.send_message.assert_awaited_once()
+            args, kwargs = bot.send_message.await_args
+            self.assertEqual(args[0], -100222)
+            self.assertEqual(kwargs["message_thread_id"], 22)
+            self.assertIn("Список №2", args[1])
+
+        asyncio.run(run())
+
+
 if __name__ == "__main__":
     unittest.main()
