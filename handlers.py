@@ -12493,7 +12493,7 @@ def build_collection_two_wizard_settings(data: dict, mode: str, existing: dict) 
         return value
 
     raw_time = data.get(f"{prefix}_time", "")
-    if not isinstance(raw_time, str) or not re.fullmatch(r"\\d{1,2}:\\d{2}", raw_time):
+    if not isinstance(raw_time, str) or not re.fullmatch(r"\d{1,2}:\d{2}", raw_time):
         raise ValueError("Введите время начала в формате ЧЧ:ММ")
     hour, minute = map(int, raw_time.split(":"))
     if hour > 23 or minute > 59:
@@ -12533,11 +12533,11 @@ def build_collection_two_wizard_settings(data: dict, mode: str, existing: dict) 
     if donat_enabled and (not payment_method or not payment_phone or not payment_bank):
         raise ValueError("Заполните реквизиты оплаты второго сбора")
     payment_details = (
-        f"📱 {sanitize_text(str(payment_phone))}\\n"
+        f"📱 {sanitize_text(str(payment_phone))}\n"
         f"🏦 {sanitize_text(str(payment_bank))}"
     ) if donat_enabled else ""
     if donat_enabled and payment_comment:
-        payment_details += f"\\n💬 {sanitize_text(str(payment_comment))}"
+        payment_details += f"\n💬 {sanitize_text(str(payment_comment))}"
 
     sponsor_payment_required = (
         existing.get("sponsor_payment_required")
@@ -12588,9 +12588,9 @@ async def publish_collection_two_from_wizard(callback: CallbackQuery, state: FSM
 
     announcement = settings["announcement_text"]
     if settings["max_donat"]:
-        announcement += f"\\n🎫 Минимум билетов для дилера: {settings['min_tickets']}"
+        announcement += f"\n🎫 Минимум билетов для дилера: {settings['min_tickets']}"
     if settings["max_ruby"]:
-        announcement += f"\\n💎 Минимум рубинов для участия: {settings['min_ruby']}"
+        announcement += f"\n💎 Минимум рубинов для участия: {settings['min_ruby']}"
     await callback.answer("⏳ Публикую второй сбор...")
     try:
         await safe_edit_text(callback.message, "⏳ Публикация анонса сбора №2...",
