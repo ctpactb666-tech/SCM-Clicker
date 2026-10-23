@@ -18597,7 +18597,7 @@ async def render_invite_send_confirm(callback: CallbackQuery, data: dict):
             "Приглашения уйдут только участникам сбора №2.",
         ]
         await send_callback_with_background(
-            callback, "\\n".join(lines),
+            callback, "\n".join(lines),
             reply_markup=InlineKeyboardMarkup(inline_keyboard=[
                 [InlineKeyboardButton(text=f"📨 Отправить ({len(candidates)})",
                                       callback_data="invsel_send")],
@@ -18653,7 +18653,7 @@ async def send_collector_invite_to_participant(bot, user_id: int, collector: dic
         id_line = f"🆔 ID: `{collector_id}`\n" if collector_id and collector_id > 0 else ""
 
         message_text = (
-            ("🎮 *ПРИГЛАШЕНИЕ В ИГРУ — СБОР №2!*\\n" if collection_slot == 2 else "🎮 *ПРИГЛАШЕНИЕ В ИГРУ SCM PARTY!*\\n")
+            ("🎮 *ПРИГЛАШЕНИЕ В ИГРУ — СБОР №2!*\n" if collection_slot == 2 else "🎮 *ПРИГЛАШЕНИЕ В ИГРУ SCM PARTY!*\n") +
             "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n\n"
             f"👑 Ваш собиратель (главный по сбору): *{collector_name}*{collector_username}\n\n"
             "Добавьте его в друзья в игре или дождитесь, пока добавится он сам - вот его данные:\n"
@@ -18756,7 +18756,7 @@ async def send_collection_two_game_invitations(
                 names_for_role = names_by_role[role]
                 if names_for_role:
                     lines += [f"{title} ({len(names_for_role)}):"] + [
-                        "• " + str(n).replace("\\n", " ")[:100] for n in names_for_role
+                        "• " + str(n).replace("\n", " ")[:100] for n in names_for_role
                     ] + [""]
             lines += [
                 "━━━━━━━━━━━━━━━━━━━━━━",
@@ -18766,7 +18766,7 @@ async def send_collection_two_game_invitations(
             if time_label:
                 lines.append(f"🕐 Время: {time_label}")
             lines.append("Добавьте собирателя в друзья и нажмите кнопку для входа!")
-            pages = split_roster_message("\\n".join(lines))
+            pages = split_roster_message("\n".join(lines))
             for index, page in enumerate(pages):
                 sent = await callback.bot.send_message(
                     chat_id, page, message_thread_id=topic_id,
@@ -18798,16 +18798,16 @@ async def send_collection_two_game_invitations(
     failed = len(current.get("failed", []))
     unresolved = len(current.get("attempted", [])) - delivered - failed
     summary = (
-        f"🎮 Сбор №2 — приглашения\\n\\n"
-        f"📨 Доставлено: {delivered} из {total}\\n"
-        f"❌ Не доставлено: {failed}\\n"
-        f"⚠️ Незавершённых попыток: {unresolved}\\n"
-        f"В этом запуске отправлено: {delivered_now}\\n\\n"
+        f"🎮 Сбор №2 — приглашения\n\n"
+        f"📨 Доставлено: {delivered} из {total}\n"
+        f"❌ Не доставлено: {failed}\n"
+        f"⚠️ Незавершённых попыток: {unresolved}\n"
+        f"В этом запуске отправлено: {delivered_now}\n\n"
         f"{group_result}"
     )
     if failed_now:
-        summary += "\\n\\nНе доставлены:\\n" + "\\n".join(
-            "• " + str(name).replace("\\n", " ")[:80] for name in failed_now[:10]
+        summary += "\n\nНе доставлены:\n" + "\n".join(
+            "• " + str(name).replace("\n", " ")[:80] for name in failed_now[:10]
         )
     await send_callback_with_background(
         callback, summary,
