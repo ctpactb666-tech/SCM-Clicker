@@ -63,6 +63,69 @@ class Database:
         self.db.refresh(slot)
         return slot
 
+    def maybe_draw_collection_two_guests(self):
+        """Idempotent round-local guest lottery after approved paid roles fill.
+
+        Only runs for slot 2 with auto_randomizer_enabled. Never accesses
+        legacy Participants or legacy randomizer_triggered global Setting.
+        """
+        import random
+        from models import CollectionEntry, CollectionSlot
+        try:
+            if self.db.get_bind().dialect.name == "sqlite":
+                from sqlalchemy import text
+                self.db.execute(text("BEGIN IMMEDIATE"))
+            slot = (self.db.query(CollectionSlot)
+                    .filter_by(slot_number=2).with_for_update().first())
+            if slot is None or slot.status != "open":
+                self.db.rollback()
+                return []
+            try:
+                settings = json.loads(slot.settings_json or "{}")
+            except (ValueError, TypeError):
+                self.db.rollback()
+                return []
+            if (not isinstance(settings, dict) or
+                    settings.get("auto_randomizer_enabled") is not True or
+                    settings.get("randomizer_triggered") is True):
+                self.db.rollback()
+                return []
+            limits = self.get_collection_two_limits()
+            if not any(limits.get(role, 0) > 0 for role in ("donat", "ruby")):
+                self.db.rollback()
+                return []
+            entries = (self.db.query(CollectionEntry)
+                       .filter_by(collection_id=slot.id).all())
+            for role in ("donat", "ruby"):
+                if limits[role] and sum(bool(
+                    e.role == role and e.approved_at is not None
+                ) for e in entries) < limits[role]:
+                    self.db.rollback()
+                    return []
+            free = limits["guest"] - sum(
+                bool(e.is_guest and e.approved_at is not None) for e in entries
+            )
+            candidates = [
+                e for e in entries if e.is_guest and e.approved_at is None
+                and e.receipt_status != "rejected"
+            ]
+            if free <= 0 or not candidates:
+                self.db.rollback()
+                return []
+            winners = random.sample(candidates, min(free, len(candidates)))
+            for entry in winners:
+                entry.approved_at = datetime.now()
+                entry.receipt_status = "not_required"
+            settings["randomizer_triggered"] = True
+            slot.settings_json = json.dumps(settings, ensure_ascii=False)
+            selected = [(e.user_id, e.game_nickname or e.display_name or
+                         f"Участник {e.user_id}") for e in winners]
+            self.db.commit()
+            return selected
+        except Exception:
+            self.db.rollback()
+            raise
+
     def convert_collection_two_test_to_real(self):
         """Convert test signups to payment review without touching collection 1.
 
