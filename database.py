@@ -551,6 +551,164 @@ class Database:
                 .order_by(CollectionEntry.approved_at.is_(None),
                           CollectionEntry.approved_at, CollectionEntry.id).all())
 
+    def get_collection_two_invite_recipients(self, exclude_id=None):
+        """Only approved participants from slot 2, never legacy eligible participants."""
+        slot = self.get_collection_slot(2)
+        if slot is None or slot.status != "open":
+            return []
+        rows = self.get_collection_entries(2)
+        return [
+            e for e in rows
+            if e.user_id != exclude_id and e.approved_at is not None
+            and (
+                (e.is_guest and e.role == "guest" and e.receipt_status != "rejected")
+                or (
+                    e.role in ("donat", "ruby")
+                    and (
+                        e.receipt_status == "approved"
+                        or (slot.mode == "test" and e.receipt_status == "not_required")
+                    )
+                )
+            )
+        ]
+
+    def _lock_collection_two_invitation(self):
+        """Serialize the invitation outbox on PostgreSQL and SQLite."""
+        from models import CollectionSlot
+        if self.db.get_bind().dialect.name == "sqlite":
+            from sqlalchemy import text
+            self.db.execute(text("BEGIN IMMEDIATE"))
+        slot = (self.db.query(CollectionSlot)
+                .filter_by(slot_number=2).with_for_update().first())
+        if slot is None or slot.status != "open":
+            raise ValueError("Приглашения доступны только для открытого сбора №2")
+        settings = json.loads(slot.settings_json or "{}")
+        if not isinstance(settings, dict):
+            raise ValueError("Повреждены настройки второго сбора")
+        return slot, settings
+
+    def start_collection_two_game_invites(self, collector: dict):
+        """Persist a round-local recipient snapshot; resumes never re-send attempted IDs.
+
+        Successful and failed attempts are recorded independently. Marking an
+        attempt BEFORE Telegram send guarantees a repeated callback will not
+        dispatch the same recipient again; after a crash, unresolved attempts
+        require manual verification rather than risking a duplicate.
+        """
+        if (not isinstance(collector, dict) or not collector.get("name")
+                or not collector.get("tag")):
+            raise ValueError("Выберите собирателя с игровым ником и тегом")
+        identity = {
+            "user_id": int(collector.get("user_id") or 0),
+            "name": str(collector.get("name") or "")[:255],
+            "username": str(collector.get("username") or "")[:255],
+            "nick": str(collector.get("nick") or "")[:100],
+            "tag": str(collector.get("tag") or "")[:100],
+        }
+        try:
+            slot, settings = self._lock_collection_two_invitation()
+            batch = settings.get("game_invitation")
+            if batch is None:
+                recipients = [
+                    e.user_id for e in self.get_collection_two_invite_recipients(
+                        identity["user_id"] if identity["user_id"] > 0 else None
+                    )
+                ]
+                if not recipients:
+                    raise ValueError("Во втором сборе нет подтверждённых участников для приглашения")
+                batch = {
+                    "collector": identity,
+                    "recipients": recipients,
+                    "attempted": [],
+                    "delivered": [],
+                    "failed": [],
+                    "group_attempted": False,
+                    "group_message_id": None,
+                    "started_at": datetime.now().isoformat(),
+                }
+                settings["game_invitation"] = batch
+                slot.settings_json = json.dumps(settings, ensure_ascii=False)
+                self.db.commit()
+            elif not isinstance(batch, dict) or batch.get("collector") != identity:
+                raise ValueError(
+                    "Приглашения сбора №2 уже начаты с другим собирателем. "
+                    "Повторная рассылка заблокирована."
+                )
+            return batch
+        except Exception:
+            self.db.rollback()
+            raise
+
+    def mark_collection_two_invite_attempt(self, user_id: int, *, result=None):
+        """Atomic per-user claim or completion; never modifies slot 1."""
+        if type(user_id) is not int or user_id <= 0:
+            raise ValueError("Неверный получатель приглашения")
+        if result not in (None, True, False):
+            raise ValueError("Неверный результат отправки")
+        try:
+            slot, settings = self._lock_collection_two_invitation()
+            batch = settings.get("game_invitation")
+            if not isinstance(batch, dict) or user_id not in batch.get("recipients", []):
+                raise ValueError("Получатель отсутствует в рассылке")
+            attempted = batch["attempted"]
+            if result is None:
+                if user_id in attempted:
+                    self.db.rollback()
+                    return False
+                attempted.append(user_id)
+            else:
+                if user_id not in attempted:
+                    raise ValueError("Сначала зарезервируйте отправку")
+                if user_id in batch["delivered"] or user_id in batch["failed"]:
+                    self.db.rollback()
+                    return False
+                batch["delivered" if result else "failed"].append(user_id)
+            slot.settings_json = json.dumps(settings, ensure_ascii=False)
+            self.db.commit()
+            return True
+        except Exception:
+            self.db.rollback()
+            raise
+
+    def claim_collection_two_game_post(self):
+        """Publish game-entry button to topic №2 at most once per round."""
+        try:
+            slot, settings = self._lock_collection_two_invitation()
+            batch = settings.get("game_invitation")
+            if not isinstance(batch, dict):
+                raise ValueError("Сначала разошлите приглашения участникам №2")
+            if batch.get("group_attempted"):
+                self.db.rollback()
+                return None
+            resolved = set(batch.get("delivered", [])) | set(batch.get("failed", []))
+            if resolved != set(batch.get("recipients", [])):
+                raise ValueError(
+                    "Не все приглашения завершены. Проверьте недоставленные "
+                    "и незавершённые попытки перед публикацией."
+                )
+            batch["group_attempted"] = True
+            slot.settings_json = json.dumps(settings, ensure_ascii=False)
+            self.db.commit()
+            return slot.chat_id, slot.topic_id, batch
+        except Exception:
+            self.db.rollback()
+            raise
+
+    def record_collection_two_game_post(self, message_id: int):
+        if type(message_id) is not int or message_id <= 0:
+            raise ValueError("Неверный ID сообщения в топике")
+        try:
+            slot, settings = self._lock_collection_two_invitation()
+            batch = settings.get("game_invitation")
+            if not isinstance(batch, dict) or not batch.get("group_attempted"):
+                raise ValueError("Публикация приглашения не была запрошена")
+            batch["group_message_id"] = message_id
+            slot.settings_json = json.dumps(settings, ensure_ascii=False)
+            self.db.commit()
+        except Exception:
+            self.db.rollback()
+            raise
+
     def get_collection_two_archive(self, limit: int = 50):
         """Inspect archived rounds without exposing them as current participants."""
         from models import CollectionEntryArchive
