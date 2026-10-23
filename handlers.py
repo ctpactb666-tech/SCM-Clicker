@@ -18473,6 +18473,15 @@ async def admin_invite(callback: CallbackQuery, state: FSMContext):
     if not is_admin(callback.from_user.id):
         await callback.answer("⛔ Доступ запрещен", show_alert=True)
         return
+    data = await state.get_data()
+    if data.get("invite_collection_slot") not in (1, 2):
+        # Entry from other admin panels must not default silently to slot 1.
+        await callback.message.answer(
+            "🎮 Выберите сбор для отправки приглашений в игру:",
+            reply_markup=collection_slot_picker("invite"),
+        )
+        await callback.answer()
+        return
     await state.update_data(invite_collector_id=None, invite_collector_name=None,
                              invite_collector_username=None, invite_collector_nick=None,
                              invite_collector_tag=None, invite_selected=[], invite_page=0)
