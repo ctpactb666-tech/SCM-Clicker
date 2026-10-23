@@ -55,7 +55,8 @@ async def collection_two_auto_open_watchdog(bot, interval_seconds=20):
             logger.exception("Error checking collection 2 game invitation finalization")
         await asyncio.sleep(interval_seconds)
 
-\nasync def collection_two_invitation_finish_once(bot):
+
+async def collection_two_invitation_finish_once(bot):
     """One restart-safe finalization check after a second-collection game invite."""
     try:
         with Database() as db:
