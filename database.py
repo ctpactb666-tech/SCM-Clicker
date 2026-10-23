@@ -634,6 +634,10 @@ class Database:
                     "Приглашения сбора №2 уже начаты с другим собирателем. "
                     "Повторная рассылка заблокирована."
                 )
+            else:
+                # Reuse the existing round snapshot without leaving an open
+                # SQLite BEGIN IMMEDIATE transaction after a read-only resume.
+                self.db.rollback()
             return batch
         except Exception:
             self.db.rollback()
