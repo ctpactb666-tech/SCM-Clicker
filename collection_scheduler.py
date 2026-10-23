@@ -61,7 +61,9 @@ async def collection_two_invitation_finish_once(bot):
     try:
         with Database() as db:
             event = db.finish_collection_two_after_invite_if_due()
-            if event and event["status"] == "finished":
+            if not isinstance(event, dict) or event.get("status") not in ("finished", "closed"):
+                return
+            if event["status"] == "finished":
                 from handlers import collection_two_roster_text
                 roster = collection_two_roster_text(db)
             else:
