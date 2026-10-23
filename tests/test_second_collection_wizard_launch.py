@@ -102,6 +102,44 @@ class WizardLaunchTests(unittest.TestCase):
                     mode="test", settings=dict(SETTINGS), announcement_message_id=22
                 )
             self.assertEqual(db.get_collection_slot(1).status, "open")
+    def test_test_round_signups_are_free_then_receipts_required_after_conversion(self):
+        from models import Backup
+        with self.db() as db:
+            db.launch_collection_two_from_wizard(
+                mode="test", settings=dict(SETTINGS), announcement_message_id=501
+            )
+            participant = db.register_collection_two(900001, "donat", 1)
+            self.assertEqual(participant.receipt_status, "not_required")
+            self.assertIsNotNone(participant.approved_at)
+            with self.assertRaisesRegex(ValueError, "тестового"):
+                db.submit_collection_receipt(2, 900001, "test-file")
+            recipients = db.convert_collection_two_test_to_real()
+            self.assertEqual(recipients, [900001])
+            self.assertGreaterEqual(db.db.query(Backup).count(), 1)
+            self.assertEqual(db.get_collection_slot(2).mode, "auto")
+            self.assertFalse(json.loads(db.get_collection_slot(2).settings_json)["test_mode"])
+            row = db.get_collection_entry(2, 900001)
+            self.assertEqual(row.receipt_status, "not_submitted")
+            self.assertIsNone(row.approved_at)
+            db.submit_collection_receipt(2, 900001, "real-payment-file")
+            db.review_collection_receipt(2, 900001, True)
+            self.assertEqual(db.get_collection_entry(2, 900001).receipt_status, "approved")
+            self.assertEqual(db.get_collection_slot(1).status, "open")
+            self.assertEqual(db.get_setting("party_time"), "14:00")
+
+    def test_sponsor_can_prove_rubies_without_monetary_charge(self):
+        with self.db() as db:
+            settings = dict(SETTINGS, sponsor_payment_required=False)
+            db.launch_collection_two_from_wizard(
+                mode="manual", settings=settings, announcement_message_id=505
+            )
+            entry = db.register_collection_two(900002, "ruby", 3)
+            self.assertEqual(entry.total_price, 0)
+            db.submit_collection_receipt(2, 900002, "ruby-proof-image")
+            db.review_collection_receipt(2, 900002, True)
+            self.assertEqual(db.get_collection_entry(2, 900002).receipt_status, "approved")
+            self.assertEqual(db.get_collection_slot(1).status, "open")
+
 
 
 if __name__ == "__main__":
