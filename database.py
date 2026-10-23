@@ -89,6 +89,12 @@ class Database:
                     entry.receipt_status = "not_submitted"
                     entry.approved_at = None
                     users.append(entry.user_id)
+            import json
+            settings = json.loads(slot.settings_json or "{}")
+            if not isinstance(settings, dict):
+                raise ValueError("Повреждены настройки тестового сбора №2")
+            settings["test_mode"] = False
+            slot.settings_json = json.dumps(settings, ensure_ascii=False)
             slot.mode = "auto"
             self.db.commit()
             return users
