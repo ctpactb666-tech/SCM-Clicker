@@ -1,0 +1,174 @@
+"""Regression tests: same wizard navigation for both collection slots.
+
+Publication of slot two stays fail-closed until its independent writer exists.
+"""
+import asyncio
+import unittest
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
+
+import handlers
+
+
+class MemoryState:
+    def __init__(self, **data):
+        self.data = dict(data)
+        self.active_state = None
+
+    async def get_data(self):
+        return dict(self.data)
+
+    async def clear(self):
+        self.data.clear()
+        self.active_state = None
+
+    async def update_data(self, **changes):
+        self.data.update(changes)
+
+    async def set_state(self, state):
+        self.active_state = state
+
+
+def fake_callback(action="auto", slot=2):
+    message = SimpleNamespace(
+        chat=SimpleNamespace(type="private"),
+        answer=AsyncMock(),
+        model_copy=lambda update: SimpleNamespace(
+            from_user=update["from_user"], answer=AsyncMock()
+        ),
+    )
+    return SimpleNamespace(
+        data=f"collection_slot:{action}:{slot}",
+        from_user=SimpleNamespace(id=123, full_name="Test admin"),
+        message=message,
+        answer=AsyncMock(),
+    )
+
+
+class SecondCollectionWizardRoutingTests(unittest.TestCase):
+    def test_all_modes_start_from_selected_slot(self):
+        async def run():
+            for action, handler_name in (
+                ("auto", "admin_auto_mode_start"),
+                ("test", "admin_test_mode_start"),
+            ):
+                with self.subTest(mode=action):
+                    cb = fake_callback(action)
+                    state = MemoryState(unrelated_key="old")
+                    starter = AsyncMock()
+                    with (
+                        patch.object(handlers, "is_admin", return_value=True),
+                        patch.object(handlers, "is_super_admin", return_value=True),
+                        patch.object(handlers, handler_name, starter),
+                    ):
+                        await handlers.handle_collection_slot_choice(cb, state)
+                    starter.assert_awaited_once_with(
+                        cb, state, collection_slot=2
+                    )
+        asyncio.run(run())
+
+    def test_manual_second_collects_roles_before_announcement(self):
+        async def run():
+            cb = fake_callback("manual")
+            with (
+                patch.object(handlers, "is_admin", return_value=True),
+                patch.object(handlers, "is_super_admin", return_value=True),
+            ):
+                await handlers.handle_collection_slot_choice(cb, MemoryState())
+            buttons = [
+                btn.callback_data
+                for row in cb.message.answer.await_args.kwargs["reply_markup"].inline_keyboard
+                for btn in row
+            ]
+            self.assertEqual(buttons, [
+                "scm2_manual_roles:donat",
+                "scm2_manual_roles:ruby",
+                "scm2_manual_roles:both",
+            ])
+            cb.data = "scm2_manual_roles:both"
+            wizard = AsyncMock()
+            state = MemoryState()
+            with (
+                patch.object(handlers, "is_super_admin", return_value=True),
+                patch.object(handlers, "start_manual_collection_wizard", wizard),
+            ):
+                await handlers.collection_two_manual_roles(cb, state)
+            self.assertEqual(wizard.await_args.kwargs, {
+                "include_donat": True,
+                "include_ruby": True,
+                "collection_slot": 2,
+            })
+        asyncio.run(run())
+
+    def test_mode_starters_keep_explicit_slot_and_reset_old_state(self):
+        async def run():
+            for kind in ("auto", "test"):
+                with self.subTest(mode=kind):
+                    state = MemoryState(collection_slot=1, old="stale")
+                    cb = fake_callback(kind)
+                    starter = (
+                        handlers.admin_auto_mode_start
+                        if kind == "auto" else handlers.admin_test_mode_start
+                    )
+                    with (
+                        patch.object(handlers, "is_admin", return_value=True),
+                        patch.object(handlers, "send_callback_with_background", new_callable=AsyncMock),
+                    ):
+                        await starter(cb, state, collection_slot=2)
+                    self.assertEqual(state.data["collection_slot"], 2)
+                    self.assertNotIn("old", state.data)
+                    self.assertEqual(
+                        bool(state.data.get("test_mode")), kind == "test"
+                    )
+        asyncio.run(run())
+
+    def test_manual_master_preserves_slot_two(self):
+        async def run():
+            state = MemoryState(collection_slot=1, old="stale")
+            message = SimpleNamespace(answer=AsyncMock())
+            await handlers.start_manual_collection_wizard(
+                message, state, True, False, collection_slot=2,
+            )
+            self.assertEqual(state.data, {
+                "collection_slot": 2,
+                "manual_include_donat": True,
+                "manual_include_ruby": False,
+            })
+            self.assertIsNotNone(state.active_state)
+            self.assertIn("waiting_manual_announce", str(state.active_state))
+        asyncio.run(run())
+
+    def test_slot_two_cannot_write_into_legacy_main_collection(self):
+        async def run():
+            auto = {
+                "collection_slot": 2, "auto_announce": "Test", "auto_time": "21:00",
+                "auto_payment_method": "sbp", "auto_payment_phone": "111",
+                "auto_payment_bank": "Test", "auto_party_count": 1,
+                "auto_max_donat": 2, "auto_max_tickets": 20,
+                "auto_min_tickets": 1, "auto_price_per_ticket": 10,
+                "auto_max_ruby": 1, "auto_min_ruby": 2,
+                "auto_max_guest": 1, "auto_randomizer_enabled": False,
+            }
+            manual = {
+                "collection_slot": 2, "manual_announce": "Test",
+                "manual_time": "21:00", "manual_include_donat": False,
+                "manual_include_ruby": True,
+            }
+            for fn, payload in (
+                (handlers.admin_auto_mode_confirm, auto),
+                (handlers.admin_manual_collection_confirm, manual),
+            ):
+                with self.subTest(fn=fn.__name__):
+                    cb = fake_callback()
+                    with (
+                        patch.object(handlers, "is_admin", return_value=True),
+                        patch.object(handlers, "Database", side_effect=AssertionError("slot 1 database write")),
+                    ):
+                        await fn(cb, MemoryState(**payload))
+                    cb.answer.assert_awaited_once()
+                    self.assertTrue(cb.answer.await_args.kwargs["show_alert"])
+        asyncio.run(run())
+
+
+if __name__ == "__main__":
+    unittest.main()
