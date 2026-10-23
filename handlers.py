@@ -3236,17 +3236,24 @@ async def collection_participation_choice(callback: CallbackQuery, state: FSMCon
     with Database() as db:
         slot = db.get_collection_slot(2)
         entry = db.get_collection_entry(2, callback.from_user.id)
+        limits = db.get_collection_two_limits() if slot and slot.status == "open" else {}
     if slot is None or slot.status != "open":
         await callback.answer("Сбор №2 сейчас закрыт.", show_alert=True)
         return
     if entry is None:
+        options = []
+        if limits.get("donat", 0) > 0:
+            options.append([InlineKeyboardButton(text="🎟 Дилер", callback_data="scm2_role:donat")])
+        if limits.get("ruby", 0) > 0:
+            options.append([InlineKeyboardButton(text="💎 Спонсор", callback_data="scm2_role:ruby")])
+        if limits.get("guest", 0) > 0:
+            options.append([InlineKeyboardButton(text="🎲 Гость", callback_data="scm2_role:guest")])
+        if not options:
+            await callback.answer("Свободных ролей во втором сборе нет.", show_alert=True)
+            return
         await callback.message.answer(
             "🔵 Сбор №2 — выберите роль:",
-            reply_markup=InlineKeyboardMarkup(inline_keyboard=[
-                [InlineKeyboardButton(text="🎟 Дилер", callback_data="scm2_role:donat")],
-                [InlineKeyboardButton(text="💎 Спонсор", callback_data="scm2_role:ruby")],
-                [InlineKeyboardButton(text="🎲 Гость", callback_data="scm2_role:guest")],
-            ]),
+            reply_markup=InlineKeyboardMarkup(inline_keyboard=options),
         )
     else:
         await callback.message.answer(
@@ -3278,6 +3285,14 @@ async def collection_two_select_role(callback: CallbackQuery):
         if db.get_collection_entry(2, callback.from_user.id):
             await callback.answer("Вы уже подали заявку в сбор №2.", show_alert=True)
             return
+        limits = db.get_collection_two_limits()
+        if limits.get(role, 0) == 0:
+            await callback.answer("Эта роль недоступна во втором сборе.", show_alert=True)
+            return
+        settings = json.loads(slot.settings_json or "{}")
+        min_quantity = settings.get("min_tickets", 1) if role == "donat" else settings.get("min_ruby", 1)
+        if type(min_quantity) is not int or not 1 <= min_quantity <= 1000:
+            min_quantity = 1
         if role == "guest":
             try:
                 db.register_collection_two(
@@ -3296,13 +3311,15 @@ async def collection_two_select_role(callback: CallbackQuery):
             "collection_two_guest_candidates",
         )
     else:
+        amounts = sorted({n for n in (1, 3, 5, 10, min_quantity)
+                          if n >= min_quantity and n <= 1000})
         await callback.message.answer(
             "🔵 Выберите количество " + ("билетов:" if role == "donat" else "рубинов:"),
             reply_markup=InlineKeyboardMarkup(inline_keyboard=[
                 [InlineKeyboardButton(
                     text=f"{amount} " + ("билетов" if role == "donat" else "рубинов"),
                     callback_data=f"scm2_quantity:{role}:{amount}",
-                )] for amount in (1, 3, 5, 10)
+                )] for amount in amounts
             ]),
         )
     await callback.answer()
@@ -3319,7 +3336,7 @@ async def collection_two_select_quantity(callback: CallbackQuery):
     except (ValueError, AttributeError):
         await callback.answer("Неверное количество.", show_alert=True)
         return
-    if role not in ("donat", "ruby") or amount not in (1, 3, 5, 10):
+    if role not in ("donat", "ruby") or not 1 <= amount <= 1000:
         await callback.answer("Недопустимый вариант.", show_alert=True)
         return
     subscribed, reason = await check_subscription(callback.bot, callback.from_user.id)
@@ -3334,15 +3351,26 @@ async def collection_two_select_quantity(callback: CallbackQuery):
                 username=callback.from_user.username or "",
             )
             price = entry.total_price
+            slot = db.get_collection_slot(2)
+            settings = json.loads(slot.settings_json or "{}")
+            test = slot.mode == "test"
     except ValueError as exc:
         await callback.answer(str(exc)[:180], show_alert=True)
         return
+    if test:
+        instructions = "\\n🧪 Тестовый сбор: вы записаны без оплаты и чека."
+    elif role == "ruby" and settings.get("sponsor_payment_required") is False:
+        instructions = "\\n💎 Денежный перевод не нужен. Пришлите скриншот рубинов через /scm2."
+    elif price:
+        details = settings.get("payment_details", "") if role == "donat" else ""
+        instructions = (f"\\nСтоимость: {price} ₽. Отправьте чек через /scm2."
+                        + (f"\\n{details}" if details else ""))
+    else:
+        instructions = "\\nРеквизиты не настроены. Не переводите деньги."
     await callback.message.answer(
-        "🔵 Заявка сохранена. " + (
-            f"Билетов: {amount}." if role == "donat" else f"Рубинов: {amount}."
-        ) + (f"\nСтоимость: {price}. Для отправки чека используйте /scm2." if price else
-             "\nСтоимость пока не рассчитана: тарифы второго сбора ещё не настроены. "
-             "Не переводите деньги до подтверждения условий администратором.")
+        "🔵 Заявка сохранена. " +
+        (f"Билетов: {amount}." if role == "donat" else f"Рубинов: {amount}.") +
+        instructions, parse_mode=None,
     )
     await callback.answer()
 
@@ -8040,15 +8068,17 @@ async def collection_two_receipt_start(callback: CallbackQuery, state: FSMContex
     if entry.receipt_status == "pending" and entry.receipt_file_id:
         await callback.answer("Чек уже ожидает проверки администратором.", show_alert=True)
         return
-    if (entry.total_price or 0) <= 0:
-        await callback.answer(
-            "Стоимость заявки ещё не настроена. Не оплачивайте заявку.",
-            show_alert=True,
-        )
+    if slot.mode == "test":
+        await callback.answer("Тестовый сбор: чеки пока не нужны.", show_alert=True)
+        return
+    if entry.role == "donat" and (entry.total_price or 0) <= 0:
+        await callback.answer("Стоимость заявки не настроена. Не оплачивайте.", show_alert=True)
         return
     await state.set_state(SecondCollectionUserStates.waiting_receipt)
     await callback.message.answer(
-        "🧾 Отправьте фото чека или документ одним сообщением. "
+        ("🧾 Отправьте фото чека или документ одним сообщением. "
+         if entry.total_price else
+         "💎 Пришлите скриншот с подтверждением рубинов. ") +
         "Для отмены: /cancel."
     )
     await callback.answer()
