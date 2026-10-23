@@ -510,7 +510,7 @@ class Database:
             raise ValueError("Некорректный Telegram ID")
         if role not in ("donat", "ruby", "guest"):
             raise ValueError("Выберите допустимую роль")
-        if type(amount) is not int or (amount != 1 if role == "guest" else amount not in (1, 3, 5, 10)):
+        if type(amount) is not int or (amount != 1 if role == "guest" else not 1 <= amount <= 1000):
             raise ValueError("Недопустимое количество")
         try:
             # SQLite ignores SELECT ... FOR UPDATE. Acquire the writer lock
@@ -527,7 +527,33 @@ class Database:
             tariffs = self.get_collection_two_tariffs()
             if not tariffs:
                 raise ValueError("Тарифы сбора №2 не настроены")
+            import json
+            try:
+                settings = json.loads(slot.settings_json or "{}")
+            except (ValueError, TypeError) as exc:
+                raise ValueError("Повреждены настройки сбора №2") from exc
+            if not isinstance(settings, dict):
+                raise ValueError("Повреждены настройки сбора №2")
+            if role == "donat" and settings.get("allow_donat") is False:
+                raise ValueError("Дилеры отключены в текущем сборе №2")
+            if role == "ruby" and settings.get("allow_ruby") is False:
+                raise ValueError("Спонсоры отключены в текущем сборе №2")
+            if role == "guest" and settings.get("max_guest") == 0:
+                raise ValueError("Гости отключены в текущем сборе №2")
+            if role in ("donat", "ruby"):
+                key = "min_tickets" if role == "donat" else "min_ruby"
+                minimum = settings.get(key, 1)
+                if type(minimum) is int and amount < minimum:
+                    raise ValueError(f"Минимальное количество для выбранной роли: {minimum}")
             limits = self.get_collection_two_limits()
+            if role == "donat" and type(settings.get("max_tickets")) is int:
+                pool = settings["max_tickets"]
+                already = sum(
+                    e.tickets for e in self.db.query(CollectionEntry)
+                    .filter_by(collection_id=slot.id, role="donat").all()
+                )
+                if already + amount > pool:
+                    raise ValueError("Общий лимит билетов второго сбора исчерпан")
             # Guest registrations are candidates: the guest limit applies to
             # *approvals*, not to the queue of pending guest applications.
             # review_collection_guest() enforces the approved guest cap.
@@ -536,7 +562,10 @@ class Database:
                               .filter_by(collection_id=slot.id, role=role).count())
                 if registered >= limits[role]:
                     raise ValueError("Места для выбранной роли во втором сборе закончились")
-            cost = 0 if role == "guest" else amount * (tariffs[0] if role == "donat" else tariffs[1])
+            sponsor_cash = settings.get("sponsor_payment_required", True)
+            cost = (0 if role == "guest" or (role == "ruby" and sponsor_cash is False)
+                    else amount * (tariffs[0] if role == "donat" else tariffs[1]))
+            test_mode = slot.mode == "test"
             registry = self.get_nickname_tag(user_id)
             participant = self.get_participant(user_id)
             game_nickname = (
@@ -559,7 +588,8 @@ class Database:
                 ruby_amount=amount if role == "ruby" else 0,
                 total_price=cost,
                 is_guest=(role == "guest"),
-                receipt_status="not_required" if role == "guest" else "not_submitted",
+                receipt_status="not_required" if role == "guest" or test_mode else "not_submitted",
+                approved_at=datetime.now() if test_mode and role != "guest" else None,
             )
             self.db.add(entry)
             self.db.commit()
@@ -626,8 +656,10 @@ class Database:
                 raise ValueError("Участник не зарегистрирован для оплаты")
             if entry.role == "donat" and (entry.tickets <= 0 or entry.total_price <= 0):
                 raise ValueError("Для дилера сначала нужно указать билеты и стоимость")
-            if entry.role == "ruby" and (entry.ruby_amount <= 0 or entry.total_price <= 0):
-                raise ValueError("Для спонсора сначала нужно указать количество рубинов и стоимость")
+            if slot_number == 2 and slot.mode == "test":
+                raise ValueError("Во время тестового сбора чеки не требуются")
+            if entry.role == "ruby" and entry.ruby_amount <= 0:
+                raise ValueError("Для спонсора сначала укажите количество рубинов")
             if entry.receipt_status == "approved":
                 raise ValueError("Чек уже подтверждён")
             if entry.receipt_status == "pending" and entry.receipt_file_id:
