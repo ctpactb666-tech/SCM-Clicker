@@ -7648,6 +7648,33 @@ async def handle_collection_slot_choice(callback: CallbackQuery, state: FSMConte
         await callback.answer("Некорректный выбор", show_alert=True)
         return
     if slot == 2:
+        if action in ("auto", "manual", "test"):
+            if not is_super_admin(callback.from_user.id) or callback.message.chat.type != "private":
+                await callback.answer("Сбор №2 настраивается супер-администратором в личном чате.", show_alert=True)
+                return
+            with Database() as db:
+                current = db.get_collection_slot(2)
+            if current is None or not current.chat_id or not current.topic_id:
+                await callback.answer("Сначала привяжите топик сбора №2.", show_alert=True)
+                return
+            if current.status == "open":
+                await callback.answer("Сбор №2 уже открыт. Сначала завершите текущий раунд.", show_alert=True)
+                return
+            if current.status in ("closed", "finished"):
+                await callback.message.answer(
+                    "🔵 Подготовить новый раунд сбора №2? Предыдущие заявки, "
+                    "чеки и настройки будут сохранены в резервной копии и архиве. "
+                    "Сбор №1 не изменится.",
+                    reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
+                        InlineKeyboardButton(
+                            text="✅ Создать новый раунд",
+                            callback_data=f"scm2_begin_new:{action}",
+                        ),
+                        InlineKeyboardButton(text="❌ Отмена", callback_data="admin_main"),
+                    ]]),
+                )
+                await callback.answer()
+                return
         if action in ("final", "guests"):
             with Database() as db:
                 roster = collection_two_roster_text(db, guests_only=(action == "guests"))
@@ -7721,6 +7748,27 @@ async def handle_collection_slot_choice(callback: CallbackQuery, state: FSMConte
             await cmd_final_list(admin_message)
         elif action == "guests":
             await handle_guest_preliminary_list_btn(admin_message)
+
+
+@router.callback_query(F.data.startswith("scm2_begin_new:"))
+async def collection_two_begin_new_round(callback: CallbackQuery, state: FSMContext):
+    if not is_super_admin(callback.from_user.id) or callback.message.chat.type != "private":
+        await callback.answer("⛔ Доступ запрещён", show_alert=True)
+        return
+    action = callback.data.partition(":")[2]
+    if action not in ("auto", "manual", "test"):
+        await callback.answer("Неверный режим", show_alert=True)
+        return
+    try:
+        with Database() as db:
+            db.change_collection_status(2, "draft")
+    except ValueError as exc:
+        await callback.answer(str(exc)[:180], show_alert=True)
+        return
+    # Restart the same selection flow after the old round is backed up and
+    # archived atomically. The callback is answered by the delegated handler.
+    selected = callback.model_copy(update={"data": f"collection_slot:{action}:2"})
+    await handle_collection_slot_choice(selected, state)
 
 
 @router.callback_query(F.data.startswith("scm2_manual_roles:"))
