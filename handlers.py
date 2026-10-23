@@ -3310,6 +3310,7 @@ async def collection_two_select_role(callback: CallbackQuery):
             f"🎲 Новая заявка гостя во второй сбор от {callback.from_user.id}.",
             "collection_two_guest_candidates",
         )
+        await maybe_trigger_collection_two_randomizer(callback.bot)
     else:
         amounts = sorted({n for n in (1, 3, 5, 10, min_quantity)
                           if n >= min_quantity and n <= 1000})
@@ -8015,6 +8016,36 @@ async def notify_collection_two_superadmins(bot, text: str, callback_data: str):
             )
 
 
+async def maybe_trigger_collection_two_randomizer(bot):
+    """Choose slot-two guests exactly once when both paid role caps fill."""
+    try:
+        with Database() as db:
+            winners = db.maybe_draw_collection_two_guests()
+            slot = db.get_collection_slot(2) if winners else None
+        if not winners:
+            return
+    except Exception:
+        logger.exception("Ошибка автоматического розыгрыша гостей сбора №2")
+        return
+    winner_lines = [f"🎲 {name}" for _, name in winners]
+    topic_text = "🔵 Гости сбора №2 выбраны автоматически:\n" + "\n".join(winner_lines)
+    if slot and slot.chat_id and slot.topic_id:
+        await safe_send_message(bot, slot.chat_id, topic_text,
+                                message_thread_id=slot.topic_id, parse_mode=None)
+    for user_id, _ in winners:
+        await safe_send_message(
+            bot, user_id,
+            "🎉 Вы получили гостевое место во втором сборе SCM! "
+            "Следите за приглашением в игру.",
+            parse_mode=None,
+        )
+    await notify_collection_two_superadmins(
+        bot, f"🎲 Рандомайзер второго сбора выбрал {len(winners)} гостей.\n"
+             + "\n".join(winner_lines),
+        "collection_two_guest_candidates",
+    )
+
+
 @router.message(Command("scm2"))
 async def collection_two_user_menu(message: Message):
     if message.chat.type != "private":
@@ -8506,6 +8537,8 @@ async def collection_two_review_receipt(callback: CallbackQuery):
         )
     except Exception:
         logging.exception("Could not notify user %s about collection 2 receipt review", user_id)
+    if decision == "yes":
+        await maybe_trigger_collection_two_randomizer(callback.bot)
     await callback.answer()
 
 
