@@ -7656,7 +7656,11 @@ async def handle_collection_slot_choice(callback: CallbackQuery, state: FSMConte
             await callback.answer()
             return
         if action == "auto":
-            await collection_two_auto_open_menu(callback)
+            if not is_super_admin(callback.from_user.id):
+                await callback.answer("Сбор №2 настраивается супер-администратором.", show_alert=True)
+                return
+            await admin_auto_mode_start(callback, state)
+            await state.update_data(collection_slot=2)
             return
         if action == "manual":
             await collection_two_status_menu(callback)
@@ -12113,6 +12117,7 @@ async def admin_auto_mode_start(callback: CallbackQuery, state: FSMContext):
         return
 
     await state.clear()
+    await state.update_data(collection_slot=1)
     await send_callback_with_background(
         callback,
         "🤖 *АВТОРЕЖИМ - КАК ЭТО РАБОТАЕТ*\n"
@@ -12416,6 +12421,7 @@ async def process_auto_randomizer_choice(callback: CallbackQuery, state: FSMCont
     enabled = callback.data == "auto_randomizer_yes"
     await state.update_data(auto_randomizer_enabled=enabled)
     data = await state.get_data()
+    selected_slot = data.get("collection_slot", 1)
 
     details_preview = f"📱 {sanitize_text(data['auto_payment_phone'])}\n🏦 {sanitize_text(data['auto_payment_bank'])}"
     if data.get('auto_payment_comment'):
@@ -12423,7 +12429,7 @@ async def process_auto_randomizer_choice(callback: CallbackQuery, state: FSMCont
     randomizer_line = "✅ Включён" if enabled else "❌ Выключен (вручную)"
     test_mode_line = "\n🧪 *Это ТЕСТОВЫЙ сбор* - участники запишутся без чека, реквизиты уйдут только после «Перевести в реальный сбор»\n" if data.get('test_mode') else ""
     text = (
-        "🔎 *ПРОВЕРЬТЕ ПЕРЕД ПУБЛИКАЦИЕЙ*\n"
+        f"🔎 *СБОР №{selected_slot} — ПРОВЕРЬТЕ ПЕРЕД ПУБЛИКАЦИЕЙ*\n"
         "━━━━━━━━━━━━━━━━━━━━━━\n"
         f"{test_mode_line}\n"
         f"📝 *Анонс:*\n{sanitize_text(data['auto_announce'])}\n\n"
@@ -12461,6 +12467,14 @@ async def admin_auto_mode_confirm(callback: CallbackQuery, state: FSMContext):
     if not all(k in data for k in required):
         await callback.answer("❌ Данные потерялись, начните заново", show_alert=True)
         await state.clear()
+        return
+
+    # Never send collection №2 through the legacy №1 publisher: it would
+    # overwrite live first-collection settings, announce into the wrong topic,
+    # and merge the participants. Until the isolated publisher is ready, fail closed.
+    if data.get("collection_slot") == 2:
+        await callback.answer("Сбор №2: мастер сохранён, публикация пока недоступна.", show_alert=True)
+        await callback.message.answer("🔵 Настройки второго сбора введены. Публикация будет доступна после завершения независимого запуска. Сбор №1 не изменён.")
         return
 
     chat_id = get_welcome_chat_id()
