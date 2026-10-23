@@ -140,6 +140,40 @@ class WizardLaunchTests(unittest.TestCase):
             self.assertEqual(db.get_collection_entry(2, 900002).receipt_status, "approved")
             self.assertEqual(db.get_collection_slot(1).status, "open")
 
+    def test_slot_two_auto_randomizer_runs_once_only_after_verified_roles_fill(self):
+        settings = dict(
+            SETTINGS,
+            max_donat=1, max_ruby=1, max_guest=1,
+            auto_randomizer_enabled=True, randomizer_triggered=False,
+            sponsor_payment_required=False,
+        )
+        with self.db() as db:
+            db.launch_collection_two_from_wizard(
+                mode="auto", settings=settings, announcement_message_id=601
+            )
+            db.set_setting("randomizer_triggered", "legacy-first-value")
+            db.register_collection_two(920001, "donat", 1)
+            db.register_collection_two(920002, "ruby", 1)
+            db.register_collection_two(920003, "guest")
+            db.register_collection_two(920004, "guest")
+        with self.db() as db:
+            self.assertEqual(db.maybe_draw_collection_two_guests(), [])
+        with self.db() as db:
+            db.submit_collection_receipt(2, 920001, "dealer-receipt")
+            db.review_collection_receipt(2, 920001, True)
+            self.assertEqual(db.maybe_draw_collection_two_guests(), [])
+        with self.db() as db:
+            db.submit_collection_receipt(2, 920002, "sponsor-proof")
+            db.review_collection_receipt(2, 920002, True)
+        with self.db() as db:
+            winners = db.maybe_draw_collection_two_guests()
+            self.assertEqual(len(winners), 1)
+            self.assertIn(winners[0][0], (920003, 920004))
+            self.assertEqual(db.get_collection_summary(2)["guests"], 1)
+            self.assertEqual(db.maybe_draw_collection_two_guests(), [])
+            self.assertEqual(db.get_setting("randomizer_triggered"), "legacy-first-value")
+            self.assertEqual(db.get_collection_slot(1).status, "open")
+
 
 
 if __name__ == "__main__":
