@@ -8574,7 +8574,7 @@ async def admin_collection_topics(message: Message):
         reply_markup=InlineKeyboardMarkup(inline_keyboard=[
             [InlineKeyboardButton(text="🟢 Привязать топик №1", callback_data="admin_bind_welcome_room")],
             [InlineKeyboardButton(text="🔵 Привязать топик №2", callback_data="admin_bind_collection_two")],
-        ]),,
+        ]),
         parse_mode="HTML",
     )
 
