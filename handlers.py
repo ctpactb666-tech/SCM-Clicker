@@ -7801,6 +7801,11 @@ async def collection_two_test_convert(callback: CallbackQuery):
             slot = db.get_collection_slot(2)
             settings = json.loads(slot.settings_json or "{}") if slot else {}
             recipients = db.convert_collection_two_test_to_real()
+            role_by_user = {
+                entry.user_id: entry.role
+                for entry in db.get_collection_entries(2)
+                if entry.user_id in set(recipients)
+            }
     except (ValueError, TypeError) as exc:
         await callback.answer(str(exc)[:180], show_alert=True)
         return
@@ -7808,11 +7813,17 @@ async def collection_two_test_convert(callback: CallbackQuery):
     details = settings.get("payment_details", "")
     sent_count = 0
     for user_id in recipients:
-        text = (
-            "🔵 Тестовый сбор №2 переведён в реальный. "
-            "Теперь нужно прислать подтверждение через /scm2."
-            + (f"\\n\\nРеквизиты для дилеров:\\n{details}" if details else "")
-        )
+        if role_by_user.get(user_id) == "ruby":
+            text = (
+                "🔵 Тестовый сбор №2 переведён в реальный. "
+                "Переводить деньги не требуется: отправьте скриншот рубинов через /scm2."
+            )
+        else:
+            text = (
+                "🔵 Тестовый сбор №2 переведён в реальный. "
+                "Отправьте чек об оплате через /scm2."
+                + (f"\n\nРеквизиты:\n{details}" if details else "")
+            )
         try:
             await callback.bot.send_message(user_id, text, parse_mode=None)
             sent_count += 1
