@@ -63,6 +63,67 @@ class Database:
         self.db.refresh(slot)
         return slot
 
+    def launch_collection_two_from_wizard(self, *, mode: str, settings: dict,
+                                          announcement_message_id: int):
+        """Atomically open slot 2 with its own wizard settings.
+
+        Never touches the legacy global Settings table or slot 1. A concurrent
+        administrator can only open the same draft once (conditional UPDATE).
+        Telegram publication is done separately, with compensating deletion
+        if this database transition fails.
+        """
+        import json
+        from models import CollectionSlot
+        if mode not in ("auto", "manual", "test"):
+            raise ValueError("Недопустимый режим сбора №2")
+        if not isinstance(settings, dict):
+            raise ValueError("Некорректные параметры сбора №2")
+        if not isinstance(announcement_message_id, int) or announcement_message_id <= 0:
+            raise ValueError("Некорректный идентификатор анонса")
+        for key in ("start_time", "announcement_text", "ticket_price", "ruby_price",
+                    "max_donat", "max_ruby", "max_guest"):
+            if key not in settings:
+                raise ValueError(f"Не заполнена настройка сбора №2: {key}")
+        prices = (settings["ticket_price"], settings["ruby_price"])
+        limits = (settings["max_donat"], settings["max_ruby"], settings["max_guest"])
+        if any(type(p) is not int or not 1 <= p <= 1000000 for p in prices):
+            raise ValueError("Некорректные тарифы сбора №2")
+        if any(type(n) is not int or not 0 <= n <= 1000 for n in limits):
+            raise ValueError("Некорректные лимиты сбора №2")
+        import re
+        if not isinstance(settings["start_time"], str) or not re.fullmatch(
+                r"(?:[01][0-9]|2[0-3]):[0-5][0-9]", settings["start_time"]):
+            raise ValueError("Неправильное время начала сбора №2")
+        if not isinstance(settings["announcement_text"], str) or not settings["announcement_text"].strip():
+            raise ValueError("Не заполнен анонс сбора №2")
+        try:
+            if self.db.get_bind().dialect.name == "sqlite":
+                from sqlalchemy import text
+                self.db.execute(text("BEGIN IMMEDIATE"))
+            slot = (self.db.query(CollectionSlot)
+                    .filter_by(slot_number=2).with_for_update().first())
+            if slot is None or not slot.chat_id or not slot.topic_id:
+                raise ValueError("Сначала привяжите топик сбора №2")
+            if slot.status != "draft":
+                raise ValueError("Сбор №2 не в подготовке. Завершите или создайте новый раунд")
+            from models import CollectionEntry
+            if self.db.query(CollectionEntry).filter_by(collection_id=slot.id).count():
+                raise ValueError("В подготовке сбора №2 остались заявки; сначала создайте новый раунд")
+            updated = (self.db.query(CollectionSlot)
+                       .filter_by(id=slot.id, status="draft")
+                       .update({
+                           "status": "open", "mode": mode,
+                           "settings_json": json.dumps(settings, ensure_ascii=False),
+                           "announcement_message_id": announcement_message_id,
+                       }, synchronize_session=False))
+            if updated != 1:
+                raise ValueError("Сбор №2 уже был запущен другим администратором")
+            self.db.commit()
+            return self.get_collection_slot(2)
+        except Exception:
+            self.db.rollback()
+            raise
+
     def set_collection_two_tariffs(self, ticket_price: int, ruby_price: int):
         """Persist validated tariffs for slot 2 without touching the legacy slot."""
         import json
