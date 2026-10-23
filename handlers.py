@@ -12653,12 +12653,11 @@ async def admin_auto_mode_confirm(callback: CallbackQuery, state: FSMContext):
         await state.clear()
         return
 
-    # Never send collection №2 through the legacy №1 publisher: it would
-    # overwrite live first-collection settings, announce into the wrong topic,
-    # and merge the participants. Until the isolated publisher is ready, fail closed.
+    # Never execute the legacy slot-1 publisher for slot 2.
     if data.get("collection_slot") == 2:
-        await callback.answer("Сбор №2: мастер сохранён, публикация пока недоступна.", show_alert=True)
-        await callback.message.answer("🔵 Настройки второго сбора введены. Публикация будет доступна после завершения независимого запуска. Сбор №1 не изменён.")
+        await publish_collection_two_from_wizard(
+            callback, state, data, mode="test" if data.get("test_mode") else "auto"
+        )
         return
 
     chat_id = get_welcome_chat_id()
@@ -14192,9 +14191,9 @@ async def admin_manual_collection_confirm(callback: CallbackQuery, state: FSMCon
         await state.clear()
         return
 
-    # Slot 2 has a separate database; never run slot-1 settings or publisher.
+    # Manual slot 2 has its own settings, topic, applications and receipts.
     if data.get("collection_slot") == 2:
-        await callback.answer("Публикация №2 пока заблокирована ради сохранности данных №1.", show_alert=True)
+        await publish_collection_two_from_wizard(callback, state, data, mode="manual")
         return
 
     chat_id = get_welcome_chat_id()
