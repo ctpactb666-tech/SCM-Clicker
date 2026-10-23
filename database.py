@@ -4,7 +4,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy import func
 from models import SessionLocal, Participant, Settings, Statistic, ParticipationHistory,PartyEvent, PartyReport, ParticipantRole, NicknameRegistry, Backup, UserCollection, UserCollectionVote, UserCollectionParticipant, UserRatingStats, ChatMember, ChatActivityDaily, Giveaway, GiveawayParticipant, PlusPoint, PlusResetRequest, PlusWeeklyRank, SalariedAdmin
 from typing import Optional, List, Dict, Tuple
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 import json
 import logging
 import time
@@ -707,8 +707,79 @@ class Database:
             if not isinstance(batch, dict) or not batch.get("group_attempted"):
                 raise ValueError("Публикация приглашения не была запрошена")
             batch["group_message_id"] = message_id
+            batch["group_posted_at"] = datetime.now(timezone.utc).isoformat()
             slot.settings_json = json.dumps(settings, ensure_ascii=False)
             self.db.commit()
+        except Exception:
+            self.db.rollback()
+            raise
+
+    def finish_collection_two_after_invite_if_due(self, *, now=None, delay_seconds=300):
+        """Five-minute auto-finish for ONLY the launched second-collection round.
+
+        The posted game-entry message is the clock source, not the separately
+        configured start time. Database locking, the backup, and status change
+        happen in one transaction. Incomplete payments delay finalization,
+        rather than discarding pending receipts.
+        """
+        from models import CollectionEntry, CollectionSlot
+        if type(delay_seconds) is not int or delay_seconds < 0:
+            raise ValueError("Некорректная задержка закрытия")
+        now = now or datetime.now(timezone.utc)
+        if now.tzinfo is None:
+            raise ValueError("Требуется время с часовым поясом")
+        try:
+            if self.db.get_bind().dialect.name == "sqlite":
+                from sqlalchemy import text
+                self.db.execute(text("BEGIN IMMEDIATE"))
+            slot = (self.db.query(CollectionSlot)
+                    .filter_by(slot_number=2).with_for_update().first())
+            if slot is None or slot.status != "open":
+                self.db.rollback()
+                return None
+            settings = json.loads(slot.settings_json or "{}")
+            if not isinstance(settings, dict):
+                raise ValueError("Повреждены настройки второго сбора")
+            batch = settings.get("game_invitation")
+            if not isinstance(batch, dict) or not batch.get("group_message_id"):
+                self.db.rollback()
+                return None
+            raw = batch.get("group_posted_at")
+            if not isinstance(raw, str):
+                self.db.rollback()
+                return None
+            posted = datetime.fromisoformat(raw)
+            if posted.tzinfo is None:
+                raise ValueError("Время приглашения без часового пояса")
+            if now.astimezone(timezone.utc) < posted.astimezone(timezone.utc) + timedelta(seconds=delay_seconds):
+                self.db.rollback()
+                return None
+            entries = (self.db.query(CollectionEntry)
+                       .filter_by(collection_id=slot.id).all())
+            if slot.mode == "test":
+                new_status = "closed"
+            else:
+                if any(e.receipt_status == "pending" and e.receipt_file_id for e in entries):
+                    self.db.rollback()
+                    return None
+                if not any(
+                    (e.is_guest and e.approved_at is not None) or
+                    (not e.is_guest and e.receipt_status == "approved")
+                    for e in entries
+                ):
+                    self.db.rollback()
+                    return None
+                new_status = "finished"
+            self.create_collection_two_backup(
+                label="Авто: перед завершением через 5 мин после приглашения в игру",
+                _commit=False,
+            )
+            slot.status = new_status
+            batch["auto_finished_at"] = now.astimezone(timezone.utc).isoformat()
+            slot.settings_json = json.dumps(settings, ensure_ascii=False)
+            topic = (slot.chat_id, slot.topic_id)
+            self.db.commit()
+            return {"status": new_status, "chat_id": topic[0], "topic_id": topic[1]}
         except Exception:
             self.db.rollback()
             raise
