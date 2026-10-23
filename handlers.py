@@ -7659,9 +7659,7 @@ async def handle_collection_slot_choice(callback: CallbackQuery, state: FSMConte
             if not is_super_admin(callback.from_user.id):
                 await callback.answer("Сбор №2 настраивается супер-администратором.", show_alert=True)
                 return
-            await state.clear()
-            await state.update_data(collection_slot=2)
-            await admin_auto_mode_start(callback, state)
+            await admin_auto_mode_start(callback, state, collection_slot=2)
             return
         if action == "manual":
             if not is_super_admin(callback.from_user.id):
@@ -7702,9 +7700,7 @@ async def handle_collection_slot_choice(callback: CallbackQuery, state: FSMConte
             if not is_super_admin(callback.from_user.id):
                 await callback.answer("Сбор №2 настраивается супер-администратором.", show_alert=True)
                 return
-            await state.clear()
-            await state.update_data(collection_slot=2)
-            await admin_test_mode_start(callback, state)
+            await admin_test_mode_start(callback, state, collection_slot=2)
             return
     await callback.answer()
     if action == "auto":
@@ -12130,14 +12126,16 @@ async def admin_exit(callback: CallbackQuery):
 # ===== АВТОРЕЖИМ (мастер настройки + открытие сбора одним прогоном) =====
 
 @router.callback_query(F.data == "admin_auto_mode_start")
-async def admin_auto_mode_start(callback: CallbackQuery, state: FSMContext):
+async def admin_auto_mode_start(callback: CallbackQuery, state: FSMContext, *, collection_slot: int = 1):
     if not is_admin(callback.from_user.id):
         await callback.answer("⛔ Доступ запрещён", show_alert=True)
         return
 
-    slot = (await state.get_data()).get("collection_slot", 1)
+    if collection_slot not in (1, 2):
+        await callback.answer("Некорректный номер сбора", show_alert=True)
+        return
     await state.clear()
-    await state.update_data(collection_slot=slot)
+    await state.update_data(collection_slot=collection_slot)
     await send_callback_with_background(
         callback,
         "🤖 *АВТОРЕЖИМ - КАК ЭТО РАБОТАЕТ*\n"
@@ -19376,13 +19374,15 @@ async def handle_test_collection_start_btn(message: Message, state: FSMContext):
         return
     await _admin_open_via_message(message, admin_test_mode_start, state)
 
-async def admin_test_mode_start(callback: CallbackQuery, state: FSMContext):
+async def admin_test_mode_start(callback: CallbackQuery, state: FSMContext, *, collection_slot: int = 1):
     if not is_admin(callback.from_user.id):
         await callback.answer("⛔ Доступ запрещён", show_alert=True)
         return
-    slot = (await state.get_data()).get("collection_slot", 1)
+    if collection_slot not in (1, 2):
+        await callback.answer("Некорректный номер сбора", show_alert=True)
+        return
     await state.clear()
-    await state.update_data(test_mode=True, collection_slot=slot)
+    await state.update_data(test_mode=True, collection_slot=collection_slot)
     await send_callback_with_background(
         callback,
         "🧪 *СБОР ПРОВЕРКА - КАК ЭТО РАБОТАЕТ*\n"
