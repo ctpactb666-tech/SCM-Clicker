@@ -7673,8 +7673,26 @@ async def handle_collection_slot_choice(callback: CallbackQuery, state: FSMConte
     except (ValueError, AttributeError):
         await callback.answer("Некорректный выбор", show_alert=True)
         return
-    if action not in ("auto", "manual", "test", "final", "guests", "complete", "close") or slot not in (1, 2):
+    if action not in ("auto", "manual", "test", "final", "guests", "complete", "close", "invite") or slot not in (1, 2):
         await callback.answer("Некорректный выбор", show_alert=True)
+        return
+    if action == "invite":
+        if callback.message.chat.type != "private":
+            await callback.answer("Откройте личный чат с ботом.", show_alert=True)
+            return
+        if slot == 2:
+            if not is_super_admin(callback.from_user.id):
+                await callback.answer("Приглашения второго сбора отправляет супер-администратор.", show_alert=True)
+                return
+            with Database() as db:
+                current = db.get_collection_slot(2)
+            if current is None or current.status != "open":
+                await callback.answer("Сбор №2 не открыт.", show_alert=True)
+                return
+        await state.clear()
+        await state.update_data(invite_collection_slot=slot)
+        await render_invite_collector_list(callback, 0)
+        await callback.answer()
         return
     if slot == 2:
         if action in ("auto", "manual", "test"):
@@ -7950,10 +7968,8 @@ async def handle_final_export_excel_btn(message: Message):
 async def handle_admin_invite_btn(message: Message, state: FSMContext):
     if not is_admin(message.from_user.id):
         return
-    await state.update_data(invite_collector_id=None, invite_collector_name=None,
-                             invite_collector_username=None, invite_collector_nick=None,
-                             invite_collector_tag=None, invite_selected=[], invite_page=0)
-    await send_invite_collector_list_new(message, 0)
+    await state.clear()
+    await prompt_collection_slot(message, "invite")
 
 @router.message(F.text == "✅ Завершить/закрыть сбор")
 async def handle_admin_finish_close_menu_btn(message: Message):
@@ -18468,10 +18484,8 @@ async def cmd_invite_all(message: Message, state: FSMContext):
     if not is_admin(message.from_user.id):
         await message.answer("⛔ Доступ запрещен")
         return
-    await state.update_data(invite_collector_id=None, invite_collector_name=None,
-                             invite_collector_username=None, invite_collector_nick=None,
-                             invite_collector_tag=None, invite_selected=[], invite_page=0)
-    await send_invite_collector_list_new(message, 0)
+    await state.clear()
+    await prompt_collection_slot(message, "invite")
 
 @router.callback_query(F.data.startswith("invcol_page_"))
 async def invcol_page(callback: CallbackQuery, state: FSMContext):
@@ -18556,6 +18570,42 @@ async def render_invite_send_confirm(callback: CallbackQuery, data: dict):
     собирателя уходит автоматически всем, кто сейчас в сборе под ролью донатер,
     спонсор или гость (сам собиратель из рассылки исключается)."""
     collector_id = data.get('invite_collector_id')
+    if data.get("invite_collection_slot") == 2:
+        with Database() as db:
+            candidates = db.get_collection_two_invite_recipients(
+                collector_id if isinstance(collector_id, int) and collector_id > 0 else None
+            )
+        if not candidates:
+            await send_callback_with_background(
+                callback,
+                "🔵 Сбор №2: пока нет подтверждённых участников для приглашений.",
+                reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
+                    InlineKeyboardButton(text="🔙 Назад", callback_data="admin_main")
+                ]]), parse_mode=None,
+            )
+            return
+        counts = {role: sum(p.role == role for p in candidates)
+                  for role in ("donat", "ruby", "guest")}
+        lines = [
+            "🎮 ПРИГЛАШЕНИЕ В ИГРУ — СБОР №2",
+            f"👑 Собиратель: {data.get('invite_collector_name') or '?'}",
+            f"🎫 Дилеры: {counts['donat']}",
+            f"💎 Спонсоры: {counts['ruby']}",
+            f"🎲 Гости: {counts['guest']}",
+            f"👥 Всего подтверждённых: {len(candidates)}",
+            "",
+            "Приглашения уйдут только участникам сбора №2.",
+        ]
+        await send_callback_with_background(
+            callback, "\\n".join(lines),
+            reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+                [InlineKeyboardButton(text=f"📨 Отправить ({len(candidates)})",
+                                      callback_data="invsel_send")],
+                [InlineKeyboardButton(text="🔄 Другой собиратель", callback_data="admin_invite")],
+                [InlineKeyboardButton(text="❌ Отмена", callback_data="admin_main")],
+            ]), parse_mode=None,
+        )
+        return
     candidates = get_invite_recipient_candidates(collector_id)
     collector_name = data.get('invite_collector_name') or '?'
 
@@ -18587,7 +18637,7 @@ async def render_invite_send_confirm(callback: CallbackQuery, data: dict):
     ])
     await send_callback_with_background(callback, text, reply_markup=kb, parse_mode="Markdown")
 
-async def send_collector_invite_to_participant(bot, user_id: int, collector: dict) -> bool:
+async def send_collector_invite_to_participant(bot, user_id: int, collector: dict, *, collection_slot: int = 1) -> bool:
     """Шлёт участнику данные собирателя (главного по сбору), чтобы добавиться друг
     к другу в друзья в игре, плюс кнопку для входа в игру."""
     try:
@@ -18603,7 +18653,7 @@ async def send_collector_invite_to_participant(bot, user_id: int, collector: dic
         id_line = f"🆔 ID: `{collector_id}`\n" if collector_id and collector_id > 0 else ""
 
         message_text = (
-            "🎮 *ПРИГЛАШЕНИЕ В ИГРУ SCM PARTY!*\n"
+            ("🎮 *ПРИГЛАШЕНИЕ В ИГРУ — СБОР №2!*\\n" if collection_slot == 2 else "🎮 *ПРИГЛАШЕНИЕ В ИГРУ SCM PARTY!*\\n")
             "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n\n"
             f"👑 Ваш собиратель (главный по сбору): *{collector_name}*{collector_username}\n\n"
             "Добавьте его в друзья в игре или дождитесь, пока добавится он сам - вот его данные:\n"
@@ -18623,6 +18673,150 @@ async def send_collector_invite_to_participant(bot, user_id: int, collector: dic
         logger.error(f"Ошибка отправки приглашения (собиратель) участнику {user_id}: {e}")
         return False
 
+async def send_collection_two_game_invitations(
+    callback: CallbackQuery, state: FSMContext, data: dict
+):
+    """Dispatch only the second collection's confirmed members.
+
+    A persistent DB outbox claims each user BEFORE the external send, so
+    repeated callbacks cannot create a second set of invitations.
+    """
+    if not is_super_admin(callback.from_user.id) or callback.message.chat.type != "private":
+        await callback.answer("⛔ Доступ запрещён", show_alert=True)
+        return
+    collector = {
+        "user_id": data.get("invite_collector_id"),
+        "name": data.get("invite_collector_name"),
+        "username": data.get("invite_collector_username"),
+        "nick": data.get("invite_collector_nick"),
+        "tag": data.get("invite_collector_tag"),
+    }
+    try:
+        with Database() as db:
+            batch = db.start_collection_two_game_invites(collector)
+            entries = db.get_collection_two_invite_recipients(
+                collector["user_id"] if isinstance(collector["user_id"], int)
+                and collector["user_id"] > 0 else None
+            )
+            names = {p.user_id: p.display_name or str(p.user_id) for p in entries}
+        pending = [uid for uid in batch["recipients"] if uid not in batch["attempted"]]
+    except (ValueError, TypeError, KeyError) as exc:
+        await callback.answer(str(exc)[:180], show_alert=True)
+        return
+
+    await callback.answer("⏳ Отправляю участникам сбора №2...")
+    await send_callback_with_background(
+        callback, "⏳ Отправка приглашений участникам сбора №2...", parse_mode=None
+    )
+
+    delivered_now = 0
+    failed_now = []
+    for uid in pending:
+        try:
+            with Database() as db:
+                claimed = db.mark_collection_two_invite_attempt(uid)
+            if not claimed:
+                continue
+            ok = await send_collector_invite_to_participant(
+                callback.bot, uid, collector, collection_slot=2
+            )
+            with Database() as db:
+                db.mark_collection_two_invite_attempt(uid, result=ok)
+            if ok:
+                delivered_now += 1
+            else:
+                failed_now.append(names.get(uid, str(uid)))
+        except Exception:
+            logger.exception("Collection 2 game invitation failed for user %s", uid)
+            failed_now.append(names.get(uid, str(uid)))
+
+    group_result = "Публикация в топик №2 уже запрошена ранее."
+    try:
+        with Database() as db:
+            post = db.claim_collection_two_game_post()
+            if post:
+                chat_id, topic_id, final_batch = post
+                approved = db.get_collection_two_invite_recipients(
+                    collector["user_id"] if isinstance(collector["user_id"], int)
+                    and collector["user_id"] > 0 else None
+                )
+                names_by_role = {
+                    role: [e.game_nickname or e.display_name or str(e.user_id)
+                           for e in approved if e.role == role
+                           and e.user_id in final_batch["recipients"]]
+                    for role in ("donat", "ruby", "guest")
+                }
+                slot = db.get_collection_slot(2)
+                time_label = json.loads(slot.settings_json or "{}").get("start_time", "")
+        if post:
+            lines = ["🔵 СБОР №2 ГОТОВ — ВХОДИМ В ИГРУ!", ""]
+            for role, title in (
+                ("donat", "🎫 Дилеры"), ("ruby", "💎 Спонсоры"), ("guest", "🎲 Гости")
+            ):
+                names_for_role = names_by_role[role]
+                if names_for_role:
+                    lines += [f"{title} ({len(names_for_role)}):"] + [
+                        "• " + str(n).replace("\\n", " ")[:100] for n in names_for_role
+                    ] + [""]
+            lines += [
+                "━━━━━━━━━━━━━━━━━━━━━━",
+                f"👑 Собиратель: {collector['name']}",
+                f"🏷 Тег: {collector['tag']}",
+            ]
+            if time_label:
+                lines.append(f"🕐 Время: {time_label}")
+            lines.append("Добавьте собирателя в друзья и нажмите кнопку для входа!")
+            pages = split_roster_message("\\n".join(lines))
+            for index, page in enumerate(pages):
+                sent = await callback.bot.send_message(
+                    chat_id, page, message_thread_id=topic_id,
+                    reply_markup=(
+                        InlineKeyboardMarkup(inline_keyboard=[[
+                            InlineKeyboardButton(text=config.GAME_BUTTON_TEXT,
+                                                 url=config.GAME_LINK)
+                        ]]) if index == len(pages) - 1 else None
+                    ), parse_mode=None,
+                )
+                if index == len(pages) - 1:
+                    with Database() as db:
+                        db.record_collection_two_game_post(sent.message_id)
+            group_result = "✅ Список и кнопка входа опубликованы только в топике №2."
+    except Exception as exc:
+        logger.exception("Could not publish collection 2 game-entry message")
+        group_result = (
+            "⚠️ Публикацию в топик №2 не удалось завершить. "
+            "Проверьте группу и права бота; повторная публикация "
+            "автоматически заблокирована для защиты от дублей."
+        )
+
+    with Database() as db:
+        slot = db.get_collection_slot(2)
+        current = json.loads(slot.settings_json or "{}").get("game_invitation", {}) if slot else {}
+    await state.clear()
+    total = len(current.get("recipients", []))
+    delivered = len(current.get("delivered", []))
+    failed = len(current.get("failed", []))
+    unresolved = len(current.get("attempted", [])) - delivered - failed
+    summary = (
+        f"🎮 Сбор №2 — приглашения\\n\\n"
+        f"📨 Доставлено: {delivered} из {total}\\n"
+        f"❌ Не доставлено: {failed}\\n"
+        f"⚠️ Незавершённых попыток: {unresolved}\\n"
+        f"В этом запуске отправлено: {delivered_now}\\n\\n"
+        f"{group_result}"
+    )
+    if failed_now:
+        summary += "\\n\\nНе доставлены:\\n" + "\\n".join(
+            "• " + str(name).replace("\\n", " ")[:80] for name in failed_now[:10]
+        )
+    await send_callback_with_background(
+        callback, summary,
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
+            InlineKeyboardButton(text="🔙 В админку", callback_data="admin_main")
+        ]]), parse_mode=None,
+    )
+
+
 @router.callback_query(F.data == "invsel_send")
 async def invsel_send(callback: CallbackQuery, state: FSMContext):
     if not is_admin(callback.from_user.id):
@@ -18633,6 +18827,9 @@ async def invsel_send(callback: CallbackQuery, state: FSMContext):
     collector_id = data.get('invite_collector_id')
     if not collector_id:
         await callback.answer("❌ Данные потерялись, начните заново", show_alert=True)
+        return
+    if data.get("invite_collection_slot") == 2:
+        await send_collection_two_game_invitations(callback, state, data)
         return
 
     candidates = get_invite_recipient_candidates(collector_id)
