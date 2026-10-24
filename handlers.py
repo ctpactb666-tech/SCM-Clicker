@@ -15,6 +15,8 @@ import logging
 import re
 import asyncio
 import hashlib
+import os
+import tempfile
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 from io import BytesIO
@@ -2812,7 +2814,7 @@ KNOWN_MENU_BUTTON_TEXTS = {
     "♻️ Сбросить активность",
     "🔒 Включить барьер до отметки", "🔓 Выключить барьер до отметки",
     "🧪 Тестовый сбор", "🔍 Сбор проверка", "✅ Перевести в реальный сбор", "❌ Завершить тестовый сбор",
-    "💾 Бэкапы", "📤 Экспорт SCM", "📥 Импорт SCM", "👥 Привязка к группе", "🔄 Рассылка обновлений",
+    "💾 Бэкапы", "📤 Экспорт SCM", "📦 Экспорт SCM + Clicker ZIP", "📥 Импорт SCM", "👥 Привязка к группе", "🔄 Рассылка обновлений",
     "🔄 Сброс SCM", "📌 Привязка чата рассылок", "🕹 Ручной сбор", "🔁 Повторить анонс сбора", "🔗 Пригласить по ID",
     "➕ Управление системой +", "➕ Начислить баллы", "➖ Удалить баллы", "📩 Заявки на обнуление",
     "✏️ Редактор лимита для гостя", "🎯 Лимиты гостем",
@@ -10200,6 +10202,58 @@ async def handle_admin_export_btn(message: Message):
     if not is_super_admin(message.from_user.id):
         return
     await _admin_open_via_message(message, admin_export_data)
+
+# The combined exporter is read-only. Import of these ZIP files will be
+# available only after a separate maintenance-safe restore implementation.
+_combined_backup_export_lock = asyncio.Lock()
+
+
+@router.message(F.text == "📦 Экспорт SCM + Clicker ZIP")
+async def handle_admin_combined_backup_export(message: Message):
+    if not is_super_admin(message.from_user.id):
+        return
+    if message.chat.type != "private":
+        await message.answer("⛔ ZIP-резервные копии доступны только в личном чате с ботом.")
+        return
+    if _combined_backup_export_lock.locked():
+        await message.answer("⏳ Другой единый экспорт уже выполняется.")
+        return
+
+    async with _combined_backup_export_lock:
+        await message.answer(
+            "⏳ Создаю ZIP: все таблицы SCM Bot (включая оба сбора) "
+            "и согласованный снимок SQLite Clicker. Не пересылайте архив посторонним."
+        )
+        try:
+            from combined_backup import create_combined_backup
+            from models import engine as scm_bot_engine
+            clicker_url = os.getenv("CLICKER_DATABASE_URL", "sqlite:///data/clicker.db")
+            with tempfile.TemporaryDirectory(prefix="scm_telegram_export_") as tmp:
+                filename = f"SCM_Bot_Clicker_{datetime.now():%Y%m%d_%H%M%S}.zip"
+                path = Path(tmp) / filename
+                manifest = await asyncio.to_thread(
+                    create_combined_backup, scm_bot_engine, clicker_url, path
+                )
+                await message.answer_document(
+                    FSInputFile(path, filename=filename),
+                    caption=(
+                        "📦 Единый ZIP-экспорт SCM Bot + SCM Clicker. "
+                        f"Таблиц SCM: {len(manifest['bot']['tables'])}. "
+                        "Проверены хеши и целостность SQLite. "
+                        "Это копии двух БД на близкие моменты времени, "
+                        "но НЕ атомарный общий снимок. "
+                        "Импорт ZIP пока недоступен; сохраните архив приватно."
+                    ),
+                    parse_mode=None,
+                )
+        except Exception:
+            logger.exception("Combined SCM Bot + Clicker backup export failed")
+            await message.answer(
+                "❌ Единый экспорт не удалось завершить. "
+                "Данные обоих сборов и Clicker не изменены. "
+                "Проверьте доступность SQLite Clicker, место на диске и логи."
+            )
+
 
 def build_group_binding_text() -> str:
     room_chat_id = get_nickname_chat_id()
