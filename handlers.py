@@ -3414,6 +3414,7 @@ async def save_collection_two_quantity(message: Message, user, role: str, amount
         "🔵 Заявка сохранена. " +
         (f"Билетов: {amount}." if role == "donat" else f"Рубинов: {amount}.") +
         instructions, parse_mode=None,
+        reply_markup=Keyboards.main_keyboard(is_admin_user=is_admin(user.id)),
     )
     return None
 
