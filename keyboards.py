@@ -269,6 +269,7 @@ class Keyboards:
         keyboard = [
             [KeyboardButton(text="💾 Бэкапы")],
             [KeyboardButton(text="📤 Экспорт SCM")],
+            [KeyboardButton(text="📦 Экспорт SCM + Clicker ZIP")],
             [KeyboardButton(text="📥 Импорт SCM")],
             [KeyboardButton(text="👥 Привязка к группе")],
             [KeyboardButton(text="📂 Топики сборов")],
