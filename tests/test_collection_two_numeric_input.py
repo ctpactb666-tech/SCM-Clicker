@@ -95,6 +95,79 @@ class CollectionTwoNumericInputTests(unittest.TestCase):
             notice.assert_awaited_once()
         asyncio.run(run())
 
+    def test_second_receipt_photo_sent_to_superadmins_and_moderators(self):
+        async def run():
+            bot = SimpleNamespace(send_photo=AsyncMock(), send_document=AsyncMock())
+            with (
+                patch.object(handlers, "get_all_admin_ids", return_value=["101", "102", "101"]),
+                patch.object(handlers, "is_admin", return_value=True),
+            ):
+                result = await handlers.deliver_collection_two_receipt_to_admins(
+                    bot, user_id=123, role="donat", tickets=5,
+                    ruby_amount=0, total_price=600, file_id="test-photo-id",
+                    is_document=False,
+                )
+            self.assertEqual(result, 2)
+            self.assertEqual(bot.send_photo.await_count, 2)
+            self.assertEqual(
+                {call.args[0] for call in bot.send_photo.await_args_list},
+                {101, 102},
+            )
+            for call in bot.send_photo.await_args_list:
+                self.assertEqual(call.args[1], "test-photo-id")
+                buttons = call.kwargs["reply_markup"].inline_keyboard[0]
+                self.assertEqual(
+                    [b.callback_data for b in buttons],
+                    ["scm2_receipt:yes:123", "scm2_receipt:no:123"],
+                )
+            bot.send_document.assert_not_awaited()
+        asyncio.run(run())
+
+    def test_second_receipt_document_delivery_failure_is_reported(self):
+        async def run():
+            bot = SimpleNamespace(
+                send_photo=AsyncMock(),
+                send_document=AsyncMock(side_effect=RuntimeError("blocked")),
+            )
+            with (
+                patch.object(handlers, "get_all_admin_ids", return_value=["101"]),
+                patch.object(handlers, "is_admin", return_value=True),
+            ):
+                delivered = await handlers.deliver_collection_two_receipt_to_admins(
+                    bot, user_id=123, role="ruby", tickets=0, ruby_amount=10,
+                    total_price=0, file_id="document-id", is_document=True,
+                )
+            self.assertEqual(delivered, 0)
+            bot.send_document.assert_awaited_once()
+        asyncio.run(run())
+
+    def test_slot_two_moderator_can_approve_receipt(self):
+        async def run():
+            callback = SimpleNamespace(
+                data="scm2_receipt:yes:123",
+                from_user=SimpleNamespace(id=102),
+                message=SimpleNamespace(
+                    chat=SimpleNamespace(type="private"),
+                    edit_reply_markup=AsyncMock(),
+                    answer=AsyncMock(),
+                ),
+                bot=SimpleNamespace(send_message=AsyncMock()),
+                answer=AsyncMock(),
+            )
+            db = MagicMock()
+            cm = MagicMock()
+            cm.__enter__.return_value = db
+            with (
+                patch.object(handlers, "is_admin", return_value=True),
+                patch.object(handlers, "is_super_admin", return_value=False),
+                patch.object(handlers, "Database", return_value=cm),
+                patch.object(handlers, "maybe_trigger_collection_two_randomizer", new_callable=AsyncMock),
+            ):
+                await handlers.collection_two_review_receipt(callback)
+            db.review_collection_receipt.assert_called_once_with(2, 123, approve=True)
+            callback.answer.assert_awaited_once()
+        asyncio.run(run())
+
     def test_invalid_quantity_never_registers(self):
         async def run():
             for value in ("abc", "0", "1001", "3.5"):
