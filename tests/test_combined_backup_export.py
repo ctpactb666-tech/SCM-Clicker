@@ -12,7 +12,7 @@ from sqlalchemy import Column, Integer, MetaData, String, Table, create_engine, 
 
 from combined_backup import (
     FORMAT, MANIFEST_MEMBER, SQLITE_MEMBER,
-    create_combined_backup, validate_combined_backup,
+    create_combined_backup, restore_combined_backup_to_empty, validate_combined_backup,
 )
 
 
@@ -118,6 +118,62 @@ class CombinedBackupTests(unittest.TestCase):
         with self.assertRaises(FileExistsError):
             create_combined_backup(self.engine, self.clicker_url, self.archive_path)
         self.assertEqual("existing export", self.archive_path.read_text(encoding="utf-8"))
+
+    def _empty_bot_engine(self, name):
+        target_engine = create_engine(f"sqlite:///{self.root / name}")
+        self.addCleanup(target_engine.dispose)
+        self.slots.metadata.create_all(target_engine)
+        return target_engine
+
+    def test_offline_restore_only_into_new_empty_databases(self):
+        create_combined_backup(self.engine, self.clicker_url, self.archive_path)
+        target_engine = self._empty_bot_engine("restored_bot.db")
+        restored_clicker = self.root / "restored_clicker.db"
+        restored = restore_combined_backup_to_empty(
+            target_engine, self.archive_path, restored_clicker
+        )
+        self.assertEqual(FORMAT, restored["format"])
+        with target_engine.connect() as conn:
+            rows = conn.execute(self.slots.select()).mappings().all()
+            self.assertEqual({1, 2}, {row["slot_number"] for row in rows})
+            self.assertEqual({101, 202}, {
+                row["user_id"] for row in conn.execute(self.entries.select()).mappings()
+            })
+        with sqlite3.connect(restored_clicker) as conn:
+            self.assertEqual(500, conn.execute(
+                "SELECT taps FROM clicker_players WHERE user_id=101"
+            ).fetchone()[0])
+
+    def test_offline_restore_rejects_existing_clicker_without_bot_changes(self):
+        create_combined_backup(self.engine, self.clicker_url, self.archive_path)
+        target_engine = self._empty_bot_engine("empty_bot.db")
+        existing = self.root / "existing_clicker.db"
+        existing.write_bytes(b"leave this file alone")
+        with self.assertRaises(FileExistsError):
+            restore_combined_backup_to_empty(target_engine, self.archive_path, existing)
+        self.assertEqual(b"leave this file alone", existing.read_bytes())
+        with target_engine.connect() as conn:
+            self.assertEqual(0, len(conn.execute(self.entries.select()).all()))
+
+    def test_offline_restore_rejects_nonempty_bot_and_removes_staging(self):
+        create_combined_backup(self.engine, self.clicker_url, self.archive_path)
+        target_engine = self._empty_bot_engine("occupied_bot.db")
+        with target_engine.begin() as conn:
+            conn.execute(insert(self.settings), [{"id": 99, "key": "protected", "value": "keep"}])
+        restored_clicker = self.root / "must_not_exist.db"
+        with self.assertRaisesRegex(ValueError, "empty"):
+            restore_combined_backup_to_empty(target_engine, self.archive_path, restored_clicker)
+        self.assertFalse(restored_clicker.exists())
+        with target_engine.connect() as conn:
+            self.assertEqual("keep", conn.execute(self.settings.select()).mappings().one()["value"])
+
+    def test_restoring_same_archive_twice_must_not_overwrite_existing_data(self):
+        create_combined_backup(self.engine, self.clicker_url, self.archive_path)
+        target_engine = self._empty_bot_engine("one_time_bot.db")
+        restored_clicker = self.root / "one_time_clicker.db"
+        restore_combined_backup_to_empty(target_engine, self.archive_path, restored_clicker)
+        with self.assertRaises(FileExistsError):
+            restore_combined_backup_to_empty(target_engine, self.archive_path, restored_clicker)
 
     def test_no_surprise_member_or_zip_traversal(self):
         create_combined_backup(self.engine, self.clicker_url, self.archive_path)
