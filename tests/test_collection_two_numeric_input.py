@@ -242,6 +242,43 @@ class CollectionTwoNumericInputTests(unittest.TestCase):
             self.assertIn("ожидает проверки", cb.message.answer.await_args.args[0])
         asyncio.run(run())
 
+    def test_existing_unpaid_signup_shows_receipt_button_not_command(self):
+        async def run():
+            cb = SimpleNamespace(
+                data="scm_choose:2", bot=MagicMock(),
+                from_user=SimpleNamespace(id=123),
+                message=SimpleNamespace(
+                    chat=SimpleNamespace(type="private"), answer=AsyncMock(),
+                ),
+                answer=AsyncMock(),
+            )
+            db = MagicMock()
+            db.get_collection_slot.return_value = SimpleNamespace(
+                status="open", mode="manual"
+            )
+            db.get_collection_entry.return_value = SimpleNamespace(
+                receipt_status="not_submitted", role="donat",
+                approved_at=None,
+            )
+            cm = MagicMock()
+            cm.__enter__.return_value = db
+            with (
+                patch.object(handlers, "Database", return_value=cm),
+                patch.object(handlers, "check_subscription", new_callable=AsyncMock,
+                             return_value=(True, "")),
+            ):
+                await handlers.collection_participation_choice(cb, MemoryState())
+            message = cb.message.answer.await_args
+            self.assertNotIn("/scm2", message.args[0])
+            buttons = [
+                button.callback_data
+                for row in message.kwargs["reply_markup"].inline_keyboard
+                for button in row
+            ]
+            self.assertIn("scm2_send_receipt", buttons)
+            self.assertIn("scm2_cancel_request", buttons)
+        asyncio.run(run())
+
     def test_invalid_quantity_never_registers(self):
         async def run():
             for value in ("abc", "0", "1001", "3.5"):
