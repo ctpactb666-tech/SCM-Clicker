@@ -3329,8 +3329,25 @@ async def collection_two_select_role(callback: CallbackQuery, state: FSMContext)
     await callback.answer()
 
 
+async def begin_collection_two_receipt_after_registration(state: FSMContext, user_id: int):
+    """Accept the next photo/document immediately after a paid slot-two signup."""
+    with Database() as db:
+        slot = db.get_collection_slot(2)
+        entry = db.get_collection_entry(2, user_id)
+        needs_receipt = (
+            slot is not None and slot.status == "open" and slot.mode != "test"
+            and entry is not None and entry.role in ("donat", "ruby")
+            and entry.receipt_status in ("not_submitted", "rejected")
+            and (entry.role == "ruby" or (entry.total_price or 0) > 0)
+        )
+    if needs_receipt:
+        await state.set_state(SecondCollectionUserStates.waiting_receipt)
+    else:
+        await state.clear()
+
+
 @router.callback_query(F.data.startswith("scm2_quantity:"))
-async def collection_two_select_quantity(callback: CallbackQuery):
+async def collection_two_select_quantity(callback: CallbackQuery, state: FSMContext):
     if callback.message.chat.type != "private":
         await callback.answer("Откройте личный чат с ботом.", show_alert=True)
         return
@@ -3351,6 +3368,7 @@ async def collection_two_select_quantity(callback: CallbackQuery):
     if error:
         await callback.answer(error[:180], show_alert=True)
         return
+    await begin_collection_two_receipt_after_registration(state, callback.from_user.id)
     await callback.answer()
 
 
@@ -3383,7 +3401,7 @@ async def collection_two_quantity_message(message: Message, state: FSMContext):
     if error:
         await message.answer(error)
         return
-    await state.clear()
+    await begin_collection_two_receipt_after_registration(state, message.from_user.id)
 
 
 async def save_collection_two_quantity(message: Message, user, role: str, amount: int):
@@ -3403,10 +3421,10 @@ async def save_collection_two_quantity(message: Message, user, role: str, amount
     if test:
         instructions = "\n🧪 Тестовый сбор: вы записаны без оплаты и чека."
     elif role == "ruby" and settings.get("sponsor_payment_required") is False:
-        instructions = "\n💎 Денежный перевод не нужен. Пришлите скриншот рубинов через /scm2."
+        instructions = "\n💎 Денежный перевод не нужен. Пришлите сюда скриншот рубинов следующим сообщением."
     elif price:
         details = settings.get("payment_details", "") if role == "donat" else ""
-        instructions = (f"\nСтоимость: {price} ₽. Отправьте чек через /scm2."
+        instructions = (f"\nСтоимость: {price} ₽. Пришлите сюда фото чека следующим сообщением."
                         + (f"\n{details}" if details else ""))
     else:
         instructions = "\nРеквизиты не настроены. Не переводите деньги."
