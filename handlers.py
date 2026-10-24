@@ -8249,6 +8249,50 @@ async def collection_two_receipt_start(callback: CallbackQuery, state: FSMContex
     await callback.answer()
 
 
+async def deliver_collection_two_receipt_to_admins(bot, *, user_id: int,
+                                                 role: str, tickets: int,
+                                                 ruby_amount: int, total_price: int,
+                                                 file_id: str, is_document: bool) -> int:
+    """Deliver the actual receipt with decision buttons to ALL authorized SCM admins."""
+    caption = (
+        f"🔵 Сбор №2 — чек на проверку\n"
+        f"Пользователь: {user_id}\nРоль: {role}\n"
+        f"Билетов: {tickets}\nРубинов: {ruby_amount}\n"
+        f"Сумма: {total_price} ₽"
+    )
+    markup = InlineKeyboardMarkup(inline_keyboard=[[
+        InlineKeyboardButton(text="✅ Подтвердить", callback_data=f"scm2_receipt:yes:{user_id}"),
+        InlineKeyboardButton(text="❌ Отклонить", callback_data=f"scm2_receipt:no:{user_id}"),
+    ]])
+
+    async def deliver(admin_id: int) -> bool:
+        try:
+            if is_document:
+                await asyncio.wait_for(
+                    bot.send_document(admin_id, file_id, caption=caption,
+                                      reply_markup=markup), timeout=12,
+                )
+            else:
+                await asyncio.wait_for(
+                    bot.send_photo(admin_id, file_id, caption=caption,
+                                   reply_markup=markup), timeout=12,
+                )
+            return True
+        except Exception:
+            logger.exception("Не удалось отправить чек сбора №2 администратору %s", admin_id)
+            return False
+
+    recipients = sorted({
+        int(value) for value in get_all_admin_ids()
+        if int(value) > 0 and is_admin(int(value))
+    })
+    if not recipients:
+        logger.error("Для проверки чеков сбора №2 не назначены администраторы")
+        return 0
+    deliveries = await asyncio.gather(*(deliver(admin_id) for admin_id in recipients))
+    return sum(deliveries)
+
+
 @router.message(SecondCollectionUserStates.waiting_receipt)
 async def collection_two_receipt_save(message: Message, state: FSMContext):
     if message.chat.type != "private":
@@ -8267,20 +8311,35 @@ async def collection_two_receipt_save(message: Message, state: FSMContext):
     try:
         with Database() as db:
             db.submit_collection_receipt(2, message.from_user.id, file_id)
+            entry = db.get_collection_entry(2, message.from_user.id)
+            receipt_info = {
+                "user_id": message.from_user.id,
+                "role": entry.role,
+                "tickets": entry.tickets or 0,
+                "ruby_amount": entry.ruby_amount or 0,
+                "total_price": entry.total_price or 0,
+                "file_id": file_id,
+                "is_document": bool(message.document),
+            }
     except ValueError as exc:
         await message.answer(f"❌ {exc}")
         await state.clear()
         return
     await state.clear()
-    await message.answer(
-        "✅ Чек сохранён в сборе №2 и ожидает проверки администратором. "
-        "Подтверждение оплаты пока не выполнено."
+    delivered = await deliver_collection_two_receipt_to_admins(
+        message.bot, **receipt_info,
     )
-    await notify_collection_two_superadmins(
-        message.bot,
-        f"🧾 Новый чек во второй сбор от {message.from_user.id}. Проверьте его в панели.",
-        "collection_two_pending_receipts",
-    )
+    if delivered:
+        await message.answer(
+            "✅ Чек сохранён в сборе №2 и отправлен администраторам на проверку. "
+            "Подтверждение оплаты пока не выполнено."
+        )
+    else:
+        await message.answer(
+            "⚠️ Чек сохранён в сборе №2, но отправить его администраторам "
+            "не удалось. Оплата ещё не подтверждена. "
+            "Администратор может найти чек в панели заявок №2."
+        )
 
 
 class SecondCollectionAdminStates(StatesGroup):
@@ -8525,7 +8584,7 @@ async def collection_two_guest_review(callback: CallbackQuery):
 @router.callback_query(F.data.startswith("collection_two_pending_receipts:"))
 @router.callback_query(F.data == "collection_two_pending_receipts")
 async def collection_two_pending_receipts(callback: CallbackQuery):
-    if not is_super_admin(callback.from_user.id) or callback.message.chat.type != "private":
+    if not is_admin(callback.from_user.id) or callback.message.chat.type != "private":
         await callback.answer("⛔ Доступ запрещён", show_alert=True)
         return
     try:
@@ -8594,7 +8653,7 @@ async def collection_two_pending_receipts(callback: CallbackQuery):
 
 @router.callback_query(F.data.startswith("scm2_receipt:"))
 async def collection_two_review_receipt(callback: CallbackQuery):
-    if not is_super_admin(callback.from_user.id) or callback.message.chat.type != "private":
+    if not is_admin(callback.from_user.id) or callback.message.chat.type != "private":
         await callback.answer("⛔ Доступ запрещён", show_alert=True)
         return
     try:
