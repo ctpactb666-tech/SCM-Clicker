@@ -213,3 +213,147 @@ def validate_combined_backup(archive_path):
                 if not status or status[0] != "ok":
                     raise ValueError("Clicker snapshot is corrupt")
         return manifest
+
+
+def _from_json(value):
+    """Recover SQL scalar types from the conservative tagged JSONL format."""
+    if not isinstance(value, dict) or set(value) != {"__scm_scalar__", "value"}:
+        return value
+    kind, raw = value["__scm_scalar__"], value["value"]
+    if not isinstance(raw, str):
+        raise ValueError("Malformed tagged database scalar")
+    if kind == "bytes":
+        return base64.b64decode(raw, validate=True)
+    if kind == "datetime":
+        return datetime.fromisoformat(raw)
+    if kind == "date":
+        return date.fromisoformat(raw)
+    if kind == "time":
+        return time.fromisoformat(raw)
+    if kind == "decimal":
+        return Decimal(raw)
+    if kind == "uuid":
+        return uuid.UUID(raw)
+    raise ValueError("Unrecognized tagged database scalar")
+
+
+def _reset_postgresql_sequences(conn, metadata):
+    """Explicit primary-key inserts must not leave PostgreSQL sequences behind."""
+    from sqlalchemy import func, text
+    if conn.dialect.name != "postgresql":
+        return
+    for table in metadata.sorted_tables:
+        qualified = ".".join(
+            '"' + part.replace('"', '""') + '"'
+            for part in ([table.schema] if table.schema else []) + [table.name]
+        )
+        for column in table.primary_key.columns:
+            if not column.autoincrement:
+                continue
+            sequence = conn.execute(
+                text("SELECT pg_get_serial_sequence(:table_ref, :column_name)"),
+                {"table_ref": qualified, "column_name": column.name},
+            ).scalar()
+            if not sequence:
+                continue
+            max_value = conn.execute(select(func.max(column))).scalar()
+            conn.execute(
+                text("SELECT setval(CAST(:sequence AS regclass), :value, :called)"),
+                {"sequence": sequence, "value": int(max_value or 1),
+                 "called": max_value is not None},
+            )
+
+
+def restore_combined_backup_to_empty(engine, archive_path, clicker_destination_path):
+    """Restore a verified ZIP ONLY into empty, OFFLINE prepared databases.
+
+    SAFETY CONTRACT:
+      * Caller must stop SCM Bot and Clicker before using this function.
+      * The destination SCM Bot schema must already exist, match exactly and
+        contain zero rows; the destination Clicker SQLite file must not exist.
+      * Never use this to overwrite a live PostgreSQL DB or Clicker SQLite file.
+      * A failure rolls back the SQL transaction and removes a newly installed
+        Clicker file. Cross-database atomicity is NOT guaranteed on power loss.
+    """
+    from sqlalchemy import insert
+
+    manifest = validate_combined_backup(archive_path)
+    if engine.dialect.name not in ("sqlite", "postgresql"):
+        raise ValueError("Unsupported SCM Bot database dialect")
+    target = Path(clicker_destination_path).expanduser().absolute()
+    if target.exists() or target.with_name(target.name + "-wal").exists() or target.with_name(target.name + "-shm").exists():
+        raise FileExistsError("Destination Clicker database or WAL files already exist")
+    bot_sqlite_path = engine.url.database if engine.dialect.name == "sqlite" else None
+    if bot_sqlite_path and bot_sqlite_path != ":memory:" and Path(bot_sqlite_path).absolute() == target:
+        raise ValueError("SCM Bot and Clicker must use separate database destinations")
+    target.parent.mkdir(parents=True, exist_ok=True)
+
+    # Extract the validated Clicker file into a staging file on the same volume.
+    # os.link is create-if-absent, so a concurrent file cannot be overwritten.
+    staged_fd, staged_name = tempfile.mkstemp(prefix=".scm_clicker_stage_", dir=target.parent)
+    staged = Path(staged_name)
+    installed = False
+    try:
+        with os.fdopen(staged_fd, "wb") as writer:
+            with zipfile.ZipFile(archive_path) as archive:
+                with archive.open(SQLITE_MEMBER) as reader:
+                    for chunk in iter(lambda: reader.read(1024 * 1024), b""):
+                        writer.write(chunk)
+            writer.flush()
+            os.fsync(writer.fileno())
+
+        with engine.begin() as conn, zipfile.ZipFile(archive_path) as archive:
+            metadata = MetaData()
+            metadata.reflect(bind=conn)
+            expected = {(item.get("schema"), item["name"]): item
+                        for item in manifest["bot"]["tables"]}
+            actual = {(table.schema, table.name): table for table in metadata.tables.values()}
+            if not expected or set(expected) != set(actual):
+                raise ValueError("Destination SCM Bot schema does not match the backup")
+            for key, table in actual.items():
+                columns = [column.name for column in table.columns]
+                if columns != expected[key].get("columns"):
+                    raise ValueError("Destination SCM Bot columns do not match the backup")
+                if conn.execute(select(table).limit(1)).first() is not None:
+                    raise ValueError("Destination SCM Bot database must be completely empty")
+
+            for table in metadata.sorted_tables:
+                info = expected[(table.schema, table.name)]
+                batch = []
+                counted = 0
+                with archive.open(info["member"]) as reader:
+                    for line in reader:
+                        if len(line) > 8 * 1024 * 1024:
+                            raise ValueError("Oversized SCM Bot row")
+                        row = json.loads(line)
+                        if not isinstance(row, dict) or set(row) != set(info["columns"]):
+                            raise ValueError("Invalid SCM Bot row format")
+                        batch.append({field: _from_json(value) for field, value in row.items()})
+                        counted += 1
+                        if len(batch) >= 500:
+                            conn.execute(insert(table), batch)
+                            batch.clear()
+                    if batch:
+                        conn.execute(insert(table), batch)
+                if counted != info["rows"]:
+                    raise ValueError("Backup row count differs during restore")
+
+            _reset_postgresql_sequences(conn, metadata)
+            # Install the staged, validated SQLite snapshot only when SQL
+            # inserts succeeded; link() never replaces an existing file.
+            os.link(staged, target)
+            installed = True
+        return manifest
+    except BaseException:
+        if installed:
+            # Only a newly created file is ever eligible for cleanup.
+            try:
+                target.unlink()
+            except OSError:
+                pass
+        raise
+    finally:
+        try:
+            staged.unlink()
+        except FileNotFoundError:
+            pass
