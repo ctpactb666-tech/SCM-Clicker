@@ -42,10 +42,57 @@ class CollectionTwoNumericInputTests(unittest.TestCase):
             with (
                 patch.object(handlers, "check_subscription", new_callable=AsyncMock, return_value=(True, "")),
                 patch.object(handlers, "save_collection_two_quantity", saver),
+                patch.object(handlers, "begin_collection_two_receipt_after_registration", new_callable=AsyncMock) as activate_receipt,
             ):
                 await handlers.collection_two_quantity_message(message, state)
             saver.assert_awaited_once_with(message, message.from_user, "donat", 7)
+            activate_receipt.assert_awaited_once_with(state, 123)
+        asyncio.run(run())
+
+    def test_signup_waits_for_receipt_except_in_test_mode(self):
+        async def run(mode, role, amount, status, expected):
+            entry = SimpleNamespace(
+                role=role, total_price=amount, receipt_status=status,
+            )
+            slot = SimpleNamespace(mode=mode, status="open")
+            db = MagicMock()
+            db.get_collection_slot.return_value = slot
+            db.get_collection_entry.return_value = entry
+            cm = MagicMock()
+            cm.__enter__.return_value = db
+            state = MemoryState()
+            with patch.object(handlers, "Database", return_value=cm):
+                await handlers.begin_collection_two_receipt_after_registration(state, 123)
+            self.assertEqual(state.cleared, not expected)
+            self.assertEqual(state.data == {}, not expected)
+
+        asyncio.run(run("auto", "donat", 600, "not_submitted", True))
+        asyncio.run(run("manual", "ruby", 0, "not_submitted", True))
+        asyncio.run(run("test", "donat", 600, "not_required", False))
+        asyncio.run(run("auto", "donat", 600, "pending", False))
+
+    def test_receipt_photo_is_stored_and_admin_notified(self):
+        async def run():
+            state = MemoryState()
+            photo = SimpleNamespace(file_id="receipt-image-telegram-id")
+            msg = self.message(None)
+            msg.chat = SimpleNamespace(type="private")
+            msg.photo = [photo]
+            msg.document = None
+            db = MagicMock()
+            cm = MagicMock()
+            cm.__enter__.return_value = db
+            with (
+                patch.object(handlers, "Database", return_value=cm),
+                patch.object(handlers, "notify_collection_two_superadmins", new_callable=AsyncMock) as notice,
+            ):
+                await handlers.collection_two_receipt_save(msg, state)
+            db.submit_collection_receipt.assert_called_once_with(
+                2, 123, "receipt-image-telegram-id",
+            )
             self.assertTrue(state.cleared)
+            self.assertIn("ожидает проверки", msg.answer.await_args.args[0])
+            notice.assert_awaited_once()
         asyncio.run(run())
 
     def test_invalid_quantity_never_registers(self):
