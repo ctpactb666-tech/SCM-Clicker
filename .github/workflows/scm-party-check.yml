@@ -14,7 +14,7 @@ jobs:
           python-version: '3.11'
       - name: Compile bot and clicker source
         run: |
-          python -m py_compile bot.py handlers.py keyboards.py models.py database.py clicker_api.py collection_scheduler.py combined_backup.py tests/test_combined_backup_export.py tests/test_combined_backup_ui.py tests/test_collection_two_scheduler.py tests/test_protected_collection_topics.py tests/test_clicker_security.py tests/test_collection_receipts.py tests/test_two_collection_ui.py tests/test_subscription_security.py tests/test_bot_user_moderation.py tests/test_collection_topics_html.py tests/test_nickname_topic_commands.py tests/test_collection_two_backup_restore.py tests/test_collection_two_concurrency.py tests/test_collection_status_isolation.py tests/test_second_collection_wizard_routing.py tests/test_second_collection_wizard_launch.py tests/test_second_collection_wizard_publication.py tests/test_second_collection_invites.py tests/test_legacy_backup_restore_validation.py tests/test_clicker_transfer_input_guard.py tests/test_tap_outbox_reconciliation.py
+          python -m py_compile bot.py handlers.py keyboards.py models.py database.py clicker_api.py collection_scheduler.py combined_backup.py tests/test_combined_backup_export.py tests/test_combined_backup_ui.py tests/test_combined_backup_postgres.py tests/test_collection_two_scheduler.py tests/test_protected_collection_topics.py tests/test_clicker_security.py tests/test_collection_receipts.py tests/test_two_collection_ui.py tests/test_subscription_security.py tests/test_bot_user_moderation.py tests/test_collection_topics_html.py tests/test_nickname_topic_commands.py tests/test_collection_two_backup_restore.py tests/test_collection_two_concurrency.py tests/test_collection_status_isolation.py tests/test_second_collection_wizard_routing.py tests/test_second_collection_wizard_launch.py tests/test_second_collection_wizard_publication.py tests/test_second_collection_invites.py tests/test_legacy_backup_restore_validation.py tests/test_clicker_transfer_input_guard.py tests/test_tap_outbox_reconciliation.py
       - name: Install production runtime requirements
         run: |
           python -m pip install --upgrade pip
@@ -267,3 +267,34 @@ jobs:
           assert "receipt_approve" in handler
           print("Donation feature retired while user support and receipt review remain available.")
           PY
+
+  combined-backup-postgresql:
+    name: PostgreSQL + Clicker ZIP backup/restore integration
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: backup_test
+          POSTGRES_PASSWORD: backup_test_only
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U backup_test -d postgres"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 6
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install PostgreSQL test dependencies
+        run: |
+          python -m pip install sqlalchemy==2.0.23 psycopg2-binary==2.9.9
+      - name: Test repeatable-read PostgreSQL and SQLite Clicker snapshot/restore
+        env:
+          COMBINED_BACKUP_TEST_DATABASE_URL: postgresql+psycopg2://backup_test:backup_test_only@localhost:5432/postgres
+        run: |
+          python -m unittest discover -s tests -p "test_combined_backup_postgres.py" -v
