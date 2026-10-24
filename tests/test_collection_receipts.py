@@ -73,6 +73,37 @@ class CollectionReceiptTests(unittest.TestCase):
             self.assertEqual(db.submit_collection_receipt(2, user, "retry").receipt_status, "pending")
             self.assertEqual(db.get_collection_entry(2, user).receipt_file_id, "retry")
 
+    def test_both_slots_receipt_lifecycle_interleaved_and_rejected_retry(self):
+        """Two live collections must never share payment state or decisions."""
+        user = 812345008
+        with Database() as db:
+            db.upsert_collection_entry(
+                1, user, role="donat", tickets=3, total_price=300,
+                receipt_status="not_submitted",
+            )
+            db.register_collection_two(user, "donat", 2)
+            db.submit_collection_receipt(1, user, "first-slot-proof")
+            db.submit_collection_receipt(2, user, "second-slot-proof")
+            self.assertEqual(db.get_collection_entry(1, user).receipt_status, "pending")
+            self.assertEqual(db.get_collection_entry(2, user).receipt_status, "pending")
+            db.review_collection_receipt(2, user, False)
+            self.assertEqual(db.get_collection_entry(2, user).receipt_status, "rejected")
+            self.assertEqual(db.get_collection_entry(1, user).receipt_status, "pending")
+            db.submit_collection_receipt(2, user, "second-slot-retry")
+            self.assertEqual(db.get_collection_entry(2, user).receipt_status, "pending")
+            self.assertEqual(db.get_collection_entry(1, user).receipt_file_id, "first-slot-proof")
+            db.review_collection_receipt(1, user, True)
+            db.review_collection_receipt(2, user, True)
+            self.assertEqual(db.get_collection_entry(1, user).receipt_status, "approved")
+            self.assertEqual(db.get_collection_entry(2, user).receipt_status, "approved")
+            self.assertEqual(db.get_collection_entry(2, user).receipt_file_id, "second-slot-retry")
+            with self.assertRaises(ValueError):
+                db.review_collection_receipt(2, user, False)
+            with self.assertRaises(ValueError):
+                db.submit_collection_receipt(1, user, "duplicate")
+            self.assertEqual(db.get_collection_summary(1)["final_dealers"], 1)
+            self.assertEqual(db.get_collection_summary(2)["final_dealers"], 1)
+
     def test_same_user_in_different_collections_keeps_separate_roles(self):
         with Database() as db:
             user = 812345003
