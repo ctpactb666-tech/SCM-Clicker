@@ -91,7 +91,7 @@ class CollectionTwoNumericInputTests(unittest.TestCase):
                 2, 123, "receipt-image-telegram-id",
             )
             self.assertTrue(state.cleared)
-            self.assertIn("ожидает проверки", msg.answer.await_args.args[0])
+            self.assertIn("отправлен администраторам на проверку", msg.answer.await_args.args[0])
             notice.assert_awaited_once()
             self.assertEqual(notice.await_args.kwargs["file_id"], "receipt-image-telegram-id")
             self.assertFalse(notice.await_args.kwargs["is_document"])
