@@ -84,7 +84,7 @@ class CollectionTwoNumericInputTests(unittest.TestCase):
             cm.__enter__.return_value = db
             with (
                 patch.object(handlers, "Database", return_value=cm),
-                patch.object(handlers, "notify_collection_two_superadmins", new_callable=AsyncMock) as notice,
+                patch.object(handlers, "deliver_collection_two_receipt_to_admins", new_callable=AsyncMock, return_value=2) as notice,
             ):
                 await handlers.collection_two_receipt_save(msg, state)
             db.submit_collection_receipt.assert_called_once_with(
@@ -93,6 +93,8 @@ class CollectionTwoNumericInputTests(unittest.TestCase):
             self.assertTrue(state.cleared)
             self.assertIn("ожидает проверки", msg.answer.await_args.args[0])
             notice.assert_awaited_once()
+            self.assertEqual(notice.await_args.kwargs["file_id"], "receipt-image-telegram-id")
+            self.assertFalse(notice.await_args.kwargs["is_document"])
         asyncio.run(run())
 
     def test_second_receipt_photo_sent_to_superadmins_and_moderators(self):
