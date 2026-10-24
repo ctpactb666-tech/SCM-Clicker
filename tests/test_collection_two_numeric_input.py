@@ -11,6 +11,7 @@ class MemoryState:
     def __init__(self, role="donat"):
         self.data = {"collection_two_role": role}
         self.cleared = False
+        self.active_state = None
 
     async def get_data(self):
         return dict(self.data)
@@ -22,8 +23,8 @@ class MemoryState:
     async def update_data(self, **kwargs):
         self.data.update(kwargs)
 
-    async def set_state(self, _state):
-        pass
+    async def set_state(self, new_state):
+        self.active_state = new_state
 
 
 class CollectionTwoNumericInputTests(unittest.TestCase):
@@ -168,6 +169,77 @@ class CollectionTwoNumericInputTests(unittest.TestCase):
                 await handlers.collection_two_review_receipt(callback)
             db.review_collection_receipt.assert_called_once_with(2, 123, approve=True)
             callback.answer.assert_awaited_once()
+        asyncio.run(run())
+
+    def test_rejected_receipt_restarts_photo_upload_from_participate(self):
+        async def run():
+            cb = SimpleNamespace(
+                data="scm_choose:2",
+                bot=MagicMock(),
+                from_user=SimpleNamespace(id=123, full_name="Member", username="member"),
+                message=SimpleNamespace(
+                    chat=SimpleNamespace(type="private"), answer=AsyncMock(),
+                ),
+                answer=AsyncMock(),
+            )
+            db = MagicMock()
+            db.get_collection_slot.return_value = SimpleNamespace(
+                status="open", mode="auto"
+            )
+            db.get_collection_entry.return_value = SimpleNamespace(
+                receipt_status="rejected", role="donat",
+                tickets=5, total_price=600,
+            )
+            cm = MagicMock()
+            cm.__enter__.return_value = db
+            state = MemoryState()
+            with (
+                patch.object(handlers, "Database", return_value=cm),
+                patch.object(handlers, "check_subscription", new_callable=AsyncMock,
+                             return_value=(True, "")),
+            ):
+                await handlers.collection_participation_choice(cb, state)
+            self.assertTrue(state.cleared)
+            self.assertIn("waiting_receipt", str(state.active_state))
+            content = cb.message.answer.await_args.args[0]
+            self.assertIn("отклонил", content)
+            self.assertIn("5", content)
+            self.assertIn("новое фото чека", content)
+            markup = cb.message.answer.await_args.kwargs["reply_markup"]
+            self.assertEqual(
+                markup.inline_keyboard[0][0].callback_data, "scm2_cancel_request"
+            )
+            cb.answer.assert_awaited_once()
+        asyncio.run(run())
+
+    def test_pending_receipt_is_not_resent_on_participate(self):
+        async def run():
+            cb = SimpleNamespace(
+                data="scm_choose:2", bot=MagicMock(),
+                from_user=SimpleNamespace(id=123),
+                message=SimpleNamespace(
+                    chat=SimpleNamespace(type="private"), answer=AsyncMock(),
+                ),
+                answer=AsyncMock(),
+            )
+            db = MagicMock()
+            db.get_collection_slot.return_value = SimpleNamespace(
+                status="open", mode="auto"
+            )
+            db.get_collection_entry.return_value = SimpleNamespace(
+                receipt_status="pending", role="donat",
+            )
+            cm = MagicMock()
+            cm.__enter__.return_value = db
+            state = MemoryState()
+            with (
+                patch.object(handlers, "Database", return_value=cm),
+                patch.object(handlers, "check_subscription", new_callable=AsyncMock,
+                             return_value=(True, "")),
+            ):
+                await handlers.collection_participation_choice(cb, state)
+            self.assertIsNone(state.active_state)
+            self.assertIn("ожидает проверки", cb.message.answer.await_args.args[0])
         asyncio.run(run())
 
     def test_invalid_quantity_never_registers(self):
