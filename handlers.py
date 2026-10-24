@@ -1241,6 +1241,10 @@ def get_topic_link(topic_id: int) -> Optional[str]:
 
 # ===== СОСТОЯНИЯ =====
 
+class CollectionTwoQuantityStates(StatesGroup):
+    waiting_quantity = State()
+
+
 class RegistrationStates(StatesGroup):
     waiting_choice = State()
     waiting_ruby_amount = State()
@@ -3267,7 +3271,7 @@ async def collection_participation_choice(callback: CallbackQuery, state: FSMCon
 
 
 @router.callback_query(F.data.startswith("scm2_role:"))
-async def collection_two_select_role(callback: CallbackQuery):
+async def collection_two_select_role(callback: CallbackQuery, state: FSMContext):
     if callback.message.chat.type != "private":
         await callback.answer("Откройте личный чат с ботом.", show_alert=True)
         return
@@ -3314,16 +3318,13 @@ async def collection_two_select_role(callback: CallbackQuery):
         )
         await maybe_trigger_collection_two_randomizer(callback.bot)
     else:
-        amounts = sorted({n for n in (1, 3, 5, 10, min_quantity)
-                          if n >= min_quantity and n <= 1000})
+        await state.clear()
+        await state.update_data(collection_two_role=role)
+        await state.set_state(CollectionTwoQuantityStates.waiting_quantity)
+        label = "билетов" if role == "donat" else "рубинов"
         await callback.message.answer(
-            "🔵 Выберите количество " + ("билетов:" if role == "donat" else "рубинов:"),
-            reply_markup=InlineKeyboardMarkup(inline_keyboard=[
-                [InlineKeyboardButton(
-                    text=f"{amount} " + ("билетов" if role == "donat" else "рубинов"),
-                    callback_data=f"scm2_quantity:{role}:{amount}",
-                )] for amount in amounts
-            ]),
+            f"🔵 Сбор №2. Введите количество {label} числом (от {min_quantity}):",
+            reply_markup=Keyboards.back_only_keyboard(),
         )
     await callback.answer()
 
@@ -3346,20 +3347,59 @@ async def collection_two_select_quantity(callback: CallbackQuery):
     if not subscribed:
         await callback.answer(reason[:180], show_alert=True)
         return
+    error = await save_collection_two_quantity(callback.message, callback.from_user, role, amount)
+    if error:
+        await callback.answer(error[:180], show_alert=True)
+        return
+    await callback.answer()
+
+
+@router.message(CollectionTwoQuantityStates.waiting_quantity)
+async def collection_two_quantity_message(message: Message, state: FSMContext):
+    value = (message.text or "").strip()
+    if value == "⬅️ Назад":
+        await state.clear()
+        await message.answer("Выбор количества отменён. Нажмите «🎟 УЧАСТВОВАТЬ», чтобы начать снова.",
+                             reply_markup=Keyboards.main_keyboard(is_admin_user=is_admin(message.from_user.id)))
+        return
+    if not value.isascii() or not value.isdecimal():
+        await message.answer("Введите количество целым числом, например: 3.")
+        return
+    amount = int(value)
+    if not 1 <= amount <= 1000:
+        await message.answer("Количество должно быть от 1 до 1000.")
+        return
+    payload = await state.get_data()
+    role = payload.get("collection_two_role")
+    if role not in ("donat", "ruby"):
+        await state.clear()
+        await message.answer("Выбор роли устарел. Начните регистрацию заново.")
+        return
+    subscribed, reason = await check_subscription(message.bot, message.from_user.id)
+    if not subscribed:
+        await message.answer(reason)
+        return
+    error = await save_collection_two_quantity(message, message.from_user, role, amount)
+    if error:
+        await message.answer(error)
+        return
+    await state.clear()
+
+
+async def save_collection_two_quantity(message: Message, user, role: str, amount: int):
     try:
         with Database() as db:
             entry = db.register_collection_two(
-                callback.from_user.id, role, amount,
-                display_name=callback.from_user.full_name,
-                username=callback.from_user.username or "",
+                user.id, role, amount,
+                display_name=user.full_name,
+                username=user.username or "",
             )
             price = entry.total_price
             slot = db.get_collection_slot(2)
             settings = json.loads(slot.settings_json or "{}")
             test = slot.mode == "test"
     except ValueError as exc:
-        await callback.answer(str(exc)[:180], show_alert=True)
-        return
+        return str(exc)
     if test:
         instructions = "\n🧪 Тестовый сбор: вы записаны без оплаты и чека."
     elif role == "ruby" and settings.get("sponsor_payment_required") is False:
@@ -3370,12 +3410,12 @@ async def collection_two_select_quantity(callback: CallbackQuery):
                         + (f"\n{details}" if details else ""))
     else:
         instructions = "\nРеквизиты не настроены. Не переводите деньги."
-    await callback.message.answer(
+    await message.answer(
         "🔵 Заявка сохранена. " +
         (f"Билетов: {amount}." if role == "donat" else f"Рубинов: {amount}.") +
         instructions, parse_mode=None,
     )
-    await callback.answer()
+    return None
 
 async def process_join(message: Message, state: FSMContext, real_user_id: int = None, full_name: str = None, username: str = None):
     try:
