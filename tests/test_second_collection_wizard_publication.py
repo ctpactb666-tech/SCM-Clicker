@@ -198,6 +198,41 @@ class SlotTwoPublishingTests(unittest.TestCase):
         asyncio.run(run("manual", manual))
         asyncio.run(run("test", AUTO))
 
+    def test_all_modes_fail_closed_when_second_topic_matches_first(self):
+        manual = {
+            "manual_announce": "Manual", "manual_time": "18:45",
+            "manual_include_donat": False, "manual_include_ruby": True,
+            "manual_min_ruby": 1, "manual_max_ruby": 2,
+            "manual_max_guest": 0, "manual_randomizer_enabled": False,
+        }
+
+        async def run(mode, payload):
+            cb = callback()
+            db = MagicMock()
+            db.get_collection_slot.return_value = SimpleNamespace(
+                chat_id=-100111, topic_id=11, status="draft",
+                settings_json="{}",
+            )
+            cm = MagicMock()
+            cm.__enter__.return_value = db
+            with (
+                patch.object(handlers, "is_super_admin", return_value=True),
+                patch.object(handlers, "Database", return_value=cm),
+                patch.object(handlers, "get_welcome_chat_id", return_value=-100111),
+                patch.object(handlers, "get_welcome_topic_id", return_value=11),
+            ):
+                await handlers.publish_collection_two_from_wizard(
+                    cb, MiniState(), payload, mode=mode
+                )
+            cb.bot.send_message.assert_not_awaited()
+            db.launch_collection_two_from_wizard.assert_not_called()
+
+        for mode, payload in (
+            ("auto", AUTO), ("manual", manual), ("test", AUTO)
+        ):
+            with self.subTest(mode=mode):
+                asyncio.run(run(mode, payload))
+
 
 if __name__ == "__main__":
     unittest.main()
