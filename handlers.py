@@ -3261,11 +3261,47 @@ async def collection_participation_choice(callback: CallbackQuery, state: FSMCon
             "🔵 Сбор №2 — выберите роль:",
             reply_markup=InlineKeyboardMarkup(inline_keyboard=options),
         )
+    elif entry.receipt_status == "rejected" and entry.role in ("donat", "ruby"):
+        if slot.mode == "test":
+            await callback.message.answer(
+                "🧪 Тестовый сбор №2: чеки не требуются. "
+                "Если заявка отклонена, обратитесь к администратору.",
+            )
+        else:
+            await state.clear()
+            await state.set_state(SecondCollectionUserStates.waiting_receipt)
+            amount = (
+                f"🎫 Билетов: {entry.tickets} · {entry.total_price} ₽"
+                if entry.role == "donat"
+                else f"💎 Рубинов: {entry.ruby_amount}"
+            )
+            await callback.message.answer(
+                "❌ Администратор отклонил предыдущий чек сбора №2.\n"
+                f"{amount}\n\n"
+                "🧾 Пришлите сюда новое фото чека или документ. "
+                "Чтобы изменить роль или количество, сначала отзовите заявку.",
+                reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
+                    InlineKeyboardButton(
+                        text="🚫 Отозвать заявку и выбрать заново",
+                        callback_data="scm2_cancel_request",
+                    )
+                ]]),
+            )
+    elif entry.receipt_status == "pending":
+        await callback.message.answer(
+            "⏳ Ваш чек сбора №2 уже ожидает проверки администратора. "
+            "Повторно отправлять его пока не нужно.",
+        )
+    elif entry.receipt_status == "approved":
+        await callback.message.answer(
+            "✅ Ваше участие в сборе №2 подтверждено. "
+            "Повторно отправлять чек не нужно.",
+        )
     else:
         await callback.message.answer(
             f"🔵 Вы уже добавлены в сбор №2. Роль: {entry.role}. "
-            f"Статус чека: {entry.receipt_status}. "
-            "Для отправки чека используйте /scm2."
+            f"Статус заявки: {entry.receipt_status}. "
+            "Для просмотра и отправки чека используйте /scm2.",
         )
     await callback.answer()
 
