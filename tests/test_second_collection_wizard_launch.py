@@ -175,6 +175,35 @@ class WizardLaunchTests(unittest.TestCase):
             self.assertEqual(db.get_collection_slot(1).status, "open")
 
 
+    def test_two_open_slots_keep_second_receipts_and_first_settings_isolated(self):
+        """Interleaved signups and receipt review must not touch slot one."""
+        with self.db() as db:
+            db.launch_collection_two_from_wizard(
+                mode="manual", settings=dict(SETTINGS),
+                announcement_message_id=701,
+            )
+            db.register_collection_two(930001, "donat", 1)
+            db.register_collection_two(930002, "ruby", 1)
+            self.assertEqual(db.get_collection_slot(1).status, "open")
+            self.assertEqual(db.get_setting("party_time"), "14:00")
+        with self.db() as db:
+            db.submit_collection_receipt(2, 930001, "dealer-proof")
+            db.review_collection_receipt(2, 930001, True)
+            self.assertEqual(
+                db.get_collection_entry(2, 930001).receipt_status, "approved"
+            )
+            self.assertEqual(
+                db.get_collection_entry(2, 930002).receipt_status,
+                "not_submitted",
+            )
+            self.assertEqual(db.get_collection_slot(1).status, "open")
+            self.assertEqual(
+                json.loads(db.get_collection_slot(1).settings_json),
+                {"seed": "first"},
+            )
+            self.assertEqual(db.get_setting("collection_open"), "1")
+            self.assertEqual(db.get_setting("price_per_ticket"), "999")
+
 
 if __name__ == "__main__":
     unittest.main()
