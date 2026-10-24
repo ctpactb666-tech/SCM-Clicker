@@ -3298,10 +3298,28 @@ async def collection_participation_choice(callback: CallbackQuery, state: FSMCon
             "Повторно отправлять чек не нужно.",
         )
     else:
+        can_send = (
+            slot.mode != "test"
+            and entry.role in ("donat", "ruby")
+            and entry.receipt_status == "not_submitted"
+        )
+        controls = ([[
+            InlineKeyboardButton(
+                text="🧾 Отправить чек в сбор №2",
+                callback_data="scm2_send_receipt",
+            ),
+        ]] if can_send else [])
+        if entry.approved_at is None and entry.receipt_status in (
+            "not_submitted", "not_required", "rejected"
+        ):
+            controls.append([InlineKeyboardButton(
+                text="🚫 Отозвать заявку и выбрать заново",
+                callback_data="scm2_cancel_request",
+            )])
         await callback.message.answer(
             f"🔵 Вы уже добавлены в сбор №2. Роль: {entry.role}. "
-            f"Статус заявки: {entry.receipt_status}. "
-            "Для просмотра и отправки чека используйте /scm2.",
+            f"Статус заявки: {entry.receipt_status}.",
+            reply_markup=InlineKeyboardMarkup(inline_keyboard=controls) if controls else None,
         )
     await callback.answer()
 
