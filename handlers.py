@@ -16782,248 +16782,253 @@ async def admin_edit_thresholds(callback: CallbackQuery):
     await callback.answer()
 
 
-PLACES_CODES = ('max_donat', 'max_ruby', 'max_guest', 'max_tickets')  # "лимит мест" - для них показываем ➕/➖, а не сразу просим итоговое число
+PLACES_CODES = ('max_donat', 'max_ruby', 'max_guest', 'max_tickets')
 
-@router.callback_query(F.data.startswith("admin_edit_num_") & ~F.data.startswith("admin_edit_num_exact_") & ~F.data.startswith("admin_edit_num_auto_"))
-async def admin_edit_numeric_setting(callback: CallbackQuery, state: FSMContext, code: str = None):
-    if not is_admin(callback.from_user.id):
-        await callback.answer("⛔ Доступ запрещен", show_alert=True)
-        return
 
+def _numeric_button(code: str, slot: int, action: str) -> str:
+    return f"{action}{code}:{slot}"
+
+
+def _threshold_back_callback(slot: int) -> str:
+    return f"admin_edit_thresholds:{slot}"
+
+
+async def _threshold_after_update(bot, code: str, slot: int,
+                                  old_value: int, new_value: int):
+    if code in PLACES_CODES and slot == 1:
+        await update_party_slots_message(bot)
+        await maybe_trigger_auto_randomizer(bot)
+    if code in PLACES_CODES and slot == 2:
+        await maybe_trigger_collection_two_randomizer(bot)
+    if code == "price_per_ticket" and new_value != old_value:
+        if slot == 1:
+            chat_id, topic_id = get_welcome_chat_id(), get_welcome_topic_id()
+        else:
+            chat_id, topic_id = get_collection_two_topic()
+        if chat_id:
+            try:
+                await bot.send_message(
+                    chat_id,
+                    f"💵 *Цена билета сбора №{slot} обновлена*\n\n"
+                    f"Было: {old_value}₽ → Стало: *{new_value}₽*",
+                    message_thread_id=topic_id,
+                    parse_mode="Markdown",
+                )
+            except Exception as exc:
+                logger.warning("Не удалось опубликовать изменение цены сбора №%s: %s", slot, exc)
+
+
+@router.callback_query(F.data.startswith("admin_edit_num_") &
+                       ~F.data.startswith("admin_edit_num_exact_") &
+                       ~F.data.startswith("admin_edit_num_auto_"))
+async def admin_edit_numeric_setting(callback: CallbackQuery, state: FSMContext,
+                                     code: str = None, slot: int = None):
     if code is None:
-        code = callback.data[len("admin_edit_num_"):]
-    cfg = NUMERIC_SETTINGS.get(code)
-    if not cfg:
-        await callback.answer("❌ Неизвестная настройка", show_alert=True)
+        code, slot = _threshold_slot_from_callback(callback.data, "admin_edit_num_")
+    elif slot is None:
+        slot = 1
+    if (code not in NUMERIC_SETTINGS or not _threshold_slot_allowed(callback.from_user.id, slot)
+            or (slot == 2 and callback.message.chat.type != "private")):
+        await callback.answer("⛔ Неверная настройка или нет прав доступа", show_alert=True)
         return
-
+    cfg = NUMERIC_SETTINGS[code]
+    current = get_threshold_value(code, slot)
+    back = _threshold_back_callback(slot)
     if code in PLACES_CODES:
-        current = cfg['get']()
         rows = [
-            [InlineKeyboardButton(text="➕ Повысить места", callback_data=f"admin_delta_up_{code}"),
-             InlineKeyboardButton(text="➖ Понизить места", callback_data=f"admin_delta_down_{code}")],
-            [InlineKeyboardButton(text="✏️ Задать точное число", callback_data=f"admin_edit_num_exact_{code}")],
+            [InlineKeyboardButton(text="➕ Повысить места",
+                                  callback_data=_numeric_button(code, slot, "admin_delta_up_")),
+             InlineKeyboardButton(text="➖ Понизить места",
+                                  callback_data=_numeric_button(code, slot, "admin_delta_down_"))],
+            [InlineKeyboardButton(text="✏️ Задать точное число",
+                                  callback_data=_numeric_button(code, slot, "admin_edit_num_exact_"))],
         ]
-        if cfg['allow_auto']:
-            rows.append([InlineKeyboardButton(text="♻️ Сбросить на авто", callback_data=f"admin_edit_num_auto_{code}")])
-        rows.append([InlineKeyboardButton(text="🔙 Назад", callback_data="admin_edit_thresholds")])
+        if cfg["allow_auto"]:
+            rows.append([InlineKeyboardButton(
+                text="♻️ Сбросить на авто",
+                callback_data=_numeric_button(code, slot, "admin_edit_num_auto_"))])
+        rows.append([InlineKeyboardButton(text="🔙 Назад", callback_data=back)])
         await send_callback_with_background(
             callback,
-            f"✏️ *{cfg['label']}*\n\nТекущее значение: *{current}*\n\nВыберите действие:",
+            f"✏️ *Сбор №{slot} — {cfg['label']}*\n\n"
+            f"Текущее значение: *{current}*\n\nВыберите действие:",
             reply_markup=InlineKeyboardMarkup(inline_keyboard=rows),
-            parse_mode="Markdown"
+            parse_mode="Markdown",
         )
         await callback.answer()
         return
 
-    current = cfg['get']()
-    auto_line = f"\n♻️ Введите `0` или *авто*, чтобы вернуть {cfg['auto_hint']}." if cfg['allow_auto'] else ""
-
+    auto_line = ("\n♻️ Введите 0 или авто, чтобы вернуть значение по умолчанию."
+                 if cfg["allow_auto"] else "")
     await send_callback_with_background(
         callback,
-        f"✏️ *{cfg['label']}*\n\n"
+        f"✏️ *Сбор №{slot} — {cfg['label']}*\n\n"
         f"Текущее значение: *{current}*\n\n"
-        f"Введите новое целое число (от 0){auto_line}",
-        reply_markup=InlineKeyboardMarkup(
-            inline_keyboard=[[InlineKeyboardButton(text="❌ Отмена", callback_data="admin_edit_thresholds")]]
-        ),
-        parse_mode="Markdown"
+        f"Введите новое целое число{auto_line}",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text="❌ Отмена", callback_data=back)]]),
+        parse_mode="Markdown",
     )
-    await state.update_data(edit_numeric_code=code)
+    await state.update_data(edit_numeric_code=code, edit_numeric_slot=slot,
+                            edit_delta_direction=None)
     await state.set_state(AdminStates.waiting_set_thresholds)
     await callback.answer()
+
 
 @router.callback_query(F.data.startswith("admin_edit_num_exact_"))
 async def admin_edit_num_exact(callback: CallbackQuery, state: FSMContext):
-    if not is_admin(callback.from_user.id):
-        await callback.answer("⛔ Доступ запрещен", show_alert=True)
+    code, slot = _threshold_slot_from_callback(callback.data, "admin_edit_num_exact_")
+    if (code not in NUMERIC_SETTINGS or not _threshold_slot_allowed(callback.from_user.id, slot)
+            or (slot == 2 and callback.message.chat.type != "private")):
+        await callback.answer("⛔ Неверная настройка или нет прав доступа", show_alert=True)
         return
-
-    code = callback.data[len("admin_edit_num_exact_"):]
-    cfg = NUMERIC_SETTINGS.get(code)
-    if not cfg:
-        await callback.answer("❌ Неизвестная настройка", show_alert=True)
-        return
-
-    current = cfg['get']()
-    auto_line = f"\n♻️ Введите `0` или *авто*, чтобы вернуть {cfg['auto_hint']}." if cfg['allow_auto'] else ""
+    cfg = NUMERIC_SETTINGS[code]
+    current = get_threshold_value(code, slot)
+    auto_line = ("\n♻️ Введите 0 или авто, чтобы вернуть значение по умолчанию."
+                 if cfg["allow_auto"] else "")
     await send_callback_with_background(
         callback,
-        f"✏️ *{cfg['label']}*\n\n"
-        f"Текущее значение: *{current}*\n\n"
-        f"Введите новое целое число (от 0){auto_line}",
-        reply_markup=InlineKeyboardMarkup(
-            inline_keyboard=[[InlineKeyboardButton(text="❌ Отмена", callback_data="admin_edit_thresholds")]]
-        ),
-        parse_mode="Markdown"
+        f"✏️ *Сбор №{slot} — {cfg['label']}*\n\nТекущее значение: *{current}*\n\n"
+        f"Введите новое целое число{auto_line}",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text="❌ Отмена", callback_data=_threshold_back_callback(slot))]]),
+        parse_mode="Markdown",
     )
-    await state.update_data(edit_numeric_code=code)
+    await state.update_data(edit_numeric_code=code, edit_numeric_slot=slot,
+                            edit_delta_direction=None)
     await state.set_state(AdminStates.waiting_set_thresholds)
     await callback.answer()
+
 
 @router.callback_query(F.data.startswith("admin_edit_num_auto_"))
 async def admin_edit_num_auto(callback: CallbackQuery):
-    if not is_admin(callback.from_user.id):
-        await callback.answer("⛔ Доступ запрещен", show_alert=True)
+    code, slot = _threshold_slot_from_callback(callback.data, "admin_edit_num_auto_")
+    if (code not in NUMERIC_SETTINGS or not _threshold_slot_allowed(callback.from_user.id, slot)
+            or (slot == 2 and callback.message.chat.type != "private")):
+        await callback.answer("⛔ Неверная настройка или нет прав доступа", show_alert=True)
         return
-
-    code = callback.data[len("admin_edit_num_auto_"):]
-    cfg = NUMERIC_SETTINGS.get(code)
-    if not cfg or not cfg['allow_auto']:
-        await callback.answer("❌ Неизвестная настройка", show_alert=True)
+    cfg = NUMERIC_SETTINGS[code]
+    if not cfg["allow_auto"]:
+        await callback.answer("Сброс не предусмотрен", show_alert=True)
         return
+    old = get_threshold_value(code, slot)
+    try:
+        with Database() as db:
+            if slot == 1:
+                db.set_setting(cfg["key"], "")
+            else:
+                db.update_collection_two_threshold(code, get_threshold_default_two(code))
+        current = get_threshold_value(code, slot)
+    except ValueError as exc:
+        await callback.answer(str(exc)[:180], show_alert=True)
+        return
+    await callback.answer(f"✅ Сбор №{slot}: {current} (авто)", show_alert=True)
+    await render_thresholds_menu_reply(callback.message, callback.from_user.id, slot)
+    await _threshold_after_update(callback.bot, code, slot, old, current)
 
-    with Database() as db:
-        db.set_setting(cfg['key'], '')
-    new_value = cfg['get']()
-    await callback.answer(f"✅ {cfg['label']}: {new_value} (авто)", show_alert=True)
-    await admin_edit_thresholds(callback)
-    if code in PLACES_CODES:
-        await update_party_slots_message(callback.bot)
 
 async def admin_delta_start(callback: CallbackQuery, state: FSMContext, direction: str):
-    if not is_admin(callback.from_user.id):
-        await callback.answer("⛔ Доступ запрещен", show_alert=True)
+    code, slot = _threshold_slot_from_callback(callback.data, f"admin_delta_{direction}_")
+    if (code not in PLACES_CODES or not _threshold_slot_allowed(callback.from_user.id, slot)
+            or (slot == 2 and callback.message.chat.type != "private")):
+        await callback.answer("⛔ Неверная настройка или нет прав доступа", show_alert=True)
         return
-
-    prefix = f"admin_delta_{direction}_"
-    code = callback.data[len(prefix):]
-    cfg = NUMERIC_SETTINGS.get(code)
-    if not cfg:
-        await callback.answer("❌ Неизвестная настройка", show_alert=True)
-        return
-
-    current = cfg['get']()
-    verb = "прибавить" if direction == 'up' else "убавить"
+    cfg = NUMERIC_SETTINGS[code]
+    current = get_threshold_value(code, slot)
+    verb = "прибавить" if direction == "up" else "убавить"
     await send_callback_with_background(
         callback,
-        f"{'➕' if direction == 'up' else '➖'} *{cfg['label']}*\n\n"
-        f"Текущее значение: *{current}*\n\n"
-        f"На сколько мест {verb}? Введите число:",
-        reply_markup=InlineKeyboardMarkup(
-            inline_keyboard=[[InlineKeyboardButton(text="❌ Отмена", callback_data="admin_edit_thresholds")]]
-        ),
-        parse_mode="Markdown"
+        f"{'➕' if direction == 'up' else '➖'} *Сбор №{slot} — {cfg['label']}*\n\n"
+        f"Текущее значение: *{current}*\n\nНа сколько мест {verb}? Введите число:",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text="❌ Отмена",
+                                  callback_data=_threshold_back_callback(slot))]]),
+        parse_mode="Markdown",
     )
-    await state.update_data(edit_numeric_code=code, edit_delta_direction=direction)
+    await state.update_data(edit_numeric_code=code, edit_numeric_slot=slot,
+                            edit_delta_direction=direction)
     await state.set_state(AdminStates.waiting_set_thresholds)
     await callback.answer()
 
+
 @router.callback_query(F.data.startswith("admin_delta_up_"))
 async def admin_delta_up(callback: CallbackQuery, state: FSMContext):
-    await admin_delta_start(callback, state, direction='up')
+    await admin_delta_start(callback, state, direction="up")
+
 
 @router.callback_query(F.data.startswith("admin_delta_down_"))
 async def admin_delta_down(callback: CallbackQuery, state: FSMContext):
-    await admin_delta_start(callback, state, direction='down')
+    await admin_delta_start(callback, state, direction="down")
+
 
 @router.message(AdminStates.waiting_set_thresholds)
 async def process_numeric_setting(message: Message, state: FSMContext):
     if not is_admin(message.from_user.id):
         await message.answer("⛔ Доступ запрещен")
         return
-
-    # БАГ, который это чинит: тот же класс, что уже правили в "Настройка
-    # оплаты" (process_edit_payment) - вход в редактирование конкретного
-    # порога идёт через инлайн-заглушку (send_callback_with_background),
-    # которая НЕ трогает reply-клавиатуру снизу. Если админ, уже находясь в
-    # этом состоянии (ждём число), нажимал "Назад" или любую другую кнопку
-    # меню - она тихо проглатывалась как будто это введённое число (падало на
-    # int(raw) с "Введите целое число..."), и состояние оставалось висеть
-    # "waiting_set_thresholds" НАВСЕГДА - даже после того как админ переходил
-    # на другие экраны визуально, то же самое нажатие "Назад" позже, уже на
-    # совершенно другом экране, точно так же тихо проглатывалось этим же
-    # хендлером, будто ничего не происходит.
+    data = await state.get_data()
+    code = data.get("edit_numeric_code")
+    slot = data.get("edit_numeric_slot", 1)
+    if code not in NUMERIC_SETTINGS or not _threshold_slot_allowed(message.from_user.id, slot):
+        await state.clear()
+        await message.answer("❌ Выберите сбор и порог заново")
+        return
+    if slot == 2 and message.chat.type != "private":
+        await state.clear()
+        await message.answer("⛔ Настройки сбора №2 доступны только в личном чате.")
+        return
     if message.text in KNOWN_MENU_BUTTON_TEXTS:
         await state.clear()
-        await render_thresholds_menu_reply(message, message.from_user.id)
+        await render_thresholds_menu_reply(message, message.from_user.id, slot)
         return
 
-    data = await state.get_data()
-    code = data.get('edit_numeric_code')
-    direction = data.get('edit_delta_direction')  # 'up' / 'down' / None (абсолютное значение)
-    cfg = NUMERIC_SETTINGS.get(code)
-    if not cfg:
-        await state.clear()
-        await message.answer("❌ Что-то пошло не так, начните заново через админ-панель")
-        return
-    old_value = cfg['get']()
-
-    raw = message.text.strip().lower()
-
-    if direction:
-        # Режим "прибавить"/"убавить" - ждём положительную дельту, а не итоговое
-        # число (для сброса на авто есть отдельная кнопка "♻️ Сбросить на авто",
-        # 0/"авто" тут не обрабатываем, чтобы не путать с "убавить на 0").
+    cfg = NUMERIC_SETTINGS[code]
+    old_value = get_threshold_value(code, slot)
+    raw = (message.text or "").strip().lower()
+    direction = data.get("edit_delta_direction")
+    if direction in ("up", "down"):
         try:
             delta = int(raw)
-            if delta <= 0:
+            if not 0 < delta <= 1000000:
                 raise ValueError
         except ValueError:
             await message.answer("❌ Введите положительное целое число (например 5):")
             return
-
-        current = cfg['get']()
-        new_value = current + delta if direction == 'up' else max(0, current - delta)
-        with Database() as db:
-            db.set_setting(cfg['key'], str(new_value))
-        note = f" ({'+' if direction == 'up' else '-'}{delta} от {current})"
+        new_value = (old_value + delta if direction == "up"
+                     else max(0, old_value - delta))
+        note = f" ({'+' if direction == 'up' else '-'}{delta} от {old_value})"
     else:
+        if cfg["allow_auto"] and raw in ("0", "авто", "auto"):
+            new_value = get_threshold_default_two(code) if slot == 2 else None
+            note = " (значение по умолчанию)"
+        else:
+            try:
+                new_value = int(raw)
+                if not 1 <= new_value <= 1000000:
+                    raise ValueError
+            except ValueError:
+                await message.answer("❌ Введите целое число от 1 до 1000000 (или 0/авто)")
+                return
+            note = ""
+    try:
         with Database() as db:
-            if cfg['allow_auto'] and raw in ('0', 'авто', 'auto'):
-                db.set_setting(cfg['key'], '')
-                new_value = cfg['get']()
-                note = f" (снова {cfg['auto_hint']})"
+            if slot == 2:
+                db.update_collection_two_threshold(code, new_value)
             else:
-                try:
-                    n = int(raw)
-                    if n < 1:
-                        raise ValueError
-                except ValueError:
-                    await message.answer("❌ Введите целое число от 1 (или 0/«авто» для сброса)")
-                    return
-                db.set_setting(cfg['key'], str(n))
-                new_value = n
-                note = ""
+                db.set_setting(cfg["key"], "" if new_value is None else str(new_value))
+        actual_value = get_threshold_value(code, slot)
+    except ValueError as exc:
+        await message.answer(f"❌ {str(exc)[:300]}\nВведите другое значение или нажмите Назад.")
+        return
 
     await state.clear()
     await message.answer(
-        f"✅ *{cfg['label']} обновлено!*\n\n"
-        f"Новое значение: *{new_value}*{note}",
-        parse_mode="Markdown"
+        f"✅ *Сбор №{slot}: {cfg['label']} обновлён!*\n\n"
+        f"Новое значение: *{actual_value}*{note}",
+        parse_mode="Markdown",
     )
-    await show_admin_panel(message)
-
-    if code in PLACES_CODES:
-        await update_party_slots_message(message.bot)
-        # БАГ, который это чинит: если админ УМЕНЬШАЛ лимит донатеров/спонсоров
-        # так, что он совпадал с уже набранным количеством (например было 15,
-        # поставили 9, а донатеров уже 9) - обновлялась только надпись
-        # "Свободные места", но автозапуск рандомайзера гостей не срабатывал:
-        # он вызывается при подтверждении чека или открытии сбора, но не при
-        # ручном изменении порога. Проверяем здесь же, сразу после сохранения
-        # нового значения.
-        await maybe_trigger_auto_randomizer(message.bot)
-
-    # По просьбе: если поправили цену билета (например, админ ошибся и
-    # поставил 1₽/3₽ вместо 120₽) - в группу уходит короткое уведомление с
-    # новой ценой, чтобы дилеры сразу видели актуальную стоимость. Отдельным
-    # сообщением, а не правкой самого анонса сбора - у анонса текст мог быть
-    # вручную отредактирован админом (get_party_announce_text), и цена там
-    # могла быть просто вписана как обычный текст - искать и подменять число
-    # внутри произвольного текста слишком ненадёжно.
-    if code == 'price_per_ticket' and new_value != old_value:
-        welcome_chat_id = get_welcome_chat_id()
-        if welcome_chat_id:
-            try:
-                await message.bot.send_message(
-                    welcome_chat_id,
-                    f"💵 *Цена билета обновлена*\n\nБыло: {old_value}₽ → Стало: *{new_value}₽*",
-                    message_thread_id=get_welcome_topic_id(),
-                    parse_mode="Markdown"
-                )
-            except Exception as e:
-                logger.warning(f"Не удалось опубликовать изменение цены билета в группе: {e}")
+    await render_thresholds_menu_reply(message, message.from_user.id, slot)
+    await _threshold_after_update(message.bot, code, slot, old_value, actual_value)
 
 
 def build_payment_edit_text() -> str:
