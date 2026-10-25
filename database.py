@@ -295,6 +295,103 @@ class Database:
         self.db.commit()
         return self.get_collection_two_limits()
 
+    def get_collection_two_thresholds(self):
+        """Independent threshold view for slot 2; never read slot-1 Settings."""
+        from config import config
+        defaults = {
+            "min_tickets": 3,
+            "min_ruby": 200,
+            "max_donat": max(0, int(config.MAX_DONAT)),
+            "max_ruby": max(0, int(config.MAX_RUBY)),
+            "max_guest": max(0, int(config.MAX_GUEST)),
+            "max_tickets": max(0, int(config.MAX_DONAT)),
+            "price_per_ticket": max(1, int(config.PRICE_PER_TICKET)),
+        }
+        slot = self.get_collection_slot(2)
+        if slot is None:
+            return defaults
+        try:
+            settings = json.loads(slot.settings_json or "{}")
+        except (ValueError, TypeError) as exc:
+            raise ValueError("Повреждены настройки сбора №2") from exc
+        if not isinstance(settings, dict):
+            raise ValueError("Повреждены настройки сбора №2")
+        limits = {
+            "min_tickets": (0, 1000), "min_ruby": (0, 1000),
+            "max_donat": (0, 1000), "max_ruby": (0, 1000),
+            "max_guest": (0, 1000), "max_tickets": (0, 1000000),
+            "price_per_ticket": (1, 1000000),
+        }
+        for code, (lower, upper) in limits.items():
+            field = "ticket_price" if code == "price_per_ticket" else code
+            value = settings.get(field)
+            if type(value) is int and lower <= value <= upper:
+                defaults[code] = value
+        return defaults
+
+    def update_collection_two_threshold(self, code: str, value: int):
+        """Atomically update only slot 2; preserve existing registrations and costs.
+
+        Both draft and open slots can be edited. Reducing capacity below the
+        number of existing applications, reserved tickets or approved guests
+        is forbidden. A price change affects new registrations only.
+        """
+        from models import CollectionSlot, CollectionEntry
+        ranges = {
+            "min_tickets": (1, 1000), "min_ruby": (1, 1000),
+            "max_donat": (0, 1000), "max_ruby": (0, 1000),
+            "max_guest": (0, 1000), "max_tickets": (0, 1000000),
+            "price_per_ticket": (1, 1000000),
+        }
+        if code not in ranges or type(value) is not int:
+            raise ValueError("Неизвестный порог сбора №2")
+        low, high = ranges[code]
+        if not low <= value <= high:
+            raise ValueError(f"Допустимое значение: от {low} до {high}")
+        try:
+            if self.db.get_bind().dialect.name == "sqlite":
+                from sqlalchemy import text
+                self.db.execute(text("BEGIN IMMEDIATE"))
+            slot = (self.db.query(CollectionSlot).filter_by(slot_number=2)
+                    .with_for_update().first())
+            if slot is None:
+                raise ValueError("Сначала привяжите топик сбора №2")
+            if slot.status not in ("draft", "open"):
+                raise ValueError("Настраивать пороги №2 можно в подготовке или открытом сборе")
+            try:
+                settings = json.loads(slot.settings_json or "{}")
+            except (TypeError, ValueError) as exc:
+                raise ValueError("Повреждены настройки сбора №2") from exc
+            if not isinstance(settings, dict):
+                raise ValueError("Повреждены настройки сбора №2")
+
+            limits = self.get_collection_two_thresholds()
+            limits[code] = value
+            if limits["max_donat"] > 0:
+                if limits["max_tickets"] < 1 or limits["min_tickets"] > limits["max_tickets"]:
+                    raise ValueError("Минимум билетов превышает общий лимит или лимит равен нулю")
+
+            entries = (self.db.query(CollectionEntry)
+                       .filter_by(collection_id=slot.id).all())
+            occupied_donat = sum(e.role == "donat" for e in entries)
+            occupied_ruby = sum(e.role == "ruby" for e in entries)
+            occupied_tickets = sum((e.tickets or 0) for e in entries if e.role == "donat")
+            accepted_guests = sum(bool(e.is_guest and e.approved_at) for e in entries)
+            if (occupied_donat > limits["max_donat"] or
+                    occupied_ruby > limits["max_ruby"] or
+                    occupied_tickets > limits["max_tickets"] or
+                    accepted_guests > limits["max_guest"]):
+                raise ValueError("Новый лимит меньше уже занятых мест или билетов")
+
+            field = "ticket_price" if code == "price_per_ticket" else code
+            settings[field] = value
+            slot.settings_json = json.dumps(settings, ensure_ascii=False)
+            self.db.commit()
+            return value
+        except Exception:
+            self.db.rollback()
+            raise
+
     def set_collection_two_time(self, time_hhmm: str):
         """Store display time for slot 2; does not schedule automatic opening."""
         import json
