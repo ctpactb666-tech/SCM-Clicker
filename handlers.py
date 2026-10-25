@@ -52,6 +52,16 @@ from utils import (
 
 logger = logging.getLogger(__name__)
 
+def format_help_text_html(text: str) -> str:
+    """Безопасная HTML-разметка для статических разделов справки.
+
+    Сохраняет заголовки *жирным* и буквальные команды с подчёркиванием
+    (например, /delete_me), не заставляя Telegram парсить Markdown v1.
+    """
+    escaped = html_escape(text.replace("\\_", "_"))
+    return re.sub(r"\*([^*\n]+)\*", r"<b>\1</b>", escaped)
+
+
 def sanitize_for_code_span(text: str) -> str:
     """Готовит текст для вставки внутрь Markdown-кода в одинарных `бэктиках`
     (тап по такому тексту в Telegram = копирование целиком) - НЕ то же самое,
@@ -7381,7 +7391,7 @@ async def handle_help_section_user(message: Message):
 /stats — статистика
 /info — информация о вечеринке
 /help — помощь\n/delete_me — удалить собственную регистрацию"""
-    sent = await message.answer(text, reply_markup=Keyboards.help_back_reply(), parse_mode="Markdown")
+    sent = await message.answer(format_help_text_html(text), reply_markup=Keyboards.help_back_reply(), parse_mode="HTML")
     await clear_previous_tab_after(message, message.from_user.id, sent.message_id)
 
 @router.message(F.text.in_({"📌 Полезные возможности", "🆕 Что нового"}))
@@ -7415,7 +7425,7 @@ async def handle_help_section_features(message: Message):
 При запуске сбора и обработке заявки сообщения приходят в личный чат с ботом. Проверьте, что он не заглушён в Telegram.
 
 Чтобы вернуться, нажмите «🔙 К разделам помощи»."""
-    sent = await message.answer(text, reply_markup=Keyboards.help_back_reply(), parse_mode="Markdown")
+    sent = await message.answer(format_help_text_html(text), reply_markup=Keyboards.help_back_reply(), parse_mode="HTML")
     await clear_previous_tab_after(message, message.from_user.id, sent.message_id)
 
 @router.message(F.text == "⚙️ Раздел администратора")
@@ -7469,7 +7479,7 @@ async def handle_help_section_admin(message: Message):
 /finallist — финальный список
 
 Если функция не видна, проверьте права доступа и состояние сбора. По техническим вопросам используйте 🆘 *Поддержка*."""
-    sent = await message.answer(text, reply_markup=Keyboards.help_back_reply(), parse_mode="Markdown")
+    sent = await message.answer(format_help_text_html(text), reply_markup=Keyboards.help_back_reply(), parse_mode="HTML")
     await clear_previous_tab_after(message, message.from_user.id, sent.message_id)
 
 # ===== АДМИН ПАНЕЛЬ =====
