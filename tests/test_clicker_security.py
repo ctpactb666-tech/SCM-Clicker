@@ -297,6 +297,45 @@ class ClickerSecurityTests(unittest.TestCase):
             session.return_value.close.assert_called_once()
         asyncio.run(run())
 
+    def test_transfer_requires_unique_well_formed_request_id(self):
+        with self.assertRaisesRegex(ValueError, "request_id"):
+            api.parse_transfer_request_key({"amount": 100})
+        for key in ("short", "with spaces", "x" * 81, 12345678, True):
+            with self.subTest(key=key):
+                with self.assertRaises(ValueError):
+                    api.parse_transfer_request_key({"request_id": key})
+        self.assertEqual(
+            api.parse_transfer_request_key({"request_id": "transfer_123456"}),
+            "transfer_123456",
+        )
+
+    def test_transfer_receipt_replay_must_match_original_recipient_and_amount(self):
+        receipt = SimpleNamespace(receiver_id=777, debit_amount=100)
+        db = MagicMock()
+        db.query.return_value.filter_by.return_value.first.return_value = receipt
+        self.assertIs(api.find_transfer_receipt(db, 123, "transfer_123456", 777, 100), receipt)
+        for recipient, amount in ((778, 100), (777, 101)):
+            with self.subTest(recipient=recipient, amount=amount):
+                with self.assertRaises(ValueError):
+                    api.find_transfer_receipt(db, 123, "transfer_123456", recipient, amount)
+
+    def test_transfer_without_auth_never_opens_balance_database(self):
+        async def run():
+            req = request("/api/transfer")
+            req.json = AsyncMock(return_value={
+                "recipient_id": 777, "amount": 100, "request_id": "transfer_123456",
+            })
+            with (
+                patch.object(api, "auth", side_effect=web.HTTPUnauthorized()),
+                patch.object(api, "SessionLocal") as session,
+                patch.object(api, "_bot_db") as bot_session,
+            ):
+                with self.assertRaises(web.HTTPUnauthorized):
+                    await api.transfer(req)
+                session.assert_not_called()
+                bot_session.assert_not_called()
+        asyncio.run(run())
+
     def test_multipart_upload_is_not_moved_to_another_event_loop(self):
         req = request("/api/admin/upload")
         req.can_read_body = True
