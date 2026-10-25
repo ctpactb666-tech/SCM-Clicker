@@ -1,3 +1,4 @@
+import hashlib
 """Slot two numeric amount input must match slot one's free-entry registration flow."""
 import asyncio
 import unittest
@@ -143,7 +144,7 @@ class CollectionTwoNumericInputTests(unittest.TestCase):
                 buttons = call.kwargs["reply_markup"].inline_keyboard[0]
                 self.assertEqual(
                     [b.callback_data for b in buttons],
-                    ["scm2_receipt:yes:123", "scm2_receipt:no:123"],
+                    [f"scm2_receipt:yes:123:{hashlib.sha256(b'test-photo-id').hexdigest()[:16]}", f"scm2_receipt:no:123:{hashlib.sha256(b'test-photo-id').hexdigest()[:16]}"],
                 )
             bot.send_document.assert_not_awaited()
         asyncio.run(run())
@@ -169,7 +170,7 @@ class CollectionTwoNumericInputTests(unittest.TestCase):
     def test_slot_two_moderator_can_approve_receipt(self):
         async def run():
             callback = SimpleNamespace(
-                data="scm2_receipt:yes:123",
+                data=f"scm2_receipt:yes:123:{hashlib.sha256(b'test-photo-id').hexdigest()[:16]}",
                 from_user=SimpleNamespace(id=102),
                 message=SimpleNamespace(
                     chat=SimpleNamespace(type="private"),
@@ -189,7 +190,7 @@ class CollectionTwoNumericInputTests(unittest.TestCase):
                 patch.object(handlers, "maybe_trigger_collection_two_randomizer", new_callable=AsyncMock),
             ):
                 await handlers.collection_two_review_receipt(callback)
-            db.review_collection_receipt.assert_called_once_with(2, 123, approve=True)
+            db.review_collection_receipt.assert_called_once_with(2, 123, approve=True, expected_receipt_token=hashlib.sha256(b"test-photo-id").hexdigest()[:16])
             callback.answer.assert_awaited_once()
         asyncio.run(run())
 
