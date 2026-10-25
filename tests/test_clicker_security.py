@@ -265,6 +265,38 @@ class ClickerSecurityTests(unittest.TestCase):
             db.close.assert_called_once()
         asyncio.run(run())
 
+    def test_transfer_request_id_is_required_and_cannot_be_reused_for_different_details(self):
+        for bad in ({}, {"request_id": None}, {"request_id": "short"}, {"request_id": "invalid space"}, {"request_id": 12345678}):
+            with self.subTest(data=bad):
+                with self.assertRaises(ValueError):
+                    api.parse_transfer_request_key(bad)
+        self.assertEqual(api.parse_transfer_request_key({"request_id": "safe_key_123"}), "safe_key_123")
+        receipt = SimpleNamespace(receiver_id=999, debit_amount=100)
+        session = MagicMock()
+        session.query.return_value.filter_by.return_value.first.return_value = receipt
+        with self.assertRaises(ValueError):
+            api.find_transfer_receipt(session, 123, "safe_key_123", 998, 100)
+        with self.assertRaises(ValueError):
+            api.find_transfer_receipt(session, 123, "safe_key_123", 999, 101)
+        self.assertIs(api.find_transfer_receipt(session, 123, "safe_key_123", 999, 100), receipt)
+
+    def test_transfer_cannot_override_authenticated_sender(self):
+        async def run():
+            req = request("/api/transfer")
+            req.json = AsyncMock(return_value={
+                "sender_id": 999, "user_id": 999, "amount": 10,
+                "recipient_id": 456, "request_id": "safe_key_123",
+            })
+            with (
+                patch.object(api, "auth", return_value=(123, {"id": 123})),
+                patch.object(api, "SessionLocal") as session,
+                patch.object(api, "profile", return_value=SimpleNamespace(user_id=123)),
+            ):
+                result = await api.transfer(req)
+            self.assertEqual(result.status, 400)
+            session.return_value.close.assert_called_once()
+        asyncio.run(run())
+
     def test_multipart_upload_is_not_moved_to_another_event_loop(self):
         req = request("/api/admin/upload")
         req.can_read_body = True
