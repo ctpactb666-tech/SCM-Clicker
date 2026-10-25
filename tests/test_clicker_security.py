@@ -336,6 +336,34 @@ class ClickerSecurityTests(unittest.TestCase):
                 bot_session.assert_not_called()
         asyncio.run(run())
 
+    def test_transfer_lock_rejects_unsupported_database_and_invalid_sender(self):
+        db = MagicMock()
+        db.get_bind.return_value.dialect.name = "mysql"
+        for invalid in (0, -1, True, 2**63, "123"):
+            with self.subTest(sender=invalid):
+                with self.assertRaises(ValueError):
+                    api.locked_transfer_balance(db, invalid)
+        with self.assertRaises(RuntimeError):
+            api.locked_transfer_balance(db, 123)
+        db.execute.assert_not_called()
+
+    def test_transfer_lock_uses_postgresql_sender_advisory_lock(self):
+        db = MagicMock()
+        db.get_bind.return_value.dialect.name = "postgresql"
+        db.query.return_value.filter.return_value.scalar.return_value = 150
+        with patch.object(api, "core_chat_id", return_value=None):
+            self.assertEqual(api.locked_transfer_balance(db, 123), 150)
+        self.assertIn("pg_advisory_xact_lock", str(db.execute.call_args.args[0]))
+        self.assertEqual(db.execute.call_args.args[1], {"uid": 123})
+
+    def test_transfer_lock_uses_sqlite_write_transaction(self):
+        db = MagicMock()
+        db.get_bind.return_value.dialect.name = "sqlite"
+        db.query.return_value.filter.return_value.scalar.return_value = 80
+        with patch.object(api, "core_chat_id", return_value=None):
+            self.assertEqual(api.locked_transfer_balance(db, 123), 80)
+        self.assertIn("BEGIN IMMEDIATE", str(db.execute.call_args.args[0]))
+
     def test_multipart_upload_is_not_moved_to_another_event_loop(self):
         req = request("/api/admin/upload")
         req.can_read_body = True
