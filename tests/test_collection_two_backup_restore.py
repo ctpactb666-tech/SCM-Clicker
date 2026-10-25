@@ -81,6 +81,37 @@ class CollectionTwoBackupTests(unittest.TestCase):
         self.assertEqual([(x.user_id, x.display_name) for x in entries1],
                          [(1001, "first")])
 
+    def test_restore_preserves_first_collection_when_both_have_same_user(self):
+        # One Telegram user may legitimately participate in both collections.
+        shared_user = 1001
+        self.db.db.add(CollectionEntry(
+            collection_id=self.slot2, user_id=shared_user,
+            display_name="shared in second", role="guest",
+            is_guest=True, receipt_status="not_required",
+        ))
+        self.db.db.commit()
+        backup = self.db.create_collection_two_backup("both slots active")
+        first_before = [
+            (e.user_id, e.display_name, e.receipt_status)
+            for e in self.db.db.query(CollectionEntry).filter_by(
+                collection_id=self.slot1).order_by(CollectionEntry.user_id)
+        ]
+        self.db.db.query(CollectionEntry).filter_by(
+            collection_id=self.slot2, user_id=shared_user
+        ).delete()
+        self.db.db.commit()
+        self.assertEqual(self.db.restore_collection_two_backup(backup.id), 2)
+        first_after = [
+            (e.user_id, e.display_name, e.receipt_status)
+            for e in self.db.db.query(CollectionEntry).filter_by(
+                collection_id=self.slot1).order_by(CollectionEntry.user_id)
+        ]
+        self.assertEqual(first_after, first_before)
+        restored = self.db.db.query(CollectionEntry).filter_by(
+            collection_id=self.slot2, user_id=shared_user
+        ).one()
+        self.assertEqual(restored.display_name, "shared in second")
+
     def test_restore_failure_rolls_back_entries_and_slot_settings(self):
         from sqlalchemy import event
         backup = self.db.create_collection_two_backup("before restore")
