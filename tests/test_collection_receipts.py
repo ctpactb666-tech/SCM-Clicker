@@ -1,5 +1,6 @@
 """Database regressions for independent collection registration and receipt review."""
 import unittest
+import hashlib
 import json
 import os
 import tempfile
@@ -103,6 +104,24 @@ class CollectionReceiptTests(unittest.TestCase):
                 db.submit_collection_receipt(1, user, "duplicate")
             self.assertEqual(db.get_collection_summary(1)["final_dealers"], 1)
             self.assertEqual(db.get_collection_summary(2)["final_dealers"], 1)
+
+    def test_old_receipt_button_cannot_approve_replacement(self):
+        user = 812345002
+        with Database() as db:
+            db.upsert_collection_entry(
+                2, user, role="ruby", ruby_amount=3, total_price=150,
+                receipt_status="not_submitted",
+            )
+            db.submit_collection_receipt(2, user, "old-proof")
+            old_token = hashlib.sha256(b"old-proof").hexdigest()[:16]
+            db.review_collection_receipt(2, user, False, expected_receipt_token=old_token)
+            db.submit_collection_receipt(2, user, "new-proof")
+            with self.assertRaisesRegex(ValueError, "устарел"):
+                db.review_collection_receipt(2, user, True, expected_receipt_token=old_token)
+            self.assertEqual(db.get_collection_entry(2, user).receipt_status, "pending")
+            new_token = hashlib.sha256(b"new-proof").hexdigest()[:16]
+            db.review_collection_receipt(2, user, True, expected_receipt_token=new_token)
+            self.assertEqual(db.get_collection_entry(2, user).receipt_status, "approved")
 
     def test_same_user_in_different_collections_keeps_separate_roles(self):
         with Database() as db:
