@@ -16761,7 +16761,7 @@ async def handle_admin_set_party_count_btn(message: Message):
 
 
 @router.callback_query(F.data.startswith("admin_edit_thresholds"))
-async def admin_edit_thresholds(callback: CallbackQuery):
+async def admin_edit_thresholds(callback: CallbackQuery, state: FSMContext):
     if not is_admin(callback.from_user.id):
         await callback.answer("⛔ Доступ запрещен", show_alert=True)
         return
@@ -16778,6 +16778,7 @@ async def admin_edit_thresholds(callback: CallbackQuery):
         await callback.message.edit_reply_markup(reply_markup=None)
     except Exception:
         pass
+    await state.clear()
     await render_thresholds_menu_reply(callback.message, callback.from_user.id, slot)
     await callback.answer()
 
@@ -16901,7 +16902,7 @@ async def admin_edit_num_exact(callback: CallbackQuery, state: FSMContext):
 
 
 @router.callback_query(F.data.startswith("admin_edit_num_auto_"))
-async def admin_edit_num_auto(callback: CallbackQuery):
+async def admin_edit_num_auto(callback: CallbackQuery, state: FSMContext):
     code, slot = _threshold_slot_from_callback(callback.data, "admin_edit_num_auto_")
     if (code not in NUMERIC_SETTINGS or not _threshold_slot_allowed(callback.from_user.id, slot)
             or (slot == 2 and callback.message.chat.type != "private")):
@@ -16922,6 +16923,7 @@ async def admin_edit_num_auto(callback: CallbackQuery):
     except ValueError as exc:
         await callback.answer(str(exc)[:180], show_alert=True)
         return
+    await state.clear()
     await callback.answer(f"✅ Сбор №{slot}: {current} (авто)", show_alert=True)
     await render_thresholds_menu_reply(callback.message, callback.from_user.id, slot)
     await _threshold_after_update(callback.bot, code, slot, old, current)
