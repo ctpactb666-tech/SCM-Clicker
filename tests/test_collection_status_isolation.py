@@ -34,6 +34,40 @@ class CollectionStatusIsolationTests(unittest.TestCase):
         self.engine.dispose()
         self.temp.cleanup()
 
+    def test_both_collections_can_finish_independently_with_approved_guests(self):
+        with self.db() as db:
+            db.change_collection_status(1, "open")
+            db.change_collection_status(2, "open")
+            first = db.get_collection_slot(1)
+            second = db.get_collection_slot(2)
+            db.db.add_all([
+                CollectionEntry(
+                    collection_id=first.id, user_id=810001,
+                    role="guest", display_name="first approved",
+                    is_guest=True, receipt_status="not_required",
+                    approved_at=datetime.utcnow(),
+                ),
+                CollectionEntry(
+                    collection_id=second.id, user_id=820002,
+                    role="guest", display_name="second approved",
+                    is_guest=True, receipt_status="not_required",
+                    approved_at=datetime.utcnow(),
+                ),
+            ])
+            db.db.commit()
+            db.change_collection_status(2, "finished")
+            self.assertEqual(db.get_collection_slot(1).status, "open")
+            self.assertEqual(db.get_collection_slot(2).status, "finished")
+            db.change_collection_status(1, "finished")
+            self.assertEqual(db.get_collection_slot(1).status, "finished")
+            self.assertEqual(db.get_collection_slot(2).status, "finished")
+            self.assertEqual(
+                db.db.query(CollectionEntry).filter_by(collection_id=first.id).count(), 1
+            )
+            self.assertEqual(
+                db.db.query(CollectionEntry).filter_by(collection_id=second.id).count(), 1
+            )
+
     def test_invalid_slot_settings_do_not_corrupt_either_collection(self):
         with self.db() as db:
             previous = db.get_collection_slot(2).settings_json
