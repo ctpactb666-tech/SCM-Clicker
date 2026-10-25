@@ -9036,13 +9036,13 @@ async def handle_admin_edit_thresholds_btn(message: Message):
 async def handle_admin_edit_payment_btn(message: Message):
     if not is_admin(message.from_user.id):
         return
-    await _admin_open_via_message(message, admin_edit_payment)
+    await render_payment_slot_picker(message, message.from_user.id)
 
 @router.message(F.text == "📦 Докупить пакеты")
 async def handle_admin_topup_start_btn(message: Message):
     if not is_admin(message.from_user.id):
         return
-    await _admin_open_via_message(message, admin_topup_start)
+    await render_topup_slot_picker(message, message.from_user.id)
 
 @router.message(F.text == "📝 Настройка Анонса")
 async def handle_admin_announce_btn(message: Message):
@@ -10358,6 +10358,8 @@ ADMIN_BACK_RENDERERS = {
     'manage_scm': _render_back_manage_scm,
     'scm_settings': _render_back_scm_settings,
     'threshold_picker': lambda message, user_id: render_thresholds_slot_picker(message, user_id),
+    'payment_picker': lambda message, user_id: render_payment_slot_picker(message, user_id),
+    'topup_picker': lambda message, user_id: render_topup_slot_picker(message, user_id),
     'danger_zone': _render_back_danger_zone,
     'pending_users_list': _render_back_manage_users_users,
     'plus_system_menu': _render_back_plus_system_menu,
@@ -17037,18 +17039,73 @@ async def process_numeric_setting(message: Message, state: FSMContext):
     await _threshold_after_update(message.bot, code, slot, old_value, actual_value)
 
 
-def build_payment_edit_text() -> str:
-    info = get_active_payment_info()
-    return (
-        "💰 *НАСТРОЙКА ОПЛАТЫ SCM PARTY*\n"
-        "━━━━━━━━━━━━━━━━━━━━━━\n\n"
-        f"💳 *Текущий активный способ:* {info['method_name']}\n"
-        f"📝 *Реквизиты:* {info['details']}\n\n"
-        "Выберите способ оплаты, который хотите настроить/активировать:"
+async def render_payment_slot_picker(message: Message, real_user_id: int):
+    temp_data.setdefault(real_user_id, {})["admin_back_target"] = "scm_settings"
+    temp_data[real_user_id]["payment_collection_slot"] = None
+    sent = await message.answer(
+        "💰 *НАСТРОЙКА ОПЛАТЫ*\n\nВыберите сбор. "
+        "Реквизиты сборов №1 и №2 сохраняются независимо.",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text="🟢 Сбор №1 — основной", callback_data="payment_slot:1")],
+            [InlineKeyboardButton(text="🔵 Сбор №2 — дополнительный", callback_data="payment_slot:2")],
+        ]),
+        parse_mode="Markdown",
     )
+    await clear_previous_tab_after(message, real_user_id, sent.message_id)
 
-async def render_payment_edit_menu_reply(message: Message, real_user_id: int):
-    temp_data.setdefault(real_user_id, {})['admin_back_target'] = 'scm_settings'
+
+@router.callback_query(F.data.startswith("payment_slot:"))
+async def handle_payment_slot_choice(callback: CallbackQuery, state: FSMContext):
+    if callback.message.chat.type != "private":
+        await callback.answer("Откройте личный чат с ботом.", show_alert=True)
+        return
+    raw = callback.data.partition(":")[2]
+    if raw not in ("1", "2"):
+        await callback.answer("Неизвестный сбор.", show_alert=True)
+        return
+    slot = int(raw)
+    if not _threshold_slot_allowed(callback.from_user.id, slot):
+        await callback.answer("⛔ Доступ запрещён", show_alert=True)
+        return
+    if slot == 2:
+        with Database() as db:
+            second = db.get_collection_slot(2)
+        if second is None or second.status not in ("draft", "open"):
+            await callback.answer("Для настройки оплаты №2 подготовьте или откройте второй сбор.", show_alert=True)
+            return
+    await state.clear()
+    await render_payment_edit_menu_reply(callback.message, callback.from_user.id, slot)
+    await callback.answer()
+
+
+def build_payment_edit_text(slot: int = 1) -> str:
+    if slot == 1:
+        info = get_active_payment_info()
+        return (
+            "💰 *НАСТРОЙКА ОПЛАТЫ — СБОР №1*\n"
+            "━━━━━━━━━━━━━━━━━━━━━━\n\n"
+            f"💳 *Текущий активный способ:* {info['method_name']}\n"
+            f"📝 *Реквизиты:* {info['details']}\n\n"
+            "Выберите способ оплаты, который хотите настроить/активировать:"
+        )
+    if slot == 2:
+        with Database() as db:
+            info = db.get_collection_two_payment()
+        return (
+            "💰 НАСТРОЙКА ОПЛАТЫ — СБОР №2\n"
+            "━━━━━━━━━━━━━━━━━━━━━━\n\n"
+            f"💳 Текущий способ: {info['method_name']}\n"
+            f"📝 Реквизиты: {info['details'] or 'не указаны'}\n\n"
+            "Выберите способ оплаты, который хотите настроить/активировать:"
+        )
+    raise ValueError("Неизвестный сбор")
+
+
+async def render_payment_edit_menu_reply(message: Message, real_user_id: int, slot: int = 1):
+    if not _threshold_slot_allowed(real_user_id, slot):
+        raise ValueError("Недостаточно прав для настроек выбранного сбора")
+    temp_data.setdefault(real_user_id, {})["admin_back_target"] = "payment_picker"
+    temp_data[real_user_id]["payment_collection_slot"] = slot
     keyboard = ReplyKeyboardMarkup(
         keyboard=[
             [KeyboardButton(text="💳 СБП")],
@@ -17057,29 +17114,48 @@ async def render_payment_edit_menu_reply(message: Message, real_user_id: int):
             [KeyboardButton(text="🔙 Назад")],
         ],
         resize_keyboard=True,
-        input_field_placeholder="Настройка оплаты..."
+        input_field_placeholder=f"Оплата сбора №{slot}...",
     )
-    sent = await message.answer(build_payment_edit_text(), reply_markup=keyboard, parse_mode="Markdown")
+    sent = await message.answer(
+        build_payment_edit_text(slot),
+        reply_markup=keyboard,
+        parse_mode="Markdown" if slot == 1 else None,
+    )
     await clear_previous_tab_after(message, real_user_id, sent.message_id)
 
-@router.callback_query(F.data == "admin_edit_payment")
+
+@router.callback_query(F.data.startswith("admin_edit_payment"))
 async def admin_edit_payment(callback: CallbackQuery):
-    """Целевая точка "Назад" - как и admin_manage_scm/admin_edit_thresholds,
-    убирает инлайн-клавиатуру у старого сообщения и открывает reply-версию
-    снизу, вместо повторного показа инлайн-дублирующего меню."""
     if not is_admin(callback.from_user.id):
         await callback.answer("⛔ Доступ запрещен", show_alert=True)
+        return
+    suffix = (callback.data or "")[len("admin_edit_payment"):]
+    if suffix not in ("", ":1", ":2"):
+        await callback.answer("Некорректный номер сбора", show_alert=True)
+        return
+    slot = int(suffix[1:]) if suffix else 1
+    if (not _threshold_slot_allowed(callback.from_user.id, slot)
+            or (slot == 2 and callback.message.chat.type != "private")):
+        await callback.answer("⛔ Доступ запрещён", show_alert=True)
         return
     try:
         await callback.message.edit_reply_markup(reply_markup=None)
     except Exception:
         pass
-    await render_payment_edit_menu_reply(callback.message, callback.from_user.id)
+    await render_payment_edit_menu_reply(callback.message, callback.from_user.id, slot)
     await callback.answer()
+
 
 @router.message(F.text.in_({"💳 СБП", "🏢 Самозанятый", "🏛 ИП"}))
 async def handle_payment_method_reply_btn(message: Message, state: FSMContext):
     if not is_admin(message.from_user.id):
+        return
+    slot = temp_data.get(message.from_user.id, {}).get("payment_collection_slot")
+    if slot not in (1, 2) or not _threshold_slot_allowed(message.from_user.id, slot):
+        await message.answer("Сначала выберите сбор в разделе «💰 Настройка оплаты».")
+        return
+    if slot == 2 and message.chat.type != "private":
+        await message.answer("⛔ Настройки второго сбора доступны только в личном чате.")
         return
     method_by_label = {"💳 СБП": "sbp", "🏢 Самозанятый": "self_employed", "🏛 ИП": "ip"}
     method = method_by_label.get(message.text)
@@ -17087,127 +17163,137 @@ async def handle_payment_method_reply_btn(message: Message, state: FSMContext):
         return
     placeholder = await send_message_with_background(message, "⏳", parse_mode=None)
     fake_callback = _FakeCallbackFromMessage(message, placeholder)
-    await payment_method_select(fake_callback, state, method=method)
+    await payment_method_select(fake_callback, state, method=method, slot=slot)
+
 
 @router.callback_query(F.data.startswith("payment_method_"))
-async def payment_method_select(callback: CallbackQuery, state: FSMContext, method: str = None):
-    if not is_admin(callback.from_user.id):
-        await callback.answer("⛔ Доступ запрещен", show_alert=True)
-        return
-
+async def payment_method_select(callback: CallbackQuery, state: FSMContext,
+                                method: str = None, slot: int = None):
     if method is None:
-        method = callback.data.replace("payment_method_", "")
+        raw = (callback.data or "")[len("payment_method_"):]
+        if ":" in raw:
+            method, slot_raw = raw.rsplit(":", 1)
+            slot = int(slot_raw) if slot_raw in ("1", "2") else 0
+        else:
+            method, slot = raw, 1
+    if slot is None:
+        slot = 1
+    if (method not in ("sbp", "self_employed", "ip")
+            or not _threshold_slot_allowed(callback.from_user.id, slot)
+            or (slot == 2 and callback.message.chat.type != "private")):
+        await callback.answer("⛔ Неверный способ оплаты или нет прав", show_alert=True)
+        return
     method_name = config.PAYMENT_METHODS.get(method, method)
-
-    with Database() as db:
-        current_details = db.get_setting(f'payment_details_{method}', '')
-
-    temp_data.setdefault(callback.from_user.id, {})['editing_payment_method'] = method
-
-    await safe_edit_text(callback.message, 
-        f"✏️ *Реквизиты для способа «{method_name}»*\n\n"
-        f"Текущие: {current_details or 'не указаны'}\n\n"
-        "Введите номер телефона для оплаты:",
-        parse_mode="Markdown"
-    )
+    if slot == 1:
+        with Database() as db:
+            details = db.get_setting(f"payment_details_{method}", "")
+    else:
+        with Database() as db:
+            details = db.get_collection_two_payment()["details"]
+    temp_data.setdefault(callback.from_user.id, {})["editing_payment_method"] = method
+    temp_data[callback.from_user.id]["editing_payment_slot"] = slot
+    display_details = sanitize_text(details) if slot == 1 else details
+    if slot == 1:
+        await safe_edit_text(
+            callback.message,
+            f"✏️ *Реквизиты сбора №1 для способа «{method_name}»*\n\n"
+            f"Текущие: {display_details or 'не указаны'}\n\n"
+            "Введите номер телефона для оплаты:",
+            parse_mode="Markdown",
+        )
+    else:
+        await safe_edit_text(
+            callback.message,
+            f"✏️ Реквизиты сбора №2 для способа «{method_name}»\n\n"
+            f"Текущие: {display_details or 'не указаны'}\n\n"
+            "Введите номер телефона для оплаты:",
+            parse_mode=None,
+        )
     await state.set_state(AdminStates.waiting_edit_payment)
     await callback.answer()
+
 
 @router.message(AdminStates.waiting_edit_payment)
 async def process_edit_payment(message: Message, state: FSMContext):
     if not is_admin(message.from_user.id):
         await message.answer("⛔ Доступ запрещен")
         return
-
     admin_id = message.from_user.id
-
-    # БАГ, который это чинит: payment_method_select() выше показывает запрос
-    # телефона через safe_edit_text() - это меняет ТОЛЬКО текст сообщения, а
-    # НЕ reply-клавиатуру (её вообще нельзя поменять через edit_text, только
-    # отправкой нового сообщения с новым reply_markup). В итоге на экране
-    # снизу продолжала висеть СТАРАЯ клавиатура с кнопками "💳 СБП"/
-    # "🏢 Самозанятый"/"🏛 ИП"/"🔙 Назад" от предыдущего шага, хотя бот уже
-    # ждал свободный текст (номер телефона). Нажатие "🔙 Назад" в этом
-    # состоянии тихо проглатывалось как БУДТО это номер телефона (проходил
-    # проверку len >= 3) - снаружи выглядело так, будто кнопка "Назад"
-    # вообще не работает. Явно ловим этот и любой другой текст кнопки меню
-    # здесь и возвращаем на экран выбора способа оплаты вместо того, чтобы
-    # принять его как номер.
+    slot = temp_data.get(admin_id, {}).get("editing_payment_slot", 1)
+    if not _threshold_slot_allowed(admin_id, slot) or (slot == 2 and message.chat.type != "private"):
+        await state.clear()
+        await message.answer("⛔ Нет прав на выбранный сбор.")
+        return
     if message.text in KNOWN_MENU_BUTTON_TEXTS:
         await state.clear()
-        await render_payment_edit_menu_reply(message, admin_id)
+        await render_payment_edit_menu_reply(message, admin_id, slot)
         return
-
-    method = temp_data.get(admin_id, {}).get('editing_payment_method')
-
-    if not method:
-        await message.answer("❌ Ошибка сессии. Начните заново через «⚙️ Настройки SCM».")
+    method = temp_data.get(admin_id, {}).get("editing_payment_method")
+    if method not in ("sbp", "self_employed", "ip"):
         await state.clear()
+        await message.answer("❌ Ошибка сессии. Начните заново.")
         return
-
-    phone = message.text.strip() if message.text else ""
-    if len(phone) < 3:
-        await message.answer("❌ Слишком короткий номер, введите ещё раз")
+    phone = (message.text or "").strip()
+    if not 3 <= len(phone) <= 100:
+        await message.answer("❌ Введите телефон от 3 до 100 символов")
         return
-
-    temp_data[admin_id]['editing_payment_phone'] = phone
-    await message.answer(
-        "*Следующим сообщением введите банк:*",
-        parse_mode="Markdown"
-    )
+    temp_data[admin_id]["editing_payment_phone"] = phone
+    await message.answer("Следующим сообщением введите банк:")
     await state.set_state(AdminStates.waiting_edit_payment_bank)
+
 
 @router.message(AdminStates.waiting_edit_payment_bank)
 async def process_edit_payment_bank(message: Message, state: FSMContext):
     if not is_admin(message.from_user.id):
         await message.answer("⛔ Доступ запрещен")
         return
-
     admin_id = message.from_user.id
-
-    # См. точно такой же баг/комментарий в process_edit_payment выше - тут
-    # клавиатура ещё старее (от экрана выбора способа оплаты), но проблема
-    # та же: "🔙 Назад" тихо проглатывался как будто это название банка.
+    slot = temp_data.get(admin_id, {}).get("editing_payment_slot", 1)
+    if not _threshold_slot_allowed(admin_id, slot) or (slot == 2 and message.chat.type != "private"):
+        await state.clear()
+        await message.answer("⛔ Нет прав на выбранный сбор.")
+        return
     if message.text in KNOWN_MENU_BUTTON_TEXTS:
         await state.clear()
-        if admin_id in temp_data:
-            temp_data[admin_id].pop('editing_payment_method', None)
-            temp_data[admin_id].pop('editing_payment_phone', None)
-        await render_payment_edit_menu_reply(message, admin_id)
+        for key in ("editing_payment_method", "editing_payment_phone", "editing_payment_slot"):
+            temp_data.get(admin_id, {}).pop(key, None)
+        await render_payment_edit_menu_reply(message, admin_id, slot)
         return
-
-    method = temp_data.get(admin_id, {}).get('editing_payment_method')
-    phone = temp_data.get(admin_id, {}).get('editing_payment_phone')
-
-    if not method or not phone:
-        await message.answer("❌ Ошибка сессии. Начните заново через «⚙️ Настройки SCM».")
+    method = temp_data.get(admin_id, {}).get("editing_payment_method")
+    phone = temp_data.get(admin_id, {}).get("editing_payment_phone")
+    if method not in ("sbp", "self_employed", "ip") or not phone:
         await state.clear()
+        await message.answer("❌ Ошибка сессии. Начните заново.")
         return
-
-    bank = message.text.strip() if message.text else ""
-    if not bank:
-        await message.answer("❌ Введите банк:")
+    bank = (message.text or "").strip()
+    if not 1 <= len(bank) <= 300:
+        await message.answer("❌ Укажите банк от 1 до 300 символов")
         return
-
     details = f"📱 {phone}\n🏦 {bank}"
-
-    with Database() as db:
-        db.set_setting(f'payment_details_{method}', details)
-        db.set_setting('payment_method', method)
-
-    if admin_id in temp_data:
-        temp_data[admin_id].pop('editing_payment_method', None)
-        temp_data[admin_id].pop('editing_payment_phone', None)
+    try:
+        with Database() as db:
+            if slot == 1:
+                db.set_setting(f"payment_details_{method}", details)
+                db.set_setting("payment_method", method)
+            else:
+                db.update_collection_two_payment(method, details)
+    except ValueError as exc:
+        await message.answer(f"❌ {exc}")
+        return
+    for key in ("editing_payment_method", "editing_payment_phone", "editing_payment_slot"):
+        temp_data.get(admin_id, {}).pop(key, None)
     await state.clear()
-
     method_name = config.PAYMENT_METHODS.get(method, method)
-    await message.answer(
-        f"✅ *Сохранено и активировано!*\n\n"
-        f"💳 Способ: {method_name}\n"
-        f"📝 Реквизиты:\n{details}",
-        parse_mode="Markdown"
-    )
-    await show_admin_panel(message)
+    if slot == 1:
+        await message.answer(
+            f"✅ *Сбор №1: сохранено и активировано!*\n\n"
+            f"💳 Способ: {method_name}\n"
+            f"📝 Реквизиты:\n{sanitize_text(details)}", parse_mode="Markdown")
+    else:
+        await message.answer(
+            f"✅ Сбор №2: сохранено и активировано!\n\n"
+            f"💳 Способ: {method_name}\n📝 Реквизиты:\n{details}", parse_mode=None)
+    await render_payment_edit_menu_reply(message, admin_id, slot)
 
 # ===== АДМИН: СТАТИСТИКА =====
 
