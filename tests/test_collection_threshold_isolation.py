@@ -104,10 +104,10 @@ class CollectionThresholdTests(unittest.TestCase):
              patch.object(handlers, "is_super_admin", return_value=True):
             text = handlers.build_thresholds_menu_text(2)
         self.assertIn("СБОР №2", text)
-        self.assertIn("110", text) if False else None
-        self.assertIn("💎 Лимит мест: спонсоры", text)
-        self.assertIn("22", text) if False else None
-        self.assertIn("4", text)
+        self.assertIn("💎 Лимит мест: спонсоры: *4*", text)
+        self.assertIn("🎫 Мин. билетов (донатеры): *2*", text)
+        self.assertIn("💵 Цена билета, ₽ (донатеры): *100*", text)
+        self.assertNotIn("💎 Лимит мест: спонсоры: *17*", text)
 
     def test_non_superadmin_cannot_select_second_collection(self):
         async def check():
