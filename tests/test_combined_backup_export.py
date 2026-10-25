@@ -39,6 +39,8 @@ class CombinedBackupTests(unittest.TestCase):
             Column("id", Integer, primary_key=True),
             Column("collection_id", Integer, nullable=False),
             Column("user_id", Integer, nullable=False),
+            Column("receipt_status", String),
+            Column("receipt_file_id", String),
         )
         self.settings = Table(
             "settings", metadata,
@@ -94,13 +96,14 @@ class CombinedBackupTests(unittest.TestCase):
             ).fetchone()[0])
 
     def test_backup_roundtrip_preserves_distinct_receipt_statuses_and_slots(self):
-        # The same user can have a confirmed payment in one collection and
-        # an unreviewed receipt in the other; neither state may be merged.
+        # The same user has different payment decisions in two collections.
         with self.engine.begin() as conn:
             conn.execute(self.entries.delete())
             conn.execute(insert(self.entries), [
-                {"id": 11, "collection_id": 1, "user_id": 555},
-                {"id": 12, "collection_id": 2, "user_id": 555},
+                {"id": 11, "collection_id": 1, "user_id": 555,
+                 "receipt_status": "approved", "receipt_file_id": "approved-file"},
+                {"id": 12, "collection_id": 2, "user_id": 555,
+                 "receipt_status": "pending", "receipt_file_id": "pending-file"},
             ])
         create_combined_backup(self.engine, self.clicker_url, self.archive_path)
         restored_engine = self._empty_bot_engine("receipt_isolation_bot.db")
@@ -110,10 +113,18 @@ class CombinedBackupTests(unittest.TestCase):
         )
         with restored_engine.connect() as conn:
             rows = conn.execute(self.entries.select()).mappings().all()
-            self.assertEqual(
-                {(row["collection_id"], row["user_id"]) for row in rows},
-                {(1, 555), (2, 555)},
-            )
+            self.assertEqual({
+                row["collection_id"]: (
+                    row["user_id"], row["receipt_status"], row["receipt_file_id"]
+                ) for row in rows
+            }, {
+                1: (555, "approved", "approved-file"),
+                2: (555, "pending", "pending-file"),
+            })
+        with sqlite3.connect(restored_clicker) as conn:
+            self.assertEqual(500, conn.execute(
+                "SELECT taps FROM clicker_players WHERE user_id=101"
+            ).fetchone()[0])
 
     def test_tampered_member_is_rejected(self):
         create_combined_backup(self.engine, self.clicker_url, self.archive_path)
