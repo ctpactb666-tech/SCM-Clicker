@@ -200,6 +200,26 @@ class CombinedBackupTests(unittest.TestCase):
         with target_engine.connect() as conn:
             self.assertEqual("keep", conn.execute(self.settings.select()).mappings().one()["value"])
 
+    def test_corrupt_archive_cannot_modify_empty_restore_target(self):
+        create_combined_backup(self.engine, self.clicker_url, self.archive_path)
+        corrupted = self.root / "corrupt_restore.zip"
+        with zipfile.ZipFile(self.archive_path) as source, zipfile.ZipFile(corrupted, "w") as target:
+            for member in source.namelist():
+                data = source.read(member)
+                if member == SQLITE_MEMBER:
+                    data = bytes([data[0] ^ 0xff]) + data[1:]
+                target.writestr(member, data)
+        target_engine = self._empty_bot_engine("corrupt_target_bot.db")
+        target_clicker = self.root / "corrupt_target_clicker.db"
+        with self.assertRaises(ValueError):
+            restore_combined_backup_to_empty(
+                target_engine, corrupted, target_clicker
+            )
+        self.assertFalse(target_clicker.exists())
+        with target_engine.connect() as conn:
+            self.assertEqual([], conn.execute(self.entries.select()).all())
+            self.assertEqual([], conn.execute(self.slots.select()).all())
+
     def test_restoring_same_archive_twice_must_not_overwrite_existing_data(self):
         create_combined_backup(self.engine, self.clicker_url, self.archive_path)
         target_engine = self._empty_bot_engine("one_time_bot.db")
