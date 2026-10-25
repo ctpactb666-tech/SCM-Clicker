@@ -3,6 +3,7 @@
 #!/usr/bin/env python3
 import asyncio
 import logging
+import time
 from logging.handlers import RotatingFileHandler
 import sys
 import os
@@ -44,6 +45,27 @@ logging.basicConfig(
 
 
 logger = logging.getLogger(__name__)
+
+
+class UpdateTimingMiddleware(BaseMiddleware):
+    """Measure update handling without logging private message contents."""
+    async def __call__(self, handler, event: Update, data):
+        started = time.perf_counter()
+        kind = "callback" if event.callback_query else "message" if event.message else "other"
+        try:
+            return await handler(event, data)
+        finally:
+            elapsed_ms = (time.perf_counter() - started) * 1000
+            if elapsed_ms >= 1000:
+                logger.warning(
+                    "SLOW_UPDATE kind=%s duration_ms=%.0f update_id=%s",
+                    kind, elapsed_ms, event.update_id,
+                )
+            elif config.DEBUG:
+                logger.debug(
+                    "UPDATE_TIMING kind=%s duration_ms=%.0f update_id=%s",
+                    kind, elapsed_ms, event.update_id,
+                )
 
 
 class UpdateLoggingMiddleware(BaseMiddleware):
@@ -183,6 +205,7 @@ async def main():
     storage = MemoryStorage()
     dp = Dispatcher(storage=storage)
 
+    dp.update.outer_middleware(UpdateTimingMiddleware())
     dp.update.outer_middleware(UpdateLoggingMiddleware())
     # Party-топик чистим первым: сообщения обычных пользователей удаляются
     # до активности/остальных групповых обработчиков.
