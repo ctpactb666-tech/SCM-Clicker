@@ -12160,6 +12160,61 @@ def is_synthetic_no_id(user_id: int) -> bool:
     модулю). Порог с большим запасом ниже любого реального Telegram ID."""
     return user_id < 0 and abs(user_id) < 1_000_000
 
+async def render_topup_slot_picker(message: Message, real_user_id: int):
+    """Select a collection; never silently route slot 2 into legacy Participant."""
+    temp_data.setdefault(real_user_id, {})["topup_collection_slot"] = None
+    temp_data[real_user_id]["admin_back_target"] = "scm_settings"
+    sent = await message.answer(
+        "📦 *ДОКУПИТЬ ПАКЕТЫ*\n\nВыберите сбор. "
+        "Заявки и чеки первого и второго сбора нельзя объединять.",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text="🟢 Сбор №1 — основной", callback_data="topup_slot:1")],
+            [InlineKeyboardButton(text="🔵 Сбор №2 — дополнительный", callback_data="topup_slot:2")],
+        ]),
+        parse_mode="Markdown",
+    )
+    await clear_previous_tab_after(message, real_user_id, sent.message_id)
+
+
+@router.callback_query(F.data.startswith("topup_slot:"))
+async def handle_topup_slot_choice(callback: CallbackQuery, state: FSMContext):
+    if callback.message.chat.type != "private":
+        await callback.answer("Откройте личный чат с ботом.", show_alert=True)
+        return
+    raw = callback.data.partition(":")[2]
+    if raw not in ("1", "2") or not _threshold_slot_allowed(callback.from_user.id, int(raw)):
+        await callback.answer("⛔ Нет прав на выбранный сбор", show_alert=True)
+        return
+    slot = int(raw)
+    await state.clear()
+    temp_data.setdefault(callback.from_user.id, {})["topup_collection_slot"] = slot
+    if slot == 1:
+        await render_topup_start_reply(callback.message, callback.from_user.id)
+    else:
+        # Slot 2 has no dedicated topup receipt lifecycle. Never use legacy Participant.
+        await callback.message.answer(
+            "🔵 Докупка сбора №2 пока недоступна.\n\n"
+            "В первом сборе действует отдельный механизм дополнительных "
+            "заявок и чеков. Его нельзя применять к участникам второго "
+            "сбора. Участников, балансы и заявки обоих сборов не меняем.",
+            reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+                [InlineKeyboardButton(text="🔙 Выбрать другой сбор",
+                                      callback_data="topup_choose_again")],
+            ]),
+            parse_mode=None,
+        )
+    await callback.answer()
+
+
+@router.callback_query(F.data == "topup_choose_again")
+async def topup_choose_again(callback: CallbackQuery):
+    if not is_admin(callback.from_user.id) or callback.message.chat.type != "private":
+        await callback.answer("⛔ Доступ запрещён", show_alert=True)
+        return
+    await render_topup_slot_picker(callback.message, callback.from_user.id)
+    await callback.answer()
+
+
 def build_topup_start_text() -> str:
     return (
         "📦 *ДОКУПИТЬ ПАКЕТЫ*\n"
@@ -12174,7 +12229,8 @@ def build_topup_start_text() -> str:
     )
 
 async def render_topup_start_reply(message: Message, real_user_id: int):
-    temp_data.setdefault(real_user_id, {})['admin_back_target'] = 'scm_settings'
+    temp_data.setdefault(real_user_id, {})['admin_back_target'] = 'topup_picker'
+    temp_data[real_user_id]["topup_collection_slot"] = 1
     keyboard = ReplyKeyboardMarkup(
         keyboard=[
             [KeyboardButton(text="💰 Донатеру")],
@@ -12206,6 +12262,9 @@ async def admin_topup_start(callback: CallbackQuery):
 async def handle_topup_role_reply_btn(message: Message, state: FSMContext):
     if not is_admin(message.from_user.id):
         return
+    if temp_data.get(message.from_user.id, {}).get("topup_collection_slot") != 1:
+        await message.answer("Сначала выберите сбор №1 в разделе «📦 Докупить пакеты».")
+        return
     role_key = "donat" if message.text == "💰 Донатеру" else "ruby"
     placeholder = await send_message_with_background(message, "⏳", parse_mode=None)
     fake_callback = _FakeCallbackFromMessage(message, placeholder)
@@ -12214,6 +12273,9 @@ async def handle_topup_role_reply_btn(message: Message, state: FSMContext):
 @router.message(F.text == "🚫 Без ID")
 async def handle_topup_noreg_reply_btn(message: Message):
     if not is_admin(message.from_user.id):
+        return
+    if temp_data.get(message.from_user.id, {}).get("topup_collection_slot") != 1:
+        await message.answer("Сначала выберите сбор №1 в разделе «📦 Докупить пакеты».")
         return
     await _admin_open_via_message(message, admin_topup_noreg_start)
 
