@@ -16806,6 +16806,10 @@ async def _threshold_after_update(bot, code: str, slot: int,
             chat_id, topic_id = get_welcome_chat_id(), get_welcome_topic_id()
         else:
             chat_id, topic_id = get_collection_two_topic()
+            with Database() as db:
+                second = db.get_collection_slot(2)
+            if second is None or second.status != "open":
+                return
         if chat_id:
             try:
                 await bot.send_message(
