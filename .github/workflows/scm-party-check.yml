@@ -97,6 +97,7 @@ jobs:
           python -m unittest discover -s tests -p "test_second_collection_wizard_launch.py" -v
           python -m unittest discover -s tests -p "test_second_collection_wizard_publication.py" -v
           python -m unittest discover -s tests -p "test_collection_two_numeric_input.py" -v
+          python -m unittest discover -s tests -p "test_collection_threshold_isolation.py" -v
           python -m unittest discover -s tests -p "test_second_collection_invites.py" -v
       - name: Verify fail-closed Telegram membership checks
         env:
