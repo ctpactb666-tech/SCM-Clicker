@@ -7639,7 +7639,10 @@ async def admin_warning_ack(callback: CallbackQuery):
         await callback.message.delete()
     except Exception:
         pass
-    await show_admin_panel(callback.message)
+    # Инлайн-сообщение отправлено самим ботом. Подставляем проверенного
+    # администратора из callback, как в выборе сбора №1/№2.
+    admin_message = callback.message.model_copy(update={"from_user": callback.from_user})
+    await show_admin_panel(admin_message)
     await callback.answer()
 
 # ===== АДМИН ОБРАБОТЧИКИ =====
