@@ -82,6 +82,24 @@ class FinalRosterSummaryTests(unittest.TestCase):
         self.assertEqual(first["final_total"], 1)
         self.assertEqual(first["final_sponsors"], 1)
 
+    def test_same_user_approved_in_first_pending_in_second_counts_only_first(self):
+        self.session.add_all([
+            CollectionEntry(collection_id=self.slot1.id, user_id=45001,
+                            role="donat", receipt_status="approved"),
+            CollectionEntry(collection_id=self.slot2.id, user_id=45001,
+                            role="donat", receipt_status="pending",
+                            receipt_file_id="second-unreviewed"),
+        ])
+        self.session.commit()
+        self.assertEqual(self.db.get_collection_summary(1)["final_total"], 1)
+        self.assertEqual(self.db.get_collection_summary(2)["final_total"], 0)
+        second = self.session.query(CollectionEntry).filter_by(
+            collection_id=self.slot2.id, user_id=45001).one()
+        second.receipt_status = "approved"
+        self.session.commit()
+        self.assertEqual(self.db.get_collection_summary(1)["final_total"], 1)
+        self.assertEqual(self.db.get_collection_summary(2)["final_total"], 1)
+
     def test_not_configured_summary_has_zero_final_counters(self):
         self.session.query(CollectionSlot).filter_by(slot_number=2).delete()
         self.session.commit()
