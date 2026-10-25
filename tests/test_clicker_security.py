@@ -364,6 +364,41 @@ class ClickerSecurityTests(unittest.TestCase):
             self.assertEqual(api.locked_transfer_balance(db, 123), 80)
         self.assertIn("BEGIN IMMEDIATE", str(db.execute.call_args.args[0]))
 
+    def test_transfer_history_recovery_is_idempotent(self):
+        receipt = SimpleNamespace(
+            sender_id=123, request_key="transfer_123456",
+            receiver_id=777, credited_amount=70, commission_amount=30,
+        )
+        db = MagicMock()
+        db.query.return_value.filter_by.return_value.first.return_value = None
+        self.assertTrue(api.mirror_committed_transfer(db, 123, "transfer_123456", receipt))
+        self.assertEqual(db.add.call_count, 2)
+        db.commit.assert_called_once()
+        existing = SimpleNamespace(receiver_id=777, amount=70, commission=30)
+        db.query.return_value.filter_by.return_value.first.return_value = existing
+        db.add.reset_mock()
+        db.commit.reset_mock()
+        self.assertFalse(api.mirror_committed_transfer(db, 123, "transfer_123456", receipt))
+        db.add.assert_not_called()
+        db.commit.assert_not_called()
+
+    def test_transfer_history_recovery_rejects_mismatched_receipts(self):
+        receipt = SimpleNamespace(
+            sender_id=123, request_key="transfer_123456",
+            receiver_id=777, credited_amount=70, commission_amount=30,
+        )
+        db = MagicMock()
+        with self.assertRaises(ValueError):
+            api.mirror_committed_transfer(db, 999, "transfer_123456", receipt)
+        with self.assertRaises(ValueError):
+            api.mirror_committed_transfer(db, 123, "different_key", receipt)
+        db.query.return_value.filter_by.return_value.first.return_value = SimpleNamespace(
+            receiver_id=777, amount=71, commission=30,
+        )
+        with self.assertRaises(ValueError):
+            api.mirror_committed_transfer(db, 123, "transfer_123456", receipt)
+        db.commit.assert_not_called()
+
     def test_multipart_upload_is_not_moved_to_another_event_loop(self):
         req = request("/api/admin/upload")
         req.can_read_body = True
