@@ -295,6 +295,58 @@ class Database:
         self.db.commit()
         return self.get_collection_two_limits()
 
+    def get_collection_two_payment(self):
+        """Payment method/details belonging only to collection №2."""
+        slot = self.get_collection_slot(2)
+        if slot is None:
+            return {"method": "", "method_name": "не указан", "details": ""}
+        try:
+            settings = json.loads(slot.settings_json or "{}")
+        except (ValueError, TypeError) as exc:
+            raise ValueError("Повреждены настройки сбора №2") from exc
+        if not isinstance(settings, dict):
+            raise ValueError("Повреждены настройки сбора №2")
+        method = settings.get("payment_method", "")
+        details = settings.get("payment_details", "")
+        if not isinstance(method, str) or not isinstance(details, str):
+            raise ValueError("Повреждены реквизиты сбора №2")
+        from config import config
+        return {
+            "method": method,
+            "method_name": config.PAYMENT_METHODS.get(method, method) if method else "не указан",
+            "details": details,
+        }
+
+    def update_collection_two_payment(self, method: str, details: str):
+        """Change only collection 2 credentials, not global legacy payment Settings."""
+        if method not in ("sbp", "self_employed", "ip"):
+            raise ValueError("Неизвестный способ оплаты")
+        if (not isinstance(details, str) or not 3 <= len(details.strip()) <= 2000):
+            raise ValueError("Укажите корректные реквизиты оплаты")
+        from models import CollectionSlot
+        try:
+            if self.db.get_bind().dialect.name == "sqlite":
+                from sqlalchemy import text
+                self.db.execute(text("BEGIN IMMEDIATE"))
+            slot = (self.db.query(CollectionSlot).filter_by(slot_number=2)
+                    .with_for_update().first())
+            if slot is None or slot.status not in ("draft", "open"):
+                raise ValueError("Настройки сбора №2 доступны при подготовке или открытом сборе")
+            try:
+                settings = json.loads(slot.settings_json or "{}")
+            except (ValueError, TypeError) as exc:
+                raise ValueError("Повреждены настройки сбора №2") from exc
+            if not isinstance(settings, dict):
+                raise ValueError("Повреждены настройки сбора №2")
+            settings["payment_method"] = method
+            settings["payment_details"] = details.strip()
+            slot.settings_json = json.dumps(settings, ensure_ascii=False)
+            self.db.commit()
+            return self.get_collection_two_payment()
+        except Exception:
+            self.db.rollback()
+            raise
+
     def get_collection_two_thresholds(self):
         """Independent threshold view for slot 2; never read slot-1 Settings."""
         from config import config
