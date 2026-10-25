@@ -8316,8 +8316,8 @@ async def deliver_collection_two_receipt_to_admins(bot, *, user_id: int,
         f"Сумма: {total_price} ₽"
     )
     markup = InlineKeyboardMarkup(inline_keyboard=[[
-        InlineKeyboardButton(text="✅ Подтвердить", callback_data=f"scm2_receipt:yes:{user_id}"),
-        InlineKeyboardButton(text="❌ Отклонить", callback_data=f"scm2_receipt:no:{user_id}"),
+        InlineKeyboardButton(text="✅ Подтвердить", callback_data=f"scm2_receipt:yes:{user_id}:{hashlib.sha256(file_id.encode()).hexdigest()[:16]}"),
+        InlineKeyboardButton(text="❌ Отклонить", callback_data=f"scm2_receipt:no:{user_id}:{hashlib.sha256(file_id.encode()).hexdigest()[:16]}"),
     ]])
 
     async def deliver(admin_id: int) -> bool:
@@ -8666,8 +8666,8 @@ async def collection_two_pending_receipts(callback: CallbackQuery):
         for entry in pending[page * 20:(page + 1) * 20]:
             markup = InlineKeyboardMarkup(inline_keyboard=[
                 [
-                    InlineKeyboardButton(text="✅ Подтвердить", callback_data=f"scm2_receipt:yes:{entry.user_id}"),
-                    InlineKeyboardButton(text="❌ Отклонить", callback_data=f"scm2_receipt:no:{entry.user_id}"),
+                    InlineKeyboardButton(text="✅ Подтвердить", callback_data=f"scm2_receipt:yes:{entry.user_id}:{hashlib.sha256(entry.receipt_file_id.encode()).hexdigest()[:16]}"),
+                    InlineKeyboardButton(text="❌ Отклонить", callback_data=f"scm2_receipt:no:{entry.user_id}:{hashlib.sha256(entry.receipt_file_id.encode()).hexdigest()[:16]}"),
                 ]
             ])
             details = (
@@ -8712,12 +8712,16 @@ async def collection_two_review_receipt(callback: CallbackQuery):
         await callback.answer("⛔ Доступ запрещён", show_alert=True)
         return
     try:
-        _, decision, user_id_raw = callback.data.split(":")
-        if decision not in ("yes", "no"):
-            raise ValueError("Некорректное решение")
+        parts = callback.data.split(":")
+        if len(parts) != 4:
+            raise ValueError("Старая кнопка чека недействительна. Откройте актуальные чеки сбора №2")
+        _, decision, user_id_raw, receipt_token = parts
+        if decision not in ("yes", "no") or not re.fullmatch(r"[0-9a-f]{16}", receipt_token):
+            raise ValueError("Некорректное решение или идентификатор чека")
         user_id = int(user_id_raw)
         with Database() as db:
-            db.review_collection_receipt(2, user_id, approve=(decision == "yes"))
+            db.review_collection_receipt(2, user_id, approve=(decision == "yes"),
+                                         expected_receipt_token=receipt_token)
     except (ValueError, TypeError) as exc:
         await callback.answer(str(exc)[:180], show_alert=True)
         return
