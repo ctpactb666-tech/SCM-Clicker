@@ -69,6 +69,41 @@ class ClickerSecurityTests(unittest.TestCase):
             sessions.assert_not_called()
             bot_sessions.assert_not_called()
 
+    def test_signed_regular_user_cannot_adjust_balances_or_change_admin_roles(self):
+        async def run():
+            req = request("/api/admin/users/adjust")
+            req.headers["X-Telegram-Init-Data"] = signed_init(user_id=123456)
+            req.json = AsyncMock(return_value={
+                "user_id": 999999, "field": "e_balance", "value": 999999999,
+            })
+            db = MagicMock()
+            session = MagicMock()
+            session.return_value = db
+            with (
+                patch.object(api, "BOT_TOKEN", TEST_TOKEN),
+                patch.object(api, "SessionLocal", session),
+                patch.object(api, "get_role_info", return_value=(None, set())),
+                patch.object(api, "core_delta") as balance_change,
+                patch.object(api, "account") as account_lookup,
+            ):
+                response = await api.admin_user_adjust(req)
+                self.assertEqual(response.status, 403)
+                balance_change.assert_not_called()
+                account_lookup.assert_not_called()
+                db.commit.assert_not_called()
+            req.json = AsyncMock(return_value={"user_id": 999999, "role": "admin"})
+            with (
+                patch.object(api, "BOT_TOKEN", TEST_TOKEN),
+                patch.object(api, "SessionLocal", session),
+                patch.object(api, "is_super_admin", return_value=False),
+                patch.object(api, "_save_admin_roles") as save_roles,
+            ):
+                response = await api.admin_user_set_admin(req)
+                self.assertEqual(response.status, 403)
+                save_roles.assert_not_called()
+                db.commit.assert_not_called()
+        asyncio.run(run())
+
     def test_worker_configuration_is_safe_for_invalid_hosting_values(self):
         self.assertFalse(hasattr(api, "DEV_USER_ID"))
         examples = {"invalid": 16, "": 16, "0": 1, "-50": 1, "8": 8, "10000": 64}
