@@ -1045,7 +1045,7 @@ class Database:
             self.db.rollback()
             raise
 
-    def review_collection_receipt(self, slot_number: int, user_id: int, approve: bool):
+    def review_collection_receipt(self, slot_number: int, user_id: int, approve: bool, expected_receipt_token: str = None):
         """Approve/reject only an actually pending receipt in the given slot."""
         if slot_number not in (1, 2) or not isinstance(user_id, int) or user_id <= 0:
             raise ValueError("Некорректный сбор или пользователь")
@@ -1072,6 +1072,11 @@ class Database:
                      .with_for_update().first())
             if entry is None or entry.receipt_status != "pending" or not entry.receipt_file_id:
                 raise ValueError("Нет чека, ожидающего проверки")
+            if expected_receipt_token is not None:
+                import hashlib
+                actual_token = hashlib.sha256(entry.receipt_file_id.encode("utf-8")).hexdigest()[:16]
+                if not __import__("hmac").compare_digest(actual_token, expected_receipt_token):
+                    raise ValueError("Этот чек устарел. Откройте актуальные чеки сбора №2")
             entry.receipt_status = "approved" if approve else "rejected"
             entry.approved_at = datetime.now() if approve else None
             self.db.commit()
