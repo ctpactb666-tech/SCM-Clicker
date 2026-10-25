@@ -93,6 +93,28 @@ class CombinedBackupTests(unittest.TestCase):
                 "SELECT taps FROM clicker_players WHERE user_id=101"
             ).fetchone()[0])
 
+    def test_backup_roundtrip_preserves_distinct_receipt_statuses_and_slots(self):
+        # The same user can have a confirmed payment in one collection and
+        # an unreviewed receipt in the other; neither state may be merged.
+        with self.engine.begin() as conn:
+            conn.execute(self.entries.delete())
+            conn.execute(insert(self.entries), [
+                {"id": 11, "collection_id": 1, "user_id": 555},
+                {"id": 12, "collection_id": 2, "user_id": 555},
+            ])
+        create_combined_backup(self.engine, self.clicker_url, self.archive_path)
+        restored_engine = self._empty_bot_engine("receipt_isolation_bot.db")
+        restored_clicker = self.root / "receipt_isolation_clicker.db"
+        restore_combined_backup_to_empty(
+            restored_engine, self.archive_path, restored_clicker
+        )
+        with restored_engine.connect() as conn:
+            rows = conn.execute(self.entries.select()).mappings().all()
+            self.assertEqual(
+                {(row["collection_id"], row["user_id"]) for row in rows},
+                {(1, 555), (2, 555)},
+            )
+
     def test_tampered_member_is_rejected(self):
         create_combined_backup(self.engine, self.clicker_url, self.archive_path)
         changed = self.root / "tampered.zip"
