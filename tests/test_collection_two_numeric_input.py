@@ -1,6 +1,6 @@
-import hashlib
 """Slot two numeric amount input must match slot one's free-entry registration flow."""
 import asyncio
+import hashlib
 import unittest
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
