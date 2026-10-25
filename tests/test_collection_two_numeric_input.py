@@ -35,6 +35,28 @@ class CollectionTwoNumericInputTests(unittest.TestCase):
             answer=AsyncMock(),
         )
 
+    def test_withdrawal_clears_receipt_upload_state(self):
+        async def run():
+            callback = SimpleNamespace(
+                from_user=SimpleNamespace(id=123),
+                message=SimpleNamespace(
+                    chat=SimpleNamespace(type="private"),
+                    edit_reply_markup=AsyncMock(), answer=AsyncMock(),
+                ),
+                answer=AsyncMock(),
+            )
+            state = MemoryState()
+            state.active_state = handlers.SecondCollectionUserStates.waiting_receipt
+            db = MagicMock()
+            cm = MagicMock()
+            cm.__enter__.return_value = db
+            with patch.object(handlers, "Database", return_value=cm):
+                await handlers.collection_two_cancel_confirm(callback, state)
+            db.cancel_collection_two_application.assert_called_once_with(123)
+            self.assertTrue(state.cleared)
+            callback.answer.assert_awaited_once()
+        asyncio.run(run())
+
     def test_arbitrary_valid_quantity_is_saved_without_presets(self):
         async def run():
             message = self.message("7")
