@@ -10357,7 +10357,7 @@ ADMIN_BACK_RENDERERS = {
     'activity_inactive_list': _render_back_activity_menu,
     'manage_scm': _render_back_manage_scm,
     'scm_settings': _render_back_scm_settings,
-    'threshold_picker': render_thresholds_slot_picker,
+    'threshold_picker': lambda message, user_id: render_thresholds_slot_picker(message, user_id),
     'danger_zone': _render_back_danger_zone,
     'pending_users_list': _render_back_manage_users_users,
     'plus_system_menu': _render_back_plus_system_menu,
