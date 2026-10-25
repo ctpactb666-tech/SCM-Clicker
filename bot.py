@@ -4,6 +4,7 @@
 import asyncio
 import logging
 import time
+import time
 from logging.handlers import RotatingFileHandler
 import sys
 import os
@@ -53,7 +54,22 @@ class UpdateTimingMiddleware(BaseMiddleware):
         started = time.perf_counter()
         kind = "callback" if event.callback_query else "message" if event.message else "other"
         try:
+            started = time.perf_counter()
+        try:
             return await handler(event, data)
+        finally:
+            elapsed_ms = (time.perf_counter() - started) * 1000
+            if elapsed_ms >= 1000:
+                kind = "callback" if event.callback_query else "message"
+                logger.warning(
+                    "SLOW_UPDATE kind=%s update_id=%s duration_ms=%.0f",
+                    kind, event.update_id, elapsed_ms,
+                )
+            elif config.DEBUG:
+                logger.debug(
+                    "UPDATE_TIMING update_id=%s duration_ms=%.0f",
+                    event.update_id, elapsed_ms,
+                )
         finally:
             elapsed_ms = (time.perf_counter() - started) * 1000
             if elapsed_ms >= 1000:
