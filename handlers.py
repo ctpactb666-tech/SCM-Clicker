@@ -9030,7 +9030,7 @@ async def handle_admin_settings_full_btn(message: Message):
 async def handle_admin_edit_thresholds_btn(message: Message):
     if not is_admin(message.from_user.id):
         return
-    await render_thresholds_menu_reply(message, message.from_user.id)
+    await render_thresholds_slot_picker(message, message.from_user.id)
 
 @router.message(F.text == "💰 Настройка оплаты")
 async def handle_admin_edit_payment_btn(message: Message):
@@ -10357,6 +10357,7 @@ ADMIN_BACK_RENDERERS = {
     'activity_inactive_list': _render_back_activity_menu,
     'manage_scm': _render_back_manage_scm,
     'scm_settings': _render_back_scm_settings,
+    'threshold_picker': render_thresholds_slot_picker,
     'danger_zone': _render_back_danger_zone,
     'pending_users_list': _render_back_manage_users_users,
     'plus_system_menu': _render_back_plus_system_menu,
@@ -16627,63 +16628,157 @@ NUMERIC_SETTINGS = {
     },
 }
 
-def build_thresholds_menu_text() -> str:
+def _threshold_slot_from_callback(data: str, prefix: str) -> tuple:
+    """New buttons carry :slot; older unscoped callbacks are slot 1 only."""
+    fragment = (data or "")[len(prefix):]
+    if ":" not in fragment:
+        return fragment, 1
+    code, slot_raw = fragment.rsplit(":", 1)
+    return code, int(slot_raw) if slot_raw in ("1", "2") else 0
+
+
+def _threshold_slot_allowed(user_id: int, slot: int) -> bool:
+    return is_admin(user_id) and (slot == 1 or (slot == 2 and is_super_admin(user_id)))
+
+
+def get_threshold_value(code: str, slot: int) -> int:
+    if slot == 1:
+        return NUMERIC_SETTINGS[code]["get"]()
+    with Database() as db:
+        return db.get_collection_two_thresholds()[code]
+
+
+def get_threshold_default_two(code: str) -> int:
+    defaults = {
+        "min_tickets": 3, "min_ruby": 200,
+        "max_donat": max(0, int(config.MAX_DONAT)),
+        "max_ruby": max(0, int(config.MAX_RUBY)),
+        "max_guest": max(0, int(config.MAX_GUEST)),
+        "max_tickets": max(0, int(config.MAX_DONAT)),
+        "price_per_ticket": max(1, int(config.PRICE_PER_TICKET)),
+    }
+    return defaults[code]
+
+
+def build_thresholds_menu_text(slot: int = 1) -> str:
+    if slot not in (1, 2):
+        raise ValueError("Выберите сбор №1 или №2")
+    values = ({code: cfg["get"]() for code, cfg in NUMERIC_SETTINGS.items()}
+              if slot == 1 else None)
+    if slot == 2:
+        with Database() as db:
+            values = db.get_collection_two_thresholds()
     text = (
-        "📊 *ПОРОГИ И ЛИМИТЫ SCM PARTY*\n"
+        f"📊 *ПОРОГИ И ЛИМИТЫ — СБОР №{slot}*\n"
         "━━━━━━━━━━━━━━━━━━━━━━\n\n"
-        "🎫 и 💎 задаются *независимо друг от друга* - можно поставить\n"
-        "любое количество билетов для донатеров и отдельно любую сумму\n"
-        "рубинов для спонсоров.\n\n"
-        "👥/💎/🎲 - сколько мест максимум в каждом списке.\n\n"
+        "🎫 и 💎 задаются *независимо друг от друга* — отдельно "
+        "билеты для донатеров и рубины для спонсоров.\n\n"
+        "👥/💎/🎲 — максимум мест в списках.\n\n"
         "⚙️ *Текущие значения:*\n"
     )
-    for cfg in NUMERIC_SETTINGS.values():
-        text += f"{cfg['label']}: *{cfg['get']()}*\n"
+    for code, cfg in NUMERIC_SETTINGS.items():
+        text += f"{cfg['label']}: *{values[code]}*\n"
     text += "\n👇 Выберите, что изменить:"
     return text
 
-async def render_thresholds_menu_reply(message: Message, real_user_id: int):
-    temp_data.setdefault(real_user_id, {})['admin_back_target'] = 'scm_settings'
-    text = build_thresholds_menu_text()
-    rows = [[KeyboardButton(text=cfg['label'])] for cfg in NUMERIC_SETTINGS.values()]
-    rows.append([KeyboardButton(text="🕺 Изменить количество вечеринок")])
+
+async def render_thresholds_slot_picker(message: Message, real_user_id: int):
+    temp_data.setdefault(real_user_id, {})["threshold_collection_slot"] = None
+    temp_data[real_user_id]["admin_back_target"] = "scm_settings"
+    sent = await message.answer(
+        "📊 *НАСТРОЙКА ПОРОГОВ*\n\nВыберите сбор. "
+        "Значения первого и второго сборов независимы.",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text="🟢 Сбор №1 — основной", callback_data="threshold_slot:1")],
+            [InlineKeyboardButton(text="🔵 Сбор №2 — дополнительный", callback_data="threshold_slot:2")],
+        ]),
+        parse_mode="Markdown",
+    )
+    await clear_previous_tab_after(message, real_user_id, sent.message_id)
+
+
+@router.callback_query(F.data.startswith("threshold_slot:"))
+async def handle_thresholds_slot_choice(callback: CallbackQuery, state: FSMContext):
+    if callback.message.chat.type != "private":
+        await callback.answer("Откройте личный чат с ботом.", show_alert=True)
+        return
+    slot_raw = callback.data[len("threshold_slot:"):]
+    if slot_raw not in ("1", "2") or not _threshold_slot_allowed(callback.from_user.id, int(slot_raw)):
+        await callback.answer("⛔ Доступ запрещён", show_alert=True)
+        return
+    slot = int(slot_raw)
+    if slot == 2:
+        with Database() as db:
+            second = db.get_collection_slot(2)
+        if second is None:
+            await callback.answer("Сначала привяжите топик сбора №2.", show_alert=True)
+            return
+    await state.clear()
+    await render_thresholds_menu_reply(callback.message, callback.from_user.id, slot)
+    await callback.answer()
+
+
+async def render_thresholds_menu_reply(message: Message, real_user_id: int, slot: int = 1):
+    if not _threshold_slot_allowed(real_user_id, slot):
+        raise ValueError("Нет прав на пороги выбранного сбора")
+    temp_data.setdefault(real_user_id, {})["threshold_collection_slot"] = slot
+    temp_data[real_user_id]["admin_back_target"] = "threshold_picker"
+    text = build_thresholds_menu_text(slot)
+    rows = [[KeyboardButton(text=cfg["label"])] for cfg in NUMERIC_SETTINGS.values()]
+    if slot == 1:
+        rows.append([KeyboardButton(text="🕺 Изменить количество вечеринок")])
     rows.append([KeyboardButton(text="🔙 Назад")])
-    keyboard = ReplyKeyboardMarkup(keyboard=rows, resize_keyboard=True, input_field_placeholder="Пороги и лимиты...")
+    keyboard = ReplyKeyboardMarkup(keyboard=rows, resize_keyboard=True,
+                                   input_field_placeholder=f"Пороги сбора №{slot}...")
     sent = await message.answer(text, reply_markup=keyboard, parse_mode="Markdown")
     await clear_previous_tab_after(message, real_user_id, sent.message_id)
 
-@router.message(F.text.in_({cfg['label'] for cfg in NUMERIC_SETTINGS.values()}))
+
+@router.message(F.text.in_({cfg["label"] for cfg in NUMERIC_SETTINGS.values()}))
 async def handle_numeric_setting_reply_btn(message: Message, state: FSMContext):
     if not is_admin(message.from_user.id):
         return
-    code = next((c for c, cfg in NUMERIC_SETTINGS.items() if cfg['label'] == message.text), None)
+    slot = temp_data.get(message.from_user.id, {}).get("threshold_collection_slot")
+    if slot not in (1, 2) or not _threshold_slot_allowed(message.from_user.id, slot):
+        await message.answer("Сначала выберите сбор в разделе «📊 Настроить пороги».")
+        return
+    code = next((c for c, cfg in NUMERIC_SETTINGS.items() if cfg["label"] == message.text), None)
     if not code:
         return
     placeholder = await send_message_with_background(message, "⏳", parse_mode=None)
     fake_callback = _FakeCallbackFromMessage(message, placeholder)
-    await admin_edit_numeric_setting(fake_callback, state, code=code)
+    await admin_edit_numeric_setting(fake_callback, state, code=code, slot=slot)
+
 
 @router.message(F.text == "🕺 Изменить количество вечеринок")
 async def handle_admin_set_party_count_btn(message: Message):
     if not is_admin(message.from_user.id):
         return
+    if temp_data.get(message.from_user.id, {}).get("threshold_collection_slot") != 1:
+        await message.answer("Счётчик вечеринок доступен только для сбора №1.")
+        return
     await _admin_open_via_message(message, admin_set_party_count)
 
-@router.callback_query(F.data == "admin_edit_thresholds")
+
+@router.callback_query(F.data.startswith("admin_edit_thresholds"))
 async def admin_edit_thresholds(callback: CallbackQuery):
-    """Целевая точка "Назад" у нескольких более глубоких инлайн-экранов
-    (изменение конкретного порога, ➕/➖ мест, номер вечеринки) - как и
-    admin_manage_scm, вместо повторного показа инлайн-дублирующего меню
-    просто убирает инлайн-клавиатуру у старого сообщения и открывает
-    reply-версию этого же меню снизу."""
     if not is_admin(callback.from_user.id):
+        await callback.answer("⛔ Доступ запрещен", show_alert=True)
+        return
+    # Old unsuffixed callbacks are always scoped to collection 1.
+    suffix = callback.data[len("admin_edit_thresholds"):]
+    if suffix not in ("", ":1", ":2"):
+        await callback.answer("Некорректный номер сбора", show_alert=True)
+        return
+    slot = int(suffix[1:]) if suffix else 1
+    if not _threshold_slot_allowed(callback.from_user.id, slot):
         await callback.answer("⛔ Доступ запрещен", show_alert=True)
         return
     try:
         await callback.message.edit_reply_markup(reply_markup=None)
     except Exception:
         pass
-    await render_thresholds_menu_reply(callback.message, callback.from_user.id)
+    await render_thresholds_menu_reply(callback.message, callback.from_user.id, slot)
     await callback.answer()
 
 
