@@ -105,6 +105,22 @@ class CollectionReceiptTests(unittest.TestCase):
             self.assertEqual(db.get_collection_summary(1)["final_dealers"], 1)
             self.assertEqual(db.get_collection_summary(2)["final_dealers"], 1)
 
+    def test_rejected_same_file_cannot_be_resubmitted(self):
+        user = 812345003
+        with Database() as db:
+            db.upsert_collection_entry(
+                2, user, role="ruby", ruby_amount=3,
+                receipt_status="not_submitted",
+            )
+            db.submit_collection_receipt(2, user, "identical-file")
+            token = hashlib.sha256(b"identical-file").hexdigest()[:16]
+            db.review_collection_receipt(2, user, False, expected_receipt_token=token)
+            with self.assertRaisesRegex(ValueError, "уже отклонён"):
+                db.submit_collection_receipt(2, user, "identical-file")
+            self.assertEqual(db.get_collection_entry(2, user).receipt_status, "rejected")
+            db.submit_collection_receipt(2, user, "different-file")
+            self.assertEqual(db.get_collection_entry(2, user).receipt_status, "pending")
+
     def test_old_receipt_button_cannot_approve_replacement(self):
         user = 812345002
         with Database() as db:
