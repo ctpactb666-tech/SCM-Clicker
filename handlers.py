@@ -8250,13 +8250,14 @@ async def collection_two_cancel_request(callback: CallbackQuery):
 
 
 @router.callback_query(F.data == "scm2_cancel_confirm")
-async def collection_two_cancel_confirm(callback: CallbackQuery):
+async def collection_two_cancel_confirm(callback: CallbackQuery, state: FSMContext):
     if callback.message.chat.type != "private":
         await callback.answer("Откройте личный чат с ботом.", show_alert=True)
         return
     try:
         with Database() as db:
             db.cancel_collection_two_application(callback.from_user.id)
+        await state.clear()
     except ValueError as exc:
         await callback.answer(str(exc)[:180], show_alert=True)
         return
