@@ -399,6 +399,20 @@ class ClickerSecurityTests(unittest.TestCase):
             api.mirror_committed_transfer(db, 123, "transfer_123456", receipt)
         db.commit.assert_not_called()
 
+    def test_transfer_history_recovery_can_retry_after_local_commit_failure(self):
+        receipt = SimpleNamespace(
+            sender_id=123, request_key="transfer_123456",
+            receiver_id=777, credited_amount=70, commission_amount=30,
+        )
+        db = MagicMock()
+        db.query.return_value.filter_by.return_value.first.return_value = None
+        db.commit.side_effect = [RuntimeError("local database temporarily unavailable"), None]
+        with self.assertRaisesRegex(RuntimeError, "temporarily unavailable"):
+            api.mirror_committed_transfer(db, 123, "transfer_123456", receipt)
+        db.rollback()
+        self.assertTrue(api.mirror_committed_transfer(db, 123, "transfer_123456", receipt))
+        self.assertEqual(db.commit.call_count, 2)
+
     def test_multipart_upload_is_not_moved_to_another_event_loop(self):
         req = request("/api/admin/upload")
         req.can_read_body = True
