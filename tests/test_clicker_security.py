@@ -7,7 +7,7 @@ import time
 import unittest
 import urllib.parse
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 from aiohttp import web
 import clicker_api as api
@@ -189,6 +189,46 @@ class ClickerSecurityTests(unittest.TestCase):
             with self.subTest(bad=bad):
                 with self.assertRaises(ValueError):
                     api.parse_transfer_input(bad)
+
+    def test_untrusted_user_cannot_adjust_or_ban_other_accounts(self):
+        async def run(handler, payload):
+            req = request("/api/admin/users/adjust")
+            req.json = AsyncMock(return_value=payload)
+            db = MagicMock()
+            with (
+                patch.object(api, "admin_guard", return_value=(123456, {"id": 123456})),
+                patch.object(api, "SessionLocal", return_value=db),
+                patch.object(api, "has_perm", return_value=False),
+                patch.object(api, "account") as account,
+                patch.object(api, "core_delta") as delta,
+            ):
+                result = await handler(req)
+            self.assertEqual(result.status, 403)
+            account.assert_not_called()
+            delta.assert_not_called()
+            db.commit.assert_not_called()
+            db.close.assert_called_once()
+
+        asyncio.run(run(api.admin_user_adjust, {"user_id": 999, "field": "e_balance", "value": 9999999}))
+        asyncio.run(run(api.admin_user_set_banned, {"user_id": 999, "banned": True}))
+
+    def test_non_superadmin_cannot_grant_administrator_privileges(self):
+        async def run():
+            req = request("/api/admin/users/set-admin")
+            req.json = AsyncMock(return_value={"user_id": 123456, "role": "admin"})
+            db = MagicMock()
+            with (
+                patch.object(api, "admin_guard", return_value=(123456, {"id": 123456})),
+                patch.object(api, "SessionLocal", return_value=db),
+                patch.object(api, "is_super_admin", return_value=False),
+                patch.object(api, "_save_admin_roles") as save_roles,
+            ):
+                result = await api.admin_user_set_admin(req)
+            self.assertEqual(result.status, 403)
+            save_roles.assert_not_called()
+            db.commit.assert_not_called()
+            db.close.assert_called_once()
+        asyncio.run(run())
 
     def test_multipart_upload_is_not_moved_to_another_event_loop(self):
         req = request("/api/admin/upload")
