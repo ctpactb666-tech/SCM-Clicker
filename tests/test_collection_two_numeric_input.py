@@ -194,6 +194,32 @@ class CollectionTwoNumericInputTests(unittest.TestCase):
             callback.answer.assert_awaited_once()
         asyncio.run(run())
 
+    def test_legacy_receipt_buttons_are_rejected_without_database_write(self):
+        async def run():
+            callback = SimpleNamespace(
+                data="scm2_receipt:yes:123",
+                from_user=SimpleNamespace(id=102),
+                message=SimpleNamespace(
+                    chat=SimpleNamespace(type="private"),
+                    edit_reply_markup=AsyncMock(),
+                    answer=AsyncMock(),
+                ),
+                bot=SimpleNamespace(send_message=AsyncMock()),
+                answer=AsyncMock(),
+            )
+            db = MagicMock()
+            cm = MagicMock()
+            cm.__enter__.return_value = db
+            with (
+                patch.object(handlers, "is_admin", return_value=True),
+                patch.object(handlers, "Database", return_value=cm),
+            ):
+                await handlers.collection_two_review_receipt(callback)
+            db.review_collection_receipt.assert_not_called()
+            self.assertTrue(callback.answer.await_args.kwargs["show_alert"])
+            self.assertIn("Старая кнопка", callback.answer.await_args.args[0])
+        asyncio.run(run())
+
     def test_rejected_receipt_restarts_photo_upload_from_participate(self):
         async def run():
             cb = SimpleNamespace(
