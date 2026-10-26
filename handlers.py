@@ -208,6 +208,7 @@ async def notify_pending_users_collection_started(bot, text: str, deep_link: str
             # found". Отфильтровываем их сразу - слать всё равно некому.
             if not is_synthetic_no_id(p.user_id)
         ]
+    kb = None
     if deep_link:
         # БАГ, который это чинит: кнопка вела на url=t.me/ЭтотЖеБот?start=join -
         # диплинк на диплинк на бота, чат с которым у человека УЖЕ открыт (это
@@ -231,8 +232,13 @@ async def notify_pending_users_collection_started(bot, text: str, deep_link: str
     clean_text = str(text or '').replace('**', '').replace('*', '')
 
     sent = 0
+    notified_chats = set()
     for uid in pending_ids:
-        ok = await send_freeform_text_safe(bot, resolve_chat_id(uid), text, reply_markup=kb)
+        chat_id = resolve_chat_id(uid)
+        if chat_id in notified_chats:
+            continue
+        notified_chats.add(chat_id)
+        ok = await send_freeform_text_safe(bot, chat_id, text, reply_markup=kb)
         if ok:
             sent += 1
         await asyncio.sleep(0.05)
