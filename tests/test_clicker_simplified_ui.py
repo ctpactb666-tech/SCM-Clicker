@@ -1,0 +1,90 @@
+"""SCM Clicker UI cleanup: no gifts/peer transfers; BOT E sync never mints twice."""
+import asyncio
+import json
+from pathlib import Path
+import unittest
+from types import SimpleNamespace
+from unittest.mock import MagicMock, patch
+
+import clicker_api as api
+
+
+class ClickerSimplifiedUiTests(unittest.TestCase):
+    def test_main_miniapp_removes_gifts_role_and_peer_transfer(self):
+        source = (Path(__file__).resolve().parent.parent / "index.html").read_text("utf-8")
+        for banned in (
+            'id="gifts"', 'data-user="gifts"', 'data-view="admin-gifts"',
+            'id="profileBotStatus"', 'Ожидает выбора роли',
+            'id="recipient"', '/api/gifts', '/api/transfer',
+            'id="myGiftsShowcase"', 'id="friendPendingCard"',
+            'id="statFriends"',
+        ):
+            with self.subTest(banned=banned):
+                self.assertNotIn(banned, source)
+        for kept in (
+            'id="statTaps"', 'id="statEarned"', 'id="statRank"',
+            'id="syncMainBotCard"', 'syncToMainBot()', "openUser('rating')",
+            "openUser('upgrades')", 'Общий баланс SCM Party',
+        ):
+            with self.subTest(kept=kept):
+                self.assertIn(kept, source)
+
+    def test_no_gift_or_peer_transfer_routes_or_mutating_gift_admin_routes(self):
+        app = api.make_app()
+        routes = {(r.method, r.resource.canonical): r.handler
+                  for r in app.router.routes()}
+        for method, path in (
+            ("GET", "/api/gifts"),
+            ("POST", "/api/gifts/buy"),
+            ("GET", "/api/gifts/history"),
+            ("POST", "/api/gifts/favorite"),
+            ("POST", "/api/admin/gifts/save"),
+            ("POST", "/api/admin/gifts/toggle"),
+            ("POST", "/api/admin/upload"),
+            ("GET", "/api/admin/gift-library"),
+        ):
+            with self.subTest(route=path):
+                self.assertNotIn((method, path), routes)
+        self.assertIn(("POST", "/api/bot/sync"), routes)
+        self.assertIn(("POST", "/api/transfer"), routes)
+        # Historical clients receive an explicit rejection, not an E transfer.
+        self.assertEqual(
+            getattr(routes[("POST", "/api/transfer")], "__wrapped__", None),
+            api.peer_transfers_disabled,
+        )
+
+    def test_old_peer_transfer_cannot_call_ledger(self):
+        with (patch.object(api, "auth", return_value=(111, {})),
+              patch.object(api, "core_delta") as debit,
+              patch.object(api, "_bot_db") as db):
+            resp = asyncio.run(api.peer_transfers_disabled(object()))
+            self.assertEqual(resp.status, 410)
+            self.assertIn("отключены", json.loads(resp.text)["error"])
+            debit.assert_not_called()
+            db.assert_not_called()
+
+    def test_sync_retries_existing_events_without_creating_e(self):
+        pending = [{"delivered": 1, "remaining": 0},
+                   {"delivered": 0, "remaining": 0}]
+        fake_session = MagicMock()
+        with (patch.object(api, "auth", return_value=(111, {"id": 111})),
+              patch.object(api, "SessionLocal", return_value=fake_session),
+              patch.object(api, "account", return_value=SimpleNamespace(banned=False)),
+              patch.object(api, "banned_error", return_value=None),
+              patch.object(api, "dispatch_pending_tap_credits",
+                           side_effect=pending) as deliver,
+              patch.object(api, "core_balance", return_value=25130),
+              patch.object(api, "payload", return_value={"e": 25130}),
+              patch.object(api, "core_delta") as raw_credit):
+            first = json.loads(asyncio.run(api.sync_to_main_bot(object())).text)
+            second = json.loads(asyncio.run(api.sync_to_main_bot(object())).text)
+        self.assertEqual((first["delivered"], second["delivered"]), (1, 0))
+        self.assertEqual(first["bot_balance"], 25130)
+        self.assertTrue(first["already_shared"])
+        self.assertEqual(second["remaining"], 0)
+        self.assertEqual(deliver.call_count, 2)
+        raw_credit.assert_not_called()
+
+
+if __name__ == "__main__":
+    unittest.main()

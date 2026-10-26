@@ -158,9 +158,9 @@
 </head>
 <body>
 <header class="top"><div class="brand">♛ SCM <span>Clicker</span></div><span class="tag online-badge" id="onlineBadge" title="Игроков онлайн">🔥 <span id="online">0</span></span><div class="spacer"></div><button class="admin-fab topbtn" id="adminFab" onclick="toggleAdminMenu()" aria-label="Открыть меню администратора" aria-expanded="false">☰</button><button class="topbtn" id="playersTopBtn" onclick="openUser('players')" aria-label="Игроки">👥 <span>Игроки</span></button><button class="topbtn" id="modeBtn" onclick="toggleMode()">🎮 <span class="top-mode-label">User</span></button></header>
-<div class="admin-mobile-nav" id="adminMobileNav" aria-label="Админ меню"><div class="admin-mobile-head"><b>Админ меню</b><button onclick="toggleAdminMenu()" aria-label="Закрыть меню">✕</button></div><div class="admin-mobile-grid"><button data-view="admin-dashboard">🏠<span>Главная</span></button><button data-view="admin-users">👥<span>Пользователи</span></button><button data-view="admin-gifts">🎁<span>Gift Engine</span></button><button data-view="admin-upgrades">🚀<span>Улучшения</span></button><button data-view="admin-ach">🏆<span>Достижения</span></button><button data-view="admin-security">🛡<span>Security Core</span></button><button data-view="admin-settings">⚙<span>Settings</span></button></div></div>
+<div class="admin-mobile-nav" id="adminMobileNav" aria-label="Админ меню"><div class="admin-mobile-head"><b>Админ меню</b><button onclick="toggleAdminMenu()" aria-label="Закрыть меню">✕</button></div><div class="admin-mobile-grid"><button data-view="admin-dashboard">🏠<span>Главная</span></button><button data-view="admin-users">👥<span>Пользователи</span></button><button data-view="admin-upgrades">🚀<span>Улучшения</span></button><button data-view="admin-ach">🏆<span>Достижения</span></button><button data-view="admin-security">🛡<span>Security Core</span></button><button data-view="admin-settings">⚙<span>Settings</span></button></div></div>
 <div class="layout">
-<aside class="sidebar"><div class="side-title">SCM CLICKER · ADMIN</div><nav class="nav" id="adminNav"><button data-view="admin-dashboard">🏠 Главная</button><button data-view="admin-users">👥 Пользователи</button><button data-view="admin-gifts">🎁 Gift Engine</button><button data-view="admin-upgrades">🚀 Улучшения</button><button data-view="admin-ach">🏆 Достижения</button><button data-view="admin-security">🛡 Security Core</button><button data-view="admin-settings">⚙ Система / Settings</button></nav><div class="section"><button class="btn primary" style="width:100%" onclick="openUser('clicker')">🎮 Перейти в кликер</button></div></aside>
+<aside class="sidebar"><div class="side-title">SCM CLICKER · ADMIN</div><nav class="nav" id="adminNav"><button data-view="admin-dashboard">🏠 Главная</button><button data-view="admin-users">👥 Пользователи</button><button data-view="admin-upgrades">🚀 Улучшения</button><button data-view="admin-ach">🏆 Достижения</button><button data-view="admin-security">🛡 Security Core</button><button data-view="admin-settings">⚙ Система / Settings</button></nav><div class="section"><button class="btn primary" style="width:100%" onclick="openUser('clicker')">🎮 Перейти в кликер</button></div></aside>
 <main class="main">
 <!-- USER CLICKER -->
 <section id="clicker" class="view active"><div class="user-wrap"><div class="game-grid">
@@ -196,12 +196,12 @@
 </div></div></section>
 <!-- USER SCREENS -->
 <section id="upgrades" class="view"><div class="head"><div><h1>Улучшения</h1><p>Прокачивай кликер и автоматизацию</p></div><div class="spacer"></div><span class="tag"><span class="e-icon">E</span> <span id="upgradeBalance">0</span></span></div><div class="card"><div class="tabs" id="upgradeTabs"><button class="active" data-filter="all">Все</button><button data-filter="click">Клики</button><button data-filter="auto">Авто</button><button data-filter="boost">Бусты</button></div><div id="upgradeList"></div></div></section>
-<section id="profile" class="view"><div class="head"><div><h1>👤 Профиль</h1><p>Профиль и статус синхронизированы с ботом</p></div><div class="spacer"></div><span class="tag" id="profileUsername">@—</span></div><div class="profile-top">
+<section id="profile" class="view"><div class="head"><div><h1>👤 Профиль</h1><p>Статистика кликера и Е-баллы</p></div><div class="spacer"></div><span class="tag" id="profileUsername">@—</span></div><div class="profile-top">
   <div class="card profile-hero">
     <div class="profile-hero-top">
       <div class="ava-ring"><div class="ava-ring-inner"><div class="bigava" id="bigava">И</div></div><div class="lvl-chip-overlay" id="profileLvlChip">Lvl 1</div></div>
       <div class="grow">
-        <div class="muted small" id="profileSlot">🔵 Основной профиль</div>
+        
         <h2 id="profileName" style="margin:2px 0">Игрок</h2>
         <div class="profile-nickname"><span class="muted">🎮 Никнейм:</span> <b id="profileNickname">Не указан</b></div>
         <div class="profile-tagline"><span class="muted">🏷 Тег:</span> <span class="tag" id="profileTag">SCM#0000</span></div>
@@ -214,40 +214,36 @@
     <div class="hero-energy-row">
       <div class="grow"><div class="row" style="border:0;padding:2px 0"><span class="muted small">⚡ <span id="profileEnergyVal">0</span>/<span id="profileEnergyMax">1000</span></span><span class="grow"></span><span class="muted small" id="profileEnergyTimer">ГОТОВО</span></div><div class="energybar"><i id="profileEnergyFill"></i></div></div>
     </div>
-    <div class="bot-profile-info"><div class="profile-line"><span>📊 Статус</span><b id="profileBotStatus">⏳ Ожидает выбора роли</b></div></div>
+    
     <div class="profile-actions-row">
-      <button class="profile-action-btn" onclick="openUser('gifts')"><b>🎁</b>Подарки</button>
+      
       <button class="profile-action-btn" onclick="document.getElementById('achievementList').scrollIntoView({behavior:'smooth'})"><b>🏆</b>Достижения</button>
-      <button class="profile-action-btn" onclick="document.getElementById('recipient').scrollIntoView({behavior:'smooth'});document.getElementById('recipient').focus()"><b>💸</b>Перевести E</button>
-      <button class="profile-action-btn" onclick="openUser('gatherList')"><b>📋</b>Список сбора</button>
+      <button class="profile-action-btn" id="botSyncAction" onclick="syncToMainBot()"><b>🔄</b>Синхронизировать Е с ботом</button>
+      
     </div>
   </div>
   <div class="stat-row">
     <div class="card stat-card"><div class="stat-icon">👆</div><b id="statTaps">0</b><div class="muted small">Тапов</div></div>
     <div class="card stat-card"><div class="stat-icon"><span class="e-icon lg">E</span></div><b id="statEarned">0</b><div class="muted small">Заработано</div></div>
-    <div class="card stat-card"><div class="stat-icon">👫</div><b id="statFriends">0</b><div class="muted small">Друзей</div></div>
+    
     <div class="card stat-card"><div class="stat-icon">🏆</div><b id="statRank">#—</b><div class="muted small">В рейтинге</div></div>
   </div>
   <div class="grid two section"><div class="card"><div class="muted"><span class="e-icon">E</span> E-баллы</div><b class="metric val" id="profileE">0 E</b><div class="muted small">Общий баланс SCM Party</div></div></div>
-  <div class="card section"><div class="row"><h2 class="grow" style="margin:0">🎁 Мои подарки</h2><button class="btn" onclick="openUser('gifts')">Смотреть все</button></div><div id="myGiftsShowcase" style="display:flex;flex-wrap:wrap;gap:10px;margin-top:8px"></div></div>
+  
   <div class="card section"><div class="row"><h2 class="grow" style="margin:0">🕘 Последняя активность</h2></div><div id="activityFeed"></div></div>
-  <div class="card section"><h3>ОТПРАВИТЬ E-БАЛЛЫ</h3><div class="field"><label class="muted">Получатель</label><div class="row" style="gap:8px;padding:0;border:0"><input id="recipient" placeholder="Нажмите «Выбрать»" readonly style="flex:1"><button class="btn" style="flex:0 0 auto" onclick="openRecipientPicker()">Выбрать</button></div></div><div class="field"><label class="muted">Сумма</label><div class="tabs"><button data-send="100" onclick="setSend(100)">100 E</button><button data-send="500" class="active" onclick="setSend(500)">500 E</button><button data-send="1000" onclick="setSend(1000)">1 000 E</button><button data-send="max" onclick="setSend('max')">MAX</button></div><input id="sendAmount" type="number" min="1" value="500" oninput="updateSend()"></div><div class="row"><span class="muted">Комиссия (<span id="sendCommissionPercent">30</span>%)</span><span class="grow"></span><b id="sendCommission">0 E</b></div><div class="row"><span class="muted">Получит собеседник</span><span class="grow"></span><b id="sendReceived">500 E</b></div><div class="row"><span class="muted">К списанию с вас</span><span class="grow"></span><b id="sendTotal">500 E</b></div><div class="row"><span class="muted">У вас на балансе</span><span class="grow"></span><b id="sendBalance">0 E</b></div><button class="btn primary" style="width:100%" onclick="sendE()">ОТПРАВИТЬ <span id="sendButtonAmount">500</span> E ➤</button></div>
-  <div class="card" id="friendPendingCard" hidden><div class="row"><h2 class="grow" style="margin:0">📥 Заявки в друзья</h2></div><div id="friendPending"></div></div>
-  <div class="card"><div class="row"><h2 class="grow" style="margin:0">👫 Друзья</h2><button class="btn" onclick="loadFriendsList()">Обновить</button></div><div id="friendsList"></div></div>
+  <div class="card section" id="syncMainBotCard"><h3>🔄 Е-баллы в SCM Bot</h3><p class="muted small">Баланс кликера уже общий с основным SCM Bot. Если начисления за клики не успели отправиться из-за сбоя связи, выполните синхронизацию. Повторного начисления не будет.</p><div class="row"><span class="muted">Общий баланс</span><span class="grow"></span><b id="sendBalance">0 E</b></div><button class="btn primary" id="syncMainBotButton" style="width:100%" onclick="syncToMainBot()">🔄 Синхронизировать с SCM Bot</button><p class="muted small" id="botSyncResult" aria-live="polite"></p></div>
   <div class="card"><div class="row"><h2 class="grow" style="margin:0">⭐ Достижения</h2><b class="muted" id="achHeaderCount">0/0</b></div><div class="ach-grid" id="achievementList"></div></div>
 </div></section>
-<section id="gifts" class="view"><div class="head"><div><h1>Подарки</h1><p>Подарки за E-баллы</p></div></div><div class="card"><div class="tabs" id="giftTabs"><button class="active" data-filter="all">Все</button><button data-filter="favorites">Избранные</button></div><div class="giftgrid" id="giftGrid"></div></div></section>
 <section id="rating" class="view"><div class="head"><div><h1>Рейтинг</h1><p>Игроки по XP и активности</p></div></div><div class="card"><div class="tabs"><button class="active" onclick="loadRating('week',this)">Недельный</button><button onclick="loadRating('month',this)">Месячный</button><button onclick="loadRating('all',this)">Всего</button></div><div id="ratingPodium" style="display:flex;align-items:flex-end;justify-content:center;gap:18px;margin:20px 0"></div><div id="ratingList" style="display:flex;flex-direction:column;gap:8px"></div></div></section>
 
-<section id="players" class="view"><div class="head"><div><h1>👥 Игроки</h1><p>Профили, достижения и подарки других игроков</p></div></div><div class="card"><div class="field"><input id="playersSearch" placeholder="Поиск по имени, ID или тегу..." oninput="filterPlayers()"></div><div id="playersList"></div><div class="row" style="margin-top:12px"><button class="btn" id="playersPrev" onclick="playersPageChange(-1)">← Назад</button><span class="grow muted" id="playersPageInfo"></span><button class="btn" id="playersNext" onclick="playersPageChange(1)">Вперёд →</button></div></div></section>
+<section id="players" class="view"><div class="head"><div><h1>👥 Игроки</h1><p>Игроки, уровни и рейтинг</p></div></div><div class="card"><div class="field"><input id="playersSearch" placeholder="Поиск по имени, ID или тегу..." oninput="filterPlayers()"></div><div id="playersList"></div><div class="row" style="margin-top:12px"><button class="btn" id="playersPrev" onclick="playersPageChange(-1)">← Назад</button><span class="grow muted" id="playersPageInfo"></span><button class="btn" id="playersNext" onclick="playersPageChange(1)">Вперёд →</button></div></div></section>
 <section id="player-profile" class="view"><div class="head"><button class="btn" onclick="closePlayerProfile()" style="flex:0 0 auto">← Назад</button><div><h1>Профиль игрока</h1></div></div><div class="card" id="playerProfileBody"></div></section>
 <section id="tasks" class="view"><div class="head"><div><h1>Задания</h1><p>Выполняй задания и получай награды</p></div></div><div class="grid two" id="taskGrid"></div></section>
 
 <section id="gatherList" class="view"><div class="head"><div><h1>📋 Список сбора</h1><p>Дилеры, спонсоры, гости - для организаторов (админы/модераторы)</p></div></div><div class="card"><div id="gatherStatus" class="muted small">Загрузка…</div><div id="gatherBody"></div></div></section>
 <!-- ADMIN -->
-<section id="admin-dashboard" class="view"><div class="head admin-dashboard-head"><div class="admin-dashboard-subtitle"><p>Обзор системы и статистика</p></div></div><div class="grid metrics"><div class="card metric"><div class="ico">👥</div><div class="lab">Пользователей</div><div class="val" id="aPlayers">0</div><div class="delta">реальные аккаунты</div></div><div class="card metric"><div class="ico"><span class="e-icon lg">E</span></div><div class="lab">Всего E в системе</div><div class="val" id="aE">0 E</div><div class="delta">серверный баланс</div></div><div class="card metric"><div class="ico">⚡</div><div class="lab">Активность кликера</div><div class="val" id="aClicks">0</div><div class="delta">тапов за сегодня</div></div><div class="card metric"><div class="ico">🏆</div><div class="lab">Активные туры</div><div class="val" id="aTours">0</div><div class="delta">открытые туры</div></div></div><div class="section"><div class="card"><h3>Активность за 7 дней</h3><div class="chart" id="adminChart"></div></div></div><div class="grid four section"><div class="card"><h3>⚡ Кликер</h3><div class="row"><span>Награда</span><span class="grow"></span><b id="dashTapReward">1 E</b></div><div class="row"><span>Макс. энергия</span><span class="grow"></span><b id="dashMaxEnergy">1000</b></div></div><div class="card"><h3>👆 Улучшения</h3><div id="dashClickUp">—</div></div><div class="card"><h3>🤖 Автодобыча</h3><div id="dashAutoUp">—</div></div><div class="card"><h3>💎 Gift Engine</h3><div id="dashGiftCount">0</div></div></div></section>
+<section id="admin-dashboard" class="view"><div class="head admin-dashboard-head"><div class="admin-dashboard-subtitle"><p>Обзор системы и статистика</p></div></div><div class="grid metrics"><div class="card metric"><div class="ico">👥</div><div class="lab">Пользователей</div><div class="val" id="aPlayers">0</div><div class="delta">реальные аккаунты</div></div><div class="card metric"><div class="ico"><span class="e-icon lg">E</span></div><div class="lab">Всего E в системе</div><div class="val" id="aE">0 E</div><div class="delta">серверный баланс</div></div><div class="card metric"><div class="ico">⚡</div><div class="lab">Активность кликера</div><div class="val" id="aClicks">0</div><div class="delta">тапов за сегодня</div></div><div class="card metric"><div class="ico">🏆</div><div class="lab">Активные туры</div><div class="val" id="aTours">0</div><div class="delta">открытые туры</div></div></div><div class="section"><div class="card"><h3>Активность за 7 дней</h3><div class="chart" id="adminChart"></div></div></div><div class="grid four section"><div class="card"><h3>⚡ Кликер</h3><div class="row"><span>Награда</span><span class="grow"></span><b id="dashTapReward">1 E</b></div><div class="row"><span>Макс. энергия</span><span class="grow"></span><b id="dashMaxEnergy">1000</b></div></div><div class="card"><h3>👆 Улучшения</h3><div id="dashClickUp">—</div></div><div class="card"><h3>🤖 Автодобыча</h3><div id="dashAutoUp">—</div></div><div class="card"><h3>🏆 Рейтинг</h3><div class="muted small">Игроки и результаты</div><button class="btn" onclick="openUser('rating')">Открыть рейтинг</button></div></div></section>
 <section id="admin-users" class="view"><div class="head"><div><h1>Пользователи</h1><p>Баланс, уровень, активность и корректировки</p></div></div><div class="card"><div class="field"><input id="adminUsersSearch" placeholder="Поиск по нику, тегу или ID..." oninput="scheduleAdminUsersSearch()"></div><div class="tablewrap"><table class="table"><thead><tr><th>Пользователь</th><th>E</th><th>LVL</th><th>Активность</th><th>Роль</th><th>Действия</th></tr></thead><tbody id="adminUsersBody"></tbody></table></div><div class="row" style="margin-top:12px"><button class="btn" id="adminUsersPrev" onclick="adminUsersPageChange(-1)">← Назад</button><span class="grow muted" id="adminUsersPageInfo"></span><button class="btn" id="adminUsersNext" onclick="adminUsersPageChange(1)">Вперёд →</button></div></div></section>
-<section id="admin-gifts" class="view"><div class="head"><div><h1>Gift Engine</h1><p>Каталог Premium Gifts</p></div><div class="spacer"></div><button class="btn primary" onclick="openGiftAdminModal()">Добавить</button></div><div class="card" id="adminGiftList"></div></section>
 <section id="admin-ach" class="view"><div class="head"><div><h1>Достижения</h1><p>Условия, награды, активации и задания</p></div></div><div class="card"><div class="tabs" id="achTabs"><button class="active" onclick="switchAchTab('ach',this)">🏆 Достижения</button><button onclick="switchAchTab('tasks',this)">✅ Задания</button></div>
   <div id="achPane"><div class="row"><span class="grow"></span><button class="btn primary" onclick="editAdminAch({})">➕ Добавить достижение</button></div><div id="adminAchList"></div></div>
   <div id="taskPane" style="display:none"><div class="row"><span class="grow"></span><button class="btn primary" onclick="editAdminTask({})">➕ Добавить задание</button></div><div id="adminTaskList"></div></div>
@@ -264,10 +260,10 @@
 <button class="active" data-user="clicker" onclick="openUser('clicker')"><b><span class="e-icon">E</span></b>Игра</button>
 <button data-user="upgrades" onclick="openUser('upgrades')"><b>🚀</b>Улучшения</button>
 <button data-user="profile" onclick="openUser('profile')"><b>♟</b>Профиль</button>
-<button data-user="gifts" onclick="openUser('gifts')"><b>🎁</b>Подарки</button>
+
 <button data-user="rating" onclick="openUser('rating')"><b>🏆</b>Рейтинг</button>
 </nav>
-<div class="modal" id="modal" onclick="if(event.target===this)closeModal()"><div><div class="head"><h2 id="modalTitle">SCM</h2><div class="spacer"></div><button class="btn" onclick="closeModal()">✕ Закрыть</button></div><div id="modalBody"></div></div></div><div class="toast" id="toast"></div><div class="gift-media-overlay" id="giftMediaOverlay" onclick="if(event.target===this)closeGiftMedia()"><button class="gift-media-close" onclick="closeGiftMedia()" aria-label="Закрыть">✕</button><div id="giftMediaBody"></div></div>
+<div class="modal" id="modal" onclick="if(event.target===this)closeModal()"><div><div class="head"><h2 id="modalTitle">SCM</h2><div class="spacer"></div><button class="btn" onclick="closeModal()">✕ Закрыть</button></div><div id="modalBody"></div></div></div><div class="toast" id="toast"></div>
 <script>
 const tg=window.Telegram&&window.Telegram.WebApp; if(tg){try{tg.ready();tg.expand();tg.setHeaderColor('#090c13');tg.setBackgroundColor('#070a10')}catch(e){}
   // Некоторые клиенты Telegram (особенно на нестандартных экранах вроде
@@ -320,10 +316,10 @@ function apply(s){
   if($('gameLevel'))$('gameLevel').textContent=s.level;
   const profileLevelEl=$('profileLevel');if(profileLevelEl)profileLevelEl.textContent=s.level;
   const bp=s.bot_profile||{};
-  if($('profileBotStatus'))$('profileBotStatus').textContent=bp.status||'⏳ Ожидает выбора роли';
+  
   const profileBotPointsEl=$('profileBotPoints');if(profileBotPointsEl)profileBotPointsEl.textContent=fmt(s.e)+' E';
   if($('profileNickname'))$('profileNickname').textContent=bp.nickname||'Не указан';
-  if($('profileSlot'))$('profileSlot').textContent=bp.active_slot==='2'?'🟣 Второй профиль':'🔵 Основной профиль';
+  
   if($('uname'))$('uname').textContent=s.name||'Игрок';
   if($('profileName'))$('profileName').textContent=bp.name||s.name||'Игрок';
   const utagEl=$('utag');if(utagEl)utagEl.textContent=bp.tag||s.tag||'SCM#0000';
@@ -402,7 +398,7 @@ setInterval(()=>{
 function showView(id){document.querySelectorAll('.view').forEach(v=>v.classList.remove('active'));$(id)?.classList.add('active');document.querySelectorAll('.nav button').forEach(b=>b.classList.toggle('active',b.dataset.view===id));}
 function syncShell(){const admin=mode==='admin';document.querySelector('.top')?.classList.toggle('admin-top',admin);$('adminMobileNav')?.classList.remove('open');$('adminFab')?.classList.toggle('active',admin);$('adminFab')?.setAttribute('aria-hidden',admin?'false':'true');$('bottomNav')?.classList.toggle('admin-hidden',admin);$('modeBtn')?.setAttribute('aria-label',admin?'Вернуться в пользовательский режим':'Открыть админ-панель');}
 function toggleAdminMenu(){if(mode!=='admin')return;const el=$('adminMobileNav');const open=!el.classList.contains('open');el.classList.toggle('open',open);$('adminFab')?.setAttribute('aria-expanded',open?'true':'false');$('adminInlineBurger')?.setAttribute('aria-expanded',open?'true':'false')}
-function openUser(id){document.activeElement?.blur();mode='user';currentUserView=id;showView(id);syncShell();document.querySelectorAll('.mini-nav button').forEach(b=>b.classList.remove('active'));document.querySelector(`.mini-nav button[onclick*="'${id}'"]`)?.classList.add('active');document.querySelectorAll('.bottom button[data-user]').forEach(b=>b.classList.toggle('active',b.dataset.user===id));window.scrollTo(0,0);if(id==='clicker')loadTasksQuick();if(id==='upgrades')loadUpgrades();if(id==='profile')loadProfile();if(id==='gifts')loadGifts();if(id==='rating')loadRating('week',document.querySelector('#rating .tabs button'));if(id==='players')loadPlayers();if(id==='tasks')loadTasks();if(id==='gatherList')loadGatherList();}
+function openUser(id){document.activeElement?.blur();mode='user';currentUserView=id;showView(id);syncShell();document.querySelectorAll('.mini-nav button').forEach(b=>b.classList.remove('active'));document.querySelector(`.mini-nav button[onclick*="'${id}'"]`)?.classList.add('active');document.querySelectorAll('.bottom button[data-user]').forEach(b=>b.classList.toggle('active',b.dataset.user===id));window.scrollTo(0,0);if(id==='clicker')loadTasksQuick();if(id==='upgrades')loadUpgrades();if(id==='profile')loadProfile();if(id==='rating')loadRating('week',document.querySelector('#rating .tabs button'));if(id==='players')loadPlayers();if(id==='tasks')loadTasks();if(id==='gatherList')loadGatherList();}
 function openAdmin(id){if(!state?.is_admin)return toast('Доступ только администратору');document.activeElement?.blur();mode='admin';showView(id);syncShell();document.querySelectorAll('.nav button,.admin-mobile-nav button').forEach(b=>b.classList.toggle('active',b.dataset.view===id));window.scrollTo(0,0);loadAdmin(id)}
 function toggleMode(){if(!state?.is_admin)return toast('Доступ к Admin доступен только администратору');if(mode==='user')openAdmin('admin-dashboard');else openUser('clicker')}
 let tapQueue=0,tapSending=false;
@@ -442,9 +438,7 @@ async function claimBonus(){try{const d=await api('/api/daily-bonus',{method:'PO
 async function loadUpgrades(){try{const d=await api('/api/upgrades');$('upgradeBalance').textContent=fmt(state.e)+' E';const icons={click:'☝️',energy:'⚡',auto:'🤖',multiplier:'🟣'};const filter=document.querySelector('#upgradeTabs .active')?.dataset.filter||'all';const groupMap={click:['click'],auto:['auto'],boost:['energy','multiplier']};const upgrades=(filter==='all')?d.upgrades:d.upgrades.filter(x=>(groupMap[filter]||[]).includes(x.key));$('upgradeList').innerHTML=upgrades.map(x=>{const activeMult=x.key==='multiplier'&&Number(state.multiplier||1)>1&&Number(state.multiplier_seconds_left||0)>0;const multInfo=activeMult?` · активно ×${fmt(state.multiplier)}, осталось ${formatDuration(state.multiplier_seconds_left)}`:'';const levelText=x.key==='multiplier'?`Покупок: ${x.level} · 1 час за покупку${multInfo}`:`Ур. ${x.level}`;return `<div class="upgrade"><div class="upicon">${icons[x.key]||'🚀'}</div><div><b>${esc(x.title)}</b><div class="muted small">${esc(x.description)}</div><div class="muted small">${levelText}</div></div><button class="buy" ${state.e<x.price?'disabled':''} onclick="buyUpgrade('${esc(x.key)}')"><span class="e-icon">E</span> ${fmt(x.price)} E</button></div>`}).join('')||'<div class="empty">Улучшений в этой категории пока нет.</div>'}catch(e){toast(e.message)}}
 function formatDuration(sec){sec=Math.max(0,Number(sec)||0);const h=Math.floor(sec/3600),m=Math.floor((sec%3600)/60),s=sec%60;return h?`${h} ч ${m} мин`:m?`${m} мин`:`${s} сек`}
 async function buyUpgrade(k){try{const d=await api('/api/upgrade',{method:'POST',body:JSON.stringify({kind:k})});apply(d.state);loadUpgrades();toast('Улучшение куплено')}catch(e){toast(e.message)}}
-async function loadProfile(){try{const d=await api('/api/achievements');$('achievementList').innerHTML=d.achievements.map(a=>`<div class="ach-tile ${a.received?'unlocked':''}" onclick="${a.received?'':(a.value>=a.target?`activateAchievement('${esc(a.key)}')`:'')}"><div class="ach-tile-icon">${a.received?esc(a.icon||'⭐'):'🔒'}</div><b class="ach-tile-title">${esc(a.title)}</b><div class="muted small">${fmt(a.value)}/${fmt(a.target)}</div>${!a.received&&a.value>=a.target?'<div class="ach-tile-ready">Готово!</div>':''}</div>`).join('')||'<div class="empty">Достижений нет.</div>';loadFriendsList();loadFriendPending();loadMyGiftsShowcase();loadActivityFeed()}catch(e){toast(e.message)}}
-function renderMyGiftsShowcase(gifts){$('myGiftsShowcase').innerHTML=(gifts||[]).map(g=>`<div style="text-align:center" title="${esc(g.name)}"><div style="font-size:28px">${esc(g.icon)}</div><div class="muted" style="font-size:9px;text-transform:uppercase;margin-top:2px">${g.type==='premium'?'💎':'<span class="e-icon sm">E</span>'}</div></div>`).join('')||'<div class="empty">Пока нет полученных подарков.</div>'}
-function loadMyGiftsShowcase(){if(state&&state.my_gifts)renderMyGiftsShowcase(state.my_gifts)}
+async function loadProfile(){try{const d=await api('/api/achievements');$('achievementList').innerHTML=d.achievements.map(a=>`<div class="ach-tile ${a.received?'unlocked':''}" onclick="${a.received?'':(a.value>=a.target?`activateAchievement('${esc(a.key)}')`:'')}"><div class="ach-tile-icon">${a.received?esc(a.icon||'⭐'):'🔒'}</div><b class="ach-tile-title">${esc(a.title)}</b><div class="muted small">${fmt(a.value)}/${fmt(a.target)}</div>${!a.received&&a.value>=a.target?'<div class="ach-tile-ready">Готово!</div>':''}</div>`).join('')||'<div class="empty">Достижений нет.</div>';loadActivityFeed()}catch(e){toast(e.message)}}
 async function loadActivityFeed(){
   try{
     const d=await api('/api/activity');
@@ -460,105 +454,32 @@ function timeAgo(iso){
 }
 function avaHtml(userId,initial){const safe=esc(initial).replace(/'/g,"\\'");return `<img src="${API_BASE}/api/avatar/${userId}" alt="" loading="lazy" style="display:block;width:100%;height:100%;max-width:100%;max-height:100%;object-fit:cover;border-radius:50%" onerror="this.parentElement.textContent='${safe}'">`}
 async function loadFriendsList(){try{const d=await api('/api/friends');$('friendsList').innerHTML=(d.friends||[]).map(f=>`<div class="row"><div class="miniava" style="width:36px;height:36px;font-size:15px">${avaHtml(f.user_id,(f.name||'?').slice(0,1).toUpperCase())}</div><div class="grow"><b>${esc(f.name)}</b><div class="muted small">${f.username?'@'+esc(f.username):''}</div></div><button class="btn" onclick="openPlayerProfile(${f.user_id})">Профиль</button></div>`).join('')||'<div class="empty">Пока нет друзей - добавляйте через профиль игрока в разделе «Игроки».</div>'}catch(e){toast(e.message)}}
-function openRecipientPicker(){
-  window._recipientPickerMode='transfer';
-  openModal('Выбрать получателя',`
-    <div class="field"><input id="recipientPickerSearch" placeholder="Поиск по имени, ID или тегу..." oninput="filterRecipientPicker()"></div>
-    <div id="recipientPickerList"></div>
-  `);
-  loadRecipientPickerServer('transfer','');
-}
-async function loadRecipientPickerServer(kind,q){try{const d=await api('/api/players?limit=25&q='+encodeURIComponent(q||''));const list=(d.users||[]).filter(u=>Number(u.user_id)!==Number(state?.user_id));if(kind==='gift'){window._giftRecipientPickerCache=list;renderGiftRecipientPicker(list)}else{window._recipientPickerCache=list;renderRecipientPicker(list)}}catch(e){toast(e.message)}}
-function renderRecipientPicker(list){$('recipientPickerList').innerHTML=(list||[]).map(u=>`<div class="row"><div class="miniava" style="width:34px;height:34px;font-size:14px">${avaHtml(u.user_id,(u.name||'?').slice(0,1).toUpperCase())}</div><div class="grow"><b>${esc(u.name||'Игрок')}</b><div class="muted small">${u.username?'@'+esc(u.username):''}${u.tag?' · 🏷 '+esc(u.tag):''} · ID ${u.user_id}</div></div><button class="btn" onclick="pickRecipient(${Number(u.user_id)},'${esc(u.name||'Игрок').replace(/'/g,"\'")}')">Выбрать</button></div>`).join('')||'<div class="empty">Никого не найдено.</div>'}
-let recipientPickerTimer=null;function filterRecipientPicker(){clearTimeout(recipientPickerTimer);recipientPickerTimer=setTimeout(()=>loadRecipientPickerServer('transfer',($('recipientPickerSearch')?.value||'').trim()),250)}
-function pickRecipient(userId,name){$('recipient').value=name+' · ID '+userId;$('recipient').dataset.userId=String(userId);closeModal();toast('Получатель выбран')}
-
-function openGiftRecipientPicker(giftKey){
-  window._giftRecipientGiftKey=giftKey;
-  openModal('Выбрать получателя',`
-    <div class="field"><input id="recipientPickerSearch" placeholder="Поиск по имени, ID или тегу..." oninput="filterGiftRecipientPicker()"></div>
-    <div id="recipientPickerList"></div>
-  `);
-  loadRecipientPickerServer('gift','');
-}
-function renderGiftRecipientPicker(list){$('recipientPickerList').innerHTML=(list||[]).map(u=>`<div class="row"><div class="miniava" style="width:34px;height:34px;font-size:14px">${avaHtml(u.user_id,(u.name||'?').slice(0,1).toUpperCase())}</div><div class="grow"><b>${esc(u.name||'Игрок')}</b><div class="muted small">${u.username?'@'+esc(u.username):''}${u.tag?' · 🏷 '+esc(u.tag):''} · ID ${u.user_id}</div></div><button class="btn" onclick="pickGiftRecipient(${Number(u.user_id)},'${esc(u.name||'Игрок').replace(/'/g,"\'")}')">Выбрать</button></div>`).join('')||'<div class="empty">Никого не найдено.</div>'}
-function filterGiftRecipientPicker(){clearTimeout(recipientPickerTimer);recipientPickerTimer=setTimeout(()=>loadRecipientPickerServer('gift',($('recipientPickerSearch')?.value||'').trim()),250)}
-function pickGiftRecipient(userId,name){openGiftSendForUser(window._giftRecipientGiftKey,userId,name)}
 async function activateAchievement(k){try{const d=await api('/api/achievements/activate',{method:'POST',body:JSON.stringify({key:k})});apply(d.state);loadProfile();toast('Достижение активировано')}catch(e){toast(e.message)}}
-function setSend(v){$('sendAmount').value=v==='max'?Math.max(1,state.e):v;document.querySelectorAll('#sendAmount').forEach(input=>{const field=input.closest('.field');field?.querySelectorAll('.tabs button').forEach(b=>b.classList.remove('active'));const buttons=field?.querySelectorAll('.tabs button')||[];const target=v==='max'?'max':String(v);buttons.forEach(b=>{if(b.dataset.send===target)b.classList.add('active')})});updateSend()};function updateSend(){const n=Math.max(0,Number($('sendAmount').value||0));const pct=state?.transfer_commission_percent??30;const commission=Math.floor(n*pct/100);const received=n-commission;$('sendCommissionPercent').textContent=pct;$('sendCommission').textContent=fmt(commission)+' E';$('sendReceived').textContent=fmt(received)+' E';$('sendTotal').textContent=fmt(n)+' E';$('sendButtonAmount').textContent=fmt(n);$('sendBalance').textContent=fmt(state?.e)+' E'}
-let scmTransferInFlight=false;
-async function sendE(){
- if(scmTransferInFlight)return;
- const recipientId=Number($('recipient').dataset.userId||0),amount=Number($('sendAmount').value);
- if(!recipientId)return toast('Сначала выберите получателя');
- if(!Number.isSafeInteger(amount)||amount<=0)return toast('Введите правильную сумму');
- const fingerprint=recipientId+':'+amount;
- const storageKey='scm_pending_e_transfer_v1';
- let pending=null;
- try{pending=JSON.parse(sessionStorage.getItem(storageKey)||'null')}catch(_){}
- if(!pending||pending.fingerprint!==fingerprint){
-   if(!window.crypto||!crypto.randomUUID)return toast('Для безопасного перевода необходим HTTPS');
-   pending={fingerprint,request_id:crypto.randomUUID().replace(/-/g,'')};
-   try{sessionStorage.setItem(storageKey,JSON.stringify(pending))}catch(_){}
- }
- scmTransferInFlight=true;
- try{
-   const d=await api('/api/transfer',{method:'POST',body:JSON.stringify({
-     recipient_id:recipientId,amount,request_id:pending.request_id
-   })});
-   try{sessionStorage.removeItem(storageKey)}catch(_){}
-   if(d.state)apply(d.state);
-   toast(d.duplicate?'Этот перевод уже выполнен':'E-баллы отправлены');
-   $('recipient').value='';delete $('recipient').dataset.userId;updateSend();
- }catch(e){
-   // Keep request_id across network failures; repeating must not debit again.
-   toast(e.message);
- }finally{scmTransferInFlight=false}
-}
-async function loadGifts(){try{giftData=await api('/api/gifts');renderGifts('all')}catch(e){toast(e.message)}}
-function renderGifts(filter){if(!giftData)return;const fav=new Set(giftData.favorites||[]);let gs=giftData.gifts||[];if(filter==='favorites')gs=gs.filter(g=>fav.has(g.key));$('giftGrid').innerHTML=gs.map(g=>{const safeIcon=esc(g.icon).replace(/'/g,"\\'");const preview=g.preview_url?`<img src="${esc(g.preview_url.startsWith('/')?API_BASE+g.preview_url:g.preview_url)}" style="width:100%;height:100%;object-fit:cover;border-radius:10px" alt="" onerror="this.outerHTML='${safeIcon}'">`:esc(g.icon);return `<div class="card giftcard eballs"><div class="gifticon">${preview}</div><h3>${esc(g.name)}</h3><div class="gift-price"><span class="e-icon">E</span> ${fmt(g.price)} E</div><div class="row"><button class="btn" onclick="favoriteGift('${esc(g.key)}')">${fav.has(g.key)?'★':'☆'}</button><span class="grow"></span><button class="btn gold" onclick="openGiftSend(${esc(JSON.stringify(g.key))})">Подарить</button></div></div>`}).join('')||'<div class="empty">В этом разделе пока нет подарков.</div>'}
-async function favoriteGift(k){try{giftData=Object.assign(giftData,await api('/api/gifts/favorite',{method:'POST',body:JSON.stringify({key:k})}));renderGifts(document.querySelector('#giftTabs .active')?.dataset.filter||'all')}catch(e){toast(e.message)}}
-function openGiftSend(k){openGiftRecipientPicker(k)}
-function openGiftSendForUser(k,recipientId,recipientName){const g=giftData.gifts.find(x=>x.key===k);if(!g)return;openModal('Подарить '+g.name,`<p class="muted" style="margin-top:0">Получатель: <b>${esc(recipientName||('ID '+recipientId))}</b></p><p class="muted">Стоимость: <span class="e-icon">E</span> ${fmt(g.price)} E</p><button class="btn gold" style="width:100%" onclick="buyGift('${esc(k)}',${Number(recipientId)})">Подарить</button>`)}
-async function buyGift(k,recipientId){try{const r=Number(recipientId||0);if(!r)return toast('Сначала выберите получателя');const d=await api('/api/gifts/buy',{method:'POST',body:JSON.stringify({key:k,recipient_id:r})});closeModal();if(d.state)apply(d.state);else{state.e=d.e_balance??state.e;apply(state)}loadGifts();toast('Подарок отправлен')}catch(e){toast(e.message)}}
-function openGiftMedia(mediaUrl,previewUrl,fallback,name){
-  const overlay=$('giftMediaOverlay'),body=$('giftMediaBody');
-  if(!overlay||!body)return;
-  const cleanMedia=mediaUrl||''; const cleanPreview=previewUrl||'';
-  const isVideo=/\.(mp4|webm|mov|m4v)(\?|$)/i.test(cleanMedia);
-  if(isVideo){
-    body.innerHTML=`<video src="${esc(cleanMedia)}" controls autoplay playsinline style="max-width:96vw;max-height:92vh" onerror="this.outerHTML='<div style=\"color:#fff;text-align:center\">Видео подарка не удалось открыть</div>'"></video>`;
-  }else if(cleanMedia){
-    body.innerHTML=`<img src="${esc(cleanMedia)}" alt="${esc(name||'Подарок')}" style="max-width:96vw;max-height:92vh" onerror="${cleanPreview?`this.src='${esc(cleanPreview)}'`:`this.outerHTML='<div style=\"color:#fff;font-size:80px\">${fallback||'🎁'}</div>'`};">`;
-  }else if(cleanPreview){
-    body.innerHTML=`<img src="${esc(cleanPreview)}" alt="${esc(name||'Подарок')}" style="max-width:96vw;max-height:92vh" onerror="this.outerHTML='<div style=\"color:#fff;font-size:80px\">${fallback||'🎁'}</div>'">`;
-  }else{
-    body.innerHTML=`<div style="color:#fff;font-size:96px;text-align:center">${fallback||'🎁'}</div>`;
+let syncingMainBot=false;
+async function syncToMainBot(){
+  if(syncingMainBot)return;
+  syncingMainBot=true;
+  const button=$('syncMainBotButton'), result=$('botSyncResult'), action=$('botSyncAction');
+  if(button)button.disabled=true;
+  if(action)action.disabled=true;
+  if(result)result.textContent='Проверяю отложенные начисления...';
+  try{
+    const d=await api('/api/bot/sync',{method:'POST',body:'{}'});
+    if(d.state)apply(d.state);
+    const status=d.delivered>0?'Доставлено начислений: '+fmt(d.delivered)+'.':'Все начисления уже учтены.';
+    const remaining=d.remaining>0?' Осталось в очереди: '+fmt(d.remaining)+'.':'';
+    if(result)result.textContent=status+' Общий баланс SCM Bot: '+fmt(d.bot_balance)+' E.'+remaining;
+    toast(d.delivered>0?'Начисления синхронизированы':'Баланс с основным ботом уже общий');
+  }catch(e){
+    if(result)result.textContent=e.message||'Синхронизация временно недоступна';
+    toast(e.message||'Ошибка синхронизации');
+  }finally{
+    syncingMainBot=false;
+    if(button)button.disabled=false;
+    if(action)action.disabled=false;
   }
-  overlay.classList.add('open');
 }
-function closeGiftMedia(){const overlay=$('giftMediaOverlay'),body=$('giftMediaBody');if(body)body.innerHTML='';if(overlay)overlay.classList.remove('open');}
-async function openGiftSendToUser(recipientId, recipientName){
-  try{
-    const d=await api('/api/gifts');
-    const gifts=d.gifts||[];
-    if(!gifts.length){toast('Подарков пока нет');return}
-    const cards=gifts.map(g=>{
-      const preview=g.preview_url?`<img src="${esc(g.preview_url.startsWith('/')?API_BASE+g.preview_url:g.preview_url)}" style="width:100%;height:72px;object-fit:cover;border-radius:10px" alt="" onerror="this.outerHTML='${esc(g.icon||'🎁').replace(/'/g,"\'")}'">`:esc(g.icon||'🎁');
-      return `<div class="card" style="padding:10px;display:flex;gap:10px;align-items:center"><div style="width:72px;height:72px;display:grid;place-items:center;border-radius:10px;background:#111824;font-size:42px;overflow:hidden">${preview}</div><div class="grow"><b>${esc(g.name)}</b><div class="muted small" style="margin-top:3px"><span class="e-icon">E</span> ${fmt(g.price)} E</div></div><button class="btn gold" onclick="buyGiftForUser('${esc(g.key).replace(/'/g,"\'")}',${Number(recipientId)})">🎁 Подарить</button></div>`;
-    }).join('');
-    openModal('🎁 Подарить подарок',`<p class="muted" style="margin-top:0">Получатель: <b>${esc(recipientName||('ID '+recipientId))}</b></p><div style="display:grid;gap:8px">${cards}</div>`);
-  }catch(e){toast(e.message)}
-}
-async function buyGiftForUser(k, recipientId){
-  try{
-    const d=await api('/api/gifts/buy',{method:'POST',body:JSON.stringify({key:k,recipient_id:Number(recipientId)})});
-    closeModal();
-    if(d.state)apply(d.state);else if(state){state.e=d.e_balance??state.e;apply(state)}
-    toast('🎁 Подарок отправлен');
-    if(lastOpenedProfileId)openPlayerProfile(lastOpenedProfileId);
-  }catch(e){toast(e.message)}
-}
+
 let playersPage=1,playersPages=1,playersSearchTimer=null;
 async function loadPlayers(page=playersPage){
   playersPage=Math.max(1,page);
@@ -614,8 +535,8 @@ async function loadTasks(){try{const d=await api('/api/tasks');$('taskGrid').inn
 async function loadTasksQuick(){try{const d=await api('/api/tasks');$('quickTasks').innerHTML=d.tasks.slice(0,3).map(t=>`<div class="row"><div class="grow"><b>${esc(t.title)}</b><div class="muted small">${fmt(t.progress)} / ${fmt(t.target)}</div></div><span class="${t.claimed?'ok':'tag'}">${t.claimed?'Получено':'Задание'}</span></div>`).join('')||'<div class="empty">Активных заданий нет.</div>'}catch(e){}}
 async function claimTask(id){try{const d=await api('/api/tasks/claim',{method:'POST',body:JSON.stringify({task_id:id})});apply(d.state);loadTasks();loadTasksQuick();toast('Награда получена')}catch(e){toast(e.message)}}
 function openModal(title,body){$('modalTitle').textContent=title;$('modalBody').innerHTML=body;$('modal').classList.add('open')}function closeModal(){$('modal').classList.remove('open')}
-async function loadAdmin(id){try{if(id==='admin-dashboard')return loadAdminDashboard();if(id==='admin-users')return loadAdminUsers();if(id==='admin-gifts')return loadAdminGifts();if(id==='admin-upgrades')return loadAdminUpgradesPage();if(id==='admin-ach')return loadAdminAchievements();if(id==='admin-security')return loadAdminSecurity();if(id==='admin-settings')return loadAdminSettings()}catch(e){toast(e.message)}}
-async function loadAdminDashboard(){const d=await api('/api/admin/dashboard'),c=await api('/api/admin/catalog');$('aPlayers').textContent=fmt(d.players);$('aE').textContent=fmt(d.e_total)+' E';$('aClicks').textContent=fmt(d.clicks_today);$('aTours').textContent=fmt(d.tours);$('dashTapReward').textContent=fmt(1)+' E';$('dashMaxEnergy').textContent=fmt(1000);$('dashClickUp').textContent=c.upgrades.find(x=>x.kind==='click')?.title||'—';$('dashAutoUp').textContent=c.upgrades.find(x=>x.kind==='auto')?.title||'—';$('dashGiftCount').textContent=fmt(c.gifts.length);const max=Math.max(1,...(d.chart||[0]));$('adminChart').innerHTML=(d.chart||[]).map(v=>`<div class="bar" style="height:${Math.max(4,Math.round(v/max*100))}%"></div>`).join('')}
+async function loadAdmin(id){try{if(id==='admin-dashboard')return loadAdminDashboard();if(id==='admin-users')return loadAdminUsers();if(id==='admin-upgrades')return loadAdminUpgradesPage();if(id==='admin-ach')return loadAdminAchievements();if(id==='admin-security')return loadAdminSecurity();if(id==='admin-settings')return loadAdminSettings()}catch(e){toast(e.message)}}
+async function loadAdminDashboard(){const d=await api('/api/admin/dashboard'),c=await api('/api/admin/catalog');$('aPlayers').textContent=fmt(d.players);$('aE').textContent=fmt(d.e_total)+' E';$('aClicks').textContent=fmt(d.clicks_today);$('aTours').textContent=fmt(d.tours);$('dashTapReward').textContent=fmt(1)+' E';$('dashMaxEnergy').textContent=fmt(1000);$('dashClickUp').textContent=c.upgrades.find(x=>x.kind==='click')?.title||'—';$('dashAutoUp').textContent=c.upgrades.find(x=>x.kind==='auto')?.title||'—';const max=Math.max(1,...(d.chart||[0]));$('adminChart').innerHTML=(d.chart||[]).map(v=>`<div class="bar" style="height:${Math.max(4,Math.round(v/max*100))}%"></div>`).join('')}
 let adminUsersPage=1,adminUsersPages=1,adminUsersSearchTimer=null;
 async function loadAdminUsers(page=adminUsersPage){adminUsersPage=Math.max(1,page);const q=encodeURIComponent(($('adminUsersSearch')?.value||'').trim());const d=await api(`/api/admin/users?page=${adminUsersPage}&limit=25&q=${q}`);adminUsersCache=d.rows||[];adminUsersPage=d.page||1;adminUsersPages=d.pages||1;renderAdminUsersList(adminUsersCache);if($('adminUsersPageInfo'))$('adminUsersPageInfo').textContent=`Страница ${adminUsersPage} из ${adminUsersPages} · пользователей: ${d.total||0}`;if($('adminUsersPrev'))$('adminUsersPrev').disabled=adminUsersPage<=1;if($('adminUsersNext'))$('adminUsersNext').disabled=adminUsersPage>=adminUsersPages}
 function scheduleAdminUsersSearch(){clearTimeout(adminUsersSearchTimer);adminUsersSearchTimer=setTimeout(()=>loadAdminUsers(1),300)}
@@ -623,7 +544,7 @@ function adminUsersPageChange(delta){loadAdminUsers(Math.max(1,Math.min(adminUse
 function renderAdminUsersList(rows){$('adminUsersBody').innerHTML=rows.map(x=>{const roleLabel=(x.is_super_admin?'👑 супер-админ':(x.admin_role==='admin'?'🛡 админ':(x.admin_role==='moderator'?'🧰 модератор':'—')))+(x.banned?' · ⛔ БАН':'');return `<tr><td data-label="Пользователь"><div style="display:flex;align-items:center;gap:8px"><div class="miniava" style="width:28px;height:28px;font-size:12px;flex:0 0 auto">${avaHtml(x.user_id,(x.name||'?').slice(0,1).toUpperCase())}</div><div><b>${esc(x.name)}</b><div class="muted small">${x.username?'@'+esc(x.username):''} ${x.tag?'· 🏷 '+esc(x.tag):''} · ID ${x.user_id}</div></div></div></td><td data-label="E">${fmt(x.e)} E</td><td data-label="LVL">${x.level}</td><td data-label="Активность"><b>${fmt(x.messages_30d||0)}</b> сообщ. / 30д<div class="muted small">${x.last_seen?'был '+new Date(x.last_seen).toLocaleString('ru-RU'):'нет данных'}</div></td><td data-label="Роль">${roleLabel}</td><td data-label="Действия"><button class="btn" onclick="openUserDetail(${x.user_id})">Подробнее</button></td></tr>`}).join('')||'<tr><td colspan="6" class="empty">Ничего не найдено.</td></tr>'}
 function filterAdminUsers(){scheduleAdminUsersSearch()}
 let adminUsersCache=[];
-const ADMIN_PERM_LABELS={users:'👥 Пользователи',gifts:'🎁 Gift Engine',achievements:'🏆 Достижения и задания',payments:'💳 Прописка оплаты',security:'🛡 Security Core',settings:'⚙ Settings',tours:'🚌 Туры'};
+const ADMIN_PERM_LABELS={users:'👥 Пользователи',achievements:'🏆 Достижения и задания',payments:'💳 Прописка оплаты',security:'🛡 Security Core',settings:'⚙ Settings',tours:'🚌 Туры'};
 function openUserDetail(userId){
   const x=(adminUsersCache||[]).find(u=>u.user_id===userId);if(!x)return;
   const isSuper=x.is_super_admin;
@@ -658,7 +579,7 @@ function openUserDetail(userId){
   `);
 }
 async function setUserBanned(userId,banned){
-  if(banned&&!confirm('Заблокировать этого игрока? Он не сможет тапать, писать в чат, дарить подарки и переводить E.'))return;
+  if(banned&&!confirm('Заблокировать этого игрока? Он не сможет зарабатывать E, покупать улучшения или получать бонусы.'))return;
   try{
     await api('/api/admin/users/set-banned',{method:'POST',body:JSON.stringify({user_id:userId,banned})});
     toast(banned?'Игрок заблокирован':'Игрок разблокирован');
@@ -676,61 +597,13 @@ async function saveUserRole(userId){
   }catch(e){toast(e.message)}
 }
 function adjustUser(id,field){openModal('Корректировка',`<p class="muted">Пользователь ${id}</p><div class="field"><label>Новое значение</label><input id="adjustValue" type="number" min="0"></div><button class="btn primary" onclick="saveAdjust(${id},'${field}')">Сохранить</button>`)}async function saveAdjust(id,field){try{await api('/api/admin/users/adjust',{method:'POST',body:JSON.stringify({user_id:id,field,value:Number($('adjustValue').value)})});closeModal();loadAdminUsers();toast('Изменение сохранено')}catch(e){toast(e.message)}}
-async function loadAdminGifts(){const d=await api('/api/admin/catalog');$('adminGiftList').innerHTML=d.gifts.map(x=>{const safeIcon=esc(x.icon).replace(/'/g,"\\'");return `<div class="row"><div style="font-size:25px">${x.preview_url?`<img src="${esc(x.preview_url.startsWith('/')?API_BASE+x.preview_url:x.preview_url)}" style="width:32px;height:32px;object-fit:cover;border-radius:6px" onerror="this.outerHTML='${safeIcon}'">`:esc(x.icon)}</div><div class="grow"><b>${esc(x.name)}</b><div class="muted">${fmt(x.price)} E-баллов · ${x.key}</div></div><span class="${x.active?'ok':'danger'}">${x.active?'ACTIVE':'OFF'}</span><button class="btn" onclick='openGiftAdminModal(${JSON.stringify(x)})'>Изменить</button><button class="btn" onclick="toggleAdminGift(${x.id})">${x.active?'Отключить':'Включить'}</button></div>`}).join('')||'<div class="empty">Каталог пуст.</div>'}
-function openGiftAdminModal(x){x=x||{};openModal('Подарок',`<div class="field"><label>Key</label><input id="gKey" value="${esc(x.key||'')}" ${x.id?'readonly':''}></div><div class="field"><label>Название</label><input id="gName" value="${esc(x.name||'')}"></div><div class="field"><label>Цена, E-баллов</label><input id="gPrice" type="number" min="1" value="${x.price||''}"></div><div class="field"><label>Иконка (эмодзи, запасной вариант если нет превью)</label><input id="gIcon" value="${esc(x.icon||'🎁')}"></div><div class="field"><label>Превью PNG - что видно в каталоге ДО покупки</label><div style="display:flex;gap:8px"><input type="file" id="gPreviewFile" accept="image/png,image/jpeg,image/webp" onchange="uploadGiftMedia('preview')" style="flex:1"><button class="btn" style="flex:0 0 auto" onclick="openGiftLibraryPicker('preview')">📚 Из библиотеки</button></div><div id="gPreviewStatus" class="muted small" style="margin-top:6px">${x.preview_url?'Загружено: '+esc(x.preview_url):'Файл не выбран'}</div><input id="gPreviewUrl" type="hidden" value="${esc(x.preview_url||'')}"></div><div class="field"><label>Медиа GIF/WebM/MP4 (можно со звуком) - показывается получателю ПОСЛЕ покупки</label><div style="display:flex;gap:8px"><input type="file" id="gMediaFile" accept="image/gif,video/webm,video/mp4" onchange="uploadGiftMedia('media')" style="flex:1"><button class="btn" style="flex:0 0 auto" onclick="openGiftLibraryPicker('media')">📚 Из библиотеки</button></div><div id="gMediaStatus" class="muted small" style="margin-top:6px">${x.media_url?'Загружено: '+esc(x.media_url):'Файл не выбран'}</div><input id="gMediaUrl" type="hidden" value="${esc(x.media_url||'')}"></div><div id="giftLibraryPickerBox" style="display:none;border:1px solid var(--line);border-radius:10px;padding:10px;margin:10px 0"></div><p class="muted small">Файлы, загруженные кнопкой выше, автоматически сохраняются в постоянную папку gift_library на сервере (переживают перезапуск/обновление бота). «📚 Из библиотеки» - выбрать файл, который уже туда когда-то загружали (для другого подарка), не загружая заново.</p><button class="btn primary" onclick="saveAdminGift(${x.id||0})">Сохранить</button>`)}
-function openGiftLibraryPicker(target){
-  const category='ordinary';
-  const kind=target==='preview'?'png':'media';
-  const box=$('giftLibraryPickerBox');
-  box.style.display='block';
-  box.innerHTML=`<div class="row"><b class="grow">Библиотека: ${category==='ordinary'?'Обычные':'Premium'} / ${kind==='png'?'превью':'медиа'}</b><button class="btn" onclick="$('giftLibraryPickerBox').style.display='none'">✕</button></div><div id="giftLibraryList">Загрузка...</div>`;
-  (async()=>{
-    try{
-      const d=await api('/api/admin/gift-library?category='+category+'&kind='+kind);
-      const files=d.files||[];
-      $('giftLibraryList').innerHTML=files.map(f=>{
-        const full=f.url.startsWith('/')?API_BASE+f.url:f.url;
-        const thumb=kind==='png'?`<img src="${esc(full)}" style="width:40px;height:40px;object-fit:cover;border-radius:6px">`:'🎞';
-        return `<div class="row"><div style="font-size:22px">${thumb}</div><div class="grow">${esc(f.name)}</div><button class="btn" onclick="pickGiftLibraryFile('${target}','${esc(f.url).replace(/'/g,"\\'")}')">Выбрать</button></div>`;
-      }).join('')||`<div class="empty">В папке gift_library/${category}/${kind}/ пока нет файлов - закиньте их туда на сервере.</div>`;
-    }catch(e){toast(e.message)}
-  })();
-}
-function pickGiftLibraryFile(target,url){
-  const urlId=target==='preview'?'gPreviewUrl':'gMediaUrl',statusId=target==='preview'?'gPreviewStatus':'gMediaStatus';
-  $(urlId).value=url;$(statusId).textContent='Выбрано из библиотеки: '+url;
-  $('giftLibraryPickerBox').style.display='none';
-  toast('Файл выбран - не забудьте нажать «Сохранить»');
-}
-function updateGiftUploadFolder(){}
-async function uploadGiftMedia(kind){
-  const inputId=kind==='preview'?'gPreviewFile':'gMediaFile',statusId=kind==='preview'?'gPreviewStatus':'gMediaStatus',urlId=kind==='preview'?'gPreviewUrl':'gMediaUrl',warnId=kind==='preview'?'gPreviewWarn':'gMediaWarn';
-  const inp=$(inputId),status=$(statusId);const file=inp.files&&inp.files[0];if(!file)return;
-  status.textContent='Загрузка...';
-  const currency='gifts/E';
-  try{
-    const fd=new FormData();fd.append('file',file);
-    const resp=await fetch(API_BASE+'/api/admin/upload?folder='+encodeURIComponent(currency),{method:'POST',body:fd,credentials:'include',headers:(tg&&tg.initData)?{'X-Telegram-Init-Data':tg.initData}:{}});
-    const d=await resp.json();
-    if(!resp.ok||d.error)throw new Error(d.error||'Ошибка загрузки');
-    $(urlId).value=d.url;
-    const fullUrl=d.url.startsWith('/')?API_BASE+d.url:d.url;
-    // Сразу пробуем загрузить картинку обратно с сервера - если тут она не
-    // откроется, значит дело не в странице подарков, а в том, что файл не
-    // сохранился/не отдаётся - будет видно сразу, а не только потом.
-    status.innerHTML=`Сохранено в библиотеку: ${esc(d.url)}<br><img id="${statusId}Preview" src="${esc(fullUrl)}" style="max-width:80px;max-height:80px;margin-top:6px;border-radius:6px" onerror="checkUploadFailed('${statusId}')"><div id="${warnId}" class="danger small" style="display:none;margin-top:6px">⚠️ Файл сохранился, но не открывается обратно с сервера - похоже, хостинг стирает файлы бота при перезапуске (нужен постоянный диск/volume на хостинге - это уже настройка хостинга, не кода)</div>`;
-    toast('Файл загружен');
-  }catch(e){status.textContent='Ошибка загрузки';toast(e.message)}
-}
-function checkUploadFailed(statusId){const warn=document.getElementById(statusId==='gPreviewStatus'?'gPreviewWarn':'gMediaWarn');if(warn)warn.style.display='block'}
-async function saveAdminGift(id){try{await api('/api/admin/gifts/save',{method:'POST',body:JSON.stringify({id:id||0,key:$('gKey').value,name:$('gName').value,price:Number($('gPrice').value),icon:$('gIcon').value,preview_url:$('gPreviewUrl').value,media_url:$('gMediaUrl').value,active:true})});closeModal();loadAdminGifts();toast('Подарок сохранён')}catch(e){toast(e.message)}}async function toggleAdminGift(id){await api('/api/admin/gifts/toggle',{method:'POST',body:JSON.stringify({id})});loadAdminGifts()}
 async function loadAdminAchievements(){const d=await api('/api/admin/achievements');$('adminAchList').innerHTML=d.achievements.map(a=>`<div class="row"><div class="grow"><b>${esc(a.title)}</b><div class="muted">${esc(a.description)} · ${esc(a.condition)} ≥ ${fmt(a.target)} · стоимость ${fmt(a.cost)} E</div></div><button class="btn" onclick='editAdminAch(${esc(JSON.stringify(a))})'>Изменить</button><button class="btn red" onclick="deleteAdminAch(${esc(JSON.stringify(a.key))})">Удалить</button></div>`).join('')||'<div class="empty">Достижений нет.</div>'}
-function editAdminAch(a){a=a||{};const isNew=!a.key;const condOptions=[['balance','Баланс E (balance)'],['tap_gain','Заработано тапами (tap_gain)'],['gifts','Подарков отправлено (gifts)']];openModal(isNew?'Новое достижение':'Достижение',`${isNew?'<div class="field"><label>Ключ (латиницей, без пробелов)</label><input id="achKey" placeholder="my_achievement"></div>':''}<div class="field"><label>Название</label><input id="achTitle" value="${esc(a.title||'')}"></div><div class="field"><label>Описание</label><textarea id="achDesc">${esc(a.description||'')}</textarea></div><div class="field"><label>Иконка</label><input id="achIcon" value="${esc(a.icon||'⭐')}"></div><div class="field"><label>Условие</label><select id="achCondition">${condOptions.map(([v,l])=>`<option value="${v}" ${a.condition===v?'selected':''}>${l}</option>`).join('')}</select></div><div class="field"><label>Цель (порог для условия)</label><input id="achTarget" type="number" value="${a.target||0}"></div><div class="field"><label>Стоимость активации (спишется E)</label><input id="achCost" type="number" value="${a.cost||0}"></div><button class="btn primary" onclick="saveAdminAch('${esc(a.key||'')}')">Сохранить</button>`)}
+function editAdminAch(a){a=a||{};const isNew=!a.key;const condOptions=[['balance','Баланс E (balance)'],['tap_gain','Заработано тапами (tap_gain)']];openModal(isNew?'Новое достижение':'Достижение',`${isNew?'<div class="field"><label>Ключ (латиницей, без пробелов)</label><input id="achKey" placeholder="my_achievement"></div>':''}<div class="field"><label>Название</label><input id="achTitle" value="${esc(a.title||'')}"></div><div class="field"><label>Описание</label><textarea id="achDesc">${esc(a.description||'')}</textarea></div><div class="field"><label>Иконка</label><input id="achIcon" value="${esc(a.icon||'⭐')}"></div><div class="field"><label>Условие</label><select id="achCondition">${condOptions.map(([v,l])=>`<option value="${v}" ${a.condition===v?'selected':''}>${l}</option>`).join('')}</select></div><div class="field"><label>Цель (порог для условия)</label><input id="achTarget" type="number" value="${a.target||0}"></div><div class="field"><label>Стоимость активации (спишется E)</label><input id="achCost" type="number" value="${a.cost||0}"></div><button class="btn primary" onclick="saveAdminAch('${esc(a.key||'')}')">Сохранить</button>`)}
 async function saveAdminAch(existingKey){try{let key=existingKey;if(!key){key=$('achKey').value.trim().toLowerCase().replace(/[^a-z0-9_]+/g,'_').replace(/^_+|_+$/g,'');if(!key)throw new Error('Укажите ключ достижения')}await api('/api/admin/achievements/save',{method:'POST',body:JSON.stringify({key,title:$('achTitle').value,description:$('achDesc').value,target:Number($('achTarget').value),cost:Number($('achCost').value),condition:$('achCondition').value,icon:$('achIcon').value})});closeModal();loadAdminAchievements();toast('Достижение сохранено')}catch(e){toast(e.message)}}
 async function deleteAdminAch(key){if(!confirm('Удалить это достижение?'))return;try{await api('/api/admin/achievements/delete',{method:'POST',body:JSON.stringify({key})});loadAdminAchievements();toast('Достижение удалено')}catch(e){toast(e.message)}}
 function switchAchTab(tab,btn){document.querySelectorAll('#achTabs button').forEach(b=>b.classList.remove('active'));btn.classList.add('active');$('achPane').style.display=tab==='ach'?'block':'none';$('taskPane').style.display=tab==='tasks'?'block':'none';if(tab==='tasks')loadAdminTasks()}
-const TASK_KIND_LABELS={taps:'Количество тапов за 24ч',tap_gain:'Заработано E тапами за 24ч',gifts_sent:'Подарков отправлено (всего)'};
-async function loadAdminTasks(){try{const d=await api('/api/admin/tasks');$('adminTaskList').innerHTML=(d.tasks||[]).map(t=>`<div class="row"><div class="grow"><b>${esc(t.title)}</b><div class="muted small">${esc(t.description)} · ${TASK_KIND_LABELS[t.kind]||esc(t.kind)} ≥ ${fmt(t.target)} · награда ${fmt(t.reward_e)} E · ${t.period==='daily'?'ежедневное':'разовое'}</div></div><span class="${t.active?'ok':'danger'}">${t.active?'ACTIVE':'OFF'}</span><button class="btn" onclick='editAdminTask(${esc(JSON.stringify(t))})'>Изменить</button><button class="btn" onclick="toggleAdminTask(${t.id})">${t.active?'Отключить':'Включить'}</button></div>`).join('')||'<div class="empty">Заданий нет.</div>'}catch(e){toast(e.message)}}
+const TASK_KIND_LABELS={taps:'Количество тапов за 24ч',tap_gain:'Заработано E тапами за 24ч'};
+async function loadAdminTasks(){try{const d=await api('/api/admin/tasks');$('adminTaskList').innerHTML=(d.tasks||[]).filter(t=>t.kind!=='gifts_sent').map(t=>`<div class="row"><div class="grow"><b>${esc(t.title)}</b><div class="muted small">${esc(t.description)} · ${TASK_KIND_LABELS[t.kind]||esc(t.kind)} ≥ ${fmt(t.target)} · награда ${fmt(t.reward_e)} E · ${t.period==='daily'?'ежедневное':'разовое'}</div></div><span class="${t.active?'ok':'danger'}">${t.active?'ACTIVE':'OFF'}</span><button class="btn" onclick='editAdminTask(${esc(JSON.stringify(t))})'>Изменить</button><button class="btn" onclick="toggleAdminTask(${t.id})">${t.active?'Отключить':'Включить'}</button></div>`).join('')||'<div class="empty">Заданий нет.</div>'}catch(e){toast(e.message)}}
 function editAdminTask(t){t=t||{};const kindOptions=Object.entries(TASK_KIND_LABELS);openModal(t.id?'Задание':'Новое задание',`<div class="field"><label>Название</label><input id="taskTitle" value="${esc(t.title||'')}"></div><div class="field"><label>Описание</label><textarea id="taskDesc">${esc(t.description||'')}</textarea></div><div class="field"><label>Условие</label><select id="taskKind">${kindOptions.map(([v,l])=>`<option value="${v}" ${t.kind===v?'selected':''}>${l}</option>`).join('')}</select></div><div class="field"><label>Цель (порог)</label><input id="taskTarget" type="number" min="1" value="${t.target||1}"></div><div class="field"><label>Награда, E-баллы</label><input id="taskRewardE" type="number" min="0" value="${t.reward_e||0}"></div><div class="field"><label>Период</label><select id="taskPeriod"><option value="daily" ${t.period==='daily'?'selected':''}>Ежедневное (сбрасывается каждый день)</option><option value="once" ${t.period==='once'?'selected':''}>Разовое (один раз навсегда)</option></select></div><button class="btn primary" onclick="saveAdminTask(${t.id||0})">Сохранить</button>`)}
 async function saveAdminTask(id){try{await api('/api/admin/tasks/save',{method:'POST',body:JSON.stringify({id:id||0,title:$('taskTitle').value,description:$('taskDesc').value,kind:$('taskKind').value,target:Number($('taskTarget').value),reward_e:Number($('taskRewardE').value),period:$('taskPeriod').value})});closeModal();loadAdminTasks();toast('Задание сохранено')}catch(e){toast(e.message)}}
 async function toggleAdminTask(id){await api('/api/admin/tasks/toggle',{method:'POST',body:JSON.stringify({id})});loadAdminTasks()}
@@ -764,7 +637,7 @@ function applyAdminPermGating(){
   // действий, до которых у них нет доступа, чтобы не натыкаться на
   // "Forbidden" после клика по кнопке, которую вообще не должно быть видно.
   const perms=new Set(state.admin_perms||[]);
-  const navPermMap={'admin-users':'users','admin-gifts':'gifts','admin-upgrades':'settings','admin-ach':'achievements','admin-security':'security','admin-settings':'settings'};
+  const navPermMap={'admin-users':'users','admin-upgrades':'settings','admin-ach':'achievements','admin-security':'security','admin-settings':'settings'};
   document.querySelectorAll('#adminNav button[data-view]').forEach(b=>{
     const need=navPermMap[b.dataset.view];
     // admin-dashboard (без записи в navPermMap) остаётся видна всем с доступом в админку
