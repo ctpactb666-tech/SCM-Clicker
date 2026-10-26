@@ -1330,6 +1330,28 @@ class Database:
                 raise ValueError("Заявка недоступна для отправки чека")
             if topup.status == "rejected" and topup.receipt_file_id == file_id:
                 raise ValueError("Этот чек отклонён. Пришлите новый файл")
+            if topup.status == "rejected" and topup.role == "donat":
+                # A rejected topup no longer reserves tickets. Recheck available
+                # capacity under the collection lock before reserving it again.
+                from models import CollectionEntry
+                cap = self.get_collection_two_thresholds()["max_tickets"]
+                occupied = sum(
+                    max(0, int(entry.tickets or 0))
+                    for entry in self.db.query(CollectionEntry).filter_by(
+                        collection_id=slot.id, role="donat").all()
+                )
+                reserved = sum(
+                    max(0, int(other.quantity or 0))
+                    for other in self.db.query(CollectionTopup).filter_by(
+                        collection_id=slot.id, role="donat").all()
+                    if other.id != topup.id and other.status in (
+                        "awaiting_receipt", "pending_review")
+                )
+                if occupied + reserved + topup.quantity > cap:
+                    raise ValueError(
+                        "Свободных билетов для повторной докупки уже недостаточно. "
+                        "Обратитесь к администратору"
+                    )
             topup.receipt_file_id = file_id
             topup.status = "pending_review"
             self.db.commit()
@@ -1365,6 +1387,26 @@ class Database:
                 raise ValueError("Подтверждённый участник не найден")
             if approve:
                 if topup.role == "donat":
+                    # Revalidate even after receipt submission: imported legacy
+                    # rows or manual edits must never push sold tickets over cap.
+                    cap = self.get_collection_two_thresholds()["max_tickets"]
+                    occupied = sum(
+                        max(0, int(other_entry.tickets or 0))
+                        for other_entry in self.db.query(CollectionEntry).filter_by(
+                            collection_id=slot.id, role="donat").all()
+                    )
+                    reserved_other = sum(
+                        max(0, int(other.quantity or 0))
+                        for other in self.db.query(CollectionTopup).filter_by(
+                            collection_id=slot.id, role="donat").all()
+                        if other.id != topup.id and other.status in (
+                            "awaiting_receipt", "pending_review")
+                    )
+                    if occupied + reserved_other + topup.quantity > cap:
+                        raise ValueError(
+                            "Лимит билетов сбора №2 исчерпан. "
+                            "Чек оставлен на проверке без начисления"
+                        )
                     entry.tickets += topup.quantity
                 else:
                     entry.ruby_amount += topup.quantity
