@@ -202,6 +202,36 @@ class BotUsersModerationTests(unittest.TestCase):
             self.assertIsNotNone(db.get_participant(-6))
             self.assertIsNotNone(db.get_participant(-7))
 
+    def test_synthetic_deletion_preserves_pending_topup_receipts_and_expires_unpaid(self):
+        from models import CollectionTopup
+        with Database() as db:
+            db.configure_collection_slot(2, status='open', chat_id=-100222, topic_id=222)
+            db.add_participant({
+                'user_id': -55, 'name': 'Без регистрации',
+                'game_nickname': 'FiftyFive', 'game_tag': 'No55',
+                'role': ParticipantRole.PENDING, 'external_member': True,
+            })
+            slot_id = db.get_collection_slot(2).id
+            pending = CollectionTopup(
+                collection_id=slot_id, user_id=-55, request_key='synthetic-review-55',
+                role='donat', quantity=3, unit_price=100,
+                total_price=300, status='pending_review',
+                receipt_file_id='pending-user-payment',
+            )
+            db.db.add(pending)
+            db.db.commit()
+            with self.assertRaisesRegex(ValueError, 'проверьте ожидающий чек'):
+                db.delete_synthetic_bot_user(-55)
+            self.assertIsNotNone(db.get_participant(-55))
+            saved = db.db.query(CollectionTopup).filter_by(user_id=-55).one()
+            self.assertEqual(saved.status, 'pending_review')
+            saved.status = 'awaiting_receipt'
+            db.db.commit()
+            self.assertTrue(db.delete_synthetic_bot_user(-55))
+            saved = db.db.query(CollectionTopup).filter_by(user_id=-55).one()
+            self.assertEqual(saved.status, 'expired')
+            self.assertIsNone(db.get_participant(-55))
+
     def test_legacy_delete_action_routes_negative_synthetic_id_safely(self):
         import asyncio
         from types import SimpleNamespace
