@@ -51,6 +51,36 @@ class TopupTwoDatabaseTests(unittest.TestCase):
             self.assertEqual(db.get_collection_entry(2, 2001).tickets, 8)
             self.assertEqual(db.get_collection_entry(2, 2001).total_price, 800)
 
+    def test_four_plus_four_is_eight_only_after_review(self):
+        with Database() as db:
+            db.upsert_collection_entry(
+                2, 2001, role="donat", tickets=4,
+                total_price=400, receipt_status="approved",
+            )
+            offer = db.create_collection_two_topup(2001, 4, "request-4-plus-4")
+            self.assertEqual(offer.quantity, 4)
+            self.assertEqual(offer.total_price, 400)
+            self.assertEqual(db.get_collection_entry(2, 2001).tickets, 4)
+            saved = db.submit_collection_two_topup_receipt(
+                offer.id, 2001, "paid-four-more"
+            )
+            self.assertEqual(saved.status, "pending_review")
+            # A Telegram receipt is a request for review, not payment approval.
+            self.assertEqual(db.get_collection_entry(2, 2001).tickets, 4)
+            receipt_token = db.collection_two_topup_token(saved)
+            db.review_collection_two_topup(
+                offer.id, True, admin_id=42,
+                expected_receipt_token=receipt_token,
+            )
+            self.assertEqual(db.get_collection_entry(2, 2001).tickets, 8)
+            self.assertEqual(db.get_collection_entry(2, 2001).total_price, 800)
+            with self.assertRaises(ValueError):
+                db.review_collection_two_topup(
+                    offer.id, True, admin_id=42,
+                    expected_receipt_token=receipt_token,
+                )
+            self.assertEqual(db.get_collection_entry(2, 2001).tickets, 8)
+
     def test_sponsor_always_pays_zero_rubles_and_gets_diamonds(self):
         with Database() as db:
             offer = db.create_collection_two_topup(2002, 2, "request-key-0002")

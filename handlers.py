@@ -3243,6 +3243,12 @@ async def collection_participation_choice(callback: CallbackQuery, state: FSMCon
         slot = db.get_collection_slot(2)
         entry = db.get_collection_entry(2, callback.from_user.id)
         limits = db.get_collection_two_limits() if slot and slot.status == "open" else {}
+        pending_topups = (
+            sum(t.quantity for t in db.get_collection_two_topups(
+                status="pending_review", user_id=callback.from_user.id
+            ) if t.role == entry.role)
+            if entry is not None and entry.role in ("donat", "ruby") else 0
+        )
     if slot is None or slot.status != "open":
         await callback.answer("Сбор №2 сейчас закрыт.", show_alert=True)
         return
@@ -3293,9 +3299,16 @@ async def collection_participation_choice(callback: CallbackQuery, state: FSMCon
             "Повторно отправлять его пока не нужно.",
         )
     elif entry.receipt_status == "approved":
+        current_count = entry.tickets if entry.role == "donat" else entry.ruby_amount
         await callback.message.answer(
-            "✅ Ваше участие в сборе №2 подтверждено. "
-            "Повторно отправлять чек не нужно.",
+            "✅ Ваше участие в сборе №2 подтверждено.\n"
+            + format_collection_two_quantity_summary(
+                entry.role, current_count, pending=pending_topups,
+                total_price=entry.total_price,
+            )
+            + "\n\nОсновной чек повторно отправлять не нужно. "
+            "Докупки проверяются отдельно.",
+            parse_mode=None,
         )
     else:
         can_send = (
@@ -4740,6 +4753,14 @@ def build_profile_view(real_user_id: int):
         if participant.role == ParticipantRole.DONAT:
             text += f"🎫 *Билетов:* {participant.tickets}\n"
             text += f"💵 *Сумма:* {participant.total_price}₽\n"
+            # First collection also keeps topups uncredited until review:
+            # show the projected total without claiming pending tickets are paid.
+            if (participant.receipt_status == "pending" and
+                    participant.pending_role == ParticipantRole.DONAT and
+                    int(participant.pending_tickets or 0) > 0):
+                extra = int(participant.pending_tickets)
+                text += f"🧾 *Докупка на проверке:* +{extra} билетов\n"
+                text += f"📊 *После подтверждения:* {int(participant.tickets or 0) + extra} билетов\n"
         elif participant.role == ParticipantRole.RUBY:
             text += f"💎 *Рубинов:* {participant.ruby_amount}\n"
         elif participant.role == ParticipantRole.GUEST:
@@ -4762,6 +4783,35 @@ def build_profile_view(real_user_id: int):
                 topup_text = "➕ Докупить билеты"
             elif participant.role == ParticipantRole.RUBY and participant.receipt_status != 'pending':
                 topup_text = "🔄 Обновить сумму рубинов"
+
+        # Round two is independent of the active game-profile switcher and
+        # legacy Participant balance. Never sum tickets from the two rounds.
+        second_entry = db.get_collection_entry(2, real_user_id)
+        if second_entry is not None:
+            second_role = {
+                "donat": "🎟 Дилер", "ruby": "💎 Спонсор",
+                "guest": "🎲 Гость",
+            }.get(second_entry.role, "⏳ Ожидает выбора роли")
+            text += f"\n🔵 *СБОР №2*\n🎭 *Роль:* {second_role}\n"
+            if second_entry.role in ("donat", "ruby"):
+                second_pending = sum(
+                    item.quantity for item in db.get_collection_two_topups(
+                        status="pending_review", user_id=real_user_id
+                    ) if item.role == second_entry.role
+                )
+                second_count = (
+                    second_entry.tickets if second_entry.role == "donat"
+                    else second_entry.ruby_amount
+                )
+                text += format_collection_two_quantity_summary(
+                    second_entry.role, second_count,
+                    pending=second_pending, total_price=second_entry.total_price,
+                ) + "\n"
+            else:
+                text += (
+                    "✅ Гость подтверждён\n" if second_entry.approved_at
+                    else "⏳ Заявка гостя на рассмотрении\n"
+                )
 
         # Создание пользовательского сбора за алмазы отключено, поэтому
         # запрос активного сбора здесь был бесполезным SELECT при каждом
@@ -8205,6 +8255,12 @@ async def collection_two_user_menu(message: Message):
     with Database() as db:
         slot = db.get_collection_slot(2)
         entry = db.get_collection_entry(2, message.from_user.id)
+        pending_topups = (
+            sum(item.quantity for item in db.get_collection_two_topups(
+                status="pending_review", user_id=message.from_user.id
+            ) if item.role == entry.role)
+            if entry is not None and entry.role in ("donat", "ruby") else 0
+        )
     if entry is None and (slot is None or slot.status != "open"):
         await message.answer("🔵 Сбор №2 сейчас не принимает заявки.")
         return
@@ -8248,9 +8304,14 @@ async def collection_two_user_menu(message: Message):
         "approved": "подтверждён",
         "not_required": "чек не требуется",
     }.get(entry.receipt_status, entry.receipt_status)
+    balance = format_collection_two_quantity_summary(
+        entry.role,
+        entry.tickets if entry.role == "donat" else entry.ruby_amount,
+        pending=pending_topups, total_price=entry.total_price,
+    )
     await message.answer(
         f"🔵 Сбор №2\n🎭 Роль: {role_label}\n"
-        f"{unit_line}\n🧾 Статус: {status_label}",
+        f"{balance}\n🧾 Статус основной заявки: {status_label}",
         reply_markup=InlineKeyboardMarkup(inline_keyboard=options) if options else None,
         parse_mode=None,
     )
@@ -12366,14 +12427,22 @@ async def collection_two_topup_view(callback: CallbackQuery):
         return
     with Database() as db:
         entry = db.get_collection_entry(2, user_id)
+        pending_topups = (
+            sum(t.quantity for t in db.get_collection_two_topups(
+                status="pending_review", user_id=user_id
+            ) if t.role == entry.role)
+            if entry is not None and entry.role in ("donat", "ruby") else 0
+        )
     if entry is None or entry.role not in ("donat", "ruby"):
         await callback.answer("Участник не найден", show_alert=True)
         return
-    unit = "билетов" if entry.role == "donat" else "алмазов"
     amount = entry.tickets if entry.role == "donat" else entry.ruby_amount
+    status_text = format_collection_two_quantity_summary(
+        entry.role, amount, pending=pending_topups, total_price=entry.total_price,
+    )
     await callback.message.answer(
-        f"🔵 Сбор №2\nУчастник: {entry.user_id}\nТекущий баланс: {amount} {unit}.\n\n"
-        "Добавление возможно только после проверки отдельного чека докупки.",
+        f"🔵 Сбор №2\nУчастник: {entry.user_id}\n{status_text}\n\n"
+        "Дополнительное количество начисляется только после проверки чека.",
         reply_markup=InlineKeyboardMarkup(inline_keyboard=[
             [InlineKeyboardButton(text="➕ Предложить докупку", callback_data=f"topup_two_offer:{user_id}")],
             [InlineKeyboardButton(text="🔙 К участникам", callback_data="topup_two_list")]
@@ -12400,18 +12469,49 @@ class SecondCollectionTopupUserStates(StatesGroup):
     waiting_receipt = State()
 
 
+def format_collection_two_quantity_summary(
+    role: str, confirmed: int, *, pending: int = 0,
+    total_price: int = 0
+) -> str:
+    """Show confirmed count separately from submitted but unapproved topups.
+
+    The prospective total may be shown immediately after sending a receipt,
+    but the ledger must not increase until an administrator approves it.
+    """
+    if role == "donat":
+        noun = "билетов"
+        icon = "🎟"
+    elif role == "ruby":
+        noun = "алмазов"
+        icon = "💎"
+    else:
+        return "🎲 Участие гостя"
+    confirmed = max(0, int(confirmed or 0))
+    pending = max(0, int(pending or 0))
+    lines = [f"{icon} Подтверждено: {confirmed} {noun}"]
+    if pending:
+        lines.append(f"🧾 Чек докупки на проверке: +{pending} {noun}")
+        lines.append(f"📊 После подтверждения будет: {confirmed + pending} {noun}")
+    if role == "donat":
+        lines.append(f"💰 Подтверждённая сумма: {int(total_price or 0)} ₽")
+    return "\n".join(lines)
+
+
 def format_collection_two_topup_caption(topup, entry) -> str:
     role = "Дилер" if topup.role == "donat" else "Спонсор"
     unit = (f"🎟 Дополнительно билетов: {topup.quantity}"
             if topup.role == "donat" else f"💎 Дополнительно алмазов: {topup.quantity}")
     payment = (f"💰 Сумма: {topup.total_price} ₽" if topup.role == "donat"
                else "💎 Денежный перевод не требуется")
+    current = (entry.tickets if topup.role == "donat" else entry.ruby_amount) or 0
     return (
         "🔵 Сбор №2 — чек ДОКУПКИ\n"
         f"👤 Ник: {str(entry.game_nickname or entry.display_name or 'не указан')[:100]}\n"
         f"🏷 Тег: {str(entry.game_tag or 'не указан')[:80]}\n"
         f"🆔 Telegram ID: {topup.user_id}\n"
         f"🎭 Роль: {role}\n{unit}\n{payment}\n"
+        f"✅ Уже подтверждено: {current}\n"
+        f"📊 После подтверждения этого чека: {current + topup.quantity}\n"
         f"🧾 Заявка докупки №{topup.id}"
     )
 
@@ -12610,20 +12710,39 @@ async def collection_two_topup_receipt_save(message: Message, state: FSMContext)
     topup_id = (await state.get_data()).get("topup_two_id")
     try:
         with Database() as db:
-            topup = db.submit_collection_two_topup_receipt(topup_id, message.from_user.id, file_id)
+            topup = db.submit_collection_two_topup_receipt(
+                topup_id, message.from_user.id, file_id
+            )
             entry = db.get_collection_entry(2, message.from_user.id)
+            if entry is None:
+                raise ValueError("Участник сбора №2 не найден")
+            confirmed = entry.tickets if topup.role == "donat" else entry.ruby_amount
+            pending = sum(
+                item.quantity for item in db.get_collection_two_topups(
+                    status="pending_review", user_id=message.from_user.id
+                ) if item.role == topup.role
+            )
+            progress = format_collection_two_quantity_summary(
+                topup.role, confirmed, pending=pending,
+                total_price=entry.total_price,
+            )
         await state.clear()
     except (TypeError, ValueError) as exc:
         await state.clear()
         await message.answer(f"❌ {exc}")
         return
     sent = await deliver_collection_two_topup_receipt(message.bot, topup, entry)
-    await message.answer(
-        "✅ Чек докупки №2 сохранён и отправлен администраторам. "
-        "Начисление произойдёт после проверки."
+    notice = (
+        "✅ Чек докупки №2 отправлен администраторам на проверку."
         if sent else
         "⚠️ Чек докупки №2 сохранён, но администраторам не доставлен. "
-        "Администратор найдёт его в «🧾 Чеки докупки на проверке».",
+        "Он доступен в разделе «🧾 Чеки докупки на проверке»."
+    )
+    await message.answer(
+        f"{notice}\n\n{progress}\n\n"
+        "Ожидаемое количество пока не начислено: баланс обновится "
+        "только после подтверждения чека администратором. "
+        "Текущие данные можно посмотреть через /scm2 или «👤 Профиль».",
         parse_mode=None,
     )
 
@@ -12679,6 +12798,19 @@ async def collection_two_topup_review(callback: CallbackQuery):
             topup = db.review_collection_two_topup(
                 int(parts[2]), approve=decision == "yes",
                 admin_id=callback.from_user.id, expected_receipt_token=parts[3])
+            entry = db.get_collection_entry(2, topup.user_id)
+            if entry is None:
+                raise ValueError("Участник сбора №2 не найден")
+            confirmed = entry.tickets if topup.role == "donat" else entry.ruby_amount
+            pending = sum(
+                item.quantity for item in db.get_collection_two_topups(
+                    status="pending_review", user_id=topup.user_id
+                ) if item.role == topup.role
+            )
+            progress = format_collection_two_quantity_summary(
+                topup.role, confirmed, pending=pending,
+                total_price=entry.total_price,
+            )
     except (ValueError, TypeError) as exc:
         await callback.answer(str(exc)[:180], show_alert=True)
         return
@@ -12696,11 +12828,17 @@ async def collection_two_topup_review(callback: CallbackQuery):
     try:
         await callback.bot.send_message(
             topup.user_id,
-            (f"✅ Докупка №{topup.id} подтверждена. "
-             f"Добавлено {topup.quantity} "
-             + ("билетов." if topup.role == "donat" else "алмазов."))
+            (f"✅ Сбор №2 — докупка №{topup.id} подтверждена!\n"
+             f"Добавлено: +{topup.quantity} "
+             + ("билетов." if topup.role == "donat" else "алмазов.")
+             + f"\n\n{progress}\n\n"
+             "Данные обновлены. Посмотреть их можно через /scm2 или «👤 Профиль».")
             if decision == "yes" else
-            f"❌ Чек докупки №{topup.id} отклонён. Пришлите новый файл по кнопке.",
+            (f"❌ Сбор №2 — чек докупки №{topup.id} отклонён.\n"
+             f"Дополнительные {topup.quantity} "
+             + ("билета" if topup.role == "donat" else "алмазов")
+             + f" не начислены.\n\n{progress}\n\n"
+             "Пришлите новый файл по кнопке."),
             reply_markup=None if decision == "yes" else InlineKeyboardMarkup(inline_keyboard=[[
                 InlineKeyboardButton(text="🧾 Повторить отправку",
                                      callback_data=f"scm2_topup_receipt:{topup.id}")
