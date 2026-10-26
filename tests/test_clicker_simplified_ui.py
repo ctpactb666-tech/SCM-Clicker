@@ -49,6 +49,29 @@ class ClickerSimplifiedUiTests(unittest.TestCase):
         self.assertIn("aria-current=\"page\"", match.group(1))
         self.assertIn("b.removeAttribute('aria-current')", source)
 
+    def test_avatar_fallback_and_opaque_script_logs_are_nonfatal(self):
+        source = (Path(__file__).resolve().parent.parent / "index.html").read_text("utf-8")
+        self.assertIn("const unavailableAvatarIds=new Set()",source)
+        self.assertIn("if(!Number.isSafeInteger(id)||id<=0||unavailableAvatarIds.has(id))",source)
+        self.assertIn("unavailableAvatarIds.add(",source)
+        self.assertIn("this.dataset.fallback",source)
+        self.assertIn("const opaque=e.message==='Script error.'&&!e.error&&!e.lineno",source)
+        self.assertIn("opaque?'opaque-script':'error'",source)
+
+        async def check_logged(payload,expected_method):
+            req=SimpleNamespace(json=MagicMock(return_value=payload))
+            with (patch.object(api.log,"warning") as warn,
+                  patch.object(api.log,"error") as error):
+                response=await api.client_error(req)
+                self.assertEqual(response.status,200)
+                (warn if expected_method=="warning" else error).assert_called_once()
+                (error if expected_method=="warning" else warn).assert_not_called()
+
+        asyncio.run(check_logged({"kind":"opaque-script","message":"Script error."},
+                                 "warning"))
+        asyncio.run(check_logged({"kind":"error","message":"ReferenceError"},
+                                 "error"))
+
     def test_player_profile_navigation_remains_available_without_social_features(self):
         source = (Path(__file__).resolve().parent.parent / "index.html").read_text("utf-8")
         # Both rating entries and the player directory still link to profiles.
