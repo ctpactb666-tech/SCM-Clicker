@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 import unittest
 from types import SimpleNamespace
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import clicker_api as api
 
@@ -59,7 +59,7 @@ class ClickerSimplifiedUiTests(unittest.TestCase):
         self.assertIn("opaque?'opaque-script':'error'",source)
 
         async def check_logged(payload,expected_method):
-            req=SimpleNamespace(json=MagicMock(return_value=payload))
+            req=SimpleNamespace(json=AsyncMock(return_value=payload))
             with (patch.object(api.log,"warning") as warn,
                   patch.object(api.log,"error") as error):
                 response=await api.client_error(req)
