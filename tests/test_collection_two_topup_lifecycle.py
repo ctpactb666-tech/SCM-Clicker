@@ -1,0 +1,90 @@
+"""Isolated safe second collection topup DB lifecycle."""
+import json
+import os
+import tempfile
+import unittest
+from unittest.mock import patch
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+from models import Base
+from database import Database
+
+
+class TopupTwoDatabaseTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(prefix="scm-topup-2-")
+        self.addCleanup(tmp.cleanup)
+        engine = create_engine("sqlite:///" + os.path.join(tmp.name, "test.db"))
+        self.addCleanup(engine.dispose)
+        Base.metadata.create_all(engine)
+        patcher = patch("database.SessionLocal", sessionmaker(bind=engine))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        with Database() as db:
+            db.configure_collection_slot(1, status="open", chat_id=-10011, topic_id=11)
+            db.configure_collection_slot(2, status="open", mode="manual",
+                chat_id=-10022, topic_id=22, settings_json=json.dumps({
+                    "ticket_price": 100, "ruby_price": 80,
+                    "max_tickets": 40, "max_donat": 10, "max_ruby": 10,
+                    "sponsor_payment_required": False
+                }))
+            db.upsert_collection_entry(2, 2001, role="donat", tickets=5,
+                total_price=500, receipt_status="approved")
+            db.upsert_collection_entry(2, 2002, role="ruby", ruby_amount=3,
+                total_price=0, receipt_status="approved")
+
+    def test_dealer_topup_requires_current_receipt_and_applies_once(self):
+        with Database() as db:
+            offer = db.create_collection_two_topup(2001, 3, "request-key-0001")
+            self.assertEqual(offer.total_price, 300)
+            old = db.get_collection_entry(2, 2001)
+            self.assertEqual(old.tickets, 5)
+            receipt = db.submit_collection_two_topup_receipt(offer.id, 2001, "check1")
+            token = db.collection_two_topup_token(receipt)
+            with self.assertRaises(ValueError):
+                db.review_collection_two_topup(offer.id, True, 42, "wrong-token-1234")
+            outcome = db.review_collection_two_topup(offer.id, True, 42, token)
+            self.assertEqual(outcome.status, "approved")
+            self.assertEqual(db.get_collection_entry(2, 2001).tickets, 8)
+            with self.assertRaises(ValueError):
+                db.review_collection_two_topup(offer.id, True, 42, token)
+            self.assertEqual(db.get_collection_entry(2, 2001).tickets, 8)
+            self.assertEqual(db.get_collection_entry(2, 2001).total_price, 800)
+
+    def test_sponsor_always_pays_zero_rubles_and_gets_diamonds(self):
+        with Database() as db:
+            offer = db.create_collection_two_topup(2002, 2, "request-key-0002")
+            self.assertEqual(offer.total_price, 0)
+            receipt = db.submit_collection_two_topup_receipt(offer.id, 2002, "diamonds")
+            db.review_collection_two_topup(offer.id, True, 42, db.collection_two_topup_token(receipt))
+            entry = db.get_collection_entry(2, 2002)
+            self.assertEqual(entry.ruby_amount, 5)
+            self.assertEqual(entry.total_price, 0)
+
+    def test_rejected_receipt_requires_new_file_and_stale_button_rejected(self):
+        with Database() as db:
+            offer = db.create_collection_two_topup(2001, 1, "request-key-0003")
+            first = db.submit_collection_two_topup_receipt(offer.id, 2001, "old_file")
+            stale = db.collection_two_topup_token(first)
+            db.review_collection_two_topup(offer.id, False, 42, stale)
+            with self.assertRaises(ValueError):
+                db.submit_collection_two_topup_receipt(offer.id, 2001, "old_file")
+            second = db.submit_collection_two_topup_receipt(offer.id, 2001, "new_file")
+            with self.assertRaises(ValueError):
+                db.review_collection_two_topup(offer.id, True, 42, stale)
+            db.review_collection_two_topup(offer.id, True, 42,
+                db.collection_two_topup_token(second))
+            self.assertEqual(db.get_collection_entry(2, 2001).tickets, 6)
+
+    def test_reset_expires_unpaid_old_round_offers(self):
+        with Database() as db:
+            offer = db.create_collection_two_topup(2001, 1, "request-key-0004")
+            db.change_collection_status(2, "closed")
+            self.assertEqual(db.get_collection_two_topup(offer.id).status, "expired")
+            db.change_collection_status(2, "draft")
+            with self.assertRaises(ValueError):
+                db.submit_collection_two_topup_receipt(offer.id, 2001, "late_receipt")
+
+
+if __name__ == "__main__":
+    unittest.main()

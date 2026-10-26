@@ -428,10 +428,16 @@ class Database:
             occupied_donat = sum(e.role == "donat" for e in entries)
             occupied_ruby = sum(e.role == "ruby" for e in entries)
             occupied_tickets = sum((e.tickets or 0) for e in entries if e.role == "donat")
+            from models import CollectionTopup
+            reserved_tickets = sum(
+                t.quantity for t in self.db.query(CollectionTopup).filter_by(
+                    collection_id=slot.id, role="donat").all()
+                if t.status in ("awaiting_receipt", "pending_review")
+            )
             accepted_guests = sum(bool(e.is_guest and e.approved_at) for e in entries)
             if (occupied_donat > limits["max_donat"] or
                     occupied_ruby > limits["max_ruby"] or
-                    occupied_tickets > limits["max_tickets"] or
+                    occupied_tickets + reserved_tickets > limits["max_tickets"] or
                     accepted_guests > limits["max_guest"]):
                 raise ValueError("Новый лимит меньше уже занятых мест или билетов")
 
@@ -637,6 +643,11 @@ class Database:
             if new_status == "open" and slot_number == 2 and not self.get_collection_two_tariffs():
                 raise ValueError("Перед открытием сбора №2 настройте тарифы билетов и рубинов")
             if slot_number == 2 and new_status == "finished":
+                from models import CollectionTopup
+                unsettled = (self.db.query(CollectionTopup).filter_by(
+                    collection_id=slot.id, status="pending_review").count())
+                if unsettled:
+                    raise ValueError("Проверьте ожидающие чеки докупки №2 перед завершением")
                 from models import CollectionEntry
                 entries = self.db.query(CollectionEntry).filter_by(collection_id=slot.id).all()
                 if any(e.receipt_status == "pending" and e.receipt_file_id for e in entries):
@@ -682,6 +693,13 @@ class Database:
                     ))
                     self.db.delete(entry)
                 self.db.flush()
+            if slot_number == 2 and new_status in ("closed", "finished", "draft"):
+                from models import CollectionTopup
+                # Never allow old-round offer links to affect a later round.
+                (self.db.query(CollectionTopup)
+                 .filter_by(collection_id=slot.id)
+                 .filter(CollectionTopup.status.in_(("awaiting_receipt", "pending_review")))
+                 .update({"status": "expired"}, synchronize_session=False))
             slot.status = new_status
             self.db.commit()
             self.db.refresh(slot)
@@ -1119,7 +1137,8 @@ class Database:
             tariffs = self.get_collection_two_tariffs()
             if not tariffs:
                 raise ValueError("Тарифы второго сбора не настроены")
-            unit_price = tariffs[0] if entry.role == "donat" else tariffs[1]
+            # Sponsors contribute diamonds, not a ruble payment.
+            unit_price = tariffs[0] if entry.role == "donat" else 0
             if type(unit_price) is not int or unit_price < 0:
                 raise ValueError("Некорректная цена")
             topup = CollectionTopup(collection_id=slot.id, user_id=user_id, request_key=request_key,
@@ -1133,8 +1152,38 @@ class Database:
             self.db.rollback()
             raise
 
+    def get_collection_two_topup(self, topup_id: int):
+        from models import CollectionTopup
+        slot = self.get_collection_slot(2)
+        if slot is None or type(topup_id) is not int or topup_id <= 0:
+            return None
+        return self.db.query(CollectionTopup).filter_by(
+            id=topup_id, collection_id=slot.id).first()
+
+    def get_collection_two_topups(self, *, status: str = None, user_id: int = None):
+        """Return collection-2 topups only, never legacy slot-1 purchases."""
+        from models import CollectionTopup
+        slot = self.get_collection_slot(2)
+        if slot is None:
+            return []
+        query = self.db.query(CollectionTopup).filter_by(collection_id=slot.id)
+        if status is not None:
+            query = query.filter_by(status=status)
+        if user_id is not None:
+            query = query.filter_by(user_id=user_id)
+        return query.order_by(CollectionTopup.id.desc()).all()
+
+    @staticmethod
+    def collection_two_topup_token(topup) -> str:
+        """Tie admin decision to one topup and its current uploaded receipt."""
+        import hashlib
+        raw = f"{topup.id}:{topup.request_key}:{topup.receipt_file_id or ''}"
+        return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
+
     def submit_collection_two_topup_receipt(self, topup_id: int, user_id: int, file_id: str):
         from models import CollectionSlot, CollectionTopup
+        if type(topup_id) is not int or topup_id <= 0 or type(user_id) is not int or user_id <= 0:
+            raise ValueError("Некорректная заявка")
         if not isinstance(file_id, str) or not 1 <= len(file_id) <= 512:
             raise ValueError("Некорректный чек")
         try:
@@ -1145,6 +1194,8 @@ class Database:
             topup = self.db.query(CollectionTopup).filter_by(id=topup_id, collection_id=slot.id if slot else -1, user_id=user_id).with_for_update().first()
             if slot is None or slot.status != "open" or topup is None or topup.status not in ("awaiting_receipt", "rejected"):
                 raise ValueError("Заявка недоступна для отправки чека")
+            if topup.status == "rejected" and topup.receipt_file_id == file_id:
+                raise ValueError("Этот чек отклонён. Пришлите новый файл")
             topup.receipt_file_id = file_id
             topup.status = "pending_review"
             self.db.commit()
@@ -1153,11 +1204,15 @@ class Database:
             self.db.rollback()
             raise
 
-    def review_collection_two_topup(self, topup_id: int, approve: bool, admin_id: int):
+    def review_collection_two_topup(self, topup_id: int, approve: bool, admin_id: int,
+                                    expected_receipt_token: str = None):
         """Apply an approved topup once, inside the same transaction as the decision."""
         from models import CollectionEntry, CollectionSlot, CollectionTopup
-        if type(approve) is not bool or type(admin_id) is not int or admin_id <= 0:
+        if (type(topup_id) is not int or topup_id <= 0 or
+                type(approve) is not bool or type(admin_id) is not int or admin_id <= 0):
             raise ValueError("Некорректное подтверждение")
+        if not isinstance(expected_receipt_token, str) or len(expected_receipt_token) != 16:
+            raise ValueError("Для подтверждения нужен актуальный токен чека")
         try:
             if self.db.get_bind().dialect.name == "sqlite":
                 from sqlalchemy import text
@@ -1168,6 +1223,9 @@ class Database:
             topup = self.db.query(CollectionTopup).filter_by(id=topup_id, collection_id=slot.id).with_for_update().first()
             if topup is None or topup.status != "pending_review" or not topup.receipt_file_id:
                 raise ValueError("Чек уже обработан или не отправлен")
+            import hmac
+            if not hmac.compare_digest(self.collection_two_topup_token(topup), expected_receipt_token):
+                raise ValueError("Кнопка устарела. Откройте актуальный чек докупки")
             entry = self.db.query(CollectionEntry).filter_by(collection_id=slot.id, user_id=topup.user_id).with_for_update().first()
             if entry is None or entry.role != topup.role or entry.receipt_status not in ("approved", "not_required"):
                 raise ValueError("Подтверждённый участник не найден")
