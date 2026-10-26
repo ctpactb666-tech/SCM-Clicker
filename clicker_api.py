@@ -1139,14 +1139,25 @@ def _reserve_bot_purchase(db, user_id, request_key, kind, item_key, price, value
             return previous
 
         if kind=='upgrade':
-            # Concurrent requests with different keys must not both buy the
-            # same next level. The BOT per-user lock serializes this check
-            # against the authoritative receipts, even across workers.
-            highest=(bot.query(func.max(ClickerPurchaseReceipt.target_level))
-                     .filter_by(user_id=user_id,kind='upgrade',
-                                item_key=str(item_key)).scalar() or 0)
-            if highest>=target_level:
-                return 'stale_level'
+            # Do not charge two concurrent requests for the same level.
+            # Historical, locally applied receipts are NOT a reason to block
+            # rebuying level 1 after an administrator resets upgrades.
+            # Unapplied BOT receipts remain a hard stop until replay succeeds.
+            candidates=(bot.query(ClickerPurchaseReceipt)
+                        .filter_by(user_id=user_id,kind='upgrade',
+                                   item_key=str(item_key))
+                        .filter(ClickerPurchaseReceipt.target_level>=target_level)
+                        .all())
+            if candidates:
+                local_level_row=(db.query(ClickerUpgrade)
+                                 .filter_by(user_id=user_id,kind=str(item_key)).first())
+                local_level=int(local_level_row.level or 0) if local_level_row else 0
+                for prior in candidates:
+                    applied=(db.query(ClickerPurchaseApplied)
+                             .filter_by(user_id=user_id,
+                                        request_key=prior.request_key).first())
+                    if applied is None or local_level>=target_level:
+                        return 'stale_level'
 
         if kind=='tour':
             tour_id=int(item_key)
