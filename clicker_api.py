@@ -954,11 +954,19 @@ async def me(req):
             db.rollback()
             sync_pending = True
             log.exception('Deferred tap recovery from /api/me for uid=%s',uid)
+        purchase_sync_pending=False
+        try:
+            reconcile_bot_purchases(db,int(uid))
+        except Exception:
+            db.rollback()
+            purchase_sync_pending=True
+            log.exception('Deferred BOT purchase recovery in /api/me for uid=%s',uid)
         # Build the profile AFTER replay so the current balance reflects
         # newly recovered E credits instead of showing a stale snapshot.
         state = payload(db,uid,u)
         if isinstance(state,dict):
             state["sync_pending"] = sync_pending
+            state["purchase_sync_pending"] = purchase_sync_pending
         return j(state)
     finally:db.close()
 def dispatch_pending_tap_credits(db, user_id, *, max_events=100):
@@ -1264,42 +1272,63 @@ def resolve_upgrade_level(db,c,level):
 async def upgrades(req):
     uid,u=auth(req);db=SessionLocal()
     try:
+        # Price and owned level must reflect every already-paid BOT receipt.
+        try:
+            reconcile_bot_purchases(db,int(uid))
+        except Exception:
+            log.exception('Cannot reconcile purchased upgrades for uid=%s',uid)
+            return j({'error':'Операции покупки временно недоступны. Повторите вход.'},503)
         a=account(db,uid,u);regen(db,a);out=[]
         for c in db.query(ClickerUpgradeCatalog).filter_by(active=True).order_by(ClickerUpgradeCatalog.id):
-            r=db.query(ClickerUpgrade).filter_by(user_id=uid,kind=c.kind).first();lvl=r.level if r else 0
+            r=db.query(ClickerUpgrade).filter_by(user_id=uid,kind=c.kind).first()
+            lvl=r.level if r else 0
             price,value=resolve_upgrade_level(db,c,lvl)
-            out.append({'key':c.kind,'title':c.title,'description':c.description,'level':lvl,'price':price,'value':value})
+            out.append({'key':c.kind,'title':c.title,'description':c.description,
+                        'level':lvl,'price':price,'value':value})
         db.commit();return j({'upgrades':out})
     finally:db.close()
+
+
 async def upgrade(req):
     uid,u=auth(req);d=await req.json();db=SessionLocal()
     try:
+        try:request_key=_purchase_request_key(d)
+        except ValueError as exc:return j({'error':str(exc)},400)
+        # Prior BOT-authorized purchases must be issued before another charge.
+        try:
+            reconcile_bot_purchases(db,int(uid))
+        except Exception:
+            log.exception('Pending upgrade receipt replay failed for uid=%s',uid)
+            return j({'error':'Предыдущая покупка восстанавливается. Е не списываются повторно.'},503)
         c=db.query(ClickerUpgradeCatalog).filter_by(kind=str(d.get('kind')),active=True).first()
         if not c:return j({'error':'Улучшение недоступно'},404)
         a=account(db,uid,u);ban=banned_error(a)
         if ban:return ban
-        regen(db,a);r=db.query(ClickerUpgrade).filter_by(user_id=uid,kind=c.kind).first();level=r.level if r else 0
+        regen(db,a)
+        r=db.query(ClickerUpgrade).filter_by(user_id=uid,kind=c.kind).first()
+        level=int(r.level or 0) if r else 0
         price,value=resolve_upgrade_level(db,c,level)
-        if not debit_core_balance_atomic(int(uid),price,'clicker_upgrade'):
-            return j({'error':'Недостаточно E'},409)
-        if not r:r=ClickerUpgrade(user_id=uid,kind=c.kind,level=0);db.add(r)
-        r.level+=1
-        if c.kind=='click':a.click_power+=value
-        elif c.kind=='energy':a.max_energy+=value;a.energy=min(a.max_energy,a.energy+value)
-        elif c.kind=='auto':a.auto_per_sec+=value
-        elif c.kind=='multiplier':
-            # Множитель — временный буст. Каждая покупка даёт +value к
-            # множителю на 1 час. Если буст уже активен, новая покупка
-            # увеличивает множитель и добавляет ещё один час к сроку.
-            now=datetime.utcnow()
-            if a.multiplier_expires_at and a.multiplier_expires_at>now:
-                a.multiplier=max(1,int(a.multiplier or 1))+value
-                a.multiplier_expires_at=a.multiplier_expires_at+timedelta(hours=1)
-            else:
-                a.multiplier=1+value
-                a.multiplier_expires_at=now+timedelta(hours=1)
-        log_action(db,uid,'upgrade_purchase',detail=c.kind);db.commit();return j({'ok':True,'price':price,'state':payload(db,uid,u)})
+        try:
+            receipt=_reserve_bot_purchase(
+                db,int(uid),request_key,'upgrade',c.kind,int(price),int(value),level+1)
+        except ValueError as exc:
+            return j({'error':str(exc)},409)
+        except Exception:
+            log.exception('BOT upgrade reservation failed for uid=%s',uid)
+            return j({'error':'Покупка временно недоступна. Проверьте баланс SCM Bot.'},503)
+        if receipt is None:
+            return j({'error':'Недостаточно Е на основном балансе SCM Bot'},409)
+        try:
+            _apply_bot_purchase(db,int(uid),receipt)
+        except Exception:
+            log.exception('Upgrade is paid but Clicker projection pending uid=%s key=%s',
+                          uid,request_key)
+            return j({'error':'Покупка записана в SCM Bot. Улучшение будет выдано автоматически при следующем входе. Повторно Е не списываются.',
+                      'purchase_pending':True,'request_key':request_key},503)
+        return j({'ok':True,'price':receipt.price_e,'state':payload(db,uid,u)})
     finally:db.close()
+
+
 async def players(req):
     """Paginated public player directory. Admins/moderators are deliberately
     excluded from all public Clicker lists. Search is server-side, so mobile
@@ -1835,18 +1864,40 @@ async def tours(req):
 async def tour_join(req):
     uid,u=auth(req);d=await req.json();db=SessionLocal()
     try:
-        t=db.query(ClickerTour).filter_by(id=int(d.get('tour_id')),active=True,status='open').first();
+        try:request_key=_purchase_request_key(d)
+        except ValueError as exc:return j({'error':str(exc)},400)
+        try:
+            reconcile_bot_purchases(db,int(uid))
+        except Exception:
+            log.exception('Cannot replay paid tour receipts for uid=%s',uid)
+            return j({'error':'Ранее оплаченные покупки восстанавливаются.'},503)
+        try:tour_id=int(d.get('tour_id') or 0)
+        except (TypeError,ValueError):return j({'error':'Некорректный тур'},400)
+        t=db.query(ClickerTour).filter_by(id=tour_id,active=True,status='open').first()
         if not t:return j({'error':'Тур недоступен'},404)
-        if db.query(ClickerTourParticipant).filter_by(tour_id=t.id,user_id=uid).first():return j({'ok':True,'joined':True})
-        if db.query(ClickerTourParticipant).filter_by(tour_id=t.id).count()>=t.capacity:return j({'error':'Мест больше нет'},409)
+        if db.query(ClickerTourParticipant).filter_by(tour_id=t.id,user_id=uid).first():
+            return j({'ok':True,'joined':True})
         a=account(db,uid,u);ban=banned_error(a)
         if ban:return ban
-        if not debit_core_balance_atomic(int(uid),int(t.price),'tour_join'):
-            return j({'error':'Недостаточно E-баллов'},409)
-        db.add(ClickerTourParticipant(tour_id=t.id,user_id=uid,paid_e=t.price))
-        db.commit()
+        try:
+            receipt=_reserve_bot_purchase(
+                db,int(uid),request_key,'tour',str(t.id),int(t.price),1,
+                tour_capacity=int(t.capacity))
+        except ValueError as exc:return j({'error':str(exc)},409)
+        except Exception:
+            log.exception('BOT tour reservation failed for uid=%s',uid)
+            return j({'error':'Оплата тура временно недоступна.'},503)
+        if receipt=='full':return j({'error':'Мест больше нет'},409)
+        if receipt is None:return j({'error':'Недостаточно Е на основном балансе SCM Bot'},409)
+        try:
+            _apply_bot_purchase(db,int(uid),receipt)
+        except Exception:
+            log.exception('Tour paid but local projection pending uid=%s key=%s',uid,request_key)
+            return j({'error':'Место оплачено в SCM Bot, запись восстановится при следующем входе. Е повторно не списываются.',
+                      'purchase_pending':True,'request_key':request_key},503)
         return j({'ok':True,'joined':True,'state':payload(db,uid,u)})
     finally:db.close()
+
 
 def admin_guard(req):
     return auth(req)
