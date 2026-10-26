@@ -418,6 +418,23 @@ def upgrade_effect(db, kind, catalog_value, decimal_override=None):
         raise ValueError('Эффект клика: 0,01–1000 Е до сотых; остальные улучшения: целое число')
 
 
+def click_catalog_inherits_base(catalog):
+    """Legacy untouched +1 click entry was a placeholder, not an admin choice.
+
+    Once an admin explicitly saves an effect, value_decimal is populated (even
+    for +1) and it ALWAYS wins. This avoids hidden +1 when tap base is 0.5.
+    """
+    return (catalog.kind=='click' and catalog.value_decimal is None and
+            int(catalog.value or 0)==1 and
+            str(catalog.description or '').strip()=='+1 E за тап')
+
+
+def catalog_upgrade_effect(db,catalog):
+    if click_catalog_inherits_base(catalog):
+        return configured_tap_reward(db)
+    return upgrade_effect(db,catalog.kind,catalog.value,catalog.value_decimal)
+
+
 def purchased_upgrade_effect(db, user_id, kind, levels=None):
     """Sum the CURRENT configured effects for each purchased level exactly once."""
     if levels is None:
@@ -427,11 +444,11 @@ def purchased_upgrade_effect(db, user_id, kind, levels=None):
         return 0.0 if kind=='click' else 0
     catalog=db.query(ClickerUpgradeCatalog).filter_by(kind=kind).first()
     if catalog is None:
-        return float(levels) if kind=='click' else levels
+        return levels*configured_tap_reward(db) if kind=='click' else levels
     overrides=db.query(ClickerUpgradeLevel).filter(
         ClickerUpgradeLevel.kind==kind,
         ClickerUpgradeLevel.level<=levels).all()
-    base=upgrade_effect(db,kind,catalog.value,catalog.value_decimal)
+    base=catalog_upgrade_effect(db,catalog)
     if kind=='click':
         base_cents=int(Decimal(str(base))*100)
         total=levels*base_cents
@@ -1368,7 +1385,7 @@ def resolve_upgrade_level(db,c,level):
     старая формула (совместимость с уже существующими прокачками)."""
     row=db.query(ClickerUpgradeLevel).filter_by(kind=c.kind,level=level+1).first()
     if row:return int(row.price),upgrade_effect(db,c.kind,row.value,row.value_decimal)
-    return int(c.base_price*(level+1)),upgrade_effect(db,c.kind,c.value,c.value_decimal)
+    return int(c.base_price*(level+1)),catalog_upgrade_effect(db,c)
 async def upgrades(req):
     uid,u=auth(req);db=SessionLocal()
     try:
@@ -1383,8 +1400,13 @@ async def upgrades(req):
             r=db.query(ClickerUpgrade).filter_by(user_id=uid,kind=c.kind).first()
             lvl=r.level if r else 0
             price,value=resolve_upgrade_level(db,c,lvl)
+            upcoming=(round(configured_tap_reward(db)+
+                purchased_upgrade_effect(db,uid,'click',lvl)+value,2)
+                if c.kind=='click' else None)
             out.append({'key':c.kind,'title':c.title,'description':c.description,
-                        'level':lvl,'price':price,'value':value})
+                        'level':lvl,'price':price,'value':value,
+                        'next_tap_reward_base':upcoming,
+                        'inherits_base':click_catalog_inherits_base(c)})
         db.commit();return j({'upgrades':out})
     finally:db.close()
 
@@ -2352,13 +2374,13 @@ async def admin_catalog(req):
     uid,_=admin_guard(req);db=SessionLocal()
     try:
         if not is_admin(db,uid):return j({'error':'Forbidden'},403)
-        ups=[{'id':x.id,'kind':x.kind,'title':x.title,'base_price':x.base_price,'value':upgrade_effect(db,x.kind,x.value,x.value_decimal),'description':x.description,'active':x.active} for x in db.query(ClickerUpgradeCatalog).all()];tasks=[{'id':x.id,'title':x.title,'description':x.description,'kind':x.kind,'target':x.target,'reward_e':x.reward_e,'period':x.period,'active':x.active} for x in db.query(ClickerTask).filter(ClickerTask.kind != 'gifts_sent').all()];return j({'upgrades':ups,'tasks':tasks})
+        ups=[{'id':x.id,'kind':x.kind,'title':x.title,'base_price':x.base_price,'value':catalog_upgrade_effect(db,x),'inherits_base':click_catalog_inherits_base(x),'description':x.description,'active':x.active} for x in db.query(ClickerUpgradeCatalog).all()];tasks=[{'id':x.id,'title':x.title,'description':x.description,'kind':x.kind,'target':x.target,'reward_e':x.reward_e,'period':x.period,'active':x.active} for x in db.query(ClickerTask).filter(ClickerTask.kind != 'gifts_sent').all()];return j({'upgrades':ups,'tasks':tasks})
     finally:db.close()
 async def admin_upgrades(req):
     uid,_=admin_guard(req);db=SessionLocal()
     try:
         if not has_perm(db,uid,'settings'):return j({'error':'Forbidden'},403)
-        return j({'upgrades':[{'id':x.id,'kind':x.kind,'title':x.title,'base_price':x.base_price,'value':upgrade_effect(db,x.kind,x.value,x.value_decimal),'description':x.description,'active':x.active} for x in db.query(ClickerUpgradeCatalog).order_by(ClickerUpgradeCatalog.id)]})
+        return j({'upgrades':[{'id':x.id,'kind':x.kind,'title':x.title,'base_price':x.base_price,'value':catalog_upgrade_effect(db,x),'inherits_base':click_catalog_inherits_base(x),'description':x.description,'active':x.active} for x in db.query(ClickerUpgradeCatalog).order_by(ClickerUpgradeCatalog.id)]})
     finally:db.close()
 def validated_upgrade_setting(kind,raw):
     """Legacy integer column plus precise decimal click-effect override."""
