@@ -1138,6 +1138,16 @@ def _reserve_bot_purchase(db, user_id, request_key, kind, item_key, price, value
             bot.expunge(previous)
             return previous
 
+        if kind=='upgrade':
+            # Concurrent requests with different keys must not both buy the
+            # same next level. The BOT per-user lock serializes this check
+            # against the authoritative receipts, even across workers.
+            highest=(bot.query(func.max(ClickerPurchaseReceipt.target_level))
+                     .filter_by(user_id=user_id,kind='upgrade',
+                                item_key=str(item_key)).scalar() or 0)
+            if highest>=target_level:
+                return 'stale_level'
+
         if kind=='tour':
             tour_id=int(item_key)
             if tour_id<=0 or type(tour_capacity) is not int or tour_capacity<=0:
@@ -1319,6 +1329,8 @@ async def upgrade(req):
             return j({'error':'Покупка временно недоступна. Проверьте баланс SCM Bot.'},503)
         if receipt is None:
             return j({'error':'Недостаточно Е на основном балансе SCM Bot'},409)
+        if receipt=='stale_level':
+            return j({'error':'Уровень уже приобретён в другом запросе. Обновите улучшения; Е повторно не списаны.'},409)
         try:
             _apply_bot_purchase(db,int(uid),receipt)
         except Exception:
