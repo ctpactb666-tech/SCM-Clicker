@@ -187,7 +187,7 @@ class ClickerGiftCatalog(Base):
     media_url=Column(String(500), default='')  # GIF/WebM/MP4 (можно со звуком) - показывается получателю ПОСЛЕ покупки
 class ClickerUpgradeCatalog(Base):
     __tablename__='clicker_upgrade_catalog'
-    id=Column(Integer, primary_key=True); kind=Column(String(30), unique=True, nullable=False); title=Column(String(120), nullable=False); base_price=Column(Integer, nullable=False); value=Column(Integer, nullable=False); description=Column(String(255), default=''); active=Column(Boolean, default=True)
+    id=Column(Integer, primary_key=True); kind=Column(String(30), unique=True, nullable=False); title=Column(String(120), nullable=False); base_price=Column(Integer, nullable=False); value=Column(Integer, nullable=False); value_decimal=Column(String(16), nullable=True); description=Column(String(255), default=''); active=Column(Boolean, default=True)
 class ClickerUpgradeLevel(Base):
     """Настройка КАЖДОГО уровня прокачки отдельно (по просьбе - "настройка по
     уровням, сколько для прокачки на первый уровень и т.д."). Если для
@@ -195,7 +195,7 @@ class ClickerUpgradeLevel(Base):
     (base_price*(level+1), value из каталога), так что уже включённые
     прокачки у игроков не ломаются, если админ ничего не настраивал."""
     __tablename__='clicker_upgrade_levels'
-    id=Column(Integer, primary_key=True); kind=Column(String(30), nullable=False, index=True); level=Column(Integer, nullable=False); price=Column(Integer, nullable=False); value=Column(Integer, nullable=False)
+    id=Column(Integer, primary_key=True); kind=Column(String(30), nullable=False, index=True); level=Column(Integer, nullable=False); price=Column(Integer, nullable=False); value=Column(Integer, nullable=False); value_decimal=Column(String(16), nullable=True)
 class ClickerTour(Base):
     __tablename__='clicker_tours'
     id=Column(Integer, primary_key=True); city=Column(String(120), nullable=False); title=Column(String(255), nullable=False); venue=Column(String(255), default=''); price=Column(Integer, default=100); capacity=Column(Integer, default=100); status=Column(String(30), default='open'); start_at=Column(DateTime, nullable=True); description=Column(Text, default=''); active=Column(Boolean, default=True); created_at=Column(DateTime, default=datetime.utcnow)
@@ -270,6 +270,8 @@ def ensure_columns():
       'clicker_gift_purchases': {'recipient_id':'INTEGER','status':'TEXT','currency':'TEXT'},
       'clicker_gift_favorites': {},
       'clicker_gift_catalog': {'currency':'TEXT','preview_url':'TEXT','media_url':'TEXT'},
+      'clicker_upgrade_catalog': {'value_decimal':'VARCHAR(16)'},
+      'clicker_upgrade_levels': {'value_decimal':'VARCHAR(16)'},
       'clicker_taps': {'tap_count':'INTEGER NOT NULL DEFAULT 1'},
       'clicker_tap_outbox': {'reason':"VARCHAR(30) NOT NULL DEFAULT 'clicker_tap'"},
     }
@@ -398,16 +400,58 @@ def configured_tap_reward(db):
         raise ValueError("Некорректная награда за тап")
 
 
-def effective_tap_reward(db, account_row, multiplier=1):
-    """Live admin threshold plus upgrades, without freezing it in the account.
+def upgrade_effect(db, kind, catalog_value, decimal_override=None):
+    """Effect configured by admin; only click bonus uses decimal E/tap."""
+    value=decimal_override if kind=='click' and decimal_override is not None else catalog_value
+    try:
+        amount=Decimal(str(value).strip().replace(',', '.'))
+        if not amount.is_finite() or amount<=0:
+            raise ValueError()
+        if kind=='click':
+            if amount>Decimal('1000') or amount!=amount.quantize(Decimal('0.01')):
+                raise ValueError()
+            return float(amount)
+        if amount!=amount.to_integral_value() or amount>Decimal('10000000'):
+            raise ValueError()
+        return int(amount)
+    except (ValueError,InvalidOperation,TypeError):
+        raise ValueError('Эффект клика: 0,01–1000 Е до сотых; остальные улучшения: целое число')
 
-    Old accounts with click_power below 1 were once initialized from the
-    global setting itself; use purchased level count as minimum upgrade count.
-    """
-    stored=max(0.0, float(account_row.click_power or 1))
-    purchased=db.query(ClickerUpgrade).filter_by(user_id=account_row.user_id,kind='click').first()
-    levels=max(0,int(purchased.level or 0)) if purchased else 0
-    bonus=max(0.0, stored-1.0, float(levels))
+
+def purchased_upgrade_effect(db, user_id, kind, levels=None):
+    """Sum the CURRENT configured effects for each purchased level exactly once."""
+    if levels is None:
+        owned=db.query(ClickerUpgrade).filter_by(user_id=user_id,kind=kind).first()
+        levels=max(0,int(owned.level or 0)) if owned else 0
+    if levels<=0:
+        return 0.0 if kind=='click' else 0
+    catalog=db.query(ClickerUpgradeCatalog).filter_by(kind=kind).first()
+    if catalog is None:
+        return float(levels) if kind=='click' else levels
+    overrides={r.level:r for r in db.query(ClickerUpgradeLevel)
+               .filter(ClickerUpgradeLevel.kind==kind,
+                       ClickerUpgradeLevel.level<=levels).all()}
+    if kind=='click':
+        total_cents=0
+        for i in range(1,levels+1):
+            record=overrides.get(i) or catalog
+            total_cents+=int(Decimal(str(upgrade_effect(
+                db,kind,record.value,record.value_decimal)))*100)
+        return total_cents/100
+    return sum(upgrade_effect(db,kind,(overrides.get(i) or catalog).value,
+                  (overrides.get(i) or catalog).value_decimal)
+               for i in range(1,levels+1))
+
+
+def effective_tap_reward(db, account_row, multiplier=1):
+    """Base E/tap + admin-configured level bonuses, never +1 per level."""
+    owned=db.query(ClickerUpgrade).filter_by(
+        user_id=account_row.user_id,kind='click').first()
+    if owned and int(owned.level or 0)>0:
+        bonus=purchased_upgrade_effect(db,account_row.user_id,'click',int(owned.level))
+    else:
+        # Keep legacy direct click-power grants when no purchased levels exist.
+        bonus=max(0.0,float(account_row.click_power or 1)-1.0)
     return round((configured_tap_reward(db)+bonus)*max(1,int(multiplier)),2)
 
 
@@ -898,7 +942,7 @@ def payload(db,uid,user=None):
     # Это отдельная статистика профиля и НЕ XP: раньше карточка "Заработано"
     # показывала a.xp и ошибочно подписывала его как E.
     earned_total=int(a.lifetime_clicker_earned or 0)
-    daily_cap=daily_cap_setting(db,'daily_e_cap_tap',4)+max(0,a.click_power-1)
+    daily_cap=daily_cap_setting(db,'daily_e_cap_tap',4)+purchased_upgrade_effect(db,uid,'click')
     real_tap_reward=effective_tap_reward(db,a,click_multiplier)*vip_multiplier
     available_tap_reward=round(max(0,min(real_tap_reward,daily_cap-earned_today)),2)
     bot_role=(p.role.value if p and getattr(p,'role',None) else 'pending')
@@ -1064,7 +1108,7 @@ async def click(req):
         count=min(count,int(a.energy))
         today_start=datetime.utcnow().replace(hour=0,minute=0,second=0,microsecond=0)
         earned_today=float(db.query(func.coalesce(func.sum(ClickerTap.gain),0)).filter(ClickerTap.user_id==uid,ClickerTap.created_at>=today_start).scalar() or 0)
-        daily_cap=daily_cap_setting(db,'daily_e_cap_tap',4)+max(0,a.click_power-1)
+        daily_cap=daily_cap_setting(db,'daily_e_cap_tap',4)+purchased_upgrade_effect(db,uid,'click')
         gain_each=effective_tap_reward(db,a,active_clicker_multiplier(db,a))
         remaining=max(0,float(daily_cap)-earned_today)
         total_display=round(min(gain_each*count,remaining),2)
@@ -1311,8 +1355,8 @@ def resolve_upgrade_level(db,c,level):
     настроил конкретный уровень в ClickerUpgradeLevel - берём его, иначе
     старая формула (совместимость с уже существующими прокачками)."""
     row=db.query(ClickerUpgradeLevel).filter_by(kind=c.kind,level=level+1).first()
-    if row:return int(row.price),int(row.value)
-    return int(c.base_price*(level+1)),int(c.value)
+    if row:return int(row.price),upgrade_effect(db,c.kind,row.value,row.value_decimal)
+    return int(c.base_price*(level+1)),upgrade_effect(db,c.kind,c.value,c.value_decimal)
 async def upgrades(req):
     uid,u=auth(req);db=SessionLocal()
     try:
