@@ -1,4 +1,4 @@
-"""SCM Clicker UI cleanup: no gifts/peer transfers; BOT E sync never mints twice."""
+"""SCM Clicker gameplay only: no friends, gifts, roster or achievements."""
 import asyncio
 import json
 from pathlib import Path
@@ -17,13 +17,15 @@ class ClickerSimplifiedUiTests(unittest.TestCase):
             'id="profileBotStatus"', 'Ожидает выбора роли',
             'id="recipient"', '/api/gifts', '/api/transfer',
             'id="myGiftsShowcase"', 'id="friendPendingCard"',
-            'id="statFriends"',
+            'id="statFriends"', 'id="achievementList"', 'id="gatherList"',
+            'loadFriendsList()', '/api/achievements', '/api/friends',
         ):
             with self.subTest(banned=banned):
                 self.assertNotIn(banned, source)
         for kept in (
             'id="statTaps"', 'id="statEarned"', 'id="statRank"',
-            'id="syncMainBotCard"', 'syncToMainBot()', "openUser('rating')",
+            'id="syncMainBotCard"', 'syncToMainBot()', 'id="taskGrid"',
+            "openUser('rating')",
             "openUser('upgrades')", 'Общий баланс SCM Party',
         ):
             with self.subTest(kept=kept):
@@ -42,10 +44,23 @@ class ClickerSimplifiedUiTests(unittest.TestCase):
             ("POST", "/api/admin/gifts/toggle"),
             ("POST", "/api/admin/upload"),
             ("GET", "/api/admin/gift-library"),
+            ("GET", "/api/friends"),
+            ("POST", "/api/friends/add"),
+            ("GET", "/api/friends/pending"),
+            ("POST", "/api/friends/respond"),
+            ("POST", "/api/friends/remove"),
+            ("GET", "/api/achievements"),
+            ("POST", "/api/achievements/activate"),
+            ("GET", "/api/admin/achievements"),
+            ("POST", "/api/admin/achievements/save"),
+            ("POST", "/api/admin/achievements/delete"),
         ):
             with self.subTest(route=path):
                 self.assertNotIn((method, path), routes)
         self.assertIn(("POST", "/api/bot/sync"), routes)
+        self.assertIn(("GET", "/api/tasks"), routes)
+        self.assertIn(("GET", "/api/players"), routes)
+        self.assertIn(("GET", "/api/players/profile"), routes)
         self.assertIn(("POST", "/api/transfer"), routes)
         # Historical clients receive an explicit rejection, not an E transfer.
         self.assertEqual(
