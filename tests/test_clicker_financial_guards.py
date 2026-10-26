@@ -16,7 +16,7 @@ from sqlalchemy import create_engine, func
 from sqlalchemy.orm import sessionmaker
 
 import clicker_api as api
-from models import PlusPoint
+from models import PlusPoint, ClickerPurchaseReceipt
 
 
 class ClickerFinancialGuardsTests(unittest.TestCase):
@@ -29,11 +29,130 @@ class ClickerFinancialGuardsTests(unittest.TestCase):
         )
         self.addCleanup(self.engine.dispose)
         PlusPoint.__table__.create(self.engine)
+        ClickerPurchaseReceipt.__table__.create(self.engine)
         self.sessions = sessionmaker(bind=self.engine)
         with self.sessions() as session:
             session.add(PlusPoint(chat_id=100, giver_id=444, receiver_id=444,
                                   amount=10, reason="opening_test_balance"))
             session.commit()
+
+    def local_clicker_sessions(self):
+        clicker_engine = create_engine(
+            "sqlite:///" + os.path.join(self.temp.name, "clicker.sqlite3"),
+            connect_args={"timeout":20,"check_same_thread":False},
+        )
+        self.addCleanup(clicker_engine.dispose)
+        for table in (
+            api.ClickerAccount.__table__, api.ClickerUpgrade.__table__,
+            api.ClickerPurchaseApplied.__table__, api.ClickerTourParticipant.__table__,
+            api.ClickerSecurityLog.__table__,
+        ):
+            table.create(clicker_engine)
+        sessions = sessionmaker(bind=clicker_engine)
+        with sessions() as db:
+            db.add(api.ClickerAccount(user_id=444,click_power=1,level=1,
+                                       e_balance=10,max_energy=1000,energy=1000,
+                                       auto_per_sec=0))
+            db.add(api.ClickerAccount(user_id=555,click_power=1,level=1,
+                                       e_balance=10,max_energy=1000,energy=1000,
+                                       auto_per_sec=0))
+            db.commit()
+        return sessions
+
+    def test_bot_debit_survives_local_failure_and_replays_once(self):
+        """BOT debits E and records the entitlement together, even if Clicker crashes."""
+        local=self.local_clicker_sessions()
+        key='clicker_upgrade_test_001'
+        with (patch.object(api,'_bot_db',side_effect=self.sessions),
+              patch.object(api,'core_chat_id',return_value=100)):
+            with local() as db:
+                purchased=api._reserve_bot_purchase(
+                    db,444,key,'upgrade','click',8,2,1)
+            self.assertEqual(purchased.price_e,8)
+            with self.sessions() as bot:
+                self.assertEqual(bot.query(func.sum(PlusPoint.amount))
+                                 .filter_by(chat_id=100,receiver_id=444).scalar(),2)
+                self.assertEqual(bot.query(ClickerPurchaseReceipt).count(),1)
+            # Simulate a Clicker error AFTER the BOT database committed.
+            with local() as db:
+                with patch.object(api,'log_action',side_effect=RuntimeError('simulated disk failure')):
+                    with self.assertRaisesRegex(RuntimeError,'simulated'):
+                        api._apply_bot_purchase(db,444,purchased)
+            with local() as db:
+                self.assertEqual(db.query(api.ClickerPurchaseApplied).count(),0)
+                self.assertEqual(db.query(api.ClickerUpgrade).count(),0)
+                self.assertEqual(db.query(api.ClickerAccount).filter_by(
+                    user_id=444).first().click_power,1)
+            # Next login replays the BOT receipt. Two retries are harmless.
+            with local() as db:
+                self.assertEqual(api.reconcile_bot_purchases(db,444),1)
+                self.assertEqual(api.reconcile_bot_purchases(db,444),0)
+            with local() as db:
+                self.assertEqual(db.query(api.ClickerPurchaseApplied).count(),1)
+                self.assertEqual(db.query(api.ClickerUpgrade)
+                                 .filter_by(user_id=444,kind='click').first().level,1)
+                self.assertEqual(db.query(api.ClickerAccount)
+                                 .filter_by(user_id=444).first().click_power,3)
+                self.assertFalse(api._apply_bot_purchase(db,444,purchased))
+            with self.sessions() as bot:
+                self.assertEqual(bot.query(func.sum(PlusPoint.amount))
+                                 .filter_by(chat_id=100,receiver_id=444).scalar(),2)
+
+    def test_same_purchase_key_cannot_double_charge_even_when_retried(self):
+        local=self.local_clicker_sessions()
+        with (patch.object(api,'_bot_db',side_effect=self.sessions),
+              patch.object(api,'core_chat_id',return_value=100)):
+            with local() as db:
+                first=api._reserve_bot_purchase(
+                    db,444,'same_upgrade_key_123','upgrade','click',8,2,1)
+                repeated=api._reserve_bot_purchase(
+                    db,444,'same_upgrade_key_123','upgrade','click',80,999,2)
+                self.assertEqual(first.id,repeated.id)
+                self.assertTrue(api._apply_bot_purchase(db,444,first))
+                self.assertFalse(api._apply_bot_purchase(db,444,repeated))
+            with self.sessions() as bot:
+                self.assertEqual(bot.query(ClickerPurchaseReceipt).count(),1)
+                self.assertEqual(bot.query(func.sum(PlusPoint.amount))
+                                 .filter_by(receiver_id=444,chat_id=100).scalar(),2)
+
+    def test_same_request_key_of_different_user_has_independent_receipt(self):
+        local=self.local_clicker_sessions()
+        with self.sessions() as bot:
+            bot.add(PlusPoint(chat_id=100,giver_id=555,receiver_id=555,
+                              amount=10,reason='opening_test_balance'))
+            bot.commit()
+        with (patch.object(api,'_bot_db',side_effect=self.sessions),
+              patch.object(api,'core_chat_id',return_value=100)):
+            with local() as db:
+                for uid in (444,555):
+                    row=api._reserve_bot_purchase(
+                        db,uid,'identical_request_key_01','upgrade','energy',7,100,1)
+                    self.assertTrue(api._apply_bot_purchase(db,uid,row))
+                self.assertEqual(db.query(api.ClickerPurchaseApplied).count(),2)
+            with self.sessions() as bot:
+                self.assertEqual(bot.query(ClickerPurchaseReceipt).count(),2)
+
+    def test_tour_capacity_includes_paid_but_not_yet_applied_reservations(self):
+        local=self.local_clicker_sessions()
+        with self.sessions() as bot:
+            bot.add(PlusPoint(chat_id=100,giver_id=555,receiver_id=555,
+                              amount=10,reason='opening_test_balance'))
+            bot.commit()
+        with (patch.object(api,'_bot_db',side_effect=self.sessions),
+              patch.object(api,'core_chat_id',return_value=100)):
+            with local() as db:
+                a=api._reserve_bot_purchase(
+                    db,444,'tour_reservation_444','tour','29',8,1,tour_capacity=1)
+                self.assertIsInstance(a,ClickerPurchaseReceipt)
+                b=api._reserve_bot_purchase(
+                    db,555,'tour_reservation_555','tour','29',8,1,tour_capacity=1)
+                self.assertEqual(b,'full')
+                self.assertEqual(api.reconcile_bot_purchases(db,444),1)
+                self.assertEqual(db.query(api.ClickerTourParticipant).count(),1)
+            with self.sessions() as bot:
+                self.assertEqual(bot.query(ClickerPurchaseReceipt).count(),1)
+                self.assertEqual(bot.query(func.sum(PlusPoint.amount))
+                                 .filter_by(receiver_id=555,chat_id=100).scalar(),10)
 
     def test_saved_role_cannot_reenable_a_revoked_administrator(self):
         with (patch.object(api, "ROOT_ADMINS", set()),
