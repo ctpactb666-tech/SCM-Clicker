@@ -2439,6 +2439,72 @@ class Database:
             self.db.rollback()
             raise
 
+    def get_admin_user_directory_page(self, section: str, page: int = 0, per_page: int = 10):
+        """Paginate Telegram profiles separately from admin-created no-ID players.
+
+        Real users include second profiles (-Telegram ID) and externally added
+        users with real IDs. Synthetic no-ID players use small negative IDs.
+        No schema migration and no queries against the Clicker ledger.
+        """
+        from sqlalchemy import or_
+        if section not in ("telegram", "no_registration"):
+            raise ValueError("Неизвестный список пользователей")
+        if type(page) is not int or type(per_page) is not int or not 0 <= page <= 1000000 or not 1 <= per_page <= 20:
+            raise ValueError("Некорректная страница")
+        query = self.db.query(Participant)
+        if section == "no_registration":
+            query = query.filter(
+                Participant.user_id < 0,
+                Participant.user_id > -1000000,
+            )
+        else:
+            query = query.filter(or_(
+                Participant.user_id > 0,
+                Participant.user_id <= -1000000,
+            ))
+        total = query.count()
+        pages = max(1, (total + per_page - 1) // per_page)
+        current = min(page, pages - 1)
+        rows = (query.order_by(Participant.id.desc())
+                .offset(current * per_page).limit(per_page).all())
+        return rows, current, pages, total
+
+    def delete_synthetic_bot_user(self, user_id: int) -> bool:
+        """Remove ONLY one admin-created no-registration entry and active links.
+
+        Never abs() its negative ID: -3 is NOT Telegram user 3, and it is
+        NOT a second profile of another Telegram account. Keep backups, all
+        PlusPoint E transactions, Clicker wallet and financial archives.
+        """
+        from models import (CollectionEntry, UserRatingStats,
+                            UserCollectionVote, UserCollectionParticipant,
+                            GiveawayParticipant)
+        if type(user_id) is not int or not -1000000 < user_id < 0:
+            raise ValueError("Нужен ID участника без регистрации")
+        try:
+            if self.db.get_bind().dialect.name == "sqlite":
+                from sqlalchemy import text
+                self.db.execute(text("BEGIN IMMEDIATE"))
+            entry = (self.db.query(Participant).filter_by(user_id=user_id)
+                     .with_for_update().first())
+            if entry is None:
+                self.db.rollback()
+                return False
+            if entry.external_member is not True or entry.name != "Без регистрации":
+                raise ValueError("Этот ID не принадлежит созданному администратором игроку без регистрации")
+            for model in (CollectionEntry, ParticipationHistory, UserRatingStats,
+                          UserCollectionVote, UserCollectionParticipant,
+                          GiveawayParticipant):
+                self.db.query(model).filter_by(user_id=user_id).delete(
+                    synchronize_session=False)
+            self.db.delete(entry)
+            self.db.commit()
+            logger.info("Deleted synthetic SCM bot user with id %s", user_id)
+            return True
+        except Exception:
+            self.db.rollback()
+            raise
+
     def delete_user_registration(self, user_id: int) -> tuple:
         """Atomically remove bot registration and BOTH game profiles.
 
