@@ -8320,13 +8320,23 @@ async def collection_two_receipt_start(callback: CallbackQuery, state: FSMContex
 async def deliver_collection_two_receipt_to_admins(bot, *, user_id: int,
                                                  role: str, tickets: int,
                                                  ruby_amount: int, total_price: int,
-                                                 file_id: str, is_document: bool) -> int:
+                                                 file_id: str, is_document: bool,
+                                                 game_nickname: str = "", game_tag: str = "") -> int:
     """Deliver the actual receipt with decision buttons to ALL authorized SCM admins."""
+    role_label = {"donat": "Донатер", "ruby": "Спонсор", "guest": "Гость"}.get(role, role)
+    purchase_line = (
+        f"🎟 Куплено билетов: {tickets}" if role == "donat"
+        else f"💎 Куплено рубинов: {ruby_amount}" if role == "ruby"
+        else "🎭 Участие гостя"
+    )
     caption = (
         f"🔵 Сбор №2 — чек на проверку\n"
-        f"Пользователь: {user_id}\nРоль: {role}\n"
-        f"Билетов: {tickets}\nРубинов: {ruby_amount}\n"
-        f"Сумма: {total_price} ₽"
+        f"👤 Ник: {game_nickname or 'не указан'}\n"
+        f"🏷 Тег: {game_tag or 'не указан'}\n"
+        f"🆔 Telegram ID: {user_id}\n"
+        f"🎭 Роль: {role_label}\n"
+        f"{purchase_line}\n"
+        f"💰 Сумма: {total_price} ₽"
     )
     markup = InlineKeyboardMarkup(inline_keyboard=[[
         InlineKeyboardButton(text="✅ Подтвердить", callback_data=f"scm2_receipt:yes:{user_id}:{hashlib.sha256(file_id.encode()).hexdigest()[:16]}"),
@@ -8383,6 +8393,8 @@ async def collection_two_receipt_save(message: Message, state: FSMContext):
             receipt_info = {
                 "user_id": message.from_user.id,
                 "role": entry.role,
+                "game_nickname": entry.game_nickname or "",
+                "game_tag": entry.game_tag or "",
                 "tickets": entry.tickets or 0,
                 "ruby_amount": entry.ruby_amount or 0,
                 "total_price": entry.total_price or 0,
