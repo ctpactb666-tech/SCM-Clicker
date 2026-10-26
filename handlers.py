@@ -13097,6 +13097,7 @@ async def collection_two_topup_quantity_save(message: Message, state: FSMContext
         await state.clear()
         return
     await state.clear()
+    await update_collection_two_slots_message(message.bot)
     try:
         await send_collection_two_topup_offer(message.bot, topup)
         await message.answer(
