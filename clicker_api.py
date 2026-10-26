@@ -479,6 +479,9 @@ def get_role_info(db,uid):
     только пустую главную), но ничего не видит и не может, пока
     супер-админ явно не включит нужные разделы через /api/admin/users."""
     if uid in ROOT_ADMINS:return 'super',set(ADMIN_PERMS)
+    # A saved local role is not an authorization grant on its own.
+    # Revoking Telegram admin membership must revoke every Clicker permission.
+    if uid not in _bot_admin_ids(db):return None,set()
     roles=_admin_roles(db);entry=roles.get(str(uid))
     if entry:
         role=entry.get('role','moderator')
@@ -1076,9 +1079,9 @@ async def upgrade(req):
         a=account(db,uid,u);ban=banned_error(a)
         if ban:return ban
         regen(db,a);r=db.query(ClickerUpgrade).filter_by(user_id=uid,kind=c.kind).first();level=r.level if r else 0
-        price,value=resolve_upgrade_level(db,c,level);a.e_balance=core_balance(db,uid)
-        if a.e_balance<price:return j({'error':'Недостаточно E'},409)
-        core_delta(db,uid,-price,giver=uid,reason='clicker_upgrade');
+        price,value=resolve_upgrade_level(db,c,level)
+        if not debit_core_balance_atomic(int(uid),price,'clicker_upgrade'):
+            return j({'error':'Недостаточно E'},409)
         if not r:r=ClickerUpgrade(user_id=uid,kind=c.kind,level=0);db.add(r)
         r.level+=1
         if c.kind=='click':a.click_power+=value
@@ -1134,9 +1137,8 @@ async def gift_buy(req):
         # кроме "Е", больше не поддерживаются на покупку (даже если старая
         # запись подарка в каталоге как-то ещё помечена E).
         if currency!='E':return j({'error':'Этот подарок больше недоступен'},410)
-        balance=core_balance(db,uid)
-        if balance<g.price:return j({'error':'Недостаточно E-баллов'},409)
-        core_delta(db,uid,-g.price,giver=uid,reason='gift_purchase')
+        if not debit_core_balance_atomic(int(uid),int(g.price),'gift_purchase'):
+            return j({'error':'Недостаточно E-баллов'},409)
         db.add(ClickerGiftPurchase(user_id=uid,recipient_id=recipient,gift_key=g.key,price=g.price,currency=currency));
         log_activity(db,recipient,'🎁',f'Получил «{g.name}» от {a.display_name or "игрока"}')
         log_activity(db,uid,'🎁',f'Отправил «{g.name}»')
@@ -1472,6 +1474,58 @@ def locked_transfer_balance(bot_session, user_id: int) -> int:
     return max(0, int(query.scalar() or 0))
 
 
+
+def set_core_balance_atomic(target_id, target_amount, actor_id):
+    """Set shared BOT E balance under the same per-user lock as transfers."""
+    if (type(target_id) is not int or not 0 < target_id < (1 << 63)
+            or type(actor_id) is not int or actor_id <= 0
+            or type(target_amount) is not int or not 0 <= target_amount <= (1 << 31)-1):
+        raise ValueError("Некорректные параметры баланса")
+    bot_session = _bot_db()
+    try:
+        available = locked_transfer_balance(bot_session, target_id)
+        delta = target_amount - available
+        if not -(1 << 31) < delta < (1 << 31):
+            raise ValueError("Слишком большая корректировка баланса")
+        if delta:
+            core_delta(None, target_id, delta, giver=actor_id,
+                       reason='admin_adjust', bot_db=bot_session)
+        bot_session.commit()
+        return delta
+    except Exception:
+        bot_session.rollback()
+        raise
+    finally:
+        bot_session.close()
+
+
+def debit_core_balance_atomic(user_id, price, reason):
+    """Serialize all paid Clicker actions with BOT transfers.
+
+    Returns False for insufficient E; never permits the balance to go negative.
+    BOT debit is authoritative. Local purchase reconciliation after an outage
+    remains a separate cross-database recovery concern.
+    """
+    if type(user_id) is not int or not 0 < user_id < (1 << 63):
+        raise ValueError("Некорректный Telegram ID")
+    if type(price) is not int or not 0 < price <= (1 << 31)-1:
+        raise ValueError("Некорректная цена в каталоге")
+    bot_session = _bot_db()
+    try:
+        balance = locked_transfer_balance(bot_session, user_id)
+        if balance < price:
+            bot_session.rollback()
+            return False
+        core_delta(None, user_id, -price, giver=user_id,
+                   reason=reason, bot_db=bot_session)
+        bot_session.commit()
+        return True
+    except Exception:
+        bot_session.rollback()
+        raise
+    finally:
+        bot_session.close()
+
 async def transfer(req):
     uid,u=auth(req)
     try:
@@ -1667,10 +1721,10 @@ async def achievement_activate(req):
         if ban:return ban
         tap=db.query(func.coalesce(func.sum(ClickerTap.gain),0)).filter_by(user_id=uid).scalar() or 0;gift=db.query(ClickerGiftPurchase).filter_by(user_id=uid).count();val={'balance':a.e_balance,'tap_gain':int(tap),'gifts':gift}.get(x['condition'],0)
         if val<int(x['target']):return j({'error':'Условие не выполнено'},409)
-        cost=int(x.get('cost',0));a.e_balance=core_balance(db,uid)
+        cost=int(x.get('cost',0))
         if cost:
-            if a.e_balance<cost:return j({'error':'Недостаточно E'},409)
-            core_delta(db,uid,-cost,giver=uid,reason='achievement_activate')
+            if not debit_core_balance_atomic(int(uid),cost,'achievement_activate'):
+                return j({'error':'Недостаточно E'},409)
         db.add(ClickerAchievement(user_id=uid,key=key))
         log_activity(db,uid,x.get('icon','⭐'),f'Открыл достижение «{x["title"]}»')
         if key=='guest':
@@ -1732,9 +1786,11 @@ async def tour_join(req):
         if db.query(ClickerTourParticipant).filter_by(tour_id=t.id).count()>=t.capacity:return j({'error':'Мест больше нет'},409)
         a=account(db,uid,u);ban=banned_error(a)
         if ban:return ban
-        a.e_balance=core_balance(db,uid)
-        if a.e_balance<t.price:return j({'error':'Недостаточно E-баллов'},409)
-        core_delta(db,uid,-t.price,giver=uid,reason='tour_join');db.add(ClickerTourParticipant(tour_id=t.id,user_id=uid,paid_e=t.price));db.commit();return j({'ok':True,'joined':True,'state':payload(db,uid,u)})
+        if not debit_core_balance_atomic(int(uid),int(t.price),'tour_join'):
+            return j({'error':'Недостаточно E-баллов'},409)
+        db.add(ClickerTourParticipant(tour_id=t.id,user_id=uid,paid_e=t.price))
+        db.commit()
+        return j({'ok':True,'joined':True,'state':payload(db,uid,u)})
     finally:db.close()
 
 def admin_guard(req):
@@ -1978,12 +2034,24 @@ async def admin_users(req):
 async def admin_user_adjust(req):
     uid,_=admin_guard(req);d=await req.json();db=SessionLocal()
     try:
-        if not has_perm(db,uid,'users'):return j({'error':'Forbidden'},403)
-        target=int(d.get('user_id'));field=str(d.get('field'));value=int(d.get('value'))
+        # User moderation must not confer authority to mint or withdraw E.
+        field=str(d.get('field'))
+        permission='payments' if field=='e_balance' else 'users'
+        if not has_perm(db,uid,permission):return j({'error':'Forbidden'},403)
+        try:
+            target=decimal_integer(d.get('user_id'))
+            value=decimal_integer(d.get('value'))
+        except ValueError:
+            return j({'error':'Некорректный ID или значение'},400)
+        if not 0 < target < (1 << 63) or not 0 <= value <= (1 << 31)-1:
+            return j({'error':'Значение вне допустимого диапазона'},400)
         if field not in {'e_balance','energy','xp'}:return j({'error':'Поле недоступно'},400)
-        a=account(db,target);old=core_balance(db,target) if field=='e_balance' else getattr(a,field)
-        if field=='e_balance':core_delta(db,target,value-old,giver=uid,reason='admin_adjust')
-        else:setattr(a,field,max(0,value))
+        a=account(db,target)
+        if field=='e_balance':
+            set_core_balance_atomic(target,value,uid)
+            # A subsequent account() sync observes the authoritative BOT adjustment.
+        else:
+            setattr(a,field,value)
         if field=='xp':level_up(a)
         log_action(db,uid,'admin_user_adjust',detail=f'{target}:{field}={value}');db.commit();return j({'ok':True})
     finally:db.close()
