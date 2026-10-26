@@ -115,6 +115,30 @@ class ClickerFinancialGuardsTests(unittest.TestCase):
                 self.assertEqual(bot.query(func.sum(PlusPoint.amount))
                                  .filter_by(receiver_id=444,chat_id=100).scalar(),2)
 
+    def test_distinct_keys_cannot_buy_the_same_level_twice(self):
+        local=self.local_clicker_sessions()
+        with (patch.object(api,'_bot_db',side_effect=self.sessions),
+              patch.object(api,'core_chat_id',return_value=100)):
+            with local() as db:
+                first=api._reserve_bot_purchase(
+                    db,444,'first_upgrade_request_001','upgrade','auto',7,1,1)
+                # A second worker computed the same target before the first
+                # local projection finished. It must not debit another 7 E.
+                other=api._reserve_bot_purchase(
+                    db,444,'second_upgrade_request_01','upgrade','auto',7,1,1)
+                self.assertEqual(other,'stale_level')
+                self.assertTrue(api._apply_bot_purchase(db,444,first))
+                next_level=api._reserve_bot_purchase(
+                    db,444,'third_upgrade_request_001','upgrade','auto',2,1,2)
+                self.assertEqual(next_level.target_level,2)
+                self.assertTrue(api._apply_bot_purchase(db,444,next_level))
+                self.assertEqual(db.query(api.ClickerUpgrade).filter_by(
+                    user_id=444,kind='auto').first().level,2)
+            with self.sessions() as bot:
+                self.assertEqual(bot.query(ClickerPurchaseReceipt).count(),2)
+                self.assertEqual(bot.query(func.sum(PlusPoint.amount))
+                    .filter_by(receiver_id=444,chat_id=100).scalar(),1)
+
     def test_same_request_key_of_different_user_has_independent_receipt(self):
         local=self.local_clicker_sessions()
         with self.sessions() as bot:
