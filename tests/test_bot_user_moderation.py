@@ -100,6 +100,31 @@ class BotUsersModerationTests(unittest.TestCase):
             db.set_user_blocked(USER_ID, 777, False)
             self.assertFalse(db.is_user_blocked(USER_ID))
 
+    def test_admin_wizard_registers_negative_no_id_only_with_explicit_marker(self):
+        with Database() as db:
+            created = db.register_primary_manual_participant({
+                'user_id': -101, 'name': 'Без регистрации',
+                'game_nickname': 'AdminGuest', 'game_tag': 'AG-101',
+                'role': ParticipantRole.PENDING, 'external_member': True,
+            })
+            self.assertEqual(created.user_id, -101)
+            self.assertEqual(created.game_nickname, 'AdminGuest')
+            self.assertEqual(created.game_tag, 'AG-101')
+            self.assertTrue(created.external_member)
+            for invalid in (
+                {'user_id': -102, 'name': 'Other', 'external_member': True},
+                {'user_id': -103, 'name': 'Без регистрации', 'external_member': False},
+                {'user_id': -USER_ID, 'name': 'Без регистрации', 'external_member': True},
+            ):
+                with self.subTest(invalid=invalid), self.assertRaisesRegex(
+                        ValueError, 'Некорректный ID'):
+                    db.register_primary_manual_participant({
+                        **invalid, 'game_nickname': 'Invalid',
+                        'game_tag': 'INVALID', 'role': ParticipantRole.PENDING,
+                    })
+            self.assertIsNotNone(db.get_participant(-101))
+            self.assertIsNone(db.get_participant(-102))
+
     def test_admin_directory_lists_real_profiles_and_separate_no_id_players(self):
         import handlers
         with Database() as db:
