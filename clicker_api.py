@@ -208,6 +208,7 @@ class ClickerTask(Base):
 class ClickerTaskClaim(Base):
     __tablename__='clicker_task_claims'
     id=Column(Integer, primary_key=True); task_id=Column(Integer, nullable=False, index=True); user_id=Column(BigInteger, nullable=False, index=True); period_key=Column(String(30), nullable=False); claimed_at=Column(DateTime, default=datetime.utcnow)
+    __table_args__=(UniqueConstraint('task_id','user_id','period_key',name='uq_clicker_task_claim_once'),)
 class ClickerFriend(Base):
     __tablename__='clicker_friends'
     id=Column(Integer, primary_key=True); user_id=Column(BigInteger, nullable=False, index=True); friend_id=Column(BigInteger, nullable=False, index=True); status=Column(String(20), default='accepted'); created_at=Column(DateTime, default=datetime.utcnow)
@@ -289,6 +290,7 @@ def ensure_performance_indexes():
         'CREATE INDEX IF NOT EXISTS ix_clicker_taps_created_user ON clicker_taps (created_at, user_id)',
         'CREATE INDEX IF NOT EXISTS ix_clicker_gifts_recipient_created ON clicker_gift_purchases (recipient_id, created_at)',
         'CREATE INDEX IF NOT EXISTS ix_clicker_activity_user_created ON clicker_activity_log (user_id, created_at)',
+        'CREATE UNIQUE INDEX IF NOT EXISTS uq_clicker_task_claim_once ON clicker_task_claims (task_id, user_id, period_key)',
     )
     with engine.begin() as conn:
         for stmt in statements:
@@ -1835,9 +1837,26 @@ async def leaderboard(req):
         return j({'rows':out,'me':me_row,'cached_for_seconds':LEADERBOARD_CACHE_SECONDS})
     finally: db.close()
 
+def lock_clicker_reward_claim(db,user_id):
+    """Serialize bonus and task claims in the Clicker DB before reading state.
+
+    Protects users from concurrent reward submissions: a second request sees
+    the first committed claim, rather than minting a separate award intent.
+    """
+    dialect=db.get_bind().dialect.name
+    if dialect=='sqlite':
+        db.execute(text('BEGIN IMMEDIATE'))
+    elif dialect=='postgresql':
+        db.execute(text('SELECT pg_advisory_xact_lock(:uid)'),
+                   {'uid':int(user_id)})
+    else:
+        raise RuntimeError('Неподдерживаемая база для выдачи Е-бонусов')
+
+
 async def daily_bonus(req):
     uid,u=auth(req);db=SessionLocal()
     try:
+        lock_clicker_reward_claim(db,uid)
         a=account(db,uid,u);ban=banned_error(a)
         if ban:return ban
         now=datetime.utcnow();r=db.query(ClickerDailyClaim).filter_by(user_id=uid).first()
@@ -1893,6 +1912,7 @@ async def tasks(req):
 async def task_claim(req):
     uid,u=auth(req);d=await req.json();db=SessionLocal()
     try:
+        lock_clicker_reward_claim(db,uid)
         t=db.query(ClickerTask).filter_by(id=int(d.get('task_id')),active=True).first();
         if not t:return j({'error':'Задание не найдено'},404)
         if t.kind=='gifts_sent':return j({'error':'Задание с подарками больше не доступно'},410)
@@ -1904,13 +1924,22 @@ async def task_claim(req):
         elif t.kind=='tap_gain':val=db.query(func.coalesce(func.sum(ClickerTap.gain),0)).filter(ClickerTap.user_id==uid,ClickerTap.created_at>=datetime.utcnow()-timedelta(days=1)).scalar() or 0
         else:return j({'error':'Условие задания отключено'},410)
         if val<t.target:return j({'error':'Задание ещё не выполнено'},409)
+        # This claim and the credit intent belong to the same local transaction.
+        # The unique index prevents duplicates even when a new request bypasses
+        # the normal Telegram UI and races another process.
+        db.add(ClickerTaskClaim(task_id=t.id,user_id=uid,period_key=period))
+        try:
+            db.flush()
+        except IntegrityError:
+            db.rollback()
+            return j({'error':'Награда уже получена'},409)
         if t.reward_e:
             db.add(ClickerTapOutbox(
                 user_id=uid,event_key=uuid.uuid4().hex,amount=int(t.reward_e),
                 reason='clicker_task_credit'))
             a.e_balance=(a.e_balance or 0)+int(t.reward_e)
             a.xp+=t.reward_e
-        db.add(ClickerTaskClaim(task_id=t.id,user_id=uid,period_key=period));level_up(a)
+        level_up(a)
         log_activity(db,uid,'✅',f'Выполнил задание «{t.title}»')
         db.commit()
         pending=False
