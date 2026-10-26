@@ -36,6 +36,28 @@ class CollectionTwoNumericInputTests(unittest.TestCase):
             answer=AsyncMock(),
         )
 
+    def test_second_collection_scoreboard_separates_occupied_and_confirmed(self):
+        snapshot={
+            "slot":2,"status":"open","donat":{
+                "limit":1,"occupied":1,"confirmed":0,"unconfirmed":1,"free":0},
+            "ruby":{
+                "limit":2,"occupied":1,"confirmed":1,"unconfirmed":0,"free":1},
+            "tickets":{
+                "limit":20,"registered":3,"pending_topups":2,"free":15},
+            "guest":{"limit":3,"confirmed":0,"candidates":2},
+            "diamonds_registered":400,
+        }
+        board=handlers.format_collection_two_capacity_message(snapshot)
+        for expected in (
+            "СБОР №2","Дилеры: занято 1/1","мест нет",
+            "Спонсоры: занято 1/2","подтверждено 1",
+            "Заявлено алмазов: 400","докупки на проверке/в ожидании: 2",
+            "ожидают выбора 2","Место дилера/спонсора резервируется",
+        ):
+            self.assertIn(expected,board)
+        with self.assertRaises(ValueError):
+            handlers.format_collection_two_capacity_message({**snapshot,"slot":1})
+
     def test_withdrawal_clears_receipt_upload_state(self):
         async def run():
             callback = SimpleNamespace(
