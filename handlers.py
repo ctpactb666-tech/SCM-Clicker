@@ -8589,7 +8589,7 @@ async def collection_two_question_send(message: Message, state: FSMContext):
     keyboard = InlineKeyboardMarkup(inline_keyboard=[[
         InlineKeyboardButton(
             text="↩ Ответить администратору",
-            callback_data=f"scm2_qa:{kind}:{message.from_user.id}:{record_id}",
+            callback_data=f"scm2_qa:{kind}:{message.from_user.id}:{record_id}:{token}",
         )
     ]])
     try:
@@ -8622,27 +8622,18 @@ async def collection_two_question_answer_start(callback: CallbackQuery, state: F
         return
     try:
         parts = (callback.data or "").split(":")
-        if len(parts) != 4 or parts[1] not in ("r", "t"):
+        if len(parts) != 5 or parts[1] not in ("r", "t"):
             raise ValueError("Недействительная кнопка ответа")
-        _, kind, admin_raw, record_raw = parts
+        _, kind, admin_raw, record_raw, token = parts
         admin_id, record_id = int(admin_raw), int(record_raw)
         if not is_admin(admin_id) or admin_id <= 0 or record_id <= 0:
             raise ValueError("Администратор больше недоступен")
         with Database() as db:
-            if kind == "r":
-                entry = db.get_collection_entry(2, record_id)
-                permitted = (
-                    entry is not None and entry.user_id == callback.from_user.id
-                    and entry.receipt_status == "pending" and bool(entry.receipt_file_id)
-                )
-            else:
-                topup = db.get_collection_two_topup(record_id)
-                permitted = (
-                    topup is not None and topup.user_id == callback.from_user.id
-                    and topup.status == "pending_review" and bool(topup.receipt_file_id)
-                )
-        if not permitted:
-            raise ValueError("Этот чек уже обработан или недоступен")
+            owner_id = get_collection_two_question_recipient(
+                db, kind=kind, record_id=record_id, token=token,
+            )
+        if owner_id != callback.from_user.id:
+            raise ValueError("Этот чек принадлежит другому пользователю")
     except (ValueError, TypeError) as exc:
         await callback.answer(str(exc)[:180], show_alert=True)
         return
@@ -8651,6 +8642,7 @@ async def collection_two_question_answer_start(callback: CallbackQuery, state: F
         collection_two_reply_kind=kind,
         collection_two_reply_record=record_id,
         collection_two_reply_admin=admin_id,
+        collection_two_reply_token=token,
     )
     await state.set_state(CollectionTwoReceiptQuestionUserStates.waiting_answer)
     await callback.message.answer(
@@ -8678,25 +8670,15 @@ async def collection_two_question_answer_send(message: Message, state: FSMContex
         kind = saved["collection_two_reply_kind"]
         record_id = int(saved["collection_two_reply_record"])
         admin_id = int(saved["collection_two_reply_admin"])
+        token = saved["collection_two_reply_token"]
         if not is_admin(admin_id):
             raise ValueError("Администратор больше недоступен")
         with Database() as db:
-            if kind == "r":
-                entry = db.get_collection_entry(2, record_id)
-                allowed = (
-                    entry is not None and entry.user_id == message.from_user.id
-                    and entry.receipt_status == "pending" and bool(entry.receipt_file_id)
-                )
-            elif kind == "t":
-                topup = db.get_collection_two_topup(record_id)
-                allowed = (
-                    topup is not None and topup.user_id == message.from_user.id
-                    and topup.status == "pending_review" and bool(topup.receipt_file_id)
-                )
-            else:
-                allowed = False
-        if not allowed:
-            raise ValueError("Чек уже обработан — ответ отправлять поздно")
+            owner_id = get_collection_two_question_recipient(
+                db, kind=kind, record_id=record_id, token=token,
+            )
+        if owner_id != message.from_user.id:
+            raise ValueError("Этот чек принадлежит другому пользователю")
     except (ValueError, TypeError, KeyError) as exc:
         await state.clear()
         await message.answer(f"❌ {exc}")

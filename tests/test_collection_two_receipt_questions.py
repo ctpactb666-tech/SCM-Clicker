@@ -158,7 +158,7 @@ class CollectionTwoReceiptQuestions(unittest.TestCase):
             self.assertIsNone(kwargs["parse_mode"])
             self.assertEqual(
                 kwargs["reply_markup"].inline_keyboard[0][0].callback_data,
-                "scm2_qa:r:42:1234")
+                f"scm2_qa:r:42:1234:{hashlib.sha256(b'pending-photo').hexdigest()[:16]}")
             state.clear.assert_awaited()
         asyncio.run(run())
 
@@ -167,7 +167,7 @@ class CollectionTwoReceiptQuestions(unittest.TestCase):
             state = SimpleNamespace(clear=AsyncMock(), set_state=AsyncMock(),
                                     update_data=AsyncMock())
             cb = SimpleNamespace(
-                data="scm2_qa:r:42:1234",
+                data=f"scm2_qa:r:42:1234:{hashlib.sha256(b'photo').hexdigest()[:16]}",
                 from_user=SimpleNamespace(id=9999),
                 message=SimpleNamespace(chat=SimpleNamespace(type="private"),
                                         answer=AsyncMock()),
@@ -189,6 +189,9 @@ class CollectionTwoReceiptQuestions(unittest.TestCase):
                     "collection_two_reply_kind": "t",
                     "collection_two_reply_record": 18,
                     "collection_two_reply_admin": 42,
+                    "collection_two_reply_token": Database.collection_two_topup_token(
+                        SimpleNamespace(id=18, request_key="secure-key-0001",
+                                        receipt_file_id="check")),
                 }), clear=AsyncMock())
             bot = SimpleNamespace(send_message=AsyncMock())
             msg = SimpleNamespace(
@@ -198,7 +201,8 @@ class CollectionTwoReceiptQuestions(unittest.TestCase):
                 bot=bot, answer=AsyncMock())
             db = MagicMock()
             db.get_collection_two_topup.return_value = SimpleNamespace(
-                id=18, user_id=1234, status="pending_review", receipt_file_id="check")
+                id=18, user_id=1234, status="pending_review",
+                request_key="secure-key-0001", receipt_file_id="check")
             with (patch.object(handlers, "is_admin", return_value=True),
                   patch.object(handlers, "resolve_chat_id", side_effect=lambda v:v),
                   patch.object(handlers, "Database", return_value=fake_db(db))):
@@ -210,6 +214,78 @@ class CollectionTwoReceiptQuestions(unittest.TestCase):
             self.assertIsNone(kwargs["parse_mode"])
             db.review_collection_two_topup.assert_not_called()
             state.clear.assert_awaited()
+        asyncio.run(run())
+
+
+    def test_old_answer_button_is_rejected_after_primary_receipt_is_replaced(self):
+        async def run():
+            old_token = hashlib.sha256(b"old-photo").hexdigest()[:16]
+            state = SimpleNamespace(clear=AsyncMock(), set_state=AsyncMock(),
+                                    update_data=AsyncMock())
+            cb = SimpleNamespace(
+                data=f"scm2_qa:r:42:1234:{old_token}",
+                from_user=SimpleNamespace(id=1234),
+                message=SimpleNamespace(chat=SimpleNamespace(type="private"),
+                                        answer=AsyncMock()),
+                answer=AsyncMock())
+            db = MagicMock()
+            db.get_collection_entry.return_value = SimpleNamespace(
+                user_id=1234, receipt_status="pending", receipt_file_id="new-photo")
+            with (patch.object(handlers, "is_admin", return_value=True),
+                  patch.object(handlers, "Database", return_value=fake_db(db))):
+                await handlers.collection_two_question_answer_start(cb, state)
+            state.set_state.assert_not_awaited()
+            self.assertIn("устарела", cb.answer.await_args.args[0])
+        asyncio.run(run())
+
+    def test_reply_in_progress_is_rejected_if_topup_receipt_changed(self):
+        async def run():
+            old = SimpleNamespace(id=18, user_id=1234,
+                                  status="pending_review", request_key="secure-key-0001",
+                                  receipt_file_id="old-proof")
+            state = SimpleNamespace(get_data=AsyncMock(return_value={
+                "collection_two_reply_kind": "t",
+                "collection_two_reply_record": 18,
+                "collection_two_reply_admin": 42,
+                "collection_two_reply_token": Database.collection_two_topup_token(old),
+            }), clear=AsyncMock())
+            bot = SimpleNamespace(send_message=AsyncMock())
+            msg = SimpleNamespace(text="Ответ по старому чеку",
+                                  chat=SimpleNamespace(type="private"),
+                                  from_user=SimpleNamespace(id=1234),
+                                  bot=bot, answer=AsyncMock())
+            db = MagicMock()
+            db.get_collection_two_topup.return_value = SimpleNamespace(
+                id=18, user_id=1234, status="pending_review",
+                request_key="secure-key-0001", receipt_file_id="new-proof")
+            with (patch.object(handlers, "is_admin", return_value=True),
+                  patch.object(handlers, "Database", return_value=fake_db(db))):
+                await handlers.collection_two_question_answer_send(msg, state)
+            bot.send_message.assert_not_awaited()
+            state.clear.assert_awaited()
+            self.assertIn("устарела", msg.answer.await_args.args[0])
+        asyncio.run(run())
+
+    def test_current_answer_button_keeps_receipt_token_in_fsm(self):
+        async def run():
+            token = hashlib.sha256(b"current-photo").hexdigest()[:16]
+            state = SimpleNamespace(clear=AsyncMock(), set_state=AsyncMock(),
+                                    update_data=AsyncMock())
+            cb = SimpleNamespace(
+                data=f"scm2_qa:r:42:1234:{token}",
+                from_user=SimpleNamespace(id=1234),
+                message=SimpleNamespace(chat=SimpleNamespace(type="private"),
+                                        answer=AsyncMock()),
+                answer=AsyncMock())
+            db = MagicMock()
+            db.get_collection_entry.return_value = SimpleNamespace(
+                user_id=1234, receipt_status="pending", receipt_file_id="current-photo")
+            with (patch.object(handlers, "is_admin", return_value=True),
+                  patch.object(handlers, "Database", return_value=fake_db(db))):
+                await handlers.collection_two_question_answer_start(cb, state)
+            self.assertEqual(state.update_data.await_args.kwargs["collection_two_reply_token"],
+                             token)
+            state.set_state.assert_awaited()
         asyncio.run(run())
 
 
