@@ -64,6 +64,21 @@ class ExternalBalanceWatermarkTests(unittest.TestCase):
         self.assertEqual(account.e_balance, 9)
         self.assertEqual(account.last_synced_at, next_time)
 
+    def test_guest_redemption_debit_reaches_clicker_without_double_counting_taps(self):
+        """An 8000 E guest purchase in SCM Bot reduces the Clicker view too."""
+        account = SimpleNamespace(
+            user_id=777, e_balance=10000,
+            last_synced_at=self.fixed - timedelta(hours=1),
+        )
+        self.add_point(self.fixed - timedelta(minutes=5), -8000, "redeem_guest2")
+        # Already credited locally; must never count this Clicker tap a second time.
+        self.add_point(self.fixed - timedelta(minutes=2), 1, "clicker_tap")
+        api.refresh_external_balance(None, account)
+        self.assertEqual(account.e_balance, 2000)
+        self.assertEqual(account.last_synced_at, self.fixed)
+        api.refresh_external_balance(None, account)
+        self.assertEqual(account.e_balance, 2000)
+
     def test_first_sync_uses_prequery_watermark(self):
         account = SimpleNamespace(user_id=777, e_balance=0, last_synced_at=None)
         with patch.object(api, "core_balance", return_value=11):
