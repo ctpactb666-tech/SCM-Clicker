@@ -1427,6 +1427,11 @@ class Database:
         if type(user_id) is not int or user_id <= 0:
             raise ValueError("Некорректный пользователь")
         try:
+            # Serialize withdrawal with signups and status transitions in SQLite.
+            # SELECT FOR UPDATE by itself does not acquire a writer lock there.
+            if self.db.get_bind().dialect.name == "sqlite":
+                from sqlalchemy import text
+                self.db.execute(text("BEGIN IMMEDIATE"))
             slot = (self.db.query(CollectionSlot)
                     .filter_by(slot_number=2).with_for_update().first())
             if slot is None or slot.status != "open":
@@ -1464,6 +1469,10 @@ class Database:
             raise ValueError("Некорректный файл чека")
         try:
             from models import CollectionEntry, CollectionSlot
+            # Keep receipt submission atomic with closing and review for slot 2.
+            if slot_number == 2 and self.db.get_bind().dialect.name == "sqlite":
+                from sqlalchemy import text
+                self.db.execute(text("BEGIN IMMEDIATE"))
             slot = (self.db.query(CollectionSlot)
                     .filter_by(slot_number=slot_number).with_for_update().first())
             if slot is None or slot.status != "open":
