@@ -1428,6 +1428,31 @@ class Database:
             self.db.rollback()
             raise
 
+    def register_primary_manual_participant(self, data: Dict) -> Participant:
+        """Manual insertion respects the sold-out limit in a single transaction."""
+        user_id = data.get("user_id")
+        role = data.get("role", ParticipantRole.PENDING)
+        if type(user_id) is not int or user_id <= 0:
+            raise ValueError("Некорректный ID пользователя")
+        try:
+            self._lock_primary_collection_capacity()
+            if self.get_participant(user_id):
+                raise ValueError("Пользователь уже существует")
+            if role in (ParticipantRole.DONAT, ParticipantRole.RUBY):
+                amount = data.get("tickets") if role == ParticipantRole.DONAT else data.get("ruby_amount")
+                candidate = Participant(user_id=user_id, name=str(data.get("name") or ""),
+                                        role=ParticipantRole.PENDING)
+                self._check_primary_role_capacity(candidate, role, amount)
+            elif role == ParticipantRole.GUEST:
+                if self._primary_live_setting("collection_open", "0") != "1":
+                    raise ValueError("Сбор №1 уже закрыт")
+                if len(self.get_participants_by_role(ParticipantRole.GUEST)) >= self._primary_capacity_limits()["guest"]:
+                    raise ValueError("Места для гостей уже заняты")
+            return self.add_participant(data)
+        except Exception:
+            self.db.rollback()
+            raise
+
     # ===== УЧАСТНИКИ =====
 
 
@@ -1724,15 +1749,79 @@ class Database:
         return True, "OK"
 
 
+    def _lock_primary_collection_capacity(self):
+        """One shared admission lock for slot #1 across bot workers/administrators.
+
+        SQLite SELECT FOR UPDATE is a no-op; PostgreSQL row locks on different
+        participants are insufficient when checking aggregate remaining places.
+        """
+        from sqlalchemy import text
+        dialect = self.db.get_bind().dialect.name
+        if dialect == "sqlite":
+            self.db.execute(text("BEGIN IMMEDIATE"))
+        elif dialect == "postgresql":
+            self.db.execute(text("SELECT pg_advisory_xact_lock(1396919601)"))
+
+    def _primary_live_setting(self, key: str, default: str = "") -> str:
+        """Never use the process-local 30s settings cache for admission checks."""
+        row = self.db.query(Settings).filter(Settings.key == key).first()
+        return row.value if row is not None and row.value else default
+
+    def _primary_capacity_limits(self):
+        from config import config
+        donat = int(self._primary_live_setting("max_donat", str(config.MAX_DONAT)))
+        ruby = int(self._primary_live_setting("max_ruby", str(config.MAX_RUBY)))
+        guest = int(self._primary_live_setting("max_guest", str(config.MAX_GUEST)))
+        tickets = int(self._primary_live_setting("max_tickets", str(donat)))
+        return {"donat": max(0, donat), "ruby": max(0, ruby),
+                "guest": max(0, guest), "tickets": max(0, tickets)}
+
+    def _check_primary_role_capacity(self, participant, role, amount):
+        """Must run *under* _lock_primary_collection_capacity, before a write.
+
+        All submitted checks reserve a place/tickets; rejected or abandoned
+        drafts do not. Approved topups add tickets, never a new dealer place.
+        """
+        if self._primary_live_setting("collection_open", "0") != "1":
+            raise ValueError("Сбор №1 уже закрыт для регистрации")
+        if role not in (ParticipantRole.DONAT, ParticipantRole.RUBY):
+            raise ValueError("Неверная роль участника")
+        if type(amount) is not int or amount <= 0:
+            raise ValueError("Количество должно быть положительным")
+        if participant.role not in (ParticipantRole.PENDING, role):
+            raise ValueError("Другая роль уже подтверждена")
+        limits = self._primary_capacity_limits()
+        rows = self.db.query(Participant).all()
+        approved = [p for p in rows if p.role == role]
+        new_role = participant.role != role
+        reserved = [p for p in rows if p.role == ParticipantRole.PENDING
+                    and p.pending_role == role and p.receipt_status == "pending"
+                    and p.user_id != participant.user_id]
+        if new_role and len(approved) + len(reserved) >= limits[role.value]:
+            raise ValueError("Места для выбранной роли уже заняты")
+        if role == ParticipantRole.DONAT:
+            confirmed_tickets = sum(max(0, int(p.tickets or 0))
+                                    for p in rows if p.role == ParticipantRole.DONAT)
+            reserved_tickets = sum(max(0, int(p.pending_tickets or 0))
+                                   for p in rows if p.pending_role == ParticipantRole.DONAT
+                                   and p.receipt_status == "pending"
+                                   and p.user_id != participant.user_id)
+            if confirmed_tickets + reserved_tickets + amount > limits["tickets"]:
+                raise ValueError("Все билеты сбора №1 уже выкуплены или зарезервированы")
+
     # ===== ЧЕКИ И ПОДТВЕРЖДЕНИЕ ОПЛАТЫ =====
 
     def set_pending_payment(self, user_id: int, role: ParticipantRole, tickets: int,
                              ruby_amount: int, total_price: int, receipt_file_id: str) -> Optional[Participant]:
         """Сохраняет заявку на роль и чек - ждёт подтверждения администратора"""
         try:
+            self._lock_primary_collection_capacity()
             participant = self.get_participant(user_id)
             if not participant:
+                self.db.rollback()
                 return None
+            amount = tickets if role == ParticipantRole.DONAT else ruby_amount
+            self._check_primary_role_capacity(participant, role, amount)
             participant.pending_role = role
             participant.pending_tickets = tickets
             participant.pending_ruby_amount = ruby_amount
@@ -1758,6 +1847,7 @@ class Database:
         """
         from config import config
         try:
+            self._lock_primary_collection_capacity()
             claimed = (
                 self.db.query(Participant)
                 .filter(Participant.user_id == user_id, Participant.receipt_status == 'pending')
@@ -1778,17 +1868,30 @@ class Database:
                 return None, "В заявке не указана роль"
 
             is_topup = participant.role == role
+            if self._primary_live_setting("collection_open", "0") != "1":
+                self.db.rollback()
+                return None, "Сбор №1 уже закрыт"
+            # Re-check after locking. Old/outstanding receipts may be overbooked.
+            if role == ParticipantRole.DONAT:
+                limits = self._primary_capacity_limits()
+                rows = self.db.query(Participant).all()
+                approved_tickets = sum(max(0, int(p.tickets or 0))
+                                       for p in rows if p.role == ParticipantRole.DONAT)
+                new_tickets = int(participant.pending_tickets or 0)
+                if approved_tickets + new_tickets > limits["tickets"]:
+                    self.db.rollback()
+                    return None, "Лимит билетов исчерпан — подтвердить нельзя"
 
             if not is_topup:
                 if role == ParticipantRole.DONAT:
                     count = len(self.get_participants_by_role(ParticipantRole.DONAT))
-                    max_donat = int(self.get_setting('max_donat', str(config.MAX_DONAT)))
+                    max_donat = self._primary_capacity_limits()["donat"]
                     if count >= max_donat:
                         self.db.rollback()
                         return None, "Места для донатеров уже заняты - подтвердить нельзя"
                 elif role == ParticipantRole.RUBY:
                     count = len(self.get_participants_by_role(ParticipantRole.RUBY))
-                    max_ruby = int(self.get_setting('max_ruby', str(config.MAX_RUBY)))
+                    max_ruby = self._primary_capacity_limits()["ruby"]
                     if count >= max_ruby:
                         self.db.rollback()
                         return None, "Места для спонсоров уже заняты - подтвердить нельзя"
@@ -2857,6 +2960,10 @@ class Database:
 
     def set_setting(self, key: str, value: str):
         try:
+            # Configuration writes must wait for in-flight capacity decisions.
+            if key in ("collection_open", "max_donat", "max_ruby",
+                       "max_guest", "max_tickets"):
+                self._lock_primary_collection_capacity()
             setting = self.db.query(Settings).filter(Settings.key == key).first()
             if setting:
                 setting.value = value

@@ -1,0 +1,161 @@
+"""Atomic capacity and closing regressions for legacy SCM Party collection #1."""
+import os
+import tempfile
+import threading
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+from unittest.mock import patch
+
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+
+from database import Database
+from models import Base, Participant, ParticipantRole
+
+
+class PrimaryCollectionCapacityTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix="scm-primary-cap-")
+        self.addCleanup(self.temp.cleanup)
+        self.path = os.path.join(self.temp.name, "party.sqlite3")
+        self.engine = create_engine(
+            "sqlite:///" + self.path,
+            connect_args={"timeout": 30, "check_same_thread": False},
+        )
+        self.addCleanup(self.engine.dispose)
+        Base.metadata.create_all(self.engine)
+        self.sessions = sessionmaker(bind=self.engine)
+        self.patch = patch("database.SessionLocal", self.sessions)
+        self.patch.start()
+        self.addCleanup(self.patch.stop)
+        Database._settings_cache.clear()
+        with Database() as db:
+            db.set_setting("collection_open", "1")
+            db.set_setting("max_donat", "3")
+            db.set_setting("max_ruby", "2")
+            db.set_setting("max_guest", "1")
+            db.set_setting("max_tickets", "3")
+
+    @staticmethod
+    def new_participant(db, user_id, **kw):
+        return db.add_participant({
+            "user_id": user_id, "name": "Test user",
+            "game_nickname": str(user_id), "game_tag": str(user_id),
+            "role": kw.pop("role", ParticipantRole.PENDING),
+            **kw,
+        })
+
+    def test_reservations_exhaust_ticket_pool_and_rejected_checks_free_it(self):
+        with Database() as db:
+            self.new_participant(db, 1001)
+            self.new_participant(db, 1002)
+            self.new_participant(db, 1003)
+            db.set_pending_payment(1001, ParticipantRole.DONAT, 2, 0, 20, "one")
+            with self.assertRaisesRegex(ValueError, "билеты|Билеты"):
+                db.set_pending_payment(1002, ParticipantRole.DONAT, 2, 0, 20, "two")
+            db.set_pending_payment(1003, ParticipantRole.DONAT, 1, 0, 10, "three")
+            rejected = db.reject_payment(1001)
+            self.assertEqual(rejected.receipt_status, "rejected")
+            db.set_pending_payment(1002, ParticipantRole.DONAT, 2, 0, 20, "different")
+            self.assertEqual(db.get_participant(1002).receipt_status, "pending")
+
+    def test_sponsor_limit_counts_pending_checks_not_only_approved(self):
+        with Database() as db:
+            for user_id in (1101, 1102, 1103):
+                self.new_participant(db, user_id)
+            for user_id in (1101, 1102):
+                db.set_pending_payment(user_id, ParticipantRole.RUBY, 0, 10, 0, str(user_id))
+            with self.assertRaisesRegex(ValueError, "Места"):
+                db.set_pending_payment(1103, ParticipantRole.RUBY, 0, 10, 0, "late")
+
+    def test_concurrent_claims_do_not_exceed_available_tickets(self):
+        users = list(range(1201, 1221))
+        with Database() as db:
+            for user_id in users:
+                self.new_participant(db, user_id)
+        barrier = threading.Barrier(len(users))
+        def signup(uid):
+            barrier.wait(timeout=20)
+            with Database() as db:
+                try:
+                    db.set_pending_payment(uid, ParticipantRole.DONAT, 1, 0, 10, f"proof-{uid}")
+                    return True
+                except ValueError:
+                    return False
+        with ThreadPoolExecutor(max_workers=len(users)) as pool:
+            result = list(pool.map(signup, users))
+        self.assertEqual(sum(result), 3)
+        with Database() as db:
+            self.assertEqual(db.db.query(Participant).filter_by(
+                receipt_status="pending", pending_role=ParticipantRole.DONAT).count(), 3)
+
+    def test_concurrent_admin_approvals_refuse_overbooking_old_receipts(self):
+        # Simulates already-existing pending receipts from an older deployment.
+        with Database() as db:
+            db.set_setting("max_donat", "1")
+            db.set_setting("max_tickets", "1")
+            for uid in (1301, 1302):
+                self.new_participant(
+                    db, uid, pending_role=ParticipantRole.DONAT,
+                    pending_tickets=1, pending_total_price=10,
+                    receipt_status="pending", receipt_file_id=f"file-{uid}")
+        barrier = threading.Barrier(2)
+        def approve(uid):
+            barrier.wait(timeout=10)
+            with Database() as db:
+                person, why = db.approve_payment(uid)
+                return bool(person), why
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(approve, (1301, 1302)))
+        self.assertEqual(sum(success for success, _ in results), 1, results)
+        with Database() as db:
+            dealers = db.get_participants_by_role(ParticipantRole.DONAT)
+            self.assertEqual(len(dealers), 1)
+            self.assertEqual(sum(p.tickets for p in dealers), 1)
+
+    def test_close_denies_stale_cached_open_and_approval(self):
+        with Database() as db:
+            self.new_participant(db, 1401)
+            db.set_pending_payment(1401, ParticipantRole.DONAT, 1, 0, 10, "pending")
+            db.set_setting("collection_open", "0")
+            # Simulate a different worker retaining the old value for 30 seconds.
+            Database._settings_cache["collection_open"] = ("1", __import__("time").monotonic())
+            with self.assertRaisesRegex(ValueError, "закрыт"):
+                db.set_pending_payment(1401, ParticipantRole.DONAT, 1, 0, 10, "late")
+            person, why = db.approve_payment(1401)
+            self.assertIsNone(person)
+            self.assertIn("закрыт", why)
+
+    def test_manual_addition_cannot_override_full_slots_or_closed_collection(self):
+        with Database() as db:
+            db.set_setting("max_donat", "1")
+            db.set_setting("max_tickets", "2")
+            db.register_primary_manual_participant(
+                {"user_id": 1501, "name": "Admin dealer", "role": ParticipantRole.DONAT,
+                 "tickets": 2, "total_price": 20})
+            with self.assertRaisesRegex(ValueError, "Места|билеты"):
+                db.register_primary_manual_participant(
+                    {"user_id": 1502, "name": "Extra", "role": ParticipantRole.DONAT,
+                     "tickets": 1, "total_price": 10})
+            db.set_setting("collection_open", "0")
+            with self.assertRaisesRegex(ValueError, "закрыт"):
+                db.register_primary_manual_participant(
+                    {"user_id": 1503, "name": "Extra guest", "role": ParticipantRole.GUEST})
+            self.assertIsNone(db.get_participant(1502))
+            self.assertIsNone(db.get_participant(1503))
+
+    def test_pending_profiles_not_counted_as_final_attendees(self):
+        import handlers
+        with Database() as db:
+            self.new_participant(db, 1601)
+            self.new_participant(db, 1602, role=ParticipantRole.DONAT,
+                                 tickets=1, receipt_status="approved")
+        with patch.object(handlers, "get_party_date", return_value="26.10.2026"):
+            summary = handlers.generate_final_participants_list()
+        self.assertIn("Всего участников: 1", summary)
+        self.assertNotIn("1601", summary)
+        self.assertIn("1602", summary)
+
+
+if __name__ == "__main__":
+    unittest.main()

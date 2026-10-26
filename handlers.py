@@ -4261,9 +4261,16 @@ async def process_receipt(message: Message, state: FSMContext):
 
         file_id = message.photo[-1].file_id
 
-        with Database() as db:
-            participant = db.set_pending_payment(user_id, role, tickets, ruby_amount, total_price, file_id)
-            if not participant:
+        try:
+            with Database() as db:
+                participant = db.set_pending_payment(
+                    user_id, role, tickets, ruby_amount, total_price, file_id,
+                )
+        except ValueError as exc:
+            await message.answer(f"❌ {exc}. Чек не принят в сбор №1.", parse_mode=None)
+            await state.clear()
+            return
+        if not participant:
                 await message.answer("❌ Профиль не найден. Начните заново через «🎟 УЧАСТВОВАТЬ»")
                 await state.clear()
                 return
@@ -16499,43 +16506,37 @@ async def admin_create_user_confirm(callback: CallbackQuery, state: FSMContext):
 
     role = ParticipantRole(role_value) if mode == 'collection' else ParticipantRole.PENDING
 
-    with Database() as db:
-        existing = db.get_participant(user_id)
-        if existing:
-            await callback.answer("⚠️ Этот пользователь уже есть в базе", show_alert=True)
-            await state.clear()
-            return
+    try:
+        with Database() as db:
+            existing = db.get_participant(user_id)
+            if existing:
+                await callback.answer("⚠️ Этот пользователь уже есть в базе", show_alert=True)
+                await state.clear()
+                return
 
-        # Проверяем свободные места - если мест уже нет, не блокируем (это ручное
-        # админское добавление), но предупреждаем.
-        capacity_note = ""
-        if role == ParticipantRole.DONAT and get_max_donat() - len(db.get_participants_by_role(ParticipantRole.DONAT)) <= 0:
-            capacity_note = "\n\n⚠️ Мест для донатеров по лимиту уже не было - при желании увеличьте лимит в «Пороги и лимиты»."
-        elif role == ParticipantRole.RUBY and get_max_ruby() - len(db.get_participants_by_role(ParticipantRole.RUBY)) <= 0:
-            capacity_note = "\n\n⚠️ Мест для спонсоров по лимиту уже не было - при желании увеличьте лимит в «Пороги и лимиты»."
-        elif role == ParticipantRole.GUEST and get_max_guest() - len(db.get_participants_by_role(ParticipantRole.GUEST)) <= 0:
-            capacity_note = "\n\n⚠️ Мест для гостей по лимиту уже не было - при желании увеличьте лимит в «Пороги и лимиты»."
+            amount = data.get('ext_amount', 0)
+            tickets = amount if role == ParticipantRole.DONAT else 0
+            ruby_amount = amount if role == ParticipantRole.RUBY else 0
+            total_price = tickets * get_price_per_ticket()
 
-        amount = data.get('ext_amount', 0)
-        tickets = amount if role == ParticipantRole.DONAT else 0
-        ruby_amount = amount if role == ParticipantRole.RUBY else 0
-        total_price = tickets * get_price_per_ticket()
+            participant = db.register_primary_manual_participant({
+                'user_id': user_id,
+                'name': data.get('ext_name') or nickname,
+                'username': data.get('ext_username'),
+                'game_nickname': nickname,
+                'game_tag': tag,
+                'role': role,
+                'tickets': tickets,
+                'ruby_amount': ruby_amount,
+                'total_price': total_price,
+                'paid': mode == 'collection' and role != ParticipantRole.GUEST,
+                'receipt_status': ('approved' if role != ParticipantRole.GUEST else 'none') if mode == 'collection' else 'none',
+                'external_member': True,
+            })
 
-        participant = db.add_participant({
-            'user_id': user_id,
-            'name': data.get('ext_name') or nickname,
-            'username': data.get('ext_username'),
-            'game_nickname': nickname,
-            'game_tag': tag,
-            'role': role,
-            'tickets': tickets,
-            'ruby_amount': ruby_amount,
-            'total_price': total_price,
-            'paid': mode == 'collection' and role != ParticipantRole.GUEST,
-            'receipt_status': ('approved' if role != ParticipantRole.GUEST else 'none') if mode == 'collection' else 'none',
-            'external_member': True,
-        })
-
+    except ValueError as exc:
+        await callback.answer(f"❌ {str(exc)[:175]}", show_alert=True)
+        return
     await state.clear()
 
     if mode == 'collection':
@@ -16552,7 +16553,7 @@ async def admin_create_user_confirm(callback: CallbackQuery, state: FSMContext):
             f"🏷 Роль: {role_label}\n"
             f"{amount_line}"
             f"🎮 {sanitize_text(nickname)} / {sanitize_text(tag)}"
-            f"{capacity_note}\n\n"
+            "\n\n"
             "Может пользоваться ботом (участвовать в голосованиях и т.д.) "
             "без проверки подписки на группу.\n\n"
             "⚠️ *Важно:* пока этот человек сам не напишет боту (`/start`), "
@@ -18999,7 +19000,8 @@ async def cmd_final_list(message: Message):
 
 def generate_final_participants_list() -> str:
     with Database() as db:
-        participants = db.get_all_participants()
+        participants = [p for p in db.get_all_participants()
+                        if p.role in (ParticipantRole.DONAT, ParticipantRole.RUBY, ParticipantRole.GUEST)]
 
         donat = [p for p in participants if p.role == ParticipantRole.DONAT]
         ruby = [p for p in participants if p.role == ParticipantRole.RUBY]
