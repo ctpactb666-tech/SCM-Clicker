@@ -152,17 +152,17 @@ class BotUsersModerationTests(unittest.TestCase):
                                      'Second-Name', 'SECOND-44')
             no_id, current, pages, total = db.get_admin_user_directory_page(
                 "no_registration", 0, per_page=1)
-            self.assertEqual((current, pages, total), (0, 2, 2))
+            self.assertEqual((current, pages, total), (0, 3, 3))
             self.assertIn(no_id[0].user_id, (-1, -2))
             page_two, current, _, _ = db.get_admin_user_directory_page(
                 "no_registration", 1, per_page=1)
             self.assertEqual(current, 1)
-            self.assertEqual({no_id[0].user_id, page_two[0].user_id}, {-1, -2})
+            self.assertEqual(len({no_id[0].user_id, page_two[0].user_id}), 2)
             telegram, _, _, total = db.get_admin_user_directory_page(
                 "telegram", 0, per_page=10)
-            self.assertEqual(total, 3)
+            self.assertEqual(total, 2)
             self.assertEqual({p.user_id for p in telegram}, {
-                999001234, 5, -USER_ID,
+                5, -USER_ID,
             })
             self.assertEqual(
                 db.get_admin_user_directory_page("no_registration", 999)[1], 0
@@ -175,16 +175,85 @@ class BotUsersModerationTests(unittest.TestCase):
         plain, markup = handlers.build_admin_bot_directory_page("no_registration", 0)
         self.assertIn("Ник", plain)
         self.assertIn("Тег", plain)
-        self.assertIn("Без регистрации", plain)
+        self.assertIn("Без Telegram ID", plain)
         self.assertIn("1/1", plain)
         callbacks = [b.callback_data for row in markup.inline_keyboard for b in row]
         self.assertTrue(any(x.startswith("admin_directory_delete:") for x in callbacks))
-        plain, markup = handlers.build_admin_bot_directory_page("telegram", 0)
         self.assertIn("AdminAdded", plain)
         self.assertIn("AA-33", plain)
+        plain, markup = handlers.build_admin_bot_directory_page("telegram", 0)
         self.assertIn("Second-Name", plain)
+        self.assertNotIn("AdminAdded", plain)
         callbacks = [b.callback_data for row in markup.inline_keyboard for b in row]
         self.assertIn(f"admin_user_view_{USER_ID}", callbacks)
+
+    def test_directory_scoped_search_by_id_nick_and_tag_paginated(self):
+        from handlers import build_admin_bot_directory_page
+        with Database() as db:
+            for uid, nickname, tag, manual in (
+                (900001, 'RegisteredAlpha', 'TAG-R', False),
+                (900002, 'RegisteredBeta', 'TAG-R', False),
+                (900003, 'ManualAlpha', 'TAG-M', True),
+                (900004, 'ManualBeta', 'TAG-M', True),
+                (-5, 'NoIDAlpha', 'TAG-N', True),
+                (-6, 'NoIDBeta', 'TAG-N', True),
+            ):
+                db.add_participant({
+                    'user_id': uid,
+                    'name': 'Без регистрации' if uid < 0 else nickname,
+                    'game_nickname': nickname, 'game_tag': tag,
+                    'role': ParticipantRole.PENDING, 'external_member': manual,
+                })
+            cases = [
+                ('telegram', 'TAG-R', {900001, 900002}),
+                ('telegram', 'RegisteredAlpha', {900001}),
+                ('telegram', '900001', {900001}),
+                ('no_registration', 'TAG-M', {900003, 900004}),
+                ('no_registration', 'ManualAlpha', {900003}),
+                ('no_registration', '900003', {900003}),
+                ('no_registration', 'TAG-N', {-5, -6}),
+                ('no_registration', 'NoIDAlpha', {-5}),
+                ('no_registration', '-5', {-5}),
+                ('no_registration', '5', {-5}),
+                ('no_registration', '@TAG-M', {900003, 900004}),
+            ]
+            for section, query, expected in cases:
+                with self.subTest(section=section, query=query):
+                    rows, _, _, count = db.get_admin_user_directory_page(
+                        section, 0, per_page=10, query=query)
+                    self.assertEqual({p.user_id for p in rows}, expected)
+                    self.assertEqual(count, len(expected))
+            rows, _, pages, count = db.get_admin_user_directory_page(
+                'no_registration', 0, per_page=1, query='TAG-M')
+            self.assertEqual((pages, count, len(rows)), (2, 2, 1))
+            other, page, _, _ = db.get_admin_user_directory_page(
+                'no_registration', 1, per_page=1, query='TAG-M')
+            self.assertEqual(page, 1)
+            self.assertNotEqual(other[0].user_id, rows[0].user_id)
+            for section in ('telegram', 'no_registration'):
+                no_results, page, total_pages, total = db.get_admin_user_directory_page(
+                    section, 0, query='NONEXISTENT')
+                self.assertEqual((no_results, page, total_pages, total), ([], 0, 1, 0))
+                with self.assertRaises(ValueError):
+                    db.get_admin_user_directory_page(section, 0, query='')
+                with self.assertRaises(ValueError):
+                    db.get_admin_user_directory_page(section, 0, query='x'*81)
+            # Literal LIKE wildcard: a percent does not mean 'all players'.
+            self.assertEqual(db.get_admin_user_directory_page(
+                'telegram', 0, query='%')[3], 0)
+            self.assertEqual(db.get_admin_user_directory_page(
+                'no_registration', 0, query='_')[3], 0)
+
+        plain, markup = build_admin_bot_directory_page(
+            'no_registration', 0, query='TAG-M', search_mode=True)
+        self.assertIn('TAG-M', plain)
+        callbacks = [b.callback_data for row in markup.inline_keyboard for b in row]
+        self.assertIn('admin_directory_search:no_registration', callbacks)
+        self.assertIn('admin_directory_page:no_registration:0', callbacks)
+        for section in ('telegram', 'no_registration'):
+            plain, markup = build_admin_bot_directory_page(section, 0)
+            callbacks = [b.callback_data for row in markup.inline_keyboard for b in row]
+            self.assertIn(f'admin_directory_search:{section}', callbacks)
 
     def test_delete_no_id_player_never_deletes_real_telegram_id_or_other_no_id(self):
         with Database() as db:
