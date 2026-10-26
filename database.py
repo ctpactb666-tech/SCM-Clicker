@@ -1073,8 +1073,8 @@ class Database:
                 if type(minimum) is int and amount < minimum:
                     raise ValueError(f"Минимальное количество для выбранной роли: {minimum}")
             limits = self.get_collection_two_limits()
-            if role == "donat" and type(settings.get("max_tickets")) is int:
-                pool = settings["max_tickets"]
+            if role == "donat":
+                pool = self.get_collection_two_thresholds()["max_tickets"]
                 already = sum(
                     e.tickets for e in self.db.query(CollectionEntry)
                     .filter_by(collection_id=slot.id, role="donat").all()
@@ -1419,6 +1419,20 @@ class Database:
                 actual_token = hashlib.sha256(entry.receipt_file_id.encode("utf-8")).hexdigest()[:16]
                 if not __import__("hmac").compare_digest(actual_token, expected_receipt_token):
                     raise ValueError("Этот чек устарел. Откройте актуальные чеки сбора №2")
+            if slot_number == 2 and approve:
+                # Imported/legacy applications may predate registration limits.
+                # Revalidate the *approved* roster under the slot row lock.
+                thresholds = self.get_collection_two_thresholds()
+                accepted = (self.db.query(CollectionEntry)
+                            .filter_by(collection_id=slot.id, role=entry.role)
+                            .filter(CollectionEntry.approved_at.is_not(None)).all())
+                role_cap = thresholds["max_donat" if entry.role == "donat" else "max_ruby"]
+                if len(accepted) >= role_cap:
+                    raise ValueError("Места этой роли в сборе №2 уже заняты")
+                if entry.role == "donat":
+                    total = sum(max(0, int(item.tickets or 0)) for item in accepted)
+                    if total + int(entry.tickets or 0) > thresholds["max_tickets"]:
+                        raise ValueError("Лимит билетов сбора №2 уже исчерпан")
             entry.receipt_status = "approved" if approve else "rejected"
             entry.approved_at = datetime.now() if approve else None
             self.db.commit()

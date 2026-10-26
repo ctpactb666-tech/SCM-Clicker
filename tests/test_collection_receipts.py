@@ -265,5 +265,38 @@ class CollectionReceiptTests(unittest.TestCase):
                 db.cancel_collection_two_application(812345007)
 
 
+    def test_second_collection_approval_does_not_overbook_role(self):
+        with Database() as db:
+            db.configure_collection_slot(2, settings_json=json.dumps({
+                "max_donat": 1, "max_ruby": 2, "max_guest": 0,
+                "max_tickets": 10, "ticket_price": 100, "ruby_price": 50,
+            }))
+            for uid in (988001, 988002):
+                db.upsert_collection_entry(2, uid, role="donat", tickets=2,
+                                           total_price=200, receipt_status="not_submitted")
+                db.submit_collection_receipt(2, uid, f"file-{uid}")
+            db.review_collection_receipt(2, 988001, True)
+            with self.assertRaisesRegex(ValueError, "Места"):
+                db.review_collection_receipt(2, 988002, True)
+            self.assertEqual(db.get_collection_entry(2, 988002).receipt_status, "pending")
+            self.assertEqual(db.get_collection_summary(2)["donat"], 1)
+
+    def test_second_collection_approval_does_not_exceed_ticket_pool(self):
+        with Database() as db:
+            db.configure_collection_slot(2, settings_json=json.dumps({
+                "max_donat": 3, "max_ruby": 2, "max_guest": 0,
+                "max_tickets": 3, "ticket_price": 100, "ruby_price": 50,
+            }))
+            for uid in (988011, 988012):
+                db.upsert_collection_entry(2, uid, role="donat", tickets=2,
+                                           total_price=200, receipt_status="not_submitted")
+                db.submit_collection_receipt(2, uid, f"file-{uid}")
+            db.review_collection_receipt(2, 988011, True)
+            with self.assertRaisesRegex(ValueError, "Лимит билетов"):
+                db.review_collection_receipt(2, 988012, True)
+            self.assertEqual(db.get_collection_entry(2, 988012).receipt_status, "pending")
+
+
+
 if __name__ == "__main__":
     unittest.main()
