@@ -431,7 +431,26 @@ function tap(e){
 async function claimBonus(){try{const d=await api('/api/daily-bonus',{method:'POST',body:'{}'});apply(d.state);$('streak').textContent=d.streak;toast('Бонус получен: +'+fmt(d.reward)+' E')}catch(e){toast(e.message)}}
 async function loadUpgrades(){try{const d=await api('/api/upgrades');$('upgradeBalance').textContent=fmt(state.e)+' E';const icons={click:'☝️',energy:'⚡',auto:'🤖',multiplier:'🟣'};const filter=document.querySelector('#upgradeTabs .active')?.dataset.filter||'all';const groupMap={click:['click'],auto:['auto'],boost:['energy','multiplier']};const upgrades=(filter==='all')?d.upgrades:d.upgrades.filter(x=>(groupMap[filter]||[]).includes(x.key));$('upgradeList').innerHTML=upgrades.map(x=>{const activeMult=x.key==='multiplier'&&Number(state.multiplier||1)>1&&Number(state.multiplier_seconds_left||0)>0;const multInfo=activeMult?` · активно ×${fmt(state.multiplier)}, осталось ${formatDuration(state.multiplier_seconds_left)}`:'';const levelText=x.key==='multiplier'?`Покупок: ${x.level} · 1 час за покупку${multInfo}`:`Ур. ${x.level}`;return `<div class="upgrade"><div class="upicon">${icons[x.key]||'🚀'}</div><div><b>${esc(x.title)}</b><div class="muted small">${esc(x.description)}</div><div class="muted small">${levelText}</div></div><button class="buy" ${state.e<x.price?'disabled':''} onclick="buyUpgrade('${esc(x.key)}')"><span class="e-icon">E</span> ${fmt(x.price)} E</button></div>`}).join('')||'<div class="empty">Улучшений в этой категории пока нет.</div>'}catch(e){toast(e.message)}}
 function formatDuration(sec){sec=Math.max(0,Number(sec)||0);const h=Math.floor(sec/3600),m=Math.floor((sec%3600)/60),s=sec%60;return h?`${h} ч ${m} мин`:m?`${m} мин`:`${s} сек`}
-async function buyUpgrade(k){try{const d=await api('/api/upgrade',{method:'POST',body:JSON.stringify({kind:k})});apply(d.state);loadUpgrades();toast('Улучшение куплено')}catch(e){toast(e.message)}}
+const pendingUpgradeRequests=new Map();
+function newClickerPurchaseKey(){
+  const bytes=new Uint8Array(16);
+  window.crypto.getRandomValues(bytes);
+  return Array.from(bytes,b=>b.toString(16).padStart(2,'0')).join('');
+}
+async function buyUpgrade(k){
+  const key=pendingUpgradeRequests.get(k)||newClickerPurchaseKey();
+  pendingUpgradeRequests.set(k,key);
+  try{
+    const d=await api('/api/upgrade',{method:'POST',body:JSON.stringify({kind:k,request_key:key})});
+    pendingUpgradeRequests.delete(k);
+    apply(d.state);
+    loadUpgrades();
+    toast('Улучшение куплено');
+  }catch(e){
+    if(e.status===400||e.status===409)pendingUpgradeRequests.delete(k);
+    toast(e.message||'Покупка временно недоступна');
+  }
+}
 async function loadProfile(){await loadActivityFeed()}
 async function loadActivityFeed(){
   try{
