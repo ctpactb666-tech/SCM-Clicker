@@ -693,7 +693,29 @@ async def update_collection_two_slots_message(bot) -> bool:
             logger.exception("Не удалось получить свободные места сбора №2")
             return False
         if snapshot.get("status") != "open":
-            return False
+            try:
+                previous = json.loads(raw or "{}")
+                if not isinstance(previous, dict):
+                    previous = {}
+            except (TypeError, ValueError):
+                previous = {}
+            old_chat, old_id = previous.get("chat_id"), previous.get("message_id")
+            if type(old_chat) is int and type(old_id) is int and old_id > 0:
+                try:
+                    await asyncio.wait_for(bot.delete_message(old_chat, old_id), timeout=12)
+                except Exception:
+                    logger.warning("Не удалось удалить табло завершённого сбора №2", exc_info=True)
+                    return False
+                try:
+                    with Database() as db:
+                        slot = db.get_collection_slot(2)
+                        if (slot and slot.status != "open"
+                                and db.get_setting("collection_two_slots_message", "") == raw):
+                            db.set_setting("collection_two_slots_message", "")
+                except Exception:
+                    logger.exception("Не удалось очистить ID старого табло №2")
+                    return False
+            return True
         chat_id, topic_id = snapshot.get("chat_id"), snapshot.get("topic_id")
         if not chat_id or not topic_id:
             logger.warning("Для табло мест сбора №2 не привязан топик")
@@ -3546,6 +3568,7 @@ async def collection_two_e_guest_pay(callback: CallbackQuery, state: FSMContext)
         await callback.answer("Ошибка проведения оплаты, проверьте баланс и повторите позже", show_alert=True)
         return
     await state.clear()
+    await update_collection_two_slots_message(callback.bot)
     try:
         await callback.message.edit_reply_markup(reply_markup=None)
     except Exception:
@@ -8444,6 +8467,7 @@ async def maybe_trigger_collection_two_randomizer(bot):
     except Exception:
         logger.exception("Ошибка автоматического розыгрыша гостей сбора №2")
         return
+    await update_collection_two_slots_message(bot)
     winner_lines = [f"🎲 {name}" for _, name in winners]
     topic_text = "🔵 Гости сбора №2 выбраны автоматически:\n" + "\n".join(winner_lines)
     if slot and slot.chat_id and slot.topic_id:
@@ -9493,6 +9517,7 @@ async def _apply_collection_two_status(callback: CallbackQuery, status: str):
     except ValueError as exc:
         await callback.answer(str(exc)[:180], show_alert=True)
         return
+    await update_collection_two_slots_message(callback.bot)
     try:
         await callback.message.edit_reply_markup(reply_markup=None)
     except Exception:
