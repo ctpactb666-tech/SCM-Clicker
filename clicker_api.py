@@ -2101,6 +2101,15 @@ async def admin_users(req):
             return j({'rows':out,'page':page,'limit':limit,'total':total,'pages':max(1,(total+limit-1)//limit)})
         finally: bot_session.close()
     finally: db.close()
+def parse_clicker_admin_integer(value):
+    """Accept only an actual JSON integer or a bounded ASCII decimal string."""
+    if type(value) is int:
+        return value
+    if type(value) is str and 1 <= len(value) <= 19 and re.fullmatch(r'[0-9]+', value):
+        return int(value)
+    raise ValueError("Некорректное целое число")
+
+
 CLICKER_RESETTABLE_UPGRADES=('click','energy','auto','multiplier')
 
 
@@ -2144,7 +2153,7 @@ async def admin_user_reset_upgrades(req):
         if not isinstance(data,dict):
             return j({'error':'Некорректные параметры'},400)
         try:
-            target=decimal_integer(data.get('user_id'))
+            target=parse_clicker_admin_integer(data.get('user_id'))
             kind=data.get('kind','all')
             if type(kind) is not str:
                 raise ValueError('Некорректный тип улучшения')
@@ -2170,8 +2179,8 @@ async def admin_user_adjust(req):
         permission='payments' if field=='e_balance' else 'users'
         if not has_perm(db,uid,permission):return j({'error':'Forbidden'},403)
         try:
-            target=decimal_integer(d.get('user_id'))
-            value=decimal_integer(d.get('value'))
+            target=parse_clicker_admin_integer(d.get('user_id'))
+            value=parse_clicker_admin_integer(d.get('value'))
         except ValueError:
             return j({'error':'Некорректный ID или значение'},400)
         if not 0 < target < (1 << 63) or not 0 <= value <= (1 << 31)-1:
