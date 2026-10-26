@@ -44,6 +44,7 @@ class ClickerFinancialGuardsTests(unittest.TestCase):
         self.addCleanup(clicker_engine.dispose)
         for table in (
             api.ClickerAccount.__table__, api.ClickerUpgrade.__table__,
+            api.ClickerSetting.__table__, api.ClickerUpgradeCatalog.__table__,
             api.ClickerPurchaseApplied.__table__, api.ClickerTourParticipant.__table__,
             api.ClickerSecurityLog.__table__,
         ):
