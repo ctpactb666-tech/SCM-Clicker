@@ -1472,6 +1472,7 @@ class AdminStates(StatesGroup):
     waiting_admin_send_comment = State()
     waiting_delete_participant_search = State()
     waiting_bot_user_search = State()
+    waiting_admin_directory_search = State()
     waiting_plus_amount_or_reason = State()
     waiting_import_json = State()
 
@@ -2939,7 +2940,7 @@ KNOWN_MENU_BUTTON_TEXTS = {
     "💰 Настройка оплаты/доп. пакетов", "📝 Настройка Анонса", "📣 Рассылка", "🎮 Сборы игроков",
     "➕ Система +", "📋 Список баллов", "🔄 Обнулить пользователю", "➕ Добавить в текущий сбор",
     "➕ Создать пользователя", "➕ Добавить в участники сбора", "➕ Создать / Добавить участников бота",
-    "👥 Пользователи бота", "🔎 Поиск по нику/тегу", "⛔ Заблокированные", "🗑 Удаление участников", "👤 Управление пользователями", "🎲 Гости SCM",
+    "👥 Пользователи бота", "🚫 Без регистрации", "🔎 Поиск по нику/тегу", "⛔ Заблокированные", "🗑 Удаление участников", "👤 Управление пользователями", "🎲 Гости SCM",
     "📋 Предварительный список гостей", "✍️ Вставить список гостей",
     "🧾 Неподтверждённые чеки", "👥 Активность пользователей",
     "📊 Посмотреть активность", "✅ Список отметившихся", "❌ Список НЕ отметившихся",
@@ -10175,6 +10176,101 @@ async def admin_no_registration_users_button(message: Message):
     await show_admin_bot_directory_reply(message, message.from_user.id, "no_registration")
 
 
+@router.callback_query(F.data.startswith("admin_directory_search:"))
+async def admin_directory_search_button(callback: CallbackQuery, state: FSMContext):
+    if not is_admin(callback.from_user.id):
+        await callback.answer("⛔ Доступ запрещён", show_alert=True)
+        return
+    section = callback.data.partition(":")[2]
+    if section not in ("telegram", "no_registration"):
+        await callback.answer("Некорректный раздел поиска", show_alert=True)
+        return
+    await state.set_state(AdminStates.waiting_admin_directory_search)
+    await state.update_data(admin_directory_section=section)
+    heading = ("созданных администраторами" if section == "no_registration"
+               else "зарегистрированных пользователей")
+    await callback.message.answer(
+        f"🔎 Поиск среди {heading}.\n"
+        "Введите ID (например 123456789 или -5), ник или тег.\n"
+        "Поиск не смешивает оба списка. Для отмены нажмите «🔙 Назад».",
+        reply_markup=Keyboards.admin_manage_users_users_reply(),
+    )
+    await callback.answer()
+
+
+@router.message(AdminStates.waiting_admin_directory_search)
+async def admin_directory_search_process(message: Message, state: FSMContext):
+    if not is_admin(message.from_user.id):
+        await state.clear()
+        return
+    saved = await state.get_data()
+    section = saved.get("admin_directory_section")
+    if section not in ("telegram", "no_registration"):
+        await state.clear()
+        await message.answer("Поиск устарел. Откройте раздел повторно.")
+        return
+    if message.text == "🔙 Назад":
+        await state.clear()
+        await show_admin_bot_directory_reply(message, message.from_user.id, section)
+        return
+    if not message.text or message.text in KNOWN_MENU_BUTTON_TEXTS:
+        await state.clear()
+        await message.answer("Поиск отменён. Откройте его заново через список.")
+        return
+    query = message.text.strip()
+    if not 1 <= len(query) <= 80:
+        await message.answer("Введите ID, ник или тег длиной до 80 символов.")
+        return
+    try:
+        text, keyboard = build_admin_bot_directory_page(
+            section, 0, query=query, search_mode=True)
+    except ValueError as exc:
+        await message.answer(str(exc))
+        return
+    await state.clear()
+    admin_state = temp_data.setdefault(message.from_user.id, {})
+    admin_state.setdefault("admin_directory_queries", {})[section] = query
+    target = ("no_registration_directory" if section == "no_registration"
+              else "telegram_directory")
+    admin_state["admin_back_target"] = target
+    admin_state[target + "_page"] = 0
+    sent = await message.answer(text, reply_markup=keyboard, parse_mode=None)
+    await clear_previous_tab_after(message, message.from_user.id, sent.message_id)
+
+
+@router.callback_query(F.data.startswith("admin_directory_results:"))
+async def admin_directory_results_page(callback: CallbackQuery):
+    if not is_admin(callback.from_user.id):
+        await callback.answer("⛔ Доступ запрещён", show_alert=True)
+        return
+    try:
+        _, section, raw_page = callback.data.split(":")
+        page = int(raw_page)
+        if section not in ("telegram", "no_registration") or not 0 <= page <= 1000000:
+            raise ValueError()
+        query = temp_data.get(callback.from_user.id, {}).get(
+            "admin_directory_queries", {}).get(section)
+        if not query:
+            await callback.answer("Поиск устарел, запустите его заново.", show_alert=True)
+            return
+        text, keyboard = build_admin_bot_directory_page(
+            section, page, query=query, search_mode=True)
+        target = ("no_registration_directory" if section == "no_registration"
+                  else "telegram_directory")
+        data = temp_data.setdefault(callback.from_user.id, {})
+        data["admin_back_target"] = target
+        with Database() as db:
+            _, current, _, _ = db.get_admin_user_directory_page(
+                section, page, query=query)
+        data[target + "_page"] = current
+    except (ValueError, TypeError):
+        await callback.answer("Некорректная страница результатов", show_alert=True)
+        return
+    await send_callback_with_background(
+        callback, text, reply_markup=keyboard, parse_mode=None)
+    await callback.answer()
+
+
 @router.callback_query(F.data.startswith("admin_directory_page:"))
 async def admin_directory_page_callback(callback: CallbackQuery):
     if not is_admin(callback.from_user.id):
@@ -10288,6 +10384,17 @@ async def admin_directory_confirm_callback(callback: CallbackQuery):
 @router.message(F.text == "🔎 Поиск по нику/тегу")
 async def admin_bot_users_search_button(message: Message, state: FSMContext):
     if not is_admin(message.from_user.id):
+        return
+    target = temp_data.get(message.from_user.id, {}).get("admin_back_target")
+    if target in ("telegram_directory", "no_registration_directory"):
+        section = ("no_registration" if target == "no_registration_directory"
+                   else "telegram")
+        await state.set_state(AdminStates.waiting_admin_directory_search)
+        await state.update_data(admin_directory_section=section)
+        await message.answer(
+            "🔎 Введите ID, игровой ник или тег для поиска в текущем разделе:",
+            reply_markup=Keyboards.admin_manage_users_users_reply(),
+        )
         return
     temp_data.setdefault(message.from_user.id, {})['admin_back_target'] = 'manage_users_users'
     await state.set_state(AdminStates.waiting_bot_user_search)
