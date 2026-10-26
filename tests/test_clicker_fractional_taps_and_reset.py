@@ -1,0 +1,185 @@
+"""SCM Clicker: fractional E tap economics and admin-only upgrade resets."""
+import asyncio
+import json
+import os
+import tempfile
+import unittest
+from datetime import datetime, timedelta
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
+
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+
+import clicker_api as api
+
+
+class FractionalTapAndUpgradeResetTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp=tempfile.TemporaryDirectory(prefix="clicker-fractional-")
+        self.addCleanup(self.tmp.cleanup)
+        self.engine=create_engine("sqlite:///"+os.path.join(self.tmp.name,"clicker.db"),
+                                  connect_args={"check_same_thread":False})
+        self.addCleanup(self.engine.dispose)
+        api.Base.metadata.create_all(self.engine)
+        self.sessions=sessionmaker(bind=self.engine)
+        self.patch_session=patch.object(api,"SessionLocal",self.sessions)
+        self.patch_session.start()
+        self.addCleanup(self.patch_session.stop)
+        api._clicker_settings_cache["fetched_at"]=0.0
+        api._clicker_settings_cache["data"]={}
+        with self.sessions() as db:
+            db.add(api.ClickerAccount(user_id=4001,display_name="Tester",
+                  energy=1000,max_energy=1000,click_power=1.0,e_balance=40,
+                  xp=120,level=1,tap_fraction=0.0,
+                  lifetime_clicker_earned=5,auto_per_sec=0))
+            db.add(api.ClickerSetting(key="tap_reward",value="0.5"))
+            db.add(api.ClickerSetting(key="daily_e_cap_tap",value="0"))
+            db.add(api.ClickerSetting(key="max_energy",value="1000"))
+            db.commit()
+
+    def request(self,data):
+        return SimpleNamespace(json=AsyncMock(return_value=data))
+
+    def test_two_half_e_taps_post_exactly_one_e_and_leave_no_fraction(self):
+        def test_account(db,uid,user):
+            return db.query(api.ClickerAccount).filter_by(user_id=uid).one()
+        with (patch.object(api,"auth",return_value=(4001,{"id":4001})),
+              patch.object(api,"account",side_effect=test_account),
+              patch.object(api,"regen"), patch.object(api,"log_action"),
+              patch.object(api,"dispatch_pending_tap_credits",
+                           return_value={"remaining":0,"delivered":0})):
+            responses=[]
+            for i in range(2):
+                response=asyncio.run(api.click(self.request({"count":1})))
+                self.assertEqual(response.status,200,response.text)
+                responses.append(json.loads(response.text))
+        self.assertEqual([r["gain"] for r in responses],[0.5,0.5])
+        self.assertEqual([r["credited"] for r in responses],[0,1])
+        self.assertEqual(responses[0]["state"]["tap_reward"],0.5)
+        with self.sessions() as db:
+            a=db.query(api.ClickerAccount).filter_by(user_id=4001).one()
+            self.assertEqual(a.e_balance,41)
+            self.assertEqual(a.tap_fraction,0.0)
+            self.assertEqual(db.query(api.ClickerTapOutbox).filter_by(user_id=4001).count(),1)
+            self.assertEqual(db.query(api.ClickerTap).filter_by(user_id=4001).count(),2)
+            self.assertEqual(sum(x.gain for x in db.query(api.ClickerTap).all()),1.0)
+
+    def test_decimal_01_ten_taps_sum_exactly_one_e(self):
+        with self.sessions() as db:
+            db.query(api.ClickerSetting).filter_by(key="tap_reward").one().value="0.1"
+            db.commit()
+        def test_account(db,uid,user):
+            return db.query(api.ClickerAccount).filter_by(user_id=uid).one()
+        with (patch.object(api,"auth",return_value=(4001,{"id":4001})),
+              patch.object(api,"account",side_effect=test_account),
+              patch.object(api,"regen"),patch.object(api,"log_action"),
+              patch.object(api,"dispatch_pending_tap_credits",
+                           return_value={"remaining":0,"delivered":0})):
+            result=asyncio.run(api.click(self.request({"count":10})))
+        self.assertEqual(result.status,200,result.text)
+        body=json.loads(result.text)
+        self.assertEqual(body["gain"],1.0)
+        self.assertEqual(body["credited"],1)
+
+    def test_admin_setting_changes_reward_for_existing_player(self):
+        with self.sessions() as db:
+            a=db.query(api.ClickerAccount).filter_by(user_id=4001).one()
+            self.assertEqual(api.effective_tap_reward(db,a),0.5)
+            setting=db.query(api.ClickerSetting).filter_by(key="tap_reward").one()
+            setting.value="0.25"
+            db.commit()
+        with self.sessions() as db:
+            a=db.query(api.ClickerAccount).filter_by(user_id=4001).one()
+            self.assertEqual(api.effective_tap_reward(db,a),0.25)
+
+    def test_purchased_click_upgrades_add_to_global_fractional_rate(self):
+        with self.sessions() as db:
+            a=db.query(api.ClickerAccount).filter_by(user_id=4001).one()
+            a.click_power=3.0
+            db.add(api.ClickerUpgrade(user_id=4001,kind="click",level=2))
+            db.commit()
+        with self.sessions() as db:
+            a=db.query(api.ClickerAccount).filter_by(user_id=4001).one()
+            self.assertEqual(api.effective_tap_reward(db,a),2.5)
+            self.assertEqual(api.effective_tap_reward(db,a,2),5.0)
+
+    def test_reset_one_or_all_upgrades_preserves_balance_and_earning_history(self):
+        with self.sessions() as db:
+            a=db.query(api.ClickerAccount).filter_by(user_id=4001).one()
+            a.click_power=3
+            a.max_energy=1200
+            a.energy=1100
+            a.auto_per_sec=2
+            a.multiplier=3
+            a.multiplier_expires_at=datetime.utcnow()+timedelta(hours=1)
+            for kind in api.CLICKER_RESETTABLE_UPGRADES:
+                db.add(api.ClickerUpgrade(user_id=4001,kind=kind,level=2))
+            db.commit()
+        with self.sessions() as db:
+            api.reset_clicker_upgrades_for_user(db,4001,'click')
+            db.commit()
+            a=db.query(api.ClickerAccount).filter_by(user_id=4001).one()
+            self.assertEqual(a.click_power,1)
+            self.assertEqual(a.auto_per_sec,2)
+            self.assertEqual(db.query(api.ClickerUpgrade).filter_by(user_id=4001).count(),3)
+            api.reset_clicker_upgrades_for_user(db,4001,'all')
+            db.commit()
+        with self.sessions() as db:
+            a=db.query(api.ClickerAccount).filter_by(user_id=4001).one()
+            self.assertEqual(db.query(api.ClickerUpgrade).filter_by(user_id=4001).count(),0)
+            self.assertEqual(a.max_energy,1000)
+            self.assertEqual(a.energy,1000)
+            self.assertEqual(a.auto_per_sec,0)
+            self.assertEqual(a.multiplier,1)
+            self.assertIsNone(a.multiplier_expires_at)
+            self.assertEqual((a.e_balance,a.xp,a.lifetime_clicker_earned),(40,120,5))
+
+    def test_regular_user_cannot_reset_even_their_own_upgrades(self):
+        with (patch.object(api,"admin_guard",return_value=(4001,{})),
+              patch.object(api,"has_perm",return_value=False),
+              patch.object(api,"log_action") as logs):
+            response=asyncio.run(api.admin_user_reset_upgrades(
+                self.request({"user_id":4001,"kind":"all"})))
+        self.assertEqual(response.status,403)
+        logs.assert_not_called()
+
+    def test_admin_can_reset_own_upgrades_and_has_audit_trail(self):
+        with self.sessions() as db:
+            a=db.query(api.ClickerAccount).filter_by(user_id=4001).one()
+            a.click_power=2
+            db.add(api.ClickerUpgrade(user_id=4001,kind="click",level=1))
+            db.commit()
+        with (patch.object(api,"admin_guard",return_value=(4001,{})),
+              patch.object(api,"has_perm",return_value=True),
+              patch.object(api,"log_action") as audit):
+            result=asyncio.run(api.admin_user_reset_upgrades(
+                self.request({"user_id":4001,"kind":"all"})))
+        self.assertEqual(result.status,200,result.text)
+        audit.assert_called_once()
+        with self.sessions() as db:
+            self.assertEqual(db.query(api.ClickerUpgrade).filter_by(user_id=4001).count(),0)
+
+    def test_fractional_admin_setting_accepts_comma_and_rejects_invalid(self):
+        with (patch.object(api,"admin_guard",return_value=(77,{})),
+              patch.object(api,"has_perm",return_value=True)):
+            accepted=asyncio.run(api.admin_settings_save(
+                self.request({"settings":{"tap_reward":"0,5"}})))
+            self.assertEqual(accepted.status,200,accepted.text)
+            with self.sessions() as db:
+                self.assertEqual(db.query(api.ClickerSetting).filter_by(key="tap_reward").one().value,"0.5")
+            for bad in ("nan","inf","0","-1","0.123","a", "10000"):
+                res=asyncio.run(api.admin_settings_save(self.request({"settings":{"tap_reward":bad}})))
+                self.assertEqual(res.status,400,(bad,res.text))
+            with self.sessions() as db:
+                self.assertEqual(db.query(api.ClickerSetting).filter_by(key="tap_reward").one().value,"0.5")
+
+    def test_reset_invalid_kind_does_not_change_account(self):
+        with self.sessions() as db:
+            with self.assertRaises(ValueError):
+                api.reset_clicker_upgrades_for_user(db,4001,'balance')
+            self.assertEqual(db.query(api.ClickerAccount).filter_by(user_id=4001).one().e_balance,40)
+
+
+if __name__ == "__main__":
+    unittest.main()

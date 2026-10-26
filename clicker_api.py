@@ -1,5 +1,6 @@
 from __future__ import annotations
 import os, json, time, hmac, hashlib, urllib.parse, logging, uuid, mimetypes, re
+from decimal import Decimal, InvalidOperation
 from datetime import datetime, timedelta
 from aiohttp import web
 from sqlalchemy import create_engine, Column, Integer, BigInteger, String, Boolean, DateTime, Text, Float, func, inspect, text, case, or_
@@ -380,6 +381,39 @@ def setting_float(db,k,d):
             return float(str(raw).replace(',', '.'))
         except (TypeError,ValueError):
             return float(d)
+def configured_tap_reward(db):
+    """Global reward per tap in hundredths of E (0.01 .. 1000 E).
+
+    This setting is independent from a player's purchased click upgrades.
+    """
+    # Read the committed value directly: different web workers may otherwise
+    # continue using a 30-second stale process-local settings cache.
+    row=db.query(ClickerSetting).filter_by(key='tap_reward').first()
+    raw=row.value if row else '1'
+    try:
+        value=Decimal(str(raw).strip().replace(',', '.'))
+        if not value.is_finite() or value < Decimal('0.01') or value > Decimal('1000'):
+            raise ValueError("Награда за тап должна быть от 0,01 до 1000 Е")
+        if value != value.quantize(Decimal('0.01')):
+            raise ValueError("Награда за тап поддерживает максимум два знака после запятой")
+        return float(value)
+    except (InvalidOperation, TypeError):
+        raise ValueError("Некорректная награда за тап")
+
+
+def effective_tap_reward(db, account_row, multiplier=1):
+    """Live admin threshold plus upgrades, without freezing it in the account.
+
+    Old accounts with click_power below 1 were once initialized from the
+    global setting itself; use purchased level count as minimum upgrade count.
+    """
+    stored=max(0.0, float(account_row.click_power or 1))
+    purchased=db.query(ClickerUpgrade).filter_by(user_id=account_row.user_id,kind='click').first()
+    levels=max(0,int(purchased.level or 0)) if purchased else 0
+    bonus=max(0.0, stored-1.0, float(levels))
+    return round((configured_tap_reward(db)+bonus)*max(1,int(multiplier)),2)
+
+
 def daily_cap_setting(db,k,d):
     """Дневной лимит E: 0 (или пусто) в настройке = БЕЗ ЛИМИТА, а не "лимит
     равен нулю" - иначе админ, пытаясь снять ограничение через 0, на самом
@@ -705,7 +739,7 @@ def account(db,uid,user=None):
     a=db.query(ClickerAccount).filter_by(user_id=uid).first()
     p=profile(db,uid)
     if not a:
-        maxe=int(setting(db,'max_energy',1000)); a=ClickerAccount(user_id=uid,e_balance=core_balance(db,uid),max_energy=maxe,energy=maxe,click_power=setting_float(db,'tap_reward',1))
+        maxe=int(setting(db,'max_energy',1000)); a=ClickerAccount(user_id=uid,e_balance=core_balance(db,uid),max_energy=maxe,energy=maxe,click_power=1.0)
         db.add(a)
         try:
             db.flush()
@@ -859,7 +893,7 @@ def payload(db,uid,user=None):
     # показывала a.xp и ошибочно подписывала его как E.
     earned_total=int(a.lifetime_clicker_earned or 0)
     daily_cap=daily_cap_setting(db,'daily_e_cap_tap',4)+max(0,a.click_power-1)
-    real_tap_reward=max(0.01,a.click_power)*click_multiplier*vip_multiplier
+    real_tap_reward=effective_tap_reward(db,a,click_multiplier)*vip_multiplier
     available_tap_reward=round(max(0,min(real_tap_reward,daily_cap-earned_today)),2)
     bot_role=(p.role.value if p and getattr(p,'role',None) else 'pending')
     admin_role,admin_perms_set=get_role_info(db,uid)
@@ -1012,14 +1046,15 @@ async def click(req):
         today_start=datetime.utcnow().replace(hour=0,minute=0,second=0,microsecond=0)
         earned_today=float(db.query(func.coalesce(func.sum(ClickerTap.gain),0)).filter(ClickerTap.user_id==uid,ClickerTap.created_at>=today_start).scalar() or 0)
         daily_cap=daily_cap_setting(db,'daily_e_cap_tap',4)+max(0,a.click_power-1)
-        gain_each=max(0.01,a.click_power)*active_clicker_multiplier(db,a)
+        gain_each=effective_tap_reward(db,a,active_clicker_multiplier(db,a))
         remaining=max(0,float(daily_cap)-earned_today)
-        total_display=min(gain_each*count,remaining)
+        total_display=round(min(gain_each*count,remaining),2)
         a.energy-=count;a.xp+=gain_each*count
         credited=0
         if total_display>0:
-            a.tap_fraction=(a.tap_fraction or 0.0)+total_display
-            credited=int(a.tap_fraction);a.tap_fraction-=credited
+            accumulated=round(float(a.tap_fraction or 0.0)+total_display,2)
+            credited=int(accumulated+1e-9)
+            a.tap_fraction=round(accumulated-credited,2)
             if credited>0:
                 a.e_balance=(a.e_balance or 0)+credited
                 # Persist the award intent atomically with the click and
@@ -2066,6 +2101,67 @@ async def admin_users(req):
             return j({'rows':out,'page':page,'limit':limit,'total':total,'pages':max(1,(total+limit-1)//limit)})
         finally: bot_session.close()
     finally: db.close()
+CLICKER_RESETTABLE_UPGRADES=('click','energy','auto','multiplier')
+
+
+def reset_clicker_upgrades_for_user(db, target_id, kind='all'):
+    """Uninstall only upgrades, never balances, taps, XP or purchases' history."""
+    if type(target_id) is not int or not 0<target_id<(1<<63):
+        raise ValueError("Некорректный Telegram ID")
+    if kind!='all' and kind not in CLICKER_RESETTABLE_UPGRADES:
+        raise ValueError("Неизвестный тип улучшения")
+    a=db.query(ClickerAccount).filter_by(user_id=target_id).first()
+    if a is None:
+        raise ValueError("Пользователь ещё не запускал кликер")
+    kinds=CLICKER_RESETTABLE_UPGRADES if kind=='all' else (kind,)
+    for selected in kinds:
+        db.query(ClickerUpgrade).filter_by(user_id=target_id,kind=selected).delete(synchronize_session=False)
+        if selected=='click':
+            a.click_power=1.0
+        elif selected=='energy':
+            base=int(setting(db,'max_energy',1000))
+            a.max_energy=base
+            a.energy=min(max(0,int(a.energy or 0)),base)
+        elif selected=='auto':
+            a.auto_per_sec=0
+            # Prevent backpay from the removed passive generator.
+            a.last_income_at=datetime.utcnow()
+        elif selected=='multiplier':
+            a.multiplier=1
+            a.multiplier_expires_at=None
+    return {'kinds':list(kinds),'user_id':target_id}
+
+
+async def admin_user_reset_upgrades(req):
+    actor,_=admin_guard(req)
+    db=SessionLocal()
+    try:
+        # The user can never reset their own upgrades through player APIs;
+        # administrators may target themselves if they have BOTH rights.
+        if not (has_perm(db,actor,'users') and has_perm(db,actor,'settings')):
+            return j({'error':'Недостаточно прав для сброса улучшений'},403)
+        data=await req.json()
+        if not isinstance(data,dict):
+            return j({'error':'Некорректные параметры'},400)
+        try:
+            target=decimal_integer(data.get('user_id'))
+            kind=data.get('kind','all')
+            if type(kind) is not str:
+                raise ValueError('Некорректный тип улучшения')
+            result=reset_clicker_upgrades_for_user(db,target,kind)
+        except ValueError as exc:
+            return j({'error':str(exc)},400)
+        log_action(db,actor,'admin_reset_upgrades',
+                   detail=f"{target}:{kind}")
+        db.commit()
+        return j({'ok':True,**result})
+    except Exception:
+        db.rollback()
+        raise
+    finally:
+        db.close()
+
+
 async def admin_user_adjust(req):
     uid,_=admin_guard(req);d=await req.json();db=SessionLocal()
     try:
@@ -2272,13 +2368,35 @@ async def admin_settings_save(req):
         normal_keys=keys and keys.issubset(CLICKER_EDITABLE_SETTINGS)
         allowed=(normal_keys and has_perm(db,uid,'settings')) or (only_payment_keys and has_perm(db,uid,'payments'))
         if not allowed:return j({'error':'Недоступные или технические настройки'},403)
-        for k,v in {str(k):str(v) for k,v in d.get('settings',{}).items()}.items():
-            row=db.query(ClickerSetting).filter_by(key=k).first();
+        values={str(k):str(v).strip() for k,v in incoming.items()}
+        if 'tap_reward' in values:
+            try:
+                amount=Decimal(values['tap_reward'].replace(',', '.'))
+                if (not amount.is_finite() or amount<Decimal('0.01')
+                        or amount>Decimal('1000')
+                        or amount!=amount.quantize(Decimal('0.01'))):
+                    raise ValueError()
+                values['tap_reward']=format(amount, 'f')
+            except (ValueError,InvalidOperation):
+                return j({'error':'Награда за тап: число от 0,01 до 1000 с точностью до сотых'},400)
+        if 'max_energy' in values:
+            try:
+                m=int(values['max_energy'])
+                if not 1<=m<=10000000:raise ValueError()
+            except (ValueError,TypeError):
+                return j({'error':'Некорректный лимит энергии'},400)
+        for k,v in values.items():
+            row=db.query(ClickerSetting).filter_by(key=k).first()
             if not row:db.add(ClickerSetting(key=k,value=v))
             else:row.value=v
-        if 'max_energy' in d.get('settings',{}):
-            m=max(1,int(d['settings']['max_energy']))
-            for a in db.query(ClickerAccount):a.max_energy=m;a.energy=min(a.energy,m)
+        if 'max_energy' in values:
+            # Preserve purchased energy upgrades instead of erasing them.
+            for a in db.query(ClickerAccount):
+                r=db.query(ClickerUpgrade).filter_by(user_id=a.user_id,kind='energy').first()
+                c=db.query(ClickerUpgradeCatalog).filter_by(kind='energy').first()
+                bonus=(max(0,int(r.level or 0))*max(1,int(c.value or 1))) if r and c else 0
+                a.max_energy=m+bonus
+                a.energy=min(a.energy,a.max_energy)
         db.commit()
         # Сбрасываем кэш настроек СРАЗУ - иначе админ увидит эффект своего
         # изменения только через 30 секунд (время жизни кэша setting()).
@@ -2545,7 +2663,7 @@ def make_app():
     app.router.add_options('/{path:.*}', lambda r: web.Response(status=204))
     routes=[
       ('GET','/api/health',lambda r:j({'ok':True,'service':'scm-clicker','build':'scm-clicker','bot_username':os.getenv('BOT_USERNAME',''),'miniapp_url':os.getenv('MINIAPP_URL',os.getenv('BOTHOST_PUBLIC_URL',''))})),('GET','/api/avatar/{user_id}',avatar),('POST','/api/client-error',client_error),('GET','/api/auth/session',auth_session),('GET','/api/me',me),('POST','/api/click',click),('GET','/api/upgrades',upgrades),('POST','/api/upgrade',upgrade),('GET','/api/friends',friends),('POST','/api/friends/add',add_friend),('GET','/api/friends/pending',friend_pending),('POST','/api/friends/respond',friend_respond),('POST','/api/friends/remove',friend_remove),('POST','/api/rate',rate_player),('POST','/api/subscribe',toggle_subscribe),('GET','/api/players',players),('GET','/api/players/profile',player_profile),('POST','/api/upload/voice',voice_upload),('POST','/api/bot/sync',sync_to_main_bot),('POST','/api/transfer',peer_transfers_disabled),('GET','/api/leaderboard',leaderboard),('POST','/api/daily-bonus',daily_bonus),('GET','/api/achievements',achievements),('POST','/api/achievements/activate',achievement_activate),('GET','/api/activity',activity_feed),('GET','/api/tasks',tasks),('POST','/api/tasks/claim',task_claim),('GET','/api/tours',tours),('POST','/api/tours/join',tour_join),
-      ('GET','/api/admin/dashboard',admin_dashboard),('GET','/api/admin/users',admin_users),('POST','/api/admin/users/adjust',admin_user_adjust),('POST','/api/admin/users/set-admin',admin_user_set_admin),('POST','/api/admin/users/set-banned',admin_user_set_banned),('GET','/api/admin/catalog',admin_catalog),('GET','/api/admin/upgrades',admin_upgrades),('POST','/api/admin/upgrades/save',admin_upgrade_save),('POST','/api/admin/upgrades/toggle',admin_upgrade_toggle),('GET','/api/admin/upgrade-levels',admin_upgrade_levels),('POST','/api/admin/upgrade-levels/save',admin_upgrade_level_save),('POST','/api/admin/upgrade-levels/delete',admin_upgrade_level_delete),('GET','/api/admin/achievements',admin_achievements),('POST','/api/admin/achievements/save',admin_achievement_save),('POST','/api/admin/achievements/delete',admin_achievement_delete),('GET','/api/admin/settings',admin_settings),('POST','/api/admin/settings',admin_settings_save),('GET','/api/admin/tours',admin_tours),('POST','/api/admin/tours/save',admin_tour_save),('POST','/api/admin/tours/toggle',admin_tour_toggle),('GET','/api/admin/tasks',admin_tasks),('POST','/api/admin/tasks/save',admin_task_save),('POST','/api/admin/tasks/toggle',admin_task_toggle),('GET','/api/admin/security',admin_security),]
+      ('GET','/api/admin/dashboard',admin_dashboard),('GET','/api/admin/users',admin_users),('POST','/api/admin/users/adjust',admin_user_adjust),('POST','/api/admin/users/reset-upgrades',admin_user_reset_upgrades),('POST','/api/admin/users/set-admin',admin_user_set_admin),('POST','/api/admin/users/set-banned',admin_user_set_banned),('GET','/api/admin/catalog',admin_catalog),('GET','/api/admin/upgrades',admin_upgrades),('POST','/api/admin/upgrades/save',admin_upgrade_save),('POST','/api/admin/upgrades/toggle',admin_upgrade_toggle),('GET','/api/admin/upgrade-levels',admin_upgrade_levels),('POST','/api/admin/upgrade-levels/save',admin_upgrade_level_save),('POST','/api/admin/upgrade-levels/delete',admin_upgrade_level_delete),('GET','/api/admin/achievements',admin_achievements),('POST','/api/admin/achievements/save',admin_achievement_save),('POST','/api/admin/achievements/delete',admin_achievement_delete),('GET','/api/admin/settings',admin_settings),('POST','/api/admin/settings',admin_settings_save),('GET','/api/admin/tours',admin_tours),('POST','/api/admin/tours/save',admin_tour_save),('POST','/api/admin/tours/toggle',admin_tour_toggle),('GET','/api/admin/tasks',admin_tasks),('POST','/api/admin/tasks/save',admin_task_save),('POST','/api/admin/tasks/toggle',admin_task_toggle),('GET','/api/admin/security',admin_security),]
     for method,path,fn in routes:
         # Оборачиваем только настоящие async def - health-check (обычная
         # синхронная lambda, без обращения к БД) в обёртке не нуждается и

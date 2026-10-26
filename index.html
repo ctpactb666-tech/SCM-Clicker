@@ -430,6 +430,7 @@ function tap(e){
   const gain=Math.max(0,Number(state?.tap_available??state?.tap_reward??state?.click_power??1));
   // Optimistic UI: реакция происходит в тот же кадр, сеть работает фоном.
   state.energy=Math.max(0,Number(state.energy||0)-1);state.xp=Number(state.xp||0)+Number(state.tap_reward??state.click_power??1);
+  if(Number.isFinite(Number(state.earned_today))){state.earned_today=Math.round((Number(state.earned_today)+gain)*100)/100;const cap=Number(state.daily_tap_cap||0);state.tap_available=cap>0?Math.max(0,Math.min(Number(state.tap_reward||0),Math.round((cap-state.earned_today)*100)/100)):Number(state.tap_reward||0)}
   $('energy').textContent=fmt(state.energy);$('energyFill').style.width=Math.min(100,state.max_energy?state.energy/state.max_energy*100:0)+'%';
   $('gameXP').textContent=fmt(state.xp);if(state.energy<=0)setTapEnergyLock(true);tapFx(e,gain);
   tapQueue++;setTimeout(flushTaps,55);
@@ -566,6 +567,8 @@ function openUserDetail(userId){
       <button class="btn primary" style="width:100%;margin-top:10px" onclick="saveUserRole(${x.user_id})">Сохранить роль</button>
     `;
   }
+  const canResetUpgrades=!!(state?.admin_perms?.includes('users') && state?.admin_perms?.includes('settings'));
+  const upgradeControls=canResetUpgrades?`<div class="card" style="margin-top:14px"><b>🚀 Улучшения игрока</b><p class="muted small">Администратор может удалить прокачку, в том числе у самого себя. Без возврата потраченных E; баланс и история тапов сохраняются.</p><div style="display:flex;flex-wrap:wrap;gap:6px"><button class="btn" onclick="adminResetUpgrades(${x.user_id},'click')">Сила клика</button><button class="btn" onclick="adminResetUpgrades(${x.user_id},'energy')">Энергия</button><button class="btn" onclick="adminResetUpgrades(${x.user_id},'auto')">Автодобыча</button><button class="btn" onclick="adminResetUpgrades(${x.user_id},'multiplier')">Множитель</button><button class="btn red" onclick="adminResetUpgrades(${x.user_id},'all')">Сбросить все улучшения</button></div></div>`:'';
   const banControls=isSuper?'':`<button class="btn ${x.banned?'':'red'}" style="width:100%" onclick="setUserBanned(${x.user_id},${x.banned?'false':'true'})">${x.banned?'✅ Разблокировать':'⛔ Заблокировать в Clicker'}</button>`;
   openModal(x.name,`
     <p class="muted small">${x.username?'@'+esc(x.username):x.user_id}${x.tag?' · 🏷 '+esc(x.tag):''} ${x.banned?'<span class="danger">ЗАБЛОКИРОВАН</span>':''}</p>
@@ -574,9 +577,26 @@ function openUserDetail(userId){
     <div class="row"><span class="muted">Автодобыча</span><span class="grow"></span><b>${fmt(x.auto)} E/мин</b></div>
     <div class="row" style="border-bottom:0"><span class="muted">Роль в SCM Party</span><span class="grow"></span><b>${esc(x.bot_role||'—')}</b></div>
     <div style="margin-top:10px;display:flex;gap:8px;flex-wrap:wrap"><button class="btn" onclick="closeModal();adjustUser(${x.user_id},'e_balance')">Изменить E</button></div>
+    ${upgradeControls}
     <div style="margin-top:14px">${banControls}</div>
     <div style="margin-top:14px;border-top:1px solid var(--line);padding-top:14px">${roleControls}</div>
   `);
+}
+
+async function adminResetUpgrades(userId,kind='all'){
+  const names={click:'силу клика',energy:'энергию',auto:'автодобычу',multiplier:'множитель',all:'ВСЕ улучшения'};
+  const name=names[kind];if(!name)return;
+  if(!confirm('Сбросить '+name+' у игрока ID '+userId+'? Баланс E и история тапов сохранятся, но потраченные на улучшения E не возвращаются.'))return;
+  try{
+    await api('/api/admin/users/reset-upgrades',{method:'POST',body:JSON.stringify({user_id:userId,kind})});
+    toast('Прокачка сброшена');
+    closeModal();
+    await loadAdminUsers();
+    // If an administrator resets their own upgrades, reflect the new tap rate now.
+    if(Number(state?.user_id)===Number(userId)){
+      try{const fresh=await api('/api/me');if(fresh)apply(fresh)}catch(_){}
+    }
+  }catch(e){toast(e.message)}
 }
 async function setUserBanned(userId,banned){
   if(banned&&!confirm('Заблокировать этого игрока? Он не сможет зарабатывать E, покупать улучшения или получать бонусы.'))return;
@@ -609,7 +629,7 @@ async function saveAdminTask(id){try{await api('/api/admin/tasks/save',{method:'
 async function toggleAdminTask(id){await api('/api/admin/tasks/toggle',{method:'POST',body:JSON.stringify({id})});loadAdminTasks()}
 async function loadAdminSecurity(){const d=await api('/api/admin/security');$('secAuth').textContent=d.auth;$('secOps').textContent=fmt(d.operations);$('secRejected').textContent=fmt(d.rejected);$('securityBody').innerHTML=(d.logs||[]).map(x=>`<tr><td data-label="Дата">${new Date(x.created_at).toLocaleString('ru-RU')}</td><td data-label="User">${x.user_id||'—'}</td><td data-label="Действие">${esc(x.action)}</td><td data-label="Статус">${esc(x.status)}</td><td data-label="Детали">${esc(x.detail)}</td></tr>`).join('')||'<tr><td colspan="5" class="empty">Лог пуст.</td></tr>'}
 const SETTINGS_INFO={
-  tap_reward:{label:'Награда за 1 тап',hint:'Сколько E-баллов начисляется игроку за один клик по монетке (до множителей улучшений). Можно дробное, например 0.1 - реальный баланс копит дробные тапы и списывает целыми E.'},
+  tap_reward:{label:'Награда за 1 тап',hint:'Можно указать 0,5 или 0.5 Е: два тапа дадут 1 Е. Дробный остаток сохраняется, купленные улучшения прибавляются отдельно. На клики действует дневной лимит.'},
   max_energy:{label:'Максимум энергии',hint:'Верхняя граница шкалы энергии - выше этого числа энергия не копится, тапать без энергии нельзя.'},
   daily_bonus_base:{label:'База ежедневного бонуса',hint:'Базовая награда за ежедневный бонус (день 1 серии), дальше растёт по дням серии.'},
   daily_bonus_cap:{label:'Потолок серии бонуса',hint:'Максимальный день серии ежедневного бонуса, после которого награда больше не растёт.'},
@@ -619,8 +639,8 @@ const SETTINGS_INFO={
   daily_e_cap_auto:{label:'Дневной лимит E автодобычей',hint:'Сколько E-баллов максимум можно получить за день от автодобычи. 0 = без лимита.'},
   transfer_commission_percent:{label:'Комиссия перевода E, %',hint:'Комиссия при переводе E-баллов другому игроку (в процентах от суммы перевода).'}
 };
-const HIDDEN_SETTINGS_KEYS=new Set();
-async function loadAdminSettings(){const d=await api('/api/admin/settings');const entries=Object.entries(d.settings||{}).filter(([k])=>!HIDDEN_SETTINGS_KEYS.has(k));$('settingsForm').innerHTML=entries.map(([k,v])=>{const info=SETTINGS_INFO[k];const label=info?info.label:k;const hint=info?`<div class="muted small">${esc(info.hint)} <span class="muted" style="opacity:.6">(${esc(k)})</span></div>`:`<div class="muted small">Без описания - технический ключ.</div>`;const isDecimal=k==='tap_reward';const inputAttrs=isDecimal?'type="number" step="0.01" min="0" inputmode="decimal"':'';return `<div class="field"><label>${esc(label)}</label><input id="set_${esc(k)}" ${inputAttrs} value="${esc(v)}">${hint}</div>`}).join('')+'<p class="muted small">Цены и уровни улучшений - в разделе «🚀 Улучшения».</p><button class="btn primary" onclick="saveSettings()">Сохранить</button>'}
+const HIDDEN_SETTINGS_KEYS=new Set(['transfer_commission_percent']);
+async function loadAdminSettings(){const d=await api('/api/admin/settings');const entries=Object.entries(d.settings||{}).filter(([k])=>!HIDDEN_SETTINGS_KEYS.has(k));$('settingsForm').innerHTML=entries.map(([k,v])=>{const info=SETTINGS_INFO[k];const label=info?info.label:k;const hint=info?`<div class="muted small">${esc(info.hint)} <span class="muted" style="opacity:.6">(${esc(k)})</span></div>`:`<div class="muted small">Без описания - технический ключ.</div>`;const isDecimal=k==='tap_reward';const inputAttrs=isDecimal?'type="text" inputmode="decimal" placeholder="0,5"':'';return `<div class="field"><label>${esc(label)}</label><input id="set_${esc(k)}" ${inputAttrs} value="${esc(v)}">${hint}</div>`}).join('')+'<p class="muted small">Цены и уровни улучшений - в разделе «🚀 Улучшения».</p><button class="btn primary" onclick="saveSettings()">Сохранить</button>'}
 async function loadAdminUpgradesPage(){const u=await api('/api/admin/upgrades');$('adminUpgradeList').innerHTML=u.upgrades.map(x=>`<div class="row"><div class="grow"><b>${esc(x.title)}</b><div class="muted">${x.kind} · база ${fmt(x.base_price)} · значение ${fmt(x.value)}</div></div><span class="${x.active?'ok':'danger'}">${x.active?'ACTIVE':'OFF'}</span><button class="btn" onclick='editAdminUpgrade(${esc(JSON.stringify(x))})'>Изменить</button><button class="btn" onclick="toggleAdminUpgrade(${x.id})">${x.active?'Отключить':'Включить'}</button></div>`).join('')}
 async function saveSettings(){const d=await api('/api/admin/settings');const settings={};for(const k of Object.keys(d.settings||{})){if(HIDDEN_SETTINGS_KEYS.has(k))continue;const el=$('set_'+k);if(el)settings[k]=el.value}try{await api('/api/admin/settings',{method:'POST',body:JSON.stringify({settings})});toast('Настройки сохранены')}catch(e){toast(e.message)}}async function toggleAdminUpgrade(id){await api('/api/admin/upgrades/toggle',{method:'POST',body:JSON.stringify({id})});loadAdminUpgradesPage()}
 function editAdminUpgrade(x){openModal('Улучшение',`<div class="field"><label>Тип (kind)</label><input id="upKind" value="${esc(x.kind)}" readonly></div><div class="field"><label>Название</label><input id="upTitle" value="${esc(x.title)}"></div><div class="field"><label>Базовая цена (если для уровня нет своей настройки ниже)</label><input id="upPrice" type="number" min="1" value="${x.base_price}"></div><div class="field"><label>Базовое значение (эффект, если нет настройки уровня)</label><input id="upValue" type="number" min="1" value="${x.value}"></div><div class="field"><label>Описание</label><textarea id="upDesc">${esc(x.description||'')}</textarea></div><button class="btn primary" onclick="saveAdminUpgrade(${x.id})">Сохранить</button><hr style="border-color:var(--line);margin:16px 0"><h3>Уровни прокачки</h3><p class="muted small">Для каждого уровня можно задать свою цену и эффект - например уровень 1 автодобычи стоит 500 E и даёт +1 E/сек, уровень 2 - 2000 E и +3 E/сек, и так далее. Если уровень не настроен здесь - используется базовая цена/значение выше (цена = база × номер уровня).</p><div id="upLevelsList">Загрузка...</div><div class="field"><label>Добавить/изменить уровень №</label><input id="upNewLevel" type="number" min="1" placeholder="Например 1"></div><div class="field"><label>Цена за этот уровень (E)</label><input id="upNewPrice" type="number" min="1"></div><div class="field"><label>Эффект на этом уровне</label><input id="upNewValue" type="number" min="1"></div><button class="btn" onclick="saveAdminUpgradeLevel('${esc(x.kind)}')">Сохранить уровень</button>`);loadAdminUpgradeLevels(x.kind)}
