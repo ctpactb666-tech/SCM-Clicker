@@ -137,6 +137,53 @@ class ConcurrentCollectionTwoTests(unittest.TestCase):
                 [(700001, "ruby"), (700003, "donat")],
             )
 
+    def test_two_hundred_diamonds_and_four_hundred_use_same_sponsor_seat(self):
+        """A sponsor occupies ONE place regardless of diamond quantity."""
+        with self.db() as db:
+            before=db.get_collection_two_capacity()
+            self.assertEqual(before["ruby"]["free"],1)
+            self.assertEqual(before["donat"]["free"],2)
+            db.register_collection_two(777001,"ruby",200)
+        with self.db() as db:
+            now=db.get_collection_two_capacity()
+            self.assertEqual(now["ruby"]["occupied"],1)
+            self.assertEqual(now["ruby"]["confirmed"],0)
+            self.assertEqual(now["ruby"]["unconfirmed"],1)
+            self.assertEqual(now["ruby"]["free"],0)
+            self.assertEqual(now["diamonds_registered"],200)
+            self.assertEqual(now["donat"]["free"],2)
+            with self.assertRaisesRegex(ValueError, r"спонсоров.*занято 1 из 1"):
+                db.register_collection_two(777002,"ruby",400)
+            # No amount-based prioritization and no accidental donation seat loss.
+        with self.db() as db:
+            db.cancel_collection_two_application(777001)
+        with self.db() as db:
+            free=db.get_collection_two_capacity()
+            self.assertEqual(free["ruby"]["free"],1)
+            db.register_collection_two(777002,"ruby",400)
+        with self.db() as db:
+            after=db.get_collection_two_capacity()
+            self.assertEqual(after["ruby"]["occupied"],1)
+            self.assertEqual(after["diamonds_registered"],400)
+            self.assertEqual(after["donat"]["occupied"],0)
+
+    def test_live_capacity_isolation_and_ticket_pool(self):
+        with self.db() as db:
+            first=db.get_collection_slot(1)
+            db.db.add(CollectionEntry(
+                collection_id=first.id,user_id=777009,
+                role="ruby",ruby_amount=999,receipt_status="approved"))
+            db.db.commit()
+            db.register_collection_two(777010,"donat",3)
+        with self.db() as db:
+            info=db.get_collection_two_capacity()
+            self.assertEqual(info["ruby"]["occupied"],0)
+            self.assertEqual(info["diamonds_registered"],0)
+            self.assertEqual(info["donat"]["occupied"],1)
+            self.assertEqual(info["tickets"]["registered"],3)
+            self.assertEqual(info["tickets"]["free"],
+                             max(0,info["tickets"]["limit"]-3))
+
     def test_restart_reopens_persisted_collections_without_data_loss(self):
         # A separate engine/session simulates a process restarting while the
         # same database file remains on disk. No Telegram or production DB used.
