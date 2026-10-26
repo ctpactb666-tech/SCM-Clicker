@@ -7747,7 +7747,7 @@ def collection_two_roster_text(db, *, guests_only: bool = False, include_pending
         label = re.sub(r"[\r\n\t]+", " ", str(label)).strip()[:80]
         role_label = {"donat": "🎟 Дилер", "ruby": "💎 Спонсор", "guest": "🎲 Гость"}.get(entry.role, entry.role)
         count_label = (f" · {entry.tickets} бил." if entry.role == "donat"
-                       else f" · {entry.ruby_amount} руб." if entry.role == "ruby" else "")
+                       else f" · {entry.ruby_amount} алм." if entry.role == "ruby" else "")
         pending_label = (
             (" · гость подтверждён" if entry.approved_at else
              " · гость отклонён" if entry.receipt_status == "rejected" else

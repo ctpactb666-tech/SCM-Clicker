@@ -693,6 +693,15 @@ class Database:
                     ))
                     self.db.delete(entry)
                 self.db.flush()
+            if slot_number == 2 and new_status in ("closed", "finished"):
+                # Snapshot entries, guest decisions and all topups BEFORE the
+                # status change; do not rely on an admin preparing another round
+                # to create the only backup of an already-completed collection.
+                self.create_collection_two_backup(
+                    label=f"перед {'завершением' if new_status == 'finished' else 'закрытием'}"
+                          f" {datetime.now():%Y-%m-%d %H:%M:%S}",
+                    _commit=False,
+                )
             if slot_number == 2 and new_status in ("closed", "finished", "draft"):
                 from models import CollectionTopup
                 # Never allow old-round offer links to affect a later round.
@@ -889,7 +898,7 @@ class Database:
         happen in one transaction. Incomplete payments delay finalization,
         rather than discarding pending receipts.
         """
-        from models import CollectionEntry, CollectionSlot
+        from models import CollectionEntry, CollectionSlot, CollectionTopup
         if type(delay_seconds) is not int or delay_seconds < 0:
             raise ValueError("Некорректная задержка закрытия")
         now = now or datetime.now(timezone.utc)
@@ -926,6 +935,15 @@ class Database:
             if slot.mode == "test":
                 new_status = "closed"
             else:
+                # Parity with manual finish: do not discard a paid topup that
+                # admins have not yet approved or rejected. It remains reviewable
+                # until a decision is recorded, including after a bot restart.
+                pending_topups = (self.db.query(CollectionTopup)
+                                  .filter_by(collection_id=slot.id, status="pending_review")
+                                  .count())
+                if pending_topups:
+                    self.db.rollback()
+                    return None
                 if any(e.receipt_status == "pending" and e.receipt_file_id for e in entries):
                     self.db.rollback()
                     return None
@@ -941,6 +959,13 @@ class Database:
                 label="Авто: перед завершением через 5 мин после приглашения в игру",
                 _commit=False,
             )
+            # Never carry over unfinished offers into the following round.
+            # Pending review is blocked above for real sessions; test offers
+            # and unsubmitted offers become expired after the final backup.
+            (self.db.query(CollectionTopup)
+             .filter_by(collection_id=slot.id)
+             .filter(CollectionTopup.status.in_(("awaiting_receipt", "pending_review")))
+             .update({"status": "expired"}, synchronize_session=False))
             slot.status = new_status
             batch["auto_finished_at"] = now.astimezone(timezone.utc).isoformat()
             slot.settings_json = json.dumps(settings, ensure_ascii=False)

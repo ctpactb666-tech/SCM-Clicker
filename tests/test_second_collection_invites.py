@@ -257,6 +257,85 @@ class SecondCollectionInvitationTests(unittest.TestCase):
             self.assertEqual(finished["status"], "finished")
             self.assertEqual(db.get_collection_entry(1, 999).receipt_status, "approved")
 
+    def test_pending_topup_receipt_prevents_five_minute_finish(self):
+        from datetime import timedelta
+        from models import CollectionTopup, Backup
+        with self.db() as db:
+            batch = db.start_collection_two_game_invites(COLLECTOR)
+            for uid in batch["recipients"]:
+                db.mark_collection_two_invite_attempt(uid)
+                db.mark_collection_two_invite_attempt(uid, result=True)
+            db.claim_collection_two_game_post()
+            db.record_collection_two_game_post(901)
+            slot = db.get_collection_slot(2)
+            post_time = datetime.fromisoformat(
+                json.loads(slot.settings_json)["game_invitation"]["group_posted_at"]
+            )
+            receipt = CollectionTopup(
+                collection_id=slot.id, user_id=101, request_key="pending-topup-test-01",
+                role="donat", quantity=2, unit_price=100, total_price=200,
+                status="pending_review", receipt_file_id="pending_topup_check",
+            )
+            db.db.add(receipt)
+            db.db.commit()
+            receipt_id = receipt.id
+            self.assertIsNone(db.finish_collection_two_after_invite_if_due(
+                now=post_time + timedelta(minutes=6)
+            ))
+            self.assertEqual(db.get_collection_slot(2).status, "open")
+            self.assertEqual(db.get_collection_two_topup(receipt_id).status, "pending_review")
+            reviewed = db.review_collection_two_topup(
+                receipt_id, False, 900,
+                db.collection_two_topup_token(db.get_collection_two_topup(receipt_id)),
+            )
+            self.assertEqual(reviewed.status, "rejected")
+        with self.db() as db:
+            finished = db.finish_collection_two_after_invite_if_due(
+                now=post_time + timedelta(minutes=7)
+            )
+            self.assertEqual(finished["status"], "finished")
+            self.assertEqual(db.get_collection_slot(1).status, "open")
+            self.assertEqual(db.get_collection_entry(1, 999).receipt_status, "approved")
+            snapshots = [
+                json.loads(b.data_json)
+                for b in db.db.query(Backup).all()
+                if b.data_json.startswith('{"format": "scm_collection_2_v1"')
+            ]
+            self.assertTrue(any(
+                t["status"] == "rejected"
+                for snapshot in snapshots
+                for t in snapshot.get("topups", [])
+            ))
+
+    def test_auto_finish_expires_unsubmitted_topup_after_snapshot(self):
+        from datetime import timedelta
+        from models import CollectionTopup
+        with self.db() as db:
+            batch = db.start_collection_two_game_invites(COLLECTOR)
+            for uid in batch["recipients"]:
+                db.mark_collection_two_invite_attempt(uid)
+                db.mark_collection_two_invite_attempt(uid, result=True)
+            db.claim_collection_two_game_post()
+            db.record_collection_two_game_post(902)
+            slot = db.get_collection_slot(2)
+            now = datetime.fromisoformat(
+                json.loads(slot.settings_json)["game_invitation"]["group_posted_at"]
+            )
+            offer = CollectionTopup(
+                collection_id=slot.id, user_id=101, request_key="reserved-topup-test-01",
+                role="donat", quantity=1, unit_price=100, total_price=100,
+                status="awaiting_receipt",
+            )
+            db.db.add(offer)
+            db.db.commit()
+            topup_id = offer.id
+            finished = db.finish_collection_two_after_invite_if_due(
+                now=now + timedelta(minutes=6)
+            )
+            self.assertEqual(finished["status"], "finished")
+            self.assertEqual(db.get_collection_two_topup(topup_id).status, "expired")
+            self.assertEqual(db.get_collection_slot(1).status, "open")
+
     def test_test_collection_invite_auto_closes_without_modifying_real_collection(self):
         from datetime import timedelta
         with self.db() as db:
