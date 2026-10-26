@@ -3,7 +3,7 @@ import os, json, time, hmac, hashlib, urllib.parse, logging, uuid, mimetypes, re
 from decimal import Decimal, InvalidOperation
 from datetime import datetime, timedelta
 from aiohttp import web
-from sqlalchemy import create_engine, Column, Integer, BigInteger, String, Boolean, DateTime, Text, Float, func, inspect, text, case, or_
+from sqlalchemy import create_engine, Column, Integer, BigInteger, String, Boolean, DateTime, Text, Float, UniqueConstraint, func, inspect, text, case, or_
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import sessionmaker, declarative_base
 # ВАЖНО: Base/engine/SessionLocal бота импортируются под ДРУГИМИ именами -
@@ -111,8 +111,9 @@ class ClickerPurchaseApplied(Base):
     __tablename__='clicker_purchase_applied'
     id=Column(Integer,primary_key=True)
     user_id=Column(BigInteger,nullable=False,index=True)
-    request_key=Column(String(80),nullable=False,unique=True)
+    request_key=Column(String(80),nullable=False)
     created_at=Column(DateTime,default=datetime.utcnow,nullable=False)
+    __table_args__=(UniqueConstraint('user_id','request_key',name='uq_clicker_purchase_applied'),)
 
 class ClickerGiftPurchase(Base):
     __tablename__='clicker_gift_purchases'
