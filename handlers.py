@@ -12191,18 +12191,71 @@ async def handle_topup_slot_choice(callback: CallbackQuery, state: FSMContext):
     if slot == 1:
         await render_topup_start_reply(callback.message, callback.from_user.id)
     else:
-        # Slot 2 has no dedicated topup receipt lifecycle. Never use legacy Participant.
-        await callback.message.answer(
-            "🔵 Докупка сбора №2 пока недоступна.\n\n"
-            "В первом сборе действует отдельный механизм дополнительных "
-            "заявок и чеков. Его нельзя применять к участникам второго "
-            "сбора. Участников, балансы и заявки обоих сборов не меняем.",
-            reply_markup=InlineKeyboardMarkup(inline_keyboard=[
-                [InlineKeyboardButton(text="🔙 Выбрать другой сбор",
-                                      callback_data="topup_choose_again")],
-            ]),
-            parse_mode=None,
-        )
+        await render_collection_two_topup_participants(callback.message, callback.from_user.id)
+    await callback.answer()
+
+
+async def render_collection_two_topup_participants(message: Message, admin_id: int):
+    """Read-only participant selection; payment operations stay disabled until receipt UI is ready."""
+    if not _threshold_slot_allowed(admin_id, 2):
+        return
+    with Database() as db:
+        entries = db.get_collection_entries(2)
+    eligible = [
+        e for e in entries
+        if e.role in ("donat", "ruby") and e.receipt_status in ("approved", "not_required")
+    ]
+    rows = [
+        [InlineKeyboardButton(
+            text=f"{'🎟' if e.role == 'donat' else '💎'} {str(e.game_nickname or e.display_name or e.user_id)[:32]}",
+            callback_data=f"topup_two_view:{e.user_id}",
+        )]
+        for e in eligible[:30]
+    ]
+    rows.append([InlineKeyboardButton(text="🔙 Выбрать другой сбор", callback_data="topup_choose_again")])
+    await message.answer(
+        "🔵 *ДОКУПКА — СБОР №2*\n\n"
+        "Подтверждённые участники. Пока доступен просмотр; отправка предложений "
+        "будет включена после подключения отдельного механизма чеков.\n\n"
+        + ("Выберите участника:" if eligible else "Подтверждённых участников пока нет."),
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=rows),
+        parse_mode="Markdown",
+    )
+
+
+@router.callback_query(F.data.startswith("topup_two_view:"))
+async def collection_two_topup_view(callback: CallbackQuery):
+    if callback.message.chat.type != "private" or not _threshold_slot_allowed(callback.from_user.id, 2):
+        await callback.answer("⛔ Доступ запрещён", show_alert=True)
+        return
+    try:
+        user_id = int(callback.data.split(":", 1)[1])
+    except (ValueError, IndexError):
+        await callback.answer("Некорректный участник", show_alert=True)
+        return
+    with Database() as db:
+        entry = db.get_collection_entry(2, user_id)
+    if entry is None or entry.role not in ("donat", "ruby"):
+        await callback.answer("Участник не найден", show_alert=True)
+        return
+    unit = "билетов" if entry.role == "donat" else "рубинов"
+    amount = entry.tickets if entry.role == "donat" else entry.ruby_amount
+    await callback.message.answer(
+        f"🔵 Сбор №2\nУчастник: {entry.user_id}\nТекущий баланс: {amount} {unit}.\n\n"
+        "Создание докупки временно отключено до подключения чеков и уведомлений.",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text="🔙 К участникам", callback_data="topup_two_list")]
+        ]),
+    )
+    await callback.answer()
+
+
+@router.callback_query(F.data == "topup_two_list")
+async def collection_two_topup_list(callback: CallbackQuery):
+    if callback.message.chat.type != "private" or not _threshold_slot_allowed(callback.from_user.id, 2):
+        await callback.answer("⛔ Доступ запрещён", show_alert=True)
+        return
+    await render_collection_two_topup_participants(callback.message, callback.from_user.id)
     await callback.answer()
 
 
