@@ -2476,7 +2476,7 @@ class Database:
         NOT a second profile of another Telegram account. Keep backups, all
         PlusPoint E transactions, Clicker wallet and financial archives.
         """
-        from models import (CollectionEntry, UserRatingStats,
+        from models import (CollectionEntry, CollectionTopup, UserRatingStats,
                             UserCollectionVote, UserCollectionParticipant,
                             GiveawayParticipant)
         if type(user_id) is not int or not -1000000 < user_id < 0:
@@ -2492,6 +2492,14 @@ class Database:
                 return False
             if entry.external_member is not True or entry.name != "Без регистрации":
                 raise ValueError("Этот ID не принадлежит созданному администратором игроку без регистрации")
+            # Preserve payment evidence; never silently discard a receipt still
+            # awaiting admin review. Unpaid offers are expired to free capacity.
+            topups = self.db.query(CollectionTopup).filter_by(user_id=user_id).all()
+            if any(t.status == "pending_review" for t in topups):
+                raise ValueError("Сначала проверьте ожидающий чек докупки игрока")
+            for topup in topups:
+                if topup.status == "awaiting_receipt":
+                    topup.status = "expired"
             for model in (CollectionEntry, ParticipationHistory, UserRatingStats,
                           UserCollectionVote, UserCollectionParticipant,
                           GiveawayParticipant):
