@@ -10077,29 +10077,31 @@ async def handle_admin_delete_participants_btn(message: Message):
 
 # ===== ПОСТРАНИЧНЫЕ АДМИН-СПИСКИ: TELEGRAM / БЕЗ РЕГИСТРАЦИИ =====
 
-def build_admin_bot_directory_page(section: str, page: int = 0):
-    """Nick/tag directory, not only PENDING users; synthetic IDs stay signed."""
+def build_admin_bot_directory_page(section: str, page: int = 0,
+                                   query: str = None, search_mode: bool = False):
+    """Registered and admin-created SCM users: independent paginated search."""
     with Database() as db:
         users, current, total_pages, total = db.get_admin_user_directory_page(
-            section, page, per_page=10
+            section, page, per_page=10, query=query
         )
     no_reg = section == "no_registration"
-    heading = "🚫 ИГРОКИ БЕЗ РЕГИСТРАЦИИ" if no_reg else "👥 ПОЛЬЗОВАТЕЛИ БОТА"
+    heading = "🚫 СОЗДАННЫЕ АДМИНИСТРАТОРАМИ" if no_reg else "👥 ЗАРЕГИСТРИРОВАННЫЕ ПОЛЬЗОВАТЕЛИ"
     lines = [heading, "━━━━━━━━━━━━━━━━━━━━━━"]
+    if query is not None:
+        lines.append(f"🔎 Поиск: {query}")
     if not users:
-        lines.append("В этом разделе пока нет пользователей.")
+        lines.append("По этому запросу ничего не найдено." if query else
+                     "В этом разделе пока нет пользователей.")
     for index, p in enumerate(users, current * 10 + 1):
         if no_reg:
-            source = "🚫 Создан администратором, без Telegram ID"
+            source = ("🚫 Без Telegram ID" if is_synthetic_no_id(p.user_id)
+                      else "🛠 Создан администратором с Telegram ID")
             account_id = str(p.user_id)
         elif p.user_id < 0:
             source = "② Второй профиль Telegram"
             account_id = str(abs(p.user_id))
-        elif p.external_member:
-            source = "🛠 Добавлен администратором"
-            account_id = str(p.user_id)
         else:
-            source = "👤 Telegram"
+            source = "👤 Зарегистрирован в Telegram"
             account_id = str(p.user_id)
         role = getattr(p.role, "value", "pending")
         role_label = {
@@ -10113,14 +10115,11 @@ def build_admin_bot_directory_page(section: str, page: int = 0):
         ))
     lines.append("━━━━━━━━━━━━━━━━━━━━━━")
     lines.append(f"📄 Страница {current + 1}/{total_pages} | Всего: {total}")
-    if not no_reg:
-        lines.append("Нажмите на игрока: карточка, блокировка или удаление с подтверждением.")
-    else:
-        lines.append("Нажмите «🗑» у игрока, чтобы подтвердить удаление только этой записи.")
+    lines.append("Нажмите игрока для карточки или подтверждения удаления.")
     rows = []
     for p in users:
         label = (p.game_nickname or p.game_tag or p.name or str(p.user_id))[:27]
-        if no_reg:
+        if is_synthetic_no_id(p.user_id):
             action = f"admin_directory_delete:{abs(p.user_id)}:{current}"
             title = f"🗑 {label}"
         else:
@@ -10130,20 +10129,30 @@ def build_admin_bot_directory_page(section: str, page: int = 0):
     nav = []
     if current > 0:
         nav.append(InlineKeyboardButton(
-            text="◀️ Пред", callback_data=f"admin_directory_page:{section}:{current-1}"))
+            text="◀️ Пред", callback_data=(
+                f"admin_directory_results:{section}:{current-1}" if search_mode
+                else f"admin_directory_page:{section}:{current-1}")))
     nav.append(InlineKeyboardButton(text=f"{current+1}/{total_pages}", callback_data="noop"))
     if current + 1 < total_pages:
         nav.append(InlineKeyboardButton(
-            text="След ▶️", callback_data=f"admin_directory_page:{section}:{current+1}"))
+            text="След ▶️", callback_data=(
+                f"admin_directory_results:{section}:{current+1}" if search_mode
+                else f"admin_directory_page:{section}:{current+1}")))
     rows.append(nav)
+    rows.append([InlineKeyboardButton(
+        text="🔎 Поиск по ID / нику / тегу",
+        callback_data=f"admin_directory_search:{section}")])
+    if search_mode:
+        rows.append([InlineKeyboardButton(
+            text="📋 Показать весь список",
+            callback_data=f"admin_directory_page:{section}:0")])
     other = "telegram" if no_reg else "no_registration"
     rows.append([InlineKeyboardButton(
-        text="👥 С Telegram ID" if no_reg else "🚫 Без регистрации",
+        text="👥 Зарегистрированные" if no_reg else "🚫 Созданные администраторами",
         callback_data=f"admin_directory_page:{other}:0")])
     rows.append([InlineKeyboardButton(
         text="🔙 Управление пользователями", callback_data="admin_manage_users")])
     return "\n".join(lines), InlineKeyboardMarkup(inline_keyboard=rows)
-
 
 async def show_admin_bot_directory_reply(message: Message, admin_id: int, section: str, page: int = 0):
     if not is_admin(admin_id):
