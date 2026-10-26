@@ -284,6 +284,26 @@ class CollectionEntry(Base):
 
 
 
+class CollectionTopup(Base):
+    """Separate purchase request; never overwrite the original registration receipt."""
+    __tablename__ = "collection_topups"
+    __table_args__ = (UniqueConstraint("collection_id", "request_key", name="uq_collection_topup_request"),)
+
+    id = Column(Integer, primary_key=True)
+    collection_id = Column(Integer, nullable=False, index=True)
+    user_id = Column(BigInteger, nullable=False, index=True)
+    request_key = Column(String(64), nullable=False)
+    role = Column(String(30), nullable=False)
+    quantity = Column(Integer, nullable=False)
+    unit_price = Column(Integer, nullable=False)
+    total_price = Column(Integer, nullable=False)
+    status = Column(String(30), nullable=False, default="awaiting_receipt", index=True)
+    receipt_file_id = Column(String(512), nullable=True)
+    reviewed_by = Column(BigInteger, nullable=True)
+    created_at = Column(DateTime, default=datetime.now, nullable=False)
+    reviewed_at = Column(DateTime, nullable=True)
+
+
 class CollectionEntryArchive(Base):
     """Immutable snapshot of a second-collection entry before a new round starts.
 
