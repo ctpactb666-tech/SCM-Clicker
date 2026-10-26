@@ -1,6 +1,6 @@
 from __future__ import annotations
 import os, json, time, hmac, hashlib, urllib.parse, logging, uuid, mimetypes, re
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal, InvalidOperation, ROUND_CEILING
 from datetime import datetime, timedelta
 from aiohttp import web
 from sqlalchemy import create_engine, Column, Integer, BigInteger, String, Boolean, DateTime, Text, Float, UniqueConstraint, func, inspect, text, case, or_
@@ -2349,23 +2349,52 @@ async def admin_catalog(req):
     uid,_=admin_guard(req);db=SessionLocal()
     try:
         if not is_admin(db,uid):return j({'error':'Forbidden'},403)
-        ups=[{'id':x.id,'kind':x.kind,'title':x.title,'base_price':x.base_price,'value':x.value,'description':x.description,'active':x.active} for x in db.query(ClickerUpgradeCatalog).all()];tasks=[{'id':x.id,'title':x.title,'description':x.description,'kind':x.kind,'target':x.target,'reward_e':x.reward_e,'period':x.period,'active':x.active} for x in db.query(ClickerTask).filter(ClickerTask.kind != 'gifts_sent').all()];return j({'upgrades':ups,'tasks':tasks})
+        ups=[{'id':x.id,'kind':x.kind,'title':x.title,'base_price':x.base_price,'value':upgrade_effect(db,x.kind,x.value,x.value_decimal),'description':x.description,'active':x.active} for x in db.query(ClickerUpgradeCatalog).all()];tasks=[{'id':x.id,'title':x.title,'description':x.description,'kind':x.kind,'target':x.target,'reward_e':x.reward_e,'period':x.period,'active':x.active} for x in db.query(ClickerTask).filter(ClickerTask.kind != 'gifts_sent').all()];return j({'upgrades':ups,'tasks':tasks})
     finally:db.close()
 async def admin_upgrades(req):
     uid,_=admin_guard(req);db=SessionLocal()
     try:
         if not has_perm(db,uid,'settings'):return j({'error':'Forbidden'},403)
-        return j({'upgrades':[{'id':x.id,'kind':x.kind,'title':x.title,'base_price':x.base_price,'value':x.value,'description':x.description,'active':x.active} for x in db.query(ClickerUpgradeCatalog).order_by(ClickerUpgradeCatalog.id)]})
+        return j({'upgrades':[{'id':x.id,'kind':x.kind,'title':x.title,'base_price':x.base_price,'value':upgrade_effect(db,x.kind,x.value,x.value_decimal),'description':x.description,'active':x.active} for x in db.query(ClickerUpgradeCatalog).order_by(ClickerUpgradeCatalog.id)]})
     finally:db.close()
+def validated_upgrade_setting(kind,raw):
+    """Legacy integer column plus precise decimal click-effect override."""
+    effect=upgrade_effect(None,kind,raw)
+    if kind=='click':
+        amount=Decimal(str(effect))
+        return int(amount.to_integral_value(rounding=ROUND_CEILING)),format(amount,'f')
+    return int(effect),None
+
+
 async def admin_upgrade_save(req):
     uid,_=admin_guard(req);d=await req.json();db=SessionLocal()
     try:
         if not has_perm(db,uid,'settings'):return j({'error':'Forbidden'},403)
-        x=db.query(ClickerUpgradeCatalog).filter_by(id=int(d.get('id') or 0)).first();kind=str(d.get('kind')).strip();
-        if not x:x=ClickerUpgradeCatalog(kind=kind,title=str(d.get('title')),base_price=int(d.get('base_price')),value=int(d.get('value')),description=str(d.get('description','')));db.add(x)
-        else:x.kind=kind;x.title=str(d.get('title'));x.base_price=max(1,int(d.get('base_price')));x.value=max(1,int(d.get('value')));x.description=str(d.get('description',''));x.active=bool(d.get('active',x.active))
-        db.commit();return j({'ok':True})
+        kind=str(d.get('kind','')).strip()
+        if kind not in ('click','energy','auto','multiplier'):
+            return j({'error':'Неизвестный тип улучшения'},400)
+        try:
+            price=int(d.get('base_price'))
+            if not 1<=price<=10**9:raise ValueError()
+            value,decimal_value=validated_upgrade_setting(kind,d.get('value'))
+        except (TypeError,ValueError,InvalidOperation):
+            return j({'error':'Цена: целое число; эффект клика: 0,01–1000 Е с точностью до сотых, другие эффекты — целые'},400)
+        x=db.query(ClickerUpgradeCatalog).filter_by(id=int(d.get('id') or 0)).first()
+        if x is None:
+            x=ClickerUpgradeCatalog(kind=kind)
+            db.add(x)
+        elif x.kind!=kind:
+            return j({'error':'Нельзя менять тип улучшения'},400)
+        x.title=str(d.get('title',''))[:120]
+        x.base_price=price
+        x.value=value
+        x.value_decimal=decimal_value
+        x.description=str(d.get('description',''))[:255]
+        x.active=bool(d.get('active',x.active if x.id else True))
+        db.commit()
+        return j({'ok':True})
     finally:db.close()
+
 async def admin_upgrade_toggle(req):
     uid,_=admin_guard(req);d=await req.json();db=SessionLocal()
     try:
@@ -2377,19 +2406,32 @@ async def admin_upgrade_levels(req):
     try:
         if not has_perm(db,uid,'settings'):return j({'error':'Forbidden'},403)
         rows=db.query(ClickerUpgradeLevel).filter_by(kind=kind).order_by(ClickerUpgradeLevel.level).all()
-        return j({'levels':[{'id':x.id,'level':x.level,'price':x.price,'value':x.value} for x in rows]})
+        return j({'levels':[{'id':x.id,'level':x.level,'price':x.price,'value':upgrade_effect(db,x.kind,x.value,x.value_decimal)} for x in rows]})
     finally:db.close()
 async def admin_upgrade_level_save(req):
     uid,_=admin_guard(req);d=await req.json();db=SessionLocal()
     try:
         if not has_perm(db,uid,'settings'):return j({'error':'Forbidden'},403)
-        kind=str(d.get('kind'));level=int(d.get('level'))
-        if level<1:return j({'error':'Уровень должен быть от 1'},400)
+        kind=str(d.get('kind','')).strip()
+        if kind not in ('click','energy','auto','multiplier'):
+            return j({'error':'Неизвестный тип улучшения'},400)
+        try:
+            level=int(d.get('level'));price=int(d.get('price'))
+            if not 1<=level<=10000 or not 1<=price<=10**9:raise ValueError()
+            value,decimal_value=validated_upgrade_setting(kind,d.get('value'))
+        except (TypeError,ValueError,InvalidOperation):
+            return j({'error':'Проверьте уровень, цену и эффект: клик до сотых Е, остальные целые'},400)
         x=db.query(ClickerUpgradeLevel).filter_by(kind=kind,level=level).first()
-        if not x:x=ClickerUpgradeLevel(kind=kind,level=level,price=int(d.get('price')),value=int(d.get('value')));db.add(x)
-        else:x.price=max(1,int(d.get('price')));x.value=max(1,int(d.get('value')))
-        db.commit();return j({'ok':True})
+        if x is None:
+            x=ClickerUpgradeLevel(kind=kind,level=level)
+            db.add(x)
+        x.price=price
+        x.value=value
+        x.value_decimal=decimal_value
+        db.commit()
+        return j({'ok':True})
     finally:db.close()
+
 async def admin_upgrade_level_delete(req):
     uid,_=admin_guard(req);d=await req.json();db=SessionLocal()
     try:
