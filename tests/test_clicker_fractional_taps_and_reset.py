@@ -175,6 +175,41 @@ class FractionalTapAndUpgradeResetTests(unittest.TestCase):
                 self.assertEqual(api.resolve_upgrade_level(db,c,0),(100,0.5))
                 self.assertEqual(api.resolve_upgrade_level(db,c,1),(150,0.25))
 
+    def test_existing_sqlite_catalog_and_levels_are_extended_without_data_loss(self):
+        from sqlalchemy import text, inspect
+        legacy=create_engine("sqlite:///"+os.path.join(self.tmp.name,"legacy.sqlite3"))
+        self.addCleanup(legacy.dispose)
+        with legacy.begin() as conn:
+            conn.execute(text("""
+                CREATE TABLE clicker_upgrade_catalog(
+                    id INTEGER PRIMARY KEY,kind VARCHAR(30) UNIQUE NOT NULL,
+                    title VARCHAR(120) NOT NULL,base_price INTEGER NOT NULL,
+                    value INTEGER NOT NULL,description VARCHAR(255),active BOOLEAN)
+            """))
+            conn.execute(text("""
+                CREATE TABLE clicker_upgrade_levels(
+                    id INTEGER PRIMARY KEY,kind VARCHAR(30) NOT NULL,
+                    level INTEGER NOT NULL,price INTEGER NOT NULL,value INTEGER NOT NULL)
+            """))
+            conn.execute(text("""
+                INSERT INTO clicker_upgrade_catalog VALUES
+                (1,'click','Old Click',100,1,'legacy',1)
+            """))
+            conn.execute(text("""
+                INSERT INTO clicker_upgrade_levels VALUES(1,'click',1,200,1)
+            """))
+        with patch.object(api,'engine',legacy):
+            api.ensure_columns()
+        with legacy.connect() as conn:
+            self.assertIn('value_decimal',
+                {x['name'] for x in inspect(legacy).get_columns('clicker_upgrade_catalog')})
+            self.assertIn('value_decimal',
+                {x['name'] for x in inspect(legacy).get_columns('clicker_upgrade_levels')})
+            self.assertEqual(conn.execute(text(
+                "SELECT value FROM clicker_upgrade_catalog WHERE id=1")).scalar(),1)
+            self.assertEqual(conn.execute(text(
+                "SELECT value FROM clicker_upgrade_levels WHERE id=1")).scalar(),1)
+
     def test_auto_upgrade_uses_configured_income_not_level_count(self):
         with self.sessions() as db:
             db.add(api.ClickerUpgradeCatalog(kind='auto',title='Авто',
