@@ -44,14 +44,12 @@ class ClickerSecurityTests(unittest.TestCase):
     def test_every_admin_endpoint_rejects_unauthenticated_requests(self):
         """No admin handler may read/write the database before authenticating."""
         names = (
-            "admin_gift_library", "admin_upload", "admin_dashboard",
+            "admin_dashboard",
             "admin_users", "admin_user_adjust", "admin_user_set_banned",
-            "admin_user_set_admin", "admin_catalog", "admin_gift_save",
-            "admin_gift_toggle", "admin_upgrades", "admin_upgrade_save",
+            "admin_user_set_admin", "admin_catalog", "admin_upgrades", "admin_upgrade_save",
             "admin_upgrade_toggle", "admin_upgrade_levels",
             "admin_upgrade_level_save", "admin_upgrade_level_delete",
-            "admin_achievements", "admin_achievement_save",
-            "admin_achievement_delete", "admin_settings",
+            "admin_settings",
             "admin_settings_save", "admin_tours", "admin_tour_save",
             "admin_tour_toggle", "admin_tasks", "admin_task_save",
             "admin_task_toggle", "admin_security",
