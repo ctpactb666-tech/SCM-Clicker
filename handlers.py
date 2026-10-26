@@ -3800,43 +3800,17 @@ async def handle_guest_no_queue(message: Message, state: FSMContext):
         await message.answer("❌ Группа не привязана.")
         return
 
-    with Database() as db:
-        user_id = db.get_effective_user_id(real_user_id)
-        participant = db.get_participant(user_id)
-        if not participant or participant.role != ParticipantRole.PENDING:
-            await message.answer("❌ Профиль не найден или роль уже выбрана, начните с «🎟 УЧАСТВОВАТЬ» заново.")
-            await state.clear()
-            return
-
-        points = db.get_user_plus_total(chat_id, real_user_id)
-        redeem_cost = get_plus_redeem_cost()
-        if points < redeem_cost:
-            await message.answer(f"❌ Недостаточно баллов - у вас {points} из {redeem_cost}.")
-            return
-
-        collection_open = db.get_setting('collection_open', '0') == '1'
-        if not collection_open:
-            await message.answer("⏸ Сбор участников уже закрыт - баллы не списаны.")
-            return
-
-        max_guest = get_max_guest()
-        current_guest_count = len(db.get_participants_by_role(ParticipantRole.GUEST))
-        if current_guest_count >= max_guest:
-            await message.answer("😢 Места для гостей уже заняты - попробуйте обычную заявку «🎲 Хочу быть гостем».")
-            return
-
-        # Повторная проверка лимита мест ЗА БАЛЛЫ прямо тут (не только в
-        # клавиатуре) - на случай гонки, если два человека почти одновременно
-        # жали кнопку, пока оставалось последнее место за баллы.
-        plus_guest_used = len([p for p in db.get_participants_by_role(ParticipantRole.GUEST) if p.guest_via_plus])
-        if plus_guest_used >= get_plus_guest_slot_limit():
-            await message.answer("😢 Места за Е-баллы в этом сборе уже заняты - попробуйте обычную заявку «🎲 Хочу быть гостем».")
-            return
-
-        db.deduct_plus_points(chat_id, real_user_id, redeem_cost, giver_id=real_user_id)
-        db.update_participant(user_id, {'role': ParticipantRole.GUEST, 'is_guest': True, 'guest_via_plus': True})
-        remaining = points - redeem_cost
-
+    redeem_cost = get_plus_redeem_cost()
+    plus_cap = get_plus_guest_slot_limit()
+    try:
+        with Database() as db:
+            user_id = db.get_effective_user_id(real_user_id)
+            remaining = db.redeem_primary_guest_slot(
+                user_id, real_user_id, chat_id, redeem_cost, plus_cap,
+            )
+    except ValueError as exc:
+        await message.answer(f"❌ {exc}", parse_mode=None)
+        return
     await state.clear()
     is_admin_user = is_admin(real_user_id)
     await message.answer(
@@ -3961,16 +3935,13 @@ async def process_ruby_custom(message: Message, state: FSMContext):
                     await state.clear()
                     return
 
-            with Database() as db:
-                db.update_participant(user_id, {
-                    'role': ParticipantRole.RUBY,
-                    'ruby_amount': amount,
-                    'tickets': 0,
-                    'total_price': 0,
-                    'paid': False,
-                    'receipt_status': 'none',
-                    'approved_at': datetime.now(),
-                })
+            try:
+                with Database() as db:
+                    db.confirm_primary_test_role(user_id, ParticipantRole.RUBY, amount)
+            except ValueError as exc:
+                await message.answer(f"❌ {exc}", parse_mode=None)
+                await state.clear()
+                return
             await message.answer(
                 f"🧪 *Записаны в ТЕСТОВЫЙ сбор!*\n\n"
                 f"💎 *Рубинов SCM:* {amount}\n\n"
@@ -4083,16 +4054,15 @@ async def process_ticket_count(message: Message, state: FSMContext):
                     await state.clear()
                     return
 
-            with Database() as db:
-                db.update_participant(user_id, {
-                    'role': ParticipantRole.DONAT,
-                    'tickets': count,
-                    'total_price': total_price,
-                    'ruby_amount': 0,
-                    'paid': False,
-                    'receipt_status': 'none',
-                    'approved_at': datetime.now(),
-                })
+            try:
+                with Database() as db:
+                    db.confirm_primary_test_role(
+                        user_id, ParticipantRole.DONAT, count, total_price,
+                    )
+            except ValueError as exc:
+                await message.answer(f"❌ {exc}", parse_mode=None)
+                await state.clear()
+                return
             await message.answer(
                 f"🧪 *Записаны в ТЕСТОВЫЙ сбор!*\n\n"
                 f"🎫 *Билетов SCM:* {count} шт.\n\n"

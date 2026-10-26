@@ -1809,6 +1809,67 @@ class Database:
             if confirmed_tickets + reserved_tickets + amount > limits["tickets"]:
                 raise ValueError("Все билеты сбора №1 уже выкуплены или зарезервированы")
 
+    def confirm_primary_test_role(self, user_id: int, role: ParticipantRole,
+                                  amount: int, total_price: int = 0) -> Participant:
+        """Commit test-mode assignment only if the role and ticket pool still fit."""
+        try:
+            self._lock_primary_collection_capacity()
+            if self._primary_live_setting("collection_test_mode", "0") != "1":
+                raise ValueError("Тестовый режим уже закончился")
+            participant = self.get_participant(user_id)
+            if participant is None or participant.role != ParticipantRole.PENDING:
+                raise ValueError("Роль уже назначена или профиль недоступен")
+            self._check_primary_role_capacity(participant, role, amount)
+            participant.role = role
+            participant.tickets = amount if role == ParticipantRole.DONAT else 0
+            participant.ruby_amount = amount if role == ParticipantRole.RUBY else 0
+            participant.total_price = total_price if role == ParticipantRole.DONAT else 0
+            participant.paid = False
+            participant.receipt_status = "none"
+            participant.approved_at = datetime.now()
+            self.db.commit()
+            self.db.refresh(participant)
+            return participant
+        except Exception:
+            self.db.rollback()
+            raise
+
+    def redeem_primary_guest_slot(self, user_id: int, real_user_id: int,
+                                  chat_id: int, cost: int, plus_slot_cap: int) -> int:
+        """Spend reputation and reserve a guest seat in one database transaction."""
+        if any(type(value) is not int or value <= 0
+               for value in (user_id, real_user_id, cost)):
+            raise ValueError("Некорректные параметры гостевого места")
+        if type(plus_slot_cap) is not int or plus_slot_cap <= 0:
+            raise ValueError("Гостевые места за баллы закончились")
+        try:
+            self._lock_primary_collection_capacity()
+            if self._primary_live_setting("collection_open", "0") != "1":
+                raise ValueError("Сбор участников уже закрыт — баллы не списаны")
+            participant = self.get_participant(user_id)
+            if participant is None or participant.role != ParticipantRole.PENDING:
+                raise ValueError("Место уже назначено или профиль недоступен")
+            points = self.get_user_plus_total(chat_id, real_user_id)
+            if points < cost:
+                raise ValueError("Недостаточно баллов для гостевого места")
+            approved_guests = self.get_participants_by_role(ParticipantRole.GUEST)
+            if len(approved_guests) >= self._primary_capacity_limits()["guest"]:
+                raise ValueError("Гостевые места закончились — баллы не списаны")
+            if sum(bool(p.guest_via_plus) for p in approved_guests) >= plus_slot_cap:
+                raise ValueError("Места за Е-баллы уже заняты — баллы не списаны")
+            self.db.add(PlusPoint(
+                chat_id=chat_id, giver_id=real_user_id, receiver_id=real_user_id,
+                amount=-cost, reason="redeem_guest",
+            ))
+            participant.role = ParticipantRole.GUEST
+            participant.is_guest = True
+            participant.guest_via_plus = True
+            self.db.commit()
+            return points - cost
+        except Exception:
+            self.db.rollback()
+            raise
+
     # ===== ЧЕКИ И ПОДТВЕРЖДЕНИЕ ОПЛАТЫ =====
 
     def set_pending_payment(self, user_id: int, role: ParticipantRole, tickets: int,

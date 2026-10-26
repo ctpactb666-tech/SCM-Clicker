@@ -157,5 +157,54 @@ class PrimaryCollectionCapacityTests(unittest.TestCase):
         self.assertIn("1602", summary)
 
 
+    def test_test_mode_assignment_is_atomic_and_respects_ticket_cap(self):
+        with Database() as db:
+            db.set_setting("collection_test_mode", "1")
+            db.set_setting("max_tickets", "2")
+            for uid in (1701, 1702, 1703):
+                self.new_participant(db, uid)
+        barrier = threading.Barrier(3)
+        def assign(uid):
+            barrier.wait(timeout=10)
+            with Database() as db:
+                try:
+                    db.confirm_primary_test_role(uid, ParticipantRole.DONAT, 1, 10)
+                    return True
+                except ValueError:
+                    return False
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            values = list(pool.map(assign, (1701, 1702, 1703)))
+        self.assertEqual(sum(values), 2)
+        with Database() as db:
+            self.assertEqual(len(db.get_participants_by_role(ParticipantRole.DONAT)), 2)
+            self.assertEqual(sum(p.tickets for p in db.get_participants_by_role(ParticipantRole.DONAT)), 2)
+
+    def test_guest_points_and_last_seat_are_claimed_once(self):
+        from models import PlusPoint
+        with Database() as db:
+            for uid in (1801, 1802):
+                self.new_participant(db, uid)
+                db.db.add(PlusPoint(chat_id=-10088, giver_id=uid, receiver_id=uid,
+                                    amount=200, reason="test_reputation"))
+            db.db.commit()
+        barrier = threading.Barrier(2)
+        def redeem(uid):
+            barrier.wait(timeout=10)
+            with Database() as db:
+                try:
+                    return (uid, db.redeem_primary_guest_slot(uid, uid, -10088, 100, 1))
+                except ValueError:
+                    return (uid, None)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(redeem, (1801, 1802)))
+        winners = [uid for uid, remaining in results if remaining is not None]
+        self.assertEqual(len(winners), 1, results)
+        with Database() as db:
+            guests = db.get_participants_by_role(ParticipantRole.GUEST)
+            self.assertEqual([p.user_id for p in guests], winners)
+            for uid in (1801, 1802):
+                balance = db.get_user_plus_total(-10088, uid)
+                self.assertEqual(balance, 100 if uid in winners else 200)
+
 if __name__ == "__main__":
     unittest.main()
