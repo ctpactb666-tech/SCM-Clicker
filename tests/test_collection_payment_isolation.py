@@ -101,7 +101,7 @@ class CollectionPaymentIsolationTests(unittest.TestCase):
         with patch.object(handlers, "is_admin", return_value=True), \
              patch.object(handlers, "is_super_admin", return_value=True):
             asyncio.run(handlers.handle_topup_slot_choice(cb, state))
-        self.assertIn("пока недоступна", cb.message.answer.await_args.args[0])
+        self.assertIn("ДОКУПКА — СБОР №2", cb.message.answer.await_args.args[0])
         self.assertEqual(handlers.temp_data[91234]["topup_collection_slot"], 2)
         state.clear.assert_awaited_once()
 
