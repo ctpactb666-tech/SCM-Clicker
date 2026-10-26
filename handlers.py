@@ -10107,7 +10107,7 @@ def build_admin_bot_directory_page(section: str, page: int = 0):
             "ruby": "Спонсор", "guest": "Гость",
         }.get(role, role)
         lines.extend((
-            f"{index}. {p.game_nickname or p.name or 'Без ника'}",
+            f"{index}. 🎮 Ник: {p.game_nickname or p.name or 'Без ника'}",
             f"   🏷 Тег: {p.game_tag or '—'}",
             f"   {source} | ID {account_id} | {role_label}",
         ))
