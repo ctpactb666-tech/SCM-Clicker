@@ -139,6 +139,40 @@ class ClickerFinancialGuardsTests(unittest.TestCase):
                 self.assertEqual(bot.query(func.sum(PlusPoint.amount))
                     .filter_by(receiver_id=444,chat_id=100).scalar(),1)
 
+    def test_admin_reset_allows_rebuy_without_reusing_old_receipts(self):
+        local=self.local_clicker_sessions()
+        with (patch.object(api,'_bot_db',side_effect=self.sessions),
+              patch.object(api,'core_chat_id',return_value=100)):
+            with local() as db:
+                first=api._reserve_bot_purchase(
+                    db,444,'before_reset_upgrade_001','upgrade','click',8,2,1)
+                self.assertTrue(api._apply_bot_purchase(db,444,first))
+                self.assertEqual(db.query(api.ClickerUpgrade)
+                                 .filter_by(user_id=444,kind='click').first().level,1)
+                # A duplicate level before reset cannot debit.
+                self.assertEqual(api._reserve_bot_purchase(
+                    db,444,'duplicate_before_reset_001','upgrade','click',1,2,1),
+                    'stale_level')
+                # Admin reset removes acquired levels while keeping the
+                # ledger and purchase receipts as a permanent audit trail.
+                db.query(api.ClickerUpgrade).filter_by(user_id=444).delete()
+                account=db.query(api.ClickerAccount).filter_by(user_id=444).first()
+                account.click_power=1
+                db.commit()
+                again=api._reserve_bot_purchase(
+                    db,444,'after_reset_upgrade_0001','upgrade','click',2,2,1)
+                self.assertIsInstance(again,ClickerPurchaseReceipt)
+                self.assertNotEqual(first.request_key,again.request_key)
+                self.assertTrue(api._apply_bot_purchase(db,444,again))
+                self.assertEqual(db.query(api.ClickerUpgrade)
+                                 .filter_by(user_id=444,kind='click').first().level,1)
+                self.assertEqual(db.query(api.ClickerAccount)
+                                 .filter_by(user_id=444).first().click_power,3)
+            with self.sessions() as bot:
+                self.assertEqual(bot.query(ClickerPurchaseReceipt).count(),2)
+                self.assertEqual(bot.query(func.sum(PlusPoint.amount))
+                                 .filter_by(receiver_id=444,chat_id=100).scalar(),0)
+
     def test_same_request_key_of_different_user_has_independent_receipt(self):
         local=self.local_clicker_sessions()
         with self.sessions() as bot:
