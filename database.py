@@ -1318,15 +1318,17 @@ class Database:
         from models import CollectionSlot, CollectionTopup
         if type(topup_id) is not int or topup_id <= 0 or type(user_id) is not int or user_id <= 0:
             raise ValueError("Некорректная заявка")
-        if not isinstance(file_id, str) or not 1 <= len(file_id) <= 512:
+        if not isinstance(file_id, str) or not 1 <= len(file_id.strip()) <= 512:
             raise ValueError("Некорректный чек")
+        file_id = file_id.strip()
         try:
             if self.db.get_bind().dialect.name == "sqlite":
                 from sqlalchemy import text
                 self.db.execute(text("BEGIN IMMEDIATE"))
             slot = self.db.query(CollectionSlot).filter_by(slot_number=2).with_for_update().first()
             topup = self.db.query(CollectionTopup).filter_by(id=topup_id, collection_id=slot.id if slot else -1, user_id=user_id).with_for_update().first()
-            if slot is None or slot.status != "open" or topup is None or topup.status not in ("awaiting_receipt", "rejected"):
+            if (slot is None or slot.status != "open" or slot.mode == "test"
+                    or topup is None or topup.status not in ("awaiting_receipt", "rejected")):
                 raise ValueError("Заявка недоступна для отправки чека")
             if topup.status == "rejected" and topup.receipt_file_id == file_id:
                 raise ValueError("Этот чек отклонён. Пришлите новый файл")
@@ -1374,8 +1376,8 @@ class Database:
                 from sqlalchemy import text
                 self.db.execute(text("BEGIN IMMEDIATE"))
             slot = self.db.query(CollectionSlot).filter_by(slot_number=2).with_for_update().first()
-            if slot is None or slot.status != "open":
-                raise ValueError("Сбор №2 закрыт")
+            if slot is None or slot.status != "open" or slot.mode == "test":
+                raise ValueError("Сбор №2 закрыт или работает в тестовом режиме")
             topup = self.db.query(CollectionTopup).filter_by(id=topup_id, collection_id=slot.id).with_for_update().first()
             if topup is None or topup.status != "pending_review" or not topup.receipt_file_id:
                 raise ValueError("Чек уже обработан или не отправлен")
@@ -1487,7 +1489,7 @@ class Database:
             if slot_number == 2 and slot.mode == "test":
                 raise ValueError("Во время тестового сбора чеки не требуются")
             if entry.role == "ruby" and entry.ruby_amount <= 0:
-                raise ValueError("Для спонсора сначала укажите количество рубинов")
+                raise ValueError("Для спонсора сначала укажите количество алмазов")
             if entry.receipt_status == "approved":
                 raise ValueError("Чек уже подтверждён")
             if (slot_number == 2 and entry.receipt_status == "rejected"
@@ -1663,8 +1665,8 @@ class Database:
                     .with_for_update().first())
             if slot is None:
                 raise ValueError("Сбор не найден")
-            if slot_number == 2 and slot.status != "open":
-                raise ValueError("Чеки второго сбора можно проверять только пока сбор открыт")
+            if slot_number == 2 and (slot.status != "open" or slot.mode == "test"):
+                raise ValueError("Чеки второго сбора можно проверять только в открытом реальном сборе")
             entry = (self.db.query(CollectionEntry)
                      .filter_by(collection_id=slot.id, user_id=user_id)
                      .with_for_update().first())
