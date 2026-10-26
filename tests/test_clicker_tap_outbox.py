@@ -72,6 +72,78 @@ class TapOutboxTests(unittest.TestCase):
         with self.bot_sessions() as db:
             self.assertEqual(db.query(PlusPoint).count(), 1)
 
+    def test_all_clicker_earning_sources_post_once_to_bot(self):
+        awards = [
+            ('auto-credit-event-001', 7, 'clicker_auto_credit'),
+            ('bonus-credit-event-001', 2, 'clicker_bonus_credit'),
+            ('task-credit-event-001', 8, 'clicker_task_credit'),
+        ]
+        with self.local_sessions() as db:
+            for key,amount,reason in awards:
+                db.add(api.ClickerTapOutbox(
+                    user_id=777,event_key=key,amount=amount,reason=reason))
+            db.commit()
+        with self.local_sessions() as db:
+            self.assertEqual(api.dispatch_pending_tap_credits(db,777),
+                             {'delivered':3,'remaining':0})
+            self.assertEqual(api.dispatch_pending_tap_credits(db,777),
+                             {'delivered':0,'remaining':0})
+        with self.bot_sessions() as bot:
+            points=bot.query(PlusPoint).order_by(PlusPoint.id).all()
+            self.assertEqual([(p.amount,p.reason) for p in points],
+                             [(amount,reason) for _,amount,reason in awards])
+            self.assertEqual(bot.query(ClickerTapCreditReceipt).count(),3)
+
+    def test_new_earning_reason_replay_survives_lost_clicker_ack(self):
+        from tap_credit_ledger import post_tap_credit_once
+        reason='clicker_bonus_credit'
+        with self.local_sessions() as db:
+            db.add(api.ClickerTapOutbox(
+                user_id=777,event_key='lost-bonus-ack-001',
+                amount=5,reason=reason))
+            db.commit()
+        # SCM Bot committed the E award and receipt, then local ack failed.
+        with self.bot_sessions() as bot:
+            self.assertTrue(post_tap_credit_once(
+                bot,user_id=777,event_key='lost-bonus-ack-001',
+                amount=5,chat_id=-100,reason=reason))
+        with self.local_sessions() as db:
+            self.assertEqual(api.dispatch_pending_tap_credits(db,777)['delivered'],1)
+        with self.bot_sessions() as bot:
+            self.assertEqual(bot.query(PlusPoint).count(),1)
+            self.assertEqual(bot.query(PlusPoint).one().amount,5)
+
+    def test_old_outbox_schema_gets_default_tap_reason(self):
+        from sqlalchemy import text, inspect
+        with self.local_engine.begin() as conn:
+            # Simulate an existing pre-update Clicker database by rebuilding
+            # just the test outbox with its previous column layout.
+            conn.execute(text('DROP TABLE clicker_tap_outbox'))
+            conn.execute(text("""
+                CREATE TABLE clicker_tap_outbox (
+                    id INTEGER PRIMARY KEY, user_id BIGINT NOT NULL,
+                    event_key VARCHAR(80) NOT NULL UNIQUE,
+                    amount INTEGER NOT NULL,
+                    delivered_at DATETIME, created_at DATETIME NOT NULL
+                )
+            """))
+            conn.execute(text("""
+                INSERT INTO clicker_tap_outbox
+                (user_id,event_key,amount,created_at)
+                VALUES (777,'legacy-tap-credit-001',3,CURRENT_TIMESTAMP)
+            """))
+        with patch.object(api,'engine',self.local_engine):
+            api.ensure_columns()
+        self.assertIn('reason',{
+            c['name'] for c in inspect(self.local_engine)
+                .get_columns('clicker_tap_outbox')})
+        with self.local_sessions() as db:
+            row=db.query(api.ClickerTapOutbox).first()
+            self.assertEqual(row.reason,'clicker_tap')
+            self.assertEqual(api.dispatch_pending_tap_credits(db,777)['delivered'],1)
+        with self.bot_sessions() as bot:
+            self.assertEqual(bot.query(PlusPoint).one().reason,'clicker_tap')
+
     def test_profile_retries_outbox_without_new_click(self):
         self.add_pending()
         req = SimpleNamespace()
