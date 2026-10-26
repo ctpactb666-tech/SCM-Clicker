@@ -31,6 +31,24 @@ class ClickerSimplifiedUiTests(unittest.TestCase):
             with self.subTest(kept=kept):
                 self.assertIn(kept, source)
 
+    def test_mobile_bottom_tabs_are_four_equal_safe_area_buttons(self):
+        import re
+        source = (Path(__file__).resolve().parent.parent / "index.html").read_text("utf-8")
+        match = re.search(r'<nav class="bottom" id="bottomNav"[^>]*>(.*?)</nav>',
+                          source, flags=re.S)
+        self.assertIsNotNone(match)
+        buttons = re.findall(r'<button[^>]+data-user="([^"]+)"[^>]*>', match.group(1))
+        self.assertEqual(buttons, ["clicker", "upgrades", "profile", "rating"])
+        self.assertEqual(match.group(1).count('class="bottom-label"'), 4)
+        self.assertIn("grid-template-columns:repeat(4,minmax(0,1fr))", source)
+        self.assertNotIn("grid-template-columns:repeat(5,1fr);position:fixed", source)
+        self.assertIn("height:calc(82px + var(--safe-bottom))", source)
+        self.assertIn("padding:10px 10px calc(104px + var(--safe-bottom))", source)
+        self.assertIn(".bottom.admin-hidden{display:none}", source)
+        self.assertIn("@media(max-width:360px)", source)
+        self.assertIn("aria-current=\"page\"", match.group(1))
+        self.assertIn("b.removeAttribute('aria-current')", source)
+
     def test_player_profile_navigation_remains_available_without_social_features(self):
         source = (Path(__file__).resolve().parent.parent / "index.html").read_text("utf-8")
         # Both rating entries and the player directory still link to profiles.
