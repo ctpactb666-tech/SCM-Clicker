@@ -59,6 +59,36 @@ class ClickerFinancialGuardsTests(unittest.TestCase):
             db.commit()
         return sessions
 
+    def test_fractional_click_upgrade_receipt_and_replay_give_exact_half_e(self):
+        local=self.local_clicker_sessions()
+        with local() as db:
+            db.add(api.ClickerSetting(key='tap_reward',value='0.5'))
+            db.add(api.ClickerUpgradeCatalog(
+                kind='click',title='Сила клика',base_price=8,
+                value=1,value_decimal='0.5',active=True))
+            db.commit()
+        api._clicker_settings_cache['fetched_at']=0.0
+        api._clicker_settings_cache['data']={}
+        with (patch.object(api,'_bot_db',side_effect=self.sessions),
+              patch.object(api,'core_chat_id',return_value=100)):
+            with local() as db:
+                price,effect=api.resolve_upgrade_level(
+                    db,db.query(api.ClickerUpgradeCatalog).filter_by(kind='click').one(),0)
+                self.assertEqual((price,effect),(8,0.5))
+                receipt=api._reserve_bot_purchase(
+                    db,444,'fractional_click_purchase_01',
+                    'upgrade','click',price,-50,1)
+                self.assertEqual(receipt.value,-50)
+                self.assertTrue(api._apply_bot_purchase(db,444,receipt))
+                self.assertFalse(api._apply_bot_purchase(db,444,receipt))
+                player=db.query(api.ClickerAccount).filter_by(user_id=444).one()
+                self.assertEqual(player.click_power,1.5)
+                self.assertEqual(api.effective_tap_reward(db,player),1.0)
+            with self.sessions() as bot:
+                self.assertEqual(bot.query(ClickerPurchaseReceipt).count(),1)
+                self.assertEqual(bot.query(func.sum(PlusPoint.amount))
+                                 .filter_by(chat_id=100,receiver_id=444).scalar(),2)
+
     def test_bot_debit_survives_local_failure_and_replays_once(self):
         """BOT debits E and records the entitlement together, even if Clicker crashes."""
         local=self.local_clicker_sessions()
