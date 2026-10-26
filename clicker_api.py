@@ -15,7 +15,7 @@ from sqlalchemy.orm import sessionmaker, declarative_base
 # кликера", а не "та же база, что и у бота". Функции, которым ДЕЙСТВИТЕЛЬНО
 # нужна база бота (баланс "Е", участники, настройки, зарплатные админы,
 # розыгрыши) - используют BotSessionLocal()/_bot_db() явно, отдельно.
-from models import Base as BotBase, engine as bot_engine, SessionLocal as BotSessionLocal, Participant, PlusPoint, UserRatingStats, SalariedAdmin, Giveaway, GiveawayParticipant, Settings, ChatMember, ChatActivityDaily, ClickerTransferReceipt
+from models import Base as BotBase, engine as bot_engine, SessionLocal as BotSessionLocal, Participant, PlusPoint, UserRatingStats, SalariedAdmin, Giveaway, GiveawayParticipant, Settings, ChatMember, ChatActivityDaily, ClickerTransferReceipt, ClickerPurchaseReceipt
 
 log = logging.getLogger('scm.clicker')
 
@@ -103,6 +103,17 @@ class ClickerAccount(Base):
 class ClickerUpgrade(Base):
     __tablename__='clicker_upgrades'
     id=Column(Integer, primary_key=True); user_id=Column(BigInteger, nullable=False, index=True); kind=Column(String(30), nullable=False); level=Column(Integer, default=0); updated_at=Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+class ClickerPurchaseApplied(Base):
+    """Clicker-side exactly-once delivery marker for a BOT-funded purchase.
+
+    Inserted in the SAME Clicker transaction as the upgrade/tour entitlement.
+    """
+    __tablename__='clicker_purchase_applied'
+    id=Column(Integer,primary_key=True)
+    user_id=Column(BigInteger,nullable=False,index=True)
+    request_key=Column(String(80),nullable=False,unique=True)
+    created_at=Column(DateTime,default=datetime.utcnow,nullable=False)
+
 class ClickerGiftPurchase(Base):
     __tablename__='clicker_gift_purchases'
     id=Column(Integer, primary_key=True); user_id=Column(BigInteger, nullable=False, index=True); recipient_id=Column(BigInteger, nullable=True, index=True); gift_key=Column(String(50), nullable=False); price=Column(Integer, nullable=False); currency=Column(String(10), default='E'); status=Column(String(20), default='sent'); created_at=Column(DateTime, default=datetime.utcnow)
@@ -1062,6 +1073,186 @@ async def click(req):
     except Exception as e:
         db.rollback();log.exception('click failed for uid=%s',uid);return j({'error':'Внутренняя ошибка сервера'},500)
     finally:db.close()
+
+def _purchase_request_key(data):
+    """Only authenticated user requests; keys are deduplicated by BOT ledger."""
+    supplied=data.get('request_key')
+    if supplied is None:
+        # Compatibility with an old cached Mini App; modern UI sends stable keys.
+        return uuid.uuid4().hex
+    if not isinstance(supplied,str) or not re.fullmatch(r'[A-Za-z0-9_-]{16,80}',supplied):
+        raise ValueError('Некорректный ключ покупки')
+    return supplied
+
+
+def _bot_purchase_receipts(user_id):
+    """BOT is the authority: discover even debits whose local commit crashed."""
+    session=_bot_db()
+    try:
+        receipts=(session.query(ClickerPurchaseReceipt)
+                  .filter_by(user_id=user_id)
+                  .order_by(ClickerPurchaseReceipt.id).all())
+        for receipt in receipts:
+            session.expunge(receipt)
+        return receipts
+    finally:
+        session.close()
+
+
+def _reserve_bot_purchase(db, user_id, request_key, kind, item_key, price, value,
+                          target_level=0, tour_capacity=None):
+    """Atomic BOT debit + durable receipt, never debit Clicker local balance.
+
+    Same sender advisory/writer lock as manual E changes and other paid actions.
+    Tour capacity uses a separate BOT lock and counts in-flight purchases,
+    including purchases not yet projected to the local Clicker DB.
+    """
+    if kind not in ('upgrade','tour') or type(user_id) is not int or user_id<=0:
+        raise ValueError('Некорректная покупка')
+    if (not isinstance(request_key,str) or
+            not re.fullmatch(r'[A-Za-z0-9_-]{16,80}',request_key)):
+        raise ValueError('Некорректный ключ покупки')
+    if (type(price) is not int or not 0<price<=(1<<31)-1 or
+            type(value) is not int or value<=0 or
+            type(target_level) is not int or target_level<0):
+        raise ValueError('Некорректная стоимость/эффект покупки')
+    if kind=='upgrade' and item_key not in ('click','energy','auto','multiplier'):
+        raise ValueError('Неподдерживаемое улучшение')
+    bot=_bot_db()
+    try:
+        balance=locked_transfer_balance(bot,user_id)
+        previous=(bot.query(ClickerPurchaseReceipt)
+                  .filter_by(user_id=user_id,request_key=request_key).first())
+        if previous is not None:
+            if previous.kind!=kind or previous.item_key!=str(item_key):
+                raise ValueError('Ключ уже используется для другой покупки')
+            bot.expunge(previous)
+            return previous
+
+        if kind=='tour':
+            tour_id=int(item_key)
+            if tour_id<=0 or type(tour_capacity) is not int or tour_capacity<=0:
+                raise ValueError('Некорректная вместимость тура')
+            if bot.get_bind().dialect.name=='postgresql':
+                # Negative advisory key: disjoint from valid Telegram IDs.
+                bot.execute(text('SELECT pg_advisory_xact_lock(:key)'),
+                            {'key': -tour_id})
+            reservations=(bot.query(ClickerPurchaseReceipt)
+                          .filter_by(kind='tour',item_key=str(tour_id)).all())
+            if any(r.user_id==user_id for r in reservations):
+                # An earlier purchase used a different request key. Reconcile,
+                # do not charge for a second place in the same tour.
+                for r in reservations:
+                    if r.user_id==user_id:
+                        bot.expunge(r)
+                        return r
+            # Existing pre-upgrade Clicker entries count once, without
+            # double-counting BOT-funded reservations already projected.
+            legacy=(db.query(ClickerTourParticipant.user_id)
+                    .filter_by(tour_id=tour_id).all())
+            occupied=len({r.user_id for r in reservations} |
+                         {int(uid) for (uid,) in legacy})
+            if occupied>=tour_capacity:
+                return 'full'
+
+        if balance<price:
+            return None
+        receipt=ClickerPurchaseReceipt(
+            user_id=user_id,request_key=request_key,kind=kind,
+            item_key=str(item_key),price_e=price,value=value,
+            target_level=target_level)
+        bot.add(receipt)
+        core_delta(None,user_id,-price,giver=user_id,
+                   reason='clicker_upgrade' if kind=='upgrade' else 'tour_join',
+                   bot_db=bot)
+        bot.commit()
+        bot.refresh(receipt)
+        bot.expunge(receipt)
+        return receipt
+    except Exception:
+        bot.rollback()
+        raise
+    finally:
+        bot.close()
+
+
+def _apply_bot_purchase(db, user_id, receipt):
+    """Commit marker and entitlement together locally, or neither.
+
+    BOT debit/receipt survives a Clicker crash; replay can be called again
+    without granting duplicate levels, currency, or tour seats.
+    """
+    if receipt.user_id!=user_id:
+        raise ValueError('Покупка другого пользователя')
+    if (db.query(ClickerPurchaseApplied)
+          .filter_by(user_id=user_id,request_key=receipt.request_key).first()):
+        return False
+    try:
+        db.add(ClickerPurchaseApplied(user_id=user_id,
+                                     request_key=receipt.request_key))
+        # Reserve unique key before applying any effect. On concurrency conflict
+        # the losing transaction rolls back its entire entitlement.
+        db.flush()
+        if receipt.kind=='upgrade':
+            current=(db.query(ClickerUpgrade)
+                     .filter_by(user_id=user_id,kind=receipt.item_key).first())
+            level=int(current.level or 0) if current else 0
+            target=int(receipt.target_level)
+            if level<target-1:
+                raise RuntimeError('Нужна предыдущая покупка улучшения')
+            if level==target-1:
+                a=db.query(ClickerAccount).filter_by(user_id=user_id).first()
+                if a is None:
+                    a=account(db,user_id)
+                if current is None:
+                    current=ClickerUpgrade(user_id=user_id,
+                                           kind=receipt.item_key,level=0)
+                    db.add(current)
+                current.level=target
+                effect=int(receipt.value)
+                if receipt.item_key=='click':
+                    a.click_power+=effect
+                elif receipt.item_key=='energy':
+                    a.max_energy+=effect
+                    a.energy=min(a.max_energy,a.energy+effect)
+                elif receipt.item_key=='auto':
+                    a.auto_per_sec+=effect
+                elif receipt.item_key=='multiplier':
+                    now=datetime.utcnow()
+                    if a.multiplier_expires_at and a.multiplier_expires_at>now:
+                        a.multiplier=max(1,int(a.multiplier or 1))+effect
+                        a.multiplier_expires_at+=timedelta(hours=1)
+                    else:
+                        a.multiplier=1+effect
+                        a.multiplier_expires_at=now+timedelta(hours=1)
+                log_action(db,user_id,'upgrade_purchase',
+                           detail=f'{receipt.item_key}:{receipt.request_key}')
+            # level >= target: projection was already present in a restored
+            # database; record delivery, NEVER double-grant its effect.
+        elif receipt.kind=='tour':
+            tour_id=int(receipt.item_key)
+            if not db.query(ClickerTourParticipant).filter_by(
+                    tour_id=tour_id,user_id=user_id).first():
+                db.add(ClickerTourParticipant(
+                    tour_id=tour_id,user_id=user_id,paid_e=receipt.price_e))
+        else:
+            raise ValueError('Неизвестный вид покупки')
+        db.commit()
+        return True
+    except Exception:
+        db.rollback()
+        raise
+
+
+def reconcile_bot_purchases(db,user_id):
+    """Replay BOT-authorized purchases; intentionally NOT called on each tap."""
+    receipts=_bot_purchase_receipts(int(user_id))
+    delivered=0
+    for receipt in receipts:
+        if _apply_bot_purchase(db,int(user_id),receipt):
+            delivered+=1
+    return delivered
+
 
 def resolve_upgrade_level(db,c,level):
     """Цена/эффект для покупки уровня (level+1) улучшения c. Если админ
