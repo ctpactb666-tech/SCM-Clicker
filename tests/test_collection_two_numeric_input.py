@@ -40,6 +40,7 @@ class CollectionTwoNumericInputTests(unittest.TestCase):
         async def run():
             callback = SimpleNamespace(
                 from_user=SimpleNamespace(id=123),
+                bot=SimpleNamespace(send_message=AsyncMock(),delete_message=AsyncMock()),
                 message=SimpleNamespace(
                     chat=SimpleNamespace(type="private"),
                     edit_reply_markup=AsyncMock(), answer=AsyncMock(),
