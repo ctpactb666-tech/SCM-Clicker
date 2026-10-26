@@ -176,5 +176,22 @@ class PaidGuestBothCollectionsTests(unittest.TestCase):
         self.assertEqual(self.receipts(111,"redeem_guest2"),1)
 
 
+    def test_real_e_not_charged_in_test_modes(self):
+        self.fund(112,8000)
+        self.participant(112)
+        with Database() as db:
+            db.set_setting("collection_test_mode","1")
+            with self.assertRaisesRegex(ValueError,"тестовом"):
+                db.redeem_primary_guest_slot(112,112,self.CHAT,8000,1)
+            db.configure_collection_slot(2,mode="test")
+            self.assertEqual(db.get_collection_two_e_guest_availability()["available"],0)
+            with self.assertRaisesRegex(ValueError,"тестовом"):
+                db.redeem_collection_two_e_guest(112,8000)
+        self.assertEqual(self.balance(112),8000)
+        self.assertEqual(self.receipts(112,"redeem_guest"),0)
+        self.assertEqual(self.receipts(112,"redeem_guest2"),0)
+
+
+
 if __name__=="__main__":
     unittest.main()

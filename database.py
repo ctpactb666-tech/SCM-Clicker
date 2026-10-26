@@ -1384,7 +1384,7 @@ class Database:
     def get_collection_two_e_guest_availability(self):
         """Public display only; redemption rechecks all fields under locks."""
         slot = self.get_collection_slot(2)
-        if slot is None or slot.status != "open":
+        if slot is None or slot.status != "open" or slot.mode == "test":
             return {"available": 0, "cost": self._live_plus_guest_cost()}
         from models import CollectionEntry
         cap = self.get_collection_two_limits()["guest"]
@@ -1414,6 +1414,8 @@ class Database:
                     .filter_by(slot_number=2).with_for_update().first())
             if slot is None or slot.status != "open":
                 raise ValueError("Сбор №2 уже закрыт — Е не списаны")
+            if slot.mode == "test":
+                raise ValueError("В тестовом сборе Е не списываются")
             if (self.db.query(CollectionEntry)
                     .filter_by(collection_id=slot.id, user_id=user_id).first()) is not None:
                 raise ValueError("Вы уже подали заявку в сбор №2 — Е не списаны")
@@ -2010,6 +2012,8 @@ class Database:
             self._lock_primary_collection_capacity()
             if self._primary_live_setting("collection_open", "0") != "1":
                 raise ValueError("Сбор участников уже закрыт — баллы не списаны")
+            if self._primary_live_setting("collection_test_mode", "0") == "1":
+                raise ValueError("В тестовом сборе Е не списываются")
             if cost != self._live_plus_guest_cost():
                 raise ValueError("Цена гостевого места изменилась — Е не списаны")
             if chat_id != self.get_guest_wallet_chat_id():

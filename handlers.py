@@ -586,7 +586,7 @@ def current_role_selection_keyboard(user_id: int = None) -> ReplyKeyboardMarkup:
     не показывается, даже если общие гостевые места ещё свободны (они
     зарезервированы под обычных гостей)."""
     show_guest_no_queue = False
-    if user_id is not None and get_max_guest() > 0:
+    if user_id is not None and get_max_guest() > 0 and not is_collection_test_mode():
         chat_id = get_shared_e_balance_chat_id()
         if chat_id:
             with Database() as db:
