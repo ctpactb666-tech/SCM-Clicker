@@ -15,6 +15,7 @@ import logging
 import re
 import asyncio
 import hashlib
+import hmac
 import secrets
 import os
 import tempfile
@@ -4269,9 +4270,9 @@ async def process_receipt(message: Message, state: FSMContext):
 
         caption = (
             "🧾 *Новый чек на проверку*\n\n"
-            f"👤 {sanitize_text(participant.name)}\n"
-            f"🎮 {sanitize_text(participant.game_nickname)}\n"
-            f"🏷 {sanitize_text(participant.game_tag)}\n\n"
+            f"👤 Telegram: {sanitize_text(participant.name)}\n"
+            f"🎮 Игровой ник: {sanitize_text(participant.game_nickname)}\n"
+            f"🏷 Игровой тег: {sanitize_text(participant.game_tag)}\n\n"
         )
         if role == ParticipantRole.DONAT:
             caption += f"💰 Донатер: {tickets} билетов, {total_price}₽\n"
@@ -8397,7 +8398,7 @@ async def collection_two_receipt_start(callback: CallbackQuery, state: FSMContex
 def format_collection_two_receipt_caption(*, user_id: int, role: str,
                                           tickets: int, ruby_amount: int,
                                           total_price: int, game_nickname: str = "",
-                                          game_tag: str = "") -> str:
+                                          game_tag: str = "", display_name: str = "") -> str:
     """Same plain-text caption for new and pending checks in collection 2."""
     role_label = {"donat": "Дилер", "ruby": "Спонсор", "guest": "Гость"}.get(role, role)
     unit_line = (f"🎟 Куплено билетов: {tickets}" if role == "donat"
@@ -8408,8 +8409,10 @@ def format_collection_two_receipt_caption(*, user_id: int, role: str,
     # Plain text and short untrusted fields keep Telegram photo captions valid.
     nick = str(game_nickname or "не указан").strip()[:100]
     tag = str(game_tag or "не указан").strip()[:100]
+    name = str(display_name or "не указан").strip()[:100]
     return ("🔵 Сбор №2 — чек на проверку\n"
-            f"👤 Ник: {nick}\n🏷 Тег: {tag}\n"
+            f"👤 Telegram: {name}\n"
+            f"🎮 Игровой ник: {nick}\n🏷 Игровой тег: {tag}\n"
             f"🆔 Telegram ID: {user_id}\n🎭 Роль: {role_label}\n"
             f"{unit_line}\n{pay_line}")
 
@@ -8459,21 +8462,286 @@ def format_collection_two_receipt_user_result(
     )
 
 
+def collection_two_receipt_review_keyboard(user_id: int, file_id: str) -> InlineKeyboardMarkup:
+    """All three actions for the same pending primary receipt; Telegram callbacks <64 bytes."""
+    token = hashlib.sha256(file_id.encode()).hexdigest()[:16]
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="✅ Подтвердить",
+                              callback_data=f"scm2_receipt:yes:{user_id}:{token}")],
+        [InlineKeyboardButton(text="❌ Отклонить",
+                              callback_data=f"scm2_receipt:no:{user_id}:{token}")],
+        [InlineKeyboardButton(text="❓ Вопрос",
+                              callback_data=f"scm2_q:r:{user_id}:{token}")],
+    ])
+
+
+def collection_two_topup_review_keyboard(topup) -> InlineKeyboardMarkup:
+    """Approve, reject and ask a question about this *specific* submitted topup."""
+    token = Database.collection_two_topup_token(topup)
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="✅ Подтвердить",
+                              callback_data=f"scm2_topup_review:yes:{topup.id}:{token}")],
+        [InlineKeyboardButton(text="❌ Отклонить",
+                              callback_data=f"scm2_topup_review:no:{topup.id}:{token}")],
+        [InlineKeyboardButton(text="❓ Вопрос",
+                              callback_data=f"scm2_q:t:{topup.id}:{token}")],
+    ])
+
+
+def get_collection_two_question_recipient(db, *, kind: str, record_id: int,
+                                          token: str) -> int:
+    """Verify button belongs to a current, still-pending receipt in slot #2."""
+    if type(record_id) is not int or record_id <= 0 or not re.fullmatch(r"[0-9a-f]{16}", token or ""):
+        raise ValueError("Некорректная кнопка вопроса")
+    if kind == "r":
+        entry = db.get_collection_entry(2, record_id)
+        if entry is None or entry.receipt_status != "pending" or not entry.receipt_file_id:
+            raise ValueError("Чек уже обработан или недоступен")
+        fresh_token = hashlib.sha256(entry.receipt_file_id.encode()).hexdigest()[:16]
+        recipient = entry.user_id
+    elif kind == "t":
+        topup = db.get_collection_two_topup(record_id)
+        if topup is None or topup.status != "pending_review" or not topup.receipt_file_id:
+            raise ValueError("Чек докупки уже обработан или недоступен")
+        fresh_token = Database.collection_two_topup_token(topup)
+        recipient = topup.user_id
+    else:
+        raise ValueError("Некорректный вид чека")
+    if not hmac.compare_digest(fresh_token, token):
+        raise ValueError("Кнопка устарела. Откройте актуальный чек")
+    return recipient
+
+
+class CollectionTwoReceiptQuestionAdminStates(StatesGroup):
+    waiting_question = State()
+
+
+class CollectionTwoReceiptQuestionUserStates(StatesGroup):
+    waiting_answer = State()
+
+
+@router.callback_query(F.data.startswith("scm2_q:"))
+async def collection_two_question_start(callback: CallbackQuery, state: FSMContext):
+    if callback.message.chat.type != "private" or not is_admin(callback.from_user.id):
+        await callback.answer("⛔ Доступ запрещён", show_alert=True)
+        return
+    try:
+        parts = (callback.data or "").split(":")
+        if len(parts) != 4:
+            raise ValueError("Недействительная кнопка вопроса")
+        _, kind, raw_id, token = parts
+        record_id = int(raw_id)
+        with Database() as db:
+            recipient = get_collection_two_question_recipient(
+                db, kind=kind, record_id=record_id, token=token,
+            )
+    except (TypeError, ValueError) as exc:
+        await callback.answer(str(exc)[:180], show_alert=True)
+        return
+    await state.clear()
+    await state.update_data(
+        collection_two_question_kind=kind,
+        collection_two_question_record=record_id,
+        collection_two_question_token=token,
+        collection_two_question_recipient=recipient,
+    )
+    await state.set_state(CollectionTwoReceiptQuestionAdminStates.waiting_question)
+    subject = "докупке" if kind == "t" else "чеку"
+    await callback.message.answer(
+        f"❓ Сбор №2. Напишите вопрос пользователю {recipient} по {subject} "
+        "следующим сообщением.\n"
+        "Для отмены: /cancel.",
+        parse_mode=None,
+    )
+    await callback.answer()
+
+
+@router.message(CollectionTwoReceiptQuestionAdminStates.waiting_question)
+async def collection_two_question_send(message: Message, state: FSMContext):
+    if message.chat.type != "private" or not is_admin(message.from_user.id):
+        await state.clear()
+        return
+    question = (message.text or "").strip()
+    if question.lower() == "/cancel":
+        await state.clear()
+        await message.answer("Отправка вопроса по чеку сбора №2 отменена.")
+        return
+    if not 1 <= len(question) <= 1500:
+        await message.answer("Напишите текст вопроса от 1 до 1500 символов.")
+        return
+    saved = await state.get_data()
+    try:
+        kind = saved["collection_two_question_kind"]
+        record_id = int(saved["collection_two_question_record"])
+        token = saved["collection_two_question_token"]
+        recipient = int(saved["collection_two_question_recipient"])
+        with Database() as db:
+            current_recipient = get_collection_two_question_recipient(
+                db, kind=kind, record_id=record_id, token=token,
+            )
+        if current_recipient != recipient:
+            raise ValueError("Чек больше не принадлежит указанному пользователю")
+    except (ValueError, TypeError, KeyError) as exc:
+        await state.clear()
+        await message.answer(f"❌ {exc}. Начните с актуального чека.")
+        return
+    label = "докупке" if kind == "t" else "чеку"
+    keyboard = InlineKeyboardMarkup(inline_keyboard=[[
+        InlineKeyboardButton(
+            text="↩ Ответить администратору",
+            callback_data=f"scm2_qa:{kind}:{message.from_user.id}:{record_id}",
+        )
+    ]])
+    try:
+        await message.bot.send_message(
+            resolve_chat_id(recipient),
+            f"❓ Вопрос администратора по {label} сбора №2:\n\n"
+            f"{question}\n\n"
+            "Чтобы ответить, нажмите кнопку ниже.",
+            reply_markup=keyboard,
+            parse_mode=None,
+        )
+    except Exception:
+        logger.exception(
+            "Не удалось отправить вопрос админа %s о чеке №2 пользователю %s",
+            message.from_user.id, recipient,
+        )
+        await message.answer(
+            "❌ Вопрос не доставлен. Проверьте, что пользователь начал диалог с ботом. "
+            "Можно повторить сообщение или отменить: /cancel."
+        )
+        return
+    await state.clear()
+    await message.answer("✅ Вопрос по чеку сбора №2 отправлен пользователю.")
+
+
+@router.callback_query(F.data.startswith("scm2_qa:"))
+async def collection_two_question_answer_start(callback: CallbackQuery, state: FSMContext):
+    if callback.message.chat.type != "private":
+        await callback.answer("Ответьте в личном чате с ботом.", show_alert=True)
+        return
+    try:
+        parts = (callback.data or "").split(":")
+        if len(parts) != 4 or parts[1] not in ("r", "t"):
+            raise ValueError("Недействительная кнопка ответа")
+        _, kind, admin_raw, record_raw = parts
+        admin_id, record_id = int(admin_raw), int(record_raw)
+        if not is_admin(admin_id) or admin_id <= 0 or record_id <= 0:
+            raise ValueError("Администратор больше недоступен")
+        with Database() as db:
+            if kind == "r":
+                entry = db.get_collection_entry(2, record_id)
+                permitted = (
+                    entry is not None and entry.user_id == callback.from_user.id
+                    and entry.receipt_status == "pending" and bool(entry.receipt_file_id)
+                )
+            else:
+                topup = db.get_collection_two_topup(record_id)
+                permitted = (
+                    topup is not None and topup.user_id == callback.from_user.id
+                    and topup.status == "pending_review" and bool(topup.receipt_file_id)
+                )
+        if not permitted:
+            raise ValueError("Этот чек уже обработан или недоступен")
+    except (ValueError, TypeError) as exc:
+        await callback.answer(str(exc)[:180], show_alert=True)
+        return
+    await state.clear()
+    await state.update_data(
+        collection_two_reply_kind=kind,
+        collection_two_reply_record=record_id,
+        collection_two_reply_admin=admin_id,
+    )
+    await state.set_state(CollectionTwoReceiptQuestionUserStates.waiting_answer)
+    await callback.message.answer(
+        "↩ Напишите ответ администратору по чеку сбора №2 одним текстовым сообщением. "
+        "Для отмены: /cancel.",
+        parse_mode=None,
+    )
+    await callback.answer()
+
+
+@router.message(CollectionTwoReceiptQuestionUserStates.waiting_answer)
+async def collection_two_question_answer_send(message: Message, state: FSMContext):
+    if message.chat.type != "private":
+        return
+    answer = (message.text or "").strip()
+    if answer.lower() == "/cancel":
+        await state.clear()
+        await message.answer("Ответ на вопрос отменён.")
+        return
+    if not 1 <= len(answer) <= 1500:
+        await message.answer("Напишите ответ текстом, не более 1500 символов.")
+        return
+    saved = await state.get_data()
+    try:
+        kind = saved["collection_two_reply_kind"]
+        record_id = int(saved["collection_two_reply_record"])
+        admin_id = int(saved["collection_two_reply_admin"])
+        if not is_admin(admin_id):
+            raise ValueError("Администратор больше недоступен")
+        with Database() as db:
+            if kind == "r":
+                entry = db.get_collection_entry(2, record_id)
+                allowed = (
+                    entry is not None and entry.user_id == message.from_user.id
+                    and entry.receipt_status == "pending" and bool(entry.receipt_file_id)
+                )
+            elif kind == "t":
+                topup = db.get_collection_two_topup(record_id)
+                allowed = (
+                    topup is not None and topup.user_id == message.from_user.id
+                    and topup.status == "pending_review" and bool(topup.receipt_file_id)
+                )
+            else:
+                allowed = False
+        if not allowed:
+            raise ValueError("Чек уже обработан — ответ отправлять поздно")
+    except (ValueError, TypeError, KeyError) as exc:
+        await state.clear()
+        await message.answer(f"❌ {exc}")
+        return
+    subject = f"докупка №{record_id}" if kind == "t" else "первичная оплата"
+    try:
+        await message.bot.send_message(
+            resolve_chat_id(admin_id),
+            f"↩ Ответ на вопрос по чеку сбора №2 ({subject})\n"
+            f"👤 Telegram ID: {message.from_user.id}\n"
+            f"Имя: {str(message.from_user.full_name or 'Не указано')[:80]}\n\n"
+            f"{answer}",
+            parse_mode=None,
+        )
+    except Exception:
+        logger.exception(
+            "Не удалось переслать ответ участника %s администратору %s",
+            message.from_user.id, admin_id,
+        )
+        await message.answer(
+            "⚠️ Ответ пока не доставлен. Повторите сообщение или отмените: /cancel."
+        )
+        return
+    await state.clear()
+    await message.answer(
+        "✅ Ваш ответ отправлен администратору. "
+        "Подтверждение или отклонение чека выполняется администратором отдельно.",
+        parse_mode=None,
+    )
+
+
 async def deliver_collection_two_receipt_to_admins(bot, *, user_id: int,
                                                  role: str, tickets: int,
                                                  ruby_amount: int, total_price: int,
                                                  file_id: str, is_document: bool,
-                                                 game_nickname: str = "", game_tag: str = "") -> int:
+                                                 game_nickname: str = "", game_tag: str = "",
+                                                 display_name: str = "") -> int:
     """Deliver the actual receipt with decision buttons to ALL authorized SCM admins."""
     caption = format_collection_two_receipt_caption(
         user_id=user_id, role=role, tickets=tickets,
         ruby_amount=ruby_amount, total_price=total_price,
         game_nickname=game_nickname, game_tag=game_tag,
+        display_name=display_name,
     )
-    markup = InlineKeyboardMarkup(inline_keyboard=[[
-        InlineKeyboardButton(text="✅ Подтвердить", callback_data=f"scm2_receipt:yes:{user_id}:{hashlib.sha256(file_id.encode()).hexdigest()[:16]}"),
-        InlineKeyboardButton(text="❌ Отклонить", callback_data=f"scm2_receipt:no:{user_id}:{hashlib.sha256(file_id.encode()).hexdigest()[:16]}"),
-    ]])
+    markup = collection_two_receipt_review_keyboard(user_id, file_id)
 
     async def deliver(admin_id: int) -> bool:
         try:
@@ -8527,6 +8795,7 @@ async def collection_two_receipt_save(message: Message, state: FSMContext):
                 "role": entry.role,
                 "game_nickname": entry.game_nickname or "",
                 "game_tag": entry.game_tag or "",
+                "display_name": entry.display_name or "",
                 "tickets": entry.tickets or 0,
                 "ruby_amount": entry.ruby_amount or 0,
                 "total_price": entry.total_price or 0,
@@ -8840,18 +9109,16 @@ async def collection_two_pending_receipts(callback: CallbackQuery):
             return
         await callback.message.answer(f"🔵 Чеки сбора №2 на проверке: {len(pending)}. Страница {page + 1}/{total_pages}.")
         for entry in pending[page * 20:(page + 1) * 20]:
-            markup = InlineKeyboardMarkup(inline_keyboard=[
-                [
-                    InlineKeyboardButton(text="✅ Подтвердить", callback_data=f"scm2_receipt:yes:{entry.user_id}:{hashlib.sha256(entry.receipt_file_id.encode()).hexdigest()[:16]}"),
-                    InlineKeyboardButton(text="❌ Отклонить", callback_data=f"scm2_receipt:no:{entry.user_id}:{hashlib.sha256(entry.receipt_file_id.encode()).hexdigest()[:16]}"),
-                ]
-            ])
+            markup = collection_two_receipt_review_keyboard(
+                entry.user_id, entry.receipt_file_id,
+            )
             details = format_collection_two_receipt_caption(
                 user_id=entry.user_id, role=entry.role,
                 tickets=entry.tickets or 0, ruby_amount=entry.ruby_amount or 0,
                 total_price=entry.total_price or 0,
                 game_nickname=entry.game_nickname or "",
                 game_tag=entry.game_tag or "",
+                display_name=getattr(entry, "display_name", "") or "",
             )
             try:
                 await callback.message.answer_document(
@@ -12669,10 +12936,7 @@ async def collection_two_topup_receipt_start(callback: CallbackQuery, state: FSM
 async def deliver_collection_two_topup_receipt(bot, topup, entry) -> int:
     caption = format_collection_two_topup_caption(topup, entry)
     token = Database.collection_two_topup_token(topup)
-    keyboard = InlineKeyboardMarkup(inline_keyboard=[[
-        InlineKeyboardButton(text="✅ Подтвердить", callback_data=f"scm2_topup_review:yes:{topup.id}:{token}"),
-        InlineKeyboardButton(text="❌ Отклонить", callback_data=f"scm2_topup_review:no:{topup.id}:{token}"),
-    ]])
+    keyboard = collection_two_topup_review_keyboard(topup)
     recipients = sorted(set(int(uid) for uid in get_all_admin_ids()
                             if int(uid) > 0 and is_admin(int(uid))))
     async def deliver(uid):
@@ -12763,11 +13027,7 @@ async def collection_two_topup_pending(callback: CallbackQuery):
     for topup, entry in details:
         if entry is None:
             continue
-        token = Database.collection_two_topup_token(topup)
-        kb = InlineKeyboardMarkup(inline_keyboard=[[
-            InlineKeyboardButton(text="✅ Подтвердить", callback_data=f"scm2_topup_review:yes:{topup.id}:{token}"),
-            InlineKeyboardButton(text="❌ Отклонить", callback_data=f"scm2_topup_review:no:{topup.id}:{token}"),
-        ]])
+        kb = collection_two_topup_review_keyboard(topup)
         caption = format_collection_two_topup_caption(topup, entry)
         try:
             await callback.message.answer_photo(topup.receipt_file_id, caption=caption, reply_markup=kb, parse_mode=None)
