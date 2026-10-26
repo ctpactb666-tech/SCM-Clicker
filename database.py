@@ -2410,7 +2410,7 @@ class Database:
             Participant.name.ilike(f"%{value}%"),
             Participant.username.ilike(f"%{value}%"),
         ]
-        if value.isdigit():
+        if (value.isdigit() or (value.startswith("-") and value[1:].isdigit())) and len(value.lstrip("-")) <= 18:
             clauses.append(Participant.user_id == int(value))
         return (self.db.query(Participant).filter(or_(*clauses))
                 .order_by(Participant.user_id).limit(limit).all())
