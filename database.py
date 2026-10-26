@@ -1705,7 +1705,14 @@ class Database:
         """Manual insertion respects the sold-out limit in a single transaction."""
         user_id = data.get("user_id")
         role = data.get("role", ParticipantRole.PENDING)
-        if type(user_id) is not int or user_id <= 0:
+        # The admin wizard uses -1, -2... for people without Telegram IDs.
+        # Permit those IDs ONLY when the wizard marks this explicitly as an
+        # external, no-registration record. Ordinary negative IDs remain invalid
+        # here, including the second profile of a real Telegram user.
+        no_id = (type(user_id) is int and -1000000 < user_id < 0
+                 and data.get("external_member") is True
+                 and data.get("name") == "Без регистрации")
+        if type(user_id) is not int or (user_id <= 0 and not no_id):
             raise ValueError("Некорректный ID пользователя")
         try:
             self._lock_primary_collection_capacity()
