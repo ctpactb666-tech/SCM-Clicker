@@ -139,6 +139,40 @@ class ClickerFinancialGuardsTests(unittest.TestCase):
                 self.assertEqual(bot.query(func.sum(PlusPoint.amount))
                     .filter_by(receiver_id=444,chat_id=100).scalar(),1)
 
+    def test_local_reward_claims_are_serialized_under_double_submit(self):
+        """At most one task reward can be accepted for a user/period."""
+        from concurrent.futures import ThreadPoolExecutor
+        from sqlalchemy.exc import IntegrityError
+        local=self.local_clicker_sessions()
+        # The fresh schema includes the uniqueness rule for claim records.
+        api.ClickerTaskClaim.__table__.create(local.kw['bind'])
+        barrier=threading.Barrier(2)
+
+        def claim(_):
+            with local() as db:
+                barrier.wait(timeout=10)
+                api.lock_clicker_reward_claim(db,444)
+                existing=db.query(api.ClickerTaskClaim).filter_by(
+                    task_id=23,user_id=444,period_key='2026-10-26').first()
+                if existing:
+                    db.rollback()
+                    return False
+                db.add(api.ClickerTaskClaim(
+                    task_id=23,user_id=444,period_key='2026-10-26'))
+                try:
+                    db.commit()
+                    return True
+                except IntegrityError:
+                    db.rollback()
+                    return False
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results=list(pool.map(claim,range(2)))
+        self.assertEqual(results.count(True),1)
+        self.assertEqual(results.count(False),1)
+        with local() as db:
+            self.assertEqual(db.query(api.ClickerTaskClaim).count(),1)
+
     def test_admin_reset_allows_rebuy_without_reusing_old_receipts(self):
         local=self.local_clicker_sessions()
         with (patch.object(api,'_bot_db',side_effect=self.sessions),
