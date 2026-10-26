@@ -488,6 +488,33 @@ async function loadPlayers(page=playersPage){
 function filterPlayers(){clearTimeout(playersSearchTimer);playersSearchTimer=setTimeout(()=>loadPlayers(1),250)}
 function playersPageChange(delta){loadPlayers(Math.max(1,Math.min(playersPages,playersPage+delta)))}
 
+let playerProfileReturnView='players';
+async function openPlayerProfile(userId, fromView='players'){
+  const id=Number(userId);
+  if(!Number.isSafeInteger(id)||id<=0){toast('Некорректный ID игрока');return}
+  playerProfileReturnView=fromView==='rating'?'rating':'players';
+  const body=$('playerProfileBody');
+  if(body)body.innerHTML='<div class="muted">Загрузка профиля…</div>';
+  openUser('player-profile');
+  try{
+    const p=await api('/api/players/profile?user_id='+encodeURIComponent(id));
+    if(currentUserView!=='player-profile')return;
+    const initials=String(p.name||'И').slice(0,1).toUpperCase();
+    const tag=p.tag?'<div class="muted">🏷 Тег: '+esc(p.tag)+'</div>':'';
+    const handle=p.username?'<div class="muted">@'+esc(p.username)+'</div>':'';
+    body.innerHTML=
+      '<div class="row" style="align-items:center;gap:14px">'+
+      '<div class="miniava" style="width:72px;height:72px;flex:0 0 72px;font-size:26px">'+avaHtml(id,initials)+'</div>'+
+      '<div class="grow"><h2 style="margin:0">'+esc(p.name||'Игрок')+'</h2>'+handle+tag+'</div></div>'+
+      '<div class="grid two section">'+
+      '<div class="card stat-card"><b>Lvl '+fmt(p.level)+'</b><div class="muted small">Уровень</div></div>'+
+      '<div class="card stat-card"><b>'+fmt(p.xp)+'</b><div class="muted small">XP</div></div>'+
+      '<div class="card stat-card"><b>'+fmt(p.total_taps)+'</b><div class="muted small">Тапов</div></div>'+
+      '<div class="card stat-card"><b>'+(p.rank?'#'+fmt(p.rank):'—')+'</b><div class="muted small">Рейтинг</div></div></div>';
+  }catch(e){if(currentUserView==='player-profile'&&body)body.textContent=e.message||'Не удалось загрузить профиль'}
+}
+function closePlayerProfile(){openUser(playerProfileReturnView)}
+
 async function loadRating(period,btn){
   try{
     document.querySelectorAll('#rating .tabs button').forEach(b=>b.classList.remove('active'));btn?.classList.add('active');
