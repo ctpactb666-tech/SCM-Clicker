@@ -8323,10 +8323,10 @@ async def deliver_collection_two_receipt_to_admins(bot, *, user_id: int,
                                                  file_id: str, is_document: bool,
                                                  game_nickname: str = "", game_tag: str = "") -> int:
     """Deliver the actual receipt with decision buttons to ALL authorized SCM admins."""
-    role_label = {"donat": "Донатер", "ruby": "Спонсор", "guest": "Гость"}.get(role, role)
+    role_label = {"donat": "Дилер", "ruby": "Спонсор", "guest": "Гость"}.get(role, role)
     purchase_line = (
         f"🎟 Куплено билетов: {tickets}" if role == "donat"
-        else f"💎 Куплено рубинов: {ruby_amount}" if role == "ruby"
+        else f"💎 Алмазы: {ruby_amount} 💎" if role == "ruby"
         else "🎭 Участие гостя"
     )
     caption = (
