@@ -10145,11 +10145,16 @@ def build_admin_bot_directory_page(section: str, page: int = 0):
     return "\n".join(lines), InlineKeyboardMarkup(inline_keyboard=rows)
 
 
-async def show_admin_bot_directory_reply(message: Message, admin_id: int, section: str):
+async def show_admin_bot_directory_reply(message: Message, admin_id: int, section: str, page: int = 0):
     if not is_admin(admin_id):
         return
-    text, keyboard = build_admin_bot_directory_page(section, 0)
-    temp_data.setdefault(admin_id, {})["admin_back_target"] = "manage_users_users"
+    text, keyboard = build_admin_bot_directory_page(section, page)
+    with Database() as db:
+        _, current, _, _ = db.get_admin_user_directory_page(section, page)
+    target = "no_registration_directory" if section == "no_registration" else "telegram_directory"
+    data = temp_data.setdefault(admin_id, {})
+    data["admin_back_target"] = target
+    data[target + "_page"] = current
     sent = await message.answer(text, reply_markup=keyboard, parse_mode=None)
     await clear_previous_tab_after(message, admin_id, sent.message_id)
 
@@ -10172,6 +10177,12 @@ async def admin_directory_page_callback(callback: CallbackQuery):
         if section not in ("telegram", "no_registration") or not 0 <= page <= 1000000:
             raise ValueError()
         text, keyboard = build_admin_bot_directory_page(section, page)
+        with Database() as db:
+            _, current, _, _ = db.get_admin_user_directory_page(section, page)
+        target = "no_registration_directory" if section == "no_registration" else "telegram_directory"
+        state = temp_data.setdefault(callback.from_user.id, {})
+        state["admin_back_target"] = target
+        state[target + "_page"] = current
     except (ValueError, TypeError):
         await callback.answer("Некорректная страница", show_alert=True)
         return
@@ -11038,6 +11049,8 @@ PAGINATED_LIST_RENDERERS = {
     'activity_active_list': (show_activity_active_list_reply, 'activity_active_list_page'),
     'activity_inactive_list': (show_activity_inactive_list_reply, 'activity_inactive_list_page'),
     'pending_users_list': (show_pending_users_list_reply, 'pending_users_page'),
+    'telegram_directory': (lambda message, uid, page: show_admin_bot_directory_reply(message, uid, "telegram", page), 'telegram_directory_page'),
+    'no_registration_directory': (lambda message, uid, page: show_admin_bot_directory_reply(message, uid, "no_registration", page), 'no_registration_directory_page'),
     'plus_system_menu': (show_plus_list_reply, 'plus_list_page'),
 }
 
@@ -11244,6 +11257,8 @@ ADMIN_BACK_RENDERERS = {
     'topup_picker': lambda message, user_id: render_topup_slot_picker(message, user_id),
     'danger_zone': _render_back_danger_zone,
     'pending_users_list': _render_back_manage_users_users,
+    'telegram_directory': _render_back_manage_users_users,
+    'no_registration_directory': _render_back_manage_users_users,
     'plus_system_menu': _render_back_plus_system_menu,
     'plus_control_menu': _render_back_plus_control_menu,
 }
@@ -16476,7 +16491,9 @@ async def admin_pending_users(callback: CallbackQuery):
     if not is_admin(callback.from_user.id):
         await callback.answer("⛔ Доступ запрещен", show_alert=True)
         return
-    await render_pending_users_page(callback, 0)
+    text, keyboard = build_admin_bot_directory_page("telegram", 0)
+    await send_callback_with_background(callback, text, reply_markup=keyboard, parse_mode=None)
+    await callback.answer()
 
 @router.callback_query(F.data.startswith("admin_pending_users_page_"))
 async def admin_pending_users_page(callback: CallbackQuery):
