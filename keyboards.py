@@ -235,6 +235,7 @@ class Keyboards:
         return ReplyKeyboardMarkup(
             keyboard=[
                 [KeyboardButton(text="👥 Пользователи бота")],
+                [KeyboardButton(text="🚫 Без регистрации")],
                 [KeyboardButton(text="🔎 Поиск по нику/тегу")],
                 [KeyboardButton(text="⛔ Заблокированные")],
                 [KeyboardButton(text="🗑 Удаление участников")],
