@@ -8491,14 +8491,25 @@ async def collection_two_receipt_save(message: Message, state: FSMContext):
     delivered = await deliver_collection_two_receipt_to_admins(
         message.bot, **receipt_info,
     )
+    # The receipt was already committed to the collection-two database.
+    # A missing menu/settings table or a temporary read error must not
+    # prevent the actual receipt-status notification from being sent.
+    try:
+        user_keyboard = await main_keyboard_for(
+            message.from_user.id, is_admin(message.from_user.id))
+    except Exception:
+        logger.warning(
+            "Не удалось восстановить главное меню после чека №2 для %s",
+            message.from_user.id, exc_info=True,
+        )
+        user_keyboard = None
     if delivered:
         await message.answer(
             "📩 Чек сбора №2 отправлен администраторам на проверку!\n\n"
             "Как только администратор подтвердит чек, вам придёт уведомление, "
             "и участие в сборе №2 будет подтверждено автоматически.\n\n"
             "Статус можно посмотреть через «🎟 УЧАСТВОВАТЬ» → «Сбор №2».",
-            reply_markup=await main_keyboard_for(
-                message.from_user.id, is_admin(message.from_user.id)),
+            reply_markup=user_keyboard,
             parse_mode=None,
         )
     else:
@@ -8507,8 +8518,7 @@ async def collection_two_receipt_save(message: Message, state: FSMContext):
             "Он остаётся в заявке на сбор №2 — администратор сможет проверить "
             "его вручную в разделе чеков второго сбора. При необходимости "
             "сообщите администратору, что отправляли чек.",
-            reply_markup=await main_keyboard_for(
-                message.from_user.id, is_admin(message.from_user.id)),
+            reply_markup=user_keyboard,
             parse_mode=None,
         )
 
