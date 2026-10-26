@@ -163,5 +163,45 @@ class TopupTwoDatabaseTests(unittest.TestCase):
 
 
 
+    def test_topup_receipt_requires_real_file_id_and_normalizes_whitespace(self):
+        with Database() as db:
+            offer = db.create_collection_two_topup(2001, 1, "request-file-validation")
+            for invalid in ("", " ", "\t  \n", "x" * 513):
+                with self.subTest(invalid=repr(invalid)):
+                    with self.assertRaisesRegex(ValueError, "Некорректный чек"):
+                        db.submit_collection_two_topup_receipt(offer.id, 2001, invalid)
+            proof = db.submit_collection_two_topup_receipt(
+                offer.id, 2001, "  valid-proof  "
+            )
+            self.assertEqual(proof.receipt_file_id, "valid-proof")
+            token = db.collection_two_topup_token(proof)
+            db.review_collection_two_topup(offer.id, False, 42, token)
+            with self.assertRaisesRegex(ValueError, "отклонён"):
+                db.submit_collection_two_topup_receipt(offer.id, 2001, " valid-proof ")
+
+    def test_switch_to_test_mode_blocks_pending_topup_review(self):
+        with Database() as db:
+            offer = db.create_collection_two_topup(2001, 2, "request-test-safety")
+            proof = db.submit_collection_two_topup_receipt(
+                offer.id, 2001, "valid-proof"
+            )
+            token = db.collection_two_topup_token(proof)
+            db.configure_collection_slot(2, mode="test")
+            with self.assertRaisesRegex(ValueError, "тестовом режиме"):
+                db.review_collection_two_topup(offer.id, True, 42, token)
+            self.assertEqual(db.get_collection_two_topup(offer.id).status, "pending_review")
+            self.assertEqual(db.get_collection_entry(2, 2001).tickets, 5)
+            with self.assertRaisesRegex(ValueError, "недоступна"):
+                db.submit_collection_two_topup_receipt(offer.id, 2001, "another-proof")
+
+    def test_switch_to_test_mode_blocks_new_topup_receipt(self):
+        with Database() as db:
+            offer = db.create_collection_two_topup(2001, 2, "request-test-upload")
+            db.configure_collection_slot(2, mode="test")
+            with self.assertRaisesRegex(ValueError, "недоступна"):
+                db.submit_collection_two_topup_receipt(offer.id, 2001, "valid-proof")
+            self.assertEqual(db.get_collection_two_topup(offer.id).status, "awaiting_receipt")
+
+
 if __name__ == "__main__":
     unittest.main()
