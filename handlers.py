@@ -645,6 +645,104 @@ def get_price_per_ticket() -> int:
     except ValueError:
         return config.PRICE_PER_TICKET
 
+_collection_two_slots_update_lock = asyncio.Lock()
+
+
+def format_collection_two_capacity_message(snapshot: dict) -> str:
+    """Second-collection public scoreboard. Reservations are not approvals."""
+    if snapshot.get("slot") != 2:
+        raise ValueError("Недопустимый сбор для табло мест")
+    dealers, sponsors = snapshot["donat"], snapshot["ruby"]
+    tickets, guests = snapshot["tickets"], snapshot["guest"]
+
+    def role_line(icon, name, row):
+        status = "мест нет" if row["free"] == 0 else f"свободно {row['free']}"
+        return (f"{icon} {name}: занято {row['occupied']}/{row['limit']} "
+                f"(подтверждено {row['confirmed']}, ожидают {row['unconfirmed']}; {status})")
+
+    ticket_free = "билетов нет" if tickets["free"] == 0 else f"осталось {tickets['free']}"
+    lines = [
+        "🔵 СВОБОДНЫЕ МЕСТА SCM PARTY — СБОР №2",
+        "━━━━━━━━━━━━━━━━━━━━━━",
+        role_line("🎟", "Дилеры", dealers),
+        (f"🎫 Билеты: заявлено {tickets['registered']}/{tickets['limit']}, "
+         f"докупки на проверке/в ожидании: {tickets['pending_topups']} ({ticket_free})"),
+        role_line("💎", "Спонсоры", sponsors),
+        f"💎 Заявлено алмазов: {snapshot['diamonds_registered']}",
+        (f"🎲 Гости: подтверждено {guests['confirmed']}/{guests['limit']}, "
+         f"ожидают выбора {guests['candidates']}"),
+        "",
+        "Место дилера/спонсора резервируется при вводе количества — "
+        "ещё до отправки и подтверждения чека.",
+    ]
+    return "\n".join(lines)
+
+
+async def update_collection_two_slots_message(bot) -> bool:
+    """Publish live slot-2 counts in its own topic, replacing only its old board.
+
+    Never mutates application records or touches the first collection's message.
+    A failed Telegram request cannot roll back successful paid registrations.
+    """
+    async with _collection_two_slots_update_lock:
+        try:
+            with Database() as db:
+                snapshot = db.get_collection_two_capacity()
+                raw = db.get_setting("collection_two_slots_message", "")
+        except Exception:
+            logger.exception("Не удалось получить свободные места сбора №2")
+            return False
+        if snapshot.get("status") != "open":
+            return False
+        chat_id, topic_id = snapshot.get("chat_id"), snapshot.get("topic_id")
+        if not chat_id or not topic_id:
+            logger.warning("Для табло мест сбора №2 не привязан топик")
+            return False
+        try:
+            old = json.loads(raw or "{}")
+            if not isinstance(old, dict):
+                old = {}
+        except (ValueError, TypeError):
+            old = {}
+        try:
+            sent = await asyncio.wait_for(
+                bot.send_message(
+                    chat_id, format_collection_two_capacity_message(snapshot),
+                    message_thread_id=topic_id, parse_mode=None,
+                ),
+                timeout=12,
+            )
+        except Exception:
+            logger.exception("Не удалось опубликовать табло мест сбора №2")
+            return False
+        try:
+            with Database() as db:
+                current = db.get_collection_slot(2)
+                if current and current.status == "open" and (
+                    current.chat_id, current.topic_id) == (chat_id, topic_id):
+                    db.set_setting("collection_two_slots_message", json.dumps({
+                        "chat_id": chat_id, "topic_id": topic_id,
+                        "message_id": sent.message_id,
+                    }))
+                else:
+                    # A new collection may have started during Telegram send.
+                    # Do not overwrite its board pointer with stale content.
+                    return False
+        except Exception:
+            logger.exception("Не удалось запомнить табло мест сбора №2")
+            return False
+        prev_id = old.get("message_id")
+        if (type(prev_id) is int and prev_id > 0
+                and old.get("chat_id") == chat_id
+                and old.get("topic_id") == topic_id
+                and prev_id != sent.message_id):
+            try:
+                await bot.delete_message(chat_id, prev_id)
+            except Exception:
+                logger.warning("Не удалось удалить старое табло №2 %s", prev_id)
+        return True
+
+
 _party_slots_update_lock = asyncio.Lock()
 
 async def update_party_slots_message(bot):
