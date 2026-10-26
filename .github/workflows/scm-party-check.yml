@@ -2,7 +2,14 @@ name: SCM Party check
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - README.md
   workflow_dispatch:
+
+# Do not spend runner minutes on outdated commits after rapid pushes.
+concurrency:
+  group: scm-party-check-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   syntax-and-retired-features:
