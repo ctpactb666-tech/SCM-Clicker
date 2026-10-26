@@ -31,6 +31,12 @@ class ClickerSimplifiedUiTests(unittest.TestCase):
             with self.subTest(kept=kept):
                 self.assertIn(kept, source)
 
+    def test_clicker_profile_api_does_not_restore_pending_role_label(self):
+        import inspect
+        source = inspect.getsource(api.payload)
+        self.assertNotIn("Ожидает выбора роли", source)
+        self.assertIn("'pending':''", source)
+
     def test_mobile_bottom_tabs_are_four_equal_safe_area_buttons(self):
         import re
         source = (Path(__file__).resolve().parent.parent / "index.html").read_text("utf-8")
