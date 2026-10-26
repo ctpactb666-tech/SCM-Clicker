@@ -594,9 +594,13 @@ class Keyboards:
         chunk = participants[start:start + per_page]
 
         for p in chunk:
-            emoji = "💰" if p.role.value == 'donat' else "💎" if p.role.value == 'ruby' else "🎲"
+            is_no_id = -1000000 < p.user_id < 0
+            emoji = ("🚫" if is_no_id else "💰" if p.role.value == 'donat'
+                     else "💎" if p.role.value == 'ruby' else "🎲")
+            name = (p.game_nickname or p.name or str(p.user_id))[:25]
+            tag = (p.game_tag or '—')[:15]
             builder.button(
-                text=f"❌ {emoji} {sanitize_text(p.name)}",
+                text=f"❌ {emoji} {name} / {tag}",
                 callback_data=f"admin_remove_{p.user_id}"
             )
         builder.adjust(1)
