@@ -58,6 +58,23 @@ class TapCreditLedgerTests(unittest.TestCase):
                 ))
             self.assertEqual(session.query(PlusPoint).count(), 3)
 
+    def test_credit_reason_is_recorded_without_changing_idempotency(self):
+        with self.sessions() as session:
+            self.assertTrue(post_tap_credit_once(
+                session,user_id=111,event_key='auto-credit-001',
+                amount=4,chat_id=-100,reason='clicker_auto_credit'))
+        with self.sessions() as session:
+            self.assertFalse(post_tap_credit_once(
+                session,user_id=111,event_key='auto-credit-001',
+                amount=4,chat_id=-100,reason='clicker_auto_credit'))
+            self.assertEqual(session.query(PlusPoint).one().reason,
+                             'clicker_auto_credit')
+            with self.assertRaises(ValueError):
+                post_tap_credit_once(
+                    session,user_id=111,event_key='invalid-reason-001',
+                    amount=1,chat_id=-100,reason='admin_grant')
+            self.assertEqual(session.query(PlusPoint).count(),1)
+
     def test_invalid_inputs_do_not_write(self):
         payloads = [
             dict(user_id=True, event_key="tap-event-005", amount=1, chat_id=-100),
