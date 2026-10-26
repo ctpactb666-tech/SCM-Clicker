@@ -739,7 +739,7 @@ class Database:
             if new_status == "open" and (not slot.chat_id or not slot.topic_id):
                 raise ValueError("Перед запуском привяжите топик сбора")
             if new_status == "open" and slot_number == 2 and not self.get_collection_two_tariffs():
-                raise ValueError("Перед открытием сбора №2 настройте тарифы билетов и рубинов")
+                raise ValueError("Перед открытием сбора №2 настройте билеты и алмазы")
             if slot_number == 2 and new_status == "finished":
                 from models import CollectionTopup
                 unsettled = (self.db.query(CollectionTopup).filter_by(
@@ -1103,7 +1103,7 @@ class Database:
         if "tickets" in changes and (not isinstance(changes["tickets"], int) or changes["tickets"] < 0):
             raise ValueError("Количество билетов не может быть отрицательным")
         if "ruby_amount" in changes and (not isinstance(changes["ruby_amount"], int) or changes["ruby_amount"] < 0):
-            raise ValueError("Количество рубинов не может быть отрицательным")
+            raise ValueError("Количество алмазов не может быть отрицательным")
         if "total_price" in changes and (not isinstance(changes["total_price"], int) or changes["total_price"] < 0):
             raise ValueError("Стоимость не может быть отрицательной")
         if "receipt_status" in changes and changes["receipt_status"] not in (
@@ -1198,9 +1198,10 @@ class Database:
                         "Одна заявка занимает одно место независимо от количества "
                         "билетов или алмазов."
                     )
-            sponsor_cash = settings.get("sponsor_payment_required", True)
-            cost = (0 if role == "guest" or (role == "ruby" and sponsor_cash is False)
-                    else amount * (tariffs[0] if role == "donat" else tariffs[1]))
+            # Dealers pay for tickets; sponsors provide diamonds, never a ruble charge.
+            # Ignore legacy sponsor_payment_required=True to avoid charging
+            # sponsors cash when an older round is restored from a backup.
+            cost = amount * tariffs[0] if role == "donat" else 0
             test_mode = slot.mode == "test"
             registry = self.get_nickname_tag(user_id)
             participant = self.get_participant(user_id)
