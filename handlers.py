@@ -3327,10 +3327,17 @@ async def collection_participation_choice(callback: CallbackQuery, state: FSMCon
                 text="🚫 Отозвать заявку и выбрать заново",
                 callback_data="scm2_cancel_request",
             )])
+        role_label = {"donat": "Дилер", "ruby": "Спонсор", "guest": "Гость"}.get(entry.role, entry.role)
+        status_label = {
+            "not_submitted": "ожидается чек",
+            "not_required": "чек не требуется",
+            "rejected": "чек отклонён",
+        }.get(entry.receipt_status, entry.receipt_status)
         await callback.message.answer(
-            f"🔵 Вы уже добавлены в сбор №2. Роль: {entry.role}. "
-            f"Статус заявки: {entry.receipt_status}.",
+            f"🔵 Сбор №2. Роль: {role_label}.\n"
+            f"Статус заявки: {status_label}.",
             reply_markup=InlineKeyboardMarkup(inline_keyboard=controls) if controls else None,
+            parse_mode=None,
         )
     await callback.answer()
 
@@ -8240,10 +8247,23 @@ async def collection_two_user_menu(message: Message):
         [InlineKeyboardButton(text="🧾 Отправить чек во второй сбор", callback_data="scm2_send_receipt")],
         [InlineKeyboardButton(text="🚫 Отозвать заявку №2", callback_data="scm2_cancel_request")],
     ] if can_send else [])
+    role_label = {"donat": "Дилер", "ruby": "Спонсор"}.get(entry.role, entry.role)
+    unit_line = (
+        f"🎟 Билетов: {entry.tickets}. Сумма: {entry.total_price} ₽."
+        if entry.role == "donat" else f"💎 Алмазов: {entry.ruby_amount}."
+    )
+    status_label = {
+        "not_submitted": "чек не отправлен",
+        "rejected": "чек отклонён",
+        "pending": "ожидает проверки",
+        "approved": "подтверждён",
+        "not_required": "чек не требуется",
+    }.get(entry.receipt_status, entry.receipt_status)
     await message.answer(
-        f"🔵 Сбор №2. Ваша роль: {entry.role}. Статус чека: {entry.receipt_status}. "
-        f"Стоимость: {entry.total_price} ₽.",
+        f"🔵 Сбор №2\n🎭 Роль: {role_label}\n"
+        f"{unit_line}\n🧾 Статус: {status_label}",
         reply_markup=InlineKeyboardMarkup(inline_keyboard=options) if options else None,
+        parse_mode=None,
     )
 
 
@@ -8310,10 +8330,16 @@ async def collection_two_receipt_start(callback: CallbackQuery, state: FSMContex
         return
     await state.set_state(SecondCollectionUserStates.waiting_receipt)
     await callback.message.answer(
-        ("🧾 Отправьте фото чека или документ одним сообщением. "
-         if entry.total_price else
-         "💎 Пришлите скриншот с подтверждением алмазов. ") +
-        "Для отмены: /cancel."
+        ("🔵 Сбор №2 — отправка чека дилера.\n"
+         f"🎟 Билетов: {entry.tickets}\n"
+         f"💰 Сумма: {entry.total_price} ₽\n\n"
+         "🧾 Пришлите фото чека или документ одним сообщением. "
+         if entry.role == "donat" else
+         "🔵 Сбор №2 — подтверждение спонсора.\n"
+         f"💎 Алмазов: {entry.ruby_amount}\n\n"
+         "💎 Пришлите скриншот с подтверждением алмазов (фото или документ). ")
+        + "Для отмены: /cancel.",
+        parse_mode=None,
     )
     await callback.answer()
 
@@ -8336,6 +8362,51 @@ def format_collection_two_receipt_caption(*, user_id: int, role: str,
             f"👤 Ник: {nick}\n🏷 Тег: {tag}\n"
             f"🆔 Telegram ID: {user_id}\n🎭 Роль: {role_label}\n"
             f"{unit_line}\n{pay_line}")
+
+
+def format_collection_two_receipt_user_result(
+        *, approved: bool, role: str, tickets: int = 0,
+        ruby_amount: int = 0, total_price: int = 0,
+        start_time: str = "") -> str:
+    """Match the first collection's receipt outcome UX using slot-two data.
+
+    'ruby' is the legacy DB code for sponsor diamonds; it is not a cash
+    purchase. Use the slot's own time, never first-collection party_date.
+    """
+    role_label = "🎟 Дилер" if role == "donat" else "💎 Спонсор"
+    unit_line = (
+        f"🎫 {tickets} билетов, {total_price} ₽"
+        if role == "donat" else f"💎 {ruby_amount} алмазов"
+    )
+    if approved:
+        time_line = (
+            f"🕐 Время сбора №2: {start_time}"
+            if start_time else "🕐 Время сбора №2 уточняется"
+        )
+        return (
+            "🎉 Ваш чек подтверждён администратором!\n\n"
+            "🔵 Сбор №2\n"
+            f"📌 Роль: {role_label}\n"
+            f"{unit_line}\n"
+            f"{time_line}\n\n"
+            "🔥 Ждём вас на SCM Party!\n"
+            "📱 Проверить участие: «🎟 УЧАСТВОВАТЬ» → «Сбор №2»."
+        )
+    explanation = (
+        "Возможно, чек нечитаем или сумма оплаты не совпадает."
+        if role == "donat" else
+        "Возможно, скриншот нечитаем или количество алмазов не совпадает."
+    )
+    return (
+        "❌ Ваш чек отклонён администратором\n\n"
+        "🔵 Сбор №2\n"
+        f"📌 Роль: {role_label}\n"
+        f"{unit_line}\n\n"
+        f"{explanation}\n"
+        "Попробуйте снова: нажмите «🎟 УЧАСТВОВАТЬ» → «Сбор №2» "
+        "и отправьте новый чек. Если нужно изменить роль или количество, "
+        "сначала отзовите неподтверждённую заявку."
+    )
 
 
 async def deliver_collection_two_receipt_to_admins(bot, *, user_id: int,
@@ -8422,14 +8493,23 @@ async def collection_two_receipt_save(message: Message, state: FSMContext):
     )
     if delivered:
         await message.answer(
-            "✅ Чек сохранён в сборе №2 и отправлен администраторам на проверку. "
-            "Подтверждение оплаты пока не выполнено."
+            "📩 Чек сбора №2 отправлен администраторам на проверку!\n\n"
+            "Как только администратор подтвердит чек, вам придёт уведомление, "
+            "и участие в сборе №2 будет подтверждено автоматически.\n\n"
+            "Статус можно посмотреть через «🎟 УЧАСТВОВАТЬ» → «Сбор №2».",
+            reply_markup=await main_keyboard_for(
+                message.from_user.id, is_admin(message.from_user.id)),
+            parse_mode=None,
         )
     else:
         await message.answer(
-            "⚠️ Чек сохранён в сборе №2, но отправить его администраторам "
-            "не удалось. Оплата ещё не подтверждена. "
-            "Администратор может найти чек в панели заявок №2."
+            "⚠️ Чек сохранён, но не удалось доставить его администраторам автоматически.\n\n"
+            "Он остаётся в заявке на сбор №2 — администратор сможет проверить "
+            "его вручную в разделе чеков второго сбора. При необходимости "
+            "сообщите администратору, что отправляли чек.",
+            reply_markup=await main_keyboard_for(
+                message.from_user.id, is_admin(message.from_user.id)),
+            parse_mode=None,
         )
 
 
@@ -8759,8 +8839,23 @@ async def collection_two_review_receipt(callback: CallbackQuery):
             raise ValueError("Некорректное решение или идентификатор чека")
         user_id = int(user_id_raw)
         with Database() as db:
-            db.review_collection_receipt(2, user_id, approve=(decision == "yes"),
-                                         expected_receipt_token=receipt_token)
+            reviewed_entry = db.review_collection_receipt(
+                2, user_id, approve=(decision == "yes"),
+                expected_receipt_token=receipt_token,
+            )
+            # Copy the result while the SQLAlchemy session is still open.
+            # These are collection-two values; never read the legacy Participant.
+            role = reviewed_entry.role
+            tickets = reviewed_entry.tickets or 0
+            diamonds = reviewed_entry.ruby_amount or 0
+            price = reviewed_entry.total_price or 0
+            raw_time = db.get_collection_two_time()
+            start_time = raw_time if isinstance(raw_time, str) else ""
+        user_notice = format_collection_two_receipt_user_result(
+            approved=(decision == "yes"), role=role,
+            tickets=tickets, ruby_amount=diamonds,
+            total_price=price, start_time=start_time,
+        )
     except (ValueError, TypeError) as exc:
         await callback.answer(str(exc)[:180], show_alert=True)
         return
@@ -8768,24 +8863,34 @@ async def collection_two_review_receipt(callback: CallbackQuery):
         await callback.message.edit_reply_markup(reply_markup=None)
     except Exception:
         logger.exception("Не удалось убрать кнопки проверки чека сбора №2: %s", user_id)
+    await callback.answer("✅ Подтверждено" if decision == "yes" else "❌ Отклонено")
     await callback.message.answer(
         f"🔵 Сбор №2: чек пользователя {user_id} "
-        + ("подтверждён." if decision == "yes" else "отклонён.")
+        + ("подтверждён." if decision == "yes" else "отклонён."),
+        parse_mode=None,
     )
     try:
+        markup = None if decision == "yes" else InlineKeyboardMarkup(inline_keyboard=[[
+            InlineKeyboardButton(
+                text="🧾 Отправить новый чек в сбор №2",
+                callback_data="scm2_send_receipt",
+            )
+        ]])
         await callback.bot.send_message(
-            user_id,
-            "🔵 Сбор №2: ваш чек подтверждён администратором. ✅"
-            if decision == "yes" else
-            "🔵 Сбор №2: ваш чек отклонён администратором. ❌ "
-            "Нажмите «🎟 УЧАСТВОВАТЬ» → «Сбор №2», чтобы "
-            "отправить новый чек или отозвать заявку и выбрать заново."
+            user_id, user_notice, reply_markup=markup, parse_mode=None,
         )
     except Exception:
-        logging.exception("Could not notify user %s about collection 2 receipt review", user_id)
+        logger.exception("Не удалось уведомить пользователя %s о решении по чеку №2", user_id)
+        try:
+            await callback.message.answer(
+                f"⚠️ Чек сборa №2 обработан, но уведомление пользователю {user_id} "
+                "не доставлено. Сообщите ему решение отдельно.",
+                parse_mode=None,
+            )
+        except Exception:
+            pass
     if decision == "yes":
         await maybe_trigger_collection_two_randomizer(callback.bot)
-    await callback.answer()
 
 
 @router.callback_query(F.data.startswith("scm2_auto_open:"))
