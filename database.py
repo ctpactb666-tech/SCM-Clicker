@@ -2446,33 +2446,62 @@ class Database:
             self.db.rollback()
             raise
 
-    def get_admin_user_directory_page(self, section: str, page: int = 0, per_page: int = 10):
-        """Paginate Telegram profiles separately from admin-created no-ID players.
+    def get_admin_user_directory_page(self, section: str, page: int = 0,
+                                      per_page: int = 10, query: str = None):
+        """Search and paginate two disjoint admin directories.
 
-        Real users include second profiles (-Telegram ID) and externally added
-        users with real IDs. Synthetic no-ID players use small negative IDs.
-        No schema migration and no queries against the Clicker ledger.
+        'telegram': registered bot users (including genuine second profiles).
+        'no_registration': admin-created users with OR without Telegram ID.
+        The small negative synthetic IDs of legacy no-ID users remain included.
+        No schema changes or migrations are needed.
         """
-        from sqlalchemy import or_
+        from sqlalchemy import or_, and_
         if section not in ("telegram", "no_registration"):
             raise ValueError("Неизвестный список пользователей")
-        if type(page) is not int or type(per_page) is not int or not 0 <= page <= 1000000 or not 1 <= per_page <= 20:
+        if (type(page) is not int or type(per_page) is not int
+                or not 0 <= page <= 1000000 or not 1 <= per_page <= 20):
             raise ValueError("Некорректная страница")
-        query = self.db.query(Participant)
+        if query is not None and (not isinstance(query, str)
+                                 or not 1 <= len(query.strip()) <= 80):
+            raise ValueError("Введите ID, ник или тег (до 80 символов)")
+        # Legacy entries sometimes have no external_member flag, but the
+        # negative synthetic ID is enough to establish the data source.
+        synthetic = and_(Participant.user_id < 0,
+                         Participant.user_id > -1000000)
+        manual = or_(Participant.external_member.is_(True), synthetic)
+        records = self.db.query(Participant)
         if section == "no_registration":
-            query = query.filter(
-                Participant.user_id < 0,
-                Participant.user_id > -1000000,
-            )
+            records = records.filter(manual)
         else:
-            query = query.filter(or_(
-                Participant.user_id > 0,
-                Participant.user_id <= -1000000,
-            ))
-        total = query.count()
+            records = records.filter(
+                Participant.external_member.is_not(True), ~synthetic)
+        if query is not None:
+            value = query.strip().lstrip("@")
+            # Literal search: wildcard symbols entered by an admin are not SQL
+            # LIKE metacharacters and must not unexpectedly return everything.
+            escaped = (value.replace("\\", "\\\\")
+                       .replace("%", "\\%").replace("_", "\\_"))
+            pattern = f"%{escaped}%"
+            filters = [
+                Participant.game_nickname.ilike(pattern, escape="\\"),
+                Participant.game_tag.ilike(pattern, escape="\\"),
+                Participant.name.ilike(pattern, escape="\\"),
+                Participant.username.ilike(pattern, escape="\\"),
+            ]
+            number = value.lstrip("-")
+            if number.isascii() and number.isdecimal() and len(number) <= 18:
+                user_id = int(value)
+                if user_id != 0:
+                    # A registered second profile uses -TelegramID. A manual
+                    # no-ID record uses -1, -2... Show the exact signed match
+                    # and allow the positive version as a convenient lookup.
+                    filters.append(Participant.user_id.in_(
+                        (user_id, -user_id)))
+            records = records.filter(or_(*filters))
+        total = records.count()
         pages = max(1, (total + per_page - 1) // per_page)
         current = min(page, pages - 1)
-        rows = (query.order_by(Participant.id.desc())
+        rows = (records.order_by(Participant.id.desc())
                 .offset(current * per_page).limit(per_page).all())
         return rows, current, pages, total
 
