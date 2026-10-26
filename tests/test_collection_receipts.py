@@ -279,7 +279,7 @@ class CollectionReceiptTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Места"):
                 db.review_collection_receipt(2, 988002, True)
             self.assertEqual(db.get_collection_entry(2, 988002).receipt_status, "pending")
-            self.assertEqual(db.get_collection_summary(2)["donat"], 1)
+            self.assertEqual(db.get_collection_summary(2)["final_dealers"], 1)
 
     def test_second_collection_approval_does_not_exceed_ticket_pool(self):
         with Database() as db:
