@@ -104,6 +104,94 @@ class FractionalTapAndUpgradeResetTests(unittest.TestCase):
             self.assertEqual(api.effective_tap_reward(db,a),2.5)
             self.assertEqual(api.effective_tap_reward(db,a,2),5.0)
 
+    def test_half_base_plus_half_upgrade_is_exactly_one_e_per_tap(self):
+        """Regression: no implicit +1 E from owning upgrade level 1."""
+        with self.sessions() as db:
+            db.add(api.ClickerUpgradeCatalog(
+                kind='click',title='Сила клика',base_price=100,value=1,
+                value_decimal='0.5',description='+0,5 Е за тап',active=True))
+            db.add(api.ClickerUpgrade(user_id=4001,kind='click',level=1))
+            a=db.query(api.ClickerAccount).filter_by(user_id=4001).one()
+            a.click_power=1.5
+            db.commit()
+        with self.sessions() as db:
+            a=db.query(api.ClickerAccount).filter_by(user_id=4001).one()
+            self.assertEqual(api.effective_tap_reward(db,a),1.0)
+            self.assertEqual(api.effective_tap_reward(db,a,2),2.0)
+        def test_account(db,uid,user):
+            return db.query(api.ClickerAccount).filter_by(user_id=uid).one()
+        with (patch.object(api,'auth',return_value=(4001,{'id':4001})),
+              patch.object(api,'account',side_effect=test_account),
+              patch.object(api,'regen'),patch.object(api,'log_action'),
+              patch.object(api,'dispatch_pending_tap_credits',
+                           return_value={'remaining':0,'delivered':0})):
+            response=asyncio.run(api.click(self.request({'count':1})))
+        self.assertEqual(response.status,200,response.text)
+        payload=json.loads(response.text)
+        self.assertEqual(payload['gain'],1.0)
+        self.assertEqual(payload['credited'],1)
+        self.assertEqual(payload['state']['tap_reward'],1.0)
+
+    def test_each_level_uses_its_own_effect_and_live_admin_changes(self):
+        with self.sessions() as db:
+            db.add(api.ClickerUpgradeCatalog(
+                kind='click',title='Клик',base_price=100,value=1,
+                value_decimal='0.5',active=True))
+            db.add(api.ClickerUpgradeLevel(
+                kind='click',level=2,price=200,value=1,value_decimal='0.25'))
+            db.add(api.ClickerUpgrade(user_id=4001,kind='click',level=2))
+            a=db.query(api.ClickerAccount).filter_by(user_id=4001).one()
+            # Legacy integer upgrades must not contribute extra hidden power.
+            a.click_power=3
+            db.commit()
+            self.assertEqual(api.purchased_upgrade_effect(db,4001,'click'),0.75)
+            self.assertEqual(api.effective_tap_reward(db,a),1.25)
+            catalog=db.query(api.ClickerUpgradeCatalog).filter_by(kind='click').one()
+            catalog.value_decimal='0.2'
+            db.commit()
+            self.assertEqual(api.effective_tap_reward(db,a),0.95)
+
+    def test_admin_saves_fractional_catalog_and_individual_level(self):
+        with self.sessions() as db:
+            db.add(api.ClickerUpgradeCatalog(kind='click',title='Клик',
+                   base_price=100,value=1,active=True))
+            db.commit()
+            catalog_id=db.query(api.ClickerUpgradeCatalog).filter_by(kind='click').one().id
+        with (patch.object(api,'admin_guard',return_value=(999,{})),
+              patch.object(api,'has_perm',return_value=True)):
+            catalog=asyncio.run(api.admin_upgrade_save(self.request({
+                'id':catalog_id,'kind':'click','title':'Клик',
+                'base_price':100,'value':'0,5','description':'+0,5 Е'})))
+            level=asyncio.run(api.admin_upgrade_level_save(self.request({
+                'kind':'click','level':2,'price':150,'value':0.25})))
+            bad=asyncio.run(api.admin_upgrade_level_save(self.request({
+                'kind':'auto','level':1,'price':150,'value':0.5})))
+            self.assertEqual((catalog.status,level.status,bad.status),(200,200,400))
+            with self.sessions() as db:
+                c=db.query(api.ClickerUpgradeCatalog).filter_by(kind='click').one()
+                row=db.query(api.ClickerUpgradeLevel).filter_by(kind='click',level=2).one()
+                self.assertEqual((c.value,c.value_decimal),(1,'0.5'))
+                self.assertEqual((row.value,row.value_decimal),(1,'0.25'))
+                self.assertEqual(api.resolve_upgrade_level(db,c,0),(100,0.5))
+                self.assertEqual(api.resolve_upgrade_level(db,c,1),(150,0.25))
+
+    def test_auto_upgrade_uses_configured_income_not_level_count(self):
+        with self.sessions() as db:
+            db.add(api.ClickerUpgradeCatalog(kind='auto',title='Авто',
+                   base_price=100,value=3,active=True))
+            db.add(api.ClickerUpgrade(user_id=4001,kind='auto',level=1))
+            a=db.query(api.ClickerAccount).filter_by(user_id=4001).one()
+            a.auto_per_sec=1
+            a.last_income_at=datetime.utcnow()-timedelta(minutes=2)
+            db.commit()
+        with self.sessions() as db:
+            a=db.query(api.ClickerAccount).filter_by(user_id=4001).one()
+            api.regen(db,a)
+            self.assertEqual(a.auto_earned_today,6)
+            events=db.query(api.ClickerTapOutbox).filter_by(
+                user_id=4001,reason='clicker_auto_credit').all()
+            self.assertEqual([e.amount for e in events],[6])
+
     def test_reset_one_or_all_upgrades_preserves_balance_and_earning_history(self):
         with self.sessions() as db:
             a=db.query(api.ClickerAccount).filter_by(user_id=4001).one()
