@@ -38,6 +38,23 @@ class CollectionReceiptTests(unittest.TestCase):
                         db.db.delete(entry)
             db.db.commit()
 
+    def test_second_collection_pending_receipt_cannot_be_approved_in_test_mode(self):
+        with Database() as db:
+            user = 812345001
+            db.upsert_collection_entry(
+                2, user, role="donat", tickets=2, total_price=200,
+                receipt_status="not_submitted",
+            )
+            proof = db.submit_collection_receipt(2, user, "real-payment-proof")
+            token = hashlib.sha256(proof.receipt_file_id.encode("utf-8")).hexdigest()[:16]
+            db.configure_collection_slot(2, mode="test")
+            with self.assertRaisesRegex(ValueError, "реальном сборе"):
+                db.review_collection_receipt(2, user, True, expected_receipt_token=token)
+            still_pending = db.get_collection_entry(2, user)
+            self.assertEqual(still_pending.receipt_status, "pending")
+            self.assertIsNone(still_pending.approved_at)
+            self.assertIsNone(db.get_collection_entry(1, user))
+
     def test_second_collection_receipt_approval_is_one_time(self):
         with Database() as db:
             user = 812345001
