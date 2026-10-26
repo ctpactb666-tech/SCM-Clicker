@@ -3351,6 +3351,7 @@ async def collection_participation_choice(callback: CallbackQuery, state: FSMCon
         slot = db.get_collection_slot(2)
         entry = db.get_collection_entry(2, callback.from_user.id)
         limits = db.get_collection_two_limits() if slot and slot.status == "open" else {}
+        capacity = db.get_collection_two_capacity() if slot and slot.status == "open" and entry is None else None
         pending_topups = (
             sum(t.quantity for t in db.get_collection_two_topups(
                 status="pending_review", user_id=callback.from_user.id
@@ -3362,10 +3363,19 @@ async def collection_participation_choice(callback: CallbackQuery, state: FSMCon
         return
     if entry is None:
         options = []
-        if limits.get("donat", 0) > 0:
-            options.append([InlineKeyboardButton(text="🎟 Дилер", callback_data="scm2_role:donat")])
-        if limits.get("ruby", 0) > 0:
-            options.append([InlineKeyboardButton(text="💎 Спонсор", callback_data="scm2_role:ruby")])
+        dealer = capacity["donat"]
+        sponsor = capacity["ruby"]
+        tickets = capacity["tickets"]
+        if dealer["free"] > 0 and tickets["free"] > 0:
+            options.append([InlineKeyboardButton(
+                text=f"🎟 Дилер — свободно {dealer['free']}",
+                callback_data="scm2_role:donat",
+            )])
+        if sponsor["free"] > 0:
+            options.append([InlineKeyboardButton(
+                text=f"💎 Спонсор — свободно {sponsor['free']}",
+                callback_data="scm2_role:ruby",
+            )])
         if limits.get("guest", 0) > 0:
             options.append([InlineKeyboardButton(text="🎲 Гость", callback_data="scm2_role:guest")])
             with Database() as db:
@@ -3380,8 +3390,13 @@ async def collection_participation_choice(callback: CallbackQuery, state: FSMCon
         if not options:
             await callback.answer("Свободных ролей во втором сборе нет.", show_alert=True)
             return
+        availability = (
+            f"🎟 Дилеры: занято {dealer['occupied']}/{dealer['limit']} · "
+            f"💎 Спонсоры: занято {sponsor['occupied']}/{sponsor['limit']}\n"
+            "Место резервируется при вводе количества, до отправки чека."
+        )
         await callback.message.answer(
-            "🔵 Сбор №2 — выберите роль:",
+            "🔵 Сбор №2 — выберите роль:\n" + availability,
             reply_markup=InlineKeyboardMarkup(inline_keyboard=options),
         )
     elif entry.receipt_status == "rejected" and entry.role in ("donat", "ruby"):
@@ -3575,10 +3590,25 @@ async def collection_two_select_role(callback: CallbackQuery, state: FSMContext)
         if limits.get(role, 0) == 0:
             await callback.answer("Эта роль недоступна во втором сборе.", show_alert=True)
             return
+        capacity = db.get_collection_two_capacity()
+        if role in ("donat", "ruby") and capacity[role]["free"] <= 0:
+            await callback.answer(
+                f"Места для {'дилеров' if role == 'donat' else 'спонсоров'} №2 "
+                f"закончились: занято {capacity[role]['occupied']} "
+                f"из {capacity[role]['limit']}.",
+                show_alert=True,
+            )
+            return
         settings = json.loads(slot.settings_json or "{}")
         min_quantity = settings.get("min_tickets", 1) if role == "donat" else settings.get("min_ruby", 1)
         if type(min_quantity) is not int or not 1 <= min_quantity <= 1000:
             min_quantity = 1
+        if role == "donat" and capacity["tickets"]["free"] < min_quantity:
+            await callback.answer(
+                "Недостаточно билетов для минимальной заявки второго сбора: "
+                f"осталось {capacity['tickets']['free']}.", show_alert=True,
+            )
+            return
         if role == "guest":
             try:
                 db.register_collection_two(
@@ -3597,6 +3627,7 @@ async def collection_two_select_role(callback: CallbackQuery, state: FSMContext)
             "collection_two_guest_candidates",
         )
         await maybe_trigger_collection_two_randomizer(callback.bot)
+        await update_collection_two_slots_message(callback.bot)
     else:
         await state.clear()
         await state.update_data(collection_two_role=role)
@@ -3714,6 +3745,7 @@ async def save_collection_two_quantity(message: Message, user, role: str, amount
         instructions, parse_mode=None,
         reply_markup=Keyboards.main_keyboard(is_admin_user=is_admin(user.id)),
     )
+    await update_collection_two_slots_message(message.bot)
     return None
 
 async def process_join(message: Message, state: FSMContext, real_user_id: int = None, full_name: str = None, username: str = None):
