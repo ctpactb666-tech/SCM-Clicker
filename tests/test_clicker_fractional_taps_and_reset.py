@@ -101,8 +101,10 @@ class FractionalTapAndUpgradeResetTests(unittest.TestCase):
             db.commit()
         with self.sessions() as db:
             a=db.query(api.ClickerAccount).filter_by(user_id=4001).one()
-            self.assertEqual(api.effective_tap_reward(db,a),2.5)
-            self.assertEqual(api.effective_tap_reward(db,a,2),5.0)
+            # With no configured catalog, the upgrade uses the current
+            # base reward: 0.5 + (2 levels x 0.5) = 1.5 E.
+            self.assertEqual(api.effective_tap_reward(db,a),1.5)
+            self.assertEqual(api.effective_tap_reward(db,a,2),3.0)
 
     def test_half_base_plus_half_upgrade_is_exactly_one_e_per_tap(self):
         """Regression: no implicit +1 E from owning upgrade level 1."""
