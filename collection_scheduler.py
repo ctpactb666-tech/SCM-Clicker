@@ -31,6 +31,11 @@ async def collection_two_auto_open_watchdog(bot, interval_seconds=20):
                     local_now.isoformat(), config.BOT_TIMEZONE, chat_id, topic_id,
                 )
                 try:
+                    from handlers import update_collection_two_slots_message
+                    await update_collection_two_slots_message(bot)
+                except Exception:
+                    logger.exception("Unable to publish second collection availability after auto-open")
+                try:
                     await bot.send_message(
                         chat_id=chat_id,
                         message_thread_id=topic_id,
