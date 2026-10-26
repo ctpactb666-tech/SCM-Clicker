@@ -141,11 +141,19 @@ class CollectionTwoNumericInputTests(unittest.TestCase):
             )
             for call in bot.send_photo.await_args_list:
                 self.assertEqual(call.args[1], "test-photo-id")
-                buttons = call.kwargs["reply_markup"].inline_keyboard[0]
+                buttons = [button for row in
+                           call.kwargs["reply_markup"].inline_keyboard
+                           for button in row]
+                token = hashlib.sha256(b"test-photo-id").hexdigest()[:16]
                 self.assertEqual(
                     [b.callback_data for b in buttons],
-                    [f"scm2_receipt:yes:123:{hashlib.sha256(b'test-photo-id').hexdigest()[:16]}", f"scm2_receipt:no:123:{hashlib.sha256(b'test-photo-id').hexdigest()[:16]}"],
+                    [
+                        f"scm2_receipt:yes:123:{token}",
+                        f"scm2_receipt:no:123:{token}",
+                        f"scm2_q:r:123:{token}",
+                    ],
                 )
+                self.assertEqual(buttons[2].text, "❓ Вопрос")
             bot.send_document.assert_not_awaited()
         asyncio.run(run())
 
