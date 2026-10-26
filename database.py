@@ -1116,8 +1116,8 @@ class Database:
                 from sqlalchemy import text
                 self.db.execute(text("BEGIN IMMEDIATE"))
             slot = self.db.query(CollectionSlot).filter_by(slot_number=2).with_for_update().first()
-            if slot is None or slot.status != "open":
-                raise ValueError("Сбор №2 закрыт")
+            if slot is None or slot.status != "open" or slot.mode == "test":
+                raise ValueError("Докупка №2 доступна только в открытом реальном сборе")
             existing = self.db.query(CollectionTopup).filter_by(collection_id=slot.id, request_key=request_key).first()
             if existing:
                 if existing.user_id != user_id or existing.quantity != quantity:

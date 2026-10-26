@@ -15,6 +15,7 @@ import logging
 import re
 import asyncio
 import hashlib
+import secrets
 import os
 import tempfile
 from datetime import datetime, timedelta
@@ -12221,7 +12222,7 @@ async def handle_topup_slot_choice(callback: CallbackQuery, state: FSMContext):
 
 
 async def render_collection_two_topup_participants(message: Message, admin_id: int):
-    """Read-only participant selection; payment operations stay disabled until receipt UI is ready."""
+    """Choose approved second-round participants without using legacy slot 1."""
     if not _threshold_slot_allowed(admin_id, 2):
         return
     with Database() as db:
@@ -12237,11 +12238,12 @@ async def render_collection_two_topup_participants(message: Message, admin_id: i
         )]
         for e in eligible[:30]
     ]
+    rows.append([InlineKeyboardButton(text="🧾 Чеки докупки на проверке", callback_data="topup_two_pending")])
     rows.append([InlineKeyboardButton(text="🔙 Выбрать другой сбор", callback_data="topup_choose_again")])
     await message.answer(
         "🔵 *ДОКУПКА — СБОР №2*\n\n"
-        "Подтверждённые участники. Пока доступен просмотр; отправка предложений "
-        "будет включена после подключения отдельного механизма чеков.\n\n"
+        "Предложить подтверждённому участнику докупить билеты или алмазы. "
+        "Чек проверяется отдельно от первоначальной оплаты.\n\n"
         + ("Выберите участника:" if eligible else "Подтверждённых участников пока нет."),
         reply_markup=InlineKeyboardMarkup(inline_keyboard=rows),
         parse_mode="Markdown",
@@ -12267,8 +12269,9 @@ async def collection_two_topup_view(callback: CallbackQuery):
     amount = entry.tickets if entry.role == "donat" else entry.ruby_amount
     await callback.message.answer(
         f"🔵 Сбор №2\nУчастник: {entry.user_id}\nТекущий баланс: {amount} {unit}.\n\n"
-        "Создание докупки временно отключено до подключения чеков и уведомлений.",
+        "Добавление возможно только после проверки отдельного чека докупки.",
         reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text="➕ Предложить докупку", callback_data=f"topup_two_offer:{user_id}")],
             [InlineKeyboardButton(text="🔙 К участникам", callback_data="topup_two_list")]
         ]),
     )
@@ -12282,6 +12285,326 @@ async def collection_two_topup_list(callback: CallbackQuery):
         return
     await render_collection_two_topup_participants(callback.message, callback.from_user.id)
     await callback.answer()
+
+
+
+class SecondCollectionTopupAdminStates(StatesGroup):
+    waiting_quantity = State()
+
+
+class SecondCollectionTopupUserStates(StatesGroup):
+    waiting_receipt = State()
+
+
+def format_collection_two_topup_caption(topup, entry) -> str:
+    role = "Дилер" if topup.role == "donat" else "Спонсор"
+    unit = (f"🎟 Дополнительно билетов: {topup.quantity}"
+            if topup.role == "donat" else f"💎 Дополнительно алмазов: {topup.quantity}")
+    payment = (f"💰 Сумма: {topup.total_price} ₽" if topup.role == "donat"
+               else "💎 Денежный перевод не требуется")
+    return (
+        "🔵 Сбор №2 — чек ДОКУПКИ\n"
+        f"👤 Ник: {str(entry.game_nickname or entry.display_name or 'не указан')[:100]}\n"
+        f"🏷 Тег: {str(entry.game_tag or 'не указан')[:80]}\n"
+        f"🆔 Telegram ID: {topup.user_id}\n"
+        f"🎭 Роль: {role}\n{unit}\n{payment}\n"
+        f"🧾 Заявка докупки №{topup.id}"
+    )
+
+
+async def send_collection_two_topup_offer(bot, topup):
+    """Deliver a persistent, request-bound upload button, never a slot-1 button."""
+    with Database() as db:
+        slot = db.get_collection_slot(2)
+        entry = db.get_collection_entry(2, topup.user_id)
+        settings = json.loads(slot.settings_json or "{}") if slot else {}
+    if slot is None or slot.status != "open" or entry is None:
+        raise ValueError("Докупка второго сбора сейчас недоступна")
+    summary = (
+        f"🎟 Дополнительно билетов: {topup.quantity}\n"
+        f"💰 К оплате: {topup.total_price} ₽\n"
+        f"📝 Реквизиты:\n{settings.get('payment_details') or 'Уточните реквизиты у администратора.'}"
+        if topup.role == "donat" else
+        f"💎 Дополнительно алмазов: {topup.quantity}\n"
+        "Денежный перевод не нужен, потребуется скриншот алмазов."
+    )
+    await bot.send_message(
+        topup.user_id,
+        f"🔵 Сбор №2 — предложение докупки №{topup.id}\n\n"
+        f"{summary}\n\n"
+        "После оплаты или подготовки подтверждения нажмите кнопку для отправки чека.",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
+            InlineKeyboardButton(text="🧾 Отправить чек докупки №2",
+                                 callback_data=f"scm2_topup_receipt:{topup.id}")
+        ]]),
+        parse_mode=None,
+    )
+
+
+@router.callback_query(F.data.startswith("topup_two_offer:"))
+async def collection_two_topup_offer(callback: CallbackQuery, state: FSMContext):
+    if callback.message.chat.type != "private" or not _threshold_slot_allowed(callback.from_user.id, 2):
+        await callback.answer("⛔ Доступ запрещён", show_alert=True)
+        return
+    try:
+        user_id = int(callback.data.rsplit(":", 1)[1])
+        with Database() as db:
+            slot = db.get_collection_slot(2)
+            entry = db.get_collection_entry(2, user_id)
+        if (slot is None or slot.status != "open" or slot.mode == "test"
+                or entry is None or entry.role not in ("donat", "ruby")
+                or entry.receipt_status != "approved"):
+            raise ValueError("Докупка доступна только подтверждённому участнику открытого реального сбора №2")
+    except (ValueError, IndexError) as exc:
+        await callback.answer(str(exc)[:180], show_alert=True)
+        return
+    await state.clear()
+    await state.update_data(topup_two_target=user_id)
+    await state.set_state(SecondCollectionTopupAdminStates.waiting_quantity)
+    unit = "билетов" if entry.role == "donat" else "алмазов"
+    await callback.message.answer(
+        f"🔵 Сбор №2, {entry.game_nickname or user_id}.\n"
+        f"Сколько дополнительных {unit} предложить?\n"
+        "Введите число от 1 до 1000. Отмена: /cancel.",
+        parse_mode=None,
+    )
+    await callback.answer()
+
+
+@router.message(SecondCollectionTopupAdminStates.waiting_quantity)
+async def collection_two_topup_quantity_save(message: Message, state: FSMContext):
+    if message.chat.type != "private" or not _threshold_slot_allowed(message.from_user.id, 2):
+        await state.clear()
+        return
+    raw = (message.text or "").strip()
+    if raw.lower() == "/cancel":
+        await state.clear()
+        await message.answer("Докупка отменена.")
+        return
+    if not raw.isascii() or not raw.isdecimal() or not 1 <= int(raw) <= 1000:
+        await message.answer("Введите целое количество от 1 до 1000.")
+        return
+    target = (await state.get_data()).get("topup_two_target")
+    try:
+        with Database() as db:
+            topup = db.create_collection_two_topup(target, int(raw), secrets.token_hex(16))
+            offer_id = topup.id
+    except (ValueError, TypeError) as exc:
+        await message.answer(f"❌ {exc}")
+        await state.clear()
+        return
+    await state.clear()
+    try:
+        await send_collection_two_topup_offer(message.bot, topup)
+        await message.answer(
+            f"✅ Предложение докупки №{offer_id} отправлено пользователю {target}.\n"
+            "Количество будет начислено только после подтверждения чека.")
+    except Exception:
+        logger.exception("Не удалось отправить докупку №2 %s пользователю %s", offer_id, target)
+        await message.answer(
+            f"⚠️ Предложение №{offer_id} сохранено, но не доставлено. "
+            "Проверьте, что пользователь запустил бота, затем нажмите «Повторить».",
+            reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
+                InlineKeyboardButton(text="🔁 Повторить отправку",
+                                     callback_data=f"topup_two_resend:{offer_id}")
+            ]]),
+        )
+
+
+@router.callback_query(F.data.startswith("topup_two_resend:"))
+async def collection_two_topup_resend(callback: CallbackQuery):
+    if callback.message.chat.type != "private" or not _threshold_slot_allowed(callback.from_user.id, 2):
+        await callback.answer("⛔ Доступ запрещён", show_alert=True)
+        return
+    try:
+        with Database() as db:
+            topup = db.get_collection_two_topup(int(callback.data.rsplit(":", 1)[1]))
+        if topup is None or topup.status not in ("awaiting_receipt", "rejected"):
+            raise ValueError("Заявка докупки уже закрыта")
+        await send_collection_two_topup_offer(callback.bot, topup)
+    except (ValueError, IndexError) as exc:
+        await callback.answer(str(exc)[:180], show_alert=True)
+        return
+    except Exception:
+        logger.exception("Ошибка повторной отправки докупки №2")
+        await callback.answer("Сообщение не доставлено; проверьте чат пользователя", show_alert=True)
+        return
+    await callback.answer("✅ Предложение отправлено")
+
+
+@router.callback_query(F.data.startswith("scm2_topup_receipt:"))
+async def collection_two_topup_receipt_start(callback: CallbackQuery, state: FSMContext):
+    if callback.message.chat.type != "private":
+        await callback.answer("Откройте личный чат с ботом.", show_alert=True)
+        return
+    try:
+        topup_id = int(callback.data.rsplit(":", 1)[1])
+        with Database() as db:
+            slot = db.get_collection_slot(2)
+            topup = db.get_collection_two_topup(topup_id)
+        if (slot is None or slot.status != "open" or topup is None
+                or topup.user_id != callback.from_user.id
+                or topup.status not in ("awaiting_receipt", "rejected")):
+            raise ValueError("Докупка уже обработана или недоступна")
+    except (ValueError, IndexError) as exc:
+        await callback.answer(str(exc)[:180], show_alert=True)
+        return
+    await state.clear()
+    await state.update_data(topup_two_id=topup_id)
+    await state.set_state(SecondCollectionTopupUserStates.waiting_receipt)
+    label = ("фото чека об оплате" if topup.role == "donat"
+             else "скриншот алмазов без денежного перевода")
+    await callback.message.answer(
+        f"🔵 Докупка №{topup_id}. Пришлите {label} одним сообщением (фото или документ). "
+        "Отмена: /cancel.",
+        parse_mode=None,
+    )
+    await callback.answer()
+
+
+async def deliver_collection_two_topup_receipt(bot, topup, entry) -> int:
+    caption = format_collection_two_topup_caption(topup, entry)
+    token = Database.collection_two_topup_token(topup)
+    keyboard = InlineKeyboardMarkup(inline_keyboard=[[
+        InlineKeyboardButton(text="✅ Подтвердить", callback_data=f"scm2_topup_review:yes:{topup.id}:{token}"),
+        InlineKeyboardButton(text="❌ Отклонить", callback_data=f"scm2_topup_review:no:{topup.id}:{token}"),
+    ]])
+    recipients = sorted(set(int(uid) for uid in get_all_admin_ids()
+                            if int(uid) > 0 and is_admin(int(uid))))
+    async def deliver(uid):
+        try:
+            async def _send():
+                return await bot.send_photo(uid, topup.receipt_file_id,
+                                            caption=caption, reply_markup=keyboard, parse_mode=None)
+            try:
+                await asyncio.wait_for(_send(), timeout=12)
+            except Exception:
+                await asyncio.wait_for(bot.send_document(
+                    uid, topup.receipt_file_id, caption=caption,
+                    reply_markup=keyboard, parse_mode=None), timeout=12)
+            return True
+        except Exception:
+            logger.exception("Не удалось доставить чек докупки №2 администратору %s", uid)
+            return False
+    results = await asyncio.gather(*(deliver(uid) for uid in recipients))
+    return sum(results)
+
+
+@router.message(SecondCollectionTopupUserStates.waiting_receipt)
+async def collection_two_topup_receipt_save(message: Message, state: FSMContext):
+    if message.chat.type != "private":
+        return
+    if (message.text or "").strip().lower() == "/cancel":
+        await state.clear()
+        await message.answer("Отправка чека докупки отменена.")
+        return
+    file_id = (message.photo[-1].file_id if message.photo else
+               message.document.file_id if message.document else None)
+    if not file_id:
+        await message.answer("Отправьте фото или файл с подтверждением докупки.")
+        return
+    topup_id = (await state.get_data()).get("topup_two_id")
+    try:
+        with Database() as db:
+            topup = db.submit_collection_two_topup_receipt(topup_id, message.from_user.id, file_id)
+            entry = db.get_collection_entry(2, message.from_user.id)
+        await state.clear()
+    except (TypeError, ValueError) as exc:
+        await state.clear()
+        await message.answer(f"❌ {exc}")
+        return
+    sent = await deliver_collection_two_topup_receipt(message.bot, topup, entry)
+    await message.answer(
+        "✅ Чек докупки №2 сохранён и отправлен администраторам. "
+        "Начисление произойдёт после проверки."
+        if sent else
+        "⚠️ Чек докупки №2 сохранён, но администраторам не доставлен. "
+        "Администратор найдёт его в «🧾 Чеки докупки на проверке».",
+        parse_mode=None,
+    )
+
+
+@router.callback_query(F.data == "topup_two_pending")
+async def collection_two_topup_pending(callback: CallbackQuery):
+    if callback.message.chat.type != "private" or not is_admin(callback.from_user.id):
+        await callback.answer("⛔ Доступ запрещён", show_alert=True)
+        return
+    with Database() as db:
+        pending = db.get_collection_two_topups(status="pending_review")
+        details = [(t, db.get_collection_entry(2, t.user_id)) for t in pending[:20]]
+    await callback.message.answer(
+        f"🔵 Чеки докупки №2 на проверке: {len(pending)}"
+        + (" (первые 20)" if len(pending) > 20 else ""),
+        parse_mode=None,
+    )
+    for topup, entry in details:
+        if entry is None:
+            continue
+        token = Database.collection_two_topup_token(topup)
+        kb = InlineKeyboardMarkup(inline_keyboard=[[
+            InlineKeyboardButton(text="✅ Подтвердить", callback_data=f"scm2_topup_review:yes:{topup.id}:{token}"),
+            InlineKeyboardButton(text="❌ Отклонить", callback_data=f"scm2_topup_review:no:{topup.id}:{token}"),
+        ]])
+        caption = format_collection_two_topup_caption(topup, entry)
+        try:
+            await callback.message.answer_photo(topup.receipt_file_id, caption=caption, reply_markup=kb, parse_mode=None)
+        except Exception:
+            try:
+                await callback.message.answer_document(topup.receipt_file_id, caption=caption,
+                                                       reply_markup=kb, parse_mode=None)
+            except Exception:
+                logger.exception("Не удалось показать чек докупки %s", topup.id)
+                await callback.message.answer(
+                    caption + "\n⚠️ Файл недоступен. Не подтверждайте до просмотра чека.",
+                    parse_mode=None,
+                )
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith("scm2_topup_review:"))
+async def collection_two_topup_review(callback: CallbackQuery):
+    if callback.message.chat.type != "private" or not is_admin(callback.from_user.id):
+        await callback.answer("⛔ Доступ запрещён", show_alert=True)
+        return
+    try:
+        parts = callback.data.split(":")
+        if len(parts) != 4 or parts[1] not in ("yes", "no") or not re.fullmatch(r"[0-9a-f]{16}", parts[3]):
+            raise ValueError("Кнопка подтверждения недействительна")
+        decision = parts[1]
+        with Database() as db:
+            topup = db.review_collection_two_topup(
+                int(parts[2]), approve=decision == "yes",
+                admin_id=callback.from_user.id, expected_receipt_token=parts[3])
+    except (ValueError, TypeError) as exc:
+        await callback.answer(str(exc)[:180], show_alert=True)
+        return
+    try:
+        await callback.message.edit_reply_markup(reply_markup=None)
+    except Exception:
+        pass
+    await callback.answer("✅ Решение сохранено")
+    verdict = "подтверждён" if decision == "yes" else "отклонён"
+    await callback.message.answer(
+        f"🔵 Сбор №2: чек докупки №{topup.id} {verdict}. "
+        + ("Количество зачислено." if decision == "yes" else "Начисления не было."),
+        parse_mode=None,
+    )
+    try:
+        await callback.bot.send_message(
+            topup.user_id,
+            (f"✅ Докупка №{topup.id} подтверждена. "
+             f"Добавлено {topup.quantity} "
+             + ("билетов." if topup.role == "donat" else "алмазов."))
+            if decision == "yes" else
+            f"❌ Чек докупки №{topup.id} отклонён. Пришлите новый файл по кнопке.",
+            reply_markup=None if decision == "yes" else InlineKeyboardMarkup(inline_keyboard=[[
+                InlineKeyboardButton(text="🧾 Повторить отправку",
+                                     callback_data=f"scm2_topup_receipt:{topup.id}")
+            ]]),
+            parse_mode=None,
+        )
+    except Exception:
+        logger.exception("Не удалось уведомить пользователя %s о докупке №2", topup.user_id)
 
 
 @router.callback_query(F.data == "topup_choose_again")
