@@ -1,8 +1,7 @@
-"""Idempotent SCM Clicker tap award posting in the SCM Bot database.
+"""Idempotent E awards from Clicker to the authoritative SCM Bot ledger.
 
-This is a ledger primitive, NOT YET used by the /api/click endpoint. Before
-integration, persist a matching local outbox event in the Clicker database.
-Never call this with an arbitrary client-supplied event key.
+Only deliver locally committed outbox events: taps, automatic income,
+daily bonuses and task rewards. Never accept keys from Telegram clients.
 """
 from __future__ import annotations
 
@@ -13,7 +12,8 @@ from models import ClickerTapCreditReceipt, PlusPoint
 
 
 def post_tap_credit_once(session, *, user_id: int, event_key: str,
-                         amount: int, chat_id: int) -> bool:
+                         amount: int, chat_id: int,
+                         reason: str = "clicker_tap") -> bool:
     """Atomically post one award and receipt; return False on identical retry.
 
     Commits the provided BOT session. The unique index prevents two workers
@@ -28,6 +28,10 @@ def post_tap_credit_once(session, *, user_id: int, event_key: str,
         raise ValueError("Invalid tap credit amount")
     if not isinstance(event_key, str) or not re.fullmatch(r"[A-Za-z0-9_-]{8,80}", event_key):
         raise ValueError("Invalid tap credit event key")
+
+    if reason not in ("clicker_tap", "clicker_auto_credit",
+                      "clicker_bonus_credit", "clicker_task_credit"):
+        raise ValueError("Invalid Clicker credit reason")
 
     def prior_receipt():
         return session.query(ClickerTapCreditReceipt).filter_by(
@@ -45,7 +49,7 @@ def post_tap_credit_once(session, *, user_id: int, event_key: str,
     ))
     session.add(PlusPoint(
         chat_id=chat_id, giver_id=user_id, receiver_id=user_id,
-        amount=amount, reason="clicker_tap"
+        amount=amount, reason=reason
     ))
     try:
         session.commit()
