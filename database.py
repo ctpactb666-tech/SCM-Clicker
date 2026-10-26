@@ -580,6 +580,62 @@ class Database:
             pass
         return None
 
+    def get_collection_two_capacity(self) -> dict:
+        """Live role reservations and quantity totals for slot 2 only.
+
+        Registration reserves a paid-role seat immediately, including while a
+        receipt is missing or under review. Rejected receipts keep their seat
+        until the application is withdrawn or re-reviewed; never promise this
+        space to a second player. Sponsor capacity counts PEOPLE, not diamonds.
+        """
+        from models import CollectionEntry, CollectionTopup
+        slot = self.get_collection_slot(2)
+        limits = self.get_collection_two_limits()
+        thresholds = self.get_collection_two_thresholds()
+        entries = (self.db.query(CollectionEntry)
+                   .filter_by(collection_id=slot.id).all()) if slot else []
+        topups = (self.db.query(CollectionTopup)
+                  .filter_by(collection_id=slot.id).all()) if slot else []
+        roles = {}
+        for role in ("donat", "ruby"):
+            rows = [e for e in entries if e.role == role]
+            confirmed = sum(e.approved_at is not None for e in rows)
+            reserved = len(rows)
+            maximum = limits[role]
+            roles[role] = {
+                "limit": maximum, "occupied": reserved,
+                "confirmed": confirmed, "unconfirmed": reserved-confirmed,
+                "free": max(0, maximum-reserved),
+            }
+        tickets_registered = sum(max(0,int(e.tickets or 0))
+                                 for e in entries if e.role == "donat")
+        tickets_topup_reserved = sum(
+            max(0,int(t.quantity or 0)) for t in topups
+            if t.role == "donat" and t.status in ("awaiting_receipt","pending_review"))
+        guests_confirmed = sum(e.role == "guest" and e.approved_at is not None
+                               for e in entries)
+        return {
+            "slot": 2, "status": slot.status if slot else "not_configured",
+            "chat_id": slot.chat_id if slot else None,
+            "topic_id": slot.topic_id if slot else None,
+            "donat": roles["donat"], "ruby": roles["ruby"],
+            "guest": {
+                "limit": limits["guest"],
+                "confirmed": guests_confirmed,
+                "free": max(0,limits["guest"]-guests_confirmed),
+                "candidates": sum(e.role == "guest" and e.approved_at is None
+                                  and e.receipt_status != "rejected" for e in entries),
+            },
+            "tickets": {
+                "limit": thresholds["max_tickets"],
+                "registered": tickets_registered,
+                "pending_topups": tickets_topup_reserved,
+                "free": max(0,thresholds["max_tickets"]-tickets_registered-tickets_topup_reserved),
+            },
+            "diamonds_registered": sum(max(0,int(e.ruby_amount or 0))
+                                       for e in entries if e.role == "ruby"),
+        }
+
     def get_collection_summary(self, slot_number: int) -> dict:
         """Collection-local counters; never mixes entries from the other slot."""
         from models import CollectionEntry
@@ -1094,7 +1150,13 @@ class Database:
                 registered = (self.db.query(CollectionEntry)
                               .filter_by(collection_id=slot.id, role=role).count())
                 if registered >= limits[role]:
-                    raise ValueError("Места для выбранной роли во втором сборе закончились")
+                    name = "дилеров" if role == "donat" else "спонсоров"
+                    raise ValueError(
+                        f"🔵 В сборе №2 места для {name} закончились: "
+                        f"занято {registered} из {limits[role]}. "
+                        "Место резервируется при вводе количества, до отправки чека. "
+                        "Проверьте актуальное табло мест в группе."
+                    )
             sponsor_cash = settings.get("sponsor_payment_required", True)
             cost = (0 if role == "guest" or (role == "ruby" and sponsor_cash is False)
                     else amount * (tariffs[0] if role == "donat" else tariffs[1]))
