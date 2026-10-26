@@ -445,6 +445,27 @@ class ClickerTapCreditReceipt(Base):
     )
 
 
+class ClickerPurchaseReceipt(Base):
+    """BOT-authoritative Clicker purchase, committed in the same transaction as E debit.
+
+    The Clicker database stores only an idempotent local projection of this record.
+    A crash between databases cannot erase the purchased entitlement.
+    """
+    __tablename__ = "clicker_purchase_receipts"
+    id = Column(Integer, primary_key=True)
+    user_id = Column(BigInteger, nullable=False, index=True)
+    request_key = Column(String(80), nullable=False)
+    kind = Column(String(24), nullable=False)  # upgrade | tour
+    item_key = Column(String(50), nullable=False)
+    price_e = Column(Integer, nullable=False)
+    value = Column(Integer, nullable=False)
+    target_level = Column(Integer, nullable=False, default=0)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    __table_args__ = (
+        UniqueConstraint("user_id", "request_key", name="uq_clicker_purchase_receipt"),
+    )
+
+
 class ClickerTransferReceipt(Base):
     """Deduplication ledger in the BOT database, committed with E postings.
 
