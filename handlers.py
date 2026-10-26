@@ -2096,6 +2096,9 @@ async def maybe_post_plus_weekly_stats(bot):
 
 NICKNAME_DELETE_DIALOG_TTL_MINUTES = 15
 NICKNAME_COMMANDS_POST_INTERVAL = timedelta(hours=4)
+# Public help version forces an immediate replacement of the legacy post
+# during the first watchdog cycle after this deployment.
+NICKNAME_COMMANDS_HELP_VERSION = 2
 
 NICKNAME_COMMANDS_HELP = (
     "📌 <b>КОМАНДЫ ТЕМЫ «НИКИ И ТЕГИ»</b>\n\n"
@@ -2103,25 +2106,9 @@ NICKNAME_COMMANDS_HELP = (
     "✏️ <code>*ник НовыйНик тег НовыйТег</code> — изменить ник и тег.\n"
     "🗑 <code>/delete_me</code> или <code>-ник</code> — удалить свою регистрацию "
     "<b>после подтверждения</b>. При отмене ник и тег остаются.\n\n"
-    "🤖 <b>В личном чате с ботом:</b>\n"
-    "• <code>/start</code> — главное меню.\n"
-    "• <code>/profile</code> — профиль.\n"
-    "• <code>/nickname НовыйНик</code> — сменить ник.\n"
-    "• <code>/tag НовыйТег</code> — сменить тег.\n"
-    "• <code>/list</code> — список участников.\n"
-    "• <code>/stats</code> — статистика.\n"
-    "• <code>/info</code> — информация о вечеринке.\n"
-    "• <code>/payment</code> — информация об оплате.\n"
-    "• <code>/guests</code> — раздел гостей.\n"
-    "• <code>/help</code> — справка.\n"
-    "• <code>/support</code> — поддержка.\n"
-    "• <code>/delete_me</code> — удалить регистрацию с подтверждением.\n\n"
-    "👑 <b>Только для администраторов:</b> <code>/admin</code> — управление SCM, "
-    "<code>/scm2</code> — управление сбором №2.\n\n"
     "ℹ️ Укажите реальные игровой ник и тег. "
     "Для команд в теме бот должен иметь права удаления сообщений."
 )
-
 
 async def _delete_nickname_message_refs(bot, refs):
     """Best-effort deletion; Telegram may reject posts older than 48 hours."""
@@ -2174,6 +2161,7 @@ async def publish_nickname_commands_if_due(bot, current_time=None):
                 utc_now - last_sent < NICKNAME_COMMANDS_POST_INTERVAL
                 and previous.get('chat_id') == chat_id
                 and previous.get('topic_id') == topic_id
+                and previous.get('help_version') == NICKNAME_COMMANDS_HELP_VERSION
             ):
                 return False
         except (ValueError, TypeError, KeyError, AttributeError):
@@ -2184,7 +2172,8 @@ async def publish_nickname_commands_if_due(bot, current_time=None):
     )
     new = {
         "chat_id": chat_id, "topic_id": topic_id,
-        "message_id": sent.message_id, "timestamp": utc_now.isoformat()
+        "message_id": sent.message_id, "timestamp": utc_now.isoformat(),
+        "help_version": NICKNAME_COMMANDS_HELP_VERSION,
     }
     try:
         with Database() as db:
