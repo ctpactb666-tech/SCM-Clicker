@@ -3447,6 +3447,7 @@ async def collection_two_e_guest_pay(callback: CallbackQuery, state: FSMContext)
         callback.bot,
         f"🎖 Гость за Е в сборе №2: {callback.from_user.id}. "
         f"Списано {payment['charged']} Е, роль подтверждена автоматически.",
+        "collection_two_guest_candidates",
     )
     await callback.answer()
 
