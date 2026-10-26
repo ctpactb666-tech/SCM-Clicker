@@ -179,7 +179,7 @@ class CollectionTwoReceiptQuestions(unittest.TestCase):
                   patch.object(handlers, "Database", return_value=fake_db(db))):
                 await handlers.collection_two_question_answer_start(cb, state)
             state.set_state.assert_not_awaited()
-            self.assertIn("недоступен", cb.answer.await_args.args[0])
+            self.assertIn("другому пользователю", cb.answer.await_args.args[0])
         asyncio.run(run())
 
     def test_valid_answer_is_sent_to_original_admin_without_approving_receipt(self):
@@ -205,7 +205,8 @@ class CollectionTwoReceiptQuestions(unittest.TestCase):
                 request_key="secure-key-0001", receipt_file_id="check")
             with (patch.object(handlers, "is_admin", return_value=True),
                   patch.object(handlers, "resolve_chat_id", side_effect=lambda v:v),
-                  patch.object(handlers, "Database", return_value=fake_db(db))):
+                  patch.object(handlers, "Database", return_value=fake_db(db)) as db_cls):
+                db_cls.collection_two_topup_token.side_effect = Database.collection_two_topup_token
                 await handlers.collection_two_question_answer_send(msg, state)
             args, kwargs = bot.send_message.await_args
             self.assertEqual(args[0], 42)
@@ -259,7 +260,8 @@ class CollectionTwoReceiptQuestions(unittest.TestCase):
                 id=18, user_id=1234, status="pending_review",
                 request_key="secure-key-0001", receipt_file_id="new-proof")
             with (patch.object(handlers, "is_admin", return_value=True),
-                  patch.object(handlers, "Database", return_value=fake_db(db))):
+                  patch.object(handlers, "Database", return_value=fake_db(db)) as db_cls):
+                db_cls.collection_two_topup_token.side_effect = Database.collection_two_topup_token
                 await handlers.collection_two_question_answer_send(msg, state)
             bot.send_message.assert_not_awaited()
             state.clear.assert_awaited()
