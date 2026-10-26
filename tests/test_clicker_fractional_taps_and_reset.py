@@ -132,6 +132,47 @@ class FractionalTapAndUpgradeResetTests(unittest.TestCase):
         self.assertEqual(payload['credited'],1)
         self.assertEqual(payload['state']['tap_reward'],1.0)
 
+    def test_untouched_legacy_plus_one_inherits_the_saved_base_rate(self):
+        """User regression: base 0.5 + untouched Clicker level = 1.0, not 1.5."""
+        with self.sessions() as db:
+            legacy=api.ClickerUpgradeCatalog(
+                kind='click',title='Сила клика',base_price=2300,
+                value=1,description='+1 E за тап',active=True)
+            db.add(legacy)
+            db.add(api.ClickerUpgrade(user_id=4001,kind='click',level=1))
+            a=db.query(api.ClickerAccount).filter_by(user_id=4001).one()
+            a.click_power=2.0  # historical cache must not add its +1.
+            db.commit()
+            self.assertTrue(api.click_catalog_inherits_base(legacy))
+            self.assertEqual(api.catalog_upgrade_effect(db,legacy),0.5)
+            self.assertEqual(api.purchased_upgrade_effect(db,4001,'click'),0.5)
+            self.assertEqual(api.effective_tap_reward(db,a),1.0)
+            _,value=api.resolve_upgrade_level(db,legacy,1)
+            self.assertEqual(value,0.5)
+            row=db.query(api.ClickerSetting).filter_by(key='tap_reward').one()
+            row.value='0.25'
+            db.commit()
+            self.assertEqual(api.effective_tap_reward(db,a),0.5)
+            # Once configured explicitly, even +1 must remain +1.
+            legacy.value_decimal='1.0'
+            db.commit()
+            self.assertFalse(api.click_catalog_inherits_base(legacy))
+            self.assertEqual(api.effective_tap_reward(db,a),1.25)
+
+    def test_legacy_default_does_not_override_explicit_level_effect(self):
+        with self.sessions() as db:
+            db.add(api.ClickerUpgradeCatalog(
+                kind='click',title='Сила клика',base_price=2300,
+                value=1,description='+1 E за тап',active=True))
+            db.add(api.ClickerUpgradeLevel(
+                kind='click',level=1,price=10,value=1,value_decimal='0.3'))
+            db.add(api.ClickerUpgrade(user_id=4001,kind='click',level=1))
+            db.commit()
+            a=db.query(api.ClickerAccount).filter_by(user_id=4001).one()
+            self.assertEqual(api.effective_tap_reward(db,a),0.8)
+            catalog=db.query(api.ClickerUpgradeCatalog).filter_by(kind='click').one()
+            self.assertEqual(api.resolve_upgrade_level(db,catalog,0),(10,0.3))
+
     def test_each_level_uses_its_own_effect_and_live_admin_changes(self):
         with self.sessions() as db:
             db.add(api.ClickerUpgradeCatalog(
