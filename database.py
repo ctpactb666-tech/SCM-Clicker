@@ -1351,6 +1351,106 @@ class Database:
             self.db.rollback()
             raise
 
+    def _lock_plus_wallet(self, user_id: int):
+        """Use the exact per-user PostgreSQL advisory lock shared with Clicker E spending.
+
+        SQLite's caller must already have obtained BEGIN IMMEDIATE.
+        """
+        from sqlalchemy import text
+        if self.db.get_bind().dialect.name == "postgresql":
+            self.db.execute(text("SELECT pg_advisory_xact_lock(:uid)"), {"uid": user_id})
+
+    def _live_plus_guest_cost(self) -> int:
+        value = int(self._primary_live_setting("plus_redeem_cost", "100"))
+        if value <= 0:
+            raise ValueError("Цена гостевого места настроена неверно")
+        return value
+
+    def _live_plus_guest_ratio(self) -> int:
+        value = int(self._primary_live_setting("plus_guest_ratio_percent", "50"))
+        if not 0 <= value <= 100:
+            raise ValueError("Некорректная доля мест за Е-баллы")
+        return value
+
+    def get_guest_wallet_chat_id(self) -> int:
+        """Same authoritative PlusPoint ledger chat as SCM Clicker."""
+        from config import config
+        for key in ("plus_points_chat_id", "welcome_chat_id"):
+            raw = self._primary_live_setting(key, "")
+            if raw and raw.lstrip("-").isascii() and raw.lstrip("-").isdigit():
+                return int(raw)
+        return int(config.REQUIRED_CHAT_ID_INT or 0)
+
+    def get_collection_two_e_guest_availability(self):
+        """Public display only; redemption rechecks all fields under locks."""
+        slot = self.get_collection_slot(2)
+        if slot is None or slot.status != "open":
+            return {"available": 0, "cost": self._live_plus_guest_cost()}
+        from models import CollectionEntry
+        cap = self.get_collection_two_limits()["guest"]
+        paid_cap = cap * self._live_plus_guest_ratio() // 100
+        approved = (self.db.query(CollectionEntry)
+                    .filter_by(collection_id=slot.id, role="guest")
+                    .filter(CollectionEntry.approved_at.is_not(None)).all())
+        e_paid = sum(x.receipt_status == "redeemed_e" for x in approved)
+        return {
+            "available": max(0, min(cap-len(approved),paid_cap-e_paid)),
+            "cost": self._live_plus_guest_cost(),
+        }
+
+    def redeem_collection_two_e_guest(self, user_id: int, expected_cost: int,
+                                      *, display_name: str = "", username: str = ""):
+        """Atomically pay from shared E ledger and approve exactly one slot-two guest."""
+        from models import CollectionEntry, CollectionSlot, PlusPoint
+        if type(user_id) is not int or not 0 < user_id < (1 << 63):
+            raise ValueError("Некорректный Telegram ID")
+        if type(expected_cost) is not int or not 0 < expected_cost <= 10**9:
+            raise ValueError("Некорректная стоимость участия")
+        try:
+            if self.db.get_bind().dialect.name == "sqlite":
+                from sqlalchemy import text
+                self.db.execute(text("BEGIN IMMEDIATE"))
+            slot = (self.db.query(CollectionSlot)
+                    .filter_by(slot_number=2).with_for_update().first())
+            if slot is None or slot.status != "open":
+                raise ValueError("Сбор №2 уже закрыт — Е не списаны")
+            if (self.db.query(CollectionEntry)
+                    .filter_by(collection_id=slot.id, user_id=user_id).first()) is not None:
+                raise ValueError("Вы уже подали заявку в сбор №2 — Е не списаны")
+            limit = self.get_collection_two_e_guest_availability()
+            if limit["available"] <= 0:
+                raise ValueError("Места гостя за Е в сборе №2 закончились — Е не списаны")
+            if limit["cost"] != expected_cost:
+                raise ValueError("Стоимость участия изменилась — подтвердите новую цену")
+            self._lock_plus_wallet(user_id)
+            chat_id = self.get_guest_wallet_chat_id()
+            if not chat_id:
+                raise ValueError("Общий Е-баланс не настроен — Е не списаны")
+            balance = self.get_user_plus_total(chat_id, user_id)
+            if balance < expected_cost:
+                raise ValueError("Недостаточно Е-баллов для участия гостем")
+            registry = self.get_nickname_tag(user_id)
+            primary = self.get_participant(user_id)
+            self.db.add(CollectionEntry(
+                collection_id=slot.id, user_id=user_id,
+                display_name=str(display_name or (primary.name if primary else "") or "")[:255],
+                username=str(username or (primary.username if primary else "") or "")[:255],
+                game_nickname=str((registry.game_nickname if registry else None)
+                                  or (primary.game_nickname if primary else "") or "")[:100],
+                game_tag=str((registry.game_tag if registry else None)
+                             or (primary.game_tag if primary else "") or "")[:50],
+                role="guest", is_guest=True, tickets=0, ruby_amount=0, total_price=0,
+                receipt_status="redeemed_e", approved_at=datetime.now(),
+            ))
+            self.db.add(PlusPoint(chat_id=chat_id, giver_id=user_id,
+                                  receiver_id=user_id, amount=-expected_cost,
+                                  reason="redeem_guest2"))
+            self.db.commit()
+            return {"charged": expected_cost, "balance": balance-expected_cost}
+        except Exception:
+            self.db.rollback()
+            raise
+
     def review_collection_guest(self, user_id: int, approve: bool):
         """Approve or reject a guest candidate without requiring payment."""
         from models import CollectionEntry, CollectionSlot
@@ -1910,9 +2010,14 @@ class Database:
             self._lock_primary_collection_capacity()
             if self._primary_live_setting("collection_open", "0") != "1":
                 raise ValueError("Сбор участников уже закрыт — баллы не списаны")
+            if cost != self._live_plus_guest_cost():
+                raise ValueError("Цена гостевого места изменилась — Е не списаны")
+            if chat_id != self.get_guest_wallet_chat_id():
+                raise ValueError("Настройка общего Е-баланса изменилась — Е не списаны")
             participant = self.get_participant(user_id)
             if participant is None or participant.role != ParticipantRole.PENDING:
                 raise ValueError("Место уже назначено или профиль недоступен")
+            self._lock_plus_wallet(real_user_id)
             points = self.get_user_plus_total(chat_id, real_user_id)
             if points < cost:
                 raise ValueError("Недостаточно баллов для гостевого места")

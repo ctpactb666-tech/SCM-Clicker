@@ -35,6 +35,7 @@ class PrimaryCollectionCapacityTests(unittest.TestCase):
             db.set_setting("max_ruby", "2")
             db.set_setting("max_guest", "1")
             db.set_setting("max_tickets", "3")
+            db.set_setting("plus_points_chat_id", "-10088")
 
     @staticmethod
     def new_participant(db, user_id, **kw):

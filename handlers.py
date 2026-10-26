@@ -587,7 +587,7 @@ def current_role_selection_keyboard(user_id: int = None) -> ReplyKeyboardMarkup:
     зарезервированы под обычных гостей)."""
     show_guest_no_queue = False
     if user_id is not None and get_max_guest() > 0:
-        chat_id = get_welcome_chat_id()
+        chat_id = get_shared_e_balance_chat_id()
         if chat_id:
             with Database() as db:
                 points = db.get_user_plus_total(chat_id, user_id)
@@ -1779,6 +1779,12 @@ def resolve_plus_display_name(db, chat_id: int, user_id: int) -> str:
     if p and p.name:
         return p.name
     return str(user_id)
+
+def get_shared_e_balance_chat_id() -> int:
+    """Same PlusPoint chat ID used by Clicker and guest payments."""
+    with Database() as db:
+        return db.get_guest_wallet_chat_id()
+
 
 def get_plus_redeem_cost() -> int:
     """Порог баллов для обмена на место гостя без очереди - раньше был
@@ -3264,6 +3270,15 @@ async def collection_participation_choice(callback: CallbackQuery, state: FSMCon
             options.append([InlineKeyboardButton(text="💎 Спонсор", callback_data="scm2_role:ruby")])
         if limits.get("guest", 0) > 0:
             options.append([InlineKeyboardButton(text="🎲 Гость", callback_data="scm2_role:guest")])
+            with Database() as db:
+                e_guest = db.get_collection_two_e_guest_availability()
+                wallet_chat = db.get_guest_wallet_chat_id()
+                e_balance = db.get_user_plus_total(wallet_chat, callback.from_user.id) if wallet_chat else 0
+            if e_guest["available"] > 0 and e_balance >= e_guest["cost"]:
+                options.append([InlineKeyboardButton(
+                    text=f"🎖 Гость без очереди за {e_guest['cost']} Е",
+                    callback_data="scm2_eguest:start",
+                )])
         if not options:
             await callback.answer("Свободных ролей во втором сборе нет.", show_alert=True)
             return
@@ -3337,6 +3352,7 @@ async def collection_participation_choice(callback: CallbackQuery, state: FSMCon
         status_label = {
             "not_submitted": "ожидается чек",
             "not_required": "чек не требуется",
+            "redeemed_e": "оплачено Е-баллами, участие гостем подтверждено",
             "rejected": "чек отклонён",
         }.get(entry.receipt_status, entry.receipt_status)
         await callback.message.answer(
@@ -3345,6 +3361,93 @@ async def collection_participation_choice(callback: CallbackQuery, state: FSMCon
             reply_markup=InlineKeyboardMarkup(inline_keyboard=controls) if controls else None,
             parse_mode=None,
         )
+    await callback.answer()
+
+
+
+@router.callback_query(F.data == "scm2_eguest:start")
+async def collection_two_e_guest_start(callback: CallbackQuery):
+    if callback.message.chat.type != "private":
+        await callback.answer("Откройте личный чат с ботом.", show_alert=True)
+        return
+    subscribed, reason = await check_subscription(callback.bot, callback.from_user.id)
+    if not subscribed:
+        await callback.answer(reason[:180], show_alert=True)
+        return
+    with Database() as db:
+        slot = db.get_collection_slot(2)
+        entry = db.get_collection_entry(2, callback.from_user.id)
+        offer = db.get_collection_two_e_guest_availability()
+        chat_id = db.get_guest_wallet_chat_id()
+        balance = db.get_user_plus_total(chat_id, callback.from_user.id) if chat_id else 0
+    if slot is None or slot.status != "open" or entry is not None or offer["available"] <= 0:
+        await callback.answer("Нет свободных мест или заявка уже подана.", show_alert=True)
+        return
+    if balance < offer["cost"]:
+        await callback.answer(f"Нужно {offer['cost']} Е, доступно {balance} Е.", show_alert=True)
+        return
+    await callback.message.answer(
+        "🎖 Гость без очереди — сбор №2\n\n"
+        f"Стоимость: {offer['cost']} Е\n"
+        f"Общий баланс: {balance} Е\n"
+        f"Останется: {balance-offer['cost']} Е\n\n"
+        "Е-баллы будут списаны сразу после подтверждения, а роль гостя "
+        "будет назначена автоматически. Повторная регистрация не требуется.",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
+            InlineKeyboardButton(
+                text=f"✅ Списать {offer['cost']} Е и стать гостем",
+                callback_data=f"scm2_eguest:pay:{offer['cost']}",
+            ),
+            InlineKeyboardButton(text="❌ Отмена", callback_data="scm_choose:2"),
+        ]]),
+        parse_mode=None,
+    )
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith("scm2_eguest:pay:"))
+async def collection_two_e_guest_pay(callback: CallbackQuery, state: FSMContext):
+    if callback.message.chat.type != "private":
+        await callback.answer("Откройте личный чат с ботом.", show_alert=True)
+        return
+    subscribed, reason = await check_subscription(callback.bot, callback.from_user.id)
+    if not subscribed:
+        await callback.answer(reason[:180], show_alert=True)
+        return
+    try:
+        raw = callback.data.split(":")
+        if len(raw) != 3 or not raw[2].isascii() or not raw[2].isdecimal():
+            raise ValueError("Некорректная кнопка оплаты")
+        cost = int(raw[2])
+        with Database() as db:
+            payment = db.redeem_collection_two_e_guest(
+                callback.from_user.id, cost,
+                display_name=callback.from_user.full_name,
+                username=callback.from_user.username or "",
+            )
+    except ValueError as exc:
+        await callback.answer(str(exc)[:180], show_alert=True)
+        return
+    except Exception:
+        logger.exception("Ошибка покупки гостя за Е во втором сборе")
+        await callback.answer("Ошибка проведения оплаты, проверьте баланс и повторите позже", show_alert=True)
+        return
+    await state.clear()
+    try:
+        await callback.message.edit_reply_markup(reply_markup=None)
+    except Exception:
+        pass
+    await callback.message.answer(
+        "🎉 Вы стали гостем сбора №2 без очереди!\n"
+        f"Списано {payment['charged']} Е, остаток {payment['balance']} Е.\n"
+        "Ваша роль уже подтверждена. Чек и одобрение администратора не требуются.",
+        parse_mode=None,
+    )
+    await notify_collection_two_superadmins(
+        callback.bot,
+        f"🎖 Гость за Е в сборе №2: {callback.from_user.id}. "
+        f"Списано {payment['charged']} Е, роль подтверждена автоматически.",
+    )
     await callback.answer()
 
 
@@ -3798,7 +3901,7 @@ async def handle_guest_no_queue(message: Message, state: FSMContext):
     effective-профилю (тому, от чьего имени сейчас действует человек -
     основной или второй)."""
     real_user_id = message.from_user.id
-    chat_id = get_welcome_chat_id()
+    chat_id = get_shared_e_balance_chat_id()
     if not chat_id:
         await message.answer("❌ Группа не привязана.")
         return
