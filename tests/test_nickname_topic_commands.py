@@ -145,6 +145,45 @@ class NicknameTopicDeletionTests(unittest.TestCase):
             self.assertEqual(prompt.command_message_id, 2001)
             self.assertEqual(prompt.prompt_message_id, 2002)
 
+    def test_public_help_shows_only_nickname_topic_commands(self):
+        from handlers import NICKNAME_COMMANDS_HELP
+        for required in ("+ник", "*ник", "-ник", "/delete_me", "Укажите реальные"):
+            self.assertIn(required, NICKNAME_COMMANDS_HELP)
+        for forbidden in (
+            "/start", "/profile", "/nickname", "/tag", "/list", "/stats",
+            "/info", "/payment", "/guests", "/help", "/support",
+            "/admin", "/scm2", "В личном чате с ботом",
+            "Только для администраторов",
+        ):
+            self.assertNotIn(forbidden, NICKNAME_COMMANDS_HELP)
+
+    def test_old_help_is_replaced_immediately_without_waiting_four_hours(self):
+        import json
+        from handlers import NICKNAME_COMMANDS_HELP, NICKNAME_COMMANDS_HELP_VERSION
+        bot = SimpleNamespace(
+            send_message=AsyncMock(return_value=SimpleNamespace(message_id=2020)),
+            delete_message=AsyncMock(),
+        )
+        now = datetime(2026, 10, 26, 7, 14, tzinfo=timezone.utc)
+        with Database() as db:
+            db.set_setting("nickname_commands_help_publication", json.dumps({
+                "chat_id": CHAT, "topic_id": TOPIC, "message_id": 1010,
+                "timestamp": (now - timedelta(minutes=1)).isoformat(),
+            }))
+        with patch("handlers.get_nickname_chat_id", return_value=CHAT), \
+             patch("handlers.get_nickname_topic_id", return_value=TOPIC):
+            self.assertTrue(asyncio.run(publish_nickname_commands_if_due(bot, now)))
+            self.assertFalse(asyncio.run(
+                publish_nickname_commands_if_due(bot, now + timedelta(minutes=1))
+            ))
+        self.assertEqual(bot.send_message.await_count, 1)
+        self.assertEqual(bot.send_message.await_args.kwargs["text"], NICKNAME_COMMANDS_HELP)
+        bot.delete_message.assert_awaited_once_with(CHAT, 1010)
+        with Database() as db:
+            stored = json.loads(db.get_setting("nickname_commands_help_publication"))
+            self.assertEqual(stored["help_version"], NICKNAME_COMMANDS_HELP_VERSION)
+            self.assertEqual(stored["message_id"], 2020)
+
     def test_help_every_four_hours_replaces_only_previous_help(self):
         bot = SimpleNamespace(
             send_message=AsyncMock(side_effect=[
