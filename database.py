@@ -1054,7 +1054,13 @@ class Database:
                     e.tickets for e in self.db.query(CollectionEntry)
                     .filter_by(collection_id=slot.id, role="donat").all()
                 )
-                if already + amount > pool:
+                from models import CollectionTopup
+                reserved = sum(
+                    t.quantity for t in self.db.query(CollectionTopup)
+                    .filter_by(collection_id=slot.id, role="donat").all()
+                    if t.status in ("awaiting_receipt", "pending_review")
+                )
+                if already + reserved + amount > pool:
                     raise ValueError("Общий лимит билетов второго сбора исчерпан")
             # Guest registrations are candidates: the guest limit applies to
             # *approvals*, not to the queue of pending guest applications.
@@ -2939,8 +2945,8 @@ class Database:
         ).first()
 
     def create_collection_two_backup(self, label: str = "", *, _commit: bool = True):
-        """Save slot 2 and its registrations independently of the legacy party."""
-        from models import Backup, CollectionEntry
+        """Save slot 2, registrations and topup requests independently of slot 1."""
+        from models import Backup, CollectionEntry, CollectionTopup
         slot = self.get_collection_slot(2)
         if slot is None:
             raise ValueError("Сбор №2 ещё не создан")
@@ -2957,6 +2963,20 @@ class Database:
                 value = getattr(entry, name)
                 item[name] = value.isoformat() if isinstance(value, datetime) else value
             saved_entries.append(item)
+        # Keep v1 format and add an optional topups collection for backward
+        # compatibility with snapshots made before this feature was introduced.
+        topup_fields = (
+            "user_id", "request_key", "role", "quantity", "unit_price",
+            "total_price", "status", "receipt_file_id", "reviewed_by",
+            "created_at", "reviewed_at",
+        )
+        topups = self.db.query(CollectionTopup).filter_by(collection_id=slot.id).all()
+        saved_topups = [
+            {name: (getattr(topup, name).isoformat()
+                    if isinstance(getattr(topup, name), datetime)
+                    else getattr(topup, name)) for name in topup_fields}
+            for topup in topups
+        ]
         slot_fields = (
             "status", "mode", "chat_id", "topic_id", "announcement_message_id",
             "settings_json",
@@ -2966,6 +2986,7 @@ class Database:
             "slot_number": 2,
             "slot": {name: getattr(slot, name) for name in slot_fields},
             "entries": saved_entries,
+            "topups": saved_topups,
         }
         backup = Backup(
             label=f"Сбор №2 — {label}"[:255],
@@ -2980,8 +3001,8 @@ class Database:
         return backup
 
     def restore_collection_two_backup(self, backup_id: int) -> int:
-        """Validate completely before replacing registrations for slot 2."""
-        from models import CollectionEntry
+        """Validate completely before replacing entries and topups for slot 2."""
+        from models import CollectionEntry, CollectionTopup
         backup = self.get_backup(backup_id)
         if backup is None:
             raise ValueError("Резервная копия не найдена")
@@ -2995,6 +3016,7 @@ class Database:
             raise ValueError("Это не резервная копия второго сбора")
         data = snapshot.get("slot")
         entries = snapshot.get("entries")
+        topups = snapshot.get("topups", [])
         slot_fields = (
             "status", "mode", "chat_id", "topic_id", "announcement_message_id",
             "settings_json",
@@ -3005,7 +3027,8 @@ class Database:
             "receipt_status", "is_guest", "joined_at", "approved_at",
         )
         if (not isinstance(data, dict) or set(data) != set(slot_fields) or
-                not isinstance(entries, list) or len(entries) > 100000):
+                not isinstance(entries, list) or len(entries) > 100000 or
+                not isinstance(topups, list) or len(topups) > 100000):
             raise ValueError("Резервная копия повреждена")
         if not isinstance(data["settings_json"], str):
             raise ValueError("Повреждены настройки сбора")
@@ -3059,6 +3082,49 @@ class Database:
                     except (TypeError, ValueError) as exc:
                         raise ValueError("Повреждена дата регистрации") from exc
             prepared.append(cleaned)
+        # Validate every new topup before any delete/replace. Legacy snapshots
+        # have no topups key and restore with an empty collection-two topup list.
+        topup_fields = (
+            "user_id", "request_key", "role", "quantity", "unit_price",
+            "total_price", "status", "receipt_file_id", "reviewed_by",
+            "created_at", "reviewed_at",
+        )
+        prepared_topups = []
+        topup_keys = set()
+        for item in topups:
+            if not isinstance(item, dict) or set(item) != set(topup_fields):
+                raise ValueError("Повреждена запись докупки")
+            uid = item["user_id"]
+            key = item["request_key"]
+            if (type(uid) is not int or not 0 < uid < (1 << 63) or
+                    not isinstance(key, str) or not 8 <= len(key) <= 64 or
+                    key in topup_keys or item["role"] not in ("donat", "ruby") or
+                    item["status"] not in (
+                        "awaiting_receipt", "pending_review", "approved",
+                        "rejected", "expired") or
+                    any(type(item[k]) is not int or item[k] < 0
+                        for k in ("quantity", "unit_price", "total_price")) or
+                    not 1 <= item["quantity"] <= 1000 or
+                    not 0 <= item["unit_price"] <= 1000000 or
+                    item["total_price"] != item["quantity"] * item["unit_price"] or
+                    (item["role"] == "ruby" and item["total_price"] != 0) or
+                    (item["receipt_file_id"] is not None and
+                     (not isinstance(item["receipt_file_id"], str) or
+                      not 1 <= len(item["receipt_file_id"]) <= 512)) or
+                    (item["reviewed_by"] is not None and
+                     (type(item["reviewed_by"]) is not int or item["reviewed_by"] <= 0))):
+                raise ValueError("Повреждены поля докупки")
+            topup_keys.add(key)
+            cleaned_topup = dict(item)
+            for field in ("created_at", "reviewed_at"):
+                if cleaned_topup[field] is not None:
+                    try:
+                        cleaned_topup[field] = datetime.fromisoformat(cleaned_topup[field])
+                    except (TypeError, ValueError) as exc:
+                        raise ValueError("Повреждена дата докупки") from exc
+                elif field == "created_at":
+                    raise ValueError("Не задана дата докупки")
+            prepared_topups.append(cleaned_topup)
         # Prevent restoring a historical snapshot while a participant is
         # registering or an administrator is reviewing a receipt. Lock the
         # collection row in the same order as normal mutations.
@@ -3071,6 +3137,10 @@ class Database:
                     .filter_by(slot_number=2).with_for_update().first())
             if slot is None:
                 raise ValueError("Сбор №2 не найден")
+            # Restore both registries atomically. This changes only slot 2.
+            self.db.query(CollectionTopup).filter_by(collection_id=slot.id).delete(
+                synchronize_session=False
+            )
             self.db.query(CollectionEntry).filter_by(collection_id=slot.id).delete(
                 synchronize_session=False
             )
@@ -3078,6 +3148,8 @@ class Database:
                 setattr(slot, field, data[field])
             for item in prepared:
                 self.db.add(CollectionEntry(collection_id=slot.id, **item))
+            for item in prepared_topups:
+                self.db.add(CollectionTopup(collection_id=slot.id, **item))
             self.db.commit()
         except Exception:
             self.db.rollback()
