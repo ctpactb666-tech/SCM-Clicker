@@ -116,5 +116,52 @@ class TopupTwoDatabaseTests(unittest.TestCase):
                 db.submit_collection_two_topup_receipt(offer.id, 2001, "late_receipt")
 
 
+    def test_rejected_topup_cannot_rebook_tickets_taken_by_another_dealer(self):
+        """Rejected offers free reservations; a new proof must reserve again."""
+        with Database() as db:
+            db.update_collection_two_threshold("max_tickets", 8)
+            offer = db.create_collection_two_topup(2001, 3, "request-rebook-001")
+            first = db.submit_collection_two_topup_receipt(
+                offer.id, 2001, "old-proof"
+            )
+            db.review_collection_two_topup(
+                offer.id, False, 42, db.collection_two_topup_token(first)
+            )
+            # The rejected three tickets become available to the next player.
+            newcomer = db.register_collection_two(2003, "donat", 3)
+            self.assertEqual(newcomer.tickets, 3)
+            with self.assertRaisesRegex(ValueError, "Свободных билетов"):
+                db.submit_collection_two_topup_receipt(
+                    offer.id, 2001, "new-proof"
+                )
+            self.assertEqual(db.get_collection_two_topup(offer.id).status, "rejected")
+            self.assertEqual(db.get_collection_entry(2, 2001).tickets, 5)
+            self.assertEqual(db.get_collection_entry(2, 2003).tickets, 3)
+            self.assertEqual(db.get_collection_two_capacity()["tickets"]["free"], 0)
+
+    def test_approval_blocks_legacy_overbook_without_consuming_receipt(self):
+        """Old/imported reservations must not grant tickets above capacity."""
+        with Database() as db:
+            db.update_collection_two_threshold("max_tickets", 8)
+            offer = db.create_collection_two_topup(2001, 3, "request-old-overbook")
+            submitted = db.submit_collection_two_topup_receipt(
+                offer.id, 2001, "pending-proof"
+            )
+            token = db.collection_two_topup_token(submitted)
+            # Simulate an old imported or manually corrected row, bypassing
+            # the normal atomic registration limit.
+            db.upsert_collection_entry(
+                2, 2003, role="donat", tickets=3,
+                total_price=300, receipt_status="approved"
+            )
+            with self.assertRaisesRegex(ValueError, "Лимит билетов"):
+                db.review_collection_two_topup(offer.id, True, 42, token)
+            self.assertEqual(db.get_collection_two_topup(offer.id).status, "pending_review")
+            self.assertEqual(db.get_collection_entry(2, 2001).tickets, 5)
+            self.assertEqual(db.get_collection_entry(2, 2003).tickets, 3)
+            self.assertEqual(db.get_collection_entry(2, 2001).total_price, 500)
+
+
+
 if __name__ == "__main__":
     unittest.main()
