@@ -160,7 +160,6 @@ class Keyboards:
                 [KeyboardButton(text="💰 Настройка оплаты/доп. пакетов")],
                 [KeyboardButton(text="📝 Настройка Анонса")],
                 [KeyboardButton(text="📣 Рассылка")],
-                [KeyboardButton(text="🎮 Сборы игроков")],
                 [KeyboardButton(text="➕ Система +")],
                 [KeyboardButton(text="🔙 Назад к панели")],
             ],
