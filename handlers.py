@@ -911,7 +911,10 @@ async def maybe_trigger_auto_randomizer(bot):
                 pick_count = min(free_slots, len(available))
                 chosen = random.sample(available, pick_count)
                 for p in chosen:
-                    db.update_participant(p.user_id, {'role': ParticipantRole.GUEST})
+                    try:
+                        db.assign_primary_guest(p.user_id)
+                    except ValueError:
+                        continue
                     confirmed_ids.append(p.user_id)
 
     if not enabled:
@@ -10228,10 +10231,17 @@ async def process_guest_winners_paste(message: Message, state: FSMContext):
         )
         return
 
+    confirmed = []
     with Database() as db:
         for p in matched:
-            db.update_participant(p.user_id, {'role': ParticipantRole.GUEST})
-        db.set_setting('randomizer_triggered', '1')
+            try:
+                db.assign_primary_guest(p.user_id)
+            except ValueError:
+                continue
+            confirmed.append(p)
+        if confirmed:
+            db.set_setting('randomizer_triggered', '1')
+    matched = confirmed
 
     for p in matched:
         try:
@@ -13228,17 +13238,18 @@ async def process_topup_noreg_amount(message: Message, state: FSMContext):
     target_id = data.get('topup_noreg_id')
     await state.clear()
 
-    with Database() as db:
-        p = db.get_participant(target_id)
-        if not p or not is_synthetic_no_id(p.user_id):
-            await message.answer("❌ Участник не найден, начните заново.")
-            return
-        if p.role == ParticipantRole.DONAT:
-            db.update_participant(target_id, {'tickets': p.tickets + amount})
-            new_total = p.tickets + amount
-        else:
-            db.update_participant(target_id, {'ruby_amount': p.ruby_amount + amount})
-            new_total = p.ruby_amount + amount
+    try:
+        with Database() as db:
+            p = db.get_participant(target_id)
+            if not p or not is_synthetic_no_id(p.user_id):
+                await message.answer("❌ Участник не найден, начните заново.")
+                return
+            updated = db.add_primary_no_id_quantity(target_id, amount)
+            new_total = (updated.tickets if updated.role == ParticipantRole.DONAT
+                         else updated.ruby_amount)
+    except ValueError as exc:
+        await message.answer(f"❌ {exc}", parse_mode=None)
+        return
 
     unit_label = data.get('topup_noreg_unit', 'шт.')
     await message.answer(
@@ -16951,26 +16962,34 @@ async def process_manual_guest_list(message: Message, state: FSMContext):
 
         confirmed_ids = []
         for p in to_promote:
-            db.update_participant(p.user_id, {'role': ParticipantRole.GUEST})
+            try:
+                db.assign_primary_guest(p.user_id)
+            except ValueError as exc:
+                bad_lines.append(f"{p.game_tag or p.user_id} _({exc})_")
+                continue
             confirmed_ids.append(p.user_id)
 
         created_labels = []
         for name, tag in to_create:
             synthetic_id = generate_synthetic_user_id()
-            db.add_participant({
-                'user_id': synthetic_id,
-                'name': sanitize_text(name),
-                'username': None,
-                'game_nickname': sanitize_text(name),
-                'game_tag': tag,
-                'role': ParticipantRole.GUEST,
-                'tickets': 0,
-                'ruby_amount': 0,
-                'total_price': 0,
-                'paid': False,
-                'receipt_status': 'none',
-                'external_member': True,
-            })
+            try:
+                db.register_primary_manual_participant({
+                    'user_id': synthetic_id,
+                    'name': sanitize_text(name),
+                    'username': None,
+                    'game_nickname': sanitize_text(name),
+                    'game_tag': tag,
+                    'role': ParticipantRole.GUEST,
+                    'tickets': 0,
+                    'ruby_amount': 0,
+                    'total_price': 0,
+                    'paid': False,
+                    'receipt_status': 'none',
+                    'external_member': True,
+                })
+            except ValueError as exc:
+                bad_lines.append(f"{tag} _({exc})_")
+                continue
             confirmed_ids.append(synthetic_id)
             created_labels.append(f"{sanitize_text(name)} `{sanitize_for_code_span(tag)}`")
 
@@ -17283,7 +17302,10 @@ async def admin_guest_roll_confirm(callback: CallbackQuery, state: FSMContext):
             participant = db.get_participant(user_id)
             if not participant or participant.role != ParticipantRole.PENDING:
                 continue  # человек уже занят другой ролью с момента превью - пропускаем
-            db.update_participant(user_id, {'role': ParticipantRole.GUEST})
+            try:
+                participant = db.assign_primary_guest(user_id)
+            except ValueError:
+                continue
             # Забираем нужные поля СЕЙЧАС, пока сессия открыта, а не сам ORM-объект -
             # БАГ, который это чинит: каждый db.update_participant() внутри цикла делает
             # свой commit(), а commit() (expire_on_commit по умолчанию) "протухает" ВСЕ

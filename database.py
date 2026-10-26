@@ -1834,6 +1834,56 @@ class Database:
             self.db.rollback()
             raise
 
+    def add_primary_no_id_quantity(self, user_id: int, amount: int) -> Participant:
+        """Manual additional packages cannot bypass the remaining ticket pool."""
+        if type(user_id) is not int or type(amount) is not int or amount <= 0:
+            raise ValueError("Некорректное количество")
+        try:
+            self._lock_primary_collection_capacity()
+            if self._primary_live_setting("collection_open", "0") != "1":
+                raise ValueError("Сбор №1 уже закрыт")
+            participant = self.get_participant(user_id)
+            if participant is None or participant.role not in (ParticipantRole.DONAT, ParticipantRole.RUBY):
+                raise ValueError("Подтверждённый дилер или спонсор не найден")
+            if participant.role == ParticipantRole.DONAT:
+                rows = self.db.query(Participant).all()
+                occupied = sum(int(p.tickets or 0) for p in rows
+                               if p.role == ParticipantRole.DONAT)
+                reserved = sum(int(p.pending_tickets or 0) for p in rows
+                               if p.pending_role == ParticipantRole.DONAT
+                               and p.receipt_status == "pending")
+                if occupied + reserved + amount > self._primary_capacity_limits()["tickets"]:
+                    raise ValueError("Лимит билетов исчерпан — докупка невозможна")
+                participant.tickets = int(participant.tickets or 0) + amount
+            else:
+                participant.ruby_amount = int(participant.ruby_amount or 0) + amount
+            self.db.commit()
+            self.db.refresh(participant)
+            return participant
+        except Exception:
+            self.db.rollback()
+            raise
+
+    def assign_primary_guest(self, user_id: int) -> Participant:
+        """Assign an approved guest under the same atomic participant cap."""
+        try:
+            self._lock_primary_collection_capacity()
+            if self._primary_live_setting("collection_open", "0") != "1":
+                raise ValueError("Сбор №1 уже закрыт")
+            participant = self.get_participant(user_id)
+            if participant is None or participant.role != ParticipantRole.PENDING:
+                raise ValueError("Кандидат уже выбрал роль или недоступен")
+            if len(self.get_participants_by_role(ParticipantRole.GUEST)) >= self._primary_capacity_limits()["guest"]:
+                raise ValueError("Гостевые места закончились")
+            participant.role = ParticipantRole.GUEST
+            participant.is_guest = True
+            self.db.commit()
+            self.db.refresh(participant)
+            return participant
+        except Exception:
+            self.db.rollback()
+            raise
+
     def redeem_primary_guest_slot(self, user_id: int, real_user_id: int,
                                   chat_id: int, cost: int, plus_slot_cap: int) -> int:
         """Spend reputation and reserve a guest seat in one database transaction."""

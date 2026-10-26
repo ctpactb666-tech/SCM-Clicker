@@ -206,5 +206,48 @@ class PrimaryCollectionCapacityTests(unittest.TestCase):
                 balance = db.get_user_plus_total(-10088, uid)
                 self.assertEqual(balance, 100 if uid in winners else 200)
 
+    def test_competing_guest_randomizers_cannot_exceed_one_seat(self):
+        with Database() as db:
+            for uid in (1901, 1902, 1903, 1904):
+                self.new_participant(db, uid)
+        barrier = threading.Barrier(4)
+        def allocate(uid):
+            barrier.wait(timeout=10)
+            with Database() as db:
+                try:
+                    db.assign_primary_guest(uid)
+                    return True
+                except ValueError:
+                    return False
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            outcome = list(pool.map(allocate, (1901, 1902, 1903, 1904)))
+        self.assertEqual(sum(outcome), 1, outcome)
+        with Database() as db:
+            self.assertEqual(len(db.get_participants_by_role(ParticipantRole.GUEST)), 1)
+
+    def test_guest_assignment_checks_capacity_after_a_previous_read(self):
+        with Database() as db:
+            self.new_participant(db, 1951)
+            self.assertIsNotNone(db.get_participant(1951))
+            self.assertEqual(db.get_participants_by_role(ParticipantRole.GUEST), [])
+            guest = db.assign_primary_guest(1951)
+            self.assertEqual(guest.role, ParticipantRole.GUEST)
+            with self.assertRaises(ValueError):
+                db.assign_primary_guest(1951)
+
+    def test_no_id_topup_respects_available_ticket_pool(self):
+        with Database() as db:
+            self.new_participant(db, 1991, role=ParticipantRole.DONAT, tickets=2)
+            self.new_participant(db, 1992, role=ParticipantRole.PENDING)
+            with self.assertRaisesRegex(ValueError, "Лимит билетов"):
+                db.add_primary_no_id_quantity(1991, 2)
+            updated = db.add_primary_no_id_quantity(1991, 1)
+            self.assertEqual(updated.tickets, 3)
+            self.assertEqual(len(db.get_participants_by_role(ParticipantRole.DONAT)), 1)
+            db.set_setting("collection_open", "0")
+            with self.assertRaisesRegex(ValueError, "закрыт"):
+                db.add_primary_no_id_quantity(1991, 1)
+
+
 if __name__ == "__main__":
     unittest.main()
