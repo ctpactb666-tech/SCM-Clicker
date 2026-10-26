@@ -161,6 +161,31 @@ class FractionalTapAndUpgradeResetTests(unittest.TestCase):
             self.assertFalse(api.click_catalog_inherits_base(legacy))
             self.assertEqual(api.effective_tap_reward(db,a),1.25)
 
+    def test_purchase_preview_and_admin_panel_agree_on_inherited_half_bonus(self):
+        with self.sessions() as db:
+            db.add(api.ClickerUpgradeCatalog(
+                kind='click',title='Сила клика',base_price=100,
+                value=1,description='+1 E за тап',active=True))
+            db.commit()
+        with (patch.object(api,'auth',return_value=(4001,{'id':4001})),
+              patch.object(api,'reconcile_bot_purchases',return_value=0),
+              patch.object(api,'regen'),
+              patch.object(api,'account',side_effect=lambda db,uid,u:
+                           db.query(api.ClickerAccount).filter_by(user_id=uid).one())):
+            result=asyncio.run(api.upgrades(self.request({})))
+        self.assertEqual(result.status,200,result.text)
+        click=[x for x in json.loads(result.text)['upgrades'] if x['key']=='click'][0]
+        self.assertEqual(click['value'],0.5)
+        self.assertEqual(click['next_tap_reward_base'],1.0)
+        self.assertTrue(click['inherits_base'])
+        with (patch.object(api,'admin_guard',return_value=(999,{})),
+              patch.object(api,'has_perm',return_value=True)):
+            result=asyncio.run(api.admin_upgrades(self.request({})))
+        self.assertEqual(result.status,200,result.text)
+        catalog=[x for x in json.loads(result.text)['upgrades'] if x['kind']=='click'][0]
+        self.assertEqual(catalog['value'],0.5)
+        self.assertTrue(catalog['inherits_base'])
+
     def test_legacy_default_does_not_override_explicit_level_effect(self):
         with self.sessions() as db:
             db.add(api.ClickerUpgradeCatalog(
