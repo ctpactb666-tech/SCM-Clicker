@@ -573,7 +573,12 @@ async def client_error(req):
         d=await req.json()
     except Exception:
         d={}
-    log.error('CLICKER_CLIENT_ERROR kind=%s message=%s stack=%s ua=%s', str(d.get('kind',''))[:40], str(d.get('message',''))[:500], str(d.get('stack',''))[:1500], str(d.get('ua',''))[:300])
+    # Cross-origin JS without CORS intentionally has no stack or line number.
+    # Preserve a warning for diagnostics, not a false-positive runtime error.
+    level=log.warning if d.get('kind')=='opaque-script' else log.error
+    level('CLICKER_CLIENT_ERROR kind=%s message=%s stack=%s ua=%s',
+          str(d.get('kind',''))[:40],str(d.get('message',''))[:500],
+          str(d.get('stack',''))[:1500],str(d.get('ua',''))[:300])
     return j({'ok':True})
 
 async def auth_session(req):
