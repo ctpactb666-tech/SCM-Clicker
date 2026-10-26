@@ -11,6 +11,7 @@ import handlers
 def snapshot(status="open"):
     return {
         "slot": 2, "status": status,
+        "party_count": 80,
         "chat_id": -100222, "topic_id": 22,
         "donat": {"limit": 1, "occupied": 1, "confirmed": 0, "unconfirmed": 1, "free": 0},
         "ruby": {"limit": 2, "occupied": 1, "confirmed": 0, "unconfirmed": 1, "free": 1},
@@ -24,6 +25,8 @@ class CollectionTwoCapacityBoardTests(unittest.TestCase):
     def test_board_shows_distinct_roles_and_occupied_pending_places(self):
         result = handlers.format_collection_two_capacity_message(snapshot())
         self.assertIn("СБОР №2", result)
+        self.assertIn("Вечеринок: 80", result)
+        self.assertIn("Гости: подтверждено 0/1", result)
         self.assertIn("Дилеры: занято 1/1", result)
         self.assertIn("Спонсоры: занято 1/2", result)
         self.assertIn("свободно 1", result)

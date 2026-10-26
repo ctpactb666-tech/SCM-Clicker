@@ -662,19 +662,24 @@ def format_collection_two_capacity_message(snapshot: dict) -> str:
 
     ticket_free = "билетов нет" if tickets["free"] == 0 else f"осталось {tickets['free']}"
     lines = [
-        "🔵 СВОБОДНЫЕ МЕСТА SCM PARTY — СБОР №2",
+        "📊 СВОБОДНЫЕ МЕСТА SCM PARTY — СБОР №2 📊",
         "━━━━━━━━━━━━━━━━━━━━━━",
-        role_line("🎟", "Дилеры", dealers),
-        (f"🎫 Билеты: заявлено {tickets['registered']}/{tickets['limit']}, "
-         f"докупки на проверке/в ожидании: {tickets['pending_topups']} ({ticket_free})"),
-        role_line("💎", "Спонсоры", sponsors),
-        f"💎 Заявлено алмазов: {snapshot['diamonds_registered']}",
-        (f"🎲 Гости: подтверждено {guests['confirmed']}/{guests['limit']}, "
-         f"ожидают выбора {guests['candidates']}"),
-        "",
-        "Место дилера/спонсора резервируется при вводе количества — "
-        "ещё до отправки и подтверждения чека.",
     ]
+    party_count = snapshot.get("party_count", 0)
+    if type(party_count) is int and party_count > 0:
+        lines.extend(("", f"🕺 Вечеринок: {party_count}"))
+    if dealers["limit"] > 0:
+        lines.extend(("", role_line("💰", "Дилеры", dealers),
+                      (f"🎟 Билеты: заявлено {tickets['registered']}/{tickets['limit']}, "
+                       f"докупки ожидают/на проверке: {tickets['pending_topups']} ({ticket_free})")))
+    if sponsors["limit"] > 0:
+        lines.extend(("", role_line("💎", "Спонсоры", sponsors),
+                      f"💎 Заявлено алмазов: {snapshot['diamonds_registered']}"))
+    if guests["limit"] > 0:
+        lines.extend(("", f"🎖 Гости: подтверждено {guests['confirmed']}/{guests['limit']} "
+                      f"(осталось {guests['free']}; кандидатов {guests['candidates']})"))
+    lines.extend(("", "Место дилера/спонсора резервируется при вводе количества — "
+                  "ещё до отправки и подтверждения чека."))
     return "\n".join(lines)
 
 
@@ -844,6 +849,10 @@ async def update_party_slots_message(bot):
             lines.append(tickets_line())
         if max_ruby > 0:
             lines.append(slots_line('💎', 'Спонсоры', ruby_count, ruby_pending, max_ruby))
+        max_guest = get_max_guest()
+        if max_guest > 0:
+            guest_count = len([p for p in participants if p.role == ParticipantRole.GUEST])
+            lines.append(f"🎖 *Гости:* {guest_count}/{max_guest} (осталось {max(max_guest - guest_count, 0)})")
 
         text = (
             "📊 *СВОБОДНЫЕ МЕСТА SCM PARTY* 📊\n"
@@ -4393,7 +4402,7 @@ async def receipt_back(message: Message, state: FSMContext):
     else:
         await go_to_main_menu(message, state)
 
-@router.message(RegistrationStates.waiting_receipt, F.photo)
+@router.message(RegistrationStates.waiting_receipt, F.photo | F.document)
 async def process_receipt(message: Message, state: FSMContext):
     try:
         real_user_id = message.from_user.id
@@ -4489,7 +4498,17 @@ async def process_receipt(message: Message, state: FSMContext):
                         await state.clear()
                         return
 
-        file_id = message.photo[-1].file_id
+        if message.document:
+            mime = (message.document.mime_type or "").lower()
+            filename = (message.document.file_name or "").lower()
+            if not (mime in ("application/pdf", "image/jpeg", "image/png", "image/webp")
+                    or filename.endswith((".pdf", ".jpg", ".jpeg", ".png", ".webp"))):
+                await message.answer("❌ Пришлите фотографию или документ PDF/JPG/PNG/WebP.", parse_mode=None)
+                return
+            if (message.document.file_size or 0) > 20 * 1024 * 1024:
+                await message.answer("❌ Размер чека должен быть не более 20 МБ.", parse_mode=None)
+                return
+        file_id = message.photo[-1].file_id if message.photo else message.document.file_id
 
         try:
             with Database() as db:
@@ -4532,8 +4551,9 @@ async def process_receipt(message: Message, state: FSMContext):
 
         async def _send_receipt_to_admin(admin_id: int):
             async def _do_send():
+                send = message.bot.send_document if message.document else message.bot.send_photo
                 return await asyncio.wait_for(
-                    message.bot.send_photo(
+                    send(
                         admin_id, file_id,
                         caption=caption,
                         reply_markup=Keyboards.receipt_review_keyboard(user_id),
@@ -14341,21 +14361,32 @@ async def admin_auto_mode_confirm(callback: CallbackQuery, state: FSMContext):
     if comment:
         details += f"\n💬 {sanitize_text(comment)}"
 
-    with Database() as db:
-        db.set_setting('party_announce_text', data['auto_announce'])
-        set_party_time(db, data['auto_time'])
-        db.set_setting('payment_method', data['auto_payment_method'])
-        db.set_setting(f"payment_details_{data['auto_payment_method']}", details)
-        db.set_setting('party_count', str(data['auto_party_count']))
-        db.set_setting('max_donat', str(data['auto_max_donat']))
-        db.set_setting('max_tickets', str(data['auto_max_tickets']))
-        db.set_setting('min_tickets_override', str(data['auto_min_tickets']))
-        db.set_setting('price_per_ticket', str(data['auto_price_per_ticket']))
-        db.set_setting('max_ruby', str(data['auto_max_ruby']))
-        db.set_setting('min_ruby_override', str(data['auto_min_ruby']))
-        db.set_setting('max_guest', str(data['auto_max_guest']))
-        db.set_setting('auto_randomizer_enabled', '1' if data['auto_randomizer_enabled'] else '0')
-        db.set_setting('randomizer_triggered', '')  # новый сбор - рандомайзер сможет сработать снова
+    try:
+        party_dt = compute_party_datetime(data['auto_time'])
+        values = {
+            'party_announce_text': data['auto_announce'],
+            'party_time': data['auto_time'],
+            'party_date': f"Сегодня в {data['auto_time']} (МСК)",
+            'party_datetime': party_dt.isoformat() if party_dt else '',
+            'payment_method': data['auto_payment_method'],
+            f"payment_details_{data['auto_payment_method']}": details,
+            'party_count': str(data['auto_party_count']),
+            'max_donat': str(data['auto_max_donat']),
+            'max_tickets': str(data['auto_max_tickets']),
+            'min_tickets_override': str(data['auto_min_tickets']),
+            'price_per_ticket': str(data['auto_price_per_ticket']),
+            'max_ruby': str(data['auto_max_ruby']),
+            'min_ruby_override': str(data['auto_min_ruby']),
+            'max_guest': str(data['auto_max_guest']),
+            'auto_randomizer_enabled': '1' if data['auto_randomizer_enabled'] else '0',
+            'randomizer_triggered': '',
+        }
+        with Database() as db:
+            db.set_settings_atomic(values, require_primary_closed=True)
+    except Exception as exc:
+        logger.exception("Не удалось сохранить настройки авторежима сбора №1")
+        await callback.message.answer(f"❌ Сбор №1 не открыт. Настройки не изменены: {str(exc)[:160]}", parse_mode=None)
+        return
 
     # БАГ (фича), который это чинит: в анонсе, который видит группа ДО того,
     # как жать "🎟 Перейти к боту", не было видно минимальных порогов -
@@ -15860,43 +15891,39 @@ async def admin_manual_collection_confirm(callback: CallbackQuery, state: FSMCon
     max_guest = data.get('manual_max_guest', 0)
     randomizer_enabled = data.get('manual_randomizer_enabled', False)
 
-    with Database() as db:
-        db.set_setting('party_announce_text', data['manual_announce'])
-        set_party_time(db, data['manual_time'])
-
-        # Сбор только для спонсоров - реальной оплаты нет (участники шлют
-        # скрин рубинов/алмазов, не переводят деньги) и номер вечеринки тут
-        # не при чём - способ оплаты и party_count НЕ трогаем вообще (остаются
-        # такими же, как были - это глобальные настройки, общие для всего
-        # бота, не только для этого сбора).
+    try:
+        party_dt = compute_party_datetime(data['manual_time'])
+        values = {
+            'party_announce_text': data['manual_announce'],
+            'party_time': data['manual_time'],
+            'party_date': f"Сегодня в {data['manual_time']} (МСК)",
+            'party_datetime': party_dt.isoformat() if party_dt else '',
+            'max_donat': str(data['manual_max_donat']) if include_donat else '0',
+            'max_tickets': str(data['manual_max_tickets']) if include_donat else '0',
+            'min_tickets_override': str(data['manual_min_tickets']) if include_donat else '0',
+            'max_ruby': str(data['manual_max_ruby']) if include_ruby else '0',
+            'min_ruby_override': str(data['manual_min_ruby']) if include_ruby else '0',
+            'max_guest': str(max_guest),
+            'auto_randomizer_enabled': '1' if randomizer_enabled else '0',
+            'randomizer_triggered': '',
+        }
         if include_donat:
             comment = data.get('manual_payment_comment', '')
-            # см. аналогичный комментарий в auto-режиме - details попадает в
-            # payment_details_{method}, который потом уходит каждому участнику
-            # с parse_mode="Markdown", поэтому обязательно экранируем.
             details = f"📱 {sanitize_text(data['manual_payment_phone'])}\n🏦 {sanitize_text(data['manual_payment_bank'])}"
             if comment:
                 details += f"\n💬 {sanitize_text(comment)}"
-            db.set_setting('payment_method', data['manual_payment_method'])
-            db.set_setting(f"payment_details_{data['manual_payment_method']}", details)
-            db.set_setting('party_count', str(data['manual_party_count']))
-
-        # Роль, которой нет в этом сборе, получает лимит 0 - это заставляет
-        # её пропасть у участников при выборе роли (current_role_selection_keyboard)
-        # и из объявлений/статистики (slots_line в update_party_slots_message
-        # и т.д.) - см. "Грабли" в README про этот принцип.
-        db.set_setting('max_donat', str(data['manual_max_donat']) if include_donat else '0')
-        db.set_setting('max_tickets', str(data['manual_max_tickets']) if include_donat else '0')
-        db.set_setting('min_tickets_override', str(data['manual_min_tickets']) if include_donat else '0')
-        if include_donat:
-            db.set_setting('price_per_ticket', str(data['manual_price_per_ticket']))
-
-        db.set_setting('max_ruby', str(data['manual_max_ruby']) if include_ruby else '0')
-        db.set_setting('min_ruby_override', str(data['manual_min_ruby']) if include_ruby else '0')
-
-        db.set_setting('max_guest', str(max_guest))
-        db.set_setting('auto_randomizer_enabled', '1' if randomizer_enabled else '0')
-        db.set_setting('randomizer_triggered', '')
+            values.update({
+                'payment_method': data['manual_payment_method'],
+                f"payment_details_{data['manual_payment_method']}": details,
+                'party_count': str(data['manual_party_count']),
+                'price_per_ticket': str(data['manual_price_per_ticket']),
+            })
+        with Database() as db:
+            db.set_settings_atomic(values, require_primary_closed=True)
+    except Exception as exc:
+        logger.exception("Не удалось сохранить настройки ручного сбора №1")
+        await callback.message.answer(f"❌ Сбор №1 не открыт. Настройки не изменены: {str(exc)[:160]}", parse_mode=None)
+        return
 
     # См. тот же комментарий в admin_auto_mode_confirm - дописываем
     # минимальные пороги в публикуемый анонс. Тут же ещё и роль, которой

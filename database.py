@@ -638,6 +638,13 @@ class Database:
                    .filter_by(collection_id=slot.id).all()) if slot else []
         topups = (self.db.query(CollectionTopup)
                   .filter_by(collection_id=slot.id).all()) if slot else []
+        try:
+            slot_settings = json.loads(slot.settings_json or "{}") if slot else {}
+        except (TypeError, ValueError):
+            slot_settings = {}
+        party_count = slot_settings.get("party_count", 0) if isinstance(slot_settings, dict) else 0
+        if type(party_count) is not int or party_count < 0:
+            party_count = 0
         roles = {}
         for role in ("donat", "ruby"):
             rows = [e for e in entries if e.role == role]
@@ -658,6 +665,7 @@ class Database:
                                for e in entries)
         return {
             "slot": 2, "status": slot.status if slot else "not_configured",
+            "party_count": party_count,
             "chat_id": slot.chat_id if slot else None,
             "topic_id": slot.topic_id if slot else None,
             "donat": roles["donat"], "ruby": roles["ruby"],
@@ -3294,6 +3302,40 @@ class Database:
         # иначе вызывающий код, ожидающий int(...), падает на пустой строке.
         return raw if raw else default
 
+
+    def set_settings_atomic(self, values: Dict[str, str], *, require_primary_closed: bool = False):
+        """Store one first-collection wizard configuration in ONE transaction.
+
+        A failure rolls back every setting. Concurrent primary registration and
+        closure share the same database lock; never replace a live round.
+        """
+        if not isinstance(values, dict) or not values or any(
+            not isinstance(key, str) or not key or not isinstance(value, str)
+            for key, value in values.items()
+        ):
+            raise ValueError("Настройки сбора должны содержать строковые ключи и значения")
+        try:
+            self._lock_primary_collection_capacity()
+            if require_primary_closed and self._primary_live_setting("collection_open", "0") == "1":
+                raise ValueError("Сбор №1 ещё открыт. Сначала завершите предыдущий сбор.")
+            stored = {
+                item.key: item for item in
+                self.db.query(Settings).filter(Settings.key.in_(list(values))).all()
+            }
+            for key, value in values.items():
+                if key in stored:
+                    stored[key].value = value
+                else:
+                    self.db.add(Settings(key=key, value=value))
+            self.db.commit()
+        except Exception:
+            self.db.rollback()
+            logger.exception("Не удалось атомарно сохранить настройки сбора №1")
+            raise
+        now = time.monotonic()
+        for key, value in values.items():
+            Database._settings_cache[key] = (value, now)
+        logger.info("✅ Атомарно сохранено %s настроек сбора №1", len(values))
 
     def set_setting(self, key: str, value: str):
         try:
