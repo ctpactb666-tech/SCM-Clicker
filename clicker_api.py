@@ -870,7 +870,8 @@ def regen(db,a):
     # где раньше хранилось +5 E/сек на уровень, автоматически перешли на новую шкалу.
     auto_upgrade=db.query(ClickerUpgrade).filter_by(user_id=a.user_id,kind='auto').first()
     auto_level=int(auto_upgrade.level or 0) if auto_upgrade else 0
-    auto_rate_per_min=auto_level if auto_level>0 else (1 if a.auto_per_sec>0 else 0)
+    auto_rate_per_min=(purchased_upgrade_effect(db,a.user_id,'auto',auto_level)
+                       if auto_level>0 else max(0,int(a.auto_per_sec or 0)))
     if inc_sec>0 and auto_rate_per_min>0 and setting(db,'auto_enabled','true')!='false':
         minutes=inc_sec//60
         if minutes>0:
@@ -1187,8 +1188,14 @@ def _reserve_bot_purchase(db, user_id, request_key, kind, item_key, price, value
     if (not isinstance(request_key,str) or
             not re.fullmatch(r'[A-Za-z0-9_-]{16,80}',request_key)):
         raise ValueError('Некорректный ключ покупки')
+    # New click bonuses use negative hundredths in the existing integer
+    # receipt column. Positive receipts from older installations still
+    # represent whole units; no migration of SCM Bot payment history.
+    valid_effect=(type(value) is int and
+                  (0<value<=10000000 or
+                   (kind=='upgrade' and item_key=='click' and -100000<=value<0)))
     if (type(price) is not int or not 0<price<=(1<<31)-1 or
-            type(value) is not int or value<=0 or
+            not valid_effect or
             type(target_level) is not int or target_level<0):
         raise ValueError('Некорректная стоимость/эффект покупки')
     if kind=='upgrade' and item_key not in ('click','energy','auto','multiplier'):
@@ -1305,9 +1312,11 @@ def _apply_bot_purchase(db, user_id, receipt):
                                            kind=receipt.item_key,level=0)
                     db.add(current)
                 current.level=target
-                effect=int(receipt.value)
+                effect=(abs(int(receipt.value))/100
+                        if receipt.item_key=='click' and receipt.value<0
+                        else int(receipt.value))
                 if receipt.item_key=='click':
-                    a.click_power+=effect
+                    a.click_power=round(float(a.click_power or 1)+effect,2)
                 elif receipt.item_key=='energy':
                     a.max_energy+=effect
                     a.energy=min(a.max_energy,a.energy+effect)
@@ -1398,7 +1407,9 @@ async def upgrade(req):
         price,value=resolve_upgrade_level(db,c,level)
         try:
             receipt=_reserve_bot_purchase(
-                db,int(uid),request_key,'upgrade',c.kind,int(price),int(value),level+1)
+                db,int(uid),request_key,'upgrade',c.kind,int(price),
+                (-int(Decimal(str(value))*100) if c.kind=='click'
+                 else int(value)),level+1)
         except ValueError as exc:
             return j({'error':str(exc)},409)
         except Exception:
@@ -2441,9 +2452,7 @@ async def admin_settings_save(req):
         if 'max_energy' in values:
             # Preserve purchased energy upgrades instead of erasing them.
             for a in db.query(ClickerAccount):
-                r=db.query(ClickerUpgrade).filter_by(user_id=a.user_id,kind='energy').first()
-                c=db.query(ClickerUpgradeCatalog).filter_by(kind='energy').first()
-                bonus=(max(0,int(r.level or 0))*max(1,int(c.value or 1))) if r and c else 0
+                bonus=purchased_upgrade_effect(db,a.user_id,'energy')
                 a.max_energy=m+bonus
                 a.energy=min(a.energy,a.max_energy)
         db.commit()
