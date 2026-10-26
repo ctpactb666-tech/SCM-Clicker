@@ -140,6 +140,23 @@ class WizardLaunchTests(unittest.TestCase):
             self.assertEqual(db.get_collection_entry(2, 900002).receipt_status, "approved")
             self.assertEqual(db.get_collection_slot(1).status, "open")
 
+    def test_legacy_sponsor_cash_flag_cannot_charge_for_diamonds(self):
+        """Even an old restored wizard flag must not convert diamonds to rubles."""
+        with self.db() as db:
+            settings = dict(SETTINGS, sponsor_payment_required=True)
+            db.launch_collection_two_from_wizard(
+                mode="manual", settings=settings, announcement_message_id=507
+            )
+            sponsor = db.register_collection_two(900004, "ruby", 4)
+            self.assertEqual(sponsor.ruby_amount, 4)
+            self.assertEqual(sponsor.total_price, 0)
+            db.submit_collection_receipt(2, 900004, "diamond-confirmation")
+            db.review_collection_receipt(2, 900004, True)
+            approved = db.get_collection_entry(2, 900004)
+            self.assertEqual(approved.receipt_status, "approved")
+            self.assertEqual(approved.total_price, 0)
+            self.assertEqual(db.get_collection_slot(1).status, "open")
+
     def test_slot_two_auto_randomizer_runs_once_only_after_verified_roles_fill(self):
         settings = dict(
             SETTINGS,
