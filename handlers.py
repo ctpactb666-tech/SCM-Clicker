@@ -10244,6 +10244,9 @@ async def admin_directory_confirm_callback(callback: CallbackQuery):
     try:
         with Database() as db:
             deleted = db.delete_synthetic_bot_user(-abs_id)
+    except ValueError as exc:
+        await callback.answer(str(exc)[:175], show_alert=True)
+        return
     except Exception:
         logger.exception("Failed deleting SCM synthetic user -%s", abs_id)
         await callback.answer("Не удалось удалить запись. Проверьте базу.", show_alert=True)
