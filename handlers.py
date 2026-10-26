@@ -190,7 +190,7 @@ async def send_broadcast_message(bot, chat_id: int, text: str, photo: str = None
         logger.warning(f"Не удалось отправить рассылку {chat_id}: {e}")
         return False
 
-async def notify_pending_users_collection_started(bot, text: str, deep_link: str = None) -> int:
+async def notify_pending_users_collection_started(bot, text: str, deep_link: str = None, *, collection_slot: int = 1) -> int:
     """Рассылает в личку всем, кто сейчас в «⏳ Ожидают выбора роли», что открылся
     сбор - чтобы узнавали не только из поста в группе (который легко пропустить),
     но и напрямую от бота. Используется и для основного сбора SCM Party
@@ -217,7 +217,7 @@ async def notify_pending_users_collection_started(bot, text: str, deep_link: str
         # группы в личку. А тут, раз мы и так уже в личке с ботом, используем
         # обычную callback-кнопку - она не зависит от особенностей навигации
         # клиента и срабатывает надёжно.
-        kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="🎟 Участвовать", callback_data="pj_join")]])
+        kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="🎟 Участвовать", callback_data="scm_choose:2" if collection_slot == 2 else "pj_join")]])
 
     # Раньше анонс сбора дублировался в общий чат Clicker (publish_collection_to_clicker_chat).
     # По просьбе - взаимодействие сбора с общим чатом Clicker убрано: общий чат
@@ -3283,7 +3283,7 @@ async def collection_participation_choice(callback: CallbackQuery, state: FSMCon
             amount = (
                 f"🎫 Билетов: {entry.tickets} · {entry.total_price} ₽"
                 if entry.role == "donat"
-                else f"💎 Рубинов: {entry.ruby_amount}"
+                else f"💎 Алмазов: {entry.ruby_amount}"
             )
             await callback.message.answer(
                 "❌ Администратор отклонил предыдущий чек сбора №2.\n"
@@ -3385,7 +3385,7 @@ async def collection_two_select_role(callback: CallbackQuery, state: FSMContext)
         await state.clear()
         await state.update_data(collection_two_role=role)
         await state.set_state(CollectionTwoQuantityStates.waiting_quantity)
-        label = "билетов" if role == "donat" else "рубинов"
+        label = "билетов" if role == "donat" else "алмазов"
         await callback.message.answer(
             f"🔵 Сбор №2. Введите количество {label} числом (от {min_quantity}):",
             reply_markup=Keyboards.back_only_keyboard(),
@@ -3485,7 +3485,7 @@ async def save_collection_two_quantity(message: Message, user, role: str, amount
     if test:
         instructions = "\n🧪 Тестовый сбор: вы записаны без оплаты и чека."
     elif role == "ruby" and settings.get("sponsor_payment_required") is False:
-        instructions = "\n💎 Денежный перевод не нужен. Пришлите сюда скриншот рубинов следующим сообщением."
+        instructions = "\n💎 Денежный перевод не нужен. Пришлите сюда скриншот алмазов следующим сообщением."
     elif price:
         details = settings.get("payment_details", "") if role == "donat" else ""
         instructions = (f"\nСтоимость: {price} ₽. Пришлите сюда фото чека следующим сообщением."
@@ -3494,7 +3494,7 @@ async def save_collection_two_quantity(message: Message, user, role: str, amount
         instructions = "\nРеквизиты не настроены. Не переводите деньги."
     await message.answer(
         "🔵 Заявка сохранена. " +
-        (f"Билетов: {amount}." if role == "donat" else f"Рубинов: {amount}.") +
+        (f"Билетов: {amount}." if role == "donat" else f"Алмазов: {amount}.") +
         instructions, parse_mode=None,
         reply_markup=Keyboards.main_keyboard(is_admin_user=is_admin(user.id)),
     )
@@ -7962,7 +7962,7 @@ async def collection_two_test_convert(callback: CallbackQuery):
         if role_by_user.get(user_id) == "ruby":
             text = (
                 "🔵 Тестовый сбор №2 переведён в реальный. "
-                "Переводить деньги не требуется: отправьте скриншот рубинов через /scm2."
+                "Переводить деньги не требуется: отправьте скриншот алмазов через /scm2."
             )
         else:
             text = (
@@ -8311,10 +8311,30 @@ async def collection_two_receipt_start(callback: CallbackQuery, state: FSMContex
     await callback.message.answer(
         ("🧾 Отправьте фото чека или документ одним сообщением. "
          if entry.total_price else
-         "💎 Пришлите скриншот с подтверждением рубинов. ") +
+         "💎 Пришлите скриншот с подтверждением алмазов. ") +
         "Для отмены: /cancel."
     )
     await callback.answer()
+
+
+def format_collection_two_receipt_caption(*, user_id: int, role: str,
+                                          tickets: int, ruby_amount: int,
+                                          total_price: int, game_nickname: str = "",
+                                          game_tag: str = "") -> str:
+    """Same plain-text caption for new and pending checks in collection 2."""
+    role_label = {"donat": "Дилер", "ruby": "Спонсор", "guest": "Гость"}.get(role, role)
+    unit_line = (f"🎟 Куплено билетов: {tickets}" if role == "donat"
+                 else f"💎 Алмазы: {ruby_amount} 💎" if role == "ruby"
+                 else "🎭 Участие гостя")
+    pay_line = (f"💰 Сумма: {total_price} ₽" if role == "donat"
+                else "💎 Денежный перевод не требуется" if role == "ruby" else "")
+    # Plain text and short untrusted fields keep Telegram photo captions valid.
+    nick = str(game_nickname or "не указан").strip()[:100]
+    tag = str(game_tag or "не указан").strip()[:100]
+    return ("🔵 Сбор №2 — чек на проверку\n"
+            f"👤 Ник: {nick}\n🏷 Тег: {tag}\n"
+            f"🆔 Telegram ID: {user_id}\n🎭 Роль: {role_label}\n"
+            f"{unit_line}\n{pay_line}")
 
 
 async def deliver_collection_two_receipt_to_admins(bot, *, user_id: int,
@@ -8323,20 +8343,10 @@ async def deliver_collection_two_receipt_to_admins(bot, *, user_id: int,
                                                  file_id: str, is_document: bool,
                                                  game_nickname: str = "", game_tag: str = "") -> int:
     """Deliver the actual receipt with decision buttons to ALL authorized SCM admins."""
-    role_label = {"donat": "Дилер", "ruby": "Спонсор", "guest": "Гость"}.get(role, role)
-    purchase_line = (
-        f"🎟 Куплено билетов: {tickets}" if role == "donat"
-        else f"💎 Алмазы: {ruby_amount} 💎" if role == "ruby"
-        else "🎭 Участие гостя"
-    )
-    caption = (
-        f"🔵 Сбор №2 — чек на проверку\n"
-        f"👤 Ник: {game_nickname or 'не указан'}\n"
-        f"🏷 Тег: {game_tag or 'не указан'}\n"
-        f"🆔 Telegram ID: {user_id}\n"
-        f"🎭 Роль: {role_label}\n"
-        f"{purchase_line}\n"
-        f"💰 Сумма: {total_price} ₽"
+    caption = format_collection_two_receipt_caption(
+        user_id=user_id, role=role, tickets=tickets,
+        ruby_amount=ruby_amount, total_price=total_price,
+        game_nickname=game_nickname, game_tag=game_tag,
     )
     markup = InlineKeyboardMarkup(inline_keyboard=[[
         InlineKeyboardButton(text="✅ Подтвердить", callback_data=f"scm2_receipt:yes:{user_id}:{hashlib.sha256(file_id.encode()).hexdigest()[:16]}"),
@@ -8348,12 +8358,12 @@ async def deliver_collection_two_receipt_to_admins(bot, *, user_id: int,
             if is_document:
                 await asyncio.wait_for(
                     bot.send_document(admin_id, file_id, caption=caption,
-                                      reply_markup=markup), timeout=12,
+                                      reply_markup=markup, parse_mode=None), timeout=12,
                 )
             else:
                 await asyncio.wait_for(
                     bot.send_photo(admin_id, file_id, caption=caption,
-                                   reply_markup=markup), timeout=12,
+                                   reply_markup=markup, parse_mode=None), timeout=12,
                 )
             return True
         except Exception:
@@ -8695,17 +8705,19 @@ async def collection_two_pending_receipts(callback: CallbackQuery):
                     InlineKeyboardButton(text="❌ Отклонить", callback_data=f"scm2_receipt:no:{entry.user_id}:{hashlib.sha256(entry.receipt_file_id.encode()).hexdigest()[:16]}"),
                 ]
             ])
-            details = (
-                f"🔵 Сбор №2 — чек на проверку\n"
-                f"Пользователь: {entry.user_id}\nРоль: {entry.role}\n"
-                f"Билетов: {entry.tickets}\nРубинов: {entry.ruby_amount}\n"
-                f"Сумма: {entry.total_price}"
+            details = format_collection_two_receipt_caption(
+                user_id=entry.user_id, role=entry.role,
+                tickets=entry.tickets or 0, ruby_amount=entry.ruby_amount or 0,
+                total_price=entry.total_price or 0,
+                game_nickname=entry.game_nickname or "",
+                game_tag=entry.game_tag or "",
             )
             try:
                 await callback.message.answer_document(
                     document=entry.receipt_file_id,
                     caption=details,
                     reply_markup=markup,
+                    parse_mode=None,
                 )
             except Exception:
                 try:
@@ -8713,6 +8725,7 @@ async def collection_two_pending_receipts(callback: CallbackQuery):
                         photo=entry.receipt_file_id,
                         caption=details,
                         reply_markup=markup,
+                        parse_mode=None,
                     )
                 except Exception:
                     logger.exception("Не удалось показать чек сбора №2 пользователя %s", entry.user_id)
@@ -12250,7 +12263,7 @@ async def collection_two_topup_view(callback: CallbackQuery):
     if entry is None or entry.role not in ("donat", "ruby"):
         await callback.answer("Участник не найден", show_alert=True)
         return
-    unit = "билетов" if entry.role == "donat" else "рубинов"
+    unit = "билетов" if entry.role == "donat" else "алмазов"
     amount = entry.tickets if entry.role == "donat" else entry.ruby_amount
     await callback.message.answer(
         f"🔵 Сбор №2\nУчастник: {entry.user_id}\nТекущий баланс: {amount} {unit}.\n\n"
@@ -13150,7 +13163,7 @@ async def publish_collection_two_from_wizard(callback: CallbackQuery, state: FSM
     if settings["max_donat"]:
         announcement += f"\n🎫 Минимум билетов для дилера: {settings['min_tickets']}"
     if settings["max_ruby"]:
-        announcement += f"\n💎 Минимум рубинов для участия: {settings['min_ruby']}"
+        announcement += f"\n💎 Минимум алмазов для участия: {settings['min_ruby']}"
     await callback.answer("⏳ Публикую второй сбор...")
     try:
         await safe_edit_text(callback.message, "⏳ Публикация анонса сбора №2...",
@@ -13190,6 +13203,18 @@ async def publish_collection_two_from_wizard(callback: CallbackQuery, state: FSM
         )
         return
     await state.clear()
+    # Notify only after both the topic post and the DB launch succeed.
+    # The slot-two button must not enter the slot-one participant flow.
+    try:
+        await notify_pending_users_collection_started(
+            callback.bot,
+            f"🎉 Начался сбор SCM Party №2!\n\nВремя: {settings['start_time']}\n"
+            "Нажмите кнопку и выберите второй сбор:",
+            deep_link=f"https://t.me/{bot_info.username}?start=join",
+            collection_slot=2,
+        )
+    except Exception:
+        logger.exception("Сбор №2 открыт, но рассылка уведомлений не завершена")
     await callback.message.answer(
         f"✅ 🔵 Сбор №2 ({'Тестовый' if mode == 'test' else 'Ручной' if mode == 'manual' else 'Авторежим'}) "
         f"открыт на {settings['start_time']}. Анонс опубликован в топике №2. "
