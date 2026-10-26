@@ -2499,6 +2499,12 @@ class Database:
                 return False
             if entry.external_member is not True or entry.name != "Без регистрации":
                 raise ValueError("Этот ID не принадлежит созданному администратором игроку без регистрации")
+            if entry.receipt_status == "pending" and entry.receipt_file_id:
+                raise ValueError("Сначала проверьте ожидающий чек участника")
+            pending_slot_receipts = self.db.query(CollectionEntry).filter_by(user_id=user_id).all()
+            if any(row.receipt_status == "pending" and row.receipt_file_id
+                   for row in pending_slot_receipts):
+                raise ValueError("Сначала проверьте ожидающий чек выбранного сбора")
             # Preserve payment evidence; never silently discard a receipt still
             # awaiting admin review. Unpaid offers are expired to free capacity.
             topups = self.db.query(CollectionTopup).filter_by(user_id=user_id).all()
