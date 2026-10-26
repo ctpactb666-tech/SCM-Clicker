@@ -8567,6 +8567,7 @@ async def collection_two_cancel_confirm(callback: CallbackQuery, state: FSMConte
     await callback.message.answer(
         "✅ Заявка в сбор №2 отозвана. Чтобы выбрать роль заново, нажмите «🎟 УЧАСТВОВАТЬ»."
     )
+    await update_collection_two_slots_message(callback.bot)
     await callback.answer()
 
 
@@ -9211,6 +9212,7 @@ async def collection_two_add_participant_save(message: Message, state: FSMContex
         await message.answer(f"❌ {exc}")
         return
     await state.clear()
+    await update_collection_two_slots_message(message.bot)
     await message.answer(
         f"✅ Пользователь {user_id} внесён в сбор №2. "
         + ("Гость подтверждён администратором." if role == "guest" else
@@ -9266,6 +9268,7 @@ async def collection_two_guest_review(callback: CallbackQuery):
     except Exception:
         logger.warning("Не удалось обновить кнопку гостя %s", user_id)
     await callback.message.answer("✅ Заявка гостя обновлена.")
+    await update_collection_two_slots_message(callback.bot)
     try:
         await callback.bot.send_message(
             user_id,
@@ -9414,6 +9417,7 @@ async def collection_two_review_receipt(callback: CallbackQuery):
             pass
     if decision == "yes":
         await maybe_trigger_collection_two_randomizer(callback.bot)
+    await update_collection_two_slots_message(callback.bot)
 
 
 @router.callback_query(F.data.startswith("scm2_auto_open:"))
@@ -13310,6 +13314,7 @@ async def collection_two_topup_review(callback: CallbackQuery):
         )
     except Exception:
         logger.exception("Не удалось уведомить пользователя %s о докупке №2", topup.user_id)
+    await update_collection_two_slots_message(callback.bot)
 
 
 @router.callback_query(F.data == "topup_choose_again")
@@ -14232,6 +14237,7 @@ async def publish_collection_two_from_wizard(callback: CallbackQuery, state: FSM
         )
         return
     await state.clear()
+    await update_collection_two_slots_message(callback.bot)
     # Notify only after both the topic post and the DB launch succeed.
     # The slot-two button must not enter the slot-one participant flow.
     try:
