@@ -428,19 +428,21 @@ def purchased_upgrade_effect(db, user_id, kind, levels=None):
     catalog=db.query(ClickerUpgradeCatalog).filter_by(kind=kind).first()
     if catalog is None:
         return float(levels) if kind=='click' else levels
-    overrides={r.level:r for r in db.query(ClickerUpgradeLevel)
-               .filter(ClickerUpgradeLevel.kind==kind,
-                       ClickerUpgradeLevel.level<=levels).all()}
+    overrides=db.query(ClickerUpgradeLevel).filter(
+        ClickerUpgradeLevel.kind==kind,
+        ClickerUpgradeLevel.level<=levels).all()
+    base=upgrade_effect(db,kind,catalog.value,catalog.value_decimal)
     if kind=='click':
-        total_cents=0
-        for i in range(1,levels+1):
-            record=overrides.get(i) or catalog
-            total_cents+=int(Decimal(str(upgrade_effect(
-                db,kind,record.value,record.value_decimal)))*100)
-        return total_cents/100
-    return sum(upgrade_effect(db,kind,(overrides.get(i) or catalog).value,
-                  (overrides.get(i) or catalog).value_decimal)
-               for i in range(1,levels+1))
+        base_cents=int(Decimal(str(base))*100)
+        total=levels*base_cents
+        for level in overrides:
+            extra=int(Decimal(str(upgrade_effect(
+                db,kind,level.value,level.value_decimal)))*100)
+            total+=extra-base_cents
+        return total/100
+    return levels*base+sum(
+        upgrade_effect(db,kind,x.value,x.value_decimal)-base
+        for x in overrides)
 
 
 def effective_tap_reward(db, account_row, multiplier=1):
@@ -976,11 +978,12 @@ def payload(db,uid,user=None):
     # Тот же класс бага, что и с active_slot выше - убираем повторный
     # запрос той же самой строки.
     auto_upgrade_row = db.query(ClickerUpgrade).filter_by(user_id=uid,kind='auto').first()
-    auto_per_sec_display = auto_upgrade_row.level if auto_upgrade_row else (1 if a.auto_per_sec>0 else 0)
+    auto_per_sec_display = (purchased_upgrade_effect(db,uid,'auto',auto_upgrade_row.level)
+                            if auto_upgrade_row else max(0,int(a.auto_per_sec or 0)))
     return {
       'user_id':uid,'name':a.display_name,'tag':a.game_tag,'username':a.username,
       'e':a.e_balance,'xp':a.xp,'level':a.level,'xp_next':a.level*5000,'energy':a.energy,'max_energy':a.max_energy,
-      'click_power':a.click_power,'auto_per_sec':auto_per_sec_display,'multiplier':click_multiplier,'multiplier_expires_at':a.multiplier_expires_at.isoformat() if a.multiplier_expires_at else None,'multiplier_seconds_left':max(0,int((a.multiplier_expires_at-datetime.utcnow()).total_seconds())) if a.multiplier_expires_at else 0,'auto_enabled':auto_enabled,
+      'click_power':1+purchased_upgrade_effect(db,uid,'click'),'auto_per_sec':auto_per_sec_display,'multiplier':click_multiplier,'multiplier_expires_at':a.multiplier_expires_at.isoformat() if a.multiplier_expires_at else None,'multiplier_seconds_left':max(0,int((a.multiplier_expires_at-datetime.utcnow()).total_seconds())) if a.multiplier_expires_at else 0,'auto_enabled':auto_enabled,
       'total_taps':int(total_taps),'rank':int(rank),
       'energy_regen_seconds':regen_interval,'energy_regen_progress':0 if a.energy<a.max_energy else regen_interval,
       'energy_seconds_to_next':0 if a.energy>=a.max_energy else max(0,regen_interval-int((datetime.utcnow()-(a.last_energy_at or datetime.utcnow())).total_seconds())),
