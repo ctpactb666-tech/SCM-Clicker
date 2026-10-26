@@ -1086,6 +1086,107 @@ class Database:
             self.db.rollback()
             raise
 
+    def create_collection_two_topup(self, user_id: int, quantity: int, request_key: str):
+        """Create a pending topup without changing tickets or the original receipt."""
+        from models import CollectionEntry, CollectionSlot, CollectionTopup
+        if type(user_id) is not int or user_id <= 0 or type(quantity) is not int or not 1 <= quantity <= 1000:
+            raise ValueError("Некорректный пользователь или количество")
+        if not isinstance(request_key, str) or not 8 <= len(request_key) <= 64:
+            raise ValueError("Некорректный идентификатор заявки")
+        try:
+            if self.db.get_bind().dialect.name == "sqlite":
+                from sqlalchemy import text
+                self.db.execute(text("BEGIN IMMEDIATE"))
+            slot = self.db.query(CollectionSlot).filter_by(slot_number=2).with_for_update().first()
+            if slot is None or slot.status != "open":
+                raise ValueError("Сбор №2 закрыт")
+            existing = self.db.query(CollectionTopup).filter_by(collection_id=slot.id, request_key=request_key).first()
+            if existing:
+                if existing.user_id != user_id or existing.quantity != quantity:
+                    raise ValueError("Идентификатор заявки уже используется")
+                return existing
+            entry = self.db.query(CollectionEntry).filter_by(collection_id=slot.id, user_id=user_id).with_for_update().first()
+            if entry is None or entry.role not in ("donat", "ruby") or entry.receipt_status not in ("approved", "not_required"):
+                raise ValueError("Докупка доступна только подтверждённым участникам")
+            if entry.role == "donat":
+                limits = self.get_collection_two_thresholds()
+                cap = limits.get("max_tickets")
+                if type(cap) is int:
+                    occupied = sum(e.tickets for e in self.db.query(CollectionEntry).filter_by(collection_id=slot.id, role="donat").all())
+                    reserved = sum(t.quantity for t in self.db.query(CollectionTopup).filter_by(collection_id=slot.id, role="donat").all() if t.status in ("awaiting_receipt", "pending_review"))
+                    if occupied + reserved + quantity > cap:
+                        raise ValueError("Недостаточно билетов для докупки")
+            tariffs = self.get_collection_two_tariffs()
+            if not tariffs:
+                raise ValueError("Тарифы второго сбора не настроены")
+            unit_price = tariffs[0] if entry.role == "donat" else tariffs[1]
+            if type(unit_price) is not int or unit_price < 0:
+                raise ValueError("Некорректная цена")
+            topup = CollectionTopup(collection_id=slot.id, user_id=user_id, request_key=request_key,
+                                    role=entry.role, quantity=quantity, unit_price=unit_price,
+                                    total_price=quantity * unit_price)
+            self.db.add(topup)
+            self.db.commit()
+            self.db.refresh(topup)
+            return topup
+        except Exception:
+            self.db.rollback()
+            raise
+
+    def submit_collection_two_topup_receipt(self, topup_id: int, user_id: int, file_id: str):
+        from models import CollectionSlot, CollectionTopup
+        if not isinstance(file_id, str) or not 1 <= len(file_id) <= 512:
+            raise ValueError("Некорректный чек")
+        try:
+            if self.db.get_bind().dialect.name == "sqlite":
+                from sqlalchemy import text
+                self.db.execute(text("BEGIN IMMEDIATE"))
+            slot = self.db.query(CollectionSlot).filter_by(slot_number=2).with_for_update().first()
+            topup = self.db.query(CollectionTopup).filter_by(id=topup_id, collection_id=slot.id if slot else -1, user_id=user_id).with_for_update().first()
+            if slot is None or slot.status != "open" or topup is None or topup.status not in ("awaiting_receipt", "rejected"):
+                raise ValueError("Заявка недоступна для отправки чека")
+            topup.receipt_file_id = file_id
+            topup.status = "pending_review"
+            self.db.commit()
+            return topup
+        except Exception:
+            self.db.rollback()
+            raise
+
+    def review_collection_two_topup(self, topup_id: int, approve: bool, admin_id: int):
+        """Apply an approved topup once, inside the same transaction as the decision."""
+        from models import CollectionEntry, CollectionSlot, CollectionTopup
+        if type(approve) is not bool or type(admin_id) is not int or admin_id <= 0:
+            raise ValueError("Некорректное подтверждение")
+        try:
+            if self.db.get_bind().dialect.name == "sqlite":
+                from sqlalchemy import text
+                self.db.execute(text("BEGIN IMMEDIATE"))
+            slot = self.db.query(CollectionSlot).filter_by(slot_number=2).with_for_update().first()
+            if slot is None or slot.status != "open":
+                raise ValueError("Сбор №2 закрыт")
+            topup = self.db.query(CollectionTopup).filter_by(id=topup_id, collection_id=slot.id).with_for_update().first()
+            if topup is None or topup.status != "pending_review" or not topup.receipt_file_id:
+                raise ValueError("Чек уже обработан или не отправлен")
+            entry = self.db.query(CollectionEntry).filter_by(collection_id=slot.id, user_id=topup.user_id).with_for_update().first()
+            if entry is None or entry.role != topup.role or entry.receipt_status not in ("approved", "not_required"):
+                raise ValueError("Подтверждённый участник не найден")
+            if approve:
+                if topup.role == "donat":
+                    entry.tickets += topup.quantity
+                else:
+                    entry.ruby_amount += topup.quantity
+                entry.total_price += topup.total_price
+            topup.status = "approved" if approve else "rejected"
+            topup.reviewed_by = admin_id
+            from datetime import datetime
+            topup.reviewed_at = datetime.now()
+            self.db.commit()
+            return topup
+        except Exception:
+            self.db.rollback()
+            raise
+
     def cancel_collection_two_application(self, user_id: int):
         """Let a user withdraw an unapproved application to free a role place."""
         from models import CollectionEntry, CollectionEntryArchive, CollectionSlot
