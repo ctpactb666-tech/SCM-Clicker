@@ -10065,7 +10065,7 @@ async def show_pending_users_list_reply(message: Message, real_user_id: int, pag
 async def handle_admin_pending_users_btn(message: Message):
     if not is_admin(message.from_user.id):
         return
-    await show_pending_users_list_reply(message, message.from_user.id, 0)
+    await show_admin_bot_directory_reply(message, message.from_user.id, "telegram")
 
 
 @router.message(F.text == "🗑 Удаление участников")
@@ -10073,6 +10073,191 @@ async def handle_admin_delete_participants_btn(message: Message):
     if not is_admin(message.from_user.id):
         return
     await _admin_open_via_message(message, admin_delete_participants_warning)
+
+
+# ===== ПОСТРАНИЧНЫЕ АДМИН-СПИСКИ: TELEGRAM / БЕЗ РЕГИСТРАЦИИ =====
+
+def build_admin_bot_directory_page(section: str, page: int = 0):
+    """Nick/tag directory, not only PENDING users; synthetic IDs stay signed."""
+    with Database() as db:
+        users, current, total_pages, total = db.get_admin_user_directory_page(
+            section, page, per_page=10
+        )
+    no_reg = section == "no_registration"
+    heading = "🚫 ИГРОКИ БЕЗ РЕГИСТРАЦИИ" if no_reg else "👥 ПОЛЬЗОВАТЕЛИ БОТА"
+    lines = [heading, "━━━━━━━━━━━━━━━━━━━━━━"]
+    if not users:
+        lines.append("В этом разделе пока нет пользователей.")
+    for index, p in enumerate(users, current * 10 + 1):
+        if no_reg:
+            source = "🚫 Создан администратором, без Telegram ID"
+            account_id = str(p.user_id)
+        elif p.user_id < 0:
+            source = "② Второй профиль Telegram"
+            account_id = str(abs(p.user_id))
+        elif p.external_member:
+            source = "🛠 Добавлен администратором"
+            account_id = str(p.user_id)
+        else:
+            source = "👤 Telegram"
+            account_id = str(p.user_id)
+        role = getattr(p.role, "value", "pending")
+        role_label = {
+            "pending": "Ожидает", "donat": "Дилер",
+            "ruby": "Спонсор", "guest": "Гость",
+        }.get(role, role)
+        lines.extend((
+            f"{index}. {p.game_nickname or p.name or 'Без ника'}",
+            f"   🏷 Тег: {p.game_tag or '—'}",
+            f"   {source} | ID {account_id} | {role_label}",
+        ))
+    lines.append("━━━━━━━━━━━━━━━━━━━━━━")
+    lines.append(f"📄 Страница {current + 1}/{total_pages} | Всего: {total}")
+    if not no_reg:
+        lines.append("Нажмите на игрока: карточка, блокировка или удаление с подтверждением.")
+    else:
+        lines.append("Нажмите «🗑» у игрока, чтобы подтвердить удаление только этой записи.")
+    rows = []
+    for p in users:
+        label = (p.game_nickname or p.game_tag or p.name or str(p.user_id))[:27]
+        if no_reg:
+            action = f"admin_directory_delete:{abs(p.user_id)}:{current}"
+            title = f"🗑 {label}"
+        else:
+            action = f"admin_user_view_{abs(p.user_id)}"
+            title = f"👤 {label}"
+        rows.append([InlineKeyboardButton(text=title, callback_data=action)])
+    nav = []
+    if current > 0:
+        nav.append(InlineKeyboardButton(
+            text="◀️ Пред", callback_data=f"admin_directory_page:{section}:{current-1}"))
+    nav.append(InlineKeyboardButton(text=f"{current+1}/{total_pages}", callback_data="noop"))
+    if current + 1 < total_pages:
+        nav.append(InlineKeyboardButton(
+            text="След ▶️", callback_data=f"admin_directory_page:{section}:{current+1}"))
+    rows.append(nav)
+    other = "telegram" if no_reg else "no_registration"
+    rows.append([InlineKeyboardButton(
+        text="👥 С Telegram ID" if no_reg else "🚫 Без регистрации",
+        callback_data=f"admin_directory_page:{other}:0")])
+    rows.append([InlineKeyboardButton(
+        text="🔙 Управление пользователями", callback_data="admin_manage_users")])
+    return "\n".join(lines), InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+async def show_admin_bot_directory_reply(message: Message, admin_id: int, section: str):
+    if not is_admin(admin_id):
+        return
+    text, keyboard = build_admin_bot_directory_page(section, 0)
+    temp_data.setdefault(admin_id, {})["admin_back_target"] = "manage_users_users"
+    sent = await message.answer(text, reply_markup=keyboard, parse_mode=None)
+    await clear_previous_tab_after(message, admin_id, sent.message_id)
+
+
+@router.message(F.text == "🚫 Без регистрации")
+async def admin_no_registration_users_button(message: Message):
+    if not is_admin(message.from_user.id):
+        return
+    await show_admin_bot_directory_reply(message, message.from_user.id, "no_registration")
+
+
+@router.callback_query(F.data.startswith("admin_directory_page:"))
+async def admin_directory_page_callback(callback: CallbackQuery):
+    if not is_admin(callback.from_user.id):
+        await callback.answer("⛔ Доступ запрещён", show_alert=True)
+        return
+    try:
+        _, section, raw_page = callback.data.split(":")
+        page = int(raw_page)
+        if section not in ("telegram", "no_registration") or not 0 <= page <= 1000000:
+            raise ValueError()
+        text, keyboard = build_admin_bot_directory_page(section, page)
+    except (ValueError, TypeError):
+        await callback.answer("Некорректная страница", show_alert=True)
+        return
+    await send_callback_with_background(callback, text, reply_markup=keyboard, parse_mode=None)
+    await callback.answer()
+
+
+async def show_synthetic_user_delete_warning(callback: CallbackQuery, abs_id: int, page: int = 0):
+    """Negative no-ID player is NEVER interpreted as a Telegram user ID."""
+    synthetic_id = -abs_id
+    if not is_synthetic_no_id(synthetic_id):
+        await callback.answer("Недопустимый ID игрока", show_alert=True)
+        return
+    with Database() as db:
+        participant = db.get_participant(synthetic_id)
+    if (participant is None or not participant.external_member
+            or participant.name != "Без регистрации"):
+        await callback.answer("Игрок без регистрации уже удалён или не найден", show_alert=True)
+        return
+    text = (
+        "⚠️ ПОДТВЕРЖДЕНИЕ УДАЛЕНИЯ\n\n"
+        f"Ник: {participant.game_nickname or '—'}\n"
+        f"Тег: {participant.game_tag or '—'}\n"
+        f"ID: {synthetic_id}\n\n"
+        "Будет удалена только эта запись без регистрации и её текущие заявки. "
+        "Реальные Telegram-аккаунты, второй игровой профиль другого человека, "
+        "Е-баланс Clicker, резервные копии и финансовые архивы сохранятся."
+    )
+    keyboard = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(
+            text="🗑 Подтвердить удаление",
+            callback_data=f"admin_directory_confirm:{abs_id}:{page}")],
+        [InlineKeyboardButton(
+            text="❌ Отмена",
+            callback_data=f"admin_directory_page:no_registration:{page}")],
+    ])
+    await send_callback_with_background(callback, text, reply_markup=keyboard, parse_mode=None)
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith("admin_directory_delete:"))
+async def admin_directory_delete_callback(callback: CallbackQuery):
+    if not is_admin(callback.from_user.id):
+        await callback.answer("⛔ Доступ запрещён", show_alert=True)
+        return
+    try:
+        _, raw_id, raw_page = callback.data.split(":")
+        abs_id, page = int(raw_id), int(raw_page)
+        if not 1 <= abs_id < 1000000 or not 0 <= page <= 1000000:
+            raise ValueError()
+    except (TypeError, ValueError):
+        await callback.answer("Некорректный ID", show_alert=True)
+        return
+    await show_synthetic_user_delete_warning(callback, abs_id, page)
+
+
+@router.callback_query(F.data.startswith("admin_directory_confirm:"))
+async def admin_directory_confirm_callback(callback: CallbackQuery):
+    if not is_admin(callback.from_user.id):
+        await callback.answer("⛔ Доступ запрещён", show_alert=True)
+        return
+    try:
+        _, raw_id, raw_page = callback.data.split(":")
+        abs_id, page = int(raw_id), int(raw_page)
+        if not 1 <= abs_id < 1000000 or not 0 <= page <= 1000000:
+            raise ValueError()
+    except (ValueError, TypeError):
+        await callback.answer("Некорректный ID", show_alert=True)
+        return
+    try:
+        with Database() as db:
+            deleted = db.delete_synthetic_bot_user(-abs_id)
+    except Exception:
+        logger.exception("Failed deleting SCM synthetic user -%s", abs_id)
+        await callback.answer("Не удалось удалить запись. Проверьте базу.", show_alert=True)
+        return
+    if deleted:
+        for refresh in (update_party_slots_message, update_collection_two_slots_message):
+            try:
+                await refresh(callback.bot)
+            except Exception:
+                logger.exception("Cannot refresh SCM capacity after synthetic deletion")
+    text, markup = build_admin_bot_directory_page("no_registration", page)
+    result = "✅ Игрок без регистрации удалён.\n\n" if deleted else "Игрок уже отсутствует.\n\n"
+    await send_callback_with_background(callback, result + text, reply_markup=markup, parse_mode=None)
+    await callback.answer()
 
 
 # ===== ПОИСК И МОДЕРАЦИЯ ПОЛЬЗОВАТЕЛЕЙ БОТА =====
@@ -10124,16 +10309,19 @@ async def admin_bot_users_search_process(message: Message, state: FSMContext):
     rows = []
     description = []
     for idx, p in enumerate(results, 1):
+        synthetic = is_synthetic_no_id(p.user_id)
         real_id = abs(p.user_id)
-        profile_no = "②" if p.user_id < 0 else "①"
+        profile_no = "🚫" if synthetic else "②" if p.user_id < 0 else "①"
+        shown_id = p.user_id if synthetic else real_id
         description.append(
             f"{idx}. {profile_no} {sanitize_text(p.game_nickname or p.name)} "
             f"— тег {sanitize_text(p.game_tag or '—')} "
-            f"(ID {real_id})"
+            f"(ID {shown_id})"
         )
         rows.append([InlineKeyboardButton(
-            text=f"👤 {profile_no} {(p.game_nickname or p.name or str(real_id))[:30]}",
-            callback_data=f"admin_user_view_{real_id}"
+            text=f"👤 {profile_no} {(p.game_nickname or p.name or str(shown_id))[:30]}",
+            callback_data=(f"admin_directory_delete:{real_id}:0" if synthetic
+                           else f"admin_user_view_{real_id}")
         )])
     rows.append([InlineKeyboardButton(text="🔎 Искать ещё", callback_data="admin_user_search_again")])
     await message.answer(
@@ -10958,7 +11146,8 @@ async def _render_back_manage_users_users(message: Message, real_user_id: int):
     sent = await message.answer(
         "👤 *УПРАВЛЕНИЕ ПОЛЬЗОВАТЕЛЯМИ*\n"
         "━━━━━━━━━━━━━━━━━━━━━━\n\n"
-        "👥 Пользователи бота - все, кто ещё не выбрал роль (написал ник/тег, но не оплатил)\n"
+        "👥 Пользователи бота - реальные Telegram ID, оба профиля, ник и тег, листание и удаление\n"
+        "🚫 Без регистрации - созданные админами игроки без Telegram ID, ник/тег и отдельное удаление\n"
         "🔎 Поиск по нику/тегу - все роли, два игровых профиля, блокировка и удаление\n"
         "⛔ Заблокированные - список банов и разблокировка\n"
         "🗑 Удаление участников - список всех участников с возможностью удаления",
@@ -17040,9 +17229,13 @@ async def render_admin_participants_page(callback: CallbackQuery, page: int):
         text += "━━━━━━━━━━━━━━━━━━━━━━\n\n"
 
         for i, p in enumerate(chunk, page * per_page + 1):
-            text += f"{i}. {sanitize_text(p.name)}"
+            kind = "🚫 Без регистрации" if is_synthetic_no_id(p.user_id) else (
+                "🛠 Добавлен админом" if p.external_member else "👤 Telegram"
+            )
+            text += f"{i}. {sanitize_text(p.game_nickname or p.name)}"
             if p.username:
                 text += f" @{sanitize_text(p.username)}"
+            text += f"\n   🏷 Тег: {sanitize_text(p.game_tag or '—')} | ID {p.user_id} | {kind}"
             text += f"\n   "
             if p.role == ParticipantRole.DONAT:
                 text += f"💰 🎫{p.tickets} | {p.total_price}₽"
@@ -17072,10 +17265,14 @@ async def admin_remove_participant(callback: CallbackQuery):
         await callback.answer("⛔ Доступ запрещен", show_alert=True)
         return
     try:
-        user_id = abs(int(callback.data[len("admin_remove_"):]))
+        raw_user_id = int(callback.data[len("admin_remove_"):])
     except ValueError:
         await callback.answer("Некорректный ID", show_alert=True)
         return
+    if is_synthetic_no_id(raw_user_id):
+        await show_synthetic_user_delete_warning(callback, abs(raw_user_id))
+        return
+    user_id = abs(raw_user_id)
     if user_id <= 0 or user_id == callback.from_user.id or is_admin(user_id):
         await callback.answer("Нельзя удалять администратора.", show_alert=True)
         return
