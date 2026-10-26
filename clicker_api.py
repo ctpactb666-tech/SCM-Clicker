@@ -139,6 +139,7 @@ class ClickerTapOutbox(Base):
     user_id = Column(BigInteger, nullable=False, index=True)
     event_key = Column(String(80), nullable=False, unique=True)
     amount = Column(Integer, nullable=False)
+    reason = Column(String(30), nullable=False, default='clicker_tap')
     delivered_at = Column(DateTime, nullable=True, index=True)
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
 
@@ -269,6 +270,7 @@ def ensure_columns():
       'clicker_gift_favorites': {},
       'clicker_gift_catalog': {'currency':'TEXT','preview_url':'TEXT','media_url':'TEXT'},
       'clicker_taps': {'tap_count':'INTEGER NOT NULL DEFAULT 1'},
+      'clicker_tap_outbox': {'reason':"VARCHAR(30) NOT NULL DEFAULT 'clicker_tap'"},
     }
     with engine.begin() as conn:
         for table, cols in wanted.items():
@@ -693,7 +695,10 @@ def refresh_external_balance(db, a):
             PlusPoint.receiver_id == a.user_id,
             PlusPoint.created_at > a.last_synced_at,
             PlusPoint.created_at <= watermark,
-            PlusPoint.reason != 'clicker_tap',  # свои же тап-начисления не считаем "внешними" второй раз
+            PlusPoint.reason.notin_((
+                'clicker_tap', 'clicker_auto_credit',
+                'clicker_bonus_credit', 'clicker_task_credit',
+            )),  # локальные начисления не учитываются второй раз
         )
         if cid: q = q.filter(PlusPoint.chat_id == cid)
         external_delta = q.scalar() or 0
@@ -844,9 +849,10 @@ def regen(db,a):
                 credited_auto=int(gain)
                 a.e_balance=(a.e_balance or 0)+credited_auto
                 if credited_auto>0:
-                    core_delta(db,a.user_id,credited_auto,reason='clicker_auto')
+                    db.add(ClickerTapOutbox(
+                        user_id=a.user_id,event_key=uuid.uuid4().hex,
+                        amount=credited_auto,reason='clicker_auto_credit'))
                     a.pending_sync_e=0
-                    a.last_synced_at=datetime.utcnow()
                 a.auto_earned_today=(a.auto_earned_today or 0)+gain
                 a.lifetime_clicker_earned=(a.lifetime_clicker_earned or 0)+int(gain)
             a.xp+=gain
@@ -965,6 +971,14 @@ async def me(req):
         # Build the profile AFTER replay so the current balance reflects
         # newly recovered E credits instead of showing a stale snapshot.
         state = payload(db,uid,u)
+        # payload()->regen() can create auto-income awards in the local DB.
+        # Deliver those newly committed events on this same profile request.
+        try:
+            latest=dispatch_pending_tap_credits(db,int(uid),max_events=50)
+            sync_pending=sync_pending or bool(latest["remaining"])
+        except Exception:
+            db.rollback();sync_pending=True
+            log.exception('Deferred auto-income credit on profile for uid=%s',uid)
         if isinstance(state,dict):
             state["sync_pending"] = sync_pending
             state["purchase_sync_pending"] = purchase_sync_pending
@@ -994,6 +1008,7 @@ def dispatch_pending_tap_credits(db, user_id, *, max_events=100):
             post_tap_credit_once(
                 bot_session, user_id=row.user_id, event_key=row.event_key,
                 amount=row.amount, chat_id=chat_id,
+                reason=getattr(row,'reason',None) or 'clicker_tap',
             )
         finally:
             bot_session.close()
@@ -1839,9 +1854,26 @@ async def daily_bonus(req):
                 db.rollback()
                 r=db.query(ClickerDailyClaim).filter_by(user_id=uid).first()
         if r.last_claim and (now-r.last_claim).total_seconds()<86400:return j({'error':'Бонус уже получен','next_in':int(86400-(now-r.last_claim).total_seconds())},409)
-        r.streak=r.streak+1 if r.last_claim and (now-r.last_claim).total_seconds()<172800 else 1;base=int(setting(db,'daily_bonus_base',1));cap=int(setting(db,'daily_bonus_cap',30));reward=min(cap,base*r.streak);core_delta(db,uid,reward,reason='daily_bonus');a.xp+=reward;level_up(a);r.last_claim=now
+        r.streak=r.streak+1 if r.last_claim and (now-r.last_claim).total_seconds()<172800 else 1
+        base=int(setting(db,'daily_bonus_base',1))
+        cap=int(setting(db,'daily_bonus_cap',30))
+        reward=min(cap,base*r.streak)
+        if reward>0:
+            db.add(ClickerTapOutbox(
+                user_id=uid,event_key=uuid.uuid4().hex,amount=int(reward),
+                reason='clicker_bonus_credit'))
+            a.e_balance=(a.e_balance or 0)+int(reward)
+        a.xp+=reward;level_up(a);r.last_claim=now
         log_activity(db,uid,'🎁',f'Собрал ежедневный бонус +{int(reward)} E (серия {r.streak})')
-        db.commit();return j({'ok':True,'reward':reward,'streak':r.streak,'state':payload(db,uid,u)})
+        db.commit()
+        pending=False
+        try:
+            pending=bool(dispatch_pending_tap_credits(db,int(uid))['remaining'])
+        except Exception:
+            db.rollback();pending=True
+            log.exception('Deferred daily bonus credit for uid=%s',uid)
+        return j({'ok':True,'reward':reward,'streak':r.streak,
+                  'sync_pending':pending,'state':payload(db,uid,u)})
     finally:db.close()
 
 async def activity_feed(req):
@@ -1872,10 +1904,22 @@ async def task_claim(req):
         elif t.kind=='tap_gain':val=db.query(func.coalesce(func.sum(ClickerTap.gain),0)).filter(ClickerTap.user_id==uid,ClickerTap.created_at>=datetime.utcnow()-timedelta(days=1)).scalar() or 0
         else:return j({'error':'Условие задания отключено'},410)
         if val<t.target:return j({'error':'Задание ещё не выполнено'},409)
-        if t.reward_e:core_delta(db,uid,t.reward_e,reason='task_reward');a.xp+=t.reward_e
+        if t.reward_e:
+            db.add(ClickerTapOutbox(
+                user_id=uid,event_key=uuid.uuid4().hex,amount=int(t.reward_e),
+                reason='clicker_task_credit'))
+            a.e_balance=(a.e_balance or 0)+int(t.reward_e)
+            a.xp+=t.reward_e
         db.add(ClickerTaskClaim(task_id=t.id,user_id=uid,period_key=period));level_up(a)
         log_activity(db,uid,'✅',f'Выполнил задание «{t.title}»')
-        db.commit();return j({'ok':True,'state':payload(db,uid,u)})
+        db.commit()
+        pending=False
+        try:
+            pending=bool(dispatch_pending_tap_credits(db,int(uid))['remaining'])
+        except Exception:
+            db.rollback();pending=True
+            log.exception('Deferred task credit for uid=%s',uid)
+        return j({'ok':True,'sync_pending':pending,'state':payload(db,uid,u)})
     finally:db.close()
 async def tours(req):
     uid,_=auth(req);db=SessionLocal()
