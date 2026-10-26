@@ -270,6 +270,48 @@ class Database:
                 defaults[role] = val
         return defaults
 
+    def get_collection_two_places(self):
+        """Slot-two seat count: one sponsor takes one seat, regardless of diamonds."""
+        from models import CollectionEntry, CollectionTopup
+        slot = self.get_collection_slot(2)
+        if slot is None:
+            return None
+        limits = self.get_collection_two_thresholds()
+        entries = self.db.query(CollectionEntry).filter_by(collection_id=slot.id).all()
+        topups = self.db.query(CollectionTopup).filter_by(collection_id=slot.id).all()
+        def confirmed(e):
+            return (e.receipt_status == "approved" or
+                    (e.approved_at is not None and e.receipt_status == "not_required"))
+        def role_state(code, maximum):
+            selected = [e for e in entries if e.role == code]
+            approved = sum(confirmed(e) for e in selected)
+            cap = max(0, int(limits[maximum]))
+            return {"limit": cap, "occupied": len(selected), "confirmed": approved,
+                    "waiting": len(selected) - approved, "free": max(0, cap-len(selected))}
+        dealers = [e for e in entries if e.role == "donat"]
+        sponsors = [e for e in entries if e.role == "ruby"]
+        ticket_reserved = sum(max(0,int(t.quantity or 0)) for t in topups
+                              if t.role == "donat" and t.status in ("awaiting_receipt", "pending_review"))
+        ticket_occupied = sum(max(0,int(e.tickets or 0)) for e in dealers) + ticket_reserved
+        ticket_approved = sum(max(0,int(e.tickets or 0)) for e in dealers if confirmed(e))
+        ticket_limit = max(0,int(limits["max_tickets"]))
+        guests_approved = sum(e.role=="guest" and e.approved_at is not None for e in entries)
+        guest_cap = max(0,int(limits["max_guest"]))
+        return {
+            "slot_id": slot.id, "status": slot.status, "chat_id": slot.chat_id,
+            "topic_id": slot.topic_id, "donat": role_state("donat","max_donat"),
+            "ruby": role_state("ruby","max_ruby"),
+            "tickets": {"limit": ticket_limit,"occupied":ticket_occupied,
+                        "confirmed":ticket_approved,"waiting":ticket_occupied-ticket_approved,
+                        "free":max(0,ticket_limit-ticket_occupied)},
+            "diamonds":{"declared":sum(max(0,int(e.ruby_amount or 0)) for e in sponsors),
+                        "confirmed":sum(max(0,int(e.ruby_amount or 0)) for e in sponsors if confirmed(e))},
+            "guest":{"limit":guest_cap,"confirmed":guests_approved,
+                     "candidates":sum(e.role=="guest" and e.approved_at is None
+                         and e.receipt_status!="rejected" for e in entries),
+                     "free":max(0,guest_cap-guests_approved)},
+        }
+
     def set_collection_two_limits(self, donat: int, ruby: int, guest: int):
         if any(type(n) is not int or not 0 <= n <= 1000 for n in (donat, ruby, guest)):
             raise ValueError("Лимиты должны быть целыми числами от 0 до 1000")
@@ -1147,15 +1189,14 @@ class Database:
             # *approvals*, not to the queue of pending guest applications.
             # review_collection_guest() enforces the approved guest cap.
             if role in ("donat", "ruby"):
-                registered = (self.db.query(CollectionEntry)
-                              .filter_by(collection_id=slot.id, role=role).count())
-                if registered >= limits[role]:
-                    name = "дилеров" if role == "donat" else "спонсоров"
+                places = self.get_collection_two_places()[role]
+                if places["free"] <= 0:
+                    label = "дилеров" if role == "donat" else "спонсоров"
                     raise ValueError(
-                        f"🔵 В сборе №2 места для {name} закончились: "
-                        f"занято {registered} из {limits[role]}. "
-                        "Место резервируется при вводе количества, до отправки чека. "
-                        "Проверьте актуальное табло мест в группе."
+                        f"Места для {label} в сборе №2 закончились: "
+                        f"занято {places['occupied']} из {places['limit']}. "
+                        "Одна заявка занимает одно место независимо от количества "
+                        "билетов или алмазов."
                     )
             sponsor_cash = settings.get("sponsor_payment_required", True)
             cost = (0 if role == "guest" or (role == "ruby" and sponsor_cash is False)
