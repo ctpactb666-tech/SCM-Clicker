@@ -1766,6 +1766,24 @@ async def maybe_send_welcome_video(message: Message):
         logger.warning(f"Не удалось отправить приветственное видео: {e}")
 
 
+async def show_start_join_options(message: Message, state: FSMContext, deep_link_arg: str):
+    """Route old generic /start join safely and new /start join2 to slot two.
+
+    Legacy announcements for BOTH slots used the generic "join" deep link.
+    It must show the collection selector instead of silently joining slot one.
+    """
+    if deep_link_arg == "join2":
+        await message.answer(
+            "🔵 Вы перешли из анонса сбора №2. Откройте именно второй сбор:",
+            reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
+                InlineKeyboardButton(text="🔵 Участвовать в сборе №2",
+                                     callback_data="scm_choose:2")
+            ]]),
+        )
+    else:
+        await handle_join_button(message, state)
+
+
 @router.message(Command("start"))
 @require_subscription
 async def cmd_start(message: Message, state: FSMContext, command: CommandObject = None):
@@ -1774,7 +1792,7 @@ async def cmd_start(message: Message, state: FSMContext, command: CommandObject 
         user_id = message.from_user.id
         await maybe_send_welcome_video(message)
         deep_link_arg = command.args if command else None
-        auto_join = deep_link_arg == "join"
+        auto_join = deep_link_arg in ("join", "join2")
 
         if deep_link_arg and deep_link_arg.startswith("usercol"):
             try:
@@ -1810,7 +1828,7 @@ async def cmd_start(message: Message, state: FSMContext, command: CommandObject 
                     # Пришли по ссылке "Перейти к боту для участия" из анонса -
                     # не заставляем ещё раз тапать "Участвовать" отдельно, сразу
                     # делаем то же самое, что делает эта кнопка.
-                    await process_join(message, state)
+                    await show_start_join_options(message, state, deep_link_arg)
                 return
 
         is_admin_user = is_admin(user_id)
@@ -1838,7 +1856,7 @@ async def cmd_start(message: Message, state: FSMContext, command: CommandObject 
             # выбору роли. Если ника/тега ещё нет - process_join сама покажет
             # подсказку "сначала напишите +ник" (это не дублирует приветствие
             # выше, а просто идёт следующим шагом).
-            await process_join(message, state)
+            await show_start_join_options(message, state, deep_link_arg)
 
     except Exception as e:
         logger.error(f"Ошибка в cmd_start: {e}")
@@ -14255,7 +14273,7 @@ async def publish_collection_two_from_wizard(callback: CallbackQuery, state: FSM
         markup = InlineKeyboardMarkup(inline_keyboard=[[
             InlineKeyboardButton(
                 text="🎟 Перейти к боту для участия",
-                url=f"https://t.me/{bot_info.username}?start=join",
+                url=f"https://t.me/{bot_info.username}?start=join2",
             ),
         ]])
         sent = await callback.bot.send_message(
@@ -14291,7 +14309,7 @@ async def publish_collection_two_from_wizard(callback: CallbackQuery, state: FSM
             callback.bot,
             f"🎉 Начался сбор SCM Party №2!\n\nВремя: {settings['start_time']}\n"
             "Нажмите кнопку и выберите второй сбор:",
-            deep_link=f"https://t.me/{bot_info.username}?start=join",
+            deep_link=f"https://t.me/{bot_info.username}?start=join2",
             collection_slot=2,
         )
     except Exception:
