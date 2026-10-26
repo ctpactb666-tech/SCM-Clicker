@@ -31,6 +31,18 @@ class ClickerSimplifiedUiTests(unittest.TestCase):
             with self.subTest(kept=kept):
                 self.assertIn(kept, source)
 
+    def test_player_profile_navigation_remains_available_without_social_features(self):
+        source = (Path(__file__).resolve().parent.parent / "index.html").read_text("utf-8")
+        # Both rating entries and the player directory still link to profiles.
+        self.assertIn("async function openPlayerProfile(userId, fromView='players')", source)
+        self.assertIn("function closePlayerProfile(){openUser(playerProfileReturnView)}", source)
+        self.assertIn("'/api/players/profile?user_id='", source)
+        self.assertIn('id="playerProfileBody"', source)
+        # Removal of gifts/friends/achievements must not leave dangling buttons.
+        for retired in ("loadFriendsList()", "achievementList", "gatherList"):
+            with self.subTest(retired=retired):
+                self.assertNotIn(retired, source)
+
     def test_no_gift_or_peer_transfer_routes_or_mutating_gift_admin_routes(self):
         app = api.make_app()
         routes = {(r.method, r.resource.canonical): r.handler
