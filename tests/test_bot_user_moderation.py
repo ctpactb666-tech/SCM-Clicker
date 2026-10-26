@@ -100,6 +100,126 @@ class BotUsersModerationTests(unittest.TestCase):
             db.set_user_blocked(USER_ID, 777, False)
             self.assertFalse(db.is_user_blocked(USER_ID))
 
+    def test_admin_directory_lists_real_profiles_and_separate_no_id_players(self):
+        import handlers
+        with Database() as db:
+            db.add_participant({
+                'user_id': -1, 'name': 'Без регистрации',
+                'game_nickname': 'Zahar', 'game_tag': 'ZA-11',
+                'role': ParticipantRole.PENDING, 'external_member': True,
+            })
+            db.add_participant({
+                'user_id': -2, 'name': 'Без регистрации',
+                'game_nickname': 'Maria', 'game_tag': 'MA-22',
+                'role': ParticipantRole.GUEST, 'external_member': True,
+            })
+            db.add_participant({
+                'user_id': 999001234, 'name': 'External with ID',
+                'game_nickname': 'AdminAdded', 'game_tag': 'AA-33',
+                'role': ParticipantRole.PENDING, 'external_member': True,
+            })
+            db.add_participant({
+                'user_id': 5, 'name': 'Real user 5',
+                'game_nickname': 'RealFive', 'game_tag': 'REAL-5',
+                'role': ParticipantRole.PENDING,
+            })
+            db.create_second_profile(USER_ID, 'Second profile', '',
+                                     'Second-Name', 'SECOND-44')
+            no_id, current, pages, total = db.get_admin_user_directory_page(
+                "no_registration", 0, per_page=1)
+            self.assertEqual((current, pages, total), (0, 2, 2))
+            self.assertIn(no_id[0].user_id, (-1, -2))
+            page_two, current, _, _ = db.get_admin_user_directory_page(
+                "no_registration", 1, per_page=1)
+            self.assertEqual(current, 1)
+            self.assertEqual({no_id[0].user_id, page_two[0].user_id}, {-1, -2})
+            telegram, _, _, total = db.get_admin_user_directory_page(
+                "telegram", 0, per_page=10)
+            self.assertEqual(total, 3)
+            self.assertEqual({p.user_id for p in telegram}, {
+                999001234, 5, -USER_ID,
+            })
+            self.assertEqual(
+                db.get_admin_user_directory_page("no_registration", 999)[1], 0
+            )
+            with self.assertRaises(ValueError):
+                db.get_admin_user_directory_page("bad", 0)
+            with self.assertRaises(ValueError):
+                db.get_admin_user_directory_page("telegram", -1)
+
+        plain, markup = handlers.build_admin_bot_directory_page("no_registration", 0)
+        self.assertIn("Ник", plain)
+        self.assertIn("Тег", plain)
+        self.assertIn("Без регистрации", plain)
+        self.assertIn("1/1", plain)
+        callbacks = [b.callback_data for row in markup.inline_keyboard for b in row]
+        self.assertTrue(any(x.startswith("admin_directory_delete:") for x in callbacks))
+        plain, markup = handlers.build_admin_bot_directory_page("telegram", 0)
+        self.assertIn("AdminAdded", plain)
+        self.assertIn("AA-33", plain)
+        self.assertIn("Second-Name", plain)
+        callbacks = [b.callback_data for row in markup.inline_keyboard for b in row]
+        self.assertIn(f"admin_user_view_{USER_ID}", callbacks)
+
+    def test_delete_no_id_player_never_deletes_real_telegram_id_or_other_no_id(self):
+        with Database() as db:
+            db.configure_collection_slot(1, status='open', chat_id=-100111, topic_id=111)
+            db.configure_collection_slot(2, status='open', chat_id=-100222, topic_id=222)
+            for uid, name, external in (
+                (-5, 'Без регистрации', True),
+                (-6, 'Без регистрации', True),
+                (5, 'Real Telegram user 5', False),
+                (-7, 'SECOND ACCOUNT NOT NO-ID', True),
+            ):
+                db.add_participant({
+                    'user_id': uid, 'name': name,
+                    'game_nickname': f'Nick{uid}', 'game_tag': f'Tag{uid}',
+                    'role': ParticipantRole.PENDING, 'external_member': external,
+                })
+            db.upsert_collection_entry(
+                1, -5, role='donat', tickets=3,
+                total_price=300, receipt_status='approved')
+            db.upsert_collection_entry(
+                2, -5, role='guest', is_guest=True,
+                receipt_status='not_required')
+            db.db.add(ParticipationHistory(
+                user_id=-5, event_name='test', event_date='2026-10-26',
+                role=ParticipantRole.GUEST))
+            db.db.commit()
+            for forbidden in (5, -1000000, -USER_ID, 0):
+                with self.subTest(forbidden=forbidden):
+                    with self.assertRaises(ValueError):
+                        db.delete_synthetic_bot_user(forbidden)
+            with self.assertRaisesRegex(ValueError, "не принадлежит"):
+                db.delete_synthetic_bot_user(-7)
+            self.assertTrue(db.delete_synthetic_bot_user(-5))
+            self.assertFalse(db.delete_synthetic_bot_user(-5))
+            self.assertIsNone(db.get_participant(-5))
+            self.assertIsNone(db.get_collection_entry(1, -5))
+            self.assertIsNone(db.get_collection_entry(2, -5))
+            self.assertEqual(db.db.query(ParticipationHistory).filter_by(user_id=-5).count(), 0)
+            self.assertIsNotNone(db.get_participant(5))
+            self.assertIsNotNone(db.get_participant(-6))
+            self.assertIsNotNone(db.get_participant(-7))
+
+    def test_legacy_delete_action_routes_negative_synthetic_id_safely(self):
+        import asyncio
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock
+        import handlers
+
+        callback = SimpleNamespace(
+            from_user=SimpleNamespace(id=42),
+            data="admin_remove_-5",
+            answer=AsyncMock(),
+        )
+        with (patch.object(handlers, "is_admin", return_value=True),
+              patch.object(handlers, "show_synthetic_user_delete_warning",
+                           new_callable=AsyncMock) as warning):
+            asyncio.run(handlers.admin_remove_participant(callback))
+            warning.assert_awaited_once_with(callback, 5)
+            callback.answer.assert_not_called()
+
     def test_clicker_ban_sync_and_passive_income_stopped(self):
         from datetime import datetime, timedelta
         from handlers import _sync_clicker_ban
