@@ -45,6 +45,7 @@ class ClickerFinancialGuardsTests(unittest.TestCase):
         for table in (
             api.ClickerAccount.__table__, api.ClickerUpgrade.__table__,
             api.ClickerSetting.__table__, api.ClickerUpgradeCatalog.__table__,
+            api.ClickerUpgradeLevel.__table__,
             api.ClickerPurchaseApplied.__table__, api.ClickerTourParticipant.__table__,
             api.ClickerSecurityLog.__table__,
         ):
