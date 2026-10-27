@@ -2724,8 +2724,12 @@ class Database:
         rows = self.db.query(Participant).all()
         approved = [p for p in rows if p.role == role]
         new_role = participant.role != role
+        # Legacy pending records without an uploaded photo are not reservations.
+        # Only submitted receipts consume a paid role's capacity.
         reserved = [p for p in rows if p.role == ParticipantRole.PENDING
                     and p.pending_role == role and p.receipt_status == "pending"
+                    and isinstance(p.receipt_file_id, str)
+                    and bool(p.receipt_file_id.strip())
                     and p.user_id != participant.user_id]
         if new_role and len(approved) + len(reserved) >= limits[role.value]:
             raise ValueError("Места для выбранной роли уже заняты")
@@ -2735,6 +2739,8 @@ class Database:
             reserved_tickets = sum(max(0, int(p.pending_tickets or 0))
                                    for p in rows if p.pending_role == ParticipantRole.DONAT
                                    and p.receipt_status == "pending"
+                                   and isinstance(p.receipt_file_id, str)
+                                   and bool(p.receipt_file_id.strip())
                                    and p.user_id != participant.user_id)
             if confirmed_tickets + reserved_tickets + amount > limits["tickets"]:
                 raise ValueError("Все билеты сбора №1 уже выкуплены или зарезервированы")
@@ -2882,6 +2888,13 @@ class Database:
             if not participant:
                 self.db.rollback()
                 return None
+            # A submitted receipt is immutable until an administrator decides.
+            # Otherwise a stale button could silently replace a paid user's
+            # proof and take another role without an explicit cancellation.
+            if (participant.receipt_status == "pending"
+                    and isinstance(participant.receipt_file_id, str)
+                    and participant.receipt_file_id.strip()):
+                raise ValueError("Чек уже отправлен на проверку — дождитесь решения администратора")
             amount = tickets if role == ParticipantRole.DONAT else ruby_amount
             self._check_primary_role_capacity(participant, role, amount)
             participant.pending_role = role
