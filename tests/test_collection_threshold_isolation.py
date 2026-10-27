@@ -109,6 +109,104 @@ class CollectionThresholdTests(unittest.TestCase):
         self.assertIn("💵 Цена билета, ₽ (донатеры): *100*", text)
         self.assertNotIn("💎 Лимит мест: спонсоры: *17*", text)
 
+    def _mock_threshold_callback(self, data, user_id=123):
+        sent = SimpleNamespace(message_id=202)
+        message = SimpleNamespace(
+            chat=SimpleNamespace(type="private"),
+            answer=AsyncMock(return_value=sent),
+        )
+        callback = SimpleNamespace(
+            data=data, from_user=SimpleNamespace(id=user_id),
+            message=message, answer=AsyncMock(),
+        )
+        state = SimpleNamespace(clear=AsyncMock())
+        return callback, state
+
+    def test_threshold_picker_has_back_button_and_correct_return_target(self):
+        callback, state = self._mock_threshold_callback("admin_edit_thresholds")
+        with (patch.object(handlers, "is_admin", return_value=True),
+              patch.object(handlers, "clear_previous_tab_after",
+                           new_callable=AsyncMock),
+              patch.object(handlers, "temp_data", {})):
+            asyncio.run(handlers.render_thresholds_slot_picker(callback.message, 123))
+            text, kwargs = callback.message.answer.await_args.args[0], (
+                callback.message.answer.await_args.kwargs)
+            self.assertIn("Выберите сбор", text)
+            buttons = [button.callback_data
+                       for row in kwargs["reply_markup"].inline_keyboard
+                       for button in row]
+            self.assertEqual(buttons,
+                             ["threshold_slot:1", "threshold_slot:2",
+                              "threshold_picker_back"])
+            self.assertEqual(handlers.temp_data[123]["admin_back_target"],
+                             "scm_settings")
+            self.assertIsNone(handlers.temp_data[123]["threshold_collection_slot"])
+
+    def test_legacy_threshold_link_opens_picker_instead_of_slot_one(self):
+        cb, state = self._mock_threshold_callback("admin_edit_thresholds")
+        with (patch.object(handlers, "is_admin", return_value=True),
+              patch.object(handlers, "render_thresholds_slot_picker",
+                           new_callable=AsyncMock) as picker,
+              patch.object(handlers, "render_thresholds_menu_reply",
+                           new_callable=AsyncMock) as edit):
+            asyncio.run(handlers.admin_edit_thresholds(cb, state))
+            picker.assert_awaited_once_with(cb.message, 123)
+            edit.assert_not_awaited()
+            state.clear.assert_awaited_once()
+            cb.answer.assert_awaited_once()
+
+    def test_threshold_back_from_picker_returns_to_scm_settings(self):
+        cb, state = self._mock_threshold_callback("threshold_picker_back")
+        with (patch.object(handlers, "is_admin", return_value=True),
+              patch.object(handlers, "_render_back_scm_settings",
+                           new_callable=AsyncMock) as settings,
+              patch.object(handlers, "temp_data", {
+                  123: {"threshold_collection_slot": 2},
+              })):
+            asyncio.run(handlers.admin_threshold_picker_back(cb, state))
+            state.clear.assert_awaited_once()
+            settings.assert_awaited_once_with(cb.message, 123)
+            self.assertIsNone(handlers.temp_data[123]["threshold_collection_slot"])
+            cb.answer.assert_awaited_once()
+
+    def test_both_threshold_slots_open_with_back_navigation(self):
+        with (patch.object(handlers, "is_admin", return_value=True),
+              patch.object(handlers, "is_super_admin", return_value=True),
+              patch.object(handlers, "clear_previous_tab_after",
+                           new_callable=AsyncMock),
+              patch.object(handlers, "temp_data", {})):
+            for slot in (1, 2):
+                cb, state = self._mock_threshold_callback(f"threshold_slot:{slot}")
+                asyncio.run(handlers.handle_thresholds_slot_choice(cb, state))
+                state.clear.assert_awaited_once()
+                cb.answer.assert_awaited_once()
+                self.assertIn(f"СБОР №{slot}",
+                              cb.message.answer.await_args.args[0])
+                keyboard = cb.message.answer.await_args.kwargs["reply_markup"]
+                self.assertEqual(keyboard.keyboard[-1][0].text, "🔙 Назад")
+                self.assertEqual(
+                    handlers.temp_data[123]["admin_back_target"], "threshold_picker")
+
+    def test_corrupt_collection_settings_gives_alert_and_keeps_picker(self):
+        with Database() as db:
+            slot = db.get_collection_slot(2)
+            slot.settings_json = "{broken"
+            db.db.commit()
+        cb, state = self._mock_threshold_callback("threshold_slot:2")
+        with (patch.object(handlers, "is_admin", return_value=True),
+              patch.object(handlers, "is_super_admin", return_value=True),
+              patch.object(handlers, "temp_data", {
+                  123: {"admin_back_target": "scm_settings",
+                        "threshold_collection_slot": None},
+              })):
+            asyncio.run(handlers.handle_thresholds_slot_choice(cb, state))
+            cb.answer.assert_awaited_once()
+            self.assertTrue(cb.answer.await_args.kwargs["show_alert"])
+            self.assertIn("Ошибка загрузки порогов", cb.answer.await_args.args[0])
+            state.clear.assert_not_awaited()
+            self.assertEqual(handlers.temp_data[123]["admin_back_target"],
+                             "scm_settings")
+
     def test_non_superadmin_cannot_select_second_collection(self):
         async def check():
             cb = SimpleNamespace(
