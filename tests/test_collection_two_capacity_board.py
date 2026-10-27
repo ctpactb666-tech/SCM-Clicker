@@ -116,8 +116,11 @@ class CollectionTwoCapacityBoardTests(unittest.TestCase):
         })
         cm = MagicMock()
         cm.__enter__.return_value = db
-        with patch.object(handlers, "Database", return_value=cm):
+        with (patch.object(handlers, "Database", return_value=cm),
+              patch.object(handlers, "refresh_scm_main_announcement",
+                           new_callable=AsyncMock) as refresh):
             result = asyncio.run(handlers.update_collection_two_slots_message(bot))
+        refresh.assert_awaited_once_with(bot)
         self.assertTrue(result)
         bot.send_message.assert_awaited_once()
         self.assertEqual(bot.send_message.await_args.args[0], -100222)
@@ -137,8 +140,11 @@ class CollectionTwoCapacityBoardTests(unittest.TestCase):
         db.get_collection_slot.return_value = SimpleNamespace(status="finished")
         cm = MagicMock()
         cm.__enter__.return_value = db
-        with patch.object(handlers,"Database",return_value=cm):
+        with (patch.object(handlers, "Database", return_value=cm),
+              patch.object(handlers, "refresh_scm_main_announcement",
+                           new_callable=AsyncMock) as refresh):
             ok = asyncio.run(handlers.update_collection_two_slots_message(bot))
+        refresh.assert_awaited_once_with(bot)
         self.assertTrue(ok)
         bot.delete_message.assert_awaited_once_with(-100222,88)
         bot.send_message.assert_not_awaited()
