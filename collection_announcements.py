@@ -32,8 +32,9 @@ def _remaining(limit, occupied):
 def _day_capacity(db):
     """Primary collection: use the same pending-reservation accounting as its board."""
     limits = db._primary_capacity_limits()
+    first_time = db._primary_live_setting("party_time", "")
     if db._primary_live_setting("collection_open", "0") != "1":
-        return dict(open=False, dealer_limit=limits["donat"],
+        return dict(open=False, time=first_time, dealer_limit=limits["donat"],
                     sponsor_limit=limits["ruby"], guest_limit=limits["guest"],
                     ticket_limit=limits["tickets"], dealer_free=0,
                     sponsor_free=0, guest_free=0, ticket_free=0)
@@ -52,7 +53,7 @@ def _day_capacity(db):
     used_tickets = (sum(max(0, int(p.tickets or 0)) for p in dealers)
                     + sum(max(0, int(p.pending_tickets or 0)) for p in dealer_pending))
     return dict(
-        open=True, dealer_limit=limits["donat"],
+        open=True, time=first_time, dealer_limit=limits["donat"],
         sponsor_limit=limits["ruby"], guest_limit=limits["guest"],
         ticket_limit=limits["tickets"],
         dealer_free=_remaining(limits["donat"], len(dealers) + len(dealer_pending)),
@@ -114,8 +115,8 @@ def _cta_icon(roles):
 
 def _round_section(state, *, day):
     name = "☀️ <b>ДНЕВНОЙ СБОР №1</b>" if day else "🌙 <b>ВЕЧЕРНИЙ СБОР №2</b>"
-    time_label = state.get("time") if not day else None
-    if not day and time_label:
+    time_label = state.get("time")
+    if time_label:
         name += f" — {time_label}"
     lines = [name]
     roles = available_roles(state)
