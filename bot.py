@@ -66,9 +66,10 @@ def deployment_source_fingerprint(source_root=None):
     digest = hashlib.sha256()
     for name in _DEPLOY_SOURCE_FILES:
         file_path = root / name
-        digest.update(name.encode("utf-8") + b"\\0")
+        digest.update(name.encode("utf-8"))
+        digest.update(bytes((0,)))
         digest.update(file_path.read_bytes())
-        digest.update(b"\\0")
+        digest.update(bytes((0,)))
     return digest.hexdigest()[:20]
 
 
