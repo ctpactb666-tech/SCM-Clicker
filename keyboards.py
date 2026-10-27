@@ -267,8 +267,6 @@ class Keyboards:
                 [KeyboardButton(text="➕ Создать / Добавить участников бота")],
                 [KeyboardButton(text="👤 Управление пользователями")],
                 [KeyboardButton(text="🎲 Гости SCM")],
-                [KeyboardButton(text="🧾 Неподтверждённые чеки")],
-                [KeyboardButton(text="🔎 Заявки, занимающие места")],
                 [KeyboardButton(text="👥 Активность пользователей")],
                 [KeyboardButton(text="🔙 Назад к панели")],
             ],
