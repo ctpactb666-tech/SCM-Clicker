@@ -1443,6 +1443,12 @@ class Database:
                 # Do not inherit confirmation from a previous first-round signup.
                 primary.invite_sent = False
                 primary.meeting_confirmed = False
+            # Retire any unfinished transfer label for the round being left.
+            # Otherwise a later, unrelated signup can inherit the old origin.
+            previous_marker = self.db.query(Settings).filter_by(
+                key=f"scm_transfer_pending_receipt:{source_slot}:{user_id}").first()
+            if previous_marker is not None:
+                previous_marker.value = ""
             marker = f"scm_transfer_pending_receipt:{target}:{user_id}"
             current_marker = self.db.query(Settings).filter_by(key=marker).first()
             if current_marker is not None:
