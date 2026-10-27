@@ -5759,12 +5759,12 @@ async def handle_update_ruby_btn(message: Message, state: FSMContext):
         return
 
     await message.answer(
-        "🔄 *ОБНОВИТЬ СУММУ РУБИНОВ*\n"
+        "💎 *ДОБАВИТЬ АЛМАЗЫ К СБОРУ №1*\n"
         "━━━━━━━━━━━━━━━━━━━━━━\n\n"
-        f"Сейчас у вас учтено: *{participant.ruby_amount}* 💎\n\n"
-        "Если сумма рубинов в игре выросла (не докупка, а просто стало больше) - "
-        "введите, *на сколько именно прибавилось* (не общую сумму, а разницу).\n\n"
-        "Например: было 400, стало 600 - введите `200`.",
+        f"Сейчас у вас учтено: *{participant.ruby_amount}* алмазов.\n\n"
+        "Введите, *сколько дополнительных алмазов* нужно засчитать "
+        "(не общую сумму).\n\n"
+        "Например: было 400, стало 600 — введите `200`.",
         parse_mode="Markdown"
     )
     await state.set_state(RegistrationStates.waiting_update_ruby_amount)
@@ -7388,12 +7388,12 @@ async def update_ruby_start(callback: CallbackQuery, state: FSMContext):
 
     await safe_edit_text(
         callback.message,
-        "🔄 *ОБНОВИТЬ СУММУ РУБИНОВ*\n"
+        "💎 *ДОБАВИТЬ АЛМАЗЫ К СБОРУ №1*\n"
         "━━━━━━━━━━━━━━━━━━━━━━\n\n"
-        f"Сейчас у вас учтено: *{participant.ruby_amount}* 💎\n\n"
-        "Если сумма рубинов в игре выросла (не докупка, а просто стало больше) - "
-        "введите, *на сколько именно прибавилось* (не общую сумму, а разницу).\n\n"
-        "Например: было 400, стало 600 - введите `200`.",
+        f"Сейчас у вас учтено: *{participant.ruby_amount}* алмазов.\n\n"
+        "Введите, *сколько дополнительных алмазов* нужно засчитать "
+        "(не общую сумму).\n\n"
+        "Например: было 400, стало 600 — введите `200`.",
         parse_mode="Markdown"
     )
     await state.set_state(RegistrationStates.waiting_update_ruby_amount)
@@ -7419,9 +7419,9 @@ async def process_update_ruby_amount(message: Message, state: FSMContext):
         })
 
     await message.answer(
-        f"💎 *Прибавка: {amount} рубинов*\n\n"
-        "📸 Пришлите свежий скрин с актуальной суммой рубинов в игре - "
-        "администратор проверит и добавит прибавку к вашим текущим.",
+        f"💎 *Добавлено к заявке: {amount} алмазов*\n\n"
+        "📸 Пришлите свежий скрин с актуальной суммой алмазов в игре. "
+        "Администратор проверит и добавит это количество к вашим текущим.",
         parse_mode="Markdown"
     )
     await state.set_state(RegistrationStates.waiting_receipt)
