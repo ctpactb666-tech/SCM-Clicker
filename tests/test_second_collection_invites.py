@@ -111,6 +111,55 @@ class SecondCollectionInvitationTests(unittest.TestCase):
             self.assertEqual(db.get_collection_slot(1).status, "open")
             self.assertEqual(db.get_setting("party_time"), "14:00")
 
+    def test_second_profile_invite_resumes_failed_round_and_delivers_to_real_chat(self):
+        from models import ParticipantRole
+        owner = 5739482271
+        with self.db() as db:
+            db.add_participant({
+                "user_id": owner, "name": "Owner",
+                "game_nickname": "ONE", "game_tag": "A1",
+                "role": ParticipantRole.PENDING,
+            })
+            db.create_second_profile(
+                owner, name="Secondary", username="owner",
+                nickname="SECOND", tag="B2",
+            )
+            db.upsert_collection_entry(
+                2, -owner, role="donat", receipt_status="approved",
+                approved_at=datetime.now(),
+            )
+            batch = db.start_collection_two_game_invites(COLLECTOR)
+            self.assertIn(-owner, batch["recipients"])
+            # Old bot rejected the negative profile before marking it sent:
+            # the persisted snapshot must be resumable after updating.
+            self.assertNotIn(-owner, batch["attempted"])
+            self.assertTrue(db.mark_collection_two_invite_attempt(-owner))
+            self.assertFalse(db.mark_collection_two_invite_attempt(-owner))
+            self.assertTrue(db.mark_collection_two_invite_attempt(-owner, result=True))
+            self.assertFalse(db.mark_collection_two_invite_attempt(-owner, result=True))
+            batch = db.start_collection_two_game_invites(COLLECTOR)
+            self.assertEqual(batch["delivered"], [-owner])
+            self.assertNotIn(-owner, batch["failed"])
+            self.assertEqual(batch["attempted"], [-owner])
+            self.assertTrue(db.mark_collection_two_invite_attempt(101))
+            db.mark_collection_two_invite_attempt(101, result=True)
+            self.assertTrue(db.mark_collection_two_invite_attempt(102))
+            db.mark_collection_two_invite_attempt(102, result=True)
+            self.assertEqual(db.claim_collection_two_game_post()[:2], (-100222, 22))
+            self.assertIsNone(db.claim_collection_two_game_post())
+
+        async def deliver():
+            bot = SimpleNamespace(send_message=AsyncMock())
+            ok = await handlers.send_collector_invite_to_participant(
+                bot, -owner, COLLECTOR, collection_slot=2,
+            )
+            self.assertTrue(ok)
+            bot.send_message.assert_awaited_once()
+            self.assertEqual(bot.send_message.await_args.args[0], owner)
+            self.assertIn("СБОР №2", bot.send_message.await_args.args[1])
+
+        asyncio.run(deliver())
+
     def test_test_mode_only_includes_approved_test_registrations(self):
         with self.db() as db:
             slot = db.get_collection_slot(2)
