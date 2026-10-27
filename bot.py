@@ -21,6 +21,7 @@ from models import init_db
 from background import ensure_background_exists
 from collection_scheduler import collection_two_auto_open_watchdog
 from collection_announcements import recruitment_announcement_watchdog
+from timed_bans import timed_ban_router, timed_ban_watchdog
 
 
 # Создаем папку для данных
@@ -217,6 +218,8 @@ async def main():
     dp.message.middleware(GroupActivityMiddleware())
     dp.message.middleware(DeleteMenuButtonPressMiddleware())
 
+    # Intercept explicit admin ID ... /delete before ordinary SCM message handlers.
+    dp.include_router(timed_ban_router)
     dp.include_router(router)
     dp.include_router(group_router)
     dp.include_router(debug_router)
@@ -268,6 +271,7 @@ async def main():
         asyncio.create_task(collection_two_auto_open_watchdog(bot)),
         asyncio.create_task(nickname_commands_watchdog(bot)),
         asyncio.create_task(recruitment_announcement_watchdog(bot)),
+        asyncio.create_task(timed_ban_watchdog(bot)),
     ]
     logger.info("⏰ Сторожевой цикл напоминания о начале игры запущен")
     logger.info("⏰ Планировщик автооткрытия сбора №2 запущен (по умолчанию отключён)")
