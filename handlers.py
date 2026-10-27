@@ -5582,6 +5582,149 @@ async def handle_usercol_my_btn(message: Message):
 
     await message.answer(text, reply_markup=InlineKeyboardMarkup(inline_keyboard=rows), parse_mode="Markdown")
 
+
+class ProfileCollectionTopupStates(StatesGroup):
+    waiting_second_quantity = State()
+
+
+def eligible_profile_topup_slots(db, profile_id: int) -> list:
+    """Only approved active collection roles, never another user/profile."""
+    options = []
+    participant = db.get_participant(profile_id)
+    if (db.get_setting("collection_open", "0") == "1"
+            and participant is not None
+            and participant.role in (ParticipantRole.DONAT, ParticipantRole.RUBY)
+            and participant.receipt_status != "pending"):
+        options.append((1, "🎫 Билеты" if participant.role == ParticipantRole.DONAT else "💎 Алмазы"))
+    collection = db.get_collection_slot(2)
+    entry = db.get_collection_entry(2, profile_id)
+    if (collection is not None and collection.status == "open"
+            and collection.mode != "test" and entry is not None
+            and entry.receipt_status == "approved"
+            and entry.role in ("donat", "ruby")):
+        options.append((2, "🎫 Билеты" if entry.role == "donat" else "💎 Алмазы"))
+    return options
+
+
+@router.message(F.text == "➕ Докупить")
+async def profile_topup_start(message: Message, state: FSMContext):
+    if message.chat.type != "private":
+        return
+    await state.clear()
+    with Database() as db:
+        profile_id = db.get_effective_user_id(message.from_user.id)
+        choices = eligible_profile_topup_slots(db, profile_id)
+    if not choices:
+        await message.answer(
+            "❌ Докупка доступна только участникам открытого сбора "
+            "с подтверждённым участием. После закрытия сборов докупить нельзя."
+        )
+        return
+    buttons = [[InlineKeyboardButton(
+        text=f"Сбор №{slot} · {kind}",
+        callback_data=f"scm_profile_topup:{slot}",
+    )] for slot, kind in choices]
+    await message.answer(
+        "➕ ДОКУПКА SCM PARTY\n\nВыберите, в какой сбор докупить.\n"
+        "Для дилера доступны билеты, для спонсора — алмазы. "
+        "Докупка другого сбора не меняет текущие покупки.",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons),
+        parse_mode=None,
+    )
+
+
+@router.callback_query(F.data.startswith("scm_profile_topup:"))
+async def profile_topup_choose_slot(callback: CallbackQuery, state: FSMContext):
+    if callback.message.chat.type != "private":
+        await callback.answer("Откройте личный чат бота", show_alert=True)
+        return
+    try:
+        slot = int((callback.data or "").split(":")[1])
+        if slot not in (1, 2):
+            raise ValueError("Неизвестный сбор")
+        with Database() as db:
+            profile_id = db.get_effective_user_id(callback.from_user.id)
+            options = eligible_profile_topup_slots(db, profile_id)
+            if slot not in {v[0] for v in options}:
+                raise ValueError("Докупка для выбранного сбора недоступна")
+            if slot == 1:
+                person = db.get_participant(profile_id)
+                role = "donat" if person.role == ParticipantRole.DONAT else "ruby"
+                confirmed = person.tickets if role == "donat" else person.ruby_amount
+            else:
+                entry = db.get_collection_entry(2, profile_id)
+                role = entry.role
+                confirmed = entry.tickets if role == "donat" else entry.ruby_amount
+    except (ValueError, TypeError) as exc:
+        await callback.answer(str(exc)[:180], show_alert=True)
+        return
+    await state.clear()
+    kind = "билетов" if role == "donat" else "алмазов"
+    if slot == 1:
+        await state.set_state(
+            RegistrationStates.waiting_topup_donat_amount if role == "donat"
+            else RegistrationStates.waiting_update_ruby_amount
+        )
+    else:
+        await state.update_data(scm_topup_profile_id=profile_id, scm_topup_role=role)
+        await state.set_state(ProfileCollectionTopupStates.waiting_second_quantity)
+    await callback.message.answer(
+        f"🔵 СБОР №{slot} · Докупить {kind}\n\n"
+        f"Сейчас подтверждено: {confirmed} {kind}.\n"
+        "Укажите количество ДОПОЛНИТЕЛЬНО (не итоговую сумму) целым числом.\n"
+        "Чек обязателен, для отправки будет 5 минут. Отмена: /cancel.",
+        parse_mode=None,
+    )
+    await callback.answer()
+
+
+@router.message(ProfileCollectionTopupStates.waiting_second_quantity)
+async def profile_second_topup_quantity(message: Message, state: FSMContext):
+    if message.chat.type != "private":
+        return
+    raw = (message.text or "").strip()
+    if raw.lower() in ("/cancel", "отмена", "⬅️ назад"):
+        await state.clear()
+        await message.answer("Докупка отменена.")
+        return
+    if not raw.isascii() or not raw.isdecimal() or not 1 <= int(raw) <= 1000:
+        await message.answer("Введите количество от 1 до 1000.")
+        return
+    data = await state.get_data()
+    try:
+        with Database() as db:
+            profile_id = db.get_effective_user_id(message.from_user.id)
+            role = data.get("scm_topup_role")
+            if profile_id != data.get("scm_topup_profile_id"):
+                raise ValueError("Игровой профиль изменился — начните докупку заново")
+            if (2, "🎫 Билеты" if role == "donat" else "💎 Алмазы") not in eligible_profile_topup_slots(db, profile_id):
+                raise ValueError("Участие изменилось — докупка сейчас недоступна")
+            if db.get_collection_two_topups(status="awaiting_receipt", user_id=profile_id):
+                raise ValueError("У вас уже есть докупка без чека. Пришлите её фото в течение 5 минут.")
+            topup = db.create_collection_two_topup(profile_id, int(raw), secrets.token_hex(16))
+    except (ValueError, TypeError) as exc:
+        await state.clear()
+        await message.answer(f"❌ {exc}")
+        return
+    await state.clear()
+    try:
+        await send_collection_two_topup_offer(message.bot, topup)
+        await message.answer(
+            f"✅ Докупка сбора №2 №{topup.id} создана. "
+            "Откройте новое сообщение с кнопкой для отправки фото чека. "
+            "В течение 5 минут чек должен быть отправлен; иначе предложение сгорает.",
+            parse_mode=None,
+        )
+    except Exception:
+        logger.exception("Ошибка отправки пользователю предложения докупки №2 %s", topup.id)
+        await message.answer(
+            "⚠️ Докупка создана, но сообщение не доставлено. "
+            "Откройте «👤 Профиль» либо обратитесь к администратору. "
+            "Время на чек — 5 минут с создания заявки.",
+            parse_mode=None,
+        )
+
+
 @router.message(F.text == "➕ Докупить билеты")
 async def handle_topup_donat_btn(message: Message, state: FSMContext):
     with Database() as db:
