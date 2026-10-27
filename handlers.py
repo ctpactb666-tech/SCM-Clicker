@@ -3370,6 +3370,7 @@ async def handle_join_button(message: Message, state: FSMContext):
         slot_two_time = db.get_collection_two_time()
         first_open = db.get_setting('collection_open', '0') == '1'
         first_time = db.get_setting('party_time', '')
+        active_profile = "второй" if db.get_active_profile_slot(message.from_user.id) == "2" else "основной"
     second_open = slot_two is not None and slot_two.status == "open"
     first_label = "🟢 Сбор №1" + (f" — {first_time}" if first_time else "")
     second_label = "🔵 Сбор №2" + (f" — {slot_two_time}" if slot_two_time else "")
@@ -3380,6 +3381,7 @@ async def handle_join_button(message: Message, state: FSMContext):
     await message.answer(
         "🎉 Выберите сбор, в котором хотите участвовать.\n"
         "Оба сбора независимы: можно подать заявку в каждый отдельно.\n"
+        f"👤 Сейчас выбран {active_profile} игровой профиль.\n"
         f"Время по {config.BOT_TIMEZONE}.",
         reply_markup=Keyboards.collection_selection_reply(first_time, slot_two_time),
     )
@@ -3544,7 +3546,8 @@ async def collection_participation_choice(callback: CallbackQuery, state: FSMCon
             return
         await state.set_state(SecondCollectionRoleStates.waiting_role)
         await callback.message.answer(
-            "🔵 Сбор №2 — выберите роль кнопкой под полем ввода.",
+            "🔵 Сбор №2 — выберите роль кнопкой под полем ввода.\n"
+            + ("👤 Второй игровой профиль" if profile_id < 0 else "👤 Основной игровой профиль"),
             reply_markup=Keyboards.collection_two_role_reply(
                 dealer=dealer["free"] > 0 and tickets["free"] > 0,
                 sponsor=sponsor["free"] > 0,
@@ -3938,7 +3941,8 @@ async def save_collection_two_quantity(message: Message, user, role: str, amount
     else:
         instructions = "\nРеквизиты не настроены. Не переводите деньги."
     await message.answer(
-        "🔵 Заявка сохранена. " +
+        ("🔵 Сбор №2 — заявка второго игрового профиля сохранена. "
+         if profile_id < 0 else "🔵 Сбор №2 — заявка основного профиля сохранена. ") +
         (f"Билетов: {amount}." if role == "donat" else f"Алмазов: {amount}.") +
         instructions, parse_mode=None,
         reply_markup=Keyboards.main_keyboard(is_admin_user=is_admin(user.id)),
