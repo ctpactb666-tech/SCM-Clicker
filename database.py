@@ -2447,6 +2447,46 @@ class Database:
             logger.error(f"❌ Ошибка отклонения чека: {e}")
             raise
 
+    def cancel_primary_unconfirmed_application(self, user_id: int) -> bool:
+        """Withdraw an unpaid slot-1 draft; never void approved roles or live checks.
+
+        The owner may still join collection 2 with the same game profile.
+        Paid participation, a submitted pending receipt, and E-funded guests
+        require an administrator-assisted correction instead.
+        """
+        if not self._valid_collection_profile_id(user_id):
+            raise ValueError("Игровой профиль не найден")
+        try:
+            self._lock_primary_collection_capacity()
+            if self._primary_live_setting("collection_open", "0") != "1":
+                raise ValueError("Сбор №1 закрыт. Обратитесь к администратору")
+            participant = self.get_participant(user_id)
+            if participant is None or participant.role != ParticipantRole.PENDING:
+                raise ValueError("Подтверждённую роль переносит только администратор")
+            status = participant.receipt_status or "none"
+            if (status in ("pending", "approved")
+                    or participant.paid or participant.approved_at is not None
+                    or participant.guest_via_plus):
+                raise ValueError(
+                    "Чек на проверке или оплаченная заявка: обратитесь к администратору"
+                )
+            if not participant.pending_role and not participant.is_guest:
+                raise ValueError("Активной заявки в сбор №1 нет")
+            participant.pending_role = None
+            participant.pending_tickets = 0
+            participant.pending_ruby_amount = 0
+            participant.pending_total_price = 0
+            participant.receipt_file_id = None
+            participant.receipt_admin_messages = None
+            participant.receipt_status = "none"
+            participant.is_guest = False
+            participant.guest_via_plus = False
+            self.db.commit()
+            return True
+        except Exception:
+            self.db.rollback()
+            raise
+
     def reset_participant_to_pending(self, user_id: int) -> bool:
         """Сбрасывает роль/оплату участника обратно в "ожидает выбора роли" -
         используется при закрытии/завершении сбора и при самостоятельном выходе
