@@ -4646,6 +4646,14 @@ class Database:
             'game_tag': p.game_tag,
             'external_member': getattr(p, 'external_member', False),
             'receipt_status': p.receipt_status,
+            'receipt_file_id': p.receipt_file_id,
+            'pending_role': p.pending_role.value if p.pending_role else None,
+            'pending_tickets': p.pending_tickets,
+            'pending_ruby_amount': p.pending_ruby_amount,
+            'pending_total_price': p.pending_total_price,
+            'is_guest': p.is_guest,
+            'guest_via_plus': p.guest_via_plus,
+            'approved_at': p.approved_at.isoformat() if p.approved_at else None,
         } for p in participants]
 
         backup = Backup(label=label, data_json=json.dumps(snapshot))
@@ -4746,10 +4754,33 @@ class Database:
                     raise ValueError("Некорректное количество или стоимость в резервной копии")
             if item.get("name") is not None and not isinstance(item["name"], str):
                 raise ValueError("Повреждено имя участника в резервной копии")
-            prepared.append((item, role))
+            for field in ("pending_tickets", "pending_ruby_amount", "pending_total_price"):
+                if field in item and (type(item[field]) is not int
+                                      or not 0 <= item[field] <= 1000000000):
+                    raise ValueError("Некорректная сумма заявки в резервной копии")
+            raw_pending = item.get("pending_role")
+            try:
+                pending_role = ParticipantRole(raw_pending) if raw_pending else None
+            except (ValueError, TypeError) as exc:
+                raise ValueError("Недопустимая ожидающая роль в резервной копии") from exc
+            if pending_role not in (None, ParticipantRole.DONAT, ParticipantRole.RUBY):
+                raise ValueError("Недопустимая ожидающая роль в резервной копии")
+            proof = item.get("receipt_file_id")
+            if proof is not None and (not isinstance(proof, str) or len(proof) > 255):
+                raise ValueError("Повреждён файл чека в резервной копии")
+            raw_approved = item.get("approved_at")
+            try:
+                approved_at = (datetime.fromisoformat(raw_approved)
+                               if raw_approved else None)
+            except (ValueError, TypeError) as exc:
+                raise ValueError("Повреждена дата одобрения в резервной копии") from exc
+            for field in ("is_guest", "guest_via_plus"):
+                if field in item and type(item[field]) is not bool:
+                    raise ValueError("Некорректный гостевой статус в резервной копии")
+            prepared.append((item, role, pending_role, approved_at))
         restored = []
         try:
-            for item, role in prepared:
+            for item, role, pending_role, approved_at in prepared:
                 participant = self.get_participant(item['user_id'])
                 if participant:
                     participant.name = item.get('name') or participant.name
@@ -4779,6 +4810,23 @@ class Database:
                         receipt_status=item.get('receipt_status', 'none'),
                     )
                     self.db.add(participant)
+
+                # Legacy snapshots contain no proof metadata. A pending status
+                # without a receipt file must never turn into a held seat.
+                proof = item.get('receipt_file_id')
+                participant.receipt_file_id = proof if proof and proof.strip() else None
+                if participant.receipt_status == 'pending' and not participant.receipt_file_id:
+                    participant.receipt_status = 'none'
+                participant.pending_role = pending_role
+                participant.pending_tickets = item.get('pending_tickets', 0)
+                participant.pending_ruby_amount = item.get('pending_ruby_amount', 0)
+                participant.pending_total_price = item.get('pending_total_price', 0)
+                if 'approved_at' in item:
+                    participant.approved_at = approved_at
+                if 'is_guest' in item:
+                    participant.is_guest = item['is_guest']
+                if 'guest_via_plus' in item:
+                    participant.guest_via_plus = item['guest_via_plus']
 
                 amount = item.get('tickets', 0) if role == ParticipantRole.DONAT else (
                     item.get('ruby_amount', 0) if role == ParticipantRole.RUBY else 0
