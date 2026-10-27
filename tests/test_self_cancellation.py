@@ -184,6 +184,39 @@ class SelfWithdrawalRoundTests(unittest.TestCase):
                 db.cancel_primary_unconfirmed_application(-OWNER)
             self.assertEqual(db.get_participant(-OWNER).role, ParticipantRole.GUEST)
 
+    def test_approval_of_cancelled_primary_receipt_is_rejected(self):
+        with self.db() as db:
+            db.set_pending_payment(
+                -OWNER, ParticipantRole.DONAT, 5, 0, 550,
+                "cancelled-first-payment",
+            )
+            self.assertTrue(db.cancel_primary_unconfirmed_application(-OWNER))
+            user, reason = db.approve_payment(-OWNER)
+            self.assertIsNone(user)
+            self.assertNotEqual(reason, "OK")
+            self.assertEqual(db.get_participant(-OWNER).pending_role, None)
+        archive = self.archive(0)
+        self.assertEqual(len(archive), 1)
+        self.assertEqual(archive[0].receipt_file_id, "cancelled-first-payment")
+
+    def test_one_use_confirmation_cannot_replay_across_workers(self):
+        key = f"scm_cancel_nonce_{OWNER}"
+        data = f"nonce0123456789:2:{-OWNER}"
+        with self.db() as db:
+            db.set_setting(key, data)
+            # Populate the local cache to show it is not used for the
+            # security check; SQL's WHERE value predicate is authoritative.
+            self.assertEqual(db.get_setting(key), data)
+        with self.db() as first_worker:
+            self.assertTrue(first_worker.consume_once_user_action(key, data))
+        with self.db() as another_worker:
+            self.assertFalse(another_worker.consume_once_user_action(key, data))
+            self.assertEqual(another_worker.get_setting(key, ""), "")
+        with self.db() as db:
+            db.set_setting(key, "newdifferentnonce:2:-521285508")
+            self.assertFalse(db.consume_once_user_action(key, data))
+            self.assertEqual(db.get_setting(key), "newdifferentnonce:2:-521285508")
+
     def test_secondary_only_signup_shows_one_simple_profile_cancel_button(self):
         with self.db() as db:
             db.register_collection_two(-OWNER, "ruby", 400)
