@@ -83,6 +83,7 @@ class Database:
         from models import CollectionEntry, CollectionEntryArchive, CollectionSlot, CollectionTopup
         now = datetime.now()
         expired_entries, expired_topups = 0, 0
+        expired_profiles = []
         try:
             if self.db.get_bind().dialect.name == "sqlite":
                 from sqlalchemy import text
@@ -91,7 +92,7 @@ class Database:
                     .with_for_update().first())
             if slot is None:
                 self.db.rollback()
-                return {"entries": 0, "topups": 0}
+                return {"entries": 0, "topups": 0, "profiles": []}
             for entry in self.db.query(CollectionEntry).filter_by(
                     collection_id=slot.id, receipt_status="not_submitted").all():
                 if entry.role not in ("donat", "ruby"):
@@ -110,6 +111,7 @@ class Database:
                     is_guest=entry.is_guest, joined_at=entry.joined_at,
                     approved_at=entry.approved_at, outcome="receipt_timeout",
                 ))
+                expired_profiles.append(int(entry.user_id))
                 self.db.delete(entry)
                 expired_entries += 1
             for topup in self.db.query(CollectionTopup).filter_by(
@@ -121,7 +123,8 @@ class Database:
                 self.db.commit()
             else:
                 self.db.rollback()
-            return {"entries": expired_entries, "topups": expired_topups}
+            return {"entries": expired_entries, "topups": expired_topups,
+                    "profiles": expired_profiles}
         except Exception:
             self.db.rollback()
             raise
@@ -820,8 +823,8 @@ class Database:
         roles = {}
         for role in ("donat", "ruby"):
             rows = [e for e in entries if e.role == role]
-            confirmed = sum(e.approved_at is not None for e in rows)
             with_proof = [e for e in rows if self._second_entry_has_proof(e)]
+            confirmed = sum(e.approved_at is not None for e in with_proof)
             booked = len(with_proof)
             maximum = limits[role]
             roles[role] = {
