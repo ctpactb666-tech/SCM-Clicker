@@ -67,7 +67,7 @@ class CollectionTwoCapacityBoardTests(unittest.TestCase):
         board["diamonds_registered"] = 400
         self.assertEqual(
             handlers.format_collection_two_capacity_message(board),
-            "\\n".join((
+            "\n".join((
                 "📊 *СВОБОДНЫЕ МЕСТА SCM PARTY — СБОР №2* 📊",
                 "━━━━━━━━━━━━━━━━━━━━━━",
                 "",
