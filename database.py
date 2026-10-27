@@ -1267,6 +1267,11 @@ class Database:
                         raise ValueError("Гость за Е: сначала согласуйте возврат Е с администратором")
                     role, amount, approved = "guest", 1, True
                 elif primary.pending_role in (ParticipantRole.DONAT, ParticipantRole.RUBY):
+                    # Do not orphan a submitted proof while administrators are reviewing it.
+                    # Pending reservations without a file may be moved as new applications.
+                    if (primary.receipt_status in ("pending", "processing")
+                            and primary.receipt_file_id):
+                        raise ValueError("Сначала подтвердите или отклоните чек сбора №1")
                     role = primary.pending_role.value
                     amount = int(primary.pending_tickets if role == "donat" else primary.pending_ruby_amount)
                     approved = False
@@ -1355,6 +1360,9 @@ class Database:
                     raise ValueError("У пользователя уже есть действующая заявка сбора №1")
                 if entry.receipt_status == "redeemed_e":
                     raise ValueError("Гость за Е: сначала согласуйте возврат Е с администратором")
+                if (entry.receipt_status in ("pending", "processing")
+                        and entry.receipt_file_id):
+                    raise ValueError("Сначала подтвердите или отклоните чек сбора №2")
                 topups = (self.db.query(CollectionTopup).filter_by(
                     collection_id=second.id, user_id=user_id).with_for_update().all())
                 if any(t.status in ("awaiting_receipt", "pending_review") for t in topups):
