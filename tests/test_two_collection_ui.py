@@ -28,12 +28,12 @@ class DualCollectionMenuTests(unittest.TestCase):
             )
             with patch.object(handlers, "Database", return_value=ctx):
                 # The outer subscription decorator is tested separately.
-                await handlers.handle_join_button.__wrapped__(msg, None)
+                await handlers.handle_join_button.__wrapped__(msg, SimpleNamespace(clear=AsyncMock()))
             msg.answer.assert_awaited_once()
-            options = msg.answer.await_args.kwargs["reply_markup"].inline_keyboard
+            options = msg.answer.await_args.kwargs["reply_markup"].keyboard
             self.assertEqual(
-                [btn.callback_data for row in options for btn in row],
-                ["scm_choose:1", "scm_choose:2"],
+                [btn.text for row in options for btn in row],
+                ["🟢 Сбор №1 — 14:00", "🔵 Сбор №2 — 21:00", "⬅️ Назад"],
             )
 
         for first, second in ((True, "open"), (True, "closed"), (False, "open"), (False, None)):
@@ -58,14 +58,87 @@ class DualCollectionMenuTests(unittest.TestCase):
             )
             with patch.object(handlers, "Database", return_value=ctx):
                 for _ in range(3):
-                    await handlers.handle_join_button.__wrapped__(msg, None)
+                    await handlers.handle_join_button.__wrapped__(msg, SimpleNamespace(clear=AsyncMock()))
             self.assertEqual(msg.answer.await_count, 3)
             for call in msg.answer.await_args_list:
                 markup = call.kwargs["reply_markup"]
-                callbacks = [button.callback_data
-                             for row in markup.inline_keyboard for button in row]
-                self.assertEqual(callbacks, ["scm_choose:1", "scm_choose:2"])
+                labels = [button.text
+                          for row in markup.keyboard for button in row]
+                self.assertEqual(labels, [
+                    "🟢 Сбор №1 — 14:00", "🔵 Сбор №2 — 21:00", "⬅️ Назад",
+                ])
         asyncio.run(run())
+
+    def test_collection_choice_reply_adapter_uses_correct_slot(self):
+        async def run():
+            selected = AsyncMock()
+            msg = SimpleNamespace(
+                text="🔵 Сбор №2 — 20:30",
+                chat=SimpleNamespace(type="private"),
+                from_user=SimpleNamespace(id=777, full_name="Test", username=None),
+                bot=object(), answer=AsyncMock(),
+            )
+            with patch.object(handlers, "collection_participation_choice", selected):
+                await handlers.collection_select_reply(msg, object())
+            adapter = selected.await_args.args[0]
+            self.assertEqual(adapter.data, "scm_choose:2")
+            self.assertEqual(adapter.from_user.id, 777)
+        asyncio.run(run())
+
+    def test_bottom_slot_two_role_callback_maps_sponsor_correctly(self):
+        async def run():
+            msg = SimpleNamespace(
+                text="💎 Спонсор — сбор №2", chat=SimpleNamespace(type="private"),
+                from_user=SimpleNamespace(id=777),
+                bot=object(), answer=AsyncMock(),
+            )
+            with patch.object(handlers, "collection_two_select_role", new_callable=AsyncMock) as handler:
+                await handlers.collection_two_role_reply(msg, object())
+            self.assertEqual(handler.await_args.args[0].data, "scm2_role:ruby")
+        asyncio.run(run())
+
+    def test_public_roster_separates_first_from_second_and_hides_unapproved(self):
+        primary = [
+            SimpleNamespace(role=handlers.ParticipantRole.RUBY, user_id=1,
+                            name="Primary", username="", game_nickname="P1",
+                            game_tag="TAG1", ruby_amount=200),
+        ]
+        second = [
+            SimpleNamespace(role="ruby", user_id=2, display_name="Second",
+                            username="", game_nickname="P2", game_tag="TAG2",
+                            tickets=0, ruby_amount=400, approved_at="yes",
+                            receipt_status="approved"),
+            SimpleNamespace(role="donat", user_id=3, display_name="Unpaid",
+                            username="", game_nickname="P3", game_tag="TAG3",
+                            tickets=5, ruby_amount=0, approved_at=None,
+                            receipt_status="pending"),
+        ]
+        result = handlers.format_two_collection_public_roster(primary, second)
+        self.assertIn("*СБОР №1*", result)
+        self.assertIn("*СБОР №2*", result)
+        self.assertIn("Primary", result)
+        self.assertIn("Second", result)
+        self.assertNotIn("Unpaid", result)
+        self.assertIn("Всего в сборе №2: 1", result)
+
+    def test_admin_compact_list_is_isolated_by_collection(self):
+        db = MagicMock()
+        db.get_all_participants.return_value = [
+            SimpleNamespace(role=handlers.ParticipantRole.RUBY, user_id=1,
+                            name="First", game_nickname="F", game_tag="F1",
+                            ruby_amount=200),
+        ]
+        db.get_collection_entries.return_value = [
+            SimpleNamespace(role="ruby", user_id=2, display_name="Second",
+                            game_nickname="S", game_tag="S2", ruby_amount=400,
+                            approved_at="yes", receipt_status="approved"),
+        ]
+        first = handlers.format_admin_round_roster(db, 1, compact=True)
+        second = handlers.format_admin_round_roster(db, 2, compact=True)
+        self.assertIn("F1", first)
+        self.assertNotIn("S2", first)
+        self.assertIn("S2", second)
+        self.assertNotIn("F1", second)
 
     def test_second_final_list_excludes_unapproved_and_unpaid_entries(self):
         def entry(user_id, role, paid, guest=False, approved=False):
