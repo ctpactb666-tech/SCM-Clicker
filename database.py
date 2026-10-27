@@ -1788,6 +1788,10 @@ class Database:
                 elif topup.status == "approved":
                     topup.status = "cancelled_after_approval"
             self.db.delete(entry)
+            transfer_marker = self.db.query(Settings).filter_by(
+                key=f"scm_transfer_pending_receipt:2:{user_id}").first()
+            if transfer_marker is not None:
+                transfer_marker.value = ""
             self.db.commit()
             return True
         except Exception:
@@ -2798,6 +2802,10 @@ class Database:
             # хотя заново кнопку не нажимал.
             participant.is_guest = False
             participant.guest_via_plus = False
+            transfer_marker = self.db.query(Settings).filter_by(
+                key=f"scm_transfer_pending_receipt:1:{user_id}").first()
+            if transfer_marker is not None:
+                transfer_marker.value = ""
             self.db.commit()
             return True
         except Exception as e:
