@@ -3809,7 +3809,9 @@ async def collection_two_select_role(callback: CallbackQuery, state: FSMContext)
         await update_collection_two_slots_message(callback.bot)
     else:
         await state.clear()
-        await state.update_data(collection_two_role=role)
+        await state.update_data(
+            collection_two_role=role, collection_two_profile_id=profile_id,
+        )
         await state.set_state(CollectionTwoQuantityStates.waiting_quantity)
         label = "билетов" if role == "donat" else "алмазов"
         await callback.message.answer(
