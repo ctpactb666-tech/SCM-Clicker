@@ -3835,11 +3835,18 @@ async def collection_two_select_quantity(callback: CallbackQuery, state: FSMCont
     if not subscribed:
         await callback.answer(reason[:180], show_alert=True)
         return
-    error = await save_collection_two_quantity(callback.message, callback.from_user, role, amount)
+    try:
+        profile_id = await collection_two_player_id(state, callback.from_user.id)
+    except ValueError as exc:
+        await callback.answer(str(exc)[:180], show_alert=True)
+        return
+    error = await save_collection_two_quantity(
+        callback.message, callback.from_user, role, amount, profile_id=profile_id,
+    )
     if error:
         await callback.answer(error[:180], show_alert=True)
         return
-    await begin_collection_two_receipt_after_registration(state, callback.from_user.id)
+    await begin_collection_two_receipt_after_registration(state, profile_id)
     await callback.answer()
 
 
@@ -3868,11 +3875,19 @@ async def collection_two_quantity_message(message: Message, state: FSMContext):
     if not subscribed:
         await message.answer(reason)
         return
-    error = await save_collection_two_quantity(message, message.from_user, role, amount)
+    try:
+        profile_id = await collection_two_player_id(state, message.from_user.id)
+    except ValueError as exc:
+        await state.clear()
+        await message.answer(str(exc))
+        return
+    error = await save_collection_two_quantity(
+        message, message.from_user, role, amount, profile_id=profile_id,
+    )
     if error:
         await message.answer(error)
         return
-    await begin_collection_two_receipt_after_registration(state, message.from_user.id)
+    await begin_collection_two_receipt_after_registration(state, profile_id)
 
 
 async def save_collection_two_quantity(message: Message, user, role: str, amount: int, *, profile_id: int = None):
@@ -8814,8 +8829,9 @@ async def collection_two_cancel_confirm(callback: CallbackQuery, state: FSMConte
         await callback.answer("Откройте личный чат с ботом.", show_alert=True)
         return
     try:
+        profile_id = await collection_two_player_id(state, callback.from_user.id)
         with Database() as db:
-            db.cancel_collection_two_application(callback.from_user.id)
+            db.cancel_collection_two_application(profile_id)
         await state.clear()
     except ValueError as exc:
         await callback.answer(str(exc)[:180], show_alert=True)
@@ -8836,9 +8852,14 @@ async def collection_two_receipt_start(callback: CallbackQuery, state: FSMContex
     if callback.message.chat.type != "private":
         await callback.answer("Откройте личный чат с ботом.", show_alert=True)
         return
+    try:
+        profile_id = await collection_two_player_id(state, callback.from_user.id)
+    except ValueError as exc:
+        await callback.answer(str(exc)[:180], show_alert=True)
+        return
     with Database() as db:
         slot = db.get_collection_slot(2)
-        entry = db.get_collection_entry(2, callback.from_user.id)
+        entry = db.get_collection_entry(2, profile_id)
     if slot is None or slot.status != "open" or entry is None or entry.role not in ("donat", "ruby"):
         await callback.answer("Отправка чека недоступна.", show_alert=True)
         return
@@ -8854,6 +8875,7 @@ async def collection_two_receipt_start(callback: CallbackQuery, state: FSMContex
     if entry.role == "donat" and (entry.total_price or 0) <= 0:
         await callback.answer("Стоимость заявки не настроена. Не оплачивайте.", show_alert=True)
         return
+    await state.update_data(collection_two_profile_id=profile_id)
     await state.set_state(SecondCollectionUserStates.waiting_receipt)
     await callback.message.answer(
         ("🔵 Сбор №2 — отправка чека дилера.\n"
@@ -8888,7 +8910,9 @@ def format_collection_two_receipt_caption(*, user_id: int, role: str,
     return ("🔵 Сбор №2 — чек на проверку\n"
             f"👤 Telegram: {name}\n"
             f"🎮 Игровой ник: {nick}\n🏷 Игровой тег: {tag}\n"
-            f"🆔 Telegram ID: {user_id}\n🎭 Роль: {role_label}\n"
+            f"🆔 Telegram ID: {resolve_chat_id(user_id)}\n"
+            f"👥 Игровой профиль: {'второй' if user_id < 0 else 'основной'}\n"
+            f"🎭 Роль: {role_label}\n"
             f"{unit_line}\n{pay_line}")
 
 
@@ -9052,7 +9076,9 @@ def collection_two_topup_review_keyboard(topup) -> InlineKeyboardMarkup:
 def get_collection_two_question_recipient(db, *, kind: str, record_id: int,
                                           token: str) -> int:
     """Verify button belongs to a current, still-pending receipt in slot #2."""
-    if type(record_id) is not int or record_id <= 0 or not re.fullmatch(r"[0-9a-f]{16}", token or ""):
+    if (type(record_id) is not int or record_id == 0
+            or (kind == "t" and record_id < 0)
+            or not re.fullmatch(r"[0-9a-f]{16}", token or "")):
         raise ValueError("Некорректная кнопка вопроса")
     if kind == "r":
         entry = db.get_collection_entry(2, record_id)
@@ -9070,7 +9096,7 @@ def get_collection_two_question_recipient(db, *, kind: str, record_id: int,
         raise ValueError("Некорректный вид чека")
     if not hmac.compare_digest(fresh_token, token):
         raise ValueError("Кнопка устарела. Откройте актуальный чек")
-    return recipient
+    return resolve_chat_id(recipient)
 
 
 class CollectionTwoReceiptQuestionAdminStates(StatesGroup):
@@ -9187,7 +9213,7 @@ async def collection_two_question_answer_start(callback: CallbackQuery, state: F
             raise ValueError("Недействительная кнопка ответа")
         _, kind, admin_raw, record_raw, token = parts
         admin_id, record_id = int(admin_raw), int(record_raw)
-        if not is_admin(admin_id) or admin_id <= 0 or record_id <= 0:
+        if not is_admin(admin_id) or admin_id <= 0 or record_id == 0 or (kind == "t" and record_id < 0):
             raise ValueError("Администратор больше недоступен")
         with Database() as db:
             owner_id = get_collection_two_question_recipient(
@@ -9336,11 +9362,12 @@ async def collection_two_receipt_save(message: Message, state: FSMContext):
         await message.answer("❌ Пришлите фото чека или файл документа.")
         return
     try:
+        profile_id = await collection_two_player_id(state, message.from_user.id)
         with Database() as db:
-            db.submit_collection_receipt(2, message.from_user.id, file_id)
-            entry = db.get_collection_entry(2, message.from_user.id)
+            db.submit_collection_receipt(2, profile_id, file_id)
+            entry = db.get_collection_entry(2, profile_id)
             receipt_info = {
-                "user_id": message.from_user.id,
+                "user_id": profile_id,
                 "role": entry.role,
                 "game_nickname": entry.game_nickname or "",
                 "game_tag": entry.game_tag or "",
@@ -9623,7 +9650,7 @@ async def collection_two_guest_review(callback: CallbackQuery):
     await update_collection_two_slots_message(callback.bot)
     try:
         await callback.bot.send_message(
-            user_id,
+            resolve_chat_id(user_id),
             "✅ Вы приняты гостем в сбор №2." if decision == "yes"
             else "❌ Ваша заявка гостя во второй сбор отклонена.",
         )
@@ -9840,7 +9867,7 @@ async def collection_two_review_receipt(callback: CallbackQuery):
             )
         ]])
         await callback.bot.send_message(
-            user_id, user_notice, reply_markup=markup, parse_mode=None,
+            resolve_chat_id(user_id), user_notice, reply_markup=markup, parse_mode=None,
         )
     except Exception:
         logger.exception("Не удалось уведомить пользователя %s о решении по чеку №2", user_id)
