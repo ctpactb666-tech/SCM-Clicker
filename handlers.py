@@ -2229,7 +2229,7 @@ NICKNAME_DELETE_DIALOG_TTL_MINUTES = 15
 NICKNAME_COMMANDS_POST_INTERVAL = timedelta(hours=4)
 # Public help version forces an immediate replacement of the legacy post
 # during the first watchdog cycle after this deployment.
-NICKNAME_COMMANDS_HELP_VERSION = 2
+NICKNAME_COMMANDS_HELP_VERSION = 3
 
 NICKNAME_COMMANDS_HELP = (
     "📌 <b>КОМАНДЫ ТЕМЫ «НИКИ И ТЕГИ»</b>\n\n"
@@ -2237,8 +2237,7 @@ NICKNAME_COMMANDS_HELP = (
     "✏️ <code>*ник НовыйНик тег НовыйТег</code> — изменить ник и тег.\n"
     "🗑 <code>/delete_me</code> или <code>-ник</code> — удалить свою регистрацию "
     "<b>после подтверждения</b>. При отмене ник и тег остаются.\n\n"
-    "ℹ️ Укажите реальные игровой ник и тег. "
-    "Для команд в теме бот должен иметь права удаления сообщений."
+    "ℹ️ Укажите реальные игровой ник и тег."
 )
 
 async def _delete_nickname_message_refs(bot, refs):
