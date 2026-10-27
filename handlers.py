@@ -8814,7 +8814,6 @@ async def render_scm_two_settings(message):
             await message.answer("❌ Сначала привяжите топик сбора №2.")
             return
         capacity = db.get_collection_two_capacity()
-        thresholds = db.get_collection_two_thresholds()
         when = db.get_collection_two_time()
     status = {"open": "🟢 Открыт", "draft": "🟡 Подготовка",
               "closed": "⏸ Закрыт", "finished": "✅ Завершён"}
@@ -8825,8 +8824,11 @@ async def render_scm_two_settings(message):
         f"🕒 Время: {when or 'не задано'} ({config.BOT_TIMEZONE})",
         f"🎫 Дилеры: {capacity['donat']['occupied']}/{capacity['donat']['limit']}",
         f"💎 Спонсоры: {capacity['ruby']['occupied']}/{capacity['ruby']['limit']}",
-        f"🎖 Гости: {capacity['guest']['occupied']}/{capacity['guest']['limit']}",
-        f"🎟 Всего билетов: {capacity['tickets']['occupied']}/{capacity['tickets']['limit']}",
+        f"🎖 Гости: {capacity['guest']['confirmed']}/{capacity['guest']['limit']} "
+        f"(ожидают {capacity['guest']['candidates']})",
+        f"🎟 Всего билетов: "
+        f"{capacity['tickets']['registered'] + capacity['tickets']['pending_topups']}/"
+        f"{capacity['tickets']['limit']}",
         "",
         "Настройки касаются только второго сбора.",
         "Лимиты нельзя уменьшить ниже уже занятых мест.",
