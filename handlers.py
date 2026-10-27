@@ -5682,12 +5682,30 @@ async def scm_cancel_yes(callback: CallbackQuery, state: FSMContext):
             locations = []
         for chat_id, message_id in locations:
             try:
-                await asyncio.wait_for(callback.bot.edit_message_reply_markup(
-                    chat_id=int(chat_id), message_id=int(message_id),
-                    reply_markup=None), timeout=10)
+                await asyncio.wait_for(callback.bot.delete_message(
+                    int(chat_id), int(message_id)), timeout=10)
             except Exception:
-                logger.warning("Не удалось снять кнопки отменённого чека %s/%s",
-                               chat_id, message_id)
+                # Older messages may be undeletable: visibly mark them void,
+                # and at minimum remove approval/rejection buttons.
+                try:
+                    await asyncio.wait_for(callback.bot.edit_message_caption(
+                        chat_id=int(chat_id), message_id=int(message_id),
+                        caption=(
+                            f"🚫 ЧЕК ОТМЕНЁН УЧАСТНИКОМ\n"
+                            f"SCM PARTY — сбор №{slot}, игровой профиль {profile_id}.\n"
+                            "Заявка удалена из текущего сбора, подтверждать нельзя."
+                        ),
+                        parse_mode=None, reply_markup=None,
+                    ), timeout=10)
+                except Exception:
+                    try:
+                        await callback.bot.edit_message_reply_markup(
+                            chat_id=int(chat_id), message_id=int(message_id),
+                            reply_markup=None,
+                        )
+                    except Exception:
+                        logger.warning("Не удалось убрать кнопки отменённого чека %s/%s",
+                                       chat_id, message_id)
     except Exception:
         logger.exception("Ошибка очистки кнопок отменённого чека")
     try:
