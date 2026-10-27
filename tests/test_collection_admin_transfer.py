@@ -223,6 +223,62 @@ class AdminCollectionTransferTests(unittest.TestCase):
             handlers.consume_collection_transfer_preview))
         self.assertNotIn("scm_transfer:confirm:{slot}:{page}\")", cb)
 
+    def test_transfer_out_clears_first_round_attendance_and_invite_flags(self):
+        with Database() as db:
+            db.add_participant({
+                "user_id": 111201, "name": "Paid sponsor",
+                "role": ParticipantRole.RUBY, "ruby_amount": 200,
+                "receipt_status": "approved", "receipt_file_id": "paid-proof",
+            })
+            participant = db.get_participant(111201)
+            participant.invite_sent = True
+            participant.meeting_confirmed = True
+            db.db.commit()
+            db.move_participant_between_collections(1, 111201)
+            previous = db.get_participant(111201)
+            self.assertFalse(previous.invite_sent)
+            self.assertFalse(previous.meeting_confirmed)
+            self.assertEqual(previous.role, ParticipantRole.PENDING)
+            self.assertEqual(db.get_collection_entry(2, 111201).ruby_amount, 200)
+
+    def test_transfer_into_first_round_does_not_inherit_old_attendance(self):
+        with Database() as db:
+            db.add_participant({
+                "user_id": 111202, "name": "Returning dealer",
+                "role": ParticipantRole.PENDING,
+            })
+            old = db.get_participant(111202)
+            old.invite_sent = True
+            old.meeting_confirmed = True
+            db.db.commit()
+            db.register_collection_two(111202, "donat", 3, display_name="Returning dealer")
+            db.submit_collection_receipt(2, 111202, "second-proof")
+            db.review_collection_receipt(2, 111202, approve=True)
+            db.move_participant_between_collections(2, 111202)
+            current = db.get_participant(111202)
+            self.assertFalse(current.invite_sent)
+            self.assertFalse(current.meeting_confirmed)
+            self.assertEqual(current.pending_role, ParticipantRole.DONAT)
+
+    def test_primary_self_withdrawal_clears_old_attendance_flags(self):
+        with Database() as db:
+            db.add_participant({
+                "user_id": 111203, "name": "Cancelling sponsor",
+                "role": ParticipantRole.RUBY, "ruby_amount": 200,
+                "receipt_status": "approved", "receipt_file_id": "old-proof",
+            })
+            old = db.get_participant(111203)
+            old.invite_sent = True
+            old.meeting_confirmed = True
+            db.db.commit()
+            self.assertTrue(db.cancel_primary_unconfirmed_application(111203))
+            current = db.get_participant(111203)
+            self.assertEqual(current.role, ParticipantRole.PENDING)
+            self.assertFalse(current.invite_sent)
+            self.assertFalse(current.meeting_confirmed)
+            self.assertEqual(db.db.query(CollectionEntryArchive).filter_by(
+                user_id=111203, outcome="self_withdrawn").count(), 1)
+
     def test_menu_has_one_roster_and_no_duplicate_receipts(self):
         texts = [button.text for row in Keyboards.admin_manage_users_reply().keyboard
                  for button in row]
