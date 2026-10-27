@@ -169,6 +169,60 @@ class AdminCollectionTransferTests(unittest.TestCase):
         self.assertIn("application/pdf", source)
         self.assertIn("message.document.file_size", source)
 
+    def test_stale_roster_confirmation_is_rejected_and_consumed_once(self):
+        selection = {111001, 111002}
+        state = {
+            "scm_transfer_selected": set(selection),
+            "scm_transfer_preview": {
+                "token": "1234567890abcdef", "slot": 1,
+                "members": {111001: ("ruby", 200), 111002: ("donat", 3)},
+            },
+        }
+        with self.assertRaisesRegex(ValueError, "устарело"):
+            handlers.consume_collection_transfer_preview(state, 1, "1111111111111111")
+        # Wrong token may not invalidate a legitimate confirmation.
+        self.assertIn("scm_transfer_preview", state)
+        state["scm_transfer_selected"] = {111001}
+        with self.assertRaisesRegex(ValueError, "изменился"):
+            handlers.consume_collection_transfer_preview(state, 1, "1234567890abcdef")
+        self.assertIn("scm_transfer_preview", state)
+        state["scm_transfer_selected"] = set(selection)
+        members = handlers.consume_collection_transfer_preview(
+            state, 1, "1234567890abcdef")
+        self.assertEqual(members[111001], ("ruby", 200))
+        self.assertNotIn("scm_transfer_preview", state)
+        self.assertEqual(state["scm_transfer_selected"], set())
+        with self.assertRaisesRegex(ValueError, "устарело"):
+            handlers.consume_collection_transfer_preview(state, 1, "1234567890abcdef")
+
+    def test_roster_change_cannot_transfer_wrong_role_or_quantity(self):
+        with Database() as db:
+            db.add_participant({
+                "user_id": 111101, "name": "Sponsor",
+                "role": ParticipantRole.RUBY, "ruby_amount": 200,
+                "receipt_status": "approved", "receipt_file_id": "old-proof",
+            })
+            with self.assertRaisesRegex(ValueError, "изменилось"):
+                db.move_participant_between_collections(
+                    1, 111101, expected_role="ruby", expected_amount=250)
+            self.assertEqual(db.get_participant(111101).role, ParticipantRole.RUBY)
+            self.assertIsNone(db.get_collection_entry(2, 111101))
+            with self.assertRaisesRegex(ValueError, "изменилось"):
+                db.move_participant_between_collections(
+                    1, 111101, expected_role="donat", expected_amount=200)
+            self.assertEqual(db.db.query(CollectionEntryArchive).filter_by(
+                user_id=111101).count(), 0)
+
+    def test_updated_transfer_confirm_callback_includes_one_time_token(self):
+        cb = inspect.getsource(handlers.admin_collection_transfer_callback)
+        self.assertIn("consume_collection_transfer_preview", cb)
+        self.assertIn("expected_role=approved_members[user_id][0]", cb)
+        screen = inspect.getsource(handlers.render_admin_collection_participants)
+        self.assertIn("scm_transfer:preview:", screen)
+        self.assertIn("def consume_collection_transfer_preview", inspect.getsource(
+            handlers.consume_collection_transfer_preview))
+        self.assertNotIn("scm_transfer:confirm:{slot}:{page}\")", cb)
+
     def test_menu_has_one_roster_and_no_duplicate_receipts(self):
         texts = [button.text for row in Keyboards.admin_manage_users_reply().keyboard
                  for button in row]

@@ -8992,7 +8992,26 @@ async def admin_collection_participants_entry(message: Message):
         return
     temp_data.setdefault(message.from_user.id, {})["scm_transfer_slot"] = 1
     temp_data[message.from_user.id]["scm_transfer_selected"] = set()
+    temp_data[message.from_user.id].pop("scm_transfer_preview", None)
     await render_admin_collection_participants(message, message.from_user.id, 1)
+
+
+def consume_collection_transfer_preview(session: dict, slot: int, token: str) -> dict:
+    """One-time exact roster approval; reject old/edited confirmation buttons."""
+    preview = session.get("scm_transfer_preview")
+    if (not isinstance(preview, dict) or
+            preview.get("slot") != slot or
+            not isinstance(token, str) or
+            not isinstance(preview.get("token"), str) or
+            not secrets.compare_digest(preview["token"], token)):
+        raise ValueError("Подтверждение устарело. Выберите участников заново.")
+    members = preview.get("members")
+    if (not isinstance(members, dict) or not members or
+            set(members) != session.get("scm_transfer_selected", set())):
+        raise ValueError("Список участников изменился. Проверьте выбор заново.")
+    session.pop("scm_transfer_preview", None)
+    session["scm_transfer_selected"] = set()
+    return members
 
 
 @router.callback_query(F.data.startswith("scm_transfer:"))
@@ -9011,11 +9030,19 @@ async def admin_collection_transfer_callback(callback: CallbackQuery):
             if len(parts) != 5:
                 raise ValueError("Некорректная кнопка")
             uid, page = int(parts[3]), int(parts[4])
+            token = None
+        elif action == "confirm":
+            if len(parts) != 5 or not re.fullmatch(r"[0-9a-f]{16}", parts[4]):
+                raise ValueError("Некорректное подтверждение переноса")
+            page = int(parts[3])
+            token = parts[4]
+            uid = None
         else:
             if len(parts) != 4:
                 raise ValueError("Некорректная кнопка")
             page = int(parts[3])
             uid = None
+            token = None
         if page < 0 or page > 10000:
             raise ValueError("Недопустимая страница")
     except (ValueError, IndexError) as exc:
@@ -9026,7 +9053,10 @@ async def admin_collection_transfer_callback(callback: CallbackQuery):
     if state.get("scm_transfer_slot") != slot:
         state["scm_transfer_slot"] = slot
         state["scm_transfer_selected"] = set()
+        state.pop("scm_transfer_preview", None)
     selected = state.setdefault("scm_transfer_selected", set())
+    if action in ("pick", "list", "cancel"):
+        state.pop("scm_transfer_preview", None)
     if action == "pick":
         with Database() as db:
             valid = {row["user_id"] for row in get_admin_collection_participants(db, slot)}
@@ -9055,6 +9085,17 @@ async def admin_collection_transfer_callback(callback: CallbackQuery):
         if not selected:
             await callback.answer("Выбранные записи уже изменились.", show_alert=True)
             return
+        # Bind the confirmation to the exact set of IDs and roles/amounts
+        # shown in this preview. An old button cannot move a new selection.
+        confirmation_token = secrets.token_hex(8)
+        state["scm_transfer_preview"] = {
+            "token": confirmation_token,
+            "slot": slot,
+            "members": {
+                uid: (participants[uid]["role"], participants[uid]["amount"])
+                for uid in selected
+            },
+        }
         summary = "\n".join(
             f"• {participants[uid]['nick'][:45]} — {participants[uid]['amount']} "
             + ("билетов" if participants[uid]["role"] == "donat"
@@ -9072,7 +9113,7 @@ async def admin_collection_transfer_callback(callback: CallbackQuery):
             reply_markup=InlineKeyboardMarkup(inline_keyboard=[
                 [InlineKeyboardButton(
                     text=f"✅ Подтвердить перенос в №{3-slot}",
-                    callback_data=f"scm_transfer:confirm:{slot}:{page}")],
+                    callback_data=f"scm_transfer:confirm:{slot}:{page}:{confirmation_token}")],
                 [InlineKeyboardButton(text="❌ Отмена",
                                       callback_data=f"scm_transfer:cancel:{slot}:{page}")],
             ]),
@@ -9081,17 +9122,28 @@ async def admin_collection_transfer_callback(callback: CallbackQuery):
         await callback.answer()
         return
     if action == "confirm":
-        if not selected:
-            await callback.answer("Выбор устарел — откройте список заново.", show_alert=True)
+        try:
+            approved_members = consume_collection_transfer_preview(state, slot, token)
+        except ValueError as exc:
+            await callback.answer(str(exc)[:180], show_alert=True)
             return
-        targets = sorted(selected)
-        state["scm_transfer_selected"] = set()
         await callback.answer("Перенос проверяется...")
         success, failed, undelivered = [], [], []
-        for user_id in targets:
+        for user_id in sorted(approved_members):
             try:
                 with Database() as db:
-                    moved = db.move_participant_between_collections(slot, user_id)
+                    actual = next((
+                        row for row in get_admin_collection_participants(db, slot)
+                        if row["user_id"] == user_id
+                    ), None)
+                    if (actual is None or
+                            (actual["role"], actual["amount"]) != approved_members[user_id]):
+                        raise ValueError("Роль или количество заявки изменилось после выбора")
+                    moved = db.move_participant_between_collections(
+                        slot, user_id,
+                        expected_role=approved_members[user_id][0],
+                        expected_amount=approved_members[user_id][1],
+                    )
             except (ValueError, TypeError) as exc:
                 failed.append(f"ID {user_id}: {exc}")
                 continue

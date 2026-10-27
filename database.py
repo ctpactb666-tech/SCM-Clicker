@@ -1218,7 +1218,9 @@ class Database:
         self.db.refresh(entry)
         return entry
 
-    def move_participant_between_collections(self, source_slot: int, user_id: int) -> dict:
+    def move_participant_between_collections(self, source_slot: int, user_id: int, *,
+                                             expected_role: str | None = None,
+                                             expected_amount: int | None = None) -> dict:
         """Admin move #1 <-> #2 with a single commit and an immutable receipt audit.
 
         New dealer/sponsor receipt is required in the destination; old payment
@@ -1270,6 +1272,8 @@ class Database:
                     approved = False
                 else:
                     role, amount, approved = "guest", 1, False
+                if expected_role is not None and (role != expected_role or amount != expected_amount):
+                    raise ValueError("Роль или количество заявки изменилось после выбора")
                 if role != "guest" and not 1 <= amount <= 1000:
                     raise ValueError("Некорректное количество билетов или алмазов (1–1000)")
                 try:
@@ -1355,6 +1359,8 @@ class Database:
                 role = entry.role
                 amount = int(entry.tickets if role == "donat" else entry.ruby_amount) if role != "guest" else 1
                 approved = entry.approved_at is not None
+                if expected_role is not None and (role != expected_role or amount != expected_amount):
+                    raise ValueError("Роль или количество заявки изменилось после выбора")
                 if role not in ("donat", "ruby", "guest") or not 1 <= amount <= 1000:
                     raise ValueError("Некорректная роль или количество во втором сборе")
                 limits = self._primary_capacity_limits()
