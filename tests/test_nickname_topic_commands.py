@@ -154,8 +154,15 @@ class NicknameTopicDeletionTests(unittest.TestCase):
             "/info", "/payment", "/guests", "/help", "/support",
             "/admin", "/scm2", "В личном чате с ботом",
             "Только для администраторов",
+            "Для команд в теме бот должен иметь права удаления сообщений",
+            "права удаления сообщений",
         ):
             self.assertNotIn(forbidden, NICKNAME_COMMANDS_HELP)
+        self.assertTrue(
+            NICKNAME_COMMANDS_HELP.strip().endswith(
+                "ℹ️ Укажите реальные игровой ник и тег."
+            )
+        )
 
     def test_old_help_is_replaced_immediately_without_waiting_four_hours(self):
         import json
