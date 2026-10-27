@@ -63,6 +63,43 @@ class PrimaryCollectionCapacityTests(unittest.TestCase):
                                    "actual-proof")
             self.assertEqual(db.get_participant(10002).receipt_status, "pending")
 
+    def test_legacy_pending_without_photo_does_not_block_real_dealer(self):
+        from collection_announcements import _day_capacity
+        with Database() as db:
+            db.set_setting("max_donat", "1")
+            db.set_setting("max_tickets", "3")
+            self.new_participant(
+                db, 10011, pending_role=ParticipantRole.DONAT,
+                pending_tickets=3, receipt_status="pending",
+                receipt_file_id=None,
+            )
+            self.new_participant(db, 10012)
+            before = _day_capacity(db)
+            self.assertEqual(before["dealer_free"], 1)
+            self.assertEqual(before["ticket_free"], 3)
+            db.set_pending_payment(10012, ParticipantRole.DONAT, 3, 0, 30,
+                                   "uploaded-ticket-proof")
+            after = _day_capacity(db)
+            self.assertEqual(after["dealer_free"], 0)
+            self.assertEqual(after["ticket_free"], 0)
+
+    def test_uploaded_receipt_cannot_be_replaced_using_stale_buttons(self):
+        with Database() as db:
+            self.new_participant(db, 10021)
+            db.set_pending_payment(10021, ParticipantRole.RUBY, 0, 10, 0,
+                                   "first-proof")
+            with self.assertRaisesRegex(ValueError, "уже отправлен"):
+                db.set_pending_payment(10021, ParticipantRole.DONAT, 1, 0, 10,
+                                       "replacement-proof")
+            participant = db.get_participant(10021)
+            self.assertEqual(participant.pending_role, ParticipantRole.RUBY)
+            self.assertEqual(participant.receipt_file_id, "first-proof")
+            db.reject_payment(10021)
+            db.set_pending_payment(10021, ParticipantRole.DONAT, 1, 0, 10,
+                                   "new-proof-after-rejection")
+            self.assertEqual(db.get_participant(10021).pending_role,
+                             ParticipantRole.DONAT)
+
     def test_reservations_exhaust_ticket_pool_and_rejected_checks_free_it(self):
         with Database() as db:
             self.new_participant(db, 1001)
