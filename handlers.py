@@ -8524,11 +8524,153 @@ async def handle_admin_auto_mode_btn(message: Message, state: FSMContext):
         return
     await prompt_collection_slot(message, "auto")
 
+def format_admin_reserved_seats(db, slot: int, *, page: int = 0, per_page: int = 12):
+    """Explain what the public 'на проверке' and slot-2 reservations count.
+
+    Purely diagnostic; never releases a reservation or mutates payments.
+    """
+    if slot not in (1, 2) or type(page) is not int or page < 0:
+        raise ValueError("Недопустимый сбор или страница")
+    if slot == 1:
+        pending = [
+            p for p in db.get_all_participants()
+            if p.role == ParticipantRole.PENDING
+            and p.pending_role in (ParticipantRole.DONAT, ParticipantRole.RUBY)
+            and p.receipt_status == "pending"
+        ]
+        # Same exact predicate used by update_party_slots_message.
+        dealer_count = sum(p.pending_role == ParticipantRole.DONAT for p in pending)
+        sponsor_count = sum(p.pending_role == ParticipantRole.RUBY for p in pending)
+    else:
+        pending = [
+            p for p in db.get_collection_entries(2)
+            if p.role in ("donat", "ruby") and p.approved_at is None
+            # The existing second-round capacity board counts every occupied
+            # role place until the user formally withdraws.
+        ]
+        dealer_count = sum(p.role == "donat" for p in pending)
+        sponsor_count = sum(p.role == "ruby" for p in pending)
+    pending.sort(key=lambda p: (str(getattr(p, "joined_at", None)
+                                     or getattr(p, "registered_at", None) or ""),
+                                int(p.user_id)))
+    total = len(pending)
+    max_page = max(0, (total - 1) // per_page)
+    if page > max_page:
+        raise ValueError("Страница больше не существует")
+    view = pending[page * per_page:(page + 1) * per_page]
+    lines = [
+        f"🔎 ЗАНЯТЫЕ МЕСТА — СБОР №{slot}",
+        "━━━━━━━━━━━━━━━━━━━━━━",
+        f"🎟 Дилеры без подтверждения: {dealer_count}",
+        f"💎 Спонсоры без подтверждения: {sponsor_count}",
+        f"📄 Всего заявок: {total}; страница {page+1}/{max_page+1}",
+        "",
+    ]
+    if not view:
+        lines.append("✅ Заявок без подтверждения нет.")
+    for i, p in enumerate(view, page * per_page + 1):
+        signed_id = int(p.user_id)
+        extra = "доп. профиль" if signed_id < 0 else "основной профиль"
+        role = (p.pending_role.value if slot == 1 else p.role)
+        label = "🎟 Дилер" if role == "donat" else "💎 Спонсор"
+        amount = (int(p.pending_tickets or 0) if slot == 1 and role == "donat"
+                  else int(p.pending_ruby_amount or 0) if slot == 1
+                  else int(p.tickets or 0) if role == "donat"
+                  else int(p.ruby_amount or 0))
+        nick = str(p.game_nickname or getattr(p, "display_name", "")
+                   or getattr(p, "name", "") or "Ник не указан")[:70]
+        tag = str(p.game_tag or "—")[:45]
+        proof = "🧾 файл есть" if getattr(p, "receipt_file_id", None) else "⚠️ файла чека НЕТ"
+        if slot == 1:
+            stage = "чек ожидает проверки"
+        else:
+            stage = {
+                "not_submitted": "чек ещё не отправлен",
+                "pending": "чек ожидает проверки",
+                "rejected": "чек отклонён; место пока занято",
+            }.get(p.receipt_status or "", p.receipt_status or "ожидает")
+        lines += [
+            f"{i}. {nick} · тег {tag}",
+            f"   {label} · {amount} {'билетов' if role == 'donat' else 'алмазов'}",
+            f"   👤 {extra} · Telegram ID {abs(signed_id)}",
+            f"   {proof} · {stage}",
+            "",
+        ]
+    if slot == 1:
+        lines.append(
+            "ℹ️ Эти записи и есть число «на проверке» в дневном табло. "
+            "Если файл отсутствует, статус нужно разбирать отдельно."
+        )
+    else:
+        lines.append(
+            "ℹ️ Во втором сборе место занимается уже при создании заявки, "
+            "даже если файл ещё не прислали."
+        )
+    return "\n".join(lines), page, max_page
+
+
+async def send_admin_reserved_seats(message, slot: int, *, page: int = 0):
+    with Database() as db:
+        text, current, last_page = format_admin_reserved_seats(db, slot, page=page)
+    buttons = []
+    nav = []
+    if current:
+        nav.append(InlineKeyboardButton(
+            text="◀️ Назад", callback_data=f"scm_reserved:{slot}:{current-1}",
+        ))
+    if current < last_page:
+        nav.append(InlineKeyboardButton(
+            text="Далее ▶️", callback_data=f"scm_reserved:{slot}:{current+1}",
+        ))
+    if nav:
+        buttons.append(nav)
+    buttons.append([
+        InlineKeyboardButton(text="🟢 Сбор №1", callback_data="scm_reserved:1:0"),
+        InlineKeyboardButton(text="🔵 Сбор №2", callback_data="scm_reserved:2:0"),
+    ])
+    buttons.append([InlineKeyboardButton(
+        text="🔄 Обновить список", callback_data=f"scm_reserved:{slot}:{current}",
+    )])
+    buttons.append([InlineKeyboardButton(
+        text="🧾 Чеки на проверке",
+        callback_data=("admin_pending_receipts"
+                       if slot == 1 else "collection_two_pending_receipts"),
+    )])
+    await message.answer(
+        text, parse_mode=None,
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons),
+    )
+
+
+@router.message(F.text == "🔎 Занятые места и чеки")
+async def admin_reserved_seats_start(message: Message):
+    if message.chat.type != "private" or not is_admin(message.from_user.id):
+        return
+    await send_admin_reserved_seats(message, 1)
+
+
+@router.callback_query(F.data.startswith("scm_reserved:"))
+async def admin_reserved_seats_page(callback: CallbackQuery):
+    if callback.message.chat.type != "private" or not is_admin(callback.from_user.id):
+        await callback.answer("⛔ Доступ запрещён", show_alert=True)
+        return
+    try:
+        parts = (callback.data or "").split(":")
+        if len(parts) != 3 or parts[1] not in ("1", "2") or not parts[2].isascii() or not parts[2].isdecimal():
+            raise ValueError("Некорректная кнопка списка")
+        await send_admin_reserved_seats(callback.message, int(parts[1]), page=int(parts[2]))
+    except ValueError as exc:
+        await callback.answer(str(exc)[:180], show_alert=True)
+        return
+    await callback.answer()
+
+
 def build_manage_scm_menu_text() -> str:
     return (
         "🎛 *УПРАВЛЕНИЕ SCM PARTY*\n"
         "━━━━━━━━━━━━━━━━━━━━━━\n\n"
-        "💰 Настройка оплаты/доп. пакетов - способ оплаты, реквизиты, докупка билетов/рубинов существующим участникам\n"
+        "💰 Настройка оплаты/доп. пакетов - способ оплаты, реквизиты и докупка\n"
+        "🔎 Занятые места и чеки - кто занимает места, какой профиль и есть ли файл чека\n"
         "📝 Настройка Анонса - текст анонса + время начала (спрашивается сразу после текста)"
     )
 
