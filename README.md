@@ -1396,3 +1396,13 @@ Expected effect: repeat profile/menu opens avoid the Telegram membership network
 - Removed legacy finance/payment/withdrawal API flow.
 - Clicker-earned E (tap and auto-income) is written directly to SCM Party Bot PlusPoint balance; no admin withdrawal approval is required.
 - Kept legacy `pending_sync_e` database column only for backward-compatible existing SQLite databases; it is no longer used as a withdrawal queue.
+
+
+---
+
+## 27.10.2026 — сбор №1: запрет занятия мест без файла чека (PR №10)
+
+- При передаче чека в `set_pending_payment` для сбора №1 теперь обязательны непустой идентификатор файла, допустимая роль и корректные значения количества билетов/алмазов; невалидная заявка отклоняется до блокировки и записи в БД.
+- Пустой идентификатор, пробелы и отсутствие файла не переводят заявку в `pending` и не занимают место дилера/спонсора. Добавлен регрессионный тест на свободное место после неудачных попыток.
+- **Не путать с пятиминутным дедлайном:** контроль времени с момента предложения оплаты до фото пока не подтверждён. Требуется серверный timestamp начала попытки, атомарная проверка дедлайна при фото, повторная проверка лимитов и очистка устаревших состояний FSM. Необходимо проверить отмену/смену роли, моментальное обновление табло и защиту от поздних фото в обоих сборах.
+- PR №10 — отдельная непроверенная ветка, не слит в `main`. Нужны тесты (сейчас Actions не стартует задания), внешний экспорт и тестовая Telegram-группа до обновления Bothost.
