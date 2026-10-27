@@ -2933,6 +2933,10 @@ class GroupActivityMiddleware(BaseMiddleware):
 # который тоже проходит через message-хендлеры.
 KNOWN_MENU_BUTTON_TEXTS = {
     "🎟 УЧАСТВОВАТЬ", "👤 Профиль", "📋 Список", "📊 Статистика", "🏆 Рейтинг",
+    "🟢 Сбор №1", "🔵 Сбор №2", "🎟 Дилер — сбор №2",
+    "💎 Спонсор — сбор №2", "🎲 Гость — сбор №2",
+    "📋 Точный список №1", "📋 Точный список №2",
+    "📋 Компактный №1", "📋 Компактный №2",
     "🆘 Поддержка", "ℹ️ Помощь", "⚙️ Панель администратора",
     "📋 История участия", "💎 Мой сбор (за алмазы)",
     "➕ Добавить второй профиль", "🔵 Переключиться на основной профиль",
@@ -8447,7 +8451,78 @@ async def handle_admin_stats_btn(message: Message):
 async def handle_admin_final_list_btn(message: Message):
     if not is_admin(message.from_user.id):
         return
-    await prompt_collection_slot(message, "final")
+    await message.answer(
+        "📋 Списки участников. Выберите сбор и формат кнопками под полем ввода.",
+        reply_markup=Keyboards.admin_collection_roster_reply(),
+        parse_mode=None,
+    )
+
+
+def format_admin_round_roster(db, slot: int, *, compact: bool) -> str:
+    """Independent approved roster with game nick/tag and correct role quantities."""
+    if slot not in (1, 2):
+        raise ValueError("Выберите сбор №1 или №2")
+    title = (f"📋 *{'КОМПАКТНЫЙ' if compact else 'ТОЧНЫЙ'} СПИСОК — СБОР №{slot}*"
+             "\n━━━━━━━━━━━━━━━━━━━━━━\n")
+    if slot == 1:
+        persons = db.get_all_participants()
+        groups = [(ParticipantRole.DONAT, "💰 *Дилеры:*", "tickets", "🎫"),
+                  (ParticipantRole.RUBY, "💎 *Спонсоры:*", "ruby_amount", "💎"),
+                  (ParticipantRole.GUEST, "🎲 *Гости:*", None, None)]
+    else:
+        persons = [
+            p for p in db.get_collection_entries(2)
+            if p.approved_at is not None
+            and (p.role == "guest" or p.receipt_status in ("approved", "not_required"))
+        ]
+        groups = [("donat", "🎫 *Дилеры:*", "tickets", "🎫"),
+                  ("ruby", "💎 *Спонсоры:*", "ruby_amount", "💎"),
+                  ("guest", "🎲 *Гости:*", None, None)]
+    lines = [title]
+    total = 0
+    for role, heading, field, icon in groups:
+        rows = [p for p in persons if p.role == role]
+        if not rows:
+            continue
+        lines.append(heading)
+        for i, p in enumerate(rows, 1):
+            user_id = abs(int(p.user_id))
+            nick = p.game_nickname or (getattr(p, "name", "") if slot == 1
+                                       else p.display_name) or str(user_id)
+            tag = p.game_tag or ""
+            label = f"{i}. `{sanitize_for_code_span(nick)}`"
+            if tag:
+                label += f" · `{sanitize_for_code_span(tag)}`"
+            if not compact:
+                label += f" · ID `{user_id}`"
+            if field:
+                label += f" — {icon} {int(getattr(p, field, 0) or 0)}"
+            lines.append(label)
+        total += len(rows)
+        lines.append("")
+    if not total:
+        lines.append("Подтверждённых участников пока нет.")
+    lines.extend(["━━━━━━━━━━━━━━━━━━━━━━",
+                  f"🎯 *Всего участников: {total}*"])
+    return "\n".join(lines)
+
+
+@router.message(F.text.in_({"📋 Точный список №1", "📋 Точный список №2",
+                            "📋 Компактный №1", "📋 Компактный №2"}))
+async def admin_choose_roster_reply(message: Message):
+    if message.chat.type != "private" or not is_admin(message.from_user.id):
+        await message.answer("⛔ Доступ запрещён.")
+        return
+    label = message.text or ""
+    slot = 2 if label.endswith("№2") else 1
+    compact = "Компактный" in label
+    with Database() as db:
+        content = format_admin_round_roster(db, slot, compact=compact)
+    pages = await send_long_text(
+        message, content, reply_markup=Keyboards.admin_collection_roster_reply(),
+    )
+    await clear_previous_tab_after(message, message.from_user.id, pages)
+
 
 @router.message(F.text == "📋 Компактный список")
 async def handle_final_compact_btn(message: Message):
