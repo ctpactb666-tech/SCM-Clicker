@@ -53,10 +53,11 @@ class CollectionThresholdTests(unittest.TestCase):
             for key, value in self.first.items():
                 self.assertEqual(db.get_setting(key), value)
 
-    def test_second_limit_cannot_drop_below_existing_reservations(self):
+    def test_second_limit_cannot_drop_below_existing_receipt_backed_tickets(self):
         with Database() as db:
             entry = db.register_collection_two(812300001, "donat", 4)
             self.assertEqual(entry.total_price, 400)
+            db.submit_collection_receipt(2, 812300001, "paid-four")
             for key, value in (("max_donat", 0), ("max_tickets", 3)):
                 with self.subTest(key=key), self.assertRaises(ValueError):
                     db.update_collection_two_threshold(key, value)

@@ -130,7 +130,8 @@ class TopupTwoDatabaseTests(unittest.TestCase):
             # The rejected three tickets become available to the next player.
             newcomer = db.register_collection_two(2003, "donat", 3)
             self.assertEqual(newcomer.tickets, 3)
-            with self.assertRaisesRegex(ValueError, "Свободных билетов"):
+            db.submit_collection_receipt(2, 2003, "newcomer-proof")
+            with self.assertRaisesRegex(ValueError, "Билеты уже закончились"):
                 db.submit_collection_two_topup_receipt(
                     offer.id, 2001, "new-proof"
                 )

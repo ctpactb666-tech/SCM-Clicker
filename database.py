@@ -36,6 +36,122 @@ class Database:
             raise ValueError("Допустимы только сборы №1 и №2")
         return self.db.query(CollectionSlot).filter_by(slot_number=slot_number).first()
 
+    @staticmethod
+    def _second_entry_has_proof(entry):
+        """Paid seats count only after uploading an actual proof.
+
+        Test-mode approvals without receipts remain explicitly accepted.
+        A merely selected role or a rejected proof holds no seat or tickets.
+        """
+        return (entry.role in ("donat", "ruby") and (
+            entry.receipt_status == "approved"
+            or (entry.receipt_status == "pending" and bool(entry.receipt_file_id))
+            or (entry.receipt_status == "not_required"
+                and entry.approved_at is not None)
+        ))
+
+    @staticmethod
+    def _second_topup_has_proof(topup):
+        return (topup.role == "donat" and topup.status == "pending_review"
+                and bool(topup.receipt_file_id))
+
+    def _second_proven_ticket_total(self, slot_id: int) -> int:
+        from models import CollectionEntry, CollectionTopup
+        entries = self.db.query(CollectionEntry).filter_by(
+            collection_id=slot_id, role="donat").all()
+        topups = self.db.query(CollectionTopup).filter_by(
+            collection_id=slot_id, role="donat").all()
+        return (
+            sum(max(0, int(e.tickets or 0)) for e in entries
+                if self._second_entry_has_proof(e))
+            + sum(max(0, int(t.quantity or 0)) for t in topups
+                  if self._second_topup_has_proof(t))
+        )
+
+    @staticmethod
+    def _second_proof_deadline_passed(created_at, now=None):
+        from datetime import timedelta
+        now = now or datetime.now()
+        return created_at is None or created_at <= now - timedelta(minutes=5)
+
+    def _reject_unproven_collection_two_entry(self, entry, reason: str):
+        """Immediately void a late/over-capacity unproven application.
+
+        Keep an immutable audit record. A paid/approved or uploaded proof must
+        never be purged by the late-submission rejection path.
+        """
+        from models import CollectionEntryArchive
+        if entry.receipt_status not in ("not_submitted",):
+            raise ValueError("Нельзя аннулировать заявку с действующим чеком")
+        self.db.add(CollectionEntryArchive(
+            collection_id=entry.collection_id, user_id=entry.user_id,
+            display_name=entry.display_name, username=entry.username,
+            game_nickname=entry.game_nickname, game_tag=entry.game_tag,
+            role=entry.role, tickets=entry.tickets,
+            ruby_amount=entry.ruby_amount, total_price=entry.total_price,
+            receipt_file_id=entry.receipt_file_id,
+            receipt_status=entry.receipt_status, is_guest=entry.is_guest,
+            joined_at=entry.joined_at, approved_at=entry.approved_at,
+            outcome=reason,
+        ))
+        self.db.delete(entry)
+        self.db.commit()
+
+    def expire_unsubmitted_collection_two(self):
+        """Remove unproven paid applications and unanswered topups after 5m.
+
+        Archive the original selections for later disputes; never delete any
+        receipt, approved payment or current guest application.
+        """
+        from models import CollectionEntry, CollectionEntryArchive, CollectionSlot, CollectionTopup
+        now = datetime.now()
+        expired_entries, expired_topups = 0, 0
+        expired_profiles = []
+        try:
+            if self.db.get_bind().dialect.name == "sqlite":
+                from sqlalchemy import text
+                self.db.execute(text("BEGIN IMMEDIATE"))
+            slot = (self.db.query(CollectionSlot).filter_by(slot_number=2)
+                    .with_for_update().first())
+            if slot is None:
+                self.db.rollback()
+                return {"entries": 0, "topups": 0, "profiles": []}
+            for entry in self.db.query(CollectionEntry).filter_by(
+                    collection_id=slot.id, receipt_status="not_submitted").all():
+                if entry.role not in ("donat", "ruby"):
+                    continue
+                if not self._second_proof_deadline_passed(entry.joined_at, now):
+                    continue
+                self.db.add(CollectionEntryArchive(
+                    collection_id=entry.collection_id,
+                    user_id=entry.user_id, display_name=entry.display_name,
+                    username=entry.username, game_nickname=entry.game_nickname,
+                    game_tag=entry.game_tag, role=entry.role,
+                    tickets=entry.tickets, ruby_amount=entry.ruby_amount,
+                    total_price=entry.total_price,
+                    receipt_file_id=entry.receipt_file_id,
+                    receipt_status=entry.receipt_status,
+                    is_guest=entry.is_guest, joined_at=entry.joined_at,
+                    approved_at=entry.approved_at, outcome="receipt_timeout",
+                ))
+                expired_profiles.append(int(entry.user_id))
+                self.db.delete(entry)
+                expired_entries += 1
+            for topup in self.db.query(CollectionTopup).filter_by(
+                    collection_id=slot.id, status="awaiting_receipt").all():
+                if self._second_proof_deadline_passed(topup.created_at, now):
+                    topup.status = "expired"
+                    expired_topups += 1
+            if expired_entries or expired_topups:
+                self.db.commit()
+            else:
+                self.db.rollback()
+            return {"entries": expired_entries, "topups": expired_topups,
+                    "profiles": expired_profiles}
+        except Exception:
+            self.db.rollback()
+            raise
+
     def configure_collection_slot(self, slot_number: int, **changes):
         from models import CollectionSlot
         allowed = {"status", "mode", "chat_id", "topic_id", "announcement_message_id", "settings_json"}
@@ -283,17 +399,22 @@ class Database:
             return (e.receipt_status == "approved" or
                     (e.approved_at is not None and e.receipt_status == "not_required"))
         def role_state(code, maximum):
-            selected = [e for e in entries if e.role == code]
+            selected = [e for e in entries
+                        if e.role == code and self._second_entry_has_proof(e)]
             approved = sum(confirmed(e) for e in selected)
             cap = max(0, int(limits[maximum]))
             return {"limit": cap, "occupied": len(selected), "confirmed": approved,
                     "waiting": len(selected) - approved, "free": max(0, cap-len(selected))}
         dealers = [e for e in entries if e.role == "donat"]
         sponsors = [e for e in entries if e.role == "ruby"]
-        ticket_reserved = sum(max(0,int(t.quantity or 0)) for t in topups
-                              if t.role == "donat" and t.status in ("awaiting_receipt", "pending_review"))
-        ticket_occupied = sum(max(0,int(e.tickets or 0)) for e in dealers) + ticket_reserved
-        ticket_approved = sum(max(0,int(e.tickets or 0)) for e in dealers if confirmed(e))
+        ticket_occupied = (
+            sum(max(0, int(e.tickets or 0)) for e in dealers
+                if self._second_entry_has_proof(e))
+            + sum(max(0, int(t.quantity or 0)) for t in topups
+                  if self._second_topup_has_proof(t))
+        )
+        ticket_approved = sum(max(0, int(e.tickets or 0)) for e in dealers
+                              if confirmed(e))
         ticket_limit = max(0,int(limits["max_tickets"]))
         guests_approved = sum(e.role=="guest" and e.approved_at is not None for e in entries)
         guest_cap = max(0,int(limits["max_guest"]))
@@ -304,7 +425,8 @@ class Database:
             "tickets": {"limit": ticket_limit,"occupied":ticket_occupied,
                         "confirmed":ticket_approved,"waiting":ticket_occupied-ticket_approved,
                         "free":max(0,ticket_limit-ticket_occupied)},
-            "diamonds":{"declared":sum(max(0,int(e.ruby_amount or 0)) for e in sponsors),
+            "diamonds":{"declared":sum(max(0,int(e.ruby_amount or 0)) for e in sponsors
+                                        if self._second_entry_has_proof(e)),
                         "confirmed":sum(max(0,int(e.ruby_amount or 0)) for e in sponsors if confirmed(e))},
             "guest":{"limit":guest_cap,"confirmed":guests_approved,
                      "candidates":sum(e.role=="guest" and e.approved_at is None
@@ -467,15 +589,12 @@ class Database:
 
             entries = (self.db.query(CollectionEntry)
                        .filter_by(collection_id=slot.id).all())
-            occupied_donat = sum(e.role == "donat" for e in entries)
-            occupied_ruby = sum(e.role == "ruby" for e in entries)
-            occupied_tickets = sum((e.tickets or 0) for e in entries if e.role == "donat")
-            from models import CollectionTopup
-            reserved_tickets = sum(
-                t.quantity for t in self.db.query(CollectionTopup).filter_by(
-                    collection_id=slot.id, role="donat").all()
-                if t.status in ("awaiting_receipt", "pending_review")
-            )
+            occupied_donat = sum(e.role == "donat" and self._second_entry_has_proof(e)
+                                 for e in entries)
+            occupied_ruby = sum(e.role == "ruby" and self._second_entry_has_proof(e)
+                                for e in entries)
+            occupied_tickets = self._second_proven_ticket_total(slot.id)
+            reserved_tickets = 0
             accepted_guests = sum(bool(e.is_guest and e.approved_at) for e in entries)
             if (occupied_donat > limits["max_donat"] or
                     occupied_ruby > limits["max_ruby"] or
@@ -710,12 +829,11 @@ class Database:
         return None
 
     def get_collection_two_capacity(self) -> dict:
-        """Live role reservations and quantity totals for slot 2 only.
+        """Live seat and ticket counts from uploaded proofs, slot 2 only.
 
-        Registration reserves a paid-role seat immediately, including while a
-        receipt is missing or under review. Rejected receipts keep their seat
-        until the application is withdrawn or re-reviewed; never promise this
-        space to a second player. Sponsor capacity counts PEOPLE, not diamonds.
+        Selecting a role without an uploaded proof takes NO place or ticket.
+        A submitted proof awaiting review counts until approved or rejected.
+        Sponsor capacity counts PEOPLE, not diamond quantities.
         """
         from models import CollectionEntry, CollectionTopup
         slot = self.get_collection_slot(2)
@@ -728,19 +846,31 @@ class Database:
         roles = {}
         for role in ("donat", "ruby"):
             rows = [e for e in entries if e.role == role]
-            confirmed = sum(e.approved_at is not None for e in rows)
-            reserved = len(rows)
+            with_proof = [e for e in rows if self._second_entry_has_proof(e)]
+            confirmed = sum(e.approved_at is not None for e in with_proof)
+            booked = len(with_proof)
             maximum = limits[role]
             roles[role] = {
-                "limit": maximum, "occupied": reserved,
-                "confirmed": confirmed, "unconfirmed": reserved-confirmed,
-                "free": max(0, maximum-reserved),
+                "limit": maximum, "occupied": booked,
+                "confirmed": confirmed, "unconfirmed": booked-confirmed,
+                "free": max(0, maximum-booked),
             }
-        tickets_registered = sum(max(0,int(e.tickets or 0))
-                                 for e in entries if e.role == "donat")
-        tickets_topup_reserved = sum(
-            max(0,int(t.quantity or 0)) for t in topups
-            if t.role == "donat" and t.status in ("awaiting_receipt","pending_review"))
+        def approved(entry):
+            return entry.receipt_status == "approved" or (
+                entry.receipt_status == "not_required"
+                and entry.approved_at is not None)
+        confirmed_tickets = sum(
+            max(0, int(e.tickets or 0)) for e in entries
+            if e.role == "donat" and approved(e))
+        tickets_waiting_check = sum(
+            max(0, int(e.tickets or 0)) for e in entries
+            if e.role == "donat" and self._second_entry_has_proof(e)
+            and not approved(e))
+        tickets_topups_waiting_check = sum(
+            max(0, int(t.quantity or 0)) for t in topups
+            if self._second_topup_has_proof(t))
+        tickets_with_proof = (confirmed_tickets + tickets_waiting_check
+                              + tickets_topups_waiting_check)
         guests_confirmed = sum(e.role == "guest" and e.approved_at is not None
                                for e in entries)
         try:
@@ -766,12 +896,16 @@ class Database:
             },
             "tickets": {
                 "limit": thresholds["max_tickets"],
-                "registered": tickets_registered,
-                "pending_topups": tickets_topup_reserved,
-                "free": max(0,thresholds["max_tickets"]-tickets_registered-tickets_topup_reserved),
+                "registered": tickets_with_proof,
+                "confirmed": confirmed_tickets,
+                "pending_registrations": tickets_waiting_check,
+                "pending_topups": tickets_topups_waiting_check,
+                "free": max(0, thresholds["max_tickets"] - tickets_with_proof),
             },
-            "diamonds_registered": sum(max(0,int(e.ruby_amount or 0))
-                                       for e in entries if e.role == "ruby"),
+            "diamonds_registered": sum(
+                max(0, int(e.ruby_amount or 0)) for e in entries
+                if e.role == "ruby" and self._second_entry_has_proof(e)
+            ),
         }
 
     def get_collection_summary(self, slot_number: int) -> dict:
@@ -786,12 +920,20 @@ class Database:
                     "final_sponsors": 0, "final_guests": 0}
         entries = (self.db.query(CollectionEntry)
                    .filter_by(collection_id=slot.id).all())
+        # Slot 2 never advertises unpaid role selections as occupied seats.
+        # An uploaded proof being reviewed counts until accepted/rejected,
+        # but a user with no photo does not appear in public/admin totals.
+        counted = (entries if slot_number == 1 else [
+            e for e in entries
+            if (e.is_guest and e.approved_at is not None)
+            or self._second_entry_has_proof(e)
+        ])
         return {
             "slot": slot_number,
             "status": slot.status,
-            "total": len(entries),
-            "dealers": sum(e.role == "donat" for e in entries),
-            "sponsors": sum(e.role == "ruby" for e in entries),
+            "total": len(counted),
+            "dealers": sum(e.role == "donat" for e in counted),
+            "sponsors": sum(e.role == "ruby" for e in counted),
             "guests": sum(bool(e.is_guest and (slot_number == 1 or e.approved_at)) for e in entries),
             "guest_candidates": sum(bool(slot_number == 2 and e.is_guest and not e.approved_at and e.receipt_status != "rejected") for e in entries),
             "pending_receipts": sum(e.receipt_status == "pending" and not e.is_guest for e in entries),
@@ -1624,18 +1766,8 @@ class Database:
             limits = self.get_collection_two_limits()
             if role == "donat":
                 pool = self.get_collection_two_thresholds()["max_tickets"]
-                already = sum(
-                    e.tickets for e in self.db.query(CollectionEntry)
-                    .filter_by(collection_id=slot.id, role="donat").all()
-                )
-                from models import CollectionTopup
-                reserved = sum(
-                    t.quantity for t in self.db.query(CollectionTopup)
-                    .filter_by(collection_id=slot.id, role="donat").all()
-                    if t.status in ("awaiting_receipt", "pending_review")
-                )
-                if already + reserved + amount > pool:
-                    raise ValueError("Общий лимит билетов второго сбора исчерпан")
+                if self._second_proven_ticket_total(slot.id) + amount > pool:
+                    raise ValueError("Для заявленного количества билетов уже нет свободного лимита")
             # Guest registrations are candidates: the guest limit applies to
             # *approvals*, not to the queue of pending guest applications.
             # review_collection_guest() enforces the approved guest cap.
@@ -1646,8 +1778,7 @@ class Database:
                     raise ValueError(
                         f"Места для {label} в сборе №2 закончились: "
                         f"занято {places['occupied']} из {places['limit']}. "
-                        "Одна заявка занимает одно место независимо от количества "
-                        "билетов или алмазов."
+                        "Места занимают только заявки с присланными чеками."
                     )
             # Dealers pay for tickets; sponsors provide diamonds, never a ruble charge.
             # Ignore legacy sponsor_payment_required=True to avoid charging
@@ -1716,9 +1847,8 @@ class Database:
                 limits = self.get_collection_two_thresholds()
                 cap = limits.get("max_tickets")
                 if type(cap) is int:
-                    occupied = sum(e.tickets for e in self.db.query(CollectionEntry).filter_by(collection_id=slot.id, role="donat").all())
-                    reserved = sum(t.quantity for t in self.db.query(CollectionTopup).filter_by(collection_id=slot.id, role="donat").all() if t.status in ("awaiting_receipt", "pending_review"))
-                    if occupied + reserved + quantity > cap:
+                    occupied = self._second_proven_ticket_total(slot.id)
+                    if occupied + quantity > cap:
                         raise ValueError("Недостаточно билетов для докупки")
             tariffs = self.get_collection_two_tariffs()
             if not tariffs:
@@ -1782,30 +1912,14 @@ class Database:
             if (slot is None or slot.status != "open" or slot.mode == "test"
                     or topup is None or topup.status not in ("awaiting_receipt", "rejected")):
                 raise ValueError("Заявка недоступна для отправки чека")
+            if self._second_proof_deadline_passed(topup.created_at):
+                raise ValueError("Время на чек истекло: 5 минут. Докупка аннулирована.")
             if topup.status == "rejected" and topup.receipt_file_id == file_id:
-                raise ValueError("Этот чек отклонён. Пришлите новый файл")
-            if topup.status == "rejected" and topup.role == "donat":
-                # A rejected topup no longer reserves tickets. Recheck available
-                # capacity under the collection lock before reserving it again.
-                from models import CollectionEntry
+                raise ValueError("Этот чек отклонён. Создайте новую заявку докупки.")
+            if topup.role == "donat":
                 cap = self.get_collection_two_thresholds()["max_tickets"]
-                occupied = sum(
-                    max(0, int(entry.tickets or 0))
-                    for entry in self.db.query(CollectionEntry).filter_by(
-                        collection_id=slot.id, role="donat").all()
-                )
-                reserved = sum(
-                    max(0, int(other.quantity or 0))
-                    for other in self.db.query(CollectionTopup).filter_by(
-                        collection_id=slot.id, role="donat").all()
-                    if other.id != topup.id and other.status in (
-                        "awaiting_receipt", "pending_review")
-                )
-                if occupied + reserved + topup.quantity > cap:
-                    raise ValueError(
-                        "Свободных билетов для повторной докупки уже недостаточно. "
-                        "Обратитесь к администратору"
-                    )
+                if self._second_proven_ticket_total(slot.id) + topup.quantity > cap:
+                    raise ValueError("Билеты уже закончились. Поздняя докупка не принимается.")
             topup.receipt_file_id = file_id
             topup.status = "pending_review"
             self.db.commit()
@@ -1844,19 +1958,9 @@ class Database:
                     # Revalidate even after receipt submission: imported legacy
                     # rows or manual edits must never push sold tickets over cap.
                     cap = self.get_collection_two_thresholds()["max_tickets"]
-                    occupied = sum(
-                        max(0, int(other_entry.tickets or 0))
-                        for other_entry in self.db.query(CollectionEntry).filter_by(
-                            collection_id=slot.id, role="donat").all()
-                    )
-                    reserved_other = sum(
-                        max(0, int(other.quantity or 0))
-                        for other in self.db.query(CollectionTopup).filter_by(
-                            collection_id=slot.id, role="donat").all()
-                        if other.id != topup.id and other.status in (
-                            "awaiting_receipt", "pending_review")
-                    )
-                    if occupied + reserved_other + topup.quantity > cap:
+                    occupied = self._second_proven_ticket_total(slot.id)
+                    # This pending-review topup already contributes to occupied.
+                    if occupied > cap:
                         raise ValueError(
                             "Лимит билетов сбора №2 исчерпан. "
                             "Чек оставлен на проверке без начисления"
@@ -1988,6 +2092,31 @@ class Database:
                 raise ValueError("Этот чек уже отклонён. Пришлите новый файл чека")
             if entry.receipt_status == "pending" and entry.receipt_file_id:
                 raise ValueError("Чек уже ожидает проверки администратором")
+            if slot_number == 2:
+                if entry.receipt_status == "not_submitted" and self._second_proof_deadline_passed(entry.joined_at):
+                    self._reject_unproven_collection_two_entry(entry, "receipt_timeout")
+                    raise ValueError(
+                        "Истекли 5 минут на фото чека. Заявка уже аннулирована. "
+                        "Если оплатили, обратитесь к администратору.")
+                if entry.receipt_status == "rejected":
+                    raise ValueError("Чек отклонён. Создайте новую заявку, если места ещё есть.")
+                limits = self.get_collection_two_thresholds()
+                proven = self.get_collection_two_places()[entry.role]
+                if proven["free"] <= 0:
+                    if entry.receipt_status == "not_submitted":
+                        self._reject_unproven_collection_two_entry(entry, "capacity_full")
+                    raise ValueError(
+                        "Все места этой роли уже заняты чеками других участников. "
+                        "Ваша заявка аннулирована, скрин не принят. "
+                        "Если оплатили, обратитесь к администратору.")
+                if (entry.role == "donat"
+                        and self._second_proven_ticket_total(slot.id) + int(entry.tickets or 0)
+                        > limits["max_tickets"]):
+                    if entry.receipt_status == "not_submitted":
+                        self._reject_unproven_collection_two_entry(entry, "tickets_full")
+                    raise ValueError(
+                        "Билеты уже закончились, заявка аннулирована, чек не принят. "
+                        "Если оплатили, обратитесь к администратору.")
             entry.receipt_file_id = file_id.strip()
             entry.receipt_status = "pending"
             entry.approved_at = None

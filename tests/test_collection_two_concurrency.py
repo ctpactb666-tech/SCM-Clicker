@@ -73,10 +73,12 @@ class ConcurrentCollectionTwoTests(unittest.TestCase):
             barrier.wait(timeout=20)
             try:
                 with self.db() as db:
-                    db.register_collection_two(600000 + index, "donat", 1)
+                    uid = 600000 + index
+                    db.register_collection_two(uid, "donat", 1)
+                    db.submit_collection_receipt(2, uid, f"photo-{uid}")
                 return True
             except ValueError as exc:
-                if "Места" not in str(exc):
+                if "места" not in str(exc).lower():
                     raise
                 return False
 
@@ -88,10 +90,12 @@ class ConcurrentCollectionTwoTests(unittest.TestCase):
             slot = db.get_collection_slot(2)
             self.assertEqual(
                 db.db.query(CollectionEntry).filter_by(
-                    collection_id=slot.id, role="donat"
+                    collection_id=slot.id, role="donat",
+                    receipt_status="pending",
                 ).count(),
                 2,
             )
+            self.assertEqual(db.get_collection_two_capacity()["donat"]["occupied"], 2)
 
     def test_concurrent_sponsors_limit_one(self):
         workers = 12
@@ -101,10 +105,12 @@ class ConcurrentCollectionTwoTests(unittest.TestCase):
             barrier.wait(timeout=20)
             try:
                 with self.db() as db:
-                    db.register_collection_two(710000 + index, "ruby", 1)
+                    uid = 710000 + index
+                    db.register_collection_two(uid, "ruby", 1)
+                    db.submit_collection_receipt(2, uid, f"diamonds-{uid}")
                 return True
             except ValueError as exc:
-                if "Места" not in str(exc):
+                if "места" not in str(exc).lower():
                     raise
                 return False
 
@@ -115,16 +121,18 @@ class ConcurrentCollectionTwoTests(unittest.TestCase):
             slot = db.get_collection_slot(2)
             self.assertEqual(
                 db.db.query(CollectionEntry).filter_by(
-                    collection_id=slot.id, role="ruby",
+                    collection_id=slot.id, role="ruby", receipt_status="pending",
                 ).count(), 1,
             )
 
     def test_independent_role_caps(self):
         with self.db() as db:
             db.register_collection_two(700001, "ruby", 1)
+            db.submit_collection_receipt(2, 700001, "diamonds-proof")
         with self.db() as db:
-            with self.assertRaisesRegex(ValueError, "Места"):
-                db.register_collection_two(700002, "ruby", 1)
+            db.register_collection_two(700002, "ruby", 1)
+            with self.assertRaisesRegex(ValueError, "места|Места"):
+                db.submit_collection_receipt(2, 700002, "too-late-proof")
         with self.db() as db:
             db.register_collection_two(700003, "donat", 1)
         with self.db() as db:
@@ -144,6 +152,7 @@ class ConcurrentCollectionTwoTests(unittest.TestCase):
             self.assertEqual(before["ruby"]["free"],1)
             self.assertEqual(before["donat"]["free"],2)
             db.register_collection_two(777001,"ruby",200)
+            db.submit_collection_receipt(2,777001,"photo-200")
         with self.db() as db:
             now=db.get_collection_two_capacity()
             self.assertEqual(now["ruby"]["occupied"],1)
@@ -152,15 +161,17 @@ class ConcurrentCollectionTwoTests(unittest.TestCase):
             self.assertEqual(now["ruby"]["free"],0)
             self.assertEqual(now["diamonds_registered"],200)
             self.assertEqual(now["donat"]["free"],2)
-            with self.assertRaisesRegex(ValueError, r"спонсоров.*занято 1 из 1"):
-                db.register_collection_two(777002,"ruby",400)
+            db.register_collection_two(777002,"ruby",400)
+            with self.assertRaisesRegex(ValueError, r"места|Места"):
+                db.submit_collection_receipt(2,777002,"photo-400")
             # No amount-based prioritization and no accidental donation seat loss.
         with self.db() as db:
-            db.cancel_collection_two_application(777001)
+            db.cancel_collection_two_application(777001, allow_confirmed=True)
         with self.db() as db:
             free=db.get_collection_two_capacity()
             self.assertEqual(free["ruby"]["free"],1)
             db.register_collection_two(777002,"ruby",400)
+            db.submit_collection_receipt(2, 777002, "photo-400")
         with self.db() as db:
             after=db.get_collection_two_capacity()
             self.assertEqual(after["ruby"]["occupied"],1)
@@ -175,6 +186,7 @@ class ConcurrentCollectionTwoTests(unittest.TestCase):
                 role="ruby",ruby_amount=999,receipt_status="approved"))
             db.db.commit()
             db.register_collection_two(777010,"donat",3)
+            db.submit_collection_receipt(2,777010,"ticket-photo")
         with self.db() as db:
             info=db.get_collection_two_capacity()
             self.assertEqual(info["ruby"]["occupied"],0)

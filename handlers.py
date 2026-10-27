@@ -679,14 +679,23 @@ def format_collection_two_capacity_message(snapshot: dict) -> str:
         lines.append(f"🎉 *Вечеринок:* {party_count}")
     if dealers["limit"] > 0:
         lines.append(role_line("💰", "Дилеры", dealers))
-        # Ticket top-ups reserve capacity but are not yet approved. Show the
-        # total occupied ticket quota rather than a separate pending-topup row.
+        # Only sent receipts count towards the ticket quota. Selecting
+        # tickets without uploading proof never books them.
         ticket_free = max(0, int(tickets["free"]))
-        ticket_used = max(0, int(tickets["limit"]) - ticket_free)
+        proof_count = max(0, int(tickets["registered"]))
+        confirmed_tickets = max(0, int(tickets.get("confirmed", proof_count)))
+        pending_receipts = max(0, int(tickets.get("pending_registrations", 0)))
+        pending_topups = max(0, int(tickets.get("pending_topups", 0)))
         ticket_status = f"осталось {ticket_free}" if ticket_free else "билетов нет"
         lines.append(
-            f"🎫 *Билетов:* {ticket_used}/{tickets['limit']} ({ticket_status})"
+            f"🎫 *Билетов по чекам:* {proof_count}/{tickets['limit']} ({ticket_status})"
         )
+        if pending_receipts or pending_topups:
+            lines.append(
+                f"🧾 *На проверке:* {pending_receipts + pending_topups} "
+                f"(новые чеки: {pending_receipts}, докупки: {pending_topups})"
+            )
+        lines.append(f"✅ *Билетов подтверждено:* {confirmed_tickets}")
     if sponsors["limit"] > 0:
         lines.append(role_line("💎", "Спонсоры", sponsors))
     if guests["limit"] > 0:
@@ -756,10 +765,36 @@ async def update_collection_two_slots_message(bot) -> bool:
                 old = {}
         except (ValueError, TypeError):
             old = {}
+        board_text = format_collection_two_capacity_message(snapshot)
+        # Update the SAME message when possible. Unlike a new send/delete
+        # cycle, this cannot leave a stale 6/6 board visible after a sponsor
+        # leaves; Telegram edits the already published message in place.
+        previous_id = old.get("message_id")
+        if (type(previous_id) is int and previous_id > 0
+                and old.get("chat_id") == chat_id
+                and old.get("topic_id") == topic_id):
+            try:
+                await asyncio.wait_for(
+                    bot.edit_message_text(
+                        chat_id=chat_id, message_id=previous_id,
+                        text=board_text, parse_mode="Markdown",
+                    ), timeout=12,
+                )
+                await refresh_scm_main_announcement(bot)
+                return True
+            except TelegramBadRequest as exc:
+                if "message is not modified" in str(exc).lower():
+                    await refresh_scm_main_announcement(bot)
+                    return True
+                logger.warning("Не удалось отредактировать табло №2 %s: %s; создаю новое",
+                               previous_id, exc)
+            except Exception:
+                logger.warning("Ошибка редактирования табло №2 %s: пробуем переотправку",
+                               previous_id, exc_info=True)
         try:
             sent = await asyncio.wait_for(
                 bot.send_message(
-                    chat_id, format_collection_two_capacity_message(snapshot),
+                    chat_id, board_text,
                     message_thread_id=topic_id, parse_mode="Markdown",
                 ),
                 timeout=12,
@@ -2967,7 +3002,7 @@ KNOWN_MENU_BUTTON_TEXTS = {
     "📋 Компактный №1", "📋 Компактный №2",
     "🆘 Поддержка", "ℹ️ Помощь", "⚙️ Панель администратора",
     "📋 История участия", "💎 Мой сбор (за алмазы)",
-    "➕ Добавить второй профиль", "🔵 Переключиться на основной профиль",
+    "➕ Добавить второй профиль", "➕ Докупить", "🔵 Переключиться на основной профиль",
     "🟣 Переключиться на второй профиль", "🗑 Удалить второй профиль",
     "🔙 Главное меню", "❌ Отменить участие в сборе", "➕ Докупить билеты",
     "🔄 Обновить сумму рубинов", "💰 Оплата",
@@ -3946,6 +3981,13 @@ async def save_collection_two_quantity(message: Message, user, role: str, amount
                         + (f"\n{details}" if details else ""))
     else:
         instructions = "\nРеквизиты не настроены. Не переводите деньги."
+    if not test:
+        instructions += (
+            "\n\n⏱ Отправьте фото чека в течение 5 минут после выбора количества. "
+            "Без фото заявка не занимает место и билеты. "
+            "По истечении 5 минут заявка автоматически аннулируется. "
+            "Если вы уже оплатили, а срок истёк — обратитесь к администратору."
+        )
     await message.answer(
         ("🔵 Сбор №2 — заявка второго игрового профиля сохранена. "
          if profile_id < 0 else "🔵 Сбор №2 — заявка основного профиля сохранена. ") +
@@ -5228,16 +5270,22 @@ def build_profile_view(real_user_id: int):
         )
         if participant.role != ParticipantRole.PENDING:
             text += f"\n🎮 [{config.GAME_BUTTON_TEXT}]({config.GAME_LINK})\n"
-            if participant.role == ParticipantRole.DONAT and participant.receipt_status != 'pending':
-                topup_text = "➕ Докупить билеты"
-            elif participant.role == ParticipantRole.RUBY and participant.receipt_status != 'pending':
-                topup_text = "🔄 Обновить сумму рубинов"
+            if (db.get_setting("collection_open", "0") == "1"
+                    and participant.role in (ParticipantRole.DONAT, ParticipantRole.RUBY)
+                    and participant.receipt_status != "pending"):
+                topup_text = "➕ Докупить"
 
         # Round two is independent of the active game-profile switcher and
         # legacy Participant balance. Never sum tickets from the two rounds.
         second_entry = db.get_collection_entry(2, user_id)
         if second_entry is not None:
             show_cancel = True
+            second_slot = db.get_collection_slot(2)
+            if (second_slot is not None and second_slot.status == "open"
+                    and second_slot.mode != "test"
+                    and second_entry.role in ("donat", "ruby")
+                    and second_entry.receipt_status == "approved"):
+                topup_text = "➕ Докупить"
             second_role = {
                 "donat": "🎟 Дилер", "ruby": "💎 Спонсор",
                 "guest": "🎲 Гость",
@@ -5560,6 +5608,149 @@ async def handle_usercol_my_btn(message: Message):
 
     await message.answer(text, reply_markup=InlineKeyboardMarkup(inline_keyboard=rows), parse_mode="Markdown")
 
+
+class ProfileCollectionTopupStates(StatesGroup):
+    waiting_second_quantity = State()
+
+
+def eligible_profile_topup_slots(db, profile_id: int) -> list:
+    """Only approved active collection roles, never another user/profile."""
+    options = []
+    participant = db.get_participant(profile_id)
+    if (db.get_setting("collection_open", "0") == "1"
+            and participant is not None
+            and participant.role in (ParticipantRole.DONAT, ParticipantRole.RUBY)
+            and participant.receipt_status != "pending"):
+        options.append((1, "🎫 Билеты" if participant.role == ParticipantRole.DONAT else "💎 Алмазы"))
+    collection = db.get_collection_slot(2)
+    entry = db.get_collection_entry(2, profile_id)
+    if (collection is not None and collection.status == "open"
+            and collection.mode != "test" and entry is not None
+            and entry.receipt_status == "approved"
+            and entry.role in ("donat", "ruby")):
+        options.append((2, "🎫 Билеты" if entry.role == "donat" else "💎 Алмазы"))
+    return options
+
+
+@router.message(F.text == "➕ Докупить")
+async def profile_topup_start(message: Message, state: FSMContext):
+    if message.chat.type != "private":
+        return
+    await state.clear()
+    with Database() as db:
+        profile_id = db.get_effective_user_id(message.from_user.id)
+        choices = eligible_profile_topup_slots(db, profile_id)
+    if not choices:
+        await message.answer(
+            "❌ Докупка доступна только участникам открытого сбора "
+            "с подтверждённым участием. После закрытия сборов докупить нельзя."
+        )
+        return
+    buttons = [[InlineKeyboardButton(
+        text=f"Сбор №{slot} · {kind}",
+        callback_data=f"scm_profile_topup:{slot}",
+    )] for slot, kind in choices]
+    await message.answer(
+        "➕ ДОКУПКА SCM PARTY\n\nВыберите, в какой сбор докупить.\n"
+        "Для дилера доступны билеты, для спонсора — алмазы. "
+        "Докупка другого сбора не меняет текущие покупки.",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons),
+        parse_mode=None,
+    )
+
+
+@router.callback_query(F.data.startswith("scm_profile_topup:"))
+async def profile_topup_choose_slot(callback: CallbackQuery, state: FSMContext):
+    if callback.message.chat.type != "private":
+        await callback.answer("Откройте личный чат бота", show_alert=True)
+        return
+    try:
+        slot = int((callback.data or "").split(":")[1])
+        if slot not in (1, 2):
+            raise ValueError("Неизвестный сбор")
+        with Database() as db:
+            profile_id = db.get_effective_user_id(callback.from_user.id)
+            options = eligible_profile_topup_slots(db, profile_id)
+            if slot not in {v[0] for v in options}:
+                raise ValueError("Докупка для выбранного сбора недоступна")
+            if slot == 1:
+                person = db.get_participant(profile_id)
+                role = "donat" if person.role == ParticipantRole.DONAT else "ruby"
+                confirmed = person.tickets if role == "donat" else person.ruby_amount
+            else:
+                entry = db.get_collection_entry(2, profile_id)
+                role = entry.role
+                confirmed = entry.tickets if role == "donat" else entry.ruby_amount
+    except (ValueError, TypeError) as exc:
+        await callback.answer(str(exc)[:180], show_alert=True)
+        return
+    await state.clear()
+    kind = "билетов" if role == "donat" else "алмазов"
+    if slot == 1:
+        await state.set_state(
+            RegistrationStates.waiting_topup_donat_amount if role == "donat"
+            else RegistrationStates.waiting_update_ruby_amount
+        )
+    else:
+        await state.update_data(scm_topup_profile_id=profile_id, scm_topup_role=role)
+        await state.set_state(ProfileCollectionTopupStates.waiting_second_quantity)
+    await callback.message.answer(
+        f"🔵 СБОР №{slot} · Докупить {kind}\n\n"
+        f"Сейчас подтверждено: {confirmed} {kind}.\n"
+        "Укажите количество ДОПОЛНИТЕЛЬНО (не итоговую сумму) целым числом.\n"
+        "Чек обязателен, для отправки будет 5 минут. Отмена: /cancel.",
+        parse_mode=None,
+    )
+    await callback.answer()
+
+
+@router.message(ProfileCollectionTopupStates.waiting_second_quantity)
+async def profile_second_topup_quantity(message: Message, state: FSMContext):
+    if message.chat.type != "private":
+        return
+    raw = (message.text or "").strip()
+    if raw.lower() in ("/cancel", "отмена", "⬅️ назад"):
+        await state.clear()
+        await message.answer("Докупка отменена.")
+        return
+    if not raw.isascii() or not raw.isdecimal() or not 1 <= int(raw) <= 1000:
+        await message.answer("Введите количество от 1 до 1000.")
+        return
+    data = await state.get_data()
+    try:
+        with Database() as db:
+            profile_id = db.get_effective_user_id(message.from_user.id)
+            role = data.get("scm_topup_role")
+            if profile_id != data.get("scm_topup_profile_id"):
+                raise ValueError("Игровой профиль изменился — начните докупку заново")
+            if (2, "🎫 Билеты" if role == "donat" else "💎 Алмазы") not in eligible_profile_topup_slots(db, profile_id):
+                raise ValueError("Участие изменилось — докупка сейчас недоступна")
+            if db.get_collection_two_topups(status="awaiting_receipt", user_id=profile_id):
+                raise ValueError("У вас уже есть докупка без чека. Пришлите её фото в течение 5 минут.")
+            topup = db.create_collection_two_topup(profile_id, int(raw), secrets.token_hex(16))
+    except (ValueError, TypeError) as exc:
+        await state.clear()
+        await message.answer(f"❌ {exc}")
+        return
+    await state.clear()
+    try:
+        await send_collection_two_topup_offer(message.bot, topup)
+        await message.answer(
+            f"✅ Докупка сбора №2 №{topup.id} создана. "
+            "Откройте новое сообщение с кнопкой для отправки фото чека. "
+            "В течение 5 минут чек должен быть отправлен; иначе предложение сгорает.",
+            parse_mode=None,
+        )
+    except Exception:
+        logger.exception("Ошибка отправки пользователю предложения докупки №2 %s", topup.id)
+        await message.answer(
+            "⚠️ Докупка создана, но сообщение не доставлено. "
+            "Откройте «👤 Профиль» либо обратитесь к администратору. "
+            "Время на чек — 5 минут с создания заявки.",
+            parse_mode=None,
+        )
+
+
 @router.message(F.text == "➕ Докупить билеты")
 async def handle_topup_donat_btn(message: Message, state: FSMContext):
     with Database() as db:
@@ -5594,12 +5785,12 @@ async def handle_update_ruby_btn(message: Message, state: FSMContext):
         return
 
     await message.answer(
-        "🔄 *ОБНОВИТЬ СУММУ РУБИНОВ*\n"
+        "💎 *ДОБАВИТЬ АЛМАЗЫ К СБОРУ №1*\n"
         "━━━━━━━━━━━━━━━━━━━━━━\n\n"
-        f"Сейчас у вас учтено: *{participant.ruby_amount}* 💎\n\n"
-        "Если сумма рубинов в игре выросла (не докупка, а просто стало больше) - "
-        "введите, *на сколько именно прибавилось* (не общую сумму, а разницу).\n\n"
-        "Например: было 400, стало 600 - введите `200`.",
+        f"Сейчас у вас учтено: *{participant.ruby_amount}* алмазов.\n\n"
+        "Введите, *сколько дополнительных алмазов* нужно засчитать "
+        "(не общую сумму).\n\n"
+        "Например: было 400, стало 600 — введите `200`.",
         parse_mode="Markdown"
     )
     await state.set_state(RegistrationStates.waiting_update_ruby_amount)
@@ -7223,12 +7414,12 @@ async def update_ruby_start(callback: CallbackQuery, state: FSMContext):
 
     await safe_edit_text(
         callback.message,
-        "🔄 *ОБНОВИТЬ СУММУ РУБИНОВ*\n"
+        "💎 *ДОБАВИТЬ АЛМАЗЫ К СБОРУ №1*\n"
         "━━━━━━━━━━━━━━━━━━━━━━\n\n"
-        f"Сейчас у вас учтено: *{participant.ruby_amount}* 💎\n\n"
-        "Если сумма рубинов в игре выросла (не докупка, а просто стало больше) - "
-        "введите, *на сколько именно прибавилось* (не общую сумму, а разницу).\n\n"
-        "Например: было 400, стало 600 - введите `200`.",
+        f"Сейчас у вас учтено: *{participant.ruby_amount}* алмазов.\n\n"
+        "Введите, *сколько дополнительных алмазов* нужно засчитать "
+        "(не общую сумму).\n\n"
+        "Например: было 400, стало 600 — введите `200`.",
         parse_mode="Markdown"
     )
     await state.set_state(RegistrationStates.waiting_update_ruby_amount)
@@ -7254,9 +7445,9 @@ async def process_update_ruby_amount(message: Message, state: FSMContext):
         })
 
     await message.answer(
-        f"💎 *Прибавка: {amount} рубинов*\n\n"
-        "📸 Пришлите свежий скрин с актуальной суммой рубинов в игре - "
-        "администратор проверит и добавит прибавку к вашим текущим.",
+        f"💎 *Добавлено к заявке: {amount} алмазов*\n\n"
+        "📸 Пришлите свежий скрин с актуальной суммой алмазов в игре. "
+        "Администратор проверит и добавит это количество к вашим текущим.",
         parse_mode="Markdown"
     )
     await state.set_state(RegistrationStates.waiting_receipt)
@@ -8695,9 +8886,9 @@ def format_admin_reserved_seats(db, slot: int, *, page: int = 0, per_page: int =
     else:
         pending = [
             p for p in db.get_collection_entries(2)
-            if p.role in ("donat", "ruby") and p.approved_at is None
-            # The existing second-round capacity board counts every occupied
-            # role place until the user formally withdraws.
+            if p.role in ("donat", "ruby")
+            and db._second_entry_has_proof(p)
+            and p.approved_at is None
         ]
         dealer_count = sum(p.role == "donat" for p in pending)
         sponsor_count = sum(p.role == "ruby" for p in pending)
@@ -8738,7 +8929,7 @@ def format_admin_reserved_seats(db, slot: int, *, page: int = 0, per_page: int =
             stage = {
                 "not_submitted": "чек ещё не отправлен",
                 "pending": "чек ожидает проверки",
-                "rejected": "чек отклонён; место пока занято",
+                "rejected": "чек отклонён; место освобождено",
             }.get(p.receipt_status or "", p.receipt_status or "ожидает")
         lines += [
             f"{i}. {nick} · тег {tag}",
@@ -8754,8 +8945,8 @@ def format_admin_reserved_seats(db, slot: int, *, page: int = 0, per_page: int =
         )
     else:
         lines.append(
-            "ℹ️ Во втором сборе место занимается уже при создании заявки, "
-            "даже если файл ещё не прислали."
+            "ℹ️ Во втором сборе место и билеты учитываются после отправки фото чека. "
+            "Заявка без чека не занимает место и автоматически отменяется через 5 минут."
         )
     return "\n".join(lines), page, max_page
 
@@ -8956,6 +9147,8 @@ def get_admin_collection_participants(db, collection_slot: int) -> list[dict]:
     else:
         for p in db.get_collection_entries(2):
             if p.role not in ("donat", "ruby", "guest"):
+                continue
+            if p.role in ("donat", "ruby") and not db._second_entry_has_proof(p):
                 continue
             status = ("✅ Подтверждён" if p.approved_at is not None
                       else "🧾 Чек на проверке" if p.receipt_status == "pending"
@@ -9528,8 +9721,9 @@ def format_admin_round_roster(db, slot: int, *, compact: bool) -> str:
     else:
         persons = [
             p for p in db.get_collection_entries(2)
-            if p.approved_at is not None
-            and (p.role == "guest" or p.receipt_status in ("approved", "not_required"))
+            if ((p.role == "guest" and p.approved_at is not None)
+                or (p.role in ("donat", "ruby")
+                    and db._second_entry_has_proof(p)))
         ]
         groups = [("donat", "🎫 *Дилеры:*", "tickets", "🎫"),
                   ("ruby", "💎 *Спонсоры:*", "ruby_amount", "💎"),
@@ -9553,6 +9747,9 @@ def format_admin_round_roster(db, slot: int, *, compact: bool) -> str:
                 label += f" · ID `{user_id}`"
             if field:
                 label += f" — {icon} {int(getattr(p, field, 0) or 0)}"
+            if (slot == 2 and p.role in ("donat", "ruby")
+                    and p.receipt_status == "pending"):
+                label += " · 🧾 чек на проверке"
             lines.append(label)
         total += len(rows)
         lines.append("")
@@ -10477,6 +10674,9 @@ async def collection_two_receipt_save(message: Message, state: FSMContext):
         await state.clear()
         return
     await state.clear()
+    # A photo makes this a live place/ticket claim; refresh the collection
+    # board and the main chat immediately, before waiting on admins.
+    await update_collection_two_slots_message(message.bot)
     delivered = await deliver_collection_two_receipt_to_admins(
         message.bot, **receipt_info,
     )
@@ -15375,6 +15575,9 @@ async def send_collection_two_topup_offer(bot, topup):
         resolve_chat_id(topup.user_id),
         f"🔵 Сбор №2 — предложение докупки №{topup.id}\n\n"
         f"{summary}\n\n"
+        "⏱ Отправьте фото подтверждения в течение 5 минут с создания докупки. "
+        "Без фото билеты не учитываются; затем заявка аннулируется. "
+        "Если оплатили, но срок истёк, свяжитесь с администратором. "
         "После оплаты или подготовки подтверждения нажмите кнопку для отправки чека.",
         reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
             InlineKeyboardButton(text="🧾 Отправить чек докупки №2",
@@ -15500,6 +15703,7 @@ async def collection_two_topup_receipt_start(callback: CallbackQuery, state: FSM
              else "скриншот алмазов без денежного перевода")
     await callback.message.answer(
         f"🔵 Докупка №{topup_id}. Пришлите {label} одним сообщением (фото или документ). "
+        "⏱ Срок — 5 минут с создания заявки. Просроченный чек отклоняется. "
         "Отмена: /cancel.",
         parse_mode=None,
     )
@@ -15573,6 +15777,7 @@ async def collection_two_topup_receipt_save(message: Message, state: FSMContext)
         await state.clear()
         await message.answer(f"❌ {exc}")
         return
+    await update_collection_two_slots_message(message.bot)
     sent = await deliver_collection_two_topup_receipt(message.bot, topup, entry)
     notice = (
         "✅ Чек докупки №2 отправлен администраторам на проверку."

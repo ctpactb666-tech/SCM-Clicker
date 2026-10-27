@@ -20,6 +20,36 @@ async def collection_two_auto_open_watchdog(bot, interval_seconds=20):
     if interval_seconds <= 0:
         raise ValueError("interval_seconds must be positive")
     while True:
+        # Expire empty unpaid applications even without a Telegram callback.
+        # Receipt submission also validates the deadline under a DB lock.
+        try:
+            with Database() as db:
+                expired = db.expire_unsubmitted_collection_two()
+            if expired["entries"] or expired["topups"]:
+                logger.info(
+                    "Сбор №2: истекли сроки чека, заявок=%s, докупок=%s",
+                    expired["entries"], expired["topups"],
+                )
+                from handlers import update_collection_two_slots_message
+                await update_collection_two_slots_message(bot)
+                for profile_id in expired["profiles"]:
+                    try:
+                        await bot.send_message(
+                            abs(profile_id),
+                            "⌛ Сбор №2: 5 минут на отправку чека истекли. "
+                            "Ваша заявка аннулирована; место и билеты не занимались. "
+                            "Если сбор ещё открыт, вы можете записаться заново. "
+                            "Если оплата уже сделана, обратитесь к администратору."
+                        )
+                    except Exception:
+                        logger.warning(
+                            "Не доставлено уведомление об истечении чека №2: %s",
+                            profile_id, exc_info=True,
+                        )
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception("Ошибка автоматической отмены заявок №2 без чека")
         try:
             local_now = datetime.now(ZoneInfo(config.BOT_TIMEZONE))
             with Database() as db:
