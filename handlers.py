@@ -15575,6 +15575,9 @@ async def send_collection_two_topup_offer(bot, topup):
         resolve_chat_id(topup.user_id),
         f"🔵 Сбор №2 — предложение докупки №{topup.id}\n\n"
         f"{summary}\n\n"
+        "⏱ Отправьте фото подтверждения в течение 5 минут с создания докупки. "
+        "Без фото билеты не учитываются; затем заявка аннулируется. "
+        "Если оплатили, но срок истёк, свяжитесь с администратором. "
         "После оплаты или подготовки подтверждения нажмите кнопку для отправки чека.",
         reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
             InlineKeyboardButton(text="🧾 Отправить чек докупки №2",
@@ -15700,6 +15703,7 @@ async def collection_two_topup_receipt_start(callback: CallbackQuery, state: FSM
              else "скриншот алмазов без денежного перевода")
     await callback.message.answer(
         f"🔵 Докупка №{topup_id}. Пришлите {label} одним сообщением (фото или документ). "
+        "⏱ Срок — 5 минут с создания заявки. Просроченный чек отклоняется. "
         "Отмена: /cancel.",
         parse_mode=None,
     )
@@ -15773,6 +15777,7 @@ async def collection_two_topup_receipt_save(message: Message, state: FSMContext)
         await state.clear()
         await message.answer(f"❌ {exc}")
         return
+    await update_collection_two_slots_message(message.bot)
     sent = await deliver_collection_two_topup_receipt(message.bot, topup, entry)
     notice = (
         "✅ Чек докупки №2 отправлен администраторам на проверку."
