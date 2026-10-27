@@ -1,0 +1,134 @@
+"""Two independent SCM collection rosters and atomic cross-round transfers."""
+import inspect
+import json
+import os
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+
+from database import Database
+from models import Base, ParticipantRole, CollectionEntryArchive
+from keyboards import Keyboards
+import handlers
+
+
+class AdminCollectionTransferTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory(prefix="scm-cross-round-")
+        self.addCleanup(directory.cleanup)
+        engine = create_engine("sqlite:///" + os.path.join(directory.name, "db.sqlite3"))
+        self.addCleanup(engine.dispose)
+        Base.metadata.create_all(engine)
+        sessions = sessionmaker(bind=engine)
+        p = patch("database.SessionLocal", sessions)
+        p.start()
+        self.addCleanup(p.stop)
+        Database._settings_cache.clear()
+        with Database() as db:
+            for key, value in {
+                "collection_open": "1", "collection_test_mode": "0",
+                "max_donat": "4", "max_ruby": "4",
+                "max_guest": "2", "max_tickets": "20",
+                "min_tickets_override": "1", "min_ruby_override": "1",
+                "price_per_ticket": "110",
+            }.items():
+                db.set_setting(key, value)
+            db.configure_collection_slot(
+                2, status="open", mode="auto", chat_id=-100222, topic_id=22,
+                settings_json=json.dumps({
+                    "max_donat": 4, "max_ruby": 4, "max_guest": 2,
+                    "max_tickets": 20, "min_tickets": 1, "min_ruby": 200,
+                    "ticket_price": 110, "ruby_price": 1, "party_count": 80,
+                    "sponsor_payment_required": False,
+                }),
+            )
+
+    def test_sponsor_move_first_to_second_requires_fresh_proof(self):
+        with Database() as db:
+            db.add_participant({
+                "user_id": 111001, "name": "First sponsor",
+                "game_nickname": "S", "game_tag": "TAG",
+                "role": ParticipantRole.RUBY, "ruby_amount": 200,
+                "paid": True, "receipt_status": "approved",
+                "receipt_file_id": "old-receipt",
+            })
+            moved = db.move_participant_between_collections(1, 111001)
+            self.assertEqual((moved["from"], moved["to"], moved["amount"]), (1, 2, 200))
+            first = db.get_participant(111001)
+            second = db.get_collection_entry(2, 111001)
+            self.assertEqual(first.role, ParticipantRole.PENDING)
+            self.assertEqual(second.ruby_amount, 200)
+            self.assertEqual(second.receipt_status, "not_submitted")
+            self.assertIsNone(second.receipt_file_id)
+            self.assertEqual(db.recent_transfer_origin(2, 111001), 1)
+            archive = db.db.query(CollectionEntryArchive).filter_by(
+                user_id=111001, outcome="transfer_1_to_2").one()
+            self.assertEqual(archive.receipt_file_id, "old-receipt")
+            self.assertEqual(db.get_collection_two_capacity()["ruby"]["occupied"], 1)
+            db.submit_collection_receipt(2, 111001, "new-receipt")
+            db.review_collection_receipt(2, 111001, approve=True)
+            self.assertEqual(db.get_collection_two_capacity()["ruby"]["confirmed"], 1)
+            self.assertIsNone(db.recent_transfer_origin(2, 111001))
+
+    def test_dealer_move_second_to_first_claims_only_one_slot(self):
+        with Database() as db:
+            db.register_collection_two(111002, "donat", 3, display_name="Dealer")
+            db.submit_collection_receipt(2, 111002, "second-proof")
+            db.review_collection_receipt(2, 111002, approve=True)
+            db.move_participant_between_collections(2, 111002)
+            self.assertIsNone(db.get_collection_entry(2, 111002))
+            pending = db.get_participant(111002)
+            self.assertEqual(pending.pending_role, ParticipantRole.DONAT)
+            self.assertEqual(pending.pending_tickets, 3)
+            self.assertIsNone(pending.receipt_file_id)
+            self.assertEqual(db.recent_transfer_origin(1, 111002), 2)
+            failed, _ = db.approve_payment(111002)
+            self.assertIsNone(failed, "Never approve a transfer without its NEW receipt")
+            db.set_pending_payment(111002, ParticipantRole.DONAT, 3, 0, 330, "fresh-proof")
+            approved, _ = db.approve_payment(111002)
+            self.assertEqual(approved.tickets, 3)
+            self.assertEqual(approved.role, ParticipantRole.DONAT)
+            self.assertIsNone(db.recent_transfer_origin(1, 111002))
+
+    def test_capacity_denial_keeps_source_and_payment(self):
+        with Database() as db:
+            db.add_participant({
+                "user_id": 111003, "name": "Original sponsor",
+                "role": ParticipantRole.RUBY, "ruby_amount": 200,
+                "receipt_status": "approved", "receipt_file_id": "paid",
+            })
+            db.update_collection_two_threshold("max_ruby", 0)
+            with self.assertRaisesRegex(ValueError, "свободных мест"):
+                db.move_participant_between_collections(1, 111003)
+            self.assertEqual(db.get_participant(111003).role, ParticipantRole.RUBY)
+            self.assertIsNone(db.get_collection_entry(2, 111003))
+            self.assertFalse(db.db.query(CollectionEntryArchive)
+                             .filter_by(user_id=111003).count())
+
+    def test_confirmed_guest_moves_without_spending_ebals(self):
+        with Database() as db:
+            db.register_collection_two(111004, "guest", display_name="Guest")
+            db.review_collection_guest(111004, True)
+            result = db.move_participant_between_collections(2, 111004)
+            self.assertEqual(result["role"], "guest")
+            self.assertTrue(result["guest_approved"])
+            self.assertEqual(db.get_participant(111004).role, ParticipantRole.GUEST)
+            self.assertIsNone(db.get_collection_entry(2, 111004))
+
+    def test_menu_has_one_roster_and_no_duplicate_receipts(self):
+        texts = [button.text for row in Keyboards.admin_manage_users_reply().keyboard
+                 for button in row]
+        self.assertIn("👥 Участники сборов №1/№2", texts)
+        self.assertNotIn("🔎 Заявки, занимающие места", texts)
+        self.assertNotIn("🧾 Неподтверждённые чеки", texts)
+        profile_source = inspect.getsource(handlers.build_profile_view)
+        self.assertLess(profile_source.index('text += f"🪙 *Ебалы:*'),
+                        profile_source.index('"☀️ *СБОР №1*'))
+        self.assertIn('"🔵 *СБОР №2:* не участвует', profile_source)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -3971,7 +3971,7 @@ async def process_join(message: Message, state: FSMContext, real_user_id: int = 
                 pending_ruby_amount = int(participant.pending_ruby_amount or 0)
                 pending_total_price = int(participant.pending_total_price or 0)
 
-                if receipt_status == 'pending':
+                if receipt_status == 'pending' and participant.receipt_file_id:
                     role_label = 'донатера' if pending_role == ParticipantRole.DONAT else 'спонсора'
                     amount_line = (
                         f"🎫 Билетов: {pending_tickets} · {pending_total_price}₽"
@@ -4692,9 +4692,14 @@ async def process_receipt(message: Message, state: FSMContext):
             f"🏷 Игровой тег: {sanitize_text(participant.game_tag)}\n\n"
         )
         if role == ParticipantRole.DONAT:
-            caption += f"💰 Донатер: {tickets} билетов, {total_price}₽\n"
+            caption += f"💰 Дилер: {tickets} билетов, {total_price}₽\n"
         else:
-            caption += f"💎 Спонсор: {ruby_amount} 💎\n"
+            caption += f"💎 Спонсор: {ruby_amount} алмазов\n"
+        with Database() as db:
+            origin = db.recent_transfer_origin(1, user_id)
+        if origin == 2:
+            caption += "\n🔄 ПЕРЕНОС: участник перешёл из сбора №2 в сбор №1.\n"
+            caption += "🧾 НОВЫЙ чек целевого сбора, прежний сохранён в архиве.\n"
 
         # Сначала реально пробуем разослать чек админам, и только потом говорим
         # пользователю, что всё получилось - раньше сообщение об успехе уходило
@@ -5131,8 +5136,10 @@ def build_profile_view(real_user_id: int):
         role_emoji = get_role_emoji(participant.role)
 
         if participant.role == ParticipantRole.PENDING:
-            if participant.receipt_status == 'pending':
+            if participant.receipt_status == 'pending' and participant.receipt_file_id:
                 role_status = "🧾 Чек на проверке у администратора"
+            elif participant.receipt_status == 'pending' and participant.pending_role is not None:
+                role_status = "🧾 Ожидается новый чек по сбору №1"
             elif participant.receipt_status == 'rejected':
                 role_status = "❌ Чек отклонён - попробуйте снова"
             else:
@@ -5148,9 +5155,6 @@ def build_profile_view(real_user_id: int):
             f"📌 *Имя:* {sanitize_text(participant.name)}\n"
             f"🎮 *Никнейм:* {sanitize_text(participant.game_nickname) if participant.game_nickname else 'Не указан'}\n"
             f"🏷 *Тег:* {sanitize_text(participant.game_tag) if participant.game_tag else 'Не указан'}\n"
-            "━━━━━━━━━━━━━━━━━━━━━━\n"
-            "☀️ *СБОР №1*\n"
-            f"📊 *Статус:* {role_status}\n"
         )
 
         # Баллы репутации ("+" в группе) - привязаны к РЕАЛЬНОМУ Telegram id,
@@ -5167,8 +5171,13 @@ def build_profile_view(real_user_id: int):
             # единого экрана профиля. Оставили монетку только эмодзи в этой
             # же строке - виден "монетный" стиль, но без дублирования и без
             # лишнего сообщения.
-            text += f"🪙 *Баллов:* {plus_total} ({get_plus_redeem_cost()} = гость без очереди)\n"
+            text += f"🪙 *Ебалы:* {plus_total} ({get_plus_redeem_cost()} Е = гость без очереди)\n"
 
+        text += (
+            "━━━━━━━━━━━━━━━━━━━━━━\n"
+            "☀️ *СБОР №1*\n"
+            f"📊 *Статус:* {role_status}\n"
+        )
         if participant.role == ParticipantRole.DONAT:
             text += f"🎫 *Билетов:* {participant.tickets}\n"
             text += f"💵 *Сумма:* {participant.total_price}₽\n"
@@ -5181,7 +5190,7 @@ def build_profile_view(real_user_id: int):
                 text += f"🧾 *Докупка на проверке:* +{extra} билетов\n"
                 text += f"📊 *После подтверждения:* {int(participant.tickets or 0) + extra} билетов\n"
         elif participant.role == ParticipantRole.RUBY:
-            text += f"💎 *Рубинов:* {participant.ruby_amount}\n"
+            text += f"💎 *Алмазов:* {participant.ruby_amount}\n"
         elif participant.role == ParticipantRole.GUEST:
             text += "🎲 *Статус:* Приглашенный гость\n"
 
@@ -8799,9 +8808,314 @@ def build_manage_users_menu_text() -> str:
     return (
         "👥 *УПРАВЛЕНИЕ УЧАСТНИКАМИ И ГОСТЯМИ*\n"
         "━━━━━━━━━━━━━━━━━━━━━━\n\n"
-        "👤 Управление пользователями - пользователи бота, удаление участников\n"
-        "🎲 Гости SCM - управление гостями (рандомайзер, список, удаление)"
+        "👥 Участники сборов №1/№2 — дилеры, спонсоры, гости, галочки и перенос\n"
+        "👤 Управление пользователями — учётные записи и удаление\n"
+        "🎲 Гости SCM — рандомайзер и управление гостями\n"
+        "🧾 Чеки и занятые места находятся в «Управление SCM вечеринок»."
     )
+
+
+def get_admin_collection_participants(db, collection_slot: int) -> list[dict]:
+    """Read both independent live rosters without mixing main and extra profiles."""
+    if collection_slot not in (1, 2):
+        raise ValueError("Неверный номер сбора")
+    rows = []
+    if collection_slot == 1:
+        for p in db.get_all_participants():
+            role = (p.role.value if p.role != ParticipantRole.PENDING
+                    else p.pending_role.value if p.pending_role in
+                    (ParticipantRole.DONAT, ParticipantRole.RUBY)
+                    else "guest" if p.is_guest else None)
+            if role not in ("donat", "ruby", "guest"):
+                continue
+            quantity = int(
+                (p.tickets if p.role != ParticipantRole.PENDING else p.pending_tickets)
+                if role == "donat" else
+                (p.ruby_amount if p.role != ParticipantRole.PENDING else p.pending_ruby_amount)
+                if role == "ruby" else 1
+            )
+            status = ("✅ Подтверждён" if p.role != ParticipantRole.PENDING
+                      else "🧾 Чек на проверке" if p.receipt_status == "pending" and p.receipt_file_id
+                      else "⏳ Ожидает чек" if role != "guest"
+                      else "⏳ Кандидат в гости")
+            rows.append(dict(user_id=int(p.user_id), role=role, amount=quantity,
+                             nick=str(p.game_nickname or p.name or p.user_id),
+                             tag=str(p.game_tag or "—"), status=status))
+    else:
+        for p in db.get_collection_entries(2):
+            if p.role not in ("donat", "ruby", "guest"):
+                continue
+            status = ("✅ Подтверждён" if p.approved_at is not None
+                      else "🧾 Чек на проверке" if p.receipt_status == "pending"
+                      else "❌ Чек отклонён" if p.receipt_status == "rejected"
+                      else "⏳ Ожидает чек" if p.role != "guest"
+                      else "⏳ Кандидат в гости")
+            rows.append(dict(user_id=int(p.user_id), role=p.role,
+                             amount=int(p.tickets if p.role == "donat"
+                                        else p.ruby_amount if p.role == "ruby" else 1),
+                             nick=str(p.game_nickname or p.display_name or p.user_id),
+                             tag=str(p.game_tag or "—"), status=status))
+    order = {"donat": 0, "ruby": 1, "guest": 2}
+    return sorted(rows, key=lambda row: (order[row["role"]], row["nick"].casefold(), row["user_id"]))
+
+
+async def render_admin_collection_participants(message, admin_id: int, slot: int,
+                                                page: int = 0, *, edit: bool = False):
+    """One inline selector for either round; selection is per admin and per round."""
+    with Database() as db:
+        rows = get_admin_collection_participants(db, slot)
+    per_page = 10
+    pages = max(1, (len(rows) + per_page - 1) // per_page)
+    page = min(max(page, 0), pages - 1)
+    selected = temp_data.setdefault(admin_id, {}).setdefault("scm_transfer_selected", set())
+    selected.intersection_update({x["user_id"] for x in rows})
+    labels = {"donat": "💰 Дилер", "ruby": "💎 Спонсор", "guest": "🎖 Гость"}
+    lines = [
+        f"👥 УЧАСТНИКИ SCM — СБОР №{slot}", "━━━━━━━━━━━━━━━━━━━━━━",
+        f"💰 Дилеров: {sum(x['role']=='donat' for x in rows)}",
+        f"💎 Спонсоров: {sum(x['role']=='ruby' for x in rows)}",
+        f"🎖 Гостей: {sum(x['role']=='guest' for x in rows)}",
+        f"📄 Страница {page + 1}/{pages} · Отмечено: {len(selected)}", "",
+    ]
+    buttons = []
+    chunk = rows[page * per_page: (page + 1) * per_page]
+    for item in chunk:
+        uid = item["user_id"]
+        mark = "✅" if uid in selected else "☐"
+        unit = "билетов" if item["role"] == "donat" else "алмазов" if item["role"] == "ruby" else ""
+        lines.append(
+            f"{mark} {labels[item['role']]} — {item['nick'][:65]} · тег {item['tag'][:35]}\n"
+            f"   {item['amount']} {unit} · {item['status']} · ID {uid}"
+        )
+        buttons.append([InlineKeyboardButton(
+            text=f"{mark} {item['nick'][:22]} · {labels[item['role']]}",
+            callback_data=f"scm_transfer:pick:{slot}:{uid}:{page}",
+        )])
+    if not chunk:
+        lines.append("В этом сборе пока нет участников.")
+    nav = []
+    if page > 0:
+        nav.append(InlineKeyboardButton(
+            text="◀️ Назад", callback_data=f"scm_transfer:list:{slot}:{page-1}"))
+    if page < pages - 1:
+        nav.append(InlineKeyboardButton(
+            text="Далее ▶️", callback_data=f"scm_transfer:list:{slot}:{page+1}"))
+    if nav:
+        buttons.append(nav)
+    buttons.append([
+        InlineKeyboardButton(text="🟢 Сбор №1", callback_data="scm_transfer:list:1:0"),
+        InlineKeyboardButton(text="🔵 Сбор №2", callback_data="scm_transfer:list:2:0"),
+    ])
+    if selected:
+        buttons.append([InlineKeyboardButton(
+            text=f"🔄 Перенести {len(selected)} в сбор №{3-slot}",
+            callback_data=f"scm_transfer:preview:{slot}:{page}")])
+    buttons.append([InlineKeyboardButton(text="🔄 Обновить",
+                                         callback_data=f"scm_transfer:list:{slot}:{page}")])
+    markup = InlineKeyboardMarkup(inline_keyboard=buttons)
+    screen = "\n".join(lines)
+    if edit:
+        await safe_edit_text(message, screen, reply_markup=markup, parse_mode=None)
+    else:
+        await message.answer(screen, reply_markup=markup, parse_mode=None)
+
+
+
+@router.callback_query(F.data.startswith("scm_transfer_receipt:"))
+async def moved_participant_submit_receipt(callback: CallbackQuery, state: FSMContext):
+    """Pinned receipt entry: one real Telegram owner may have two game profiles."""
+    if callback.message.chat.type != "private":
+        await callback.answer("Откройте личный чат с ботом.", show_alert=True)
+        return
+    try:
+        _, raw_slot, raw_id = (callback.data or "").split(":")
+        target, profile_id = int(raw_slot), int(raw_id)
+        if target not in (1, 2) or abs(profile_id) != callback.from_user.id:
+            raise ValueError("Неверный получатель или номер сбора")
+        with Database() as db:
+            if not db._valid_collection_profile_id(profile_id):
+                raise ValueError("Игровой профиль отсутствует")
+            origin = db.recent_transfer_origin(target, profile_id)
+            if origin != 3 - target:
+                raise ValueError("Заявка переноса устарела. Откройте «Участвовать».")
+            if target == 1:
+                db.set_active_profile_slot(callback.from_user.id,
+                                           "2" if profile_id < 0 else "1")
+    except (ValueError, TypeError) as exc:
+        await callback.answer(str(exc)[:180], show_alert=True)
+        return
+    await state.clear()
+    if target == 2:
+        await state.update_data(collection_two_profile_id=profile_id)
+        await collection_two_receipt_start(callback, state)
+    else:
+        await callback.answer()
+        await process_join(
+            callback.message, state, real_user_id=callback.from_user.id,
+            full_name=callback.from_user.full_name, username=callback.from_user.username,
+        )
+
+
+@router.message(F.text == "👥 Участники сборов №1/№2")
+async def admin_collection_participants_entry(message: Message):
+    if not is_admin(message.from_user.id) or message.chat.type != "private":
+        return
+    temp_data.setdefault(message.from_user.id, {})["scm_transfer_slot"] = 1
+    temp_data[message.from_user.id]["scm_transfer_selected"] = set()
+    await render_admin_collection_participants(message, message.from_user.id, 1)
+
+
+@router.callback_query(F.data.startswith("scm_transfer:"))
+async def admin_collection_transfer_callback(callback: CallbackQuery):
+    if not is_admin(callback.from_user.id) or callback.message.chat.type != "private":
+        await callback.answer("⛔ Доступ запрещён", show_alert=True)
+        return
+    try:
+        parts = (callback.data or "").split(":")
+        if len(parts) < 4 or parts[1] not in ("pick", "list", "preview", "confirm", "cancel"):
+            raise ValueError("Неизвестная команда")
+        action, slot = parts[1], int(parts[2])
+        if slot not in (1, 2):
+            raise ValueError("Неверный сбор")
+        if action == "pick":
+            if len(parts) != 5:
+                raise ValueError("Некорректная кнопка")
+            uid, page = int(parts[3]), int(parts[4])
+        else:
+            if len(parts) != 4:
+                raise ValueError("Некорректная кнопка")
+            page = int(parts[3])
+            uid = None
+        if page < 0 or page > 10000:
+            raise ValueError("Недопустимая страница")
+    except (ValueError, IndexError) as exc:
+        await callback.answer(str(exc)[:180], show_alert=True)
+        return
+
+    state = temp_data.setdefault(callback.from_user.id, {})
+    if state.get("scm_transfer_slot") != slot:
+        state["scm_transfer_slot"] = slot
+        state["scm_transfer_selected"] = set()
+    selected = state.setdefault("scm_transfer_selected", set())
+    if action == "pick":
+        with Database() as db:
+            valid = {row["user_id"] for row in get_admin_collection_participants(db, slot)}
+        if uid not in valid:
+            await callback.answer("Участник уже не находится в выбранном сборе.", show_alert=True)
+            return
+        if uid in selected:
+            selected.remove(uid)
+        elif len(selected) < 20:
+            selected.add(uid)
+        else:
+            await callback.answer("За один раз можно выбрать не более 20 человек.", show_alert=True)
+            return
+    if action in ("pick", "list", "cancel"):
+        await render_admin_collection_participants(
+            callback.message, callback.from_user.id, slot, page, edit=True)
+        await callback.answer()
+        return
+    if action == "preview":
+        if not selected:
+            await callback.answer("Сначала отметьте участников.", show_alert=True)
+            return
+        with Database() as db:
+            participants = {x["user_id"]: x for x in get_admin_collection_participants(db, slot)}
+        selected.intersection_update(participants)
+        if not selected:
+            await callback.answer("Выбранные записи уже изменились.", show_alert=True)
+            return
+        summary = "\n".join(
+            f"• {participants[uid]['nick'][:45]} — {participants[uid]['amount']} "
+            + ("билетов" if participants[uid]["role"] == "donat"
+               else "алмазов" if participants[uid]["role"] == "ruby" else "гость")
+            for uid in sorted(selected)
+        )
+        await safe_edit_text(
+            callback.message,
+            f"🔄 ПЕРЕНОС ИЗ СБОРА №{slot} В СБОР №{3-slot}\n\n{summary}\n\n"
+            "⚠️ После проверки лимитов исходная заявка будет сохранена в архиве, "
+            "а новая создана в другом сборе. Дилер и спонсор должны повторно "
+            "прислать чек/скриншот. Старое подтверждение оплаты НЕ переносится. "
+            "Если места уже заняты или есть докупка на проверке, перенос не выполнится. "
+            "При пакетном переносе каждый участник проверяется отдельно.",
+            reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+                [InlineKeyboardButton(
+                    text=f"✅ Подтвердить перенос в №{3-slot}",
+                    callback_data=f"scm_transfer:confirm:{slot}:{page}")],
+                [InlineKeyboardButton(text="❌ Отмена",
+                                      callback_data=f"scm_transfer:cancel:{slot}:{page}")],
+            ]),
+            parse_mode=None,
+        )
+        await callback.answer()
+        return
+    if action == "confirm":
+        if not selected:
+            await callback.answer("Выбор устарел — откройте список заново.", show_alert=True)
+            return
+        targets = sorted(selected)
+        state["scm_transfer_selected"] = set()
+        await callback.answer("Перенос проверяется...")
+        success, failed, undelivered = [], [], []
+        for user_id in targets:
+            try:
+                with Database() as db:
+                    moved = db.move_participant_between_collections(slot, user_id)
+            except (ValueError, TypeError) as exc:
+                failed.append(f"ID {user_id}: {exc}")
+                continue
+            except Exception:
+                logger.exception("Ошибка административного переноса SCM user=%s", user_id)
+                failed.append(f"ID {user_id}: ошибка базы данных")
+                continue
+            success.append(moved)
+            role = moved["role"]
+            if role == "guest":
+                notice = (
+                    f"🎖 Ваша заявка гостя перенесена из сбора №{slot} "
+                    f"в сбор №{3-slot}.\n"
+                    + ("✅ Гостевое место подтверждено." if moved["guest_approved"]
+                       else "⏳ Заявка ожидает назначения гостевого места.")
+                )
+                markup = None
+            else:
+                unit = "билетов" if role == "donat" else "алмазов"
+                notice = (
+                    f"🔄 Администратор перенёс вас из сбора №{slot} в сбор №{3-slot}.\n"
+                    f"Количество: {moved['amount']} {unit}.\n\n"
+                    "🧾 Пришлите чек/скриншот ПОВТОРНО — прежний чек сохранён "
+                    "в архиве и не подтверждает участие в другом сборе.\n"
+                    "Повторно оплачивать ничего автоматически не нужно: "
+                    "если деньги уже переведены, администратор проверит предыдущую оплату."
+                )
+                markup = InlineKeyboardMarkup(inline_keyboard=[[
+                    InlineKeyboardButton(
+                        text="🧾 Отправить чек нового сбора",
+                        callback_data=f"scm_transfer_receipt:{moved['to']}:{user_id}")
+                ]])
+            delivered = await safe_send_message(
+                callback.bot, resolve_chat_id(user_id), notice,
+                reply_markup=markup, parse_mode=None,
+            )
+            if not delivered:
+                undelivered.append(str(user_id))
+        if success:
+            await update_party_slots_message(callback.bot)
+            await update_collection_two_slots_message(callback.bot)
+        report = [f"✅ Перенесено: {len(success)} · Ошибок: {len(failed)}."]
+        report.extend(
+            f"• {m['name']} · {m['role']} · №{m['from']} → №{m['to']}"
+            for m in success
+        )
+        if failed:
+            report += ["", "⚠️ Не выполнено:"] + failed
+        if undelivered:
+            report += ["", "⚠️ Не удалось написать в Telegram: " + ", ".join(undelivered)]
+        await callback.message.answer("\n".join(report)[:3950], parse_mode=None)
+        await render_admin_collection_participants(
+            callback.message, callback.from_user.id, slot, 0, edit=True)
+
 
 @router.message(F.text == "👥 Управление Учас/Гос")
 async def handle_admin_manage_users_btn(message: Message):
@@ -9702,7 +10016,8 @@ async def deliver_collection_two_receipt_to_admins(bot, *, user_id: int,
                                                  ruby_amount: int, total_price: int,
                                                  file_id: str, is_document: bool,
                                                  game_nickname: str = "", game_tag: str = "",
-                                                 display_name: str = "") -> int:
+                                                 display_name: str = "",
+                                                 transferred_from: int | None = None) -> int:
     """Deliver the actual receipt with decision buttons to ALL authorized SCM admins."""
     caption = format_collection_two_receipt_caption(
         user_id=user_id, role=role, tickets=tickets,
@@ -9710,6 +10025,11 @@ async def deliver_collection_two_receipt_to_admins(bot, *, user_id: int,
         game_nickname=game_nickname, game_tag=game_tag,
         display_name=display_name,
     )
+    if transferred_from == 1:
+        caption += (
+            "\n🔄 ПЕРЕНОС: пользователь перешёл из сбора №1 в сбор №2.\n"
+            "🧾 Старый чек хранится в архиве. Проверьте НОВЫЙ файл."
+        )
     markup = collection_two_receipt_review_keyboard(user_id, file_id)
 
     async def deliver(admin_id: int):
@@ -9766,7 +10086,9 @@ async def collection_two_receipt_save(message: Message, state: FSMContext):
         with Database() as db:
             db.submit_collection_receipt(2, profile_id, file_id)
             entry = db.get_collection_entry(2, profile_id)
+            moved_from = db.recent_transfer_origin(2, profile_id)
             receipt_info = {
+                "transferred_from": moved_from,
                 "user_id": profile_id,
                 "role": entry.role,
                 "game_nickname": entry.game_nickname or "",
