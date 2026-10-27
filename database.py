@@ -3637,6 +3637,27 @@ class Database:
     _settings_cache = {}  # key -> (raw_value_or_None, fetched_at)
     _SETTINGS_CACHE_TTL = 30  # секунд
 
+    def consume_once_user_action(self, key: str, expected_value: str) -> bool:
+        """Compare-and-consume a one-use approval/cancellation token in SQL.
+
+        Never use the process-local Settings cache for authorization. Atomic
+        UPDATE prevents a second worker from replaying a stale cancellation
+        button after the player has re-registered.
+        """
+        if not (isinstance(key, str) and key.startswith("scm_cancel_nonce_")
+                and isinstance(expected_value, str) and len(expected_value) <= 100):
+            raise ValueError("Неверный одноразовый запрос")
+        try:
+            changed = (self.db.query(Settings)
+                       .filter(Settings.key == key, Settings.value == expected_value)
+                       .update({"value": ""}, synchronize_session=False))
+            self.db.commit()
+            Database._settings_cache.pop(key, None)
+            return changed == 1
+        except Exception:
+            self.db.rollback()
+            raise
+
     def get_setting(self, key: str, default: str = '') -> str:
         now = time.monotonic()
         cached = Database._settings_cache.get(key)
