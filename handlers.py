@@ -13269,7 +13269,7 @@ ADMIN_BACK_RENDERERS = {
 }
 
 @router.message(F.text == "🔙 Назад")
-async def handle_admin_nested_back_btn(message: Message):
+async def handle_admin_nested_back_btn(message: Message, state: FSMContext):
     """Единая кнопка "Назад" для ЛЮБОГО уровня вложенности глубже корня -
     куда именно вернуться, решает temp_data['admin_back_target']
     (проставляется при входе на каждый из вложенных экранов). БАГ, который
@@ -13281,6 +13281,10 @@ async def handle_admin_nested_back_btn(message: Message):
     real_user_id = message.from_user.id
     if not is_admin(real_user_id):
         return
+    # This handler is registered before most FSM editors. Clear a pending
+    # numeric/time/party-count input so its next message cannot be applied
+    # after the user has already navigated away.
+    await state.clear()
     target = temp_data.get(real_user_id, {}).get('admin_back_target', 'manage_users')
     render_fn = ADMIN_BACK_RENDERERS.get(target, _render_back_manage_users)
     await render_fn(message, real_user_id)
