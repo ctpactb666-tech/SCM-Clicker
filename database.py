@@ -1854,7 +1854,8 @@ class Database:
                 self.db.execute(text("BEGIN IMMEDIATE"))
             slot = (self.db.query(CollectionSlot)
                     .filter_by(slot_number=2).with_for_update().first())
-            if slot is None or slot.status != "open":
+            if (slot is None or (slot.status != "open"
+                    and (admin_id is None or slot.status not in ("draft", "closed")))):
                 raise ValueError("Сбор №2 закрыт — обратитесь к администратору")
             entry = (self.db.query(CollectionEntry)
                      .filter_by(collection_id=slot.id, user_id=user_id)
@@ -2838,7 +2839,8 @@ class Database:
         from models import CollectionEntryArchive
         try:
             self._lock_primary_collection_capacity()
-            if self._primary_live_setting("collection_open", "0") != "1":
+            if (admin_id is None
+                    and self._primary_live_setting("collection_open", "0") != "1"):
                 raise ValueError("Сбор №1 закрыт — отменить участие может администратор")
             participant = self.get_participant(user_id)
             if participant is None:
