@@ -1534,6 +1534,10 @@ class Database:
                      .with_for_update().first())
             if entry is None:
                 raise ValueError("В этом профиле нет заявки на сбор №2")
+            if entry.receipt_status == "redeemed_e":
+                raise ValueError(
+                    "Гость за Е-баллы: для отмены и возврата Е обратитесь к администратору"
+                )
             if (not allow_confirmed and
                     (entry.approved_at is not None or entry.receipt_status not in
                      ("not_submitted", "not_required", "rejected"))):
@@ -1553,6 +1557,8 @@ class Database:
             ).all():
                 if topup.status in ("awaiting_receipt", "pending_review", "rejected"):
                     topup.status = "cancelled"
+                elif topup.status == "approved":
+                    topup.status = "cancelled_after_approval"
             self.db.delete(entry)
             self.db.commit()
             return True
@@ -2473,6 +2479,10 @@ class Database:
             participant = self.get_participant(user_id)
             if participant is None:
                 raise ValueError("Профиль не найден")
+            if participant.guest_via_plus:
+                raise ValueError(
+                    "Гость за Е-баллы: для отмены и возврата Е обратитесь к администратору"
+                )
             if participant.role == ParticipantRole.PENDING and not (
                 participant.pending_role or participant.is_guest or participant.guest_via_plus
             ):
