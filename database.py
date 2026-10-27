@@ -829,12 +829,11 @@ class Database:
         return None
 
     def get_collection_two_capacity(self) -> dict:
-        """Live role reservations and quantity totals for slot 2 only.
+        """Live seat and ticket counts from uploaded proofs, slot 2 only.
 
-        Registration reserves a paid-role seat immediately, including while a
-        receipt is missing or under review. Rejected receipts keep their seat
-        until the application is withdrawn or re-reviewed; never promise this
-        space to a second player. Sponsor capacity counts PEOPLE, not diamonds.
+        Selecting a role without an uploaded proof takes NO place or ticket.
+        A submitted proof awaiting review counts until approved or rejected.
+        Sponsor capacity counts PEOPLE, not diamond quantities.
         """
         from models import CollectionEntry, CollectionTopup
         slot = self.get_collection_slot(2)
@@ -921,12 +920,20 @@ class Database:
                     "final_sponsors": 0, "final_guests": 0}
         entries = (self.db.query(CollectionEntry)
                    .filter_by(collection_id=slot.id).all())
+        # Slot 2 never advertises unpaid role selections as occupied seats.
+        # An uploaded proof being reviewed counts until accepted/rejected,
+        # but a user with no photo does not appear in public/admin totals.
+        counted = (entries if slot_number == 1 else [
+            e for e in entries
+            if (e.is_guest and e.approved_at is not None)
+            or self._second_entry_has_proof(e)
+        ])
         return {
             "slot": slot_number,
             "status": slot.status,
-            "total": len(entries),
-            "dealers": sum(e.role == "donat" for e in entries),
-            "sponsors": sum(e.role == "ruby" for e in entries),
+            "total": len(counted),
+            "dealers": sum(e.role == "donat" for e in counted),
+            "sponsors": sum(e.role == "ruby" for e in counted),
             "guests": sum(bool(e.is_guest and (slot_number == 1 or e.approved_at)) for e in entries),
             "guest_candidates": sum(bool(slot_number == 2 and e.is_guest and not e.approved_at and e.receipt_status != "rejected") for e in entries),
             "pending_receipts": sum(e.receipt_status == "pending" and not e.is_guest for e in entries),
