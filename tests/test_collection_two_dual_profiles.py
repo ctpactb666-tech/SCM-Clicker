@@ -159,6 +159,74 @@ class TwoGameProfilesInTwoRoundsTests(unittest.TestCase):
         self.assertIn("SECOND_NICK", caption)
         self.assertNotIn("Telegram ID: -", caption)
 
+    def test_secondary_role_quantity_and_receipt_never_touch_main_profile(self):
+        class FakeState:
+            def __init__(self):
+                self.data = {"collection_two_profile_id": -self_uid}
+                self.current = None
+
+            async def get_data(self):
+                return dict(self.data)
+
+            async def update_data(self, **kwargs):
+                self.data.update(kwargs)
+
+            async def clear(self):
+                self.data.clear()
+
+            async def set_state(self, value):
+                self.current = value
+
+        self_uid = self.UID
+
+        async def run():
+            with Database() as db:
+                db.set_active_profile_slot(self.UID, "2")
+            state = FakeState()
+            user = SimpleNamespace(
+                id=self.UID, full_name="Telegram owner", username="owner",
+            )
+            bot = SimpleNamespace()
+            message = SimpleNamespace(
+                chat=SimpleNamespace(type="private"),
+                from_user=user, bot=bot, answer=AsyncMock(),
+                text="400", photo=None, document=None,
+            )
+            callback = SimpleNamespace(
+                data="scm2_role:ruby", from_user=user, message=message,
+                bot=bot, answer=AsyncMock(),
+            )
+            with (patch.object(handlers, "check_subscription",
+                               new_callable=AsyncMock, return_value=(True, "")),
+                  patch.object(handlers, "update_collection_two_slots_message",
+                               new_callable=AsyncMock, return_value=True),
+                  patch.object(handlers, "deliver_collection_two_receipt_to_admins",
+                               new_callable=AsyncMock, return_value=1) as deliver,
+                  patch.object(handlers, "main_keyboard_for",
+                               new_callable=AsyncMock, return_value=None)):
+                await handlers.collection_two_select_role(callback, state)
+                self.assertEqual(state.data["collection_two_profile_id"], -self.UID)
+                self.assertEqual(state.data["collection_two_role"], "ruby")
+                await handlers.collection_two_quantity_message(message, state)
+                with Database() as db:
+                    secondary = db.get_collection_entry(2, -self.UID)
+                    self.assertIsNotNone(secondary)
+                    self.assertEqual(secondary.game_nickname, "SECOND_NICK")
+                    self.assertIsNone(db.get_collection_entry(2, self.UID))
+                self.assertEqual(state.data["collection_two_profile_id"], -self.UID)
+                message.photo = [SimpleNamespace(file_id="secondary-proof")]
+                await handlers.collection_two_receipt_save(message, state)
+                self.assertEqual(deliver.await_args.kwargs["user_id"], -self.UID)
+            with Database() as db:
+                self.assertEqual(
+                    db.get_collection_entry(2, -self.UID).receipt_status, "pending",
+                )
+                self.assertIsNone(db.get_collection_entry(2, self.UID))
+                self.assertEqual(db.get_participant(self.UID).role,
+                                 ParticipantRole.PENDING)
+
+        asyncio.run(run())
+
     def test_fsm_identity_pin_cannot_switch_or_impersonate_other_owner(self):
         async def check():
             saved = {"collection_two_profile_id": -self.UID}
