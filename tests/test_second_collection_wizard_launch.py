@@ -3,6 +3,7 @@ import json
 import os
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
@@ -221,6 +222,22 @@ class WizardLaunchTests(unittest.TestCase):
             self.assertEqual(db.get_setting("collection_open"), "1")
             self.assertEqual(db.get_setting("price_per_ticket"), "999")
 
+
+    def test_backup_failure_rolls_back_second_collection_opening(self):
+        """A backup write error must not leave an open collection."""
+        with self.db() as db:
+            with patch.object(Database, "create_collection_two_backup",
+                              side_effect=RuntimeError("snapshot unavailable")):
+                with self.assertRaisesRegex(RuntimeError, "snapshot unavailable"):
+                    db.launch_collection_two_from_wizard(
+                        mode="manual", settings=dict(SETTINGS),
+                        announcement_message_id=899,
+                    )
+        with self.db() as db:
+            slot = db.get_collection_slot(2)
+            self.assertEqual(slot.status, "draft")
+            self.assertEqual(json.loads(slot.settings_json), {"seed": "second"})
+            self.assertEqual(db.get_collection_slot(1).status, "open")
 
     def test_wizard_launch_creates_restorable_start_snapshot(self):
         """All wizard modes save the opened round and its isolated settings."""
