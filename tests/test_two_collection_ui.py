@@ -37,6 +37,69 @@ class DualCollectionMenuTests(unittest.TestCase):
         asyncio.run(run("scmjoin1", "scm_choose:1"))
         asyncio.run(run("scmjoin2", "scm_choose:2"))
 
+    def test_admin_reservation_listing_explains_unseen_two_pending_sponsors(self):
+        def primary(uid, *, proof):
+            return SimpleNamespace(
+                user_id=uid, role=handlers.ParticipantRole.PENDING,
+                pending_role=handlers.ParticipantRole.RUBY,
+                receipt_status="pending", pending_ruby_amount=200,
+                pending_tickets=0, game_nickname=f"Nick {uid}",
+                game_tag=f"tag-{abs(uid)}", name="Owner",
+                receipt_file_id=proof, registered_at=None,
+            )
+        db = MagicMock()
+        db.get_all_participants.return_value = [
+            primary(123456789, proof="telegram-file"),
+            primary(-987654321, proof=None),
+        ]
+        text, page, max_page = handlers.format_admin_reserved_seats(db, 1)
+        self.assertIn("Спонсоры без подтверждения: 2", text)
+        self.assertIn("Nick -987654321", text)
+        self.assertIn("доп. профиль", text)
+        self.assertIn("файла чека НЕТ", text)
+        self.assertIn("файл есть", text)
+        self.assertEqual((page, max_page), (0, 0))
+
+    def test_secondary_holds_place_even_without_upload_or_with_rejected_proof(self):
+        def entry(uid, *, status, proof=None):
+            return SimpleNamespace(
+                user_id=uid, role="ruby", approved_at=None,
+                receipt_status=status, ruby_amount=400, tickets=0,
+                game_nickname=f"Player {uid}", game_tag="123",
+                receipt_file_id=proof, joined_at=None,
+            )
+        db = MagicMock()
+        db.get_collection_entries.return_value = [
+            entry(111222333, status="not_submitted"),
+            entry(-111222333, status="rejected", proof="previous-file"),
+            entry(999111222, status="approved", proof="accepted"),
+        ]
+        db.get_collection_entries.return_value[-1].approved_at = object()
+        text, _, _ = handlers.format_admin_reserved_seats(db, 2)
+        self.assertIn("Спонсоры без подтверждения: 2", text)
+        self.assertIn("чек ещё не отправлен", text)
+        self.assertIn("чек отклонён; место пока занято", text)
+        self.assertNotIn("Player 999111222", text)
+
+    def test_admin_reserved_seats_only_accessible_to_admins_in_private_chat(self):
+        async def run():
+            msg = SimpleNamespace(
+                chat=SimpleNamespace(type="private"),
+                from_user=SimpleNamespace(id=555),
+                answer=AsyncMock(),
+            )
+            with (patch.object(handlers, "is_admin", return_value=False),
+                  patch.object(handlers, "send_admin_reserved_seats",
+                               new_callable=AsyncMock) as result):
+                await handlers.admin_reserved_seats_start(msg)
+            result.assert_not_awaited()
+            with (patch.object(handlers, "is_admin", return_value=True),
+                  patch.object(handlers, "send_admin_reserved_seats",
+                               new_callable=AsyncMock) as result):
+                await handlers.admin_reserved_seats_start(msg)
+            result.assert_awaited_once_with(msg, 1)
+        asyncio.run(run())
+
     def test_participation_menu_always_shows_two_choices(self):
         async def run(first_open, second_status):
             db = MagicMock()
