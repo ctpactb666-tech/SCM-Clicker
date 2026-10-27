@@ -1510,28 +1510,33 @@ class Database:
             self.db.rollback()
             raise
 
-    def cancel_collection_two_application(self, user_id: int):
-        """Let a user withdraw an unapproved application to free a role place."""
-        from models import CollectionEntry, CollectionEntryArchive, CollectionSlot
+    def cancel_collection_two_application(self, user_id: int, *,
+                                           allow_confirmed: bool = False):
+        """Withdraw the selected game profile from slot 2 and release its seat.
+
+        Keep approved/pending receipt evidence in CollectionEntryArchive.
+        An opt-in self-cancellation does NOT reassign payment to another round.
+        Pending topups are cancelled, not silently applied to a future signup.
+        """
+        from models import CollectionEntry, CollectionEntryArchive, CollectionSlot, CollectionTopup
         if not self._valid_collection_profile_id(user_id):
-            raise ValueError("Некорректный пользователь")
+            raise ValueError("Некорректный игровой профиль")
         try:
-            # Serialize withdrawal with signups and status transitions in SQLite.
-            # SELECT FOR UPDATE by itself does not acquire a writer lock there.
             if self.db.get_bind().dialect.name == "sqlite":
                 from sqlalchemy import text
                 self.db.execute(text("BEGIN IMMEDIATE"))
             slot = (self.db.query(CollectionSlot)
                     .filter_by(slot_number=2).with_for_update().first())
             if slot is None or slot.status != "open":
-                raise ValueError("Приём заявок сбора №2 закрыт")
+                raise ValueError("Сбор №2 закрыт — обратитесь к администратору")
             entry = (self.db.query(CollectionEntry)
                      .filter_by(collection_id=slot.id, user_id=user_id)
                      .with_for_update().first())
             if entry is None:
-                raise ValueError("Заявка не найдена")
-            if entry.approved_at is not None or entry.receipt_status not in (
-                    "not_submitted", "not_required", "rejected"):
+                raise ValueError("В этом профиле нет заявки на сбор №2")
+            if (not allow_confirmed and
+                    (entry.approved_at is not None or entry.receipt_status not in
+                     ("not_submitted", "not_required", "rejected"))):
                 raise ValueError("Подтверждённую заявку или чек на проверке может отменить только администратор")
             self.db.add(CollectionEntryArchive(
                 collection_id=entry.collection_id, user_id=entry.user_id,
@@ -1541,8 +1546,13 @@ class Database:
                 total_price=entry.total_price, receipt_file_id=entry.receipt_file_id,
                 receipt_status=entry.receipt_status, is_guest=entry.is_guest,
                 joined_at=entry.joined_at, approved_at=entry.approved_at,
-                outcome="withdrawn",
+                outcome="self_withdrawn" if allow_confirmed else "withdrawn",
             ))
+            for topup in self.db.query(CollectionTopup).filter_by(
+                collection_id=slot.id, user_id=user_id,
+            ).all():
+                if topup.status in ("awaiting_receipt", "pending_review", "rejected"):
+                    topup.status = "cancelled"
             self.db.delete(entry)
             self.db.commit()
             return True
@@ -2448,37 +2458,63 @@ class Database:
             raise
 
     def cancel_primary_unconfirmed_application(self, user_id: int) -> bool:
-        """Withdraw an unpaid slot-1 draft; never void approved roles or live checks.
+        """Cancel the active first-round registration without losing its audit trail.
 
-        The owner may still join collection 2 with the same game profile.
-        Paid participation, a submitted pending receipt, and E-funded guests
-        require an administrator-assisted correction instead.
+        Owner initiates this explicitly, and must still submit a NEW application
+        to join another collection. Past receipts/amounts do not transfer.
         """
         if not self._valid_collection_profile_id(user_id):
             raise ValueError("Игровой профиль не найден")
+        from models import CollectionEntryArchive
         try:
             self._lock_primary_collection_capacity()
             if self._primary_live_setting("collection_open", "0") != "1":
-                raise ValueError("Сбор №1 закрыт. Обратитесь к администратору")
+                raise ValueError("Сбор №1 закрыт — отменить участие может администратор")
             participant = self.get_participant(user_id)
-            if participant is None or participant.role != ParticipantRole.PENDING:
-                raise ValueError("Подтверждённую роль переносит только администратор")
-            status = participant.receipt_status or "none"
-            if (status in ("pending", "approved")
-                    or participant.paid or participant.approved_at is not None
-                    or participant.guest_via_plus):
-                raise ValueError(
-                    "Чек на проверке или оплаченная заявка: обратитесь к администратору"
-                )
-            if not participant.pending_role and not participant.is_guest:
+            if participant is None:
+                raise ValueError("Профиль не найден")
+            if participant.role == ParticipantRole.PENDING and not (
+                participant.pending_role or participant.is_guest or participant.guest_via_plus
+            ):
                 raise ValueError("Активной заявки в сбор №1 нет")
+            effective_role = (
+                participant.role if participant.role != ParticipantRole.PENDING
+                else participant.pending_role or ParticipantRole.GUEST
+            )
+            self.db.add(CollectionEntryArchive(
+                # 0 is a sentinel for the legacy Participant-based first round,
+                # not the ID of any live collection slot.
+                collection_id=0, user_id=user_id,
+                display_name=participant.name or "",
+                username=participant.username or "",
+                game_nickname=participant.game_nickname or "",
+                game_tag=participant.game_tag or "",
+                role=effective_role.value,
+                tickets=(participant.tickets or 0) if participant.role != ParticipantRole.PENDING
+                        else (participant.pending_tickets or 0),
+                ruby_amount=(participant.ruby_amount or 0) if participant.role != ParticipantRole.PENDING
+                            else (participant.pending_ruby_amount or 0),
+                total_price=(participant.total_price or 0) if participant.role != ParticipantRole.PENDING
+                            else (participant.pending_total_price or 0),
+                receipt_file_id=participant.receipt_file_id,
+                receipt_status=participant.receipt_status or "none",
+                is_guest=bool(participant.is_guest or participant.role == ParticipantRole.GUEST),
+                approved_at=participant.approved_at,
+                outcome="self_withdrawn",
+            ))
+            participant.role = ParticipantRole.PENDING
+            participant.tickets = 0
+            participant.ruby_amount = 0
+            participant.total_price = 0
+            participant.paid = False
+            participant.approved_at = None
             participant.pending_role = None
             participant.pending_tickets = 0
             participant.pending_ruby_amount = 0
             participant.pending_total_price = 0
+            participant.receipt_status = "none"
             participant.receipt_file_id = None
             participant.receipt_admin_messages = None
-            participant.receipt_status = "none"
             participant.is_guest = False
             participant.guest_via_plus = False
             self.db.commit()
