@@ -9,7 +9,6 @@ import json
 import logging
 import time
 
-from config import config
 from database import Database
 from models import ParticipantRole
 
@@ -94,6 +93,15 @@ def available_roles(state):
     return roles
 
 
+def _place_word(count):
+    number = int(count)
+    if number % 10 == 1 and number % 100 != 11:
+        return "место"
+    if 2 <= number % 10 <= 4 and not 12 <= number % 100 <= 14:
+        return "места"
+    return "мест"
+
+
 def _cta_icon(roles):
     if "dealer" in roles and "sponsor" in roles:
         return "🎟💎"
@@ -120,7 +128,7 @@ def _round_section(state, *, day):
     lines.append("🟢 Идёт набор участников!")
     if state["dealer_limit"] > 0:
         if "dealer" in roles:
-            lines.append(f"🎟 Дилеры: свободно {state['dealer_free']} мест")
+            lines.append(f"🎟 Дилеры: свободно {state['dealer_free']} {_place_word(state['dealer_free'])}")
             lines.append(f"🎫 Билеты: осталось {state['ticket_free']}")
         else:
             lines.append("🎟 Дилеры: мест нет")
@@ -128,12 +136,12 @@ def _round_section(state, *, day):
                 lines.append("🎫 Билеты закончились")
     if state["sponsor_limit"] > 0:
         lines.append(
-            f"💎 Спонсоры: свободно {state['sponsor_free']} мест"
+            f"💎 Спонсоры: свободно {state['sponsor_free']} {_place_word(state['sponsor_free'])}"
             if "sponsor" in roles else "💎 Спонсоры: мест нет"
         )
     if state["guest_limit"] > 0:
         lines.append(
-            f"🎲 Гости: свободно {state['guest_free']} мест"
+            f"🎲 Гости: свободно {state['guest_free']} {_place_word(state['guest_free'])}"
             if "guest" in roles else "🎲 Гости: мест нет"
         )
     link = DAY_REGISTRATION_URL if day else EVENING_REGISTRATION_URL
