@@ -244,6 +244,23 @@ class BotUserBlock(Base):
     created_at = Column(DateTime, default=datetime.now, nullable=False)
 
 
+class TimedBotUserBan(Base):
+    """A persistent, single active ban countdown for a Telegram user."""
+    __tablename__ = "timed_bot_user_bans"
+
+    user_id = Column(BigInteger, primary_key=True)
+    admin_id = Column(BigInteger, nullable=False)
+    chat_id = Column(BigInteger, nullable=False)
+    thread_id = Column(Integer, nullable=True)
+    warning = Column(Text, nullable=False)
+    deadline_utc = Column(DateTime, nullable=False)
+    state = Column(String(20), nullable=False, default="active", index=True)
+    last_remaining = Column(Integer, nullable=False, default=-1)
+    message_id = Column(BigInteger, nullable=True)
+    started_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    finished_at = Column(DateTime, nullable=True)
+
+
 class CollectionSlot(Base):
     """Independent collection instance; slot 1 is legacy until handlers migrate."""
     __tablename__ = 'collection_slots'
