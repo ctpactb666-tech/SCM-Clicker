@@ -847,17 +847,18 @@ async def update_party_slots_message(bot):
         occupied_tickets = confirmed_tickets + pending_tickets
 
         def slots_line(emoji, label, confirmed, pending, mx, empty_word="мест"):
+            # Pending claims count toward occupied capacity but not every
+            # pending DB status guarantees that a receipt reached an admin.
+            # The admin's "Занятые места и чеки" screen explains each claim.
             occupied = confirmed + pending
             left = max(mx - occupied, 0)
             status = f"осталось {left}" if left > 0 else f"{empty_word} нет"
-            pending_note = f", на проверке {pending}" if pending > 0 else ""
-            return f"{emoji} *{label}:* {confirmed}/{mx}{pending_note} ({status})"
+            return f"{emoji} *{label}:* {occupied}/{mx} ({status})"
 
         def tickets_line():
             left = max(max_tickets - occupied_tickets, 0)
             status = f"осталось {left}" if left > 0 else "билетов нет"
-            pending_note = f", на проверке {pending_tickets}" if pending_tickets > 0 else ""
-            return f"🎫 *Билетов:* {confirmed_tickets}/{max_tickets}{pending_note} ({status})"
+            return f"🎫 *Билетов:* {occupied_tickets}/{max_tickets} ({status})"
 
         lines = []
         if max_donat > 0:
