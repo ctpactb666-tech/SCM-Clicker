@@ -437,7 +437,9 @@ class Keyboards:
     @staticmethod
     def profile_menu_keyboard(topup_text: str = "", show_cancel: bool = False,
                                usercol_text: str = "", switcher_rows: Optional[List[List[str]]] = None,
-                               show_send_plus: bool = False) -> ReplyKeyboardMarkup:
+                               show_send_plus: bool = False, *,
+                               cancel_primary: bool = False,
+                               cancel_secondary: bool = False) -> ReplyKeyboardMarkup:
         """Функции профиля (История/Сбор за алмазы/Докупка/Переключение профилей)
         снизу экрана вместо инлайн-кнопок под сообщением - выход обратно кнопкой
         "🔙 Главное меню".
@@ -446,8 +448,12 @@ class Keyboards:
         keyboard = []
         if topup_text:
             keyboard.append([KeyboardButton(text=topup_text)])
-        if show_cancel:
-            keyboard.append([KeyboardButton(text="❌ Отменить участие в сборе")])
+        if cancel_primary:
+            keyboard.append([KeyboardButton(text="🚫 Отозвать заявку №1")])
+        if cancel_secondary:
+            keyboard.append([KeyboardButton(text="🚫 Отозвать заявку №2")])
+        # The old generic button may remain on clients until their keyboard
+        # refreshes, but newly shown profiles use explicit collection numbers.
         keyboard.append([KeyboardButton(text="📋 История участия")])
         # "✏️ Сменить ник/тег" убрана по просьбе - смена ника/тега теперь
         # только командами /nickname и /tag прямо в чате бота (так же, как
