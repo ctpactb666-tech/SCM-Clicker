@@ -5142,6 +5142,8 @@ def build_profile_view(real_user_id: int):
                 role_status = "🧾 Ожидается новый чек по сбору №1"
             elif participant.receipt_status == 'rejected':
                 role_status = "❌ Чек отклонён - попробуйте снова"
+            elif participant.is_guest:
+                role_status = "🎖 Заявка гостя ожидает решения"
             else:
                 role_status = "⏳ Ожидает выбора роли"
         else:
@@ -9101,8 +9103,14 @@ async def admin_collection_transfer_callback(callback: CallbackQuery):
             if not delivered:
                 undelivered.append(str(user_id))
         if success:
-            await update_party_slots_message(callback.bot)
-            await update_collection_two_slots_message(callback.bot)
+            try:
+                await update_party_slots_message(callback.bot)
+            except Exception:
+                logger.exception("После переноса не удалось обновить табло сбора №1")
+            try:
+                await update_collection_two_slots_message(callback.bot)
+            except Exception:
+                logger.exception("После переноса не удалось обновить табло сбора №2")
         report = [f"✅ Перенесено: {len(success)} · Ошибок: {len(failed)}."]
         report.extend(
             f"• {m['name']} · {m['role']} · №{m['from']} → №{m['to']}"
