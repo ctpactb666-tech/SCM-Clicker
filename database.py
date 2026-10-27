@@ -4421,7 +4421,10 @@ class Database:
         slot = self.get_collection_slot(2)
         if slot is None:
             raise ValueError("Сбор №2 ещё не создан")
-        entries = self.db.query(CollectionEntry).filter_by(collection_id=slot.id).all()
+        entries = sorted(
+            self.db.query(CollectionEntry).filter_by(collection_id=slot.id).all(),
+            key=lambda entry: (entry.user_id, entry.id),
+        )
         fields = (
             "user_id", "display_name", "username", "game_nickname", "game_tag",
             "role", "tickets", "ruby_amount", "total_price", "receipt_file_id",
@@ -4441,7 +4444,10 @@ class Database:
             "total_price", "status", "receipt_file_id", "reviewed_by",
             "created_at", "reviewed_at",
         )
-        topups = self.db.query(CollectionTopup).filter_by(collection_id=slot.id).all()
+        topups = sorted(
+            self.db.query(CollectionTopup).filter_by(collection_id=slot.id).all(),
+            key=lambda topup: (topup.user_id, topup.id),
+        )
         saved_topups = [
             {name: (getattr(topup, name).isoformat()
                     if isinstance(getattr(topup, name), datetime)
@@ -4632,7 +4638,7 @@ class Database:
     def create_backup(self, label: str = "") -> Backup:
         """Снимает текущее состояние ВСЕХ участников (роль, билеты, рубины,
         оплата, ник/тег) в JSON. Не трогает саму таблицу участников."""
-        participants = self.get_all_participants()
+        participants = sorted(self.get_all_participants(), key=lambda p: p.user_id)
         snapshot = [{
             'user_id': p.user_id,
             'name': p.name,
