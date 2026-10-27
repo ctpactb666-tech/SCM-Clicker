@@ -20,6 +20,7 @@ from handlers import router, group_router, debug_router, game_reminder_watchdog,
 from models import init_db
 from background import ensure_background_exists
 from collection_scheduler import collection_two_auto_open_watchdog
+from collection_announcements import recruitment_announcement_watchdog
 
 
 # Создаем папку для данных
@@ -257,6 +258,7 @@ async def main():
         asyncio.create_task(game_reminder_watchdog(bot)),
         asyncio.create_task(collection_two_auto_open_watchdog(bot)),
         asyncio.create_task(nickname_commands_watchdog(bot)),
+        asyncio.create_task(recruitment_announcement_watchdog(bot)),
     ]
     logger.info("⏰ Сторожевой цикл напоминания о начале игры запущен")
     logger.info("⏰ Планировщик автооткрытия сбора №2 запущен (по умолчанию отключён)")
