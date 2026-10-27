@@ -1161,12 +1161,17 @@ class Database:
         # Telegram delivery uses abs(profile_id), but the outbox must retain
         # the signed game-profile ID so one person can receive both profiles'
         # separate invitations without lost or duplicated claims.
-        if not self._valid_collection_profile_id(user_id):
+        if type(user_id) is not int or not 0 < abs(user_id) < (1 << 63):
             raise ValueError("Неверный получатель приглашения")
         if result not in (None, True, False):
             raise ValueError("Неверный результат отправки")
         try:
             slot, settings = self._lock_collection_two_invitation()
+            # Validate negative IDs only *after* acquiring the SQLite writer
+            # lock; an earlier ORM lookup could start a read transaction and
+            # break BEGIN IMMEDIATE on SQLite.
+            if not self._valid_collection_profile_id(user_id):
+                raise ValueError("Неверный получатель приглашения")
             batch = settings.get("game_invitation")
             if not isinstance(batch, dict) or user_id not in batch.get("recipients", []):
                 raise ValueError("Получатель отсутствует в рассылке")
