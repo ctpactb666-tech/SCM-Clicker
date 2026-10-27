@@ -124,5 +124,59 @@ class TimedBanTests(unittest.TestCase):
                 user_id=1658607103).one().message_id, 11)
 
 
+    def test_final_block_survives_failed_video_message_and_retries(self):
+        self.schedule()
+        bot = MagicMock()
+        bot.send_message = AsyncMock(side_effect=[
+            RuntimeError("Telegram temporarily unavailable"),
+            SimpleNamespace(message_id=100),
+        ])
+        bot.delete_message = AsyncMock()
+        with patch.dict(os.environ, {
+                "SCM_BAN_MEDIA": "missing-test-ban-video.mp4",
+                "SCM_BAN_MEDIA_FILE_ID": ""}):
+            asyncio.run(timed_bans.run_timed_ban_tick(
+                bot, now=self.start + timedelta(minutes=10)))
+            with Database() as db:
+                self.assertTrue(db.is_user_blocked(1658607103))
+                self.assertEqual(db.db.query(TimedBotUserBan)
+                                 .filter_by(user_id=1658607103).one().state, "announcing")
+            asyncio.run(timed_bans.run_timed_ban_tick(
+                bot, now=self.start + timedelta(minutes=10, seconds=5)))
+            self.assertEqual(bot.send_message.await_count, 1)
+            asyncio.run(timed_bans.run_timed_ban_tick(
+                bot, now=self.start + timedelta(minutes=10, seconds=25)))
+        self.assertEqual(bot.send_message.await_count, 2)
+        with Database() as db:
+            self.assertEqual(db.db.query(TimedBotUserBan)
+                             .filter_by(user_id=1658607103).one().state, "done")
+
+    def test_promoted_dynamic_admin_is_not_blocked_at_deadline(self):
+        self.schedule()
+        with Database() as db:
+            db.set_setting("dynamic_admin_ids", "1658607103")
+        result = timed_bans.claim_timed_ban_step(
+            1658607103, self.start + timedelta(minutes=10))
+        self.assertTrue(result["cancelled_admin"])
+        with Database() as db:
+            self.assertFalse(db.is_user_blocked(1658607103))
+            self.assertEqual(db.db.query(TimedBotUserBan)
+                             .filter_by(user_id=1658607103).one().state, "cancelled")
+
+    def test_uploaded_video_is_saved_for_final_announcements(self):
+        video_message = MagicMock()
+        video_message.from_user.id = 999
+        video_message.chat.type = "private"
+        video_message.video.file_id = "telegram-mp4-file-id"
+        video_message.animation = None
+        video_message.answer = AsyncMock()
+        with patch.object(timed_bans, "is_super_admin", return_value=True):
+            asyncio.run(timed_bans.save_timed_ban_media(video_message))
+        with Database() as db:
+            self.assertEqual(db.get_setting("scm_ban_media_file_id"),
+                             "telegram-mp4-file-id")
+            self.assertEqual(db.get_setting("scm_ban_media_type"), "video")
+
+
 if __name__ == "__main__":
     unittest.main()
