@@ -8,6 +8,35 @@ import handlers
 
 
 class DualCollectionMenuTests(unittest.TestCase):
+    def test_start_deep_links_skip_collection_picker_and_open_selected_role(self):
+        async def run(payload, expected):
+            message = SimpleNamespace(
+                chat=SimpleNamespace(type="private"),
+                from_user=SimpleNamespace(
+                    id=123456789, full_name="Test user", username="tester"),
+                bot=object(), answer=AsyncMock(),
+            )
+            state = SimpleNamespace(clear=AsyncMock())
+            handler = AsyncMock()
+            video = AsyncMock()
+            with (
+                patch.object(handlers, "collection_participation_choice", handler),
+                patch.object(handlers, "maybe_send_welcome_video", video),
+            ):
+                await handlers.cmd_start.__wrapped__(
+                    message, state, SimpleNamespace(args=payload))
+            state.clear.assert_awaited_once()
+            handler.assert_awaited_once()
+            adapter, forwarded_state = handler.await_args.args
+            self.assertIs(forwarded_state, state)
+            self.assertEqual(adapter.data, expected)
+            self.assertEqual(adapter.from_user.id, 123456789)
+            message.answer.assert_not_awaited()
+            video.assert_not_awaited()
+
+        asyncio.run(run("scmjoin1", "scm_choose:1"))
+        asyncio.run(run("scmjoin2", "scm_choose:2"))
+
     def test_participation_menu_always_shows_two_choices(self):
         async def run(first_open, second_status):
             db = MagicMock()
