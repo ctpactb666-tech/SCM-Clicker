@@ -1145,9 +1145,16 @@ class Database:
                 outcome="corrected_to_second_profile",
             ))
             old_id, new_id = source.user_id, -real_user_id
-            moved_topups = (self.db.query(CollectionTopup)
-                            .filter_by(collection_id=slot.id, user_id=old_id)
-                            .update({"user_id": new_id}, synchronize_session=False))
+            topups = (self.db.query(CollectionTopup)
+                      .filter_by(collection_id=slot.id, user_id=old_id)
+                      .with_for_update().all())
+            if any(t.status in ("awaiting_receipt", "pending_review") for t in topups):
+                raise ValueError(
+                    "Есть незавершённые докупки. Сначала обработайте их чеки."
+                )
+            for topup in topups:
+                topup.user_id = new_id
+            moved_topups = len(topups)
             source.user_id = new_id
             source.display_name = str(second.name or source.display_name or "")[:255]
             source.username = str(second.username or source.username or "")[:255]
@@ -1314,79 +1321,6 @@ class Database:
         except IntegrityError as exc:
             self.db.rollback()
             raise ValueError("Вы уже зарегистрированы в сборе №2") from exc
-        except Exception:
-            self.db.rollback()
-            raise
-
-    def correct_collection_two_profile(self, real_user_id: int, *,
-                                       expected_entry_id: int):
-        """Move a *reviewed* slot-2 entry to its owner's second game profile.
-
-        One atomic ownership correction, NOT a second purchase or approval.
-        This must be explicitly confirmed by a super admin via the bot UI.
-        Existing receipt, approved_at and amounts are preserved. An existing
-        second-profile entry or unreviewed receipts/topups are never overwritten.
-        """
-        from models import CollectionEntry, CollectionSlot, CollectionTopup
-        if (type(real_user_id) is not int or real_user_id < 1_000_000
-                or type(expected_entry_id) is not int or expected_entry_id <= 0):
-            raise ValueError("Некорректный Telegram ID или заявка")
-        try:
-            if self.db.get_bind().dialect.name == "sqlite":
-                from sqlalchemy import text
-                self.db.execute(text("BEGIN IMMEDIATE"))
-            slot = (self.db.query(CollectionSlot)
-                    .filter_by(slot_number=2).with_for_update().first())
-            if slot is None or slot.status != "open":
-                raise ValueError("Исправление доступно только для открытого сбора №2")
-            profile = (self.db.query(Participant)
-                       .filter_by(user_id=-real_user_id).with_for_update().first())
-            if profile is None or not profile.game_nickname or not profile.game_tag:
-                raise ValueError("Второй игровой профиль с ником и тегом не найден")
-            original = (self.db.query(CollectionEntry)
-                        .filter_by(collection_id=slot.id, user_id=real_user_id)
-                        .with_for_update().first())
-            if original is None or original.id != expected_entry_id:
-                raise ValueError("Исходная заявка изменилась. Откройте исправление заново")
-            collision = (self.db.query(CollectionEntry)
-                         .filter_by(collection_id=slot.id, user_id=-real_user_id)
-                         .with_for_update().first())
-            if collision is not None:
-                raise ValueError("Второй профиль уже записан в сбор №2 — перезапись запрещена")
-            if original.receipt_status not in ("approved", "not_required", "redeemed_e"):
-                raise ValueError(
-                    "Перенос возможен только после решения по чеку. "
-                    "Ожидающий чек или неподтверждённую заявку не переносим"
-                )
-            topups = (self.db.query(CollectionTopup)
-                      .filter_by(collection_id=slot.id, user_id=real_user_id)
-                      .with_for_update().all())
-            if any(t.status in ("awaiting_receipt", "pending_review") for t in topups):
-                raise ValueError(
-                    "Есть незавершённые докупки: сначала завершите проверку чеков"
-                )
-            # Ownership is the only change: no second reservation, charge,
-            # confirmation or change in published seat / ticket counts.
-            original.user_id = -real_user_id
-            original.display_name = str(profile.name or "")[:255]
-            original.username = str(profile.username or "")[:255]
-            original.game_nickname = str(profile.game_nickname)[:100]
-            original.game_tag = str(profile.game_tag)[:50]
-            for topup in topups:
-                topup.user_id = -real_user_id
-            self.db.commit()
-            self.db.refresh(original)
-            return {
-                "entry_id": original.id,
-                "telegram_id": real_user_id,
-                "game_nickname": original.game_nickname,
-                "game_tag": original.game_tag,
-                "role": original.role,
-                "tickets": original.tickets,
-                "diamonds": original.ruby_amount,
-                "receipt_status": original.receipt_status,
-                "topups": len(topups),
-            }
         except Exception:
             self.db.rollback()
             raise
