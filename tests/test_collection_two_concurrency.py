@@ -78,7 +78,7 @@ class ConcurrentCollectionTwoTests(unittest.TestCase):
                     db.submit_collection_receipt(2, uid, f"photo-{uid}")
                 return True
             except ValueError as exc:
-                if "Места" not in str(exc):
+                if "места" not in str(exc).lower():
                     raise
                 return False
 
@@ -110,7 +110,7 @@ class ConcurrentCollectionTwoTests(unittest.TestCase):
                     db.submit_collection_receipt(2, uid, f"diamonds-{uid}")
                 return True
             except ValueError as exc:
-                if "Места" not in str(exc):
+                if "места" not in str(exc).lower():
                     raise
                 return False
 
