@@ -19,7 +19,7 @@ from config import config, build_miniapp_url
 from handlers import router, group_router, debug_router, game_reminder_watchdog, PartyTopicCleanMiddleware, GroupActivityMiddleware, DeleteMenuButtonPressMiddleware, BlockedUserMiddleware, nickname_commands_watchdog, update_collection_two_slots_message, update_party_slots_message
 from models import init_db
 from background import ensure_background_exists
-from collection_scheduler import collection_two_auto_open_watchdog
+from collection_scheduler import collection_two_auto_open_watchdog, collection_backup_watchdog
 from collection_announcements import recruitment_announcement_watchdog
 
 
@@ -266,11 +266,13 @@ async def main():
     background_tasks = [
         asyncio.create_task(game_reminder_watchdog(bot)),
         asyncio.create_task(collection_two_auto_open_watchdog(bot)),
+        asyncio.create_task(collection_backup_watchdog()),
         asyncio.create_task(nickname_commands_watchdog(bot)),
         asyncio.create_task(recruitment_announcement_watchdog(bot)),
     ]
     logger.info("⏰ Сторожевой цикл напоминания о начале игры запущен")
     logger.info("⏰ Планировщик автооткрытия сбора №2 запущен (по умолчанию отключён)")
+    logger.info("💾 Автосохранение обоих открытых сборов каждые 15 минут запущено")
     logger.info("📌 Планировщик подсказки «Ники и теги» запущен (раз в 4 часа)")
 
     try:
