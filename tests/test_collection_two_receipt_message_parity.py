@@ -98,5 +98,151 @@ class CollectionTwoReceiptMessageParity(unittest.TestCase):
         asyncio.run(run(False))
 
 
+class CollectionTwoReceiptStaleButtonTests(unittest.TestCase):
+    def test_duplicate_approval_cleans_all_admin_copies_without_second_notice(self):
+        async def run():
+            token = hashlib.sha256(b"proof").hexdigest()[:16]
+            callback = SimpleNamespace(
+                data=f"scm2_receipt:yes:123:{token}",
+                from_user=SimpleNamespace(id=9),
+                message=SimpleNamespace(
+                    chat=SimpleNamespace(type="private"), caption="Receipt",
+                    edit_caption=AsyncMock(), edit_reply_markup=AsyncMock(),
+                    answer=AsyncMock(),
+                ),
+                bot=SimpleNamespace(
+                    edit_message_caption=AsyncMock(),
+                    edit_message_reply_markup=AsyncMock(),
+                    send_message=AsyncMock(),
+                ),
+                answer=AsyncMock(),
+            )
+            db = MagicMock()
+            db.review_collection_receipt.side_effect = ValueError(
+                "Нет чека, ожидающего проверки")
+            db.get_collection_entry.return_value = SimpleNamespace(
+                role="ruby", user_id=123, tickets=0,
+                ruby_amount=400, total_price=0,
+                receipt_file_id="proof", receipt_status="approved",
+                game_nickname="Nick", game_tag="Tag", display_name="Name",
+            )
+            db.get_setting.return_value = "[[9,100],[10,200]]"
+            cm = MagicMock()
+            cm.__enter__.return_value = db
+            with (patch.object(handlers, "Database", return_value=cm),
+                  patch.object(handlers, "is_admin", return_value=True),
+                  patch.object(handlers, "maybe_trigger_collection_two_randomizer",
+                               new_callable=AsyncMock) as randomizer,
+                  patch.object(handlers, "update_collection_two_slots_message",
+                               new_callable=AsyncMock) as board):
+                await handlers.collection_two_review_receipt(callback)
+            self.assertIn("уже подтверждён", callback.answer.await_args.args[0])
+            self.assertEqual(callback.bot.edit_message_caption.await_count, 2)
+            self.assertIn("ПОДТВЕРЖДЕНО",
+                          callback.bot.edit_message_caption.await_args.kwargs["caption"])
+            self.assertTrue(callback.message.edit_caption.awaited)
+            callback.bot.send_message.assert_not_awaited()
+            callback.message.answer.assert_not_awaited()
+            randomizer.assert_not_awaited()
+            board.assert_not_awaited()
+            db.review_collection_receipt.assert_called_once()
+        asyncio.run(run())
+
+    def test_newer_pending_receipt_is_never_decided_by_old_button(self):
+        async def run():
+            token = hashlib.sha256(b"old-photo").hexdigest()[:16]
+            callback = SimpleNamespace(
+                data=f"scm2_receipt:yes:123:{token}",
+                from_user=SimpleNamespace(id=9),
+                message=SimpleNamespace(
+                    chat=SimpleNamespace(type="private"),
+                    edit_reply_markup=AsyncMock(),
+                ),
+                bot=SimpleNamespace(
+                    edit_message_caption=AsyncMock(), send_message=AsyncMock()),
+                answer=AsyncMock(),
+            )
+            db = MagicMock()
+            db.review_collection_receipt.side_effect = ValueError(
+                "Нет чека, ожидающего проверки")
+            db.get_collection_entry.return_value = SimpleNamespace(
+                receipt_file_id="new-photo", receipt_status="pending")
+            cm = MagicMock()
+            cm.__enter__.return_value = db
+            with (patch.object(handlers, "Database", return_value=cm),
+                  patch.object(handlers, "is_admin", return_value=True)):
+                await handlers.collection_two_review_receipt(callback)
+            self.assertIn("устарела", callback.answer.await_args.args[0])
+            callback.message.edit_reply_markup.assert_awaited_once_with(
+                reply_markup=None)
+            callback.bot.edit_message_caption.assert_not_awaited()
+            callback.bot.send_message.assert_not_awaited()
+        asyncio.run(run())
+
+    def test_success_marks_all_copies_and_notifies_user_once(self):
+        async def run():
+            token = hashlib.sha256(b"proof").hexdigest()[:16]
+            callback = SimpleNamespace(
+                data=f"scm2_receipt:yes:123:{token}",
+                from_user=SimpleNamespace(
+                    id=9, full_name="Admin", username="admin"),
+                message=SimpleNamespace(
+                    chat=SimpleNamespace(type="private"), caption="Receipt",
+                    edit_caption=AsyncMock(), edit_reply_markup=AsyncMock(),
+                    answer=AsyncMock(),
+                ),
+                bot=SimpleNamespace(
+                    edit_message_caption=AsyncMock(),
+                    edit_message_reply_markup=AsyncMock(),
+                    send_message=AsyncMock(),
+                ),
+                answer=AsyncMock(),
+            )
+            db = MagicMock()
+            db.review_collection_receipt.return_value = SimpleNamespace(
+                role="ruby", tickets=0, ruby_amount=400, total_price=0,
+                receipt_file_id="proof", game_nickname="Nick",
+                game_tag="Tag", display_name="Name")
+            db.get_setting.return_value = "[[9,100],[10,200]]"
+            db.get_collection_two_time.return_value = "21:00"
+            cm = MagicMock()
+            cm.__enter__.return_value = db
+            with (patch.object(handlers, "Database", return_value=cm),
+                  patch.object(handlers, "is_admin", return_value=True),
+                  patch.object(handlers, "maybe_trigger_collection_two_randomizer",
+                               new_callable=AsyncMock),
+                  patch.object(handlers, "update_collection_two_slots_message",
+                               new_callable=AsyncMock)):
+                await handlers.collection_two_review_receipt(callback)
+            self.assertEqual(callback.bot.edit_message_caption.await_count, 2)
+            self.assertEqual(callback.bot.send_message.await_count, 1)
+            self.assertIn("400 алмазов",
+                          callback.bot.send_message.await_args.args[1])
+            self.assertIn("подтверждён",
+                          callback.bot.send_message.await_args.args[1])
+        asyncio.run(run())
+
+    def test_delivery_remembers_message_ids_for_each_admin(self):
+        async def run():
+            bot = SimpleNamespace(send_photo=AsyncMock(
+                side_effect=[SimpleNamespace(message_id=11),
+                             SimpleNamespace(message_id=22)]),
+                send_document=AsyncMock())
+            with (patch.object(handlers, "get_all_admin_ids",
+                               return_value=[9, 10]),
+                  patch.object(handlers, "is_admin", return_value=True),
+                  patch.object(handlers, "remember_collection_two_receipt_copies")
+                               as remember):
+                count = await handlers.deliver_collection_two_receipt_to_admins(
+                    bot, user_id=123, role="ruby", tickets=0,
+                    ruby_amount=400, total_price=0, file_id="proof",
+                    is_document=False)
+            self.assertEqual(count, 2)
+            remember.assert_called_once()
+            self.assertEqual(sorted(remember.call_args.args[2]),
+                             [(9, 11), (10, 22)])
+        asyncio.run(run())
+
+
 if __name__ == "__main__":
     unittest.main()
