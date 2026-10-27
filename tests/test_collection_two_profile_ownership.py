@@ -10,7 +10,7 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from database import Database
-from models import Base, CollectionEntry, CollectionTopup, ParticipantRole
+from models import Base, CollectionEntry, CollectionEntryArchive, CollectionTopup, ParticipantRole
 
 
 OWNER_ID = 5902765544
@@ -30,7 +30,7 @@ class SecondProfileRoundTwoOwnershipTests(unittest.TestCase):
                 2, status="open", mode="manual",
                 chat_id=-100222, topic_id=22,
                 settings_json=(
-                    '{"ticket_price":110,"ruby_price":0,'
+                    '{"ticket_price":110,"ruby_price":20,'
                     '"max_donat":14,"max_ruby":6,"max_guest":0,'
                     '"max_tickets":70,"min_ruby":1,"min_tickets":1}'
                 ),
@@ -92,12 +92,12 @@ class SecondProfileRoundTwoOwnershipTests(unittest.TestCase):
             db.db.commit()
             before = db.get_collection_entry(2, OWNER_ID)
             previous_approval = before.approved_at
-            result = db.correct_collection_two_profile(
+            result = db.transfer_approved_collection_two_to_second_profile(
                 OWNER_ID, expected_entry_id=original_id,
             )
             self.assertEqual(result["entry_id"], original_id)
             self.assertEqual(result["diamonds"], 400)
-            self.assertEqual(result["topups"], 1)
+            self.assertEqual(result["moved_topups"], 1)
             self.assertIsNone(db.get_collection_entry(2, OWNER_ID))
             updated = db.get_collection_entry(2, -OWNER_ID)
             self.assertEqual(updated.id, original_id)
@@ -111,8 +111,15 @@ class SecondProfileRoundTwoOwnershipTests(unittest.TestCase):
                 db.get_collection_two_topups(user_id=-OWNER_ID)[0].quantity, 100
             )
             self.assertEqual(len(db.get_collection_entries(2)), 1)
-            with self.assertRaisesRegex(ValueError, "изменилась"):
-                db.correct_collection_two_profile(
+            audit = db.db.query(CollectionEntryArchive).filter_by(
+                collection_id=updated.collection_id,
+                outcome="corrected_to_second_profile",
+            ).all()
+            self.assertEqual(len(audit), 1)
+            self.assertEqual(audit[0].user_id, OWNER_ID)
+            self.assertEqual(audit[0].ruby_amount, 400)
+            with self.assertRaisesRegex(ValueError, "изменена"):
+                db.transfer_approved_collection_two_to_second_profile(
                     OWNER_ID, expected_entry_id=original_id,
                 )
 
@@ -121,8 +128,8 @@ class SecondProfileRoundTwoOwnershipTests(unittest.TestCase):
         with self.db() as db:
             db.get_collection_entry(2, OWNER_ID).receipt_status = "pending"
             db.db.commit()
-            with self.assertRaisesRegex(ValueError, "Перенос возможен только"):
-                db.correct_collection_two_profile(
+            with self.assertRaisesRegex(ValueError, "Перенос допускается только"):
+                db.transfer_approved_collection_two_to_second_profile(
                     OWNER_ID, expected_entry_id=original_id,
                 )
             self.assertIsNotNone(db.get_collection_entry(2, OWNER_ID))
@@ -132,8 +139,8 @@ class SecondProfileRoundTwoOwnershipTests(unittest.TestCase):
         original_id = self.seed_approved_main()
         with self.db() as db:
             db.register_collection_two(-OWNER_ID, "ruby", 200)
-            with self.assertRaisesRegex(ValueError, "перезапись запрещена"):
-                db.correct_collection_two_profile(
+            with self.assertRaisesRegex(ValueError, "объединять"):
+                db.transfer_approved_collection_two_to_second_profile(
                     OWNER_ID, expected_entry_id=original_id,
                 )
             self.assertEqual(db.get_collection_entry(2, OWNER_ID).ruby_amount, 400)
@@ -150,7 +157,7 @@ class SecondProfileRoundTwoOwnershipTests(unittest.TestCase):
             ))
             db.db.commit()
             with self.assertRaisesRegex(ValueError, "незавершённые докупки"):
-                db.correct_collection_two_profile(
+                db.transfer_approved_collection_two_to_second_profile(
                     OWNER_ID, expected_entry_id=original_id,
                 )
             self.assertIsNotNone(db.get_collection_entry(2, OWNER_ID))
@@ -159,7 +166,7 @@ class SecondProfileRoundTwoOwnershipTests(unittest.TestCase):
     def test_cannot_delete_second_profile_after_transfer(self):
         original_id = self.seed_approved_main()
         with self.db() as db:
-            db.correct_collection_two_profile(
+            db.transfer_approved_collection_two_to_second_profile(
                 OWNER_ID, expected_entry_id=original_id,
             )
             with self.assertRaisesRegex(ValueError, "Второй профиль участвует"):
