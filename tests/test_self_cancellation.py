@@ -35,7 +35,7 @@ class SelfWithdrawalRoundTests(unittest.TestCase):
                 2, status="open", mode="manual",
                 chat_id=-1003786224111, topic_id=666814,
                 settings_json=json.dumps({
-                    "ticket_price": 110, "ruby_price": 0,
+                    "ticket_price": 110, "ruby_price": 1,
                     "max_donat": 14, "max_ruby": 6,
                     "max_guest": 3, "max_tickets": 70,
                     "min_ruby": 200, "min_tickets": 1,
