@@ -16,7 +16,7 @@ from clicker_api import make_app, offload_db_handler
 
 
 from config import config, build_miniapp_url
-from handlers import router, group_router, debug_router, game_reminder_watchdog, PartyTopicCleanMiddleware, GroupActivityMiddleware, DeleteMenuButtonPressMiddleware, BlockedUserMiddleware, nickname_commands_watchdog, update_collection_two_slots_message
+from handlers import router, group_router, debug_router, game_reminder_watchdog, PartyTopicCleanMiddleware, GroupActivityMiddleware, DeleteMenuButtonPressMiddleware, BlockedUserMiddleware, nickname_commands_watchdog, update_collection_two_slots_message, update_party_slots_message
 from models import init_db
 from background import ensure_background_exists
 from collection_scheduler import collection_two_auto_open_watchdog
@@ -221,6 +221,15 @@ async def main():
     dp.include_router(group_router)
     dp.include_router(debug_router)
 
+
+    # Ensure the first collection board also reflects the deployed code
+    # before new messages come in. Does not create or delete registrations.
+    try:
+        refreshed_primary = await update_party_slots_message(bot)
+        if not refreshed_primary:
+            logger.warning("Не удалось обновить табло сбора №1 при запуске")
+    except Exception:
+        logger.exception("Ошибка восстановления табло сбора №1 при запуске")
 
     # After a Bothost/GitHub redeploy, replace a previously published
     # collection-2 board even when there have been no new registrations.
