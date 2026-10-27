@@ -11684,7 +11684,10 @@ async def scm_announcement_time_input(message: Message, state: FSMContext):
         with Database() as db:
             old_body, old_time = get_scm_announcement_snapshot(db, slot)
             if data.get("scm_announce_mode") == "time":
-                body = replace_scm_announcement_wall_time(old_body, old_time, new_time)
+                body = old_body
+            # This also covers an edited text that still mentions the previous
+            # time inside "Сегодня в 20:30".
+            body = replace_scm_announcement_wall_time(body, old_time, new_time)
             if slot == 1:
                 if data.get("scm_announce_mode") == "edit" or body != old_body:
                     db.set_setting("party_announce_text", body)
@@ -13635,27 +13638,7 @@ async def handle_admin_repost_announcement_btn(message: Message):
         await message.answer("❌ Группа не привязана (Привязка к группе).")
         return
 
-    bot_info = await message.bot.get_me()
-    deep_link = f"https://t.me/{bot_info.username}?start=scmjoin1"
-    kb = InlineKeyboardMarkup(
-        inline_keyboard=[[InlineKeyboardButton(text="🎟 Перейти к боту для участия", url=deep_link)]]
-    )
-
-    try:
-        sent = await message.bot.send_message(
-            welcome_chat_id, text,
-            message_thread_id=get_welcome_topic_id(),
-            reply_markup=kb, parse_mode="Markdown"
-        )
-    except Exception as e:
-        await message.answer(f"❌ Не удалось опубликовать: {e}")
-        return
-
-    with Database() as db:
-        db.set_setting('announcement_message_id', str(sent.message_id))
-        db.set_setting('announcement_chat_id', str(welcome_chat_id))
-
-    await message.answer("✅ Анонс сбора опубликован заново.")
+    await report_scm_announcement_publication(message, 1, force=True)
 
 @router.message(F.text == "🔗 Пригласить по ID")
 async def handle_invite_by_id_btn(message: Message, state: FSMContext):
@@ -21166,6 +21149,8 @@ async def process_announce_time(message: Message, state: FSMContext):
         await message.answer("❌ Введите время ЧЧ:ММ, например 21:00.")
         return
     with Database() as db:
+        previous = db.get_setting("party_time", "")
+        new_text = replace_scm_announcement_wall_time(new_text, previous, new_time)
         db.set_setting('party_announce_text', new_text)
         set_party_time(db, new_time)
 
