@@ -20312,6 +20312,8 @@ async def _threshold_after_update(bot, code: str, slot: int,
         await update_party_slots_message(bot)
         await maybe_trigger_auto_randomizer(bot)
     if code in PLACES_CODES and slot == 2:
+        # Announce the new live limit immediately, not only on the 30-minute loop.
+        await update_collection_two_slots_message(bot)
         await maybe_trigger_collection_two_randomizer(bot)
     if code == "price_per_ticket" and new_value != old_value:
         if slot == 1:
