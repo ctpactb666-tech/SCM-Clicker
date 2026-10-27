@@ -5667,6 +5667,7 @@ async def scm_cancel_yes(callback: CallbackQuery, state: FSMContext):
         await callback.answer(str(exc)[:180], show_alert=True)
         return
     await state.clear()
+    await callback.answer("✅ Участие отменено")
     # Close obsolete admin keyboards; the database transition above already
     # makes any old approvals invalid even if Telegram refuses editing.
     try:
@@ -5733,7 +5734,6 @@ async def scm_cancel_yes(callback: CallbackQuery, state: FSMContext):
         await publish_recruitment_announcement(callback.bot)
     except Exception:
         logger.exception("Не удалось обновить общий анонс SCM после отмены")
-    await callback.answer("✅ Отмена завершена")
 
 
 @router.callback_query(F.data == "cancel_participation_stay")
