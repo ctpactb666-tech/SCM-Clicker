@@ -1789,7 +1789,12 @@ class Database:
             raise
 
     def cancel_collection_two_application(self, user_id: int, *,
-                                           allow_confirmed: bool = False):
+                                           allow_confirmed: bool = False,
+                                           admin_id: int | None = None,
+                                           block_user: bool = False,
+                                           expected_role: str | None = None,
+                                           expected_amount: int | None = None,
+                                           expected_status: str | None = None):
         """Withdraw the selected game profile from slot 2 and release its seat.
 
         Keep approved/pending receipt evidence in CollectionEntryArchive.
@@ -1812,6 +1817,15 @@ class Database:
                      .with_for_update().first())
             if entry is None:
                 raise ValueError("В этом профиле нет заявки на сбор №2")
+            if admin_id is not None:
+                if type(admin_id) is not int or admin_id <= 0:
+                    raise ValueError("Неверный администратор")
+                actual_amount = int(
+                    entry.tickets if entry.role == "donat"
+                    else entry.ruby_amount if entry.role == "ruby" else 1)
+                if (entry.role != expected_role or actual_amount != expected_amount
+                        or entry.receipt_status != expected_status):
+                    raise ValueError("Заявка изменилась. Обновите список и подтвердите заново.")
             if entry.receipt_status == "redeemed_e":
                 raise ValueError(
                     "Гость за Е-баллы: для отмены и возврата Е обратитесь к администратору"
@@ -1828,7 +1842,9 @@ class Database:
                 total_price=entry.total_price, receipt_file_id=entry.receipt_file_id,
                 receipt_status=entry.receipt_status, is_guest=entry.is_guest,
                 joined_at=entry.joined_at, approved_at=entry.approved_at,
-                outcome="self_withdrawn" if allow_confirmed else "withdrawn",
+                outcome=("admin_blocked" if block_user else "admin_removed")
+                        if admin_id is not None else
+                        ("self_withdrawn" if allow_confirmed else "withdrawn"),
             ))
             for topup in self.db.query(CollectionTopup).filter_by(
                 collection_id=slot.id, user_id=user_id,
@@ -1842,6 +1858,8 @@ class Database:
                 key=f"scm_transfer_pending_receipt:2:{user_id}").first()
             if transfer_marker is not None:
                 transfer_marker.value = ""
+            if block_user:
+                self._admin_block_in_transaction(user_id, admin_id)
             self.db.commit()
             return True
         except Exception:
@@ -2760,7 +2778,12 @@ class Database:
             logger.error(f"❌ Ошибка отклонения чека: {e}")
             raise
 
-    def cancel_primary_unconfirmed_application(self, user_id: int) -> bool:
+    def cancel_primary_unconfirmed_application(self, user_id: int, *,
+                                               admin_id: int | None = None,
+                                               block_user: bool = False,
+                                               expected_role: str | None = None,
+                                               expected_amount: int | None = None,
+                                               expected_status: str | None = None) -> bool:
         """Cancel the active first-round registration without losing its audit trail.
 
         Owner initiates this explicitly, and must still submit a NEW application
@@ -2776,6 +2799,21 @@ class Database:
             participant = self.get_participant(user_id)
             if participant is None:
                 raise ValueError("Профиль не найден")
+            if admin_id is not None:
+                if type(admin_id) is not int or admin_id <= 0:
+                    raise ValueError("Неверный администратор")
+                real_role = (participant.role.value if participant.role != ParticipantRole.PENDING
+                             else participant.pending_role.value if participant.pending_role
+                             in (ParticipantRole.DONAT, ParticipantRole.RUBY)
+                             else "guest" if participant.is_guest else None)
+                real_amount = int(
+                    (participant.tickets if participant.role != ParticipantRole.PENDING
+                     else participant.pending_tickets) if real_role == "donat" else
+                    (participant.ruby_amount if participant.role != ParticipantRole.PENDING
+                     else participant.pending_ruby_amount) if real_role == "ruby" else 1)
+                if (real_role != expected_role or real_amount != expected_amount
+                        or (participant.receipt_status or "none") != expected_status):
+                    raise ValueError("Заявка изменилась. Обновите список и подтвердите заново.")
             if participant.guest_via_plus:
                 raise ValueError(
                     "Гость за Е-баллы: для отмены и возврата Е обратитесь к администратору"
@@ -2807,7 +2845,8 @@ class Database:
                 receipt_status=participant.receipt_status or "none",
                 is_guest=bool(participant.is_guest or participant.role == ParticipantRole.GUEST),
                 approved_at=participant.approved_at,
-                outcome="self_withdrawn",
+                outcome=("admin_blocked" if block_user else "admin_removed")
+                        if admin_id is not None else "self_withdrawn",
             ))
             participant.role = ParticipantRole.PENDING
             participant.tickets = 0
@@ -2826,11 +2865,60 @@ class Database:
             participant.receipt_admin_messages = None
             participant.is_guest = False
             participant.guest_via_plus = False
+            transfer_marker = self.db.query(Settings).filter_by(
+                key=f"scm_transfer_pending_receipt:1:{user_id}").first()
+            if transfer_marker is not None:
+                transfer_marker.value = ""
+            if block_user:
+                self._admin_block_in_transaction(user_id, admin_id)
             self.db.commit()
             return True
         except Exception:
             self.db.rollback()
             raise
+
+    def _admin_block_in_transaction(self, user_id: int, admin_id: int):
+        """Record a persistent SCM account block within the cancellation transaction."""
+        from config import config
+        from models import BotUserBlock
+        if admin_id is None or type(admin_id) is not int or admin_id <= 0:
+            raise ValueError("Неверный администратор")
+        telegram_id = abs(user_id)
+        dynamic = self.db.query(Settings.value).filter_by(key="dynamic_admin_ids").first()
+        dynamic_ids = set((dynamic[0] or "").split(",")) if dynamic else set()
+        if telegram_id in config.ADMIN_IDS or str(telegram_id) in {
+                item.strip() for item in dynamic_ids}:
+            raise ValueError("Администраторов SCM блокировать нельзя")
+        block = self.db.query(BotUserBlock).filter_by(user_id=telegram_id).first()
+        if block is None:
+            self.db.add(BotUserBlock(user_id=telegram_id, admin_id=admin_id))
+
+    def admin_remove_collection_participant(
+            self, slot: int, user_id: int, *, admin_id: int,
+            expected_role: str, expected_amount: int, expected_status: str,
+            block_user: bool = False) -> bool:
+        """Release ONLY the chosen collection place, with an archived payment snapshot.
+
+        Blocking additionally blocks the real Telegram account (both game profiles).
+        Guests paid with E cannot be silently withdrawn or refunded here.
+        """
+        if slot not in (1, 2) or not self._valid_collection_profile_id(user_id):
+            raise ValueError("Некорректный сбор или игровой профиль")
+        if type(admin_id) is not int or admin_id <= 0 or type(block_user) is not bool:
+            raise ValueError("Некорректное административное действие")
+        if expected_role not in ("donat", "ruby", "guest") or type(expected_amount) is not int:
+            raise ValueError("Неверные данные заявки")
+        if not isinstance(expected_status, str):
+            raise ValueError("Неверный статус чека")
+        if slot == 1:
+            return self.cancel_primary_unconfirmed_application(
+                user_id, admin_id=admin_id, block_user=block_user,
+                expected_role=expected_role, expected_amount=expected_amount,
+                expected_status=expected_status)
+        return self.cancel_collection_two_application(
+            user_id, allow_confirmed=True, admin_id=admin_id,
+            block_user=block_user, expected_role=expected_role,
+            expected_amount=expected_amount, expected_status=expected_status)
 
     def reset_participant_to_pending(self, user_id: int) -> bool:
         """Сбрасывает роль/оплату участника обратно в "ожидает выбора роли" -
