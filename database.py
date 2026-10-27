@@ -1816,6 +1816,13 @@ class Database:
                 "Второй профиль участвует в сборе №2. Удаление до окончания "
                 "и очистки этого сбора невозможно."
             )
+        from models import ParticipantRole
+        if (p.role != ParticipantRole.PENDING or
+                p.receipt_status in ("pending", "approved", "processing")):
+            raise ValueError(
+                "У второго профиля есть участие или чек по сбору №1. "
+                "Удаление до окончания и очистки этого сбора невозможно."
+            )
         self.db.delete(p)
         self.db.commit()
         self.set_setting(f'active_profile_{real_user_id}', '1')
@@ -2181,8 +2188,10 @@ class Database:
     def redeem_primary_guest_slot(self, user_id: int, real_user_id: int,
                                   chat_id: int, cost: int, plus_slot_cap: int) -> int:
         """Spend reputation and reserve a guest seat in one database transaction."""
-        if any(type(value) is not int or value <= 0
-               for value in (user_id, real_user_id, cost)):
+        if (not self._valid_collection_profile_id(user_id)
+                or type(real_user_id) is not int or real_user_id <= 0
+                or abs(user_id) != real_user_id
+                or type(cost) is not int or cost <= 0):
             raise ValueError("Некорректные параметры гостевого места")
         if type(plus_slot_cap) is not int or plus_slot_cap <= 0:
             raise ValueError("Гостевые места за баллы закончились")
