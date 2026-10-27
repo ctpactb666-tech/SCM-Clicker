@@ -492,6 +492,38 @@ class Database:
             self.db.rollback()
             raise
 
+    def set_collection_two_party_count(self, count: int) -> int:
+        """Change only the second collection's public party counter.
+
+        Unlike the legacy global counter, the slot-two value belongs to its
+        settings_json. The transaction serializes edits with live registration
+        and never touches participant records or collection #1.
+        """
+        from models import CollectionSlot
+        if type(count) is not int or not 0 <= count <= 1000000:
+            raise ValueError("Количество вечеринок №2 должно быть от 0 до 1000000")
+        try:
+            if self.db.get_bind().dialect.name == "sqlite":
+                from sqlalchemy import text
+                self.db.execute(text("BEGIN IMMEDIATE"))
+            slot = (self.db.query(CollectionSlot).filter_by(slot_number=2)
+                    .with_for_update().first())
+            if slot is None or slot.status not in ("draft", "open"):
+                raise ValueError("Счётчик сбора №2 доступен в подготовке или во время сбора")
+            try:
+                settings = json.loads(slot.settings_json or "{}")
+            except (ValueError, TypeError) as exc:
+                raise ValueError("Повреждены настройки второго сбора") from exc
+            if not isinstance(settings, dict):
+                raise ValueError("Повреждены настройки второго сбора")
+            settings["party_count"] = count
+            slot.settings_json = json.dumps(settings, ensure_ascii=False)
+            self.db.commit()
+            return count
+        except Exception:
+            self.db.rollback()
+            raise
+
     def set_collection_two_time(self, time_hhmm: str):
         """Store display time for slot 2; does not schedule automatic opening."""
         import json
