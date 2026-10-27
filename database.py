@@ -539,7 +539,18 @@ class Database:
             raise ValueError("Некорректные настройки сбора") from exc
         if not isinstance(settings, dict):
             raise ValueError("Некорректные настройки сбора")
+        old_time = settings.get("start_time")
+        if isinstance(old_time, str) and old_time and old_time != time_hhmm:
+            announcement = settings.get("announcement_text")
+            if isinstance(announcement, str):
+                settings["announcement_text"] = re.sub(
+                    r"(?<!\d)" + re.escape(old_time) + r"(?!\d)",
+                    time_hhmm, announcement
+                )
         settings["start_time"] = time_hhmm
+        # A manual time edit must not be overwritten by the next
+        # automatic/manual/test wizard.
+        settings["announce_override_enabled"] = True
         slot.settings_json = json.dumps(settings, ensure_ascii=False)
         self.db.commit()
         return time_hhmm
