@@ -395,6 +395,106 @@ class AdminCollectionTransferTests(unittest.TestCase):
                                    3, 0, 330, "unrelated-new-proof")
             self.assertIsNone(db.recent_transfer_origin(1, 111209))
 
+    def test_admin_removes_unpaid_first_round_seat_with_archive(self):
+        with Database() as db:
+            db.add_participant({
+                "user_id": 111310, "name": "Reserved dealer",
+                "role": ParticipantRole.PENDING,
+                "pending_role": ParticipantRole.DONAT,
+                "pending_tickets": 5, "receipt_status": "pending",
+                "receipt_file_id": None,
+            })
+            self.assertTrue(db.admin_remove_collection_participant(
+                1, 111310, admin_id=999,
+                expected_role="donat", expected_amount=5,
+                expected_status="pending"))
+            row = db.get_participant(111310)
+            self.assertEqual(row.role, ParticipantRole.PENDING)
+            self.assertIsNone(row.pending_role)
+            self.assertEqual(row.pending_tickets, 0)
+            archive = db.db.query(CollectionEntryArchive).filter_by(
+                user_id=111310, outcome="admin_removed").one()
+            self.assertEqual(archive.tickets, 5)
+            self.assertFalse(db.is_user_blocked(111310))
+
+    def test_admin_removes_unpaid_second_round_seat_with_archive(self):
+        with Database() as db:
+            db.register_collection_two(111311, "donat", 3,
+                                       display_name="Pending dealer")
+            self.assertEqual(db.get_collection_two_capacity()["donat"]["occupied"], 1)
+            db.admin_remove_collection_participant(
+                2, 111311, admin_id=999,
+                expected_role="donat", expected_amount=3,
+                expected_status="not_submitted")
+            self.assertIsNone(db.get_collection_entry(2, 111311))
+            self.assertEqual(db.get_collection_two_capacity()["donat"]["occupied"], 0)
+            self.assertEqual(db.db.query(CollectionEntryArchive).filter_by(
+                user_id=111311, outcome="admin_removed").count(), 1)
+
+    def test_admin_block_second_round_blocks_real_telegram_account(self):
+        with Database() as db:
+            db.register_collection_two(111312, "ruby", 200,
+                                       display_name="Repeated nonpayer")
+            db.admin_remove_collection_participant(
+                2, 111312, admin_id=999, block_user=True,
+                expected_role="ruby", expected_amount=200,
+                expected_status="not_submitted")
+            self.assertIsNone(db.get_collection_entry(2, 111312))
+            self.assertTrue(db.is_user_blocked(111312))
+            self.assertTrue(db.is_user_blocked(-111312))
+            self.assertEqual(db.db.query(CollectionEntryArchive).filter_by(
+                user_id=111312, outcome="admin_blocked").count(), 1)
+
+    def test_admin_action_rejects_stale_quantity_without_freeing_seat(self):
+        with Database() as db:
+            db.register_collection_two(111313, "donat", 4,
+                                       display_name="Changed quantity")
+            with self.assertRaisesRegex(ValueError, "изменилась"):
+                db.admin_remove_collection_participant(
+                    2, 111313, admin_id=999,
+                    expected_role="donat", expected_amount=3,
+                    expected_status="not_submitted")
+            self.assertIsNotNone(db.get_collection_entry(2, 111313))
+            self.assertEqual(db.db.query(CollectionEntryArchive).filter_by(
+                user_id=111313).count(), 0)
+
+    def test_separate_second_round_announcement_and_time(self):
+        with Database() as db:
+            db.set_setting("party_announce_text", "Day announcement")
+            db.set_setting("party_time", "15:00")
+            db.set_collection_two_announcement("Evening announcement", "21:00")
+            self.assertEqual(db.get_collection_two_time(), "21:00")
+            self.assertEqual(db.get_collection_two_announcement(), "Evening announcement")
+            self.assertEqual(db.get_setting("party_announce_text"), "Day announcement")
+            self.assertEqual(db.get_setting("party_time"), "15:00")
+            with self.assertRaisesRegex(ValueError, "ЧЧ:ММ"):
+                db.set_collection_two_announcement("Bad time", "29:00")
+            self.assertEqual(db.get_collection_two_time(), "21:00")
+
+    def test_double_confirm_of_admin_seat_release_is_rejected(self):
+        data = {
+            "scm_transfer_selected": {111311},
+            "scm_manage_preview": {
+                "token": "1234567890abcdef", "slot": 2, "action": "remove",
+                "members": {111311: ("donat", 3, "not_submitted")},
+            },
+        }
+        self.assertEqual(
+            handlers.consume_collection_manage_preview(
+                data, 2, "remove", "1234567890abcdef"),
+            {111311: ("donat", 3, "not_submitted")})
+        with self.assertRaisesRegex(ValueError, "устарело"):
+            handlers.consume_collection_manage_preview(
+                data, 2, "remove", "1234567890abcdef")
+
+    def test_second_round_admin_keyboard_and_announcement_picker(self):
+        manage = [b.text for row in Keyboards.admin_manage_scm_reply().keyboard
+                  for b in row]
+        self.assertIn("🔵 Управление сбором №2", manage)
+        picker = [b.callback_data for row in handlers.scm_announce_picker_keyboard().inline_keyboard
+                  for b in row]
+        self.assertEqual(set(picker), {"scm_announce:show:1", "scm_announce:show:2"})
+
     def test_menu_has_one_roster_and_no_duplicate_receipts(self):
         texts = [button.text for row in Keyboards.admin_manage_users_reply().keyboard
                  for button in row]
