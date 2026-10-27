@@ -3463,7 +3463,9 @@ async def collection_two_role_reply(message: Message, state: FSMContext):
 
 @router.message(SecondCollectionRoleStates.waiting_role, F.text.startswith("🎖 Гость за "))
 async def collection_two_e_guest_reply(message: Message, state: FSMContext):
-    await collection_two_e_guest_start(_ReplyButtonCallback(message, "scm2_eguest:start"))
+    await collection_two_e_guest_start(
+        _ReplyButtonCallback(message, "scm2_eguest:start"), state,
+    )
 
 
 @router.message(SecondCollectionRoleStates.waiting_role)
@@ -3632,7 +3634,7 @@ async def collection_participation_choice(callback: CallbackQuery, state: FSMCon
 
 
 @router.callback_query(F.data == "scm2_eguest:start")
-async def collection_two_e_guest_start(callback: CallbackQuery):
+async def collection_two_e_guest_start(callback: CallbackQuery, state: FSMContext = None):
     if callback.message.chat.type != "private":
         await callback.answer("Откройте личный чат с ботом.", show_alert=True)
         return
@@ -3640,9 +3642,18 @@ async def collection_two_e_guest_start(callback: CallbackQuery):
     if not subscribed:
         await callback.answer(reason[:180], show_alert=True)
         return
+    try:
+        if state is None:
+            with Database() as db:
+                profile_id = db.get_effective_user_id(callback.from_user.id)
+        else:
+            profile_id = await collection_two_player_id(state, callback.from_user.id)
+    except ValueError as exc:
+        await callback.answer(str(exc)[:180], show_alert=True)
+        return
     with Database() as db:
         slot = db.get_collection_slot(2)
-        entry = db.get_collection_entry(2, callback.from_user.id)
+        entry = db.get_collection_entry(2, profile_id)
         offer = db.get_collection_two_e_guest_availability()
         chat_id = db.get_guest_wallet_chat_id()
         balance = db.get_user_plus_total(chat_id, callback.from_user.id) if chat_id else 0
@@ -3662,7 +3673,7 @@ async def collection_two_e_guest_start(callback: CallbackQuery):
         reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
             InlineKeyboardButton(
                 text=f"✅ Списать {offer['cost']} Е и стать гостем",
-                callback_data=f"scm2_eguest:pay:{offer['cost']}",
+                callback_data=f"scm2_eguest:pay:{offer['cost']}:{profile_id}",
             ),
             InlineKeyboardButton(text="❌ Отмена", callback_data="scm_choose:2"),
         ]]),
@@ -3682,13 +3693,21 @@ async def collection_two_e_guest_pay(callback: CallbackQuery, state: FSMContext)
         return
     try:
         raw = callback.data.split(":")
-        if len(raw) != 3 or not raw[2].isascii() or not raw[2].isdecimal():
+        if len(raw) not in (3, 4) or not raw[2].isascii() or not raw[2].isdecimal():
             raise ValueError("Некорректная кнопка оплаты")
         cost = int(raw[2])
+        profile_id = await collection_two_player_id(state, callback.from_user.id)
+        if len(raw) == 4:
+            if (not re.fullmatch(r"-?[0-9]+", raw[3])
+                    or int(raw[3]) != profile_id):
+                raise ValueError("Вы сменили игровой профиль. Откройте оплату гостя заново.")
+        elif profile_id < 0:
+            raise ValueError("Старая кнопка оплаты. Откройте предложение гостя заново.")
         with Database() as db:
+            profile = db.get_participant(profile_id)
             payment = db.redeem_collection_two_e_guest(
-                callback.from_user.id, cost,
-                display_name=callback.from_user.full_name,
+                profile_id, cost,
+                display_name=(profile.name if profile is not None else callback.from_user.full_name),
                 username=callback.from_user.username or "",
             )
     except ValueError as exc:
@@ -3712,7 +3731,7 @@ async def collection_two_e_guest_pay(callback: CallbackQuery, state: FSMContext)
     )
     await notify_collection_two_superadmins(
         callback.bot,
-        f"🎖 Гость за Е в сборе №2: {callback.from_user.id}. "
+        f"🎖 Гость за Е в сборе №2: игровой профиль {profile_id}, Telegram {callback.from_user.id}. "
         f"Списано {payment['charged']} Е, роль подтверждена автоматически.",
         "collection_two_guest_candidates",
     )
@@ -5123,6 +5142,7 @@ def build_profile_view(real_user_id: int):
             f"🎮 *Никнейм:* {sanitize_text(participant.game_nickname) if participant.game_nickname else 'Не указан'}\n"
             f"🏷 *Тег:* {sanitize_text(participant.game_tag) if participant.game_tag else 'Не указан'}\n"
             "━━━━━━━━━━━━━━━━━━━━━━\n"
+            "☀️ *СБОР №1*\n"
             f"📊 *Статус:* {role_status}\n"
         )
 
@@ -5204,6 +5224,8 @@ def build_profile_view(real_user_id: int):
                     "✅ Гость подтверждён\n" if second_entry.approved_at
                     else "⏳ Заявка гостя на рассмотрении\n"
                 )
+        else:
+            text += "\n🔵 *СБОР №2:* не участвует\n"
 
         # Создание пользовательского сбора за алмазы отключено, поэтому
         # запрос активного сбора здесь был бесполезным SELECT при каждом
@@ -6912,8 +6934,12 @@ async def process_second_profile_tag(message: Message, state: FSMContext):
 
 @router.callback_query(F.data == "profile_delete_second_confirm")
 async def profile_delete_second_confirm(callback: CallbackQuery):
-    with Database() as db:
-        deleted = db.delete_second_profile(callback.from_user.id)
+    try:
+        with Database() as db:
+            deleted = db.delete_second_profile(callback.from_user.id)
+    except ValueError as exc:
+        await callback.answer(str(exc)[:180], show_alert=True)
+        return
     await callback.answer("✅ Второй профиль удалён" if deleted else "❌ Не найден")
     await show_profile(callback.message, real_user_id=callback.from_user.id)
 
@@ -8726,7 +8752,7 @@ async def maybe_trigger_collection_two_randomizer(bot):
                                 message_thread_id=slot.topic_id, parse_mode=None)
     for user_id, _ in winners:
         await safe_send_message(
-            bot, user_id,
+            bot, resolve_chat_id(user_id),
             "🎉 Вы получили гостевое место во втором сборе SCM! "
             "Следите за приглашением в игру.",
             parse_mode=None,
@@ -8743,11 +8769,12 @@ async def collection_two_user_menu(message: Message):
     if message.chat.type != "private":
         return
     with Database() as db:
+        profile_id = db.get_effective_user_id(message.from_user.id)
         slot = db.get_collection_slot(2)
-        entry = db.get_collection_entry(2, message.from_user.id)
+        entry = db.get_collection_entry(2, profile_id)
         pending_topups = (
             sum(item.quantity for item in db.get_collection_two_topups(
-                status="pending_review", user_id=message.from_user.id
+                status="pending_review", user_id=profile_id
             ) if item.role == entry.role)
             if entry is not None and entry.role in ("donat", "ruby") else 0
         )
