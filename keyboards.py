@@ -55,6 +55,50 @@ class Keyboards:
             input_field_placeholder="Выберите действие..."
         )
 
+    @staticmethod
+    def collection_selection_reply(first_time: str = "", second_time: str = "") -> ReplyKeyboardMarkup:
+        """Collection choice is a real Telegram reply keyboard below input."""
+        one = "🟢 Сбор №1" + (f" — {first_time}" if first_time else "")
+        two = "🔵 Сбор №2" + (f" — {second_time}" if second_time else "")
+        return ReplyKeyboardMarkup(
+            keyboard=[
+                [KeyboardButton(text=one)],
+                [KeyboardButton(text=two)],
+                [KeyboardButton(text="⬅️ Назад")],
+            ],
+            resize_keyboard=True,
+            input_field_placeholder="Выберите сбор...",
+        )
+
+    @staticmethod
+    def collection_two_role_reply(*, dealer: bool, sponsor: bool,
+                                  guest: bool, e_guest_cost: int = 0) -> ReplyKeyboardMarkup:
+        """Slot-2 role selection shown below the text field, not inline."""
+        rows = []
+        if dealer:
+            rows.append([KeyboardButton(text="🎟 Дилер — сбор №2")])
+        if sponsor:
+            rows.append([KeyboardButton(text="💎 Спонсор — сбор №2")])
+        if guest:
+            rows.append([KeyboardButton(text="🎲 Гость — сбор №2")])
+        if e_guest_cost:
+            rows.append([KeyboardButton(text=f"🎖 Гость за {e_guest_cost} Е — сбор №2")])
+        rows.append([KeyboardButton(text="⬅️ Назад")])
+        return ReplyKeyboardMarkup(
+            keyboard=rows, resize_keyboard=True,
+            input_field_placeholder="Выберите роль сбора №2...",
+        )
+
+    @staticmethod
+    def admin_collection_roster_reply() -> ReplyKeyboardMarkup:
+        return ReplyKeyboardMarkup(
+            keyboard=[
+                [KeyboardButton(text="📋 Точный список №1"), KeyboardButton(text="📋 Точный список №2")],
+                [KeyboardButton(text="📋 Компактный №1"), KeyboardButton(text="📋 Компактный №2")],
+                [KeyboardButton(text="🔙 Назад к панели")],
+            ], resize_keyboard=True, input_field_placeholder="Список: выберите сбор...",
+        )
+
     # ===== АДМИН-ПАНЕЛЬ: КОРЕНЬ + СТАТИЧНЫЕ ПОДМЕНЮ (reply-кнопки снизу вместо инлайна) =====
     # Экраны со списками, где нужен конкретный ID записи (бэкапы, участники,
     # активность и т.д.) ОСТАЮТСЯ инлайн-сообщениями - reply-кнопки технически
