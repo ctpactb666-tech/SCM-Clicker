@@ -15,7 +15,7 @@ from aiogram.types import FSInputFile, Message
 from sqlalchemy import text
 
 from database import Database
-from models import BotUserBlock, TimedBotUserBan
+from models import BotUserBlock, TimedBotUserBan, Settings
 from utils import is_admin
 
 logger = logging.getLogger(__name__)
@@ -54,6 +54,15 @@ def _write_lock(db):
         db.db.execute(text("BEGIN IMMEDIATE"))
 
 
+def _is_protected_admin(db, user_id):
+    """Read the real admin list, bypassing the dynamic permissions cache."""
+    from config import config
+    if user_id in config.ADMIN_IDS:
+        return True
+    row = db.db.query(Settings.value).filter(Settings.key == "dynamic_admin_ids").first()
+    return bool(row and str(user_id) in {x.strip() for x in (row[0] or "").split(",")})
+
+
 def start_timed_ban(*, user_id, admin_id, chat_id, thread_id, warning, minutes, now=None):
     if not is_admin(admin_id):
         raise ValueError("Только администратор SCM может запустить блокировку.")
@@ -65,6 +74,8 @@ def start_timed_ban(*, user_id, admin_id, chat_id, thread_id, warning, minutes, 
     with Database() as db:
         try:
             _write_lock(db)
+            if _is_protected_admin(db, user_id):
+                raise ValueError("Нельзя назначить блокировку администратору SCM.")
             if db.is_user_blocked(user_id):
                 raise ValueError("Этот пользователь уже заблокирован в SCM Bot.")
             job = db.db.query(TimedBotUserBan).filter_by(user_id=user_id).with_for_update().first()
@@ -80,6 +91,7 @@ def start_timed_ban(*, user_id, admin_id, chat_id, thread_id, warning, minutes, 
             job.deadline_utc = now + timedelta(minutes=minutes)
             job.state = "active"
             job.last_remaining = -1
+            job.last_attempt_at = None
             job.message_id = None
             job.started_at = now
             job.finished_at = None
@@ -115,12 +127,19 @@ def claim_timed_ban_step(user_id: int, now=None):
         try:
             _write_lock(db)
             job = db.db.query(TimedBotUserBan).filter_by(user_id=user_id).with_for_update().first()
-            if job is None or job.state != "active":
+            if job is None or job.state not in ("active", "announcing"):
                 return None
-            seconds = (job.deadline_utc - now).total_seconds()
-            remaining = max(0, math.ceil(seconds / 60))
-            if remaining == job.last_remaining:
-                return None
+            if job.state == "announcing":
+                # The bot block has committed; retry a failed final notice.
+                if (job.last_attempt_at is not None and
+                        now - job.last_attempt_at < timedelta(seconds=20)):
+                    return None
+                remaining = 0
+            else:
+                seconds = (job.deadline_utc - now).total_seconds()
+                remaining = max(0, math.ceil(seconds / 60))
+                if remaining == job.last_remaining:
+                    return None
             info = {
                 "user_id": job.user_id,
                 "admin_id": job.admin_id,
@@ -132,8 +151,8 @@ def claim_timed_ban_step(user_id: int, now=None):
                 "started_at": job.started_at,
             }
             if remaining == 0:
-                # Do not let a stale timer block an admin promoted since start.
-                if is_admin(user_id):
+                # Block atomically. A failed media publication remains retryable.
+                if _is_protected_admin(db, user_id):
                     job.state = "cancelled"
                     job.finished_at = now
                     info["cancelled_admin"] = True
@@ -141,8 +160,9 @@ def claim_timed_ban_step(user_id: int, now=None):
                     block = db.db.query(BotUserBlock).filter_by(user_id=user_id).first()
                     if block is None:
                         db.db.add(BotUserBlock(user_id=user_id, admin_id=job.admin_id))
-                    job.state = "done"
+                    job.state = "announcing"
                     job.finished_at = now
+                    job.last_attempt_at = now
             job.last_remaining = remaining
             db.db.commit()
             return info
@@ -159,6 +179,8 @@ def store_countdown_message(user_id: int, started_at, minutes: int, message_id: 
             if (job is not None and job.started_at == started_at
                     and job.last_remaining == minutes):
                 job.message_id = message_id
+                if minutes == 0 and job.state == "announcing":
+                    job.state = "done"
                 db.db.commit()
         except Exception:
             db.db.rollback()
@@ -168,7 +190,7 @@ def store_countdown_message(user_id: int, started_at, minutes: int, message_id: 
 def get_active_timers():
     with Database() as db:
         return [row[0] for row in db.db.query(TimedBotUserBan.user_id)
-                .filter(TimedBotUserBan.state == "active").all()]
+                .filter(TimedBotUserBan.state.in_(("active", "announcing"))).all()]
 
 
 def _notice(info):
