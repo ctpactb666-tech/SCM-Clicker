@@ -52,6 +52,31 @@ class CollectionTwoCapacityBoardTests(unittest.TestCase):
         self.assertIn("*Спонсоры:* 0/6 (осталось 6)", result)
         self.assertNotIn("Гости", result)
 
+    def test_live_one_sponsor_no_guests_matches_primary_short_style(self):
+        board = snapshot()
+        board["donat"] = {
+            "limit": 14, "occupied": 0, "confirmed": 0, "unconfirmed": 0, "free": 14,
+        }
+        board["tickets"] = {
+            "limit": 70, "registered": 0, "pending_topups": 0, "free": 70,
+        }
+        board["ruby"] = {
+            "limit": 6, "occupied": 1, "confirmed": 1, "unconfirmed": 0, "free": 5,
+        }
+        board["guest"] = {"limit": 0, "confirmed": 0, "candidates": 0, "free": 0}
+        board["diamonds_registered"] = 400
+        self.assertEqual(
+            handlers.format_collection_two_capacity_message(board),
+            "\\n".join((
+                "📊 *СВОБОДНЫЕ МЕСТА SCM PARTY — СБОР №2* 📊",
+                "━━━━━━━━━━━━━━━━━━━━━━",
+                "",
+                "💰 *Дилеры:* 0/14 (осталось 14)",
+                "🎫 *Билетов:* 0/70 (осталось 70)",
+                "💎 *Спонсоры:* 1/6 (осталось 5)",
+            )),
+        )
+
     def test_ticket_pending_topups_reserve_quota_without_extra_line(self):
         board = snapshot()
         board["tickets"] = {
