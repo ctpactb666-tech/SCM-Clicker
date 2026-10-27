@@ -8860,9 +8860,9 @@ def format_admin_reserved_seats(db, slot: int, *, page: int = 0, per_page: int =
     else:
         pending = [
             p for p in db.get_collection_entries(2)
-            if p.role in ("donat", "ruby") and p.approved_at is None
-            # The existing second-round capacity board counts every occupied
-            # role place until the user formally withdraws.
+            if p.role in ("donat", "ruby")
+            and db._second_entry_has_proof(p)
+            and p.approved_at is None
         ]
         dealer_count = sum(p.role == "donat" for p in pending)
         sponsor_count = sum(p.role == "ruby" for p in pending)
@@ -8903,7 +8903,7 @@ def format_admin_reserved_seats(db, slot: int, *, page: int = 0, per_page: int =
             stage = {
                 "not_submitted": "чек ещё не отправлен",
                 "pending": "чек ожидает проверки",
-                "rejected": "чек отклонён; место пока занято",
+                "rejected": "чек отклонён; место освобождено",
             }.get(p.receipt_status or "", p.receipt_status or "ожидает")
         lines += [
             f"{i}. {nick} · тег {tag}",
@@ -8919,8 +8919,8 @@ def format_admin_reserved_seats(db, slot: int, *, page: int = 0, per_page: int =
         )
     else:
         lines.append(
-            "ℹ️ Во втором сборе место занимается уже при создании заявки, "
-            "даже если файл ещё не прислали."
+            "ℹ️ Во втором сборе место и билеты учитываются после отправки фото чека. "
+            "Заявка без чека не занимает место и автоматически отменяется через 5 минут."
         )
     return "\n".join(lines), page, max_page
 
@@ -9121,6 +9121,8 @@ def get_admin_collection_participants(db, collection_slot: int) -> list[dict]:
     else:
         for p in db.get_collection_entries(2):
             if p.role not in ("donat", "ruby", "guest"):
+                continue
+            if p.role in ("donat", "ruby") and not db._second_entry_has_proof(p):
                 continue
             status = ("✅ Подтверждён" if p.approved_at is not None
                       else "🧾 Чек на проверке" if p.receipt_status == "pending"
