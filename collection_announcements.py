@@ -1,0 +1,276 @@
+"""Public SCM Party recruitment board for the shared announcements topic.
+
+The board uses live collection capacity, replaces its own previous message,
+and survives restarts through the existing Settings table.
+"""
+import asyncio
+import hashlib
+import json
+import logging
+import time
+
+from config import config
+from database import Database
+from models import ParticipantRole
+
+logger = logging.getLogger(__name__)
+
+# User-specified main discussion topic (not a message URL as a topic identifier).
+ANNOUNCEMENT_CHAT_ID = -1003786224111
+ANNOUNCEMENT_TOPIC_ID = 327246
+DAY_REGISTRATION_URL = "https://t.me/c/3786224111/327089"
+EVENING_REGISTRATION_URL = "https://t.me/c/3786224111/666814"
+STATE_SETTING = "scm_registration_announcement_state"
+REPOST_SECONDS = 30 * 60
+POLL_SECONDS = 30
+_update_lock = asyncio.Lock()
+
+
+def _remaining(limit, occupied):
+    return max(0, int(limit or 0) - max(0, int(occupied or 0)))
+
+
+def _day_capacity(db):
+    """Primary collection: use the same pending-reservation accounting as its board."""
+    limits = db._primary_capacity_limits()
+    if db._primary_live_setting("collection_open", "0") != "1":
+        return dict(open=False, dealer_limit=limits["donat"],
+                    sponsor_limit=limits["ruby"], guest_limit=limits["guest"],
+                    ticket_limit=limits["tickets"], dealer_free=0,
+                    sponsor_free=0, guest_free=0, ticket_free=0)
+    people = db.get_all_participants()
+    dealers = [p for p in people if p.role == ParticipantRole.DONAT]
+    sponsors = [p for p in people if p.role == ParticipantRole.RUBY]
+    guests = [p for p in people if p.role == ParticipantRole.GUEST]
+    dealer_pending = [
+        p for p in people if p.role == ParticipantRole.PENDING
+        and p.pending_role == ParticipantRole.DONAT and p.receipt_status == "pending"
+    ]
+    sponsor_pending = [
+        p for p in people if p.role == ParticipantRole.PENDING
+        and p.pending_role == ParticipantRole.RUBY and p.receipt_status == "pending"
+    ]
+    used_tickets = (sum(max(0, int(p.tickets or 0)) for p in dealers)
+                    + sum(max(0, int(p.pending_tickets or 0)) for p in dealer_pending))
+    return dict(
+        open=True, dealer_limit=limits["donat"],
+        sponsor_limit=limits["ruby"], guest_limit=limits["guest"],
+        ticket_limit=limits["tickets"],
+        dealer_free=_remaining(limits["donat"], len(dealers) + len(dealer_pending)),
+        sponsor_free=_remaining(limits["ruby"], len(sponsors) + len(sponsor_pending)),
+        guest_free=_remaining(limits["guest"], len(guests)),
+        ticket_free=_remaining(limits["tickets"], used_tickets),
+    )
+
+
+def _evening_capacity(db):
+    snapshot = db.get_collection_two_capacity()
+    start_time = db.get_collection_two_time()
+    dealers = snapshot["donat"]
+    sponsors = snapshot["ruby"]
+    guests = snapshot["guest"]
+    tickets = snapshot["tickets"]
+    return dict(
+        open=snapshot.get("status") == "open",
+        dealer_limit=dealers["limit"], sponsor_limit=sponsors["limit"],
+        guest_limit=guests["limit"], ticket_limit=tickets["limit"],
+        dealer_free=dealers["free"], sponsor_free=sponsors["free"],
+        guest_free=guests["free"], ticket_free=tickets["free"],
+        time=start_time,
+    )
+
+
+def available_roles(state):
+    """No dealer invitation when the ticket quota itself is exhausted."""
+    if not state["open"]:
+        return []
+    roles = []
+    if state["dealer_limit"] > 0 and state["dealer_free"] > 0 and state["ticket_free"] > 0:
+        roles.append("dealer")
+    if state["sponsor_limit"] > 0 and state["sponsor_free"] > 0:
+        roles.append("sponsor")
+    if state["guest_limit"] > 0 and state["guest_free"] > 0:
+        roles.append("guest")
+    return roles
+
+
+def _cta_icon(roles):
+    if "dealer" in roles and "sponsor" in roles:
+        return "🎟💎"
+    if "dealer" in roles:
+        return "🎟"
+    if "sponsor" in roles:
+        return "💎"
+    return "🎲"
+
+
+def _round_section(state, *, day):
+    name = "☀️ <b>ДНЕВНОЙ СБОР №1</b>" if day else "🌙 <b>ВЕЧЕРНИЙ СБОР №2</b>"
+    time_label = state.get("time") if not day else None
+    if not day and time_label:
+        name += f" — {time_label}"
+    lines = [name]
+    roles = available_roles(state)
+    if not state["open"]:
+        lines.append("🔒 Набор закрыт.")
+        return "\n".join(lines)
+    if not roles:
+        lines.append("🔴 Набор завершён — свободных мест нет.")
+        return "\n".join(lines)
+    lines.append("🟢 Идёт набор участников!")
+    if state["dealer_limit"] > 0:
+        if "dealer" in roles:
+            lines.append(f"🎟 Дилеры: свободно {state['dealer_free']} мест")
+            lines.append(f"🎫 Билеты: осталось {state['ticket_free']}")
+        else:
+            lines.append("🎟 Дилеры: мест нет")
+            if state["ticket_free"] <= 0:
+                lines.append("🎫 Билеты закончились")
+    if state["sponsor_limit"] > 0:
+        lines.append(
+            f"💎 Спонсоры: свободно {state['sponsor_free']} мест"
+            if "sponsor" in roles else "💎 Спонсоры: мест нет"
+        )
+    if state["guest_limit"] > 0:
+        lines.append(
+            f"🎲 Гости: свободно {state['guest_free']} мест"
+            if "guest" in roles else "🎲 Гости: мест нет"
+        )
+    link = DAY_REGISTRATION_URL if day else EVENING_REGISTRATION_URL
+    label = "дневному" if day else "вечернему"
+    icon = _cta_icon(roles)
+    lines.append(f'{icon} <a href="{link}">Перейти к {label} сбору</a>')
+    return "\n".join(lines)
+
+
+def format_recruitment_announcement(day, evening):
+    active = bool(available_roles(day) or available_roles(evening))
+    intro = ("🔥 <b>ИДЁТ НАБОР УЧАСТНИКОВ!</b> 🔥" if active
+             else "🔒 <b>НАБОР УЧАСТНИКОВ ЗАВЕРШЁН</b>")
+    sections = [
+        "🎉 <b>SCM PARTY</b> 🎉",
+        intro,
+        "━━━━━━━━━━━━━━━━━━━━━━",
+        _round_section(day, day=True),
+        "━━━━━━━━━━━━━━━━━━━━━━",
+        _round_section(evening, day=False),
+    ]
+    sections.append(
+        "⚡ Не упустите свой шанс — выбирайте доступный сбор и записывайтесь!"
+        if active else
+        "Спасибо всем участникам! Следите за следующими сборами."
+    )
+    return "\n\n".join(sections), active
+
+
+def _parse_state(raw):
+    try:
+        parsed = json.loads(raw or "{}")
+        return parsed if isinstance(parsed, dict) else {}
+    except (ValueError, TypeError):
+        return {}
+
+
+def _save_state(state):
+    raw = json.dumps(state, ensure_ascii=False, separators=(",", ":"))
+    with Database() as db:
+        db.set_setting(STATE_SETTING, raw)
+        if db.get_setting(STATE_SETTING, "") != raw:
+            raise RuntimeError("Не удалось сохранить указатель анонса SCM Party")
+
+
+async def _remove_previous(bot, state):
+    """Persist unsuccessful deletions and retry on subsequent watchdog ticks."""
+    pending = state.get("to_delete", [])
+    if not isinstance(pending, list):
+        pending = []
+    keep = []
+    for message_id in pending:
+        if type(message_id) is not int or message_id <= 0:
+            continue
+        if message_id == state.get("message_id"):
+            continue
+        try:
+            await asyncio.wait_for(
+                bot.delete_message(ANNOUNCEMENT_CHAT_ID, message_id), timeout=12,
+            )
+        except Exception as exc:
+            if ("message to delete not found" not in str(exc).lower()
+                    and "message can't be deleted" not in str(exc).lower()):
+                logger.warning("Не удалось удалить старый анонс SCM %s: %s", message_id, exc)
+                keep.append(message_id)
+            elif "message can't be deleted" in str(exc).lower():
+                logger.warning("Telegram запрещает удаление анонса SCM %s", message_id)
+    if keep != pending:
+        state["to_delete"] = keep
+        _save_state(state)
+
+
+async def publish_recruitment_announcement(bot, *, now=None):
+    """Refresh changed content immediately and unchanged content every 30 minutes."""
+    async with _update_lock:
+        with Database() as db:
+            day = _day_capacity(db)
+            evening = _evening_capacity(db)
+            previous = _parse_state(db.get_setting(STATE_SETTING, ""))
+        content, active = format_recruitment_announcement(day, evening)
+        now = time.time() if now is None else float(now)
+        known = (previous.get("chat_id") == ANNOUNCEMENT_CHAT_ID
+                 and previous.get("topic_id") == ANNOUNCEMENT_TOPIC_ID)
+        if not known:
+            previous = {}
+        if previous.get("to_delete"):
+            await _remove_previous(bot, previous)
+        digest = hashlib.sha256(content.encode("utf-8")).hexdigest()
+        previous_id = previous.get("message_id")
+        if type(previous_id) is not int or previous_id <= 0:
+            previous_id = None
+
+        # When both registrations are closed, show one final update, then go
+        # quiet. Avoid posting a "closed" advert on a clean first boot.
+        if not active and (not previous_id or previous.get("active") is False):
+            return False
+        elapsed = now - float(previous.get("sent_at") or 0)
+        changed = digest != previous.get("digest")
+        if previous_id and not changed and elapsed < REPOST_SECONDS:
+            return False
+        sent = await asyncio.wait_for(
+            bot.send_message(
+                ANNOUNCEMENT_CHAT_ID, content,
+                message_thread_id=ANNOUNCEMENT_TOPIC_ID,
+                parse_mode="HTML", disable_web_page_preview=True,
+            ), timeout=15,
+        )
+        next_state = {
+            "chat_id": ANNOUNCEMENT_CHAT_ID,
+            "topic_id": ANNOUNCEMENT_TOPIC_ID,
+            "message_id": sent.message_id,
+            "sent_at": now,
+            "digest": digest,
+            "active": active,
+            "to_delete": [
+                message_id for message_id in
+                (previous.get("to_delete", []) + ([previous_id] if previous_id else []))
+                if type(message_id) is int and message_id > 0
+                and message_id != sent.message_id
+            ],
+        }
+        _save_state(next_state)
+        await _remove_previous(bot, next_state)
+        logger.info("Обновлён анонс SCM в основном топике: %s; приём открыт=%s",
+                    sent.message_id, active)
+        return True
+
+
+async def recruitment_announcement_watchdog(bot, interval_seconds=POLL_SECONDS):
+    """Runs in the SCM bot process on Bothost; survives redeploy/restart."""
+    if interval_seconds <= 0:
+        raise ValueError("Интервал обновления должен быть положительным")
+    while True:
+        try:
+            await publish_recruitment_announcement(bot)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception("Не удалось обновить общий анонс SCM Party")
+        await asyncio.sleep(interval_seconds)
