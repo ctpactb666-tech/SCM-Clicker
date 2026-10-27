@@ -9451,10 +9451,16 @@ async def collection_two_pending_receipts(callback: CallbackQuery):
                     reply_markup=markup,
                     parse_mode=None,
                 )
-                remember_collection_two_receipt_copies(
-                    entry.user_id, entry.receipt_file_id,
-                    [(callback.from_user.id, getattr(sent, "message_id", None))],
-                )
+                try:
+                    try:
+                        remember_collection_two_receipt_copies(
+                            entry.user_id, entry.receipt_file_id,
+                            [(callback.from_user.id, getattr(sent, "message_id", None))],
+                        )
+                    except Exception:
+                        logger.exception("Чек №2 доставлен, но ID фото-копии не сохранён")
+                except Exception:
+                    logger.exception("Чек №2 доставлен, но ID копии не сохранён")
             except Exception:
                 try:
                     sent = await callback.message.answer_photo(
