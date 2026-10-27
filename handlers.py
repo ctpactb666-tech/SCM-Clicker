@@ -10554,6 +10554,7 @@ async def collection_two_time_save(message: Message, state: FSMContext):
         f"✅ Время сбора №2: {value} ({config.BOT_TIMEZONE}). "
         "Время используется при включённом автооткрытии из панели сборов."
     )
+    await report_scm_announcement_publication(message, 2)
 
 
 @router.callback_query(F.data == "collection_two_set_tariffs")
@@ -11412,6 +11413,147 @@ def get_scm_announcement_snapshot(db, slot: int):
     raise ValueError("Неизвестный сбор")
 
 
+
+_scm_announcement_publish_lock = asyncio.Lock()
+
+
+def replace_scm_announcement_wall_time(body: str, old_time: str, new_time: str) -> str:
+    """Update the old HH:MM inside freeform copy, not only the message header."""
+    if not body or not old_time or old_time == new_time:
+        return body
+    if not re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d", old_time):
+        return body
+    return re.sub(r"(?<!\d)" + re.escape(old_time) + r"(?!\d)", new_time, body)
+
+
+def build_scm_announcement_public_text(db, slot: int, body: str, time_hhmm: str) -> str:
+    """The same live limits and unambiguous time for each independent topic."""
+    if not body or not body.strip() or not time_hhmm:
+        raise ValueError("Укажите текст анонса и время выбранного сбора")
+    note = []
+    if slot == 1:
+        if get_max_donat() > 0:
+            note.append(f"🎫 Минимум билетов для дилера: {get_min_tickets_effective()}")
+        if get_max_ruby() > 0:
+            note.append(f"💎 Минимум алмазов для участия: {get_min_ruby_effective()}")
+    elif slot == 2:
+        limits = db.get_collection_two_thresholds()
+        if limits["max_donat"] > 0:
+            note.append(f"🎫 Минимум билетов для дилера: {limits['min_tickets']}")
+        if limits["max_ruby"] > 0:
+            note.append(f"💎 Минимум алмазов для участия: {limits['min_ruby']}")
+    else:
+        raise ValueError("Неверный номер сбора")
+    # When an admin already wrote these lines, do not append an identical
+    # requirement; it would create conflicting-looking duplicate text.
+    lines = [line for line in note if line not in body]
+    extras = "\n\n" + "\n".join(lines) if lines else ""
+    return f"📣 SCM PARTY — СБОР №{slot}\n🕒 Время: {time_hhmm}\n\n{body.strip()}{extras}"
+
+
+async def publish_current_scm_announcement(bot, slot: int, *, force: bool = False) -> str:
+    """Post the fresh announcement first, track its ID, then remove the old one.
+
+    Returns replaced/published/not_active/delete_failed; a Telegram failure
+    leaves the previous message intact. Does not alter participants or balances.
+    """
+    if slot not in (1, 2):
+        raise ValueError("Неверный номер сбора")
+    async with _scm_announcement_publish_lock:
+        with Database() as db:
+            body, time_hhmm = get_scm_announcement_snapshot(db, slot)
+            if slot == 1:
+                chat_id, topic_id = get_welcome_chat_id(), get_welcome_topic_id()
+                raw_msg_id = db.get_setting("announcement_message_id", "")
+                raw_old_chat = db.get_setting("announcement_chat_id", "")
+                active = db.get_setting("collection_open", "0") == "1"
+                old_chat = int(raw_old_chat) if str(raw_old_chat).lstrip("-").isdigit() else None
+            else:
+                collection = db.get_collection_slot(2)
+                if collection is None:
+                    raise ValueError("Сбор №2 пока не настроен")
+                chat_id, topic_id = collection.chat_id, collection.topic_id
+                raw_msg_id = collection.announcement_message_id
+                old_chat = chat_id
+                active = collection.status == "open"
+            old_id = int(raw_msg_id) if str(raw_msg_id).isdecimal() and int(raw_msg_id) > 0 else None
+            if not force and not active and not old_id:
+                return "not_active"
+            if not chat_id or not topic_id:
+                raise ValueError("Топик выбранного сбора не привязан")
+            content = build_scm_announcement_public_text(db, slot, body, time_hhmm)
+
+        info = await bot.get_me()
+        keyboard = InlineKeyboardMarkup(inline_keyboard=[[
+            InlineKeyboardButton(
+                text="🎟 Перейти к боту для участия",
+                url=f"https://t.me/{info.username}?start=scmjoin{slot}",
+            )
+        ]])
+        # Publish before deletion: a Telegram error must not erase the last
+        # announcement from the topic.
+        try:
+            sent = await bot.send_message(
+                chat_id, content, message_thread_id=topic_id,
+                reply_markup=keyboard, parse_mode=None,
+            )
+        except Exception as exc:
+            logger.exception("Не удалось переопубликовать анонс сбора №%s", slot)
+            raise ValueError("Telegram не принял новый анонс; прежний сохранён") from exc
+        try:
+            with Database() as db:
+                if slot == 1:
+                    db.set_setting("announcement_message_id", str(sent.message_id))
+                    db.set_setting("announcement_chat_id", str(chat_id))
+                else:
+                    collection = db.get_collection_slot(2)
+                    if collection is None or (collection.chat_id, collection.topic_id) != (chat_id, topic_id):
+                        raise ValueError("Привязка топика изменилась при публикации")
+                    collection.announcement_message_id = sent.message_id
+                    db.db.commit()
+        except Exception:
+            try:
+                await bot.delete_message(chat_id, sent.message_id)
+            except Exception:
+                logger.exception("Не удалось удалить несохранённый новый анонс №%s", slot)
+            raise
+
+        if old_id and old_chat and (old_chat, old_id) != (chat_id, sent.message_id):
+            try:
+                await bot.delete_message(old_chat, old_id)
+            except TelegramBadRequest as exc:
+                if "message to delete not found" not in str(exc).lower():
+                    logger.warning("Новый анонс №%s создан, но старый %s не удалён: %s",
+                                   slot, old_id, exc)
+                    return "delete_failed"
+            except Exception:
+                logger.exception("Новый анонс №%s опубликован, но старый %s не удалён",
+                                 slot, old_id)
+                return "delete_failed"
+            return "replaced"
+        return "published"
+
+
+async def report_scm_announcement_publication(message: Message, slot: int, *, force=False):
+    try:
+        result = await publish_current_scm_announcement(message.bot, slot, force=force)
+    except Exception as exc:
+        logger.warning("Анонс №%s сохранён, публикация не удалась: %s", slot, exc)
+        await message.answer(f"⚠️ Настройки сохранены, но анонс №{slot} не обновился: {exc}")
+        return
+    if result == "replaced":
+        await message.answer(f"✅ Старый анонс сбора №{slot} удалён, новый с актуальным временем опубликован.")
+    elif result == "published":
+        await message.answer(f"✅ Новый анонс сбора №{slot} опубликован в его топике.")
+    elif result == "delete_failed":
+        await message.answer(f"⚠️ Новый анонс №{slot} опубликован, но Telegram не разрешил удалить прежний. Проверьте права удаления сообщений у бота.")
+    else:
+        await message.answer(
+            f"✅ Время сохранено. Сбор №{slot} пока не открыт и опубликованного "
+            "анонса не было; отправьте его кнопкой «📤 Отправить анонс в топик»."
+        )
+
+
 async def show_scm_announcement_slot(message, slot: int):
     with Database() as db:
         body, start = get_scm_announcement_snapshot(db, slot)
@@ -11479,21 +11621,15 @@ async def scm_announcement_navigation(callback: CallbackQuery, state: FSMContext
                     "Следующим шагом бот спросит время. Отмена: /cancel",
                     parse_mode=None)
         else:
-            with Database() as db:
-                body, start = get_scm_announcement_snapshot(db, slot)
-            if not body.strip() or not start:
-                raise ValueError("Сначала настройте и текст анонса, и время")
-            chat_id, topic_id = ((get_welcome_chat_id(), get_welcome_topic_id())
-                                 if slot == 1 else get_collection_two_topic())
-            if not chat_id or not topic_id:
-                raise ValueError("Топик выбранного сбора не привязан")
-            content = f"📣 SCM PARTY — СБОР №{slot}\n🕒 Время: {start}\n\n{body}"
-            ok = await send_freeform_text_safe(
-                callback.bot, chat_id, content, message_thread_id=topic_id)
-            if not ok:
-                raise ValueError("Не удалось отправить анонс. Проверьте права бота.")
-            await callback.message.answer(
-                f"✅ Анонс сбора №{slot} отправлен в его топик.", parse_mode=None)
+            result = await publish_current_scm_announcement(callback.bot, slot, force=True)
+            if result == "delete_failed":
+                await callback.message.answer(
+                    "⚠️ Новый анонс опубликован, но прежний не удалось удалить. "
+                    "Проверьте права бота.")
+            else:
+                await callback.message.answer(
+                    f"✅ Анонс сбора №{slot} опубликован, старый заменён.",
+                    parse_mode=None)
     except (ValueError, TypeError) as exc:
         await callback.answer(str(exc)[:180], show_alert=True)
         return
@@ -11546,8 +11682,14 @@ async def scm_announcement_time_input(message: Message, state: FSMContext):
         return
     try:
         with Database() as db:
+            old_body, old_time = get_scm_announcement_snapshot(db, slot)
+            if data.get("scm_announce_mode") == "time":
+                body = old_body
+            # This also covers an edited text that still mentions the previous
+            # time inside "Сегодня в 20:30".
+            body = replace_scm_announcement_wall_time(body, old_time, new_time)
             if slot == 1:
-                if data.get("scm_announce_mode") == "edit":
+                if data.get("scm_announce_mode") == "edit" or body != old_body:
                     db.set_setting("party_announce_text", body)
                 set_party_time(db, new_time)
             else:
@@ -11561,6 +11703,7 @@ async def scm_announcement_time_input(message: Message, state: FSMContext):
     await message.answer(
         f"✅ Сбор №{slot}: время {new_time}, анонс сохранён.",
         parse_mode=None)
+    await report_scm_announcement_publication(message, slot)
     await show_scm_announcement_slot(message, slot)
 
 
@@ -13495,27 +13638,7 @@ async def handle_admin_repost_announcement_btn(message: Message):
         await message.answer("❌ Группа не привязана (Привязка к группе).")
         return
 
-    bot_info = await message.bot.get_me()
-    deep_link = f"https://t.me/{bot_info.username}?start=scmjoin1"
-    kb = InlineKeyboardMarkup(
-        inline_keyboard=[[InlineKeyboardButton(text="🎟 Перейти к боту для участия", url=deep_link)]]
-    )
-
-    try:
-        sent = await message.bot.send_message(
-            welcome_chat_id, text,
-            message_thread_id=get_welcome_topic_id(),
-            reply_markup=kb, parse_mode="Markdown"
-        )
-    except Exception as e:
-        await message.answer(f"❌ Не удалось опубликовать: {e}")
-        return
-
-    with Database() as db:
-        db.set_setting('announcement_message_id', str(sent.message_id))
-        db.set_setting('announcement_chat_id', str(welcome_chat_id))
-
-    await message.answer("✅ Анонс сбора опубликован заново.")
+    await report_scm_announcement_publication(message, 1, force=True)
 
 @router.message(F.text == "🔗 Пригласить по ID")
 async def handle_invite_by_id_btn(message: Message, state: FSMContext):
@@ -21022,11 +21145,17 @@ async def process_announce_time(message: Message, state: FSMContext):
         await state.clear()
         return
 
+    if not re.fullmatch(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]", new_time):
+        await message.answer("❌ Введите время ЧЧ:ММ, например 21:00.")
+        return
     with Database() as db:
+        previous = db.get_setting("party_time", "")
+        new_text = replace_scm_announcement_wall_time(new_text, previous, new_time)
         db.set_setting('party_announce_text', new_text)
         set_party_time(db, new_time)
 
     await state.clear()
+    await report_scm_announcement_publication(message, 1)
 
     text = (
         "✅ *Анонс и время сохранены!*\n"
@@ -21051,18 +21180,15 @@ async def admin_announce_send(callback: CallbackQuery):
         await callback.answer("❌ Группа не привязана (REQUIRED_CHAT_ID)", show_alert=True)
         return
 
-    with Database() as db:
-        body = get_party_announce_text(db)
-
-    ok = await send_freeform_text_safe(
-        callback.bot, announce_chat_id, body,
-        message_thread_id=get_welcome_topic_id()
-    )
-    if not ok:
-        await callback.answer("❌ Не удалось отправить анонс в группу", show_alert=True)
+    try:
+        result = await publish_current_scm_announcement(callback.bot, 1, force=True)
+    except Exception as exc:
+        await callback.answer(f"❌ Не удалось отправить анонс: {str(exc)[:130]}", show_alert=True)
         return
-
-    await callback.answer("✅ Анонс отправлен в группу!", show_alert=True)
+    if result == "delete_failed":
+        await callback.answer("⚠️ Новый анонс есть, но старый не удалён.", show_alert=True)
+    else:
+        await callback.answer("✅ Анонс заменён новым!", show_alert=True)
 
 # ===== АДМИН: РАССЫЛКА =====
 
