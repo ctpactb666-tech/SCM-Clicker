@@ -1082,6 +1082,14 @@ class Database:
                 .order_by(CollectionEntryArchive.id.desc())
                 .limit(limit).all())
 
+    def _valid_collection_profile_id(self, user_id: int) -> bool:
+        """Accept real Telegram ID or its registered secondary-game-profile ID."""
+        if type(user_id) is not int or not 0 < abs(user_id) < (1 << 63):
+            return False
+        if user_id > 0:
+            return True
+        return abs(user_id) >= 1_000_000 and self.get_second_profile(-user_id) is not None
+
     def get_collection_entry(self, slot_number: int, user_id: int):
         from models import CollectionEntry
         slot = self.get_collection_slot(slot_number)
@@ -1096,8 +1104,8 @@ class Database:
                    "receipt_file_id", "receipt_status", "is_guest", "approved_at"}
         if set(changes) - allowed:
             raise ValueError("Недопустимые поля участника сбора")
-        if not isinstance(user_id, int) or user_id <= 0:
-            raise ValueError("Некорректный ID пользователя")
+        if not self._valid_collection_profile_id(user_id):
+            raise ValueError("Игровой профиль не найден или недопустим")
         if "role" in changes and changes["role"] not in ("pending", "donat", "ruby", "guest"):
             raise ValueError("Недопустимая роль участника")
         if "tickets" in changes and (not isinstance(changes["tickets"], int) or changes["tickets"] < 0):
@@ -1131,8 +1139,8 @@ class Database:
         """
         from sqlalchemy.exc import IntegrityError
         from models import CollectionEntry, CollectionSlot
-        if type(user_id) is not int or not 0 < user_id < (1 << 63):
-            raise ValueError("Некорректный Telegram ID")
+        if not self._valid_collection_profile_id(user_id):
+            raise ValueError("Игровой профиль не найден или недопустим")
         if role not in ("donat", "ruby", "guest"):
             raise ValueError("Выберите допустимую роль")
         if type(amount) is not int or (amount != 1 if role == "guest" else not 1 <= amount <= 1000):
@@ -1242,7 +1250,7 @@ class Database:
     def create_collection_two_topup(self, user_id: int, quantity: int, request_key: str):
         """Create a pending topup without changing tickets or the original receipt."""
         from models import CollectionEntry, CollectionSlot, CollectionTopup
-        if type(user_id) is not int or user_id <= 0 or type(quantity) is not int or not 1 <= quantity <= 1000:
+        if not self._valid_collection_profile_id(user_id) or type(quantity) is not int or not 1 <= quantity <= 1000:
             raise ValueError("Некорректный пользователь или количество")
         if not isinstance(request_key, str) or not 8 <= len(request_key) <= 64:
             raise ValueError("Некорректный идентификатор заявки")
@@ -1317,7 +1325,7 @@ class Database:
 
     def submit_collection_two_topup_receipt(self, topup_id: int, user_id: int, file_id: str):
         from models import CollectionSlot, CollectionTopup
-        if type(topup_id) is not int or topup_id <= 0 or type(user_id) is not int or user_id <= 0:
+        if type(topup_id) is not int or topup_id <= 0 or not self._valid_collection_profile_id(user_id):
             raise ValueError("Некорректная заявка")
         if not isinstance(file_id, str) or not 1 <= len(file_id.strip()) <= 512:
             raise ValueError("Некорректный чек")
@@ -1427,7 +1435,7 @@ class Database:
     def cancel_collection_two_application(self, user_id: int):
         """Let a user withdraw an unapproved application to free a role place."""
         from models import CollectionEntry, CollectionEntryArchive, CollectionSlot
-        if type(user_id) is not int or user_id <= 0:
+        if not self._valid_collection_profile_id(user_id):
             raise ValueError("Некорректный пользователь")
         try:
             # Serialize withdrawal with signups and status transitions in SQLite.
@@ -1466,7 +1474,7 @@ class Database:
 
     def submit_collection_receipt(self, slot_number: int, user_id: int, file_id: str):
         """Store a receipt in the selected collection only; no auto-approval."""
-        if slot_number not in (1, 2) or not isinstance(user_id, int) or user_id <= 0:
+        if slot_number not in (1, 2) or not self._valid_collection_profile_id(user_id):
             raise ValueError("Некорректный сбор или пользователь")
         if not isinstance(file_id, str) or not file_id.strip() or len(file_id) > 512:
             raise ValueError("Некорректный файл чека")
@@ -1559,8 +1567,8 @@ class Database:
                                       *, display_name: str = "", username: str = ""):
         """Atomically pay from shared E ledger and approve exactly one slot-two guest."""
         from models import CollectionEntry, CollectionSlot, PlusPoint
-        if type(user_id) is not int or not 0 < user_id < (1 << 63):
-            raise ValueError("Некорректный Telegram ID")
+        if not self._valid_collection_profile_id(user_id):
+            raise ValueError("Игровой профиль не найден или недопустим")
         if type(expected_cost) is not int or not 0 < expected_cost <= 10**9:
             raise ValueError("Некорректная стоимость участия")
         try:
@@ -1581,11 +1589,12 @@ class Database:
                 raise ValueError("Места гостя за Е в сборе №2 закончились — Е не списаны")
             if limit["cost"] != expected_cost:
                 raise ValueError("Стоимость участия изменилась — подтвердите новую цену")
-            self._lock_plus_wallet(user_id)
+            wallet_user_id = abs(user_id)
+            self._lock_plus_wallet(wallet_user_id)
             chat_id = self.get_guest_wallet_chat_id()
             if not chat_id:
                 raise ValueError("Общий Е-баланс не настроен — Е не списаны")
-            balance = self.get_user_plus_total(chat_id, user_id)
+            balance = self.get_user_plus_total(chat_id, wallet_user_id)
             if balance < expected_cost:
                 raise ValueError("Недостаточно Е-баллов для участия гостем")
             registry = self.get_nickname_tag(user_id)
@@ -1601,8 +1610,8 @@ class Database:
                 role="guest", is_guest=True, tickets=0, ruby_amount=0, total_price=0,
                 receipt_status="redeemed_e", approved_at=datetime.now(),
             ))
-            self.db.add(PlusPoint(chat_id=chat_id, giver_id=user_id,
-                                  receiver_id=user_id, amount=-expected_cost,
+            self.db.add(PlusPoint(chat_id=chat_id, giver_id=wallet_user_id,
+                                  receiver_id=wallet_user_id, amount=-expected_cost,
                                   reason="redeem_guest2"))
             self.db.commit()
             return {"charged": expected_cost, "balance": balance-expected_cost}
@@ -1613,7 +1622,7 @@ class Database:
     def review_collection_guest(self, user_id: int, approve: bool):
         """Approve or reject a guest candidate without requiring payment."""
         from models import CollectionEntry, CollectionSlot
-        if type(user_id) is not int or user_id <= 0 or type(approve) is not bool:
+        if not self._valid_collection_profile_id(user_id) or type(approve) is not bool:
             raise ValueError("Некорректное решение по гостю")
         try:
             # SQLite ignores SELECT FOR UPDATE. Serialize guest approvals
@@ -1648,7 +1657,7 @@ class Database:
 
     def review_collection_receipt(self, slot_number: int, user_id: int, approve: bool, expected_receipt_token: str = None):
         """Approve/reject only an actually pending receipt in the given slot."""
-        if slot_number not in (1, 2) or not isinstance(user_id, int) or user_id <= 0:
+        if slot_number not in (1, 2) or not self._valid_collection_profile_id(user_id):
             raise ValueError("Некорректный сбор или пользователь")
         if not isinstance(approve, bool):
             raise ValueError("Решение должно быть логическим значением")
@@ -1802,6 +1811,11 @@ class Database:
         p = self.get_second_profile(real_user_id)
         if not p:
             return False
+        if self.get_collection_entry(2, -real_user_id) is not None:
+            raise ValueError(
+                "Второй профиль участвует в сборе №2. Удаление до окончания "
+                "и очистки этого сбора невозможно."
+            )
         self.db.delete(p)
         self.db.commit()
         self.set_setting(f'active_profile_{real_user_id}', '1')
