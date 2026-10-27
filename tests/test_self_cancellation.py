@@ -69,6 +69,7 @@ class SelfWithdrawalRoundTests(unittest.TestCase):
         with self.db() as db:
             main = db.register_collection_two(OWNER, "ruby", 200)
             extra = db.register_collection_two(-OWNER, "ruby", 400)
+            archive_id = extra.collection_id
             db.submit_collection_receipt(2, -OWNER, "paid-second-400")
             db.review_collection_receipt(
                 2, -OWNER, True, hashlib.sha256(b"paid-second-400").hexdigest()[:16],
@@ -92,7 +93,7 @@ class SelfWithdrawalRoundTests(unittest.TestCase):
             )
             self.assertEqual(db.get_participant(-OWNER).receipt_status, "pending")
             self.assertEqual(db.get_collection_entry(2, OWNER).user_id, OWNER)
-        audited = self.archive(extra.collection_id)
+        audited = self.archive(archive_id)
         self.assertEqual(len(audited), 1)
         self.assertEqual(audited[0].user_id, -OWNER)
         self.assertEqual(audited[0].receipt_file_id, "paid-second-400")
