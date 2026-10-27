@@ -118,6 +118,46 @@ class AdminCollectionTransferTests(unittest.TestCase):
             self.assertEqual(db.get_participant(111004).role, ParticipantRole.GUEST)
             self.assertIsNone(db.get_collection_entry(2, 111004))
 
+    def test_disabled_sponsor_role_cannot_be_bypassed_by_admin_move(self):
+        with Database() as db:
+            db.add_participant({
+                "user_id": 111005, "name": "Sponsor",
+                "role": ParticipantRole.RUBY, "ruby_amount": 200,
+                "receipt_status": "approved", "receipt_file_id": "old",
+            })
+            slot = db.get_collection_slot(2)
+            settings = json.loads(slot.settings_json)
+            settings["allow_ruby"] = False
+            slot.settings_json = json.dumps(settings)
+            db.db.commit()
+            with self.assertRaisesRegex(ValueError, "Спонсоры отключены"):
+                db.move_participant_between_collections(1, 111005)
+            self.assertEqual(db.get_participant(111005).role, ParticipantRole.RUBY)
+            self.assertIsNone(db.get_collection_entry(2, 111005))
+
+    def test_disabled_guest_role_cannot_receive_moved_guest(self):
+        with Database() as db:
+            db.add_participant({
+                "user_id": 111006, "name": "Guest",
+                "role": ParticipantRole.GUEST, "is_guest": True,
+            })
+            slot = db.get_collection_slot(2)
+            settings = json.loads(slot.settings_json)
+            settings["max_guest"] = 0
+            slot.settings_json = json.dumps(settings)
+            db.db.commit()
+            with self.assertRaisesRegex(ValueError, "Гости отключены"):
+                db.move_participant_between_collections(1, 111006)
+            self.assertEqual(db.get_participant(111006).role, ParticipantRole.GUEST)
+            self.assertIsNone(db.get_collection_entry(2, 111006))
+
+    def test_primary_receipt_accepts_photo_and_document(self):
+        source = inspect.getsource(handlers.process_receipt)
+        self.assertIn("F.photo | F.document", source)
+        self.assertIn("message.bot.send_document", source)
+        self.assertIn("application/pdf", source)
+        self.assertIn("message.document.file_size", source)
+
     def test_menu_has_one_roster_and_no_duplicate_receipts(self):
         texts = [button.text for row in Keyboards.admin_manage_users_reply().keyboard
                  for button in row]

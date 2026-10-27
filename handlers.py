@@ -4573,7 +4573,7 @@ async def receipt_back(message: Message, state: FSMContext):
     else:
         await go_to_main_menu(message, state)
 
-@router.message(RegistrationStates.waiting_receipt, F.photo)
+@router.message(RegistrationStates.waiting_receipt, F.photo | F.document)
 async def process_receipt(message: Message, state: FSMContext):
     try:
         real_user_id = message.from_user.id
@@ -4669,7 +4669,17 @@ async def process_receipt(message: Message, state: FSMContext):
                         await state.clear()
                         return
 
-        file_id = message.photo[-1].file_id
+        if message.document:
+            mime = (message.document.mime_type or "").lower()
+            filename = (message.document.file_name or "").lower()
+            if not (mime in ("application/pdf", "image/jpeg", "image/png", "image/webp")
+                    or filename.endswith((".pdf", ".jpg", ".jpeg", ".png", ".webp"))):
+                await message.answer("❌ Пришлите чек как фотографию или PDF/JPG/PNG/WebP.")
+                return
+            if (message.document.file_size or 0) > 20 * 1024 * 1024:
+                await message.answer("❌ Размер чека не должен превышать 20 МБ.")
+                return
+        file_id = message.photo[-1].file_id if message.photo else message.document.file_id
 
         try:
             with Database() as db:
@@ -4717,8 +4727,9 @@ async def process_receipt(message: Message, state: FSMContext):
 
         async def _send_receipt_to_admin(admin_id: int):
             async def _do_send():
+                sender = message.bot.send_document if message.document else message.bot.send_photo
                 return await asyncio.wait_for(
-                    message.bot.send_photo(
+                    sender(
                         admin_id, file_id,
                         caption=caption,
                         reply_markup=Keyboards.receipt_review_keyboard(user_id),

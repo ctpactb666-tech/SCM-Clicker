@@ -1261,8 +1261,18 @@ class Database:
                     approved = False
                 else:
                     role, amount, approved = "guest", 1, False
-                if role != "guest" and amount <= 0:
-                    raise ValueError("Неверное количество билетов или алмазов")
+                if role != "guest" and not 1 <= amount <= 1000:
+                    raise ValueError("Некорректное количество билетов или алмазов (1–1000)")
+                try:
+                    slot_settings = json.loads(second.settings_json or "{}")
+                except (TypeError, ValueError) as exc:
+                    raise ValueError("Повреждены настройки второго сбора") from exc
+                if not isinstance(slot_settings, dict):
+                    raise ValueError("Некорректные настройки второго сбора")
+                if role == "donat" and slot_settings.get("allow_donat") is False:
+                    raise ValueError("Дилеры отключены во втором сборе")
+                if role == "ruby" and slot_settings.get("allow_ruby") is False:
+                    raise ValueError("Спонсоры отключены во втором сборе")
                 thresholds = self.get_collection_two_thresholds()
                 if role in ("donat", "ruby"):
                     minimum = thresholds["min_tickets" if role == "donat" else "min_ruby"]
@@ -1273,8 +1283,11 @@ class Database:
                         raise ValueError("В сборе №2 нет свободных мест выбранной роли")
                     if role == "donat" and self.get_collection_two_capacity()["tickets"]["free"] < amount:
                         raise ValueError("Во втором сборе недостаточно свободных билетов")
-                elif approved and self.get_collection_two_capacity()["guest"]["free"] < 1:
-                    raise ValueError("Во втором сборе закончились гостевые места")
+                elif role == "guest":
+                    if thresholds["max_guest"] < 1:
+                        raise ValueError("Гости отключены во втором сборе")
+                    if approved and self.get_collection_two_capacity()["guest"]["free"] < 1:
+                        raise ValueError("Во втором сборе закончились гостевые места")
                 slot_one = self.get_collection_slot(1)
                 self.db.add(CollectionEntryArchive(
                     collection_id=slot_one.id if slot_one else 0,
@@ -1333,10 +1346,12 @@ class Database:
                 role = entry.role
                 amount = int(entry.tickets if role == "donat" else entry.ruby_amount) if role != "guest" else 1
                 approved = entry.approved_at is not None
-                if role not in ("donat", "ruby", "guest") or amount < 1:
+                if role not in ("donat", "ruby", "guest") or not 1 <= amount <= 1000:
                     raise ValueError("Некорректная роль или количество во втором сборе")
                 limits = self._primary_capacity_limits()
                 if role == "guest":
+                    if limits["guest"] < 1:
+                        raise ValueError("Гости отключены в первом сборе")
                     if approved and len(self.get_participants_by_role(ParticipantRole.GUEST)) >= limits["guest"]:
                         raise ValueError("Гостевые места первого сбора заняты")
                 else:
