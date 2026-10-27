@@ -1098,6 +1098,77 @@ class Database:
         return (self.db.query(CollectionEntry)
                 .filter_by(collection_id=slot.id, user_id=user_id).first())
 
+    def transfer_approved_collection_two_to_second_profile(
+            self, real_user_id: int, expected_entry_id: int) -> dict:
+        """Superadmin-confirmed correction of a wrongly attributed slot-2 receipt.
+
+        Never creates a new purchase or repeats receipt approval. Atomic across
+        current entry, its topups and the immutable correction audit snapshot.
+        """
+        from models import CollectionSlot, CollectionEntry, CollectionTopup, CollectionEntryArchive
+        if (type(real_user_id) is not int or real_user_id < 1_000_000
+                or type(expected_entry_id) is not int or expected_entry_id <= 0):
+            raise ValueError("Некорректный ID для переноса игрового профиля")
+        try:
+            if self.db.get_bind().dialect.name == "sqlite":
+                from sqlalchemy import text
+                self.db.execute(text("BEGIN IMMEDIATE"))
+            slot = (self.db.query(CollectionSlot)
+                    .filter_by(slot_number=2).with_for_update().first())
+            if slot is None or slot.status not in ("open", "closed"):
+                raise ValueError("Коррекция возможна только для текущего незавершённого сбора №2")
+            second = self.get_second_profile(real_user_id)
+            if second is None or not (second.game_nickname or "").strip() or not (second.game_tag or "").strip():
+                raise ValueError("Дополнительный игровой профиль с ником и тегом не найден")
+            source = (self.db.query(CollectionEntry)
+                      .filter_by(collection_id=slot.id, user_id=real_user_id)
+                      .with_for_update().first())
+            if source is None or source.id != expected_entry_id:
+                raise ValueError("Исходная заявка изменена. Откройте проверку переноса заново")
+            if source.receipt_status != "approved" or source.approved_at is None:
+                raise ValueError("Перенос допускается только для уже подтверждённой заявки")
+            if (self.db.query(CollectionEntry)
+                    .filter_by(collection_id=slot.id, user_id=-real_user_id)
+                    .first()) is not None:
+                raise ValueError("У второго профиля уже есть заявка в сбор №2. Автоматически объединять их нельзя")
+
+            # Audit records the exact original primary-profile allocation.
+            self.db.add(CollectionEntryArchive(
+                collection_id=slot.id, user_id=source.user_id,
+                display_name=source.display_name, username=source.username,
+                game_nickname=source.game_nickname, game_tag=source.game_tag,
+                role=source.role, tickets=source.tickets,
+                ruby_amount=source.ruby_amount, total_price=source.total_price,
+                receipt_file_id=source.receipt_file_id,
+                receipt_status=source.receipt_status, is_guest=source.is_guest,
+                joined_at=source.joined_at, approved_at=source.approved_at,
+                outcome="corrected_to_second_profile",
+            ))
+            old_id, new_id = source.user_id, -real_user_id
+            moved_topups = (self.db.query(CollectionTopup)
+                            .filter_by(collection_id=slot.id, user_id=old_id)
+                            .update({"user_id": new_id}, synchronize_session=False))
+            source.user_id = new_id
+            source.display_name = str(second.name or source.display_name or "")[:255]
+            source.username = str(second.username or source.username or "")[:255]
+            source.game_nickname = str(second.game_nickname)[:100]
+            source.game_tag = str(second.game_tag)[:50]
+            result = {
+                "entry_id": source.id, "old_profile_id": old_id,
+                "new_profile_id": new_id, "role": source.role,
+                "tickets": int(source.tickets or 0),
+                "diamonds": int(source.ruby_amount or 0),
+                "receipt_status": source.receipt_status,
+                "game_nickname": source.game_nickname,
+                "game_tag": source.game_tag,
+                "moved_topups": int(moved_topups),
+            }
+            self.db.commit()
+            return result
+        except Exception:
+            self.db.rollback()
+            raise
+
     def upsert_collection_entry(self, slot_number: int, user_id: int, **changes):
         from models import CollectionEntry
         allowed = {"role", "tickets", "ruby_amount", "total_price",
