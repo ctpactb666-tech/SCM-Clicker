@@ -377,6 +377,24 @@ class AdminCollectionTransferTests(unittest.TestCase):
             self.assertIsNotNone(second)
             self.assertEqual(second.receipt_status, "not_submitted")
 
+    def test_repeated_moves_clear_old_transfer_origin(self):
+        with Database() as db:
+            db.register_collection_two(111209, "donat", 3,
+                                       display_name="Player moving twice")
+            db.move_participant_between_collections(2, 111209)
+            self.assertEqual(db.recent_transfer_origin(1, 111209), 2)
+
+            # Moving back before uploading a check must not leave the old
+            # first-round transfer marker available for another signup.
+            db.move_participant_between_collections(1, 111209)
+            self.assertIsNone(db.recent_transfer_origin(1, 111209))
+            self.assertEqual(db.recent_transfer_origin(2, 111209), 1)
+            db.cancel_collection_two_application(111209, allow_confirmed=True)
+
+            db.set_pending_payment(111209, ParticipantRole.DONAT,
+                                   3, 0, 330, "unrelated-new-proof")
+            self.assertIsNone(db.recent_transfer_origin(1, 111209))
+
     def test_menu_has_one_roster_and_no_duplicate_receipts(self):
         texts = [button.text for row in Keyboards.admin_manage_users_reply().keyboard
                  for button in row]
