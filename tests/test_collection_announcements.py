@@ -170,17 +170,84 @@ class AnnouncementPublishingTests(unittest.TestCase):
         self.assertEqual(self.bot.send_message.await_count, 2)
         self.bot.delete_message.assert_awaited_once()
 
-    def test_no_closed_spam_then_one_final_notice(self):
+    def test_both_closed_delete_existing_notice_without_final_message(self):
         self.day["open"] = False
         self.assertFalse(self.run_async(now=1000))
         self.bot.send_message.assert_not_awaited()
         self.day["open"] = True
         self.assertTrue(self.run_async(now=1030))
+        self.assertEqual(self.bot.send_message.await_count, 1)
         self.day["open"] = False
         self.assertTrue(self.run_async(now=1060))
-        self.assertFalse(self.run_async(now=5000))
-        self.assertEqual(self.bot.send_message.await_count, 2)
+        self.bot.delete_message.assert_awaited_once_with(ad.ANNOUNCEMENT_CHAT_ID, 101)
+        self.assertEqual(self.bot.send_message.await_count, 1)
+        self.assertIsNone(self.stored()["message_id"])
+        self.assertEqual(self.stored()["to_delete"], [])
         self.assertFalse(self.stored()["active"])
+        self.assertFalse(self.run_async(now=5000))
+        self.assertEqual(self.bot.send_message.await_count, 1)
+
+    def test_evening_only_still_publishes_and_stops_when_closed(self):
+        self.day["open"] = False
+        self.evening = round_state(time="21:00")
+        self.assertTrue(self.run_async(now=1000))
+        text = self.bot.send_message.await_args.args[1]
+        self.assertIn("СБОР №2", text)
+        self.assertNotIn("scmjoin1", text)
+        self.assertIn("scmjoin2", text)
+        self.assertTrue(self.run_async(now=2800))
+        self.evening["open"] = False
+        self.assertTrue(self.run_async(now=2850))
+        self.assertEqual(self.bot.send_message.await_count, 2)
+        self.assertEqual(self.bot.delete_message.await_count, 2)
+        self.assertIsNone(self.stored()["message_id"])
+
+    def test_closing_second_keeps_daytime_board_until_day_closes(self):
+        self.evening = round_state(time="21:00")
+        self.assertTrue(self.run_async(now=1000))
+        self.evening["open"] = False
+        self.assertTrue(self.run_async(now=1030))
+        text = self.bot.send_message.await_args.args[1]
+        self.assertIn("scmjoin1", text)
+        self.assertNotIn("scmjoin2", text)
+        self.assertEqual(self.stored()["message_id"], 102)
+        self.day["open"] = False
+        self.assertTrue(self.run_async(now=1060))
+        self.assertIsNone(self.stored()["message_id"])
+        self.assertEqual(self.bot.send_message.await_count, 2)
+
+    def test_reopening_after_both_closed_publishes_immediately(self):
+        self.assertTrue(self.run_async(now=1000))
+        self.day["open"] = False
+        self.assertTrue(self.run_async(now=1030))
+        self.assertFalse(self.run_async(now=1040))
+        self.day["open"] = True
+        self.assertTrue(self.run_async(now=1050))
+        self.assertEqual(self.stored()["message_id"], 102)
+        self.assertEqual(self.bot.send_message.await_count, 2)
+
+    def test_full_but_still_open_collection_stays_on_30_minute_schedule(self):
+        self.day["dealer_free"] = 0
+        self.day["sponsor_free"] = 0
+        self.day["ticket_free"] = 0
+        self.assertTrue(self.run_async(now=1000))
+        self.assertFalse(self.stored()["active"])
+        self.assertFalse(self.run_async(now=1200))
+        self.assertTrue(self.run_async(now=2800))
+        self.assertEqual(self.bot.send_message.await_count, 2)
+        self.assertEqual(self.bot.delete_message.await_count, 1)
+
+    def test_failed_deletion_when_closed_retries_without_new_post(self):
+        self.assertTrue(self.run_async(now=1000))
+        self.day["open"] = False
+        self.bot.delete_message.side_effect = [RuntimeError("temporary"), None]
+        self.assertTrue(self.run_async(now=1030))
+        self.assertEqual(self.stored()["to_delete"], [101])
+        self.assertIsNone(self.stored()["message_id"])
+        self.assertEqual(self.bot.send_message.await_count, 1)
+        self.assertFalse(self.run_async(now=1060))
+        self.assertEqual(self.stored()["to_delete"], [])
+        self.assertEqual(self.bot.send_message.await_count, 1)
 
     def test_failed_send_never_deletes_previous_or_overwrites_state(self):
         self.run_async(now=1000)

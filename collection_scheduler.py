@@ -73,6 +73,14 @@ async def collection_two_invitation_finish_once(bot):
                 roster = collection_two_roster_text(db)
             else:
                 roster = None
+        # A timed finish must withdraw its public recruitment message
+        # immediately, even if no new Telegram callback arrives.
+        try:
+            from handlers import update_collection_two_slots_message, refresh_scm_main_announcement
+            await update_collection_two_slots_message(bot)
+            await refresh_scm_main_announcement(bot)
+        except Exception:
+            logger.exception("Unable to refresh SCM main chat after collection-2 auto-finish")
         if event and event["chat_id"] and event["topic_id"]:
             from handlers import split_roster_message
             if event["status"] == "finished":

@@ -1,10 +1,11 @@
 """Regression tests for independent collection 2 scheduling and transitions."""
+import asyncio
 import json
 import os
 import tempfile
 import unittest
 from datetime import datetime
-from unittest.mock import patch
+from unittest.mock import AsyncMock, MagicMock, patch
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import create_engine
@@ -12,6 +13,8 @@ from sqlalchemy.orm import sessionmaker
 
 from database import Database
 from models import Base
+import collection_scheduler
+import handlers
 
 
 class CollectionTwoScheduleTests(unittest.TestCase):
@@ -81,6 +84,23 @@ class CollectionTwoScheduleTests(unittest.TestCase):
             self.assertIsNone(db.auto_open_collection_two_if_due(self.instant()))
             db.configure_collection_slot(2, status="closed", topic_id=22)
             self.assertIsNone(db.auto_open_collection_two_if_due(self.instant()))
+
+    def test_autofinish_immediately_refreshes_main_chat_notice(self):
+        db = MagicMock()
+        db.finish_collection_two_after_invite_if_due.return_value = {
+            "status": "closed", "chat_id": None, "topic_id": None
+        }
+        cm = MagicMock()
+        cm.__enter__.return_value = db
+        bot = MagicMock()
+        with (patch.object(collection_scheduler, "Database", return_value=cm),
+              patch.object(handlers, "update_collection_two_slots_message",
+                           new_callable=AsyncMock) as board,
+              patch.object(handlers, "refresh_scm_main_announcement",
+                           new_callable=AsyncMock) as main_notice):
+            asyncio.run(collection_scheduler.collection_two_invitation_finish_once(bot))
+            board.assert_awaited_once_with(bot)
+            main_notice.assert_awaited_once_with(bot)
 
     def test_rejects_naive_utc_clock(self):
         with Database() as db:
