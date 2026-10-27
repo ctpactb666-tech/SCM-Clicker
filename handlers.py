@@ -5647,10 +5647,12 @@ async def scm_cancel_yes(callback: CallbackQuery, state: FSMContext):
             raise ValueError("Недействительная кнопка отмены")
         key = f"scm_cancel_nonce_{callback.from_user.id}"
         with Database() as db:
-            if db.get_setting(key, "") != f"{nonce}:{slot}:{profile_id}":
-                raise ValueError("Кнопка уже использована или устарела")
             if db.get_effective_user_id(callback.from_user.id) != profile_id:
                 raise ValueError("Активный игровой профиль изменился")
+            if not db.consume_once_user_action(
+                key, f"{nonce}:{slot}:{profile_id}",
+            ):
+                raise ValueError("Кнопка уже использована или устарела")
             if slot == 1:
                 old = db.get_participant(profile_id)
                 copies = old.receipt_admin_messages if old else None
@@ -5661,7 +5663,6 @@ async def scm_cancel_yes(callback: CallbackQuery, state: FSMContext):
                 file_id = old.receipt_file_id if old else None
                 copies = None
                 db.cancel_collection_two_application(profile_id, allow_confirmed=True)
-            db.set_setting(key, "")
     except (ValueError, TypeError) as exc:
         await callback.answer(str(exc)[:180], show_alert=True)
         return
