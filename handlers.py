@@ -8764,8 +8764,8 @@ async def finish_collection_two_receipt_copies(
     if verdict not in ("approved", "rejected"):
         return
     suffix = ("✅ ПОДТВЕРЖДЕНО" if verdict == "approved" else "❌ ОТКЛОНЕНО")
-    suffix += f"\\n👤 {('Одобрил' if verdict == 'approved' else 'Отклонил')}: {actor}" if actor else ""
-    final_caption = (caption or "")[:850].rstrip() + "\\n\\n" + suffix
+    suffix += f"\n👤 {('Одобрил' if verdict == 'approved' else 'Отклонил')}: {actor}" if actor else ""
+    final_caption = (caption or "")[:850].rstrip() + "\n\n" + suffix
     try:
         with Database() as db:
             copies = json.loads(db.get_setting(
@@ -9489,6 +9489,8 @@ async def collection_two_review_receipt(callback: CallbackQuery):
     if not is_admin(callback.from_user.id) or callback.message.chat.type != "private":
         await callback.answer("⛔ Доступ запрещён", show_alert=True)
         return
+    user_id = None
+    receipt_token = None
     try:
         parts = callback.data.split(":")
         if len(parts) != 4:
@@ -9502,12 +9504,19 @@ async def collection_two_review_receipt(callback: CallbackQuery):
                 2, user_id, approve=(decision == "yes"),
                 expected_receipt_token=receipt_token,
             )
-            # Copy the result while the SQLAlchemy session is still open.
-            # These are collection-two values; never read the legacy Participant.
+            # Only the real pending -> decided transition sends a new user notice.
             role = reviewed_entry.role
             tickets = reviewed_entry.tickets or 0
             diamonds = reviewed_entry.ruby_amount or 0
             price = reviewed_entry.total_price or 0
+            file_id = getattr(reviewed_entry, "receipt_file_id", None)
+            caption = format_collection_two_receipt_caption(
+                user_id=user_id, role=role, tickets=tickets,
+                ruby_amount=diamonds, total_price=price,
+                game_nickname=getattr(reviewed_entry, "game_nickname", "") or "",
+                game_tag=getattr(reviewed_entry, "game_tag", "") or "",
+                display_name=getattr(reviewed_entry, "display_name", "") or "",
+            )
             raw_time = db.get_collection_two_time()
             start_time = raw_time if isinstance(raw_time, str) else ""
         user_notice = format_collection_two_receipt_user_result(
@@ -9516,13 +9525,75 @@ async def collection_two_review_receipt(callback: CallbackQuery):
             total_price=price, start_time=start_time,
         )
     except (ValueError, TypeError) as exc:
+        # A second admin can press their still-visible copy after the first
+        # admin already approved the SAME receipt. This is not a missing receipt
+        # and must never result in another approval or another user notice.
+        if str(exc) == "Нет чека, ожидающего проверки" and user_id is not None:
+            try:
+                with Database() as db:
+                    existing = db.get_collection_entry(2, user_id)
+                    current_file = getattr(existing, "receipt_file_id", None)
+                    status = getattr(existing, "receipt_status", "")
+                    same_receipt = (
+                        isinstance(current_file, str) and
+                        hmac.compare_digest(
+                            hashlib.sha256(current_file.encode("utf-8")).hexdigest()[:16],
+                            receipt_token,
+                        )
+                    )
+                    if same_receipt and status in ("approved", "rejected"):
+                        caption = format_collection_two_receipt_caption(
+                            user_id=user_id, role=existing.role,
+                            tickets=existing.tickets or 0,
+                            ruby_amount=existing.ruby_amount or 0,
+                            total_price=existing.total_price or 0,
+                            game_nickname=existing.game_nickname or "",
+                            game_tag=existing.game_tag or "",
+                            display_name=existing.display_name or "",
+                        )
+                if same_receipt and status in ("approved", "rejected"):
+                    label = ("✅ Этот чек уже подтверждён другим администратором."
+                             if status == "approved" else
+                             "❌ Этот чек уже отклонён другим администратором.")
+                    await callback.answer(label, show_alert=True)
+                    await finish_collection_two_receipt_copies(
+                        callback.bot, user_id=user_id, file_id=current_file,
+                        caption=caption, verdict=status, current_message=callback.message,
+                    )
+                    return
+                # It was removed or replaced with another receipt: disable ONLY
+                # this old keyboard. Do not touch a newer pending application.
+                await callback.answer(
+                    "Этот чек уже обработан или кнопка устарела. Откройте актуальный чек.",
+                    show_alert=True,
+                )
+                try:
+                    await callback.message.edit_reply_markup(reply_markup=None)
+                except Exception:
+                    pass
+                return
+            except Exception:
+                logger.exception("Не удалось обновить устаревшие кнопки чека №2 %s", user_id)
         await callback.answer(str(exc)[:180], show_alert=True)
         return
-    try:
-        await callback.message.edit_reply_markup(reply_markup=None)
-    except Exception:
-        logger.exception("Не удалось убрать кнопки проверки чека сбора №2: %s", user_id)
+
     await callback.answer("✅ Подтверждено" if decision == "yes" else "❌ Отклонено")
+    admin_name = getattr(callback.from_user, "full_name", "") or str(callback.from_user.id)
+    username = getattr(callback.from_user, "username", "") or ""
+    if username:
+        admin_name += f" (@{username})"
+    if isinstance(file_id, str) and file_id:
+        await finish_collection_two_receipt_copies(
+            callback.bot, user_id=user_id, file_id=file_id,
+            caption=caption, verdict="approved" if decision == "yes" else "rejected",
+            actor=admin_name, current_message=callback.message,
+        )
+    else:
+        try:
+            await callback.message.edit_reply_markup(reply_markup=None)
+        except Exception:
+            logger.warning("Не удалось убрать кнопки проверки чека сбора №2: %s", user_id)
+
     await callback.message.answer(
         f"🔵 Сбор №2: чек пользователя {user_id} "
         + ("подтверждён." if decision == "yes" else "отклонён."),
@@ -9542,7 +9613,7 @@ async def collection_two_review_receipt(callback: CallbackQuery):
         logger.exception("Не удалось уведомить пользователя %s о решении по чеку №2", user_id)
         try:
             await callback.message.answer(
-                f"⚠️ Чек сборa №2 обработан, но уведомление пользователю {user_id} "
+                f"⚠️ Чек сбора №2 обработан, но уведомление пользователю {user_id} "
                 "не доставлено. Сообщите ему решение отдельно.",
                 parse_mode=None,
             )
