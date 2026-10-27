@@ -13,7 +13,7 @@ from database import Database
 from models import Base, CollectionEntry, CollectionEntryArchive, CollectionTopup, ParticipantRole
 
 
-OWNER_ID = 5902765544
+OWNER_ID = 9876543210
 
 
 class SecondProfileRoundTwoOwnershipTests(unittest.TestCase):
