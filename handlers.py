@@ -8799,7 +8799,7 @@ async def admin_fix_wrong_collection_two_profile(message: Message, command: Comm
     if source is None:
         await message.answer("❌ Заявка основного профиля в сборе №2 не найдена.")
         return
-    if source.receipt_status not in ("approved", "not_required", "redeemed_e"):
+    if source.receipt_status != "approved" or source.approved_at is None:
         await message.answer("⛔ Сначала обработайте ожидающий чек. Перенос отменён.")
         return
     if any(t.status in ("awaiting_receipt", "pending_review") for t in topups):
@@ -8849,7 +8849,7 @@ async def admin_confirm_wrong_collection_two_profile(callback: CallbackQuery):
         return
     try:
         with Database() as db:
-            result = db.correct_collection_two_profile(
+            result = db.transfer_approved_collection_two_to_second_profile(
                 int(parts[2]), expected_entry_id=int(parts[3]))
     except ValueError as exc:
         await callback.answer(str(exc)[:180], show_alert=True)
@@ -8873,7 +8873,7 @@ async def admin_confirm_wrong_collection_two_profile(callback: CallbackQuery):
     )
     try:
         await callback.bot.send_message(
-            result["telegram_id"],
+            result["old_profile_id"],
             "✅ Администратор исправил игровой профиль в сборе №2. "
             f"Ваша заявка закреплена за дополнительным профилем «{result['game_nickname']}». "
             "Чек, количество и место сохранены. Переключитесь на второй "
@@ -8882,7 +8882,7 @@ async def admin_confirm_wrong_collection_two_profile(callback: CallbackQuery):
         )
     except Exception:
         logger.warning("Уведомление о переносе заявки №2 не доставлено: %s",
-                       result["telegram_id"])
+                       result["old_profile_id"])
 
 
 @router.message(Command("scm2"))
