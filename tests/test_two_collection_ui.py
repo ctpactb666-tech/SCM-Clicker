@@ -8,6 +8,16 @@ import handlers
 
 
 class DualCollectionMenuTests(unittest.TestCase):
+    def test_admin_user_menu_does_not_duplicate_collection_receipts(self):
+        from keyboards import Keyboards
+        participants_menu = [button.text for row in Keyboards.admin_manage_users_reply().keyboard
+                             for button in row]
+        scm_menu = [button.text for row in Keyboards.admin_manage_scm_reply().keyboard
+                    for button in row]
+        self.assertNotIn("🧾 Неподтверждённые чеки", participants_menu)
+        self.assertNotIn("🔎 Заявки, занимающие места", participants_menu)
+        self.assertEqual(scm_menu.count("🔎 Занятые места и чеки"), 1)
+
     def test_start_deep_links_skip_collection_picker_and_open_selected_role(self):
         async def run(payload, expected):
             message = SimpleNamespace(
