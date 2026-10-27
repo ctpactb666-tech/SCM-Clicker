@@ -57,7 +57,12 @@ class DualCollectionMenuTests(unittest.TestCase):
             )
             with patch.object(handlers, "Database", return_value=ctx):
                 # The outer subscription decorator is tested separately.
-                await handlers.handle_join_button.__wrapped__(msg, SimpleNamespace(clear=AsyncMock()))
+                fsm = SimpleNamespace(clear=AsyncMock(), set_state=AsyncMock())
+                await handlers.handle_join_button.__wrapped__(msg, fsm)
+                fsm.clear.assert_awaited_once()
+                fsm.set_state.assert_awaited_once_with(
+                    handlers.CollectionSelectionStates.waiting_choice,
+                )
             msg.answer.assert_awaited_once()
             options = msg.answer.await_args.kwargs["reply_markup"].keyboard
             self.assertEqual(
@@ -87,7 +92,11 @@ class DualCollectionMenuTests(unittest.TestCase):
             )
             with patch.object(handlers, "Database", return_value=ctx):
                 for _ in range(3):
-                    await handlers.handle_join_button.__wrapped__(msg, SimpleNamespace(clear=AsyncMock()))
+                    fsm = SimpleNamespace(clear=AsyncMock(), set_state=AsyncMock())
+                    await handlers.handle_join_button.__wrapped__(msg, fsm)
+                    fsm.set_state.assert_awaited_once_with(
+                        handlers.CollectionSelectionStates.waiting_choice,
+                    )
             self.assertEqual(msg.answer.await_count, 3)
             for call in msg.answer.await_args_list:
                 markup = call.kwargs["reply_markup"]
@@ -96,6 +105,46 @@ class DualCollectionMenuTests(unittest.TestCase):
                 self.assertEqual(labels, [
                     "🟢 Сбор №1 — 14:00", "🔵 Сбор №2 — 21:00", "⬅️ Назад",
                 ])
+        asyncio.run(run())
+
+    def test_collection_picker_back_returns_main_keyboard(self):
+        async def run():
+            msg = SimpleNamespace(
+                chat=SimpleNamespace(type="private"),
+                from_user=SimpleNamespace(id=789),
+                answer=AsyncMock(),
+            )
+            state = SimpleNamespace(clear=AsyncMock())
+            menu = handlers.Keyboards.main_keyboard(is_admin_user=False)
+            with (patch.object(handlers, "main_keyboard_for",
+                               new_callable=AsyncMock, return_value=menu),
+                  patch.object(handlers, "is_admin", return_value=False)):
+                await handlers.collection_selection_back(msg, state)
+            state.clear.assert_awaited_once()
+            msg.answer.assert_awaited_once()
+            self.assertEqual(msg.answer.await_args.kwargs["reply_markup"], menu)
+            self.assertIn("Главное меню", msg.answer.await_args.args[0])
+        asyncio.run(run())
+
+    def test_picker_back_has_both_active_and_legacy_no_state_handlers(self):
+        # The legacy None-state handler is essential because an old reply
+        # keyboard outlives a Bothost deployment or a /start reset.
+        matches = [
+            item for item in handlers.router.message.handlers
+            if item.callback == handlers.collection_selection_back
+        ]
+        self.assertEqual(len(matches), 2)
+        filters = [str(filter_.callback) for item in matches for filter_ in item.filters]
+        self.assertTrue(any("StateFilter" in f for f in filters))
+
+    def test_second_role_back_reopens_collection_picker(self):
+        async def run():
+            msg = SimpleNamespace(chat=SimpleNamespace(type="private"))
+            state = object()
+            with patch.object(handlers, "handle_join_button",
+                              new_callable=AsyncMock) as selection:
+                await handlers.collection_two_reply_role_back(msg, state)
+            selection.assert_awaited_once_with(msg, state)
         asyncio.run(run())
 
     def test_collection_choice_reply_adapter_uses_correct_slot(self):
