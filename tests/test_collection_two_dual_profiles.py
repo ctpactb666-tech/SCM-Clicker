@@ -149,6 +149,80 @@ class TwoGameProfilesInTwoRoundsTests(unittest.TestCase):
             self.assertIsNotNone(db.get_second_profile(self.UID))
             self.assertIsNotNone(db.get_collection_entry(2, -self.UID))
 
+    def test_superadmin_reassign_preserves_approved_400_diamonds_and_topups(self):
+        """Repair a legacy incorrect main-profile signup without new purchase."""
+        with Database() as db:
+            main = db.register_collection_two(self.UID, "ruby", 400)
+            db.submit_collection_receipt(2, self.UID, "original-400-proof")
+            token = hashlib.sha256(b"original-400-proof").hexdigest()[:16]
+            db.review_collection_receipt(2, self.UID, True, token)
+            topup = db.create_collection_two_topup(
+                self.UID, 100, "misattributed-second-profile-topup",
+            )
+            main_id, topup_id = main.id, topup.id
+            approved_at = db.get_collection_entry(2, self.UID).approved_at
+
+            moved = db.transfer_approved_collection_two_to_second_profile(
+                self.UID, main_id,
+            )
+            self.assertEqual(moved["entry_id"], main_id)
+            self.assertEqual(moved["diamonds"], 400)
+            self.assertEqual(moved["moved_topups"], 1)
+            self.assertIsNone(db.get_collection_entry(2, self.UID))
+            repaired = db.get_collection_entry(2, -self.UID)
+            self.assertEqual(repaired.id, main_id)
+            self.assertEqual(repaired.receipt_status, "approved")
+            self.assertEqual(repaired.approved_at, approved_at)
+            self.assertEqual(repaired.receipt_file_id, "original-400-proof")
+            self.assertEqual(repaired.game_nickname, "SECOND_NICK")
+            self.assertEqual(repaired.game_tag, "S456")
+            self.assertEqual(repaired.ruby_amount, 400)
+            self.assertEqual(repaired.total_price, 0)
+            self.assertEqual(db.get_collection_two_capacity()["ruby"]["occupied"], 1)
+            self.assertEqual(
+                [offer.id for offer in db.get_collection_two_topups(user_id=-self.UID)],
+                [topup_id],
+            )
+            self.assertEqual(db.get_collection_two_topups(user_id=self.UID), [])
+            archived = [
+                item for item in db.get_collection_two_archive()
+                if item.outcome == "corrected_to_second_profile"
+            ]
+            self.assertEqual(len(archived), 1)
+            self.assertEqual(archived[0].user_id, self.UID)
+            self.assertEqual(archived[0].ruby_amount, 400)
+            with self.assertRaisesRegex(ValueError, "изменена"):
+                db.transfer_approved_collection_two_to_second_profile(self.UID, main_id)
+            self.assertEqual(db.get_collection_entry(2, -self.UID).ruby_amount, 400)
+
+    def test_reassign_blocks_unapproved_and_existing_second_profile_request(self):
+        with Database() as db:
+            main = db.register_collection_two(self.UID, "ruby", 400)
+            with self.assertRaisesRegex(ValueError, "подтверждённой"):
+                db.transfer_approved_collection_two_to_second_profile(
+                    self.UID, main.id,
+                )
+            db.submit_collection_receipt(2, self.UID, "not-yet-approved")
+            with self.assertRaisesRegex(ValueError, "подтверждённой"):
+                db.transfer_approved_collection_two_to_second_profile(
+                    self.UID, main.id,
+                )
+            db.review_collection_receipt(
+                2, self.UID, True,
+                hashlib.sha256(b"not-yet-approved").hexdigest()[:16],
+            )
+            db.register_collection_two(-self.UID, "ruby", 200)
+            with self.assertRaisesRegex(ValueError, "уже есть заявка"):
+                db.transfer_approved_collection_two_to_second_profile(
+                    self.UID, main.id,
+                )
+            self.assertEqual(db.get_collection_entry(2, self.UID).ruby_amount, 400)
+            self.assertEqual(db.get_collection_entry(2, -self.UID).ruby_amount, 200)
+            self.assertFalse(any(
+                item.outcome == "corrected_to_second_profile"
+                for item in db.get_collection_two_archive()
+            ))
+
     def test_receipt_caption_shows_real_chat_and_selected_game_profile(self):
         caption = handlers.format_collection_two_receipt_caption(
             user_id=-self.UID, role="ruby", tickets=0, ruby_amount=400,
