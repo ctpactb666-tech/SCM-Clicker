@@ -7,6 +7,8 @@ import asyncio
 import hashlib
 import json
 import logging
+import os
+import re
 import time
 
 from database import Database
@@ -17,8 +19,10 @@ logger = logging.getLogger(__name__)
 # User-specified main discussion topic (not a message URL as a topic identifier).
 ANNOUNCEMENT_CHAT_ID = -1003786224111
 ANNOUNCEMENT_TOPIC_ID = 327246
-DAY_REGISTRATION_URL = "https://t.me/c/3786224111/327089"
-EVENING_REGISTRATION_URL = "https://t.me/c/3786224111/666814"
+# Legacy message links are deliberately not used for joining:
+# tap should open SCMParty bot's role selection, not a group topic.
+DAY_START_PAYLOAD = "scmjoin1"
+EVENING_START_PAYLOAD = "scmjoin2"
 STATE_SETTING = "scm_registration_announcement_state"
 REPOST_SECONDS = 30 * 60
 POLL_SECONDS = 30
@@ -113,7 +117,30 @@ def _cta_icon(roles):
     return "🎲"
 
 
-def _round_section(state, *, day):
+def collection_bot_deep_link(username: str, slot: int) -> str:
+    """Validated Telegram /start link to the requested collection, not its chat."""
+    value = str(username or "").strip().lstrip("@")
+    if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{4,31}", value):
+        raise ValueError("Не получен корректный username SCMParty-бота")
+    if slot not in (1, 2):
+        raise ValueError("Неизвестный сбор")
+    payload = DAY_START_PAYLOAD if slot == 1 else EVENING_START_PAYLOAD
+    return f"https://t.me/{value}?start={payload}"
+
+
+async def _resolve_bot_username(bot):
+    """Bot.main already caches getMe in BOT_USERNAME; validate before using."""
+    cached = os.environ.get("BOT_USERNAME", "").strip().lstrip("@")
+    if re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{4,31}", cached):
+        return cached
+    me = await bot.get_me()
+    value = str(getattr(me, "username", "") or "").strip().lstrip("@")
+    if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{4,31}", value):
+        raise ValueError("SCM бот не имеет публичного username для диплинка")
+    return value
+
+
+def _round_section(state, *, day, bot_username):
     name = "☀️ <b>ДНЕВНОЙ СБОР №1</b>" if day else "🌙 <b>ВЕЧЕРНИЙ СБОР №2</b>"
     time_label = state.get("time")
     if time_label:
@@ -145,14 +172,14 @@ def _round_section(state, *, day):
             f"🎲 Гости: свободно {state['guest_free']} {_place_word(state['guest_free'])}"
             if "guest" in roles else "🎲 Гости: мест нет"
         )
-    link = DAY_REGISTRATION_URL if day else EVENING_REGISTRATION_URL
+    link = collection_bot_deep_link(bot_username, 1 if day else 2)
     label = "дневному" if day else "вечернему"
     icon = _cta_icon(roles)
     lines.append(f'{icon} <a href="{link}">Перейти к {label} сбору</a>')
     return "\n".join(lines)
 
 
-def format_recruitment_announcement(day, evening):
+def format_recruitment_announcement(day, evening, *, bot_username: str):
     active = bool(available_roles(day) or available_roles(evening))
     intro = ("🔥 <b>ИДЁТ НАБОР УЧАСТНИКОВ!</b> 🔥" if active
              else "🔒 <b>НАБОР УЧАСТНИКОВ ЗАВЕРШЁН</b>")
@@ -160,9 +187,9 @@ def format_recruitment_announcement(day, evening):
         "🎉 <b>SCM PARTY</b> 🎉",
         intro,
         "━━━━━━━━━━━━━━━━━━━━━━",
-        _round_section(day, day=True),
+        _round_section(day, day=True, bot_username=bot_username),
         "━━━━━━━━━━━━━━━━━━━━━━",
-        _round_section(evening, day=False),
+        _round_section(evening, day=False, bot_username=bot_username),
     ]
     sections.append(
         "⚡ Не упустите свой шанс — выбирайте доступный сбор и записывайтесь!"
@@ -222,7 +249,10 @@ async def publish_recruitment_announcement(bot, *, now=None):
             day = _day_capacity(db)
             evening = _evening_capacity(db)
             previous = _parse_state(db.get_setting(STATE_SETTING, ""))
-        content, active = format_recruitment_announcement(day, evening)
+        bot_username = await _resolve_bot_username(bot)
+        content, active = format_recruitment_announcement(
+            day, evening, bot_username=bot_username,
+        )
         now = time.time() if now is None else float(now)
         known = (previous.get("chat_id") == ANNOUNCEMENT_CHAT_ID
                  and previous.get("topic_id") == ANNOUNCEMENT_TOPIC_ID)
