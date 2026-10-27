@@ -8770,6 +8770,121 @@ async def maybe_trigger_collection_two_randomizer(bot):
     )
 
 
+@router.message(Command("fix_second_profile"))
+async def admin_fix_wrong_collection_two_profile(message: Message, command: CommandObject = None):
+    """Owner-requested repair: superadmin verifies exactly one existing round-2 entry."""
+    if message.chat.type != "private" or not is_super_admin(message.from_user.id):
+        await message.answer("⛔ Доступ запрещён")
+        return
+    raw = str(getattr(command, "args", "") or "").strip()
+    if not raw.isascii() or not raw.isdecimal() or int(raw or "0") < 1_000_000:
+        await message.answer("Введите реальный Telegram ID: /fix_second_profile 123456789")
+        return
+    owner_id = int(raw)
+    with Database() as db:
+        slot = db.get_collection_slot(2)
+        source = db.get_collection_entry(2, owner_id)
+        destination = db.get_collection_entry(2, -owner_id)
+        second_profile = db.get_second_profile(owner_id)
+        topups = db.get_collection_two_topups(user_id=owner_id)
+    if slot is None or slot.status != "open":
+        await message.answer("❌ Сбор №2 не открыт. Ничего не изменено.")
+        return
+    if second_profile is None:
+        await message.answer("❌ Второй игровой профиль этого Telegram ID не найден.")
+        return
+    if destination is not None:
+        await message.answer("⛔ Второй профиль уже записан в №2. Объединение запрещено.")
+        return
+    if source is None:
+        await message.answer("❌ Заявка основного профиля в сборе №2 не найдена.")
+        return
+    if source.receipt_status not in ("approved", "not_required", "redeemed_e"):
+        await message.answer("⛔ Сначала обработайте ожидающий чек. Перенос отменён.")
+        return
+    if any(t.status in ("awaiting_receipt", "pending_review") for t in topups):
+        await message.answer("⛔ Есть ожидающие докупки. Сначала завершите проверку.")
+        return
+    body = (
+        "🔵 ПОДТВЕРЖДЕНИЕ ИСПРАВЛЕНИЯ СБОРА №2\n\n"
+        f"Telegram ID: {owner_id}\n"
+        f"Сейчас: основной профиль «{source.game_nickname}» · {source.game_tag}\n"
+        f"Перенести в: 🟣 «{second_profile.game_nickname}» · {second_profile.game_tag}\n"
+        f"Роль: {source.role}; билеты: {source.tickets}; "
+        f"алмазы: {source.ruby_amount}\n"
+        f"Чек: {source.receipt_status}; заявка #{source.id}\n\n"
+        "При переносе сохраняются подтверждение, оригинальный чек, "
+        "количество, история и уже завершённые докупки.\n"
+        "Проверьте, что заявку подавали со второго профиля."
+    )
+    await message.answer(
+        body, parse_mode=None,
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(
+                text="✅ Перенести заявку во второй профиль",
+                callback_data=f"scm2_fix_profile:yes:{owner_id}:{source.id}")],
+            [InlineKeyboardButton(
+                text="❌ Отмена", callback_data="scm2_fix_profile:no")],
+        ]),
+    )
+
+
+@router.callback_query(F.data.startswith("scm2_fix_profile:"))
+async def admin_confirm_wrong_collection_two_profile(callback: CallbackQuery):
+    if callback.message.chat.type != "private" or not is_super_admin(callback.from_user.id):
+        await callback.answer("⛔ Доступ запрещён", show_alert=True)
+        return
+    parts = (callback.data or "").split(":")
+    if parts == ["scm2_fix_profile", "no"]:
+        try:
+            await callback.message.edit_reply_markup(reply_markup=None)
+        except Exception:
+            pass
+        await callback.answer("Отменено. Данные не изменены.")
+        return
+    if (len(parts) != 4 or parts[1] != "yes"
+            or not parts[2].isascii() or not parts[2].isdecimal()
+            or not parts[3].isascii() or not parts[3].isdecimal()):
+        await callback.answer("Некорректная кнопка", show_alert=True)
+        return
+    try:
+        with Database() as db:
+            result = db.correct_collection_two_profile(
+                int(parts[2]), expected_entry_id=int(parts[3]))
+    except ValueError as exc:
+        await callback.answer(str(exc)[:180], show_alert=True)
+        return
+    except Exception:
+        logger.exception("Ошибка безопасного переноса записи №2 между профилями")
+        await callback.answer("Ошибка исправления — проверьте логи", show_alert=True)
+        return
+    try:
+        await callback.message.edit_reply_markup(reply_markup=None)
+    except Exception:
+        pass
+    await callback.answer("✅ Перенесено во второй профиль")
+    await callback.message.answer(
+        f"✅ Сбор №2: заявка #{result['entry_id']} перенесена\n"
+        f"Игровой профиль: 🟣 {result['game_nickname']} · {result['game_tag']}\n"
+        f"Билеты: {result['tickets']}; алмазы: {result['diamonds']}\n"
+        f"Исходный чек: {result['receipt_status']} (сохранён)\n"
+        "Повторного списания или подтверждения не было.",
+        parse_mode=None,
+    )
+    try:
+        await callback.bot.send_message(
+            result["telegram_id"],
+            "✅ Администратор исправил игровой профиль в сборе №2. "
+            f"Ваша заявка закреплена за дополнительным профилем «{result['game_nickname']}». "
+            "Чек, количество и место сохранены. Переключитесь на второй "
+            "профиль и откройте «👤 Профиль» для проверки.",
+            parse_mode=None,
+        )
+    except Exception:
+        logger.warning("Уведомление о переносе заявки №2 не доставлено: %s",
+                       result["telegram_id"])
+
+
 @router.message(Command("scm2"))
 async def collection_two_user_menu(message: Message):
     if message.chat.type != "private":
