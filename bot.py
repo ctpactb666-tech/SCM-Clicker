@@ -48,6 +48,31 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 
+# A deterministic runtime fingerprint distinguishes a deployed Bothost container
+# from an older build, even when .git is excluded by Docker packaging.
+_DEPLOY_SOURCE_FILES = (
+    "bot.py", "handlers.py", "database.py", "keyboards.py",
+    "models.py", "collection_scheduler.py", "collection_announcements.py",
+    "clicker_api.py",
+)
+
+
+def deployment_source_fingerprint(source_root=None):
+    """SHA-256 fingerprint of the exact SCM Bot + Clicker source on disk."""
+    import hashlib
+    from pathlib import Path
+
+    root = Path(source_root) if source_root is not None else Path(__file__).resolve().parent
+    digest = hashlib.sha256()
+    for name in _DEPLOY_SOURCE_FILES:
+        file_path = root / name
+        digest.update(name.encode("utf-8"))
+        digest.update(bytes((0,)))
+        digest.update(file_path.read_bytes())
+        digest.update(bytes((0,)))
+    return digest.hexdigest()[:20]
+
+
 class UpdateTimingMiddleware(BaseMiddleware):
     """Measure update handling without logging private message contents."""
     async def __call__(self, handler, event: Update, data):
@@ -157,6 +182,13 @@ def cleanup_legacy_voice_assistant_data():
 async def main():
     """Запуск SCM Party Bot"""
     logger.info("🚀 Запуск SCM Party Bot...")
+    try:
+        logger.info(
+            "SCM_DEPLOY_FINGERPRINT sha256=%s files=%s",
+            deployment_source_fingerprint(), len(_DEPLOY_SOURCE_FILES),
+        )
+    except OSError:
+        logger.exception("SCM_DEPLOY_FINGERPRINT: cannot read deployed SCM source files")
 
 
     # Инициализация базы данных

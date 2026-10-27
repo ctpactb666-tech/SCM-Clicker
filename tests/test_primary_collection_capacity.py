@@ -46,6 +46,76 @@ class PrimaryCollectionCapacityTests(unittest.TestCase):
             **kw,
         })
 
+    def test_no_receipt_never_reserves_first_collection_seat(self):
+        with Database() as db:
+            self.new_participant(db, 10001)
+            self.new_participant(db, 10002)
+            for file_id in ("", "   ", None):
+                with self.subTest(file_id=file_id):
+                    with self.assertRaises(ValueError):
+                        db.set_pending_payment(10001, ParticipantRole.RUBY,
+                                               0, 3, 0, file_id)
+            applicant = db.get_participant(10001)
+            self.assertNotEqual(applicant.receipt_status, "pending")
+            self.assertIsNone(applicant.receipt_file_id)
+            db.set_setting("max_ruby", "1")
+            db.set_pending_payment(10002, ParticipantRole.RUBY, 0, 2, 0,
+                                   "actual-proof")
+            self.assertEqual(db.get_participant(10002).receipt_status, "pending")
+
+    def test_legacy_pending_without_photo_does_not_block_real_dealer(self):
+        from collection_announcements import _day_capacity
+        with Database() as db:
+            db.set_setting("max_donat", "1")
+            db.set_setting("max_tickets", "3")
+            self.new_participant(
+                db, 10011, pending_role=ParticipantRole.DONAT,
+                pending_tickets=3, receipt_status="pending",
+                receipt_file_id=None,
+            )
+            self.new_participant(db, 10012)
+            before = _day_capacity(db)
+            self.assertEqual(before["dealer_free"], 1)
+            self.assertEqual(before["ticket_free"], 3)
+            db.set_pending_payment(10012, ParticipantRole.DONAT, 3, 0, 30,
+                                   "uploaded-ticket-proof")
+            after = _day_capacity(db)
+            self.assertEqual(after["dealer_free"], 0)
+            self.assertEqual(after["ticket_free"], 0)
+
+    def test_uploaded_receipt_cannot_be_replaced_using_stale_buttons(self):
+        with Database() as db:
+            self.new_participant(db, 10021)
+            db.set_pending_payment(10021, ParticipantRole.RUBY, 0, 10, 0,
+                                   "first-proof")
+            with self.assertRaisesRegex(ValueError, "уже отправлен"):
+                db.set_pending_payment(10021, ParticipantRole.DONAT, 1, 0, 10,
+                                       "replacement-proof")
+            participant = db.get_participant(10021)
+            self.assertEqual(participant.pending_role, ParticipantRole.RUBY)
+            self.assertEqual(participant.receipt_file_id, "first-proof")
+            db.reject_payment(10021)
+            db.set_pending_payment(10021, ParticipantRole.DONAT, 1, 0, 10,
+                                   "new-proof-after-rejection")
+            self.assertEqual(db.get_participant(10021).pending_role,
+                             ParticipantRole.DONAT)
+
+    def test_old_whitespace_proof_cannot_be_approved_or_reserve_seat(self):
+        from collection_announcements import _day_capacity
+        with Database() as db:
+            self.new_participant(
+                db, 10031, pending_role=ParticipantRole.RUBY,
+                pending_ruby_amount=10, receipt_status="pending",
+                receipt_file_id="   ",
+            )
+            self.assertNotIn(10031, [p.user_id for p in db.get_pending_receipts()])
+            self.assertEqual(_day_capacity(db)["sponsor_free"], 2)
+            approved, explanation = db.approve_payment(10031)
+            self.assertIsNone(approved)
+            self.assertIn("Чек не загружен", explanation)
+            self.assertIsNone(db.reject_payment(10031))
+            self.assertEqual(db.get_participant(10031).role, ParticipantRole.PENDING)
+
     def test_reservations_exhaust_ticket_pool_and_rejected_checks_free_it(self):
         with Database() as db:
             self.new_participant(db, 1001)

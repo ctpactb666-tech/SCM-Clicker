@@ -2300,7 +2300,9 @@ class Database:
             entry = (self.db.query(CollectionEntry)
                      .filter_by(collection_id=slot.id, user_id=user_id)
                      .with_for_update().first())
-            if entry is None or entry.receipt_status != "pending" or not entry.receipt_file_id:
+            if (entry is None or entry.receipt_status != "pending"
+                    or not isinstance(entry.receipt_file_id, str)
+                    or not entry.receipt_file_id.strip()):
                 raise ValueError("Нет чека, ожидающего проверки")
             if expected_receipt_token is not None:
                 import hashlib
@@ -2521,11 +2523,12 @@ class Database:
 
     def get_pending_receipts(self) -> List[Participant]:
         """Only uploaded first-round receipts; a reserved seat is not an uploaded check."""
-        return (self.db.query(Participant)
-                .filter(Participant.receipt_status == 'pending')
-                .filter(Participant.receipt_file_id.is_not(None))
-                .filter(Participant.receipt_file_id != '')
-                .all())
+        candidates = (self.db.query(Participant)
+                      .filter(Participant.receipt_status == 'pending')
+                      .filter(Participant.receipt_file_id.is_not(None))
+                      .all())
+        return [p for p in candidates if isinstance(p.receipt_file_id, str)
+                and p.receipt_file_id.strip()]
 
     def confirm_meeting_attendance(self, user_id: int) -> bool:
         """Отмечает, что участник подтвердил присутствие на встрече"""
@@ -2724,8 +2727,12 @@ class Database:
         rows = self.db.query(Participant).all()
         approved = [p for p in rows if p.role == role]
         new_role = participant.role != role
+        # Legacy pending records without an uploaded photo are not reservations.
+        # Only submitted receipts consume a paid role's capacity.
         reserved = [p for p in rows if p.role == ParticipantRole.PENDING
                     and p.pending_role == role and p.receipt_status == "pending"
+                    and isinstance(p.receipt_file_id, str)
+                    and bool(p.receipt_file_id.strip())
                     and p.user_id != participant.user_id]
         if new_role and len(approved) + len(reserved) >= limits[role.value]:
             raise ValueError("Места для выбранной роли уже заняты")
@@ -2735,6 +2742,8 @@ class Database:
             reserved_tickets = sum(max(0, int(p.pending_tickets or 0))
                                    for p in rows if p.pending_role == ParticipantRole.DONAT
                                    and p.receipt_status == "pending"
+                                   and isinstance(p.receipt_file_id, str)
+                                   and bool(p.receipt_file_id.strip())
                                    and p.user_id != participant.user_id)
             if confirmed_tickets + reserved_tickets + amount > limits["tickets"]:
                 raise ValueError("Все билеты сбора №1 уже выкуплены или зарезервированы")
@@ -2863,13 +2872,32 @@ class Database:
 
     def set_pending_payment(self, user_id: int, role: ParticipantRole, tickets: int,
                              ruby_amount: int, total_price: int, receipt_file_id: str) -> Optional[Participant]:
-        """Сохраняет заявку на роль и чек - ждёт подтверждения администратора"""
+        """Only an actual uploaded proof can claim a first-round seat."""
+        if (not isinstance(receipt_file_id, str) or not receipt_file_id.strip()
+                or len(receipt_file_id) > 255):
+            raise ValueError("Для участия сначала прикрепите действительный чек")
+        if role not in (ParticipantRole.DONAT, ParticipantRole.RUBY):
+            raise ValueError("Недопустимая роль")
+        if (type(tickets) is not int or type(ruby_amount) is not int
+                or type(total_price) is not int
+                or min(tickets, ruby_amount, total_price) < 0):
+            raise ValueError("Некорректное количество или сумма")
+        if (role == ParticipantRole.DONAT and (tickets <= 0 or total_price <= 0)
+                or role == ParticipantRole.RUBY and ruby_amount <= 0):
+            raise ValueError("Не указано количество билетов или алмазов")
         try:
             self._lock_primary_collection_capacity()
             participant = self.get_participant(user_id)
             if not participant:
                 self.db.rollback()
                 return None
+            # A submitted receipt is immutable until an administrator decides.
+            # Otherwise a stale button could silently replace a paid user's
+            # proof and take another role without an explicit cancellation.
+            if (participant.receipt_status == "pending"
+                    and isinstance(participant.receipt_file_id, str)
+                    and participant.receipt_file_id.strip()):
+                raise ValueError("Чек уже отправлен на проверку — дождитесь решения администратора")
             amount = tickets if role == ParticipantRole.DONAT else ruby_amount
             self._check_primary_role_capacity(participant, role, amount)
             participant.pending_role = role
@@ -2912,6 +2940,10 @@ class Database:
             if not participant:
                 self.db.rollback()
                 return None, "Пользователь не найден"
+            if (not isinstance(participant.receipt_file_id, str)
+                    or not participant.receipt_file_id.strip()):
+                self.db.rollback()
+                return None, "Чек не загружен — место свободно"
 
             role = participant.pending_role
             if role not in (ParticipantRole.DONAT, ParticipantRole.RUBY):
@@ -2989,6 +3021,10 @@ class Database:
 
             participant = self.get_participant(user_id)
             if not participant:
+                self.db.rollback()
+                return None
+            if (not isinstance(participant.receipt_file_id, str)
+                    or not participant.receipt_file_id.strip()):
                 self.db.rollback()
                 return None
 

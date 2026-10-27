@@ -49,10 +49,12 @@ def _day_capacity(db):
     dealer_pending = [
         p for p in people if p.role == ParticipantRole.PENDING
         and p.pending_role == ParticipantRole.DONAT and p.receipt_status == "pending"
+        and isinstance(p.receipt_file_id, str) and bool(p.receipt_file_id.strip())
     ]
     sponsor_pending = [
         p for p in people if p.role == ParticipantRole.PENDING
         and p.pending_role == ParticipantRole.RUBY and p.receipt_status == "pending"
+        and isinstance(p.receipt_file_id, str) and bool(p.receipt_file_id.strip())
     ]
     used_tickets = (sum(max(0, int(p.tickets or 0)) for p in dealers)
                     + sum(max(0, int(p.pending_tickets or 0)) for p in dealer_pending))
