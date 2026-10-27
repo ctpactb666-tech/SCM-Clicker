@@ -92,6 +92,7 @@ jobs:
           python -m unittest discover -s tests -p "test_collection_two_backups.py" -v
           python -m unittest discover -s tests -p "test_collection_two_backup_restore.py" -v
           python -m unittest discover -s tests -p "test_collection_two_concurrency.py" -v
+          python -m unittest discover -s tests -p "test_collection_two_capacity_board.py" -v
           python -m unittest discover -s tests -p "test_primary_collection_capacity.py" -v
           python -m unittest discover -s tests -p "test_paid_guests_e_both_collections.py" -v
           python -m unittest discover -s tests -p "test_collection_status_isolation.py" -v
