@@ -46,6 +46,23 @@ class PrimaryCollectionCapacityTests(unittest.TestCase):
             **kw,
         })
 
+    def test_no_receipt_never_reserves_first_collection_seat(self):
+        with Database() as db:
+            self.new_participant(db, 10001)
+            self.new_participant(db, 10002)
+            for file_id in ("", "   ", None):
+                with self.subTest(file_id=file_id):
+                    with self.assertRaises(ValueError):
+                        db.set_pending_payment(10001, ParticipantRole.RUBY,
+                                               0, 3, 0, file_id)
+            applicant = db.get_participant(10001)
+            self.assertNotEqual(applicant.receipt_status, "pending")
+            self.assertIsNone(applicant.receipt_file_id)
+            db.set_setting("max_ruby", "1")
+            db.set_pending_payment(10002, ParticipantRole.RUBY, 0, 2, 0,
+                                   "actual-proof")
+            self.assertEqual(db.get_participant(10002).receipt_status, "pending")
+
     def test_reservations_exhaust_ticket_pool_and_rejected_checks_free_it(self):
         with Database() as db:
             self.new_participant(db, 1001)
