@@ -1157,7 +1157,11 @@ class Database:
 
     def mark_collection_two_invite_attempt(self, user_id: int, *, result=None):
         """Atomic per-user claim or completion; never modifies slot 1."""
-        if type(user_id) is not int or user_id <= 0:
+        # Negative profile IDs represent a verified second game profile.
+        # Telegram delivery uses abs(profile_id), but the outbox must retain
+        # the signed game-profile ID so one person can receive both profiles'
+        # separate invitations without lost or duplicated claims.
+        if not self._valid_collection_profile_id(user_id):
             raise ValueError("Неверный получатель приглашения")
         if result not in (None, True, False):
             raise ValueError("Неверный результат отправки")
