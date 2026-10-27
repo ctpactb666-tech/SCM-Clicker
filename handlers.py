@@ -765,10 +765,36 @@ async def update_collection_two_slots_message(bot) -> bool:
                 old = {}
         except (ValueError, TypeError):
             old = {}
+        board_text = format_collection_two_capacity_message(snapshot)
+        # Update the SAME message when possible. Unlike a new send/delete
+        # cycle, this cannot leave a stale 6/6 board visible after a sponsor
+        # leaves; Telegram edits the already published message in place.
+        previous_id = old.get("message_id")
+        if (type(previous_id) is int and previous_id > 0
+                and old.get("chat_id") == chat_id
+                and old.get("topic_id") == topic_id):
+            try:
+                await asyncio.wait_for(
+                    bot.edit_message_text(
+                        chat_id=chat_id, message_id=previous_id,
+                        text=board_text, parse_mode="Markdown",
+                    ), timeout=12,
+                )
+                await refresh_scm_main_announcement(bot)
+                return True
+            except TelegramBadRequest as exc:
+                if "message is not modified" in str(exc).lower():
+                    await refresh_scm_main_announcement(bot)
+                    return True
+                logger.warning("Не удалось отредактировать табло №2 %s: %s; создаю новое",
+                               previous_id, exc)
+            except Exception:
+                logger.warning("Ошибка редактирования табло №2 %s: пробуем переотправку",
+                               previous_id, exc_info=True)
         try:
             sent = await asyncio.wait_for(
                 bot.send_message(
-                    chat_id, format_collection_two_capacity_message(snapshot),
+                    chat_id, board_text,
                     message_thread_id=topic_id, parse_mode="Markdown",
                 ),
                 timeout=12,
