@@ -11279,24 +11279,196 @@ async def handle_admin_topup_start_btn(message: Message):
         return
     await render_topup_slot_picker(message, message.from_user.id)
 
+class CollectionAnnouncementStates(StatesGroup):
+    waiting_text = State()
+    waiting_time = State()
+
+
+def scm_announce_picker_keyboard():
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="🟢 Сбор №1 — анонс и время",
+                              callback_data="scm_announce:show:1")],
+        [InlineKeyboardButton(text="🔵 Сбор №2 — анонс и время",
+                              callback_data="scm_announce:show:2")],
+    ])
+
+
+def scm_announce_slot_keyboard(slot: int):
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="✏️ Изменить текст и время",
+                              callback_data=f"scm_announce:edit:{slot}")],
+        [InlineKeyboardButton(text="🕒 Изменить только время",
+                              callback_data=f"scm_announce:time:{slot}")],
+        [InlineKeyboardButton(text="📤 Отправить анонс в топик",
+                              callback_data=f"scm_announce:send:{slot}")],
+        [InlineKeyboardButton(text="🔙 Выбрать другой сбор",
+                              callback_data="scm_announce:picker:0")],
+    ])
+
+
+def get_scm_announcement_snapshot(db, slot: int):
+    if slot == 1:
+        return get_party_announce_text(db), db.get_setting("party_time", "")
+    if slot == 2:
+        if db.get_collection_slot(2) is None:
+            raise ValueError("Сначала привяжите топик сбора №2")
+        return db.get_collection_two_announcement(), db.get_collection_two_time() or ""
+    raise ValueError("Неизвестный сбор")
+
+
+async def show_scm_announcement_slot(message, slot: int):
+    with Database() as db:
+        body, start = get_scm_announcement_snapshot(db, slot)
+    await message.answer(
+        f"📝 АНОНС SCM PARTY — СБОР №{slot}\n"
+        f"━━━━━━━━━━━━━━━━━━\n"
+        f"🕒 Время: {start or 'не задано'} ({config.BOT_TIMEZONE})\n\n"
+        + (body or "Анонс пока не задан."),
+        reply_markup=scm_announce_slot_keyboard(slot), parse_mode=None,
+    )
+
+
 @router.message(F.text == "📝 Настройка Анонса")
 async def handle_admin_announce_btn(message: Message):
-    if not is_admin(message.from_user.id):
+    if not is_admin(message.from_user.id) or message.chat.type != "private":
         return
-    real_user_id = message.from_user.id
-    temp_data.setdefault(real_user_id, {})['admin_back_target'] = 'manage_scm'
-    with Database() as db:
-        body = get_party_announce_text(db)
-        party_time = db.get_setting('party_time', '')
-    text = (
-        "📝 *АНОНС SCM PARTY*\n"
-        "━━━━━━━━━━━━━━━━━━━━━━\n\n"
-        f"🕐 Время начала: *{party_time or 'не задано'}*\n"
-        "━━━━━━━━━━━━━━━━━━━━━━\n\n"
-        f"{body}"
+    await message.answer(
+        "📝 НАСТРОЙКА АНОНСОВ SCM PARTY\n"
+        "Время и текст каждого сбора сохраняются отдельно. Выберите сбор:",
+        reply_markup=scm_announce_picker_keyboard(), parse_mode=None,
     )
-    sent = await message.answer(text, reply_markup=Keyboards.admin_announce_reply(), parse_mode="Markdown")
-    await clear_previous_tab_after(message, real_user_id, sent.message_id)
+
+
+@router.callback_query(F.data.startswith("scm_announce:"))
+async def scm_announcement_navigation(callback: CallbackQuery, state: FSMContext):
+    if not is_admin(callback.from_user.id) or callback.message.chat.type != "private":
+        await callback.answer("⛔ Доступ запрещён", show_alert=True)
+        return
+    try:
+        parts = (callback.data or "").split(":")
+        if len(parts) != 3 or parts[1] not in ("picker", "show", "edit", "time", "send"):
+            raise ValueError("Некорректная кнопка")
+        action, slot = parts[1], int(parts[2])
+        if action != "picker" and slot not in (1, 2):
+            raise ValueError("Неизвестный сбор")
+        if slot == 2 and not is_super_admin(callback.from_user.id):
+            raise ValueError("Настройки второго сбора доступны суперадминистратору")
+        if action == "picker":
+            await state.clear()
+            await callback.message.answer(
+                "📝 Выберите сбор для настройки анонса:",
+                reply_markup=scm_announce_picker_keyboard())
+        elif action == "show":
+            await state.clear()
+            await show_scm_announcement_slot(callback.message, slot)
+        elif action in ("edit", "time"):
+            with Database() as db:
+                body, current_time = get_scm_announcement_snapshot(db, slot)
+            await state.clear()
+            await state.update_data(
+                scm_announce_slot=slot,
+                scm_announce_text=body if action == "time" else "",
+                scm_announce_mode=action,
+            )
+            if action == "time":
+                await state.set_state(CollectionAnnouncementStates.waiting_time)
+                await callback.message.answer(
+                    f"🕒 СБОР №{slot}: текущее время {current_time or 'не задано'}\n"
+                    "Введите новое время в формате ЧЧ:ММ (например 21:00).\n"
+                    "Отмена: /cancel", parse_mode=None)
+            else:
+                await state.set_state(CollectionAnnouncementStates.waiting_text)
+                await callback.message.answer(
+                    f"✏️ СБОР №{slot}: введите новый текст анонса.\n"
+                    "Следующим шагом бот спросит время. Отмена: /cancel",
+                    parse_mode=None)
+        else:
+            with Database() as db:
+                body, start = get_scm_announcement_snapshot(db, slot)
+            if not body.strip() or not start:
+                raise ValueError("Сначала настройте и текст анонса, и время")
+            chat_id, topic_id = ((get_welcome_chat_id(), get_welcome_topic_id())
+                                 if slot == 1 else get_collection_two_topic())
+            if not chat_id or not topic_id:
+                raise ValueError("Топик выбранного сбора не привязан")
+            content = f"📣 SCM PARTY — СБОР №{slot}\n🕒 Время: {start}\n\n{body}"
+            ok = await send_freeform_text_safe(
+                callback.bot, chat_id, content, message_thread_id=topic_id)
+            if not ok:
+                raise ValueError("Не удалось отправить анонс. Проверьте права бота.")
+            await callback.message.answer(
+                f"✅ Анонс сбора №{slot} отправлен в его топик.", parse_mode=None)
+    except (ValueError, TypeError) as exc:
+        await callback.answer(str(exc)[:180], show_alert=True)
+        return
+    await callback.answer()
+
+
+@router.message(CollectionAnnouncementStates.waiting_text)
+async def scm_announcement_text_input(message: Message, state: FSMContext):
+    if not is_admin(message.from_user.id) or message.chat.type != "private":
+        return
+    new_text = (message.text or "").strip()
+    if new_text.lower() in ("/cancel", "отмена"):
+        await state.clear()
+        await message.answer("Редактирование отменено.")
+        return
+    if not 1 <= len(new_text) <= 3000:
+        await message.answer("Укажите текст длиной от 1 до 3000 символов.")
+        return
+    data = await state.get_data()
+    slot = data.get("scm_announce_slot")
+    if slot not in (1, 2) or slot == 2 and not is_super_admin(message.from_user.id):
+        await state.clear()
+        return
+    with Database() as db:
+        _, current_time = get_scm_announcement_snapshot(db, slot)
+    await state.update_data(scm_announce_text=new_text)
+    await state.set_state(CollectionAnnouncementStates.waiting_time)
+    await message.answer(
+        f"🕒 Сбор №{slot}. Текущее время: {current_time or 'не задано'}.\n"
+        "Введите новое время ЧЧ:ММ, например 21:00. Отмена: /cancel",
+        parse_mode=None)
+
+
+@router.message(CollectionAnnouncementStates.waiting_time)
+async def scm_announcement_time_input(message: Message, state: FSMContext):
+    if not is_admin(message.from_user.id) or message.chat.type != "private":
+        return
+    new_time = (message.text or "").strip()
+    if new_time.lower() in ("/cancel", "отмена"):
+        await state.clear()
+        await message.answer("Редактирование отменено.")
+        return
+    if not re.fullmatch(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]", new_time):
+        await message.answer("❌ Введите время ЧЧ:ММ, например 21:00.")
+        return
+    data = await state.get_data()
+    slot, body = data.get("scm_announce_slot"), data.get("scm_announce_text")
+    if slot not in (1, 2) or slot == 2 and not is_super_admin(message.from_user.id):
+        await state.clear()
+        return
+    try:
+        with Database() as db:
+            if slot == 1:
+                if data.get("scm_announce_mode") == "edit":
+                    db.set_setting("party_announce_text", body)
+                set_party_time(db, new_time)
+            else:
+                if not body:
+                    raise ValueError("Сначала задайте текст анонса второго сбора")
+                db.set_collection_two_announcement(body, new_time)
+    except ValueError as exc:
+        await message.answer(f"❌ {exc}")
+        return
+    await state.clear()
+    await message.answer(
+        f"✅ Сбор №{slot}: время {new_time}, анонс сохранён.",
+        parse_mode=None)
+    await show_scm_announcement_slot(message, slot)
+
+
+
 
 @router.message(F.text == "✏️ Редактировать")
 async def handle_admin_announce_edit_btn(message: Message, state: FSMContext):
