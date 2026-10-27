@@ -1335,6 +1335,9 @@ class Database:
                 primary.tickets = primary.ruby_amount = primary.total_price = 0
                 primary.paid = False
                 primary.approved_at = None
+                # Attendance/invitation flags belong to the old first-round entry.
+                primary.invite_sent = False
+                primary.meeting_confirmed = False
                 primary.pending_role = None
                 primary.pending_tickets = primary.pending_ruby_amount = primary.pending_total_price = 0
                 primary.receipt_file_id = None
@@ -1429,6 +1432,9 @@ class Database:
                     primary.tickets = primary.ruby_amount = primary.total_price = 0
                     primary.is_guest = False
                     primary.guest_via_plus = False
+                # Do not inherit confirmation from a previous first-round signup.
+                primary.invite_sent = False
+                primary.meeting_confirmed = False
             marker = f"scm_transfer_pending_receipt:{target}:{user_id}"
             current_marker = self.db.query(Settings).filter_by(key=marker).first()
             if current_marker is not None:
@@ -2791,6 +2797,8 @@ class Database:
             participant.total_price = 0
             participant.paid = False
             participant.approved_at = None
+            participant.invite_sent = False
+            participant.meeting_confirmed = False
             participant.pending_role = None
             participant.pending_tickets = 0
             participant.pending_ruby_amount = 0
@@ -2821,6 +2829,8 @@ class Database:
             participant.paid = False
             participant.receipt_status = 'none'
             participant.approved_at = None
+            participant.invite_sent = False
+            participant.meeting_confirmed = False
             participant.pending_role = None
             participant.pending_tickets = 0
             participant.pending_ruby_amount = 0
