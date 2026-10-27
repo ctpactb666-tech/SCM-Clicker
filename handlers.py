@@ -8800,9 +8800,10 @@ def build_manage_scm_menu_text() -> str:
     return (
         "🎛 *УПРАВЛЕНИЕ SCM PARTY*\n"
         "━━━━━━━━━━━━━━━━━━━━━━\n\n"
-        "💰 Настройка оплаты/доп. пакетов - способ оплаты, реквизиты и докупка\n"
-        "🔎 Занятые места и чеки - кто занимает места, какой профиль и есть ли файл чека\n"
-        "📝 Настройка Анонса - текст анонса + время начала (спрашивается сразу после текста)"
+        "💰 Настройка оплаты/доп. пакетов - реквизиты и докупка\n"
+        "🔵 Управление сбором №2 - время, места, пакеты, участники\n"
+        "🔎 Занятые места и чеки - полный список с выбором и действиями\n"
+        "📝 Настройка Анонса - выбор сбора №1 / №2, отдельное время и текст"
     )
 
 @router.message(F.text == "🎛 Управление SCM вечеринок")
@@ -16126,6 +16127,16 @@ def build_collection_two_wizard_settings(data: dict, mode: str, existing: dict) 
     # screenshot, not a cash transfer. Keep legacy ruby_price for schema
     # compatibility, but do not invent a new monetary charge in this wizard.
     sponsor_payment_required = False
+    # The dedicated announcement editor is authoritative once explicitly used.
+    # Opening the regular/manual/test wizard must not silently erase its time.
+    if existing.get("announce_override_enabled") is True:
+        saved_time = existing.get("start_time")
+        saved_body = existing.get("announcement_text")
+        if isinstance(saved_time, str) and re.fullmatch(
+                r"(?:[01][0-9]|2[0-3]):[0-5][0-9]", saved_time):
+            start_time = saved_time
+        if isinstance(saved_body, str) and saved_body.strip():
+            announce = saved_body.strip()
     return {
         "start_time": start_time,
         "announcement_text": announce.strip(),
@@ -16139,6 +16150,7 @@ def build_collection_two_wizard_settings(data: dict, mode: str, existing: dict) 
         "auto_randomizer_enabled": bool(data.get(f"{prefix}_randomizer_enabled", False)),
         "sponsor_payment_required": bool(sponsor_payment_required),
         "auto_open_enabled": False,
+        "announce_override_enabled": existing.get("announce_override_enabled") is True,
         "test_mode": mode == "test",
         "allow_donat": donat_enabled,
         "allow_ruby": ruby_enabled,
