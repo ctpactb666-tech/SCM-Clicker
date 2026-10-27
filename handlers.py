@@ -8806,6 +8806,97 @@ def build_manage_scm_menu_text() -> str:
         "📝 Настройка Анонса - выбор сбора №1 / №2, отдельное время и текст"
     )
 
+async def render_scm_two_settings(message):
+    """One admin landing page for existing second-round settings."""
+    with Database() as db:
+        slot = db.get_collection_slot(2)
+        if slot is None:
+            await message.answer("❌ Сначала привяжите топик сбора №2.")
+            return
+        capacity = db.get_collection_two_capacity()
+        thresholds = db.get_collection_two_thresholds()
+        when = db.get_collection_two_time()
+    status = {"open": "🟢 Открыт", "draft": "🟡 Подготовка",
+              "closed": "⏸ Закрыт", "finished": "✅ Завершён"}
+    lines = [
+        "🔵 УПРАВЛЕНИЕ SCM PARTY — СБОР №2",
+        "━━━━━━━━━━━━━━━━━━━━",
+        f"Статус: {status.get(slot.status, slot.status)}",
+        f"🕒 Время: {when or 'не задано'} ({config.BOT_TIMEZONE})",
+        f"🎫 Дилеры: {capacity['donat']['occupied']}/{capacity['donat']['limit']}",
+        f"💎 Спонсоры: {capacity['ruby']['occupied']}/{capacity['ruby']['limit']}",
+        f"🎖 Гости: {capacity['guest']['occupied']}/{capacity['guest']['limit']}",
+        f"🎟 Всего билетов: {capacity['tickets']['occupied']}/{capacity['tickets']['limit']}",
+        "",
+        "Настройки касаются только второго сбора.",
+        "Лимиты нельзя уменьшить ниже уже занятых мест.",
+    ]
+    buttons = [
+        [InlineKeyboardButton(text="🕒 Время и анонс №2",
+                              callback_data="scm2_manage:announce")],
+        [InlineKeyboardButton(text="👥 Изменить места, билеты и пороги",
+                              callback_data="scm2_manage:places")],
+        [InlineKeyboardButton(text="➕ Добавить участника",
+                              callback_data="scm2_manage:add")],
+        [InlineKeyboardButton(text="📦 Дополнительные пакеты",
+                              callback_data="scm2_manage:topup")],
+        [InlineKeyboardButton(text="💰 Настроить оплату",
+                              callback_data="scm2_manage:payment")],
+        [InlineKeyboardButton(text="🔄 Автооткрытие второго сбора",
+                              callback_data="scm2_manage:auto")],
+        [InlineKeyboardButton(text="👥 Участники сбора №2",
+                              callback_data="scm2_manage:members")],
+        [InlineKeyboardButton(text="🔄 Обновить настройки",
+                              callback_data="scm2_manage:refresh")],
+    ]
+    await message.answer("\n".join(lines), parse_mode=None,
+                         reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons))
+
+
+@router.message(F.text == "🔵 Управление сбором №2")
+async def scm_two_settings_entry(message: Message):
+    if not is_super_admin(message.from_user.id) or message.chat.type != "private":
+        await message.answer("⛔ Настройки сбора №2 доступны суперадминистратору.")
+        return
+    await render_scm_two_settings(message)
+
+
+@router.callback_query(F.data.startswith("scm2_manage:"))
+async def scm_two_settings_callback(callback: CallbackQuery, state: FSMContext):
+    if not is_super_admin(callback.from_user.id) or callback.message.chat.type != "private":
+        await callback.answer("⛔ Доступ запрещён", show_alert=True)
+        return
+    action = (callback.data or "").partition(":")[2]
+    if action not in ("announce", "places", "add", "topup", "payment",
+                      "auto", "members", "refresh"):
+        await callback.answer("Неизвестный раздел.", show_alert=True)
+        return
+    if action == "announce":
+        await show_scm_announcement_slot(callback.message, 2)
+    elif action == "places":
+        await state.clear()
+        await render_thresholds_menu_reply(callback.message, callback.from_user.id, 2)
+    elif action == "add":
+        await collection_two_add_participant_start(callback, state)
+        return
+    elif action == "topup":
+        await state.clear()
+        await render_collection_two_topup_participants(
+            callback.message, callback.from_user.id)
+    elif action == "payment":
+        await state.clear()
+        await render_payment_edit_menu_reply(callback.message, callback.from_user.id, 2)
+    elif action == "auto":
+        await collection_two_auto_open_menu(callback)
+        return
+    elif action == "members":
+        await send_admin_reserved_seats(
+            callback.message, 2, admin_id=callback.from_user.id)
+    else:
+        await render_scm_two_settings(callback.message)
+    await callback.answer()
+
+
 @router.message(F.text == "🎛 Управление SCM вечеринок")
 async def handle_admin_manage_scm_btn(message: Message):
     if not is_admin(message.from_user.id):
