@@ -4709,12 +4709,32 @@ class Database:
         # Validate all entries before modifying a single participant.
         prepared = []
         seen = set()
+        # A legacy first-round export includes virtual negative IDs for second
+        # game profiles and negative admin-created no-Telegram participants.
+        # Validate their ownership/shape instead of rejecting a valid backup.
+        snapshot_ids = {
+            item.get("user_id") for item in snapshot
+            if isinstance(item, dict) and type(item.get("user_id")) is int
+        }
         for item in snapshot:
             if not isinstance(item, dict):
                 raise ValueError("Повреждена запись участника в резервной копии")
             uid = item.get("user_id")
-            if type(uid) is not int or not 0 < uid < (1 << 63) or uid in seen:
+            if type(uid) is not int or not 0 < abs(uid) < (1 << 63) or uid in seen:
                 raise ValueError("Некорректный или повторяющийся ID участника")
+            if uid < 0:
+                is_admin_external = (
+                    -1000000 < uid < 0
+                    and item.get("external_member") is True
+                    and item.get("name") == "Без регистрации"
+                )
+                is_secondary_profile = (
+                    abs(uid) >= 1000000
+                    and (abs(uid) in snapshot_ids
+                         or self.get_participant(abs(uid)) is not None)
+                )
+                if not (is_admin_external or is_secondary_profile):
+                    raise ValueError("Некорректный отрицательный ID игрового профиля")
             seen.add(uid)
             try:
                 role = ParticipantRole(item.get("role") or ParticipantRole.PENDING.value)
