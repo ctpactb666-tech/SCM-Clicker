@@ -9067,6 +9067,7 @@ async def admin_collection_transfer_callback(callback: CallbackQuery):
     selected = state.setdefault("scm_transfer_selected", set())
     if action in ("pick", "list", "cancel"):
         state.pop("scm_transfer_preview", None)
+        state.pop("scm_manage_preview", None)
     if action == "pick":
         with Database() as db:
             valid = {row["user_id"] for row in get_admin_collection_participants(db, slot)}
@@ -9213,6 +9214,182 @@ async def admin_collection_transfer_callback(callback: CallbackQuery):
         await callback.message.answer("\n".join(report)[:3950], parse_mode=None)
         await render_admin_collection_participants(
             callback.message, callback.from_user.id, slot, 0, edit=True)
+
+
+def consume_collection_manage_preview(session: dict, slot: int,
+                                      action: str, token: str) -> dict:
+    """One-use confirmation for deletion or full Telegram account blocking."""
+    preview = session.get("scm_manage_preview")
+    if (action not in ("remove", "block")
+            or not isinstance(preview, dict)
+            or preview.get("slot") != slot
+            or preview.get("action") != action
+            or not isinstance(token, str)
+            or not isinstance(preview.get("token"), str)
+            or not secrets.compare_digest(preview["token"], token)):
+        raise ValueError("Подтверждение устарело. Выберите участников заново.")
+    members = preview.get("members")
+    if (not isinstance(members, dict) or not members
+            or set(members) != session.get("scm_transfer_selected", set())
+            or (action == "block" and len(members) != 1)):
+        raise ValueError("Список участников изменился. Обновите выбор.")
+    session.pop("scm_manage_preview", None)
+    session["scm_transfer_selected"] = set()
+    return members
+
+
+@router.callback_query(F.data.startswith("scm_manage:"))
+async def admin_manage_collection_seats(callback: CallbackQuery):
+    """Confirm and execute selected-place release or block from either roster."""
+    if callback.message.chat.type != "private" or not is_admin(callback.from_user.id):
+        await callback.answer("⛔ Доступ запрещён", show_alert=True)
+        return
+    try:
+        parts = (callback.data or "").split(":")
+        if len(parts) not in (4, 6):
+            raise ValueError("Некорректная кнопка")
+        operation, slot, page = parts[1], int(parts[2]), int(parts[3])
+        if slot not in (1, 2) or not 0 <= page <= 10000:
+            raise ValueError("Неверный номер сбора или страница")
+        if operation not in ("remove", "block", "confirm", "cancel"):
+            raise ValueError("Неизвестная операция")
+        if operation == "confirm":
+            if (len(parts) != 6 or parts[4] not in ("remove", "block")
+                    or not re.fullmatch(r"[0-9a-f]{16}", parts[5])):
+                raise ValueError("Некорректное подтверждение")
+        elif len(parts) != 4:
+            raise ValueError("Некорректная кнопка")
+    except (ValueError, IndexError) as exc:
+        await callback.answer(str(exc)[:170], show_alert=True)
+        return
+
+    session = temp_data.setdefault(callback.from_user.id, {})
+    if session.get("scm_transfer_slot") != slot:
+        await callback.answer("Сбор изменился. Обновите список.", show_alert=True)
+        return
+    if operation == "cancel":
+        session.pop("scm_manage_preview", None)
+        await render_admin_collection_participants(
+            callback.message, callback.from_user.id, slot, page, edit=True)
+        await callback.answer()
+        return
+    if operation in ("remove", "block"):
+        selected = session.get("scm_transfer_selected", set())
+        if not selected:
+            await callback.answer("Сначала отметьте участника.", show_alert=True)
+            return
+        if operation == "block" and len(selected) != 1:
+            await callback.answer("Для блокировки выберите одного пользователя.", show_alert=True)
+            return
+        with Database() as db:
+            current = {x["user_id"]: x for x in get_admin_collection_participants(db, slot)}
+        if not selected.issubset(current):
+            await callback.answer("Список уже изменился. Обновите его.", show_alert=True)
+            return
+        snapshot = {
+            uid: (current[uid]["role"], current[uid]["amount"],
+                  current[uid]["raw_status"])
+            for uid in selected
+        }
+        token = secrets.token_hex(8)
+        session["scm_manage_preview"] = {
+            "token": token, "slot": slot, "action": operation,
+            "members": snapshot,
+        }
+        session.pop("scm_transfer_preview", None)
+        summary = "\n".join(
+            f"• {current[uid]['nick'][:50]} · "
+            f"{'дилер' if current[uid]['role'] == 'donat' else 'спонсор' if current[uid]['role'] == 'ruby' else 'гость'} · "
+            f"ID {abs(uid)} · {current[uid]['status']}"
+            for uid in sorted(selected)
+        )
+        warning = (
+            "🗑 Удаление освобождает место ТОЛЬКО в выбранном сборе. "
+            "Оплата не возвращается автоматически, а архивные чеки сохраняются."
+            if operation == "remove" else
+            "🚫 Заблокируется весь Telegram-аккаунт в SCM Bot, включая оба "
+            "игровых профиля. Место освободится только в текущем сборе; "
+            "другие сборы и балансы автоматически не изменяются."
+        )
+        await safe_edit_text(
+            callback.message,
+            f"⚠️ ПОДТВЕРДИТЕ ДЕЙСТВИЕ — СБОР №{slot}\n\n{summary}\n\n"
+            f"{warning}\n\n"
+            "Если гость оплатил участие ебалами, действие будет отклонено "
+            "до отдельного решения по возврату.",
+            reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+                [InlineKeyboardButton(
+                    text="✅ Подтвердить удаление" if operation == "remove"
+                    else "🚫 Подтвердить блокировку",
+                    callback_data=f"scm_manage:confirm:{slot}:{page}:{operation}:{token}")],
+                [InlineKeyboardButton(
+                    text="❌ Отмена",
+                    callback_data=f"scm_manage:cancel:{slot}:{page}")],
+            ]),
+            parse_mode=None,
+        )
+        await callback.answer()
+        return
+
+    try:
+        operation, token = parts[4], parts[5]
+        members = consume_collection_manage_preview(session, slot, operation, token)
+    except ValueError as exc:
+        await callback.answer(str(exc)[:175], show_alert=True)
+        return
+    await callback.answer("Обрабатываю выбранные заявки...")
+    succeeded, failed, not_notified = [], [], []
+    for user_id in sorted(members):
+        role, amount, status = members[user_id]
+        try:
+            with Database() as db:
+                db.admin_remove_collection_participant(
+                    slot, user_id, admin_id=callback.from_user.id,
+                    block_user=(operation == "block"),
+                    expected_role=role, expected_amount=amount,
+                    expected_status=status)
+        except ValueError as exc:
+            failed.append(f"ID {abs(user_id)}: {exc}")
+            continue
+        except Exception:
+            logger.exception("SCM admin remove/block failed ID %s slot %s", user_id, slot)
+            failed.append(f"ID {abs(user_id)}: ошибка базы данных")
+            continue
+        succeeded.append(user_id)
+        notification = (
+            f"🚫 Администратор заблокировал доступ к SCM Bot. "
+            f"Ваша заявка в сбор №{slot} аннулирована."
+            if operation == "block" else
+            f"🗑 Администратор удалил вашу заявку из сбора №{slot}. "
+            "Место освобождено, другая заявка не изменена."
+        )
+        try:
+            delivered = await safe_send_message(
+                callback.bot, resolve_chat_id(user_id), notification, parse_mode=None)
+            if not delivered:
+                not_notified.append(str(abs(user_id)))
+        except Exception:
+            logger.exception("Cannot notify user %s after admin action", user_id)
+            not_notified.append(str(abs(user_id)))
+    if succeeded:
+        try:
+            await update_party_slots_message(callback.bot)
+        except Exception:
+            logger.exception("Cannot refresh first collection after admin removal")
+        try:
+            await update_collection_two_slots_message(callback.bot)
+        except Exception:
+            logger.exception("Cannot refresh second collection after admin removal")
+    report = [f"{'🚫 Заблокировано' if operation == 'block' else '🗑 Удалено'}: "
+              f"{len(succeeded)} · ошибок: {len(failed)}"]
+    report += [f"• ID {abs(uid)} — сбор №{slot}" for uid in succeeded]
+    if failed:
+        report += ["", "⚠️ Не выполнено:"] + failed
+    if not_notified:
+        report += ["", "⚠️ Не доставлено уведомление: " + ", ".join(not_notified)]
+    await callback.message.answer("\n".join(report)[:3950], parse_mode=None)
+    await render_admin_collection_participants(
+        callback.message, callback.from_user.id, slot, page, edit=True)
 
 
 @router.message(F.text == "👥 Управление Учас/Гос")
