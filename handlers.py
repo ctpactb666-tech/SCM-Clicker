@@ -1483,6 +1483,7 @@ class AdminStates(StatesGroup):
     waiting_add_participant = State()
     waiting_invite_collector_search = State()  # "Пригласить в игру" - поиск собирателя по ID/тегу
     waiting_set_thresholds = State()  # общий редактор числовых порогов/лимитов (см. admin_edit_thresholds)
+    waiting_set_second_party_count = State()
     waiting_set_party_count = State()
     waiting_edit_payment = State()
     waiting_edit_payment_bank = State()
@@ -2999,6 +3000,7 @@ KNOWN_MENU_BUTTON_TEXTS = {
     "🎁 Розыгрыши", "🧾 Все чеки", "🏁 Завершить розыгрыш",
     "👤 Раздел участника", "📌 Полезные возможности", "⚙️ Раздел администратора", "🆕 Что нового",
     "🔙 К разделам помощи", "🗑 Удалить с текущего сбора",
+    "🕺 Изменить количество вечеринок №2",
     "🎲 Хочу быть гостем", "🎖 Гость без очереди",
     "💎 Купить премиум", "💎 1 месяц", "💎 6 месяцев (-35%)", "💎 12 месяцев (-40%)",
     "💎 Настройки премиум", "✏️ Тариф 1 месяц", "✏️ Тариф 6 месяцев", "✏️ Тариф 12 месяцев",
@@ -8829,6 +8831,7 @@ async def render_scm_two_settings(message):
         f"🎟 Всего билетов: "
         f"{capacity['tickets']['registered'] + capacity['tickets']['pending_topups']}/"
         f"{capacity['tickets']['limit']}",
+        f"🎉 Вечеринок: {capacity['party_count']}",
         "",
         "Настройки касаются только второго сбора.",
         "Лимиты нельзя уменьшить ниже уже занятых мест.",
@@ -20101,6 +20104,13 @@ NUMERIC_SETTINGS = {
     },
 }
 
+def threshold_label(code: str, slot: int) -> str:
+    """Correct UI terminology while retaining legacy callback/storage keys."""
+    label = NUMERIC_SETTINGS[code]["label"]
+    return (label.replace("донатеры", "дилеры").replace("рубинов", "алмазов")
+            if slot == 2 else label)
+
+
 def _threshold_slot_from_callback(data: str, prefix: str) -> tuple:
     """New buttons carry :slot; older unscoped callbacks are slot 1 only."""
     fragment = (data or "")[len(prefix):]
@@ -20145,12 +20155,15 @@ def build_thresholds_menu_text(slot: int = 1) -> str:
         f"📊 *ПОРОГИ И ЛИМИТЫ — СБОР №{slot}*\n"
         "━━━━━━━━━━━━━━━━━━━━━━\n\n"
         "🎫 и 💎 задаются *независимо друг от друга* — отдельно "
-        "билеты для донатеров и рубины для спонсоров.\n\n"
+        "билеты для дилеров и алмазы для спонсоров.\n\n"
         "👥/💎/🎲 — максимум мест в списках.\n\n"
         "⚙️ *Текущие значения:*\n"
     )
     for code, cfg in NUMERIC_SETTINGS.items():
-        text += f"{cfg['label']}: *{values[code]}*\n"
+        text += f"{threshold_label(code, slot)}: *{values[code]}*\n"
+    if slot == 2:
+        with Database() as db:
+            text += f"🎉 Количество вечеринок №2: *{db.get_collection_two_capacity()['party_count']}*\n"
     text += "\n👇 Выберите, что изменить:"
     return text
 
@@ -20223,9 +20236,12 @@ async def render_thresholds_menu_reply(message: Message, real_user_id: int, slot
     text = build_thresholds_menu_text(slot)
     temp_data.setdefault(real_user_id, {})["threshold_collection_slot"] = slot
     temp_data[real_user_id]["admin_back_target"] = "threshold_picker"
-    rows = [[KeyboardButton(text=cfg["label"])] for cfg in NUMERIC_SETTINGS.values()]
+    rows = [[KeyboardButton(text=threshold_label(code, slot))]
+            for code in NUMERIC_SETTINGS]
     if slot == 1:
         rows.append([KeyboardButton(text="🕺 Изменить количество вечеринок")])
+    else:
+        rows.append([KeyboardButton(text="🕺 Изменить количество вечеринок №2")])
     rows.append([KeyboardButton(text="🔙 Назад")])
     keyboard = ReplyKeyboardMarkup(keyboard=rows, resize_keyboard=True,
                                    input_field_placeholder=f"Пороги сбора №{slot}...")
@@ -20233,7 +20249,10 @@ async def render_thresholds_menu_reply(message: Message, real_user_id: int, slot
     await clear_previous_tab_after(message, real_user_id, sent.message_id)
 
 
-@router.message(F.text.in_({cfg["label"] for cfg in NUMERIC_SETTINGS.values()}))
+@router.message(F.text.in_(
+    {cfg["label"] for cfg in NUMERIC_SETTINGS.values()} |
+    {threshold_label(code, 2) for code in NUMERIC_SETTINGS}
+))
 async def handle_numeric_setting_reply_btn(message: Message, state: FSMContext):
     if not is_admin(message.from_user.id):
         return
@@ -20241,7 +20260,8 @@ async def handle_numeric_setting_reply_btn(message: Message, state: FSMContext):
     if slot not in (1, 2) or not _threshold_slot_allowed(message.from_user.id, slot):
         await message.answer("Сначала выберите сбор в разделе «📊 Настроить пороги».")
         return
-    code = next((c for c, cfg in NUMERIC_SETTINGS.items() if cfg["label"] == message.text), None)
+    code = next((c for c, cfg in NUMERIC_SETTINGS.items()
+                 if message.text in (cfg["label"], threshold_label(c, 2))), None)
     if not code:
         return
     placeholder = await send_message_with_background(message, "⏳", parse_mode=None)
@@ -20257,6 +20277,50 @@ async def handle_admin_set_party_count_btn(message: Message):
         await message.answer("Счётчик вечеринок доступен только для сбора №1.")
         return
     await _admin_open_via_message(message, admin_set_party_count)
+
+
+@router.message(F.text == "🕺 Изменить количество вечеринок №2")
+async def edit_collection_two_party_counter(message: Message, state: FSMContext):
+    if not is_super_admin(message.from_user.id) or message.chat.type != "private":
+        await message.answer("⛔ Счётчик сбора №2 доступен только суперадминистратору.")
+        return
+    if temp_data.get(message.from_user.id, {}).get("threshold_collection_slot") != 2:
+        await message.answer("Сначала откройте пороги сбора №2.")
+        return
+    with Database() as db:
+        slot = db.get_collection_slot(2)
+        if slot is None or slot.status not in ("draft", "open"):
+            await message.answer("Счётчик №2 доступен при подготовке или открытом сборе.")
+            return
+        current = db.get_collection_two_capacity()["party_count"]
+    await state.set_state(AdminStates.waiting_set_second_party_count)
+    await message.answer(
+        f"🎉 Сбор №2: сейчас вечеринок {current}.\n"
+        "Введите новое число от 0 до 1000000.\n"
+        "Счётчик первого сбора не изменится."
+    )
+
+
+@router.message(AdminStates.waiting_set_second_party_count)
+async def save_collection_two_party_counter(message: Message, state: FSMContext):
+    if not is_super_admin(message.from_user.id) or message.chat.type != "private":
+        await state.clear()
+        await message.answer("⛔ Доступ запрещён")
+        return
+    raw = (message.text or "").strip()
+    try:
+        if not raw.isdecimal():
+            raise ValueError("Введите целое число от 0 до 1000000")
+        value = int(raw)
+        with Database() as db:
+            db.set_collection_two_party_count(value)
+    except ValueError as exc:
+        await message.answer(f"❌ {str(exc)[:240]}")
+        return
+    await state.clear()
+    await message.answer(f"✅ Вечеринок в сборе №2: {value}")
+    await render_thresholds_menu_reply(message, message.from_user.id, 2)
+    await update_collection_two_slots_message(message.bot)
 
 
 @router.callback_query(F.data.startswith("admin_edit_thresholds"))
@@ -20377,8 +20441,13 @@ async def admin_edit_numeric_setting(callback: CallbackQuery, state: FSMContext,
         await callback.answer()
         return
 
-    auto_line = ("\n♻️ Введите 0 или авто, чтобы вернуть значение по умолчанию."
-                 if cfg["allow_auto"] else "")
+    auto_line = (
+        "\n♻️ Введите «авто» для значения по умолчанию. "
+        "Ноль отключает места в этой категории."
+        if slot == 2 and code in PLACES_CODES
+        else ("\n♻️ Введите 0 или авто, чтобы вернуть значение по умолчанию."
+              if cfg["allow_auto"] else "")
+    )
     await send_callback_with_background(
         callback,
         f"✏️ *Сбор №{slot} — {cfg['label']}*\n\n"
@@ -20403,8 +20472,13 @@ async def admin_edit_num_exact(callback: CallbackQuery, state: FSMContext):
         return
     cfg = NUMERIC_SETTINGS[code]
     current = get_threshold_value(code, slot)
-    auto_line = ("\n♻️ Введите 0 или авто, чтобы вернуть значение по умолчанию."
-                 if cfg["allow_auto"] else "")
+    auto_line = (
+        "\n♻️ Введите «авто» для значения по умолчанию. "
+        "Ноль отключает места в этой категории."
+        if slot == 2 and code in PLACES_CODES
+        else ("\n♻️ Введите 0 или авто, чтобы вернуть значение по умолчанию."
+              if cfg["allow_auto"] else "")
+    )
     await send_callback_with_background(
         callback,
         f"✏️ *Сбор №{slot} — {cfg['label']}*\n\nТекущее значение: *{current}*\n\n"
@@ -20518,16 +20592,17 @@ async def process_numeric_setting(message: Message, state: FSMContext):
                      else max(0, old_value - delta))
         note = f" ({'+' if direction == 'up' else '-'}{delta} от {old_value})"
     else:
-        if cfg["allow_auto"] and raw in ("0", "авто", "auto"):
+        if cfg["allow_auto"] and (raw in ("авто", "auto") or
+                (raw == "0" and not (slot == 2 and code in PLACES_CODES))):
             new_value = get_threshold_default_two(code) if slot == 2 else None
             note = " (значение по умолчанию)"
         else:
             try:
                 new_value = int(raw)
-                if not 1 <= new_value <= 1000000:
+                if not (0 if slot == 2 and code in PLACES_CODES else 1) <= new_value <= 1000000:
                     raise ValueError
             except ValueError:
-                await message.answer("❌ Введите целое число от 1 до 1000000 (или 0/авто)")
+                await message.answer("❌ Введите допустимое целое число (для лимитов №2 можно 0) или «авто».")
                 return
             note = ""
     try:
@@ -20543,7 +20618,7 @@ async def process_numeric_setting(message: Message, state: FSMContext):
 
     await state.clear()
     await message.answer(
-        f"✅ *Сбор №{slot}: {cfg['label']} обновлён!*\n\n"
+        f"✅ *Сбор №{slot}: {threshold_label(code, slot)} обновлён!*\n\n"
         f"Новое значение: *{actual_value}*{note}",
         parse_mode="Markdown",
     )
