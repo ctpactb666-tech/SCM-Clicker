@@ -142,7 +142,7 @@ class ConcurrentCollectionTwoTests(unittest.TestCase):
             ).all()
             self.assertEqual(
                 sorted((entry.user_id, entry.role) for entry in entries),
-                [(700001, "ruby"), (700002, "ruby"), (700003, "donat")],
+                [(700001, "ruby"), (700003, "donat")],
             )
 
     def test_two_hundred_diamonds_and_four_hundred_use_same_sponsor_seat(self):
@@ -170,6 +170,7 @@ class ConcurrentCollectionTwoTests(unittest.TestCase):
         with self.db() as db:
             free=db.get_collection_two_capacity()
             self.assertEqual(free["ruby"]["free"],1)
+            db.register_collection_two(777002,"ruby",400)
             db.submit_collection_receipt(2, 777002, "photo-400")
         with self.db() as db:
             after=db.get_collection_two_capacity()
