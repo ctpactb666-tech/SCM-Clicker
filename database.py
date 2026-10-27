@@ -2863,7 +2863,19 @@ class Database:
 
     def set_pending_payment(self, user_id: int, role: ParticipantRole, tickets: int,
                              ruby_amount: int, total_price: int, receipt_file_id: str) -> Optional[Participant]:
-        """Сохраняет заявку на роль и чек - ждёт подтверждения администратора"""
+        """Only an actual uploaded proof can claim a first-round seat."""
+        if (not isinstance(receipt_file_id, str) or not receipt_file_id.strip()
+                or len(receipt_file_id) > 255):
+            raise ValueError("Для участия сначала прикрепите действительный чек")
+        if role not in (ParticipantRole.DONAT, ParticipantRole.RUBY):
+            raise ValueError("Недопустимая роль")
+        if (type(tickets) is not int or type(ruby_amount) is not int
+                or type(total_price) is not int
+                or min(tickets, ruby_amount, total_price) < 0):
+            raise ValueError("Некорректное количество или сумма")
+        if (role == ParticipantRole.DONAT and (tickets <= 0 or total_price <= 0)
+                or role == ParticipantRole.RUBY and ruby_amount <= 0):
+            raise ValueError("Не указано количество билетов или алмазов")
         try:
             self._lock_primary_collection_capacity()
             participant = self.get_participant(user_id)
