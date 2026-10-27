@@ -592,6 +592,50 @@ class Database:
             raise
         return slot.chat_id, slot.topic_id
 
+    def get_collection_two_announcement(self) -> str:
+        """Independent text for collection №2; never use party_announce_text."""
+        slot = self.get_collection_slot(2)
+        if slot is None:
+            return ""
+        try:
+            settings = json.loads(slot.settings_json or "{}")
+        except (TypeError, ValueError) as exc:
+            raise ValueError("Повреждены настройки анонса второго сбора") from exc
+        if not isinstance(settings, dict):
+            raise ValueError("Повреждены настройки анонса второго сбора")
+        value = settings.get("announcement_text", "")
+        return value if isinstance(value, str) else ""
+
+    def set_collection_two_announcement(self, announcement: str, time_hhmm: str):
+        """Atomically store the text and local wall-clock time only in slot 2."""
+        import re
+        from models import CollectionSlot
+        if not isinstance(announcement, str) or not 1 <= len(announcement.strip()) <= 3000:
+            raise ValueError("Анонс должен содержать от 1 до 3000 символов")
+        if (not isinstance(time_hhmm, str)
+                or not re.fullmatch(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]", time_hhmm)):
+            raise ValueError("Введите время в формате ЧЧ:ММ, например 21:00")
+        try:
+            if self.db.get_bind().dialect.name == "sqlite":
+                from sqlalchemy import text
+                self.db.execute(text("BEGIN IMMEDIATE"))
+            slot = (self.db.query(CollectionSlot).filter_by(slot_number=2)
+                    .with_for_update().first())
+            if slot is None or slot.status == "finished":
+                raise ValueError("Сначала подготовьте второй сбор")
+            settings = json.loads(slot.settings_json or "{}")
+            if not isinstance(settings, dict):
+                raise ValueError("Повреждены настройки второго сбора")
+            settings.update(announcement_text=announcement.strip(),
+                            start_time=time_hhmm,
+                            announce_override_enabled=True)
+            slot.settings_json = json.dumps(settings, ensure_ascii=False)
+            self.db.commit()
+            return time_hhmm
+        except Exception:
+            self.db.rollback()
+            raise
+
     def get_collection_two_time(self):
         """Return the configured wall-clock label for slot 2, if any."""
         import json
