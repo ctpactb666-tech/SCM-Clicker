@@ -28,14 +28,27 @@ class AnnouncementFormattingTests(unittest.TestCase):
         evening = round_state(dealers=7, dealer_limit=14, sponsors=0,
                               sponsor_limit=0, tickets=70, ticket_limit=70,
                               time="21:00")
-        text, active = ad.format_recruitment_announcement(day, evening)
+        text, active = ad.format_recruitment_announcement(day, evening, bot_username="SCMPartyBot")
         self.assertTrue(active)
         self.assertIn("☀️ <b>ДНЕВНОЙ СБОР №1</b>", text)
-        self.assertIn('💎 <a href="' + ad.DAY_REGISTRATION_URL, text)
-        self.assertIn('🎟 <a href="' + ad.EVENING_REGISTRATION_URL, text)
+        self.assertIn('💎 <a href="' + ad.collection_bot_deep_link("SCMPartyBot", 1), text)
+        self.assertIn('🎟 <a href="' + ad.collection_bot_deep_link("SCMPartyBot", 2), text)
         self.assertIn("21:00", text)
         self.assertNotIn("Гости", text)
         self.assertIn("Спонсоры: свободно 4", text)
+
+    def test_links_go_to_exact_bot_roles_not_group_topics(self):
+        first = ad.collection_bot_deep_link("@SCMPartyBot", 1)
+        second = ad.collection_bot_deep_link("SCMPartyBot", 2)
+        self.assertEqual(first, "https://t.me/SCMPartyBot?start=scmjoin1")
+        self.assertEqual(second, "https://t.me/SCMPartyBot?start=scmjoin2")
+        for link in (first, second):
+            self.assertNotIn("t.me/c/", link)
+        for bad_username in ("", "https://t.me/fake", "bad name"):
+            with self.assertRaises(ValueError):
+                ad.collection_bot_deep_link(bad_username, 1)
+        with self.assertRaises(ValueError):
+            ad.collection_bot_deep_link("SCMPartyBot", 3)
 
     def test_correct_russian_place_wording(self):
         for quantity, word in ((1, "место"), (2, "места"), (4, "места"),
@@ -45,32 +58,32 @@ class AnnouncementFormattingTests(unittest.TestCase):
     def test_uses_both_icons_when_both_roles_available(self):
         day = round_state()
         evening = round_state()
-        text, _ = ad.format_recruitment_announcement(day, evening)
+        text, _ = ad.format_recruitment_announcement(day, evening, bot_username="SCMPartyBot")
         self.assertEqual(text.count("🎟💎 <a href="), 2)
 
     def test_no_dealer_invitation_after_tickets_sell_out(self):
         day = round_state(dealers=4, sponsors=2, tickets=0)
         evening = round_state(open=False)
-        text, _ = ad.format_recruitment_announcement(day, evening)
+        text, _ = ad.format_recruitment_announcement(day, evening, bot_username="SCMPartyBot")
         self.assertIn("🎫 Билеты закончились", text)
         self.assertIn("🎟 Дилеры: мест нет", text)
-        self.assertIn('💎 <a href="' + ad.DAY_REGISTRATION_URL, text)
-        self.assertNotIn('🎟 <a href="' + ad.DAY_REGISTRATION_URL, text)
+        self.assertIn('💎 <a href="' + ad.collection_bot_deep_link("SCMPartyBot", 1), text)
+        self.assertNotIn('🎟 <a href="' + ad.collection_bot_deep_link("SCMPartyBot", 1), text)
 
     def test_closed_day_open_evening_has_only_evening_link(self):
         day = round_state(open=False)
         evening = round_state(guests=2, guest_limit=2, dealers=0,
                               sponsors=0, dealer_limit=0, sponsor_limit=0)
-        text, active = ad.format_recruitment_announcement(day, evening)
+        text, active = ad.format_recruitment_announcement(day, evening, bot_username="SCMPartyBot")
         self.assertTrue(active)
         self.assertIn("🔒 Набор закрыт.", text)
-        self.assertNotIn(ad.DAY_REGISTRATION_URL, text)
-        self.assertIn('🎲 <a href="' + ad.EVENING_REGISTRATION_URL, text)
+        self.assertNotIn(ad.collection_bot_deep_link("SCMPartyBot", 1), text)
+        self.assertIn('🎲 <a href="' + ad.collection_bot_deep_link("SCMPartyBot", 2), text)
 
     def test_full_and_closed_have_no_join_link(self):
         day = round_state(dealers=0, sponsors=0, tickets=0)
         evening = round_state(open=False)
-        text, active = ad.format_recruitment_announcement(day, evening)
+        text, active = ad.format_recruitment_announcement(day, evening, bot_username="SCMPartyBot")
         self.assertFalse(active)
         self.assertIn("НАБОР УЧАСТНИКОВ ЗАВЕРШЁН", text)
         self.assertIn("Набор завершён — свободных мест нет", text)
@@ -122,6 +135,7 @@ class AnnouncementPublishingTests(unittest.TestCase):
             patch.object(ad, "Database", return_value=self.cm),
             patch.object(ad, "_day_capacity", side_effect=lambda db: self.day),
             patch.object(ad, "_evening_capacity", side_effect=lambda db: self.evening),
+            patch.object(ad, "_resolve_bot_username", new_callable=AsyncMock, return_value="SCMPartyBot"),
         ]
         for p in self.patchers:
             p.start()
@@ -146,6 +160,8 @@ class AnnouncementPublishingTests(unittest.TestCase):
         args = self.bot.send_message.await_args
         self.assertEqual(args.args[0], -1003786224111)
         self.assertEqual(args.kwargs["message_thread_id"], 327246)
+        self.assertIn("https://t.me/SCMPartyBot?start=scmjoin1", args.args[1])
+        self.assertNotIn("https://t.me/c/", args.args[1])
 
     def test_capacity_change_reposts_before_timeout(self):
         self.run_async(now=1000)
