@@ -11562,6 +11562,76 @@ async def process_guest_winners_paste(message: Message, state: FSMContext):
     await message.answer(summary, parse_mode="Markdown")
     await update_party_slots_message(message.bot)
 
+def format_admin_pending_seat_claims(primary, evening):
+    """Only current unchecked applications; show whether a receipt file exists.
+
+    Inspection is read-only. Do not mistake pending DB state for a delivered
+    receipt or allow pending requests to be silently deleted.
+    """
+    lines = ["🔎 ЗАЯВКИ, ЗАНИМАЮЩИЕ МЕСТА", "━━━━━━━━━━━━━━━━━━━━━━",
+             "Здесь показаны заявки до решения администратора. "
+             "Место учитывается даже если файл не дошёл до администраторов.",
+             ""]
+    for slot, rows in ((1, primary), (2, evening)):
+        lines.append(f"📋 СБОР №{slot}")
+        if not rows:
+            lines.append("Нет заявок, ожидающих решения.")
+            lines.append("")
+            continue
+        for p in rows:
+            role = (getattr(p.role, "value", p.role) if slot == 2
+                    else getattr(p.pending_role, "value", p.pending_role))
+            label = {"donat": "🎟 Дилер", "ruby": "💎 Спонсор",
+                     "guest": "🎲 Гость"}.get(role, "Неизвестная роль")
+            nick = str(p.game_nickname or p.display_name if slot == 2 else
+                       p.game_nickname or p.name or "-")[:75]
+            tag = str(p.game_tag or "-")[:50]
+            quantity = (int((p.tickets if slot == 2 else p.pending_tickets) or 0)
+                        if role == "donat" else
+                        int((p.ruby_amount if slot == 2 else p.pending_ruby_amount) or 0))
+            receipt = getattr(p, "receipt_file_id", None)
+            delivery = (
+                "🧾 Чек загружен, ожидает решения"
+                if receipt else "⚠️ Файл чека отсутствует — проверить заявку"
+            )
+            lines.extend([
+                f"• {nick} · тег {tag}",
+                f"  Профиль: {'дополнительный' if p.user_id < -999999 else 'основной'}"
+                f" · ID {p.user_id}",
+                f"  {label} · количество {quantity}",
+                f"  {delivery}",
+            ])
+        lines.append("")
+    lines.append("Чеки с файлом: «🧾 Неподтверждённые чеки» (сбор №1) "
+                 "или «Чеки сбора №2».")
+    return "\\n".join(lines).replace("\\n", "\n")
+
+
+@router.message(F.text == "🔎 Заявки, занимающие места")
+async def admin_pending_seat_claims(message: Message):
+    """Admin-only audit of claimed-but-not-approved collection seats."""
+    if message.chat.type != "private" or not is_admin(message.from_user.id):
+        await message.answer("⛔ Доступ запрещён")
+        return
+    with Database() as db:
+        primary = [
+            p for p in db.get_all_participants()
+            if p.role == ParticipantRole.PENDING
+            and p.pending_role in (ParticipantRole.DONAT, ParticipantRole.RUBY)
+            and p.receipt_status == "pending"
+        ]
+        evening = [
+            e for e in db.get_collection_entries(2)
+            if e.receipt_status == "pending"
+            and e.approved_at is None
+            and e.role in ("donat", "ruby")
+        ]
+    content = format_admin_pending_seat_claims(primary, evening)
+    await send_long_text(
+        message, content, reply_markup=Keyboards.admin_manage_users_reply(),
+    )
+
+
 @router.message(F.text == "🧾 Неподтверждённые чеки")
 async def handle_admin_pending_receipts_btn(message: Message):
     if not is_admin(message.from_user.id):
