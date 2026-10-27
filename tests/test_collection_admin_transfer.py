@@ -328,6 +328,55 @@ class AdminCollectionTransferTests(unittest.TestCase):
         self.assertEqual(bot.send_document.await_args.args[:2],
                          (987654, "pdf-document-file-id"))
 
+    def test_primary_submitted_receipt_cannot_be_orphaned_by_move(self):
+        with Database() as db:
+            db.add_participant({
+                "user_id": 111206, "name": "Pending first-round sponsor",
+                "role": ParticipantRole.PENDING,
+                "pending_role": ParticipantRole.RUBY,
+                "pending_ruby_amount": 200,
+                "receipt_status": "pending",
+                "receipt_file_id": "submitted-first-proof",
+            })
+            with self.assertRaisesRegex(ValueError, "чек сбора №1"):
+                db.move_participant_between_collections(1, 111206)
+            original = db.get_participant(111206)
+            self.assertEqual(original.receipt_file_id, "submitted-first-proof")
+            self.assertEqual(original.receipt_status, "pending")
+            self.assertIsNone(db.get_collection_entry(2, 111206))
+            self.assertEqual(db.db.query(CollectionEntryArchive).filter_by(
+                user_id=111206).count(), 0)
+
+    def test_second_submitted_receipt_cannot_be_orphaned_by_move(self):
+        with Database() as db:
+            db.register_collection_two(111207, "ruby", 200,
+                                       display_name="Pending second-round sponsor")
+            db.submit_collection_receipt(2, 111207, "submitted-second-proof")
+            with self.assertRaisesRegex(ValueError, "чек сбора №2"):
+                db.move_participant_between_collections(2, 111207)
+            original = db.get_collection_entry(2, 111207)
+            self.assertEqual(original.receipt_file_id, "submitted-second-proof")
+            self.assertEqual(original.receipt_status, "pending")
+            self.assertEqual(db.db.query(CollectionEntryArchive).filter_by(
+                user_id=111207).count(), 0)
+            self.assertIsNone(db.get_participant(111207))
+
+    def test_receipt_free_primary_transfer_remains_allowed(self):
+        with Database() as db:
+            db.add_participant({
+                "user_id": 111208, "name": "Reserved without proof",
+                "role": ParticipantRole.PENDING,
+                "pending_role": ParticipantRole.RUBY,
+                "pending_ruby_amount": 200,
+                "receipt_status": "pending",
+                "receipt_file_id": None,
+            })
+            result = db.move_participant_between_collections(1, 111208)
+            self.assertEqual((result["from"], result["to"]), (1, 2))
+            second = db.get_collection_entry(2, 111208)
+            self.assertIsNotNone(second)
+            self.assertEqual(second.receipt_status, "not_submitted")
+
     def test_menu_has_one_roster_and_no_duplicate_receipts(self):
         texts = [button.text for row in Keyboards.admin_manage_users_reply().keyboard
                  for button in row]
