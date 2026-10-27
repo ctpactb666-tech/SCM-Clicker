@@ -89,6 +89,9 @@ class ProofBackedAdmissionTests(unittest.TestCase):
             db.register_collection_two(12307, "ruby", 400)
             db.cancel_collection_two_application(12301, allow_confirmed=True)
             self.assertEqual(db.get_collection_two_capacity()["ruby"]["free"], 1)
+            import handlers
+            public_board = handlers.format_collection_two_capacity_message(db.get_collection_two_capacity())
+            self.assertIn("*Спонсоры:* 5/6 (осталось 1)", public_board)
             db.submit_collection_receipt(2, 12307, "sponsor-seven")
             self.assertEqual(db.get_collection_two_capacity()["ruby"]["occupied"], 6)
             self.assertEqual(db.get_collection_two_capacity()["ruby"]["free"], 0)
