@@ -736,11 +736,23 @@ class Database:
                 "confirmed": confirmed, "unconfirmed": reserved-confirmed,
                 "free": max(0, maximum-reserved),
             }
-        tickets_registered = sum(max(0,int(e.tickets or 0))
-                                 for e in entries if e.role == "donat")
+        # The exact admin roster includes only approved entries. Keep that
+        # number separate from admission reservations; neither unapproved
+        # registrations nor unreviewed topups have been purchased yet.
+        def dealer_is_confirmed(entry):
+            return (entry.receipt_status == "approved"
+                    or (entry.approved_at is not None
+                        and entry.receipt_status == "not_required"))
+        confirmed_tickets = sum(
+            max(0, int(e.tickets or 0)) for e in entries
+            if e.role == "donat" and dealer_is_confirmed(e))
+        reserved_registration_tickets = sum(
+            max(0, int(e.tickets or 0)) for e in entries
+            if e.role == "donat" and not dealer_is_confirmed(e))
+        tickets_registered = confirmed_tickets + reserved_registration_tickets
         tickets_topup_reserved = sum(
-            max(0,int(t.quantity or 0)) for t in topups
-            if t.role == "donat" and t.status in ("awaiting_receipt","pending_review"))
+            max(0, int(t.quantity or 0)) for t in topups
+            if t.role == "donat" and t.status in ("awaiting_receipt", "pending_review"))
         guests_confirmed = sum(e.role == "guest" and e.approved_at is not None
                                for e in entries)
         try:
@@ -767,7 +779,10 @@ class Database:
             "tickets": {
                 "limit": thresholds["max_tickets"],
                 "registered": tickets_registered,
+                "confirmed": confirmed_tickets,
+                "pending_registrations": reserved_registration_tickets,
                 "pending_topups": tickets_topup_reserved,
+                "reserved": reserved_registration_tickets + tickets_topup_reserved,
                 "free": max(0,thresholds["max_tickets"]-tickets_registered-tickets_topup_reserved),
             },
             "diamonds_registered": sum(max(0,int(e.ruby_amount or 0))
