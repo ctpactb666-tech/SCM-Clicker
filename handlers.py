@@ -20437,7 +20437,7 @@ async def admin_edit_numeric_setting(callback: CallbackQuery, state: FSMContext,
         rows.append([InlineKeyboardButton(text="🔙 Назад", callback_data=back)])
         await send_callback_with_background(
             callback,
-            f"✏️ *Сбор №{slot} — {cfg['label']}*\n\n"
+            f"✏️ *Сбор №{slot} — {threshold_label(code, slot)}*\n\n"
             f"Текущее значение: *{current}*\n\nВыберите действие:",
             reply_markup=InlineKeyboardMarkup(inline_keyboard=rows),
             parse_mode="Markdown",
@@ -20454,7 +20454,7 @@ async def admin_edit_numeric_setting(callback: CallbackQuery, state: FSMContext,
     )
     await send_callback_with_background(
         callback,
-        f"✏️ *Сбор №{slot} — {cfg['label']}*\n\n"
+        f"✏️ *Сбор №{slot} — {threshold_label(code, slot)}*\n\n"
         f"Текущее значение: *{current}*\n\n"
         f"Введите новое целое число{auto_line}",
         reply_markup=InlineKeyboardMarkup(inline_keyboard=[
@@ -20485,7 +20485,7 @@ async def admin_edit_num_exact(callback: CallbackQuery, state: FSMContext):
     )
     await send_callback_with_background(
         callback,
-        f"✏️ *Сбор №{slot} — {cfg['label']}*\n\nТекущее значение: *{current}*\n\n"
+        f"✏️ *Сбор №{slot} — {threshold_label(code, slot)}*\n\nТекущее значение: *{current}*\n\n"
         f"Введите новое целое число{auto_line}",
         reply_markup=InlineKeyboardMarkup(inline_keyboard=[
             [InlineKeyboardButton(text="❌ Отмена", callback_data=_threshold_back_callback(slot))]]),
@@ -20536,7 +20536,7 @@ async def admin_delta_start(callback: CallbackQuery, state: FSMContext, directio
     verb = "прибавить" if direction == "up" else "убавить"
     await send_callback_with_background(
         callback,
-        f"{'➕' if direction == 'up' else '➖'} *Сбор №{slot} — {cfg['label']}*\n\n"
+        f"{'➕' if direction == 'up' else '➖'} *Сбор №{slot} — {threshold_label(code, slot)}*\n\n"
         f"Текущее значение: *{current}*\n\nНа сколько мест {verb}? Введите число:",
         reply_markup=InlineKeyboardMarkup(inline_keyboard=[
             [InlineKeyboardButton(text="❌ Отмена",
