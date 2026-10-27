@@ -8758,37 +8758,17 @@ def format_admin_reserved_seats(db, slot: int, *, page: int = 0, per_page: int =
     return "\n".join(lines), page, max_page
 
 
-async def send_admin_reserved_seats(message, slot: int, *, page: int = 0):
-    with Database() as db:
-        text, current, last_page = format_admin_reserved_seats(db, slot, page=page)
-    buttons = []
-    nav = []
-    if current:
-        nav.append(InlineKeyboardButton(
-            text="◀️ Назад", callback_data=f"scm_reserved:{slot}:{current-1}",
-        ))
-    if current < last_page:
-        nav.append(InlineKeyboardButton(
-            text="Далее ▶️", callback_data=f"scm_reserved:{slot}:{current+1}",
-        ))
-    if nav:
-        buttons.append(nav)
-    buttons.append([
-        InlineKeyboardButton(text="🟢 Сбор №1", callback_data="scm_reserved:1:0"),
-        InlineKeyboardButton(text="🔵 Сбор №2", callback_data="scm_reserved:2:0"),
-    ])
-    buttons.append([InlineKeyboardButton(
-        text="🔄 Обновить список", callback_data=f"scm_reserved:{slot}:{current}",
-    )])
-    buttons.append([InlineKeyboardButton(
-        text="🧾 Чеки на проверке",
-        callback_data=("admin_pending_receipts"
-                       if slot == 1 else "collection_two_pending_receipts"),
-    )])
-    await message.answer(
-        text, parse_mode=None,
-        reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons),
-    )
+async def send_admin_reserved_seats(message, slot: int, *, page: int = 0,
+                                    admin_id: int | None = None, edit: bool = False):
+    """Same selectable roster for both SCM collections; no duplicate admin menu."""
+    admin_id = admin_id if admin_id is not None else message.from_user.id
+    session = temp_data.setdefault(admin_id, {})
+    if session.get("scm_transfer_slot") != slot:
+        session["scm_transfer_slot"] = slot
+        session["scm_transfer_selected"] = set()
+        session.pop("scm_transfer_preview", None)
+        session.pop("scm_manage_preview", None)
+    await render_admin_collection_participants(message, admin_id, slot, page, edit=edit)
 
 
 @router.message(F.text == "🔎 Занятые места и чеки")
@@ -8807,7 +8787,9 @@ async def admin_reserved_seats_page(callback: CallbackQuery):
         parts = (callback.data or "").split(":")
         if len(parts) != 3 or parts[1] not in ("1", "2") or not parts[2].isascii() or not parts[2].isdecimal():
             raise ValueError("Некорректная кнопка списка")
-        await send_admin_reserved_seats(callback.message, int(parts[1]), page=int(parts[2]))
+        await send_admin_reserved_seats(
+            callback.message, int(parts[1]), page=int(parts[2]),
+            admin_id=callback.from_user.id, edit=True)
     except ValueError as exc:
         await callback.answer(str(exc)[:180], show_alert=True)
         return
@@ -8870,7 +8852,10 @@ def get_admin_collection_participants(db, collection_slot: int) -> list[dict]:
                       else "⏳ Кандидат в гости")
             rows.append(dict(user_id=int(p.user_id), role=role, amount=quantity,
                              nick=str(p.game_nickname or p.name or p.user_id),
-                             tag=str(p.game_tag or "—"), status=status))
+                             tag=str(p.game_tag or "—"), status=status,
+                             raw_status=p.receipt_status or "none",
+                             confirmed=p.role != ParticipantRole.PENDING,
+                             has_receipt=bool(p.receipt_file_id)))
     else:
         for p in db.get_collection_entries(2):
             if p.role not in ("donat", "ruby", "guest"):
@@ -8884,9 +8869,14 @@ def get_admin_collection_participants(db, collection_slot: int) -> list[dict]:
                              amount=int(p.tickets if p.role == "donat"
                                         else p.ruby_amount if p.role == "ruby" else 1),
                              nick=str(p.game_nickname or p.display_name or p.user_id),
-                             tag=str(p.game_tag or "—"), status=status))
+                             tag=str(p.game_tag or "—"), status=status,
+                             raw_status=p.receipt_status or "none",
+                             confirmed=p.approved_at is not None,
+                             has_receipt=bool(p.receipt_file_id)))
     order = {"donat": 0, "ruby": 1, "guest": 2}
-    return sorted(rows, key=lambda row: (order[row["role"]], row["nick"].casefold(), row["user_id"]))
+    return sorted(rows, key=lambda row: (
+        not row["confirmed"], order[row["role"]],
+        row["nick"].casefold(), row["user_id"]))
 
 
 async def render_admin_collection_participants(message, admin_id: int, slot: int,
@@ -8905,17 +8895,26 @@ async def render_admin_collection_participants(message, admin_id: int, slot: int
         f"💰 Дилеров: {sum(x['role']=='donat' for x in rows)}",
         f"💎 Спонсоров: {sum(x['role']=='ruby' for x in rows)}",
         f"🎖 Гостей: {sum(x['role']=='guest' for x in rows)}",
+        f"✅ Подтверждены: {sum(x['confirmed'] for x in rows)}",
+        f"⏳ Не подтверждены: {sum(not x['confirmed'] for x in rows)}",
         f"📄 Страница {page + 1}/{pages} · Отмечено: {len(selected)}", "",
     ]
     buttons = []
     chunk = rows[page * per_page: (page + 1) * per_page]
+    previous_group = None
     for item in chunk:
+        group_name = "✅ ПОДТВЕРЖДЁННЫЕ" if item["confirmed"] else "⏳ НЕ ПОДТВЕРЖДЁННЫЕ"
+        if group_name != previous_group:
+            lines.extend(["", group_name])
+            previous_group = group_name
         uid = item["user_id"]
         mark = "✅" if uid in selected else "☐"
         unit = "билетов" if item["role"] == "donat" else "алмазов" if item["role"] == "ruby" else ""
         lines.append(
             f"{mark} {labels[item['role']]} — {item['nick'][:65]} · тег {item['tag'][:35]}\n"
-            f"   {item['amount']} {unit} · {item['status']} · ID {uid}"
+            f"   {item['amount']} {unit} · {item['status']}\n"
+            f"   {'🧾 Чек есть' if item['has_receipt'] else '⚠️ Чек не отправлен'}"
+            f" · Telegram ID {abs(uid)} ({'доп.' if uid < 0 else 'осн.'} профиль)"
         )
         buttons.append([InlineKeyboardButton(
             text=f"{mark} {item['nick'][:22]} · {labels[item['role']]}",
@@ -8940,6 +8939,17 @@ async def render_admin_collection_participants(message, admin_id: int, slot: int
         buttons.append([InlineKeyboardButton(
             text=f"🔄 Перенести {len(selected)} в сбор №{3-slot}",
             callback_data=f"scm_transfer:preview:{slot}:{page}")])
+        buttons.append([InlineKeyboardButton(
+            text=f"🗑 Удалить из сбора №{slot} · {len(selected)}",
+            callback_data=f"scm_manage:remove:{slot}:{page}")])
+        if len(selected) == 1:
+            buttons.append([InlineKeyboardButton(
+                text="🚫 Заблокировать в боте и освободить место",
+                callback_data=f"scm_manage:block:{slot}:{page}")])
+    buttons.append([InlineKeyboardButton(
+        text="🧾 Чеки на проверке",
+        callback_data="admin_pending_receipts" if slot == 1
+        else "collection_two_pending_receipts")])
     buttons.append([InlineKeyboardButton(text="🔄 Обновить",
                                          callback_data=f"scm_transfer:list:{slot}:{page}")])
     markup = InlineKeyboardMarkup(inline_keyboard=buttons)
