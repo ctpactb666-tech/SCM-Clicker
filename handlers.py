@@ -679,14 +679,24 @@ def format_collection_two_capacity_message(snapshot: dict) -> str:
         lines.append(f"🎉 *Вечеринок:* {party_count}")
     if dealers["limit"] > 0:
         lines.append(role_line("💰", "Дилеры", dealers))
-        # Ticket top-ups reserve capacity but are not yet approved. Show the
-        # total occupied ticket quota rather than a separate pending-topup row.
+        # Purchases and reserved-but-not-yet-confirmed quantities are NOT the
+        # same metric. The approved number matches the exact admin roster.
+        # Keep free quota conservative: pending registration and topup tickets
+        # are held until their application is processed or withdrawn.
         ticket_free = max(0, int(tickets["free"]))
-        ticket_used = max(0, int(tickets["limit"]) - ticket_free)
-        ticket_status = f"осталось {ticket_free}" if ticket_free else "билетов нет"
+        confirmed_tickets = max(0, int(tickets.get("confirmed", tickets["registered"])))
+        reserved_registrations = max(0, int(tickets.get("pending_registrations", 0)))
+        reserved_topups = max(0, int(tickets.get("pending_topups", 0)))
+        ticket_reserved = reserved_registrations + reserved_topups
         lines.append(
-            f"🎫 *Билетов:* {ticket_used}/{tickets['limit']} ({ticket_status})"
+            f"🎫 *Билетов подтверждено:* {confirmed_tickets}/{tickets['limit']}"
         )
+        if ticket_reserved:
+            lines.append(
+                f"⏳ *Билетов в резерве:* {ticket_reserved} "
+                f"(заявки: {reserved_registrations}, докупки: {reserved_topups})"
+            )
+        lines.append(f"🎟 *Билетов свободно:* {ticket_free}")
     if sponsors["limit"] > 0:
         lines.append(role_line("💎", "Спонсоры", sponsors))
     if guests["limit"] > 0:
