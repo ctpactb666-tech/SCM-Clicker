@@ -20308,6 +20308,10 @@ async def save_collection_two_party_counter(message: Message, state: FSMContext)
         await message.answer("⛔ Доступ запрещён")
         return
     raw = (message.text or "").strip()
+    if raw in ("🔙 Назад", "⬅️ Назад", "отмена", "/cancel"):
+        await state.clear()
+        await render_thresholds_menu_reply(message, message.from_user.id, 2)
+        return
     try:
         if not raw.isdecimal():
             raise ValueError("Введите целое число от 0 до 1000000")
