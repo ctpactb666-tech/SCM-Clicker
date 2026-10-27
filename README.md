@@ -1396,3 +1396,14 @@ Expected effect: repeat profile/menu opens avoid the Telegram membership network
 - Removed legacy finance/payment/withdrawal API flow.
 - Clicker-earned E (tap and auto-income) is written directly to SCM Party Bot PlusPoint balance; no admin withdrawal approval is required.
 - Kept legacy `pending_sync_e` database column only for backward-compatible existing SQLite databases; it is no longer used as a withdrawal queue.
+
+
+---
+
+## 27.10.2026 — резервный снимок при запуске сбора №2 через мастер (PR №9)
+
+- Все режимы мастера №2 (авто, ручной, тестовый) теперь сохраняют стартовый снимок через существующий `create_collection_two_backup` в **одной транзакции** с переводом сбора в `open`.
+- Если создание снимка не удалось, транзакция откатывается: нельзя оставить второй сбор открытым без стартовой резервной копии. Снимок содержит состояние второго сбора и его собственные параметры; сбор №1 не меняется.
+- Добавлены регрессионные тесты для трёх режимов запуска и для сбоя записи снимка с проверкой отката.
+- **Статус:** изменения только в тестовой ветке PR №9, не установлены на Bothost. GitHub Actions ранее завершался до запуска шагов (`steps=0`): исполнение новых тестов ещё не подтверждено.
+- Старый PR №2 по отдельному периодическому резервированию открыт, имеет конфликт с текущей базой и **не должен объединяться без переработки**. Стартовый снимок PR №9 не заменяет полный экспорт трёх файлов и независимую проверку восстановления.
