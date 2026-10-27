@@ -249,10 +249,6 @@ async def publish_recruitment_announcement(bot, *, now=None):
             day = _day_capacity(db)
             evening = _evening_capacity(db)
             previous = _parse_state(db.get_setting(STATE_SETTING, ""))
-        bot_username = await _resolve_bot_username(bot)
-        content, active = format_recruitment_announcement(
-            day, evening, bot_username=bot_username,
-        )
         now = time.time() if now is None else float(now)
         known = (previous.get("chat_id") == ANNOUNCEMENT_CHAT_ID
                  and previous.get("topic_id") == ANNOUNCEMENT_TOPIC_ID)
@@ -260,15 +256,43 @@ async def publish_recruitment_announcement(bot, *, now=None):
             previous = {}
         if previous.get("to_delete"):
             await _remove_previous(bot, previous)
-        digest = hashlib.sha256(content.encode("utf-8")).hexdigest()
         previous_id = previous.get("message_id")
         if type(previous_id) is not int or previous_id <= 0:
             previous_id = None
 
-        # When both registrations are closed, show one final update, then go
-        # quiet. Avoid posting a "closed" advert on a clean first boot.
-        if not active and (not previous_id or previous.get("active") is False):
-            return False
+        # An OPEN collection is the sole condition for recurring publicity.
+        # Being full does not close a collection; when BOTH are closed, even
+        # a final "recruitment ended" post would be unwanted spam.
+        any_collection_open = bool(day["open"] or evening["open"])
+        if not any_collection_open:
+            pending = [n for n in previous.get("to_delete", [])
+                       if type(n) is int and n > 0]
+            if previous_id and previous_id not in pending:
+                pending.append(previous_id)
+            if not pending:
+                return False
+            # Clear the currently published ID FIRST, then attempt deletion.
+            # Failed deletes are retried on subsequent ticks, without posting
+            # any more messages or requiring Telegram getMe when closed.
+            cleared = {
+                "chat_id": ANNOUNCEMENT_CHAT_ID,
+                "topic_id": ANNOUNCEMENT_TOPIC_ID,
+                "message_id": None,
+                "sent_at": 0,
+                "digest": "",
+                "active": False,
+                "to_delete": pending,
+            }
+            _save_state(cleared)
+            await _remove_previous(bot, cleared)
+            logger.info("Оба SCM сбора закрыты: анонс из основного чата снимается")
+            return True
+
+        bot_username = await _resolve_bot_username(bot)
+        content, active = format_recruitment_announcement(
+            day, evening, bot_username=bot_username,
+        )
+        digest = hashlib.sha256(content.encode("utf-8")).hexdigest()
         elapsed = now - float(previous.get("sent_at") or 0)
         changed = digest != previous.get("digest")
         if previous_id and not changed and elapsed < REPOST_SECONDS:
