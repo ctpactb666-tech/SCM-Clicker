@@ -336,6 +336,10 @@ class Database:
                        }, synchronize_session=False))
             if updated != 1:
                 raise ValueError("Сбор №2 уже был запущен другим администратором")
+            # Commit the initial backup and the new round status together.
+            # A failed snapshot must roll back the opening as well.
+            self.db.expire_all()
+            self.create_collection_two_backup(label="Старт сбора №2", _commit=False)
             self.db.commit()
             return self.get_collection_slot(2)
         except Exception:
