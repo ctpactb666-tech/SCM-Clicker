@@ -103,6 +103,39 @@ class LegacyBackupValidationTests(unittest.TestCase):
             self.db.restore_backup(backup_id)
         self.assertEqual(self.db.get_participant(100100).name, "Original")
 
+    def test_first_round_backup_restores_submitted_receipt_and_pending_details(self):
+        p = self.db.get_participant(100100)
+        p.role = ParticipantRole.PENDING
+        p.pending_role = ParticipantRole.DONAT
+        p.pending_tickets = 3
+        p.pending_total_price = 30
+        p.receipt_file_id = "real-telegram-proof"
+        p.receipt_status = "pending"
+        self.db.db.commit()
+        backup = self.db.create_backup("Сбор №1 — чек на проверке")
+        p = self.db.get_participant(100100)
+        p.pending_role = None
+        p.pending_tickets = 0
+        p.receipt_file_id = None
+        p.receipt_status = "none"
+        self.db.db.commit()
+        self.db.restore_backup(backup.id)
+        restored = self.db.get_participant(100100)
+        self.assertEqual(restored.pending_role, ParticipantRole.DONAT)
+        self.assertEqual(restored.pending_tickets, 3)
+        self.assertEqual(restored.receipt_file_id, "real-telegram-proof")
+        self.assertEqual(restored.receipt_status, "pending")
+
+    def test_old_pending_snapshot_without_receipt_does_not_hold_seat(self):
+        backup_id = self.snapshot([{
+            "user_id": 100100, "name": "Older round",
+            "role": "pending", "receipt_status": "pending",
+        }])
+        self.db.restore_backup(backup_id)
+        restored = self.db.get_participant(100100)
+        self.assertEqual(restored.receipt_status, "none")
+        self.assertIsNone(restored.receipt_file_id)
+
     def test_collection_two_snapshot_cannot_restore_as_legacy(self):
         backup_id = self.snapshot({
             "format": "scm_collection_2_v1",
