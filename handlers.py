@@ -679,24 +679,23 @@ def format_collection_two_capacity_message(snapshot: dict) -> str:
         lines.append(f"🎉 *Вечеринок:* {party_count}")
     if dealers["limit"] > 0:
         lines.append(role_line("💰", "Дилеры", dealers))
-        # Purchases and reserved-but-not-yet-confirmed quantities are NOT the
-        # same metric. The approved number matches the exact admin roster.
-        # Keep free quota conservative: pending registration and topup tickets
-        # are held until their application is processed or withdrawn.
+        # Only sent receipts count towards the ticket quota. Selecting
+        # tickets without uploading proof never books them.
         ticket_free = max(0, int(tickets["free"]))
-        confirmed_tickets = max(0, int(tickets.get("confirmed", tickets["registered"])))
-        reserved_registrations = max(0, int(tickets.get("pending_registrations", 0)))
-        reserved_topups = max(0, int(tickets.get("pending_topups", 0)))
-        ticket_reserved = reserved_registrations + reserved_topups
+        proof_count = max(0, int(tickets["registered"]))
+        confirmed_tickets = max(0, int(tickets.get("confirmed", proof_count)))
+        pending_receipts = max(0, int(tickets.get("pending_registrations", 0)))
+        pending_topups = max(0, int(tickets.get("pending_topups", 0)))
+        ticket_status = f"осталось {ticket_free}" if ticket_free else "билетов нет"
         lines.append(
-            f"🎫 *Билетов подтверждено:* {confirmed_tickets}/{tickets['limit']}"
+            f"🎫 *Билетов по чекам:* {proof_count}/{tickets['limit']} ({ticket_status})"
         )
-        if ticket_reserved:
+        if pending_receipts or pending_topups:
             lines.append(
-                f"⏳ *Билетов в резерве:* {ticket_reserved} "
-                f"(заявки: {reserved_registrations}, докупки: {reserved_topups})"
+                f"🧾 *На проверке:* {pending_receipts + pending_topups} "
+                f"(новые чеки: {pending_receipts}, докупки: {pending_topups})"
             )
-        lines.append(f"🎟 *Билетов свободно:* {ticket_free}")
+        lines.append(f"✅ *Билетов подтверждено:* {confirmed_tickets}")
     if sponsors["limit"] > 0:
         lines.append(role_line("💎", "Спонсоры", sponsors))
     if guests["limit"] > 0:
@@ -2977,7 +2976,7 @@ KNOWN_MENU_BUTTON_TEXTS = {
     "📋 Компактный №1", "📋 Компактный №2",
     "🆘 Поддержка", "ℹ️ Помощь", "⚙️ Панель администратора",
     "📋 История участия", "💎 Мой сбор (за алмазы)",
-    "➕ Добавить второй профиль", "🔵 Переключиться на основной профиль",
+    "➕ Добавить второй профиль", "➕ Докупить", "🔵 Переключиться на основной профиль",
     "🟣 Переключиться на второй профиль", "🗑 Удалить второй профиль",
     "🔙 Главное меню", "❌ Отменить участие в сборе", "➕ Докупить билеты",
     "🔄 Обновить сумму рубинов", "💰 Оплата",
@@ -3956,6 +3955,13 @@ async def save_collection_two_quantity(message: Message, user, role: str, amount
                         + (f"\n{details}" if details else ""))
     else:
         instructions = "\nРеквизиты не настроены. Не переводите деньги."
+    if not test:
+        instructions += (
+            "\n\n⏱ Отправьте фото чека в течение 5 минут после выбора количества. "
+            "Без фото заявка не занимает место и билеты. "
+            "По истечении 5 минут заявка автоматически аннулируется. "
+            "Если вы уже оплатили, а срок истёк — обратитесь к администратору."
+        )
     await message.answer(
         ("🔵 Сбор №2 — заявка второго игрового профиля сохранена. "
          if profile_id < 0 else "🔵 Сбор №2 — заявка основного профиля сохранена. ") +
@@ -5238,16 +5244,22 @@ def build_profile_view(real_user_id: int):
         )
         if participant.role != ParticipantRole.PENDING:
             text += f"\n🎮 [{config.GAME_BUTTON_TEXT}]({config.GAME_LINK})\n"
-            if participant.role == ParticipantRole.DONAT and participant.receipt_status != 'pending':
-                topup_text = "➕ Докупить билеты"
-            elif participant.role == ParticipantRole.RUBY and participant.receipt_status != 'pending':
-                topup_text = "🔄 Обновить сумму рубинов"
+            if (db.get_setting("collection_open", "0") == "1"
+                    and participant.role in (ParticipantRole.DONAT, ParticipantRole.RUBY)
+                    and participant.receipt_status != "pending"):
+                topup_text = "➕ Докупить"
 
         # Round two is independent of the active game-profile switcher and
         # legacy Participant balance. Never sum tickets from the two rounds.
         second_entry = db.get_collection_entry(2, user_id)
         if second_entry is not None:
             show_cancel = True
+            second_slot = db.get_collection_slot(2)
+            if (second_slot is not None and second_slot.status == "open"
+                    and second_slot.mode != "test"
+                    and second_entry.role in ("donat", "ruby")
+                    and second_entry.receipt_status == "approved"):
+                topup_text = "➕ Докупить"
             second_role = {
                 "donat": "🎟 Дилер", "ruby": "💎 Спонсор",
                 "guest": "🎲 Гость",
@@ -9538,8 +9550,9 @@ def format_admin_round_roster(db, slot: int, *, compact: bool) -> str:
     else:
         persons = [
             p for p in db.get_collection_entries(2)
-            if p.approved_at is not None
-            and (p.role == "guest" or p.receipt_status in ("approved", "not_required"))
+            if ((p.role == "guest" and p.approved_at is not None)
+                or (p.role in ("donat", "ruby")
+                    and db._second_entry_has_proof(p)))
         ]
         groups = [("donat", "🎫 *Дилеры:*", "tickets", "🎫"),
                   ("ruby", "💎 *Спонсоры:*", "ruby_amount", "💎"),
@@ -9563,6 +9576,9 @@ def format_admin_round_roster(db, slot: int, *, compact: bool) -> str:
                 label += f" · ID `{user_id}`"
             if field:
                 label += f" — {icon} {int(getattr(p, field, 0) or 0)}"
+            if (slot == 2 and p.role in ("donat", "ruby")
+                    and p.receipt_status == "pending"):
+                label += " · 🧾 чек на проверке"
             lines.append(label)
         total += len(rows)
         lines.append("")
