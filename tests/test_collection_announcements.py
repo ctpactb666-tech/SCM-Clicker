@@ -37,6 +37,11 @@ class AnnouncementFormattingTests(unittest.TestCase):
         self.assertNotIn("Гости", text)
         self.assertIn("Спонсоры: свободно 4", text)
 
+    def test_correct_russian_place_wording(self):
+        for quantity, word in ((1, "место"), (2, "места"), (4, "места"),
+                               (5, "мест"), (11, "мест"), (21, "место")):
+            self.assertEqual(ad._place_word(quantity), word)
+
     def test_uses_both_icons_when_both_roles_available(self):
         day = round_state()
         evening = round_state()
