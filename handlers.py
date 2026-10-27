@@ -18631,6 +18631,25 @@ async def admin_pending_receipts(callback: CallbackQuery):
     )
     await callback.answer()
 
+async def resend_primary_receipt_media(bot, admin_id: int, file_id: str,
+                                      caption: str, user_id: int):
+    """Resend a photo OR a PDF/image document without changing its payment status.
+
+    Old receipt rows retain a Telegram file_id but not the media category.
+    Telegram rejects a document file_id in send_photo; retry as a document
+    only for TelegramBadRequest, not for permissions/network failures.
+    """
+    options = {
+        "caption": caption,
+        "reply_markup": Keyboards.receipt_review_keyboard(user_id),
+        "parse_mode": "Markdown",
+    }
+    try:
+        return await bot.send_photo(admin_id, file_id, **options)
+    except TelegramBadRequest:
+        return await bot.send_document(admin_id, file_id, **options)
+
+
 @router.callback_query(F.data.startswith("admin_resend_receipt_"))
 async def admin_resend_receipt(callback: CallbackQuery):
     if not is_admin(callback.from_user.id):
@@ -18661,11 +18680,9 @@ async def admin_resend_receipt(callback: CallbackQuery):
     for admin_id_str in get_all_admin_ids():
         admin_id = int(admin_id_str)
         try:
-            sent = await callback.bot.send_photo(
-                admin_id, participant.receipt_file_id,
-                caption=caption,
-                reply_markup=Keyboards.receipt_review_keyboard(user_id),
-                parse_mode="Markdown"
+            sent = await resend_primary_receipt_media(
+                callback.bot, admin_id, participant.receipt_file_id,
+                caption, user_id
             )
             admin_messages[str(admin_id)] = sent.message_id
         except Exception as e:
