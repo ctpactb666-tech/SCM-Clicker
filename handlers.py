@@ -3349,11 +3349,63 @@ async def handle_join_button(message: Message, state: FSMContext):
         "🎉 Выберите сбор, в котором хотите участвовать.\n"
         "Оба сбора независимы: можно подать заявку в каждый отдельно.\n"
         f"Время по {config.BOT_TIMEZONE}.",
-        reply_markup=InlineKeyboardMarkup(inline_keyboard=[
-            [InlineKeyboardButton(text=first_label[:64], callback_data="scm_choose:1")],
-            [InlineKeyboardButton(text=second_label[:64], callback_data="scm_choose:2")],
-        ]),
+        reply_markup=Keyboards.collection_selection_reply(first_time, slot_two_time),
     )
+    await state.clear()
+
+
+
+class _ReplyButtonCallback:
+    """Allow lower reply-keyboard actions to use existing validated callback logic."""
+    def __init__(self, message: Message, data: str):
+        self.message, self.data = message, data
+        self.from_user, self.bot = message.from_user, message.bot
+
+    async def answer(self, text=None, show_alert=False):
+        if text:
+            await self.message.answer(text, parse_mode=None)
+
+
+class SecondCollectionRoleStates(StatesGroup):
+    waiting_role = State()
+
+
+@router.message(F.text.startswith("🟢 Сбор №1"))
+@router.message(F.text.startswith("🔵 Сбор №2"))
+async def collection_select_reply(message: Message, state: FSMContext):
+    if message.chat.type != "private":
+        return
+    choice = "1" if message.text.startswith("🟢 Сбор №1") else "2"
+    await collection_participation_choice(
+        _ReplyButtonCallback(message, f"scm_choose:{choice}"), state,
+    )
+
+
+@router.message(SecondCollectionRoleStates.waiting_role, F.text == "⬅️ Назад")
+async def collection_two_reply_role_back(message: Message, state: FSMContext):
+    await handle_join_button(message, state)
+
+
+@router.message(SecondCollectionRoleStates.waiting_role,
+                F.text.in_({"🎟 Дилер — сбор №2", "💎 Спонсор — сбор №2",
+                            "🎲 Гость — сбор №2"}))
+async def collection_two_role_reply(message: Message, state: FSMContext):
+    roles = {"🎟 Дилер — сбор №2": "donat",
+             "💎 Спонсор — сбор №2": "ruby",
+             "🎲 Гость — сбор №2": "guest"}
+    await collection_two_select_role(
+        _ReplyButtonCallback(message, f"scm2_role:{roles[message.text]}"), state,
+    )
+
+
+@router.message(SecondCollectionRoleStates.waiting_role, F.text.startswith("🎖 Гость за "))
+async def collection_two_e_guest_reply(message: Message, state: FSMContext):
+    await collection_two_e_guest_start(_ReplyButtonCallback(message, "scm2_eguest:start"))
+
+
+@router.message(SecondCollectionRoleStates.waiting_role)
+async def collection_two_role_reply_unknown(message: Message):
+    await message.answer("Выберите роль кнопкой под полем ввода или нажмите «⬅️ Назад».")
 
 
 @router.callback_query(F.data.startswith("scm_choose:"))
@@ -3370,6 +3422,7 @@ async def collection_participation_choice(callback: CallbackQuery, state: FSMCon
         await callback.answer(reason[:180], show_alert=True)
         return
     if choice == "1":
+        await state.clear()
         await callback.answer()
         await process_join(
             callback.message, state,
@@ -3421,14 +3474,17 @@ async def collection_participation_choice(callback: CallbackQuery, state: FSMCon
         if not options:
             await callback.answer("Свободных ролей во втором сборе нет.", show_alert=True)
             return
-        availability = (
-            f"🎟 Дилеры: занято {dealer['occupied']}/{dealer['limit']} · "
-            f"💎 Спонсоры: занято {sponsor['occupied']}/{sponsor['limit']}\n"
-            "Место резервируется при вводе количества, до отправки чека."
-        )
+        await state.set_state(SecondCollectionRoleStates.waiting_role)
         await callback.message.answer(
-            "🔵 Сбор №2 — выберите роль:\n" + availability,
-            reply_markup=InlineKeyboardMarkup(inline_keyboard=options),
+            "🔵 Сбор №2 — выберите роль кнопкой под полем ввода.",
+            reply_markup=Keyboards.collection_two_role_reply(
+                dealer=dealer["free"] > 0 and tickets["free"] > 0,
+                sponsor=sponsor["free"] > 0,
+                guest=limits.get("guest", 0) > 0,
+                e_guest_cost=(e_guest["cost"] if limits.get("guest", 0) > 0
+                              and e_guest["available"] > 0 and e_balance >= e_guest["cost"]
+                              else 0),
+            ),
         )
     elif entry.receipt_status == "rejected" and entry.role in ("donat", "ruby"):
         if slot.mode == "test":
