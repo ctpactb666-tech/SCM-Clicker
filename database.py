@@ -336,6 +336,10 @@ class Database:
                        }, synchronize_session=False))
             if updated != 1:
                 raise ValueError("Сбор №2 уже был запущен другим администратором")
+            # Commit the initial backup and the new round status together.
+            # A failed snapshot must roll back the opening as well.
+            self.db.expire_all()
+            self.create_collection_two_backup(label="Старт сбора №2", _commit=False)
             self.db.commit()
             return self.get_collection_slot(2)
         except Exception:
@@ -4417,7 +4421,10 @@ class Database:
         slot = self.get_collection_slot(2)
         if slot is None:
             raise ValueError("Сбор №2 ещё не создан")
-        entries = self.db.query(CollectionEntry).filter_by(collection_id=slot.id).all()
+        entries = sorted(
+            self.db.query(CollectionEntry).filter_by(collection_id=slot.id).all(),
+            key=lambda entry: (entry.user_id, entry.id),
+        )
         fields = (
             "user_id", "display_name", "username", "game_nickname", "game_tag",
             "role", "tickets", "ruby_amount", "total_price", "receipt_file_id",
@@ -4437,7 +4444,10 @@ class Database:
             "total_price", "status", "receipt_file_id", "reviewed_by",
             "created_at", "reviewed_at",
         )
-        topups = self.db.query(CollectionTopup).filter_by(collection_id=slot.id).all()
+        topups = sorted(
+            self.db.query(CollectionTopup).filter_by(collection_id=slot.id).all(),
+            key=lambda topup: (topup.user_id, topup.id),
+        )
         saved_topups = [
             {name: (getattr(topup, name).isoformat()
                     if isinstance(getattr(topup, name), datetime)
@@ -4628,7 +4638,7 @@ class Database:
     def create_backup(self, label: str = "") -> Backup:
         """Снимает текущее состояние ВСЕХ участников (роль, билеты, рубины,
         оплата, ник/тег) в JSON. Не трогает саму таблицу участников."""
-        participants = self.get_all_participants()
+        participants = sorted(self.get_all_participants(), key=lambda p: p.user_id)
         snapshot = [{
             'user_id': p.user_id,
             'name': p.name,
@@ -4642,6 +4652,14 @@ class Database:
             'game_tag': p.game_tag,
             'external_member': getattr(p, 'external_member', False),
             'receipt_status': p.receipt_status,
+            'receipt_file_id': p.receipt_file_id,
+            'pending_role': p.pending_role.value if p.pending_role else None,
+            'pending_tickets': p.pending_tickets,
+            'pending_ruby_amount': p.pending_ruby_amount,
+            'pending_total_price': p.pending_total_price,
+            'is_guest': p.is_guest,
+            'guest_via_plus': p.guest_via_plus,
+            'approved_at': p.approved_at.isoformat() if p.approved_at else None,
         } for p in participants]
 
         backup = Backup(label=label, data_json=json.dumps(snapshot))
@@ -4705,12 +4723,32 @@ class Database:
         # Validate all entries before modifying a single participant.
         prepared = []
         seen = set()
+        # A legacy first-round export includes virtual negative IDs for second
+        # game profiles and negative admin-created no-Telegram participants.
+        # Validate their ownership/shape instead of rejecting a valid backup.
+        snapshot_ids = {
+            item.get("user_id") for item in snapshot
+            if isinstance(item, dict) and type(item.get("user_id")) is int
+        }
         for item in snapshot:
             if not isinstance(item, dict):
                 raise ValueError("Повреждена запись участника в резервной копии")
             uid = item.get("user_id")
-            if type(uid) is not int or not 0 < uid < (1 << 63) or uid in seen:
+            if type(uid) is not int or not 0 < abs(uid) < (1 << 63) or uid in seen:
                 raise ValueError("Некорректный или повторяющийся ID участника")
+            if uid < 0:
+                is_admin_external = (
+                    -1000000 < uid < 0
+                    and item.get("external_member") is True
+                    and item.get("name") == "Без регистрации"
+                )
+                is_secondary_profile = (
+                    abs(uid) >= 1000000
+                    and (abs(uid) in snapshot_ids
+                         or self.get_participant(abs(uid)) is not None)
+                )
+                if not (is_admin_external or is_secondary_profile):
+                    raise ValueError("Некорректный отрицательный ID игрового профиля")
             seen.add(uid)
             try:
                 role = ParticipantRole(item.get("role") or ParticipantRole.PENDING.value)
@@ -4722,10 +4760,33 @@ class Database:
                     raise ValueError("Некорректное количество или стоимость в резервной копии")
             if item.get("name") is not None and not isinstance(item["name"], str):
                 raise ValueError("Повреждено имя участника в резервной копии")
-            prepared.append((item, role))
+            for field in ("pending_tickets", "pending_ruby_amount", "pending_total_price"):
+                if field in item and (type(item[field]) is not int
+                                      or not 0 <= item[field] <= 1000000000):
+                    raise ValueError("Некорректная сумма заявки в резервной копии")
+            raw_pending = item.get("pending_role")
+            try:
+                pending_role = ParticipantRole(raw_pending) if raw_pending else None
+            except (ValueError, TypeError) as exc:
+                raise ValueError("Недопустимая ожидающая роль в резервной копии") from exc
+            if pending_role not in (None, ParticipantRole.DONAT, ParticipantRole.RUBY):
+                raise ValueError("Недопустимая ожидающая роль в резервной копии")
+            proof = item.get("receipt_file_id")
+            if proof is not None and (not isinstance(proof, str) or len(proof) > 255):
+                raise ValueError("Повреждён файл чека в резервной копии")
+            raw_approved = item.get("approved_at")
+            try:
+                approved_at = (datetime.fromisoformat(raw_approved)
+                               if raw_approved else None)
+            except (ValueError, TypeError) as exc:
+                raise ValueError("Повреждена дата одобрения в резервной копии") from exc
+            for field in ("is_guest", "guest_via_plus"):
+                if field in item and type(item[field]) is not bool:
+                    raise ValueError("Некорректный гостевой статус в резервной копии")
+            prepared.append((item, role, pending_role, approved_at))
         restored = []
         try:
-            for item, role in prepared:
+            for item, role, pending_role, approved_at in prepared:
                 participant = self.get_participant(item['user_id'])
                 if participant:
                     participant.name = item.get('name') or participant.name
@@ -4755,6 +4816,23 @@ class Database:
                         receipt_status=item.get('receipt_status', 'none'),
                     )
                     self.db.add(participant)
+
+                # Legacy snapshots contain no proof metadata. A pending status
+                # without a receipt file must never turn into a held seat.
+                proof = item.get('receipt_file_id')
+                participant.receipt_file_id = proof if proof and proof.strip() else None
+                if participant.receipt_status == 'pending' and not participant.receipt_file_id:
+                    participant.receipt_status = 'none'
+                participant.pending_role = pending_role
+                participant.pending_tickets = item.get('pending_tickets', 0)
+                participant.pending_ruby_amount = item.get('pending_ruby_amount', 0)
+                participant.pending_total_price = item.get('pending_total_price', 0)
+                if 'approved_at' in item:
+                    participant.approved_at = approved_at
+                if 'is_guest' in item:
+                    participant.is_guest = item['is_guest']
+                if 'guest_via_plus' in item:
+                    participant.guest_via_plus = item['guest_via_plus']
 
                 amount = item.get('tickets', 0) if role == ParticipantRole.DONAT else (
                     item.get('ruby_amount', 0) if role == ParticipantRole.RUBY else 0

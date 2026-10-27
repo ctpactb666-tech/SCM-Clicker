@@ -131,3 +131,56 @@ async def collection_two_invitation_finish_once(bot):
         raise
     except Exception:
         logger.exception("Error auto-finishing collection 2 after game invitations")
+
+
+async def collection_backup_watchdog(interval_seconds=900):
+    """Keep distinct recoverable snapshots of both open rounds every 15 min.
+
+    No-op for closed rounds. Identical snapshots are discarded so an unchanged
+    collection cannot exhaust the Bothost database. A failure in one slot
+    never prevents the other slot's backup from being attempted.
+    """
+    if interval_seconds <= 0:
+        raise ValueError("interval_seconds must be positive")
+    from datetime import timedelta
+    from models import Backup
+
+    while True:
+        for slot_number in (1, 2):
+            try:
+                with Database() as db:
+                    is_open = (
+                        db._primary_live_setting("collection_open", "0") == "1"
+                        if slot_number == 1 else
+                        (db.get_collection_slot(2) is not None
+                         and db.get_collection_slot(2).status == "open")
+                    )
+                    if not is_open:
+                        continue
+                    now = datetime.now()
+                    prefix = f"Сбор №{slot_number} — Автосохранение"
+                    latest = (db.db.query(Backup)
+                              .filter(Backup.label.like(prefix + "%"))
+                              .order_by(Backup.created_at.desc(), Backup.id.desc())
+                              .first())
+                    if latest and latest.created_at and now - latest.created_at < timedelta(seconds=interval_seconds):
+                        continue
+                    before_json = latest.data_json if latest else None
+                    timestamp = now.strftime("%d.%m.%Y %H:%M")
+                    if slot_number == 1:
+                        snapshot = db.create_backup(f"{prefix} {timestamp}")
+                    else:
+                        snapshot = db.create_collection_two_backup(
+                            label=f"Автосохранение {timestamp}"
+                        )
+                    if before_json == snapshot.data_json:
+                        db.db.delete(snapshot)
+                        db.db.commit()
+                    else:
+                        logger.info("Автосохранение сбора №%s: снимок #%s",
+                                    slot_number, snapshot.id)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.exception("Не удалось автоматически сохранить сбор №%s", slot_number)
+        await asyncio.sleep(interval_seconds)

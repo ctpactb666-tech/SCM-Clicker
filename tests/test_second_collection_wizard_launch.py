@@ -3,6 +3,7 @@ import json
 import os
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
@@ -220,6 +221,46 @@ class WizardLaunchTests(unittest.TestCase):
             )
             self.assertEqual(db.get_setting("collection_open"), "1")
             self.assertEqual(db.get_setting("price_per_ticket"), "999")
+
+
+    def test_backup_failure_rolls_back_second_collection_opening(self):
+        """A backup write error must not leave an open collection."""
+        with self.db() as db:
+            with patch.object(Database, "create_collection_two_backup",
+                              side_effect=RuntimeError("snapshot unavailable")):
+                with self.assertRaisesRegex(RuntimeError, "snapshot unavailable"):
+                    db.launch_collection_two_from_wizard(
+                        mode="manual", settings=dict(SETTINGS),
+                        announcement_message_id=899,
+                    )
+        with self.db() as db:
+            slot = db.get_collection_slot(2)
+            self.assertEqual(slot.status, "draft")
+            self.assertEqual(json.loads(slot.settings_json), {"seed": "second"})
+            self.assertEqual(db.get_collection_slot(1).status, "open")
+
+    def test_wizard_launch_creates_restorable_start_snapshot(self):
+        """All wizard modes save the opened round and its isolated settings."""
+        from models import Backup
+        for mode in ("auto", "manual", "test"):
+            with self.subTest(mode=mode):
+                with self.db() as db:
+                    db.configure_collection_slot(2, status="draft")
+                    before = db.db.query(Backup).count()
+                    db.launch_collection_two_from_wizard(
+                        mode=mode, settings=dict(SETTINGS),
+                        announcement_message_id=800,
+                    )
+                    self.assertEqual(db.db.query(Backup).count(), before + 1)
+                    latest = db.db.query(Backup).order_by(Backup.id.desc()).first()
+                    snapshot = json.loads(latest.data_json)
+                    self.assertEqual(snapshot["slot_number"], 2)
+                    self.assertEqual(snapshot["slot"]["status"], "open")
+                    self.assertEqual(snapshot["slot"]["mode"], mode)
+                    self.assertEqual(
+                        json.loads(snapshot["slot"]["settings_json"])["start_time"],
+                        SETTINGS["start_time"],
+                    )
 
 
 if __name__ == "__main__":
