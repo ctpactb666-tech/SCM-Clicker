@@ -649,32 +649,41 @@ _collection_two_slots_update_lock = asyncio.Lock()
 
 
 def format_collection_two_capacity_message(snapshot: dict) -> str:
-    """Second-collection public scoreboard. Reservations are not approvals."""
+    """Compact public board for collection 2; occupied includes reserved places."""
     if snapshot.get("slot") != 2:
         raise ValueError("Недопустимый сбор для табло мест")
+
     dealers, sponsors = snapshot["donat"], snapshot["ruby"]
     tickets, guests = snapshot["tickets"], snapshot["guest"]
 
-    def role_line(icon, name, row):
-        status = "мест нет" if row["free"] == 0 else f"свободно {row['free']}"
-        return (f"{icon} {name}: занято {row['occupied']}/{row['limit']} "
-                f"(подтверждено {row['confirmed']}, ожидают {row['unconfirmed']}; {status})")
+    def role_line(emoji, label, row):
+        free = max(0, int(row["free"]))
+        status = f"осталось {free}" if free else "мест нет"
+        return f"{emoji} *{label}:* {row['occupied']}/{row['limit']} ({status})"
 
-    ticket_free = "билетов нет" if tickets["free"] == 0 else f"осталось {tickets['free']}"
     lines = [
-        "🔵 СВОБОДНЫЕ МЕСТА SCM PARTY — СБОР №2",
+        "📊 *СВОБОДНЫЕ МЕСТА SCM PARTY — СБОР №2* 📊",
         "━━━━━━━━━━━━━━━━━━━━━━",
-        role_line("🎟", "Дилеры", dealers),
-        (f"🎫 Билеты: заявлено {tickets['registered']}/{tickets['limit']}, "
-         f"докупки на проверке/в ожидании: {tickets['pending_topups']} ({ticket_free})"),
-        role_line("💎", "Спонсоры", sponsors),
-        f"💎 Заявлено алмазов: {snapshot['diamonds_registered']}",
-        (f"🎲 Гости: подтверждено {guests['confirmed']}/{guests['limit']}, "
-         f"ожидают выбора {guests['candidates']}"),
         "",
-        "Место дилера/спонсора резервируется при вводе количества — "
-        "ещё до отправки и подтверждения чека.",
     ]
+    if dealers["limit"] > 0:
+        lines.append(role_line("💰", "Дилеры", dealers))
+        # Ticket top-ups reserve capacity but are not yet approved. Show the
+        # total occupied ticket quota rather than a separate pending-topup row.
+        ticket_free = max(0, int(tickets["free"]))
+        ticket_used = max(0, int(tickets["limit"]) - ticket_free)
+        ticket_status = f"осталось {ticket_free}" if ticket_free else "билетов нет"
+        lines.append(
+            f"🎫 *Билетов:* {ticket_used}/{tickets['limit']} ({ticket_status})"
+        )
+    if sponsors["limit"] > 0:
+        lines.append(role_line("💎", "Спонсоры", sponsors))
+    if guests["limit"] > 0:
+        guest_free = max(0, int(guests["free"]))
+        guest_status = f"осталось {guest_free}" if guest_free else "мест нет"
+        lines.append(
+            f"🎲 *Гости:* {guests['confirmed']}/{guests['limit']} ({guest_status})"
+        )
     return "\n".join(lines)
 
 
@@ -730,7 +739,7 @@ async def update_collection_two_slots_message(bot) -> bool:
             sent = await asyncio.wait_for(
                 bot.send_message(
                     chat_id, format_collection_two_capacity_message(snapshot),
-                    message_thread_id=topic_id, parse_mode=None,
+                    message_thread_id=topic_id, parse_mode="Markdown",
                 ),
                 timeout=12,
             )
