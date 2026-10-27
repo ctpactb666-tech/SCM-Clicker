@@ -3412,6 +3412,23 @@ class _ReplyButtonCallback:
             await self.message.answer(text, parse_mode=None)
 
 
+async def collection_two_player_id(state: FSMContext, real_user_id: int) -> int:
+    """Pin a collection-2 action to one game profile, not just a Telegram chat.
+
+    A player may switch between two profiles on the same Telegram account;
+    a submitted quantity/receipt must keep the identity selected for this flow.
+    """
+    saved = await state.get_data()
+    pinned = saved.get("collection_two_profile_id")
+    with Database() as db:
+        if pinned is not None:
+            if (type(pinned) is not int or abs(pinned) != real_user_id
+                    or not db._valid_collection_profile_id(pinned)):
+                raise ValueError("Выбор игрового профиля устарел. Выберите сбор заново.")
+            return pinned
+        return db.get_effective_user_id(real_user_id)
+
+
 class SecondCollectionRoleStates(StatesGroup):
     waiting_role = State()
 
@@ -3479,16 +3496,18 @@ async def collection_participation_choice(callback: CallbackQuery, state: FSMCon
         )
         return
     with Database() as db:
+        profile_id = db.get_effective_user_id(callback.from_user.id)
         slot = db.get_collection_slot(2)
-        entry = db.get_collection_entry(2, callback.from_user.id)
+        entry = db.get_collection_entry(2, profile_id)
         limits = db.get_collection_two_limits() if slot and slot.status == "open" else {}
         capacity = db.get_collection_two_capacity() if slot and slot.status == "open" and entry is None else None
         pending_topups = (
             sum(t.quantity for t in db.get_collection_two_topups(
-                status="pending_review", user_id=callback.from_user.id
+                status="pending_review", user_id=profile_id
             ) if t.role == entry.role)
             if entry is not None and entry.role in ("donat", "ruby") else 0
         )
+    await state.update_data(collection_two_profile_id=profile_id)
     if slot is None or slot.status != "open":
         await callback.answer("Сбор №2 сейчас закрыт.", show_alert=True)
         return
@@ -3713,12 +3732,17 @@ async def collection_two_select_role(callback: CallbackQuery, state: FSMContext)
     if not subscribed:
         await callback.answer(reason[:180], show_alert=True)
         return
+    try:
+        profile_id = await collection_two_player_id(state, callback.from_user.id)
+    except ValueError as exc:
+        await callback.answer(str(exc)[:180], show_alert=True)
+        return
     with Database() as db:
         slot = db.get_collection_slot(2)
         if slot is None or slot.status != "open":
             await callback.answer("Сбор №2 закрыт.", show_alert=True)
             return
-        if db.get_collection_entry(2, callback.from_user.id):
+        if db.get_collection_entry(2, profile_id):
             await callback.answer("Вы уже подали заявку в сбор №2.", show_alert=True)
             return
         limits = db.get_collection_two_limits()
@@ -3746,9 +3770,10 @@ async def collection_two_select_role(callback: CallbackQuery, state: FSMContext)
             return
         if role == "guest":
             try:
+                profile = db.get_participant(profile_id)
                 db.register_collection_two(
-                    callback.from_user.id, "guest",
-                    display_name=callback.from_user.full_name,
+                    profile_id, "guest",
+                    display_name=(profile.name if profile is not None else callback.from_user.full_name),
                     username=callback.from_user.username or "",
                 )
             except ValueError as exc:
@@ -3758,7 +3783,7 @@ async def collection_two_select_role(callback: CallbackQuery, state: FSMContext)
         await callback.message.answer("🔵 Вы подали заявку на гостевое место сбора №2. Дождитесь подтверждения администратора.")
         await notify_collection_two_superadmins(
             callback.bot,
-            f"🎲 Новая заявка гостя во второй сбор от {callback.from_user.id}.",
+            f"🎲 Новая заявка гостя во второй сбор, профиль {profile_id}, Telegram {callback.from_user.id}.",
             "collection_two_guest_candidates",
         )
         await maybe_trigger_collection_two_randomizer(callback.bot)
@@ -3850,12 +3875,14 @@ async def collection_two_quantity_message(message: Message, state: FSMContext):
     await begin_collection_two_receipt_after_registration(state, message.from_user.id)
 
 
-async def save_collection_two_quantity(message: Message, user, role: str, amount: int):
+async def save_collection_two_quantity(message: Message, user, role: str, amount: int, *, profile_id: int = None):
     try:
         with Database() as db:
+            profile_id = profile_id if profile_id is not None else db.get_effective_user_id(user.id)
+            profile = db.get_participant(profile_id)
             entry = db.register_collection_two(
-                user.id, role, amount,
-                display_name=user.full_name,
+                profile_id, role, amount,
+                display_name=(profile.name if profile is not None else user.full_name),
                 username=user.username or "",
             )
             price = entry.total_price
@@ -5136,7 +5163,7 @@ def build_profile_view(real_user_id: int):
 
         # Round two is independent of the active game-profile switcher and
         # legacy Participant balance. Never sum tickets from the two rounds.
-        second_entry = db.get_collection_entry(2, real_user_id)
+        second_entry = db.get_collection_entry(2, user_id)
         if second_entry is not None:
             second_role = {
                 "donat": "🎟 Дилер", "ruby": "💎 Спонсор",
@@ -5146,7 +5173,7 @@ def build_profile_view(real_user_id: int):
             if second_entry.role in ("donat", "ruby"):
                 second_pending = sum(
                     item.quantity for item in db.get_collection_two_topups(
-                        status="pending_review", user_id=real_user_id
+                        status="pending_review", user_id=user_id
                     ) if item.role == second_entry.role
                 )
                 second_count = (
