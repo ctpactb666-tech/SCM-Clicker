@@ -2300,7 +2300,9 @@ class Database:
             entry = (self.db.query(CollectionEntry)
                      .filter_by(collection_id=slot.id, user_id=user_id)
                      .with_for_update().first())
-            if entry is None or entry.receipt_status != "pending" or not entry.receipt_file_id:
+            if (entry is None or entry.receipt_status != "pending"
+                    or not isinstance(entry.receipt_file_id, str)
+                    or not entry.receipt_file_id.strip()):
                 raise ValueError("Нет чека, ожидающего проверки")
             if expected_receipt_token is not None:
                 import hashlib
@@ -2521,11 +2523,12 @@ class Database:
 
     def get_pending_receipts(self) -> List[Participant]:
         """Only uploaded first-round receipts; a reserved seat is not an uploaded check."""
-        return (self.db.query(Participant)
-                .filter(Participant.receipt_status == 'pending')
-                .filter(Participant.receipt_file_id.is_not(None))
-                .filter(Participant.receipt_file_id != '')
-                .all())
+        candidates = (self.db.query(Participant)
+                      .filter(Participant.receipt_status == 'pending')
+                      .filter(Participant.receipt_file_id.is_not(None))
+                      .all())
+        return [p for p in candidates if isinstance(p.receipt_file_id, str)
+                and p.receipt_file_id.strip()]
 
     def confirm_meeting_attendance(self, user_id: int) -> bool:
         """Отмечает, что участник подтвердил присутствие на встрече"""
@@ -2937,6 +2940,10 @@ class Database:
             if not participant:
                 self.db.rollback()
                 return None, "Пользователь не найден"
+            if (not isinstance(participant.receipt_file_id, str)
+                    or not participant.receipt_file_id.strip()):
+                self.db.rollback()
+                return None, "Чек не загружен — место свободно"
 
             role = participant.pending_role
             if role not in (ParticipantRole.DONAT, ParticipantRole.RUBY):
@@ -3014,6 +3021,10 @@ class Database:
 
             participant = self.get_participant(user_id)
             if not participant:
+                self.db.rollback()
+                return None
+            if (not isinstance(participant.receipt_file_id, str)
+                    or not participant.receipt_file_id.strip()):
                 self.db.rollback()
                 return None
 
