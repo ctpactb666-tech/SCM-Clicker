@@ -99,6 +99,7 @@ jobs:
           python -m unittest discover -s tests -p "test_self_cancellation.py" -v
           python -m unittest discover -s tests -p "test_primary_collection_capacity.py" -v
           python -m unittest discover -s tests -p "test_collection_admin_transfer.py" -v
+          python -m unittest discover -s tests -p "test_collection_notification_dedup.py" -v
           python -m unittest discover -s tests -p "test_primary_public_board.py" -v
           python -m unittest discover -s tests -p "test_paid_guests_e_both_collections.py" -v
           python -m unittest discover -s tests -p "test_collection_status_isolation.py" -v

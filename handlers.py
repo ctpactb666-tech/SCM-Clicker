@@ -208,6 +208,7 @@ async def notify_pending_users_collection_started(bot, text: str, deep_link: str
             # found". Отфильтровываем их сразу - слать всё равно некому.
             if not is_synthetic_no_id(p.user_id)
         ]
+    kb = None
     if deep_link:
         # БАГ, который это чинит: кнопка вела на url=t.me/ЭтотЖеБот?start=scmjoin1 -
         # диплинк на диплинк на бота, чат с которым у человека УЖЕ открыт (это
@@ -231,8 +232,15 @@ async def notify_pending_users_collection_started(bot, text: str, deep_link: str
     clean_text = str(text or '').replace('**', '').replace('*', '')
 
     sent = 0
+    delivered_to = set()
     for uid in pending_ids:
-        ok = await send_freeform_text_safe(bot, resolve_chat_id(uid), text, reply_markup=kb)
+        # Two game profiles can resolve to one real Telegram conversation.
+        # One start announcement per chat; do not double-send on blocked users.
+        chat_id = resolve_chat_id(uid)
+        if chat_id in delivered_to:
+            continue
+        delivered_to.add(chat_id)
+        ok = await send_freeform_text_safe(bot, chat_id, text, reply_markup=kb)
         if ok:
             sent += 1
         await asyncio.sleep(0.05)
@@ -666,6 +674,9 @@ def format_collection_two_capacity_message(snapshot: dict) -> str:
         "━━━━━━━━━━━━━━━━━━━━━━",
         "",
     ]
+    party_count = snapshot.get("party_count", 0)
+    if type(party_count) is int and party_count > 0:
+        lines.append(f"🎉 *Вечеринок:* {party_count}")
     if dealers["limit"] > 0:
         lines.append(role_line("💰", "Дилеры", dealers))
         # Ticket top-ups reserve capacity but are not yet approved. Show the

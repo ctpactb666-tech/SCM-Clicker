@@ -656,8 +656,17 @@ class Database:
             if t.role == "donat" and t.status in ("awaiting_receipt","pending_review"))
         guests_confirmed = sum(e.role == "guest" and e.approved_at is not None
                                for e in entries)
+        try:
+            public_settings = json.loads(slot.settings_json or "{}") if slot else {}
+        except (TypeError, ValueError):
+            public_settings = {}
+        party_count = (public_settings.get("party_count", 0)
+                       if isinstance(public_settings, dict) else 0)
+        if type(party_count) is not int or party_count < 0:
+            party_count = 0
         return {
             "slot": 2, "status": slot.status if slot else "not_configured",
+            "party_count": party_count,
             "chat_id": slot.chat_id if slot else None,
             "topic_id": slot.topic_id if slot else None,
             "donat": roles["donat"], "ruby": roles["ruby"],
