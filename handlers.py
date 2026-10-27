@@ -10646,6 +10646,9 @@ async def collection_two_receipt_save(message: Message, state: FSMContext):
         await state.clear()
         return
     await state.clear()
+    # A photo makes this a live place/ticket claim; refresh the collection
+    # board and the main chat immediately, before waiting on admins.
+    await update_collection_two_slots_message(message.bot)
     delivered = await deliver_collection_two_receipt_to_admins(
         message.bot, **receipt_info,
     )
