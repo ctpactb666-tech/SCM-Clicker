@@ -74,6 +74,29 @@ class Database:
         now = now or datetime.now()
         return created_at is None or created_at <= now - timedelta(minutes=5)
 
+    def _reject_unproven_collection_two_entry(self, entry, reason: str):
+        """Immediately void a late/over-capacity unproven application.
+
+        Keep an immutable audit record. A paid/approved or uploaded proof must
+        never be purged by the late-submission rejection path.
+        """
+        from models import CollectionEntryArchive
+        if entry.receipt_status not in ("not_submitted",):
+            raise ValueError("Нельзя аннулировать заявку с действующим чеком")
+        self.db.add(CollectionEntryArchive(
+            collection_id=entry.collection_id, user_id=entry.user_id,
+            display_name=entry.display_name, username=entry.username,
+            game_nickname=entry.game_nickname, game_tag=entry.game_tag,
+            role=entry.role, tickets=entry.tickets,
+            ruby_amount=entry.ruby_amount, total_price=entry.total_price,
+            receipt_file_id=entry.receipt_file_id,
+            receipt_status=entry.receipt_status, is_guest=entry.is_guest,
+            joined_at=entry.joined_at, approved_at=entry.approved_at,
+            outcome=reason,
+        ))
+        self.db.delete(entry)
+        self.db.commit()
+
     def expire_unsubmitted_collection_two(self):
         """Remove unproven paid applications and unanswered topups after 5m.
 
@@ -402,7 +425,8 @@ class Database:
             "tickets": {"limit": ticket_limit,"occupied":ticket_occupied,
                         "confirmed":ticket_approved,"waiting":ticket_occupied-ticket_approved,
                         "free":max(0,ticket_limit-ticket_occupied)},
-            "diamonds":{"declared":sum(max(0,int(e.ruby_amount or 0)) for e in sponsors),
+            "diamonds":{"declared":sum(max(0,int(e.ruby_amount or 0)) for e in sponsors
+                                        if self._second_entry_has_proof(e)),
                         "confirmed":sum(max(0,int(e.ruby_amount or 0)) for e in sponsors if confirmed(e))},
             "guest":{"limit":guest_cap,"confirmed":guests_approved,
                      "candidates":sum(e.role=="guest" and e.approved_at is None
@@ -879,8 +903,10 @@ class Database:
                 "pending_topups": tickets_topups_waiting_check,
                 "free": max(0, thresholds["max_tickets"] - tickets_with_proof),
             },
-            "diamonds_registered": sum(max(0,int(e.ruby_amount or 0))
-                                       for e in entries if e.role == "ruby"),
+            "diamonds_registered": sum(
+                max(0, int(e.ruby_amount or 0)) for e in entries
+                if e.role == "ruby" and self._second_entry_has_proof(e)
+            ),
         }
 
     def get_collection_summary(self, slot_number: int) -> dict:
@@ -2061,19 +2087,29 @@ class Database:
                 raise ValueError("Чек уже ожидает проверки администратором")
             if slot_number == 2:
                 if entry.receipt_status == "not_submitted" and self._second_proof_deadline_passed(entry.joined_at):
+                    self._reject_unproven_collection_two_entry(entry, "receipt_timeout")
                     raise ValueError(
-                        "Истекли 5 минут для отправки чека. Заявка аннулируется; "
-                        "начните участие заново, если места ещё есть.")
+                        "Истекли 5 минут на фото чека. Заявка уже аннулирована. "
+                        "Если оплатили, обратитесь к администратору.")
                 if entry.receipt_status == "rejected":
                     raise ValueError("Чек отклонён. Создайте новую заявку, если места ещё есть.")
                 limits = self.get_collection_two_thresholds()
                 proven = self.get_collection_two_places()[entry.role]
                 if proven["free"] <= 0:
-                    raise ValueError("Все места роли уже заняты участниками с чеками. Заявка не принята.")
+                    if entry.receipt_status == "not_submitted":
+                        self._reject_unproven_collection_two_entry(entry, "capacity_full")
+                    raise ValueError(
+                        "Все места этой роли уже заняты чеками других участников. "
+                        "Ваша заявка аннулирована, скрин не принят. "
+                        "Если оплатили, обратитесь к администратору.")
                 if (entry.role == "donat"
                         and self._second_proven_ticket_total(slot.id) + int(entry.tickets or 0)
                         > limits["max_tickets"]):
-                    raise ValueError("Все билеты уже заняты участниками с чеками. Заявка не принята.")
+                    if entry.receipt_status == "not_submitted":
+                        self._reject_unproven_collection_two_entry(entry, "tickets_full")
+                    raise ValueError(
+                        "Билеты уже закончились, заявка аннулирована, чек не принят. "
+                        "Если оплатили, обратитесь к администратору.")
             entry.receipt_file_id = file_id.strip()
             entry.receipt_status = "pending"
             entry.approved_at = None
