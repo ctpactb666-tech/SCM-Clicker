@@ -100,6 +100,22 @@ class PrimaryCollectionCapacityTests(unittest.TestCase):
             self.assertEqual(db.get_participant(10021).pending_role,
                              ParticipantRole.DONAT)
 
+    def test_old_whitespace_proof_cannot_be_approved_or_reserve_seat(self):
+        from collection_announcements import _day_capacity
+        with Database() as db:
+            self.new_participant(
+                db, 10031, pending_role=ParticipantRole.RUBY,
+                pending_ruby_amount=10, receipt_status="pending",
+                receipt_file_id="   ",
+            )
+            self.assertNotIn(10031, [p.user_id for p in db.get_pending_receipts()])
+            self.assertEqual(_day_capacity(db)["sponsor_free"], 2)
+            approved, explanation = db.approve_payment(10031)
+            self.assertIsNone(approved)
+            self.assertIn("Чек не загружен", explanation)
+            self.assertIsNone(db.reject_payment(10031))
+            self.assertEqual(db.get_participant(10031).role, ParticipantRole.PENDING)
+
     def test_reservations_exhaust_ticket_pool_and_rejected_checks_free_it(self):
         with Database() as db:
             self.new_participant(db, 1001)
