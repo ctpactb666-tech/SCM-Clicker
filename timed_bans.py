@@ -16,7 +16,7 @@ from sqlalchemy import text
 
 from database import Database
 from models import BotUserBlock, TimedBotUserBan, Settings
-from utils import is_admin
+from utils import is_admin, is_super_admin
 
 logger = logging.getLogger(__name__)
 timed_ban_router = Router(name="scm_timed_user_bans")
@@ -205,8 +205,14 @@ def _notice(info):
 async def _send_final_media(bot: Bot, info):
     caption = _notice(info)
     # Optional pre-uploaded Telegram media ID; otherwise a local MP4 or GIF.
-    file_id = os.getenv("SCM_BAN_MEDIA_FILE_ID", "").strip()
-    kind = os.getenv("SCM_BAN_MEDIA_TYPE", "video").strip().lower()
+    with Database() as db:
+        saved = db.db.query(Settings).filter(Settings.key.in_(
+            ("scm_ban_media_file_id", "scm_ban_media_type"))).all()
+    values = {row.key: row.value for row in saved}
+    file_id = (os.getenv("SCM_BAN_MEDIA_FILE_ID", "").strip()
+               or values.get("scm_ban_media_file_id", ""))
+    kind = (os.getenv("SCM_BAN_MEDIA_TYPE", "").strip().lower()
+            or values.get("scm_ban_media_type", "video"))
     path_value = os.getenv("SCM_BAN_MEDIA", "assets/zablokirovan.mp4").strip()
     media = file_id or (FSInputFile(path_value) if path_value and Path(path_value).is_file() else None)
     if media is None:
@@ -260,6 +266,27 @@ async def timed_ban_watchdog(bot: Bot):
         except Exception:
             logger.exception("Timed ban watchdog iteration failed")
         await asyncio.sleep(5)
+
+
+@timed_ban_router.message(F.caption == "/set_ban_media")
+async def save_timed_ban_media(message: Message):
+    """Superadmin uploads video/GIF once; store reusable Telegram file_id."""
+    if not message.from_user or not is_super_admin(message.from_user.id):
+        return
+    if message.chat.type != "private":
+        await message.answer("⚠️ Пришлите файл с подписью /set_ban_media в личный чат бота.")
+        return
+    if message.video:
+        file_id, kind = message.video.file_id, "video"
+    elif message.animation:
+        file_id, kind = message.animation.file_id, "animation"
+    else:
+        await message.answer("❌ Пришлите MP4 как видео или GIF как анимацию.")
+        return
+    with Database() as db:
+        db.set_setting("scm_ban_media_file_id", file_id)
+        db.set_setting("scm_ban_media_type", kind)
+    await message.answer("✅ Финальная анимация блокировки сохранена. Она будет отправляться после завершения таймера.")
 
 
 @timed_ban_router.message(F.text.regexp(COMMAND_RE))
