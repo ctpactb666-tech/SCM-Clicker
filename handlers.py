@@ -7406,57 +7406,82 @@ def format_pending_user_block(i: int, p: set = None) -> str:
         lines.append("   " + " ".join(nick_tag_bits))
     return "\n".join(lines)
 
+def format_two_collection_public_roster(primary, secondary, *, show_guests=False) -> str:
+    """Current confirmed participants of BOTH rounds; no shared role database."""
+    lines = ["📋 *СПИСОК УЧАСТНИКОВ SCM PARTY* 📋",
+             "━━━━━━━━━━━━━━━━━━━━━━", "", "🟢 *СБОР №1*"]
+    first_roles = (
+        (ParticipantRole.DONAT, "💰 *Дилеры:*", "🎫", "tickets"),
+        (ParticipantRole.RUBY, "💎 *Спонсоры:*", "💎", "ruby_amount"),
+        (ParticipantRole.GUEST, "🎲 *Гости:*", None, None),
+    )
+    first_total = 0
+    for role, heading, icon, field in first_roles:
+        if role == ParticipantRole.GUEST and not show_guests:
+            continue
+        rows = [p for p in primary if p.role == role]
+        if rows:
+            lines.append(heading)
+            for i, p in enumerate(rows, 1):
+                line = format_participant_line(i, p)
+                if field:
+                    line += f" — {icon} {getattr(p, field, 0) or 0}"
+                lines.append(line)
+            first_total += len(rows)
+    if not first_total:
+        lines.append("Пока нет подтверждённых участников.")
+    lines.extend(["", f"🎯 *Всего в сборе №1: {first_total}*", "",
+                  "━━━━━━━━━━━━━━━━━━━━━━", "", "🔵 *СБОР №2*"])
+
+    second_roles = (
+        ("donat", "🎫 *Дилеры:*", "🎫", "tickets"),
+        ("ruby", "💎 *Спонсоры:*", "💎", "ruby_amount"),
+        ("guest", "🎲 *Гости:*", None, None),
+    )
+    second_total = 0
+    for role, heading, icon, field in second_roles:
+        if role == "guest" and not show_guests:
+            continue
+        rows = [
+            p for p in secondary if p.role == role
+            and p.approved_at is not None
+            and (role == "guest" or p.receipt_status in ("approved", "not_required"))
+        ]
+        if rows:
+            lines.append(heading)
+            for i, p in enumerate(rows, 1):
+                name = sanitize_text(str(p.display_name or p.game_nickname or p.user_id))
+                username = f" (@{sanitize_text(p.username)})" if p.username else ""
+                line = f"{i}. {name}{username}"
+                if p.game_nickname:
+                    line += f" ник `{sanitize_for_code_span(p.game_nickname)}`"
+                if p.game_tag:
+                    line += f" тег `{sanitize_for_code_span(p.game_tag)}`"
+                if field:
+                    line += f" — {icon} {getattr(p, field, 0) or 0}"
+                lines.append(line)
+            second_total += len(rows)
+    if not second_total:
+        lines.append("Пока нет подтверждённых участников.")
+    lines.extend(["", f"🎯 *Всего в сборе №2: {second_total}*"])
+    return "\n".join(lines)
+
+
 async def show_list(message: Message):
     real_user_id = message.from_user.id
     with Database() as db:
-        participants = db.get_all_participants()
+        primary = db.get_all_participants()
+        secondary = db.get_collection_entries(2)
+    text = format_two_collection_public_roster(
+        primary, secondary, show_guests=is_admin(real_user_id),
+    )
+    sent_ids = await send_long_text(
+        message, text, reply_markup=InlineKeyboardMarkup(
+            inline_keyboard=[back_to_menu_row()]
+        ),
+    )
+    await clear_previous_tab_after(message, real_user_id, sent_ids)
 
-        if not participants:
-            sent = await message.answer(
-                "📋 *Список участников SCM Party*\n\n"
-                "Пока нет зарегистрированных участников\n"
-                "Будьте первым на SCM Party! 🎉",
-                reply_markup=InlineKeyboardMarkup(inline_keyboard=[back_to_menu_row()]),
-                parse_mode="Markdown"
-            )
-            await clear_previous_tab_after(message, real_user_id, sent.message_id)
-            return
-
-        donat = [p for p in participants if p.role == ParticipantRole.DONAT]
-        ruby = [p for p in participants if p.role == ParticipantRole.RUBY]
-        guests = [p for p in participants if p.role == ParticipantRole.GUEST]
-        # БАГ, который это чинит: раньше admin_badge() внутри каждого вызова
-
-        text = "📋 *СПИСОК УЧАСТНИКОВ SCM PARTY* 📋\n"
-        text += "━━━━━━━━━━━━━━━━━━━━━━\n\n"
-
-        if donat:
-            text += "💰 *Донатеры:*\n"
-            for i, p in enumerate(donat, 1):
-                text += format_participant_line(i, p)
-                text += f" — 🎫 {p.tickets}\n"
-
-        if ruby:
-            if donat:
-                text += "\n"
-            text += "💎 *Спонсоры:*\n"
-            for i, p in enumerate(ruby, 1):
-                text += format_participant_line(i, p)
-                text += f" — 💎 {p.ruby_amount}\n"
-
-        if guests and is_admin(message.from_user.id):
-            if donat or ruby:
-                text += "\n"
-            text += "🎲 *Гости:*\n"
-            for i, p in enumerate(guests, 1):
-                text += format_participant_line(i, p)
-                text += "\n"
-
-        text += "\n━━━━━━━━━━━━━━━━━━━━━━\n"
-        text += f"🎯 *Всего: {len(donat) + len(ruby) + (len(guests) if is_admin(message.from_user.id) else 0)} участников*"
-
-        sent_ids = await send_long_text(message, text, reply_markup=InlineKeyboardMarkup(inline_keyboard=[back_to_menu_row()]))
-        await clear_previous_tab_after(message, real_user_id, sent_ids)
 
 async def send_long_text(message: Message, text: str, chunk_size: int = 3500, reply_markup=None) -> list:
     """Отправляет текст одним сообщением, если он умещается, иначе режет на несколько -
