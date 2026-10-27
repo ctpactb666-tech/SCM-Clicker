@@ -687,6 +687,15 @@ def format_collection_two_capacity_message(snapshot: dict) -> str:
     return "\n".join(lines)
 
 
+async def refresh_scm_main_announcement(bot):
+    """Refresh main chat after real seat changes; errors never affect payments."""
+    try:
+        from collection_announcements import publish_recruitment_announcement
+        await publish_recruitment_announcement(bot)
+    except Exception:
+        logger.exception("Не удалось обновить общий анонс двух сборов SCM Party")
+
+
 async def update_collection_two_slots_message(bot) -> bool:
     """Publish live slot-2 counts in its own topic, replacing only its old board.
 
@@ -724,6 +733,7 @@ async def update_collection_two_slots_message(bot) -> bool:
                 except Exception:
                     logger.exception("Не удалось очистить ID старого табло №2")
                     return False
+            await refresh_scm_main_announcement(bot)
             return True
         chat_id, topic_id = snapshot.get("chat_id"), snapshot.get("topic_id")
         if not chat_id or not topic_id:
@@ -771,6 +781,7 @@ async def update_collection_two_slots_message(bot) -> bool:
                 await bot.delete_message(chat_id, prev_id)
             except Exception:
                 logger.warning("Не удалось удалить старое табло №2 %s", prev_id)
+        await refresh_scm_main_announcement(bot)
         return True
 
 
@@ -803,6 +814,7 @@ async def update_party_slots_message(bot):
                     logger.debug(f"Не удалось удалить старое сообщение о местах при закрытии сбора: {e}")
                 with Database() as db:
                     db.set_setting('slots_message_id', '')
+            await refresh_scm_main_announcement(bot)
             return True
 
         with Database() as db:
@@ -912,6 +924,7 @@ async def update_party_slots_message(bot):
             confirmed_tickets, pending_tickets, max_tickets,
             ruby_count, ruby_pending, max_ruby
         )
+        await refresh_scm_main_announcement(bot)
         return True
 
 async def notify_guests_selected(bot, confirmed_ids: list, source: str):
