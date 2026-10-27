@@ -7489,9 +7489,10 @@ async def show_list(message: Message):
     with Database() as db:
         primary = db.get_all_participants()
         secondary = db.get_collection_entries(2)
-    text = format_two_collection_public_roster(
-        primary, secondary, show_guests=is_admin(real_user_id),
-    )
+        # Render while SQLAlchemy objects are attached to their session.
+        text = format_two_collection_public_roster(
+            primary, secondary, show_guests=is_admin(real_user_id),
+        )
     sent_ids = await send_long_text(
         message, text, reply_markup=InlineKeyboardMarkup(
             inline_keyboard=[back_to_menu_row()]
