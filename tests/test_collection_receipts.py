@@ -55,6 +55,19 @@ class CollectionReceiptTests(unittest.TestCase):
             self.assertIsNone(still_pending.approved_at)
             self.assertIsNone(db.get_collection_entry(1, user))
 
+    def test_second_collection_legacy_whitespace_receipt_cannot_be_approved(self):
+        with Database() as db:
+            user = 812345007
+            db.upsert_collection_entry(
+                2, user, role="ruby", ruby_amount=2,
+                receipt_status="pending", receipt_file_id="   ",
+            )
+            with self.assertRaisesRegex(ValueError, "Нет чека"):
+                db.review_collection_receipt(2, user, True)
+            self.assertEqual(
+                db.get_collection_entry(2, user).receipt_status, "pending"
+            )
+
     def test_second_collection_receipt_approval_is_one_time(self):
         with Database() as db:
             user = 812345001
