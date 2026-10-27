@@ -18244,10 +18244,28 @@ async def render_thresholds_slot_picker(message: Message, real_user_id: int):
         reply_markup=InlineKeyboardMarkup(inline_keyboard=[
             [InlineKeyboardButton(text="🟢 Сбор №1 — основной", callback_data="threshold_slot:1")],
             [InlineKeyboardButton(text="🔵 Сбор №2 — дополнительный", callback_data="threshold_slot:2")],
+            [InlineKeyboardButton(text="🔙 Назад к настройкам", callback_data="threshold_picker_back")],
         ]),
         parse_mode="Markdown",
     )
     await clear_previous_tab_after(message, real_user_id, sent.message_id)
+
+
+@router.callback_query(F.data == "threshold_picker_back")
+async def admin_threshold_picker_back(callback: CallbackQuery, state: FSMContext):
+    """Escape the collection picker even if a slot was never selected."""
+    if not is_admin(callback.from_user.id):
+        await callback.answer("⛔ Доступ запрещён", show_alert=True)
+        return
+    await state.clear()
+    temp_data.setdefault(callback.from_user.id, {})["threshold_collection_slot"] = None
+    try:
+        await _render_back_scm_settings(callback.message, callback.from_user.id)
+    except Exception:
+        logger.exception("Cannot return from threshold picker to SCM settings")
+        await callback.answer("Не удалось открыть настройки. Нажмите «Назад» в нижнем меню.", show_alert=True)
+        return
+    await callback.answer()
 
 
 @router.callback_query(F.data.startswith("threshold_slot:"))
@@ -18260,23 +18278,31 @@ async def handle_thresholds_slot_choice(callback: CallbackQuery, state: FSMConte
         await callback.answer("⛔ Доступ запрещён", show_alert=True)
         return
     slot = int(slot_raw)
-    if slot == 2:
-        with Database() as db:
-            second = db.get_collection_slot(2)
-        if second is None:
-            await callback.answer("Сначала привяжите топик сбора №2.", show_alert=True)
-            return
-    await state.clear()
-    await render_thresholds_menu_reply(callback.message, callback.from_user.id, slot)
+    try:
+        if slot == 2:
+            with Database() as db:
+                second = db.get_collection_slot(2)
+            if second is None:
+                await callback.answer("Сначала привяжите топик сбора №2. Для выхода нажмите «Назад».", show_alert=True)
+                return
+        # Read the thresholds BEFORE removing the current FSM state/menu.
+        # A malformed legacy settings_json must not leave the admin trapped
+        # in a blank screen with an unacknowledged Telegram callback.
+        await render_thresholds_menu_reply(callback.message, callback.from_user.id, slot)
+        await state.clear()
+    except Exception:
+        logger.exception("Could not open threshold editor for collection %s", slot)
+        await callback.answer("Ошибка загрузки порогов. Нажмите «Назад» или выберите сбор ещё раз.", show_alert=True)
+        return
     await callback.answer()
 
 
 async def render_thresholds_menu_reply(message: Message, real_user_id: int, slot: int = 1):
     if not _threshold_slot_allowed(real_user_id, slot):
         raise ValueError("Нет прав на пороги выбранного сбора")
+    text = build_thresholds_menu_text(slot)
     temp_data.setdefault(real_user_id, {})["threshold_collection_slot"] = slot
     temp_data[real_user_id]["admin_back_target"] = "threshold_picker"
-    text = build_thresholds_menu_text(slot)
     rows = [[KeyboardButton(text=cfg["label"])] for cfg in NUMERIC_SETTINGS.values()]
     if slot == 1:
         rows.append([KeyboardButton(text="🕺 Изменить количество вечеринок")])
@@ -18323,16 +18349,29 @@ async def admin_edit_thresholds(callback: CallbackQuery, state: FSMContext):
     if suffix not in ("", ":1", ":2"):
         await callback.answer("Некорректный номер сбора", show_alert=True)
         return
-    slot = int(suffix[1:]) if suffix else 1
+    if not suffix:
+        # Old inline buttons must not silently open collection 1. Both
+        # collections are selectable here, with a working Back button.
+        await state.clear()
+        try:
+            await render_thresholds_slot_picker(callback.message, callback.from_user.id)
+        except Exception:
+            logger.exception("Could not open threshold collection picker")
+            await callback.answer("Ошибка открытия порогов. Вернитесь в меню SCM.", show_alert=True)
+            return
+        await callback.answer()
+        return
+    slot = int(suffix[1:])
     if not _threshold_slot_allowed(callback.from_user.id, slot):
         await callback.answer("⛔ Доступ запрещен", show_alert=True)
         return
     try:
-        await callback.message.edit_reply_markup(reply_markup=None)
+        await render_thresholds_menu_reply(callback.message, callback.from_user.id, slot)
+        await state.clear()
     except Exception:
-        pass
-    await state.clear()
-    await render_thresholds_menu_reply(callback.message, callback.from_user.id, slot)
+        logger.exception("Could not return to threshold editor for collection %s", slot)
+        await callback.answer("Не удалось открыть пороги. Вернитесь к выбору сбора.", show_alert=True)
+        return
     await callback.answer()
 
 
