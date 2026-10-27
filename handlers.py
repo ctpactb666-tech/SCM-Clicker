@@ -209,7 +209,7 @@ async def notify_pending_users_collection_started(bot, text: str, deep_link: str
             if not is_synthetic_no_id(p.user_id)
         ]
     if deep_link:
-        # БАГ, который это чинит: кнопка вела на url=t.me/ЭтотЖеБот?start=join -
+        # БАГ, который это чинит: кнопка вела на url=t.me/ЭтотЖеБот?start=scmjoin1 -
         # диплинк на диплинк на бота, чат с которым у человека УЖЕ открыт (это
         # личное уведомление шлётся прямо в его ЛС с ботом). Telegram-клиент в
         # этом случае может просто "мигнуть" чатом и ничего не сделать - команда
@@ -1798,8 +1798,12 @@ async def cmd_start(message: Message, state: FSMContext, command: CommandObject 
             )
             return
 
+        # Старый /start join не привязан к сбору: показываем выбор обоих.
+        if deep_link_arg == "join":
+            await handle_join_button(message, state)
+            return
+
         await maybe_send_welcome_video(message)
-        auto_join = deep_link_arg == "join"
 
         if deep_link_arg and deep_link_arg.startswith("usercol"):
             try:
@@ -1831,11 +1835,6 @@ async def cmd_start(message: Message, state: FSMContext, command: CommandObject 
                     reply_markup=keyboard,
                     parse_mode="Markdown"
                 )
-                if auto_join:
-                    # Пришли по ссылке "Перейти к боту для участия" из анонса -
-                    # не заставляем ещё раз тапать "Участвовать" отдельно, сразу
-                    # делаем то же самое, что делает эта кнопка.
-                    await process_join(message, state)
                 return
 
         is_admin_user = is_admin(user_id)
@@ -1857,13 +1856,6 @@ async def cmd_start(message: Message, state: FSMContext, command: CommandObject 
             reply_markup=keyboard,
             parse_mode="Markdown"
         )
-        if auto_join:
-            # Новый человек, ещё не регистрировался - если он уже писал `+ник` в
-            # группе раньше, process_join сама подтянет его и сразу приведёт к
-            # выбору роли. Если ника/тега ещё нет - process_join сама покажет
-            # подсказку "сначала напишите +ник" (это не дублирует приветствие
-            # выше, а просто идёт следующим шагом).
-            await process_join(message, state)
 
     except Exception as e:
         logger.error(f"Ошибка в cmd_start: {e}")
@@ -5237,7 +5229,21 @@ def build_profile_view(real_user_id: int):
                 "donat": "🎟 Дилер", "ruby": "💎 Спонсор",
                 "guest": "🎲 Гость",
             }.get(second_entry.role, "⏳ Ожидает выбора роли")
-            text += f"\n🔵 *СБОР №2*\n🎭 *Роль:* {second_role}\n"
+            if second_entry.approved_at is not None:
+                second_status = "✅ Участие подтверждено"
+            elif second_entry.receipt_status == "pending":
+                second_status = "🧾 Чек на проверке"
+            elif second_entry.receipt_status == "rejected":
+                second_status = "❌ Чек отклонён"
+            elif second_entry.role == "guest":
+                second_status = "⏳ Кандидат в гости"
+            else:
+                second_status = "⏳ Ожидается чек"
+            text += (
+                f"\n🔵 *СБОР №2*\n"
+                f"🎭 *Роль:* {second_role}\n"
+                f"📊 *Статус:* {second_status}\n"
+            )
             if second_entry.role in ("donat", "ruby"):
                 second_pending = sum(
                     item.quantity for item in db.get_collection_two_topups(
@@ -5258,7 +5264,7 @@ def build_profile_view(real_user_id: int):
                     else "⏳ Заявка гостя на рассмотрении\n"
                 )
         else:
-            text += "\n🔵 *СБОР №2:* не участвует\n"
+            text += "\n🔵 *СБОР №2*\n📊 *Статус:* не участвует\n"
 
         # Создание пользовательского сбора за алмазы отключено, поэтому
         # запрос активного сбора здесь был бесполезным SELECT при каждом
@@ -12967,7 +12973,7 @@ async def handle_admin_repost_announcement_btn(message: Message):
         return
 
     bot_info = await message.bot.get_me()
-    deep_link = f"https://t.me/{bot_info.username}?start=join"
+    deep_link = f"https://t.me/{bot_info.username}?start=scmjoin1"
     kb = InlineKeyboardMarkup(
         inline_keyboard=[[InlineKeyboardButton(text="🎟 Перейти к боту для участия", url=deep_link)]]
     )
@@ -15928,7 +15934,7 @@ async def publish_collection_two_from_wizard(callback: CallbackQuery, state: FSM
         markup = InlineKeyboardMarkup(inline_keyboard=[[
             InlineKeyboardButton(
                 text="🎟 Перейти к боту для участия",
-                url=f"https://t.me/{bot_info.username}?start=join",
+                url=f"https://t.me/{bot_info.username}?start=scmjoin2",
             ),
         ]])
         sent = await callback.bot.send_message(
@@ -15964,7 +15970,7 @@ async def publish_collection_two_from_wizard(callback: CallbackQuery, state: FSM
             callback.bot,
             f"🎉 Начался сбор SCM Party №2!\n\nВремя: {settings['start_time']}\n"
             "Нажмите кнопку и выберите второй сбор:",
-            deep_link=f"https://t.me/{bot_info.username}?start=join",
+            deep_link=f"https://t.me/{bot_info.username}?start=scmjoin2",
             collection_slot=2,
         )
     except Exception:
@@ -16065,7 +16071,7 @@ async def admin_auto_mode_confirm(callback: CallbackQuery, state: FSMContext):
         announce_with_thresholds += "\n\n" + "\n".join(threshold_lines)
 
     bot_info = await callback.bot.get_me()
-    deep_link = f"https://t.me/{bot_info.username}?start=join"
+    deep_link = f"https://t.me/{bot_info.username}?start=scmjoin1"
     kb = InlineKeyboardMarkup(
         inline_keyboard=[[InlineKeyboardButton(text="🎟 Перейти к боту для участия", url=deep_link)]]
     )
@@ -17605,7 +17611,7 @@ async def admin_manual_collection_confirm(callback: CallbackQuery, state: FSMCon
         announce_with_thresholds += "\n\n" + "\n".join(threshold_lines)
 
     bot_info = await callback.bot.get_me()
-    deep_link = f"https://t.me/{bot_info.username}?start=join"
+    deep_link = f"https://t.me/{bot_info.username}?start=scmjoin1"
     kb = InlineKeyboardMarkup(
         inline_keyboard=[[InlineKeyboardButton(text="🎟 Перейти к боту для участия", url=deep_link)]]
     )
@@ -23530,7 +23536,7 @@ async def handle_test_to_real_btn(message: Message, state: FSMContext):
     chat_id = get_welcome_chat_id()
     if chat_id:
         bot_info = await message.bot.get_me()
-        deep_link = f"https://t.me/{bot_info.username}?start=join"
+        deep_link = f"https://t.me/{bot_info.username}?start=scmjoin1"
         kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="🎟 Перейти к боту для оплаты", url=deep_link)]])
         try:
             await message.bot.send_message(

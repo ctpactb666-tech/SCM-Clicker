@@ -151,6 +151,17 @@ class AdminCollectionTransferTests(unittest.TestCase):
             self.assertEqual(db.get_participant(111006).role, ParticipantRole.GUEST)
             self.assertIsNone(db.get_collection_entry(2, 111006))
 
+    def test_announcements_open_explicit_collection_not_wrong_wizard(self):
+        cmd = inspect.getsource(handlers.cmd_start)
+        announce = inspect.getsource(handlers.publish_collection_two_from_wizard)
+        self.assertIn('("scmjoin1", "scmjoin2")', cmd)
+        self.assertIn('deep_link_arg == "join"', cmd)
+        self.assertIn('await handle_join_button(message, state)', cmd)
+        self.assertIn("start=scmjoin2", announce)
+        self.assertNotIn("start=join", announce)
+        first = inspect.getsource(handlers.admin_auto_mode_confirm)
+        self.assertIn("start=scmjoin1", first)
+
     def test_primary_receipt_accepts_photo_and_document(self):
         source = inspect.getsource(handlers.process_receipt)
         self.assertIn("F.photo | F.document", source)
@@ -167,7 +178,8 @@ class AdminCollectionTransferTests(unittest.TestCase):
         profile_source = inspect.getsource(handlers.build_profile_view)
         self.assertLess(profile_source.index('text += f"🪙 *Ебалы:*'),
                         profile_source.index('"☀️ *СБОР №1*'))
-        self.assertIn('"🔵 *СБОР №2:* не участвует', profile_source)
+        self.assertIn('📊 *Статус:* не участвует', profile_source)
+        self.assertIn('second_status = "🧾 Чек на проверке"', profile_source)
 
 
 if __name__ == "__main__":
