@@ -5194,10 +5194,13 @@ def build_profile_view(real_user_id: int):
             text += f"✅ *Оплачено:* {'Да' if participant.paid else 'Нет'}\n"
 
         topup_text = ""
-        show_cancel = False
+        show_cancel = bool(
+            participant.role != ParticipantRole.PENDING
+            or participant.pending_role is not None
+            or participant.is_guest or participant.guest_via_plus
+        )
         if participant.role != ParticipantRole.PENDING:
             text += f"\n🎮 [{config.GAME_BUTTON_TEXT}]({config.GAME_LINK})\n"
-            show_cancel = True
             if participant.role == ParticipantRole.DONAT and participant.receipt_status != 'pending':
                 topup_text = "➕ Докупить билеты"
             elif participant.role == ParticipantRole.RUBY and participant.receipt_status != 'pending':
@@ -5207,6 +5210,7 @@ def build_profile_view(real_user_id: int):
         # legacy Participant balance. Never sum tickets from the two rounds.
         second_entry = db.get_collection_entry(2, user_id)
         if second_entry is not None:
+            show_cancel = True
             second_role = {
                 "donat": "🎟 Дилер", "ruby": "💎 Спонсор",
                 "guest": "🎲 Гость",
@@ -5559,25 +5563,159 @@ async def handle_update_ruby_btn(message: Message, state: FSMContext):
     )
     await state.set_state(RegistrationStates.waiting_update_ruby_amount)
 
+async def _scm_cancel_menu(message, owner_id: int):
+    """Show a single exit button or ask which round to leave."""
+    with Database() as db:
+        profile_id = db.get_effective_user_id(owner_id)
+        p = db.get_participant(profile_id)
+        first = bool(p and (p.role != ParticipantRole.PENDING
+                            or p.pending_role is not None or p.is_guest))
+        second = db.get_collection_entry(2, profile_id) is not None
+    slots = ([1] if first else []) + ([2] if second else [])
+    if not slots:
+        await message.answer("У этого игрового профиля нет активных заявок.")
+    elif len(slots) == 1:
+        await _scm_cancel_ask(message, owner_id, profile_id, slots[0])
+    else:
+        await message.answer("❌ Из какого сбора отменить участие?",
+            reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+                [InlineKeyboardButton(text=f"Сбор №{slot}",
+                    callback_data=f"scm_cancel_pick:{slot}:{profile_id}")] for slot in slots
+            ]))
+
+
+async def _scm_cancel_ask(message, owner_id: int, profile_id: int, slot: int):
+    if slot not in (1, 2) or abs(profile_id) != owner_id:
+        await message.answer("Недействительный выбор сбора или профиля.")
+        return
+    with Database() as db:
+        if db.get_effective_user_id(owner_id) != profile_id:
+            await message.answer("Активный игровой профиль изменился.")
+            return
+        has_entry = (db.get_collection_entry(2, profile_id) is not None if slot == 2
+                     else bool((p := db.get_participant(profile_id))
+                               and (p.role != ParticipantRole.PENDING
+                                    or p.pending_role is not None or p.is_guest)))
+        if not has_entry:
+            await message.answer("Заявка уже отсутствует. Откройте профиль.")
+            return
+        nonce = secrets.token_hex(8)
+        db.set_setting(f"scm_cancel_nonce_{owner_id}", f"{nonce}:{slot}:{profile_id}")
+    await message.answer(
+        f"⚠️ Отменить участие в сборе №{slot}?\n"
+        "Место освободится, а подтверждение прежнего чека перестанет действовать. "
+        "После этого можно заново записаться в другой сбор. "
+        "История старого чека сохранится.",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
+            InlineKeyboardButton(text="✅ Отменить",
+                callback_data=f"scm_cancel_yes:{nonce}:{slot}:{profile_id}"),
+            InlineKeyboardButton(text="❌ Остаться",
+                callback_data="cancel_participation_stay"),
+        ]]), parse_mode=None)
+
+
 @router.message(F.text == "❌ Отменить участие в сборе")
 async def handle_cancel_participation_btn(message: Message):
-    with Database() as db:
-        user_id = db.get_effective_user_id(message.from_user.id)
-        participant = db.get_participant(user_id)
-    if not participant or participant.role == ParticipantRole.PENDING:
-        await message.answer("❌ Вы сейчас не участвуете ни в каком сборе")
-        return
+    if message.chat.type == "private":
+        await _scm_cancel_menu(message, message.from_user.id)
 
-    await message.answer(
-        "⚠️ *Вы точно хотите выйти со сбора?*\n\n"
-        "Ваше место освободится, роль сбросится. Если передумаете - сможете "
-        "выбрать роль заново, пока сбор открыт.",
-        reply_markup=InlineKeyboardMarkup(inline_keyboard=[
-            [InlineKeyboardButton(text="✅ Да, выйти", callback_data="cancel_participation_ok")],
-            [InlineKeyboardButton(text="❌ Остаться", callback_data="cancel_participation_stay")]
-        ]),
-        parse_mode="Markdown"
-    )
+
+@router.callback_query(F.data.startswith("scm_cancel_pick:"))
+async def scm_cancel_pick(callback: CallbackQuery):
+    if callback.message.chat.type != "private":
+        await callback.answer("Откройте личный чат с ботом.", show_alert=True)
+        return
+    try:
+        _, slot_raw, profile_raw = callback.data.split(":")
+        slot, profile_id = int(slot_raw), int(profile_raw)
+        await _scm_cancel_ask(callback.message, callback.from_user.id, profile_id, slot)
+    except (ValueError, TypeError) as exc:
+        await callback.answer(str(exc)[:160], show_alert=True)
+        return
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith("scm_cancel_yes:"))
+async def scm_cancel_yes(callback: CallbackQuery, state: FSMContext):
+    if callback.message.chat.type != "private":
+        await callback.answer("Откройте личный чат с ботом.", show_alert=True)
+        return
+    try:
+        _, nonce, slot_raw, profile_raw = callback.data.split(":")
+        slot, profile_id = int(slot_raw), int(profile_raw)
+        if slot not in (1, 2) or abs(profile_id) != callback.from_user.id:
+            raise ValueError("Недействительная кнопка отмены")
+        key = f"scm_cancel_nonce_{callback.from_user.id}"
+        with Database() as db:
+            if db.get_setting(key, "") != f"{nonce}:{slot}:{profile_id}":
+                raise ValueError("Кнопка уже использована или устарела")
+            if db.get_effective_user_id(callback.from_user.id) != profile_id:
+                raise ValueError("Активный игровой профиль изменился")
+            if slot == 1:
+                old = db.get_participant(profile_id)
+                copies = old.receipt_admin_messages if old else None
+                file_id = None
+                db.cancel_primary_unconfirmed_application(profile_id)
+            else:
+                old = db.get_collection_entry(2, profile_id)
+                file_id = old.receipt_file_id if old else None
+                copies = None
+                db.cancel_collection_two_application(profile_id, allow_confirmed=True)
+            db.set_setting(key, "")
+    except (ValueError, TypeError) as exc:
+        await callback.answer(str(exc)[:180], show_alert=True)
+        return
+    await state.clear()
+    # Close obsolete admin keyboards; the database transition above already
+    # makes any old approvals invalid even if Telegram refuses editing.
+    try:
+        if slot == 1 and copies:
+            refs = json.loads(copies)
+            locations = list(refs.items()) if isinstance(refs, dict) else []
+        elif slot == 2 and file_id:
+            with Database() as db:
+                refs = json.loads(db.get_setting(
+                    collection_two_receipt_copies_key(profile_id, file_id), "[]"))
+            locations = [(x[0], x[1]) for x in refs
+                         if isinstance(x, list) and len(x) == 2]
+        else:
+            locations = []
+        for chat_id, message_id in locations:
+            try:
+                await asyncio.wait_for(callback.bot.edit_message_reply_markup(
+                    chat_id=int(chat_id), message_id=int(message_id),
+                    reply_markup=None), timeout=10)
+            except Exception:
+                logger.warning("Не удалось снять кнопки отменённого чека %s/%s",
+                               chat_id, message_id)
+    except Exception:
+        logger.exception("Ошибка очистки кнопок отменённого чека")
+    try:
+        await callback.message.edit_reply_markup(reply_markup=None)
+    except Exception:
+        pass
+    other = 2 if slot == 1 else 1
+    await callback.message.answer(
+        f"✅ Участие в сборе №{slot} отменено. Место освободилось.\n"
+        f"Вы можете записаться в сбор №{other}: выберите роль, "
+        "отправьте новую заявку и новый чек.",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
+            InlineKeyboardButton(
+                text=f"🎟 Участвовать в сборе №{other}",
+                callback_data=f"scm_choose:{other}",
+            ),
+        ]]), parse_mode=None)
+    if slot == 1:
+        await update_party_slots_message(callback.bot)
+    else:
+        await update_collection_two_slots_message(callback.bot)
+    try:
+        from collection_announcements import publish_recruitment_announcement
+        await publish_recruitment_announcement(callback.bot)
+    except Exception:
+        logger.exception("Не удалось обновить общий анонс SCM после отмены")
+    await callback.answer("✅ Отмена завершена")
+
 
 @router.callback_query(F.data == "cancel_participation_stay")
 async def handle_cancel_participation_stay(callback: CallbackQuery):
@@ -7065,65 +7203,17 @@ async def process_update_ruby_amount(message: Message, state: FSMContext):
 
 @router.callback_query(F.data == "cancel_participation_ask")
 async def cancel_participation_ask(callback: CallbackQuery):
-    with Database() as db:
-        user_id = db.get_effective_user_id(callback.from_user.id)
-        participant = db.get_participant(user_id)
-    if not participant or participant.role == ParticipantRole.PENDING:
-        await callback.answer("❌ Вы сейчас не участвуете ни в каком сборе", show_alert=True)
-        return
-
-    await safe_edit_text(
-        callback.message,
-        "⚠️ *Вы точно хотите выйти со сбора?*\n\n"
-        "Ваше место освободится, роль сбросится. Если передумаете - сможете "
-        "выбрать роль заново, пока сбор открыт.",
-        reply_markup=InlineKeyboardMarkup(inline_keyboard=[
-            [InlineKeyboardButton(text="✅ Да, выйти", callback_data="cancel_participation_ok")],
-            [InlineKeyboardButton(text="❌ Остаться", callback_data="profile_back")]
-        ]),
-        parse_mode="Markdown"
-    )
+    await _scm_cancel_menu(callback.message, callback.from_user.id)
     await callback.answer()
+
 
 @router.callback_query(F.data == "cancel_participation_ok")
 async def cancel_participation_ok(callback: CallbackQuery):
-    """Участник сам выходит из сбора SCM Party - роль сбрасывается в PENDING
-    (место освобождается), админам уходит уведомление."""
-    with Database() as db:
-        user_id = db.get_effective_user_id(callback.from_user.id)
-        participant = db.get_participant(user_id)
-        if not participant or participant.role == ParticipantRole.PENDING:
-            await callback.answer("❌ Вы уже не участвуете", show_alert=True)
-            return
-        old_role = participant.role
-        role_name = get_role_name(old_role)
-        db.update_participant(user_id, {
-            'role': ParticipantRole.PENDING,
-            'tickets': 0, 'ruby_amount': 0, 'total_price': 0,
-            'receipt_status': 'none', 'approved_at': None,
-            'pending_role': None, 'pending_tickets': 0, 'pending_ruby_amount': 0, 'pending_total_price': 0,
-        })
-
-    await callback.answer("✅ Вы вышли из сбора")
-    try:
-        await callback.message.edit_reply_markup(reply_markup=None)
-    except Exception:
-        pass
-    await show_profile(callback.message, real_user_id=callback.from_user.id)
-
-    for admin_id_str in get_all_admin_ids():
-        admin_id = int(admin_id_str)
-        try:
-            uname = f"@{callback.from_user.username}" if callback.from_user.username else callback.from_user.full_name
-            await callback.bot.send_message(
-                admin_id,
-                f"❌ {sanitize_text(callback.from_user.full_name)} ({sanitize_text(uname)}) "
-                f"сам(а) отменил(а) участие в сборе (была роль: {role_name}).",
-            )
-        except Exception as e:
-            logger.warning(f"Не удалось уведомить админа {admin_id} об отмене участия: {e}")
-
-    await update_party_slots_message(callback.bot)
+    """Old unscoped confirm button must not erase another round/profile."""
+    await callback.answer(
+        "Откройте профиль и выберите сбор для отмены заново.",
+        show_alert=True,
+    )
 
 # ===== СТАТИСТИКА =====
 
