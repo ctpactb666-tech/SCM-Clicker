@@ -3352,6 +3352,11 @@ async def admin_activity_kick(callback: CallbackQuery):
     await callback.answer("✅ Удалён из группы")
     await render_activity_delmenu(callback, page)
 
+class CollectionSelectionStates(StatesGroup):
+    """Collection picker reply keyboard below input has its own FSM state."""
+    waiting_choice = State()
+
+
 @router.message(F.text == "🎟 УЧАСТВОВАТЬ")
 @require_subscription
 async def handle_join_button(message: Message, state: FSMContext):
@@ -3379,7 +3384,21 @@ async def handle_join_button(message: Message, state: FSMContext):
         reply_markup=Keyboards.collection_selection_reply(first_time, slot_two_time),
     )
     await state.clear()
+    await state.set_state(CollectionSelectionStates.waiting_choice)
 
+
+
+@router.message(CollectionSelectionStates.waiting_choice, F.text == "⬅️ Назад")
+@router.message(StateFilter(None), F.text == "⬅️ Назад")
+async def collection_selection_back(message: Message, state: FSMContext):
+    """Return from the collection picker, including legacy keyboards with no FSM.
+
+    The fallback StateFilter(None) fixes keyboards published before this patch
+    but never intercepts Back in role, amount, receipt or admin workflows.
+    """
+    if message.chat.type != "private":
+        return
+    await go_to_main_menu(message, state)
 
 
 class _ReplyButtonCallback:
@@ -3448,8 +3467,9 @@ async def collection_participation_choice(callback: CallbackQuery, state: FSMCon
     if not subscribed:
         await callback.answer(reason[:180], show_alert=True)
         return
+    # A selection made through inline or reply buttons leaves the picker state.
+    await state.clear()
     if choice == "1":
-        await state.clear()
         await callback.answer()
         await process_join(
             callback.message, state,
