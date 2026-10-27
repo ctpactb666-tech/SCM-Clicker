@@ -256,6 +256,7 @@ class TimedBotUserBan(Base):
     deadline_utc = Column(DateTime, nullable=False)
     state = Column(String(20), nullable=False, default="active", index=True)
     last_remaining = Column(Integer, nullable=False, default=-1)
+    last_attempt_at = Column(DateTime, nullable=True)
     message_id = Column(BigInteger, nullable=True)
     started_at = Column(DateTime, default=datetime.utcnow, nullable=False)
     finished_at = Column(DateTime, nullable=True)
