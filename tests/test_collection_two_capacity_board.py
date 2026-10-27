@@ -142,6 +142,38 @@ class CollectionTwoCapacityBoardTests(unittest.TestCase):
         self.assertEqual(args[0], "collection_two_slots_message")
         self.assertEqual(json.loads(args[1])["message_id"], 88)
 
+    def test_existing_public_board_is_edited_after_sponsor_leaves(self):
+        before = snapshot()
+        before["ruby"] = {
+            "limit": 6, "occupied": 5, "confirmed": 5,
+            "unconfirmed": 0, "free": 1,
+        }
+        bot = SimpleNamespace(
+            edit_message_text=AsyncMock(),
+            send_message=AsyncMock(),
+            delete_message=AsyncMock(),
+        )
+        db = MagicMock()
+        db.get_collection_two_capacity.return_value = before
+        db.get_setting.return_value = json.dumps({
+            "chat_id": -100222, "topic_id": 22, "message_id": 80,
+        })
+        cm = MagicMock()
+        cm.__enter__.return_value = db
+        with (patch.object(handlers, "Database", return_value=cm),
+              patch.object(handlers, "refresh_scm_main_announcement",
+                           new_callable=AsyncMock) as refresh):
+            ok = asyncio.run(handlers.update_collection_two_slots_message(bot))
+        self.assertTrue(ok)
+        edit = bot.edit_message_text.await_args.kwargs
+        self.assertEqual(edit["chat_id"], -100222)
+        self.assertEqual(edit["message_id"], 80)
+        self.assertIn("*Спонсоры:* 5/6 (осталось 1)", edit["text"])
+        bot.send_message.assert_not_awaited()
+        bot.delete_message.assert_not_awaited()
+        db.set_setting.assert_not_called()
+        refresh.assert_awaited_once_with(bot)
+
     def test_closing_second_round_removes_only_its_board(self):
         bot = SimpleNamespace(send_message=AsyncMock(),delete_message=AsyncMock())
         db = MagicMock()
