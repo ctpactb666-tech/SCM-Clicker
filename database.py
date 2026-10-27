@@ -2262,8 +2262,12 @@ class Database:
         return eligible
 
     def get_pending_receipts(self) -> List[Participant]:
-        """Чеки, которые всё ещё ждут решения админа (не подтверждены и не отклонены)."""
-        return self.db.query(Participant).filter(Participant.receipt_status == 'pending').all()
+        """Only uploaded first-round receipts; a reserved seat is not an uploaded check."""
+        return (self.db.query(Participant)
+                .filter(Participant.receipt_status == 'pending')
+                .filter(Participant.receipt_file_id.is_not(None))
+                .filter(Participant.receipt_file_id != '')
+                .all())
 
     def confirm_meeting_attendance(self, user_id: int) -> bool:
         """Отмечает, что участник подтвердил присутствие на встрече"""
