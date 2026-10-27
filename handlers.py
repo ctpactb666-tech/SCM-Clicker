@@ -2884,6 +2884,16 @@ class GroupActivityMiddleware(BaseMiddleware):
     с одним напоминанием нажать кнопку (не на каждое сообщение подряд)."""
     async def __call__(self, handler, event: Message, data):
         try:
+            # Explicit SCM admin countdown commands must work even when the
+            # group check-in gate is enabled for regular messages.
+            if event.text and event.from_user and not event.from_user.is_bot:
+                candidate = event.text.strip()
+                if (candidate.lower().startswith("id") and candidate.lower().endswith("/delete")
+                        or candidate.lower().startswith("/cancel_delete")):
+                    from timed_bans import COMMAND_RE, CANCEL_RE
+                    if ((COMMAND_RE.fullmatch(candidate) or CANCEL_RE.fullmatch(candidate))
+                            and is_admin(event.from_user.id)):
+                        return await handler(event, data)
             # БАГ, который это чинит: get_activity_module_enabled() сам по
             # себе ходит в базу - раньше он стоял ПЕРВЫМ условием в and-цепочке,
             # а Python вычисляет and слева направо, поэтому этот запрос к базе
