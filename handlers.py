@@ -8723,6 +8723,92 @@ def collection_two_receipt_review_keyboard(user_id: int, file_id: str) -> Inline
     ])
 
 
+def collection_two_receipt_copies_key(user_id: int, file_id: str) -> str:
+    """Track each admin's copy of this exact receipt (not any later resubmission)."""
+    token = hashlib.sha256(file_id.encode("utf-8")).hexdigest()[:16]
+    return f"scm2_receipt_copies_{user_id}_{token}"
+
+
+def remember_collection_two_receipt_copies(
+        user_id: int, file_id: str, locations: list[tuple[int, int]]) -> None:
+    """Persistent, bounded index: bot restart must not strand other admins' buttons."""
+    valid = [[chat_id, message_id] for chat_id, message_id in locations
+             if type(chat_id) is int and chat_id > 0
+             and type(message_id) is int and message_id > 0]
+    if not valid:
+        return
+    key = collection_two_receipt_copies_key(user_id, file_id)
+    with Database() as db:
+        try:
+            previous = json.loads(db.get_setting(key, "[]"))
+            if not isinstance(previous, list):
+                previous = []
+        except (TypeError, ValueError):
+            previous = []
+        seen = set()
+        copies = []
+        for item in previous + valid:
+            if (isinstance(item, list) and len(item) == 2
+                    and all(type(value) is int and value > 0 for value in item)):
+                location = tuple(item)
+                if location not in seen:
+                    seen.add(location)
+                    copies.append(item)
+        db.set_setting(key, json.dumps(copies[-100:], ensure_ascii=False))
+
+
+async def finish_collection_two_receipt_copies(
+        bot, *, user_id: int, file_id: str, caption: str, verdict: str,
+        actor: str = "", current_message=None) -> None:
+    """Close buttons on every known admin copy; failures never undo DB approval."""
+    if verdict not in ("approved", "rejected"):
+        return
+    suffix = ("✅ ПОДТВЕРЖДЕНО" if verdict == "approved" else "❌ ОТКЛОНЕНО")
+    suffix += f"\\n👤 {('Одобрил' if verdict == 'approved' else 'Отклонил')}: {actor}" if actor else ""
+    final_caption = (caption or "")[:850].rstrip() + "\\n\\n" + suffix
+    try:
+        with Database() as db:
+            copies = json.loads(db.get_setting(
+                collection_two_receipt_copies_key(user_id, file_id), "[]"))
+        if not isinstance(copies, list):
+            copies = []
+    except Exception:
+        logger.exception("Не удалось прочитать копии чека №2 пользователя %s", user_id)
+        copies = []
+
+    async def update_copy(item):
+        if (not isinstance(item, list) or len(item) != 2
+                or any(type(v) is not int or v <= 0 for v in item)):
+            return
+        chat_id, message_id = item
+        try:
+            await asyncio.wait_for(bot.edit_message_caption(
+                chat_id=chat_id, message_id=message_id,
+                caption=final_caption, reply_markup=None, parse_mode=None,
+            ), timeout=10)
+        except Exception:
+            try:
+                await asyncio.wait_for(bot.edit_message_reply_markup(
+                    chat_id=chat_id, message_id=message_id, reply_markup=None,
+                ), timeout=10)
+            except Exception:
+                logger.warning("Не удалось снять кнопки чека №2 в %s/%s",
+                               chat_id, message_id)
+
+    if copies:
+        await asyncio.gather(*(update_copy(item) for item in copies))
+    if current_message is not None:
+        try:
+            if hasattr(current_message, "edit_caption") and getattr(current_message, "caption", None):
+                await current_message.edit_caption(
+                    caption=final_caption, reply_markup=None, parse_mode=None)
+            else:
+                await current_message.edit_reply_markup(reply_markup=None)
+        except Exception:
+            logger.warning("Не удалось снять кнопки на текущем чеке №2 пользователя %s",
+                           user_id)
+
+
 def collection_two_topup_review_keyboard(topup) -> InlineKeyboardMarkup:
     """Approve, reject and ask a question about this *specific* submitted topup."""
     token = Database.collection_two_topup_token(topup)
@@ -8973,22 +9059,22 @@ async def deliver_collection_two_receipt_to_admins(bot, *, user_id: int,
     )
     markup = collection_two_receipt_review_keyboard(user_id, file_id)
 
-    async def deliver(admin_id: int) -> bool:
+    async def deliver(admin_id: int):
         try:
             if is_document:
-                await asyncio.wait_for(
+                sent = await asyncio.wait_for(
                     bot.send_document(admin_id, file_id, caption=caption,
                                       reply_markup=markup, parse_mode=None), timeout=12,
                 )
             else:
-                await asyncio.wait_for(
+                sent = await asyncio.wait_for(
                     bot.send_photo(admin_id, file_id, caption=caption,
                                    reply_markup=markup, parse_mode=None), timeout=12,
                 )
-            return True
+            return True, (admin_id, getattr(sent, "message_id", None))
         except Exception:
             logger.exception("Не удалось отправить чек сбора №2 администратору %s", admin_id)
-            return False
+            return False, None
 
     recipients = sorted({
         int(value) for value in get_all_admin_ids()
@@ -8998,7 +9084,13 @@ async def deliver_collection_two_receipt_to_admins(bot, *, user_id: int,
         logger.error("Для проверки чеков сбора №2 не назначены администраторы")
         return 0
     deliveries = await asyncio.gather(*(deliver(admin_id) for admin_id in recipients))
-    return sum(deliveries)
+    locations = [location for ok, location in deliveries if ok and location]
+    if locations:
+        try:
+            remember_collection_two_receipt_copies(user_id, file_id, locations)
+        except Exception:
+            logger.exception("Не удалось сохранить копии чека №2 пользователя %s", user_id)
+    return sum(ok for ok, _ in deliveries)
 
 
 @router.message(SecondCollectionUserStates.waiting_receipt)
@@ -9353,19 +9445,27 @@ async def collection_two_pending_receipts(callback: CallbackQuery):
                 display_name=getattr(entry, "display_name", "") or "",
             )
             try:
-                await callback.message.answer_document(
+                sent = await callback.message.answer_document(
                     document=entry.receipt_file_id,
                     caption=details,
                     reply_markup=markup,
                     parse_mode=None,
                 )
+                remember_collection_two_receipt_copies(
+                    entry.user_id, entry.receipt_file_id,
+                    [(callback.from_user.id, getattr(sent, "message_id", None))],
+                )
             except Exception:
                 try:
-                    await callback.message.answer_photo(
+                    sent = await callback.message.answer_photo(
                         photo=entry.receipt_file_id,
                         caption=details,
                         reply_markup=markup,
                         parse_mode=None,
+                    )
+                    remember_collection_two_receipt_copies(
+                        entry.user_id, entry.receipt_file_id,
+                        [(callback.from_user.id, getattr(sent, "message_id", None))],
                     )
                 except Exception:
                     logger.exception("Не удалось показать чек сбора №2 пользователя %s", entry.user_id)
