@@ -1786,8 +1786,18 @@ async def cmd_start(message: Message, state: FSMContext, command: CommandObject 
     try:
         await state.clear()
         user_id = message.from_user.id
-        await maybe_send_welcome_video(message)
         deep_link_arg = command.args if command else None
+        # Public announcements link to the bot's actual role-selection screen.
+        # Use the same handlers as "🎟 УЧАСТВОВАТЬ" -> collection number,
+        # without sending the generic welcome/collection selection again.
+        if deep_link_arg in ("scmjoin1", "scmjoin2"):
+            selected = "1" if deep_link_arg == "scmjoin1" else "2"
+            await collection_participation_choice(
+                _ReplyButtonCallback(message, f"scm_choose:{selected}"), state,
+            )
+            return
+
+        await maybe_send_welcome_video(message)
         auto_join = deep_link_arg == "join"
 
         if deep_link_arg and deep_link_arg.startswith("usercol"):
