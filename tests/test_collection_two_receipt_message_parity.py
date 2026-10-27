@@ -140,7 +140,7 @@ class CollectionTwoReceiptStaleButtonTests(unittest.TestCase):
             self.assertEqual(callback.bot.edit_message_caption.await_count, 2)
             self.assertIn("ПОДТВЕРЖДЕНО",
                           callback.bot.edit_message_caption.await_args.kwargs["caption"])
-            self.assertTrue(callback.message.edit_caption.awaited)
+            callback.message.edit_caption.assert_awaited_once()
             callback.bot.send_message.assert_not_awaited()
             callback.message.answer.assert_not_awaited()
             randomizer.assert_not_awaited()
