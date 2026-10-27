@@ -24,13 +24,57 @@ class CollectionTwoCapacityBoardTests(unittest.TestCase):
     def test_board_shows_distinct_roles_and_occupied_pending_places(self):
         result = handlers.format_collection_two_capacity_message(snapshot())
         self.assertIn("СБОР №2", result)
-        self.assertIn("Дилеры: занято 1/1", result)
-        self.assertIn("Спонсоры: занято 1/2", result)
-        self.assertIn("свободно 1", result)
-        self.assertIn("Заявлено алмазов: 400", result)
-        self.assertIn("до отправки и подтверждения чека", result)
+        self.assertIn("*Дилеры:* 1/1 (мест нет)", result)
+        self.assertIn("*Билетов:* 7/7 (билетов нет)", result)
+        self.assertIn("*Спонсоры:* 1/2 (осталось 1)", result)
+        self.assertIn("*Гости:* 0/1 (осталось 1)", result)
+        self.assertNotIn("докупки", result)
+        self.assertNotIn("Заявлено алмазов", result)
+        self.assertNotIn("резервируется", result)
         with self.assertRaisesRegex(ValueError, "Недопустимый сбор"):
             handlers.format_collection_two_capacity_message(dict(snapshot(), slot=1))
+
+    def test_no_guest_quota_hides_guest_row(self):
+        board = snapshot()
+        board["guest"] = {"limit": 0, "confirmed": 0, "candidates": 0, "free": 0}
+        board["donat"] = {
+            "limit": 14, "occupied": 0, "confirmed": 0, "unconfirmed": 0, "free": 14,
+        }
+        board["ruby"] = {
+            "limit": 6, "occupied": 0, "confirmed": 0, "unconfirmed": 0, "free": 6,
+        }
+        board["tickets"] = {
+            "limit": 70, "registered": 0, "pending_topups": 0, "free": 70,
+        }
+        result = handlers.format_collection_two_capacity_message(board)
+        self.assertIn("*Дилеры:* 0/14 (осталось 14)", result)
+        self.assertIn("*Билетов:* 0/70 (осталось 70)", result)
+        self.assertIn("*Спонсоры:* 0/6 (осталось 6)", result)
+        self.assertNotIn("Гости", result)
+
+    def test_ticket_pending_topups_reserve_quota_without_extra_line(self):
+        board = snapshot()
+        board["tickets"] = {
+            "limit": 7, "registered": 4, "pending_topups": 2, "free": 1,
+        }
+        result = handlers.format_collection_two_capacity_message(board)
+        self.assertIn("*Билетов:* 6/7 (осталось 1)", result)
+        self.assertNotIn("докупки", result)
+        self.assertNotIn("ожидании", result)
+
+    def test_zero_capacity_role_is_hidden_like_first_collection(self):
+        board = snapshot()
+        board["donat"] = {
+            "limit": 0, "occupied": 0, "confirmed": 0, "unconfirmed": 0, "free": 0,
+        }
+        board["ruby"] = {
+            "limit": 0, "occupied": 0, "confirmed": 0, "unconfirmed": 0, "free": 0,
+        }
+        result = handlers.format_collection_two_capacity_message(board)
+        self.assertNotIn("Дилеры", result)
+        self.assertNotIn("Билетов", result)
+        self.assertNotIn("Спонсоры", result)
+        self.assertIn("*Гости:*", result)
 
     def test_publishes_to_second_topic_only_and_removes_previous_board(self):
         bot = SimpleNamespace(
@@ -53,6 +97,7 @@ class CollectionTwoCapacityBoardTests(unittest.TestCase):
         bot.send_message.assert_awaited_once()
         self.assertEqual(bot.send_message.await_args.args[0], -100222)
         self.assertEqual(bot.send_message.await_args.kwargs["message_thread_id"], 22)
+        self.assertEqual(bot.send_message.await_args.kwargs["parse_mode"], "Markdown")
         bot.delete_message.assert_awaited_once_with(-100222, 70)
         args = db.set_setting.call_args.args
         self.assertEqual(args[0], "collection_two_slots_message")
