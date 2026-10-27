@@ -119,6 +119,24 @@ class CollectionThresholdTests(unittest.TestCase):
                 self.assertEqual(db.get_collection_two_thresholds()["max_guest"], 0)
         asyncio.run(check())
 
+    def test_admin_back_clears_pending_threshold_input(self):
+        async def check():
+            message = SimpleNamespace(
+                text="🔙 Назад", from_user=SimpleNamespace(id=123)
+            )
+            state = SimpleNamespace(clear=AsyncMock())
+            with (patch.object(handlers, "is_admin", return_value=True),
+                  patch.object(handlers, "temp_data", {
+                      123: {"admin_back_target": "threshold_picker",
+                            "threshold_collection_slot": 2}
+                  }),
+                  patch.object(handlers, "render_thresholds_slot_picker",
+                               new_callable=AsyncMock) as picker):
+                await handlers.handle_admin_nested_back_btn(message, state)
+                state.clear.assert_awaited_once()
+                picker.assert_awaited_once_with(message, 123)
+        asyncio.run(check())
+
     def test_second_party_count_text_input_updates_own_board(self):
         async def check():
             message = SimpleNamespace(
