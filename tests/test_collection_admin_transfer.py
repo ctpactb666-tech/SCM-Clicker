@@ -1,10 +1,12 @@
 """Two independent SCM collection rosters and atomic cross-round transfers."""
 import inspect
+import asyncio
+from types import SimpleNamespace
 import json
 import os
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import patch, AsyncMock, MagicMock
 
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
@@ -278,6 +280,53 @@ class AdminCollectionTransferTests(unittest.TestCase):
             self.assertFalse(current.meeting_confirmed)
             self.assertEqual(db.db.query(CollectionEntryArchive).filter_by(
                 user_id=111203, outcome="self_withdrawn").count(), 1)
+
+    def test_primary_receipt_queue_requires_actual_uploaded_file(self):
+        with Database() as db:
+            db.add_participant({
+                "user_id": 111204, "name": "Seat reserved only",
+                "role": ParticipantRole.PENDING,
+                "pending_role": ParticipantRole.DONAT,
+                "pending_tickets": 3, "receipt_status": "pending",
+                "receipt_file_id": None,
+            })
+            db.add_participant({
+                "user_id": 111205, "name": "Real submitted document",
+                "role": ParticipantRole.PENDING,
+                "pending_role": ParticipantRole.RUBY,
+                "pending_ruby_amount": 200, "receipt_status": "pending",
+                "receipt_file_id": "telegram-document-file-id",
+            })
+            ids = {p.user_id for p in db.get_pending_receipts()}
+            self.assertNotIn(111204, ids)
+            self.assertIn(111205, ids)
+            # Hiding a nonexistent document must not free the held seat.
+            reserved = db.get_participant(111204)
+            self.assertEqual(reserved.pending_tickets, 3)
+            self.assertEqual(reserved.receipt_status, "pending")
+
+    def test_resend_primary_receipt_photo_uses_photo_method(self):
+        bot = MagicMock()
+        bot.send_photo = AsyncMock(return_value=SimpleNamespace(message_id=55))
+        bot.send_document = AsyncMock()
+        sent = asyncio.run(handlers.resend_primary_receipt_media(
+            bot, 987654, "photo-file-id", "Receipt", 111205))
+        self.assertEqual(sent.message_id, 55)
+        bot.send_photo.assert_awaited_once()
+        bot.send_document.assert_not_awaited()
+
+    def test_resend_primary_receipt_pdf_falls_back_to_document(self):
+        bot = MagicMock()
+        bot.send_photo = AsyncMock(side_effect=RuntimeError("wrong file type"))
+        bot.send_document = AsyncMock(return_value=SimpleNamespace(message_id=56))
+        with patch.object(handlers, "TelegramBadRequest", RuntimeError):
+            sent = asyncio.run(handlers.resend_primary_receipt_media(
+                bot, 987654, "pdf-document-file-id", "Receipt", 111205))
+        self.assertEqual(sent.message_id, 56)
+        bot.send_photo.assert_awaited_once()
+        bot.send_document.assert_awaited_once()
+        self.assertEqual(bot.send_document.await_args.args[:2],
+                         (987654, "pdf-document-file-id"))
 
     def test_menu_has_one_roster_and_no_duplicate_receipts(self):
         texts = [button.text for row in Keyboards.admin_manage_users_reply().keyboard
