@@ -71,6 +71,38 @@ class LegacyBackupValidationTests(unittest.TestCase):
         self.assertEqual(person.name, "Restored")
         self.assertEqual(person.total_price, 99)
 
+    def test_valid_secondary_profile_and_admin_external_restore(self):
+        self.db.db.add_all([
+            Participant(user_id=1200000, name="Main", role=ParticipantRole.PENDING),
+            Participant(user_id=-1200000, name="Second", role=ParticipantRole.RUBY,
+                        ruby_amount=4),
+            Participant(user_id=-1, name="Без регистрации",
+                        role=ParticipantRole.GUEST, external_member=True),
+        ])
+        self.db.db.commit()
+        backup = self.db.create_backup("Сбор №1 — проверка дополнительных профилей")
+        secondary = self.db.get_participant(-1200000)
+        secondary.role = ParticipantRole.PENDING
+        secondary.ruby_amount = 0
+        external = self.db.get_participant(-1)
+        external.role = ParticipantRole.PENDING
+        self.db.db.commit()
+        restored = self.db.restore_backup(backup.id)
+        self.assertIn((-1200000, ParticipantRole.RUBY, 4), restored)
+        self.assertEqual(self.db.get_participant(-1200000).ruby_amount, 4)
+        self.assertEqual(self.db.get_participant(-1).role, ParticipantRole.GUEST)
+
+    def test_orphan_negative_profile_in_backup_is_rejected_atomically(self):
+        backup_id = self.snapshot([
+            {"user_id": 100100, "name": "DO NOT APPLY",
+             "role": "ruby", "ruby_amount": 3},
+            {"user_id": -9999000, "name": "Unowned",
+             "role": "ruby", "ruby_amount": 2},
+        ])
+        with self.assertRaisesRegex(ValueError, "отрицательный ID"):
+            self.db.restore_backup(backup_id)
+        self.assertEqual(self.db.get_participant(100100).name, "Original")
+
     def test_collection_two_snapshot_cannot_restore_as_legacy(self):
         backup_id = self.snapshot({
             "format": "scm_collection_2_v1",
