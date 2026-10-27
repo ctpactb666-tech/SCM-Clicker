@@ -16,7 +16,7 @@ from clicker_api import make_app, offload_db_handler
 
 
 from config import config, build_miniapp_url
-from handlers import router, group_router, debug_router, game_reminder_watchdog, PartyTopicCleanMiddleware, GroupActivityMiddleware, DeleteMenuButtonPressMiddleware, BlockedUserMiddleware, nickname_commands_watchdog
+from handlers import router, group_router, debug_router, game_reminder_watchdog, PartyTopicCleanMiddleware, GroupActivityMiddleware, DeleteMenuButtonPressMiddleware, BlockedUserMiddleware, nickname_commands_watchdog, update_collection_two_slots_message
 from models import init_db
 from background import ensure_background_exists
 from collection_scheduler import collection_two_auto_open_watchdog
@@ -219,6 +219,17 @@ async def main():
     dp.include_router(router)
     dp.include_router(group_router)
     dp.include_router(debug_router)
+
+
+    # After a Bothost/GitHub redeploy, replace a previously published
+    # collection-2 board even when there have been no new registrations.
+    # Uses the same safe send-new/delete-old implementation as live updates.
+    try:
+        refreshed = await update_collection_two_slots_message(bot)
+        if not refreshed:
+            logger.warning("Не удалось обновить табло сбора №2 при запуске")
+    except Exception:
+        logger.exception("Ошибка восстановления табло сбора №2 при запуске")
 
 
     logger.info("🤖 SCM Party Bot запущен!")
