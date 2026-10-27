@@ -448,12 +448,8 @@ class Keyboards:
         keyboard = []
         if topup_text:
             keyboard.append([KeyboardButton(text=topup_text)])
-        if cancel_primary:
-            keyboard.append([KeyboardButton(text="🚫 Отозвать заявку №1")])
-        if cancel_secondary:
-            keyboard.append([KeyboardButton(text="🚫 Отозвать заявку №2")])
-        # The old generic button may remain on clients until their keyboard
-        # refreshes, but newly shown profiles use explicit collection numbers.
+        if show_cancel or cancel_primary or cancel_secondary:
+            keyboard.append([KeyboardButton(text="❌ Отменить участие в сборе")])
         keyboard.append([KeyboardButton(text="📋 История участия")])
         # "✏️ Сменить ник/тег" убрана по просьбе - смена ника/тега теперь
         # только командами /nickname и /tag прямо в чате бота (так же, как
