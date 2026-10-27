@@ -34,6 +34,14 @@ class CollectionTwoCapacityBoardTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Недопустимый сбор"):
             handlers.format_collection_two_capacity_message(dict(snapshot(), slot=1))
 
+    def test_second_board_displays_own_party_count_without_primary_settings(self):
+        board = snapshot()
+        board["party_count"] = 80
+        text = handlers.format_collection_two_capacity_message(board)
+        self.assertIn("*Вечеринок:* 80", text)
+        board["party_count"] = 0
+        self.assertNotIn("Вечеринок", handlers.format_collection_two_capacity_message(board))
+
     def test_no_guest_quota_hides_guest_row(self):
         board = snapshot()
         board["guest"] = {"limit": 0, "confirmed": 0, "candidates": 0, "free": 0}

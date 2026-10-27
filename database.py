@@ -492,6 +492,38 @@ class Database:
             self.db.rollback()
             raise
 
+    def set_collection_two_party_count(self, count: int) -> int:
+        """Change only the second collection's public party counter.
+
+        Unlike the legacy global counter, the slot-two value belongs to its
+        settings_json. The transaction serializes edits with live registration
+        and never touches participant records or collection #1.
+        """
+        from models import CollectionSlot
+        if type(count) is not int or not 0 <= count <= 1000000:
+            raise ValueError("Количество вечеринок №2 должно быть от 0 до 1000000")
+        try:
+            if self.db.get_bind().dialect.name == "sqlite":
+                from sqlalchemy import text
+                self.db.execute(text("BEGIN IMMEDIATE"))
+            slot = (self.db.query(CollectionSlot).filter_by(slot_number=2)
+                    .with_for_update().first())
+            if slot is None or slot.status not in ("draft", "open"):
+                raise ValueError("Счётчик сбора №2 доступен в подготовке или во время сбора")
+            try:
+                settings = json.loads(slot.settings_json or "{}")
+            except (ValueError, TypeError) as exc:
+                raise ValueError("Повреждены настройки второго сбора") from exc
+            if not isinstance(settings, dict):
+                raise ValueError("Повреждены настройки второго сбора")
+            settings["party_count"] = count
+            slot.settings_json = json.dumps(settings, ensure_ascii=False)
+            self.db.commit()
+            return count
+        except Exception:
+            self.db.rollback()
+            raise
+
     def set_collection_two_time(self, time_hhmm: str):
         """Store display time for slot 2; does not schedule automatic opening."""
         import json
@@ -592,6 +624,50 @@ class Database:
             raise
         return slot.chat_id, slot.topic_id
 
+    def get_collection_two_announcement(self) -> str:
+        """Independent text for collection №2; never use party_announce_text."""
+        slot = self.get_collection_slot(2)
+        if slot is None:
+            return ""
+        try:
+            settings = json.loads(slot.settings_json or "{}")
+        except (TypeError, ValueError) as exc:
+            raise ValueError("Повреждены настройки анонса второго сбора") from exc
+        if not isinstance(settings, dict):
+            raise ValueError("Повреждены настройки анонса второго сбора")
+        value = settings.get("announcement_text", "")
+        return value if isinstance(value, str) else ""
+
+    def set_collection_two_announcement(self, announcement: str, time_hhmm: str):
+        """Atomically store the text and local wall-clock time only in slot 2."""
+        import re
+        from models import CollectionSlot
+        if not isinstance(announcement, str) or not 1 <= len(announcement.strip()) <= 3000:
+            raise ValueError("Анонс должен содержать от 1 до 3000 символов")
+        if (not isinstance(time_hhmm, str)
+                or not re.fullmatch(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]", time_hhmm)):
+            raise ValueError("Введите время в формате ЧЧ:ММ, например 21:00")
+        try:
+            if self.db.get_bind().dialect.name == "sqlite":
+                from sqlalchemy import text
+                self.db.execute(text("BEGIN IMMEDIATE"))
+            slot = (self.db.query(CollectionSlot).filter_by(slot_number=2)
+                    .with_for_update().first())
+            if slot is None or slot.status == "finished":
+                raise ValueError("Сначала подготовьте второй сбор")
+            settings = json.loads(slot.settings_json or "{}")
+            if not isinstance(settings, dict):
+                raise ValueError("Повреждены настройки второго сбора")
+            settings.update(announcement_text=announcement.strip(),
+                            start_time=time_hhmm,
+                            announce_override_enabled=True)
+            slot.settings_json = json.dumps(settings, ensure_ascii=False)
+            self.db.commit()
+            return time_hhmm
+        except Exception:
+            self.db.rollback()
+            raise
+
     def get_collection_two_time(self):
         """Return the configured wall-clock label for slot 2, if any."""
         import json
@@ -656,8 +732,17 @@ class Database:
             if t.role == "donat" and t.status in ("awaiting_receipt","pending_review"))
         guests_confirmed = sum(e.role == "guest" and e.approved_at is not None
                                for e in entries)
+        try:
+            public_settings = json.loads(slot.settings_json or "{}") if slot else {}
+        except (TypeError, ValueError):
+            public_settings = {}
+        party_count = (public_settings.get("party_count", 0)
+                       if isinstance(public_settings, dict) else 0)
+        if type(party_count) is not int or party_count < 0:
+            party_count = 0
         return {
             "slot": 2, "status": slot.status if slot else "not_configured",
+            "party_count": party_count,
             "chat_id": slot.chat_id if slot else None,
             "topic_id": slot.topic_id if slot else None,
             "donat": roles["donat"], "ruby": roles["ruby"],
@@ -1209,6 +1294,275 @@ class Database:
         self.db.refresh(entry)
         return entry
 
+    def move_participant_between_collections(self, source_slot: int, user_id: int, *,
+                                             expected_role: str | None = None,
+                                             expected_amount: int | None = None) -> dict:
+        """Admin move #1 <-> #2 with a single commit and an immutable receipt audit.
+
+        New dealer/sponsor receipt is required in the destination; old payment
+        proof is archived, never automatically reused or marked approved.
+        """
+        from models import (CollectionSlot, CollectionEntry, CollectionEntryArchive,
+                            CollectionTopup, Participant, ParticipantRole)
+        if source_slot not in (1, 2) or not self._valid_collection_profile_id(user_id):
+            raise ValueError("Некорректный сбор или игровой профиль")
+        target = 3 - source_slot
+        try:
+            # Always lock in the same order (primary admission, then slot #2).
+            # SQLite requires a write lock before aggregate capacity checks.
+            self._lock_primary_collection_capacity()
+            second = (self.db.query(CollectionSlot).filter_by(slot_number=2)
+                      .with_for_update().first())
+            if second is None or second.status != "open":
+                raise ValueError("Сбор №2 должен быть открыт")
+            if self._primary_live_setting("collection_open", "0") != "1":
+                raise ValueError("Сбор №1 должен быть открыт")
+            if self._primary_live_setting("collection_test_mode", "0") == "1" or second.mode == "test":
+                raise ValueError("Перенос между тестовыми и реальными сборами запрещён")
+            primary = self.db.query(Participant).filter_by(user_id=user_id).with_for_update().first()
+            entry = (self.db.query(CollectionEntry)
+                     .filter_by(collection_id=second.id, user_id=user_id)
+                     .with_for_update().first())
+            if source_slot == 1:
+                if entry is not None:
+                    raise ValueError("Пользователь уже записан в сбор №2")
+                if primary is None:
+                    raise ValueError("Участник первого сбора не найден")
+                if (primary.role == ParticipantRole.PENDING
+                        and primary.pending_role not in (ParticipantRole.DONAT, ParticipantRole.RUBY)
+                        and not primary.is_guest):
+                    raise ValueError("В первом сборе нет действующей заявки")
+                if primary.role in (ParticipantRole.DONAT, ParticipantRole.RUBY):
+                    if primary.receipt_status == "pending":
+                        raise ValueError("Сначала проверьте чек докупки первого сбора")
+                    role = primary.role.value
+                    amount = int(primary.tickets if role == "donat" else primary.ruby_amount)
+                    approved = True
+                elif primary.role == ParticipantRole.GUEST:
+                    if primary.guest_via_plus:
+                        raise ValueError("Гость за Е: сначала согласуйте возврат Е с администратором")
+                    role, amount, approved = "guest", 1, True
+                elif primary.pending_role in (ParticipantRole.DONAT, ParticipantRole.RUBY):
+                    # Do not orphan a submitted proof while administrators are reviewing it.
+                    # Pending reservations without a file may be moved as new applications.
+                    if (primary.receipt_status in ("pending", "processing")
+                            and primary.receipt_file_id):
+                        raise ValueError("Сначала подтвердите или отклоните чек сбора №1")
+                    role = primary.pending_role.value
+                    amount = int(primary.pending_tickets if role == "donat" else primary.pending_ruby_amount)
+                    approved = False
+                else:
+                    role, amount, approved = "guest", 1, False
+                if expected_role is not None and (role != expected_role or amount != expected_amount):
+                    raise ValueError("Роль или количество заявки изменилось после выбора")
+                if role != "guest" and not 1 <= amount <= 1000:
+                    raise ValueError("Некорректное количество билетов или алмазов (1–1000)")
+                try:
+                    slot_settings = json.loads(second.settings_json or "{}")
+                except (TypeError, ValueError) as exc:
+                    raise ValueError("Повреждены настройки второго сбора") from exc
+                if not isinstance(slot_settings, dict):
+                    raise ValueError("Некорректные настройки второго сбора")
+                if role == "donat" and slot_settings.get("allow_donat") is False:
+                    raise ValueError("Дилеры отключены во втором сборе")
+                if role == "ruby" and slot_settings.get("allow_ruby") is False:
+                    raise ValueError("Спонсоры отключены во втором сборе")
+                thresholds = self.get_collection_two_thresholds()
+                if role in ("donat", "ruby"):
+                    minimum = thresholds["min_tickets" if role == "donat" else "min_ruby"]
+                    if amount < minimum:
+                        raise ValueError(f"Для сбора №2 необходимо минимум {minimum}; сейчас {amount}")
+                    available = self.get_collection_two_places()[role]["free"]
+                    if available < 1:
+                        raise ValueError("В сборе №2 нет свободных мест выбранной роли")
+                    if role == "donat" and self.get_collection_two_capacity()["tickets"]["free"] < amount:
+                        raise ValueError("Во втором сборе недостаточно свободных билетов")
+                elif role == "guest":
+                    if thresholds["max_guest"] < 1:
+                        raise ValueError("Гости отключены во втором сборе")
+                    if approved and self.get_collection_two_capacity()["guest"]["free"] < 1:
+                        raise ValueError("Во втором сборе закончились гостевые места")
+                slot_one = self.get_collection_slot(1)
+                self.db.add(CollectionEntryArchive(
+                    collection_id=slot_one.id if slot_one else 0,
+                    user_id=user_id, display_name=primary.name or "",
+                    username=primary.username or "",
+                    game_nickname=primary.game_nickname or "",
+                    game_tag=primary.game_tag or "", role=role,
+                    tickets=amount if role == "donat" else 0,
+                    ruby_amount=amount if role == "ruby" else 0,
+                    total_price=(int(primary.total_price or 0) if primary.role != ParticipantRole.PENDING
+                                 else int(primary.pending_total_price or 0)),
+                    receipt_file_id=primary.receipt_file_id,
+                    receipt_status=primary.receipt_status or "none",
+                    is_guest=role == "guest", joined_at=primary.registered_at,
+                    approved_at=primary.approved_at, outcome="transfer_1_to_2",
+                ))
+                cost = (amount * self.get_collection_two_tariffs()[0] if role == "donat" else 0)
+                self.db.add(CollectionEntry(
+                    collection_id=second.id, user_id=user_id, role=role,
+                    display_name=(primary.name or "")[:255],
+                    username=(primary.username or "")[:255],
+                    game_nickname=(primary.game_nickname or "")[:100],
+                    game_tag=(primary.game_tag or "")[:50],
+                    tickets=amount if role == "donat" else 0,
+                    ruby_amount=amount if role == "ruby" else 0,
+                    total_price=cost, is_guest=role == "guest",
+                    receipt_file_id=None,
+                    receipt_status="not_required" if role == "guest" else "not_submitted",
+                    approved_at=datetime.now() if role == "guest" and approved else None,
+                ))
+                primary.role = ParticipantRole.PENDING
+                primary.tickets = primary.ruby_amount = primary.total_price = 0
+                primary.paid = False
+                primary.approved_at = None
+                # Attendance/invitation flags belong to the old first-round entry.
+                primary.invite_sent = False
+                primary.meeting_confirmed = False
+                primary.pending_role = None
+                primary.pending_tickets = primary.pending_ruby_amount = primary.pending_total_price = 0
+                primary.receipt_file_id = None
+                primary.receipt_status = "none"
+                primary.receipt_admin_messages = None
+                primary.is_guest = primary.guest_via_plus = False
+            else:
+                if entry is None:
+                    raise ValueError("Заявка второго сбора не найдена")
+                if primary is not None and (
+                    primary.role != ParticipantRole.PENDING
+                    or primary.pending_role is not None or primary.is_guest
+                    or primary.receipt_status == "pending"
+                ):
+                    raise ValueError("У пользователя уже есть действующая заявка сбора №1")
+                if entry.receipt_status == "redeemed_e":
+                    raise ValueError("Гость за Е: сначала согласуйте возврат Е с администратором")
+                if (entry.receipt_status in ("pending", "processing")
+                        and entry.receipt_file_id):
+                    raise ValueError("Сначала подтвердите или отклоните чек сбора №2")
+                topups = (self.db.query(CollectionTopup).filter_by(
+                    collection_id=second.id, user_id=user_id).with_for_update().all())
+                if any(t.status in ("awaiting_receipt", "pending_review") for t in topups):
+                    raise ValueError("Сначала обработайте незавершённые докупки сбора №2")
+                role = entry.role
+                amount = int(entry.tickets if role == "donat" else entry.ruby_amount) if role != "guest" else 1
+                approved = entry.approved_at is not None
+                if expected_role is not None and (role != expected_role or amount != expected_amount):
+                    raise ValueError("Роль или количество заявки изменилось после выбора")
+                if role not in ("donat", "ruby", "guest") or not 1 <= amount <= 1000:
+                    raise ValueError("Некорректная роль или количество во втором сборе")
+                limits = self._primary_capacity_limits()
+                if role == "guest":
+                    if limits["guest"] < 1:
+                        raise ValueError("Гости отключены в первом сборе")
+                    if approved and len(self.get_participants_by_role(ParticipantRole.GUEST)) >= limits["guest"]:
+                        raise ValueError("Гостевые места первого сбора заняты")
+                else:
+                    minimum = int(self._primary_live_setting(
+                        "min_tickets_override" if role == "donat" else "min_ruby_override", "1"))
+                    if amount < minimum:
+                        raise ValueError(f"Для первого сбора требуется минимум {minimum}")
+                    applicant = primary or Participant(user_id=user_id, name=entry.display_name or "Участник",
+                                                        role=ParticipantRole.PENDING)
+                    selected_role = ParticipantRole.DONAT if role == "donat" else ParticipantRole.RUBY
+                    self._check_primary_role_capacity(applicant, selected_role, amount)
+                self.db.add(CollectionEntryArchive(
+                    collection_id=second.id, user_id=entry.user_id,
+                    display_name=entry.display_name, username=entry.username,
+                    game_nickname=entry.game_nickname, game_tag=entry.game_tag,
+                    role=role, tickets=entry.tickets, ruby_amount=entry.ruby_amount,
+                    total_price=entry.total_price, receipt_file_id=entry.receipt_file_id,
+                    receipt_status=entry.receipt_status, is_guest=entry.is_guest,
+                    joined_at=entry.joined_at, approved_at=entry.approved_at,
+                    outcome="transfer_2_to_1",
+                ))
+                for topup in topups:
+                    if topup.status in ("approved", "rejected"):
+                        topup.status = "cancelled_after_transfer"
+                self.db.delete(entry)
+                if primary is None:
+                    primary = Participant(
+                        user_id=user_id, name=(entry.display_name or "Участник")[:255],
+                        username=entry.username,
+                        game_nickname=entry.game_nickname, game_tag=entry.game_tag,
+                        role=ParticipantRole.PENDING,
+                    )
+                    self.db.add(primary)
+                if role == "guest":
+                    primary.role = ParticipantRole.GUEST if approved else ParticipantRole.PENDING
+                    primary.is_guest = True
+                    primary.paid = False
+                    primary.approved_at = datetime.now() if approved else None
+                    primary.receipt_status = "none"
+                    primary.pending_role = None
+                    primary.pending_tickets = primary.pending_ruby_amount = primary.pending_total_price = 0
+                    primary.receipt_file_id = None
+                    primary.receipt_admin_messages = None
+                    primary.tickets = primary.ruby_amount = primary.total_price = 0
+                else:
+                    primary.role = ParticipantRole.PENDING
+                    primary.pending_role = selected_role
+                    primary.pending_tickets = amount if role == "donat" else 0
+                    primary.pending_ruby_amount = amount if role == "ruby" else 0
+                    primary.pending_total_price = (
+                        amount * int(self._primary_live_setting("price_per_ticket", "0"))
+                        if role == "donat" else 0)
+                    # Reserve pending slot/tickets now, but no receipt can be approved
+                    # until a new file has actually been attached.
+                    primary.receipt_status = "pending"
+                    primary.receipt_file_id = None
+                    primary.receipt_admin_messages = None
+                    primary.approved_at = None
+                    primary.paid = False
+                    primary.tickets = primary.ruby_amount = primary.total_price = 0
+                    primary.is_guest = False
+                    primary.guest_via_plus = False
+                # Do not inherit confirmation from a previous first-round signup.
+                primary.invite_sent = False
+                primary.meeting_confirmed = False
+            # Retire any unfinished transfer label for the round being left.
+            # Otherwise a later, unrelated signup can inherit the old origin.
+            previous_marker = self.db.query(Settings).filter_by(
+                key=f"scm_transfer_pending_receipt:{source_slot}:{user_id}").first()
+            if previous_marker is not None:
+                previous_marker.value = ""
+            marker = f"scm_transfer_pending_receipt:{target}:{user_id}"
+            current_marker = self.db.query(Settings).filter_by(key=marker).first()
+            if current_marker is not None:
+                current_marker.value = str(source_slot) if role != "guest" else ""
+            elif role != "guest":
+                self.db.add(Settings(key=marker, value=str(source_slot)))
+            result = {
+                "user_id": user_id, "from": source_slot, "to": target,
+                "role": role, "amount": amount, "guest_approved": approved,
+                "name": ((primary.name if primary else "") or
+                         (entry.display_name if entry else "") or str(user_id)),
+            }
+            self.db.commit()
+            return result
+        except Exception:
+            self.db.rollback()
+            raise
+
+    def recent_transfer_origin(self, target_slot: int, user_id: int) -> int | None:
+        """Pending cross-collection receipt label; no previously approved proof reused."""
+        if target_slot not in (1, 2):
+            return None
+        key = f"scm_transfer_pending_receipt:{target_slot}:{user_id}"
+        row = self.db.query(Settings).filter_by(key=key).first()
+        if row is None or row.value != str(3 - target_slot):
+            return None
+        if target_slot == 1:
+            current = self.get_participant(user_id)
+            if (current is None or current.role != ParticipantRole.PENDING
+                    or current.pending_role not in (ParticipantRole.DONAT, ParticipantRole.RUBY)):
+                return None
+        else:
+            current = self.get_collection_entry(2, user_id)
+            if (current is None or current.role not in ("donat", "ruby")
+                    or current.receipt_status not in ("not_submitted", "pending", "rejected")):
+                return None
+        return 3 - target_slot
+
     def register_collection_two(self, user_id: int, role: str, amount: int = 1, *, display_name: str = "", username: str = ""):
         """Insert a slot-2 application exactly once, never modifying old approvals.
 
@@ -1511,7 +1865,12 @@ class Database:
             raise
 
     def cancel_collection_two_application(self, user_id: int, *,
-                                           allow_confirmed: bool = False):
+                                           allow_confirmed: bool = False,
+                                           admin_id: int | None = None,
+                                           block_user: bool = False,
+                                           expected_role: str | None = None,
+                                           expected_amount: int | None = None,
+                                           expected_status: str | None = None):
         """Withdraw the selected game profile from slot 2 and release its seat.
 
         Keep approved/pending receipt evidence in CollectionEntryArchive.
@@ -1527,13 +1886,23 @@ class Database:
                 self.db.execute(text("BEGIN IMMEDIATE"))
             slot = (self.db.query(CollectionSlot)
                     .filter_by(slot_number=2).with_for_update().first())
-            if slot is None or slot.status != "open":
+            if (slot is None or (slot.status != "open"
+                    and (admin_id is None or slot.status not in ("draft", "closed")))):
                 raise ValueError("Сбор №2 закрыт — обратитесь к администратору")
             entry = (self.db.query(CollectionEntry)
                      .filter_by(collection_id=slot.id, user_id=user_id)
                      .with_for_update().first())
             if entry is None:
                 raise ValueError("В этом профиле нет заявки на сбор №2")
+            if admin_id is not None:
+                if type(admin_id) is not int or admin_id <= 0:
+                    raise ValueError("Неверный администратор")
+                actual_amount = int(
+                    entry.tickets if entry.role == "donat"
+                    else entry.ruby_amount if entry.role == "ruby" else 1)
+                if (entry.role != expected_role or actual_amount != expected_amount
+                        or entry.receipt_status != expected_status):
+                    raise ValueError("Заявка изменилась. Обновите список и подтвердите заново.")
             if entry.receipt_status == "redeemed_e":
                 raise ValueError(
                     "Гость за Е-баллы: для отмены и возврата Е обратитесь к администратору"
@@ -1550,7 +1919,9 @@ class Database:
                 total_price=entry.total_price, receipt_file_id=entry.receipt_file_id,
                 receipt_status=entry.receipt_status, is_guest=entry.is_guest,
                 joined_at=entry.joined_at, approved_at=entry.approved_at,
-                outcome="self_withdrawn" if allow_confirmed else "withdrawn",
+                outcome=("admin_blocked" if block_user else "admin_removed")
+                        if admin_id is not None else
+                        ("self_withdrawn" if allow_confirmed else "withdrawn"),
             ))
             for topup in self.db.query(CollectionTopup).filter_by(
                 collection_id=slot.id, user_id=user_id,
@@ -1560,6 +1931,12 @@ class Database:
                 elif topup.status == "approved":
                     topup.status = "cancelled_after_approval"
             self.db.delete(entry)
+            transfer_marker = self.db.query(Settings).filter_by(
+                key=f"scm_transfer_pending_receipt:2:{user_id}").first()
+            if transfer_marker is not None:
+                transfer_marker.value = ""
+            if block_user:
+                self._admin_block_in_transaction(user_id, admin_id)
             self.db.commit()
             return True
         except Exception:
@@ -1797,6 +2174,11 @@ class Database:
                         raise ValueError("Лимит билетов сбора №2 уже исчерпан")
             entry.receipt_status = "approved" if approve else "rejected"
             entry.approved_at = datetime.now() if approve else None
+            if slot_number == 2 and approve:
+                marker = self.db.query(Settings).filter_by(
+                    key=f"scm_transfer_pending_receipt:2:{user_id}").first()
+                if marker is not None:
+                    marker.value = ""
             self.db.commit()
             self.db.refresh(entry)
             return entry
@@ -1989,8 +2371,12 @@ class Database:
         return eligible
 
     def get_pending_receipts(self) -> List[Participant]:
-        """Чеки, которые всё ещё ждут решения админа (не подтверждены и не отклонены)."""
-        return self.db.query(Participant).filter(Participant.receipt_status == 'pending').all()
+        """Only uploaded first-round receipts; a reserved seat is not an uploaded check."""
+        return (self.db.query(Participant)
+                .filter(Participant.receipt_status == 'pending')
+                .filter(Participant.receipt_file_id.is_not(None))
+                .filter(Participant.receipt_file_id != '')
+                .all())
 
     def confirm_meeting_attendance(self, user_id: int) -> bool:
         """Отмечает, что участник подтвердил присутствие на встрече"""
@@ -2365,7 +2751,8 @@ class Database:
             self._lock_primary_collection_capacity()
             claimed = (
                 self.db.query(Participant)
-                .filter(Participant.user_id == user_id, Participant.receipt_status == 'pending')
+                .filter(Participant.user_id == user_id, Participant.receipt_status == 'pending',
+                        Participant.receipt_file_id.is_not(None))
                 .update({Participant.receipt_status: 'processing'}, synchronize_session=False)
             )
             if claimed != 1:
@@ -2425,6 +2812,10 @@ class Database:
 
             participant.paid = True
             participant.receipt_status = 'approved'
+            marker = self.db.query(Settings).filter_by(
+                key=f"scm_transfer_pending_receipt:1:{user_id}").first()
+            if marker is not None:
+                marker.value = ""
             self.db.commit()
             self.db.refresh(participant)
             return participant, "OK"
@@ -2439,7 +2830,8 @@ class Database:
         try:
             claimed = (
                 self.db.query(Participant)
-                .filter(Participant.user_id == user_id, Participant.receipt_status == 'pending')
+                .filter(Participant.user_id == user_id, Participant.receipt_status == 'pending',
+                        Participant.receipt_file_id.is_not(None))
                 .update({Participant.receipt_status: 'processing'}, synchronize_session=False)
             )
             if claimed != 1:
@@ -2463,7 +2855,12 @@ class Database:
             logger.error(f"❌ Ошибка отклонения чека: {e}")
             raise
 
-    def cancel_primary_unconfirmed_application(self, user_id: int) -> bool:
+    def cancel_primary_unconfirmed_application(self, user_id: int, *,
+                                               admin_id: int | None = None,
+                                               block_user: bool = False,
+                                               expected_role: str | None = None,
+                                               expected_amount: int | None = None,
+                                               expected_status: str | None = None) -> bool:
         """Cancel the active first-round registration without losing its audit trail.
 
         Owner initiates this explicitly, and must still submit a NEW application
@@ -2474,11 +2871,27 @@ class Database:
         from models import CollectionEntryArchive
         try:
             self._lock_primary_collection_capacity()
-            if self._primary_live_setting("collection_open", "0") != "1":
+            if (admin_id is None
+                    and self._primary_live_setting("collection_open", "0") != "1"):
                 raise ValueError("Сбор №1 закрыт — отменить участие может администратор")
             participant = self.get_participant(user_id)
             if participant is None:
                 raise ValueError("Профиль не найден")
+            if admin_id is not None:
+                if type(admin_id) is not int or admin_id <= 0:
+                    raise ValueError("Неверный администратор")
+                real_role = (participant.role.value if participant.role != ParticipantRole.PENDING
+                             else participant.pending_role.value if participant.pending_role
+                             in (ParticipantRole.DONAT, ParticipantRole.RUBY)
+                             else "guest" if participant.is_guest else None)
+                real_amount = int(
+                    (participant.tickets if participant.role != ParticipantRole.PENDING
+                     else participant.pending_tickets) if real_role == "donat" else
+                    (participant.ruby_amount if participant.role != ParticipantRole.PENDING
+                     else participant.pending_ruby_amount) if real_role == "ruby" else 1)
+                if (real_role != expected_role or real_amount != expected_amount
+                        or (participant.receipt_status or "none") != expected_status):
+                    raise ValueError("Заявка изменилась. Обновите список и подтвердите заново.")
             if participant.guest_via_plus:
                 raise ValueError(
                     "Гость за Е-баллы: для отмены и возврата Е обратитесь к администратору"
@@ -2510,7 +2923,8 @@ class Database:
                 receipt_status=participant.receipt_status or "none",
                 is_guest=bool(participant.is_guest or participant.role == ParticipantRole.GUEST),
                 approved_at=participant.approved_at,
-                outcome="self_withdrawn",
+                outcome=("admin_blocked" if block_user else "admin_removed")
+                        if admin_id is not None else "self_withdrawn",
             ))
             participant.role = ParticipantRole.PENDING
             participant.tickets = 0
@@ -2518,6 +2932,8 @@ class Database:
             participant.total_price = 0
             participant.paid = False
             participant.approved_at = None
+            participant.invite_sent = False
+            participant.meeting_confirmed = False
             participant.pending_role = None
             participant.pending_tickets = 0
             participant.pending_ruby_amount = 0
@@ -2527,11 +2943,60 @@ class Database:
             participant.receipt_admin_messages = None
             participant.is_guest = False
             participant.guest_via_plus = False
+            transfer_marker = self.db.query(Settings).filter_by(
+                key=f"scm_transfer_pending_receipt:1:{user_id}").first()
+            if transfer_marker is not None:
+                transfer_marker.value = ""
+            if block_user:
+                self._admin_block_in_transaction(user_id, admin_id)
             self.db.commit()
             return True
         except Exception:
             self.db.rollback()
             raise
+
+    def _admin_block_in_transaction(self, user_id: int, admin_id: int):
+        """Record a persistent SCM account block within the cancellation transaction."""
+        from config import config
+        from models import BotUserBlock
+        if admin_id is None or type(admin_id) is not int or admin_id <= 0:
+            raise ValueError("Неверный администратор")
+        telegram_id = abs(user_id)
+        dynamic = self.db.query(Settings.value).filter_by(key="dynamic_admin_ids").first()
+        dynamic_ids = set((dynamic[0] or "").split(",")) if dynamic else set()
+        if telegram_id in config.ADMIN_IDS or str(telegram_id) in {
+                item.strip() for item in dynamic_ids}:
+            raise ValueError("Администраторов SCM блокировать нельзя")
+        block = self.db.query(BotUserBlock).filter_by(user_id=telegram_id).first()
+        if block is None:
+            self.db.add(BotUserBlock(user_id=telegram_id, admin_id=admin_id))
+
+    def admin_remove_collection_participant(
+            self, slot: int, user_id: int, *, admin_id: int,
+            expected_role: str, expected_amount: int, expected_status: str,
+            block_user: bool = False) -> bool:
+        """Release ONLY the chosen collection place, with an archived payment snapshot.
+
+        Blocking additionally blocks the real Telegram account (both game profiles).
+        Guests paid with E cannot be silently withdrawn or refunded here.
+        """
+        if slot not in (1, 2) or not self._valid_collection_profile_id(user_id):
+            raise ValueError("Некорректный сбор или игровой профиль")
+        if type(admin_id) is not int or admin_id <= 0 or type(block_user) is not bool:
+            raise ValueError("Некорректное административное действие")
+        if expected_role not in ("donat", "ruby", "guest") or type(expected_amount) is not int:
+            raise ValueError("Неверные данные заявки")
+        if not isinstance(expected_status, str):
+            raise ValueError("Неверный статус чека")
+        if slot == 1:
+            return self.cancel_primary_unconfirmed_application(
+                user_id, admin_id=admin_id, block_user=block_user,
+                expected_role=expected_role, expected_amount=expected_amount,
+                expected_status=expected_status)
+        return self.cancel_collection_two_application(
+            user_id, allow_confirmed=True, admin_id=admin_id,
+            block_user=block_user, expected_role=expected_role,
+            expected_amount=expected_amount, expected_status=expected_status)
 
     def reset_participant_to_pending(self, user_id: int) -> bool:
         """Сбрасывает роль/оплату участника обратно в "ожидает выбора роли" -
@@ -2548,6 +3013,8 @@ class Database:
             participant.paid = False
             participant.receipt_status = 'none'
             participant.approved_at = None
+            participant.invite_sent = False
+            participant.meeting_confirmed = False
             participant.pending_role = None
             participant.pending_tickets = 0
             participant.pending_ruby_amount = 0
@@ -2559,6 +3026,10 @@ class Database:
             # хотя заново кнопку не нажимал.
             participant.is_guest = False
             participant.guest_via_plus = False
+            transfer_marker = self.db.query(Settings).filter_by(
+                key=f"scm_transfer_pending_receipt:1:{user_id}").first()
+            if transfer_marker is not None:
+                transfer_marker.value = ""
             self.db.commit()
             return True
         except Exception as e:

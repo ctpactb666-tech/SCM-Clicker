@@ -202,6 +202,7 @@ class Keyboards:
         return ReplyKeyboardMarkup(
             keyboard=[
                 [KeyboardButton(text="💰 Настройка оплаты/доп. пакетов")],
+                [KeyboardButton(text="🔵 Управление сбором №2")],
                 [KeyboardButton(text="🔎 Занятые места и чеки")],
                 [KeyboardButton(text="📝 Настройка Анонса")],
                 [KeyboardButton(text="📣 Рассылка")],
@@ -266,6 +267,7 @@ class Keyboards:
             keyboard=[
                 [KeyboardButton(text="➕ Создать / Добавить участников бота")],
                 [KeyboardButton(text="👤 Управление пользователями")],
+                [KeyboardButton(text="👥 Участники сборов №1/№2")],
                 [KeyboardButton(text="🎲 Гости SCM")],
                 [KeyboardButton(text="👥 Активность пользователей")],
                 [KeyboardButton(text="🔙 Назад к панели")],
