@@ -13796,7 +13796,8 @@ def format_collection_two_topup_caption(topup, entry) -> str:
         "🔵 Сбор №2 — чек ДОКУПКИ\n"
         f"👤 Ник: {str(entry.game_nickname or entry.display_name or 'не указан')[:100]}\n"
         f"🏷 Тег: {str(entry.game_tag or 'не указан')[:80]}\n"
-        f"🆔 Telegram ID: {topup.user_id}\n"
+        f"🆔 Telegram ID: {resolve_chat_id(topup.user_id)}\n"
+        f"👥 Игровой профиль: {'второй' if topup.user_id < 0 else 'основной'}\n"
         f"🎭 Роль: {role}\n{unit}\n{payment}\n"
         f"✅ Уже подтверждено: {current}\n"
         f"📊 После подтверждения этого чека: {current + topup.quantity}\n"
@@ -13821,7 +13822,7 @@ async def send_collection_two_topup_offer(bot, topup):
         "Денежный перевод не нужен, потребуется скриншот алмазов."
     )
     await bot.send_message(
-        topup.user_id,
+        resolve_chat_id(topup.user_id),
         f"🔵 Сбор №2 — предложение докупки №{topup.id}\n\n"
         f"{summary}\n\n"
         "После оплаты или подготовки подтверждения нажмите кнопку для отправки чека.",
@@ -13936,7 +13937,7 @@ async def collection_two_topup_receipt_start(callback: CallbackQuery, state: FSM
             slot = db.get_collection_slot(2)
             topup = db.get_collection_two_topup(topup_id)
         if (slot is None or slot.status != "open" or topup is None
-                or topup.user_id != callback.from_user.id
+                or resolve_chat_id(topup.user_id) != callback.from_user.id
                 or topup.status not in ("awaiting_receipt", "rejected")):
             raise ValueError("Докупка уже обработана или недоступна")
     except (ValueError, IndexError) as exc:
@@ -13996,16 +13997,21 @@ async def collection_two_topup_receipt_save(message: Message, state: FSMContext)
     topup_id = (await state.get_data()).get("topup_two_id")
     try:
         with Database() as db:
+            pending_topup = db.get_collection_two_topup(topup_id)
+            if (pending_topup is None
+                    or resolve_chat_id(pending_topup.user_id) != message.from_user.id):
+                raise ValueError("Докупка принадлежит другому Telegram-аккаунту")
+            profile_id = pending_topup.user_id
             topup = db.submit_collection_two_topup_receipt(
-                topup_id, message.from_user.id, file_id
+                topup_id, profile_id, file_id
             )
-            entry = db.get_collection_entry(2, message.from_user.id)
+            entry = db.get_collection_entry(2, profile_id)
             if entry is None:
                 raise ValueError("Участник сбора №2 не найден")
             confirmed = entry.tickets if topup.role == "donat" else entry.ruby_amount
             pending = sum(
                 item.quantity for item in db.get_collection_two_topups(
-                    status="pending_review", user_id=message.from_user.id
+                    status="pending_review", user_id=profile_id
                 ) if item.role == topup.role
             )
             progress = format_collection_two_quantity_summary(
@@ -14109,7 +14115,7 @@ async def collection_two_topup_review(callback: CallbackQuery):
     )
     try:
         await callback.bot.send_message(
-            topup.user_id,
+            resolve_chat_id(topup.user_id),
             (f"✅ Сбор №2 — докупка №{topup.id} подтверждена!\n"
              f"Добавлено: +{topup.quantity} "
              + ("билетов." if topup.role == "donat" else "алмазов.")
