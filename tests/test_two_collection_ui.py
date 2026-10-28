@@ -284,6 +284,8 @@ class DualCollectionMenuTests(unittest.TestCase):
                             game_nickname="S", game_tag="S2", ruby_amount=400,
                             approved_at="yes", receipt_status="approved"),
         ]
+        db.is_collection_roster_open.return_value = True
+        db.get_current_collection_roster.side_effect = lambda slot: (db.get_all_participants() if slot == 1 else db.get_collection_entries(2))
         first = handlers.format_admin_round_roster(db, 1, compact=True)
         second = handlers.format_admin_round_roster(db, 2, compact=True)
         self.assertIn("F1", first)
@@ -307,6 +309,8 @@ class DualCollectionMenuTests(unittest.TestCase):
             ],
             get_participant=lambda _: None,
         )
+        db.get_current_collection_roster = db.get_collection_entries
+        db.is_collection_roster_open = lambda slot: True
         result = handlers.collection_two_roster_text(db)
         self.assertIn("102", result)
         self.assertIn("104", result)

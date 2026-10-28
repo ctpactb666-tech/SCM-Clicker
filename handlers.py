@@ -7902,7 +7902,7 @@ def format_pending_user_block(i: int, p: set = None) -> str:
         lines.append("   " + " ".join(nick_tag_bits))
     return "\n".join(lines)
 
-def format_two_collection_public_roster(primary, secondary, *, show_guests=False) -> str:
+def format_two_collection_public_roster(primary, secondary, *, show_guests=False, primary_open=True, secondary_open=True) -> str:
     """Current confirmed participants of BOTH rounds; no shared role database."""
     lines = ["📋 *СПИСОК УЧАСТНИКОВ SCM PARTY* 📋",
              "━━━━━━━━━━━━━━━━━━━━━━", "", "🟢 *СБОР №1*"]
@@ -7911,6 +7911,8 @@ def format_two_collection_public_roster(primary, secondary, *, show_guests=False
         (ParticipantRole.RUBY, "💎 *Спонсоры:*", "💎", "ruby_amount"),
         (ParticipantRole.GUEST, "🎲 *Гости:*", None, None),
     )
+    primary = primary if primary_open else []
+    secondary = secondary if secondary_open else []
     first_total = 0
     for role, heading, icon, field in first_roles:
         if role == ParticipantRole.GUEST and not show_guests:
@@ -7925,7 +7927,7 @@ def format_two_collection_public_roster(primary, secondary, *, show_guests=False
                 lines.append(line)
             first_total += len(rows)
     if not first_total:
-        lines.append("Пока нет подтверждённых участников.")
+        lines.append("Пока нет подтверждённых участников." if primary_open else "Сбор закрыт. Текущий список пуст.")
     lines.extend(["", f"🎯 *Всего в сборе №1: {first_total}*", "",
                   "━━━━━━━━━━━━━━━━━━━━━━", "", "🔵 *СБОР №2*"])
 
@@ -7958,7 +7960,7 @@ def format_two_collection_public_roster(primary, secondary, *, show_guests=False
                 lines.append(line)
             second_total += len(rows)
     if not second_total:
-        lines.append("Пока нет подтверждённых участников.")
+        lines.append("Пока нет подтверждённых участников." if secondary_open else "Сбор закрыт. Текущий список пуст.")
     lines.extend(["", f"🎯 *Всего в сборе №2: {second_total}*"])
     return "\n".join(lines)
 
@@ -7966,11 +7968,13 @@ def format_two_collection_public_roster(primary, secondary, *, show_guests=False
 async def show_list(message: Message):
     real_user_id = message.from_user.id
     with Database() as db:
-        primary = db.get_all_participants()
-        secondary = db.get_collection_entries(2)
+        primary = db.get_current_collection_roster(1)
+        secondary = db.get_current_collection_roster(2)
         # Render while SQLAlchemy objects are attached to their session.
         text = format_two_collection_public_roster(
             primary, secondary, show_guests=is_admin(real_user_id),
+            primary_open=db.is_collection_roster_open(1),
+            secondary_open=db.is_collection_roster_open(2),
         )
     sent_ids = await send_long_text(
         message, text, reply_markup=InlineKeyboardMarkup(
@@ -8606,10 +8610,11 @@ async def handle_admin_back_to_panel(message: Message):
 
 # ----- КОРЕНЬ АДМИНКИ: 9 ПУНКТОВ REPLY-КЛАВИАТУРЫ -----
 
-def collection_two_roster_text(db, *, guests_only: bool = False, include_pending: bool = False) -> str:
+def collection_two_roster_text(db, *, guests_only: bool = False, include_pending: bool = False, include_inactive: bool = False) -> str:
     """Produce a collection-2-only roster; unpaid entries never reach the final list."""
     rows = []
-    for entry in db.get_collection_entries(2):
+    entries = db.get_collection_entries(2) if include_inactive else db.get_current_collection_roster(2)
+    for entry in entries:
         if guests_only and (not entry.is_guest or entry.approved_at is not None or entry.receipt_status == "rejected"):
             continue
         if not include_pending and not guests_only and not (
@@ -8635,6 +8640,8 @@ def collection_two_roster_text(db, *, guests_only: bool = False, include_pending
     description = ("В финальный список включены только гости и участники с подтверждённым чеком.\n"
                    if not guests_only and not include_pending else "")
     result = title + "\n\n" + description + ("\n".join(rows) if rows else "Список пока пуст.")
+    if not include_inactive and not db.is_collection_roster_open(2):
+        result = title + "\n\nСбор закрыт. Текущий список пуст."
     return result
 
 
@@ -9746,14 +9753,16 @@ def format_admin_round_roster(db, slot: int, *, compact: bool) -> str:
         raise ValueError("Выберите сбор №1 или №2")
     title = (f"📋 *{'КОМПАКТНЫЙ' if compact else 'ТОЧНЫЙ'} СПИСОК — СБОР №{slot}*"
              "\n━━━━━━━━━━━━━━━━━━━━━━\n")
+    if not db.is_collection_roster_open(slot):
+        return title + "\nСбор закрыт. Текущий список пуст.\n🎯 *Всего участников: 0*"
     if slot == 1:
-        persons = db.get_all_participants()
+        persons = db.get_current_collection_roster(1)
         groups = [(ParticipantRole.DONAT, "💰 *Дилеры:*", "tickets", "🎫"),
                   (ParticipantRole.RUBY, "💎 *Спонсоры:*", "ruby_amount", "💎"),
                   (ParticipantRole.GUEST, "🎲 *Гости:*", None, None)]
     else:
         persons = [
-            p for p in db.get_collection_entries(2)
+            p for p in db.get_current_collection_roster(2)
             if ((p.role == "guest" and p.approved_at is not None)
                 or (p.role in ("donat", "ruby")
                     and db._second_entry_has_proof(p)))
@@ -11393,9 +11402,9 @@ async def _apply_collection_two_status(callback: CallbackQuery, status: str):
         return
     try:
         with Database() as db:
+            published_roster = collection_two_roster_text(db, include_inactive=True) if status == "finished" else ""
             updated = db.change_collection_status(2, status)
             target_chat, target_topic = updated.chat_id, updated.topic_id
-            published_roster = collection_two_roster_text(db) if status == "finished" else ""
     except ValueError as exc:
         await callback.answer(str(exc)[:180], show_alert=True)
         return
@@ -18638,7 +18647,6 @@ async def admin_close_collection_really(callback: CallbackQuery, state: FSMConte
 
     with Database() as db:
         db.create_backup("Авто: перед закрытием сбора")
-        db.set_setting('collection_open', '0')
         mark_collection_closed_early(db)
         announce_msg_id = db.get_setting('announcement_message_id', '')
         announce_chat_id = db.get_setting('announcement_chat_id', '')
@@ -18665,8 +18673,7 @@ async def admin_close_collection_really(callback: CallbackQuery, state: FSMConte
             for p in participants if p.role in (ParticipantRole.DONAT, ParticipantRole.RUBY, ParticipantRole.GUEST)
         ]
 
-        for uid in to_reset:
-            db.reset_participant_to_pending(uid)
+        db.close_primary_round()
 
         db.reset_stats()
 
@@ -18833,12 +18840,10 @@ async def close_collection_after_invite(bot, delay_seconds: int = 300):
                 or (p.role == ParticipantRole.PENDING and p.receipt_status in ('pending', 'rejected'))
             ]
             reset_ids = [p.user_id for p in paid_participants]
-            for uid in reset_ids:
-                db.reset_participant_to_pending(uid)
             # Как при ручном завершении: не переносить деньги и регистрации
             # прошедшего сбора в статистику следующего. Бэкап выше уже создан.
             db.reset_stats()
-            db.set_setting('collection_open', '0')
+            db.close_primary_round()
 
         welcome_chat_id = get_welcome_chat_id()
         if welcome_chat_id and reset_ids:
@@ -22000,7 +22005,7 @@ async def cmd_final_list(message: Message):
 
 def generate_final_participants_list() -> str:
     with Database() as db:
-        participants = [p for p in db.get_all_participants()
+        participants = [p for p in db.get_current_collection_roster(1)
                         if p.role in (ParticipantRole.DONAT, ParticipantRole.RUBY, ParticipantRole.GUEST)]
 
         donat = [p for p in participants if p.role == ParticipantRole.DONAT]
@@ -22062,7 +22067,7 @@ async def final_compact(callback: CallbackQuery):
         return
 
     with Database() as db:
-        participants = db.get_all_participants()
+        participants = db.get_current_collection_roster(1)
         donat = [p for p in participants if p.role == ParticipantRole.DONAT]
         ruby = [p for p in participants if p.role == ParticipantRole.RUBY]
         guests = [p for p in participants if p.role == ParticipantRole.GUEST]
@@ -22125,7 +22130,7 @@ async def final_export(callback: CallbackQuery):
         return
 
     with Database() as db:
-        participants = db.get_all_participants()
+        participants = db.get_current_collection_roster(1)
 
         data = {
             'event': {
@@ -22206,7 +22211,7 @@ async def final_export_excel(message: Message):
         )
         return
     with Database() as db:
-        participants = db.get_all_participants()
+        participants = db.get_current_collection_roster(1)
 
     wb = openpyxl.Workbook()
     ws = wb.active
@@ -23577,11 +23582,9 @@ async def complete_finalize(callback: CallbackQuery):
         # гостях прошлого сбора навсегда, хотя сообщение админу утверждало "все
         # участники сброшены в ожидание". На следующем сборе такие участники не
         # могли зарегистрироваться заново (can_assign_role требует role == PENDING).
-        for uid, role, name, username, tickets, ruby_amount in eligible_info:
-            db.reset_participant_to_pending(uid)
 
         db.reset_stats()
-        db.set_setting('collection_open', '0')
+        db.close_primary_round()
         mark_collection_closed_early(db)
 
         # "🎯 Завершить сбор" - это осознанное подтверждение админом, что вечеринка
@@ -24357,7 +24360,6 @@ async def handle_test_collection_cancel_btn(message: Message):
 
     with Database() as db:
         db.create_backup("Авто: перед завершением тестового сбора")
-        db.set_setting('collection_open', '0')
         db.set_setting('collection_test_mode', '0')
         mark_collection_closed_early(db)
         announce_msg_id = db.get_setting('announcement_message_id', '')
@@ -24382,8 +24384,7 @@ async def handle_test_collection_cancel_btn(message: Message):
             for p in participants if p.role in (ParticipantRole.DONAT, ParticipantRole.RUBY, ParticipantRole.GUEST)
         ]
 
-        for uid in to_reset:
-            db.reset_participant_to_pending(uid)
+        db.close_primary_round()
 
         db.reset_stats()
 

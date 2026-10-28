@@ -193,6 +193,12 @@ async def main():
 
     # Инициализация базы данных
     init_db()
+    from database import Database
+    with Database() as db:
+        cleaned_primary = db.close_primary_round(only_if_closed=True)
+    with Database() as db:
+        cleaned_secondary = db.cleanup_closed_collection_two()
+    logger.info("Closed-round cleanup: first=%s second=%s", cleaned_primary, cleaned_secondary)
     cleanup_legacy_voice_assistant_data()
     logger.info("✅ База данных SCM Party инициализирована")
 

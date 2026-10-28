@@ -36,6 +36,21 @@ class Database:
             raise ValueError("Допустимы только сборы №1 и №2")
         return self.db.query(CollectionSlot).filter_by(slot_number=slot_number).first()
 
+    def is_collection_roster_open(self, slot_number: int) -> bool:
+        """Read live status, bypassing the settings cache and ORM identity map."""
+        if slot_number == 1:
+            return self.db.query(Settings.value).filter_by(key="collection_open").scalar() == "1"
+        if slot_number == 2:
+            from models import CollectionSlot
+            return self.db.query(CollectionSlot.status).filter_by(slot_number=2).scalar() == "open"
+        raise ValueError("Выберите сбор №1 или №2")
+
+    def get_current_collection_roster(self, slot_number: int):
+        """Closed-round data stays available to backups/history, never live lists."""
+        if not self.is_collection_roster_open(slot_number):
+            return []
+        return self.get_all_participants() if slot_number == 1 else self.get_collection_entries(2)
+
     @staticmethod
     def _second_entry_has_proof(entry):
         """Paid seats count only after uploading an actual proof.
@@ -998,50 +1013,14 @@ class Database:
                 )]
                 if not eligible:
                     raise ValueError("Нельзя завершить сбор №2 без подтверждённых участников. Для отмены выберите закрытие.")
-            # A new round must not inherit old participants, approved receipts,
-            # or prices from a completed/cancelled round. Archive before clearing,
-            # in the SAME transaction as switching back to draft.
-            if slot_number == 2 and new_status == "draft" and slot.status in ("closed", "finished"):
-                from models import CollectionEntry, CollectionEntryArchive
-                old_entries = self.db.query(CollectionEntry).filter_by(collection_id=slot.id).all()
-                # Save the old round before deleting entries, atomically with
-                # the status transition. Never commit halfway through a reset.
-                # Back up the round even when it has zero registrations:
-                # the slot status, time, tariffs and topic still matter.
+            if slot_number == 2 and (
+                    new_status in ("closed", "finished") or
+                    (new_status == "draft" and slot.status in ("closed", "finished"))):
                 self.create_collection_two_backup(
-                    label=f"перед новым раундом {datetime.now():%Y-%m-%d %H:%M:%S}",
+                    label=f"перед {new_status} {datetime.now():%Y-%m-%d %H:%M:%S}",
                     _commit=False,
                 )
-                for entry in old_entries:
-                    self.db.add(CollectionEntryArchive(
-                        collection_id=entry.collection_id,
-                        user_id=entry.user_id,
-                        display_name=entry.display_name,
-                        username=entry.username,
-                        game_nickname=entry.game_nickname,
-                        game_tag=entry.game_tag,
-                        role=entry.role,
-                        tickets=entry.tickets,
-                        ruby_amount=entry.ruby_amount,
-                        total_price=entry.total_price,
-                        receipt_file_id=entry.receipt_file_id,
-                        receipt_status=entry.receipt_status,
-                        is_guest=entry.is_guest,
-                        joined_at=entry.joined_at,
-                        approved_at=entry.approved_at,
-                        outcome=slot.status,
-                    ))
-                    self.db.delete(entry)
-                self.db.flush()
-            if slot_number == 2 and new_status in ("closed", "finished"):
-                # Snapshot entries, guest decisions and all topups BEFORE the
-                # status change; do not rely on an admin preparing another round
-                # to create the only backup of an already-completed collection.
-                self.create_collection_two_backup(
-                    label=f"перед {'завершением' if new_status == 'finished' else 'закрытием'}"
-                          f" {datetime.now():%Y-%m-%d %H:%M:%S}",
-                    _commit=False,
-                )
+                self._archive_clear_collection_two(slot, new_status if new_status != "draft" else slot.status)
             if slot_number == 2 and new_status in ("closed", "finished", "draft"):
                 from models import CollectionTopup
                 # Never allow old-round offer links to affect a later round.
@@ -1053,6 +1032,93 @@ class Database:
             self.db.commit()
             self.db.refresh(slot)
             return slot
+        except Exception:
+            self.db.rollback()
+            raise
+
+    def _archive_clear_collection_two(self, slot, outcome):
+        """Caller holds the collection lock and saved its full backup."""
+        from models import CollectionEntry, CollectionEntryArchive
+        entries = self.db.query(CollectionEntry).filter_by(collection_id=slot.id).all()
+        fields = ("collection_id", "user_id", "display_name", "username",
+                  "game_nickname", "game_tag", "role", "tickets", "ruby_amount",
+                  "total_price", "receipt_file_id", "receipt_status", "is_guest",
+                  "joined_at", "approved_at")
+        for entry in entries:
+            self.db.add(CollectionEntryArchive(
+                **{key: getattr(entry, key) for key in fields}, outcome=outcome))
+            self.db.delete(entry)
+        self.db.flush()
+        return len(entries)
+
+    def cleanup_closed_collection_two(self):
+        """Repair old closed/finished rounds once, without touching an open round."""
+        from models import CollectionSlot, CollectionEntry, CollectionTopup
+        try:
+            if self.db.get_bind().dialect.name == "sqlite":
+                from sqlalchemy import text
+                self.db.execute(text("BEGIN IMMEDIATE"))
+            slot = self.db.query(CollectionSlot).filter_by(slot_number=2).with_for_update().first()
+            if slot is None or slot.status not in ("closed", "finished"):
+                self.db.rollback()
+                return 0
+            if not self.db.query(CollectionEntry.id).filter_by(collection_id=slot.id).first():
+                self.db.rollback()
+                return 0
+            self.create_collection_two_backup(label="Очистка остатков закрытого сбора №2", _commit=False)
+            count = self._archive_clear_collection_two(slot, slot.status)
+            self.db.query(CollectionTopup).filter_by(collection_id=slot.id).filter(
+                CollectionTopup.status.in_(("awaiting_receipt", "pending_review"))
+            ).update({"status": "expired"}, synchronize_session=False)
+            self.db.commit()
+            return count
+        except Exception:
+            self.db.rollback()
+            raise
+
+    def close_primary_round(self, *, only_if_closed=False):
+        """Snapshot and clear all round-specific fields atomically; keep profiles/balances."""
+        try:
+            self._lock_primary_collection_capacity()
+            if only_if_closed and self._primary_live_setting("collection_open", "0") == "1":
+                self.db.rollback()
+                return 0
+            rows = self.get_all_participants()
+            count = sum(bool(p.role != ParticipantRole.PENDING or p.pending_role or
+                             p.receipt_file_id or p.is_guest or p.paid or p.tickets or p.ruby_amount or
+                             p.receipt_status not in (None, "none") or p.pending_tickets or
+                             p.pending_ruby_amount or p.pending_total_price or p.invite_sent or
+                             p.meeting_confirmed or p.guest_via_plus)
+                        for p in rows)
+            if only_if_closed and not count:
+                self.db.rollback()
+                return 0
+            self.create_backup("Перед очисткой текущего состава сбора №1", _commit=False)
+            self.db.query(Participant).update({
+                "role": ParticipantRole.PENDING, "tickets": 0, "ruby_amount": 0,
+                "total_price": 0, "paid": False, "is_guest": False, "guest_via_plus": False,
+                "approved_at": None, "invite_sent": False, "meeting_confirmed": False,
+                "pending_role": None, "pending_tickets": 0, "pending_ruby_amount": 0,
+                "pending_total_price": 0, "receipt_file_id": None,
+                "receipt_status": "none", "receipt_admin_messages": None,
+            }, synchronize_session=False)
+            for key, value in (("collection_open", "0"), ("plus_guest_extra_slots", "0")):
+                setting = self.db.query(Settings).filter_by(key=key).first()
+                if setting is None:
+                    self.db.add(Settings(key=key, value=value))
+                else:
+                    setting.value = value
+            self.db.query(Settings).filter(
+                Settings.key.like("primary_payment_started:%") |
+                Settings.key.like("primary_receipt_token:%") |
+                Settings.key.like("scm_transfer_pending_receipt:1:%")
+            ).delete(synchronize_session=False)
+            self.db.query(Statistic).delete()
+            self.db.commit()
+            self.db.expire_all()
+            Database._settings_cache.pop("collection_open", None)
+            Database._settings_cache.pop("plus_guest_extra_slots", None)
+            return count
         except Exception:
             self.db.rollback()
             raise
@@ -1315,6 +1381,7 @@ class Database:
              .filter_by(collection_id=slot.id)
              .filter(CollectionTopup.status.in_(("awaiting_receipt", "pending_review")))
              .update({"status": "expired"}, synchronize_session=False))
+            self._archive_clear_collection_two(slot, new_status)
             slot.status = new_status
             batch["auto_finished_at"] = now.astimezone(timezone.utc).isoformat()
             slot.settings_json = json.dumps(settings, ensure_ascii=False)
@@ -4780,7 +4847,7 @@ class Database:
 
     # ===== БЭКАПЫ =====
 
-    def create_backup(self, label: str = "") -> Backup:
+    def create_backup(self, label: str = "", *, _commit: bool = True) -> Backup:
         """Снимает текущее состояние ВСЕХ участников (роль, билеты, рубины,
         оплата, ник/тег) в JSON. Не трогает саму таблицу участников."""
         participants = sorted(self.get_all_participants(), key=lambda p: p.user_id)
@@ -4809,6 +4876,9 @@ class Database:
 
         backup = Backup(label=label, data_json=json.dumps(snapshot))
         self.db.add(backup)
+        if not _commit:
+            self.db.flush()
+            return backup
         self.db.commit()
         self.db.refresh(backup)
         logger.info(f"✅ Бэкап создан: {label} ({len(snapshot)} участников)")

@@ -65,7 +65,7 @@ class CollectionStatusIsolationTests(unittest.TestCase):
                 db.db.query(CollectionEntry).filter_by(collection_id=first.id).count(), 1
             )
             self.assertEqual(
-                db.db.query(CollectionEntry).filter_by(collection_id=second.id).count(), 1
+                db.db.query(CollectionEntry).filter_by(collection_id=second.id).count(), 0
             )
 
     def test_invalid_slot_settings_do_not_corrupt_either_collection(self):
@@ -140,9 +140,10 @@ class CollectionStatusIsolationTests(unittest.TestCase):
             db.change_collection_status(2, "closed")
             with self.assertRaisesRegex(ValueError, "открытом реальном сборе"):
                 db.review_collection_receipt(2, 950001, True)
-            entry = db.get_collection_entry(2, 950001)
-            self.assertEqual(entry.receipt_status, "pending")
-            self.assertIsNone(entry.approved_at)
+            self.assertIsNone(db.get_collection_entry(2, 950001))
+            archived = next(e for e in db.get_collection_two_archive() if e.user_id == 950001)
+            self.assertEqual(archived.receipt_status, "pending")
+            self.assertEqual(archived.receipt_file_id, "uploaded-check")
             self.assertEqual(db.get_collection_slot(1).status, "open")
 
     def test_finishing_second_only_affects_second_and_requires_approval(self):
@@ -161,7 +162,7 @@ class CollectionStatusIsolationTests(unittest.TestCase):
             self.assertEqual(db.get_collection_slot(1).status, "open")
             self.assertEqual(db.get_collection_slot(2).status, "finished")
             self.assertEqual(db.db.query(CollectionEntry).filter_by(
-                collection_id=second.id).count(), 1)
+                collection_id=second.id).count(), 0)
 
     def test_finish_second_without_confirmed_participants_fails(self):
         with self.db() as db:
