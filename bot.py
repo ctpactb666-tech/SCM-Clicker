@@ -12,6 +12,7 @@ from aiogram.client.session.aiohttp import AiohttpSession
 from aiogram.fsm.storage.memory import MemoryStorage
 from aiogram.types import Update
 from aiohttp import web
+from aiohttp.web_log import AccessLogger
 from clicker_api import make_app, offload_db_handler
 
 
@@ -46,6 +47,17 @@ logging.basicConfig(
 
 
 logger = logging.getLogger(__name__)
+
+
+class ImportantHTTPAccessLogger(AccessLogger):
+    """Only unsuccessful HTTP statuses go to Bothost, not every successful tap.
+
+    All 4xx/5xx requests remain visible, while SCM clicker service/security
+    loggers continue independently through the application's root logger.
+    """
+    def log(self, request, response, elapsed):
+        if response.status >= 400:
+            super().log(request, response, elapsed)
 
 
 # A deterministic runtime fingerprint distinguishes a deployed Bothost container
@@ -183,9 +195,11 @@ async def main():
     """Запуск SCM Party Bot"""
     logger.info("🚀 Запуск SCM Party Bot...")
     try:
+        source_fingerprint = deployment_source_fingerprint()
+        os.environ["SCM_DEPLOY_FINGERPRINT"] = source_fingerprint
         logger.info(
             "SCM_DEPLOY_FINGERPRINT sha256=%s files=%s",
-            deployment_source_fingerprint(), len(_DEPLOY_SOURCE_FILES),
+            source_fingerprint, len(_DEPLOY_SOURCE_FILES),
         )
     except OSError:
         logger.exception("SCM_DEPLOY_FINGERPRINT: cannot read deployed SCM source files")
@@ -206,7 +220,11 @@ async def main():
 
     # SCM Clicker Mini App + API: один процесс Bothost обслуживает и бота, и web API.
     web_app = make_app()
-    web_runner = web.AppRunner(web_app)
+    # HTTP 200/204 from rapid taps/GETs are pure noise in Bothost logs.
+    # Retain 4xx/5xx (abuse, auth failures, crashes) and SCM service warnings.
+    web_runner = web.AppRunner(
+        web_app, access_log_class=ImportantHTTPAccessLogger,
+    )
     await web_runner.setup()
     web_site = web.TCPSite(web_runner, config.WEB_HOST, config.WEB_PORT)
     await web_site.start()

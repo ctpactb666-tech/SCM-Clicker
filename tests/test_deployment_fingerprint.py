@@ -2,6 +2,9 @@
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import MagicMock, patch
+from aiohttp.web_log import AccessLogger
 
 from bot import _DEPLOY_SOURCE_FILES, deployment_source_fingerprint
 
@@ -22,6 +25,41 @@ class DeploymentFingerprintTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             with self.assertRaises(FileNotFoundError):
                 deployment_source_fingerprint(folder)
+
+
+class BothostHTTPAccessLogTests(unittest.TestCase):
+    def test_successful_requests_not_logged_but_real_http_errors_still_are(self):
+        from bot import ImportantHTTPAccessLogger
+        import logging
+        logger = ImportantHTTPAccessLogger(
+            logging.getLogger("aiohttp.access"), '%a "%r" %s'
+        )
+        request = MagicMock()
+        request.path = "/api/click"
+        with patch.object(AccessLogger, "log") as parent_log:
+            for status in (200, 201, 204, 301):
+                logger.log(request, SimpleNamespace(status=status), 0.01)
+            parent_log.assert_not_called()
+            for status in (400, 401, 403, 404, 429, 500, 503):
+                logger.log(request, SimpleNamespace(status=status), 0.01)
+            self.assertEqual(parent_log.call_count, 7)
+
+    def test_runtime_health_exposes_deployment_fingerprint(self):
+        import json
+        import os
+        from clicker_api import make_app
+        with patch.dict(os.environ, {"SCM_DEPLOY_FINGERPRINT":"testdeployment567890"}):
+            app = make_app()
+            health = next(
+                route for route in app.router.routes()
+                if route.method == "GET"
+                and getattr(route.resource, "canonical", "") == "/api/health"
+            )
+            result = health.handler(None)
+            self.assertEqual(
+                json.loads(result.text)["source_fingerprint"],
+                "testdeployment567890",
+            )
 
 
 if __name__ == "__main__":
