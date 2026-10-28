@@ -440,13 +440,46 @@ def back_to_menu_row() -> list:
     в конец клавиатуры экранов, у которых иначе нет способа быстро вернуться."""
     return [InlineKeyboardButton(text="🔙 Главное меню", callback_data="back_to_main_menu")]
 
+# Visual badges, not permissions. Telegram group staff may differ from bot admins.
+_STAFF_ROLES = {"chat_id": None, "at": 0.0, "badges": {}}
+_STAFF_ROLES_LOCK = asyncio.Lock()
+
+
+async def refresh_staff_badges(bot):
+    """Load group administrator/moderator badges, cached for ten minutes."""
+    chat_id = get_welcome_chat_id()
+    if not chat_id:
+        return
+    loop = asyncio.get_running_loop()
+    if _STAFF_ROLES["chat_id"] == chat_id and loop.time() - _STAFF_ROLES["at"] < 600:
+        return
+    async with _STAFF_ROLES_LOCK:
+        if _STAFF_ROLES["chat_id"] == chat_id and loop.time() - _STAFF_ROLES["at"] < 600:
+            return
+        try:
+            members = await asyncio.wait_for(bot.get_chat_administrators(chat_id), timeout=4)
+        except Exception as exc:
+            logger.debug("Staff badge refresh failed chat=%s: %s", chat_id, exc)
+            return
+        badges = {}
+        for member in members:
+            uid = getattr(getattr(member, "user", None), "id", None)
+            if type(uid) is not int or uid <= 0:
+                continue
+            title = str(getattr(member, "custom_title", "") or "").casefold()
+            badges[uid] = "Ⓜ️ " if ("модер" in title or "moder" in title) else "🛡️ "
+        _STAFF_ROLES.update(chat_id=chat_id, at=loop.time(), badges=badges)
+
+
 def admin_badge(user_id: int) -> str:
-    """Значок супер-админа или модератора в списках."""
-    if is_super_admin(user_id):
+    """👑 Bot super-admin; 🛡️ group admin; Ⓜ️ group/bot moderator."""
+    uid = abs(int(user_id or 0))
+    if not uid:
+        return ""
+    if is_super_admin(uid):
         return "👑 "
-    if is_admin(user_id):
-        return "Ⓜ️ "
-    return ""
+    group_badge = _STAFF_ROLES["badges"].get(uid, "")
+    return group_badge or ("Ⓜ️ " if is_admin(uid) else "")
 
 def generate_synthetic_user_id() -> int:
     """ID для участника "без регистрации" (занимает место без реального
@@ -3478,7 +3511,7 @@ async def render_activity_list(callback: CallbackQuery, page: int):
             checkin_days = checkin_days_map.get(m.user_id, 0)
             today_mark = "✅ отметился сегодня" if m.user_id in today_checkin_ids else "❌ не отметился сегодня"
             lines.append(
-                f"{i}. {sanitize_text(label)} — {today_mark}, "
+                f"{i}. {admin_badge(m.user_id)}{sanitize_text(label)} — {today_mark}, "
                 f"всего отметок: {checkin_days}/{period_days} дн."
             )
 
@@ -7911,7 +7944,7 @@ def build_rating_text_all(real_user_id: int) -> str:
     if my_stats and my_rank:
         my_total = my_stats.times_donat + my_stats.times_ruby + my_stats.times_guest
         bar = _progress_bar_milestones(my_total, _RATING_MILESTONES_OVERALL, rank=my_rank)
-        lines.append(f"📍 *ВЫ: #{my_rank}*  {sanitize_text(my_stats.name)}")
+        lines.append(f"📍 *ВЫ: #{my_rank}*  {admin_badge(real_user_id)}{sanitize_text(my_stats.name)}")
         lines.append(f"    {bar}  {my_total} сб")
         lines.append(f"    {stats_line(my_stats)}")
         if my_rank > 10 and top and len(top) >= 10:
@@ -7997,7 +8030,7 @@ def build_rating_text_role(real_user_id: int, role_key: str) -> str:
     my_n = getattr(my_stats, meta['field']) if my_stats else 0
     if my_stats and my_rank and my_n > 0:
         bar = _progress_bar_milestones(bar_value(my_stats), meta['milestones'], rank=my_rank)
-        lines.append(f"📍 *ВЫ: #{my_rank}*  {sanitize_text(my_stats.name)}")
+        lines.append(f"📍 *ВЫ: #{my_rank}*  {admin_badge(real_user_id)}{sanitize_text(my_stats.name)}")
         lines.append(f"    {bar}  {games_label(my_n)}{amount_label(my_stats)}")
         if top and my_rank > 10 and len(top) >= 10:
             tenth_value = bar_value(top[9])
@@ -8020,12 +8053,14 @@ async def show_badge_rating(message: Message):
     ЗАВЕРШИЛИСЬ (не отменённые досрочно). Обнуляется раз в полгода целиком.
     Вкладки снизу (reply-меню) переключают на рейтинг конкретно по донатерам/
     спонсорам/гостям (с суммарно потраченными билетами/рубинами)."""
+    await refresh_staff_badges(message.bot)
     text = build_rating_text_all(message.from_user.id)
     await message.answer(text, reply_markup=Keyboards.rating_menu_keyboard(), parse_mode="Markdown")
 
 @router.message(F.text == "🏆 Общий")
 async def handle_rating_tab_all_btn(message: Message):
     real_user_id = message.from_user.id
+    await refresh_staff_badges(message.bot)
     text = build_rating_text_all(real_user_id)
     sent = await message.answer(text, reply_markup=Keyboards.rating_menu_keyboard(), parse_mode="Markdown")
     await clear_previous_tab_after(message, real_user_id, sent.message_id)
@@ -8041,6 +8076,7 @@ async def handle_rating_tab_role_btn(message: Message):
     # clear_previous_tab_after для этого - здесь его просто забыли подключить.
     real_user_id = message.from_user.id
     role_key = _RATING_TAB_TEXT_TO_ROLE[message.text]
+    await refresh_staff_badges(message.bot)
     text = build_rating_text_role(real_user_id, role_key)
     sent = await message.answer(text, reply_markup=Keyboards.rating_menu_keyboard(), parse_mode="Markdown")
     await clear_previous_tab_after(message, real_user_id, sent.message_id)
@@ -8226,7 +8262,7 @@ def format_two_collection_public_roster(primary, secondary, *, show_guests=False
             for i, p in enumerate(rows, 1):
                 name = sanitize_text(str(p.display_name or p.game_nickname or p.user_id))
                 username = f" (@{sanitize_text(p.username)})" if p.username else ""
-                line = f"{i}. {name}{username}"
+                line = f"{i}. {admin_badge(abs(p.user_id))}{name}{username}"
                 if p.game_nickname:
                     line += f" ник `{sanitize_for_code_span(p.game_nickname)}`"
                 if p.game_tag:
@@ -8237,12 +8273,14 @@ def format_two_collection_public_roster(primary, secondary, *, show_guests=False
             second_total += len(rows)
     if not second_total:
         lines.append("Пока нет подтверждённых участников." if secondary_open else "Сбор закрыт. Текущий список пуст.")
-    lines.extend(["", f"🎯 *Всего в сборе №2: {second_total}*"])
+    lines.extend(["", f"🎯 *Всего в сборе №2: {second_total}*", "",
+                  "👑 Супер-админ · 🛡️ Администратор · Ⓜ️ Модератор"])
     return "\n".join(lines)
 
 
 async def show_list(message: Message):
     real_user_id = message.from_user.id
+    await refresh_staff_badges(message.bot)
     with Database() as db:
         primary = db.get_current_collection_roster(1)
         secondary = db.get_current_collection_roster(2)
@@ -13536,7 +13574,7 @@ def build_activity_list_text(chat_id: int, page: int) -> tuple:
             checkin_days = checkin_days_map.get(m.user_id, 0)
             today_mark = "✅ отметился сегодня" if m.user_id in today_checkin_ids else "❌ не отметился сегодня"
             lines.append(
-                f"{i}. {sanitize_text(label)} — {today_mark}, "
+                f"{i}. {admin_badge(m.user_id)}{sanitize_text(label)} — {today_mark}, "
                 f"всего отметок: {checkin_days}/{period_days} дн."
             )
     return "\n".join(lines), page, total_pages
@@ -13555,6 +13593,7 @@ async def show_activity_list_reply(message: Message, real_user_id: int, page: in
         await clear_previous_tab_after(message, real_user_id, sent.message_id)
         return
 
+    await refresh_staff_badges(message.bot)
     text, page, total_pages = build_activity_list_text(chat_id, page)
     temp_data.setdefault(real_user_id, {})['activity_list_page'] = page
     temp_data[real_user_id]['admin_back_target'] = 'activity_menu'
@@ -13614,7 +13653,7 @@ def build_activity_split_list_text(chat_id: int, want_active: bool, page: int) -
                 clickable = f"[{link_text}](tg://user?id={m.user_id})"
             days = checkin_days_map.get(m.user_id, 0)
             mark = "✅" if days > 0 else "❌"
-            lines.append(f"{i}. {clickable} — {mark} {days}/{period_days} дн.")
+            lines.append(f"{i}. {admin_badge(m.user_id)}{clickable} — {mark} {days}/{period_days} дн.")
     return "\n".join(lines), page, total_pages
 
 async def show_activity_active_list_reply(message: Message, real_user_id: int, page: int):
@@ -13624,6 +13663,7 @@ async def show_activity_active_list_reply(message: Message, real_user_id: int, p
         await clear_previous_tab_after(message, real_user_id, sent.message_id)
         return
 
+    await refresh_staff_badges(message.bot)
     text, page, total_pages = build_activity_split_list_text(chat_id, True, page)
     temp_data.setdefault(real_user_id, {})['activity_active_list_page'] = page
     temp_data[real_user_id]['admin_back_target'] = 'activity_active_list'
@@ -13638,6 +13678,7 @@ async def show_activity_inactive_list_reply(message: Message, real_user_id: int,
         await clear_previous_tab_after(message, real_user_id, sent.message_id)
         return
 
+    await refresh_staff_badges(message.bot)
     text, page, total_pages = build_activity_split_list_text(chat_id, False, page)
     temp_data.setdefault(real_user_id, {})['activity_inactive_list_page'] = page
     temp_data[real_user_id]['admin_back_target'] = 'activity_inactive_list'
@@ -22349,6 +22390,7 @@ async def cmd_final_list(message: Message):
             )
             return
 
+    await refresh_staff_badges(message.bot)
     final_text = generate_final_participants_list()
     sent = await message.answer(final_text, reply_markup=Keyboards.admin_final_list_reply(), parse_mode="Markdown")
     await clear_previous_tab_after(message, message.from_user.id, sent.message_id)
@@ -22415,6 +22457,7 @@ async def final_compact(callback: CallbackQuery):
     if not is_admin(callback.from_user.id):
         await callback.answer("⛔ Доступ запрещен", show_alert=True)
         return
+    await refresh_staff_badges(callback.bot)
 
     with Database() as db:
         participants = db.get_current_collection_roster(1)
@@ -22623,7 +22666,7 @@ async def admin_final_list(callback: CallbackQuery):
     if not is_admin(callback.from_user.id):
         await callback.answer("⛔ Доступ запрещен", show_alert=True)
         return
-
+    await refresh_staff_badges(callback.bot)
     final_text = generate_final_participants_list()
     keyboard = InlineKeyboardMarkup(
         inline_keyboard=[
