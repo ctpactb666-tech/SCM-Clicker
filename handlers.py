@@ -1745,10 +1745,49 @@ def get_last_checkin_post_at() -> Optional[datetime]:
     except ValueError:
         return None
 
+# Serialize updates of each shared group counter so a slow edit from an
+# earlier click cannot overwrite a newer count. Locks never affect check-in
+# writes or callback acknowledgements.
+_DAILY_CHECKIN_BOARD_LOCKS = {}
+
+
 def checkin_keyboard(chat_id: int, date_str: str, checked_count: int) -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup(inline_keyboard=[[
-        InlineKeyboardButton(text=f"✅ Я здесь ({checked_count})", callback_data=f"daily_checkin_{date_str}")
-    ]])
+    """One shared counter, plus a PRIVATE per-user status via Telegram callback.
+
+    A group InlineKeyboardMarkup cannot show different button text for each
+    viewer; the status button checks the clicking person's own database record.
+    """
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text=f"✅ Я здесь ({checked_count})", callback_data=f"daily_checkin_{date_str}")],
+        [InlineKeyboardButton(text="🔎 Моя отметка", callback_data=f"daily_check_status_{date_str}")],
+    ])
+
+
+def _daily_checkin_date_ok(value: str, today_str: str) -> bool:
+    return bool(re.fullmatch(r"\d{4}-\d{2}-\d{2}", value or "")) and value == today_str
+
+
+def _write_daily_checkin(chat_id: int, user_id: int, date_str: str) -> bool:
+    """Offload all synchronous SQL work from the shared bot event loop."""
+    with Database() as db:
+        return db.mark_daily_checkin(chat_id, user_id, date_str)
+
+
+def _read_daily_checkin(chat_id: int, user_id: int, date_str: str) -> bool:
+    with Database() as db:
+        return db.has_checked_in_today(chat_id, user_id, date_str)
+
+
+def _finish_daily_checkin(chat_id: int, user_id: int, date_str: str, full_name: str, username: str):
+    """Nonessential follow-up work never controls whether a check-in succeeded."""
+    with Database() as db:
+        count = len(db.get_today_checkin_user_ids(chat_id, date_str))
+        nudge_message_id = db.pop_gate_nudge_message_id(chat_id, user_id, date_str)
+        try:
+            db.touch_chat_member_activity(chat_id, user_id, full_name, username)
+        except Exception:
+            logger.exception("Daily check-in activity touch failed chat=%s user=%s", chat_id, user_id)
+    return count, nudge_message_id
 
 async def maybe_post_daily_checkin(bot):
     """Публикует новое сообщение с кнопкой "✅ Я здесь", если модуль
@@ -1771,67 +1810,170 @@ async def maybe_post_daily_checkin(bot):
         return
 
     today_str = now.strftime('%Y-%m-%d')
+    with Database() as db:
+        current_checkin_count = len(db.get_today_checkin_user_ids(chat_id, today_str))
 
     with Database() as db:
         old_msg_id = db.get_setting('last_checkin_message_id', '')
-        db.set_setting('last_checkin_post_date', today_str)
-        db.set_setting('last_checkin_post_at', now.isoformat())
-
-    if old_msg_id:
-        try:
-            await bot.delete_message(chat_id, int(old_msg_id))
-        except Exception:
-            pass
 
     try:
         sent = await bot.send_message(
             chat_id,
             "☀️ *Доброе утро!*\n\nОтметьтесь, если сегодня на связи 👇",
             message_thread_id=get_welcome_topic_id(),
-            reply_markup=checkin_keyboard(chat_id, today_str, 0),
+            reply_markup=checkin_keyboard(chat_id, today_str, current_checkin_count),
             parse_mode="Markdown"
         )
+    except Exception:
+        # Never mark a date as posted before Telegram actually publishes it:
+        # if the network was down, the watchdog must retry on its next cycle.
+        logger.exception("Failed to publish daily check-in; will retry")
+        return
+
+    # Persist the three settings in one transaction after delivery; keep
+    # the previous message if persistence failed, so a working button remains.
+    try:
+        from models import Settings as _Settings
+        from time import monotonic as _monotonic
+        settings = {
+            'last_checkin_message_id': str(sent.message_id),
+            'last_checkin_post_date': today_str,
+            'last_checkin_post_at': now.isoformat(),
+        }
         with Database() as db:
-            db.set_setting('last_checkin_message_id', str(sent.message_id))
-    except Exception as e:
-        logger.warning(f"Не удалось опубликовать ежедневную отметку 'Я здесь': {e}")
+            for key, value in settings.items():
+                row = db.db.query(_Settings).filter_by(key=key).first()
+                if row:
+                    row.value = value
+                else:
+                    db.db.add(_Settings(key=key, value=value))
+            db.db.commit()
+        # The settings helper caches reads; invalidate right after the commit.
+        for key, value in settings.items():
+            Database._settings_cache[key] = (value, _monotonic())
+    except Exception:
+        logger.exception("Failed to save daily check-in message metadata; will retry")
+        return
+
+    if old_msg_id and old_msg_id != str(sent.message_id):
+        try:
+            await bot.delete_message(chat_id, int(old_msg_id))
+        except Exception:
+            logger.debug("Could not delete previous daily check-in message %s", old_msg_id)
 
 @group_router.callback_query(F.data.startswith("daily_checkin_"))
 async def handle_daily_checkin(callback: CallbackQuery):
-    date_str = callback.data[len("daily_checkin_"):]
-    chat_id = callback.message.chat.id
+    """Idempotent group check-in with explicit status for every participant.
 
-    with Database() as db:
-        marked = db.mark_daily_checkin(chat_id, callback.from_user.id, date_str)
-        db.touch_chat_member_activity(
-            chat_id, callback.from_user.id,
-            callback.from_user.full_name, callback.from_user.username
+    The old handler made 4+ synchronous remote-DB calls and deleted a group
+    message *before* replying to Telegram; many callbacks expired even though
+    the check-in itself was saved. Commit first, acknowledge immediately,
+    and perform all optional bookkeeping only afterwards.
+    """
+    if not callback.message or callback.message.chat.type not in ("group", "supergroup"):
+        await safe_callback_answer(callback, "Эта отметка доступна только в группе.", show_alert=True)
+        return
+    date_str = (callback.data or "")[len("daily_checkin_"):]
+    today_str = now_local().strftime("%Y-%m-%d")
+    if not _daily_checkin_date_ok(date_str, today_str):
+        await safe_callback_answer(
+            callback, "⏳ Это старая кнопка отметки. Используйте сообщение за сегодняшний день.",
+            show_alert=True,
         )
-        checked_count = len(db.get_today_checkin_user_ids(chat_id, date_str))
-        # Если этому человеку до этого удаляли сообщение и слали
-        # напоминание "🔒 ..., отметьтесь" - оно своё отслужило, убираем его
-        # из чата, раз он всё-таки нажал кнопку.
-        nudge_message_id = db.pop_gate_nudge_message_id(chat_id, callback.from_user.id, date_str)
+        return
+    chat_id, user_id = callback.message.chat.id, callback.from_user.id
+    try:
+        marked = await asyncio.to_thread(_write_daily_checkin, chat_id, user_id, date_str)
+    except Exception:
+        logger.exception("Daily check-in DB error chat=%s user=%s date=%s", chat_id, user_id, date_str)
+        await safe_callback_answer(
+            callback, "❌ Отметка не сохранилась. Нажмите ещё раз или сообщите админу.",
+            show_alert=True,
+        )
+        return
+
+    # The only required write is now committed. Show an explicit alert even
+    # on a second press (the common case after lost/slow Telegram responses).
+    await safe_callback_answer(
+        callback,
+        "✅ Вы отметились сегодня! Запись сохранена." if marked
+        else "✅ Вы УЖЕ отметились сегодня. Запись есть в базе 🙂",
+        show_alert=True,
+    )
+    logger.info("DAILY_CHECKIN chat=%s user=%s date=%s result=%s",
+                chat_id, user_id, date_str, "saved" if marked else "already_saved")
+
+    # UI refresh and activity tracking are secondary and must not interfere
+    # with the persisted mark or its already-sent confirmation. Serialize
+    # counter read+edit per group: out-of-order edits used to show fewer checked
+    # users than were in the DB when many clicked at the same time.
+    board_lock = _DAILY_CHECKIN_BOARD_LOCKS.setdefault(chat_id, asyncio.Lock())
+    async with board_lock:
+        try:
+            checked_count, nudge_message_id = await asyncio.to_thread(
+                _finish_daily_checkin, chat_id, user_id, date_str,
+                callback.from_user.full_name, callback.from_user.username,
+            )
+        except Exception:
+            logger.exception("Daily check-in follow-up failed chat=%s user=%s", chat_id, user_id)
+            return
+
+        try:
+            await callback.message.edit_reply_markup(
+                reply_markup=checkin_keyboard(chat_id, date_str, checked_count)
+            )
+        except TelegramBadRequest as exc:
+            if "not modified" not in str(exc).lower():
+                logger.warning("Daily check-in counter update failed chat=%s: %s", chat_id, exc)
+        except Exception:
+            logger.exception("Daily check-in counter update failed chat=%s", chat_id)
 
     if nudge_message_id:
         try:
             await callback.bot.delete_message(chat_id, nudge_message_id)
-        except Exception as e:
-            logger.debug(f"Не удалось удалить напоминание про 'Я здесь' после отметки: {e}")
+        except Exception:
+            logger.debug("Cannot delete old check-in reminder chat=%s msg=%s",
+                         chat_id, nudge_message_id)
 
-    if not marked:
-        await safe_callback_answer(callback, "Вы уже отмечены сегодня 🙂")
+    # One durable private receipt after the FIRST mark only. This is intentionally
+    # after the board update so slow Telegram DMs cannot hold up the shared count.
+    if marked:
+        try:
+            await callback.bot.send_message(
+                user_id, "✅ *Ваша отметка «Я здесь» сохранена!*\n"
+                f"📅 Дата: {date_str}\n"
+                "Повторно отмечаться сегодня не требуется.",
+                parse_mode="Markdown",
+            )
+        except Exception:
+            logger.debug("Cannot DM check-in confirmation to user=%s (bot not started?)", user_id)
+
+
+@group_router.callback_query(F.data.startswith("daily_check_status_"))
+async def handle_daily_checkin_status(callback: CallbackQuery):
+    """On-demand per-user proof: never rebooks or changes a check-in."""
+    if not callback.message or callback.message.chat.type not in ("group", "supergroup"):
+        await safe_callback_answer(callback, "Проверка доступна в группе.", show_alert=True)
         return
-
-    # Acknowledging before Telegram message edits also avoids stale callback IDs
-    # when the group is slow. The check-in is already saved in the DB.
-    await safe_callback_answer(callback, "✅ Отмечено, увидимся сегодня!")
+    date_str = (callback.data or "")[len("daily_check_status_"):]
+    if not _daily_checkin_date_ok(date_str, now_local().strftime("%Y-%m-%d")):
+        await safe_callback_answer(callback, "⏳ Кнопка от предыдущего дня.", show_alert=True)
+        return
     try:
-        await callback.message.edit_reply_markup(
-            reply_markup=checkin_keyboard(chat_id, date_str, checked_count)
+        checked = await asyncio.to_thread(
+            _read_daily_checkin, callback.message.chat.id,
+            callback.from_user.id, date_str,
         )
     except Exception:
-        logger.debug("Не удалось обновить счётчик ежедневной отметки", exc_info=True)
+        logger.exception("Daily check-in status lookup failed uid=%s", callback.from_user.id)
+        await safe_callback_answer(callback, "⚠️ Проверка временно недоступна.", show_alert=True)
+        return
+    await safe_callback_answer(
+        callback,
+        "✅ Вы уже отметились сегодня. В базе есть подтверждение."
+        if checked else "❌ Сегодня вы ещё НЕ отметились. Нажмите «✅ Я здесь».",
+        show_alert=True,
+    )
 
 @debug_router.callback_query()
 async def debug_catch_all_callback(callback: CallbackQuery):

@@ -4418,22 +4418,46 @@ class Database:
         self.db.commit()
 
     def mark_daily_checkin(self, chat_id: int, user_id: int, date_str: str) -> bool:
-        """Отмечает явный чек-ин по кнопке "✅ Я здесь" за конкретный день.
-        Возвращает False, если человек в этот день УЖЕ отмечался (повторное
-        нажатие той же кнопки не должно ничего ломать, просто не задваивает)."""
-        entry = self.db.query(ChatActivityDaily).filter(
-            ChatActivityDaily.chat_id == chat_id, ChatActivityDaily.user_id == user_id,
-            ChatActivityDaily.date == date_str
-        ).first()
-        if entry:
-            if entry.checked_in:
+        """Persist one per-person daily mark and detect repeated clicks safely.
+
+        A per-(chat,user,date) PostgreSQL advisory transaction lock prevents two
+        simultaneous button presses from both seeing an absent row. Existing
+        activity rows remain unchanged except for checked_in; no schema migration.
+        Duplicate historical activity rows may already exist, so search ALL.
+        """
+        try:
+            if self.db.get_bind().dialect.name == "postgresql":
+                import hashlib
+                from sqlalchemy import text
+                lock_data = f"scm_daily_checkin:{chat_id}:{user_id}:{date_str}".encode()
+                lock_key = int.from_bytes(
+                    hashlib.blake2b(lock_data, digest_size=8).digest(),
+                    "big", signed=True,
+                )
+                self.db.execute(
+                    text("SELECT pg_advisory_xact_lock(:key)"), {"key": lock_key},
+                )
+            entries = self.db.query(ChatActivityDaily).filter(
+                ChatActivityDaily.chat_id == chat_id,
+                ChatActivityDaily.user_id == user_id,
+                ChatActivityDaily.date == date_str,
+            ).all()
+            if any(bool(row.checked_in) for row in entries):
+                self.db.rollback()  # release the advisory transaction lock
                 return False
-            entry.checked_in = True
-        else:
-            entry = ChatActivityDaily(chat_id=chat_id, user_id=user_id, date=date_str, message_count=0, checked_in=True)
-            self.db.add(entry)
-        self.db.commit()
-        return True
+            if entries:
+                for row in entries:
+                    row.checked_in = True
+            else:
+                self.db.add(ChatActivityDaily(
+                    chat_id=chat_id, user_id=user_id,
+                    date=date_str, message_count=0, checked_in=True,
+                ))
+            self.db.commit()
+            return True
+        except Exception:
+            self.db.rollback()
+            raise
 
     def get_checkin_days_by_user(self, chat_id: int, since_date_str: str) -> Dict[int, int]:
         """{user_id: сколько_дней_из_периода_отметился_кнопкой} - параллельно
@@ -4474,11 +4498,14 @@ class Database:
         return {r[0] for r in rows}
 
     def has_checked_in_today(self, chat_id: int, user_id: int, date_str: str) -> bool:
-        entry = self.db.query(ChatActivityDaily).filter(
-            ChatActivityDaily.chat_id == chat_id, ChatActivityDaily.user_id == user_id,
-            ChatActivityDaily.date == date_str
-        ).first()
-        return bool(entry and entry.checked_in)
+        # Old deployments could create duplicate activity rows during parallel
+        # callbacks. A False first row must never mask a True check-in.
+        return self.db.query(ChatActivityDaily.id).filter(
+            ChatActivityDaily.chat_id == chat_id,
+            ChatActivityDaily.user_id == user_id,
+            ChatActivityDaily.date == date_str,
+            ChatActivityDaily.checked_in.is_(True),
+        ).first() is not None
 
     def was_gate_nudged_today(self, chat_id: int, user_id: int, date_str: str) -> bool:
         entry = self.db.query(ChatActivityDaily).filter(
