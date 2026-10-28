@@ -15,7 +15,7 @@ from aiohttp import web
 from clicker_api import make_app, offload_db_handler
 
 
-from config import config, build_miniapp_url
+from config import config
 from handlers import router, group_router, debug_router, game_reminder_watchdog, PartyTopicCleanMiddleware, GroupActivityMiddleware, DeleteMenuButtonPressMiddleware, BlockedUserMiddleware, nickname_commands_watchdog, update_collection_two_slots_message, update_party_slots_message
 from models import init_db
 from background import ensure_background_exists
@@ -286,19 +286,15 @@ async def main():
     logger.info(f"💵 Цена билета SCM: {config.PRICE_PER_TICKET}₽")
     logger.info(f"🎉 SCM Party: {config.PARTY_TITLE}")
 
-    # SCM Clicker теперь открывается через нативную menu-button Telegram
-    # (значок слева от поля ввода сообщения, рядом со смайликами), а не
-    # отдельной кнопкой в общем reply-меню - открывается в один тап и не
-    # занимает место среди остальных кнопок меню.
-    if config.MINIAPP_URL:
-        try:
-            from aiogram.types import MenuButtonWebApp, WebAppInfo
-            await bot.set_chat_menu_button(
-                menu_button=MenuButtonWebApp(text=config.MINIAPP_BUTTON_TEXT, web_app=WebAppInfo(url=build_miniapp_url()))
-            )
-            logger.info("🪙 SCM Clicker подключен как menu-button Telegram")
-        except Exception as e:
-            logger.warning(f"⚠️ Не удалось установить menu-button SCM Clicker: {e}")
+    # Remove the previously configured native SCM Clicker chat-menu WebApp.
+    # The game now lives in the full-width WebApp reply button under
+    # «Розыгрыши» in Keyboards.main_keyboard.
+    try:
+        from aiogram.types import MenuButtonCommands
+        await bot.set_chat_menu_button(menu_button=MenuButtonCommands())
+        logger.info("🎮 SCM Clicker moved to main keyboard; chat menu reset to commands")
+    except Exception as e:
+        logger.warning("⚠️ Не удалось убрать SCM Clicker из chat-menu: %s", e)
 
     # Сторожевой цикл напоминания "за 30 минут до игры" - тоже переживает рестарт
     background_tasks = [

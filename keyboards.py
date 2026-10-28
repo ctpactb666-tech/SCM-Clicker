@@ -10,7 +10,7 @@ from aiogram.types import (
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 
 from utils import sanitize_text
-from config import config
+from config import config, build_miniapp_url
 
 
 class Keyboards:
@@ -34,17 +34,18 @@ class Keyboards:
         keyboard = [
             [KeyboardButton(text="🎟 УЧАСТВОВАТЬ")],
             [KeyboardButton(text="🎁 Розыгрыши")],
+            [KeyboardButton(
+                text="🎮 SCM Clicker",
+                web_app=WebAppInfo(url=build_miniapp_url()),
+            )],
             [KeyboardButton(text="👤 Профиль"), KeyboardButton(text="📋 Список")],
             [KeyboardButton(text="📊 Статистика"), KeyboardButton(text="🏆 Рейтинг")],
             [KeyboardButton(text="🆘 Поддержка"), KeyboardButton(text="ℹ️ Помощь")],
         ]
 
-        # БАГ, который это чинит: кнопка "🎮 SCM Clicker" раньше жила прямо в
-        # общем reply-меню под полем ввода (вперемешку с "Участвовать",
-        # "Профиль" и т.д.) - по просьбе перенесена в нативную menu-button
-        # Telegram (значок слева от поля ввода, рядом со смайликами) - см.
-        # bot.set_chat_menu_button в bot.py. Reply-кнопку отсюда убрали
-        # совсем, чтобы Mini App не дублировался в двух местах одновременно.
+        # The Clicker is a full-width reply WebApp button, positioned immediately
+        # under «Розыгрыши». Telegram opens the Mini App without sending a chat
+        # message; keep native web_app metadata (not a text-only button).
 
         if is_admin_user:
             keyboard.append([KeyboardButton(text="⚙️ Панель администратора")])
