@@ -4,6 +4,10 @@ on:
     branches: [main, feature/scm-admin-participant-transfer-20261027]
     paths-ignore:
       - README.md
+  pull_request:
+    branches: [main]
+    paths-ignore:
+      - README.md
   workflow_dispatch:
 
 # Do not spend runner minutes on outdated commits after rapid pushes.
