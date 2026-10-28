@@ -59,6 +59,33 @@ class SlotTwoPublishingTests(unittest.TestCase):
         )
         self.assertTrue(test["test_mode"])
 
+    def test_new_wizard_overrides_old_separate_announcement_in_all_modes(self):
+        previous = {
+            "start_time": "19:30",
+            "announcement_text": "Старый анонс в 19:30",
+            "announce_override_enabled": True,
+            "ruby_price": 1,
+        }
+        manual = {
+            "manual_announce": "Новый вечерний сбор",
+            "manual_time": "21:00",
+            "manual_include_donat": False, "manual_include_ruby": True,
+            "manual_min_ruby": 2, "manual_max_ruby": 3,
+            "manual_max_guest": 0, "manual_randomizer_enabled": False,
+        }
+        for mode, payload, time_hhmm, text in (
+            ("auto", AUTO, "09:05", "New announcement"),
+            ("manual", manual, "21:00", "Новый вечерний сбор"),
+            ("test", AUTO, "09:05", "New announcement"),
+        ):
+            with self.subTest(mode=mode):
+                settings = handlers.build_collection_two_wizard_settings(
+                    payload, mode, previous,
+                )
+                self.assertEqual(settings["start_time"], time_hhmm)
+                self.assertEqual(settings["announcement_text"], text)
+                self.assertFalse(settings["announce_override_enabled"])
+
     def test_manual_sponsors_only_does_not_require_payment_fields(self):
         manual = {
             "manual_announce": "Sponsor-only round", "manual_time": "21:00",
@@ -80,7 +107,11 @@ class SlotTwoPublishingTests(unittest.TestCase):
             db = MagicMock()
             db.get_collection_slot.return_value = SimpleNamespace(
                 chat_id=-100222, topic_id=22, status="draft",
-                settings_json=json.dumps({"ruby_price": 30}),
+                settings_json=json.dumps({
+                    "ruby_price": 30, "start_time": "19:30",
+                    "announcement_text": "Старый анонс в 19:30",
+                    "announce_override_enabled": True,
+                }),
             )
             cm = MagicMock()
             cm.__enter__.return_value = db
@@ -101,6 +132,13 @@ class SlotTwoPublishingTests(unittest.TestCase):
             self.assertEqual(
                 db.launch_collection_two_from_wizard.call_args.kwargs["mode"], "auto"
             )
+            saved = db.launch_collection_two_from_wizard.call_args.kwargs["settings"]
+            self.assertEqual(saved["start_time"], "09:05")
+            self.assertEqual(saved["announcement_text"], "New announcement")
+            post = cb.bot.send_message.await_args.args[1]
+            self.assertIn("🕒 Время: 09:05", post)
+            self.assertIn("New announcement", post)
+            self.assertNotIn("Старый анонс", post)
             cb.bot.delete_message.assert_not_awaited()
         asyncio.run(run())
 
@@ -172,7 +210,11 @@ class SlotTwoPublishingTests(unittest.TestCase):
             db = MagicMock()
             db.get_collection_slot.return_value = SimpleNamespace(
                 chat_id=-100222, topic_id=22, status="draft",
-                settings_json=json.dumps({"ruby_price": 1}),
+                settings_json=json.dumps({
+                    "ruby_price": 1, "start_time": "19:30",
+                    "announcement_text": "Старый анонс",
+                    "announce_override_enabled": True,
+                }),
             )
             cm = MagicMock()
             cm.__enter__.return_value = db
@@ -193,7 +235,11 @@ class SlotTwoPublishingTests(unittest.TestCase):
             options = db.launch_collection_two_from_wizard.call_args.kwargs
             self.assertEqual(options["mode"], mode)
             self.assertEqual(options["settings"]["test_mode"], mode == "test")
-            self.assertEqual(options["settings"]["start_time"], "18:45" if mode == "manual" else "09:05")
+            expected_time = "18:45" if mode == "manual" else "09:05"
+            self.assertEqual(options["settings"]["start_time"], expected_time)
+            text = cb.bot.send_message.await_args.args[1]
+            self.assertIn(f"🕒 Время: {expected_time}", text)
+            self.assertNotIn("Старый анонс", text)
 
         asyncio.run(run("manual", manual))
         asyncio.run(run("test", AUTO))

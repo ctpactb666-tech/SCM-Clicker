@@ -17055,16 +17055,9 @@ def build_collection_two_wizard_settings(data: dict, mode: str, existing: dict) 
     # screenshot, not a cash transfer. Keep legacy ruby_price for schema
     # compatibility, but do not invent a new monetary charge in this wizard.
     sponsor_payment_required = False
-    # The dedicated announcement editor is authoritative once explicitly used.
-    # Opening the regular/manual/test wizard must not silently erase its time.
-    if existing.get("announce_override_enabled") is True:
-        saved_time = existing.get("start_time")
-        saved_body = existing.get("announcement_text")
-        if isinstance(saved_time, str) and re.fullmatch(
-                r"(?:[01][0-9]|2[0-3]):[0-5][0-9]", saved_time):
-            start_time = saved_time
-        if isinstance(saved_body, str) and saved_body.strip():
-            announce = saved_body.strip()
+    # A new wizard defines the next round's announcement and time.
+    # Earlier edits in the standalone announcement menu must not replace
+    # the values the administrator just entered in this wizard.
     return {
         "start_time": start_time,
         "announcement_text": announce.strip(),
@@ -17078,7 +17071,7 @@ def build_collection_two_wizard_settings(data: dict, mode: str, existing: dict) 
         "auto_randomizer_enabled": bool(data.get(f"{prefix}_randomizer_enabled", False)),
         "sponsor_payment_required": bool(sponsor_payment_required),
         "auto_open_enabled": False,
-        "announce_override_enabled": existing.get("announce_override_enabled") is True,
+        "announce_override_enabled": False,  # reset legacy override for the new round
         "test_mode": mode == "test",
         "allow_donat": donat_enabled,
         "allow_ruby": ruby_enabled,
@@ -17108,7 +17101,10 @@ async def publish_collection_two_from_wizard(callback: CallbackQuery, state: FSM
         await callback.answer(str(exc)[:180], show_alert=True)
         return
 
-    announcement = settings["announcement_text"]
+    announcement = (
+        f"📣 SCM PARTY — СБОР №2\n🕒 Время: {settings['start_time']}\n\n"
+        f"{settings['announcement_text']}"
+    )
     if settings["max_donat"]:
         announcement += f"\n🎫 Минимум билетов для дилера: {settings['min_tickets']}"
     if settings["max_ruby"]:

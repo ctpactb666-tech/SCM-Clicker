@@ -173,5 +173,23 @@ class AnnouncementTimeStorageTests(unittest.TestCase):
             self.assertTrue(settings["announce_override_enabled"])
 
 
+    def test_separate_announcement_edit_updates_time_after_wizard(self):
+        with Database() as db:
+            db.configure_collection_slot(
+                2, status="open", chat_id=-100222, topic_id=22,
+                settings_json=json.dumps({
+                    "start_time": "21:00",
+                    "announcement_text": "Создан сбор на 21:00",
+                    "ticket_price": 100, "ruby_price": 1,
+                    "announce_override_enabled": False,
+                }),
+            )
+            db.set_collection_two_announcement("Новое время: 22:15", "22:15")
+            self.assertEqual(db.get_collection_two_time(), "22:15")
+            self.assertEqual(db.get_collection_two_announcement(), "Новое время: 22:15")
+            self.assertTrue(json.loads(db.get_collection_slot(2).settings_json)[
+                "announce_override_enabled"])
+
+
 if __name__ == "__main__":
     unittest.main()
