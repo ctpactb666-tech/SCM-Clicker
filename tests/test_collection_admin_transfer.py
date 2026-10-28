@@ -498,7 +498,15 @@ class AdminCollectionTransferTests(unittest.TestCase):
     def test_menu_has_one_roster_and_no_duplicate_receipts(self):
         texts = [button.text for row in Keyboards.admin_manage_users_reply().keyboard
                  for button in row]
-        self.assertIn("👥 Участники сборов №1/№2", texts)
+        self.assertNotIn("👥 Участники сборов №1/№2", texts)
+        self.assertNotIn("admin_collection_participants_entry", vars(handlers))
+        scm_buttons = [button.text for row in Keyboards.admin_manage_scm_reply().keyboard
+                       for button in row]
+        self.assertIn("🔎 Занятые места и чеки", scm_buttons)
+        self.assertIn("👥 УПРАВЛЕНИЕ УЧАСТНИКАМИ И ГОСТЯМИ",
+                      handlers.build_manage_users_menu_text())
+        self.assertNotIn("👥 Участники сборов №1/№2 —",
+                         handlers.build_manage_users_menu_text())
         self.assertNotIn("🔎 Заявки, занимающие места", texts)
         self.assertNotIn("🧾 Неподтверждённые чеки", texts)
         profile_source = inspect.getsource(handlers.build_profile_view)

@@ -16,6 +16,12 @@ class DualCollectionMenuTests(unittest.TestCase):
                     for button in row]
         self.assertNotIn("🧾 Неподтверждённые чеки", participants_menu)
         self.assertNotIn("🔎 Заявки, занимающие места", participants_menu)
+        self.assertNotIn("👥 Участники сборов №1/№2", participants_menu)
+        self.assertIn(
+            "🔎 Занятые места и чеки",
+            [button.text for row in Keyboards.admin_manage_scm_reply().keyboard
+             for button in row],
+        )
         self.assertEqual(scm_menu.count("🔎 Занятые места и чеки"), 1)
 
     def test_start_deep_links_skip_collection_picker_and_open_selected_role(self):

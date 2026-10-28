@@ -9199,10 +9199,9 @@ def build_manage_users_menu_text() -> str:
     return (
         "👥 *УПРАВЛЕНИЕ УЧАСТНИКАМИ И ГОСТЯМИ*\n"
         "━━━━━━━━━━━━━━━━━━━━━━\n\n"
-        "👥 Участники сборов №1/№2 — дилеры, спонсоры, гости, галочки и перенос\n"
         "👤 Управление пользователями — учётные записи и удаление\n"
         "🎲 Гости SCM — рандомайзер и управление гостями\n"
-        "🧾 Чеки и занятые места находятся в «Управление SCM вечеринок»."
+        "👥 Участники обоих сборов, чеки, переносы и занятые места находятся в «🎛 Управление SCM вечеринок» → «🔎 Занятые места и чеки»."
     )
 
 
@@ -9383,16 +9382,6 @@ async def moved_participant_submit_receipt(callback: CallbackQuery, state: FSMCo
             callback.message, state, real_user_id=callback.from_user.id,
             full_name=callback.from_user.full_name, username=callback.from_user.username,
         )
-
-
-@router.message(F.text == "👥 Участники сборов №1/№2")
-async def admin_collection_participants_entry(message: Message):
-    if not is_admin(message.from_user.id) or message.chat.type != "private":
-        return
-    temp_data.setdefault(message.from_user.id, {})["scm_transfer_slot"] = 1
-    temp_data[message.from_user.id]["scm_transfer_selected"] = set()
-    temp_data[message.from_user.id].pop("scm_transfer_preview", None)
-    await render_admin_collection_participants(message, message.from_user.id, 1)
 
 
 def consume_collection_transfer_preview(session: dict, slot: int, token: str) -> dict:
