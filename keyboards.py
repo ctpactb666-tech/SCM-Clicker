@@ -202,7 +202,6 @@ class Keyboards:
         return ReplyKeyboardMarkup(
             keyboard=[
                 [KeyboardButton(text="💰 Настройка оплаты/доп. пакетов")],
-                [KeyboardButton(text="🔵 Управление сбором №2")],
                 [KeyboardButton(text="🔎 Занятые места и чеки")],
                 [KeyboardButton(text="📝 Настройка Анонса")],
                 [KeyboardButton(text="📣 Рассылка")],
@@ -336,14 +335,18 @@ class Keyboards:
         )
 
     @staticmethod
-    def admin_scm_settings_reply() -> ReplyKeyboardMarkup:
+    def admin_scm_settings_reply(is_super_admin_user: bool = False) -> ReplyKeyboardMarkup:
+        """Second-round advanced controls live inside payment/package settings."""
+        rows = [
+            [KeyboardButton(text="📊 Настроить пороги")],
+            [KeyboardButton(text="💰 Настройка оплаты")],
+            [KeyboardButton(text="📦 Докупить пакеты")],
+        ]
+        if is_super_admin_user:
+            rows.append([KeyboardButton(text="🔵 Управление сбором №2")])
+        rows.append([KeyboardButton(text="🔙 Назад")])
         return ReplyKeyboardMarkup(
-            keyboard=[
-                [KeyboardButton(text="📊 Настроить пороги")],
-                [KeyboardButton(text="💰 Настройка оплаты")],
-                [KeyboardButton(text="📦 Докупить пакеты")],
-                [KeyboardButton(text="🔙 Назад")],
-            ],
+            keyboard=rows,
             resize_keyboard=True,
             input_field_placeholder="Настройки вечеринок..."
         )
