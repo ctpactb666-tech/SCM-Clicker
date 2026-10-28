@@ -3005,8 +3005,8 @@ class Database:
                 participant = self.get_participant(uid)
                 if (participant and participant.pending_role in (
                         ParticipantRole.DONAT, ParticipantRole.RUBY)
-                        and participant.receipt_status != "approved"
-                        and not self._primary_has_uploaded_proof(participant)):
+                        and not (participant.receipt_status == "pending"
+                                 and self._primary_has_uploaded_proof(participant))):
                     self._clear_unsubmitted_primary_draft(participant)
                     expired.append(uid)
                 self.db.delete(timer)
@@ -3020,8 +3020,8 @@ class Database:
             for participant in orphan_drafts:
                 if participant.user_id in known_timers:
                     continue
-                if (participant.receipt_status == "approved"
-                        or self._primary_has_uploaded_proof(participant)):
+                if (participant.receipt_status == "pending"
+                        and self._primary_has_uploaded_proof(participant)):
                     continue
                 last_change = participant.updated_at or participant.registered_at
                 if last_change is None or last_change > cutoff:
