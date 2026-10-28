@@ -192,6 +192,42 @@ async def send_broadcast_message(bot, chat_id: int, text: str, photo: str = None
         logger.warning(f"Не удалось отправить рассылку {chat_id}: {e}")
         return False
 
+
+# A compact reminder appears ONLY in the two collection-topic announcements.
+# It is never pushed daily in private chats or as a separate group message.
+SCM_NOTIFICATION_FOOTER = "\n\n🔔 Уважаемые участники! Включите звуковые уведомления SCM Bot, чтобы вовремя узнавать о начале сборов и важных сообщениях. Рекламных рассылок нет.\n👇 Инструкция — по кнопке ниже."
+SCM_NOTIFICATION_HELP_TEXT = "🔔 Как включить звук:\n1. Откройте личный чат SCM Bot.\n2. Нажмите название бота сверху.\n3. Откройте «Уведомления» и включите звук.\n4. Проверьте разрешения Telegram в настройках телефона."
+
+
+def with_scm_notification_footer(text: str) -> str:
+    """Add the reminder once without storing it in admin-edited announcement copy."""
+    return text if SCM_NOTIFICATION_FOOTER.strip() in text else text.rstrip() + SCM_NOTIFICATION_FOOTER
+
+
+def scm_collection_announcement_keyboard(slot: int, bot_username: str) -> InlineKeyboardMarkup:
+    """Independent join link plus a private Telegram popup, for either topic."""
+    if slot not in (1, 2):
+        raise ValueError("Неизвестный сбор")
+    if not bot_username:
+        raise ValueError("Не настроено имя бота")
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(
+            text="🎟 Перейти к боту для участия",
+            url=f"https://t.me/{bot_username}?start=scmjoin{slot}",
+        )],
+        [InlineKeyboardButton(
+            text="🔔 Как включить уведомления",
+            callback_data="scm_notification_help",
+        )],
+    ])
+
+
+@router.callback_query(F.data == "scm_notification_help")
+async def scm_notification_help(callback: CallbackQuery):
+    """Popup is visible only to the person who tapped, with no chat spam."""
+    await callback.answer(SCM_NOTIFICATION_HELP_TEXT, show_alert=True)
+
+
 async def notify_pending_users_collection_started(bot, text: str, deep_link: str = None, *, collection_slot: int = 1) -> int:
     """Рассылает в личку всем, кто сейчас в «⏳ Ожидают выбора роли», что открылся
     сбор - чтобы узнавали не только из поста в группе (который легко пропустить),
@@ -11972,7 +12008,9 @@ def build_scm_announcement_public_text(db, slot: int, body: str, time_hhmm: str)
     # requirement; it would create conflicting-looking duplicate text.
     lines = [line for line in note if line not in body]
     extras = "\n\n" + "\n".join(lines) if lines else ""
-    return f"📣 SCM PARTY — СБОР №{slot}\n🕒 Время: {time_hhmm}\n\n{body.strip()}{extras}"
+    return with_scm_notification_footer(
+        f"📣 SCM PARTY — СБОР №{slot}\n🕒 Время: {time_hhmm}\n\n{body.strip()}{extras}"
+    )
 
 
 async def publish_current_scm_announcement(bot, slot: int, *, force: bool = False) -> str:
@@ -12008,12 +12046,7 @@ async def publish_current_scm_announcement(bot, slot: int, *, force: bool = Fals
             content = build_scm_announcement_public_text(db, slot, body, time_hhmm)
 
         info = await bot.get_me()
-        keyboard = InlineKeyboardMarkup(inline_keyboard=[[
-            InlineKeyboardButton(
-                text="🎟 Перейти к боту для участия",
-                url=f"https://t.me/{info.username}?start=scmjoin{slot}",
-            )
-        ]])
+        keyboard = scm_collection_announcement_keyboard(slot, info.username)
         # Publish before deletion: a Telegram error must not erase the last
         # announcement from the topic.
         try:
@@ -17109,6 +17142,7 @@ async def publish_collection_two_from_wizard(callback: CallbackQuery, state: FSM
         announcement += f"\n🎫 Минимум билетов для дилера: {settings['min_tickets']}"
     if settings["max_ruby"]:
         announcement += f"\n💎 Минимум алмазов для участия: {settings['min_ruby']}"
+    announcement = with_scm_notification_footer(announcement)
     await callback.answer("⏳ Публикую второй сбор...")
     try:
         await safe_edit_text(callback.message, "⏳ Публикация анонса сбора №2...",
@@ -17117,12 +17151,7 @@ async def publish_collection_two_from_wizard(callback: CallbackQuery, state: FSM
         pass
     try:
         bot_info = await callback.bot.get_me()
-        markup = InlineKeyboardMarkup(inline_keyboard=[[
-            InlineKeyboardButton(
-                text="🎟 Перейти к боту для участия",
-                url=f"https://t.me/{bot_info.username}?start=scmjoin2",
-            ),
-        ]])
+        markup = scm_collection_announcement_keyboard(2, bot_info.username)
         sent = await callback.bot.send_message(
             chat_id, announcement, message_thread_id=topic_id,
             reply_markup=markup, parse_mode=None,
@@ -17255,12 +17284,11 @@ async def admin_auto_mode_confirm(callback: CallbackQuery, state: FSMContext):
     announce_with_thresholds = data['auto_announce']
     if threshold_lines:
         announce_with_thresholds += "\n\n" + "\n".join(threshold_lines)
+    announce_with_thresholds = with_scm_notification_footer(announce_with_thresholds)
 
     bot_info = await callback.bot.get_me()
     deep_link = f"https://t.me/{bot_info.username}?start=scmjoin1"
-    kb = InlineKeyboardMarkup(
-        inline_keyboard=[[InlineKeyboardButton(text="🎟 Перейти к боту для участия", url=deep_link)]]
-    )
+    kb = scm_collection_announcement_keyboard(1, bot_info.username)
 
     try:
         sent = await callback.bot.send_message(
@@ -18795,12 +18823,11 @@ async def admin_manual_collection_confirm(callback: CallbackQuery, state: FSMCon
     announce_with_thresholds = data['manual_announce']
     if threshold_lines:
         announce_with_thresholds += "\n\n" + "\n".join(threshold_lines)
+    announce_with_thresholds = with_scm_notification_footer(announce_with_thresholds)
 
     bot_info = await callback.bot.get_me()
     deep_link = f"https://t.me/{bot_info.username}?start=scmjoin1"
-    kb = InlineKeyboardMarkup(
-        inline_keyboard=[[InlineKeyboardButton(text="🎟 Перейти к боту для участия", url=deep_link)]]
-    )
+    kb = scm_collection_announcement_keyboard(1, bot_info.username)
 
     try:
         sent = await callback.bot.send_message(

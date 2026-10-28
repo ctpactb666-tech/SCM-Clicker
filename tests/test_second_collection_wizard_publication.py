@@ -138,6 +138,10 @@ class SlotTwoPublishingTests(unittest.TestCase):
             post = cb.bot.send_message.await_args.args[1]
             self.assertIn("🕒 Время: 09:05", post)
             self.assertIn("New announcement", post)
+            self.assertIn("🔔 Уважаемые участники!", post)
+            buttons = cb.bot.send_message.await_args.kwargs["reply_markup"].inline_keyboard
+            self.assertIn("scmjoin2", buttons[0][0].url)
+            self.assertEqual(buttons[1][0].callback_data, "scm_notification_help")
             self.assertNotIn("Старый анонс", post)
             cb.bot.delete_message.assert_not_awaited()
         asyncio.run(run())

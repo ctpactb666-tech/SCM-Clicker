@@ -57,8 +57,10 @@ class AnnouncementReplacementTests(unittest.TestCase):
         self.assertEqual(bot.send_message.await_args.kwargs["message_thread_id"], 22)
         self.assertIn("21:15", bot.send_message.await_args.args[1])
         self.assertIn("400", bot.send_message.await_args.args[1])
-        self.assertIn("scmjoin2", bot.send_message.await_args.kwargs[
-            "reply_markup"].inline_keyboard[0][0].url)
+        self.assertIn("🔔 Уважаемые участники!", bot.send_message.await_args.args[1])
+        buttons = bot.send_message.await_args.kwargs["reply_markup"].inline_keyboard
+        self.assertIn("scmjoin2", buttons[0][0].url)
+        self.assertEqual(buttons[1][0].callback_data, "scm_notification_help")
 
     def test_failure_to_send_does_not_delete_old_announcement(self):
         slot = SimpleNamespace(chat_id=-100222, topic_id=22,
