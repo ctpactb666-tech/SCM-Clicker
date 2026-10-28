@@ -503,7 +503,7 @@ class Keyboards:
 
     # ===== МЕНЮ ПОМОЩИ =====
     @staticmethod
-    def help_menu_reply(is_admin_user: bool = False) -> ReplyKeyboardMarkup:
+    def help_menu_reply(is_admin_user: bool = False, is_super_admin_user: bool = False) -> ReplyKeyboardMarkup:
         """Стартовый экран "Помощь" - reply-кнопки, а не инлайн, как и весь
         остальной бот (инлайн тут ломает вид - зелёные кнопки прилипают прямо
         под сообщением ВМЕСТО обычной панели снизу, а не вместе с ней).
@@ -515,11 +515,27 @@ class Keyboards:
         ]
         if is_admin_user:
             keyboard.append([KeyboardButton(text="⚙️ Раздел администратора")])
+        if is_super_admin_user:
+            keyboard.append([KeyboardButton(text="👑 Раздел супер-админа")])
         keyboard.append([KeyboardButton(text="🔙 Главное меню")])
         return ReplyKeyboardMarkup(
             keyboard=keyboard,
             resize_keyboard=True,
             input_field_placeholder="Выберите раздел помощи..."
+        )
+
+    @staticmethod
+    def help_detail_reply(section: str) -> ReplyKeyboardMarkup:
+        """Chapter navigation for the actual help topics, under the text input."""
+        from help_guides import HELP_GROUPS
+        keyboard = [[KeyboardButton(text=name)] for name in HELP_GROUPS.get(section, [])]
+        keyboard += [
+            [KeyboardButton(text="🔙 К разделам помощи")],
+            [KeyboardButton(text="🔙 Главное меню")],
+        ]
+        return ReplyKeyboardMarkup(
+            keyboard=keyboard, resize_keyboard=True,
+            input_field_placeholder="Выберите тему справки...",
         )
 
     @staticmethod
