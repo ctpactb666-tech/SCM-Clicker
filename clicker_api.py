@@ -1046,6 +1046,14 @@ async def me(req):
         # Build the profile AFTER replay so the current balance reflects
         # newly recovered E credits instead of showing a stale snapshot.
         state = payload(db,uid,u)
+        # Never respond with JSON null / incomplete state and HTTP 200.
+        # The Mini App must not treat an absent balance as zero or unlock taps.
+        if (not isinstance(state, dict) or state.get("e") is None
+                or state.get("user_id") != int(uid)
+                or state.get("energy") is None
+                or state.get("max_energy") is None):
+            log.error("CLICKER_INVALID_PROFILE uid=%s missing_or_null_state", uid)
+            return j({"error": "Не удалось получить профиль SCM Clicker. Повторите открытие игры."}, 503)
         # payload()->regen() can create auto-income awards in the local DB.
         # Deliver those newly committed events on this same profile request.
         try:
