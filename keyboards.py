@@ -335,18 +335,15 @@ class Keyboards:
         )
 
     @staticmethod
-    def admin_scm_settings_reply(is_super_admin_user: bool = False) -> ReplyKeyboardMarkup:
-        """Second-round advanced controls live inside payment/package settings."""
-        rows = [
-            [KeyboardButton(text="📊 Настроить пороги")],
-            [KeyboardButton(text="💰 Настройка оплаты")],
-            [KeyboardButton(text="📦 Докупить пакеты")],
-        ]
-        if is_super_admin_user:
-            rows.append([KeyboardButton(text="🔵 Управление сбором №2")])
-        rows.append([KeyboardButton(text="🔙 Назад")])
+    def admin_scm_settings_reply() -> ReplyKeyboardMarkup:
+        """Shared settings route to each collection through slot pickers."""
         return ReplyKeyboardMarkup(
-            keyboard=rows,
+            keyboard=[
+                [KeyboardButton(text="📊 Настроить пороги")],
+                [KeyboardButton(text="💰 Настройка оплаты")],
+                [KeyboardButton(text="📦 Докупить пакеты")],
+                [KeyboardButton(text="🔙 Назад")],
+            ],
             resize_keyboard=True,
             input_field_placeholder="Настройки вечеринок..."
         )
