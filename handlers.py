@@ -2008,19 +2008,6 @@ async def handle_daily_checkin(callback: CallbackQuery):
             logger.debug("Cannot delete old check-in reminder chat=%s msg=%s",
                          chat_id, nudge_message_id)
 
-    # One durable private receipt after the FIRST mark only. This is intentionally
-    # after the board update so slow Telegram DMs cannot hold up the shared count.
-    if marked:
-        try:
-            await callback.bot.send_message(
-                user_id, "✅ *Ваша отметка «Я здесь» сохранена!*\n"
-                f"📅 Дата: {date_str}\n"
-                "Повторно отмечаться сегодня не требуется.",
-                parse_mode="Markdown",
-            )
-        except Exception:
-            logger.debug("Cannot DM check-in confirmation to user=%s (bot not started?)", user_id)
-
 
 @group_router.callback_query(F.data.startswith("daily_check_status_"))
 async def handle_daily_checkin_status(callback: CallbackQuery):

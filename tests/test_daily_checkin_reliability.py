@@ -94,10 +94,11 @@ class DailyCheckinTelegramTests(unittest.TestCase):
             ack.assert_awaited_once()
             self.assertIn("Вы отметились сегодня", ack.await_args.args[1])
             self.assertTrue(ack.await_args.kwargs["show_alert"])
-            cb.bot.send_message.assert_awaited_once()
+            # Confirmation stays in the GROUP popup; no personal bot message.
+            cb.bot.send_message.assert_not_awaited()
             cb.message.edit_reply_markup.assert_awaited_once()
 
-    def test_repeat_press_has_confirmation_and_no_duplicate_dm(self):
+    def test_repeat_press_confirms_without_any_personal_message(self):
         cb = self._callback("daily_checkin_" + DATE)
         with (
             patch.object(handlers, "now_local", return_value=datetime(2026, 10, 28, 13)),
