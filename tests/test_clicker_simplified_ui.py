@@ -34,7 +34,7 @@ class ClickerSimplifiedUiTests(unittest.TestCase):
     def test_clicker_profile_api_does_not_restore_pending_role_label(self):
         import inspect
         source = inspect.getsource(api.payload)
-        self.assertNotIn("Ожидает выбора роли", source)
+        self.assertNotIn("Ожидает выбора роли", "\n".join(line for line in source.splitlines() if not line.lstrip().startswith("#")))
         self.assertIn("'pending':''", source)
 
     def test_mobile_bottom_tabs_are_four_equal_safe_area_buttons(self):

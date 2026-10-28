@@ -78,8 +78,8 @@ class TwoGameProfilesInTwoRoundsTests(unittest.TestCase):
             self.assertEqual(primary.game_nickname, "FIRST_NICK")
             self.assertEqual(secondary.game_nickname, "SECOND_NICK")
             self.assertEqual(secondary.game_tag, "S456")
-            self.assertEqual(db.get_collection_two_capacity()["donat"]["occupied"], 1)
-            self.assertEqual(db.get_collection_two_capacity()["ruby"]["occupied"], 1)
+            self.assertEqual(db.get_collection_two_capacity()["donat"]["occupied"], 0)
+            self.assertEqual(db.get_collection_two_capacity()["ruby"]["occupied"], 0)
             self.assertEqual(db.get_participant(-self.UID).pending_ruby_amount, 200)
             self.assertEqual(db.get_participant(self.UID).role, ParticipantRole.PENDING)
             # Review the second profile's slot-two check only.
@@ -106,7 +106,7 @@ class TwoGameProfilesInTwoRoundsTests(unittest.TestCase):
               patch.object(handlers, "get_welcome_chat_id", return_value=None)):
             secondary_text, _ = handlers.build_profile_view(self.UID)
         self.assertIn("Второй профиль", secondary_text)
-        self.assertIn("SECOND_NICK", secondary_text)
+        self.assertIn(r"SECOND\_NICK", secondary_text)
         self.assertIn("СБОР №2", secondary_text)
         self.assertIn("не участвует", secondary_text)
         self.assertNotIn("400 алмазов", secondary_text)
@@ -116,7 +116,7 @@ class TwoGameProfilesInTwoRoundsTests(unittest.TestCase):
               patch.object(handlers, "get_welcome_chat_id", return_value=None)):
             primary_text, _ = handlers.build_profile_view(self.UID)
         self.assertIn("Основной профиль", primary_text)
-        self.assertIn("FIRST_NICK", primary_text)
+        self.assertIn(r"FIRST\_NICK", primary_text)
         self.assertIn("Подтверждено: 400 алмазов", primary_text)
 
     def test_guest_from_second_profile_spends_shared_real_telegram_wallet(self):
@@ -159,6 +159,9 @@ class TwoGameProfilesInTwoRoundsTests(unittest.TestCase):
             topup = db.create_collection_two_topup(
                 self.UID, 100, "misattributed-second-profile-topup",
             )
+            # Unsubmitted offers must be expired before correcting ownership.
+            topup.status = "expired"
+            db.db.commit()
             main_id, topup_id = main.id, topup.id
             approved_at = db.get_collection_entry(2, self.UID).approved_at
 

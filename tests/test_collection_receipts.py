@@ -55,6 +55,19 @@ class CollectionReceiptTests(unittest.TestCase):
             self.assertIsNone(still_pending.approved_at)
             self.assertIsNone(db.get_collection_entry(1, user))
 
+    def test_second_collection_legacy_whitespace_receipt_cannot_be_approved(self):
+        with Database() as db:
+            user = 812345007
+            db.upsert_collection_entry(
+                2, user, role="ruby", ruby_amount=2,
+                receipt_status="pending", receipt_file_id="   ",
+            )
+            with self.assertRaisesRegex(ValueError, "Нет чека"):
+                db.review_collection_receipt(2, user, True)
+            self.assertEqual(
+                db.get_collection_entry(2, user).receipt_status, "pending"
+            )
+
     def test_second_collection_receipt_approval_is_one_time(self):
         with Database() as db:
             user = 812345001
@@ -88,6 +101,8 @@ class CollectionReceiptTests(unittest.TestCase):
             rejected = db.review_collection_receipt(2, user, False)
             self.assertEqual(rejected.receipt_status, "rejected")
             self.assertIsNone(rejected.approved_at)
+            db.cancel_collection_two_application(user)
+            db.register_collection_two(user, "ruby", 3)
             self.assertEqual(db.submit_collection_receipt(2, user, "retry").receipt_status, "pending")
             self.assertEqual(db.get_collection_entry(2, user).receipt_file_id, "retry")
 
@@ -107,6 +122,10 @@ class CollectionReceiptTests(unittest.TestCase):
             db.review_collection_receipt(2, user, False)
             self.assertEqual(db.get_collection_entry(2, user).receipt_status, "rejected")
             self.assertEqual(db.get_collection_entry(1, user).receipt_status, "pending")
+            old = db.get_collection_entry(2, user)
+            role, amount = old.role, old.tickets if old.role == "donat" else old.ruby_amount
+            db.cancel_collection_two_application(user)
+            db.register_collection_two(user, role, amount)
             db.submit_collection_receipt(2, user, "second-slot-retry")
             self.assertEqual(db.get_collection_entry(2, user).receipt_status, "pending")
             self.assertEqual(db.get_collection_entry(1, user).receipt_file_id, "first-slot-proof")
@@ -135,6 +154,10 @@ class CollectionReceiptTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "уже отклонён"):
                 db.submit_collection_receipt(2, user, "identical-file")
             self.assertEqual(db.get_collection_entry(2, user).receipt_status, "rejected")
+            old = db.get_collection_entry(2, user)
+            role, amount = old.role, old.tickets if old.role == "donat" else old.ruby_amount
+            db.cancel_collection_two_application(user)
+            db.register_collection_two(user, role, amount)
             db.submit_collection_receipt(2, user, "different-file")
             self.assertEqual(db.get_collection_entry(2, user).receipt_status, "pending")
 
@@ -148,6 +171,10 @@ class CollectionReceiptTests(unittest.TestCase):
             db.submit_collection_receipt(2, user, "old-proof")
             old_token = hashlib.sha256(b"old-proof").hexdigest()[:16]
             db.review_collection_receipt(2, user, False, expected_receipt_token=old_token)
+            old = db.get_collection_entry(2, user)
+            role, amount = old.role, old.tickets if old.role == "donat" else old.ruby_amount
+            db.cancel_collection_two_application(user)
+            db.register_collection_two(user, role, amount)
             db.submit_collection_receipt(2, user, "new-proof")
             with self.assertRaisesRegex(ValueError, "устарел"):
                 db.review_collection_receipt(2, user, True, expected_receipt_token=old_token)
@@ -167,7 +194,7 @@ class CollectionReceiptTests(unittest.TestCase):
             self.assertEqual(db.get_collection_entry(1, user).role, "guest")
             self.assertEqual(db.get_collection_entry(2, user).role, "donat")
             self.assertEqual(db.get_collection_summary(1)["guests"], 1)
-            self.assertEqual(db.get_collection_summary(2)["dealers"], 1)
+            self.assertEqual(db.get_collection_summary(2)["dealers"], 0)
             db.submit_collection_receipt(2, user, "separate")
             self.assertEqual(db.get_collection_entry(1, user).receipt_status, "not_required")
             self.assertEqual(db.get_collection_entry(2, user).receipt_status, "pending")
@@ -238,11 +265,12 @@ class CollectionReceiptTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Места"):
                 db.register_collection_two(812345007, "donat", 1)
             db.register_collection_two(812345007, "ruby", 1)
+            db.submit_collection_receipt(2, 812345007, "first-proof")
             with self.assertRaisesRegex(ValueError, "Места"):
                 db.register_collection_two(812345008, "ruby", 1)
-            db.cancel_collection_two_application(812345007)
+            db.cancel_collection_two_application(812345007, allow_confirmed=True)
             self.assertIsNone(db.get_collection_entry(2, 812345007))
-            self.assertTrue(any(e.user_id == 812345007 and e.outcome == "withdrawn"
+            self.assertTrue(any(e.user_id == 812345007 and e.outcome == "self_withdrawn"
                                 for e in db.get_collection_two_archive()))
             db.register_collection_two(812345008, "ruby", 1)
             db.submit_collection_receipt(2, 812345008, "pending")
@@ -290,8 +318,7 @@ class CollectionReceiptTests(unittest.TestCase):
             }))
             for uid in (988001, 988002):
                 db.upsert_collection_entry(2, uid, role="donat", tickets=2,
-                                           total_price=200, receipt_status="not_submitted")
-                db.submit_collection_receipt(2, uid, f"file-{uid}")
+                                           total_price=200, receipt_status="pending", receipt_file_id=f"file-{uid}")
             db.review_collection_receipt(2, 988001, True)
             with self.assertRaisesRegex(ValueError, "Места"):
                 db.review_collection_receipt(2, 988002, True)
@@ -306,8 +333,7 @@ class CollectionReceiptTests(unittest.TestCase):
             }))
             for uid in (988011, 988012):
                 db.upsert_collection_entry(2, uid, role="donat", tickets=2,
-                                           total_price=200, receipt_status="not_submitted")
-                db.submit_collection_receipt(2, uid, f"file-{uid}")
+                                           total_price=200, receipt_status="pending", receipt_file_id=f"file-{uid}")
             db.review_collection_receipt(2, 988011, True)
             with self.assertRaisesRegex(ValueError, "Лимит билетов"):
                 db.review_collection_receipt(2, 988012, True)

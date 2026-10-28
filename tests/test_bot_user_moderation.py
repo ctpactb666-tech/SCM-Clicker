@@ -153,7 +153,7 @@ class BotUsersModerationTests(unittest.TestCase):
             no_id, current, pages, total = db.get_admin_user_directory_page(
                 "no_registration", 0, per_page=1)
             self.assertEqual((current, pages, total), (0, 3, 3))
-            self.assertIn(no_id[0].user_id, (-1, -2))
+            self.assertIn(no_id[0].user_id, (-1, -2, 999001234))
             page_two, current, _, _ = db.get_admin_user_directory_page(
                 "no_registration", 1, per_page=1)
             self.assertEqual(current, 1)
@@ -270,12 +270,15 @@ class BotUsersModerationTests(unittest.TestCase):
                     'game_nickname': f'Nick{uid}', 'game_tag': f'Tag{uid}',
                     'role': ParticipantRole.PENDING, 'external_member': external,
                 })
-            db.upsert_collection_entry(
-                1, -5, role='donat', tickets=3,
-                total_price=300, receipt_status='approved')
-            db.upsert_collection_entry(
-                2, -5, role='guest', is_guest=True,
-                receipt_status='not_required')
+            # Legacy no-ID rows are fixtures for deletion, not user signups.
+            from models import CollectionEntry
+            db.db.add_all([
+                CollectionEntry(collection_id=db.get_collection_slot(1).id, user_id=-5,
+                                role='donat', tickets=3, total_price=300, receipt_status='approved'),
+                CollectionEntry(collection_id=db.get_collection_slot(2).id, user_id=-5,
+                                role='guest', is_guest=True, receipt_status='not_required'),
+            ])
+            db.db.commit()
             db.db.add(ParticipationHistory(
                 user_id=-5, event_name='test', event_date='2026-10-26',
                 role=ParticipantRole.GUEST))

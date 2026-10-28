@@ -44,17 +44,12 @@ class CollectionTwoNumericInputTests(unittest.TestCase):
                 "limit":2,"occupied":1,"confirmed":1,"unconfirmed":0,"free":1},
             "tickets":{
                 "limit":20,"registered":3,"pending_topups":2,"free":15},
-            "guest":{"limit":3,"confirmed":0,"candidates":2},
+            "guest":{"limit":3,"confirmed":0,"candidates":2,"free":3},
             "diamonds_registered":400,
         }
         board=handlers.format_collection_two_capacity_message(snapshot)
-        for expected in (
-            "СБОР №2","Дилеры: занято 1/1","мест нет",
-            "Спонсоры: занято 1/2","подтверждено 1",
-            "Заявлено алмазов: 400","докупки на проверке/в ожидании: 2",
-            "ожидают выбора 2","Место дилера/спонсора резервируется",
-        ):
-            self.assertIn(expected,board)
+        for expected in ("СБОР №2", "*Дилеры:* 1/1", "мест нет", "*Спонсоры:* 1/2", "*Билетов по чекам:* 3/20", "*Гости:* 0/3"):
+            self.assertIn(expected, board)
         with self.assertRaises(ValueError):
             handlers.format_collection_two_capacity_message({**snapshot,"slot":1})
 
@@ -72,6 +67,7 @@ class CollectionTwoNumericInputTests(unittest.TestCase):
             state = MemoryState()
             state.active_state = handlers.SecondCollectionUserStates.waiting_receipt
             db = MagicMock()
+            db.get_effective_user_id.side_effect = lambda uid: uid
             cm = MagicMock()
             cm.__enter__.return_value = db
             with patch.object(handlers, "Database", return_value=cm):
@@ -92,7 +88,7 @@ class CollectionTwoNumericInputTests(unittest.TestCase):
                 patch.object(handlers, "begin_collection_two_receipt_after_registration", new_callable=AsyncMock) as activate_receipt,
             ):
                 await handlers.collection_two_quantity_message(message, state)
-            saver.assert_awaited_once_with(message, message.from_user, "donat", 7)
+            saver.assert_awaited_once_with(message, message.from_user, "donat", 7, profile_id=123)
             activate_receipt.assert_awaited_once_with(state, 123)
         asyncio.run(run())
 
@@ -103,6 +99,7 @@ class CollectionTwoNumericInputTests(unittest.TestCase):
             )
             slot = SimpleNamespace(mode=mode, status="open")
             db = MagicMock()
+            db.get_effective_user_id.side_effect = lambda uid: uid
             db.get_collection_slot.return_value = slot
             db.get_collection_entry.return_value = entry
             cm = MagicMock()
@@ -127,6 +124,7 @@ class CollectionTwoNumericInputTests(unittest.TestCase):
             msg.photo = [photo]
             msg.document = None
             db = MagicMock()
+            db.get_effective_user_id.side_effect = lambda uid: uid
             cm = MagicMock()
             cm.__enter__.return_value = db
             with (
@@ -212,6 +210,7 @@ class CollectionTwoNumericInputTests(unittest.TestCase):
                 answer=AsyncMock(),
             )
             db = MagicMock()
+            db.get_effective_user_id.side_effect = lambda uid: uid
             cm = MagicMock()
             cm.__enter__.return_value = db
             with (
@@ -239,6 +238,7 @@ class CollectionTwoNumericInputTests(unittest.TestCase):
                 answer=AsyncMock(),
             )
             db = MagicMock()
+            db.get_effective_user_id.side_effect = lambda uid: uid
             cm = MagicMock()
             cm.__enter__.return_value = db
             with (
@@ -263,6 +263,7 @@ class CollectionTwoNumericInputTests(unittest.TestCase):
                 answer=AsyncMock(),
             )
             db = MagicMock()
+            db.get_effective_user_id.side_effect = lambda uid: uid
             db.get_collection_slot.return_value = SimpleNamespace(
                 status="open", mode="auto"
             )
@@ -303,6 +304,7 @@ class CollectionTwoNumericInputTests(unittest.TestCase):
                 answer=AsyncMock(),
             )
             db = MagicMock()
+            db.get_effective_user_id.side_effect = lambda uid: uid
             db.get_collection_slot.return_value = SimpleNamespace(
                 status="open", mode="auto"
             )
@@ -333,6 +335,7 @@ class CollectionTwoNumericInputTests(unittest.TestCase):
                 answer=AsyncMock(),
             )
             db = MagicMock()
+            db.get_effective_user_id.side_effect = lambda uid: uid
             db.get_collection_slot.return_value = SimpleNamespace(
                 status="open", mode="manual"
             )

@@ -108,6 +108,7 @@ class SecondTopupUiTests(unittest.TestCase):
             topup = SimpleNamespace(id=17, role="donat", quantity=4, user_id=501)
             entry = SimpleNamespace(role="donat", tickets=4, ruby_amount=0, total_price=400)
             db = MagicMock()
+            db.get_collection_two_topup.return_value = topup
             db.submit_collection_two_topup_receipt.return_value = topup
             db.get_collection_entry.return_value = entry
             db.get_collection_two_topups.return_value = [

@@ -24,6 +24,9 @@ class SelfWithdrawalRoundTests(unittest.TestCase):
         )
         Base.metadata.create_all(self.engine)
         self.Session = sessionmaker(bind=self.engine)
+        sessions_patch = patch('database.SessionLocal', self.Session)
+        sessions_patch.start()
+        self.addCleanup(sessions_patch.stop)
         Database._settings_cache.clear()
         with self.db() as db:
             db.set_setting("collection_open", "1")
@@ -74,12 +77,12 @@ class SelfWithdrawalRoundTests(unittest.TestCase):
             db.review_collection_receipt(
                 2, -OWNER, True, hashlib.sha256(b"paid-second-400").hexdigest()[:16],
             )
-            self.assertEqual(db.get_collection_two_capacity()["ruby"]["occupied"], 2)
+            self.assertEqual(db.get_collection_two_capacity()["ruby"]["occupied"], 1)
             self.assertTrue(db.cancel_collection_two_application(
                 -OWNER, allow_confirmed=True,
             ))
             self.assertIsNone(db.get_collection_entry(2, -OWNER))
-            self.assertEqual(db.get_collection_two_capacity()["ruby"]["occupied"], 1)
+            self.assertEqual(db.get_collection_two_capacity()["ruby"]["occupied"], 0)
             self.assertEqual(db.get_collection_entry(2, OWNER).id, main.id)
             self.assertEqual(db.get_collection_entry(2, OWNER).receipt_status,
                              "not_submitted")

@@ -4033,6 +4033,13 @@ async def process_join(message: Message, state: FSMContext, real_user_id: int = 
                     )
                     return
 
+                with Database() as db:
+                    db.update_participant(pending_user_id, {
+                        'pending_role': pending_role,
+                        'pending_tickets': pending_tickets,
+                        'pending_ruby_amount': pending_ruby_amount,
+                        'pending_total_price': pending_total_price,
+                    })
                 # rejected/none: восстанавливаем обычный сценарий отправки
                 # чека с уже выбранной ролью и суммой.
                 temp_data.setdefault(pending_user_id, {})
@@ -4063,6 +4070,7 @@ async def process_join(message: Message, state: FSMContext, real_user_id: int = 
                         reply_markup=Keyboards.back_only_keyboard(),
                         parse_mode="Markdown"
                     )
+                await state.update_data(primary_receipt_profile_id=user_id)
                 await state.set_state(RegistrationStates.waiting_receipt)
                 return
 
@@ -4463,10 +4471,11 @@ async def process_ruby_custom(message: Message, state: FSMContext):
             f"💎 *Рубинов SCM:* {amount}\n"
             f"🏅 *Статус:* {status}\n"
             f"{payment_info}\n\n"
-            "💎 *Пришлите скрин рубинов* (без данных оплаты) - администратор его проверит и подтвердит участие.",
+            "⏳ На отправку скрина — 5 минут. Место до скрина не занято.\n💎 *Пришлите скрин рубинов* (без данных оплаты) - администратор его проверит и подтвердит участие.",
             reply_markup=Keyboards.back_only_keyboard(),
             parse_mode="Markdown"
         )
+        await state.update_data(primary_receipt_profile_id=user_id)
         await state.set_state(RegistrationStates.waiting_receipt)
 
     except Exception as e:
@@ -4520,7 +4529,7 @@ async def process_ticket_count(message: Message, state: FSMContext):
             # нужно проверить заново прямо тут, а не полагаться только на
             # проверку на шаге выбора роли.
             with Database() as db:
-                count = len(db.get_participants_by_role(ParticipantRole.DONAT))
+                dealer_count = len(db.get_participants_by_role(ParticipantRole.DONAT))
                 collection_open = db.get_setting('collection_open', '0') == '1'
                 if not collection_open:
                     await message.answer(
@@ -4531,7 +4540,7 @@ async def process_ticket_count(message: Message, state: FSMContext):
                     )
                     await state.clear()
                     return
-                if count >= get_max_donat():
+                if dealer_count >= get_max_donat():
                     await message.answer(
                         "😢 *Места для донатеров уже заняты!*\n\n"
                         "Пока вы заполняли форму, свободные места закончились - "
@@ -4580,10 +4589,11 @@ async def process_ticket_count(message: Message, state: FSMContext):
             f"💵 *Сумма:* {total_price}₽\n"
             f"📊 *Цена за билет:* {get_price_per_ticket()}₽\n"
             f"{payment_info}\n\n"
-            "🧾 *Пришлите скрин оплаты* - администратор его проверит и подтвердит участие.",
+            "⏳ На отправку чека — 5 минут. Место до чека не занято.\n🧾 *Пришлите скрин оплаты* - администратор его проверит и подтвердит участие.",
             reply_markup=Keyboards.back_only_keyboard(),
             parse_mode="Markdown"
         )
+        await state.update_data(primary_receipt_profile_id=user_id)
         await state.set_state(RegistrationStates.waiting_receipt)
 
     except Exception as e:
@@ -4646,8 +4656,15 @@ async def process_receipt(message: Message, state: FSMContext):
             await state.clear()
             return
 
+        receipt_state = await state.get_data()
         with Database() as db:
-            user_id = db.get_effective_user_id(real_user_id)
+            user_id = receipt_state.get('primary_receipt_profile_id')
+            if user_id is None:
+                user_id = db.get_effective_user_id(real_user_id)
+            if type(user_id) is not int or abs(user_id) != real_user_id:
+                await message.answer("❌ Профиль заявки изменился. Начните участие заново.")
+                await state.clear()
+                return
             participant = db.get_participant(user_id)
 
         data = temp_data.get(user_id, {})
@@ -4731,7 +4748,7 @@ async def process_receipt(message: Message, state: FSMContext):
         try:
             with Database() as db:
                 participant = db.set_pending_payment(
-                    user_id, role, tickets, ruby_amount, total_price, file_id,
+                    user_id, role, tickets, ruby_amount, total_price, file_id, require_deadline=True,
                 )
         except ValueError as exc:
             await message.answer(f"❌ {exc}. Чек не принят в сбор №1.", parse_mode=None)
@@ -4779,7 +4796,7 @@ async def process_receipt(message: Message, state: FSMContext):
                     sender(
                         admin_id, file_id,
                         caption=caption,
-                        reply_markup=Keyboards.receipt_review_keyboard(user_id),
+                        reply_markup=Keyboards.receipt_review_keyboard(user_id, primary_receipt_token(user_id)),
                         parse_mode="Markdown"
                     ),
                     timeout=10
@@ -4863,6 +4880,11 @@ async def receipt_wrong_type(message: Message, state: FSMContext):
 
 # ===== ПРОВЕРКА ЧЕКА АДМИНОМ =====
 
+def primary_receipt_token(user_id):
+    with Database() as db:
+        return db.ensure_primary_receipt_token(user_id)
+
+
 class AdminReceiptStates(StatesGroup):
     waiting_question = State()
 
@@ -4872,10 +4894,15 @@ async def receipt_approve(callback: CallbackQuery):
         await callback.answer("⛔ Доступ запрещён", show_alert=True)
         return
 
-    user_id = int(callback.data.split("_")[2])
+    parts = callback.data.split("_")
+    if len(parts) != 4:
+        await callback.answer("Старая карточка: откройте актуальный чек через «Все чеки»", show_alert=True)
+        return
+    user_id = int(parts[2])
+    token = parts[3]
 
     with Database() as db:
-        participant, reason = db.approve_payment(user_id)
+        participant, reason = db.approve_payment(user_id, expected_token=token)
         if not participant:
             await callback.answer(f"❌ {reason}", show_alert=True)
             return
@@ -4894,8 +4921,7 @@ async def receipt_approve(callback: CallbackQuery):
         # количеством билетов/рубинов. Раньше писалась прямо тут, на каждое
         # подтверждение чека - при докупке билетов это плодило дубли в истории
         # участника вместо одной записи с суммарным количеством.
-        db.increment_stat('total_registrations')
-        db.increment_stat('total_revenue', p_total_price)
+        # Payment totals were committed atomically by approve_payment().
 
     await update_all_admin_receipt_copies(
         callback.bot, admin_messages_raw, callback.message.caption,
@@ -4942,10 +4968,15 @@ async def receipt_reject(callback: CallbackQuery):
         await callback.answer("⛔ Доступ запрещён", show_alert=True)
         return
 
-    user_id = int(callback.data.split("_")[2])
+    parts = callback.data.split("_")
+    if len(parts) != 4:
+        await callback.answer("Старая карточка: откройте актуальный чек через «Все чеки»", show_alert=True)
+        return
+    user_id = int(parts[2])
+    token = parts[3]
 
     with Database() as db:
-        participant = db.reject_payment(user_id)
+        participant = db.reject_payment(user_id, expected_token=token)
         if not participant:
             await callback.answer("❌ Заявка не найдена или уже обработана", show_alert=True)
             return
@@ -7392,9 +7423,10 @@ async def process_topup_donat_amount(message: Message, state: FSMContext):
         f"💵 *Сумма:* {total_price}₽\n"
         f"📊 *Цена за билет:* {get_price_per_ticket()}₽\n"
         f"{payment_info}\n\n"
-        "🧾 *Пришлите скрин оплаты* - администратор его проверит и добавит билеты к вашим текущим.",
+        "⏳ На отправку чека — 5 минут. Место до чека не занято.\n🧾 *Пришлите скрин оплаты* - администратор его проверит и добавит билеты к вашим текущим.",
         parse_mode="Markdown"
     )
+    await state.update_data(primary_receipt_profile_id=user_id)
     await state.set_state(RegistrationStates.waiting_receipt)
 
 @router.callback_query(F.data == "update_ruby_start")
@@ -7450,6 +7482,7 @@ async def process_update_ruby_amount(message: Message, state: FSMContext):
         "Администратор проверит и добавит это количество к вашим текущим.",
         parse_mode="Markdown"
     )
+    await state.update_data(primary_receipt_profile_id=user_id)
     await state.set_state(RegistrationStates.waiting_receipt)
 
 @router.callback_query(F.data == "cancel_participation_ask")
@@ -16289,6 +16322,7 @@ async def topup_send_receipt(callback: CallbackQuery, state: FSMContext):
         f"🧾 *Пришлите скрин оплаты* ({unit_text}) - администратор проверит и добавит их к вашему аккаунту.",
         parse_mode="Markdown"
     )
+    await state.update_data(primary_receipt_profile_id=user_id)
     await state.set_state(RegistrationStates.waiting_receipt)
     await callback.answer()
 
@@ -19440,7 +19474,7 @@ async def resend_primary_receipt_media(bot, admin_id: int, file_id: str,
     """
     options = {
         "caption": caption,
-        "reply_markup": Keyboards.receipt_review_keyboard(user_id),
+        "reply_markup": Keyboards.receipt_review_keyboard(user_id, primary_receipt_token(user_id)),
         "parse_mode": "Markdown",
     }
     try:
@@ -24458,6 +24492,7 @@ async def handle_test_to_real_btn(message: Message, state: FSMContext):
         # сборе, без дублирования логики одобрения/отклонения.
         target_key = StorageKey(bot_id=bot_id, chat_id=target_id, user_id=target_id)
         target_state = FSMContext(storage=state.storage, key=target_key)
+        await target_state.update_data(primary_receipt_profile_id=p.user_id)
         await target_state.set_state(RegistrationStates.waiting_receipt)
         temp_data.setdefault(target_id, {})
         temp_data[target_id]['role'] = 'donat' if p.role == ParticipantRole.DONAT else 'ruby'
@@ -24467,9 +24502,9 @@ async def handle_test_to_real_btn(message: Message, state: FSMContext):
 
         role_line = f"🎫 *Билетов:* {p.tickets} шт.\n💵 *Сумма:* {p.total_price}₽" if p.role == ParticipantRole.DONAT else f"💎 *Рубинов:* {p.ruby_amount}"
         receipt_ask = (
-            "🧾 *Пришлите скрин оплаты* - администратор его проверит и подтвердит участие."
+            "⏳ На отправку чека — 5 минут. Место до чека не занято.\n🧾 *Пришлите скрин оплаты* - администратор его проверит и подтвердит участие."
             if p.role == ParticipantRole.DONAT else
-            "💎 *Пришлите скрин рубинов* (без данных оплаты) - администратор его проверит и подтвердит участие."
+            "⏳ На отправку скрина — 5 минут. Место до скрина не занято.\n💎 *Пришлите скрин рубинов* (без данных оплаты) - администратор его проверит и подтвердит участие."
         )
         try:
             await message.bot.send_message(
@@ -24558,6 +24593,7 @@ async def handle_stray_receipt_after_test_conversion(message: Message, state: FS
     temp_data[user_id]['tickets'] = participant.pending_tickets or 0
     temp_data[user_id]['ruby_amount'] = participant.pending_ruby_amount or 0
     temp_data[user_id]['total_price'] = participant.pending_total_price or 0
+    await state.update_data(primary_receipt_profile_id=user_id)
     await state.set_state(RegistrationStates.waiting_receipt)
     await process_receipt(message, state)
 

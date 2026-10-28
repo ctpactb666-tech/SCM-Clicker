@@ -138,7 +138,7 @@ class CollectionStatusIsolationTests(unittest.TestCase):
             ))
             db.db.commit()
             db.change_collection_status(2, "closed")
-            with self.assertRaisesRegex(ValueError, "пока сбор открыт"):
+            with self.assertRaisesRegex(ValueError, "открытом реальном сборе"):
                 db.review_collection_receipt(2, 950001, True)
             entry = db.get_collection_entry(2, 950001)
             self.assertEqual(entry.receipt_status, "pending")

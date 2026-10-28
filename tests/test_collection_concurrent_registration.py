@@ -35,6 +35,7 @@ class ConcurrentRegistrationTests(unittest.TestCase):
                     db.db = session
                     try:
                         db.register_collection_two(user_id, "donat", 1)
+                        db.submit_collection_receipt(2, user_id, f"proof-{user_id}")
                         return "accepted"
                     except ValueError:
                         return "full"
@@ -44,7 +45,7 @@ class ConcurrentRegistrationTests(unittest.TestCase):
             self.assertEqual(outcomes.count("accepted"), 1)
             self.assertEqual(outcomes.count("full"), 9)
             with sessions() as session:
-                self.assertEqual(session.query(CollectionEntry).count(), 1)
+                self.assertEqual(session.query(CollectionEntry).filter_by(receipt_status="pending").count(), 1)
         finally:
             engine.dispose()
             os.unlink(path)

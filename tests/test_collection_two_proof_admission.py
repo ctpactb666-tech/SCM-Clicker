@@ -69,10 +69,10 @@ class ProofBackedAdmissionTests(unittest.TestCase):
 
     def test_seventh_sponsor_photo_is_refused_and_old_application_archived(self):
         with Database() as db:
+            db.register_collection_two(12307, "ruby", 400)
             for uid in range(12301, 12307):
                 db.register_collection_two(uid, "ruby", 400)
                 db.submit_collection_receipt(2, uid, "sponsor-" + str(uid))
-            db.register_collection_two(12307, "ruby", 400)
             self.assertEqual(db.get_collection_two_capacity()["ruby"]["free"], 0)
             with self.assertRaisesRegex(ValueError, "заняты"):
                 db.submit_collection_receipt(2, 12307, "late-photo")
@@ -83,10 +83,10 @@ class ProofBackedAdmissionTests(unittest.TestCase):
 
     def test_sponsor_quit_frees_seat_immediately_for_next_photo(self):
         with Database() as db:
+            db.register_collection_two(12307, "ruby", 400)
             for uid in range(12301, 12307):
                 db.register_collection_two(uid, "ruby", 400)
                 db.submit_collection_receipt(2, uid, "sponsor-" + str(uid))
-            db.register_collection_two(12307, "ruby", 400)
             db.cancel_collection_two_application(12301, allow_confirmed=True)
             self.assertEqual(db.get_collection_two_capacity()["ruby"]["free"], 1)
             import handlers

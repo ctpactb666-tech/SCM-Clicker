@@ -130,9 +130,8 @@ class ConcurrentCollectionTwoTests(unittest.TestCase):
             db.register_collection_two(700001, "ruby", 1)
             db.submit_collection_receipt(2, 700001, "diamonds-proof")
         with self.db() as db:
-            db.register_collection_two(700002, "ruby", 1)
             with self.assertRaisesRegex(ValueError, "места|Места"):
-                db.submit_collection_receipt(2, 700002, "too-late-proof")
+                db.register_collection_two(700002, "ruby", 1)
         with self.db() as db:
             db.register_collection_two(700003, "donat", 1)
         with self.db() as db:
@@ -161,9 +160,8 @@ class ConcurrentCollectionTwoTests(unittest.TestCase):
             self.assertEqual(now["ruby"]["free"],0)
             self.assertEqual(now["diamonds_registered"],200)
             self.assertEqual(now["donat"]["free"],2)
-            db.register_collection_two(777002,"ruby",400)
             with self.assertRaisesRegex(ValueError, r"места|Места"):
-                db.submit_collection_receipt(2,777002,"photo-400")
+                db.register_collection_two(777002,"ruby",400)
             # No amount-based prioritization and no accidental donation seat loss.
         with self.db() as db:
             db.cancel_collection_two_application(777001, allow_confirmed=True)

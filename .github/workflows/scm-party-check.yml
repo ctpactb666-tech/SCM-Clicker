@@ -91,6 +91,7 @@ jobs:
           python -m unittest discover -s tests -p "test_collection_two_scheduler.py" -v
           python -m unittest discover -s tests -p "test_collection_two_backups.py" -v
           python -m unittest discover -s tests -p "test_collection_two_backup_restore.py" -v
+          python -m unittest discover -s tests -p "test_two_collection_periodic_backups.py" -v
           python -m unittest discover -s tests -p "test_collection_two_concurrency.py" -v
           python -m unittest discover -s tests -p "test_collection_two_profile_ownership.py" -v
           python -m unittest discover -s tests -p "test_collection_two_capacity_board.py" -v
@@ -99,6 +100,8 @@ jobs:
           python -m unittest discover -s tests -p "test_collection_two_dual_profiles.py" -v
           python -m unittest discover -s tests -p "test_self_cancellation.py" -v
           python -m unittest discover -s tests -p "test_primary_collection_capacity.py" -v
+          python -m unittest discover -s tests -p "test_primary_payment_deadline.py" -v
+          python -m unittest discover -s tests -p "test_deployment_fingerprint.py" -v
           python -m unittest discover -s tests -p "test_collection_admin_transfer.py" -v
           python -m unittest discover -s tests -p "test_collection_notification_dedup.py" -v
           python -m unittest discover -s tests -p "test_primary_public_board.py" -v

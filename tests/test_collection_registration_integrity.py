@@ -53,6 +53,8 @@ class CollectionRegistrationIntegrityTests(unittest.TestCase):
     def test_limits_and_invalid_guest_quantity(self):
         self.db.register_collection_two(910003, "donat", 1)
         self.db.register_collection_two(910004, "donat", 3)
+        self.db.submit_collection_receipt(2, 910003, "first")
+        self.db.submit_collection_receipt(2, 910004, "second")
         with self.assertRaisesRegex(ValueError, "закончились"):
             self.db.register_collection_two(910005, "donat", 1)
         with self.assertRaises(ValueError):

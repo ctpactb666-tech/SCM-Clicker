@@ -45,7 +45,7 @@ class Database:
         """
         return (entry.role in ("donat", "ruby") and (
             entry.receipt_status == "approved"
-            or (entry.receipt_status == "pending" and bool(entry.receipt_file_id))
+            or (entry.receipt_status == "pending" and isinstance(entry.receipt_file_id, str) and bool(entry.receipt_file_id.strip()))
             or (entry.receipt_status == "not_required"
                 and entry.approved_at is not None)
         ))
@@ -53,7 +53,7 @@ class Database:
     @staticmethod
     def _second_topup_has_proof(topup):
         return (topup.role == "donat" and topup.status == "pending_review"
-                and bool(topup.receipt_file_id))
+                and isinstance(topup.receipt_file_id, str) and bool(topup.receipt_file_id.strip()))
 
     def _second_proven_ticket_total(self, slot_id: int) -> int:
         from models import CollectionEntry, CollectionTopup
@@ -336,6 +336,10 @@ class Database:
                        }, synchronize_session=False))
             if updated != 1:
                 raise ValueError("Сбор №2 уже был запущен другим администратором")
+            # Commit the initial backup and the new round status together.
+            # A failed snapshot must roll back the opening as well.
+            self.db.expire_all()
+            self.create_collection_two_backup(label="Старт сбора №2", _commit=False)
             self.db.commit()
             return self.get_collection_slot(2)
         except Exception:
@@ -2300,7 +2304,9 @@ class Database:
             entry = (self.db.query(CollectionEntry)
                      .filter_by(collection_id=slot.id, user_id=user_id)
                      .with_for_update().first())
-            if entry is None or entry.receipt_status != "pending" or not entry.receipt_file_id:
+            if (entry is None or entry.receipt_status != "pending"
+                    or not isinstance(entry.receipt_file_id, str)
+                    or not entry.receipt_file_id.strip()):
                 raise ValueError("Нет чека, ожидающего проверки")
             if expected_receipt_token is not None:
                 import hashlib
@@ -2521,11 +2527,12 @@ class Database:
 
     def get_pending_receipts(self) -> List[Participant]:
         """Only uploaded first-round receipts; a reserved seat is not an uploaded check."""
-        return (self.db.query(Participant)
-                .filter(Participant.receipt_status == 'pending')
-                .filter(Participant.receipt_file_id.is_not(None))
-                .filter(Participant.receipt_file_id != '')
-                .all())
+        candidates = (self.db.query(Participant)
+                      .filter(Participant.receipt_status == 'pending')
+                      .filter(Participant.receipt_file_id.is_not(None))
+                      .all())
+        return [p for p in candidates if isinstance(p.receipt_file_id, str)
+                and p.receipt_file_id.strip()]
 
     def confirm_meeting_attendance(self, user_id: int) -> bool:
         """Отмечает, что участник подтвердил присутствие на встрече"""
@@ -2579,8 +2586,20 @@ class Database:
 
     def update_participant(self, user_id: int, data: Dict) -> Optional[Participant]:
         try:
+            starting_payment = data.get('pending_role') in (ParticipantRole.DONAT, ParticipantRole.RUBY)
+            if starting_payment:
+                self._lock_primary_collection_capacity()
             participant = self.get_participant(user_id)
             if participant:
+                if starting_payment:
+                    if participant.receipt_status == 'pending' and participant.receipt_file_id:
+                        raise ValueError("Чек уже на проверке — дождитесь решения администратора")
+                    key = f"primary_payment_started:{user_id}"
+                    timer = self.db.query(Settings).filter_by(key=key).first()
+                    if timer is None:
+                        timer = Settings(key=key)
+                        self.db.add(timer)
+                    timer.value = str(time.time())
                 for key, value in data.items():
                     if hasattr(participant, key):
                         setattr(participant, key, value)
@@ -2589,6 +2608,9 @@ class Database:
                 logger.info(f"✅ Обновлен участник: {participant.name}")
                 return participant
             return None
+        except ValueError:
+            self.db.rollback()
+            raise
         except Exception as e:
             self.db.rollback()
             logger.error(f"❌ Ошибка обновления участника: {e}")
@@ -2652,6 +2674,7 @@ class Database:
                 Participant.role == ParticipantRole.PENDING,
                 Participant.pending_role == ParticipantRole.DONAT,
                 Participant.receipt_status == 'pending',
+                func.length(func.trim(Participant.receipt_file_id)) > 0,
                 Participant.user_id != user_id
             ).count()
             count = len(self.get_participants_by_role(ParticipantRole.DONAT)) + pending_count
@@ -2663,6 +2686,7 @@ class Database:
                 Participant.role == ParticipantRole.PENDING,
                 Participant.pending_role == ParticipantRole.RUBY,
                 Participant.receipt_status == 'pending',
+                func.length(func.trim(Participant.receipt_file_id)) > 0,
                 Participant.user_id != user_id
             ).count()
             count = len(self.get_participants_by_role(ParticipantRole.RUBY)) + pending_count
@@ -2724,8 +2748,12 @@ class Database:
         rows = self.db.query(Participant).all()
         approved = [p for p in rows if p.role == role]
         new_role = participant.role != role
+        # Legacy pending records without an uploaded photo are not reservations.
+        # Only submitted receipts consume a paid role's capacity.
         reserved = [p for p in rows if p.role == ParticipantRole.PENDING
                     and p.pending_role == role and p.receipt_status == "pending"
+                    and isinstance(p.receipt_file_id, str)
+                    and bool(p.receipt_file_id.strip())
                     and p.user_id != participant.user_id]
         if new_role and len(approved) + len(reserved) >= limits[role.value]:
             raise ValueError("Места для выбранной роли уже заняты")
@@ -2735,6 +2763,8 @@ class Database:
             reserved_tickets = sum(max(0, int(p.pending_tickets or 0))
                                    for p in rows if p.pending_role == ParticipantRole.DONAT
                                    and p.receipt_status == "pending"
+                                   and isinstance(p.receipt_file_id, str)
+                                   and bool(p.receipt_file_id.strip())
                                    and p.user_id != participant.user_id)
             if confirmed_tickets + reserved_tickets + amount > limits["tickets"]:
                 raise ValueError("Все билеты сбора №1 уже выкуплены или зарезервированы")
@@ -2861,15 +2891,98 @@ class Database:
 
     # ===== ЧЕКИ И ПОДТВЕРЖДЕНИЕ ОПЛАТЫ =====
 
+    def expire_primary_payment_drafts(self, *, now=None):
+        """Expire only unpaid drafts; approved participation and real proofs survive."""
+        now = time.time() if now is None else now
+        expired = []
+        try:
+            self._lock_primary_collection_capacity()
+            for timer in self.db.query(Settings).filter(Settings.key.like("primary_payment_started:%")).all():
+                try:
+                    overdue = now - float(timer.value) >= 300
+                    uid = int(timer.key.split(":")[1])
+                except (TypeError, ValueError):
+                    overdue = True
+                    uid = None
+                if not overdue:
+                    continue
+                p = self.get_participant(uid) if uid is not None else None
+                if p and p.receipt_status != "pending":
+                    p.pending_role = None
+                    p.pending_tickets = p.pending_ruby_amount = p.pending_total_price = 0
+                    expired.append(uid)
+                self.db.delete(timer)
+            self.db.commit()
+            return expired
+        except Exception:
+            self.db.rollback()
+            raise
+
+    def primary_receipt_token(self, user_id):
+        key = f"primary_receipt_token:{user_id}"
+        return self._primary_live_setting(key, "")
+
+    def ensure_primary_receipt_token(self, user_id):
+        """Issue a nonce for a legacy pending proof when an admin reopens it."""
+        try:
+            self._lock_primary_collection_capacity()
+            token = self.primary_receipt_token(user_id)
+            p = self.get_participant(user_id)
+            if not token and p and p.receipt_status == "pending" and p.receipt_file_id:
+                import uuid
+                token = uuid.uuid4().hex[:12]
+                self.db.add(Settings(key=f"primary_receipt_token:{user_id}", value=token))
+            self.db.commit()
+            return token
+        except Exception:
+            self.db.rollback()
+            raise
+
     def set_pending_payment(self, user_id: int, role: ParticipantRole, tickets: int,
-                             ruby_amount: int, total_price: int, receipt_file_id: str) -> Optional[Participant]:
-        """Сохраняет заявку на роль и чек - ждёт подтверждения администратора"""
+                             ruby_amount: int, total_price: int, receipt_file_id: str, *, require_deadline=False) -> Optional[Participant]:
+        """Only an actual uploaded proof can claim a first-round seat."""
+        if (not isinstance(receipt_file_id, str) or not receipt_file_id.strip()
+                or len(receipt_file_id) > 255):
+            raise ValueError("Для участия сначала прикрепите действительный чек")
+        if role not in (ParticipantRole.DONAT, ParticipantRole.RUBY):
+            raise ValueError("Недопустимая роль")
+        if (type(tickets) is not int or type(ruby_amount) is not int
+                or type(total_price) is not int
+                or min(tickets, ruby_amount, total_price) < 0):
+            raise ValueError("Некорректное количество или сумма")
+        if (role == ParticipantRole.DONAT and (tickets <= 0 or total_price <= 0)
+                or role == ParticipantRole.RUBY and ruby_amount <= 0):
+            raise ValueError("Не указано количество билетов или алмазов")
         try:
             self._lock_primary_collection_capacity()
             participant = self.get_participant(user_id)
             if not participant:
                 self.db.rollback()
                 return None
+            # A submitted receipt is immutable until an administrator decides.
+            # Otherwise a stale button could silently replace a paid user's
+            # proof and take another role without an explicit cancellation.
+            if self._primary_live_setting("collection_open", "0") != "1":
+                raise ValueError("Сбор №1 уже закрыт")
+            if (participant.receipt_status == "pending"
+                    and isinstance(participant.receipt_file_id, str)
+                    and participant.receipt_file_id.strip()):
+                raise ValueError("Чек уже отправлен на проверку — дождитесь решения администратора")
+            if require_deadline:
+                started = self._primary_live_setting(f"primary_payment_started:{user_id}", "")
+                try:
+                    valid = 0 <= time.time() - float(started) < 300
+                except (TypeError, ValueError):
+                    valid = False
+                if not valid:
+                    raise ValueError("5 минут на отправку чека истекли. Начните заявку заново; если уже оплатили, обратитесь к администратору")
+                if (participant.pending_role != role
+                        or int(participant.pending_tickets or 0) != tickets
+                        or int(participant.pending_ruby_amount or 0) != ruby_amount
+                        or int(participant.pending_total_price or 0) != total_price):
+                    raise ValueError("Заявка отменена или изменена. Выберите роль и сумму заново")
+            if participant.role not in (ParticipantRole.PENDING, role):
+                raise ValueError("Сначала отмените участие в текущей роли через профиль")
             amount = tickets if role == ParticipantRole.DONAT else ruby_amount
             self._check_primary_role_capacity(participant, role, amount)
             participant.pending_role = role
@@ -2878,6 +2991,14 @@ class Database:
             participant.pending_total_price = total_price
             participant.receipt_file_id = receipt_file_id
             participant.receipt_status = 'pending'
+            import uuid
+            token_key = f"primary_receipt_token:{user_id}"
+            token = self.db.query(Settings).filter_by(key=token_key).first()
+            if token is None:
+                token = Settings(key=token_key)
+                self.db.add(token)
+            token.value = uuid.uuid4().hex[:12]
+            self.db.query(Settings).filter_by(key=f"primary_payment_started:{user_id}").delete()
             self.db.commit()
             self.db.refresh(participant)
             return participant
@@ -2886,7 +3007,7 @@ class Database:
             logger.error(f"❌ Ошибка сохранения чека: {e}")
             raise
 
-    def approve_payment(self, user_id: int) -> tuple[Optional[Participant], str]:
+    def approve_payment(self, user_id: int, *, expected_token=None) -> tuple[Optional[Participant], str]:
         """Подтверждает чек ровно один раз даже при одновременном нажатии
         нескольких администраторов.
 
@@ -2898,6 +3019,9 @@ class Database:
         from config import config
         try:
             self._lock_primary_collection_capacity()
+            if expected_token is not None and (not expected_token or expected_token != self.primary_receipt_token(user_id)):
+                self.db.rollback()
+                return None, "Эта карточка устарела. Откройте актуальный чек в разделе «Все чеки»"
             claimed = (
                 self.db.query(Participant)
                 .filter(Participant.user_id == user_id, Participant.receipt_status == 'pending',
@@ -2912,6 +3036,10 @@ class Database:
             if not participant:
                 self.db.rollback()
                 return None, "Пользователь не найден"
+            if (not isinstance(participant.receipt_file_id, str)
+                    or not participant.receipt_file_id.strip()):
+                self.db.rollback()
+                return None, "Чек не загружен — место свободно"
 
             role = participant.pending_role
             if role not in (ParticipantRole.DONAT, ParticipantRole.RUBY):
@@ -2961,6 +3089,16 @@ class Database:
 
             participant.paid = True
             participant.receipt_status = 'approved'
+            # Record the payment delta in the same transaction as approval.
+            # A topup must not count its previous payments or a new attendee.
+            for stat_key, delta in (("total_registrations", int(not is_topup)),
+                                    ("total_revenue", int(participant.pending_total_price or 0))):
+                if delta:
+                    stat = self.db.query(Statistic).filter_by(key=stat_key).first()
+                    if stat is None:
+                        self.db.add(Statistic(key=stat_key, value=delta))
+                    else:
+                        stat.value = int(stat.value or 0) + delta
             marker = self.db.query(Settings).filter_by(
                 key=f"scm_transfer_pending_receipt:1:{user_id}").first()
             if marker is not None:
@@ -2973,10 +3111,14 @@ class Database:
             logger.error(f"❌ Ошибка подтверждения чека: {e}")
             raise
 
-    def reject_payment(self, user_id: int) -> Optional[Participant]:
+    def reject_payment(self, user_id: int, *, expected_token=None) -> Optional[Participant]:
         """Отклоняет чек атомарно. Одновременное подтверждение/отклонение
         одного чека теперь может выиграть только один обработчик."""
         try:
+            self._lock_primary_collection_capacity()
+            if expected_token is not None and (not expected_token or expected_token != self.primary_receipt_token(user_id)):
+                self.db.rollback()
+                return None
             claimed = (
                 self.db.query(Participant)
                 .filter(Participant.user_id == user_id, Participant.receipt_status == 'pending',
@@ -2989,6 +3131,10 @@ class Database:
 
             participant = self.get_participant(user_id)
             if not participant:
+                self.db.rollback()
+                return None
+            if (not isinstance(participant.receipt_file_id, str)
+                    or not participant.receipt_file_id.strip()):
                 self.db.rollback()
                 return None
 
@@ -3096,6 +3242,9 @@ class Database:
                 key=f"scm_transfer_pending_receipt:1:{user_id}").first()
             if transfer_marker is not None:
                 transfer_marker.value = ""
+            self.db.query(Settings).filter(Settings.key.in_((
+                f"primary_payment_started:{user_id}", f"primary_receipt_token:{user_id}"
+            ))).delete(synchronize_session=False)
             if block_user:
                 self._admin_block_in_transaction(user_id, admin_id)
             self.db.commit()
@@ -4417,7 +4566,10 @@ class Database:
         slot = self.get_collection_slot(2)
         if slot is None:
             raise ValueError("Сбор №2 ещё не создан")
-        entries = self.db.query(CollectionEntry).filter_by(collection_id=slot.id).all()
+        entries = sorted(
+            self.db.query(CollectionEntry).filter_by(collection_id=slot.id).all(),
+            key=lambda entry: (entry.user_id, entry.id),
+        )
         fields = (
             "user_id", "display_name", "username", "game_nickname", "game_tag",
             "role", "tickets", "ruby_amount", "total_price", "receipt_file_id",
@@ -4437,7 +4589,10 @@ class Database:
             "total_price", "status", "receipt_file_id", "reviewed_by",
             "created_at", "reviewed_at",
         )
-        topups = self.db.query(CollectionTopup).filter_by(collection_id=slot.id).all()
+        topups = sorted(
+            self.db.query(CollectionTopup).filter_by(collection_id=slot.id).all(),
+            key=lambda topup: (topup.user_id, topup.id),
+        )
         saved_topups = [
             {name: (getattr(topup, name).isoformat()
                     if isinstance(getattr(topup, name), datetime)
@@ -4628,7 +4783,7 @@ class Database:
     def create_backup(self, label: str = "") -> Backup:
         """Снимает текущее состояние ВСЕХ участников (роль, билеты, рубины,
         оплата, ник/тег) в JSON. Не трогает саму таблицу участников."""
-        participants = self.get_all_participants()
+        participants = sorted(self.get_all_participants(), key=lambda p: p.user_id)
         snapshot = [{
             'user_id': p.user_id,
             'name': p.name,
@@ -4642,6 +4797,14 @@ class Database:
             'game_tag': p.game_tag,
             'external_member': getattr(p, 'external_member', False),
             'receipt_status': p.receipt_status,
+            'receipt_file_id': p.receipt_file_id,
+            'pending_role': p.pending_role.value if p.pending_role else None,
+            'pending_tickets': p.pending_tickets,
+            'pending_ruby_amount': p.pending_ruby_amount,
+            'pending_total_price': p.pending_total_price,
+            'is_guest': p.is_guest,
+            'guest_via_plus': p.guest_via_plus,
+            'approved_at': p.approved_at.isoformat() if p.approved_at else None,
         } for p in participants]
 
         backup = Backup(label=label, data_json=json.dumps(snapshot))
@@ -4705,12 +4868,32 @@ class Database:
         # Validate all entries before modifying a single participant.
         prepared = []
         seen = set()
+        # A legacy first-round export includes virtual negative IDs for second
+        # game profiles and negative admin-created no-Telegram participants.
+        # Validate their ownership/shape instead of rejecting a valid backup.
+        snapshot_ids = {
+            item.get("user_id") for item in snapshot
+            if isinstance(item, dict) and type(item.get("user_id")) is int
+        }
         for item in snapshot:
             if not isinstance(item, dict):
                 raise ValueError("Повреждена запись участника в резервной копии")
             uid = item.get("user_id")
-            if type(uid) is not int or not 0 < uid < (1 << 63) or uid in seen:
+            if type(uid) is not int or not 0 < abs(uid) < (1 << 63) or uid in seen:
                 raise ValueError("Некорректный или повторяющийся ID участника")
+            if uid < 0:
+                is_admin_external = (
+                    -1000000 < uid < 0
+                    and item.get("external_member") is True
+                    and item.get("name") == "Без регистрации"
+                )
+                is_secondary_profile = (
+                    abs(uid) >= 1000000
+                    and (abs(uid) in snapshot_ids
+                         or self.get_participant(abs(uid)) is not None)
+                )
+                if not (is_admin_external or is_secondary_profile):
+                    raise ValueError("Некорректный отрицательный ID игрового профиля")
             seen.add(uid)
             try:
                 role = ParticipantRole(item.get("role") or ParticipantRole.PENDING.value)
@@ -4722,10 +4905,33 @@ class Database:
                     raise ValueError("Некорректное количество или стоимость в резервной копии")
             if item.get("name") is not None and not isinstance(item["name"], str):
                 raise ValueError("Повреждено имя участника в резервной копии")
-            prepared.append((item, role))
+            for field in ("pending_tickets", "pending_ruby_amount", "pending_total_price"):
+                if field in item and (type(item[field]) is not int
+                                      or not 0 <= item[field] <= 1000000000):
+                    raise ValueError("Некорректная сумма заявки в резервной копии")
+            raw_pending = item.get("pending_role")
+            try:
+                pending_role = ParticipantRole(raw_pending) if raw_pending else None
+            except (ValueError, TypeError) as exc:
+                raise ValueError("Недопустимая ожидающая роль в резервной копии") from exc
+            if pending_role not in (None, ParticipantRole.DONAT, ParticipantRole.RUBY):
+                raise ValueError("Недопустимая ожидающая роль в резервной копии")
+            proof = item.get("receipt_file_id")
+            if proof is not None and (not isinstance(proof, str) or len(proof) > 255):
+                raise ValueError("Повреждён файл чека в резервной копии")
+            raw_approved = item.get("approved_at")
+            try:
+                approved_at = (datetime.fromisoformat(raw_approved)
+                               if raw_approved else None)
+            except (ValueError, TypeError) as exc:
+                raise ValueError("Повреждена дата одобрения в резервной копии") from exc
+            for field in ("is_guest", "guest_via_plus"):
+                if field in item and type(item[field]) is not bool:
+                    raise ValueError("Некорректный гостевой статус в резервной копии")
+            prepared.append((item, role, pending_role, approved_at))
         restored = []
         try:
-            for item, role in prepared:
+            for item, role, pending_role, approved_at in prepared:
                 participant = self.get_participant(item['user_id'])
                 if participant:
                     participant.name = item.get('name') or participant.name
@@ -4756,11 +4962,32 @@ class Database:
                     )
                     self.db.add(participant)
 
+                # Legacy snapshots contain no proof metadata. A pending status
+                # without a receipt file must never turn into a held seat.
+                proof = item.get('receipt_file_id')
+                participant.receipt_file_id = proof if proof and proof.strip() else None
+                if participant.receipt_status == 'pending' and not participant.receipt_file_id:
+                    participant.receipt_status = 'none'
+                participant.pending_role = pending_role
+                participant.pending_tickets = item.get('pending_tickets', 0)
+                participant.pending_ruby_amount = item.get('pending_ruby_amount', 0)
+                participant.pending_total_price = item.get('pending_total_price', 0)
+                if 'approved_at' in item:
+                    participant.approved_at = approved_at
+                if 'is_guest' in item:
+                    participant.is_guest = item['is_guest']
+                if 'guest_via_plus' in item:
+                    participant.guest_via_plus = item['guest_via_plus']
+
                 amount = item.get('tickets', 0) if role == ParticipantRole.DONAT else (
                     item.get('ruby_amount', 0) if role == ParticipantRole.RUBY else 0
                 )
                 restored.append((item['user_id'], role, amount))
 
+            self.db.query(Settings).filter(
+                Settings.key.like("primary_receipt_token:%") |
+                Settings.key.like("primary_payment_started:%")
+            ).delete(synchronize_session=False)
             self.db.commit()
         except Exception:
             self.db.rollback()

@@ -71,6 +71,71 @@ class LegacyBackupValidationTests(unittest.TestCase):
         self.assertEqual(person.name, "Restored")
         self.assertEqual(person.total_price, 99)
 
+    def test_valid_secondary_profile_and_admin_external_restore(self):
+        self.db.db.add_all([
+            Participant(user_id=1200000, name="Main", role=ParticipantRole.PENDING),
+            Participant(user_id=-1200000, name="Second", role=ParticipantRole.RUBY,
+                        ruby_amount=4),
+            Participant(user_id=-1, name="Без регистрации",
+                        role=ParticipantRole.GUEST, external_member=True),
+        ])
+        self.db.db.commit()
+        backup = self.db.create_backup("Сбор №1 — проверка дополнительных профилей")
+        secondary = self.db.get_participant(-1200000)
+        secondary.role = ParticipantRole.PENDING
+        secondary.ruby_amount = 0
+        external = self.db.get_participant(-1)
+        external.role = ParticipantRole.PENDING
+        self.db.db.commit()
+        restored = self.db.restore_backup(backup.id)
+        self.assertIn((-1200000, ParticipantRole.RUBY, 4), restored)
+        self.assertEqual(self.db.get_participant(-1200000).ruby_amount, 4)
+        self.assertEqual(self.db.get_participant(-1).role, ParticipantRole.GUEST)
+
+    def test_orphan_negative_profile_in_backup_is_rejected_atomically(self):
+        backup_id = self.snapshot([
+            {"user_id": 100100, "name": "DO NOT APPLY",
+             "role": "ruby", "ruby_amount": 3},
+            {"user_id": -9999000, "name": "Unowned",
+             "role": "ruby", "ruby_amount": 2},
+        ])
+        with self.assertRaisesRegex(ValueError, "отрицательный ID"):
+            self.db.restore_backup(backup_id)
+        self.assertEqual(self.db.get_participant(100100).name, "Original")
+
+    def test_first_round_backup_restores_submitted_receipt_and_pending_details(self):
+        p = self.db.get_participant(100100)
+        p.role = ParticipantRole.PENDING
+        p.pending_role = ParticipantRole.DONAT
+        p.pending_tickets = 3
+        p.pending_total_price = 30
+        p.receipt_file_id = "real-telegram-proof"
+        p.receipt_status = "pending"
+        self.db.db.commit()
+        backup = self.db.create_backup("Сбор №1 — чек на проверке")
+        p = self.db.get_participant(100100)
+        p.pending_role = None
+        p.pending_tickets = 0
+        p.receipt_file_id = None
+        p.receipt_status = "none"
+        self.db.db.commit()
+        self.db.restore_backup(backup.id)
+        restored = self.db.get_participant(100100)
+        self.assertEqual(restored.pending_role, ParticipantRole.DONAT)
+        self.assertEqual(restored.pending_tickets, 3)
+        self.assertEqual(restored.receipt_file_id, "real-telegram-proof")
+        self.assertEqual(restored.receipt_status, "pending")
+
+    def test_old_pending_snapshot_without_receipt_does_not_hold_seat(self):
+        backup_id = self.snapshot([{
+            "user_id": 100100, "name": "Older round",
+            "role": "pending", "receipt_status": "pending",
+        }])
+        self.db.restore_backup(backup_id)
+        restored = self.db.get_participant(100100)
+        self.assertEqual(restored.receipt_status, "none")
+        self.assertIsNone(restored.receipt_file_id)
+
     def test_collection_two_snapshot_cannot_restore_as_legacy(self):
         backup_id = self.snapshot({
             "format": "scm_collection_2_v1",

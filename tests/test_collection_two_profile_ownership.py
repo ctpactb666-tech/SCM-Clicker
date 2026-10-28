@@ -77,7 +77,7 @@ class SecondProfileRoundTwoOwnershipTests(unittest.TestCase):
             self.assertEqual(other.user_id, -OWNER_ID)
             self.assertEqual(other.game_nickname, "Secondary Nick")
             self.assertEqual(other.game_tag, "second456")
-            self.assertEqual(db.get_collection_two_capacity()["ruby"]["occupied"], 2)
+            self.assertEqual(db.get_collection_two_capacity()["ruby"]["occupied"], 0)
             self.assertFalse(db._valid_collection_profile_id(-999))
 
     def test_transfer_keeps_approval_receipt_amount_and_topup(self):

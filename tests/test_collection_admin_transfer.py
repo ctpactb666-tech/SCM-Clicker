@@ -69,7 +69,7 @@ class AdminCollectionTransferTests(unittest.TestCase):
             archive = db.db.query(CollectionEntryArchive).filter_by(
                 user_id=111001, outcome="transfer_1_to_2").one()
             self.assertEqual(archive.receipt_file_id, "old-receipt")
-            self.assertEqual(db.get_collection_two_capacity()["ruby"]["occupied"], 1)
+            self.assertEqual(db.get_collection_two_capacity()["ruby"]["occupied"], 0)
             db.submit_collection_receipt(2, 111001, "new-receipt")
             db.review_collection_receipt(2, 111001, approve=True)
             self.assertEqual(db.get_collection_two_capacity()["ruby"]["confirmed"], 1)
@@ -421,7 +421,7 @@ class AdminCollectionTransferTests(unittest.TestCase):
         with Database() as db:
             db.register_collection_two(111311, "donat", 3,
                                        display_name="Pending dealer")
-            self.assertEqual(db.get_collection_two_capacity()["donat"]["occupied"], 1)
+            self.assertEqual(db.get_collection_two_capacity()["donat"]["occupied"], 0)
             db.admin_remove_collection_participant(
                 2, 111311, admin_id=999,
                 expected_role="donat", expected_amount=3,

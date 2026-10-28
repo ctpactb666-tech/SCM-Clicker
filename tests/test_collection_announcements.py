@@ -94,7 +94,7 @@ class AnnouncementFormattingTests(unittest.TestCase):
             role=ParticipantRole.DONAT, tickets=3, pending_tickets=0)
         pending_dealer = SimpleNamespace(
             role=ParticipantRole.PENDING, pending_role=ParticipantRole.DONAT,
-            receipt_status="pending", tickets=0, pending_tickets=5)
+            receipt_status="pending", receipt_file_id="proof", tickets=0, pending_tickets=5)
         sponsor = SimpleNamespace(role=ParticipantRole.RUBY)
         guest = SimpleNamespace(role=ParticipantRole.GUEST)
         db = MagicMock()

@@ -70,7 +70,7 @@ class DualCollectionMenuTests(unittest.TestCase):
         self.assertIn("файл есть", text)
         self.assertEqual((page, max_page), (0, 0))
 
-    def test_secondary_holds_place_even_without_upload_or_with_rejected_proof(self):
+    def test_secondary_drafts_and_rejected_proofs_do_not_hold_places(self):
         def entry(uid, *, status, proof=None):
             return SimpleNamespace(
                 user_id=uid, role="ruby", approved_at=None,
@@ -88,7 +88,7 @@ class DualCollectionMenuTests(unittest.TestCase):
         text, _, _ = handlers.format_admin_reserved_seats(db, 2)
         self.assertIn("Спонсоры без подтверждения: 2", text)
         self.assertIn("чек ещё не отправлен", text)
-        self.assertIn("чек отклонён; место пока занято", text)
+        self.assertIn("чек отклонён; место освобождено", text)
         self.assertNotIn("Player 999111222", text)
 
     def test_admin_reserved_seats_only_accessible_to_admins_in_private_chat(self):

@@ -580,11 +580,11 @@ class Keyboards:
 
     # ===== ПРОВЕРКА ЧЕКА АДМИНОМ (inline - привязано к конкретной заявке) =====
     @staticmethod
-    def receipt_review_keyboard(user_id: int) -> InlineKeyboardMarkup:
+    def receipt_review_keyboard(user_id: int, token: str = "") -> InlineKeyboardMarkup:
         return InlineKeyboardMarkup(
             inline_keyboard=[
-                [InlineKeyboardButton(text="✅ Подтвердить", callback_data=f"receipt_approve_{user_id}")],
-                [InlineKeyboardButton(text="❌ Отклонить", callback_data=f"receipt_reject_{user_id}")],
+                [InlineKeyboardButton(text="✅ Подтвердить", callback_data=f"receipt_approve_{user_id}_{token}")],
+                [InlineKeyboardButton(text="❌ Отклонить", callback_data=f"receipt_reject_{user_id}_{token}")],
                 [InlineKeyboardButton(text="❓ Вопрос", callback_data=f"receipt_question_{user_id}")]
             ]
         )

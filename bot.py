@@ -19,7 +19,7 @@ from config import config, build_miniapp_url
 from handlers import router, group_router, debug_router, game_reminder_watchdog, PartyTopicCleanMiddleware, GroupActivityMiddleware, DeleteMenuButtonPressMiddleware, BlockedUserMiddleware, nickname_commands_watchdog, update_collection_two_slots_message, update_party_slots_message
 from models import init_db
 from background import ensure_background_exists
-from collection_scheduler import collection_two_auto_open_watchdog
+from collection_scheduler import collection_two_auto_open_watchdog, collection_backup_watchdog
 from collection_announcements import recruitment_announcement_watchdog
 
 
@@ -46,6 +46,31 @@ logging.basicConfig(
 
 
 logger = logging.getLogger(__name__)
+
+
+# A deterministic runtime fingerprint distinguishes a deployed Bothost container
+# from an older build, even when .git is excluded by Docker packaging.
+_DEPLOY_SOURCE_FILES = (
+    "bot.py", "handlers.py", "database.py", "keyboards.py",
+    "models.py", "collection_scheduler.py", "collection_announcements.py",
+    "clicker_api.py",
+)
+
+
+def deployment_source_fingerprint(source_root=None):
+    """SHA-256 fingerprint of the exact SCM Bot + Clicker source on disk."""
+    import hashlib
+    from pathlib import Path
+
+    root = Path(source_root) if source_root is not None else Path(__file__).resolve().parent
+    digest = hashlib.sha256()
+    for name in _DEPLOY_SOURCE_FILES:
+        file_path = root / name
+        digest.update(name.encode("utf-8"))
+        digest.update(bytes((0,)))
+        digest.update(file_path.read_bytes())
+        digest.update(bytes((0,)))
+    return digest.hexdigest()[:20]
 
 
 class UpdateTimingMiddleware(BaseMiddleware):
@@ -157,6 +182,13 @@ def cleanup_legacy_voice_assistant_data():
 async def main():
     """Запуск SCM Party Bot"""
     logger.info("🚀 Запуск SCM Party Bot...")
+    try:
+        logger.info(
+            "SCM_DEPLOY_FINGERPRINT sha256=%s files=%s",
+            deployment_source_fingerprint(), len(_DEPLOY_SOURCE_FILES),
+        )
+    except OSError:
+        logger.exception("SCM_DEPLOY_FINGERPRINT: cannot read deployed SCM source files")
 
 
     # Инициализация базы данных
@@ -266,11 +298,13 @@ async def main():
     background_tasks = [
         asyncio.create_task(game_reminder_watchdog(bot)),
         asyncio.create_task(collection_two_auto_open_watchdog(bot)),
+        asyncio.create_task(collection_backup_watchdog()),
         asyncio.create_task(nickname_commands_watchdog(bot)),
         asyncio.create_task(recruitment_announcement_watchdog(bot)),
     ]
     logger.info("⏰ Сторожевой цикл напоминания о начале игры запущен")
     logger.info("⏰ Планировщик автооткрытия сбора №2 запущен (по умолчанию отключён)")
+    logger.info("💾 Автосохранение обоих открытых сборов каждые 15 минут запущено")
     logger.info("📌 Планировщик подсказки «Ники и теги» запущен (раз в 4 часа)")
 
     try:
