@@ -3109,6 +3109,9 @@ class Database:
             participant.pending_total_price = total_price
             participant.receipt_file_id = receipt_file_id
             participant.receipt_status = 'pending'
+            # Every uploaded proof gets a new cohort of admin cards. Do not
+            # attach cards from an earlier rejected/confirmed receipt.
+            participant.receipt_admin_messages = None
             import uuid
             token_key = f"primary_receipt_token:{user_id}"
             token = self.db.query(Settings).filter_by(key=token_key).first()
@@ -3123,6 +3126,62 @@ class Database:
         except Exception as e:
             self.db.rollback()
             logger.error(f"❌ Ошибка сохранения чека: {e}")
+            raise
+
+    def append_primary_receipt_admin_messages(self, user_id: int,
+                                              expected_token: str,
+                                              delivered: dict) -> str:
+        """Track every admin card for the SAME live proof without losing older copies.
+
+        An administrator can decide a receipt while Telegram is still sending
+        the rest of the copies. Never reattach cards after that decision.
+        Returns pending / approved / rejected / stale / missing.
+        """
+        import json
+        try:
+            self._lock_primary_collection_capacity()
+            participant = self.get_participant(user_id)
+            if participant is None:
+                self.db.rollback()
+                return "missing"
+            if (not expected_token
+                    or expected_token != self.primary_receipt_token(user_id)):
+                self.db.rollback()
+                return "stale"
+            if (participant.receipt_status != "pending"
+                    or not self._primary_has_uploaded_proof(participant)):
+                status = participant.receipt_status or "missing"
+                self.db.rollback()
+                return status
+            try:
+                previous = json.loads(participant.receipt_admin_messages or "{}")
+                if not isinstance(previous, dict):
+                    previous = {}
+            except (TypeError, ValueError):
+                previous = {}
+            for admin_id, message_id in delivered.items():
+                try:
+                    key = str(int(admin_id))
+                    mid = int(message_id)
+                    if mid <= 0:
+                        continue
+                except (ValueError, TypeError):
+                    continue
+                existing = previous.get(key)
+                ids = existing if isinstance(existing, list) else (
+                    [existing] if existing is not None else [])
+                try:
+                    ids = [int(x) for x in ids if int(x) > 0]
+                except (ValueError, TypeError):
+                    ids = []
+                if mid not in ids:
+                    ids.append(mid)
+                previous[key] = ids
+            participant.receipt_admin_messages = json.dumps(previous)
+            self.db.commit()
+            return "pending"
+        except Exception:
+            self.db.rollback()
             raise
 
     def approve_payment(self, user_id: int, *, expected_token=None) -> tuple[Optional[Participant], str]:
