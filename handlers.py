@@ -19184,9 +19184,11 @@ async def process_external_user_id(message: Message, state: FSMContext):
         await message.answer("❌ Не удалось распознать. Введите числовой ID или @username")
         return
 
+    data = await state.get_data()
+    mode = data.get('ext_mode', 'simple')
     with Database() as db:
         existing = db.get_participant(resolved_user_id)
-    if existing:
+    if existing and not (mode == 'simple' and is_super_admin(message.from_user.id)):
         await message.answer(
             f"⚠️ Этот пользователь уже есть в базе: *{sanitize_text(existing.name)}* "
             f"(роль: {get_role_name(existing.role)}).\n\n"
@@ -19195,9 +19197,13 @@ async def process_external_user_id(message: Message, state: FSMContext):
         )
         await state.clear()
         return
-
-    data = await state.get_data()
-    mode = data.get('ext_mode', 'simple')
+    if existing:
+        await message.answer(
+            "ℹ️ Этот Telegram ID уже присутствует в базе. Вы можете привязать "
+            "к нему запись «Без регистрации» с тем же ником или тегом, "
+            "если нет конфликта активных сборов. Других пользователей "
+            "перезаписывать нельзя."
+        )
 
     await state.update_data(
         ext_user_id=resolved_user_id,
@@ -19339,19 +19345,54 @@ async def process_external_tag(message: Message, state: FSMContext):
         await message.answer("❌ Тег не может быть пустым. Введите ещё раз:")
         return
 
-    with Database() as db:
-        existing_by_tag = db.get_participant_by_tag(tag)
-    if existing_by_tag:
+    data = await state.get_data()
+    mode = data.get('ext_mode', 'simple')
+    nickname = data.get('ext_nickname', '')
+    telegram_id = data.get('ext_user_id')
+    try:
+        with Database() as db:
+            existing_by_tag = db.get_participant_by_tag(tag)
+            synthetic = db.find_claimable_no_registration(nickname, tag)
+            existing_real = (db.get_participant(telegram_id)
+                             if type(telegram_id) is int and telegram_id > 0 else None)
+    except ValueError as exc:
+        await message.answer(f"❌ {exc}\nВведите другой тег:")
+        return
+
+    synthetic_id = synthetic.user_id if synthetic else None
+    if existing_by_tag and existing_by_tag.user_id not in (synthetic_id, telegram_id):
         await message.answer(
-            f"❌ Тег «{sanitize_text(tag)}» уже занят участником «{sanitize_text(existing_by_tag.name)}». "
-            "Введите другой тег:",
+            f"❌ Тег «{sanitize_text(tag)}» уже занят участником "
+            f"«{sanitize_text(existing_by_tag.name)}». Введите другой тег:",
             parse_mode="Markdown"
         )
         return
+    if synthetic:
+        if (mode != 'simple' or not is_super_admin(message.from_user.id)
+                or type(telegram_id) is not int or telegram_id < 1000000):
+            await message.answer(
+                "❌ Такой ник или тег принадлежит записи «Без регистрации». "
+                "Перевести её на Telegram ID может только супер-администратор. "
+                "Введите другой тег:"
+            )
+            return
+        await state.update_data(
+            ext_claim_synthetic_id=synthetic_id,
+            ext_claim_old_nickname=synthetic.game_nickname,
+            ext_claim_old_tag=synthetic.game_tag,
+        )
+    elif existing_real:
+        await message.answer(
+            "❌ Этот Telegram ID уже зарегистрирован. Нет подходящей записи "
+            "«Без регистрации» для привязки. Создание второго аккаунта запрещено."
+        )
+        await state.clear()
+        return
+    else:
+        await state.update_data(ext_claim_synthetic_id=None)
 
     await state.update_data(ext_tag=tag)
     data = await state.get_data()
-    mode = data.get('ext_mode', 'simple')
     role_value = data.get('ext_role')
 
     if mode == 'collection' and role_value in (ParticipantRole.DONAT.value, ParticipantRole.RUBY.value):
@@ -19379,9 +19420,18 @@ async def show_external_user_confirmation(message: Message, state: FSMContext):
         elif role_value == ParticipantRole.RUBY.value:
             amount_line = f"💎 Рубинов: {data['ext_amount']}\n"
 
+    claimed = data.get('ext_claim_synthetic_id')
+    claim_line = (
+        f"🔄 *ПРИВЯЗКА БЕЗ РЕГИСТРАЦИИ*\n"
+        f"Старая запись ID {claimed}: "
+        f"{sanitize_text(data.get('ext_claim_old_nickname') or '—')} / "
+        f"{sanitize_text(data.get('ext_claim_old_tag') or '—')}\n"
+        "Участие, чеки, билеты и алмазы останутся за новым Telegram ID.\n\n"
+    ) if claimed else ""
     text = (
         "🔎 *ПРОВЕРЬТЕ ДАННЫЕ*\n"
         "━━━━━━━━━━━━━━━━━━━━━━\n\n"
+        f"{claim_line}"
         f"🆔 ID: `{data['ext_user_id']}`\n"
         f"{role_line}"
         f"{amount_line}"
@@ -19390,7 +19440,9 @@ async def show_external_user_confirmation(message: Message, state: FSMContext):
         "Вы всё правильно ввели?"
     )
     keyboard = InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="✅ Да, создать", callback_data="admin_create_user_confirm")],
+        [InlineKeyboardButton(
+            text="🔄 Привязать пользователя" if claimed else "✅ Да, создать",
+            callback_data="admin_create_user_confirm")],
         [InlineKeyboardButton(text="✏️ Ввести заново", callback_data="admin_create_user_restart")],
         [InlineKeyboardButton(text="❌ Отмена", callback_data="admin_manage_users")]
     ])
@@ -19440,39 +19492,78 @@ async def admin_create_user_confirm(callback: CallbackQuery, state: FSMContext):
         return
 
     role = ParticipantRole(role_value) if mode == 'collection' else ParticipantRole.PENDING
+    synthetic_id = data.get('ext_claim_synthetic_id')
+    if synthetic_id is not None and (
+            mode != 'simple' or not is_super_admin(callback.from_user.id)):
+        await callback.answer("⛔ Привязка доступна только супер-администраторам", show_alert=True)
+        await state.clear()
+        return
 
     try:
         with Database() as db:
-            existing = db.get_participant(user_id)
-            if existing:
-                await callback.answer("⚠️ Этот пользователь уже есть в базе", show_alert=True)
-                await state.clear()
-                return
+            if synthetic_id is not None:
+                participant = db.claim_no_registration_user(
+                    synthetic_id, user_id, nickname, tag,
+                    name=data.get('ext_name'),
+                    username=data.get('ext_username'),
+                    admin_id=callback.from_user.id)
+            else:
+                existing = db.get_participant(user_id)
+                if existing:
+                    await callback.answer("⚠️ Этот пользователь уже есть в базе", show_alert=True)
+                    await state.clear()
+                    return
 
-            amount = data.get('ext_amount', 0)
-            tickets = amount if role == ParticipantRole.DONAT else 0
-            ruby_amount = amount if role == ParticipantRole.RUBY else 0
-            total_price = tickets * get_price_per_ticket()
+                # Recheck uniqueness inside the final write path: another admin
+                # may have registered this exact tag since the preview.
+                existing_tag = db.get_participant_by_tag(tag)
+                if existing_tag:
+                    raise ValueError("Тег уже занят другим участником. Повторите ввод.")
+                amount = data.get('ext_amount', 0)
+                tickets = amount if role == ParticipantRole.DONAT else 0
+                ruby_amount = amount if role == ParticipantRole.RUBY else 0
+                total_price = tickets * get_price_per_ticket()
+                participant = db.register_primary_manual_participant({
+                    'user_id': user_id,
+                    'name': data.get('ext_name') or nickname,
+                    'username': data.get('ext_username'),
+                    'game_nickname': nickname,
+                    'game_tag': tag,
+                    'role': role,
+                    'tickets': tickets,
+                    'ruby_amount': ruby_amount,
+                    'total_price': total_price,
+                    'paid': mode == 'collection' and role != ParticipantRole.GUEST,
+                    'receipt_status': ('approved' if role != ParticipantRole.GUEST else 'none') if mode == 'collection' else 'none',
+                    'external_member': True,
+                })
 
-            participant = db.register_primary_manual_participant({
-                'user_id': user_id,
-                'name': data.get('ext_name') or nickname,
-                'username': data.get('ext_username'),
-                'game_nickname': nickname,
-                'game_tag': tag,
-                'role': role,
-                'tickets': tickets,
-                'ruby_amount': ruby_amount,
-                'total_price': total_price,
-                'paid': mode == 'collection' and role != ParticipantRole.GUEST,
-                'receipt_status': ('approved' if role != ParticipantRole.GUEST else 'none') if mode == 'collection' else 'none',
-                'external_member': True,
-            })
-
-    except ValueError as exc:
+    except (ValueError, PermissionError) as exc:
         await callback.answer(f"❌ {str(exc)[:175]}", show_alert=True)
         return
     await state.clear()
+
+    if synthetic_id is not None:
+        await safe_edit_text(
+            callback.message,
+            "✅ *УЧАСТНИК ПРИВЯЗАН К TELEGRAM ID*\n\n"
+            f"👤 {sanitize_text(participant.name)}\n"
+            f"🆔 Telegram ID: {participant.user_id}\n"
+            f"🎮 {sanitize_text(participant.game_nickname)} / "
+            f"{sanitize_text(participant.game_tag)}\n\n"
+            "Запись «Без регистрации» преобразована в зарегистрированную. "
+            "Составы обоих сборов, роли, подтверждения и суммы сохранены. "
+            "Повторного списания или создания второго места не было.",
+            parse_mode="Markdown"
+        )
+        # Repaint both live boards without changing the collection capacity.
+        for refresh in (update_party_slots_message, update_collection_two_slots_message):
+            try:
+                await refresh(callback.bot)
+            except Exception:
+                logger.exception("Cannot refresh collection board after identity claim")
+        await callback.answer("✅ Привязано")
+        return
 
     if mode == 'collection':
         role_label = data.get('ext_role_label', get_role_name(role))

@@ -3538,6 +3538,268 @@ class Database:
 
     # ===== ПОИСК, УДАЛЕНИЕ РЕГИСТРАЦИИ И БЛОКИРОВКА =====
 
+
+    def find_claimable_no_registration(self, nickname: str, tag: str):
+        """Find exactly one manual placeholder by its old tag or game nickname.
+
+        A nickname alone is usable only when unambiguous. This is a preview;
+        the actual claim rechecks everything under a database transaction.
+        """
+        from sqlalchemy import or_, func
+        nickname = (nickname or "").strip()
+        tag = (tag or "").strip()
+        if not nickname or not tag:
+            return None
+        candidates = (self.db.query(Participant).filter(
+            Participant.user_id < 0,
+            Participant.user_id > -1000000,
+            Participant.external_member.is_(True),
+            Participant.name == "Без регистрации",
+            or_(func.lower(Participant.game_nickname) == nickname.lower(),
+                func.lower(Participant.game_tag) == tag.lower()),
+        ).all())
+        if len(candidates) > 1:
+            raise ValueError(
+                "Найдено несколько записей «Без регистрации» с этим ником "
+                "или тегом. Уточните данные, чтобы не привязать чужую запись."
+            )
+        return candidates[0] if candidates else None
+
+    def claim_no_registration_user(
+            self, synthetic_id: int, telegram_id: int, nickname: str, tag: str,
+            *, name: str = None, username: str = None, admin_id: int):
+        """Superadmin-only atomic conversion of a manual placeholder into a user.
+
+        Moves existing active participation, both collection receipts, topups,
+        histories and roster display fields without booking another seat,
+        approving a payment, or touching the Clicker wallet. Refuses collisions
+        instead of silently discarding a paid entry or an active registration.
+        """
+        from sqlalchemy import func, text
+        from models import (
+            CollectionSlot, CollectionEntry, CollectionTopup,
+            UserCollectionParticipant, UserCollectionVote, GiveawayParticipant,
+        )
+        from utils import is_super_admin
+        if not is_super_admin(admin_id):
+            raise PermissionError("Только супер-админ может привязать участника без регистрации")
+        if (type(synthetic_id) is not int or not -1000000 < synthetic_id < 0
+                or type(telegram_id) is not int or telegram_id < 1000000):
+            raise ValueError("Некорректный ID привязки")
+        if (not isinstance(nickname, str) or not nickname.strip()
+                or len(nickname.strip()) > 30
+                or not isinstance(tag, str) or not tag.strip()
+                or len(tag.strip()) > 20):
+            raise ValueError("Некорректный игровой ник или тег")
+        nickname, tag = nickname.strip(), tag.strip()
+        try:
+            # Lock slot records first, as in collection receipt/closing paths.
+            # On SQLite take a write lock before examining any source rows.
+            if self.db.get_bind().dialect.name == "sqlite":
+                self.db.execute(text("BEGIN IMMEDIATE"))
+            self.db.query(CollectionSlot).order_by(
+                CollectionSlot.slot_number).with_for_update().all()
+            source = (self.db.query(Participant)
+                      .filter_by(user_id=synthetic_id).with_for_update().first())
+            if (source is None or source.external_member is not True
+                    or source.name != "Без регистрации"):
+                raise ValueError("Запись без регистрации уже отсутствует или привязана")
+            if (str(source.game_tag or "").casefold() != tag.casefold()
+                    and str(source.game_nickname or "").casefold() != nickname.casefold()):
+                raise ValueError("Исходные ник и тег изменились. Повторите поиск.")
+            # The chosen target must be unambiguous even if someone registered
+            # a matching tag between the preview and confirmation clicks.
+            contenders = (self.db.query(Participant).filter(
+                func.lower(Participant.game_tag) == tag.lower()).all())
+            if any(p.user_id not in (synthetic_id, telegram_id)
+                   for p in contenders):
+                raise ValueError("Тег уже принадлежит другому зарегистрированному игроку")
+            other_placeholders = (self.db.query(Participant).filter(
+                Participant.user_id < 0,
+                Participant.user_id > -1000000,
+                Participant.external_member.is_(True),
+                Participant.name == "Без регистрации",
+                Participant.user_id != synthetic_id,
+                func.lower(Participant.game_nickname) == nickname.lower(),
+            ).first())
+            if other_placeholders:
+                raise ValueError("Этот ник также числится у другого игрока без регистрации")
+            target = (self.db.query(Participant)
+                      .filter_by(user_id=telegram_id).with_for_update().first())
+            if target and (
+                target.external_member is True
+                or target.role != ParticipantRole.PENDING
+                or bool(target.is_guest) or bool(target.guest_via_plus)
+                or target.pending_role is not None
+                or bool(target.receipt_file_id)
+                or target.receipt_status not in (None, "none", "rejected")
+                or any((target.tickets or 0, target.ruby_amount or 0,
+                        target.pending_tickets or 0,
+                        target.pending_ruby_amount or 0))
+            ):
+                raise ValueError(
+                    "Telegram ID уже имеет активный сбор или чек. "
+                    "Объединение этих двух заявок запрещено: нельзя терять оплаты."
+                )
+            # Check every per-event unique key before changing anything.
+            collection_entries = (self.db.query(CollectionEntry)
+                                  .filter_by(user_id=synthetic_id).all())
+            for row in collection_entries:
+                if self.db.query(CollectionEntry.id).filter_by(
+                        collection_id=row.collection_id, user_id=telegram_id).first():
+                    raise ValueError("Оба профиля уже участвуют в одном сборе")
+            user_collection_rows = (self.db.query(UserCollectionParticipant)
+                                    .filter_by(user_id=synthetic_id).all())
+            for row in user_collection_rows:
+                if self.db.query(UserCollectionParticipant.id).filter_by(
+                        collection_id=row.collection_id, user_id=telegram_id).first():
+                    raise ValueError("Обнаружены две оплаты в пользовательском сборе")
+            vote_rows = (self.db.query(UserCollectionVote)
+                         .filter_by(user_id=synthetic_id).all())
+            for row in vote_rows:
+                if self.db.query(UserCollectionVote.id).filter_by(
+                        collection_id=row.collection_id, user_id=telegram_id).first():
+                    raise ValueError("Уже есть голос этого Telegram ID в том же сборе")
+            giveaway_rows = (self.db.query(GiveawayParticipant)
+                             .filter_by(user_id=synthetic_id).all())
+            for row in giveaway_rows:
+                if self.db.query(GiveawayParticipant.id).filter_by(
+                        giveaway_id=row.giveaway_id, user_id=telegram_id).first():
+                    raise ValueError("Уже есть участие Telegram ID в этом розыгрыше")
+
+            old_nick, old_tag = source.game_nickname, source.game_tag
+            resolved_name = (name or "").strip() if isinstance(name, str) else ""
+            resolved_username = (username or "").strip() if isinstance(username, str) else ""
+            if target is None:
+                target = source
+                target.user_id = telegram_id
+                target.name = resolved_name or nickname
+            else:
+                primary_fields = (
+                    "role", "tickets", "ruby_amount", "total_price",
+                    "is_guest", "guest_via_plus", "paid", "invite_sent",
+                    "meeting_confirmed", "pending_role", "pending_tickets",
+                    "pending_ruby_amount", "pending_total_price",
+                    "receipt_file_id", "receipt_status",
+                    "receipt_admin_messages", "approved_at",
+                )
+                for field in primary_fields:
+                    setattr(target, field, getattr(source, field))
+                # Keep the real user's consent, registration date and phone.
+                target.name = resolved_name or target.name or nickname
+                self.db.delete(source)
+            target.username = resolved_username or target.username
+            target.game_nickname = nickname
+            target.game_tag = tag
+            target.external_member = False
+
+            for row in collection_entries:
+                row.user_id = telegram_id
+                row.display_name = target.name
+                row.username = target.username or ""
+                row.game_nickname = nickname
+                row.game_tag = tag
+            for row in self.db.query(CollectionTopup).filter_by(user_id=synthetic_id).all():
+                row.user_id = telegram_id
+            for row in self.db.query(ParticipationHistory).filter_by(user_id=synthetic_id).all():
+                row.user_id = telegram_id
+            for row in user_collection_rows:
+                row.user_id = telegram_id
+                row.name = target.name
+                row.username = target.username
+                row.game_nickname = nickname
+                row.game_tag = tag
+            for row in vote_rows:
+                row.user_id = telegram_id
+                row.name = target.name
+            for row in giveaway_rows:
+                row.user_id = telegram_id
+                row.name = target.name
+                row.username = target.username or ""
+                row.game_nickname = nickname
+                row.game_tag = tag
+
+            source_rating = self.db.query(UserRatingStats).filter_by(user_id=synthetic_id).first()
+            target_rating = self.db.query(UserRatingStats).filter_by(user_id=telegram_id).first()
+            if source_rating:
+                if target_rating:
+                    for field in ("times_donat", "times_ruby", "times_guest",
+                                  "tickets_total", "ruby_total"):
+                        setattr(target_rating, field, (getattr(target_rating, field) or 0)
+                                + (getattr(source_rating, field) or 0))
+                    self.db.delete(source_rating)
+                else:
+                    source_rating.user_id = telegram_id
+                    target_rating = source_rating
+                target_rating.name = target.name
+                target_rating.username = target.username
+
+            # NicknameRegistry is keyed by Telegram ID; preserve the real
+            # profile's command message ID where it already has one.
+            synthetic_registry = self.db.query(NicknameRegistry).filter_by(
+                user_id=synthetic_id).first()
+            target_registry = self.db.query(NicknameRegistry).filter_by(
+                user_id=telegram_id).first()
+            occupied_registry = (self.db.query(NicknameRegistry).filter(
+                func.lower(NicknameRegistry.game_tag) == tag.lower()).all())
+            if any(row.user_id not in (synthetic_id, telegram_id)
+                   for row in occupied_registry):
+                raise ValueError("Тег уже привязан к другому Telegram ID в реестре")
+            if target_registry is None and synthetic_registry is not None:
+                synthetic_registry.user_id = telegram_id
+                target_registry = synthetic_registry
+            elif target_registry is not None and synthetic_registry is not None:
+                self.db.delete(synthetic_registry)
+            if target_registry is None:
+                target_registry = NicknameRegistry(
+                    user_id=telegram_id, name=target.name,
+                    game_nickname=nickname, game_tag=tag)
+                self.db.add(target_registry)
+            else:
+                target_registry.name = target.name
+                target_registry.game_nickname = nickname
+                target_registry.game_tag = tag
+
+            # Transfer pending receipt-reassignment markers without leaving
+            # an orphan keyed to the old synthetic identity.
+            for slot_number in (1, 2):
+                old_key = f"scm_transfer_pending_receipt:{slot_number}:{synthetic_id}"
+                new_key = f"scm_transfer_pending_receipt:{slot_number}:{telegram_id}"
+                marker = self.db.query(Settings).filter_by(key=old_key).first()
+                if marker:
+                    existing_marker = self.db.query(Settings).filter_by(key=new_key).first()
+                    if existing_marker and existing_marker.value and marker.value:
+                        raise ValueError("Есть конфликт незавершённых переносов чеков")
+                    if existing_marker:
+                        existing_marker.value = existing_marker.value or marker.value
+                        self.db.delete(marker)
+                    else:
+                        marker.key = new_key
+
+            # Persistent audit: important for an administrator-only identity
+            # reassignment. Archived receipt snapshots themselves stay immutable.
+            audit_key = f"scm_claim_no_reg:{abs(synthetic_id)}"
+            if self.db.query(Settings).filter_by(key=audit_key).first():
+                raise ValueError("Эта запись ранее уже была перепривязана")
+            self.db.add(Settings(
+                key=audit_key,
+                value=json.dumps({
+                    "actor": admin_id, "from": synthetic_id, "to": telegram_id,
+                    "old_nickname": old_nick, "old_tag": old_tag,
+                    "nickname": nickname, "tag": tag,
+                    "at": datetime.now(timezone.utc).isoformat(),
+                }, ensure_ascii=False),
+            ))
+            self.db.commit()
+            self.db.refresh(target)
+            logger.info(
+                "Superadmin %s claimed synthetic SCM player %s -> Telegram %s",
+                admin_id, synthetic_id, telegram_id)
+            return target
+        except Exception:
+            self.db.rollback()
+            raise
+
     def search_bot_users(self, query: str, limit: int = 20) -> List[Participant]:
         """Search ALL roles and both in-bot profiles, not only pending users."""
         from sqlalchemy import or_
