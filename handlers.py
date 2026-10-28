@@ -19583,6 +19583,7 @@ async def admin_resend_receipt(callback: CallbackQuery):
 
     with Database() as db:
         participant = db.get_participant(user_id)
+        current_receipt_token = db.ensure_primary_receipt_token(user_id)
 
     if not participant or participant.receipt_status != 'pending' or not participant.receipt_file_id:
         await callback.answer("❌ Чек не найден или уже обработан", show_alert=True)
@@ -19616,7 +19617,18 @@ async def admin_resend_receipt(callback: CallbackQuery):
         return
 
     with Database() as db:
-        db.update_participant(user_id, {'receipt_admin_messages': json.dumps(admin_messages)})
+        saved_receipt_state = db.append_primary_receipt_admin_messages(
+            user_id, current_receipt_token, admin_messages)
+    if saved_receipt_state != "pending":
+        suffix = ("✅ *УЖЕ ПОДТВЕРЖДЕНО*" if saved_receipt_state == "approved"
+                  else "❌ *УЖЕ ОТКЛОНЕНО*" if saved_receipt_state == "rejected"
+                  else "⏸ *КАРТОЧКА НЕ АКТУАЛЬНА*")
+        await update_all_admin_receipt_copies(
+            callback.bot, json.dumps(admin_messages), caption, "\n\n" + suffix)
+        await callback.answer(
+            "Чек успели обработать во время повторной рассылки. Карточки закрыты.",
+            show_alert=True)
+        return
 
     await callback.answer(f"✅ Отправлено повторно ({len(admin_messages)} админ(ам))", show_alert=True)
 
