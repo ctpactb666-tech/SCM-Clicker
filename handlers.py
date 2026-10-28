@@ -4136,7 +4136,9 @@ async def process_join(message: Message, state: FSMContext, real_user_id: int = 
             # им нужно доиграть уже начатую заявку. Всех остальных, включая тех, кого
             # сбросило в ожидание при закрытии сбора, при закрытом сборе не пускаем.
             collection_open = db.get_setting('collection_open', '0') == '1'
-            has_pending_receipt = bool(participant and participant.receipt_status == 'pending')
+            has_pending_receipt = bool(participant and participant.receipt_status == 'pending'
+                                       and isinstance(participant.receipt_file_id, str)
+                                       and participant.receipt_file_id.strip())
             if not collection_open and not has_pending_receipt:
                 await message.answer(
                     "⏸ *Сбор участников ещё не открыт*\n\n"
