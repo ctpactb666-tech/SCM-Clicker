@@ -19544,6 +19544,10 @@ async def admin_create_user_confirm(callback: CallbackQuery, state: FSMContext):
     await state.clear()
 
     if synthetic_id is not None:
+        # A successful DB commit already finished the binding. A board refresh
+        # can take 15-20 seconds; answer the callback BEFORE its Telegram TTL.
+        # The helper tolerates a callback that already expired during DB work.
+        await safe_callback_answer(callback, "✅ Привязано")
         await safe_edit_text(
             callback.message,
             "✅ *УЧАСТНИК ПРИВЯЗАН К TELEGRAM ID*\n\n"
@@ -19562,7 +19566,6 @@ async def admin_create_user_confirm(callback: CallbackQuery, state: FSMContext):
                 await refresh(callback.bot)
             except Exception:
                 logger.exception("Cannot refresh collection board after identity claim")
-        await callback.answer("✅ Привязано")
         return
 
     if mode == 'collection':
