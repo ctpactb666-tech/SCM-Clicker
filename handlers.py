@@ -1000,8 +1000,18 @@ async def update_party_slots_message(bot):
             )
             return False
 
-        with Database() as db:
-            db.set_setting('slots_message_id', str(sent.message_id))
+        # The new board is already visible in Telegram. A transient DB error
+        # saving its message_id must not roll back paid participation or produce
+        # a public "Произошла ошибка" after the successful publication.
+        try:
+            with Database() as db:
+                db.set_setting('slots_message_id', str(sent.message_id))
+        except Exception:
+            logger.exception(
+                "SCM_BOARD_POINTER_SAVE_FAILED chat=%s topic=%s new_message=%s",
+                chat_id, topic_id, sent.message_id,
+            )
+            return False
 
         if old_message_id and str(old_message_id) != str(sent.message_id):
             try:
@@ -1121,8 +1131,25 @@ async def maybe_trigger_auto_randomizer(bot):
         ruby_count = len(db.get_participants_by_role(ParticipantRole.RUBY))
         max_d = get_max_donat()
         max_r = get_max_ruby()
-        if donat_count < max_d or ruby_count < max_r:
-            return  # места ещё не все заняты - рано
+        # Sponsorship-only collection: max_d=0 is not a missing dealer.
+        # Do not trigger a guest randomizer when BOTH roles are disabled.
+        if (max_d <= 0 and max_r <= 0
+                or (max_d > 0 and donat_count < max_d)
+                or (max_r > 0 and ruby_count < max_r)):
+            return
+
+        active_roles = (
+            "ДИЛЕРОВ И СПОНСОРОВ" if max_d > 0 and max_r > 0
+            else "ДИЛЕРОВ" if max_d > 0 else "СПОНСОРОВ"
+        )
+        group_roles = (
+            "дилеров и спонсоров" if max_d > 0 and max_r > 0
+            else "дилеров" if max_d > 0 else "спонсоров"
+        )
+        group_notice = (
+            "🎰" if max_d > 0 and max_r > 0
+            else "🎫" if max_d > 0 else "💎"
+        )
 
         enabled = db.get_setting('auto_randomizer_enabled', '0') == '1'
         db.set_setting('randomizer_triggered', '1')
@@ -1157,7 +1184,7 @@ async def maybe_trigger_auto_randomizer(bot):
             try:
                 await bot.send_message(
                     welcome_chat_id,
-                    "🎰 *Дилеры и спонсоры в сборе!*",
+                    f"{group_notice} *Все места {group_roles} заполнены!*",
                     message_thread_id=get_welcome_topic_id(),
                     parse_mode="Markdown"
                 )
@@ -1165,7 +1192,7 @@ async def maybe_trigger_auto_randomizer(bot):
                 logger.warning(f"Не удалось объявить заполнение мест в группе: {e}")
 
         text = (
-            "📋 *МЕСТА ДИЛЕРОВ И СПОНСОРОВ ЗАПОЛНЕНЫ*\n"
+            f"📋 *МЕСТА {active_roles} ЗАПОЛНЕНЫ*\n"
             "━━━━━━━━━━━━━━━━━━━━━━\n\n"
             "Рандомайзер гостей не подключён для этого сбора - выберите "
             "гостей сами и пришлите список.\n\n"
@@ -1188,7 +1215,7 @@ async def maybe_trigger_auto_randomizer(bot):
         try:
             await bot.send_message(
                 welcome_chat_id,
-                "🎰 *Дилеры и спонсоры в сборе - запускается рандомайзер на гостей!*",
+                f"{group_notice} *Все места {group_roles} заполнены — запускается рандомайзер гостей!*",
                 message_thread_id=get_welcome_topic_id(),
                 parse_mode="Markdown"
             )
@@ -24781,22 +24808,69 @@ async def handle_stray_receipt_after_test_conversion(message: Message, state: FS
 
 @router.errors()
 async def error_handler(event: ErrorEvent):
-    logger.error(f"❌ Глобальная ошибка: {event.exception}", exc_info=event.exception)
+    """Report unexpected failures without posting a scary bot reply in a group.
 
-    try:
-        update = event.update
-        message = None
-        if update.message:
-            message = update.message
-        elif update.callback_query and update.callback_query.message:
-            message = update.callback_query.message
+    Aiogram's ErrorEvent can originate from a group callback to an old
+    pinned/check-in message. Never reply to that group message: its author's
+    error should be an alert to the clicker, not a new public group post.
+    """
+    update = event.update
+    callback = getattr(update, "callback_query", None)
+    message = getattr(update, "message", None)
+    if callback is not None:
+        message = callback.message
 
-        if message:
+    chat = getattr(message, "chat", None)
+    chat_id = getattr(chat, "id", None)
+    chat_type = getattr(chat, "type", None)
+    thread_id = getattr(message, "message_thread_id", None)
+    from_user = getattr(callback or message, "from_user", None)
+    actor_id = getattr(from_user, "id", None)
+    action = (getattr(callback, "data", None) if callback is not None
+              else getattr(message, "text", None))
+    exception_text = str(event.exception)
+    expired_callback = isinstance(event.exception, TelegramBadRequest) and any(
+        marker in exception_text.lower()
+        for marker in ("query is too old", "response timeout expired",
+                       "query id is invalid")
+    )
+    if expired_callback:
+        logger.info(
+            "SCM_EXPIRED_CALLBACK update=%s chat=%s topic=%s user=%s action=%r",
+            getattr(update, "update_id", None), chat_id, thread_id, actor_id,
+            str(action or "")[:140],
+        )
+        return True
+
+    logger.error(
+        "SCM_UNHANDLED_UPDATE update=%s chat=%s type=%s topic=%s "
+        "user=%s action=%r error=%s",
+        getattr(update, "update_id", None), chat_id, chat_type,
+        thread_id, actor_id, str(action or "")[:140],
+        exception_text[:700], exc_info=event.exception,
+    )
+
+    if callback is not None:
+        try:
+            # A Telegram callback can still be live: show one alert to its
+            # owner rather than publishing another message in the whole topic.
+            await safe_callback_answer(
+                callback, "⚠️ Ошибка обработки. Проверьте статус перед повтором.",
+                show_alert=True,
+            )
+        except Exception:
+            logger.debug("Не удалось сообщить об ошибке через callback", exc_info=True)
+        return True
+
+    if message is not None and chat_type == "private":
+        try:
             await message.answer(
                 "❌ Произошла ошибка. Пожалуйста, попробуйте позже.\n"
                 "Если ошибка повторяется, обратитесь к администратору."
             )
-    except Exception as inner_e:
-        logger.error(f"❌ Ошибка внутри error_handler: {inner_e}")
-
+        except Exception:
+            logger.debug("Не удалось отправить личное уведомление об ошибке",
+                         exc_info=True)
+    # For a group message, log the exception but never post a public failure
+    # announcement (particularly not in the participants/roster topics).
     return True
