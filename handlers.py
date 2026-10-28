@@ -9110,7 +9110,7 @@ def build_manage_scm_menu_text() -> str:
     return (
         "🎛 *УПРАВЛЕНИЕ SCM PARTY*\n"
         "━━━━━━━━━━━━━━━━━━━━━━\n\n"
-        "💰 Настройка оплаты/доп. пакетов - пороги, реквизиты, пакеты, управление сбором №2\n"
+        "💰 Настройка оплаты/доп. пакетов - пороги, оплата и пакеты для сборов №1/№2\n"
         "🔎 Занятые места и чеки - полный список с выбором и действиями\n"
         "📝 Настройка Анонса - выбор сбора №1 / №2, отдельное время и текст"
     )
@@ -9160,8 +9160,6 @@ async def render_scm_two_settings(message):
                               callback_data="scm2_manage:members")],
         [InlineKeyboardButton(text="🔄 Обновить настройки",
                               callback_data="scm2_manage:refresh")],
-        [InlineKeyboardButton(text="🔙 К оплате и доп. пакетам",
-                              callback_data="scm2_manage:back")],
     ]
     await message.answer("\n".join(lines), parse_mode=None,
                          reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons))
@@ -9182,13 +9180,10 @@ async def scm_two_settings_callback(callback: CallbackQuery, state: FSMContext):
         return
     action = (callback.data or "").partition(":")[2]
     if action not in ("announce", "places", "add", "topup", "payment",
-                      "auto", "members", "refresh", "back"):
+                      "auto", "members", "refresh"):
         await callback.answer("Неизвестный раздел.", show_alert=True)
         return
-    if action == "back":
-        await state.clear()
-        await _render_back_scm_settings(callback.message, callback.from_user.id)
-    elif action == "announce":
+    if action == "announce":
         await show_scm_announcement_slot(callback.message, 2)
     elif action == "places":
         await state.clear()
@@ -11686,7 +11681,7 @@ async def handle_admin_settings_full_btn(message: Message):
         return
     real_user_id = message.from_user.id
     temp_data.setdefault(real_user_id, {})['admin_back_target'] = 'manage_scm'
-    sent = await message.answer(build_scm_settings_text(), reply_markup=Keyboards.admin_scm_settings_reply(is_super_admin(real_user_id)), parse_mode="Markdown")
+    sent = await message.answer(build_scm_settings_text(), reply_markup=Keyboards.admin_scm_settings_reply(), parse_mode="Markdown")
     await clear_previous_tab_after(message, real_user_id, sent.message_id)
 
 @router.message(F.text == "📊 Настроить пороги")
@@ -13661,7 +13656,7 @@ async def _render_back_scm_settings(message: Message, real_user_id: int):
     # с "Назад к панели") зацикливался сам на себя после захода через
     # "📊 Настроить пороги" -> "Назад" -> "Назад" ещё раз.
     temp_data.setdefault(real_user_id, {})['admin_back_target'] = 'manage_scm'
-    sent = await message.answer(build_scm_settings_text(), reply_markup=Keyboards.admin_scm_settings_reply(is_super_admin(real_user_id)), parse_mode="Markdown")
+    sent = await message.answer(build_scm_settings_text(), reply_markup=Keyboards.admin_scm_settings_reply(), parse_mode="Markdown")
     await clear_previous_tab_after(message, real_user_id, sent.message_id)
 
 async def _render_back_danger_zone(message: Message, real_user_id: int):
