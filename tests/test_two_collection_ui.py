@@ -65,7 +65,7 @@ class DualCollectionMenuTests(unittest.TestCase):
         text, page, max_page = handlers.format_admin_reserved_seats(db, 1)
         self.assertIn("Спонсоры без подтверждения: 1", text)
         self.assertNotIn("Nick -987654321", text)
-        self.assertIn("доп. профиль", text)
+        self.assertIn("основной профиль", text)
         self.assertNotIn("файла чека НЕТ", text)
         self.assertIn("файл есть", text)
         self.assertEqual((page, max_page), (0, 0))
