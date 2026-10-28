@@ -222,12 +222,6 @@ def scm_collection_announcement_keyboard(slot: int, bot_username: str) -> Inline
     ])
 
 
-@router.callback_query(F.data == "scm_notification_help")
-async def scm_notification_help(callback: CallbackQuery):
-    """Popup is visible only to the person who tapped, with no chat spam."""
-    await callback.answer(SCM_NOTIFICATION_HELP_TEXT, show_alert=True)
-
-
 async def notify_pending_users_collection_started(bot, text: str, deep_link: str = None, *, collection_slot: int = 1) -> int:
     """Рассылает в личку всем, кто сейчас в «⏳ Ожидают выбора роли», что открылся
     сбор - чтобы узнавали не только из поста в группе (который легко пропустить),
@@ -1722,6 +1716,16 @@ router.callback_query.filter(F.message.chat.type == "private")
 # прямо в общем чате, и бот ответил бы туда же, раскрыв личные данные
 # или админ-панель всей группе.
 group_router = Router()
+
+
+# The reminder button is attached to messages in GROUP collection topics.
+# The main router only handles private callbacks, so register both variants.
+@router.callback_query(F.data == "scm_notification_help")
+@group_router.callback_query(F.data == "scm_notification_help")
+async def scm_notification_help(callback: CallbackQuery):
+    """Show the full guide only to the user who tapped (no new messages)."""
+    await callback.answer(SCM_NOTIFICATION_HELP_TEXT, show_alert=True)
+
 
 # ВРЕМЕННЫЙ диагностический роутер - ловит ВСЁ, что не поймали остальные роутеры,
 # и пишет в лог что именно это было. Нужен для отладки "кнопки не отвечают".

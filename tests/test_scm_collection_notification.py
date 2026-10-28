@@ -42,6 +42,14 @@ class SCMCollectionNotificationTests(unittest.TestCase):
         self.assertLessEqual(len(handlers.SCM_NOTIFICATION_HELP_TEXT), 200)
         asyncio.run(run())
 
+    def test_instruction_button_is_registered_in_private_and_group_routers(self):
+        for target in (handlers.router, handlers.group_router):
+            matches = [
+                item for item in target.callback_query.handlers
+                if item.callback is handlers.scm_notification_help
+            ]
+            self.assertEqual(len(matches), 1)
+
     def test_editor_publication_footer_applies_to_both_slots(self):
         for slot in (1, 2):
             with self.subTest(slot=slot):
