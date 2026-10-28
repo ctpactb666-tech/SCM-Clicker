@@ -874,12 +874,14 @@ async def update_party_slots_message(bot):
             if p.role == ParticipantRole.PENDING
             and p.pending_role == ParticipantRole.DONAT
             and p.receipt_status == 'pending'
+            and isinstance(p.receipt_file_id, str) and p.receipt_file_id.strip()
         ]
         ruby_pending_rows = [
             p for p in participants
             if p.role == ParticipantRole.PENDING
             and p.pending_role == ParticipantRole.RUBY
             and p.receipt_status == 'pending'
+            and isinstance(p.receipt_file_id, str) and p.receipt_file_id.strip()
         ]
         donat_pending = len(donat_pending_rows)
         ruby_pending = len(ruby_pending_rows)
@@ -4167,16 +4169,12 @@ async def process_join(message: Message, state: FSMContext, real_user_id: int = 
             donat_count = len(db.get_participants_by_role(ParticipantRole.DONAT))
             ruby_count = len(db.get_participants_by_role(ParticipantRole.RUBY))
             guest_count = len(db.get_participants_by_role(ParticipantRole.GUEST))
-            donat_pending = db.db.query(Participant).filter(
-                Participant.role == ParticipantRole.PENDING,
-                Participant.pending_role == ParticipantRole.DONAT,
-                Participant.receipt_status == 'pending'
-            ).count()
-            ruby_pending = db.db.query(Participant).filter(
-                Participant.role == ParticipantRole.PENDING,
-                Participant.pending_role == ParticipantRole.RUBY,
-                Participant.receipt_status == 'pending'
-            ).count()
+            pending_proofs = [
+                p for p in db.get_pending_receipts()
+                if p.role == ParticipantRole.PENDING
+            ]
+            donat_pending = sum(p.pending_role == ParticipantRole.DONAT for p in pending_proofs)
+            ruby_pending = sum(p.pending_role == ParticipantRole.RUBY for p in pending_proofs)
 
             max_donat = get_max_donat()
             max_ruby = get_max_ruby()
@@ -8919,6 +8917,7 @@ def format_admin_reserved_seats(db, slot: int, *, page: int = 0, per_page: int =
             if p.role == ParticipantRole.PENDING
             and p.pending_role in (ParticipantRole.DONAT, ParticipantRole.RUBY)
             and p.receipt_status == "pending"
+            and isinstance(p.receipt_file_id, str) and p.receipt_file_id.strip()
         ]
         # Same exact predicate used by update_party_slots_message.
         dealer_count = sum(p.pending_role == ParticipantRole.DONAT for p in pending)
@@ -8980,8 +8979,8 @@ def format_admin_reserved_seats(db, slot: int, *, page: int = 0, per_page: int =
         ]
     if slot == 1:
         lines.append(
-            "ℹ️ Эти записи и есть число «на проверке» в дневном табло. "
-            "Если файл отсутствует, статус нужно разбирать отдельно."
+            "ℹ️ Здесь только реальные загруженные чеки на проверке. "
+            "Выбор роли без фото не резервирует место и сюда не включается."
         )
     else:
         lines.append(
@@ -9161,7 +9160,14 @@ def get_admin_collection_participants(db, collection_slot: int) -> list[dict]:
         raise ValueError("Неверный номер сбора")
     rows = []
     if collection_slot == 1:
-        for p in db.get_all_participants():
+        for p in db.get_current_collection_roster(1):
+            # Unsubmitted roles and guest candidates are not paid seats.
+            if p.role == ParticipantRole.PENDING and not (
+                    p.pending_role in (ParticipantRole.DONAT, ParticipantRole.RUBY)
+                    and p.receipt_status == "pending"
+                    and isinstance(p.receipt_file_id, str)
+                    and p.receipt_file_id.strip()):
+                continue
             role = (p.role.value if p.role != ParticipantRole.PENDING
                     else p.pending_role.value if p.pending_role in
                     (ParticipantRole.DONAT, ParticipantRole.RUBY)
@@ -9183,9 +9189,10 @@ def get_admin_collection_participants(db, collection_slot: int) -> list[dict]:
                              tag=str(p.game_tag or "—"), status=status,
                              raw_status=p.receipt_status or "none",
                              confirmed=p.role != ParticipantRole.PENDING,
-                             has_receipt=bool(p.receipt_file_id)))
+                             has_receipt=bool(isinstance(p.receipt_file_id, str)
+                                              and p.receipt_file_id.strip())))
     else:
-        for p in db.get_collection_entries(2):
+        for p in db.get_current_collection_roster(2):
             if p.role not in ("donat", "ruby", "guest"):
                 continue
             if p.role in ("donat", "ruby") and not db._second_entry_has_proof(p):
