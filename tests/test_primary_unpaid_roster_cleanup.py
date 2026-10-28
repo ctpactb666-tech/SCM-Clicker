@@ -56,6 +56,20 @@ class PrimaryUnpaidRosterCleanupTests(unittest.TestCase):
                                  (ParticipantRole.RUBY, 200, True, "approved"))
                 self.assertEqual(p.receipt_file_id, f"proof-{uid-510000}")
 
+            # Two additional paid sponsors joined today's collection.
+            # The watchdog must preserve all eight, not restore the earlier six.
+            for n in range(2):
+                self.new_participant(
+                    db, 530000 + n, role=ParticipantRole.RUBY,
+                    ruby_amount=200, paid=True, receipt_status="approved",
+                    receipt_file_id=f"new-proof-{n}")
+            self.assertEqual(db.expire_primary_payment_drafts(), [])
+            current = get_admin_collection_participants(db, 1)
+            self.assertEqual(len(current), 8)
+            self.assertEqual(sum(row["amount"] for row in current), 1600)
+            self.assertTrue(all(row["confirmed"] and row["has_receipt"] for row in current))
+            self.assertEqual(_day_capacity(db)["sponsor_free"], 12)
+
     def test_recent_orphan_draft_gets_full_five_minutes(self):
         with Database() as db:
             self.new_participant(db, 520101, pending_role=ParticipantRole.RUBY,
