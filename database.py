@@ -2958,28 +2958,79 @@ class Database:
 
     # ===== ЧЕКИ И ПОДТВЕРЖДЕНИЕ ОПЛАТЫ =====
 
+    @staticmethod
+    def _primary_has_uploaded_proof(participant):
+        return (participant.receipt_status in ("pending", "approved")
+                and isinstance(participant.receipt_file_id, str)
+                and bool(participant.receipt_file_id.strip()))
+
+    @staticmethod
+    def _clear_unsubmitted_primary_draft(participant):
+        """Only clear an unpaid offer; never touch a confirmed role or wallet."""
+        participant.pending_role = None
+        participant.pending_tickets = 0
+        participant.pending_ruby_amount = 0
+        participant.pending_total_price = 0
+        if participant.receipt_status == "pending":
+            participant.receipt_status = "none"
+            participant.receipt_file_id = None
+            participant.receipt_admin_messages = None
+
     def expire_primary_payment_drafts(self, *, now=None):
-        """Expire only unpaid drafts; approved participation and real proofs survive."""
+        """Expire five-minute unpaid offers, including orphan drafts without timers.
+
+        Legacy missing-file 'pending' rows are not reservations. Timestamp
+        fallback protects newly created timerless drafts for five minutes.
+        """
         now = time.time() if now is None else now
         expired = []
         try:
             self._lock_primary_collection_capacity()
-            for timer in self.db.query(Settings).filter(Settings.key.like("primary_payment_started:%")).all():
+            known_timers = set()
+            timers = self.db.query(Settings).filter(
+                Settings.key.like("primary_payment_started:%")).all()
+            for timer in timers:
+                try:
+                    uid = int(timer.key.rsplit(":", 1)[1])
+                except (TypeError, ValueError):
+                    self.db.delete(timer)
+                    continue
+                known_timers.add(uid)
                 try:
                     overdue = now - float(timer.value) >= 300
-                    uid = int(timer.key.split(":")[1])
                 except (TypeError, ValueError):
                     overdue = True
-                    uid = None
                 if not overdue:
                     continue
-                p = self.get_participant(uid) if uid is not None else None
-                if p and p.receipt_status != "pending":
-                    p.pending_role = None
-                    p.pending_tickets = p.pending_ruby_amount = p.pending_total_price = 0
+                participant = self.get_participant(uid)
+                if (participant and participant.pending_role in (
+                        ParticipantRole.DONAT, ParticipantRole.RUBY)
+                        and not (participant.receipt_status == "pending"
+                                 and self._primary_has_uploaded_proof(participant))):
+                    self._clear_unsubmitted_primary_draft(participant)
                     expired.append(uid)
                 self.db.delete(timer)
+
+            # Existing installations may have abandoned drafts that predate
+            # persistent payment timers. Leave recently edited rows untouched.
+            cutoff = datetime.fromtimestamp(now) - timedelta(minutes=5)
+            orphan_drafts = self.db.query(Participant).filter(
+                Participant.pending_role.in_((ParticipantRole.DONAT, ParticipantRole.RUBY))
+            ).all()
+            for participant in orphan_drafts:
+                if participant.user_id in known_timers:
+                    continue
+                if (participant.receipt_status == "pending"
+                        and self._primary_has_uploaded_proof(participant)):
+                    continue
+                last_change = participant.updated_at or participant.registered_at
+                if last_change is None or last_change > cutoff:
+                    continue
+                self._clear_unsubmitted_primary_draft(participant)
+                expired.append(participant.user_id)
             self.db.commit()
+            if expired:
+                logger.info("SCM #1 expired unpaid drafts: %s", len(expired))
             return expired
         except Exception:
             self.db.rollback()
@@ -3058,6 +3109,9 @@ class Database:
             participant.pending_total_price = total_price
             participant.receipt_file_id = receipt_file_id
             participant.receipt_status = 'pending'
+            # Every uploaded proof gets a new cohort of admin cards. Do not
+            # attach cards from an earlier rejected/confirmed receipt.
+            participant.receipt_admin_messages = None
             import uuid
             token_key = f"primary_receipt_token:{user_id}"
             token = self.db.query(Settings).filter_by(key=token_key).first()
@@ -3072,6 +3126,62 @@ class Database:
         except Exception as e:
             self.db.rollback()
             logger.error(f"❌ Ошибка сохранения чека: {e}")
+            raise
+
+    def append_primary_receipt_admin_messages(self, user_id: int,
+                                              expected_token: str,
+                                              delivered: dict) -> str:
+        """Track every admin card for the SAME live proof without losing older copies.
+
+        An administrator can decide a receipt while Telegram is still sending
+        the rest of the copies. Never reattach cards after that decision.
+        Returns pending / approved / rejected / stale / missing.
+        """
+        import json
+        try:
+            self._lock_primary_collection_capacity()
+            participant = self.get_participant(user_id)
+            if participant is None:
+                self.db.rollback()
+                return "missing"
+            if (not expected_token
+                    or expected_token != self.primary_receipt_token(user_id)):
+                self.db.rollback()
+                return "stale"
+            if (participant.receipt_status != "pending"
+                    or not self._primary_has_uploaded_proof(participant)):
+                status = participant.receipt_status or "missing"
+                self.db.rollback()
+                return status
+            try:
+                previous = json.loads(participant.receipt_admin_messages or "{}")
+                if not isinstance(previous, dict):
+                    previous = {}
+            except (TypeError, ValueError):
+                previous = {}
+            for admin_id, message_id in delivered.items():
+                try:
+                    key = str(int(admin_id))
+                    mid = int(message_id)
+                    if mid <= 0:
+                        continue
+                except (ValueError, TypeError):
+                    continue
+                existing = previous.get(key)
+                ids = existing if isinstance(existing, list) else (
+                    [existing] if existing is not None else [])
+                try:
+                    ids = [int(x) for x in ids if int(x) > 0]
+                except (ValueError, TypeError):
+                    ids = []
+                if mid not in ids:
+                    ids.append(mid)
+                previous[key] = ids
+            participant.receipt_admin_messages = json.dumps(previous)
+            self.db.commit()
+            return "pending"
+        except Exception:
+            self.db.rollback()
             raise
 
     def approve_payment(self, user_id: int, *, expected_token=None) -> tuple[Optional[Participant], str]:

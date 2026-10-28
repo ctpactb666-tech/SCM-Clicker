@@ -293,7 +293,7 @@ async def safe_callback_answer(callback: CallbackQuery, *args, **kwargs):
         if "query is too old" not in msg and "query id is invalid" not in msg and "response timeout expired" not in msg:
             raise
 
-async def update_all_admin_receipt_copies(bot, admin_messages_raw, base_caption, suffix_text):
+async def update_all_admin_receipt_copies(bot, admin_messages_raw, base_caption, suffix_text, *, clicked=None):
     """Чек рассылается КАЖДОМУ админу отдельным сообщением с одинаковой подписью.
     Раньше при нажатии 'Подтвердить'/'Отклонить' обновлялась только копия того
     админа, который нажал - у остальных кнопки продолжали висеть, будто чек ещё
@@ -302,35 +302,78 @@ async def update_all_admin_receipt_copies(bot, admin_messages_raw, base_caption,
     СРАЗУ у всех админов."""
     try:
         admin_messages = json.loads(admin_messages_raw) if admin_messages_raw else {}
+        if not isinstance(admin_messages, dict):
+            admin_messages = {}
     except (json.JSONDecodeError, TypeError):
         admin_messages = {}
 
     new_caption = (base_caption or "") + suffix_text
-
-    async def _update_one_copy(admin_id_str, message_id):
+    targets = set()
+    for admin_id, message_ids in admin_messages.items():
         try:
-            admin_id = int(admin_id_str)
-        except (TypeError, ValueError):
-            return
+            admin_id = int(admin_id)
+        except (ValueError, TypeError):
+            continue
+        if not isinstance(message_ids, list):
+            message_ids = [message_ids]
+        for message_id in message_ids:
+            try:
+                message_id = int(message_id)
+                if message_id > 0:
+                    targets.add((admin_id, message_id))
+            except (TypeError, ValueError):
+                continue
+    # The deciding admin's card must be updated even if recording the
+    # delivered copy raced with the administrator's confirmation.
+    if clicked is not None:
+        targets.add((int(clicked[0]), int(clicked[1])))
+
+    async def _update_one_copy(admin_id, message_id):
         try:
             await asyncio.wait_for(
                 bot.edit_message_caption(
-                    chat_id=admin_id,
-                    message_id=message_id,
-                    caption=new_caption,
-                    reply_markup=None,
-                    parse_mode="Markdown"
-                ),
+                    chat_id=admin_id, message_id=message_id,
+                    caption=new_caption, reply_markup=None, parse_mode="Markdown"),
                 timeout=7
             )
-        except Exception as e:
-            logger.debug(f"Не удалось обновить копию чека у админа {admin_id} (не критично): {e}")
+        except Exception as exc:
+            logger.debug("Не удалось обновить карточку чека у админа %s: %s", admin_id, exc)
 
-    if admin_messages:
-        await asyncio.gather(
-            *[_update_one_copy(admin_id_str, message_id)
-              for admin_id_str, message_id in admin_messages.items()]
-        )
+    if targets:
+        await asyncio.gather(*(_update_one_copy(chat_id, msg_id)
+                               for chat_id, msg_id in targets))
+
+
+async def dismiss_processed_primary_receipt_card(callback, text):
+    """Remove buttons on a handled or obsolete receipt without paying twice."""
+    try:
+        await callback.bot.edit_message_reply_markup(
+            chat_id=callback.message.chat.id,
+            message_id=callback.message.message_id, reply_markup=None)
+    except Exception as exc:
+        logger.debug("Cannot dismiss processed receipt card: %s", exc)
+    await safe_callback_answer(callback, text[:190], show_alert=True)
+
+
+def primary_receipt_card_outcome(db, user_id: int, expected_token: str):
+    """Describe actual database state instead of a generic 'receipt missing'."""
+    p = db.get_participant(user_id)
+    if p is None:
+        return "Заявка удалена или завершена", True
+    if not expected_token or expected_token != db.primary_receipt_token(user_id):
+        return "Это старая карточка. Откройте актуальный чек в разделе «Все чеки».", True
+    if p.receipt_status == "approved" and p.role in (
+            ParticipantRole.DONAT, ParticipantRole.RUBY):
+        return "✅ Этот чек уже ПОДТВЕРЖДЁН. Второй раз подтверждать не нужно.", True
+    if p.receipt_status == "rejected":
+        return "❌ Этот чек уже ОТКЛОНЁН. Ждите новый чек пользователя.", True
+    if p.receipt_status == "pending" and not (
+            isinstance(p.receipt_file_id, str) and p.receipt_file_id.strip()):
+        return "⚠️ В базе отсутствует файл чека. Попросите отправить его повторно.", True
+    if p.receipt_status != "pending":
+        return "Заявка больше не ожидает проверки. Обновите список чеков.", True
+    return None, False
+
 
 def admin_display_name(user) -> str:
     """Читаемое имя админа для подписи под решением по чеку - 'Имя (@username)',
@@ -874,12 +917,14 @@ async def update_party_slots_message(bot):
             if p.role == ParticipantRole.PENDING
             and p.pending_role == ParticipantRole.DONAT
             and p.receipt_status == 'pending'
+            and isinstance(p.receipt_file_id, str) and p.receipt_file_id.strip()
         ]
         ruby_pending_rows = [
             p for p in participants
             if p.role == ParticipantRole.PENDING
             and p.pending_role == ParticipantRole.RUBY
             and p.receipt_status == 'pending'
+            and isinstance(p.receipt_file_id, str) and p.receipt_file_id.strip()
         ]
         donat_pending = len(donat_pending_rows)
         ruby_pending = len(ruby_pending_rows)
@@ -4091,7 +4136,9 @@ async def process_join(message: Message, state: FSMContext, real_user_id: int = 
             # им нужно доиграть уже начатую заявку. Всех остальных, включая тех, кого
             # сбросило в ожидание при закрытии сбора, при закрытом сборе не пускаем.
             collection_open = db.get_setting('collection_open', '0') == '1'
-            has_pending_receipt = bool(participant and participant.receipt_status == 'pending')
+            has_pending_receipt = bool(participant and participant.receipt_status == 'pending'
+                                       and isinstance(participant.receipt_file_id, str)
+                                       and participant.receipt_file_id.strip())
             if not collection_open and not has_pending_receipt:
                 await message.answer(
                     "⏸ *Сбор участников ещё не открыт*\n\n"
@@ -4167,16 +4214,12 @@ async def process_join(message: Message, state: FSMContext, real_user_id: int = 
             donat_count = len(db.get_participants_by_role(ParticipantRole.DONAT))
             ruby_count = len(db.get_participants_by_role(ParticipantRole.RUBY))
             guest_count = len(db.get_participants_by_role(ParticipantRole.GUEST))
-            donat_pending = db.db.query(Participant).filter(
-                Participant.role == ParticipantRole.PENDING,
-                Participant.pending_role == ParticipantRole.DONAT,
-                Participant.receipt_status == 'pending'
-            ).count()
-            ruby_pending = db.db.query(Participant).filter(
-                Participant.role == ParticipantRole.PENDING,
-                Participant.pending_role == ParticipantRole.RUBY,
-                Participant.receipt_status == 'pending'
-            ).count()
+            pending_proofs = [
+                p for p in db.get_pending_receipts()
+                if p.role == ParticipantRole.PENDING
+            ]
+            donat_pending = sum(p.pending_role == ParticipantRole.DONAT for p in pending_proofs)
+            ruby_pending = sum(p.pending_role == ParticipantRole.RUBY for p in pending_proofs)
 
             max_donat = get_max_donat()
             max_ruby = get_max_ruby()
@@ -4796,7 +4839,7 @@ async def process_receipt(message: Message, state: FSMContext):
                     sender(
                         admin_id, file_id,
                         caption=caption,
-                        reply_markup=Keyboards.receipt_review_keyboard(user_id, primary_receipt_token(user_id)),
+                        reply_markup=Keyboards.receipt_review_keyboard(user_id, receipt_token),
                         parse_mode="Markdown"
                     ),
                     timeout=10
@@ -4822,6 +4865,7 @@ async def process_receipt(message: Message, state: FSMContext):
         # 10 секунд таймаута, пользователь мог ждать до 30 секунд и считать,
         # что бот завис. Теперь отправляем всем параллельно; общая задержка
         # ограничена одной попыткой (~10 сек), а не суммой таймаутов.
+        receipt_token = primary_receipt_token(user_id)
         admin_ids = [int(x) for x in get_all_admin_ids()]
         results = await asyncio.gather(
             *[_send_receipt_to_admin(admin_id) for admin_id in admin_ids]
@@ -4834,11 +4878,21 @@ async def process_receipt(message: Message, state: FSMContext):
                 logger.warning(f"Не удалось отправить чек админу {admin_id}: {error}")
 
         with Database() as db:
-            db.update_participant(user_id, {'receipt_admin_messages': json.dumps(admin_messages)})
+            saved_receipt_state = db.append_primary_receipt_admin_messages(
+                user_id, receipt_token, admin_messages)
+
+        # A fast admin may finish the check during Telegram delivery.
+        # In that case invalidate every late-delivered card immediately.
+        if saved_receipt_state != "pending":
+            suffix = ("✅ *УЖЕ ПОДТВЕРЖДЕНО*" if saved_receipt_state == "approved"
+                      else "❌ *УЖЕ ОТКЛОНЕНО*" if saved_receipt_state == "rejected"
+                      else "⏸ *КАРТОЧКА НЕ АКТУАЛЬНА*")
+            await update_all_admin_receipt_copies(
+                message.bot, json.dumps(admin_messages), caption, "\n\n" + suffix)
 
         is_admin_user = is_admin(real_user_id)
 
-        if admin_messages:
+        if admin_messages and saved_receipt_state == "pending":
             await message.answer(
                 "📩 *Чек отправлен администратору на проверку!*\n\n"
                 "Как только администратор подтвердит оплату, вам придёт уведомление, "
@@ -4846,6 +4900,11 @@ async def process_receipt(message: Message, state: FSMContext):
                 "Статус можно посмотреть в /profile",
                 reply_markup=await main_keyboard_for(real_user_id, is_admin_user),
                 parse_mode="Markdown"
+            )
+        elif saved_receipt_state != "pending":
+            await message.answer(
+                "ℹ️ Чек уже обработан либо эта карточка устарела. "
+                "Проверьте актуальный статус в /profile."
             )
         else:
             logger.error(f"❌ Чек пользователя {user_id} не удалось доставить НИ ОДНОМУ админу")
@@ -4903,18 +4962,20 @@ async def receipt_approve(callback: CallbackQuery):
 
     with Database() as db:
         participant, reason = db.approve_payment(user_id, expected_token=token)
-        if not participant:
-            await callback.answer(f"❌ {reason}", show_alert=True)
-            return
+        if participant is None:
+            outcome, finalized = primary_receipt_card_outcome(db, user_id, token)
+        else:
+            outcome, finalized = None, False
 
         # Забираем всё нужное СЕЙЧАС, пока сессия открыта -
         # после выхода из "with" объект participant "отвязывается" от базы
         # и повторное обращение к его полям упадёт с DetachedInstanceError
-        p_role = participant.role
-        p_tickets = participant.tickets
-        p_ruby_amount = participant.ruby_amount
-        p_total_price = participant.total_price
-        admin_messages_raw = participant.receipt_admin_messages
+        if participant is not None:
+            p_role = participant.role
+            p_tickets = participant.tickets
+            p_ruby_amount = participant.ruby_amount
+            p_total_price = participant.total_price
+            admin_messages_raw = participant.receipt_admin_messages
 
         # "История участия" теперь пишется ОДИН раз за сбор - в момент
         # настоящего "🎯 Завершить сбор" (см. complete_finalize), с итоговым
@@ -4923,9 +4984,17 @@ async def receipt_approve(callback: CallbackQuery):
         # участника вместо одной записи с суммарным количеством.
         # Payment totals were committed atomically by approve_payment().
 
+    if participant is None:
+        if finalized:
+            await dismiss_processed_primary_receipt_card(callback, outcome)
+        else:
+            await safe_callback_answer(callback, f"❌ {reason}", show_alert=True)
+        return
+
     await update_all_admin_receipt_copies(
         callback.bot, admin_messages_raw, callback.message.caption,
-        f"\n\n✅ *ПОДТВЕРЖДЕНО*\n👤 Одобрил: {sanitize_text(admin_display_name(callback.from_user))}"
+        f"\n\n✅ *ПОДТВЕРЖДЕНО*\n👤 Одобрил: {sanitize_text(admin_display_name(callback.from_user))}",
+        clicked=(callback.message.chat.id, callback.message.message_id)
     )
     await callback.answer("✅ Подтверждено")
 
@@ -4977,14 +5046,23 @@ async def receipt_reject(callback: CallbackQuery):
 
     with Database() as db:
         participant = db.reject_payment(user_id, expected_token=token)
-        if not participant:
-            await callback.answer("❌ Заявка не найдена или уже обработана", show_alert=True)
-            return
-        admin_messages_raw = participant.receipt_admin_messages
+        if participant is None:
+            outcome, finalized = primary_receipt_card_outcome(db, user_id, token)
+        else:
+            outcome, finalized = None, False
+            admin_messages_raw = participant.receipt_admin_messages
+
+    if participant is None:
+        if finalized:
+            await dismiss_processed_primary_receipt_card(callback, outcome)
+        else:
+            await safe_callback_answer(callback, "❌ Чек на проверке, но отклонить не удалось", show_alert=True)
+        return
 
     await update_all_admin_receipt_copies(
         callback.bot, admin_messages_raw, callback.message.caption,
-        f"\n\n❌ *ОТКЛОНЕНО*\n👤 Отклонил: {sanitize_text(admin_display_name(callback.from_user))}"
+        f"\n\n❌ *ОТКЛОНЕНО*\n👤 Отклонил: {sanitize_text(admin_display_name(callback.from_user))}",
+        clicked=(callback.message.chat.id, callback.message.message_id)
     )
     await callback.answer("❌ Отклонено")
 
@@ -8919,6 +8997,7 @@ def format_admin_reserved_seats(db, slot: int, *, page: int = 0, per_page: int =
             if p.role == ParticipantRole.PENDING
             and p.pending_role in (ParticipantRole.DONAT, ParticipantRole.RUBY)
             and p.receipt_status == "pending"
+            and isinstance(p.receipt_file_id, str) and p.receipt_file_id.strip()
         ]
         # Same exact predicate used by update_party_slots_message.
         dealer_count = sum(p.pending_role == ParticipantRole.DONAT for p in pending)
@@ -8980,8 +9059,8 @@ def format_admin_reserved_seats(db, slot: int, *, page: int = 0, per_page: int =
         ]
     if slot == 1:
         lines.append(
-            "ℹ️ Эти записи и есть число «на проверке» в дневном табло. "
-            "Если файл отсутствует, статус нужно разбирать отдельно."
+            "ℹ️ Здесь только реальные загруженные чеки на проверке. "
+            "Выбор роли без фото не резервирует место и сюда не включается."
         )
     else:
         lines.append(
@@ -9033,8 +9112,7 @@ def build_manage_scm_menu_text() -> str:
     return (
         "🎛 *УПРАВЛЕНИЕ SCM PARTY*\n"
         "━━━━━━━━━━━━━━━━━━━━━━\n\n"
-        "💰 Настройка оплаты/доп. пакетов - реквизиты и докупка\n"
-        "🔵 Управление сбором №2 - время, места, пакеты, участники\n"
+        "💰 Настройка оплаты/доп. пакетов - пороги, оплата и пакеты для сборов №1/№2\n"
         "🔎 Занятые места и чеки - полный список с выбором и действиями\n"
         "📝 Настройка Анонса - выбор сбора №1 / №2, отдельное время и текст"
     )
@@ -9161,7 +9239,14 @@ def get_admin_collection_participants(db, collection_slot: int) -> list[dict]:
         raise ValueError("Неверный номер сбора")
     rows = []
     if collection_slot == 1:
-        for p in db.get_all_participants():
+        for p in db.get_current_collection_roster(1):
+            # Unsubmitted roles and guest candidates are not paid seats.
+            if p.role == ParticipantRole.PENDING and not (
+                    p.pending_role in (ParticipantRole.DONAT, ParticipantRole.RUBY)
+                    and p.receipt_status == "pending"
+                    and isinstance(p.receipt_file_id, str)
+                    and p.receipt_file_id.strip()):
+                continue
             role = (p.role.value if p.role != ParticipantRole.PENDING
                     else p.pending_role.value if p.pending_role in
                     (ParticipantRole.DONAT, ParticipantRole.RUBY)
@@ -9183,9 +9268,10 @@ def get_admin_collection_participants(db, collection_slot: int) -> list[dict]:
                              tag=str(p.game_tag or "—"), status=status,
                              raw_status=p.receipt_status or "none",
                              confirmed=p.role != ParticipantRole.PENDING,
-                             has_receipt=bool(p.receipt_file_id)))
+                             has_receipt=bool(isinstance(p.receipt_file_id, str)
+                                              and p.receipt_file_id.strip())))
     else:
-        for p in db.get_collection_entries(2):
+        for p in db.get_current_collection_roster(2):
             if p.role not in ("donat", "ruby", "guest"):
                 continue
             if p.role in ("donat", "ruby") and not db._second_entry_has_proof(p):
@@ -19498,6 +19584,7 @@ async def admin_resend_receipt(callback: CallbackQuery):
 
     with Database() as db:
         participant = db.get_participant(user_id)
+        current_receipt_token = db.ensure_primary_receipt_token(user_id)
 
     if not participant or participant.receipt_status != 'pending' or not participant.receipt_file_id:
         await callback.answer("❌ Чек не найден или уже обработан", show_alert=True)
@@ -19531,7 +19618,18 @@ async def admin_resend_receipt(callback: CallbackQuery):
         return
 
     with Database() as db:
-        db.update_participant(user_id, {'receipt_admin_messages': json.dumps(admin_messages)})
+        saved_receipt_state = db.append_primary_receipt_admin_messages(
+            user_id, current_receipt_token, admin_messages)
+    if saved_receipt_state != "pending":
+        suffix = ("✅ *УЖЕ ПОДТВЕРЖДЕНО*" if saved_receipt_state == "approved"
+                  else "❌ *УЖЕ ОТКЛОНЕНО*" if saved_receipt_state == "rejected"
+                  else "⏸ *КАРТОЧКА НЕ АКТУАЛЬНА*")
+        await update_all_admin_receipt_copies(
+            callback.bot, json.dumps(admin_messages), caption, "\n\n" + suffix)
+        await callback.answer(
+            "Чек успели обработать во время повторной рассылки. Карточки закрыты.",
+            show_alert=True)
+        return
 
     await callback.answer(f"✅ Отправлено повторно ({len(admin_messages)} админ(ам))", show_alert=True)
 

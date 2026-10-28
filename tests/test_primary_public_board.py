@@ -9,7 +9,7 @@ from models import ParticipantRole
 
 
 class PrimaryPublicBoardTests(unittest.TestCase):
-    def test_two_unreviewed_sponsors_count_as_occupied_not_two_delivered_checks(self):
+    def test_old_unreviewed_sponsors_without_proof_do_not_occupy_places(self):
         confirmed = [
             SimpleNamespace(role=ParticipantRole.RUBY, pending_role=None,
                             receipt_status="approved", ruby_amount=200)
@@ -41,7 +41,7 @@ class PrimaryPublicBoardTests(unittest.TestCase):
               patch.object(handlers, "refresh_scm_main_announcement", new_callable=AsyncMock)):
             self.assertTrue(asyncio.run(handlers.update_party_slots_message(bot)))
         body = bot.send_message.await_args.args[1]
-        self.assertIn("Спонсоры:* 14/22 (осталось 8)", body)
+        self.assertIn("Спонсоры:* 12/22 (осталось 10)", body)
         self.assertNotIn("на проверке 2", body)
 
     def test_admin_list_exposes_missing_file_and_owner(self):

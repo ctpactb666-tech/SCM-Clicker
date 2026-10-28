@@ -202,7 +202,6 @@ class Keyboards:
         return ReplyKeyboardMarkup(
             keyboard=[
                 [KeyboardButton(text="💰 Настройка оплаты/доп. пакетов")],
-                [KeyboardButton(text="🔵 Управление сбором №2")],
                 [KeyboardButton(text="🔎 Занятые места и чеки")],
                 [KeyboardButton(text="📝 Настройка Анонса")],
                 [KeyboardButton(text="📣 Рассылка")],
@@ -337,6 +336,7 @@ class Keyboards:
 
     @staticmethod
     def admin_scm_settings_reply() -> ReplyKeyboardMarkup:
+        """Shared settings route to each collection through slot pickers."""
         return ReplyKeyboardMarkup(
             keyboard=[
                 [KeyboardButton(text="📊 Настроить пороги")],
