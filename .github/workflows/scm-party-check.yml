@@ -107,6 +107,7 @@ jobs:
           python -m unittest discover -s tests -p "test_primary_public_board.py" -v
           python -m unittest discover -s tests -p "test_primary_unpaid_roster_cleanup.py" -v
           python -m unittest discover -s tests -p "test_primary_receipt_card_lifecycle.py" -v
+          python -m unittest discover -s tests -p "test_scm_settings_menu_location.py" -v
           python -m unittest discover -s tests -p "test_paid_guests_e_both_collections.py" -v
           python -m unittest discover -s tests -p "test_collection_status_isolation.py" -v
           python -m unittest discover -s tests -p "test_closed_collection_rosters.py" -v
