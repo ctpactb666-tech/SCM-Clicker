@@ -2958,28 +2958,79 @@ class Database:
 
     # ===== ЧЕКИ И ПОДТВЕРЖДЕНИЕ ОПЛАТЫ =====
 
+    @staticmethod
+    def _primary_has_uploaded_proof(participant):
+        return (participant.receipt_status in ("pending", "approved")
+                and isinstance(participant.receipt_file_id, str)
+                and bool(participant.receipt_file_id.strip()))
+
+    @staticmethod
+    def _clear_unsubmitted_primary_draft(participant):
+        """Only clear an unpaid offer; never touch a confirmed role or wallet."""
+        participant.pending_role = None
+        participant.pending_tickets = 0
+        participant.pending_ruby_amount = 0
+        participant.pending_total_price = 0
+        if participant.receipt_status == "pending":
+            participant.receipt_status = "none"
+            participant.receipt_file_id = None
+            participant.receipt_admin_messages = None
+
     def expire_primary_payment_drafts(self, *, now=None):
-        """Expire only unpaid drafts; approved participation and real proofs survive."""
+        """Expire five-minute unpaid offers, including orphan drafts without timers.
+
+        Legacy missing-file 'pending' rows are not reservations. Timestamp
+        fallback protects newly created timerless drafts for five minutes.
+        """
         now = time.time() if now is None else now
         expired = []
         try:
             self._lock_primary_collection_capacity()
-            for timer in self.db.query(Settings).filter(Settings.key.like("primary_payment_started:%")).all():
+            known_timers = set()
+            timers = self.db.query(Settings).filter(
+                Settings.key.like("primary_payment_started:%")).all()
+            for timer in timers:
+                try:
+                    uid = int(timer.key.rsplit(":", 1)[1])
+                except (TypeError, ValueError):
+                    self.db.delete(timer)
+                    continue
+                known_timers.add(uid)
                 try:
                     overdue = now - float(timer.value) >= 300
-                    uid = int(timer.key.split(":")[1])
                 except (TypeError, ValueError):
                     overdue = True
-                    uid = None
                 if not overdue:
                     continue
-                p = self.get_participant(uid) if uid is not None else None
-                if p and p.receipt_status != "pending":
-                    p.pending_role = None
-                    p.pending_tickets = p.pending_ruby_amount = p.pending_total_price = 0
+                participant = self.get_participant(uid)
+                if (participant and participant.pending_role in (
+                        ParticipantRole.DONAT, ParticipantRole.RUBY)
+                        and participant.receipt_status != "approved"
+                        and not self._primary_has_uploaded_proof(participant)):
+                    self._clear_unsubmitted_primary_draft(participant)
                     expired.append(uid)
                 self.db.delete(timer)
+
+            # Existing installations may have abandoned drafts that predate
+            # persistent payment timers. Leave recently edited rows untouched.
+            cutoff = datetime.fromtimestamp(now) - timedelta(minutes=5)
+            orphan_drafts = self.db.query(Participant).filter(
+                Participant.pending_role.in_((ParticipantRole.DONAT, ParticipantRole.RUBY))
+            ).all()
+            for participant in orphan_drafts:
+                if participant.user_id in known_timers:
+                    continue
+                if (participant.receipt_status == "approved"
+                        or self._primary_has_uploaded_proof(participant)):
+                    continue
+                last_change = participant.updated_at or participant.registered_at
+                if last_change is None or last_change > cutoff:
+                    continue
+                self._clear_unsubmitted_primary_draft(participant)
+                expired.append(participant.user_id)
             self.db.commit()
+            if expired:
+                logger.info("SCM #1 expired unpaid drafts: %s", len(expired))
             return expired
         except Exception:
             self.db.rollback()
