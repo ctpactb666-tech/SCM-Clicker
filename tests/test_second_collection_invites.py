@@ -414,12 +414,6 @@ class SecondCollectionInvitationTests(unittest.TestCase):
 
         async def run():
             bot = SimpleNamespace(send_message=AsyncMock())
-            fake = SimpleNamespace(
-                finish_collection_two_after_invite_if_due=lambda: {
-                    "status": "finished", "chat_id": -100222, "topic_id": 22
-                },
-                __enter__=None,
-            )
             from unittest.mock import MagicMock
             db = MagicMock()
             db.finish_collection_two_after_invite_if_due.return_value = {
@@ -428,14 +422,17 @@ class SecondCollectionInvitationTests(unittest.TestCase):
             ctx = MagicMock()
             ctx.__enter__.return_value = db
             with patch("collection_scheduler.Database", return_value=ctx), \
-                 patch.object(handlers, "collection_two_roster_text", return_value="Список №2"), \
-                 patch.object(handlers, "split_roster_message", side_effect=lambda txt: [txt]):
+                 patch.object(handlers, "collection_two_roster_text",
+                              side_effect=AssertionError("Нельзя выводить пустой финальный список")):
                 await collection_two_invitation_finish_once(bot)
             bot.send_message.assert_awaited_once()
             args, kwargs = bot.send_message.await_args
             self.assertEqual(args[0], -100222)
             self.assertEqual(kwargs["message_thread_id"], 22)
-            self.assertIn("Список №2", args[1])
+            self.assertIn("🏁 Игра окончена!", args[1])
+            self.assertIn("Сбор №2 автоматически закрыт.", args[1])
+            self.assertNotIn("ФИНАЛЬНЫЙ СПИСОК", args[1])
+            self.assertNotIn("Список пуст", args[1])
 
         asyncio.run(run())
 

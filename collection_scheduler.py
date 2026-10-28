@@ -108,11 +108,6 @@ async def collection_two_invitation_finish_once(bot):
             event = db.finish_collection_two_after_invite_if_due()
             if not isinstance(event, dict) or event.get("status") not in ("finished", "closed"):
                 return
-            if event["status"] == "finished":
-                from handlers import collection_two_roster_text
-                roster = collection_two_roster_text(db)
-            else:
-                roster = None
         # A timed finish must withdraw its public recruitment message
         # immediately, even if no new Telegram callback arrives.
         try:
@@ -122,17 +117,22 @@ async def collection_two_invitation_finish_once(bot):
         except Exception:
             logger.exception("Unable to refresh SCM main chat after collection-2 auto-finish")
         if event and event["chat_id"] and event["topic_id"]:
-            from handlers import split_roster_message
+            # Like collection №1: a brief game-over notice, not an empty
+            # final roster. The database has already archived and cleared
+            # the round as part of finish_collection_two_after_invite_if_due.
             if event["status"] == "finished":
-                message = "🏁 Сбор №2 завершён через 5 минут после входа в игру.\n\n" + roster
+                message = (
+                    "🏁 Игра окончена!\n\n"
+                    "Сбор №2 автоматически закрыт. Спасибо всем за участие, "
+                    "увидимся на следующей SCM Party! 🎉"
+                )
             else:
                 message = "🧪 Тестовый сбор №2 автоматически закрыт после приглашений в игру."
-            for page in split_roster_message(message):
-                await bot.send_message(
-                    event["chat_id"], page,
-                    message_thread_id=event["topic_id"],
-                    parse_mode=None,
-                )
+            await bot.send_message(
+                event["chat_id"], message,
+                message_thread_id=event["topic_id"],
+                parse_mode=None,
+            )
             logger.info(
                 "Collection 2 auto-finished after invite in topic %s/%s",
                 event["chat_id"], event["topic_id"],
