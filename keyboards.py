@@ -10,7 +10,7 @@ from aiogram.types import (
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 
 from utils import sanitize_text
-from config import config, build_miniapp_url
+from config import config
 
 
 class Keyboards:
@@ -34,18 +34,17 @@ class Keyboards:
         keyboard = [
             [KeyboardButton(text="🎟 УЧАСТВОВАТЬ")],
             [KeyboardButton(text="🎁 Розыгрыши")],
-            [KeyboardButton(
-                text="🎮 SCM Clicker",
-                web_app=WebAppInfo(url=build_miniapp_url()),
-            )],
+            [KeyboardButton(text="🎮 SCM Clicker")],
             [KeyboardButton(text="👤 Профиль"), KeyboardButton(text="📋 Список")],
             [KeyboardButton(text="📊 Статистика"), KeyboardButton(text="🏆 Рейтинг")],
             [KeyboardButton(text="🆘 Поддержка"), KeyboardButton(text="ℹ️ Помощь")],
         ]
 
-        # The Clicker is a full-width reply WebApp button, positioned immediately
-        # under «Розыгрыши». Telegram opens the Mini App without sending a chat
-        # message; keep native web_app metadata (not a text-only button).
+        # Telegram KeyboardButton(web_app) launches without *any signed initData*.
+        # SCM Clicker needs verified user_id for E balances and security, so
+        # this is a full-width reply text button instead. The corresponding
+        # private message handler sends an authenticated INLINE WebApp launcher.
+        # This requires two taps (menu, then launch), never unsigned access.
 
         if is_admin_user:
             keyboard.append([KeyboardButton(text="⚙️ Панель администратора")])

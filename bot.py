@@ -287,8 +287,9 @@ async def main():
     logger.info(f"🎉 SCM Party: {config.PARTY_TITLE}")
 
     # Remove the previously configured native SCM Clicker chat-menu WebApp.
-    # The game now lives in the full-width WebApp reply button under
-    # «Розыгрыши» in Keyboards.main_keyboard.
+    # The full-width «SCM Clicker» reply row sends a text command,
+    # answered with a signed InlineKeyboardButton(web_app), not a WebApp reply
+    # button: Telegram does not provide initData for the latter.
     try:
         from aiogram.types import MenuButtonCommands
         await bot.set_chat_menu_button(menu_button=MenuButtonCommands())

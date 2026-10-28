@@ -4,7 +4,7 @@ from aiogram.filters import Command, StateFilter, CommandObject
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.storage.base import StorageKey
 from aiogram.fsm.state import State, StatesGroup
-from aiogram.types import Message, CallbackQuery, ReplyKeyboardMarkup, KeyboardButton, InlineKeyboardMarkup, InlineKeyboardButton, ErrorEvent, FSInputFile
+from aiogram.types import Message, CallbackQuery, ReplyKeyboardMarkup, KeyboardButton, InlineKeyboardMarkup, InlineKeyboardButton, WebAppInfo, ErrorEvent, FSInputFile
 from aiogram.enums import ChatMemberStatus
 from aiogram.exceptions import TelegramRetryAfter, TelegramBadRequest
 from aiogram.utils.keyboard import InlineKeyboardBuilder
@@ -42,7 +42,7 @@ except ImportError:
 from database import Database
 from keyboards import Keyboards
 from background import send_message_with_background, send_callback_with_background
-from config import config, get_min_tickets, get_min_ruby
+from config import config, get_min_tickets, get_min_ruby, build_miniapp_url
 from models import Participant, ParticipantRole, SessionLocal
 
 from utils import (
@@ -1632,6 +1632,32 @@ group_router = Router()
 # Подключается ПОСЛЕДНИМ в bot.py/server.py.
 debug_router = Router()
 
+
+@router.message(F.text == "🎮 SCM Clicker")
+async def handle_clicker_main_menu(message: Message):
+    """Open the authenticated Mini App from the full-width reply-menu row.
+
+    Telegram never supplies signed initData for KeyboardButton(web_app),
+    regardless of the API/URL. An InlineKeyboardButton(web_app) DOES supply
+    signed user info. Do not use unsigned IDs, query params, or localStorage
+    as a substitute: balances and clicker admin rights depend on the token.
+    """
+    if message.chat.type != "private":
+        return
+    await message.answer(
+        "🎮 *SCM Clicker*\n\n"
+        "Нажмите кнопку ниже, чтобы открыть игру с проверкой Telegram ID. "
+        "Ник, баланс Е и улучшения загрузятся из вашего игрового профиля.",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
+            InlineKeyboardButton(
+                text="🚀 Открыть SCM Clicker",
+                web_app=WebAppInfo(url=build_miniapp_url()),
+            ),
+        ]]),
+        parse_mode="Markdown",
+    )
+
+
 class BlockedUserMiddleware(BaseMiddleware):
     """Prevent blocked Telegram users from using SCM commands/callbacks."""
     async def __call__(self, handler, event, data):
@@ -1767,16 +1793,18 @@ async def handle_daily_checkin(callback: CallbackQuery):
             logger.debug(f"Не удалось удалить напоминание про 'Я здесь' после отметки: {e}")
 
     if not marked:
-        await callback.answer("Вы уже отмечены сегодня 🙂")
+        await safe_callback_answer(callback, "Вы уже отмечены сегодня 🙂")
         return
 
+    # Acknowledging before Telegram message edits also avoids stale callback IDs
+    # when the group is slow. The check-in is already saved in the DB.
+    await safe_callback_answer(callback, "✅ Отмечено, увидимся сегодня!")
     try:
         await callback.message.edit_reply_markup(
             reply_markup=checkin_keyboard(chat_id, date_str, checked_count)
         )
     except Exception:
-        pass
-    await callback.answer("✅ Отмечено, увидимся сегодня!")
+        logger.debug("Не удалось обновить счётчик ежедневной отметки", exc_info=True)
 
 @debug_router.callback_query()
 async def debug_catch_all_callback(callback: CallbackQuery):
@@ -3040,6 +3068,7 @@ class GroupActivityMiddleware(BaseMiddleware):
 # задеть обычный текст от человека (ник, тег, сумму, текст анонса и т.п.),
 # который тоже проходит через message-хендлеры.
 KNOWN_MENU_BUTTON_TEXTS = {
+    "🎮 SCM Clicker",
     "🎟 УЧАСТВОВАТЬ", "👤 Профиль", "📋 Список", "📊 Статистика", "🏆 Рейтинг",
     "🟢 Сбор №1", "🔵 Сбор №2", "🎟 Дилер — сбор №2",
     "💎 Спонсор — сбор №2", "🎲 Гость — сбор №2",
@@ -8328,7 +8357,7 @@ async def handle_help_section_features(message: Message):
     text = """📌 *ПОЛЕЗНЫЕ ВОЗМОЖНОСТИ*
 ━━━━━━━━━━━━━━━━━━━━━━
 
-Выберите тему: ник и тег, Е-баллы и гости, SCM Clicker (кнопка под «Розыгрыши» в главном меню), уведомления и поддержка.
+Выберите тему: ник и тег, Е-баллы и гости, SCM Clicker (нажмите широкую кнопку под «Розыгрыши», затем «🚀 Открыть SCM Clicker»), уведомления и поддержка.
 
 Старые пользовательские кнопки «Друзья», «Подарки» и создание пользовательского сбора не входят в активный интерфейс.
 

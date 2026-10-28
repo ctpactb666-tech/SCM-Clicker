@@ -161,8 +161,9 @@ SCM_CORE_BRIDGE_ENABLED = os.getenv('SCM_CORE_BRIDGE_ENABLED', 'True').lower() =
 
 def build_miniapp_url() -> str:
     """Собирает финальный URL SCM Clicker Mini App (с параметром api=, если
-    API размещён отдельно от самого index.html). Используется WebApp-кнопкой
-    «🎮 SCM Clicker» в главной reply-клавиатуре Telegram."""
+    API размещён отдельно от самого index.html). Используется защищённой
+    inline WebApp-кнопкой, которую бот отправляет после нажатия «🎮 SCM Clicker»
+    в широкой строке главной reply-клавиатуры."""
     miniapp_url = config.MINIAPP_URL
     if config.MINIAPP_API_URL:
         from urllib.parse import quote
