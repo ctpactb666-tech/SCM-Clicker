@@ -1879,10 +1879,14 @@ async def maybe_post_daily_checkin(bot):
 
     now = now_local()
     last_post_at = get_last_checkin_post_at()
-    if last_post_at and (now - last_post_at) < timedelta(hours=24):
+    today_str = now.strftime('%Y-%m-%d')
+    # Barrier is daily: the first post of a new calendar date cannot be
+    # postponed simply because the previous post is not 24 hours old.
+    if (last_post_at and (now - last_post_at) < timedelta(hours=24)
+            and (not is_checkin_gate_enabled()
+                 or get_last_checkin_post_date() == today_str)):
         return
 
-    today_str = now.strftime('%Y-%m-%d')
     with Database() as db:
         current_checkin_count = len(db.get_today_checkin_user_ids(chat_id, today_str))
 
@@ -3073,12 +3077,9 @@ async def handle_member_joined_group(message: Message):
         logger.error(f"Ошибка в handle_member_joined_group: {e}")
 
 # ===== МОДУЛЬ АКТИВНОСТИ ГРУППЫ: ПРОСТАЯ ОТМЕТКА АКТИВНОСТИ ПРИ ВХОДЕ =====
-# Раньше тут был мьют + капча "я не бот" с автокиком по таймауту - убрали:
-# слишком рискованно (см. инцидент, когда тестовый прогон реально выгнал живого
-# участника из группы, который просто не успел заметить сообщение). Теперь -
-# только вежливая просьба отметиться, без каких-либо последствий, если
-# проигнорировать. Решение об удалении кого-либо - только вручную у админа,
-# через "👥 Активность пользователей" → "🗑 Удалить вручную".
+# Проверка активности при вступлении служит только для статистики.
+# Удаление людей при неактивности отключено; чатовый барьер управляется
+# отдельной кнопкой в админ-панели.
 
 def _activity_check_keyboard(user_id: int) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=[[
@@ -3321,10 +3322,7 @@ KNOWN_MENU_BUTTON_TEXTS = {
     "👥 Пользователи бота", "🚫 Без регистрации", "🔎 Поиск по нику/тегу", "⛔ Заблокированные", "🗑 Удаление участников", "👤 Управление пользователями", "🎲 Гости SCM",
     "📋 Предварительный список гостей", "✍️ Вставить список гостей",
     "🧾 Неподтверждённые чеки", "👥 Активность пользователей",
-    "📊 Посмотреть активность", "✅ Список отметившихся", "❌ Список НЕ отметившихся",
-    "🗑 Удалить вручную", "🔴 Выключить модуль",
-    "🟢 Включить модуль", "🔄 Проверить сейчас", "◀️ Пред", "След ▶️", "🔙 Назад",
-    "♻️ Сбросить активность",
+    "✅ Список отметившихся", "◀️ Пред", "След ▶️", "🔙 Назад",
     "🔒 Включить барьер до отметки", "🔓 Выключить барьер до отметки",
     "🧪 Тестовый сбор", "🔍 Сбор проверка", "✅ Перевести в реальный сбор", "❌ Завершить тестовый сбор",
     "💾 Бэкапы", "📤 Экспорт SCM", "📦 Экспорт SCM + Clicker ZIP", "📥 Импорт SCM", "👥 Привязка к группе", "🔄 Рассылка обновлений",
@@ -3386,10 +3384,10 @@ class DeleteMenuButtonPressMiddleware(BaseMiddleware):
         return result
 
 async def maybe_run_inactivity_check(bot):
-    """Раз в сутки (вызывается из сторожевого цикла) чистит трекинг от тех, кто
-    уже сам вышел/был удалён из группы - никого не предупреждает и не кикает
-    автоматически. Кого удалять за неактивность - решает только админ вручную,
-    через «👥 Активность пользователей» → «🗑 Удалить вручную»."""
+    """Prune activity metadata of users who actually left or were kicked.
+
+    The routine never removes a person from the group.
+    """
     if not get_activity_module_enabled():
         return
 
@@ -3411,290 +3409,42 @@ async def maybe_run_inactivity_check(bot):
             logger.warning(f"Модуль активности: не удалось проверить статус {user_id}: {e}")
 
 ACTIVITY_PAGE_SIZE = 15
-# Подробные списки (build_activity_split_list_text) показывают по каждому
-# человеку ещё и разбивку по дням - занимает 2 строки на человека вместо
-# одной, поэтому страница короче, чтобы сообщение не упиралось в лимит
-# Telegram на длину (4096 символов) при большом периоде отслеживания.
-ACTIVITY_DETAIL_PAGE_SIZE = 8
-
 def get_activity_stats(chat_id: int) -> tuple:
-    """Возвращает (текст_статистики, список_ВСЕХ_отслеживаемых) - список
-    отсортирован от самых давно неактивных к менее давним. Статистика теперь
-    только про ФАКТ нажатия кнопки "☀️ Я здесь" - раньше здесь же считалось
-    "активен/молчит" по любому сообщению вообще (пассивный трекинг), что
-    вводило в заблуждение: выглядело так, будто "активны" все, кто хоть
-    что-то написал в группе, даже без нажатия кнопки."""
+    """Statistics for the group check-in admin panel; never purge members."""
     with Database() as db:
         members = db.get_all_chat_members_activity(chat_id)
-
-    now = now_local()  # БАГ: раньше datetime.now() - серверное (UTC) время, не московское
-    all_sorted = sorted(members, key=lambda m: m.last_seen)
-
-    today_str = now.strftime('%Y-%m-%d')
-    since_date_str = (now - timedelta(days=config.ACTIVITY_INACTIVITY_DAYS - 1)).strftime('%Y-%m-%d')
-    with Database() as db:
-        today_checkin_count = len(db.get_today_checkin_user_ids(chat_id, today_str))
-        checkin_days_map = db.get_checkin_days_by_user(chat_id, since_date_str)
-    ever_checked_in = len(checkin_days_map)
-
-    enabled = get_activity_module_enabled()
+        today_count = len(db.get_today_checkin_user_ids(
+            chat_id, now_local().strftime('%Y-%m-%d')
+        ))
     gate_on = is_checkin_gate_enabled()
-    gate_line = (
-        "🔒 *Барьер включён* - пока человек не отметится, его сообщения в группе удаляются"
-        if gate_on else
-        "🔓 Барьер выключен - отметки только для статистики, писать в группу можно без них"
-    )
     last_post_at = get_last_checkin_post_at()
     if last_post_at:
-        next_post = last_post_at + timedelta(hours=24)
-        publish_line = f"☀️ Публикуется каждые 24 часа - следующая: {next_post.strftime('%d.%m %H:%M')}"
+        # With the barrier on the next post follows the new calendar day,
+        # so the previous 24-hour estimate is not always the actual deadline.
+        if gate_on:
+            publish_line = "☀️ Новая кнопка «Я здесь» публикуется каждый день."
+        else:
+            next_post = last_post_at + timedelta(hours=24)
+            publish_line = f"☀️ Следующая отметка: {next_post.strftime('%d.%m %H:%M')}"
     else:
-        publish_line = "☀️ Публикуется каждые 24 часа - первая появится в течение минуты после включения модуля"
-
+        publish_line = "☀️ Кнопка отметки появится при следующей проверке бота."
+    gate_line = (
+        "🔒 *Барьер включён* — после отметки «Я здесь» пользователь может писать в чат."
+        if gate_on else
+        "🔓 *Барьер выключен* — писать в чат можно без отметки."
+    )
     text = (
         "☀️ *ЕЖЕДНЕВНЫЕ ОТМЕТКИ «Я ЗДЕСЬ»*\n"
         "━━━━━━━━━━━━━━━━━━━━━━\n\n"
-        f"Модуль: {'🟢 включён' if enabled else '🔴 выключен'}\n"
-        f"Отслеживается участников: *{len(members)}*\n"
-        f"✅ Отметились сегодня: *{today_checkin_count}*\n"
-        f"📅 Отмечались хотя бы раз за {config.ACTIVITY_INACTIVITY_DAYS} дн.: *{ever_checked_in}*\n\n"
+        f"👥 Отслеживается участников: *{len(members)}*\n"
+        f"✅ Отметились сегодня: *{today_count}*\n\n"
         f"{publish_line}\n"
         f"{gate_line}\n\n"
-        "Из группы автоматически никого не удаляет и не предупреждает - "
-        "решение только за вами, через «🗑 Удалить вручную»."
+        "Список по кнопке ниже показывает только тех, кто отметился сегодня. "
+        "Бот никого автоматически не исключает из группы."
     )
-    return text, all_sorted
+    return text, members
 
-async def render_activity_main(callback: CallbackQuery):
-    chat_id = get_welcome_chat_id()
-    if not chat_id:
-        await send_callback_with_background(
-            callback,
-            "👥 *АКТИВНОСТЬ ПОЛЬЗОВАТЕЛЕЙ ГРУППЫ*\n\n❌ Группа не привязана (Привязка к группе).",
-            reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="🔙 Назад", callback_data="admin_manage_users")]]),
-            parse_mode="Markdown"
-        )
-        return
-
-    text, _ = get_activity_stats(chat_id)
-    enabled = get_activity_module_enabled()
-
-    rows = [
-        [InlineKeyboardButton(text="📊 Посмотреть активность", callback_data="admin_activity_list_0")],
-        [InlineKeyboardButton(text="🗑 Удалить вручную", callback_data="admin_activity_delmenu_0")],
-        [InlineKeyboardButton(
-            text="🔴 Выключить модуль" if enabled else "🟢 Включить модуль",
-            callback_data="admin_activity_toggle"
-        )],
-        [InlineKeyboardButton(text="🔄 Проверить сейчас", callback_data="admin_activity_refresh")],
-        [InlineKeyboardButton(text="🔙 Назад", callback_data="admin_manage_users")],
-    ]
-    await send_callback_with_background(callback, text, reply_markup=InlineKeyboardMarkup(inline_keyboard=rows), parse_mode="Markdown")
-
-def _activity_nav_row(prefix: str, page: int, total_pages: int) -> list:
-    if total_pages <= 1:
-        return []
-    nav_row = []
-    if page > 0:
-        nav_row.append(InlineKeyboardButton(text="◀️ Пред", callback_data=f"{prefix}{page - 1}"))
-    nav_row.append(InlineKeyboardButton(text=f"{page + 1}/{total_pages}", callback_data="noop"))
-    if page < total_pages - 1:
-        nav_row.append(InlineKeyboardButton(text="След ▶️", callback_data=f"{prefix}{page + 1}"))
-    return [nav_row] if nav_row else []
-
-async def render_activity_list(callback: CallbackQuery, page: int):
-    """Экран ТОЛЬКО для просмотра - без кнопок удаления рядом с людьми, чтобы
-    случайно никого не задеть. Показывает ФАКТ нажатия кнопки "☀️ Я здесь" -
-    сколько дней из последних N человек реально отмечался и отметился ли
-    сегодня. Раньше рядом показывалось ещё и "активен X/Y дн." по любому
-    сообщению вообще - сбивало с толку, выглядело так, будто отметились все,
-    кто хоть что-то написал в группе, даже не нажимая кнопку. Убрано - только
-    явные отметки."""
-    chat_id = get_welcome_chat_id()
-    if not chat_id:
-        await callback.answer("❌ Группа не привязана", show_alert=True)
-        return
-
-    _, all_members = get_activity_stats(chat_id)
-    now = now_local()  # БАГ: раньше datetime.now() - серверное (UTC) время, не московское
-    period_days = config.ACTIVITY_INACTIVITY_DAYS
-    since_date_str = (now - timedelta(days=period_days - 1)).strftime('%Y-%m-%d')
-    today_str = now.strftime('%Y-%m-%d')
-
-    with Database() as db:
-        checkin_days_map = db.get_checkin_days_by_user(chat_id, since_date_str)
-        today_checkin_ids = db.get_today_checkin_user_ids(chat_id, today_str)
-
-    total_pages = max(1, (len(all_members) + ACTIVITY_PAGE_SIZE - 1) // ACTIVITY_PAGE_SIZE)
-    page = max(0, min(page, total_pages - 1))
-    chunk = all_members[page * ACTIVITY_PAGE_SIZE: page * ACTIVITY_PAGE_SIZE + ACTIVITY_PAGE_SIZE]
-
-    lines = ["☀️ *ОТМЕТКИ «Я ЗДЕСЬ» - ПРОСМОТР*", "━━━━━━━━━━━━━━━━━━━━━━", ""]
-    if not chunk:
-        lines.append("_Пока никто не отслеживается._")
-    else:
-        for i, m in enumerate(chunk, page * ACTIVITY_PAGE_SIZE + 1):
-            label = f"@{m.username}" if m.username else m.full_name
-            checkin_days = checkin_days_map.get(m.user_id, 0)
-            today_mark = "✅ отметился сегодня" if m.user_id in today_checkin_ids else "❌ не отметился сегодня"
-            lines.append(
-                f"{i}. {admin_badge(m.user_id)}{sanitize_text(label)} — {today_mark}, "
-                f"всего отметок: {checkin_days}/{period_days} дн."
-            )
-
-    rows = _activity_nav_row("admin_activity_list_", page, total_pages)
-    rows.append([InlineKeyboardButton(text="🔙 Назад", callback_data="admin_activity_view")])
-
-    await send_callback_with_background(callback, "\n".join(lines), reply_markup=InlineKeyboardMarkup(inline_keyboard=rows), parse_mode="Markdown")
-
-async def render_activity_delmenu(callback: CallbackQuery, page: int):
-    """Экран ручного удаления - с кнопкой у каждого человека, но само нажатие
-    ведёт на подтверждение, а не сразу кикает."""
-    chat_id = get_welcome_chat_id()
-    if not chat_id:
-        await callback.answer("❌ Группа не привязана", show_alert=True)
-        return
-
-    _, all_members = get_activity_stats(chat_id)
-    now = now_local()  # БАГ: раньше datetime.now() - серверное (UTC) время, не московское
-
-    total_pages = max(1, (len(all_members) + ACTIVITY_PAGE_SIZE - 1) // ACTIVITY_PAGE_SIZE)
-    page = max(0, min(page, total_pages - 1))
-    chunk = all_members[page * ACTIVITY_PAGE_SIZE: page * ACTIVITY_PAGE_SIZE + ACTIVITY_PAGE_SIZE]
-
-    text = (
-        "🗑 *УДАЛИТЬ ВРУЧНУЮ*\n"
-        "━━━━━━━━━━━━━━━━━━━━━━\n\n"
-        "Список без привязки к автопорогу в 7 дней - можно удалить кого угодно "
-        "из отслеживаемых. Нажатие спросит подтверждение, случайно никого не удалит."
-    )
-    rows = []
-    for m in chunk:
-        days_ago = (now - m.last_seen).days
-        label = f"@{m.username}" if m.username else m.full_name
-        days_label = f"{days_ago} дн." if days_ago > 0 else "сегодня"
-        rows.append([InlineKeyboardButton(
-            text=f"🗑 {label[:22]} ({days_label})",
-            callback_data=f"admin_activity_kickask_{m.user_id}_{page}"
-        )])
-
-    rows += _activity_nav_row("admin_activity_delmenu_", page, total_pages)
-    rows.append([InlineKeyboardButton(text="🔙 Назад", callback_data="admin_activity_view")])
-
-    await send_callback_with_background(callback, text, reply_markup=InlineKeyboardMarkup(inline_keyboard=rows), parse_mode="Markdown")
-
-@router.callback_query(F.data == "admin_activity_view")
-async def admin_activity_view(callback: CallbackQuery):
-    if not is_admin(callback.from_user.id):
-        await callback.answer("⛔ Доступ запрещен", show_alert=True)
-        return
-    await render_activity_main(callback)
-    await callback.answer()
-
-@router.callback_query(F.data.startswith("admin_activity_list_"))
-async def admin_activity_list(callback: CallbackQuery):
-    if not is_admin(callback.from_user.id):
-        await callback.answer("⛔ Доступ запрещен", show_alert=True)
-        return
-    page = int(callback.data[len("admin_activity_list_"):])
-    await render_activity_list(callback, page)
-    await callback.answer()
-
-@router.callback_query(F.data.startswith("admin_activity_delmenu_"))
-async def admin_activity_delmenu(callback: CallbackQuery):
-    if not is_admin(callback.from_user.id):
-        await callback.answer("⛔ Доступ запрещен", show_alert=True)
-        return
-    page = int(callback.data[len("admin_activity_delmenu_"):])
-    await render_activity_delmenu(callback, page)
-    await callback.answer()
-
-@router.callback_query(F.data == "admin_activity_toggle")
-async def admin_activity_toggle(callback: CallbackQuery):
-    if not is_admin(callback.from_user.id):
-        await callback.answer("⛔ Доступ запрещен", show_alert=True)
-        return
-    new_state = not get_activity_module_enabled()
-    set_activity_module_enabled(new_state)
-    await callback.answer(f"✅ Модуль {'включён' if new_state else 'выключен'}")
-    await render_activity_main(callback)
-
-@router.callback_query(F.data == "admin_activity_refresh")
-async def admin_activity_refresh(callback: CallbackQuery):
-    if not is_admin(callback.from_user.id):
-        await callback.answer("⛔ Доступ запрещен", show_alert=True)
-        return
-    await callback.answer("⏳ Проверяю...")
-    await maybe_run_inactivity_check(callback.bot)
-    await render_activity_main(callback)
-
-@router.callback_query(F.data.startswith("admin_activity_kickask_"))
-async def admin_activity_kickask(callback: CallbackQuery):
-    if not is_admin(callback.from_user.id):
-        await callback.answer("⛔ Доступ запрещен", show_alert=True)
-        return
-
-    rest = callback.data[len("admin_activity_kickask_"):]
-    user_id_str, _, page_str = rest.rpartition("_")
-    try:
-        target_user_id = int(user_id_str)
-        page = int(page_str)
-    except ValueError:
-        await callback.answer("❌ Ошибка", show_alert=True)
-        return
-
-    chat_id = get_welcome_chat_id()
-    label = str(target_user_id)
-    if chat_id:
-        with Database() as db:
-            m = db.get_chat_member_activity(chat_id, target_user_id)
-        if m:
-            label = f"@{m.username}" if m.username else m.full_name
-
-    await send_callback_with_background(
-        callback,
-        f"⚠️ *Удалить {sanitize_text(label)} из группы?*\n\n"
-        "Это кик (не бан навсегда) - человек сможет зайти заново по ссылке.",
-        reply_markup=InlineKeyboardMarkup(inline_keyboard=[
-            [InlineKeyboardButton(text="✅ Да, удалить", callback_data=f"admin_activity_kickok_{target_user_id}_{page}")],
-            [InlineKeyboardButton(text="❌ Отмена", callback_data=f"admin_activity_delmenu_{page}")]
-        ]),
-        parse_mode="Markdown"
-    )
-    await callback.answer()
-
-@router.callback_query(F.data.startswith("admin_activity_kickok_"))
-async def admin_activity_kick(callback: CallbackQuery):
-    if not is_admin(callback.from_user.id):
-        await callback.answer("⛔ Доступ запрещен", show_alert=True)
-        return
-
-    rest = callback.data[len("admin_activity_kickok_"):]
-    user_id_str, _, page_str = rest.rpartition("_")
-    try:
-        target_user_id = int(user_id_str)
-        page = int(page_str)
-    except ValueError:
-        await callback.answer("❌ Ошибка", show_alert=True)
-        return
-
-    chat_id = get_welcome_chat_id()
-    if not chat_id:
-        await callback.answer("❌ Группа не привязана", show_alert=True)
-        return
-
-    try:
-        await callback.bot.ban_chat_member(chat_id, target_user_id)
-        await callback.bot.unban_chat_member(chat_id, target_user_id)
-    except Exception as e:
-        await callback.answer(f"❌ Не удалось удалить: {e}", show_alert=True)
-        return
-
-    with Database() as db:
-        db.delete_chat_member_activity(chat_id, target_user_id)
-
-    await callback.answer("✅ Удалён из группы")
-    await render_activity_delmenu(callback, page)
 
 class CollectionSelectionStates(StatesGroup):
     """Collection picker reply keyboard below input has its own FSM state."""
@@ -13499,186 +13249,51 @@ async def handle_admin_activity_view_btn(message: Message):
     sent = await message.answer(text, reply_markup=Keyboards.admin_activity_reply(enabled, is_checkin_gate_enabled()), parse_mode="Markdown")
     await clear_previous_tab_after(message, real_user_id, sent.message_id)
 
-@router.message(F.text == "♻️ Сбросить активность")
-async def handle_activity_reset_btn(message: Message):
-    """Полный сброс трекинга активности (обычные сообщения + чек-ины
-    "Я здесь") - с подтверждением, т.к. действие необратимое. Сама привязка
-    группы, лимиты и остальные настройки бота не трогаются - сбрасывается
-    только накопленная статистика активности."""
-    if not is_admin(message.from_user.id):
-        return
-    chat_id = get_welcome_chat_id()
-    if not chat_id:
-        await message.answer("❌ Группа не привязана - сбрасывать нечего.")
-        return
+def build_today_checkin_list_text(chat_id: int, page: int) -> tuple:
+    """Return ONLY users who pressed today's group button.
 
+    Match against saved chat member metadata for display; a successful
+    check-in stays visible even when the activity metadata write failed.
+    """
     with Database() as db:
-        tracked_count = len(db.get_all_chat_members_activity(chat_id))
-
-    await message.answer(
-        "⚠️ *СБРОС АКТИВНОСТИ*\n\n"
-        f"Сейчас отслеживается: *{tracked_count}* участников.\n\n"
-        "Будет удалена ВСЯ история активности - и обычные сообщения, и "
-        "чек-ины «Я здесь». С завтрашнего дня счётчики «N/7 дней активен» "
-        "начнут копиться заново с нуля.\n\n"
-        "Это необратимо. Продолжить?",
-        reply_markup=InlineKeyboardMarkup(inline_keyboard=[
-            [InlineKeyboardButton(text="✅ Да, сбросить", callback_data="activity_reset_confirm")],
-            [InlineKeyboardButton(text="❌ Отмена", callback_data="activity_reset_cancel")],
-        ]),
-        parse_mode="Markdown"
-    )
-
-@router.callback_query(F.data == "activity_reset_confirm")
-async def activity_reset_confirm(callback: CallbackQuery):
-    if not is_admin(callback.from_user.id):
-        await callback.answer("⛔ Доступ запрещен", show_alert=True)
-        return
-    chat_id = get_welcome_chat_id()
-    if not chat_id:
-        await callback.answer("❌ Группа не привязана", show_alert=True)
-        return
-
-    with Database() as db:
-        deleted = db.reset_group_activity(chat_id)
-        # Дата последнего чек-ина тоже сбрасывается - иначе "сегодняшний пост
-        # уже был" (last_checkin_post_date) помешал бы watchdog'у опубликовать
-        # новую кнопку "Я здесь" сразу после сброса, до завтра.
-        db.set_setting('last_checkin_post_date', '')
-        db.set_setting('last_checkin_message_id', '')
-
-    try:
-        await safe_edit_text(
-            callback.message,
-            f"✅ *Активность сброшена.*\n\nУдалено из трекинга: {deleted} участников. "
-            "Статистика начинает копиться заново.",
-            parse_mode="Markdown"
+        user_ids = db.get_today_checkin_user_ids(
+            chat_id, now_local().strftime('%Y-%m-%d')
         )
-    except Exception:
-        pass
-    await callback.answer("✅ Сброшено")
-
-@router.callback_query(F.data == "activity_reset_cancel")
-async def activity_reset_cancel(callback: CallbackQuery):
-    try:
-        await safe_edit_text(callback.message, "❌ Отменено, активность не тронута.")
-    except Exception:
-        pass
-    await callback.answer()
-
-def build_activity_list_text(chat_id: int, page: int) -> tuple:
-    """Текст страницы "Посмотреть активность" - общая логика для старого
-    инлайн-пути (render_activity_list, всё ещё доступен через давние "Назад"
-    с более глубоких экранов) и нового reply-driven показа ниже, чтобы не
-    дублировать форматирование в двух местах. Показывает ФАКТ нажатия кнопки
-    "☀️ Я здесь" - раньше рядом показывалось ещё и "активен X/Y дн." по
-    любому сообщению вообще, что сбивало с толку (выглядело так, будто
-    отметились все, кто хоть что-то написал в группе, даже без нажатия
-    кнопки) - убрано."""
-    _, all_members = get_activity_stats(chat_id)
-    now = now_local()  # БАГ: раньше datetime.now() - серверное (UTC) время, не московское
-    period_days = config.ACTIVITY_INACTIVITY_DAYS
-    since_date_str = (now - timedelta(days=period_days - 1)).strftime('%Y-%m-%d')
-    today_str = now.strftime('%Y-%m-%d')
-
-    with Database() as db:
-        checkin_days_map = db.get_checkin_days_by_user(chat_id, since_date_str)
-        today_checkin_ids = db.get_today_checkin_user_ids(chat_id, today_str)
-
-    total_pages = max(1, (len(all_members) + ACTIVITY_PAGE_SIZE - 1) // ACTIVITY_PAGE_SIZE)
+        members_by_id = {
+            m.user_id: m for m in db.get_all_chat_members_activity(chat_id)
+        }
+    ordered = sorted(
+        user_ids,
+        key=lambda uid: (
+            str(getattr(members_by_id.get(uid), "username", None)
+                or getattr(members_by_id.get(uid), "full_name", None)
+                or uid).casefold(),
+            uid,
+        ),
+    )
+    total_pages = max(1, (len(ordered) + ACTIVITY_PAGE_SIZE - 1) // ACTIVITY_PAGE_SIZE)
     page = max(0, min(page, total_pages - 1))
-    chunk = all_members[page * ACTIVITY_PAGE_SIZE: page * ACTIVITY_PAGE_SIZE + ACTIVITY_PAGE_SIZE]
-
-    lines = ["☀️ *ОТМЕТКИ «Я ЗДЕСЬ» - ПРОСМОТР*", "━━━━━━━━━━━━━━━━━━━━━━", ""]
+    chunk = ordered[page * ACTIVITY_PAGE_SIZE:(page + 1) * ACTIVITY_PAGE_SIZE]
+    lines = [
+        "✅ *ОТМЕТИЛИСЬ «Я ЗДЕСЬ» СЕГОДНЯ*",
+        "━━━━━━━━━━━━━━━━━━━━━━",
+        f"📅 {now_local().strftime('%d.%m.%Y')}",
+        f"👥 Всего отметившихся: *{len(ordered)}*",
+        "",
+    ]
     if not chunk:
-        lines.append("_Пока никто не отслеживается._")
+        lines.append("_Пока никто не отметился._")
     else:
-        for i, m in enumerate(chunk, page * ACTIVITY_PAGE_SIZE + 1):
-            label = f"@{m.username}" if m.username else m.full_name
-            checkin_days = checkin_days_map.get(m.user_id, 0)
-            today_mark = "✅ отметился сегодня" if m.user_id in today_checkin_ids else "❌ не отметился сегодня"
-            lines.append(
-                f"{i}. {admin_badge(m.user_id)}{sanitize_text(label)} — {today_mark}, "
-                f"всего отметок: {checkin_days}/{period_days} дн."
-            )
-    return "\n".join(lines), page, total_pages
-
-async def show_activity_list_reply(message: Message, real_user_id: int, page: int):
-    """Reply-driven показ "Посмотреть активность" - БЕЗ единой инлайн-кнопки:
-    сам список - чистый текст, листание и "Назад" - кнопками снизу. Текущая
-    страница хранится в temp_data (reply-кнопки не умеют нести номер страницы
-    в себе, в отличие от инлайн callback_data). Предыдущее сообщение экрана
-    удаляется ПОСЛЕ показа следующего (clear_previous_tab_after) - иначе при
-    частом листании чат бота забивался бы страницами И сворачивалась клавиатура
-    (см. docstring clear_previous_tab_after)."""
-    chat_id = get_welcome_chat_id()
-    if not chat_id:
-        sent = await message.answer("❌ Группа не привязана", reply_markup=Keyboards.admin_activity_reply(get_activity_module_enabled(), is_checkin_gate_enabled()))
-        await clear_previous_tab_after(message, real_user_id, sent.message_id)
-        return
-
-    await refresh_staff_badges(message.bot)
-    text, page, total_pages = build_activity_list_text(chat_id, page)
-    temp_data.setdefault(real_user_id, {})['activity_list_page'] = page
-    temp_data[real_user_id]['admin_back_target'] = 'activity_menu'
-    keyboard = Keyboards.admin_activity_list_nav_reply(page, total_pages)
-    sent = await message.answer(text, reply_markup=keyboard, parse_mode="Markdown")
-    await clear_previous_tab_after(message, real_user_id, sent.message_id)
-
-def build_activity_split_list_text(chat_id: int, want_active: bool, page: int) -> tuple:
-    """Разбивает отслеживаемых на "отметился хотя бы раз за период" и
-    "вообще ни разу" - раздельными списками. Каждая запись - КЛИКАБЕЛЬНАЯ
-    ссылка на профиль человека (тап открывает аккаунт, можно сразу
-    написать) - НЕ то же самое, что копируемый `код` (Telegram не даёт
-    совместить оба поведения на одном куске текста, а тут явно попросили
-    именно переход в профиль, а не копирование). Для тех, у кого есть
-    username - обычное авто-распознаваемое упоминание "@ник". Для тех, у
-    кого username нет - ссылка по ID (tg://user?id=...) с именем как
-    текстом - работает даже без username.
-
-    БАГ, который это чинит: пробовали разбивку ПО КАЖДОМУ дню периода с
-    конкретной датой (✅/❌ на каждое число) - оказалось лишним, слишком
-    длинно на каждого человека. Вернули компактный вид - просто итоговый
-    счётчик "N/7 дн." одной строкой на человека, без перечисления дат."""
-    _, all_members = get_activity_stats(chat_id)
-    now = now_local()
-    period_days = config.ACTIVITY_INACTIVITY_DAYS
-    since_date_str = (now - timedelta(days=period_days - 1)).strftime('%Y-%m-%d')
-
-    with Database() as db:
-        checkin_days_map = db.get_checkin_days_by_user(chat_id, since_date_str)
-
-    if want_active:
-        members = [m for m in all_members if checkin_days_map.get(m.user_id, 0) > 0]
-        title = "✅ ОТМЕТИЛИСЬ ХОТЯ БЫ РАЗ"
-    else:
-        members = [m for m in all_members if checkin_days_map.get(m.user_id, 0) == 0]
-        title = "❌ НЕ ОТМЕТИЛИСЬ НИ РАЗУ"
-
-    total_pages = max(1, (len(members) + ACTIVITY_PAGE_SIZE - 1) // ACTIVITY_PAGE_SIZE)
-    page = max(0, min(page, total_pages - 1))
-    chunk = members[page * ACTIVITY_PAGE_SIZE: page * ACTIVITY_PAGE_SIZE + ACTIVITY_PAGE_SIZE]
-
-    lines = [title, "━━━━━━━━━━━━━━━━━━━━━━", "", f"Всего: {len(members)}, период {period_days} дн.", ""]
-    if not chunk:
-        lines.append("_Пусто._")
-    else:
-        for i, m in enumerate(chunk, page * ACTIVITY_PAGE_SIZE + 1):
-            if m.username:
-                clickable = f"@{sanitize_text(m.username)}"
+        for index, uid in enumerate(chunk, page * ACTIVITY_PAGE_SIZE + 1):
+            member = members_by_id.get(uid)
+            if member and member.username:
+                label = f"@{sanitize_text(member.username)}"
             else:
-                # БАГ, который это чинит: если у человека пустое full_name
-                # (бывает у некоторых старых/синтетических записей) -
-                # получалась ссылка вида "[](tg://user?id=...)" с ПУСТЫМ
-                # текстом - Telegram такое либо не рендерит кликабельным,
-                # либо показывает как попало. Подстраховка - если имени нет,
-                # текстом ссылки ставим сам ID, тогда кликабельно в любом случае.
-                link_text = sanitize_text(m.full_name) if m.full_name else str(m.user_id)
-                clickable = f"[{link_text}](tg://user?id={m.user_id})"
-            days = checkin_days_map.get(m.user_id, 0)
-            mark = "✅" if days > 0 else "❌"
-            lines.append(f"{i}. {admin_badge(m.user_id)}{clickable} — {mark} {days}/{period_days} дн.")
+                name = str(getattr(member, "full_name", None) or uid)
+                label = f"[{sanitize_text(name)}](tg://user?id={uid})"
+            lines.append(f"{index}. {admin_badge(uid)}{label} ✅")
     return "\n".join(lines), page, total_pages
+
 
 async def show_activity_active_list_reply(message: Message, real_user_id: int, page: int):
     chat_id = get_welcome_chat_id()
@@ -13688,24 +13303,9 @@ async def show_activity_active_list_reply(message: Message, real_user_id: int, p
         return
 
     await refresh_staff_badges(message.bot)
-    text, page, total_pages = build_activity_split_list_text(chat_id, True, page)
+    text, page, total_pages = build_today_checkin_list_text(chat_id, page)
     temp_data.setdefault(real_user_id, {})['activity_active_list_page'] = page
     temp_data[real_user_id]['admin_back_target'] = 'activity_active_list'
-    keyboard = Keyboards.admin_activity_list_nav_reply(page, total_pages)
-    sent = await message.answer(text, reply_markup=keyboard, parse_mode="Markdown")
-    await clear_previous_tab_after(message, real_user_id, sent.message_id)
-
-async def show_activity_inactive_list_reply(message: Message, real_user_id: int, page: int):
-    chat_id = get_welcome_chat_id()
-    if not chat_id:
-        sent = await message.answer("❌ Группа не привязана", reply_markup=Keyboards.admin_activity_reply(get_activity_module_enabled(), is_checkin_gate_enabled()))
-        await clear_previous_tab_after(message, real_user_id, sent.message_id)
-        return
-
-    await refresh_staff_badges(message.bot)
-    text, page, total_pages = build_activity_split_list_text(chat_id, False, page)
-    temp_data.setdefault(real_user_id, {})['activity_inactive_list_page'] = page
-    temp_data[real_user_id]['admin_back_target'] = 'activity_inactive_list'
     keyboard = Keyboards.admin_activity_list_nav_reply(page, total_pages)
     sent = await message.answer(text, reply_markup=keyboard, parse_mode="Markdown")
     await clear_previous_tab_after(message, real_user_id, sent.message_id)
@@ -13715,21 +13315,6 @@ async def handle_admin_activity_active_list_btn(message: Message):
     if not is_admin(message.from_user.id):
         return
     await show_activity_active_list_reply(message, message.from_user.id, 0)
-
-@router.message(F.text == "❌ Список НЕ отметившихся")
-async def handle_admin_activity_inactive_list_btn(message: Message):
-    if not is_admin(message.from_user.id):
-        return
-    await show_activity_inactive_list_reply(message, message.from_user.id, 0)
-
-async def _open_activity_delmenu_page0(callback: CallbackQuery):
-    await render_activity_delmenu(callback, 0)
-
-@router.message(F.text == "📊 Посмотреть активность")
-async def handle_admin_activity_list_btn(message: Message):
-    if not is_admin(message.from_user.id):
-        return
-    await show_activity_list_reply(message, message.from_user.id, 0)
 
 # Реестр постранично листаемых reply-экранов: admin_back_target -> (функция
 # показа страницы, ключ в temp_data с текущим номером страницы). Кнопки
@@ -13744,9 +13329,7 @@ async def handle_admin_activity_list_btn(message: Message):
 # admin_back_target - "◀️ Пред"/"След ▶️" начали бы листать не тот список,
 # что открыт на самом деле.
 PAGINATED_LIST_RENDERERS = {
-    'activity_menu': (show_activity_list_reply, 'activity_list_page'),
     'activity_active_list': (show_activity_active_list_reply, 'activity_active_list_page'),
-    'activity_inactive_list': (show_activity_inactive_list_reply, 'activity_inactive_list_page'),
     'pending_users_list': (show_pending_users_list_reply, 'pending_users_page'),
     'telegram_directory': (lambda message, uid, page: show_admin_bot_directory_reply(message, uid, "telegram", page), 'telegram_directory_page'),
     'no_registration_directory': (lambda message, uid, page: show_admin_bot_directory_reply(message, uid, "no_registration", page), 'no_registration_directory_page'),
@@ -13769,39 +13352,21 @@ async def handle_admin_paginated_list_nav_btn(message: Message):
     new_page = current_page - 1 if message.text == "◀️ Пред" else current_page + 1
     await render_fn(message, real_user_id, new_page)
 
-@router.message(F.text == "🗑 Удалить вручную")
-async def handle_admin_activity_delmenu_btn(message: Message):
-    if not is_admin(message.from_user.id):
-        return
-    await _admin_open_via_message(message, _open_activity_delmenu_page0)
-
-@router.message(F.text.in_({"🔴 Выключить модуль", "🟢 Включить модуль"}))
-async def handle_admin_activity_toggle_btn(message: Message):
-    if not is_admin(message.from_user.id):
-        return
-    real_user_id = message.from_user.id
-    new_state = not get_activity_module_enabled()
-    set_activity_module_enabled(new_state)
-    temp_data.setdefault(real_user_id, {})['admin_back_target'] = 'manage_users'
-    chat_id = get_welcome_chat_id()
-    if not chat_id:
-        sent = await message.answer(f"✅ Модуль {'включён' if new_state else 'выключен'}", reply_markup=Keyboards.admin_activity_reply(new_state, is_checkin_gate_enabled()))
-        await clear_previous_tab_after(message, real_user_id, sent.message_id)
-        return
-    text, _ = get_activity_stats(chat_id)
-    sent = await message.answer(text, reply_markup=Keyboards.admin_activity_reply(new_state, is_checkin_gate_enabled()), parse_mode="Markdown")
-    await clear_previous_tab_after(message, real_user_id, sent.message_id)
-
 @router.message(F.text.in_({"🔒 Включить барьер до отметки", "🔓 Выключить барьер до отметки"}))
 async def handle_checkin_gate_toggle_btn(message: Message):
-    """Отдельный тумблер от самого модуля активности - можно вести отметки
-    без жёсткого барьера (только статистика), а можно с ним."""
+    """Enable/disable writing restriction; leave daily check-in tracking running."""
     if not is_admin(message.from_user.id):
         return
     real_user_id = message.from_user.id
     new_state = not is_checkin_gate_enabled()
+    if new_state and not get_activity_module_enabled():
+        # The barrier needs active group middleware and scheduled check-ins.
+        set_activity_module_enabled(True)
     with Database() as db:
         db.set_setting('checkin_gate_enabled', '1' if new_state else '0')
+    if new_state:
+        # Make today's button available immediately, not hours later.
+        await maybe_post_daily_checkin(message.bot)
     temp_data.setdefault(real_user_id, {})['admin_back_target'] = 'manage_users'
     chat_id = get_welcome_chat_id()
     if not chat_id:
@@ -13813,22 +13378,6 @@ async def handle_checkin_gate_toggle_btn(message: Message):
         return
     text, _ = get_activity_stats(chat_id)
     sent = await message.answer(text, reply_markup=Keyboards.admin_activity_reply(get_activity_module_enabled(), new_state), parse_mode="Markdown")
-    await clear_previous_tab_after(message, real_user_id, sent.message_id)
-
-@router.message(F.text == "🔄 Проверить сейчас")
-async def handle_admin_activity_refresh_btn(message: Message):
-    if not is_admin(message.from_user.id):
-        return
-    real_user_id = message.from_user.id
-    await message.answer("⏳ Проверяю...")
-    await maybe_run_inactivity_check(message.bot)
-    chat_id = get_welcome_chat_id()
-    if not chat_id:
-        return
-    temp_data.setdefault(real_user_id, {})['admin_back_target'] = 'manage_users'
-    text, _ = get_activity_stats(chat_id)
-    enabled = get_activity_module_enabled()
-    sent = await message.answer(text, reply_markup=Keyboards.admin_activity_reply(enabled, is_checkin_gate_enabled()), parse_mode="Markdown")
     await clear_previous_tab_after(message, real_user_id, sent.message_id)
 
 async def _render_back_activity_menu(message: Message, real_user_id: int):
@@ -13946,9 +13495,7 @@ async def _render_back_plus_control_menu(message: Message, real_user_id: int):
 ADMIN_BACK_RENDERERS = {
     'manage_users': _render_back_manage_users,
     'manage_users_users': _render_back_manage_users_users,
-    'activity_menu': _render_back_activity_menu,
     'activity_active_list': _render_back_activity_menu,
-    'activity_inactive_list': _render_back_activity_menu,
     'manage_scm': _render_back_manage_scm,
     'scm_settings': _render_back_scm_settings,
     'threshold_picker': lambda message, user_id: render_thresholds_slot_picker(message, user_id),

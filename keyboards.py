@@ -411,26 +411,16 @@ class Keyboards:
 
     @staticmethod
     def admin_activity_reply(enabled: bool, gate_enabled: bool = False) -> ReplyKeyboardMarkup:
-        """Подраздел "Активность пользователей" - тоже статичный набор пунктов
-        (не список с ID), поэтому тоже переведён на reply-кнопки, вложен на
-        уровень глубже корня - "Назад" ведёт не в корень, а в родительский
-        раздел "Управление Учас/Гос" (handle_admin_activity_back_btn)."""
-        toggle_label = "🔴 Выключить модуль" if enabled else "🟢 Включить модуль"
+        """Only today's checked-in users and live chat barrier control."""
         gate_label = "🔓 Выключить барьер до отметки" if gate_enabled else "🔒 Включить барьер до отметки"
         return ReplyKeyboardMarkup(
             keyboard=[
-                [KeyboardButton(text="📊 Посмотреть активность")],
                 [KeyboardButton(text="✅ Список отметившихся")],
-                [KeyboardButton(text="❌ Список НЕ отметившихся")],
-                [KeyboardButton(text="🗑 Удалить вручную")],
-                [KeyboardButton(text=toggle_label)],
                 [KeyboardButton(text=gate_label)],
-                [KeyboardButton(text="🔄 Проверить сейчас")],
-                [KeyboardButton(text="♻️ Сбросить активность")],
                 [KeyboardButton(text="🔙 Назад")],
             ],
             resize_keyboard=True,
-            input_field_placeholder="Активность пользователей..."
+            input_field_placeholder="Отметки «Я здесь»..."
         )
 
     # ===== МЕНЮ ПРОФИЛЯ (подменяет главное меню, пока человек "внутри" профиля) =====
