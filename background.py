@@ -11,6 +11,13 @@ from config import config
 
 logger = logging.getLogger(__name__)
 
+# Telegram background file_id is stable until the file changes. Keep a local
+# hot cache: opening every admin page must not make two SQL queries just to
+# retrieve the same file_id from Settings (especially on networked PostgreSQL).
+# Persistent settings remain the recovery source after process restarts.
+_BACKGROUND_FILE_ID_CACHE: dict[str, tuple[str, str]] = {}
+
+
 
 async def _get_cached_background(bg_path: Path) -> Optional[str]:
     """Достаёт закэшированный Telegram file_id фонового изображения, если он ещё
@@ -26,11 +33,17 @@ async def _get_cached_background(bg_path: Path) -> Optional[str]:
     try:
         from database import Database
         mtime = str(int(bg_path.stat().st_mtime))
+        cache_key = str(bg_path)
+        cached = _BACKGROUND_FILE_ID_CACHE.get(cache_key)
+        if cached is not None and cached[0] == mtime:
+            return cached[1]
         with Database() as db:
             cached_id = db.get_setting('background_file_id', '')
             cached_mtime = db.get_setting('background_file_mtime', '')
         if cached_id and cached_mtime == mtime:
+            _BACKGROUND_FILE_ID_CACHE[cache_key] = (mtime, cached_id)
             return cached_id
+        _BACKGROUND_FILE_ID_CACHE.pop(cache_key, None)
     except Exception as e:
         logger.debug(f"Не удалось прочитать кэш фонового file_id (не критично): {e}")
     return None
@@ -43,6 +56,7 @@ async def _store_cached_background(bg_path: Path, file_id: str):
     try:
         from database import Database
         mtime = str(int(bg_path.stat().st_mtime))
+        _BACKGROUND_FILE_ID_CACHE[str(bg_path)] = (mtime, file_id)
         with Database() as db:
             db.set_setting('background_file_id', file_id)
             db.set_setting('background_file_mtime', mtime)
