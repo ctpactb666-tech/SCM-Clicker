@@ -3549,7 +3549,7 @@ KNOWN_MENU_BUTTON_TEXTS = {
     "📋 Точный список №1", "📋 Точный список №2",
     "📋 Компактный №1", "📋 Компактный №2",
     "🆘 Поддержка", "ℹ️ Помощь", "⚙️ Панель администратора",
-    "📋 История участия", "💎 Мой сбор (за алмазы)",
+    "💎 Мой сбор (за алмазы)",
     "➕ Добавить второй профиль", "➕ Докупить", "🔵 Переключиться на основной профиль",
     "🟣 Переключиться на второй профиль", "🗑 Удалить второй профиль",
     "🔙 Главное меню", "❌ Отменить участие в сборе", "➕ Докупить билеты",
@@ -5229,11 +5229,6 @@ async def receipt_approve(callback: CallbackQuery):
             p_total_price = participant.total_price
             admin_messages_raw = participant.receipt_admin_messages
 
-        # "История участия" теперь пишется ОДИН раз за сбор - в момент
-        # настоящего "🎯 Завершить сбор" (см. complete_finalize), с итоговым
-        # количеством билетов/рубинов. Раньше писалась прямо тут, на каждое
-        # подтверждение чека - при докупке билетов это плодило дубли в истории
-        # участника вместо одной записи с суммарным количеством.
         # Payment totals were committed atomically by approve_payment().
 
     if participant is None:
@@ -5802,108 +5797,6 @@ async def cmd_change_tag(message: Message):
     ok, reply_text = await apply_nickname_tag_change(message, message.from_user.id, new_tag=parts[1].strip())
     await message.answer(reply_text, parse_mode="Markdown")
 
-HISTORY_PAGE_SIZE = 10
-
-
-def _history_nav_row(page: int, total_pages: int):
-    """History-specific pagination (the old _activity_nav_row never existed)."""
-    if total_pages < 2:
-        return []
-    row = []
-    if page > 0:
-        row.append(InlineKeyboardButton(
-            text="◀️ Назад", callback_data=f"history_page_{page - 1}"))
-    row.append(InlineKeyboardButton(
-        text=f"{page + 1}/{total_pages}", callback_data="noop"))
-    if page < total_pages - 1:
-        row.append(InlineKeyboardButton(
-            text="Вперёд ▶️", callback_data=f"history_page_{page + 1}"))
-    return [row]
-
-
-def _load_participation_history(real_user_id: int):
-    """Execute SQL in a bounded DB worker and detach simple row values."""
-    with Database() as db:
-        user_id = db.get_effective_user_id(real_user_id)
-        return [
-            (h.role, int(h.tickets or 0), int(h.ruby_amount or 0),
-             str(h.event_name or ""), str(h.event_date or ""))
-            for h in db.get_participation_history(user_id)
-        ]
-
-
-async def render_participation_history(real_user_id: int, page: int) -> tuple:
-    """Show historical participation with safe HTML and bounded pagination."""
-    history = await _run_bot_db(_load_participation_history, real_user_id)
-    if not history:
-        return "📋 <b>ИСТОРИЯ УЧАСТИЯ</b>\n━━━━━━━━━━━━━━━━━━━━━━\n\nПока нет записей.", None
-
-    total = len(history)
-    dealer_count = sum(role == ParticipantRole.DONAT for role, *_ in history)
-    sponsor_count = sum(role == ParticipantRole.RUBY for role, *_ in history)
-    guest_count = sum(role == ParticipantRole.GUEST for role, *_ in history)
-    tickets = sum(qty for role, qty, *_ in history if role == ParticipantRole.DONAT)
-    diamonds = sum(qty for role, _, qty, *_ in history if role == ParticipantRole.RUBY)
-    role_bits = []
-    if dealer_count:
-        role_bits.append(f"🎫 {dealer_count}")
-    if sponsor_count:
-        role_bits.append(f"💎 {sponsor_count}")
-    if guest_count:
-        role_bits.append(f"🎲 {guest_count}")
-
-    total_pages = max(1, (total + HISTORY_PAGE_SIZE - 1) // HISTORY_PAGE_SIZE)
-    page = max(0, min(int(page), total_pages - 1))
-    chunk = history[page * HISTORY_PAGE_SIZE:(page + 1) * HISTORY_PAGE_SIZE]
-    lines = [
-        "📋 <b>ИСТОРИЯ УЧАСТИЯ</b>",
-        "━━━━━━━━━━━━━━━━━━━━━━",
-        f"👥 Всего участий: <b>{total}</b>" +
-        (f"   ({' · '.join(role_bits)})" if role_bits else ""),
-    ]
-    totals = []
-    if tickets:
-        totals.append(f"🎫 билетов всего: {tickets}")
-    if diamonds:
-        totals.append(f"💎 алмазов всего: {diamonds}")
-    if totals:
-        lines.append("   ·   ".join(totals))
-    lines.extend(["━━━━━━━━━━━━━━━━━━━━━━", ""])
-
-    for index, (role, ticket_count, diamond_count, event_name, event_date) in enumerate(
-        chunk, page * HISTORY_PAGE_SIZE + 1
-    ):
-        role_name = "Дилер" if role == ParticipantRole.DONAT else get_role_name(role)
-        amount = (f"  ·  🎫 {ticket_count}" if role == ParticipantRole.DONAT else
-                  f"  ·  💎 {diamond_count}" if role == ParticipantRole.RUBY else "")
-        lines.append(
-            f"{index}. {html_escape(event_name[:130])} "
-            f"({html_escape(event_date[:50])})")
-        lines.append(f"    {get_role_emoji(role)} {role_name}{amount}")
-
-    rows = _history_nav_row(page, total_pages)
-    return ("\n".join(lines),
-            InlineKeyboardMarkup(inline_keyboard=rows) if rows else None)
-
-
-@router.message(F.text == "📋 История участия")
-async def handle_profile_history_btn(message: Message):
-    text, keyboard = await render_participation_history(message.from_user.id, page=0)
-    await message.answer(text, reply_markup=keyboard, parse_mode="HTML")
-
-
-@router.callback_query(F.data.startswith("history_page_"))
-async def handle_history_page_nav(callback: CallbackQuery):
-    try:
-        page = int(callback.data[len("history_page_"):])
-    except (TypeError, ValueError):
-        await callback.answer("Некорректная страница.", show_alert=True)
-        return
-    text, keyboard = await render_participation_history(callback.from_user.id, page)
-    await safe_edit_text(callback.message, text, reply_markup=keyboard, parse_mode="HTML")
-    await callback.answer()
-
-
 @router.message(F.text == "💎 Создать сбор (за алмазы)")
 async def handle_usercol_start_btn(message: Message, state: FSMContext):
     # Функция отключена в пользовательском профиле. Старые клавиатуры не должны
@@ -6435,12 +6328,6 @@ async def handle_profile_delete_second_btn(message: Message):
 async def handle_profile_exit_to_main_menu(message: Message):
     is_admin_user = is_admin(message.from_user.id)
     await message.answer("👇 Главное меню:", reply_markup=await main_keyboard_for(message.from_user.id, is_admin_user))
-
-@router.callback_query(F.data == "profile_history")
-async def show_profile_history(callback: CallbackQuery):
-    text, keyboard = await render_participation_history(callback.from_user.id, page=0)
-    await callback.message.answer(text, reply_markup=keyboard, parse_mode="HTML")
-    await callback.answer()
 
 @router.callback_query(F.data == "profile_back")
 async def show_profile_back(callback: CallbackQuery):
@@ -10186,13 +10073,13 @@ async def handle_admin_finish_close_menu_btn(message: Message):
         "✅ *ЗАВЕРШИТЬ / ЗАКРЫТЬ СБОР*\n"
         "━━━━━━━━━━━━━━━━━━━━━━\n\n"
         "🎯 *Завершить сбор* — вечеринка СОСТОЯЛАСЬ:\n"
-        "• Всем участникам засчитывается участие в рейтинг и «Историю участия»\n"
+        "• Всем участникам засчитывается участие в рейтинг\n"
         "• Счётчик «Количество вечеринок» +1\n"
         "• Всем уходит приглашение «Игра начинается»\n\n"
         "⏸ *Закрыть сбор* — досрочная ОТМЕНА (не набрали нужное количество, "
         "передумали, ошиблись в настройках):\n"
         "• Участники просто сбрасываются в ожидание\n"
-        "• НЕ засчитывается в рейтинг/историю\n"
+        "• НЕ засчитывается в рейтинг\n"
         "• НЕ увеличивает счётчик вечеринок\n"
         "• Никому не уходит приглашение в игру",
         reply_markup=Keyboards.admin_finish_close_reply(),
@@ -24132,13 +24019,8 @@ async def complete_finalize(callback: CallbackQuery):
             for p in eligible
         ]
 
-        # Рейтинг/бейджи и "История участия" - засчитываем участие ТОЛЬКО тут,
-        # при настоящем завершении сбора (не при досрочном "⏸ Закрыть сбор").
-        # БАГ, который это чинит: раньше запись в историю добавлялась при
-        # КАЖДОМ подтверждении чека - в том числе при докупке билетов/рубинов
-        # (participant.tickets копится, +=, а не перезаписывается) - из-за
-        # этого за один и тот же сбор в истории плодились дубли "Донатер" на
-        # каждую отдельную покупку вместо одной записи с итоговым количеством.
+        # Internal completed-event accounting is retained for rankings.
+        # Count completed games once, never on receipt approval/top-up.
         event_name = config.PARTY_TITLE
         event_date = get_party_date()
         for uid, role, name, username, tickets, ruby_amount in eligible_info:
