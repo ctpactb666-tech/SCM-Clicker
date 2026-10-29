@@ -13684,14 +13684,26 @@ async def clear_previous_tab_after(message: Message, user_id: int, sent_message_
     new_ids = [int(i) for i in (sent_message_id if isinstance(sent_message_id, list) else [sent_message_id])]
     old_ids = _last_tab_messages.get(int(user_id), [])
     _last_tab_messages[int(user_id)] = new_ids
-    if not old_ids:
+    to_delete = [int(mid) for mid in old_ids if mid not in new_ids]
+    if not to_delete:
         return
-    for mid in old_ids:
-        if mid not in new_ids:
+    # Telegram deletion is cosmetic: never delay the next screen while waiting
+    # for several remote deleteMessage calls. New menu is already visible, and
+    # IDs are captured now so rapid screen switching does not delete new pages.
+    bot, chat_id = message.bot, message.chat.id
+
+    async def _delete_previous_pages():
+        for mid in to_delete:
             try:
-                await message.bot.delete_message(message.chat.id, int(mid))
+                await asyncio.wait_for(
+                    bot.delete_message(chat_id, mid), timeout=8
+                )
+            except asyncio.CancelledError:
+                raise
             except Exception:
-                pass
+                logger.debug("Не удалось удалить старую вкладку %s в %s", mid, chat_id)
+
+    asyncio.create_task(_delete_previous_pages())
 
 @router.message(F.text == "👥 Активность пользователей")
 async def handle_admin_activity_view_btn(message: Message):
