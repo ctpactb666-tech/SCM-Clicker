@@ -14034,14 +14034,21 @@ async def _render_back_danger_zone(message: Message, real_user_id: int):
 
 async def _render_back_plus_system_menu(message: Message, real_user_id: int):
     temp_data.setdefault(real_user_id, {})['admin_back_target'] = 'manage_scm'
-    chat_id = get_welcome_chat_id()
-    if not chat_id:
+    def _read_plus_menu_summary():
+        # Both group settings and wallet totals may hit a remote database.
+        chat_id = get_welcome_chat_id()
+        if not chat_id:
+            return None, None
+        with Database() as db:
+            totals = db.get_all_plus_totals(chat_id)
+        count = sum(1 for points in totals.values() if points > 0)
+        return count, get_plus_redeem_cost()
+
+    positive_count, redeem_cost = await _run_bot_db(_read_plus_menu_summary)
+    if positive_count is None:
         sent = await message.answer("❌ Группа не привязана.", reply_markup=Keyboards.admin_plus_system_reply())
         await clear_previous_tab_after(message, real_user_id, sent.message_id)
         return
-    with Database() as db:
-        totals = db.get_all_plus_totals(chat_id)
-    positive = {uid: pts for uid, pts in totals.items() if pts > 0}
     text = (
         "➕ *СИСТЕМА +*\n"
         "━━━━━━━━━━━━━━━━━━━━━━\n\n"
@@ -14049,9 +14056,9 @@ async def _render_back_plus_system_menu(message: Message, real_user_id: int):
         "или латиница, любой регистр) - получателю начисляется +1. Лимит "
         f"на выдачу - {PLUS_DAILY_LIMIT} в день с человека, и не больше "
         "одного раза в сутки одному и тому же получателю. Накопив "
-        f"{get_plus_redeem_cost()} - можно обменять на место гостя без очереди "
+        f"{redeem_cost} - можно обменять на место гостя без очереди "
         "(если в сборе есть гостевые места).\n\n"
-        f"👥 С ненулевым балансом: {len(positive)}"
+        f"👥 С ненулевым балансом: {positive_count}"
     )
     sent = await message.answer(text, reply_markup=Keyboards.admin_plus_system_reply(), parse_mode="Markdown")
     await clear_previous_tab_after(message, real_user_id, sent.message_id)
