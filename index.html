@@ -64,7 +64,7 @@
 
 
 .coin-stage{overflow:visible;perspective:700px}
-.coin-art-wrap{position:relative;z-index:2;will-change:transform,filter;transform-style:preserve-3d}
+.coin-art-wrap{position:relative;z-index:2;will-change:transform;transform-style:preserve-3d}
 .coin-art-wrap.tap-active{animation:coinTap .38s cubic-bezier(.22,.85,.25,1)}
 .coin-art-wrap.tap-active .coin-svg{filter:drop-shadow(0 0 16px rgba(255,207,67,1)) drop-shadow(0 0 34px rgba(122,75,255,1)) drop-shadow(0 0 62px rgba(122,75,255,.7))}
 @keyframes coinTap{0%{transform:scale(1) rotateX(0) translateY(0)}30%{transform:scale(.85) rotateX(14deg) translateY(10px)}58%{transform:scale(1.07) rotateX(-4deg) translateY(-6px)}80%{transform:scale(.98) rotateX(1deg) translateY(1px)}100%{transform:scale(1) rotateX(0) translateY(0)}}
@@ -456,7 +456,7 @@ function setAvatarPhoto(el,initial){
     }
   }else{
     const img=el.querySelector('img.avatar-photo');if(img)img.remove();
-    el.textContent=initial;
+    if(el.textContent!==initial)el.textContent=initial;
   }
 }
 let energySecondsLeft=0;
@@ -496,28 +496,70 @@ function toggleAdminMenu(){if(mode!=='admin')return;const el=$('adminMobileNav')
 function openUser(id){document.activeElement?.blur();mode='user';currentUserView=id;showView(id);syncShell();document.querySelectorAll('.mini-nav button').forEach(b=>b.classList.remove('active'));document.querySelector(`.mini-nav button[onclick*="'${id}'"]`)?.classList.add('active');document.querySelectorAll('.bottom button[data-user]').forEach(b=>{const selected=b.dataset.user===id;b.classList.toggle('active',selected);if(selected)b.setAttribute('aria-current','page');else b.removeAttribute('aria-current')});window.scrollTo(0,0);if(id==='clicker')loadTasksQuick();if(id==='upgrades')loadUpgrades();if(id==='profile')loadProfile();if(id==='rating')loadRating('week',document.querySelector('#rating .tabs button'));if(id==='players')loadPlayers();if(id==='tasks')loadTasks();}
 function openAdmin(id){if(!state?.is_admin)return toast('Доступ только администратору');document.activeElement?.blur();mode='admin';showView(id);syncShell();document.querySelectorAll('.nav button,.admin-mobile-nav button').forEach(b=>b.classList.toggle('active',b.dataset.view===id));window.scrollTo(0,0);loadAdmin(id)}
 function toggleMode(){if(!state?.is_admin)return toast('Доступ к Admin доступен только администратору');if(mode==='user')openAdmin('admin-dashboard');else openUser('clicker')}
-let tapQueue=0,tapSending=false;
+let tapQueue=0,tapSending=false,tapFlushTimer=null;
+let coinFxTimer=null,burstFxTimer=null,lastBurstAt=0;
+function scheduleTapFlush(delay=95){
+  // One timer per batch, not one timer per tap.
+  if(tapFlushTimer!==null)return;
+  tapFlushTimer=setTimeout(()=>{tapFlushTimer=null;void flushTaps()},delay);
+}
+function applyTapResponse(partial){
+  if(!state||!partial)return;
+  Object.assign(state,partial);
+  // Taps entered while the previous batch was in flight have not reached
+  // the server yet. Keep their optimistic energy/XP instead of snapping
+  // backwards when the earlier response arrives.
+  const queued=Math.min(tapQueue,Math.max(0,Number(partial.energy||0)));
+  if(queued){
+    state.energy=Math.max(0,Number(partial.energy||0)-queued);
+    state.xp=Number(partial.xp||0)+queued*Number(partial.tap_reward||0);
+    const cap=Number(partial.daily_tap_cap||0),reward=Number(partial.tap_reward||0);
+    if(Number.isFinite(Number(partial.earned_today))){
+      state.earned_today=Math.round((Number(partial.earned_today)+queued*reward)*100)/100;
+      state.tap_available=cap>0
+        ?Math.max(0,Math.min(reward,Math.round((cap-state.earned_today)*100)/100))
+        :reward;
+    }
+  }
+  apply(state);
+}
 function tapFx(e,gain){
   const coin=$('coin');
-  coin.classList.remove('tap-active');void coin.offsetWidth;coin.classList.add('tap-active');
-  setTimeout(()=>coin.classList.remove('tap-active'),180);
-  const burst=$('coinBurst');burst.classList.remove('active');void burst.offsetWidth;burst.classList.add('active');
-  setTimeout(()=>burst.classList.remove('active'),300);
+  // Re-reading offsetWidth after every tap forces a synchronous layout and
+  // slows down Telegram WebView, especially on folded/mobile displays.
+  if(!coin.classList.contains('tap-active'))coin.classList.add('tap-active');
+  clearTimeout(coinFxTimer);
+  coinFxTimer=setTimeout(()=>coin.classList.remove('tap-active'),380);
+  const now=performance.now();
+  // The expensive glow/shadow burst is decorative. Limit it to one
+  // animation cycle while keeping every tap and its E reward intact.
+  if(now-lastBurstAt>=550){
+    lastBurstAt=now;
+    const burst=$('coinBurst');
+    burst.classList.add('active');
+    clearTimeout(burstFxTimer);
+    burstFxTimer=setTimeout(()=>burst.classList.remove('active'),530);
+  }
+  const stage=$('coinStage');
+  const floats=stage.querySelectorAll('.tap-floating');
+  if(floats.length>=7)floats[0].remove();
   const x=document.createElement('div');x.className='tap-floating';x.textContent='+'+fmt(gain)+' E';
-  x.style.left=(38+Math.random()*24)+'%';x.style.top=(45+Math.random()*16)+'%';$('coinStage').appendChild(x);setTimeout(()=>x.remove(),700);
+  x.style.left=(38+Math.random()*24)+'%';x.style.top=(45+Math.random()*16)+'%';
+  stage.appendChild(x);
+  setTimeout(()=>x.remove(),700);
 }
 async function flushTaps(){
   if(tapSending||tapQueue<=0)return;
   tapSending=true;const count=Math.min(20,tapQueue);tapQueue-=count;
   try{
     const d=await api('/api/click',{method:'POST',body:JSON.stringify({count})});
-    if(state&&d.state){Object.assign(state,d.state);apply(state)}
+    if(state&&d.state)applyTapResponse(d.state)
   }catch(err){
     // Сервер является источником истины: при ошибке быстро сверяем состояние,
     // но не блокируем интерфейс и не заставляем пользователя ждать анимацию.
     try{const fresh=await api('/api/me');if(fresh)apply(fresh)}catch(_){}
     if(err.status===409&&/энерг/i.test(err.message||'')){setTapEnergyLock(true)}else toast(err.message||'Ошибка клика');
-  }finally{tapSending=false;if(tapQueue>0)setTimeout(flushTaps,35)}
+  }finally{tapSending=false;if(tapQueue>0)scheduleTapFlush(35)}
 }
 function tap(e){
   if(tapEnergyLocked||Number(state?.energy||0)<=0)return;
@@ -528,7 +570,7 @@ function tap(e){
   if(Number.isFinite(Number(state.earned_today))){state.earned_today=Math.round((Number(state.earned_today)+gain)*100)/100;const cap=Number(state.daily_tap_cap||0);state.tap_available=cap>0?Math.max(0,Math.min(Number(state.tap_reward||0),Math.round((cap-state.earned_today)*100)/100)):Number(state.tap_reward||0)}
   $('energy').textContent=fmt(state.energy);$('energyFill').style.width=Math.min(100,state.max_energy?state.energy/state.max_energy*100:0)+'%';
   $('gameXP').textContent=fmt(state.xp);if(state.energy<=0)setTapEnergyLock(true);tapFx(e,gain);
-  tapQueue++;setTimeout(flushTaps,55);
+  tapQueue++;scheduleTapFlush();
 }
 async function claimBonus(){if(!state)return startupStatus('Сначала подключите профиль SCM Clicker.',false);try{const d=await api('/api/daily-bonus',{method:'POST',body:'{}'});await applyActionState(d&&d.state);$('streak').textContent=d.streak;toast('Бонус получен: +'+fmt(d.reward)+' E')}catch(e){toast(e.message)}}
 async function loadUpgrades(){try{const d=await api('/api/upgrades');$('upgradeBalance').textContent=fmt(state.e)+' E';const icons={click:'☝️',energy:'⚡',auto:'🤖',multiplier:'🟣'};const filter=document.querySelector('#upgradeTabs .active')?.dataset.filter||'all';const groupMap={click:['click'],auto:['auto'],boost:['energy','multiplier']};const upgrades=(filter==='all')?d.upgrades:d.upgrades.filter(x=>(groupMap[filter]||[]).includes(x.key));$('upgradeList').innerHTML=upgrades.map(x=>{const activeMult=x.key==='multiplier'&&Number(state.multiplier||1)>1&&Number(state.multiplier_seconds_left||0)>0;const multInfo=activeMult?` · активно ×${fmt(state.multiplier)}, осталось ${formatDuration(state.multiplier_seconds_left)}`:'';const levelText=x.key==='multiplier'?`Покупок: ${x.level} · 1 час за покупку${multInfo}`:`Ур. ${x.level}`;const nextEffect=x.key==='click'?`<div class="muted small">Следующий уровень: +${fmt(x.value)} E/тап · станет ${fmt(x.next_tap_reward_base)} E/тап без множителя</div>`:'';return `<div class="upgrade"><div class="upicon">${icons[x.key]||'🚀'}</div><div><b>${esc(x.title)}</b><div class="muted small">${esc(x.description)}</div><div class="muted small">${levelText}</div>${nextEffect}</div><button class="buy" ${state.e<x.price?'disabled':''} onclick="buyUpgrade('${esc(x.key)}')"><span class="e-icon">E</span> ${fmt(x.price)} E</button></div>`}).join('')||'<div class="empty">Улучшений в этой категории пока нет.</div>'}catch(e){toast(e.message)}}
@@ -824,7 +866,6 @@ async function load(){
       document.querySelectorAll('#adminNav button').forEach(b=>b.onclick=()=>openAdmin(b.dataset.view));
       applyAdminPermGating();
     }
-    loadTasksQuick();
   }catch(e){
     reportClientError('startup',e.message,e.stack);
     const message=e.status===401||e.status===403
