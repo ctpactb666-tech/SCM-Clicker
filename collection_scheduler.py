@@ -7,6 +7,28 @@ from zoneinfo import ZoneInfo
 
 from config import config
 from database import Database
+from db_offload import run_background_db
+
+
+def _expire_primary_drafts():
+    with Database() as db:
+        return db.expire_primary_payment_drafts()
+
+
+def _expire_second_drafts():
+    with Database() as db:
+        return db.expire_unsubmitted_collection_two()
+
+
+def _auto_open_second(local_now):
+    with Database() as db:
+        return db.auto_open_collection_two_if_due(local_now)
+
+
+def _finish_second_after_invite():
+    with Database() as db:
+        return db.finish_collection_two_after_invite_if_due()
+
 
 logger = logging.getLogger(__name__)
 
@@ -21,8 +43,7 @@ async def collection_two_auto_open_watchdog(bot, interval_seconds=20):
         raise ValueError("interval_seconds must be positive")
     while True:
         try:
-            with Database() as db:
-                expired_primary = db.expire_primary_payment_drafts()
+            expired_primary = await run_background_db(_expire_primary_drafts)
             if expired_primary:
                 from handlers import update_party_slots_message
                 await update_party_slots_message(bot)
@@ -33,8 +54,7 @@ async def collection_two_auto_open_watchdog(bot, interval_seconds=20):
         # Expire empty unpaid applications even without a Telegram callback.
         # Receipt submission also validates the deadline under a DB lock.
         try:
-            with Database() as db:
-                expired = db.expire_unsubmitted_collection_two()
+            expired = await run_background_db(_expire_second_drafts)
             if expired["entries"] or expired["topups"]:
                 logger.info(
                     "Сбор №2: истекли сроки чека, заявок=%s, докупок=%s",
@@ -62,8 +82,7 @@ async def collection_two_auto_open_watchdog(bot, interval_seconds=20):
             logger.exception("Ошибка автоматической отмены заявок №2 без чека")
         try:
             local_now = datetime.now(ZoneInfo(config.BOT_TIMEZONE))
-            with Database() as db:
-                opened_topic = db.auto_open_collection_two_if_due(local_now)
+            opened_topic = await run_background_db(_auto_open_second, local_now)
             if opened_topic is not None:
                 chat_id, topic_id = opened_topic
                 logger.info(
@@ -104,10 +123,9 @@ async def collection_two_auto_open_watchdog(bot, interval_seconds=20):
 async def collection_two_invitation_finish_once(bot):
     """One restart-safe finalization check after a second-collection game invite."""
     try:
-        with Database() as db:
-            event = db.finish_collection_two_after_invite_if_due()
-            if not isinstance(event, dict) or event.get("status") not in ("finished", "closed"):
-                return
+        event = await run_background_db(_finish_second_after_invite)
+        if not isinstance(event, dict) or event.get("status") not in ("finished", "closed"):
+            return
         # A timed finish must withdraw its public recruitment message
         # immediately, even if no new Telegram callback arrives.
         try:
@@ -155,40 +173,46 @@ async def collection_backup_watchdog(interval_seconds=900):
     from datetime import timedelta
     from models import Backup
 
+    def backup_one_slot(slot_number):
+        # A backup may serialize the entire round. Keep it out of the loop.
+        # All checks, snapshot creation and deduplication remain in one DB session.
+        with Database() as db:
+            if slot_number == 1:
+                is_open = db._primary_live_setting("collection_open", "0") == "1"
+            else:
+                second = db.get_collection_slot(2)
+                is_open = second is not None and second.status == "open"
+            if not is_open:
+                return None
+            now = datetime.now()
+            prefix = f"Сбор №{slot_number} — Автосохранение"
+            latest = (db.db.query(Backup)
+                      .filter(Backup.label.like(prefix + "%"))
+                      .order_by(Backup.created_at.desc(), Backup.id.desc())
+                      .first())
+            if latest and latest.created_at and now - latest.created_at < timedelta(seconds=interval_seconds):
+                return None
+            before_json = latest.data_json if latest else None
+            timestamp = now.strftime("%d.%m.%Y %H:%M")
+            if slot_number == 1:
+                snapshot = db.create_backup(f"{prefix} {timestamp}")
+            else:
+                snapshot = db.create_collection_two_backup(
+                    label=f"Автосохранение {timestamp}"
+                )
+            if before_json == snapshot.data_json:
+                db.db.delete(snapshot)
+                db.db.commit()
+                return None
+            return snapshot.id
+
     while True:
         for slot_number in (1, 2):
             try:
-                with Database() as db:
-                    is_open = (
-                        db._primary_live_setting("collection_open", "0") == "1"
-                        if slot_number == 1 else
-                        (db.get_collection_slot(2) is not None
-                         and db.get_collection_slot(2).status == "open")
-                    )
-                    if not is_open:
-                        continue
-                    now = datetime.now()
-                    prefix = f"Сбор №{slot_number} — Автосохранение"
-                    latest = (db.db.query(Backup)
-                              .filter(Backup.label.like(prefix + "%"))
-                              .order_by(Backup.created_at.desc(), Backup.id.desc())
-                              .first())
-                    if latest and latest.created_at and now - latest.created_at < timedelta(seconds=interval_seconds):
-                        continue
-                    before_json = latest.data_json if latest else None
-                    timestamp = now.strftime("%d.%m.%Y %H:%M")
-                    if slot_number == 1:
-                        snapshot = db.create_backup(f"{prefix} {timestamp}")
-                    else:
-                        snapshot = db.create_collection_two_backup(
-                            label=f"Автосохранение {timestamp}"
-                        )
-                    if before_json == snapshot.data_json:
-                        db.db.delete(snapshot)
-                        db.db.commit()
-                    else:
-                        logger.info("Автосохранение сбора №%s: снимок #%s",
-                                    slot_number, snapshot.id)
+                backup_id = await run_background_db(backup_one_slot, slot_number)
+                if backup_id is not None:
+                    logger.info("Автосохранение сбора №%s: снимок #%s",
+                                slot_number, backup_id)
             except asyncio.CancelledError:
                 raise
             except Exception:

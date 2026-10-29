@@ -12,6 +12,7 @@ import re
 import time
 
 from database import Database
+from db_offload import run_background_db
 from models import ParticipantRole
 
 logger = logging.getLogger(__name__)
@@ -247,16 +248,23 @@ async def _remove_previous(bot, state):
                 logger.warning("Telegram запрещает удаление анонса SCM %s", message_id)
     if keep != pending:
         state["to_delete"] = keep
-        _save_state(state)
+        await run_background_db(_save_state, state)
+
+
+def _load_recruitment_snapshot():
+    """Read both round capacities and the published ID in one DB session."""
+    with Database() as db:
+        return (
+            _day_capacity(db),
+            _evening_capacity(db),
+            _parse_state(db.get_setting(STATE_SETTING, "")),
+        )
 
 
 async def publish_recruitment_announcement(bot, *, now=None):
     """Refresh changed content immediately and unchanged content every 30 minutes."""
     async with _update_lock:
-        with Database() as db:
-            day = _day_capacity(db)
-            evening = _evening_capacity(db)
-            previous = _parse_state(db.get_setting(STATE_SETTING, ""))
+        day, evening, previous = await run_background_db(_load_recruitment_snapshot)
         now = time.time() if now is None else float(now)
         known = (previous.get("chat_id") == ANNOUNCEMENT_CHAT_ID
                  and previous.get("topic_id") == ANNOUNCEMENT_TOPIC_ID)
@@ -291,7 +299,7 @@ async def publish_recruitment_announcement(bot, *, now=None):
                 "active": False,
                 "to_delete": pending,
             }
-            _save_state(cleared)
+            await run_background_db(_save_state, cleared)
             await _remove_previous(bot, cleared)
             logger.info("Оба SCM сбора закрыты: анонс из основного чата снимается")
             return True
@@ -326,7 +334,7 @@ async def publish_recruitment_announcement(bot, *, now=None):
                 and message_id != sent.message_id
             ],
         }
-        _save_state(next_state)
+        await run_background_db(_save_state, next_state)
         await _remove_previous(bot, next_state)
         logger.info("Обновлён анонс SCM в основном топике: %s; приём открыт=%s",
                     sent.message_id, active)
