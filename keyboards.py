@@ -218,7 +218,6 @@ class Keyboards:
             keyboard=[
                 [KeyboardButton(text="📋 Список баллов")],
                 [KeyboardButton(text="🔄 Обнулить пользователю")],
-                [KeyboardButton(text="➕ Добавить в текущий сбор")],
                 [KeyboardButton(text="🔙 Назад к панели")],
             ],
             resize_keyboard=True,
@@ -542,7 +541,7 @@ class Keyboards:
 
     # ===== ПОДТВЕРЖДЕНИЕ РОЛИ ГОСТЯ =====
     @staticmethod
-    def role_selection_keyboard(show_donat: bool = True, show_ruby: bool = True, show_guest: bool = True, show_guest_no_queue: bool = False) -> ReplyKeyboardMarkup:
+    def role_selection_keyboard(show_donat: bool = True, show_ruby: bool = True, show_guest: bool = True, show_guest_no_queue: bool = False, guest_e_cost: int = 0) -> ReplyKeyboardMarkup:
         """Выбор роли - кнопки снизу вместо inline (как в остальном меню).
 
         show_guest - "🎲 Хочу быть гостем" ЗАЯВЛЯЕТ желание, не назначает роль
@@ -567,7 +566,7 @@ class Keyboards:
         if show_guest:
             keyboard.append([KeyboardButton(text="🎲 Хочу быть гостем")])
         if show_guest_no_queue:
-            keyboard.append([KeyboardButton(text="🎖 Гость без очереди")])
+            keyboard.append([KeyboardButton(text=f"🎖 Гость за {guest_e_cost} Е" if guest_e_cost else "🎖 Гость без очереди")])
         keyboard.append([KeyboardButton(text="⬅️ Назад")])
         return ReplyKeyboardMarkup(
             keyboard=keyboard,
@@ -713,8 +712,6 @@ class Keyboards:
                 # самое (начисление/списание Е-баллов) уже есть в самом
                 # Кликере, дублировать в боте незачем.
                 [KeyboardButton(text="📩 Заявки на обнуление")],
-                [KeyboardButton(text="✏️ Редактор лимита для гостя")],
-                [KeyboardButton(text="🎯 Лимиты гостем")],
                 [KeyboardButton(text="💼 Зарплата админов группы")],
                 [KeyboardButton(text="🔙 Назад к панели")],
             ],
