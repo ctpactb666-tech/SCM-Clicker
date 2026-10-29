@@ -1982,6 +1982,7 @@ class BlockedUserMiddleware(BaseMiddleware):
                 or re.match(r"^\s*[+*]\s*ник\b", event.text, re.IGNORECASE)
                 or re.fullmatch(r"\s*-\s*ник\s*", event.text, re.IGNORECASE)
                 or re.match(r"\s*/delete_me(?:@\w+)?(?:\s|$)", event.text, re.IGNORECASE)
+                or is_party_status_command_text(event.text)
             ):
                 return await handler(event, data)
         # The blocklist must be read live (never cache permissions), but
