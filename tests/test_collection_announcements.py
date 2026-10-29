@@ -27,8 +27,10 @@ class AnnouncementFormattingTests(unittest.TestCase):
             round_state(time="14:00"), round_state(time="16:00"),
             bot_username="SCMPartyBot",
         )
-        for command in ("/party", "/пати", "party", "пати"):
+        for command in ("<code>/party</code>", "<code>/пати</code>"):
             self.assertIn(command, text)
+        self.assertNotIn("можно также party или пати", text)
+        self.assertIn("через 5 секунд", text)
         self.assertLess(text.index("ВЕЧЕРНИЙ СБОР №2"), text.index("ПРОВЕРЬТЕ СВОЮ ЗАПИСЬ"))
         self.assertIn("в этом чате", text)
         self.assertIn("статус подтверждения", text)
