@@ -118,10 +118,43 @@ class BotResponsivenessTests(unittest.TestCase):
                     handler, event, {}
                 )
             self.assertEqual(result, "handled")
+            # The reply must not wait for the activity ORM transaction.
+            self.assertEqual(sequence[0], "reply")
+            if handlers._GROUP_ACTIVITY_WRITE_TASKS:
+                await asyncio.gather(*list(handlers._GROUP_ACTIVITY_WRITE_TASKS))
             self.assertEqual(sequence, ["reply", "activity", "daily"])
 
         asyncio.run(scenario())
 
+
+    def test_delayed_activity_db_does_not_hold_telegram_reply(self):
+        async def scenario():
+            release = asyncio.Event()
+            event = SimpleNamespace(
+                chat=SimpleNamespace(type="supergroup", id=-1003786224111),
+                from_user=SimpleNamespace(
+                    id=9181722, is_bot=False, full_name="Tester", username="test"
+                ),
+                text="just chatting",
+            )
+            async def slow_write(fn, *args):
+                await release.wait()
+            async def fast_handler(event, data):
+                return "replied"
+
+            try:
+                with (patch("handlers.get_activity_module_enabled", return_value=True),
+                      patch("handlers.is_checkin_gate_enabled", return_value=False),
+                      patch("handlers._run_bot_db", side_effect=slow_write)):
+                    response = await asyncio.wait_for(
+                        handlers.GroupActivityMiddleware().__call__(fast_handler, event, {}), 0.2,
+                    )
+                    self.assertEqual(response, "replied")
+                    release.set()
+                    await asyncio.gather(*list(handlers._GROUP_ACTIVITY_WRITE_TASKS))
+            finally:
+                release.set()
+        asyncio.run(scenario())
 
     def test_join_picker_sql_does_not_freeze_other_telegram_updates(self):
         async def scenario():

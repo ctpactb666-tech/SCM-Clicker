@@ -26,7 +26,7 @@ DAY_START_PAYLOAD = "scmjoin1"
 EVENING_START_PAYLOAD = "scmjoin2"
 STATE_SETTING = "scm_registration_announcement_state"
 REPOST_SECONDS = 30 * 60
-POLL_SECONDS = 30
+POLL_SECONDS = 60
 _update_lock = asyncio.Lock()
 
 

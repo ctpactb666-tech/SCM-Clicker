@@ -3571,6 +3571,38 @@ def _checkin_gate_save_nudge(chat_id, user_id, date_str, message_id):
         db.mark_gate_nudged(chat_id, user_id, date_str, message_id=message_id)
 
 
+# Group chat activity is informative, not an authorization/payment check.
+# Do not extend the reply time by one/two PostgreSQL commits per message.
+# Keep an upper bound: on saturation, wait for the write rather than drop data.
+_GROUP_ACTIVITY_WRITE_TASKS = set()
+_GROUP_ACTIVITY_WRITE_TASK_LIMIT = 128
+_GROUP_ACTIVITY_USER_LOCKS = [asyncio.Lock() for _ in range(128)]
+
+
+async def _persist_group_activity_async(meta):
+    chat_id, user_id, name, username, day = meta
+    async with _GROUP_ACTIVITY_USER_LOCKS[int(user_id) % len(_GROUP_ACTIVITY_USER_LOCKS)]:
+        def save():
+            with Database() as db:
+                db.touch_chat_member_activity(chat_id, user_id, name, username)
+                db.increment_daily_activity(chat_id, user_id, day)
+        try:
+            await _run_bot_db(save)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception("Group activity write failed for user=%s", user_id)
+
+
+def _queue_group_activity_write(meta):
+    if len(_GROUP_ACTIVITY_WRITE_TASKS) >= _GROUP_ACTIVITY_WRITE_TASK_LIMIT:
+        return None
+    task = asyncio.create_task(_persist_group_activity_async(meta))
+    _GROUP_ACTIVITY_WRITE_TASKS.add(task)
+    task.add_done_callback(_GROUP_ACTIVITY_WRITE_TASKS.discard)
+    return task
+
+
 class GroupActivityMiddleware(BaseMiddleware):
     """Модуль активности группы - на любое сообщение от человека в группе
     обновляет last_seen (создаёт запись, если её ещё нет - например бот
@@ -3657,16 +3689,11 @@ class GroupActivityMiddleware(BaseMiddleware):
             return await handler(event, data)
         finally:
             if activity_metadata:
-                def write_activity():
-                    chat_id, user_id, name, username, day = activity_metadata
-                    with Database() as db:
-                        db.touch_chat_member_activity(chat_id, user_id, name, username)
-                        db.increment_daily_activity(chat_id, user_id, day)
-
-                try:
-                    await _run_bot_db(write_activity)
-                except Exception as exc:
-                    logger.debug("Не удалось обновить активность участника: %s", exc)
+                # UI/Telegram reply is done; report nonessential activity
+                # asynchronously. The stripe lock preserves per-user order.
+                if _queue_group_activity_write(activity_metadata) is None:
+                    # On unusual overload do not silently lose group stats.
+                    await _persist_group_activity_async(activity_metadata)
 
 # Точный список текстов всех reply-кнопок меню по всему боту (и обычных
 # пользовательских, и админских) - собран сверкой со всеми
@@ -8782,9 +8809,20 @@ def build_admin_panel_view() -> str:
         donat_count = counts.get(ParticipantRole.DONAT, 0)
         ruby_count = counts.get(ParticipantRole.RUBY, 0)
 
-        party_count = get_party_count()
-        min_tickets = get_min_tickets_effective()
-        min_ruby = get_min_ruby_effective()
+        # Reuse this existing session and the settings cache: the old root
+        # menu opened 7 extra DB sessions just to reread five scalar settings.
+        def panel_int_setting(key, fallback):
+            raw = db.get_setting(key, '')
+            try:
+                return int(raw) if raw else fallback
+            except (ValueError, TypeError):
+                return fallback
+
+        party_count = int(db.get_setting('party_count', '51'))
+        min_tickets = panel_int_setting('min_tickets_override', 3)
+        min_ruby = panel_int_setting('min_ruby_override', 200)
+        max_donat_now = panel_int_setting('max_donat', config.MAX_DONAT)
+        max_ruby_now = panel_int_setting('max_ruby', config.MAX_RUBY)
         collection_open = db.get_setting('collection_open', '0') == '1'
         party_time = db.get_setting('party_time', '')
 
@@ -8797,8 +8835,6 @@ def build_admin_panel_view() -> str:
         # косвенным цифрам "0/0" рядом с донатерами. Модератор, зашедший
         # позже, легко мог не заметить и решить, что донатеры просто ещё не
         # набрались, а не что их в этом сборе вообще нет.
-        max_donat_now = get_max_donat()
-        max_ruby_now = get_max_ruby()
         if max_donat_now > 0 and max_ruby_now > 0:
             collection_type = "Донатеры и Спонсоры"
         elif max_donat_now > 0:
@@ -8812,8 +8848,8 @@ def build_admin_panel_view() -> str:
             "⚙️ *ПАНЕЛЬ АДМИНИСТРАТОРА SCM PARTY* ⚙️\n"
             "━━━━━━━━━━━━━━━━━━━━━━\n\n"
             f"👥 *Участников SCM:* {total_participants}\n"
-            f"💰 *Донатеров SCM:* {donat_count}/{get_max_donat()}\n"
-            f"💎 *Спонсоров SCM:* {ruby_count}/{get_max_ruby()}\n"
+            f"💰 *Донатеров SCM:* {donat_count}/{max_donat_now}\n"
+            f"💎 *Спонсоров SCM:* {ruby_count}/{max_ruby_now}\n"
             f"🎲 *Гостей SCM:* {guest_count}\n"
             f"💵 *Собрано SCM:* {total_revenue}₽\n"
             "━━━━━━━━━━━━━━━━━━━━━━\n"
