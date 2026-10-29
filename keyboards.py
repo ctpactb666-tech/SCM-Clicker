@@ -359,22 +359,20 @@ class Keyboards:
         )
 
     @staticmethod
-    def admin_guests_reply() -> ReplyKeyboardMarkup:
-        """"🔢 Сколько гостей" (лимит гостей), "📋 Список гостей" и
-        "♻️ Сброс в ожидание" убраны - лимит гостей теперь задаётся прямо
-        при открытии сбора (🤖 Авторежим / 🕹 Ручной сбор), а список гостей
-        и так виден в "📋 Финальный список". Рандомайзер оставлен - его
-        можно запустить вручную досрочно, не дожидаясь автозапуска при
-        заполнении мест."""
-        return ReplyKeyboardMarkup(
-            keyboard=[
-                [KeyboardButton(text="🗑 Удалить гостя")],
-                [KeyboardButton(text="🎲 Запустить рандомайзер")],
-                [KeyboardButton(text="🔵 Гости сбора №2")],
+    def admin_guests_reply(allow_free_guests: bool = True) -> ReplyKeyboardMarkup:
+        """Only show manual/random guest controls in a free-guest round."""
+        rows = [[KeyboardButton(text="🗑 Удалить гостя")]]
+        if allow_free_guests:
+            rows.append([KeyboardButton(text="🎲 Запустить рандомайзер")])
+        rows.append([KeyboardButton(text="🔵 Гости сбора №2")])
+        if allow_free_guests:
+            rows.extend([
                 [KeyboardButton(text="📋 Предварительный список гостей")],
                 [KeyboardButton(text="✍️ Вставить список гостей")],
-                [KeyboardButton(text="🔙 Назад")],
-            ],
+            ])
+        rows.append([KeyboardButton(text="🔙 Назад")])
+        return ReplyKeyboardMarkup(
+            keyboard=rows,
             resize_keyboard=True,
             input_field_placeholder="Гости SCM..."
         )
