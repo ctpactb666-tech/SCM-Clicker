@@ -13473,7 +13473,7 @@ def build_guests_menu_text() -> str:
             text += "❌ Нет гостей SCM\n\n"
 
         text += "━━━━━━━━━━━━━━━━━━━━━━\n"
-        text += "💡 Сбор №1: рандомайзер или ручной список.\n🔵 Сбор №2: по одному или несколько гостей сразу. Лимиты раздельные."
+        text += "☀️ Сбор №1: режим гостей выбирается при открытии сбора.\n🔵 Сбор №2: отдельный режим и лимит гостей."
     return text
 
 @router.message(F.text == "🎲 Гости SCM")
@@ -13482,7 +13482,13 @@ async def handle_admin_guests_btn(message: Message):
         return
     real_user_id = message.from_user.id
     temp_data.setdefault(real_user_id, {})['admin_back_target'] = 'manage_users'
-    sent = await message.answer(build_guests_menu_text(), reply_markup=Keyboards.admin_guests_reply(), parse_mode="Markdown")
+    with Database() as db:
+        free_guests_allowed = db.get_setting("guest_admission_mode", "legacy") in ("random", "legacy")
+    sent = await message.answer(
+        build_guests_menu_text(),
+        reply_markup=Keyboards.admin_guests_reply(allow_free_guests=free_guests_allowed),
+        parse_mode="Markdown",
+    )
     await clear_previous_tab_after(message, real_user_id, sent.message_id)
 
 @router.message(F.text == "🗑 Удалить гостя")
@@ -20390,7 +20396,7 @@ async def admin_manage_guests(callback: CallbackQuery):
             text += "❌ Нет гостей SCM\n\n"
 
         text += "━━━━━━━━━━━━━━━━━━━━━━\n"
-        text += "💡 Сбор №1: рандомайзер или ручной список.\n🔵 Сбор №2: по одному или несколько гостей сразу. Лимиты раздельные."
+        text += "☀️ Сбор №1: режим гостей выбирается при открытии сбора.\n🔵 Сбор №2: отдельный режим и лимит гостей."
 
     keyboard = InlineKeyboardMarkup(
         inline_keyboard=[
