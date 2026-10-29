@@ -1532,83 +1532,11 @@ async def player_profile(req):
         taps=db.query(func.coalesce(func.sum(ClickerTap.tap_count),0)).filter_by(user_id=other).scalar() or 0
         rank_row=db.query(ClickerAccount.user_id,func.row_number().over(order_by=ClickerAccount.xp.desc()).label('rn')).subquery()
         rank=db.query(rank_row.c.rn).filter(rank_row.c.user_id==other).scalar() or 0
-        online=bool(db.query(ClickerTap).filter(ClickerTap.user_id==other,ClickerTap.created_at>=datetime.utcnow()-timedelta(minutes=5)).first())
-        likes=db.query(func.count(ClickerVote.id)).filter_by(target_id=other,value=1).scalar() or 0
-        dislikes=db.query(func.count(ClickerVote.id)).filter_by(target_id=other,value=-1).scalar() or 0
-        mine=db.query(ClickerVote).filter_by(voter_id=uid,target_id=other).first()
-        subscribers=db.query(func.count(ClickerSubscription.id)).filter_by(target_id=other).scalar() or 0
-        subscribed=bool(db.query(ClickerSubscription).filter_by(subscriber_id=uid,target_id=other).first())
         return j({'user_id':other,'name':a.display_name or f'User {other}',
                   'username':a.username or '', 'tag':a.game_tag or '', 'level':a.level, 'xp':a.xp,
-                  'total_taps':int(taps), 'rank':int(rank), 'online':online,
-                  'likes':int(likes),'dislikes':int(dislikes),
-                  'my_vote':int(mine.value) if mine else 0,
-                  'subscribers_count':int(subscribers),'is_subscribed':subscribed})
+                  'total_taps':int(taps), 'rank':int(rank)})
     finally:db.close()
 
-VOICE_UPLOAD_EXT={'.webm','.ogg','.oga','.mp3','.m4a','.wav'}
-VOICE_UPLOAD_DIR=os.path.join(os.path.dirname(__file__),'assets','uploads','voice')
-async def voice_upload(req):
-    """Голосовое сообщение (запись с микрофона) для общего/личных чатов
-    Mini App - по последней просьбе доступно ТОЛЬКО админам."""
-    uid,u=auth(req)
-    db=SessionLocal()
-    try:
-        if not is_admin(db,uid):return j({'error':'Голосовые сообщения в чате доступны только администраторам'},403)
-    finally:db.close()
-    reader=await req.multipart()
-    field=await reader.next()
-    if field is None or field.name!='file':return j({'error':'Файл не передан'},400)
-    ext=os.path.splitext(field.filename or '')[1].lower() or '.webm'
-    if ext not in VOICE_UPLOAD_EXT:return j({'error':'Недопустимый формат голосового сообщения'},400)
-    os.makedirs(VOICE_UPLOAD_DIR,exist_ok=True)
-    fname=f"{uuid.uuid4().hex}{ext}"
-    fpath=os.path.join(VOICE_UPLOAD_DIR,fname)
-    size=0;MAX=8*1024*1024
-    with open(fpath,'wb') as f:
-        while True:
-            chunk=await field.read_chunk(65536)
-            if not chunk:break
-            size+=len(chunk)
-            if size>MAX:
-                f.close();os.remove(fpath)
-                return j({'error':'Голосовое слишком длинное (максимум 8 МБ)'},400)
-            f.write(chunk)
-    return j({'ok':True,'url':f'/assets/uploads/voice/{fname}'})
-
-async def rate_player(req):
-    """Лайк/дизлайк аккаунта - без подтверждения, в отличие от друзей.
-    value: 1 (лайк), -1 (дизлайк), 0 (убрать свой голос)."""
-    uid,u=auth(req);d=await req.json();other=int(d.get('user_id') or 0);value=int(d.get('value',0))
-    if not other or other==uid:return j({'error':'Некорректный пользователь'},400)
-    if value not in (1,-1,0):return j({'error':'Некорректное значение'},400)
-    db=SessionLocal()
-    try:
-        row=db.query(ClickerVote).filter_by(voter_id=uid,target_id=other).first()
-        if value==0:
-            if row:db.delete(row)
-        else:
-            if row:row.value=value
-            else:db.add(ClickerVote(voter_id=uid,target_id=other,value=value))
-        db.commit()
-        likes=db.query(func.count(ClickerVote.id)).filter_by(target_id=other,value=1).scalar() or 0
-        dislikes=db.query(func.count(ClickerVote.id)).filter_by(target_id=other,value=-1).scalar() or 0
-        return j({'ok':True,'likes':int(likes),'dislikes':int(dislikes),'my_vote':value})
-    finally:db.close()
-async def toggle_subscribe(req):
-    uid,u=auth(req);d=await req.json();other=int(d.get('user_id') or 0);sub=bool(d.get('subscribe'))
-    if not other or other==uid:return j({'error':'Некорректный пользователь'},400)
-    db=SessionLocal()
-    try:
-        row=db.query(ClickerSubscription).filter_by(subscriber_id=uid,target_id=other).first()
-        if sub and not row:
-            db.add(ClickerSubscription(subscriber_id=uid,target_id=other))
-        elif not sub and row:
-            db.delete(row)
-        db.commit()
-        subscribers_count=db.query(func.count(ClickerSubscription.id)).filter_by(target_id=other).scalar() or 0
-        return j({'ok':True,'is_subscribed':sub,'subscribers_count':int(subscribers_count)})
-    finally:db.close()
 def parse_transfer_input(d):
     """Validate transfer fields before any database access or balance mutation."""
     if not isinstance(d, dict):
@@ -2844,7 +2772,7 @@ def _offload(handler):
     async def _wrapped(req):
         # Multipart readers belong to the aiohttp request event loop.
         # Do not consume uploaded content as JSON or move its stream to another loop.
-        if req.path in ("/api/upload/voice", "/api/admin/upload"):
+        if req.path == "/api/admin/upload":
             return await handler(req)
         if req.can_read_body and req.content_type == "application/json":
             if req.content_length is not None and req.content_length > 131072:
@@ -2900,7 +2828,7 @@ def make_app():
     app=web.Application(middlewares=[cors_middleware], client_max_size=28*1024*1024)
     app.router.add_options('/{path:.*}', lambda r: web.Response(status=204))
     routes=[
-      ('GET','/api/health',lambda r:j({'ok':True,'service':'scm-clicker','build':'scm-clicker','source_fingerprint':os.getenv('SCM_DEPLOY_FINGERPRINT',''),'bot_username':os.getenv('BOT_USERNAME',''),'miniapp_url':os.getenv('MINIAPP_URL',os.getenv('BOTHOST_PUBLIC_URL',''))})),('GET','/api/avatar/{user_id}',avatar),('POST','/api/client-error',client_error),('GET','/api/auth/session',auth_session),('GET','/api/me',me),('POST','/api/click',click),('GET','/api/upgrades',upgrades),('POST','/api/upgrade',upgrade),('POST','/api/rate',rate_player),('POST','/api/subscribe',toggle_subscribe),('GET','/api/players',players),('GET','/api/players/profile',player_profile),('POST','/api/upload/voice',voice_upload),('POST','/api/bot/sync',sync_to_main_bot),('POST','/api/transfer',peer_transfers_disabled),('GET','/api/leaderboard',leaderboard),('POST','/api/daily-bonus',daily_bonus),('GET','/api/activity',activity_feed),('GET','/api/tasks',tasks),('POST','/api/tasks/claim',task_claim),('GET','/api/tours',tours),('POST','/api/tours/join',tour_join),
+      ('GET','/api/health',lambda r:j({'ok':True,'service':'scm-clicker','build':'scm-clicker','source_fingerprint':os.getenv('SCM_DEPLOY_FINGERPRINT',''),'bot_username':os.getenv('BOT_USERNAME',''),'miniapp_url':os.getenv('MINIAPP_URL',os.getenv('BOTHOST_PUBLIC_URL',''))})),('GET','/api/avatar/{user_id}',avatar),('POST','/api/client-error',client_error),('GET','/api/auth/session',auth_session),('GET','/api/me',me),('POST','/api/click',click),('GET','/api/upgrades',upgrades),('POST','/api/upgrade',upgrade),('GET','/api/players',players),('GET','/api/players/profile',player_profile),('POST','/api/bot/sync',sync_to_main_bot),('POST','/api/transfer',peer_transfers_disabled),('GET','/api/leaderboard',leaderboard),('POST','/api/daily-bonus',daily_bonus),('GET','/api/activity',activity_feed),('GET','/api/tasks',tasks),('POST','/api/tasks/claim',task_claim),('GET','/api/tours',tours),('POST','/api/tours/join',tour_join),
       ('GET','/api/admin/dashboard',admin_dashboard),('GET','/api/admin/users',admin_users),('POST','/api/admin/users/adjust',admin_user_adjust),('POST','/api/admin/users/reset-upgrades',admin_user_reset_upgrades),('POST','/api/admin/users/set-admin',admin_user_set_admin),('POST','/api/admin/users/set-banned',admin_user_set_banned),('GET','/api/admin/catalog',admin_catalog),('GET','/api/admin/upgrades',admin_upgrades),('POST','/api/admin/upgrades/save',admin_upgrade_save),('POST','/api/admin/upgrades/toggle',admin_upgrade_toggle),('GET','/api/admin/upgrade-levels',admin_upgrade_levels),('POST','/api/admin/upgrade-levels/save',admin_upgrade_level_save),('POST','/api/admin/upgrade-levels/delete',admin_upgrade_level_delete),('GET','/api/admin/settings',admin_settings),('POST','/api/admin/settings',admin_settings_save),('GET','/api/admin/tours',admin_tours),('POST','/api/admin/tours/save',admin_tour_save),('POST','/api/admin/tours/toggle',admin_tour_toggle),('GET','/api/admin/tasks',admin_tasks),('POST','/api/admin/tasks/save',admin_task_save),('POST','/api/admin/tasks/toggle',admin_task_toggle),('GET','/api/admin/security',admin_security),]
     for method,path,fn in routes:
         # Оборачиваем только настоящие async def - health-check (обычная
@@ -2909,7 +2837,7 @@ def make_app():
         wrapped_fn = _offload(fn) if _asyncio.iscoroutinefunction(fn) else fn
         getattr(app.router,f'add_{method.lower()}')(path,wrapped_fn)
     root=os.path.dirname(__file__)
-    for sub in ('','private','voice'):
+    for sub in ('','private'):
         os.makedirs(os.path.join(root,'assets','uploads',sub),exist_ok=True)
     os.makedirs(os.path.join(root,'assets','avatars'),exist_ok=True)
     app.router.add_static('/assets/',os.path.join(root,'assets'),show_index=False)

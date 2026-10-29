@@ -19,6 +19,10 @@ class ClickerSimplifiedUiTests(unittest.TestCase):
             'id="myGiftsShowcase"', 'id="friendPendingCard"',
             'id="statFriends"', 'id="achievementList"', 'id="gatherList"',
             'loadFriendsList()', '/api/achievements', '/api/friends',
+            'id="quickTasks"', 'class="rightcol"', 'loadTasksQuick',
+            'bindChatInput', 'voiceRecorder', 'sendCommissionPercent',
+            'giftgrid{', 'giftcard{', '.private-user{', '.profile-action-btn{',
+            '.ach-tile{', '.mini-nav{',
         ):
             with self.subTest(banned=banned):
                 self.assertNotIn(banned, source)
@@ -111,6 +115,9 @@ class ClickerSimplifiedUiTests(unittest.TestCase):
             ("POST", "/api/admin/gifts/toggle"),
             ("POST", "/api/admin/upload"),
             ("GET", "/api/admin/gift-library"),
+            ("POST", "/api/rate"),
+            ("POST", "/api/subscribe"),
+            ("POST", "/api/upload/voice"),
             ("GET", "/api/friends"),
             ("POST", "/api/friends/add"),
             ("GET", "/api/friends/pending"),
