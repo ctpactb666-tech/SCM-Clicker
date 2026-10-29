@@ -2738,6 +2738,8 @@ _DB_EXECUTOR = _ThreadPoolExecutor(max_workers=_configured_db_workers(), thread_
 # Stripe per-account locks bound to the main aiohttp event loop. Serialize
 # competing clicks, bonuses, upgrades and transfers within this worker process.
 _USER_LOCKS = [_asyncio.Lock() for _ in range(512)]
+# Rate-limited slow-request diagnostics; successful rapid tap access logs remain off.
+_SLOW_HTTP_LAST_LOG = {}
 
 def _offload(handler):
     """Оборачивает async-хендлер aiohttp так, чтобы его выполнение (включая
@@ -2781,12 +2783,27 @@ def _offload(handler):
                 loop.close()
 
         current_loop = _asyncio.get_running_loop()
+        started_at = current_loop.time()
         signed_user = valid_init(req.headers.get("X-Telegram-Init-Data", ""))
         uid = signed_user["id"] if signed_user else _session_user(req)
-        if uid:
-            async with _USER_LOCKS[int(uid) % len(_USER_LOCKS)]:
-                return await current_loop.run_in_executor(_DB_EXECUTOR, _run_in_own_loop)
-        return await current_loop.run_in_executor(_DB_EXECUTOR, _run_in_own_loop)
+        try:
+            if uid:
+                async with _USER_LOCKS[int(uid) % len(_USER_LOCKS)]:
+                    return await current_loop.run_in_executor(_DB_EXECUTOR, _run_in_own_loop)
+            return await current_loop.run_in_executor(_DB_EXECUTOR, _run_in_own_loop)
+        finally:
+            # The bot already records slow Telegram updates. Measure Clicker
+            # separately, including worker-queue and per-user lock wait time.
+            # Do not log user IDs, parameters, tokens or successful HTTP bodies.
+            elapsed_ms = (current_loop.time()-started_at)*1000
+            if elapsed_ms >= 1000 and req.path in (
+                    '/api/click','/api/me','/api/upgrade',
+                    '/api/upgrades','/api/leaderboard'):
+                now = current_loop.time()
+                if now-_SLOW_HTTP_LAST_LOG.get(req.path,-1e12)>=60:
+                    _SLOW_HTTP_LAST_LOG[req.path]=now
+                    log.warning('SLOW_CLICKER_API path=%s duration_ms=%.0f',
+                                req.path,elapsed_ms)
     return _wrapped
 
 # Публичный псевдоним - тот же самый offload нужен и для вебхука Алисы
