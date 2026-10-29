@@ -733,8 +733,11 @@ def current_role_selection_keyboard(user_id: int = None) -> ReplyKeyboardMarkup:
     за баллы (get_plus_guest_slot_limit) - если он уже выбран весь, кнопка
     не показывается, даже если общие гостевые места ещё свободны (они
     зарезервированы под обычных гостей)."""
+    with Database() as db:
+        admission_mode = db.get_setting('guest_admission_mode', 'legacy')
     show_guest_no_queue = False
-    if user_id is not None and get_max_guest() > 0 and not is_collection_test_mode():
+    if (admission_mode in ("e", "legacy") and user_id is not None
+            and get_max_guest() > 0 and not is_collection_test_mode()):
         chat_id = get_shared_e_balance_chat_id()
         if chat_id:
             with Database() as db:
@@ -742,14 +745,15 @@ def current_role_selection_keyboard(user_id: int = None) -> ReplyKeyboardMarkup:
                 current_guest_count = len(db.get_participants_by_role(ParticipantRole.GUEST))
                 plus_guest_used = len([p for p in db.get_participants_by_role(ParticipantRole.GUEST) if p.guest_via_plus])
             show_guest_no_queue = (
-                points >= get_plus_redeem_cost()
+                (admission_mode == "e" or points >= get_plus_redeem_cost())
                 and current_guest_count < get_max_guest()
                 and plus_guest_used < get_plus_guest_slot_limit()
             )
     return Keyboards.role_selection_keyboard(
         show_donat=get_max_donat() > 0,
         show_ruby=get_max_ruby() > 0,
-        show_guest=get_max_guest() > 0 and get_max_donat() > 0,
+        show_guest=(admission_mode in ("random", "legacy")
+                    and get_max_guest() > 0 and get_max_donat() > 0),
         show_guest_no_queue=show_guest_no_queue
     )
 
@@ -1220,6 +1224,8 @@ async def maybe_trigger_auto_randomizer(bot):
     Срабатывает максимум один раз за сбор - флаг 'randomizer_triggered' сбрасывается
     заново при каждой публикации нового автосбора (см. admin_auto_mode_confirm)."""
     with Database() as db:
+        if db.get_setting('guest_admission_mode', 'legacy') in ("e", "none"):
+            return
         already = db.get_setting('randomizer_triggered', '0') == '1'
         if already:
             return
@@ -2521,7 +2527,9 @@ def get_plus_redeem_cost() -> int:
     из панели (👑 Супер админ панель -> ➕ Управление системой + ->
     ✏️ Редактор лимита для гостя), без правки кода/переразвёртывания."""
     with Database() as db:
-        val = db.get_setting('plus_redeem_cost', '')
+        mode = db.get_setting('guest_admission_mode', 'legacy')
+        val = (db.get_setting('guest_e_cost', '') if mode == "e"
+               else db.get_setting('plus_redeem_cost', ''))
     try:
         return int(val) if val else 100
     except ValueError:
@@ -2556,6 +2564,10 @@ def get_plus_guest_extra_slots() -> int:
 def get_plus_guest_slot_limit() -> int:
     """Итоговый лимит гостевых мест за Е-баллы в ТЕКУЩЕМ сборе: автоматическая
     доля от max_guest (по проценту) + разовая добавка, если админ её ставил."""
+    with Database() as db:
+        paid_only = db.get_setting('guest_admission_mode', 'legacy') == "e"
+    if paid_only:
+        return get_max_guest()
     max_g = get_max_guest()
     ratio_percent = get_plus_guest_ratio_percent()
     base = (max_g * ratio_percent) // 100
@@ -4597,6 +4609,9 @@ async def handle_guest_wish(message: Message, state: FSMContext):
     участвовать вообще. Теперь только те, кто сам явно заявил желание."""
     real_user_id = message.from_user.id
     with Database() as db:
+        if db.get_setting('guest_admission_mode', 'legacy') not in ("random", "legacy"):
+            await message.answer("В текущем сборе бесплатных гостевых заявок нет.")
+            return
         user_id = db.get_effective_user_id(real_user_id)
         participant = db.get_participant(user_id)
         if not participant:
@@ -5632,7 +5647,7 @@ def build_profile_view(real_user_id: int):
             # единого экрана профиля. Оставили монетку только эмодзи в этой
             # же строке - виден "монетный" стиль, но без дублирования и без
             # лишнего сообщения.
-            text += f"🪙 *Ебалы:* {plus_total} ({get_plus_redeem_cost()} Е = гость без очереди)\n"
+            text += f"🪙 *Ебалы:* {plus_total}\n"
 
         text += (
             "━━━━━━━━━━━━━━━━━━━━━━\n"
@@ -8338,6 +8353,9 @@ async def show_guest_randomizer_entry(message: Message):
         return
 
     with Database() as db:
+        if db.get_setting("guest_admission_mode", "legacy") in ("e", "none"):
+            await message.answer("Рандомайзер в этом сборе отключён. Гости только за Е либо недоступны.")
+            return
         participants = db.get_all_participants()
         available_count = len([p for p in participants if p.role == ParticipantRole.PENDING and p.is_guest])
         current_guest_count = len([p for p in participants if p.role == ParticipantRole.GUEST])
