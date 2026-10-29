@@ -14741,15 +14741,8 @@ async def process_salary_amount(message: Message, state: FSMContext):
         parse_mode="Markdown"
     )
 
-async def maybe_pay_salaries(bot):
-    """Раз в ~30 дней (индивидуально по каждому админу, от даты его
-    last_paid_at, а не единой датой на всех - у всех может быть разный
-    момент добавления на зарплату) - начисляет оклад и уведомляет лично."""
-    chat_id = get_welcome_chat_id()
-    if not chat_id:
-        return
-
-    now = now_local()
+def _pay_due_salaries(chat_id, now):
+    """Perform the existing salary credits in one worker, returning only IDs/amounts."""
     with Database() as db:
         salaried = db.get_all_salaried_admins(chat_id)
         to_pay = []
@@ -14757,21 +14750,32 @@ async def maybe_pay_salaries(bot):
             if s.monthly_salary <= 0:
                 continue
             if s.last_paid_at is None or (now - s.last_paid_at) >= timedelta(days=30):
-                to_pay.append(s)
+                to_pay.append((s.user_id, s.monthly_salary))
+        for user_id, salary in to_pay:
+            db.pay_salary(chat_id, user_id, salary)
+            db.mark_salary_paid(chat_id, user_id, now)
+    return to_pay
 
-        for s in to_pay:
-            db.pay_salary(chat_id, s.user_id, s.monthly_salary)
-            db.mark_salary_paid(chat_id, s.user_id, now)
 
-    for s in to_pay:
+async def maybe_pay_salaries(bot):
+    """Раз в ~30 дней (индивидуально по каждому админу, от даты его
+    last_paid_at, а не единой датой на всех - у всех может быть разный
+    момент добавления на зарплату) - начисляет оклад и уведомляет лично."""
+    chat_id = await _run_bot_db(get_welcome_chat_id)
+    if not chat_id:
+        return
+
+    now = now_local()
+    to_pay = await _run_bot_db(_pay_due_salaries, chat_id, now)
+    for user_id, salary in to_pay:
         try:
             await bot.send_message(
-                s.user_id,
-                f"💼 *Вам зачислена зарплата Е-баллами!*\n\nНачислено: +{s.monthly_salary} 💎\n\nСпасибо за работу!",
+                user_id,
+                f"💼 *Вам зачислена зарплата Е-баллами!*\n\nНачислено: +{salary} 💎\n\nСпасибо за работу!",
                 parse_mode="Markdown"
             )
         except Exception as e:
-            logger.warning(f"Не удалось уведомить {s.user_id} о зарплате: {e}")
+            logger.warning(f"Не удалось уведомить {user_id} о зарплате: {e}")
 
 # ===== ЛИЧНАЯ ОТПРАВКА Е-БАЛЛОВ (только зарплатным админам) =====
 # "📤 Отправить Е-баллы" в профиле - доступно ТОЛЬКО тем, кто на зарплате
@@ -19115,6 +19119,51 @@ async def delete_message_after_delay(bot, chat_id: int, message_id: int, delay_s
     except Exception as e:
         logger.debug(f"Не удалось авто-удалить сообщение {message_id} в чате {chat_id}: {e}")
 
+def _game_reminder_maintenance_pass():
+    """Regular maintenance executed in a DB worker; preserve existing order."""
+    with Database() as db:
+        # Раз в сутки чистим бэкапы старше 3 дней - на случай затишья, когда
+        # долго не создаётся ни одного нового бэкапа (create_backup чистит
+        # сама при каждом вызове, но этого недостаточно, если вызовов давно
+        # не было).
+        today_str = datetime.now().strftime('%Y-%m-%d')
+        if db.get_setting('backups_last_cleanup_date', '') != today_str:
+            db.cleanup_old_backups(days=3)
+            db.set_setting('backups_last_cleanup_date', today_str)
+
+        # Дневная статистика активности группы - храним только последние
+        # 30 дней, иначе таблица растёт бесконечно (запись на человека в день).
+        if db.get_setting('activity_daily_last_cleanup_date', '') != today_str:
+            db.cleanup_old_daily_activity(days=30)
+            db.set_setting('activity_daily_last_cleanup_date', today_str)
+
+        # Рейтинг/бейджи обнуляются раз в полгода целиком - следующая
+        # проверка каждую минуту (тот же цикл), но реально срабатывает
+        # только когда 180 дней истекло с прошлого обнуления.
+        rating_period_start_str = db.get_setting('rating_period_start', '')
+        if not rating_period_start_str:
+            db.set_setting('rating_period_start', datetime.now().isoformat())
+        else:
+            try:
+                rating_period_start = datetime.fromisoformat(rating_period_start_str)
+            except ValueError:
+                rating_period_start = datetime.now()
+                db.set_setting('rating_period_start', rating_period_start.isoformat())
+            if datetime.now() - rating_period_start >= timedelta(days=180):
+                db.reset_all_badge_stats()
+                db.set_setting('rating_period_start', datetime.now().isoformat())
+                logger.info("🏆 Рейтинг/бейджи обнулены - прошло 6 месяцев")
+
+        # Модуль активности группы - проверка неактивных раз в сутки
+        # (предупреждения + автокик), см. maybe_run_inactivity_check().
+        run_activity_check = db.get_setting('activity_last_check_date', '') != today_str
+        if run_activity_check:
+            db.set_setting('activity_last_check_date', today_str)
+
+        expired_user_votes = db.get_expired_user_collection_votes()
+    return run_activity_check, expired_user_votes
+
+
 async def game_reminder_watchdog(bot):
     """Вечный фоновый цикл: раз в минуту проверяет время относительно party_time
     (считается сегодняшним). Через час после начала - автоматически закрывает
@@ -19126,46 +19175,8 @@ async def game_reminder_watchdog(bot):
     группу поверх сообщений от рандомайзера гостей/"Пригласить в игру")."""
     while True:
         try:
-            with Database() as db:
-                # Раз в сутки чистим бэкапы старше 3 дней - на случай затишья, когда
-                # долго не создаётся ни одного нового бэкапа (create_backup чистит
-                # сама при каждом вызове, но этого недостаточно, если вызовов давно
-                # не было).
-                today_str = datetime.now().strftime('%Y-%m-%d')
-                if db.get_setting('backups_last_cleanup_date', '') != today_str:
-                    db.cleanup_old_backups(days=3)
-                    db.set_setting('backups_last_cleanup_date', today_str)
-
-                # Дневная статистика активности группы - храним только последние
-                # 30 дней, иначе таблица растёт бесконечно (запись на человека в день).
-                if db.get_setting('activity_daily_last_cleanup_date', '') != today_str:
-                    db.cleanup_old_daily_activity(days=30)
-                    db.set_setting('activity_daily_last_cleanup_date', today_str)
-
-                # Рейтинг/бейджи обнуляются раз в полгода целиком - следующая
-                # проверка каждую минуту (тот же цикл), но реально срабатывает
-                # только когда 180 дней истекло с прошлого обнуления.
-                rating_period_start_str = db.get_setting('rating_period_start', '')
-                if not rating_period_start_str:
-                    db.set_setting('rating_period_start', datetime.now().isoformat())
-                else:
-                    try:
-                        rating_period_start = datetime.fromisoformat(rating_period_start_str)
-                    except ValueError:
-                        rating_period_start = datetime.now()
-                        db.set_setting('rating_period_start', rating_period_start.isoformat())
-                    if datetime.now() - rating_period_start >= timedelta(days=180):
-                        db.reset_all_badge_stats()
-                        db.set_setting('rating_period_start', datetime.now().isoformat())
-                        logger.info("🏆 Рейтинг/бейджи обнулены - прошло 6 месяцев")
-
-                # Модуль активности группы - проверка неактивных раз в сутки
-                # (предупреждения + автокик), см. maybe_run_inactivity_check().
-                run_activity_check = db.get_setting('activity_last_check_date', '') != today_str
-                if run_activity_check:
-                    db.set_setting('activity_last_check_date', today_str)
-
-                expired_user_votes = db.get_expired_user_collection_votes()
+            run_activity_check, expired_user_votes = await _run_bot_db(
+                _game_reminder_maintenance_pass)
 
             if run_activity_check:
                 try:
