@@ -94,7 +94,7 @@ class UpdateTimingMiddleware(BaseMiddleware):
             return await handler(event, data)
         finally:
             elapsed_ms = (time.perf_counter() - started) * 1000
-            if elapsed_ms >= 1000:
+            if elapsed_ms >= (700 if kind == "callback" else 1000):
                 logger.warning(
                     "SLOW_UPDATE kind=%s duration_ms=%.0f update_id=%s",
                     kind, elapsed_ms, event.update_id,
@@ -189,6 +189,20 @@ def cleanup_legacy_voice_assistant_data():
                 "освобождено неподтверждённых броней: %s",
                 cleaned, reservations_released
             )
+
+
+async def event_loop_lag_watchdog(interval: float = 1.0, warn_ms: int = 400):
+    """Warn when a synchronous DB or CPU task freezes Telegram responsiveness.
+
+    This only measures event-loop scheduling; it changes no registrations,
+    balances, acknowledgements or timers.
+    """
+    while True:
+        started = time.monotonic()
+        await asyncio.sleep(interval)
+        stalled_ms = max(0.0, (time.monotonic() - started - interval) * 1000)
+        if stalled_ms >= warn_ms:
+            logger.warning("SCM_EVENT_LOOP_STALL lag_ms=%.0f", stalled_ms)
 
 
 async def main():
@@ -317,6 +331,7 @@ async def main():
 
     # Сторожевой цикл напоминания "за 30 минут до игры" - тоже переживает рестарт
     background_tasks = [
+        asyncio.create_task(event_loop_lag_watchdog()),
         asyncio.create_task(game_reminder_watchdog(bot)),
         asyncio.create_task(collection_two_auto_open_watchdog(bot)),
         asyncio.create_task(collection_backup_watchdog()),
