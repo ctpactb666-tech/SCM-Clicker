@@ -8714,11 +8714,17 @@ def build_admin_panel_view() -> str:
     раздела теперь reply-меню снизу (Keyboards.admin_root_keyboard), а не
     инлайн под этим сообщением - навигация по разделам идёт через них."""
     with Database() as db:
-        participants = db.get_all_participants()
+        # Count roles in SQL: do not transfer all participant records.
+        from sqlalchemy import func
+        counts = dict(
+            db.db.query(Participant.role, func.count(Participant.id))
+            .group_by(Participant.role).all()
+        )
+        total_participants = sum(counts.values())
         total_revenue = get_active_collection_stat(db, 'total_revenue')
-        guest_count = len([p for p in participants if p.role == ParticipantRole.GUEST])
-        donat_count = len([p for p in participants if p.role == ParticipantRole.DONAT])
-        ruby_count = len([p for p in participants if p.role == ParticipantRole.RUBY])
+        guest_count = counts.get(ParticipantRole.GUEST, 0)
+        donat_count = counts.get(ParticipantRole.DONAT, 0)
+        ruby_count = counts.get(ParticipantRole.RUBY, 0)
 
         party_count = get_party_count()
         min_tickets = get_min_tickets_effective()
@@ -8749,7 +8755,7 @@ def build_admin_panel_view() -> str:
         text = (
             "⚙️ *ПАНЕЛЬ АДМИНИСТРАТОРА SCM PARTY* ⚙️\n"
             "━━━━━━━━━━━━━━━━━━━━━━\n\n"
-            f"👥 *Участников SCM:* {len(participants)}\n"
+            f"👥 *Участников SCM:* {total_participants}\n"
             f"💰 *Донатеров SCM:* {donat_count}/{get_max_donat()}\n"
             f"💎 *Спонсоров SCM:* {ruby_count}/{get_max_ruby()}\n"
             f"🎲 *Гостей SCM:* {guest_count}\n"
@@ -8831,9 +8837,8 @@ async def show_admin_panel(message: Message):
             parse_mode="Markdown"
         )
         return
-    text = build_admin_panel_view()
-    with Database() as db:
-        collection_already_open = db.get_setting('collection_open', '0') == '1'
+    # Send SQL work to bounded workers rather than block the Telegram loop.
+    text = await _run_bot_db(build_admin_panel_view)
     sent = await send_message_with_background(message, text, parse_mode="Markdown", reply_markup=Keyboards.admin_root_keyboard(is_super_admin(real_user_id), show_collection_start=True))
     await clear_previous_tab_after(message, real_user_id, sent.message_id)
 
@@ -8934,9 +8939,8 @@ async def handle_admin_back_to_panel(message: Message):
     if not is_admin(message.from_user.id):
         return
     real_user_id = message.from_user.id
-    text = build_admin_panel_view()
-    with Database() as db:
-        collection_already_open = db.get_setting('collection_open', '0') == '1'
+    # Send SQL work to bounded workers rather than block the Telegram loop.
+    text = await _run_bot_db(build_admin_panel_view)
     sent = await send_message_with_background(message, text, parse_mode="Markdown", reply_markup=Keyboards.admin_root_keyboard(is_super_admin(real_user_id), show_collection_start=True))
     await clear_previous_tab_after(message, real_user_id, sent.message_id)
 
@@ -12180,11 +12184,17 @@ async def handle_admin_close_collection_btn(message: Message, state: FSMContext)
 
 def build_scm_settings_text() -> str:
     with Database() as db:
-        participants = db.get_all_participants()
+        # Count roles in SQL: do not transfer all participant records.
+        from sqlalchemy import func
+        counts = dict(
+            db.db.query(Participant.role, func.count(Participant.id))
+            .group_by(Participant.role).all()
+        )
+        total_participants = sum(counts.values())
         total_revenue = get_active_collection_stat(db, 'total_revenue')
-        guest_count = len([p for p in participants if p.role == ParticipantRole.GUEST])
-        donat_count = len([p for p in participants if p.role == ParticipantRole.DONAT])
-        ruby_count = len([p for p in participants if p.role == ParticipantRole.RUBY])
+        guest_count = counts.get(ParticipantRole.GUEST, 0)
+        donat_count = counts.get(ParticipantRole.DONAT, 0)
+        ruby_count = counts.get(ParticipantRole.RUBY, 0)
 
     party_count = get_party_count()
     min_tickets = get_min_tickets_effective()
@@ -12203,7 +12213,7 @@ def build_scm_settings_text() -> str:
         f"📝 Реквизиты: {get_active_payment_info()['details']}\n\n"
         "━━━━━━━━━━━━━━━━━━━━━━\n"
         "👥 *Статистика:*\n"
-        f"👤 Участников: {len(participants)}\n"
+        f"👤 Участников: {total_participants}\n"
         f"💰 Донатеров: {donat_count}\n"
         f"💎 Спонсоров: {ruby_count}\n"
         f"🎲 Гостей: {guest_count}\n"
@@ -12216,7 +12226,8 @@ async def handle_admin_settings_full_btn(message: Message):
         return
     real_user_id = message.from_user.id
     temp_data.setdefault(real_user_id, {})['admin_back_target'] = 'manage_scm'
-    sent = await message.answer(build_scm_settings_text(), reply_markup=Keyboards.admin_scm_settings_reply(), parse_mode="Markdown")
+    text = await _run_bot_db(build_scm_settings_text)
+    sent = await message.answer(text, reply_markup=Keyboards.admin_scm_settings_reply(), parse_mode="Markdown")
     await clear_previous_tab_after(message, real_user_id, sent.message_id)
 
 @router.message(F.text == "📊 Настроить пороги")
