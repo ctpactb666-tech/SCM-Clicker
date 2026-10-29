@@ -8911,8 +8911,8 @@ async def handle_collection_slot_choice(callback: CallbackQuery, state: FSMConte
             await callback.answer("Откройте личный чат с ботом.", show_alert=True)
             return
         if slot == 2:
-            if not is_super_admin(callback.from_user.id):
-                await callback.answer("Приглашения второго сбора отправляет супер-администратор.", show_alert=True)
+            if not is_admin(callback.from_user.id):
+                await callback.answer("Приглашения второго сбора доступны администраторам.", show_alert=True)
                 return
             with Database() as db:
                 current = db.get_collection_slot(2)
@@ -8926,8 +8926,8 @@ async def handle_collection_slot_choice(callback: CallbackQuery, state: FSMConte
         return
     if slot == 2:
         if action in ("auto", "manual", "test"):
-            if not is_super_admin(callback.from_user.id) or callback.message.chat.type != "private":
-                await callback.answer("Сбор №2 настраивается супер-администратором в личном чате.", show_alert=True)
+            if not is_admin(callback.from_user.id) or callback.message.chat.type != "private":
+                await callback.answer("Управление сбором №2 доступно администраторам в личном чате.", show_alert=True)
                 return
             with Database() as db:
                 current = db.get_collection_slot(2)
@@ -8972,14 +8972,14 @@ async def handle_collection_slot_choice(callback: CallbackQuery, state: FSMConte
             await callback.answer()
             return
         if action == "auto":
-            if not is_super_admin(callback.from_user.id):
-                await callback.answer("Сбор №2 настраивается супер-администратором.", show_alert=True)
+            if not is_admin(callback.from_user.id):
+                await callback.answer("Управление сбором №2 доступно администраторам.", show_alert=True)
                 return
             await admin_auto_mode_start(callback, state, collection_slot=2)
             return
         if action == "manual":
-            if not is_super_admin(callback.from_user.id):
-                await callback.answer("Сбор №2 настраивается супер-администратором.", show_alert=True)
+            if not is_admin(callback.from_user.id):
+                await callback.answer("Управление сбором №2 доступно администраторам.", show_alert=True)
                 return
             await callback.message.answer(
                 "🔵 РУЧНОЙ СБОР №2\n\nВыберите роли, затем настройте анонс и остальные параметры:",
@@ -8992,8 +8992,8 @@ async def handle_collection_slot_choice(callback: CallbackQuery, state: FSMConte
             await callback.answer()
             return
         if action in ("complete", "close"):
-            if not is_super_admin(callback.from_user.id):
-                await callback.answer("Сбор №2 может завершать только супер-администратор.", show_alert=True)
+            if not is_admin(callback.from_user.id):
+                await callback.answer("Завершать сбор №2 может администратор.", show_alert=True)
                 return
             with Database() as db:
                 second = db.get_collection_slot(2)
@@ -9013,8 +9013,8 @@ async def handle_collection_slot_choice(callback: CallbackQuery, state: FSMConte
             await callback.answer()
             return
         if action == "test":
-            if not is_super_admin(callback.from_user.id):
-                await callback.answer("Сбор №2 настраивается супер-администратором.", show_alert=True)
+            if not is_admin(callback.from_user.id):
+                await callback.answer("Управление сбором №2 доступно администраторам.", show_alert=True)
                 return
             await admin_test_mode_start(callback, state, collection_slot=2)
             return
@@ -9041,7 +9041,7 @@ async def handle_collection_slot_choice(callback: CallbackQuery, state: FSMConte
 
 @router.callback_query(F.data == "scm2_test_convert")
 async def collection_two_test_convert(callback: CallbackQuery):
-    if not is_super_admin(callback.from_user.id) or callback.message.chat.type != "private":
+    if not is_admin(callback.from_user.id) or callback.message.chat.type != "private":
         await callback.answer("⛔ Доступ запрещён", show_alert=True)
         return
     try:
@@ -9086,7 +9086,7 @@ async def collection_two_test_convert(callback: CallbackQuery):
 
 @router.callback_query(F.data.startswith("scm2_begin_new:"))
 async def collection_two_begin_new_round(callback: CallbackQuery, state: FSMContext):
-    if not is_super_admin(callback.from_user.id) or callback.message.chat.type != "private":
+    if not is_admin(callback.from_user.id) or callback.message.chat.type != "private":
         await callback.answer("⛔ Доступ запрещён", show_alert=True)
         return
     action = callback.data.partition(":")[2]
@@ -9107,7 +9107,7 @@ async def collection_two_begin_new_round(callback: CallbackQuery, state: FSMCont
 
 @router.callback_query(F.data.startswith("scm2_manual_roles:"))
 async def collection_two_manual_roles(callback: CallbackQuery, state: FSMContext):
-    if not is_super_admin(callback.from_user.id) or callback.message.chat.type != "private":
+    if not is_admin(callback.from_user.id) or callback.message.chat.type != "private":
         await callback.answer("⛔ Доступ запрещён", show_alert=True)
         return
     choices = {"donat": (True, False), "ruby": (False, True), "both": (True, True)}
@@ -9314,15 +9314,15 @@ async def render_scm_two_settings(message):
 
 @router.message(F.text == "🔵 Управление сбором №2")
 async def scm_two_settings_entry(message: Message):
-    if not is_super_admin(message.from_user.id) or message.chat.type != "private":
-        await message.answer("⛔ Настройки сбора №2 доступны суперадминистратору.")
+    if not is_admin(message.from_user.id) or message.chat.type != "private":
+        await message.answer("⛔ Настройки сбора №2 доступны администраторам.")
         return
     await render_scm_two_settings(message)
 
 
 @router.callback_query(F.data.startswith("scm2_manage:"))
 async def scm_two_settings_callback(callback: CallbackQuery, state: FSMContext):
-    if not is_super_admin(callback.from_user.id) or callback.message.chat.type != "private":
+    if not is_admin(callback.from_user.id) or callback.message.chat.type != "private":
         await callback.answer("⛔ Доступ запрещён", show_alert=True)
         return
     action = (callback.data or "").partition(":")[2]
@@ -10123,14 +10123,14 @@ class SecondCollectionUserStates(StatesGroup):
 
 
 async def notify_collection_two_superadmins(bot, text: str, callback_data: str):
-    """Inform only env-configured SCM superadmins; never disclose receipts in groups."""
+    """Notify all currently authorized SCM admins in private chat."""
     keyboard = InlineKeyboardMarkup(inline_keyboard=[[
         InlineKeyboardButton(text="🔎 Открыть заявки №2", callback_data=callback_data)
     ]])
-    # In SCM Bot, superadmins are the original ADMIN_IDS in .env;
-    # runtime-added admins are excluded by is_super_admin().
-    for admin_id in sorted(set(config.ADMIN_IDS)):
-        if admin_id > 0 and is_super_admin(admin_id):
+    # Dynamic admins receive the same notices. Recheck role before delivery.
+    for raw_admin_id in get_all_admin_ids():
+        admin_id = int(raw_admin_id)
+        if admin_id > 0 and is_admin(admin_id):
             await safe_send_message(
                 bot, admin_id, text, reply_markup=keyboard, parse_mode=None,
             )
@@ -11109,7 +11109,7 @@ class SecondCollectionAdminStates(StatesGroup):
 
 @router.callback_query(F.data == "collection_two_set_time")
 async def collection_two_time_start(callback: CallbackQuery, state: FSMContext):
-    if not is_super_admin(callback.from_user.id) or callback.message.chat.type != "private":
+    if not is_admin(callback.from_user.id) or callback.message.chat.type != "private":
         await callback.answer("⛔ Доступ запрещён", show_alert=True)
         return
     await state.set_state(SecondCollectionAdminStates.waiting_start_time)
@@ -11123,7 +11123,7 @@ async def collection_two_time_start(callback: CallbackQuery, state: FSMContext):
 
 @router.message(SecondCollectionAdminStates.waiting_start_time)
 async def collection_two_time_save(message: Message, state: FSMContext):
-    if message.chat.type != "private" or not is_super_admin(message.from_user.id):
+    if message.chat.type != "private" or not is_admin(message.from_user.id):
         await state.clear()
         return
     value = (message.text or "").strip()
@@ -11147,7 +11147,7 @@ async def collection_two_time_save(message: Message, state: FSMContext):
 
 @router.callback_query(F.data == "collection_two_set_tariffs")
 async def collection_two_tariffs_start(callback: CallbackQuery, state: FSMContext):
-    if not is_super_admin(callback.from_user.id) or callback.message.chat.type != "private":
+    if not is_admin(callback.from_user.id) or callback.message.chat.type != "private":
         await callback.answer("⛔ Доступ запрещён", show_alert=True)
         return
     await state.set_state(SecondCollectionAdminStates.waiting_tariffs)
@@ -11157,7 +11157,7 @@ async def collection_two_tariffs_start(callback: CallbackQuery, state: FSMContex
 
 @router.message(SecondCollectionAdminStates.waiting_tariffs)
 async def collection_two_tariffs_save(message: Message, state: FSMContext):
-    if message.chat.type != "private" or not is_super_admin(message.from_user.id):
+    if message.chat.type != "private" or not is_admin(message.from_user.id):
         await state.clear()
         return
     values = (message.text or "").strip().split()
@@ -11180,7 +11180,7 @@ async def collection_two_tariffs_save(message: Message, state: FSMContext):
 
 @router.callback_query(F.data == "collection_two_set_limits")
 async def collection_two_limits_start(callback: CallbackQuery, state: FSMContext):
-    if not is_super_admin(callback.from_user.id) or callback.message.chat.type != "private":
+    if not is_admin(callback.from_user.id) or callback.message.chat.type != "private":
         await callback.answer("⛔ Доступ запрещён", show_alert=True)
         return
     with Database() as db:
@@ -11197,7 +11197,7 @@ async def collection_two_limits_start(callback: CallbackQuery, state: FSMContext
 
 @router.message(SecondCollectionAdminStates.waiting_limits)
 async def collection_two_limits_save(message: Message, state: FSMContext):
-    if message.chat.type != "private" or not is_super_admin(message.from_user.id):
+    if message.chat.type != "private" or not is_admin(message.from_user.id):
         await state.clear()
         return
     parts = (message.text or "").strip().split()
@@ -11337,7 +11337,7 @@ async def collection_two_fix_profile_confirm(callback: CallbackQuery):
 
 @router.callback_query(F.data == "collection_two_add_participant")
 async def collection_two_add_participant_start(callback: CallbackQuery, state: FSMContext):
-    if not is_super_admin(callback.from_user.id) or callback.message.chat.type != "private":
+    if not is_admin(callback.from_user.id) or callback.message.chat.type != "private":
         await callback.answer("⛔ Доступ запрещён", show_alert=True)
         return
     with Database() as db:
@@ -11358,7 +11358,7 @@ async def collection_two_add_participant_start(callback: CallbackQuery, state: F
 
 @router.message(SecondCollectionAdminStates.waiting_participant)
 async def collection_two_add_participant_save(message: Message, state: FSMContext):
-    if message.chat.type != "private" or not is_super_admin(message.from_user.id):
+    if message.chat.type != "private" or not is_admin(message.from_user.id):
         await state.clear()
         return
     fields = (message.text or "").strip().split()
@@ -11445,7 +11445,7 @@ async def collection_two_guest_candidates(callback: CallbackQuery):
             ) for count in choices[i:i+3]]
             for i in range(0, len(choices), 3)
         )
-    if is_super_admin(callback.from_user.id):
+    if is_admin(callback.from_user.id):
         controls.append([InlineKeyboardButton(
             text="⚙️ Изменить лимит гостей №2",
             callback_data="admin_edit_num_max_guest:2",
@@ -11847,7 +11847,7 @@ async def collection_two_review_receipt(callback: CallbackQuery):
 
 @router.callback_query(F.data.startswith("scm2_auto_open:"))
 async def collection_two_auto_open_toggle(callback: CallbackQuery):
-    if not is_super_admin(callback.from_user.id) or callback.message.chat.type != "private":
+    if not is_admin(callback.from_user.id) or callback.message.chat.type != "private":
         await callback.answer("⛔ Доступ запрещён", show_alert=True)
         return
     value = callback.data.partition(":")[2]
@@ -11866,7 +11866,7 @@ async def collection_two_auto_open_toggle(callback: CallbackQuery):
 
 @router.callback_query(F.data == "scm2_auto_open_menu")
 async def collection_two_auto_open_menu(callback: CallbackQuery):
-    if not is_super_admin(callback.from_user.id) or callback.message.chat.type != "private":
+    if not is_admin(callback.from_user.id) or callback.message.chat.type != "private":
         await callback.answer("⛔ Доступ запрещён", show_alert=True)
         return
     with Database() as db:
@@ -11884,7 +11884,7 @@ async def collection_two_auto_open_menu(callback: CallbackQuery):
 
 @router.callback_query(F.data == "collection_two_status_menu")
 async def collection_two_status_menu(callback: CallbackQuery):
-    if not is_super_admin(callback.from_user.id) or callback.message.chat.type != "private":
+    if not is_admin(callback.from_user.id) or callback.message.chat.type != "private":
         await callback.answer("⛔ Доступ запрещён", show_alert=True)
         return
     with Database() as db:
@@ -11907,7 +11907,7 @@ async def collection_two_status_menu(callback: CallbackQuery):
 
 
 async def _apply_collection_two_status(callback: CallbackQuery, status: str):
-    if not is_super_admin(callback.from_user.id) or callback.message.chat.type != "private":
+    if not is_admin(callback.from_user.id) or callback.message.chat.type != "private":
         await callback.answer("⛔ Доступ запрещён", show_alert=True)
         return
     try:
@@ -11948,7 +11948,7 @@ async def _apply_collection_two_status(callback: CallbackQuery, status: str):
 
 @router.callback_query(F.data.startswith("scm2_status:"))
 async def collection_two_status_change(callback: CallbackQuery):
-    if not is_super_admin(callback.from_user.id) or callback.message.chat.type != "private":
+    if not is_admin(callback.from_user.id) or callback.message.chat.type != "private":
         await callback.answer("⛔ Доступ запрещён", show_alert=True)
         return
     status = callback.data.partition(":")[2]
@@ -11975,7 +11975,7 @@ async def collection_two_status_change(callback: CallbackQuery):
 
 @router.callback_query(F.data.startswith("scm2_confirm:"))
 async def collection_two_status_confirm(callback: CallbackQuery):
-    if not is_super_admin(callback.from_user.id) or callback.message.chat.type != "private":
+    if not is_admin(callback.from_user.id) or callback.message.chat.type != "private":
         await callback.answer("⛔ Доступ запрещён", show_alert=True)
         return
     status = callback.data.partition(":")[2]
@@ -11987,7 +11987,7 @@ async def collection_two_status_confirm(callback: CallbackQuery):
 
 @router.callback_query(F.data == "collection_two_archive")
 async def collection_two_archive(callback: CallbackQuery):
-    if not is_super_admin(callback.from_user.id) or callback.message.chat.type != "private":
+    if not is_admin(callback.from_user.id) or callback.message.chat.type != "private":
         await callback.answer("⛔ Доступ запрещён", show_alert=True)
         return
     with Database() as db:
@@ -12345,8 +12345,8 @@ async def scm_announcement_navigation(callback: CallbackQuery, state: FSMContext
         action, slot = parts[1], int(parts[2])
         if action != "picker" and slot not in (1, 2):
             raise ValueError("Неизвестный сбор")
-        if slot == 2 and not is_super_admin(callback.from_user.id):
-            raise ValueError("Настройки второго сбора доступны суперадминистратору")
+        if slot == 2 and not is_admin(callback.from_user.id):
+            raise ValueError("Настройки второго сбора доступны администраторам")
         if action == "picker":
             await state.clear()
             await callback.message.answer(
@@ -12406,7 +12406,7 @@ async def scm_announcement_text_input(message: Message, state: FSMContext):
         return
     data = await state.get_data()
     slot = data.get("scm_announce_slot")
-    if slot not in (1, 2) or slot == 2 and not is_super_admin(message.from_user.id):
+    if slot not in (1, 2) or not is_admin(message.from_user.id):
         await state.clear()
         return
     with Database() as db:
@@ -12433,7 +12433,7 @@ async def scm_announcement_time_input(message: Message, state: FSMContext):
         return
     data = await state.get_data()
     slot, body = data.get("scm_announce_slot"), data.get("scm_announce_text")
-    if slot not in (1, 2) or slot == 2 and not is_super_admin(message.from_user.id):
+    if slot not in (1, 2) or not is_admin(message.from_user.id):
         await state.clear()
         return
     try:
@@ -17165,7 +17165,7 @@ def build_collection_two_wizard_settings(data: dict, mode: str, existing: dict) 
 async def publish_collection_two_from_wizard(callback: CallbackQuery, state: FSMContext,
                                               data: dict, *, mode: str):
     """Publish the selected second round without touching SCM Party №1."""
-    if not is_super_admin(callback.from_user.id) or callback.message.chat.type != "private":
+    if not is_admin(callback.from_user.id) or callback.message.chat.type != "private":
         await callback.answer("⛔ Доступ запрещён", show_alert=True)
         return
     try:
@@ -20957,7 +20957,7 @@ def _threshold_slot_from_callback(data: str, prefix: str) -> tuple:
 
 
 def _threshold_slot_allowed(user_id: int, slot: int) -> bool:
-    return is_admin(user_id) and (slot == 1 or (slot == 2 and is_super_admin(user_id)))
+    return slot in (1, 2) and is_admin(user_id)
 
 
 def get_threshold_value(code: str, slot: int) -> int:
@@ -21117,8 +21117,8 @@ async def handle_admin_set_party_count_btn(message: Message):
 
 @router.message(F.text == "🕺 Изменить количество вечеринок №2")
 async def edit_collection_two_party_counter(message: Message, state: FSMContext):
-    if not is_super_admin(message.from_user.id) or message.chat.type != "private":
-        await message.answer("⛔ Счётчик сбора №2 доступен только суперадминистратору.")
+    if not is_admin(message.from_user.id) or message.chat.type != "private":
+        await message.answer("⛔ Счётчик сбора №2 доступен администраторам.")
         return
     if temp_data.get(message.from_user.id, {}).get("threshold_collection_slot") != 2:
         await message.answer("Сначала откройте пороги сбора №2.")
@@ -21139,7 +21139,7 @@ async def edit_collection_two_party_counter(message: Message, state: FSMContext)
 
 @router.message(AdminStates.waiting_set_second_party_count)
 async def save_collection_two_party_counter(message: Message, state: FSMContext):
-    if not is_super_admin(message.from_user.id) or message.chat.type != "private":
+    if not is_admin(message.from_user.id) or message.chat.type != "private":
         await state.clear()
         await message.answer("⛔ Доступ запрещён")
         return
@@ -23560,7 +23560,7 @@ async def send_collection_two_game_invitations(
     A persistent DB outbox claims each user BEFORE the external send, so
     repeated callbacks cannot create a second set of invitations.
     """
-    if not is_super_admin(callback.from_user.id) or callback.message.chat.type != "private":
+    if not is_admin(callback.from_user.id) or callback.message.chat.type != "private":
         await callback.answer("⛔ Доступ запрещён", show_alert=True)
         return
     collector = {
