@@ -200,9 +200,9 @@ def format_recruitment_announcement(day, evening, *, bot_username: str):
     )
     sections.append(
         "🔎 <b>ПРОВЕРЬТЕ СВОЮ ЗАПИСЬ</b>\n"
-        "Напишите в этом чате <code>/party</code> или <code>/пати</code> "
-        "(можно также party или пати).\n"
-        "Бот покажет ваш сбор №1/№2, роль и статус подтверждения."
+        "Напишите в этом чате <code>/party</code> или <code>/пати</code>.\n"
+        "Бот покажет ваш сбор №1/№2, роль и статус подтверждения.\n"
+        "Команда и ответ бота удаляются через 5 секунд."
     )
     return "\n\n".join(sections), active
 
