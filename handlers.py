@@ -1823,12 +1823,36 @@ def build_party_registration_status(real_user_id: int) -> str:
     """
     if type(real_user_id) is not int or real_user_id <= 0:
         raise ValueError("Некорректный Telegram ID")
+    from models import CollectionEntry
     with Database() as db:
+        # Four bounded reads instead of one SELECT per profile * per round.
+        # The independent slot is loaded once. Never use cached "open" flags
+        # for these live membership checks, which must not show old rosters.
         first_open = db.is_collection_roster_open(1)
-        second_open = db.is_collection_roster_open(2)
-        profile_ids = [real_user_id]
-        if db.get_second_profile(real_user_id) is not None:
-            profile_ids.append(-real_user_id)
+        second_slot = db.get_collection_slot(2)
+        second_open = second_slot is not None and second_slot.status == "open"
+        candidate_ids = (real_user_id, -real_user_id)
+        profiles = {}
+        entries = {}
+        if first_open or second_open:
+            profiles = {
+                p.user_id: p for p in db.db.query(Participant).filter(
+                    Participant.user_id.in_(candidate_ids)
+                ).all()
+            }
+            profile_ids = [real_user_id]
+            if -real_user_id in profiles:
+                profile_ids.append(-real_user_id)
+            if second_open:
+                entries = {
+                    e.user_id: e for e in db.db.query(CollectionEntry).filter(
+                        CollectionEntry.collection_id == second_slot.id,
+                        CollectionEntry.user_id.in_(profile_ids)
+                    ).all()
+                }
+        else:
+            profile_ids = [real_user_id]
+
         lines = ["🎉 <b>МОЯ ЗАПИСЬ SCM PARTY</b>",
                  "━━━━━━━━━━━━━━━━━━━━━━"]
         participating = False
@@ -1839,10 +1863,9 @@ def build_party_registration_status(real_user_id: int) -> str:
                 continue
             current = []
             for profile_id in profile_ids:
-                if number == 1:
-                    details = _party_status_primary(db.get_participant(profile_id))
-                else:
-                    details = _party_status_secondary(db.get_collection_entry(2, profile_id))
+                details = (_party_status_primary(profiles.get(profile_id))
+                           if number == 1 else
+                           _party_status_secondary(entries.get(profile_id)))
                 if not details:
                     continue
                 participating = True
@@ -1880,7 +1903,11 @@ async def check_my_party_registration(message: Message):
         response = "⏳ Проверять запись можно не чаще трёх раз в минуту."
     else:
         try:
-            response = build_party_registration_status(message.from_user.id)
+            # Synchronous SQLAlchemy belongs in a worker thread: a slow
+            # network DB read must not block all Telegram callbacks.
+            response = await asyncio.to_thread(
+                build_party_registration_status, message.from_user.id
+            )
         except Exception:
             logger.exception("Ошибка чтения регистрации /party для %s", message.from_user.id)
             response = "❌ Сейчас не удалось проверить запись. Повторите команду позже."
