@@ -11246,35 +11246,196 @@ async def collection_two_add_participant_save(message: Message, state: FSMContex
 
 @router.callback_query(F.data == "collection_two_guest_candidates")
 async def collection_two_guest_candidates(callback: CallbackQuery):
-    if not is_super_admin(callback.from_user.id) or callback.message.chat.type != "private":
+    """Guest selection for round 2: same multi-seat logic as round 1."""
+    if not is_admin(callback.from_user.id) or callback.message.chat.type != "private":
         await callback.answer("⛔ Доступ запрещён", show_alert=True)
         return
     with Database() as db:
-        pending = [entry for entry in db.get_collection_entries(2)
-                   if entry.is_guest and entry.approved_at is None and entry.receipt_status != "rejected"]
-        approved = [entry for entry in db.get_collection_entries(2)
-                    if entry.is_guest and entry.approved_at is not None]
+        slot = db.get_collection_slot(2)
+        capacity = db.get_collection_two_capacity()["guest"]
+        pending = [
+            entry for entry in db.get_collection_entries(2)
+            if entry.role == "guest" and entry.is_guest
+            and entry.approved_at is None and entry.receipt_status != "rejected"
+        ]
+        pending_names = [
+            (entry.user_id, entry.game_nickname or entry.display_name or str(entry.user_id))
+            for entry in pending
+        ]
+    confirmed, limit, free = (
+        capacity["confirmed"], capacity["limit"], capacity["free"]
+    )
+    if slot is None or slot.status != "open":
+        await callback.answer("Сбор №2 закрыт или не настроен.", show_alert=True)
+        return
+    text = (
+        "🎲 ГОСТИ — СБОР №2\n"
+        f"Кандидатов: {len(pending_names)}\n"
+        f"Подтверждено: {confirmed}/{limit}\n"
+        f"Свободно гостевых мест: {free}\n\n"
+        "Можно принимать по одному или выбрать сразу несколько случайно. "
+        "Подтверждённые гости сохраняются независимо от сбора №1."
+    )
+    if free <= 0:
+        text += (
+            "\n\n⚠️ Лимит гостевых мест №2 заполнен. "
+            "Чтобы принять ещё гостей, увеличьте «Лимит мест: гости» "
+            "в «Настроить пороги → Сбор №2»."
+        )
+    controls = []
+    if free > 0 and pending_names:
+        available = min(free, len(pending_names))
+        choices = sorted(set(n for n in (1, 2, 3, 5, 10, available) if 1 <= n <= available))
+        controls.extend(
+            [InlineKeyboardButton(
+                text=f"🎲 Выбрать {count}",
+                callback_data=f"scm2_guest_pick:{count}",
+            ) for count in choices[i:i+3]]
+            for i in range(0, len(choices), 3)
+        )
+    if is_super_admin(callback.from_user.id):
+        controls.append([InlineKeyboardButton(
+            text="⚙️ Изменить лимит гостей №2",
+            callback_data="admin_edit_num_max_guest:2",
+        )])
     await callback.message.answer(
-        f"🎲 Кандидатов в гости №2: {len(pending)}. Подтверждено: {len(approved)}.\n"
-        "Одобрение гостя не подтверждает какую-либо оплату.",
+        text, reply_markup=InlineKeyboardMarkup(inline_keyboard=controls) if controls else None,
         parse_mode=None,
     )
-    for entry in pending[:20]:
+    for uid, name in pending_names[:20]:
         await callback.message.answer(
-            f"🎲 Заявка гостя: {entry.user_id}",
+            f"🎲 Кандидат: {name} (ID {uid})",
             reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
-                InlineKeyboardButton(text="✅ Принять", callback_data=f"scm2_guest:yes:{entry.user_id}"),
-                InlineKeyboardButton(text="❌ Отклонить", callback_data=f"scm2_guest:no:{entry.user_id}"),
+                InlineKeyboardButton(text="✅ Принять", callback_data=f"scm2_guest:yes:{uid}"),
+                InlineKeyboardButton(text="❌ Отклонить", callback_data=f"scm2_guest:no:{uid}"),
             ]]),
+            parse_mode=None,
         )
-    if len(pending) > 20:
-        await callback.message.answer("Показаны первые 20 кандидатов. После обработки откройте список заново.")
+    if len(pending_names) > 20:
+        await callback.message.answer(
+            "Показаны первые 20 кандидатов; после обработки откройте список заново."
+        )
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith("scm2_guest_pick:"))
+async def collection_two_guest_pick(callback: CallbackQuery, state: FSMContext):
+    """Preview a multi-guest draw without changing any collection entries."""
+    if not is_admin(callback.from_user.id) or callback.message.chat.type != "private":
+        await callback.answer("⛔ Доступ запрещён", show_alert=True)
+        return
+    import secrets
+    try:
+        count = int(callback.data.partition(":")[2])
+        if not 1 <= count <= 1000:
+            raise ValueError("Некорректное число гостей")
+        with Database() as db:
+            slot = db.get_collection_slot(2)
+            if slot is None or slot.status != "open":
+                raise ValueError("Сбор №2 уже закрыт")
+            free = db.get_collection_two_capacity()["guest"]["free"]
+            candidates = [
+                (e.user_id, e.game_nickname or e.display_name or str(e.user_id))
+                for e in db.get_collection_entries(2)
+                if e.role == "guest" and e.is_guest and e.approved_at is None
+                and e.receipt_status != "rejected"
+            ]
+            if free <= 0:
+                raise ValueError("Гостевые места закончились. Увеличьте лимит гостей №2.")
+            if count > min(free, len(candidates)):
+                raise ValueError("Мест или кандидатов стало меньше — откройте список заново")
+            selected = random.sample(candidates, count)
+            slot_id = slot.id
+    except ValueError as exc:
+        await callback.answer(str(exc)[:180], show_alert=True)
+        return
+    nonce = secrets.token_hex(6)
+    await state.update_data(
+        scm2_guest_draw_ids=[uid for uid, _ in selected],
+        scm2_guest_draw_slot_id=slot_id, scm2_guest_draw_nonce=nonce,
+    )
+    names = "\n".join(f"{i}. {name} (ID {uid})"
+                      for i, (uid, name) in enumerate(selected, 1))
+    await callback.message.answer(
+        "🎲 ПРЕВЬЮ ГОСТЕЙ — СБОР №2\n\n" + names +
+        "\n\nНикто ещё не подтверждён. Подтвердить выбранных гостей?",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(
+                text=f"✅ Подтвердить {len(selected)} гостей",
+                callback_data=f"scm2_guest_draw_confirm:{nonce}",
+            )],
+            [InlineKeyboardButton(
+                text="❌ Отмена", callback_data="collection_two_guest_candidates",
+            )],
+        ]),
+        parse_mode=None,
+    )
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith("scm2_guest_draw_confirm:"))
+async def collection_two_guest_draw_confirm(callback: CallbackQuery, state: FSMContext):
+    if not is_admin(callback.from_user.id) or callback.message.chat.type != "private":
+        await callback.answer("⛔ Доступ запрещён", show_alert=True)
+        return
+    nonce = callback.data.partition(":")[2]
+    data = await state.get_data()
+    guest_ids = data.get("scm2_guest_draw_ids", [])
+    if (not nonce or data.get("scm2_guest_draw_nonce") != nonce
+            or not isinstance(guest_ids, list) or not guest_ids):
+        await callback.answer("Превью устарело — выберите гостей заново", show_alert=True)
+        return
+    confirmed = []
+    failures = []
+    try:
+        with Database() as db:
+            slot = db.get_collection_slot(2)
+            if (slot is None or slot.status != "open"
+                    or slot.id != data.get("scm2_guest_draw_slot_id")):
+                raise ValueError("Сбор изменился или завершён. Создайте новый выбор гостей.")
+            for uid in guest_ids:
+                try:
+                    entry = db.review_collection_guest(uid, True)
+                    confirmed.append(
+                        (uid, entry.game_nickname or entry.display_name or str(uid))
+                    )
+                except ValueError as exc:
+                    failures.append((uid, str(exc)))
+    except ValueError as exc:
+        await callback.answer(str(exc)[:180], show_alert=True)
+        return
+    await state.update_data(
+        scm2_guest_draw_ids=[], scm2_guest_draw_slot_id=None,
+        scm2_guest_draw_nonce=None,
+    )
+    try:
+        await callback.message.edit_reply_markup(reply_markup=None)
+    except Exception:
+        logger.warning("Не удалось закрыть предпросмотр гостей №2")
+    if confirmed:
+        await update_collection_two_slots_message(callback.bot)
+        for uid, _ in confirmed:
+            await safe_send_message(
+                callback.bot, resolve_chat_id(uid),
+                "🎉 Вы подтверждены гостем в сборе №2 SCM Party!",
+                parse_mode=None,
+            )
+    response = (
+        f"✅ Подтверждено гостей №2: {len(confirmed)}.\n"
+        + "\n".join(f"🎲 {name} (ID {uid})" for uid, name in confirmed)
+    )
+    if failures:
+        response += (
+            f"\n⚠️ Не подтверждено: {len(failures)} — места могли закончиться "
+            "или кандидат уже обработан. Откройте список заново."
+        )
+    await callback.message.answer(response, parse_mode=None)
     await callback.answer()
 
 
 @router.callback_query(F.data.startswith("scm2_guest:"))
 async def collection_two_guest_review(callback: CallbackQuery):
-    if not is_super_admin(callback.from_user.id) or callback.message.chat.type != "private":
+    if not is_admin(callback.from_user.id) or callback.message.chat.type != "private":
         await callback.answer("⛔ Доступ запрещён", show_alert=True)
         return
     try:
@@ -11291,7 +11452,10 @@ async def collection_two_guest_review(callback: CallbackQuery):
         await callback.message.edit_reply_markup(reply_markup=None)
     except Exception:
         logger.warning("Не удалось обновить кнопку гостя %s", user_id)
-    await callback.message.answer("✅ Заявка гостя обновлена.")
+    await callback.message.answer(
+        "✅ Гость подтверждён в сбор №2." if decision == "yes"
+        else "❌ Заявка гостя №2 отклонена."
+    )
     await update_collection_two_slots_message(callback.bot)
     try:
         await callback.bot.send_message(
