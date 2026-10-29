@@ -34,11 +34,14 @@ class PaidGuestBothCollectionsTests(unittest.TestCase):
             db.set_setting("collection_open","1")
             db.set_setting("max_guest","2")
             db.set_setting("plus_redeem_cost","8000")
+            db.set_setting("guest_admission_mode","e")
+            db.set_setting("guest_e_cost",str(self.COST))
             db.set_setting("plus_guest_ratio_percent","50")
             db.set_setting("plus_guest_extra_slots","0")
             db.set_setting("plus_points_chat_id",str(self.CHAT))
             db.configure_collection_slot(2,status="open",settings_json=json.dumps({
                 "max_guest":2,"max_donat":3,"max_ruby":1,
+                "guest_admission_mode":"e","guest_e_cost":self.COST,
                 "ticket_price":100,"ruby_price":100
             }))
 
@@ -69,7 +72,7 @@ class PaidGuestBothCollectionsTests(unittest.TestCase):
         self.fund(101,20000)
         with Database() as db:
             self.assertEqual(db.get_collection_two_e_guest_availability(),
-                             {"available":1,"cost":8000})
+                             {"available":2,"cost":8000})
             result=db.redeem_collection_two_e_guest(
                 101,8000,display_name="Test",username="tester")
         self.assertEqual(result,{"charged":8000,"balance":12000})
@@ -85,21 +88,20 @@ class PaidGuestBothCollectionsTests(unittest.TestCase):
         self.assertEqual(self.balance(101),12000)
         self.assertEqual(self.receipts(101,"redeem_guest2"),1)
 
-    def test_guest_capacity_and_ordinary_queue_remain_independent(self):
+    def test_guest_slots_paid_only_no_free_queue_or_auto_grant(self):
         self.fund(102,8000)
         self.fund(103,8000)
         with Database() as db:
-            db.register_collection_two(104,"guest")
-            self.assertIsNone(db.get_collection_entry(2,104).approved_at)
+            self.assertEqual(db.get_collection_summary(2)["final_guests"],0)
+            with self.assertRaisesRegex(ValueError,"недоступны"):
+                db.register_collection_two(104,"guest")
             db.redeem_collection_two_e_guest(102,8000)
+            self.assertEqual(db.get_collection_two_e_guest_availability()["available"],1)
+            db.redeem_collection_two_e_guest(103,8000)
             self.assertEqual(db.get_collection_two_e_guest_availability()["available"],0)
-            with self.assertRaisesRegex(ValueError,"закончились"):
-                db.redeem_collection_two_e_guest(103,8000)
-            approved=db.review_collection_guest(104,True)
-            self.assertIsNotNone(approved.approved_at)
             self.assertEqual(db.get_collection_summary(2)["final_guests"],2)
-        self.assertEqual(self.balance(103),8000)
-        self.assertEqual(self.receipts(103,"redeem_guest2"),0)
+        self.assertEqual(self.balance(103),0)
+        self.assertEqual(self.receipts(103,"redeem_guest2"),1)
 
     def test_insufficient_and_changed_price_never_debit_or_assign(self):
         self.fund(105,7999)
@@ -141,6 +143,11 @@ class PaidGuestBothCollectionsTests(unittest.TestCase):
         self.assertEqual(self.receipts(107,"redeem_guest")+self.receipts(107,"redeem_guest2"),1)
 
     def test_two_people_competing_for_last_paid_guest_place(self):
+        with Database() as db:
+            slot = db.get_collection_slot(2)
+            settings = json.loads(slot.settings_json)
+            settings["max_guest"] = 1
+            db.configure_collection_slot(2,settings_json=json.dumps(settings))
         self.fund(108,8000)
         self.fund(109,8000)
         gate=threading.Barrier(2)
@@ -191,6 +198,56 @@ class PaidGuestBothCollectionsTests(unittest.TestCase):
         self.assertEqual(self.receipts(112,"redeem_guest"),0)
         self.assertEqual(self.receipts(112,"redeem_guest2"),0)
 
+
+    def test_random_mode_never_charges_e(self):
+        self.fund(113,10000)
+        self.participant(113)
+        with Database() as db:
+            db.set_setting("guest_admission_mode","random")
+            slot=db.get_collection_slot(2)
+            settings=json.loads(slot.settings_json)
+            settings["guest_admission_mode"]="random"
+            db.configure_collection_slot(2,settings_json=json.dumps(settings))
+            self.assertEqual(db.get_collection_two_e_guest_availability()["available"],0)
+            with self.assertRaisesRegex(ValueError,"отключены"):
+                db.redeem_primary_guest_slot(113,113,self.CHAT,8000,2)
+            with self.assertRaisesRegex(ValueError,"закончились"):
+                db.redeem_collection_two_e_guest(113,8000)
+        self.assertEqual(self.balance(113),10000)
+
+    def test_no_guest_mode_cannot_add_guest_or_take_money(self):
+        self.fund(114,10000)
+        self.participant(114)
+        with Database() as db:
+            db.set_setting("guest_admission_mode","none")
+            with self.assertRaisesRegex(ValueError,"недоступны"):
+                db.assign_primary_guest(114)
+            with self.assertRaisesRegex(ValueError,"отключены"):
+                db.redeem_primary_guest_slot(114,114,self.CHAT,8000,2)
+            slot=db.get_collection_slot(2)
+            settings=json.loads(slot.settings_json)
+            settings.update(guest_admission_mode="none",max_guest=0)
+            db.configure_collection_slot(2,settings_json=json.dumps(settings))
+            self.assertEqual(db.get_collection_two_e_guest_availability()["available"],0)
+            with self.assertRaisesRegex(ValueError,"отключены"):
+                db.register_collection_two(114,"guest")
+        self.assertEqual(self.balance(114),10000)
+
+    def test_independent_paid_guest_prices_and_common_wallet(self):
+        self.participant(115)
+        self.fund(115,30000)
+        with Database() as db:
+            db.set_setting("guest_e_cost","9000")
+            slot=db.get_collection_slot(2)
+            settings=json.loads(slot.settings_json)
+            settings["guest_e_cost"]=7000
+            db.configure_collection_slot(2,settings_json=json.dumps(settings))
+            self.assertEqual(db.get_collection_two_e_guest_availability()["cost"],7000)
+            with self.assertRaisesRegex(ValueError,"изменилась"):
+                db.redeem_primary_guest_slot(115,115,self.CHAT,8000,2)
+            db.redeem_primary_guest_slot(115,115,self.CHAT,9000,2)
+            db.redeem_collection_two_e_guest(115,7000)
+        self.assertEqual(self.balance(115),14000)
 
 
 if __name__=="__main__":
