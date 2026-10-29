@@ -371,6 +371,7 @@ class Keyboards:
             keyboard=[
                 [KeyboardButton(text="🗑 Удалить гостя")],
                 [KeyboardButton(text="🎲 Запустить рандомайзер")],
+                [KeyboardButton(text="🔵 Гости сбора №2")],
                 [KeyboardButton(text="📋 Предварительный список гостей")],
                 [KeyboardButton(text="✍️ Вставить список гостей")],
                 [KeyboardButton(text="🔙 Назад")],
