@@ -754,7 +754,8 @@ def current_role_selection_keyboard(user_id: int = None) -> ReplyKeyboardMarkup:
         show_ruby=get_max_ruby() > 0,
         show_guest=(admission_mode in ("random", "legacy")
                     and get_max_guest() > 0 and get_max_donat() > 0),
-        show_guest_no_queue=show_guest_no_queue
+        show_guest_no_queue=show_guest_no_queue,
+        guest_e_cost=(get_plus_redeem_cost() if admission_mode == "e" else 0)
     )
 
 def get_activity_module_enabled() -> bool:
@@ -4639,6 +4640,7 @@ async def handle_guest_wish(message: Message, state: FSMContext):
     )
 
 @router.message(RegistrationStates.waiting_choice, F.text == "🎖 Гость без очереди")
+@router.message(RegistrationStates.waiting_choice, F.text.startswith("🎖 Гость за "))
 async def handle_guest_no_queue(message: Message, state: FSMContext):
     """Награда системы "+": 100+ баллов репутации в группе меняются на место
     гостя НАПРЯМУЮ, минуя рандомайзер/ручной список - роль назначается сразу
