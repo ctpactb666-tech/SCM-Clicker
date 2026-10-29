@@ -861,6 +861,34 @@ async def refresh_scm_main_announcement(bot):
         logger.exception("Не удалось обновить общий анонс двух сборов SCM Party")
 
 
+def _second_slots_board_snapshot():
+    with Database() as db:
+        return (
+            db.get_collection_two_capacity(),
+            db.get_setting("collection_two_slots_message", ""),
+        )
+
+
+def _clear_closed_second_slots_board(old_raw):
+    with Database() as db:
+        slot = db.get_collection_slot(2)
+        if (slot and slot.status != "open"
+                and db.get_setting("collection_two_slots_message", "") == old_raw):
+            db.set_setting("collection_two_slots_message", "")
+
+
+def _save_open_second_slots_board(chat_id, topic_id, message_id):
+    with Database() as db:
+        current = db.get_collection_slot(2)
+        if not current or current.status != "open" or (
+                current.chat_id, current.topic_id) != (chat_id, topic_id):
+            return False
+        db.set_setting("collection_two_slots_message", json.dumps({
+            "chat_id": chat_id, "topic_id": topic_id, "message_id": message_id,
+        }))
+        return True
+
+
 async def update_collection_two_slots_message(bot) -> bool:
     """Publish live slot-2 counts in its own topic, replacing only its old board.
 
@@ -869,9 +897,7 @@ async def update_collection_two_slots_message(bot) -> bool:
     """
     async with _collection_two_slots_update_lock:
         try:
-            with Database() as db:
-                snapshot = db.get_collection_two_capacity()
-                raw = db.get_setting("collection_two_slots_message", "")
+            snapshot, raw = await _run_bot_db(_second_slots_board_snapshot)
         except Exception:
             logger.exception("Не удалось получить свободные места сбора №2")
             return False
@@ -890,11 +916,7 @@ async def update_collection_two_slots_message(bot) -> bool:
                     logger.warning("Не удалось удалить табло завершённого сбора №2", exc_info=True)
                     return False
                 try:
-                    with Database() as db:
-                        slot = db.get_collection_slot(2)
-                        if (slot and slot.status != "open"
-                                and db.get_setting("collection_two_slots_message", "") == raw):
-                            db.set_setting("collection_two_slots_message", "")
+                    await _run_bot_db(_clear_closed_second_slots_board, raw)
                 except Exception:
                     logger.exception("Не удалось очистить ID старого табло №2")
                     return False
@@ -948,18 +970,11 @@ async def update_collection_two_slots_message(bot) -> bool:
             logger.exception("Не удалось опубликовать табло мест сбора №2")
             return False
         try:
-            with Database() as db:
-                current = db.get_collection_slot(2)
-                if current and current.status == "open" and (
-                    current.chat_id, current.topic_id) == (chat_id, topic_id):
-                    db.set_setting("collection_two_slots_message", json.dumps({
-                        "chat_id": chat_id, "topic_id": topic_id,
-                        "message_id": sent.message_id,
-                    }))
-                else:
-                    # A new collection may have started during Telegram send.
-                    # Do not overwrite its board pointer with stale content.
-                    return False
+            if not await _run_bot_db(
+                    _save_open_second_slots_board, chat_id, topic_id, sent.message_id):
+                # A new collection may have started during Telegram send.
+                # Do not overwrite its board pointer with stale content.
+                return False
         except Exception:
             logger.exception("Не удалось запомнить табло мест сбора №2")
             return False
@@ -978,6 +993,27 @@ async def update_collection_two_slots_message(bot) -> bool:
 
 _party_slots_update_lock = asyncio.Lock()
 
+def _primary_slots_board_snapshot():
+    """Read one live board snapshot off the Telegram event loop."""
+    chat_id = get_welcome_chat_id()
+    topic_id = get_welcome_topic_id()
+    if not chat_id:
+        return chat_id, topic_id, False, "", [], 0, 0, 0, 0
+    with Database() as db:
+        collection_open = db.get_setting('collection_open', '0') == '1'
+        old_message_id = db.get_setting('slots_message_id', '')
+        participants = db.get_all_participants() if collection_open else []
+    if not collection_open:
+        return chat_id, topic_id, False, old_message_id, [], 0, 0, 0, 0
+    return (chat_id, topic_id, True, old_message_id, participants,
+            get_max_donat(), get_max_ruby(), get_max_tickets(), get_party_count())
+
+
+def _set_primary_slots_message_id(message_id):
+    with Database() as db:
+        db.set_setting('slots_message_id', str(message_id))
+
+
 async def update_party_slots_message(bot):
     """Надёжно переопубликовывает актуальные остатки в Party-топике.
 
@@ -987,15 +1023,12 @@ async def update_party_slots_message(bot):
     временная ошибка Telegram больше не оставит топик вообще без табло.
     """
     async with _party_slots_update_lock:
-        chat_id = get_welcome_chat_id()
-        topic_id = get_welcome_topic_id()
+        (chat_id, topic_id, collection_open, old_message_id, participants,
+         max_donat, max_ruby, max_tickets, party_count) = await _run_bot_db(
+             _primary_slots_board_snapshot)
         if not chat_id:
             logger.warning("Не обновлены свободные места: welcome_chat_id не настроен")
             return False
-
-        with Database() as db:
-            collection_open = db.get_setting('collection_open', '0') == '1'
-            old_message_id = db.get_setting('slots_message_id', '')
 
         if not collection_open:
             if old_message_id:
@@ -1003,13 +1036,9 @@ async def update_party_slots_message(bot):
                     await bot.delete_message(chat_id, int(old_message_id))
                 except Exception as e:
                     logger.debug(f"Не удалось удалить старое сообщение о местах при закрытии сбора: {e}")
-                with Database() as db:
-                    db.set_setting('slots_message_id', '')
+                await _run_bot_db(_set_primary_slots_message_id, '')
             await refresh_scm_main_announcement(bot)
             return True
-
-        with Database() as db:
-            participants = db.get_all_participants()
 
         donat_count = len([p for p in participants if p.role == ParticipantRole.DONAT])
         ruby_count = len([p for p in participants if p.role == ParticipantRole.RUBY])
@@ -1030,10 +1059,6 @@ async def update_party_slots_message(bot):
         ]
         donat_pending = len(donat_pending_rows)
         ruby_pending = len(ruby_pending_rows)
-
-        max_donat = get_max_donat()
-        max_ruby = get_max_ruby()
-        max_tickets = get_max_tickets()
 
         confirmed_tickets = sum(int(p.tickets or 0) for p in participants if p.role == ParticipantRole.DONAT)
         pending_tickets = sum(int(p.pending_tickets or 0) for p in donat_pending_rows)
@@ -1063,7 +1088,7 @@ async def update_party_slots_message(bot):
         text = (
             "📊 *СВОБОДНЫЕ МЕСТА SCM PARTY* 📊\n"
             "━━━━━━━━━━━━━━━━━━━━━━\n\n"
-            + (f"🕺 *Вечеринок:* {get_party_count()}\n\n" if max_donat > 0 else "")
+            + (f"🕺 *Вечеринок:* {party_count}\n\n" if max_donat > 0 else "")
             + "\n".join(lines)
         )
 
@@ -1106,8 +1131,7 @@ async def update_party_slots_message(bot):
         # saving its message_id must not roll back paid participation or produce
         # a public "Произошла ошибка" after the successful publication.
         try:
-            with Database() as db:
-                db.set_setting('slots_message_id', str(sent.message_id))
+            await _run_bot_db(_set_primary_slots_message_id, sent.message_id)
         except Exception:
             logger.exception(
                 "SCM_BOARD_POINTER_SAVE_FAILED chat=%s topic=%s new_message=%s",
@@ -2098,6 +2122,47 @@ def _finish_daily_checkin(chat_id: int, user_id: int, date_str: str, full_name: 
             logger.exception("Daily check-in activity touch failed chat=%s user=%s", chat_id, user_id)
     return count, nudge_message_id
 
+def _daily_checkin_post_snapshot():
+    """Evaluate the daily-post schedule and load counts in one DB worker."""
+    if not get_activity_module_enabled():
+        return None
+    chat_id = get_welcome_chat_id()
+    if not chat_id:
+        return None
+    now = now_local()
+    last_post_at = get_last_checkin_post_at()
+    today_str = now.strftime('%Y-%m-%d')
+    if (last_post_at and (now - last_post_at) < timedelta(hours=24)
+            and (not is_checkin_gate_enabled()
+                 or get_last_checkin_post_date() == today_str)):
+        return None
+    with Database() as db:
+        current_checkin_count = len(db.get_today_checkin_user_ids(chat_id, today_str))
+        old_msg_id = db.get_setting('last_checkin_message_id', '')
+    return (chat_id, get_welcome_topic_id(), now, today_str,
+            current_checkin_count, old_msg_id)
+
+
+def _persist_daily_checkin_post(now, today_str, message_id):
+    from models import Settings as _Settings
+    from time import monotonic as _monotonic
+    settings = {
+        'last_checkin_message_id': str(message_id),
+        'last_checkin_post_date': today_str,
+        'last_checkin_post_at': now.isoformat(),
+    }
+    with Database() as db:
+        for key, value in settings.items():
+            row = db.db.query(_Settings).filter_by(key=key).first()
+            if row:
+                row.value = value
+            else:
+                db.db.add(_Settings(key=key, value=value))
+        db.db.commit()
+    for key, value in settings.items():
+        Database._settings_cache[key] = (value, _monotonic())
+
+
 async def maybe_post_daily_checkin(bot):
     """Публикует новое сообщение с кнопкой "✅ Я здесь", если модуль
     активности включён, группа привязана и прошло ≥24 часов с прошлой
@@ -2106,34 +2171,16 @@ async def maybe_post_daily_checkin(bot):
     жёстко привязано к конкретному часу "ЧЧ:ММ" - убрано по прямой просьбе,
     теперь чисто интервал). Старое сообщение удаляется - чтобы в теме не
     копились неактуальные кнопки."""
-    if not get_activity_module_enabled():
+    snapshot = await _run_bot_db(_daily_checkin_post_snapshot)
+    if snapshot is None:
         return
-
-    chat_id = get_welcome_chat_id()
-    if not chat_id:
-        return
-
-    now = now_local()
-    last_post_at = get_last_checkin_post_at()
-    today_str = now.strftime('%Y-%m-%d')
-    # Barrier is daily: the first post of a new calendar date cannot be
-    # postponed simply because the previous post is not 24 hours old.
-    if (last_post_at and (now - last_post_at) < timedelta(hours=24)
-            and (not is_checkin_gate_enabled()
-                 or get_last_checkin_post_date() == today_str)):
-        return
-
-    with Database() as db:
-        current_checkin_count = len(db.get_today_checkin_user_ids(chat_id, today_str))
-
-    with Database() as db:
-        old_msg_id = db.get_setting('last_checkin_message_id', '')
+    chat_id, topic_id, now, today_str, current_checkin_count, old_msg_id = snapshot
 
     try:
         sent = await bot.send_message(
             chat_id,
             "☀️ *Доброе утро!*\n\nОтметьтесь, если сегодня на связи 👇",
-            message_thread_id=get_welcome_topic_id(),
+            message_thread_id=topic_id,
             reply_markup=checkin_keyboard(chat_id, today_str, current_checkin_count),
             parse_mode="Markdown"
         )
@@ -2146,24 +2193,7 @@ async def maybe_post_daily_checkin(bot):
     # Persist the three settings in one transaction after delivery; keep
     # the previous message if persistence failed, so a working button remains.
     try:
-        from models import Settings as _Settings
-        from time import monotonic as _monotonic
-        settings = {
-            'last_checkin_message_id': str(sent.message_id),
-            'last_checkin_post_date': today_str,
-            'last_checkin_post_at': now.isoformat(),
-        }
-        with Database() as db:
-            for key, value in settings.items():
-                row = db.db.query(_Settings).filter_by(key=key).first()
-                if row:
-                    row.value = value
-                else:
-                    db.db.add(_Settings(key=key, value=value))
-            db.db.commit()
-        # The settings helper caches reads; invalidate right after the commit.
-        for key, value in settings.items():
-            Database._settings_cache[key] = (value, _monotonic())
+        await _run_bot_db(_persist_daily_checkin_post, now, today_str, sent.message_id)
     except Exception:
         logger.exception("Failed to save daily check-in message metadata; will retry")
         return
@@ -2886,6 +2916,30 @@ def _nickname_registration_cleanup_refs(db, user_id: int):
     return refs
 
 
+def _nickname_help_state_snapshot():
+    chat_id = get_nickname_chat_id()
+    topic_id = get_nickname_topic_id()
+    if not chat_id or not topic_id or chat_id >= 0:
+        return chat_id, topic_id, ""
+    with Database() as db:
+        return chat_id, topic_id, db.get_setting('nickname_commands_help_publication', '')
+
+
+def _persist_nickname_help_state(payload):
+    raw = json.dumps(payload)
+    with Database() as db:
+        db.set_setting('nickname_commands_help_publication', raw)
+        if db.get_setting('nickname_commands_help_publication', '') != raw:
+            raise RuntimeError("Failed to persist nickname command publication metadata")
+
+
+def _expire_nickname_prompts():
+    with Database() as db:
+        expired = db.expire_nickname_delete_prompts(NICKNAME_DELETE_DIALOG_TTL_MINUTES)
+        db.expire_private_delete_prompts(NICKNAME_DELETE_DIALOG_TTL_MINUTES)
+        return expired
+
+
 async def publish_nickname_commands_if_due(bot, current_time=None):
     """Only one current help message in the configured nickname topic.
 
@@ -2896,12 +2950,9 @@ async def publish_nickname_commands_if_due(bot, current_time=None):
     utc_now = current_time or datetime.now(timezone.utc)
     if utc_now.tzinfo is None:
         raise ValueError("Expected timezone-aware UTC datetime")
-    chat_id = get_nickname_chat_id()
-    topic_id = get_nickname_topic_id()
+    chat_id, topic_id, raw = await _run_bot_db(_nickname_help_state_snapshot)
     if not chat_id or not topic_id or chat_id >= 0:
         return False
-    with Database() as db:
-        raw = db.get_setting('nickname_commands_help_publication', '')
     previous = {}
     if raw:
         try:
@@ -2926,10 +2977,7 @@ async def publish_nickname_commands_if_due(bot, current_time=None):
         "help_version": NICKNAME_COMMANDS_HELP_VERSION,
     }
     try:
-        with Database() as db:
-            db.set_setting('nickname_commands_help_publication', json.dumps(new))
-            if db.get_setting('nickname_commands_help_publication', '') != json.dumps(new):
-                raise RuntimeError("Failed to persist nickname command publication metadata")
+        await _run_bot_db(_persist_nickname_help_state, new)
     except Exception:
         logger.exception("Не удалось сохранить ID нового сообщения со справкой")
         return True  # The new message is already visible. Retry can replace it.
@@ -2948,9 +2996,7 @@ async def nickname_commands_watchdog(bot):
     """
     while True:
         try:
-            with Database() as db:
-                expired = db.expire_nickname_delete_prompts(NICKNAME_DELETE_DIALOG_TTL_MINUTES)
-                db.expire_private_delete_prompts(NICKNAME_DELETE_DIALOG_TTL_MINUTES)
+            expired = await _run_bot_db(_expire_nickname_prompts)
             for chat_id, cmd_id, prompt_id in expired:
                 await _delete_nickname_message_refs(bot, [(chat_id, cmd_id), (chat_id, prompt_id)])
             await publish_nickname_commands_if_due(bot)
