@@ -15915,9 +15915,12 @@ async def collection_two_topup_review(callback: CallbackQuery):
         return
     await finish_collection_two_topup_copies(
         callback.bot, topup_id=topup.id, token=parts[3],
-        caption=format_collection_two_topup_caption(topup, entry),
-        verdict=topup.status,
-        actor=admin_display_name(callback.from_user),
+        caption=getattr(callback.message, "caption", None)
+                or f"🔵 Сбор №2 — чек ДОКУПКИ №{topup.id}",
+        verdict="approved" if decision == "yes" else "rejected",
+        actor=(getattr(callback.from_user, "full_name", "") or str(callback.from_user.id))
+              + (f" (@{callback.from_user.username})"
+                 if getattr(callback.from_user, "username", None) else ""),
         current_message=callback.message)
     await callback.answer("✅ Решение сохранено")
     verdict = "подтверждён" if decision == "yes" else "отклонён"
