@@ -141,6 +141,7 @@ class ClosedCollectionRosterTests(unittest.TestCase):
         text=sender.await_args.args[1]
         self.assertEqual(text.count('Сбор закрыт'),2)
         self.assertNotIn('Saved',text)
+        self.assertNotIn('👑 Супер-админ · 🛡️ Администратор · Ⓜ️ Модератор', text)
         with patch.object(handlers,'get_party_date',return_value='test'):
             self.assertNotIn('FirstSaved',handlers.generate_final_participants_list())
 
