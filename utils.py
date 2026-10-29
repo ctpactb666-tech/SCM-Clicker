@@ -206,12 +206,38 @@ def validate_data(func):
 _subscription_cache = {}  # (chat_id, user_id) -> (is_subscribed, error_msg, monotonic_ts)
 _SUBSCRIPTION_CACHE_TTL = 120.0
 
+def _subscription_db_snapshot(user_id, include_override):
+    """Return primitives only; DB sessions must stay in their worker thread."""
+    from database import Database
+    with Database() as db:
+        participant = db.get_participant(user_id)
+        external_member = bool(participant and getattr(participant, 'external_member', False))
+        override = db.get_setting('required_chat_id', '') if include_override else ''
+    return external_member, override
+
+
+def _subscription_gate_setting(key):
+    from database import Database
+    with Database() as db:
+        return db.get_setting(key, '')
+
+
+def _subscription_denied_details():
+    from config import config
+    from database import Database
+    with Database() as db:
+        return (
+            db.get_setting('required_chat_link', '') or config.REQUIRED_CHAT_LINK,
+            db.get_setting('required_chat_name', '') or config.REQUIRED_CHAT_NAME,
+        )
+
+
 async def check_subscription(bot, user_id: int, chat_id=None) -> tuple:
     """Проверяет подписан ли пользователь на обязательную группу.
     chat_id, если не передан явно, берётся с учётом ручной привязки из админ-панели
     (см. get_required_chat_id в handlers.py) - иначе используется REQUIRED_CHAT_ID из .env."""
     from config import config
-    from database import Database
+    from db_offload import run_background_db
 
     if not config.CHECK_SUBSCRIPTION:
         return True, ""
@@ -223,17 +249,15 @@ async def check_subscription(bot, user_id: int, chat_id=None) -> tuple:
     # группу. is_admin() уже сама проверяет и .env-список, и динамических
     # модераторов - не завязываемся тут отдельно на config.ADMIN_IDS напрямую
     # (это тот самый повторяющийся баг, отмеченный в README).
-    if is_admin(user_id):
+    if await run_background_db(is_admin, user_id):
         return True, ""
 
-    with Database() as db:
-        participant = db.get_participant(user_id)
-    if participant and getattr(participant, 'external_member', False):
+    external_member, override = await run_background_db(
+        _subscription_db_snapshot, user_id, chat_id is None)
+    if external_member:
         return True, ""
 
     if chat_id is None:
-        with Database() as db:
-            override = db.get_setting('required_chat_id', '')
         chat_id = int(override) if override else (config.REQUIRED_CHAT_ID_INT or config.REQUIRED_CHAT_ID)
 
     if not chat_id:
@@ -284,13 +308,12 @@ def require_subscription(func):
     @wraps(func)
     async def wrapper(message: Message, *args, **kwargs):
         from config import config
-        from database import Database
+        from db_offload import run_background_db
 
         if not config.CHECK_SUBSCRIPTION:
             return await func(message, *args, **kwargs)
 
-        with Database() as db:
-            override = db.get_setting('required_chat_id', '')
+        override = await run_background_db(_subscription_gate_setting, 'required_chat_id')
         if not override and not config.REQUIRED_CHAT_ID:
             return await func(message, *args, **kwargs)
 
@@ -300,9 +323,7 @@ def require_subscription(func):
         )
 
         if not is_subscribed:
-            with Database() as db:
-                chat_link = db.get_setting('required_chat_link', '') or config.REQUIRED_CHAT_LINK
-                chat_name = db.get_setting('required_chat_name', '') or config.REQUIRED_CHAT_NAME
+            chat_link, chat_name = await run_background_db(_subscription_denied_details)
 
             # Telegram rejects URL="#" and crashes the handler when there
             # is no configured invite link. Show only a valid link button.
