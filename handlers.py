@@ -3906,6 +3906,9 @@ async def collection_participation_choice(callback: CallbackQuery, state: FSMCon
         await callback.answer("Сбор №2 сейчас закрыт.", show_alert=True)
         return
     if entry is None:
+        guest_mode = json.loads(slot.settings_json or "{}").get("guest_admission_mode", "legacy")
+        e_guest = {"available": 0, "cost": 0}
+        e_balance = 0
         options = []
         dealer = capacity["donat"]
         sponsor = capacity["ruby"]
@@ -3920,13 +3923,14 @@ async def collection_participation_choice(callback: CallbackQuery, state: FSMCon
                 text=f"💎 Спонсор — свободно {sponsor['free']}",
                 callback_data="scm2_role:ruby",
             )])
-        if limits.get("guest", 0) > 0:
+        if limits.get("guest", 0) > 0 and guest_mode in ("random", "legacy"):
             options.append([InlineKeyboardButton(text="🎲 Гость", callback_data="scm2_role:guest")])
+        if limits.get("guest", 0) > 0 and guest_mode in ("e", "legacy"):
             with Database() as db:
                 e_guest = db.get_collection_two_e_guest_availability()
                 wallet_chat = db.get_guest_wallet_chat_id()
                 e_balance = db.get_user_plus_total(wallet_chat, callback.from_user.id) if wallet_chat else 0
-            if e_guest["available"] > 0 and e_balance >= e_guest["cost"]:
+            if e_guest["available"] > 0 and (guest_mode == "e" or e_balance >= e_guest["cost"]):
                 options.append([InlineKeyboardButton(
                     text=f"🎖 Гость без очереди за {e_guest['cost']} Е",
                     callback_data="scm2_eguest:start",
@@ -3941,9 +3945,10 @@ async def collection_participation_choice(callback: CallbackQuery, state: FSMCon
             reply_markup=Keyboards.collection_two_role_reply(
                 dealer=dealer["free"] > 0 and tickets["free"] > 0,
                 sponsor=sponsor["free"] > 0,
-                guest=limits.get("guest", 0) > 0,
+                guest=limits.get("guest", 0) > 0 and guest_mode in ("random", "legacy"),
                 e_guest_cost=(e_guest["cost"] if limits.get("guest", 0) > 0
-                              and e_guest["available"] > 0 and e_balance >= e_guest["cost"]
+                              and e_guest["available"] > 0
+                              and (guest_mode == "e" or e_balance >= e_guest["cost"])
                               else 0),
             ),
         )
@@ -4171,6 +4176,9 @@ async def collection_two_select_role(callback: CallbackQuery, state: FSMContext)
             )
             return
         settings = json.loads(slot.settings_json or "{}")
+        if role == "guest" and settings.get("guest_admission_mode", "legacy") in ("e", "none"):
+            await callback.answer("Бесплатные гости в этом сборе отключены.", show_alert=True)
+            return
         min_quantity = settings.get("min_tickets", 1) if role == "donat" else settings.get("min_ruby", 1)
         if type(min_quantity) is not int or not 1 <= min_quantity <= 1000:
             min_quantity = 1
