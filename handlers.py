@@ -6197,7 +6197,7 @@ async def _scm_cancel_ask(message, owner_id: int, profile_id: int, slot: int):
     await message.answer(
         f"⚠️ Отменить участие в сборе №{slot}?\n"
         "Место освободится, а подтверждение прежнего чека перестанет действовать. "
-        "После этого можно заново записаться в другой сбор. "
+        "Повторно записаться можно будет после открытия набора. "
         "История старого чека сохранится.",
         reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
             InlineKeyboardButton(text="✅ Отменить",
@@ -6226,6 +6226,30 @@ async def scm_cancel_pick(callback: CallbackQuery):
         await callback.answer(str(exc)[:160], show_alert=True)
         return
     await callback.answer()
+
+
+def _scm_cancel_followup(db: Database, cancelled_slot: int):
+    """Show an alternative signup only when that round is really open.
+
+    Read live collection status instead of potentially stale cached settings.
+    An old inline button is still guarded by the normal signup handler.
+    """
+    other = 2 if cancelled_slot == 1 else 1
+    message = f"✅ Участие в сборе №{cancelled_slot} отменено. Место освободилось."
+    if not db.is_collection_roster_open(other):
+        return message, None
+    return (
+        message + (
+            f"\nВы можете записаться в сбор №{other}: выберите роль, "
+            "отправьте новую заявку и новый чек."
+        ),
+        InlineKeyboardMarkup(inline_keyboard=[[
+            InlineKeyboardButton(
+                text=f"🎟 Участвовать в сборе №{other}",
+                callback_data=f"scm_choose:{other}",
+            ),
+        ]]),
+    )
 
 
 @router.callback_query(F.data.startswith("scm_cancel_yes:"))
@@ -6307,17 +6331,11 @@ async def scm_cancel_yes(callback: CallbackQuery, state: FSMContext):
         await callback.message.edit_reply_markup(reply_markup=None)
     except Exception:
         pass
-    other = 2 if slot == 1 else 1
+    with Database() as db:
+        followup_text, followup_markup = _scm_cancel_followup(db, slot)
     await callback.message.answer(
-        f"✅ Участие в сборе №{slot} отменено. Место освободилось.\n"
-        f"Вы можете записаться в сбор №{other}: выберите роль, "
-        "отправьте новую заявку и новый чек.",
-        reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
-            InlineKeyboardButton(
-                text=f"🎟 Участвовать в сборе №{other}",
-                callback_data=f"scm_choose:{other}",
-            ),
-        ]]), parse_mode=None)
+        followup_text, reply_markup=followup_markup, parse_mode=None,
+    )
     if slot == 1:
         await update_party_slots_message(callback.bot)
     else:
@@ -8294,8 +8312,7 @@ def format_two_collection_public_roster(primary, secondary, *, show_guests=False
             second_total += len(rows)
     if not second_total:
         lines.append("Пока нет подтверждённых участников." if secondary_open else "Сбор закрыт. Текущий список пуст.")
-    lines.extend(["", f"🎯 *Всего в сборе №2: {second_total}*", "",
-                  "👑 Супер-админ · 🛡️ Администратор · Ⓜ️ Модератор"])
+    lines.extend(["", f"🎯 *Всего в сборе №2: {second_total}*"])
     return "\n".join(lines)
 
 
