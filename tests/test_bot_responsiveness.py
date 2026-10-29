@@ -2,6 +2,7 @@
 import asyncio
 import os
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -120,6 +121,58 @@ class BotResponsivenessTests(unittest.TestCase):
             self.assertEqual(sequence, ["reply", "activity", "daily"])
 
         asyncio.run(scenario())
+
+
+    def test_join_picker_sql_does_not_freeze_other_telegram_updates(self):
+        async def scenario():
+            db = MagicMock()
+            def slow_collection_lookup(_slot):
+                time.sleep(0.16)
+                return SimpleNamespace(status="open")
+            db.get_collection_slot.side_effect = slow_collection_lookup
+            db.get_collection_two_time.return_value = "21:00"
+            db.get_setting.side_effect = lambda key, default="": (
+                "1" if key == "collection_open" else
+                "14:00" if key == "party_time" else default
+            )
+            db.get_active_profile_slot.return_value = "1"
+            context = MagicMock()
+            context.__enter__.return_value = db
+            message = SimpleNamespace(
+                chat=SimpleNamespace(type="private"),
+                from_user=SimpleNamespace(id=123456),
+                answer=AsyncMock(),
+            )
+            state = SimpleNamespace(clear=AsyncMock(), set_state=AsyncMock())
+            with patch.object(handlers, "Database", return_value=context):
+                task = asyncio.create_task(
+                    handlers.handle_join_button.__wrapped__(message, state)
+                )
+                await asyncio.sleep(0.03)
+                did_not_block_loop = not task.done()
+                await asyncio.wait_for(task, timeout=2)
+            return did_not_block_loop, message.answer.await_count
+        self.assertEqual(asyncio.run(scenario()), (True, 1))
+
+    def test_second_profile_lookup_does_not_freeze_telegram_updates(self):
+        async def scenario():
+            db = MagicMock()
+            def slow_profile_lookup(user_id):
+                time.sleep(0.16)
+                return user_id
+            db.get_effective_user_id.side_effect = slow_profile_lookup
+            context = MagicMock()
+            context.__enter__.return_value = db
+            state = SimpleNamespace(get_data=AsyncMock(return_value={}))
+            with patch.object(handlers, "Database", return_value=context):
+                task = asyncio.create_task(
+                    handlers.collection_two_player_id(state, 123456)
+                )
+                await asyncio.sleep(0.03)
+                did_not_block_loop = not task.done()
+                result = await asyncio.wait_for(task, timeout=2)
+            return did_not_block_loop, result
+        self.assertEqual(asyncio.run(scenario()), (True, 123456))
 
 
 if __name__ == "__main__":

@@ -3717,6 +3717,21 @@ class CollectionSelectionStates(StatesGroup):
     waiting_choice = State()
 
 
+def _collection_join_menu_snapshot(real_user_id: int):
+    """Read one consistent collection-menu snapshot outside the Telegram loop.
+
+    Return primitives, not ORM entities: the session lives in its worker thread.
+    """
+    with Database() as db:
+        slot_two = db.get_collection_slot(2)
+        slot_two_time = db.get_collection_two_time()
+        first_open = db.get_setting('collection_open', '0') == '1'
+        first_time = db.get_setting('party_time', '')
+        active_profile = "второй" if db.get_active_profile_slot(real_user_id) == "2" else "основной"
+        second_open = slot_two is not None and slot_two.status == "open"
+    return first_open, first_time, slot_two_time, second_open, active_profile
+
+
 @router.message(F.text == "🎟 УЧАСТВОВАТЬ")
 @require_subscription
 async def handle_join_button(message: Message, state: FSMContext):
@@ -3725,13 +3740,9 @@ async def handle_join_button(message: Message, state: FSMContext):
     if message.chat.type != "private":
         await message.answer("Чтобы записаться на сбор, откройте личный чат с ботом.")
         return
-    with Database() as db:
-        slot_two = db.get_collection_slot(2)
-        slot_two_time = db.get_collection_two_time()
-        first_open = db.get_setting('collection_open', '0') == '1'
-        first_time = db.get_setting('party_time', '')
-        active_profile = "второй" if db.get_active_profile_slot(message.from_user.id) == "2" else "основной"
-    second_open = slot_two is not None and slot_two.status == "open"
+    first_open, first_time, slot_two_time, second_open, active_profile = (
+        await _run_bot_db(_collection_join_menu_snapshot, message.from_user.id)
+    )
     first_label = "🟢 Сбор №1" + (f" — {first_time}" if first_time else "")
     second_label = "🔵 Сбор №2" + (f" — {slot_two_time}" if slot_two_time else "")
     if not first_open:
@@ -3774,6 +3785,17 @@ class _ReplyButtonCallback:
             await self.message.answer(text, parse_mode=None)
 
 
+def _collection_two_profile_id_snapshot(real_user_id: int, pinned):
+    """Validate a pinned player inside the worker-owned DB session."""
+    with Database() as db:
+        if pinned is not None:
+            if (type(pinned) is not int or abs(pinned) != real_user_id
+                    or not db._valid_collection_profile_id(pinned)):
+                raise ValueError("Выбор игрового профиля устарел. Выберите сбор заново.")
+            return pinned
+        return db.get_effective_user_id(real_user_id)
+
+
 async def collection_two_player_id(state: FSMContext, real_user_id: int) -> int:
     """Pin a collection-2 action to one game profile, not just a Telegram chat.
 
@@ -3782,13 +3804,7 @@ async def collection_two_player_id(state: FSMContext, real_user_id: int) -> int:
     """
     saved = await state.get_data()
     pinned = saved.get("collection_two_profile_id")
-    with Database() as db:
-        if pinned is not None:
-            if (type(pinned) is not int or abs(pinned) != real_user_id
-                    or not db._valid_collection_profile_id(pinned)):
-                raise ValueError("Выбор игрового профиля устарел. Выберите сбор заново.")
-            return pinned
-        return db.get_effective_user_id(real_user_id)
+    return await _run_bot_db(_collection_two_profile_id_snapshot, real_user_id, pinned)
 
 
 class SecondCollectionRoleStates(StatesGroup):
