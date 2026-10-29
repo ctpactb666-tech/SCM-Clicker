@@ -17,7 +17,7 @@ from clicker_api import make_app, offload_db_handler, pending_tap_credits_watchd
 
 
 from config import config
-from handlers import router, group_router, debug_router, game_reminder_watchdog, PartyTopicCleanMiddleware, GroupActivityMiddleware, DeleteMenuButtonPressMiddleware, BlockedUserMiddleware, nickname_commands_watchdog, update_collection_two_slots_message, update_party_slots_message
+from handlers import router, group_router, debug_router, game_reminder_watchdog, PartyTopicCleanMiddleware, GroupActivityMiddleware, DeleteMenuButtonPressMiddleware, BlockedUserMiddleware, nickname_commands_watchdog, update_collection_two_slots_message, update_party_slots_message, warm_activity_runtime_flags
 from models import init_db
 from background import ensure_background_exists
 from collection_scheduler import collection_two_auto_open_watchdog, collection_backup_watchdog
@@ -228,6 +228,10 @@ async def main():
         cleaned_secondary = db.cleanup_closed_collection_two()
     logger.info("Closed-round cleanup: first=%s second=%s", cleaned_primary, cleaned_secondary)
     cleanup_legacy_voice_assistant_data()
+    # Load the group activity / «Я здесь» switches just once, off the event
+    # loop. Ordinary group messages must not create a DB thread job just to
+    # discover that the optional feature is disabled.
+    await asyncio.to_thread(warm_activity_runtime_flags)
     logger.info("✅ База данных SCM Party инициализирована")
 
     ensure_background_exists()

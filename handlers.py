@@ -758,19 +758,39 @@ def current_role_selection_keyboard(user_id: int = None) -> ReplyKeyboardMarkup:
         guest_e_cost=(get_plus_redeem_cost() if admission_mode == "e" else 0)
     )
 
+# These settings are updated by the bot's admin controls, never by individual
+# messages. Resolve once at startup, then use an O(1) in-memory flag on group
+# traffic and 60-second watchdog ticks; no database/threadpool work when OFF.
+_ACTIVITY_RUNTIME_FLAGS = {'activity': None, 'checkin': None}
+
+
+def warm_activity_runtime_flags():
+    """Refresh both feature flags at startup; DB work runs in a worker thread."""
+    with Database() as db:
+        activity = db.get_setting('activity_module_enabled', '')
+        checkin = db.get_setting('checkin_gate_enabled', '0')
+    _ACTIVITY_RUNTIME_FLAGS['activity'] = (
+        config.ACTIVITY_MODULE_ENABLED if activity == '' else activity == '1'
+    )
+    _ACTIVITY_RUNTIME_FLAGS['checkin'] = checkin == '1'
+
+
 def get_activity_module_enabled() -> bool:
-    """Включён ли модуль активности (капча + трекинг + автокик) - настройка в
-    базе, можно переключать на лету кнопкой в админке, без переразвёртывания
-    бота. Если ещё ни разу не переключали - берётся дефолт из .env."""
+    """Return the live activity setting without a DB query per group message."""
+    cached = _ACTIVITY_RUNTIME_FLAGS['activity']
+    if cached is not None:
+        return cached
     with Database() as db:
         val = db.get_setting('activity_module_enabled', '')
-    if val == '':
-        return config.ACTIVITY_MODULE_ENABLED
-    return val == '1'
+    enabled = config.ACTIVITY_MODULE_ENABLED if val == '' else val == '1'
+    _ACTIVITY_RUNTIME_FLAGS['activity'] = enabled
+    return enabled
+
 
 def set_activity_module_enabled(enabled: bool):
     with Database() as db:
         db.set_setting('activity_module_enabled', '1' if enabled else '0')
+    _ACTIVITY_RUNTIME_FLAGS['activity'] = bool(enabled)
 
 
 def get_max_tickets() -> int:
@@ -2056,13 +2076,36 @@ class BlockedUserMiddleware(BaseMiddleware):
 # темы). Статистика (render_activity_list) показывает оба сигнала рядом.
 
 def is_checkin_gate_enabled() -> bool:
-    """Жёсткий барьер: пока человек не нажал "☀️ Я здесь" сегодня, его
-    сообщения в группе удаляются, с одним напоминанием нажать кнопку. Не
-    путать с самим модулем активности (get_activity_module_enabled) - это
-    отдельный, более строгий тумблер поверх него: можно вести отметки без
-    барьера (просто статистика), а можно и с ним."""
+    """The «Я здесь» switch: OFF bypasses all check-in background work."""
+    cached = _ACTIVITY_RUNTIME_FLAGS['checkin']
+    if cached is not None:
+        return cached
     with Database() as db:
-        return db.get_setting('checkin_gate_enabled', '0') == '1'
+        enabled = db.get_setting('checkin_gate_enabled', '0') == '1'
+    _ACTIVITY_RUNTIME_FLAGS['checkin'] = enabled
+    return enabled
+
+
+def set_checkin_gate_enabled(enabled: bool):
+    with Database() as db:
+        db.set_setting('checkin_gate_enabled', '1' if enabled else '0')
+    _ACTIVITY_RUNTIME_FLAGS['checkin'] = bool(enabled)
+
+
+def _clear_disabled_checkin_message():
+    """Unpublish the old check-in control and reset the post timer.
+
+    Called ONLY when an administrator switches check-ins OFF, never in a
+    scheduled tick. The next ON transition can immediately publish a new
+    active button without waiting for the previous 24-hour interval.
+    """
+    with Database() as db:
+        message_id = db.get_setting('last_checkin_message_id', '')
+        chat_id = get_welcome_chat_id()
+        for key in ('last_checkin_message_id', 'last_checkin_post_at',
+                    'last_checkin_post_date'):
+            db.set_setting(key, '')
+    return chat_id, message_id
 
 def get_last_checkin_post_date() -> str:
     with Database() as db:
@@ -2124,7 +2167,7 @@ def _finish_daily_checkin(chat_id: int, user_id: int, date_str: str, full_name: 
 
 def _daily_checkin_post_snapshot():
     """Evaluate the daily-post schedule and load counts in one DB worker."""
-    if not get_activity_module_enabled():
+    if not is_checkin_gate_enabled() or not get_activity_module_enabled():
         return None
     chat_id = get_welcome_chat_id()
     if not chat_id:
@@ -2175,6 +2218,8 @@ async def maybe_post_daily_checkin(bot):
     if snapshot is None:
         return
     chat_id, topic_id, now, today_str, current_checkin_count, old_msg_id = snapshot
+    if not is_checkin_gate_enabled():
+        return
 
     try:
         sent = await bot.send_message(
@@ -2215,6 +2260,9 @@ async def handle_daily_checkin(callback: CallbackQuery):
     """
     if not callback.message or callback.message.chat.type not in ("group", "supergroup"):
         await safe_callback_answer(callback, "Эта отметка доступна только в группе.", show_alert=True)
+        return
+    if not is_checkin_gate_enabled():
+        await safe_callback_answer(callback, "☀️ Отметка «Я здесь» сейчас отключена.", show_alert=True)
         return
     date_str = (callback.data or "")[len("daily_checkin_"):]
     today_str = now_local().strftime("%Y-%m-%d")
@@ -2284,6 +2332,9 @@ async def handle_daily_checkin_status(callback: CallbackQuery):
     """On-demand per-user proof: never rebooks or changes a check-in."""
     if not callback.message or callback.message.chat.type not in ("group", "supergroup"):
         await safe_callback_answer(callback, "Проверка доступна в группе.", show_alert=True)
+        return
+    if not is_checkin_gate_enabled():
+        await safe_callback_answer(callback, "☀️ Отметка «Я здесь» сейчас отключена.", show_alert=True)
         return
     date_str = (callback.data or "")[len("daily_check_status_"):]
     if not _daily_checkin_date_ok(date_str, now_local().strftime("%Y-%m-%d")):
@@ -3551,12 +3602,12 @@ class GroupActivityMiddleware(BaseMiddleware):
             # только для сообщений, которые реально могут что-то обновить.
             if (event.chat.type in ("group", "supergroup") and event.from_user
                     and not event.from_user.is_bot
-                    and await _run_bot_db(get_activity_module_enabled)):
+                    and get_activity_module_enabled()):
 
                 # БАГ, который это чинит: раньше админы были освобождены от
                 # барьера (not is_admin(...)) - по прямой просьбе убрано,
                 # барьер теперь действует и на админов тоже, без исключений.
-                if (await _run_bot_db(is_checkin_gate_enabled)) and not is_party_status_command_text(event.text or ""):
+                if is_checkin_gate_enabled() and not is_party_status_command_text(event.text or ""):
                     today_str = now_local().strftime('%Y-%m-%d')
                     # Барьер применяем, только если сегодняшняя кнопка вообще
                     # уже опубликована - иначе люди были бы заблокированы ещё
@@ -13964,11 +14015,22 @@ async def handle_checkin_gate_toggle_btn(message: Message):
     if new_state and not get_activity_module_enabled():
         # The barrier needs active group middleware and scheduled check-ins.
         set_activity_module_enabled(True)
-    with Database() as db:
-        db.set_setting('checkin_gate_enabled', '1' if new_state else '0')
+    set_checkin_gate_enabled(new_state)
     if new_state:
         # Make today's button available immediately, not hours later.
         await maybe_post_daily_checkin(message.bot)
+    else:
+        # Stop and withdraw yesterday's/earlier live controls; do not leave
+        # clickable check-in buttons running while the switch is disabled.
+        try:
+            old_chat, old_message = await _run_bot_db(_clear_disabled_checkin_message)
+            if old_chat and str(old_message).isdigit() and int(old_message) > 0:
+                try:
+                    await message.bot.delete_message(old_chat, int(old_message))
+                except Exception:
+                    logger.debug("Could not remove disabled check-in message %s", old_message)
+        except Exception:
+            logger.exception("Unable to clear disabled check-in announcement")
     temp_data.setdefault(real_user_id, {})['admin_back_target'] = 'manage_users'
     chat_id = get_welcome_chat_id()
     if not chat_id:
@@ -19132,10 +19194,11 @@ async def game_reminder_watchdog(bot):
                 except Exception as e:
                     logger.error(f"Ошибка проверки неактивных участников: {e}")
 
-            try:
-                await maybe_post_daily_checkin(bot)
-            except Exception as e:
-                logger.error(f"Ошибка публикации ежедневной отметки 'Я здесь': {e}")
+            if is_checkin_gate_enabled():
+                try:
+                    await maybe_post_daily_checkin(bot)
+                except Exception as e:
+                    logger.error(f"Ошибка публикации ежедневной отметки 'Я здесь': {e}")
 
             # По просьбе - еженедельная публикация топ-3 по Е-баллам в топик
             # отключена (см. maybe_post_plus_weekly_stats: теперь сразу return,

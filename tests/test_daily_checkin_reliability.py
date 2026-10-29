@@ -67,6 +67,13 @@ class DailyCheckinDatabaseTests(unittest.TestCase):
 
 
 class DailyCheckinTelegramTests(unittest.TestCase):
+    def setUp(self):
+        # This suite tests the explicitly enabled daily check-in. Disabled
+        # button behavior has a separate regression test below.
+        active = patch.object(handlers, "is_checkin_gate_enabled", return_value=True)
+        active.start()
+        self.addCleanup(active.stop)
+
     def _callback(self, payload):
         message = SimpleNamespace(
             chat=SimpleNamespace(id=CHAT, type="supergroup"),
@@ -133,6 +140,19 @@ class DailyCheckinTelegramTests(unittest.TestCase):
             self.assertIn("уже отметились", ack.await_args.args[1])
             cb.bot.send_message.assert_not_awaited()
 
+    def test_disabled_old_button_never_writes_or_queries(self):
+        cb = self._callback("daily_checkin_" + DATE)
+        with (
+            patch.object(handlers, "is_checkin_gate_enabled", return_value=False),
+            patch.object(handlers, "_write_daily_checkin") as write,
+            patch.object(handlers, "_finish_daily_checkin") as finish,
+            patch.object(handlers, "safe_callback_answer", new_callable=AsyncMock) as ack,
+        ):
+            self._run(handlers.handle_daily_checkin(cb))
+            self.assertIn("отключена", ack.await_args.args[1])
+            write.assert_not_called()
+            finish.assert_not_called()
+
     def test_group_keyboard_includes_counter_and_status(self):
         kb = handlers.checkin_keyboard(CHAT, DATE, 9)
         labels = [button.text for row in kb.inline_keyboard for button in row]
@@ -142,9 +162,10 @@ class DailyCheckinTelegramTests(unittest.TestCase):
         import inspect
         source = inspect.getsource(handlers.maybe_post_daily_checkin)
         self.assertLess(source.index("sent = await bot.send_message("),
-                        source.index("settings = {"))
-        self.assertLess(source.index("db.db.commit()"),
+                        source.index("await _run_bot_db(_persist_daily_checkin_post"))
+        self.assertLess(source.index("await _run_bot_db(_persist_daily_checkin_post"),
                         source.index("await bot.delete_message("))
+        self.assertIn("db.db.commit()", inspect.getsource(handlers._persist_daily_checkin_post))
 
     def test_group_counter_has_serialization_lock(self):
         import inspect
@@ -244,7 +265,9 @@ class DailyCheckinAdminMenuTests(unittest.TestCase):
             ):
                 await handlers.handle_checkin_gate_toggle_btn(msg)
             enable.assert_not_called()
-            db.set_setting.assert_called_once_with("checkin_gate_enabled", "0")
+            db.set_setting.assert_any_call("checkin_gate_enabled", "0")
+            db.set_setting.assert_any_call("last_checkin_post_at", "")
+            db.set_setting.assert_any_call("last_checkin_message_id", "")
             post.assert_not_awaited()
 
         asyncio.run(run())
