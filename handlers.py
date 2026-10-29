@@ -10463,6 +10463,117 @@ async def finish_collection_two_receipt_copies(
                            user_id)
 
 
+
+def collection_two_topup_copies_key(topup_id: int, token: str) -> str:
+    """Copy index is per topup AND per uploaded proof, never shared with retries."""
+    return f"scm2_topup_copies_{int(topup_id)}_{token}"
+
+
+def remember_collection_two_topup_copies(
+        topup_id: int, token: str, locations: list[tuple[int, int]]) -> str:
+    """Keep all delivered admin messages; return fresh DB state for late deliveries."""
+    valid = [[chat_id, message_id] for chat_id, message_id in locations
+             if type(chat_id) is int and chat_id > 0
+             and type(message_id) is int and message_id > 0]
+    if not valid:
+        return "missing"
+    with Database() as db:
+        key = collection_two_topup_copies_key(topup_id, token)
+        try:
+            previous = json.loads(db.get_setting(key, "[]"))
+            if not isinstance(previous, list):
+                previous = []
+        except (ValueError, TypeError):
+            previous = []
+        seen, copies = set(), []
+        for item in previous + valid:
+            if (isinstance(item, list) and len(item) == 2
+                    and all(type(v) is int and v > 0 for v in item)):
+                pair = tuple(item)
+                if pair not in seen:
+                    seen.add(pair)
+                    copies.append(item)
+        db.set_setting(key, json.dumps(copies[-100:], ensure_ascii=False))
+        current = db.get_collection_two_topup(topup_id)
+        if (current is not None and current.receipt_file_id
+                and hmac.compare_digest(Database.collection_two_topup_token(current), token)):
+            return current.status
+    return "stale"
+
+
+async def finish_collection_two_topup_copies(
+        bot, *, topup_id: int, token: str, caption: str, verdict: str,
+        actor: str = "", current_message=None) -> None:
+    """Synchronize every topup review card, even after restart or a delivery race."""
+    if verdict not in ("approved", "rejected", "stale"):
+        return
+    suffix = ("✅ ПОДТВЕРЖДЕНО" if verdict == "approved" else
+              "❌ ОТКЛОНЕНО" if verdict == "rejected" else "⏸ ЧЕК УСТАРЕЛ")
+    if actor and verdict != "stale":
+        suffix += "\n👤 " + ("Одобрил: " if verdict == "approved" else "Отклонил: ") + actor[:150]
+    final_caption = (caption or "")[:max(0, 1022 - len(suffix))].rstrip() + "\n\n" + suffix
+    try:
+        with Database() as db:
+            copies = json.loads(db.get_setting(
+                collection_two_topup_copies_key(topup_id, token), "[]"))
+        if not isinstance(copies, list):
+            copies = []
+    except Exception:
+        logger.exception("Не удалось прочитать копии чека докупки №2: %s", topup_id)
+        copies = []
+
+    async def update_one(item):
+        if (not isinstance(item, list) or len(item) != 2
+                or any(type(v) is not int or v <= 0 for v in item)):
+            return
+        chat_id, message_id = item
+        try:
+            await asyncio.wait_for(bot.edit_message_caption(
+                chat_id=chat_id, message_id=message_id,
+                caption=final_caption, reply_markup=None, parse_mode=None), timeout=10)
+        except Exception as exc:
+            try:
+                await asyncio.wait_for(bot.edit_message_reply_markup(
+                    chat_id=chat_id, message_id=message_id,
+                    reply_markup=None), timeout=10)
+            except Exception as markup_exc:
+                if "message is not modified" not in str(markup_exc).lower():
+                    logger.warning(
+                        "Кнопки докупки №2 %s не сняты у %s/%s: %s / %s",
+                        topup_id, chat_id, message_id,
+                        str(exc)[:160], str(markup_exc)[:160])
+
+    if copies:
+        await asyncio.gather(*(update_one(item) for item in copies))
+    if current_message is not None:
+        try:
+            if getattr(current_message, "caption", None):
+                await current_message.edit_caption(
+                    caption=final_caption, reply_markup=None, parse_mode=None)
+            else:
+                await current_message.edit_reply_markup(reply_markup=None)
+        except Exception:
+            try:
+                await current_message.edit_reply_markup(reply_markup=None)
+            except Exception:
+                logger.warning("Не удалось снять кнопки текущей докупки №2 %s", topup_id)
+
+
+async def register_collection_two_topup_copy(bot, topup, entry, admin_id, message):
+    """Newly sent card is immediately invalidated if another admin already decided."""
+    message_id = getattr(message, "message_id", None)
+    if type(message_id) is not int or message_id <= 0:
+        return
+    token = Database.collection_two_topup_token(topup)
+    state = remember_collection_two_topup_copies(
+        topup.id, token, [(int(admin_id), message_id)])
+    if state in ("approved", "rejected", "stale"):
+        await finish_collection_two_topup_copies(
+            bot, topup_id=topup.id, token=token,
+            caption=format_collection_two_topup_caption(topup, entry),
+            verdict=state)
+
+
 def collection_two_topup_review_keyboard(topup) -> InlineKeyboardMarkup:
     """Approve, reject and ask a question about this *specific* submitted topup."""
     token = Database.collection_two_topup_token(topup)
@@ -15644,17 +15755,28 @@ async def deliver_collection_two_topup_receipt(bot, topup, entry) -> int:
                 return await bot.send_photo(uid, topup.receipt_file_id,
                                             caption=caption, reply_markup=keyboard, parse_mode=None)
             try:
-                await asyncio.wait_for(_send(), timeout=12)
+                sent = await asyncio.wait_for(_send(), timeout=12)
             except Exception:
-                await asyncio.wait_for(bot.send_document(
+                sent = await asyncio.wait_for(bot.send_document(
                     uid, topup.receipt_file_id, caption=caption,
                     reply_markup=keyboard, parse_mode=None), timeout=12)
-            return True
+            return True, (uid, getattr(sent, "message_id", None))
         except Exception:
             logger.exception("Не удалось доставить чек докупки №2 администратору %s", uid)
-            return False
+            return False, None
     results = await asyncio.gather(*(deliver(uid) for uid in recipients))
-    return sum(results)
+    locations = [pair for success, pair in results
+                 if success and pair and type(pair[1]) is int and pair[1] > 0]
+    if locations:
+        try:
+            state = remember_collection_two_topup_copies(topup.id, token, locations)
+            if state in ("approved", "rejected", "stale"):
+                await finish_collection_two_topup_copies(
+                    bot, topup_id=topup.id, token=token,
+                    caption=caption, verdict=state)
+        except Exception:
+            logger.exception("Не удалось сохранить копии чека докупки №2 %s", topup.id)
+    return sum(success for success, _ in results)
 
 
 @router.message(SecondCollectionTopupUserStates.waiting_receipt)
@@ -15735,11 +15857,17 @@ async def collection_two_topup_pending(callback: CallbackQuery):
         kb = collection_two_topup_review_keyboard(topup)
         caption = format_collection_two_topup_caption(topup, entry)
         try:
-            await callback.message.answer_photo(topup.receipt_file_id, caption=caption, reply_markup=kb, parse_mode=None)
+            sent = await callback.message.answer_photo(
+                topup.receipt_file_id, caption=caption, reply_markup=kb, parse_mode=None)
+            await register_collection_two_topup_copy(
+                callback.bot, topup, entry, callback.from_user.id, sent)
         except Exception:
             try:
-                await callback.message.answer_document(topup.receipt_file_id, caption=caption,
-                                                       reply_markup=kb, parse_mode=None)
+                sent = await callback.message.answer_document(
+                    topup.receipt_file_id, caption=caption,
+                    reply_markup=kb, parse_mode=None)
+                await register_collection_two_topup_copy(
+                    callback.bot, topup, entry, callback.from_user.id, sent)
             except Exception:
                 logger.exception("Не удалось показать чек докупки %s", topup.id)
                 await callback.message.answer(
@@ -15777,12 +15905,20 @@ async def collection_two_topup_review(callback: CallbackQuery):
                 total_price=entry.total_price,
             )
     except (ValueError, TypeError) as exc:
+        # No second credit is possible. Disable this administrator's stale
+        # keyboard and show the actual DB rejection/previous-decision reason.
+        try:
+            await callback.message.edit_reply_markup(reply_markup=None)
+        except Exception:
+            pass
         await callback.answer(str(exc)[:180], show_alert=True)
         return
-    try:
-        await callback.message.edit_reply_markup(reply_markup=None)
-    except Exception:
-        pass
+    await finish_collection_two_topup_copies(
+        callback.bot, topup_id=topup.id, token=parts[3],
+        caption=format_collection_two_topup_caption(topup, entry),
+        verdict=topup.status,
+        actor=admin_display_name(callback.from_user),
+        current_message=callback.message)
     await callback.answer("✅ Решение сохранено")
     verdict = "подтверждён" if decision == "yes" else "отклонён"
     await callback.message.answer(
