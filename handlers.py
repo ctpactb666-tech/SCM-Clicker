@@ -19180,7 +19180,8 @@ async def game_reminder_watchdog(bot):
 
             # По просьбе - еженедельная публикация топ-3 по Е-баллам в топик
             # отключена (см. maybe_post_plus_weekly_stats: теперь сразу return,
-            # ничего не постит и не начисляет недельные бонусы за серию).            try:
+            # ничего не постит и не начисляет недельные бонусы за серию).
+            try:
                 await maybe_pay_salaries(bot)
             except Exception as e:
                 logger.error(f"Ошибка выплаты зарплаты Е-баллами: {e}")
