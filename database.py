@@ -4844,19 +4844,42 @@ class Database:
                 .filter(SalariedAdmin.chat_id == chat_id, SalariedAdmin.user_id == user_id)
                 .first())
 
+    def _payroll_admin_ids(self) -> List[int]:
+        """Источник списка зарплаты — действующие роли бота, не ручная таблица."""
+        from config import config
+        raw = self.get_setting('dynamic_admin_ids', '')
+        dynamic = {int(value.strip()) for value in raw.split(',')
+                   if value.strip().isdigit() and int(value.strip()) > 0}
+        return sorted({int(uid) for uid in config.ADMIN_IDS if int(uid) > 0} | dynamic)
+
     def is_salaried_admin(self, chat_id: int, user_id: int) -> bool:
-        return self.get_salaried_admin(chat_id, user_id) is not None
+        return int(user_id) in self._payroll_admin_ids()
 
     def get_all_salaried_admins(self, chat_id: int) -> List[SalariedAdmin]:
-        return (self.db.query(SalariedAdmin)
-                .filter(SalariedAdmin.chat_id == chat_id)
-                .order_by(SalariedAdmin.added_at.asc()).all())
+        """Включает всех текущих админов, даже если оклад ещё не назначен (0)."""
+        ids = self._payroll_admin_ids()
+        if not ids:
+            return []
+        stored = {row.user_id: row for row in
+                  self.db.query(SalariedAdmin).filter(
+                      SalariedAdmin.chat_id == chat_id,
+                      SalariedAdmin.user_id.in_(ids)).all()}
+        return [stored.get(uid) or SalariedAdmin(
+            chat_id=chat_id, user_id=uid, monthly_salary=0) for uid in ids]
 
     def set_salaried_admin_salary(self, chat_id: int, user_id: int, monthly_salary: int):
+        """Настраивать оклад можно только текущему админу или суперадмину."""
+        if int(user_id) not in self._payroll_admin_ids() or int(monthly_salary) < 0:
+            return False
         entry = self.get_salaried_admin(chat_id, user_id)
-        if entry:
+        if entry is None:
+            entry = SalariedAdmin(chat_id=chat_id, user_id=user_id,
+                                 monthly_salary=monthly_salary)
+            self.db.add(entry)
+        else:
             entry.monthly_salary = monthly_salary
-            self.db.commit()
+        self.db.commit()
+        return True
 
     def mark_salary_paid(self, chat_id: int, user_id: int, paid_at: datetime):
         entry = self.get_salaried_admin(chat_id, user_id)

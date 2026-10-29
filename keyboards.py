@@ -708,7 +708,6 @@ class Keyboards:
                 # "Начислить баллы"/"Удалить баллы" убраны по просьбе - то же
                 # самое (начисление/списание Е-баллов) уже есть в самом
                 # Кликере, дублировать в боте незачем.
-                [KeyboardButton(text="📩 Заявки на обнуление")],
                 [KeyboardButton(text="💼 Зарплата админов группы")],
                 [KeyboardButton(text="🔙 Назад к панели")],
             ],
@@ -720,8 +719,6 @@ class Keyboards:
     def admin_salary_menu_reply() -> ReplyKeyboardMarkup:
         return ReplyKeyboardMarkup(
             keyboard=[
-                [KeyboardButton(text="➕ Добавить админа группы")],
-                [KeyboardButton(text="➖ Удалить админа группы")],
                 [KeyboardButton(text="📋 Список админов")],
                 [KeyboardButton(text="💰 Настроить зарплату")],
                 [KeyboardButton(text="🔙 Назад")],
@@ -794,52 +791,3 @@ class Keyboards:
         builder.row(InlineKeyboardButton(text="✏️ Ввести ID/тег/username вручную", callback_data="plusreset_manual"))
         builder.row(InlineKeyboardButton(text="🔙 Назад", callback_data="plusadm_cancel"))
         return builder.as_markup()
-
-    @staticmethod
-    def salary_add_pick_list(chunk: List, page: int, total_pages: int) -> InlineKeyboardMarkup:
-        """Выбор ОДНОГО человека для добавления на зарплату - тот же паттерн,
-        что и plus_reset_pick_list (тап = выбор, плюс ручной ввод ID/тега)."""
-        builder = InlineKeyboardBuilder()
-        for m in chunk:
-            label = f"@{m.username}" if m.username else m.full_name
-            builder.button(text=sanitize_text(label), callback_data=f"salaryadd_pick_{m.user_id}")
-        builder.adjust(1)
-
-        nav_row = []
-        if page > 0:
-            nav_row.append(InlineKeyboardButton(text="◀️ Пред", callback_data=f"salaryadd_page_{page - 1}"))
-        if total_pages > 1:
-            nav_row.append(InlineKeyboardButton(text=f"{page + 1}/{total_pages}", callback_data="noop"))
-        if page + 1 < total_pages:
-            nav_row.append(InlineKeyboardButton(text="След ▶️", callback_data=f"salaryadd_page_{page + 1}"))
-        if nav_row:
-            builder.row(*nav_row)
-
-        builder.row(InlineKeyboardButton(text="✏️ Ввести ID/тег/username вручную", callback_data="salaryadd_manual"))
-        builder.row(InlineKeyboardButton(text="🔙 Назад", callback_data="plusadm_cancel"))
-        return builder.as_markup()
-
-    @staticmethod
-    def salary_remove_pick_list(chunk: List, page: int, total_pages: int) -> InlineKeyboardMarkup:
-        """Выбор ОДНОГО зарплатного админа для удаления из списка - только
-        те, кто УЖЕ на зарплате (не весь чат), поэтому без ручного ввода
-        ID - если человека нет в списке, значит его и не за что удалять."""
-        builder = InlineKeyboardBuilder()
-        for m, salary in chunk:
-            label = f"@{m.username}" if m and m.username else (m.full_name if m else "?")
-            builder.button(text=f"{sanitize_text(label)} ({salary})", callback_data=f"salaryrm_pick_{m.user_id}")
-        builder.adjust(1)
-
-        nav_row = []
-        if page > 0:
-            nav_row.append(InlineKeyboardButton(text="◀️ Пред", callback_data=f"salaryrm_page_{page - 1}"))
-        if total_pages > 1:
-            nav_row.append(InlineKeyboardButton(text=f"{page + 1}/{total_pages}", callback_data="noop"))
-        if page + 1 < total_pages:
-            nav_row.append(InlineKeyboardButton(text="След ▶️", callback_data=f"salaryrm_page_{page + 1}"))
-        if nav_row:
-            builder.row(*nav_row)
-
-        builder.row(InlineKeyboardButton(text="🔙 Назад", callback_data="plusadm_cancel"))
-        return builder.as_markup()
-

@@ -1713,7 +1713,6 @@ class AdminStates(StatesGroup):
     waiting_plus_redeem_cost = State()
     waiting_plus_guest_ratio = State()
     waiting_plus_guest_extra = State()
-    waiting_salary_add_target = State()
     waiting_salary_amount = State()
     waiting_admin_send_target = State()
     waiting_admin_send_amount = State()
@@ -3608,9 +3607,9 @@ KNOWN_MENU_BUTTON_TEXTS = {
     "🧪 Тестовый сбор", "🔍 Сбор проверка", "✅ Перевести в реальный сбор", "❌ Завершить тестовый сбор",
     "💾 Бэкапы", "📤 Экспорт SCM", "📦 Экспорт SCM + Clicker ZIP", "📥 Импорт SCM", "👥 Привязка к группе", "🔄 Рассылка обновлений",
     "🔄 Сброс SCM", "📌 Привязка чата рассылок", "🕹 Ручной сбор", "🔁 Повторить анонс сбора", "🔗 Пригласить по ID",
-    "➕ Управление системой +", "➕ Начислить баллы", "➖ Удалить баллы", "📩 Заявки на обнуление",
+    "➕ Управление системой +", "➕ Начислить баллы", "➖ Удалить баллы,
     "✏️ Редактор лимита для гостя", "🎯 Лимиты гостем",
-    "💼 Зарплата админов группы", "➕ Добавить админа группы", "➖ Удалить админа группы",
+    "💼 Зарплата админов группы,
     "📋 Список админов", "💰 Настроить зарплату", "📤 Отправить Е-баллы",
     "🎁 Розыгрыш", "🎁 Привязка топика (розыгрыш)", "⭐️ Привязка топика (Е-баллы)",
     "➕ Создать розыгрыш", "📋 Список розыгрыша", "➕ Добавить вручную", "❌ Удалить из списка",
@@ -14034,18 +14033,10 @@ async def _render_back_plus_control_menu(message: Message, real_user_id: int):
     sent = await message.answer(
         "➕ *УПРАВЛЕНИЕ СИСТЕМОЙ +*\n"
         "━━━━━━━━━━━━━━━━━━━━━━\n\n"
-        "➕ *Начислить баллы* - выбрать получателей и добавить им баллы вручную.\n\n"
-        "➖ *Удалить баллы* - выбрать и списать конкретную сумму (не больше, "
-        "чем у человека есть).\n\n"
-        "📩 *Заявки на обнуление* - заявки создают админы в «🎛 Управление SCM "
-        "вечеринок» -> «➕ Система +» -> «🔄 Обнулить пользователю» - здесь "
-        "они ждут вашего решения (принять/отказать). Присылаются и push-"
-        "уведомлением сразу при создании - этот экран на случай, если "
-        "пропустили.\n\n"
-        f"✏️ *Редактор лимита для гостя* - сколько баллов нужно накопить для "
-        f"обмена на место гостя без очереди (сейчас: {get_plus_redeem_cost()}).\n\n"
-        "💼 *Зарплата админов группы* - назначить админам ежемесячную "
-        "зарплату Е-баллами (они исключаются из рейтингов и топ-3).",
+        "💼 *Зарплата админов группы* — список администраторов и суперадминистраторов "
+        "пополняется автоматически из действующих прав в боте. "
+        "Суперадмин отдельно назначает каждому ежемесячный оклад в Е-баллах. "
+        "При нулевом окладе начислений нет.",
         reply_markup=Keyboards.admin_plus_control_reply(),
         parse_mode="Markdown"
     )
@@ -14405,224 +14396,16 @@ async def handle_admin_salary_menu_btn(message: Message):
     sent = await message.answer(
         "💼 *ЗАРПЛАТА АДМИНОВ ГРУППЫ*\n"
         "━━━━━━━━━━━━━━━━━━━━━━\n\n"
-        "Раз в месяц админы на зарплате автоматически получают Е-баллы и "
-        "уведомление «Вам зачислена зарплата». Они исключены из рейтинга "
-        "по Е-баллам и еженедельного топ-3 - зарплата не должна выглядеть "
-        "как выигрыш в конкурентной системе.\n\n"
-        "У админов на зарплате в профиле появляется кнопка «📤 Отправить "
-        "Е-баллы» - до 50 баллов в сутки любому по ID или тегу.\n\n"
-        f"👥 Сейчас на зарплате: {count}",
+        "Все администраторы и суперадминистраторы бота автоматически "
+        "попадают в этот список. Вручную добавлять или удалять их не нужно.\n\n"
+        "💰 Суперадмин назначает каждому ежемесячную зарплату в Е-баллах. "
+        "По умолчанию оклад 0 — начисления не производятся. "
+        "Админы исключены из рейтинга Е-баллов и еженедельного топ-3.\n\n"
+        f"👥 Действующих администраторов: {count}",
         reply_markup=Keyboards.admin_salary_menu_reply(),
         parse_mode="Markdown"
     )
     await clear_previous_tab_after(message, real_user_id, sent.message_id)
-
-# ----- ДОБАВИТЬ АДМИНА ГРУППЫ -----
-
-@router.message(F.text == "➕ Добавить админа группы")
-async def handle_salary_add_start_btn(message: Message, state: FSMContext):
-    if not is_super_admin(message.from_user.id):
-        return
-    await _admin_open_via_message(message, lambda cb: render_salary_add_pick_page(cb, 0))
-
-async def render_salary_add_pick_page(callback: CallbackQuery, page: int):
-    chat_id = get_welcome_chat_id()
-    if not chat_id:
-        await send_callback_with_background(
-            callback, "❌ Группа не привязана (Привязка к группе).",
-            reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="🔙 Назад", callback_data="plusadm_cancel")]])
-        )
-        await safe_callback_answer(callback)
-        return
-
-    per_page = 15
-    with Database() as db:
-        members = db.get_all_chat_members_activity(chat_id)
-    members = sorted(members, key=lambda m: (m.username or m.full_name or "").lower())
-
-    total_pages = max(1, (len(members) + per_page - 1) // per_page)
-    page = max(0, min(page, total_pages - 1))
-    chunk = members[page * per_page: page * per_page + per_page]
-
-    text = (
-        "➕ *ДОБАВИТЬ АДМИНА ГРУППЫ*\n"
-        "━━━━━━━━━━━━━━━━━━━━━━\n\n"
-        "Выберите из списка или введите ID/тег/username вручную.\n\n"
-        f"📄 Страница {page + 1}/{total_pages}"
-    )
-    await send_callback_with_background(
-        callback, text,
-        reply_markup=Keyboards.salary_add_pick_list(chunk, page, total_pages),
-        parse_mode="Markdown"
-    )
-    await safe_callback_answer(callback)
-
-@router.callback_query(F.data.startswith("salaryadd_page_"))
-async def salaryadd_page(callback: CallbackQuery):
-    if not is_super_admin(callback.from_user.id):
-        await callback.answer("⛔ Доступ запрещен", show_alert=True)
-        return
-    page = int(callback.data[len("salaryadd_page_"):])
-    await render_salary_add_pick_page(callback, page)
-
-@router.callback_query(F.data.startswith("salaryadd_pick_"))
-async def salaryadd_pick(callback: CallbackQuery):
-    if not is_super_admin(callback.from_user.id):
-        await callback.answer("⛔ Доступ запрещен", show_alert=True)
-        return
-    target_id = int(callback.data[len("salaryadd_pick_"):])
-    await _confirm_salary_add(callback, target_id)
-
-@router.callback_query(F.data == "salaryadd_manual")
-async def salaryadd_manual(callback: CallbackQuery, state: FSMContext):
-    if not is_super_admin(callback.from_user.id):
-        await callback.answer("⛔ Доступ запрещен", show_alert=True)
-        return
-    await send_callback_with_background(
-        callback, "✏️ Пришлите ID пользователя, тег или @username:",
-        reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="❌ Отмена", callback_data="plusadm_cancel")]])
-    )
-    await state.set_state(AdminStates.waiting_salary_add_target)
-    await callback.answer()
-
-@router.message(AdminStates.waiting_salary_add_target)
-async def process_salary_add_target_manual(message: Message, state: FSMContext):
-    if not is_super_admin(message.from_user.id):
-        return
-    if message.text in KNOWN_MENU_BUTTON_TEXTS:
-        await state.clear()
-        return
-
-    raw = (message.text or "").strip().lstrip("@")
-    chat_id = get_welcome_chat_id()
-    if not chat_id:
-        await message.answer("❌ Группа не привязана.")
-        await state.clear()
-        return
-
-    with Database() as db:
-        target_id = None
-        if raw.isdigit():
-            target_id = int(raw)
-        else:
-            p = db.get_participant_by_tag(raw)
-            if p:
-                target_id = p.user_id
-            else:
-                # БАГ, который это чинит: тут искали ТОЛЬКО по игровому тегу
-                # и по ChatMember (модуль активности группы) - реальный
-                # Telegram @username (не игровой тег) при выключенном/пустом
-                # модуле активности не находился, хотя человек мог быть давно
-                # зарегистрирован на SCM Party. Добавлена доп. проверка по
-                # Participant.username - тот же источник, что уже
-                # используется в resolve_plus_display_name.
-                p2 = db.get_participant_by_username(raw)
-                if p2:
-                    target_id = p2.user_id
-                else:
-                    m = next((mem for mem in db.get_all_chat_members_activity(chat_id) if mem.username and mem.username.lower() == raw.lower()), None)
-                    if m:
-                        target_id = m.user_id
-    if target_id is None:
-        await message.answer("❌ Не нашёл такого пользователя. Пришлите ID, тег или @username ещё раз (или «🔙 Назад», чтобы отменить):")
-        return
-
-    await state.clear()
-    await _confirm_salary_add(message, target_id)
-
-async def _confirm_salary_add(event, target_id: int):
-    """Добавляет на зарплату (с окладом 0 - выставляется отдельно через
-    "💰 Настройка оплаты") - что через список (callback), что через ручной
-    ввод ID (message), оба ведут сюда."""
-    chat_id = get_welcome_chat_id()
-    with Database() as db:
-        already = db.is_salaried_admin(chat_id, target_id)
-        if not already:
-            db.add_salaried_admin(chat_id, target_id, monthly_salary=0)
-        label = resolve_plus_display_name(db, chat_id, target_id)
-
-    text = (
-        f"✅ {sanitize_text(label)} уже был на зарплате." if already else
-        f"✅ {sanitize_text(label)} добавлен(а) на зарплату (оклад пока 0 - "
-        "задайте через «💰 Настроить зарплату»)."
-    )
-    if isinstance(event, CallbackQuery):
-        await send_callback_with_background(event, text, reply_markup=None)
-        await event.answer()
-        await event.message.answer("Меню:", reply_markup=Keyboards.admin_salary_menu_reply())
-    else:
-        await event.answer(text, reply_markup=Keyboards.admin_salary_menu_reply())
-
-# ----- УДАЛИТЬ АДМИНА ГРУППЫ -----
-
-@router.message(F.text == "➖ Удалить админа группы")
-async def handle_salary_remove_start_btn(message: Message, state: FSMContext):
-    if not is_super_admin(message.from_user.id):
-        return
-    await _admin_open_via_message(message, lambda cb: render_salary_remove_pick_page(cb, 0))
-
-async def render_salary_remove_pick_page(callback: CallbackQuery, page: int):
-    chat_id = get_welcome_chat_id()
-    if not chat_id:
-        await send_callback_with_background(
-            callback, "❌ Группа не привязана.",
-            reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="🔙 Назад", callback_data="plusadm_cancel")]])
-        )
-        await safe_callback_answer(callback)
-        return
-
-    per_page = 15
-    with Database() as db:
-        salaried = db.get_all_salaried_admins(chat_id)
-        members = {m.user_id: m for m in db.get_all_chat_members_activity(chat_id)}
-    rows = [(members.get(s.user_id), s.monthly_salary) for s in salaried]
-
-    if not rows:
-        await send_callback_with_background(
-            callback, "Список пуст - никто ещё не добавлен на зарплату.",
-            reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="🔙 Назад", callback_data="plusadm_cancel")]])
-        )
-        await safe_callback_answer(callback)
-        return
-
-    total_pages = max(1, (len(rows) + per_page - 1) // per_page)
-    page = max(0, min(page, total_pages - 1))
-    chunk = rows[page * per_page: page * per_page + per_page]
-
-    text = (
-        "➖ *УДАЛИТЬ АДМИНА ГРУППЫ*\n"
-        "━━━━━━━━━━━━━━━━━━━━━━\n\n"
-        "Выберите, кого убрать с зарплаты.\n\n"
-        f"📄 Страница {page + 1}/{total_pages}"
-    )
-    await send_callback_with_background(
-        callback, text,
-        reply_markup=Keyboards.salary_remove_pick_list(chunk, page, total_pages),
-        parse_mode="Markdown"
-    )
-    await safe_callback_answer(callback)
-
-@router.callback_query(F.data.startswith("salaryrm_page_"))
-async def salaryrm_page(callback: CallbackQuery):
-    if not is_super_admin(callback.from_user.id):
-        await callback.answer("⛔ Доступ запрещен", show_alert=True)
-        return
-    page = int(callback.data[len("salaryrm_page_"):])
-    await render_salary_remove_pick_page(callback, page)
-
-@router.callback_query(F.data.startswith("salaryrm_pick_"))
-async def salaryrm_pick(callback: CallbackQuery):
-    if not is_super_admin(callback.from_user.id):
-        await callback.answer("⛔ Доступ запрещен", show_alert=True)
-        return
-    target_id = int(callback.data[len("salaryrm_pick_"):])
-    chat_id = get_welcome_chat_id()
-    with Database() as db:
-        db.remove_salaried_admin(chat_id, target_id)
-        label = resolve_plus_display_name(db, chat_id, target_id)
-    await send_callback_with_background(callback, f"✅ {sanitize_text(label)} убран(а) с зарплаты.", reply_markup=None)
-    await callback.answer()
-    await callback.message.answer("Меню:", reply_markup=Keyboards.admin_salary_menu_reply())
 
 # ----- СПИСОК АДМИНОВ -----
 
@@ -14638,14 +14421,15 @@ async def handle_salary_list_btn(message: Message):
         salaried = db.get_all_salaried_admins(chat_id)
 
         if not salaried:
-            await message.answer("Список пуст - никто ещё не добавлен на зарплату.")
+            await message.answer("В боте пока нет назначенных администраторов.")
             return
 
-        lines = ["📋 *СПИСОК АДМИНОВ НА ЗАРПЛАТЕ*", "━━━━━━━━━━━━━━━━━━━━━━", ""]
+        lines = ["📋 *АДМИНЫ И СУПЕРАДМИНЫ*", "━━━━━━━━━━━━━━━━━━━━━━", ""]
         for i, s in enumerate(salaried, 1):
             label = resolve_plus_display_name(db, chat_id, s.user_id)
+            role = "👑 Суперадмин" if is_super_admin(s.user_id) else "🛡 Админ"
             paid_note = f", последний раз: {s.last_paid_at.strftime('%d.%m.%Y')}" if s.last_paid_at else ", ещё не выплачивалась"
-            lines.append(f"{i}. {sanitize_text(label)} — *{s.monthly_salary}* Е/мес{paid_note}")
+            lines.append(f"{i}. {role}: {sanitize_text(label)} — *{s.monthly_salary}* Е/мес{paid_note}")
     await message.answer("\n".join(lines), parse_mode="Markdown")
 
 # ----- НАСТРОЙКА ОПЛАТЫ (ЗАРПЛАТЫ) -----
@@ -14674,7 +14458,7 @@ async def render_salary_config_page(callback: CallbackQuery, page: int):
 
         if not salaried:
             await send_callback_with_background(
-                callback, "Список пуст - сначала добавьте кого-то через «➕ Добавить админа группы».",
+                callback, "Список пуст — в боте пока нет администраторов.",
                 reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="🔙 Назад", callback_data="plusadm_cancel")]])
             )
             await safe_callback_answer(callback)
@@ -14782,11 +14566,17 @@ async def process_salary_amount(message: Message, state: FSMContext):
 
     with Database() as db:
         names = []
+        authorized = {s.user_id for s in db.get_all_salaried_admins(chat_id)}
         for uid in targets:
+            if uid not in authorized:
+                continue  # Роль могла быть отозвана после выбора в меню.
             db.set_salaried_admin_salary(chat_id, uid, amount)
             names.append(resolve_plus_display_name(db, chat_id, uid))
 
     await state.clear()
+    if not names:
+        await message.answer("❌ У выбранных пользователей больше нет прав администратора.", reply_markup=Keyboards.admin_salary_menu_reply())
+        return
     await message.answer(
         f"✅ *Оклад {amount} Е/мес установлен:*\n" + "\n".join(f"• {sanitize_text(n)}" for n in names),
         reply_markup=Keyboards.admin_salary_menu_reply(),
@@ -15529,41 +15319,6 @@ async def plusreq_decline(callback: CallbackQuery):
     request_id = int(callback.data[len("plusreq_decline_"):])
     await _resolve_plus_reset_request(callback, request_id, accept=False)
 
-@router.message(F.text == "📩 Заявки на обнуление")
-async def handle_plus_requests_list_btn(message: Message):
-    """Инбокс на случай, если пропустили push-уведомление о заявке - каждая
-    заявка на подтверждение приходит СРАЗУ при создании (см.
-    process_plus_reset_reason), этот экран просто показывает то же самое
-    ещё раз, для тех, кто не решил сразу."""
-    if not is_super_admin(message.from_user.id):
-        return
-    chat_id = get_welcome_chat_id()
-    if not chat_id:
-        await message.answer("❌ Группа не привязана.")
-        return
-
-    with Database() as db:
-        pending = db.get_pending_plus_reset_requests(chat_id)
-
-        if not pending:
-            await message.answer("✅ Нет заявок на рассмотрении.")
-            return
-
-        rows = []
-        for req in pending:
-            target_ids = [int(x) for x in req.target_user_ids.split(",") if x.strip()]
-            labels = [resolve_plus_display_name(db, chat_id, tid) for tid in target_ids]
-            preview = ", ".join(labels) if labels else "?"
-            rows.append([InlineKeyboardButton(text=f"📩 {preview}", callback_data=f"plusreq_view_{req.id}")])
-
-    await message.answer(
-        "📩 *ЗАЯВКИ НА ОБНУЛЕНИЕ*\n"
-        "━━━━━━━━━━━━━━━━━━━━━━\n\n"
-        "Выберите заявку, чтобы посмотреть причину и решить:",
-        reply_markup=InlineKeyboardMarkup(inline_keyboard=rows),
-        parse_mode="Markdown"
-    )
-
 @router.callback_query(F.data.startswith("plusreq_view_"))
 async def plusreq_view(callback: CallbackQuery):
     if not is_super_admin(callback.from_user.id):
@@ -15816,6 +15571,9 @@ async def handle_remove_dynamic_admin_cb(callback: CallbackQuery):
         current = db.get_setting('dynamic_admin_ids', '')
         ids = [x.strip() for x in current.split(',') if x.strip() and x.strip() != target_id]
         db.set_setting('dynamic_admin_ids', ','.join(ids))
+        chat_id = get_welcome_chat_id()
+        if chat_id and target_id.isdigit():
+            db.remove_salaried_admin(chat_id, int(target_id))
     invalidate_dynamic_admin_cache()
     await callback.answer(f"✅ Убран из администраторов: {target_id}")
     text, keyboard = build_remove_admin_screen()
