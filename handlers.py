@@ -23,6 +23,7 @@ from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 from io import BytesIO
 from pathlib import Path
+from concurrent.futures import ThreadPoolExecutor
 from html import escape as html_escape
 # openpyxl - опциональная зависимость (только для "📊 Экспорт в Excel").
 # Импорт обёрнут в try/except: если библиотеку забыли поставить на сервере
@@ -53,6 +54,19 @@ from utils import (
 )
 
 logger = logging.getLogger(__name__)
+
+# The clicker already uses its own bounded DB worker pool. Keep bot read/status
+# tasks in a separate bounded pool so bursts of Telegram messages cannot
+# spawn 32 extra default threads or consume all Bothost RAM/connections.
+_BOT_DB_EXECUTOR = ThreadPoolExecutor(max_workers=8, thread_name_prefix="scm-bot-db")
+
+
+async def _run_bot_db(fn, *args):
+    loop = asyncio.get_running_loop()
+    return await loop.run_in_executor(
+        _BOT_DB_EXECUTOR, lambda: fn(*args)
+    )
+
 
 def format_help_text_html(text: str) -> str:
     """Безопасная HTML-разметка для статических разделов справки.
@@ -1905,7 +1919,7 @@ async def check_my_party_registration(message: Message):
         try:
             # Synchronous SQLAlchemy belongs in a worker thread: a slow
             # network DB read must not block all Telegram callbacks.
-            response = await asyncio.to_thread(
+            response = await _run_bot_db(
                 build_party_registration_status, message.from_user.id
             )
         except Exception:
@@ -1991,7 +2005,7 @@ class BlockedUserMiddleware(BaseMiddleware):
             with Database() as db:
                 return db.is_user_blocked(user.id)
 
-        blocked = await asyncio.to_thread(lookup_blocked)
+        blocked = await _run_bot_db(lookup_blocked)
         if not blocked:
             return await handler(event, data)
         if isinstance(event, CallbackQuery):
@@ -3517,7 +3531,7 @@ class GroupActivityMiddleware(BaseMiddleware):
                         db.increment_daily_activity(chat_id, user_id, day)
 
                 try:
-                    await asyncio.to_thread(write_activity)
+                    await _run_bot_db(write_activity)
                 except Exception as exc:
                     logger.debug("Не удалось обновить активность участника: %s", exc)
 
