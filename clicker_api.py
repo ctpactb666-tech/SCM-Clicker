@@ -60,6 +60,7 @@ Base = declarative_base()
 # рейтинг агрегирует PlusPoint. Кэшируем готовые строки на 60 минут.
 LEADERBOARD_CACHE_SECONDS = 300
 _LEADERBOARD_CACHE = {}
+_RANK_HIDDEN_CACHE = {'ts': -1000000000.0, 'ids': set()}
 
 BOT_TOKEN = os.getenv('BOT_TOKEN','')
 ROOT_ADMINS = {int(x.strip()) for x in (os.getenv('SCM_ROOT_ADMINS','') + ',' + os.getenv('ADMIN_IDS','')).split(',') if x.strip().isdigit() and int(x.strip()) > 0}
@@ -1006,7 +1007,13 @@ def payload(db,uid,user=None):
                 ClickerAccount.user_id.asc(),
             )).label('rn')
         ).filter(ClickerAccount.banned.is_(False))
-        excluded_staff = hidden_staff_ids(db)
+        # Do not add a new remote BOT-database query to every /api/me.
+        # Staff status changes rarely; a short cache keeps profile loads fast.
+        now_rank = time.monotonic()
+        if now_rank - _RANK_HIDDEN_CACHE['ts'] >= 120:
+            _RANK_HIDDEN_CACHE['ids'] = hidden_staff_ids(db)
+            _RANK_HIDDEN_CACHE['ts'] = now_rank
+        excluded_staff = _RANK_HIDDEN_CACHE['ids']
         if excluded_staff:
             ranked = ranked.filter(~ClickerAccount.user_id.in_(excluded_staff))
         rank_row = ranked.subquery()
