@@ -3340,7 +3340,7 @@ KNOWN_MENU_BUTTON_TEXTS = {
     "➕ Система +", "📋 Список баллов", "🔄 Обнулить пользователю", "➕ Добавить в текущий сбор",
     "➕ Создать пользователя", "➕ Добавить в участники сбора", "➕ Создать / Добавить участников бота",
     "👥 Пользователи бота", "🚫 Без регистрации", "🔎 Поиск по нику/тегу", "⛔ Заблокированные", "🗑 Удаление участников", "👤 Управление пользователями", "🎲 Гости SCM",
-    "📋 Предварительный список гостей", "✍️ Вставить список гостей",
+    "📋 Предварительный список гостей", "✍️ Вставить список гостей", "🔵 Гости сбора №2",
     "🧾 Неподтверждённые чеки", "👥 Активность пользователей",
     "✅ Список отметившихся", "◀️ Пред", "След ▶️", "🔙 Назад",
     "🔒 Включить барьер до отметки", "🔓 Выключить барьер до отметки",
@@ -13241,7 +13241,7 @@ def build_guests_menu_text() -> str:
             text += "❌ Нет гостей SCM\n\n"
 
         text += "━━━━━━━━━━━━━━━━━━━━━━\n"
-        text += "💡 Гости выбираются *только рандомайзером* (/guests)"
+        text += "💡 Сбор №1: рандомайзер или ручной список.\\n🔵 Сбор №2: по одному или несколько гостей сразу. Лимиты раздельные."
     return text
 
 @router.message(F.text == "🎲 Гости SCM")
@@ -13264,6 +13264,14 @@ async def handle_admin_guest_run_randomizer_btn(message: Message, state: FSMCont
     if not is_admin(message.from_user.id):
         return
     await _admin_open_via_message(message, admin_guest_run_randomizer, state)
+
+@router.message(F.text == "🔵 Гости сбора №2")
+async def handle_admin_second_guests_btn(message: Message):
+    """Open round-2 guest approval from the ordinary admin guest menu."""
+    if not is_admin(message.from_user.id) or message.chat.type != "private":
+        return
+    await _admin_open_via_message(message, collection_two_guest_candidates)
+
 
 @router.message(F.text == "📋 Предварительный список гостей")
 async def handle_guest_preliminary_list_picker(message: Message):
@@ -20027,7 +20035,7 @@ async def admin_manage_guests(callback: CallbackQuery):
             text += "❌ Нет гостей SCM\n\n"
 
         text += "━━━━━━━━━━━━━━━━━━━━━━\n"
-        text += "💡 Гости выбираются *только рандомайзером* (/guests)"
+        text += "💡 Сбор №1: рандомайзер или ручной список.\\n🔵 Сбор №2: по одному или несколько гостей сразу. Лимиты раздельные."
 
     keyboard = InlineKeyboardMarkup(
         inline_keyboard=[
