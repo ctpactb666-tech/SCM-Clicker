@@ -217,7 +217,8 @@ class Database:
                 self.db.rollback()
                 return []
             if (not isinstance(settings, dict) or
-                    settings.get("auto_randomizer_enabled") is not True or
+                    settings.get("guest_admission_mode", "legacy") in ("e", "none") or
+                     settings.get("auto_randomizer_enabled") is not True or
                     settings.get("randomizer_triggered") is True):
                 self.db.rollback()
                 return []
@@ -1838,6 +1839,8 @@ class Database:
                 raise ValueError("Спонсоры отключены в текущем сборе №2")
             if role == "guest" and settings.get("max_guest") == 0:
                 raise ValueError("Гости отключены в текущем сборе №2")
+            if role == "guest" and settings.get("guest_admission_mode", "legacy") in ("e", "none"):
+                raise ValueError("Бесплатные гости в сборе №2 недоступны: только оплата Е")
             if role in ("donat", "ruby"):
                 key = "min_tickets" if role == "donat" else "min_ruby"
                 minimum = settings.get(key, 1)
@@ -2243,15 +2246,31 @@ class Database:
         if slot is None or slot.status != "open" or slot.mode == "test":
             return {"available": 0, "cost": self._live_plus_guest_cost()}
         from models import CollectionEntry
+        try:
+            settings = json.loads(slot.settings_json or "{}")
+        except (ValueError, TypeError):
+            settings = {}
+        if not isinstance(settings, dict):
+            settings = {}
+        mode = settings.get("guest_admission_mode", "legacy")
+        if mode in ("random", "none"):
+            return {"available": 0, "cost": 0}
         cap = self.get_collection_two_limits()["guest"]
-        paid_cap = cap * self._live_plus_guest_ratio() // 100
+        if mode == "e":
+            cost = settings.get("guest_e_cost")
+            if type(cost) is not int or not 1 <= cost <= 1000000000:
+                return {"available": 0, "cost": 0}
+            paid_cap = cap
+        else:
+            cost = self._live_plus_guest_cost()
+            paid_cap = cap * self._live_plus_guest_ratio() // 100
         approved = (self.db.query(CollectionEntry)
                     .filter_by(collection_id=slot.id, role="guest")
                     .filter(CollectionEntry.approved_at.is_not(None)).all())
         e_paid = sum(x.receipt_status == "redeemed_e" for x in approved)
         return {
             "available": max(0, min(cap-len(approved),paid_cap-e_paid)),
-            "cost": self._live_plus_guest_cost(),
+            "cost": cost,
         }
 
     def redeem_collection_two_e_guest(self, user_id: int, expected_cost: int,
@@ -2325,6 +2344,9 @@ class Database:
                     .filter_by(slot_number=2).with_for_update().first())
             if slot is None or slot.status != "open":
                 raise ValueError("Гостевые заявки можно проверять только в открытом сборе")
+            settings = json.loads(slot.settings_json or "{}")
+            if settings.get("guest_admission_mode", "legacy") in ("e", "none"):
+                raise ValueError("Бесплатное подтверждение гостей отключено")
             entry = (self.db.query(CollectionEntry)
                      .filter_by(collection_id=slot.id, user_id=user_id)
                      .with_for_update().first())
@@ -2431,6 +2453,8 @@ class Database:
                                         role=ParticipantRole.PENDING)
                 self._check_primary_role_capacity(candidate, role, amount)
             elif role == ParticipantRole.GUEST:
+                if self._primary_guest_mode() in ("e", "none"):
+                    raise ValueError("Бесплатные гостевые места в этом сборе недоступны")
                 if self._primary_live_setting("collection_open", "0") != "1":
                     raise ValueError("Сбор №1 уже закрыт")
                 if len(self.get_participants_by_role(ParticipantRole.GUEST)) >= self._primary_capacity_limits()["guest"]:
@@ -2891,12 +2915,29 @@ class Database:
             self.db.rollback()
             raise
 
+    def _primary_guest_mode(self) -> str:
+        return self._primary_live_setting("guest_admission_mode", "legacy")
+
+    def _primary_guest_e_cost(self) -> int:
+        if self._primary_guest_mode() != "e":
+            return self._live_plus_guest_cost()
+        raw = self._primary_live_setting("guest_e_cost", "")
+        try:
+            cost = int(raw)
+        except (ValueError, TypeError):
+            cost = 0
+        if not 1 <= cost <= 1000000000:
+            raise ValueError("Стоимость гостевого места за Е не настроена")
+        return cost
+
     def assign_primary_guest(self, user_id: int) -> Participant:
         """Assign an approved guest under the same atomic participant cap."""
         try:
             self._lock_primary_collection_capacity()
             if self._primary_live_setting("collection_open", "0") != "1":
                 raise ValueError("Сбор №1 уже закрыт")
+            if self._primary_guest_mode() in ("e", "none"):
+                raise ValueError("Бесплатные гостевые места в этом сборе недоступны")
             participant = self.get_participant(user_id)
             if participant is None or participant.role != ParticipantRole.PENDING:
                 raise ValueError("Кандидат уже выбрал роль или недоступен")
@@ -2927,7 +2968,11 @@ class Database:
                 raise ValueError("Сбор участников уже закрыт — баллы не списаны")
             if self._primary_live_setting("collection_test_mode", "0") == "1":
                 raise ValueError("В тестовом сборе Е не списываются")
-            if cost != self._live_plus_guest_cost():
+            if self._primary_guest_mode() in ("random", "none"):
+                raise ValueError("Гости за Е в этом сборе отключены — Е не списаны")
+            if self._primary_guest_mode() == "e":
+                plus_slot_cap = self._primary_capacity_limits()["guest"]
+            if cost != self._primary_guest_e_cost():
                 raise ValueError("Цена гостевого места изменилась — Е не списаны")
             if chat_id != self.get_guest_wallet_chat_id():
                 raise ValueError("Настройка общего Е-баланса изменилась — Е не списаны")
