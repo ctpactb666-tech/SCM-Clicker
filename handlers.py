@@ -1740,8 +1740,8 @@ group_router = Router()
 
 # ===== ПРОВЕРКА СВОЕЙ ЗАПИСИ В ДВУХ СБОРАХ (ГРУППА И ЛИЧКА) =====
 # Telegram BotCommand accepts Latin identifiers only. The Cyrillic /пати and
-# the unprefixed party/пати are therefore recognized by an exact text filter.
-PARTY_STATUS_COMMAND_RE = re.compile(r"^\s*/?(?:party|пати)\s*$", re.IGNORECASE)
+# so /пати is recognized by an exact text filter, not Command().
+PARTY_STATUS_COMMAND_RE = re.compile(r"^\s*/(?:party|пати)\s*$", re.IGNORECASE)
 
 
 def is_party_status_command_text(text: str) -> bool:
@@ -1888,9 +1888,9 @@ async def check_my_party_registration(message: Message):
         try:
             sent = await message.reply(response, parse_mode="HTML")
             asyncio.create_task(delete_message_after_delay(
-                message.bot, sent.chat.id, sent.message_id, 60))
+                message.bot, sent.chat.id, sent.message_id, 5))
             asyncio.create_task(delete_message_after_delay(
-                message.bot, message.chat.id, message.message_id, 60))
+                message.bot, message.chat.id, message.message_id, 5))
         except Exception:
             logger.exception("Не удалось ответить на /party в общем чате")
     else:
