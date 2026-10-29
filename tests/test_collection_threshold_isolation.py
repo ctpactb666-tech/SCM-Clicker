@@ -145,7 +145,7 @@ class CollectionThresholdTests(unittest.TestCase):
                 chat=SimpleNamespace(type="private"), answer=AsyncMock()
             )
             state = SimpleNamespace(clear=AsyncMock())
-            with (patch.object(handlers, "is_super_admin", return_value=True),
+            with (patch.object(handlers, "is_admin", return_value=True),
                   patch.object(handlers, "render_thresholds_menu_reply",
                                new_callable=AsyncMock) as menu,
                   patch.object(handlers, "update_collection_two_slots_message",
@@ -302,7 +302,7 @@ class CollectionThresholdTests(unittest.TestCase):
             self.assertEqual(handlers.temp_data[123]["admin_back_target"],
                              "scm_settings")
 
-    def test_non_superadmin_cannot_select_second_collection(self):
+    def test_added_admin_can_select_second_collection_without_superadmin(self):
         async def check():
             cb = SimpleNamespace(
                 data="threshold_slot:2",
@@ -311,12 +311,16 @@ class CollectionThresholdTests(unittest.TestCase):
                 answer=AsyncMock(),
             )
             state = SimpleNamespace(clear=AsyncMock())
-            with patch.object(handlers, "is_admin", return_value=True), \
-                 patch.object(handlers, "is_super_admin", return_value=False):
+            with (patch.object(handlers, "is_admin", return_value=True),
+                  patch.object(handlers, "is_super_admin", return_value=False),
+                  patch.object(handlers, "Database") as database,
+                  patch.object(handlers, "render_thresholds_menu_reply",
+                               new_callable=AsyncMock) as render):
+                database.return_value.__enter__.return_value.get_collection_slot.return_value = SimpleNamespace(status="draft")
                 await handlers.handle_thresholds_slot_choice(cb, state)
+            render.assert_awaited_once_with(cb.message, 123, 2)
             cb.answer.assert_awaited_once()
-            self.assertIn("Доступ запрещён", cb.answer.await_args.args[0])
-            state.clear.assert_not_awaited()
+            state.clear.assert_awaited_once()
         asyncio.run(check())
 
 

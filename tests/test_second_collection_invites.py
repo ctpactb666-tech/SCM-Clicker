@@ -199,7 +199,7 @@ class SecondCollectionInvitationTests(unittest.TestCase):
                 "invite_collector_tag": COLLECTOR["tag"],
             }
             with patch.object(handlers, "Database", side_effect=self.db), \
-                 patch.object(handlers, "is_super_admin", return_value=True), \
+                 patch.object(handlers, "is_admin", return_value=True), \
                  patch.object(handlers, "resolve_chat_id", side_effect=lambda uid: uid), \
                  patch.object(handlers, "send_callback_with_background", new_callable=AsyncMock):
                 await handlers.send_collection_two_game_invitations(callback, state, data)

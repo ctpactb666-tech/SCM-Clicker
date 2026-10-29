@@ -116,7 +116,7 @@ class SlotTwoPublishingTests(unittest.TestCase):
             cm = MagicMock()
             cm.__enter__.return_value = db
             with (
-                patch.object(handlers, "is_super_admin", return_value=True),
+                patch.object(handlers, "is_admin", return_value=True),
                 patch.object(handlers, "Database", return_value=cm),
                 patch.object(handlers, "get_welcome_chat_id", return_value=-100111),
                 patch.object(handlers, "get_welcome_topic_id", return_value=11),
@@ -157,7 +157,7 @@ class SlotTwoPublishingTests(unittest.TestCase):
             cm = MagicMock()
             cm.__enter__.return_value = db
             with (
-                patch.object(handlers, "is_super_admin", return_value=True),
+                patch.object(handlers, "is_admin", return_value=True),
                 patch.object(handlers, "Database", return_value=cm),
                 patch.object(handlers, "get_welcome_chat_id", return_value=-100111),
                 patch.object(handlers, "get_welcome_topic_id", return_value=11),
@@ -182,7 +182,7 @@ class SlotTwoPublishingTests(unittest.TestCase):
             cm = MagicMock()
             cm.__enter__.return_value = db
             with (
-                patch.object(handlers, "is_super_admin", return_value=True),
+                patch.object(handlers, "is_admin", return_value=True),
                 patch.object(handlers, "Database", return_value=cm),
                 patch.object(handlers, "get_welcome_chat_id", return_value=-100111),
                 patch.object(handlers, "get_welcome_topic_id", return_value=11),
@@ -223,7 +223,7 @@ class SlotTwoPublishingTests(unittest.TestCase):
             cm = MagicMock()
             cm.__enter__.return_value = db
             with (
-                patch.object(handlers, "is_super_admin", return_value=True),
+                patch.object(handlers, "is_admin", return_value=True),
                 patch.object(handlers, "Database", return_value=cm),
                 patch.object(handlers, "get_welcome_chat_id", return_value=-100111),
                 patch.object(handlers, "get_welcome_topic_id", return_value=11),
@@ -266,7 +266,7 @@ class SlotTwoPublishingTests(unittest.TestCase):
             cm = MagicMock()
             cm.__enter__.return_value = db
             with (
-                patch.object(handlers, "is_super_admin", return_value=True),
+                patch.object(handlers, "is_admin", return_value=True),
                 patch.object(handlers, "Database", return_value=cm),
                 patch.object(handlers, "get_welcome_chat_id", return_value=-100111),
                 patch.object(handlers, "get_welcome_topic_id", return_value=11),
