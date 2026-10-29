@@ -999,7 +999,7 @@ def payload(db,uid,user=None):
                             if auto_upgrade_row else max(0,int(a.auto_per_sec or 0)))
     return {
       'user_id':uid,'name':a.display_name,'tag':a.game_tag,'username':a.username,
-      'e':a.e_balance,'xp':a.xp,'level':a.level,'xp_next':a.level*5000,'energy':a.energy,'max_energy':a.max_energy,
+      'e':a.e_balance,'tap_fraction':round(float(a.tap_fraction or 0),2),'xp':a.xp,'level':a.level,'xp_next':a.level*5000,'energy':a.energy,'max_energy':a.max_energy,
       'click_power':1+purchased_upgrade_effect(db,uid,'click'),'auto_per_sec':auto_per_sec_display,'multiplier':click_multiplier,'multiplier_expires_at':a.multiplier_expires_at.isoformat() if a.multiplier_expires_at else None,'multiplier_seconds_left':max(0,int((a.multiplier_expires_at-datetime.utcnow()).total_seconds())) if a.multiplier_expires_at else 0,'auto_enabled':auto_enabled,
       'total_taps':int(total_taps),'rank':int(rank),
       'energy_regen_seconds':regen_interval,'energy_regen_progress':0 if a.energy<a.max_energy else regen_interval,
@@ -1175,7 +1175,7 @@ async def click(req):
             sync_pending = True
             log.exception('Tap award sync deferred for uid=%s', uid)
         regen_interval=max(1,int(setting(db,'energy_regen_seconds',60)))
-        compact={'e':int(a.e_balance or 0),'xp':int(a.xp or 0),'level':int(a.level or 1),'xp_next':int((a.level or 1)*5000),'energy':int(a.energy or 0),'max_energy':int(a.max_energy or 1000),'click_power':float(a.click_power or 1),'tap_reward':round(float(gain_each),2),'tap_base':configured_tap_reward(db),'tap_upgrade_bonus':purchased_upgrade_effect(db,uid,'click'),'tap_available':round(max(0,min(gain_each,float(daily_cap)-(earned_today+total_display))),2),'daily_tap_cap':daily_cap,'earned_today':round(earned_today+total_display,2),'earned_total':int(a.lifetime_clicker_earned or 0),'energy_regen_seconds':regen_interval,'energy_seconds_to_next':0 if a.energy>=a.max_energy else max(0,regen_interval-int((datetime.utcnow()-(a.last_energy_at or datetime.utcnow())).total_seconds()))}
+        compact={'e':int(a.e_balance or 0),'tap_fraction':round(float(a.tap_fraction or 0.0),2),'xp':int(a.xp or 0),'level':int(a.level or 1),'xp_next':int((a.level or 1)*5000),'energy':int(a.energy or 0),'max_energy':int(a.max_energy or 1000),'click_power':float(a.click_power or 1),'tap_reward':round(float(gain_each),2),'tap_base':configured_tap_reward(db),'tap_upgrade_bonus':purchased_upgrade_effect(db,uid,'click'),'tap_available':round(max(0,min(gain_each,float(daily_cap)-(earned_today+total_display))),2),'daily_tap_cap':daily_cap,'earned_today':round(earned_today+total_display,2),'earned_total':int(a.lifetime_clicker_earned or 0),'energy_regen_seconds':regen_interval,'energy_seconds_to_next':0 if a.energy>=a.max_energy else max(0,regen_interval-int((datetime.utcnow()-(a.last_energy_at or datetime.utcnow())).total_seconds()))}
         return j({'ok':True,'count':count,'gain':round(total_display,2),'credited':credited,'sync_pending':sync_pending,'capped':total_display < gain_each*count,'state':compact})
     except Exception as e:
         db.rollback();log.exception('click failed for uid=%s',uid);return j({'error':'Внутренняя ошибка сервера'},500)

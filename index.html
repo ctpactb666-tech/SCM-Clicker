@@ -180,7 +180,7 @@
 </div>
 <!-- USER CLICKER -->
 <section id="clicker" class="view active"><div class="user-wrap"><div class="game-grid">
-<div class="card game-card"><div class="player-panel"><div class="playerbar"><div class="pava" id="pava">?</div><div class="grow" style="min-width:0"><div class="name-line" id="uname">Игрок</div><span class="tag lvl-badge" id="lvlBadge">Lvl 1</span></div><div class="balance"><span class="e-icon">E</span> <span id="topE">0</span></div></div><div class="energy"><div class="energy-head"><b>⚡ <span id="energy">0</span> / <span id="maxEnergy">1000</span></b><button class="energy-plus" onclick="openUser('upgrades')" aria-label="Улучшить энергию">＋</button><span class="spacer"></span><span class="muted small" id="energyTimer">ГОТОВО</span></div><div class="energybar"><i id="energyFill"></i></div></div></div><div class="coin-stage" id="coinStage"><div class="coin-burst" id="coinBurst"></div><div class="coin-art-wrap" id="coin" role="button" tabindex="0" aria-label="Нажать и получить E-баллы" onclick="tap(event)"><svg class="coin-svg" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+<div class="card game-card"><div class="player-panel"><div class="playerbar"><div class="pava" id="pava">?</div><div class="grow" style="min-width:0"><div class="name-line" id="uname">Игрок</div><span class="tag lvl-badge" id="lvlBadge">Lvl 1</span></div><div class="balance"><span class="e-icon">E</span> <span id="topE">0</span></div></div><div class="energy"><div class="energy-head"><b>⚡ <span id="energy">0</span> / <span id="maxEnergy">1000</span></b><button class="energy-plus" onclick="openUser('upgrades')" aria-label="Улучшить энергию">＋</button><span class="spacer"></span><span class="muted small" id="energyTimer">ГОТОВО</span></div><div class="energybar"><i id="energyFill"></i></div></div></div><div class="coin-stage" id="coinStage"><div class="coin-burst" id="coinBurst"></div><div class="coin-art-wrap" id="coin" role="button" tabindex="0" aria-label="Нажать и получить E-баллы" onpointerdown="tap(event)" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();tap(event)}"><svg class="coin-svg" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
 <defs>
  <radialGradient id="face" cx="32%" cy="24%" r="78%"><stop offset="0" stop-color="#fffce0"/><stop offset=".26" stop-color="#ffe58a"/><stop offset=".55" stop-color="#ffc736"/><stop offset=".8" stop-color="#e8990f"/><stop offset="1" stop-color="#a9650a"/></radialGradient>
  <linearGradient id="rimLight" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#fff3b0"/><stop offset=".5" stop-color="#e79c12"/><stop offset="1" stop-color="#7a4906"/></linearGradient>
@@ -296,12 +296,28 @@ const tg=window.Telegram&&window.Telegram.WebApp; if(tg){try{tg.ready();tg.expan
 const $=id=>document.getElementById(id), fmt=n=>Number(n||0).toLocaleString('ru-RU'), esc=s=>String(s??'').replace(/[&<>"']/g,m=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]));
 let state=null, mode='user', currentUserView='clicker';
 let API_BASE=(new URLSearchParams(location.search).get('api')||location.origin).replace(/\/$/,'');
+// Only short-lived, per-WebView GET deduplication. Never cache auth, balance,
+// mutations or any administrative endpoint; server remains authoritative.
+const apiReadCache=new Map();
+function getReadCacheTtl(path){
+  if(path==='/api/upgrades')return 12000;
+  if(path.startsWith('/api/leaderboard?'))return 60000;
+  if(path==='/api/tasks')return 5000;
+  if(path==='/api/activity')return 12000;
+  if(path.startsWith('/api/players?'))return 8000;
+  return 0;
+}
 function api(path,opt={}){
+  const method=String(opt.method||'GET').toUpperCase();
+  const ttl=method==='GET'?getReadCacheTtl(path):0;
+  const cached=ttl?apiReadCache.get(path):null;
+  if(cached&&Date.now()<cached.expires)return cached.promise;
+  if(method!=='GET')apiReadCache.clear();
   opt.headers=Object.assign({'Content-Type':'application/json'},opt.headers||{});
   opt.credentials='include';
   if(tg&&tg.initData)opt.headers['X-Telegram-Init-Data']=tg.initData;
   if(path.startsWith('/api/me'))opt.cache='no-store';
-  return fetch(API_BASE+path,opt).then(async r=>{
+  const promise=fetch(API_BASE+path,opt).then(async r=>{
     let d=null;try{d=await r.json()}catch(e){}
     if(!r.ok){
       const err=new Error((d&&typeof d==='object'&&d.error)||('Сервер SCM Clicker: HTTP '+r.status));
@@ -309,6 +325,12 @@ function api(path,opt={}){
     }
     return d;
   });
+  if(ttl){
+    const entry={promise,expires:Date.now()+ttl};
+    apiReadCache.set(path,entry);
+    promise.catch(()=>{if(apiReadCache.get(path)===entry)apiReadCache.delete(path)});
+  }
+  return promise;
 }
 function validGameState(s){
   return !!s && typeof s==='object' && !Array.isArray(s)
@@ -480,6 +502,7 @@ function syncAutoCycle(progressSeconds){
   autoLastTickAt=Date.now();
 }
 setInterval(()=>{
+  if(document.hidden||currentUserView!=='clicker')return;
   const el=$('autoTimer'),fill=$('autoFill');if(!el||!fill)return;
   if(!autoPulseActive){el.textContent=autoHasRate?'—':'нет прокачки';fill.style.width='0%';return}
   const elapsed=Math.max(0,Date.now()-autoLastTickAt);
@@ -489,15 +512,53 @@ setInterval(()=>{
   const sec=Math.max(0,Math.ceil(left/1000));
   const m=Math.floor(sec/60),s=sec%60;
   el.textContent=`${String(m).padStart(2,'0')}:${String(s).padStart(2,'0')}`;
-},250);
+},500);
 function showView(id){document.querySelectorAll('.view').forEach(v=>v.classList.remove('active'));$(id)?.classList.add('active');document.querySelectorAll('.nav button').forEach(b=>b.classList.toggle('active',b.dataset.view===id));}
 function syncShell(){const admin=mode==='admin';document.querySelector('.top')?.classList.toggle('admin-top',admin);$('adminMobileNav')?.classList.remove('open');$('adminFab')?.classList.toggle('active',admin);$('adminFab')?.setAttribute('aria-hidden',admin?'false':'true');$('bottomNav')?.classList.toggle('admin-hidden',admin);$('modeBtn')?.setAttribute('aria-label',admin?'Вернуться в пользовательский режим':'Открыть админ-панель');}
 function toggleAdminMenu(){if(mode!=='admin')return;const el=$('adminMobileNav');const open=!el.classList.contains('open');el.classList.toggle('open',open);$('adminFab')?.setAttribute('aria-expanded',open?'true':'false');$('adminInlineBurger')?.setAttribute('aria-expanded',open?'true':'false')}
-function openUser(id){document.activeElement?.blur();mode='user';currentUserView=id;showView(id);syncShell();document.querySelectorAll('.mini-nav button').forEach(b=>b.classList.remove('active'));document.querySelector(`.mini-nav button[onclick*="'${id}'"]`)?.classList.add('active');document.querySelectorAll('.bottom button[data-user]').forEach(b=>{const selected=b.dataset.user===id;b.classList.toggle('active',selected);if(selected)b.setAttribute('aria-current','page');else b.removeAttribute('aria-current')});window.scrollTo(0,0);if(id==='clicker')loadTasksQuick();if(id==='upgrades')loadUpgrades();if(id==='profile')loadProfile();if(id==='rating')loadRating('week',document.querySelector('#rating .tabs button'));if(id==='players')loadPlayers();if(id==='tasks')loadTasks();}
+function openUser(id){document.activeElement?.blur();mode='user';currentUserView=id;showView(id);syncShell();if(state&&['upgrades','profile'].includes(id))paintTapCounters();document.querySelectorAll('.mini-nav button').forEach(b=>b.classList.remove('active'));document.querySelector(`.mini-nav button[onclick*="'${id}'"]`)?.classList.add('active');document.querySelectorAll('.bottom button[data-user]').forEach(b=>{const selected=b.dataset.user===id;b.classList.toggle('active',selected);if(selected)b.setAttribute('aria-current','page');else b.removeAttribute('aria-current')});window.scrollTo(0,0);if(id==='clicker')loadTasksQuick();if(id==='upgrades')loadUpgrades();if(id==='profile')loadProfile();if(id==='rating')loadRating('week',document.querySelector('#rating .tabs button'));if(id==='players')loadPlayers();if(id==='tasks')loadTasks();}
 function openAdmin(id){if(!state?.is_admin)return toast('Доступ только администратору');document.activeElement?.blur();mode='admin';showView(id);syncShell();document.querySelectorAll('.nav button,.admin-mobile-nav button').forEach(b=>b.classList.toggle('active',b.dataset.view===id));window.scrollTo(0,0);loadAdmin(id)}
 function toggleMode(){if(!state?.is_admin)return toast('Доступ к Admin доступен только администратору');if(mode==='user')openAdmin('admin-dashboard');else openUser('clicker')}
 let tapQueue=0,tapSending=false,tapFlushTimer=null;
-let coinFxTimer=null,burstFxTimer=null,lastBurstAt=-Infinity;
+let coinFxTimer=null,burstFxTimer=null,lastBurstAt=-Infinity,lastFloatAt=-Infinity;
+// Show only the integer E that can actually be spent. Fractional tap E is
+// carried forward until a whole E is earned, exactly like the server ledger.
+function projectTapClicks(s,requested){
+  const count=Math.max(0,Math.min(Math.floor(Number(requested)||0),Math.floor(Number(s.energy)||0)));
+  if(!count)return 0;
+  const reward=Math.max(0,Number(s.tap_reward??s.click_power??1));
+  const cap=Number.isFinite(Number(s.daily_tap_cap))?Number(s.daily_tap_cap):1e9;
+  const previous=Number(s.earned_today)||0;
+  const gained=Math.round(Math.min(reward*count,Math.max(0,cap-previous))*100)/100;
+  const available=Math.round(((Number(s.tap_fraction)||0)+gained)*100)/100;
+  const credited=Math.floor(available+1e-9);
+  s.tap_fraction=Math.round((available-credited)*100)/100;
+  s.e=(Number(s.e)||0)+credited;
+  s.energy-=count;
+  s.xp=(Number(s.xp)||0)+reward*count;
+  s.earned_today=Math.round((previous+gained)*100)/100;
+  s.earned_total=(Number(s.earned_total)||0)+credited;
+  s.total_taps=(Number(s.total_taps)||0)+count;
+  s.tap_available=Math.round(Math.max(0,Math.min(reward,cap-s.earned_today))*100)/100;
+  return count;
+}
+function paintTapCounters(){
+  if(!state)return;
+  const balance=fmt(state.e)+' E';
+  if($('topE'))$('topE').textContent=balance;
+  if($('statE'))$('statE').textContent=balance;
+  if($('energy'))$('energy').textContent=fmt(state.energy);
+  if($('energyFill'))$('energyFill').style.width=Math.min(100,state.max_energy?state.energy/state.max_energy*100:0)+'%';
+  if($('gameXP'))$('gameXP').textContent=fmt(state.xp);
+  if(currentUserView==='profile'||currentUserView==='upgrades'){
+    if($('profileE'))$('profileE').textContent=balance;
+    if($('profileHeroE'))$('profileHeroE').textContent=fmt(state.e);
+    if($('upgradeBalance'))$('upgradeBalance').textContent=balance;
+    if($('statTaps'))$('statTaps').textContent=fmt(state.total_taps||0);
+    if($('statEarned'))$('statEarned').textContent=fmt(state.earned_total||0)+' E';
+  }
+  if(state.energy<=0)setTapEnergyLock(true);
+}
 function scheduleTapFlush(delay=95){
   // One timer per batch, not one timer per tap.
   if(tapFlushTimer!==null)return;
@@ -505,22 +566,10 @@ function scheduleTapFlush(delay=95){
 }
 function applyTapResponse(partial){
   if(!state||!partial)return;
+  // The reply has confirmed the in-flight batch. Replay only taps entered
+  // afterwards, preserving their E, fractional remainder and energy.
   Object.assign(state,partial);
-  // Taps entered while the previous batch was in flight have not reached
-  // the server yet. Keep their optimistic energy/XP instead of snapping
-  // backwards when the earlier response arrives.
-  const queued=Math.min(tapQueue,Math.max(0,Number(partial.energy||0)));
-  if(queued){
-    state.energy=Math.max(0,Number(partial.energy||0)-queued);
-    state.xp=Number(partial.xp||0)+queued*Number(partial.tap_reward||0);
-    const cap=Number(partial.daily_tap_cap||0),reward=Number(partial.tap_reward||0);
-    if(Number.isFinite(Number(partial.earned_today))){
-      state.earned_today=Math.round((Number(partial.earned_today)+queued*reward)*100)/100;
-      state.tap_available=cap>0
-        ?Math.max(0,Math.min(reward,Math.round((cap-state.earned_today)*100)/100))
-        :reward;
-    }
-  }
+  if(tapQueue>0)projectTapClicks(state,tapQueue);
   apply(state);
 }
 function tapFx(e,gain){
@@ -540,6 +589,10 @@ function tapFx(e,gain){
     clearTimeout(burstFxTimer);
     burstFxTimer=setTimeout(()=>burst.classList.remove('active'),530);
   }
+  // Expensive floating nodes are visual only. Throttle them independently
+  // of the click counter, so no legitimate taps or E are discarded.
+  if(now-lastFloatAt<75)return;
+  lastFloatAt=now;
   const stage=$('coinStage');
   const floats=stage.querySelectorAll('.tap-floating');
   if(floats.length>=7)floats[0].remove();
@@ -574,18 +627,20 @@ function invalidateCoinRect(){coinRectCache=null}
 window.addEventListener('resize',invalidateCoinRect,{passive:true});
 window.addEventListener('scroll',invalidateCoinRect,{passive:true});
 function tap(e){
+  if(e&&e.type==='pointerdown'&&e.button!==0)return;
   if(tapEnergyLocked||Number(state?.energy||0)<=0)return;
   if(e&&e.clientX!==undefined&&e.clientY!==undefined){const r=currentCoinRect();const cx=r.left+r.width/2,cy=r.top+r.height/2,rr=Math.min(r.width,r.height)/2,dx=e.clientX-cx,dy=e.clientY-cy;if(dx*dx+dy*dy>rr*rr)return}
   const gain=Math.max(0,Number(state?.tap_available??state?.tap_reward??state?.click_power??1));
-  // Optimistic UI: реакция происходит в тот же кадр, сеть работает фоном.
-  state.energy=Math.max(0,Number(state.energy||0)-1);state.xp=Number(state.xp||0)+Number(state.tap_reward??state.click_power??1);
-  if(Number.isFinite(Number(state.earned_today))){state.earned_today=Math.round((Number(state.earned_today)+gain)*100)/100;const cap=Number(state.daily_tap_cap||0);state.tap_available=cap>0?Math.max(0,Math.min(Number(state.tap_reward||0),Math.round((cap-state.earned_today)*100)/100)):Number(state.tap_reward||0)}
-  $('energy').textContent=fmt(state.energy);$('energyFill').style.width=Math.min(100,state.max_energy?state.energy/state.max_energy*100:0)+'%';
-  $('gameXP').textContent=fmt(state.xp);if(state.energy<=0)setTapEnergyLock(true);tapFx(e,gain);
+  if(!projectTapClicks(state,1))return;
+  // Tap, spendable E balance and energy are visible immediately, without
+  // awaiting PostgreSQL / Telegram. Server replies later reconcile values.
+  paintTapCounters();
+  tapFx(e,gain);
   tapQueue++;scheduleTapFlush();
 }
 async function claimBonus(){if(!state)return startupStatus('Сначала подключите профиль SCM Clicker.',false);try{const d=await api('/api/daily-bonus',{method:'POST',body:'{}'});await applyActionState(d&&d.state);$('streak').textContent=d.streak;toast('Бонус получен: +'+fmt(d.reward)+' E')}catch(e){toast(e.message)}}
-async function loadUpgrades(){try{const d=await api('/api/upgrades');$('upgradeBalance').textContent=fmt(state.e)+' E';const icons={click:'☝️',energy:'⚡',auto:'🤖',multiplier:'🟣'};const filter=document.querySelector('#upgradeTabs .active')?.dataset.filter||'all';const groupMap={click:['click'],auto:['auto'],boost:['energy','multiplier']};const upgrades=(filter==='all')?d.upgrades:d.upgrades.filter(x=>(groupMap[filter]||[]).includes(x.key));$('upgradeList').innerHTML=upgrades.map(x=>{const activeMult=x.key==='multiplier'&&Number(state.multiplier||1)>1&&Number(state.multiplier_seconds_left||0)>0;const multInfo=activeMult?` · активно ×${fmt(state.multiplier)}, осталось ${formatDuration(state.multiplier_seconds_left)}`:'';const levelText=x.key==='multiplier'?`Покупок: ${x.level} · 1 час за покупку${multInfo}`:`Ур. ${x.level}`;const nextEffect=x.key==='click'?`<div class="muted small">Следующий уровень: +${fmt(x.value)} E/тап · станет ${fmt(x.next_tap_reward_base)} E/тап без множителя</div>`:'';return `<div class="upgrade"><div class="upicon">${icons[x.key]||'🚀'}</div><div><b>${esc(x.title)}</b><div class="muted small">${esc(x.description)}</div><div class="muted small">${levelText}</div>${nextEffect}</div><button class="buy" ${state.e<x.price?'disabled':''} onclick="buyUpgrade('${esc(x.key)}')"><span class="e-icon">E</span> ${fmt(x.price)} E</button></div>`}).join('')||'<div class="empty">Улучшений в этой категории пока нет.</div>'}catch(e){toast(e.message)}}
+let upgradesViewRequest=0;
+async function loadUpgrades(){const request=++upgradesViewRequest;try{const d=await api('/api/upgrades');if(request!==upgradesViewRequest)return;$('upgradeBalance').textContent=fmt(state.e)+' E';const icons={click:'☝️',energy:'⚡',auto:'🤖',multiplier:'🟣'};const filter=document.querySelector('#upgradeTabs .active')?.dataset.filter||'all';const groupMap={click:['click'],auto:['auto'],boost:['energy','multiplier']};const upgrades=(filter==='all')?d.upgrades:d.upgrades.filter(x=>(groupMap[filter]||[]).includes(x.key));$('upgradeList').innerHTML=upgrades.map(x=>{const activeMult=x.key==='multiplier'&&Number(state.multiplier||1)>1&&Number(state.multiplier_seconds_left||0)>0;const multInfo=activeMult?` · активно ×${fmt(state.multiplier)}, осталось ${formatDuration(state.multiplier_seconds_left)}`:'';const levelText=x.key==='multiplier'?`Покупок: ${x.level} · 1 час за покупку${multInfo}`:`Ур. ${x.level}`;const nextEffect=x.key==='click'?`<div class="muted small">Следующий уровень: +${fmt(x.value)} E/тап · станет ${fmt(x.next_tap_reward_base)} E/тап без множителя</div>`:'';return `<div class="upgrade"><div class="upicon">${icons[x.key]||'🚀'}</div><div><b>${esc(x.title)}</b><div class="muted small">${esc(x.description)}</div><div class="muted small">${levelText}</div>${nextEffect}</div><button class="buy" ${state.e<x.price?'disabled':''} onclick="buyUpgrade('${esc(x.key)}')"><span class="e-icon">E</span> ${fmt(x.price)} E</button></div>`}).join('')||'<div class="empty">Улучшений в этой категории пока нет.</div>'}catch(e){toast(e.message)}}
 function formatDuration(sec){sec=Math.max(0,Number(sec)||0);const h=Math.floor(sec/3600),m=Math.floor((sec%3600)/60),s=sec%60;return h?`${h} ч ${m} мин`:m?`${m} мин`:`${s} сек`}
 const pendingUpgradeRequests=new Map();
 function newClickerPurchaseKey(){
@@ -661,11 +716,13 @@ async function syncToMainBot(){
 }
 
 let playersPage=1,playersPages=1,playersSearchTimer=null;
+let playersViewRequest=0;
 async function loadPlayers(page=playersPage){
+  const request=++playersViewRequest;
   playersPage=Math.max(1,page);
   const q=encodeURIComponent(($('playersSearch')?.value||'').trim());
   try{
-    const d=await api(`/api/players?page=${playersPage}&limit=25&q=${q}`);
+    const d=await api(`/api/players?page=${playersPage}&limit=25&q=${q}`);if(request!==playersViewRequest)return;
     const rows=d.users||[];playersPage=d.page||1;playersPages=d.pages||1;
     $('playersList').innerHTML=rows.map(u=>`<div class="row" style="cursor:pointer" onclick="openPlayerProfile(${Number(u.user_id)},'players')"><div class="miniava" style="width:38px;height:38px;font-size:15px">${avaHtml(u.user_id,(u.name||'?').slice(0,1).toUpperCase())}</div><div class="grow"><b>${esc(u.name||'Игрок')}</b><div class="muted small">${u.username?'@'+esc(u.username):''}${u.tag?' · 🏷 '+esc(u.tag):''} · Уровень ${u.level}</div></div><b><span class="e-icon sm">E</span> ${fmt(u.e||0)}</b></div>`).join('')||'<div class="empty">Никого не найдено.</div>';
     if($('playersPageInfo'))$('playersPageInfo').textContent=`Страница ${playersPage} из ${playersPages} · игроков: ${d.total||0}`;
@@ -703,10 +760,12 @@ async function openPlayerProfile(userId, fromView='players'){
 }
 function closePlayerProfile(){openUser(playerProfileReturnView)}
 
+let ratingViewRequest=0;
 async function loadRating(period,btn){
+  const request=++ratingViewRequest;
   try{
     document.querySelectorAll('#rating .tabs button').forEach(b=>b.classList.remove('active'));btn?.classList.add('active');
-    const d=await api('/api/leaderboard?period='+period);const rows=d.rows||[];
+    const d=await api('/api/leaderboard?period='+period);if(request!==ratingViewRequest)return;const rows=d.rows||[];
     const myId=state?.user_id;
     if(!rows.length){$('ratingPodium').innerHTML='';$('ratingList').innerHTML='<p class="muted small" style="text-align:center">Рейтинг пуст.</p>';return}
     // Подиум - те же цвета рангов и раскладка (2-1-3 слева направо, первое
@@ -919,7 +978,7 @@ function bindChatInput(inputId,fn){const input=$(inputId);if(!input)return;input
 // отправляется. Доступно только администраторам (проверка на сервере
 // в /api/upload/voice) - у обычных игроков сервер вернёт ошибку 403.
 let voiceRecorder=null,voiceChunks=[],voiceActive=null,voiceStartedAt=0;
-let lastFullRefreshAt=Date.now();document.addEventListener('visibilitychange',()=>{if(document.hidden)return;if(!state){load();return}if(Date.now()-lastFullRefreshAt<60000)return;lastFullRefreshAt=Date.now();api('/api/me').then(s=>{if(validGameState(s))apply(s);if(currentUserView==='clicker')loadTasksQuick()}).catch(e=>reportClientError('refresh',e.message,e.stack))});
+let lastFullRefreshAt=Date.now();document.addEventListener('visibilitychange',()=>{if(document.hidden)return;if(!state){load();return}if(tapSending||tapQueue>0)return;if(Date.now()-lastFullRefreshAt<60000)return;lastFullRefreshAt=Date.now();api('/api/me').then(s=>{if(validGameState(s))apply(s);if(currentUserView==='clicker')loadTasksQuick()}).catch(e=>reportClientError('refresh',e.message,e.stack))});
 const upgradeTabsEl=$('upgradeTabs');if(upgradeTabsEl)upgradeTabsEl.addEventListener('click',e=>{const b=e.target.closest('button[data-filter]');if(b){document.querySelectorAll('#upgradeTabs button').forEach(x=>x.classList.remove('active'));b.classList.add('active');loadUpgrades()}});
 load();
 
