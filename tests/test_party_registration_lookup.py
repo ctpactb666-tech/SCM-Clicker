@@ -55,10 +55,10 @@ class PartyRegistrationCommandTests(unittest.TestCase):
             )
 
     def test_all_four_spellings_are_supported_without_false_positives(self):
-        for command in ("/party", "/пати", "party", "пати", "PARTY", "/ПАТИ"):
+        for command in ("/party", "/пати", "/PARTY", "/ПАТИ"):
             with self.subTest(command=command):
                 self.assertTrue(handlers.is_party_status_command_text(command))
-        for other in ("/parties", "party123", "пати сегодня", "/party 123456", "/party@OtherBot"):
+        for other in ("party", "пати", "Пати", "PARTY", "/parties", "party123", "пати сегодня", "/party 123456", "/party@OtherBot"):
             with self.subTest(command=other):
                 self.assertFalse(handlers.is_party_status_command_text(other))
 
@@ -115,8 +115,15 @@ class PartyRegistrationCommandTests(unittest.TestCase):
         with (patch.object(handlers, "check_rate_limit", return_value=True),
               patch.object(handlers, "get_required_chat_id", return_value=self.CHAT),
               patch.object(handlers, "get_welcome_chat_id", return_value=self.CHAT),
-              patch.object(handlers, "delete_message_after_delay", new_callable=AsyncMock)):
+              patch.object(handlers, "delete_message_after_delay", new_callable=AsyncMock) as deletion):
             asyncio.run(handlers.check_my_party_registration(msg))
+        self.assertEqual(deletion.call_count, 2)
+        self.assertEqual(
+            [call.args[-1] for call in deletion.call_args_list], [5, 5]
+        )
+        self.assertEqual(
+            [call.args[-2] for call in deletion.call_args_list], [999, 123]
+        )
         msg.reply.assert_awaited_once()
         self.assertIn("СБОР №1", msg.reply.await_args.args[0])
         self.assertEqual(msg.reply.await_args.kwargs["parse_mode"], "HTML")
