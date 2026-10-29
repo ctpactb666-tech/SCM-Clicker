@@ -430,7 +430,7 @@ class Keyboards:
                                show_send_plus: bool = False, *,
                                cancel_primary: bool = False,
                                cancel_secondary: bool = False) -> ReplyKeyboardMarkup:
-        """Функции профиля (История/Сбор за алмазы/Докупка/Переключение профилей)
+        """Функции профиля (Сбор за алмазы/Докупка/Переключение профилей)
         снизу экрана вместо инлайн-кнопок под сообщением - выход обратно кнопкой
         "🔙 Главное меню".
         show_send_plus - "📤 Отправить Е-баллы" - только зарплатным админам
@@ -440,7 +440,6 @@ class Keyboards:
             keyboard.append([KeyboardButton(text=topup_text)])
         if show_cancel or cancel_primary or cancel_secondary:
             keyboard.append([KeyboardButton(text="❌ Отменить участие в сборе")])
-        keyboard.append([KeyboardButton(text="📋 История участия")])
         # "✏️ Сменить ник/тег" убрана по просьбе - смена ника/тега теперь
         # только командами /nickname и /tag прямо в чате бота (так же, как
         # раньше писали "+ник .../тег ..." в теме "Ники и теги"), а не
