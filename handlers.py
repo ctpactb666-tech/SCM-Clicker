@@ -1738,6 +1738,167 @@ router.callback_query.filter(F.message.chat.type == "private")
 group_router = Router()
 
 
+# ===== ПРОВЕРКА СВОЕЙ ЗАПИСИ В ДВУХ СБОРАХ (ГРУППА И ЛИЧКА) =====
+# Telegram BotCommand accepts Latin identifiers only. The Cyrillic /пати and
+# the unprefixed party/пати are therefore recognized by an exact text filter.
+PARTY_STATUS_COMMAND_RE = re.compile(r"^\s*/?(?:party|пати)\s*$", re.IGNORECASE)
+
+
+def is_party_status_command_text(text: str) -> bool:
+    return isinstance(text, str) and bool(PARTY_STATUS_COMMAND_RE.fullmatch(text))
+
+
+def _party_status_role(role: str) -> str:
+    return {"donat": "🎟 Дилер", "ruby": "💎 Спонсор",
+            "guest": "🎲 Гость"}.get(role, "Не выбрана")
+
+
+def _party_status_primary(participant) -> list:
+    """Read only the current first round; drafts are never confirmed seats."""
+    if participant is None:
+        return []
+    role = participant.role
+    if role in (ParticipantRole.DONAT, ParticipantRole.RUBY, ParticipantRole.GUEST):
+        role_code = role.value
+        status = ("✅ Участие подтверждено" if role == ParticipantRole.GUEST
+                  or participant.paid or participant.receipt_status == "approved"
+                  else "⏳ Ожидает подтверждения")
+        quantity = (f"🎫 Билетов: {int(participant.tickets or 0)}"
+                    if role == ParticipantRole.DONAT else
+                    f"💎 Алмазов: {int(participant.ruby_amount or 0)}"
+                    if role == ParticipantRole.RUBY else None)
+    elif role == ParticipantRole.PENDING:
+        if participant.pending_role in (ParticipantRole.DONAT, ParticipantRole.RUBY):
+            role_code = participant.pending_role.value
+            if participant.receipt_status in ("pending", "processing") and participant.receipt_file_id:
+                status = "🧾 Чек на проверке у администратора"
+            elif participant.receipt_status == "rejected":
+                status = "❌ Чек отклонён — участие не подтверждено"
+            else:
+                status = "⏳ Чек не предоставлен — место не закреплено"
+            quantity = (f"🎫 Заявлено билетов: {int(participant.pending_tickets or 0)}"
+                        if role_code == "donat" else
+                        f"💎 Заявлено алмазов: {int(participant.pending_ruby_amount or 0)}")
+        elif participant.is_guest and participant.receipt_status != "rejected":
+            role_code, status, quantity = "guest", "⏳ Кандидат в гости", None
+        else:
+            return []
+    else:
+        return []
+    result = [f"Роль: {_party_status_role(role_code)}", status]
+    if quantity:
+        result.append(quantity)
+    return result
+
+
+def _party_status_secondary(entry) -> list:
+    """Read only the live second round, never an archived collection entry."""
+    if entry is None or entry.role not in ("donat", "ruby", "guest"):
+        return []
+    result = [f"Роль: {_party_status_role(entry.role)}"]
+    if entry.receipt_status == "rejected":
+        result.append("❌ Чек/заявка отклонены — участие не подтверждено")
+    elif entry.approved_at is not None and (
+            entry.role == "guest" or entry.receipt_status in ("approved", "not_required", "redeemed_e")):
+        result.append("✅ Участие подтверждено")
+    elif entry.role == "guest":
+        result.append("⏳ Кандидат в гости — ожидает подтверждения")
+    elif entry.receipt_status == "pending" and entry.receipt_file_id:
+        result.append("🧾 Чек на проверке у администратора")
+    else:
+        result.append("⏳ Чек не предоставлен — место не закреплено")
+    if entry.role == "donat":
+        result.append(f"🎫 Билетов: {int(entry.tickets or 0)}")
+    elif entry.role == "ruby":
+        result.append(f"💎 Алмазов: {int(entry.ruby_amount or 0)}")
+    return result
+
+
+def build_party_registration_status(real_user_id: int) -> str:
+    """Read-only status for the actual Telegram sender, across both profiles.
+
+    Closed rounds must not leak stale entries or present last night's players
+    as today's attendees. A secondary profile belongs to the same Telegram ID
+    but its registration must be displayed separately, not merged.
+    """
+    if type(real_user_id) is not int or real_user_id <= 0:
+        raise ValueError("Некорректный Telegram ID")
+    with Database() as db:
+        first_open = db.is_collection_roster_open(1)
+        second_open = db.is_collection_roster_open(2)
+        profile_ids = [real_user_id]
+        if db.get_second_profile(real_user_id) is not None:
+            profile_ids.append(-real_user_id)
+        lines = ["🎉 <b>МОЯ ЗАПИСЬ SCM PARTY</b>",
+                 "━━━━━━━━━━━━━━━━━━━━━━"]
+        participating = False
+        for number, opened in ((1, first_open), (2, second_open)):
+            lines.extend(["", f"{'☀️' if number == 1 else '🌙'} <b>СБОР №{number}</b>"])
+            if not opened:
+                lines.append("🔒 Сбор закрыт — действующей записи нет")
+                continue
+            current = []
+            for profile_id in profile_ids:
+                if number == 1:
+                    details = _party_status_primary(db.get_participant(profile_id))
+                else:
+                    details = _party_status_secondary(db.get_collection_entry(2, profile_id))
+                if not details:
+                    continue
+                participating = True
+                label = "Основной профиль" if profile_id > 0 else "Второй профиль"
+                current.append("👤 " + label)
+                current.extend(html_escape(row) for row in details)
+            lines.extend(current or ["❌ Не участвуете"])
+        if not participating:
+            lines.extend(["", "📌 Вы пока не записаны ни в один открытый сбор."])
+        lines.append("━━━━━━━━━━━━━━━━━━━━━━")
+        return "\n".join(lines)
+
+
+@router.message(F.text.regexp(PARTY_STATUS_COMMAND_RE))
+@group_router.message(F.chat.type.in_({"group", "supergroup"}),
+                      F.text.regexp(PARTY_STATUS_COMMAND_RE))
+async def check_my_party_registration(message: Message):
+    """Anyone can check *their own* live roles using /party or /пати."""
+    if not message.from_user or message.from_user.is_bot or message.sender_chat:
+        return
+    group = message.chat.type in ("group", "supergroup")
+    if group:
+        # Restrict replies to the real SCM group, not arbitrary groups where
+        # someone may have added the bot.
+        try:
+            from collection_announcements import ANNOUNCEMENT_CHAT_ID
+            allowed = {ANNOUNCEMENT_CHAT_ID, get_required_chat_id(), get_welcome_chat_id()}
+            if message.chat.id not in allowed:
+                return
+        except Exception:
+            logger.exception("Не удалось проверить чат команды /party")
+            return
+    if not check_rate_limit(message.from_user.id, limit=3, window=60,
+                            scope="party_registration_lookup"):
+        response = "⏳ Проверять запись можно не чаще трёх раз в минуту."
+    else:
+        try:
+            response = build_party_registration_status(message.from_user.id)
+        except Exception:
+            logger.exception("Ошибка чтения регистрации /party для %s", message.from_user.id)
+            response = "❌ Сейчас не удалось проверить запись. Повторите команду позже."
+    if group:
+        try:
+            sent = await message.reply(response, parse_mode="HTML")
+            asyncio.create_task(delete_message_after_delay(
+                message.bot, sent.chat.id, sent.message_id, 60))
+            asyncio.create_task(delete_message_after_delay(
+                message.bot, message.chat.id, message.message_id, 60))
+        except Exception:
+            logger.exception("Не удалось ответить на /party в общем чате")
+    else:
+        await message.answer(response, parse_mode="HTML")
+
+
+
+
 # The reminder button is attached to messages in GROUP collection topics.
 # The main router only handles private callbacks, so register both variants.
 @router.callback_query(F.data == "scm_notification_help")
@@ -3260,7 +3421,7 @@ class GroupActivityMiddleware(BaseMiddleware):
                 # БАГ, который это чинит: раньше админы были освобождены от
                 # барьера (not is_admin(...)) - по прямой просьбе убрано,
                 # барьер теперь действует и на админов тоже, без исключений.
-                if is_checkin_gate_enabled():
+                if is_checkin_gate_enabled() and not is_party_status_command_text(event.text or ""):
                     today_str = now_local().strftime('%Y-%m-%d')
                     # Барьер применяем, только если сегодняшняя кнопка вообще
                     # уже опубликована - иначе люди были бы заблокированы ещё
@@ -3368,7 +3529,7 @@ KNOWN_MENU_BUTTON_TEXTS = {
 # по той же логике, что и кнопки меню (см. DeleteMenuButtonPressMiddleware
 # ниже). Список сверен со всеми @router.message(Command("...")) в файле.
 KNOWN_SLASH_COMMANDS = {
-    "/start", "/profile", "/stats", "/list", "/guests", "/winner", "/info",
+    "/start", "/profile", "/party", "/пати", "/stats", "/list", "/guests", "/winner", "/info",
     "/support", "/payment", "/help", "/admin", "/finallist", "/invite", "/delete_me", "/nickname", "/tag",
 }
 
