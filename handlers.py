@@ -9971,20 +9971,14 @@ class SecondCollectionUserStates(StatesGroup):
 
 
 async def notify_collection_two_superadmins(bot, text: str, callback_data: str):
-    """Offer round-2 guest decisions to all SCM admins, in private only.
-
-    Superadmins manage limits; delegated admins may confirm guest candidates
-    just as they can in collection 1. No group receipt/card disclosure.
-    """
+    """Inform only env-configured SCM superadmins; never disclose receipts in groups."""
     keyboard = InlineKeyboardMarkup(inline_keyboard=[[
         InlineKeyboardButton(text="🔎 Открыть заявки №2", callback_data=callback_data)
     ]])
-    for admin_id_str in get_all_admin_ids():
-        try:
-            admin_id = int(admin_id_str)
-        except (ValueError, TypeError):
-            continue
-        if admin_id > 0 and is_admin(admin_id):
+    # In SCM Bot, superadmins are the original ADMIN_IDS in .env;
+    # runtime-added admins are excluded by is_super_admin().
+    for admin_id in sorted(set(config.ADMIN_IDS)):
+        if admin_id > 0 and is_super_admin(admin_id):
             await safe_send_message(
                 bot, admin_id, text, reply_markup=keyboard, parse_mode=None,
             )
