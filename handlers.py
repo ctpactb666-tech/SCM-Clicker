@@ -511,7 +511,7 @@ _STAFF_ROLES_LOCK = asyncio.Lock()
 
 async def refresh_staff_badges(bot):
     """Load group administrator/moderator badges, cached for ten minutes."""
-    chat_id = get_welcome_chat_id()
+    chat_id = await _run_bot_db(get_welcome_chat_id)
     if not chat_id:
         return
     loop = asyncio.get_running_loop()
@@ -3347,6 +3347,20 @@ async def handle_activity_check_verify(callback: CallbackQuery):
 
     await callback.answer("✅ Отмечено!")
 
+def _party_protected_topics():
+    """Read authoritative bindings in a DB worker, not on the Telegram loop."""
+    party_chat_id = get_welcome_chat_id()
+    party_topic_id = get_welcome_topic_id()
+    second_chat_id, second_topic_id = get_collection_two_topic()
+    return {
+        (chat_id, topic_id)
+        for chat_id, topic_id in (
+            (party_chat_id, party_topic_id), (second_chat_id, second_topic_id))
+        if isinstance(chat_id, int) and chat_id != 0
+        and isinstance(topic_id, int) and topic_id > 0
+    }
+
+
 class PartyTopicCleanMiddleware(BaseMiddleware):
     """Держит Party-топик только для служебных сообщений и администраторов.
 
@@ -3360,18 +3374,7 @@ class PartyTopicCleanMiddleware(BaseMiddleware):
             if event.chat.type not in ("group", "supergroup"):
                 return await handler(event, data)
 
-            party_chat_id = get_welcome_chat_id()
-            party_topic_id = get_welcome_topic_id()
-            second_chat_id, second_topic_id = get_collection_two_topic()
-            protected_topics = {
-                (chat_id, topic_id)
-                for chat_id, topic_id in (
-                    (party_chat_id, party_topic_id),
-                    (second_chat_id, second_topic_id),
-                )
-                if isinstance(chat_id, int) and chat_id != 0
-                and isinstance(topic_id, int) and topic_id > 0
-            }
+            protected_topics = await _run_bot_db(_party_protected_topics)
             if (event.chat.id, event.message_thread_id) not in protected_topics:
                 return await handler(event, data)
 
@@ -3438,6 +3441,25 @@ class PartyTopicCleanMiddleware(BaseMiddleware):
             return await handler(event, data)
 
 
+def _checkin_gate_has_checked_in(chat_id, user_id, date_str):
+    with Database() as db:
+        return db.has_checked_in_today(chat_id, user_id, date_str)
+
+
+def _checkin_gate_nudge_status(chat_id, user_id, date_str):
+    with Database() as db:
+        already_nudged = db.was_gate_nudged_today(chat_id, user_id, date_str)
+        if not already_nudged:
+            db.mark_gate_nudged(chat_id, user_id, date_str)
+        count = len(db.get_today_checkin_user_ids(chat_id, date_str))
+        return already_nudged, count
+
+
+def _checkin_gate_save_nudge(chat_id, user_id, date_str, message_id):
+    with Database() as db:
+        db.mark_gate_nudged(chat_id, user_id, date_str, message_id=message_id)
+
+
 class GroupActivityMiddleware(BaseMiddleware):
     """Модуль активности группы - на любое сообщение от человека в группе
     обновляет last_seen (создаёт запись, если её ещё нет - например бот
@@ -3468,31 +3490,30 @@ class GroupActivityMiddleware(BaseMiddleware):
             # переставили её первой, поэтому поход в базу теперь происходит
             # только для сообщений, которые реально могут что-то обновить.
             if (event.chat.type in ("group", "supergroup") and event.from_user
-                    and not event.from_user.is_bot and get_activity_module_enabled()):
+                    and not event.from_user.is_bot
+                    and await _run_bot_db(get_activity_module_enabled)):
 
                 # БАГ, который это чинит: раньше админы были освобождены от
                 # барьера (not is_admin(...)) - по прямой просьбе убрано,
                 # барьер теперь действует и на админов тоже, без исключений.
-                if is_checkin_gate_enabled() and not is_party_status_command_text(event.text or ""):
+                if (await _run_bot_db(is_checkin_gate_enabled)) and not is_party_status_command_text(event.text or ""):
                     today_str = now_local().strftime('%Y-%m-%d')
                     # Барьер применяем, только если сегодняшняя кнопка вообще
                     # уже опубликована - иначе люди были бы заблокированы ещё
                     # до того, как у них появилась возможность отметиться
                     # (например сразу после запуска бота, до первой публикации).
-                    if get_last_checkin_post_date() == today_str:
-                        with Database() as db:
-                            checked_in = db.has_checked_in_today(event.chat.id, event.from_user.id, today_str)
+                    if await _run_bot_db(get_last_checkin_post_date) == today_str:
+                        checked_in = await _run_bot_db(
+                            _checkin_gate_has_checked_in, event.chat.id, event.from_user.id, today_str)
                         if not checked_in:
                             try:
                                 await event.delete()
                             except Exception as e:
                                 logger.debug(f"Не удалось удалить сообщение до отметки 'Я здесь' (нет прав админа в группе?): {e}")
 
-                            with Database() as db:
-                                already_nudged = db.was_gate_nudged_today(event.chat.id, event.from_user.id, today_str)
-                                if not already_nudged:
-                                    db.mark_gate_nudged(event.chat.id, event.from_user.id, today_str)
-                                checked_count = len(db.get_today_checkin_user_ids(event.chat.id, today_str))
+                            already_nudged, checked_count = await _run_bot_db(
+                                _checkin_gate_nudge_status, event.chat.id,
+                                event.from_user.id, today_str)
 
                             if not already_nudged:
                                 try:
@@ -3506,8 +3527,9 @@ class GroupActivityMiddleware(BaseMiddleware):
                                     # Запоминаем id этого сообщения - удалим
                                     # его же, как только человек отметится
                                     # (см. handle_daily_checkin).
-                                    with Database() as db:
-                                        db.mark_gate_nudged(event.chat.id, event.from_user.id, today_str, message_id=nudge_msg.message_id)
+                                    await _run_bot_db(
+                                        _checkin_gate_save_nudge, event.chat.id,
+                                        event.from_user.id, today_str, nudge_msg.message_id)
                                 except Exception as e:
                                     logger.debug(f"Не удалось отправить напоминание про 'Я здесь': {e}")
                             return
@@ -5492,15 +5514,20 @@ async def cmd_profile(message: Message):
 async def handle_profile_button(message: Message):
     await show_profile(message)
 
+def _missing_profile_switcher_state(user_id):
+    with Database() as db:
+        active_slot = db.get_active_profile_slot(user_id)
+        return active_slot, db.get_second_profile(user_id) is not None
+
+
 async def show_profile(message: Message, real_user_id: int = None):
     real_user_id = real_user_id or message.from_user.id
 
-    result = build_profile_view(real_user_id)
+    result = await _run_bot_db(build_profile_view, real_user_id)
     if result is None:
-        with Database() as db:
-            active_slot = db.get_active_profile_slot(real_user_id)
-            second_profile = db.get_second_profile(real_user_id)
-        switcher_rows = _profile_switcher_rows(active_slot, second_profile is not None)
+        active_slot, has_second = await _run_bot_db(
+            _missing_profile_switcher_state, real_user_id)
+        switcher_rows = _profile_switcher_rows(active_slot, has_second)
         keyboard = Keyboards.profile_menu_keyboard(switcher_rows=switcher_rows)
         sent = await message.answer(
             "👤 *У вас еще нет профиля*\n\n"
@@ -8000,14 +8027,14 @@ async def show_badge_rating(message: Message):
     Вкладки снизу (reply-меню) переключают на рейтинг конкретно по донатерам/
     спонсорам/гостям (с суммарно потраченными билетами/рубинами)."""
     await refresh_staff_badges(message.bot)
-    text = build_rating_text_all(message.from_user.id)
+    text = await _run_bot_db(build_rating_text_all, message.from_user.id)
     await message.answer(text, reply_markup=Keyboards.rating_menu_keyboard(), parse_mode="Markdown")
 
 @router.message(F.text == "🏆 Общий")
 async def handle_rating_tab_all_btn(message: Message):
     real_user_id = message.from_user.id
     await refresh_staff_badges(message.bot)
-    text = build_rating_text_all(real_user_id)
+    text = await _run_bot_db(build_rating_text_all, real_user_id)
     sent = await message.answer(text, reply_markup=Keyboards.rating_menu_keyboard(), parse_mode="Markdown")
     await clear_previous_tab_after(message, real_user_id, sent.message_id)
 
@@ -8023,7 +8050,7 @@ async def handle_rating_tab_role_btn(message: Message):
     real_user_id = message.from_user.id
     role_key = _RATING_TAB_TEXT_TO_ROLE[message.text]
     await refresh_staff_badges(message.bot)
-    text = build_rating_text_role(real_user_id, role_key)
+    text = await _run_bot_db(build_rating_text_role, real_user_id, role_key)
     sent = await message.answer(text, reply_markup=Keyboards.rating_menu_keyboard(), parse_mode="Markdown")
     await clear_previous_tab_after(message, real_user_id, sent.message_id)
 
