@@ -109,7 +109,10 @@ class PaidGuestBothCollectionsTests(unittest.TestCase):
         with Database() as db:
             with self.assertRaisesRegex(ValueError,"Недостаточно"):
                 db.redeem_collection_two_e_guest(105,8000)
-            db.set_setting("plus_redeem_cost","9000")
+            slot=db.get_collection_slot(2)
+            settings=json.loads(slot.settings_json)
+            settings["guest_e_cost"]=9000
+            db.configure_collection_slot(2,settings_json=json.dumps(settings))
             with self.assertRaisesRegex(ValueError,"Стоимость участия изменилась"):
                 db.redeem_collection_two_e_guest(106,8000)
             self.assertIsNone(db.get_collection_entry(2,106))
