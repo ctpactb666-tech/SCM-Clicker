@@ -17205,6 +17205,17 @@ def build_collection_two_wizard_settings(data: dict, mode: str, existing: dict) 
     max_donat = whole("max_donat", 0, 1000) if donat_enabled else 0
     max_ruby = whole("max_ruby", 0, 1000) if ruby_enabled else 0
     max_guest = whole("max_guest", 0, 1000, 0)
+    guest_mode = data.get(f"{prefix}_guest_mode", "legacy")
+    if guest_mode not in ("random", "e", "none", "legacy"):
+        raise ValueError("Недопустимый режим гостей")
+    if guest_mode == "none":
+        max_guest = 0
+    guest_cost = data.get(f"{prefix}_guest_e_cost", 0)
+    if guest_mode == "e" and (type(guest_cost) is not int or
+                               not 1 <= guest_cost <= 1000000000 or max_guest < 1):
+        raise ValueError("Укажите стоимость гостевого места за Е и число мест")
+    if guest_mode == "e" and mode == "test":
+        raise ValueError("В тестовом сборе Е-баллы нельзя списывать")
     min_tickets = whole("min_tickets", 0, 1000) if donat_enabled else 0
     max_tickets = whole("max_tickets", 0, 1000000) if donat_enabled else 0
     min_ruby = whole("min_ruby", 0, 1000) if ruby_enabled else 0
@@ -17254,7 +17265,9 @@ def build_collection_two_wizard_settings(data: dict, mode: str, existing: dict) 
         "party_count": whole("party_count", 1, 1000000) if donat_enabled else 0,
         "payment_method": payment_method or "",
         "payment_details": payment_details,
-        "auto_randomizer_enabled": bool(data.get(f"{prefix}_randomizer_enabled", False)),
+        "auto_randomizer_enabled": bool(data.get(f"{prefix}_randomizer_enabled", False)) if guest_mode in ("random", "legacy") else False,
+        "guest_admission_mode": guest_mode,
+        "guest_e_cost": guest_cost if guest_mode == "e" else 0,
         "sponsor_payment_required": bool(sponsor_payment_required),
         "auto_open_enabled": False,
         "announce_override_enabled": False,  # reset legacy override for the new round
@@ -17421,6 +17434,8 @@ async def admin_auto_mode_confirm(callback: CallbackQuery, state: FSMContext):
         db.set_setting('max_ruby', str(data['auto_max_ruby']))
         db.set_setting('min_ruby_override', str(data['auto_min_ruby']))
         db.set_setting('max_guest', str(data['auto_max_guest']))
+        db.set_setting('guest_admission_mode', data.get('auto_guest_mode', 'legacy'))
+        db.set_setting('guest_e_cost', str(data.get('auto_guest_e_cost', 0)))
         db.set_setting('auto_randomizer_enabled', '1' if data['auto_randomizer_enabled'] else '0')
         db.set_setting('randomizer_triggered', '')  # новый сбор - рандомайзер сможет сработать снова
 
@@ -17494,7 +17509,7 @@ async def admin_auto_mode_confirm(callback: CallbackQuery, state: FSMContext):
     )
 
     await state.clear()
-    randomizer_line = "✅ Включён" if data['auto_randomizer_enabled'] else "❌ Выключен"
+    randomizer_line = _guest_mode_label(data.get("auto_guest_mode", "legacy"), data.get("auto_guest_e_cost", 0))
     test_mode_note = (
         "\n🧪 *Это тестовый сбор* - участники записываются без чека. Когда "
         "наберёте нужное количество - «🧪 Тестовый сбор» → «✅ Перевести в "
@@ -17511,7 +17526,7 @@ async def admin_auto_mode_confirm(callback: CallbackQuery, state: FSMContext):
         f"мин. {data['auto_min_tickets']} на человека, {data['auto_price_per_ticket']}₽/билет)\n"
         f"💎 Мест спонсорам: {data['auto_max_ruby']} (мин. {data['auto_min_ruby']} рубинов)\n"
         f"🎲 Мест гостям: {data['auto_max_guest']}\n"
-        f"🎰 Рандомайзер гостей: {randomizer_line}",
+        f"👥 Режим гостей: {randomizer_line}",
         parse_mode="Markdown"
     )
     await update_party_slots_message(callback.bot)
