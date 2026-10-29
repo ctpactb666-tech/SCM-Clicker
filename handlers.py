@@ -5804,85 +5804,105 @@ async def cmd_change_tag(message: Message):
 
 HISTORY_PAGE_SIZE = 10
 
-async def render_participation_history(real_user_id: int, page: int) -> tuple:
-    """Собирает текст + клавиатуру пагинации для экрана "История участия".
 
-    Раньше выводило ВСЕ записи одним сплошным сообщением без пагинации - у
-    активных участников список рос со временем и упирался в лимит длины
-    сообщения Telegram (4096 символов), да и просто было неудобно листать
-    глазами длинную простыню текста. Теперь: сводная шапка с итогами (сколько
-    раз в какой роли, сколько всего потрачено билетов/рубинов) + постранично
-    по HISTORY_PAGE_SIZE записей, с теми же кнопками ◀️/▶️, что и в модуле
-    активности (переиспользуем _activity_nav_row - она не завязана на
-    конкретный модуль, просто generic-пагинация)."""
+def _history_nav_row(page: int, total_pages: int):
+    """History-specific pagination (the old _activity_nav_row never existed)."""
+    if total_pages < 2:
+        return []
+    row = []
+    if page > 0:
+        row.append(InlineKeyboardButton(
+            text="◀️ Назад", callback_data=f"history_page_{page - 1}"))
+    row.append(InlineKeyboardButton(
+        text=f"{page + 1}/{total_pages}", callback_data="noop"))
+    if page < total_pages - 1:
+        row.append(InlineKeyboardButton(
+            text="Вперёд ▶️", callback_data=f"history_page_{page + 1}"))
+    return [row]
+
+
+def _load_participation_history(real_user_id: int):
+    """Execute SQL in a bounded DB worker and detach simple row values."""
     with Database() as db:
         user_id = db.get_effective_user_id(real_user_id)
-        history = db.get_participation_history(user_id)
+        return [
+            (h.role, int(h.tickets or 0), int(h.ruby_amount or 0),
+             str(h.event_name or ""), str(h.event_date or ""))
+            for h in db.get_participation_history(user_id)
+        ]
 
+
+async def render_participation_history(real_user_id: int, page: int) -> tuple:
+    """Show historical participation with safe HTML and bounded pagination."""
+    history = await _run_bot_db(_load_participation_history, real_user_id)
     if not history:
-        return "📋 *ИСТОРИЯ УЧАСТИЯ*\n━━━━━━━━━━━━━━━━━━━━━━\n\nПока нет записей.", None
+        return "📋 <b>ИСТОРИЯ УЧАСТИЯ</b>\n━━━━━━━━━━━━━━━━━━━━━━\n\nПока нет записей.", None
 
     total = len(history)
-    donat_n = sum(1 for h in history if h.role == ParticipantRole.DONAT)
-    ruby_n = sum(1 for h in history if h.role == ParticipantRole.RUBY)
-    guest_n = sum(1 for h in history if h.role == ParticipantRole.GUEST)
-    tickets_total = sum(h.tickets or 0 for h in history if h.role == ParticipantRole.DONAT)
-    ruby_total = sum(h.ruby_amount or 0 for h in history if h.role == ParticipantRole.RUBY)
-
+    dealer_count = sum(role == ParticipantRole.DONAT for role, *_ in history)
+    sponsor_count = sum(role == ParticipantRole.RUBY for role, *_ in history)
+    guest_count = sum(role == ParticipantRole.GUEST for role, *_ in history)
+    tickets = sum(qty for role, qty, *_ in history if role == ParticipantRole.DONAT)
+    diamonds = sum(qty for role, _, qty, *_ in history if role == ParticipantRole.RUBY)
     role_bits = []
-    if donat_n:
-        role_bits.append(f"💰 {donat_n}")
-    if ruby_n:
-        role_bits.append(f"💎 {ruby_n}")
-    if guest_n:
-        role_bits.append(f"🎲 {guest_n}")
+    if dealer_count:
+        role_bits.append(f"🎫 {dealer_count}")
+    if sponsor_count:
+        role_bits.append(f"💎 {sponsor_count}")
+    if guest_count:
+        role_bits.append(f"🎲 {guest_count}")
 
     total_pages = max(1, (total + HISTORY_PAGE_SIZE - 1) // HISTORY_PAGE_SIZE)
-    page = max(0, min(page, total_pages - 1))
-    chunk = history[page * HISTORY_PAGE_SIZE: page * HISTORY_PAGE_SIZE + HISTORY_PAGE_SIZE]
-
+    page = max(0, min(int(page), total_pages - 1))
+    chunk = history[page * HISTORY_PAGE_SIZE:(page + 1) * HISTORY_PAGE_SIZE]
     lines = [
-        "📋 *ИСТОРИЯ УЧАСТИЯ*",
+        "📋 <b>ИСТОРИЯ УЧАСТИЯ</b>",
         "━━━━━━━━━━━━━━━━━━━━━━",
-        f"👥 Всего сборов: *{total}*" + (f"   ({' · '.join(role_bits)})" if role_bits else ""),
+        f"👥 Всего участий: <b>{total}</b>" +
+        (f"   ({' · '.join(role_bits)})" if role_bits else ""),
     ]
-    amount_bits = []
-    if tickets_total:
-        amount_bits.append(f"🎫 билетов всего: {tickets_total}")
-    if ruby_total:
-        amount_bits.append(f"💎 рубинов всего: {ruby_total}")
-    if amount_bits:
-        lines.append("   ·   ".join(amount_bits))
-    lines.append("━━━━━━━━━━━━━━━━━━━━━━")
-    lines.append("")
+    totals = []
+    if tickets:
+        totals.append(f"🎫 билетов всего: {tickets}")
+    if diamonds:
+        totals.append(f"💎 алмазов всего: {diamonds}")
+    if totals:
+        lines.append("   ·   ".join(totals))
+    lines.extend(["━━━━━━━━━━━━━━━━━━━━━━", ""])
 
-    for i, h in enumerate(chunk, page * HISTORY_PAGE_SIZE + 1):
-        role_emoji = get_role_emoji(h.role)
-        role_name = get_role_name(h.role)
-        amount = ""
-        if h.role == ParticipantRole.DONAT:
-            amount = f"  ·  🎫 {h.tickets}"
-        elif h.role == ParticipantRole.RUBY:
-            amount = f"  ·  💎 {h.ruby_amount}"
-        lines.append(f"{i}. {h.event_name} ({h.event_date})")
-        lines.append(f"    {role_emoji} {role_name}{amount}")
+    for index, (role, ticket_count, diamond_count, event_name, event_date) in enumerate(
+        chunk, page * HISTORY_PAGE_SIZE + 1
+    ):
+        role_name = "Дилер" if role == ParticipantRole.DONAT else get_role_name(role)
+        amount = (f"  ·  🎫 {ticket_count}" if role == ParticipantRole.DONAT else
+                  f"  ·  💎 {diamond_count}" if role == ParticipantRole.RUBY else "")
+        lines.append(
+            f"{index}. {html_escape(event_name[:130])} "
+            f"({html_escape(event_date[:50])})")
+        lines.append(f"    {get_role_emoji(role)} {role_name}{amount}")
 
-    text = "\n".join(lines)
-    rows = _activity_nav_row("history_page_", page, total_pages)
-    keyboard = InlineKeyboardMarkup(inline_keyboard=rows) if rows else None
-    return text, keyboard
+    rows = _history_nav_row(page, total_pages)
+    return ("\n".join(lines),
+            InlineKeyboardMarkup(inline_keyboard=rows) if rows else None)
+
 
 @router.message(F.text == "📋 История участия")
 async def handle_profile_history_btn(message: Message):
     text, keyboard = await render_participation_history(message.from_user.id, page=0)
-    await message.answer(text, reply_markup=keyboard, parse_mode="Markdown")
+    await message.answer(text, reply_markup=keyboard, parse_mode="HTML")
+
 
 @router.callback_query(F.data.startswith("history_page_"))
 async def handle_history_page_nav(callback: CallbackQuery):
-    page = int(callback.data[len("history_page_"):])
+    try:
+        page = int(callback.data[len("history_page_"):])
+    except (TypeError, ValueError):
+        await callback.answer("Некорректная страница.", show_alert=True)
+        return
     text, keyboard = await render_participation_history(callback.from_user.id, page)
-    await safe_edit_text(callback.message, text, reply_markup=keyboard, parse_mode="Markdown")
+    await safe_edit_text(callback.message, text, reply_markup=keyboard, parse_mode="HTML")
     await callback.answer()
+
 
 @router.message(F.text == "💎 Создать сбор (за алмазы)")
 async def handle_usercol_start_btn(message: Message, state: FSMContext):
@@ -6419,7 +6439,7 @@ async def handle_profile_exit_to_main_menu(message: Message):
 @router.callback_query(F.data == "profile_history")
 async def show_profile_history(callback: CallbackQuery):
     text, keyboard = await render_participation_history(callback.from_user.id, page=0)
-    await callback.message.answer(text, reply_markup=keyboard, parse_mode="Markdown")
+    await callback.message.answer(text, reply_markup=keyboard, parse_mode="HTML")
     await callback.answer()
 
 @router.callback_query(F.data == "profile_back")
