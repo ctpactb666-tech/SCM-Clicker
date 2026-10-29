@@ -1684,6 +1684,8 @@ class AdminStates(StatesGroup):
     waiting_manual_max_ruby = State()
     waiting_manual_min_ruby = State()
     waiting_manual_max_guest = State()
+    waiting_manual_guest_e_cost = State()
+    waiting_auto_guest_e_cost = State()
     waiting_add_participant = State()
     waiting_invite_collector_search = State()  # "Пригласить в игру" - поиск собирателя по ID/тегу
     waiting_set_thresholds = State()  # общий редактор числовых порогов/лимитов (см. admin_edit_thresholds)
@@ -17045,6 +17047,33 @@ async def process_auto_min_ruby(message: Message, state: FSMContext):
     )
     await state.set_state(AdminStates.waiting_auto_max_guest)
 
+def _guest_mode_label(mode: str, price: int = 0) -> str:
+    return (f"🪙 Гости только за ебалы: {price} Е за место" if mode == "e"
+            else {"random": "🎲 Рандомайзер обычных гостей",
+                  "none": "🚫 Без гостей", "legacy": "Прежний режим"}.get(mode, "🚫 Без гостей"))
+
+
+def _guest_mode_keyboard(prefix: str, count: int) -> InlineKeyboardMarkup:
+    rows = []
+    if count > 0:
+        rows.extend([
+            [InlineKeyboardButton(text="🎲 Рандомайзер гостей", callback_data=f"{prefix}_randomizer_yes")],
+            [InlineKeyboardButton(text="🪙 Гости за ебалы", callback_data=f"{prefix}_guest_mode_e")],
+        ])
+    rows.append([InlineKeyboardButton(text="🚫 Без гостей", callback_data=f"{prefix}_randomizer_no")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def _guest_mode_prompt(count: int) -> str:
+    return (
+        f"Шаг 15 из 15. Режим гостей. Мест максимум: {count}.\n\n"
+        "🎲 Рандомайзер — бесплатные кандидаты и случайный отбор.\n\n"
+        "🪙 Только за ебалы — гостем становится только оплативший; "
+        "без оплаты гостей будет ноль. Бесплатные заявки и добор отключаются.\n\n"
+        "🚫 Без гостей — гостевых мест не будет."
+    )
+
+
 @router.message(AdminStates.waiting_auto_max_guest)
 async def process_auto_max_guest(message: Message, state: FSMContext):
     if not is_admin(message.from_user.id):
@@ -17055,20 +17084,8 @@ async def process_auto_max_guest(message: Message, state: FSMContext):
         return
 
     await state.update_data(auto_max_guest=count)
-    await message.answer(
-        "*Шаг 15 из 15.* Подключить рандомайзер гостей?\n\n"
-        "Если включить - как только заполнятся ВСЕ места донатеров и спонсоров, "
-        "бот сам разыграет гостевые места случайно среди тех, кто уже написал "
-        "боту и ждёт роли (⏳ «Ожидают выбора роли»), и пришлёт вам финальный "
-        "список с кнопкой «🎮 Пригласить в игру».\n\n"
-        "Если выключить - можно будет запустить рандомайзер вручную в любой "
-        "момент через «🎲 Гости SCM».",
-        reply_markup=InlineKeyboardMarkup(inline_keyboard=[
-            [InlineKeyboardButton(text="✅ Да, подключить", callback_data="auto_randomizer_yes")],
-            [InlineKeyboardButton(text="❌ Нет, вручную", callback_data="auto_randomizer_no")],
-        ]),
-        parse_mode="Markdown"
-    )
+    await message.answer(_guest_mode_prompt(count),
+                         reply_markup=_guest_mode_keyboard("auto", count), parse_mode=None)
     await state.set_state(None)
 
 @router.callback_query(F.data.in_({"auto_randomizer_yes", "auto_randomizer_no"}))
