@@ -8,6 +8,24 @@ import handlers
 
 
 class DualCollectionMenuTests(unittest.TestCase):
+    def test_profile_no_longer_exposes_participation_history(self):
+        from keyboards import Keyboards
+        buttons = [
+            button.text for row in Keyboards.profile_menu_keyboard(
+                show_cancel=True, switcher_rows=[["🔵 Переключиться на основной профиль"]],
+            ).keyboard for button in row
+        ]
+        self.assertNotIn("📋 История участия", buttons)
+        self.assertIn("❌ Отменить участие в сборе", buttons)
+        self.assertIn("🔙 Главное меню", buttons)
+        self.assertNotIn("📋 История участия", handlers.KNOWN_MENU_BUTTON_TEXTS)
+        for obsolete in (
+            "render_participation_history", "_load_participation_history",
+            "_history_nav_row", "handle_profile_history_btn",
+            "handle_history_page_nav", "show_profile_history",
+        ):
+            self.assertFalse(hasattr(handlers, obsolete), obsolete)
+
     def test_admin_user_menu_does_not_duplicate_collection_receipts(self):
         from keyboards import Keyboards
         participants_menu = [button.text for row in Keyboards.admin_manage_users_reply().keyboard
