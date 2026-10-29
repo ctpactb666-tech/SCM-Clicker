@@ -337,7 +337,13 @@ async def update_all_admin_receipt_copies(bot, admin_messages_raw, base_caption,
     except (json.JSONDecodeError, TypeError):
         admin_messages = {}
 
-    new_caption = (base_caption or "") + suffix_text
+    # Telegram sends the caption back as *plain text* after Markdown was
+    # rendered. Re-parsing nicknames/tags containing '_' as Markdown can
+    # reject the whole update and leave every other admin's buttons active.
+    # Use plain text for the final state and keep Telegram's 1024-char limit.
+    plain_suffix = suffix_text.replace("*", "")
+    new_caption = (base_caption or "").rstrip()
+    new_caption = new_caption[:max(0, 1024 - len(plain_suffix))].rstrip() + plain_suffix
     targets = set()
     for admin_id, message_ids in admin_messages.items():
         try:
@@ -363,11 +369,25 @@ async def update_all_admin_receipt_copies(bot, admin_messages_raw, base_caption,
             await asyncio.wait_for(
                 bot.edit_message_caption(
                     chat_id=admin_id, message_id=message_id,
-                    caption=new_caption, reply_markup=None, parse_mode="Markdown"),
+                    caption=new_caption, reply_markup=None, parse_mode=None),
                 timeout=7
             )
         except Exception as exc:
-            logger.debug("Не удалось обновить карточку чека у админа %s: %s", admin_id, exc)
+            # Even if Telegram refuses to edit media caption, the buttons
+            # MUST be removed. The DB decision is already authoritative.
+            try:
+                await asyncio.wait_for(
+                    bot.edit_message_reply_markup(
+                        chat_id=admin_id, message_id=message_id,
+                        reply_markup=None), timeout=7)
+                logger.warning(
+                    "Чек обработан: подпись копии %s/%s не обновилась, кнопки сняты: %s",
+                    admin_id, message_id, str(exc)[:180])
+            except Exception as markup_exc:
+                if "message is not modified" not in str(markup_exc).lower():
+                    logger.warning(
+                        "Чек обработан, но копия %s/%s не обновилась: caption=%s markup=%s",
+                        admin_id, message_id, str(exc)[:180], str(markup_exc)[:180])
 
     if targets:
         await asyncio.gather(*(_update_one_copy(chat_id, msg_id)
@@ -10379,16 +10399,26 @@ def remember_collection_two_receipt_copies(
                     seen.add(location)
                     copies.append(item)
         db.set_setting(key, json.dumps(copies[-100:], ensure_ascii=False))
+        # A recipient can approve the proof while Telegram is delivering
+        # the remaining copies. Decide whether late cards must be closed.
+        entry = db.get_collection_entry(2, user_id)
+        if (entry is None or not getattr(entry, "receipt_file_id", None)
+                or hashlib.sha256(entry.receipt_file_id.encode("utf-8")).hexdigest()[:16]
+                   != hashlib.sha256(file_id.encode("utf-8")).hexdigest()[:16]):
+            return "stale"
+        return entry.receipt_status
 
 
 async def finish_collection_two_receipt_copies(
         bot, *, user_id: int, file_id: str, caption: str, verdict: str,
         actor: str = "", current_message=None) -> None:
     """Close buttons on every known admin copy; failures never undo DB approval."""
-    if verdict not in ("approved", "rejected"):
+    if verdict not in ("approved", "rejected", "stale"):
         return
-    suffix = ("✅ ПОДТВЕРЖДЕНО" if verdict == "approved" else "❌ ОТКЛОНЕНО")
-    suffix += f"\n👤 {('Одобрил' if verdict == 'approved' else 'Отклонил')}: {actor}" if actor else ""
+    suffix = ("✅ ПОДТВЕРЖДЕНО" if verdict == "approved" else
+              "❌ ОТКЛОНЕНО" if verdict == "rejected" else "⏸ ЧЕК УСТАРЕЛ")
+    if actor and verdict != "stale":
+        suffix += f"\n👤 {('Одобрил' if verdict == 'approved' else 'Отклонил')}: {actor}"
     final_caption = (caption or "")[:850].rstrip() + "\n\n" + suffix
     try:
         with Database() as db:
@@ -10719,9 +10749,14 @@ async def deliver_collection_two_receipt_to_admins(bot, *, user_id: int,
     locations = [location for ok, location in deliveries if ok and location]
     if locations:
         try:
-            remember_collection_two_receipt_copies(user_id, file_id, locations)
+            receipt_state = remember_collection_two_receipt_copies(
+                user_id, file_id, locations)
+            if receipt_state in ("approved", "rejected", "stale"):
+                await finish_collection_two_receipt_copies(
+                    bot, user_id=user_id, file_id=file_id, caption=caption,
+                    verdict=receipt_state)
         except Exception:
-            logger.exception("Не удалось сохранить копии чека №2 пользователя %s", user_id)
+            logger.exception("Не удалось сохранить/закрыть копии чека №2 пользователя %s", user_id)
     return sum(ok for ok, _ in deliveries)
 
 
