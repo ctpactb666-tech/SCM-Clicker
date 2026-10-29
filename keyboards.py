@@ -217,7 +217,6 @@ class Keyboards:
         return ReplyKeyboardMarkup(
             keyboard=[
                 [KeyboardButton(text="📋 Список баллов")],
-                [KeyboardButton(text="🔄 Обнулить пользователю")],
                 [KeyboardButton(text="🔙 Назад к панели")],
             ],
             resize_keyboard=True,
