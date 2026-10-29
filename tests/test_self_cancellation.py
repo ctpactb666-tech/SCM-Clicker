@@ -234,5 +234,28 @@ class SelfWithdrawalRoundTests(unittest.TestCase):
         self.assertNotIn("🚫 Отозвать заявку №2", labels)
 
 
+    def test_cancel_followup_offers_only_an_open_other_round(self):
+        with self.db() as db:
+            # Leaving round 2 offers round 1 only while its live flag is open.
+            text, keyboard = handlers._scm_cancel_followup(db, 2)
+            self.assertIn("записаться в сбор №1", text)
+            self.assertEqual(keyboard.inline_keyboard[0][0].callback_data, "scm_choose:1")
+
+            db.set_setting("collection_open", "0")
+            text, keyboard = handlers._scm_cancel_followup(db, 2)
+            self.assertEqual(text, "✅ Участие в сборе №2 отменено. Место освободилось.")
+            self.assertIsNone(keyboard)
+
+            # The same rule applies to offers for round 2.
+            text, keyboard = handlers._scm_cancel_followup(db, 1)
+            self.assertIn("записаться в сбор №2", text)
+            self.assertEqual(keyboard.inline_keyboard[0][0].callback_data, "scm_choose:2")
+
+            db.change_collection_status(2, "closed")
+            text, keyboard = handlers._scm_cancel_followup(db, 1)
+            self.assertEqual(text, "✅ Участие в сборе №1 отменено. Место освободилось.")
+            self.assertIsNone(keyboard)
+
+
 if __name__ == "__main__":
     unittest.main()
