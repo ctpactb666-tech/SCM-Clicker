@@ -113,6 +113,7 @@ jobs:
           python -m unittest discover -s tests -p "test_primary_receipt_card_lifecycle.py" -v
           python -m unittest discover -s tests -p "test_scm_settings_menu_location.py" -v
           python -m unittest discover -s tests -p "test_paid_guests_e_both_collections.py" -v
+          python -m unittest discover -s tests -p "test_guest_modes_three_way.py" -v
           python -m unittest discover -s tests -p "test_second_collection_multi_guests.py" -v
           python -m unittest discover -s tests -p "test_party_registration_lookup.py" -v
           python -m unittest discover -s tests -p "test_bot_responsiveness.py" -v
