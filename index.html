@@ -497,7 +497,7 @@ function openUser(id){document.activeElement?.blur();mode='user';currentUserView
 function openAdmin(id){if(!state?.is_admin)return toast('Доступ только администратору');document.activeElement?.blur();mode='admin';showView(id);syncShell();document.querySelectorAll('.nav button,.admin-mobile-nav button').forEach(b=>b.classList.toggle('active',b.dataset.view===id));window.scrollTo(0,0);loadAdmin(id)}
 function toggleMode(){if(!state?.is_admin)return toast('Доступ к Admin доступен только администратору');if(mode==='user')openAdmin('admin-dashboard');else openUser('clicker')}
 let tapQueue=0,tapSending=false,tapFlushTimer=null;
-let coinFxTimer=null,burstFxTimer=null,lastBurstAt=0;
+let coinFxTimer=null,burstFxTimer=null,lastBurstAt=-Infinity;
 function scheduleTapFlush(delay=95){
   // One timer per batch, not one timer per tap.
   if(tapFlushTimer!==null)return;
@@ -561,9 +561,21 @@ async function flushTaps(){
     if(err.status===409&&/энерг/i.test(err.message||'')){setTapEnergyLock(true)}else toast(err.message||'Ошибка клика');
   }finally{tapSending=false;if(tapQueue>0)scheduleTapFlush(35)}
 }
+let coinRectCache=null,coinRectCachedAt=0;
+function currentCoinRect(){
+  const now=performance.now();
+  if(!coinRectCache||now-coinRectCachedAt>300){
+    coinRectCache=$('coin').getBoundingClientRect();
+    coinRectCachedAt=now;
+  }
+  return coinRectCache;
+}
+function invalidateCoinRect(){coinRectCache=null}
+window.addEventListener('resize',invalidateCoinRect,{passive:true});
+window.addEventListener('scroll',invalidateCoinRect,{passive:true});
 function tap(e){
   if(tapEnergyLocked||Number(state?.energy||0)<=0)return;
-  if(e&&e.clientX!==undefined&&e.clientY!==undefined){const el=$('coin');const r=el.getBoundingClientRect();const cx=r.left+r.width/2,cy=r.top+r.height/2,rr=Math.min(r.width,r.height)/2,dx=e.clientX-cx,dy=e.clientY-cy;if(dx*dx+dy*dy>rr*rr)return}
+  if(e&&e.clientX!==undefined&&e.clientY!==undefined){const r=currentCoinRect();const cx=r.left+r.width/2,cy=r.top+r.height/2,rr=Math.min(r.width,r.height)/2,dx=e.clientX-cx,dy=e.clientY-cy;if(dx*dx+dy*dy>rr*rr)return}
   const gain=Math.max(0,Number(state?.tap_available??state?.tap_reward??state?.click_power??1));
   // Optimistic UI: реакция происходит в тот же кадр, сеть работает фоном.
   state.energy=Math.max(0,Number(state.energy||0)-1);state.xp=Number(state.xp||0)+Number(state.tap_reward??state.click_power??1);
