@@ -22,6 +22,17 @@ def round_state(*, open=True, dealers=2, sponsors=3, guests=0, tickets=15,
 
 
 class AnnouncementFormattingTests(unittest.TestCase):
+    def test_chat_commands_appear_below_both_rounds_in_every_board(self):
+        text, _ = ad.format_recruitment_announcement(
+            round_state(time="14:00"), round_state(time="16:00"),
+            bot_username="SCMPartyBot",
+        )
+        for command in ("/party", "/пати", "party", "пати"):
+            self.assertIn(command, text)
+        self.assertLess(text.index("ВЕЧЕРНИЙ СБОР №2"), text.index("ПРОВЕРЬТЕ СВОЮ ЗАПИСЬ"))
+        self.assertIn("в этом чате", text)
+        self.assertIn("статус подтверждения", text)
+
     def test_diamond_only_day_and_ticket_only_evening_get_correct_icons(self):
         day = round_state(dealers=0, dealer_limit=0, sponsors=4,
                           sponsor_limit=6, tickets=0, ticket_limit=0)
