@@ -17088,21 +17088,56 @@ async def process_auto_max_guest(message: Message, state: FSMContext):
                          reply_markup=_guest_mode_keyboard("auto", count), parse_mode=None)
     await state.set_state(None)
 
-@router.callback_query(F.data.in_({"auto_randomizer_yes", "auto_randomizer_no"}))
+@router.callback_query(F.data.in_({"auto_randomizer_yes", "auto_randomizer_no", "auto_guest_mode_e"}))
 async def process_auto_randomizer_choice(callback: CallbackQuery, state: FSMContext):
     if not is_admin(callback.from_user.id):
         await callback.answer("⛔ Доступ запрещён", show_alert=True)
         return
+    data = await state.get_data()
+    count = data.get("auto_max_guest", 0)
+    mode = ("e" if callback.data == "auto_guest_mode_e" else
+            "random" if callback.data == "auto_randomizer_yes" else "none")
+    if mode != "none" and (type(count) is not int or count < 1):
+        await callback.answer("Нужно хотя бы одно место для гостей", show_alert=True)
+        return
+    if mode == "e" and data.get("test_mode"):
+        await callback.answer("В тестовом сборе Е не списываются. Выберите другой режим.", show_alert=True)
+        return
+    await state.update_data(auto_guest_mode=mode, auto_guest_e_cost=0,
+                            auto_randomizer_enabled=(mode == "random"),
+                            auto_max_guest=(count if mode != "none" else 0))
+    if mode == "e":
+        await safe_edit_text(callback.message,
+            f"🪙 Гости за ебалы: максимум {count} мест. Введите стоимость ОДНОГО "
+            "места в Е-баллах. Если никто не оплатит — гостей будет ноль.",
+            parse_mode=None)
+        await state.set_state(AdminStates.waiting_auto_guest_e_cost)
+        await callback.answer()
+        return
+    await show_auto_collection_confirm(callback, state)
 
-    enabled = callback.data == "auto_randomizer_yes"
-    await state.update_data(auto_randomizer_enabled=enabled)
+
+@router.message(AdminStates.waiting_auto_guest_e_cost)
+async def process_auto_guest_e_cost(message: Message, state: FSMContext):
+    if not is_admin(message.from_user.id):
+        return
+    cost = validate_input((message.text or "").strip(), 1, 1000000000)
+    if cost is None:
+        await message.answer("Введите целую положительную стоимость (до 1 миллиарда Е).")
+        return
+    await state.update_data(auto_guest_e_cost=cost)
+    await state.set_state(None)
+    await show_auto_collection_confirm(None, state, text_message=message)
+
+
+async def show_auto_collection_confirm(callback: CallbackQuery, state: FSMContext, *, text_message=None):
     data = await state.get_data()
     selected_slot = data.get("collection_slot", 1)
 
     details_preview = f"📱 {sanitize_text(data['auto_payment_phone'])}\n🏦 {sanitize_text(data['auto_payment_bank'])}"
     if data.get('auto_payment_comment'):
         details_preview += f"\n💬 {sanitize_text(data['auto_payment_comment'])}"
-    randomizer_line = "✅ Включён" if enabled else "❌ Выключен (вручную)"
+    randomizer_line = _guest_mode_label(data.get("auto_guest_mode", "legacy"), data.get("auto_guest_e_cost", 0))
     test_mode_line = "\n🧪 *Это ТЕСТОВЫЙ сбор* - участники запишутся без чека, реквизиты уйдут только после «Перевести в реальный сбор»\n" if data.get('test_mode') else ""
     text = (
         f"🔎 *СБОР №{selected_slot} — ПРОВЕРЬТЕ ПЕРЕД ПУБЛИКАЦИЕЙ*\n"
@@ -17119,15 +17154,18 @@ async def process_auto_randomizer_choice(callback: CallbackQuery, state: FSMCont
         f"💎 *Мест спонсорам:* {data['auto_max_ruby']}\n"
         f"💎 *Мин. рубинов:* {data['auto_min_ruby']}\n\n"
         f"🎲 *Мест гостям:* {data['auto_max_guest']}\n"
-        f"🎰 *Рандомайзер гостей:* {randomizer_line}\n\n"
+        f"👥 *Режим гостей:* {randomizer_line}\n\n"
         "Опубликовать анонс и открыть сбор с этими настройками?"
     )
     keyboard = InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text="✅ Опубликовать и открыть сбор", callback_data="admin_auto_mode_confirm")],
         [InlineKeyboardButton(text="❌ Отмена", callback_data="admin_main")]
     ])
-    await safe_edit_text(callback.message, text, reply_markup=keyboard, parse_mode="Markdown")
-    await callback.answer()
+    if text_message is not None:
+        await text_message.answer(text, reply_markup=keyboard, parse_mode="Markdown")
+    else:
+        await safe_edit_text(callback.message, text, reply_markup=keyboard, parse_mode="Markdown")
+        await callback.answer()
 
 
 def build_collection_two_wizard_settings(data: dict, mode: str, existing: dict) -> dict:
