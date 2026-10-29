@@ -13,7 +13,7 @@ from aiogram.fsm.storage.memory import MemoryStorage
 from aiogram.types import Update
 from aiohttp import web
 from aiohttp.web_log import AccessLogger
-from clicker_api import make_app, offload_db_handler
+from clicker_api import make_app, offload_db_handler, pending_tap_credits_watchdog
 
 
 from config import config
@@ -332,6 +332,7 @@ async def main():
     # Сторожевой цикл напоминания "за 30 минут до игры" - тоже переживает рестарт
     background_tasks = [
         asyncio.create_task(event_loop_lag_watchdog()),
+        asyncio.create_task(pending_tap_credits_watchdog()),
         asyncio.create_task(game_reminder_watchdog(bot)),
         asyncio.create_task(collection_two_auto_open_watchdog(bot)),
         asyncio.create_task(collection_backup_watchdog()),

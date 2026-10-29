@@ -58,7 +58,7 @@ Base = declarative_base()
 
 # Рейтинг дорогой: «Все» пересчитывает реальные E-балансы, а недельный/месячный
 # рейтинг агрегирует PlusPoint. Кэшируем готовые строки на 60 минут.
-LEADERBOARD_CACHE_SECONDS = 3600
+LEADERBOARD_CACHE_SECONDS = 300
 _LEADERBOARD_CACHE = {}
 
 BOT_TOKEN = os.getenv('BOT_TOKEN','')
@@ -990,8 +990,27 @@ def payload(db,uid,user=None):
     # достижения) - для карточек в стиле "Тапов / Заработано / Друзей /
     # Рейтинг" на странице профиля.
     total_taps=db.query(func.coalesce(func.sum(ClickerTap.tap_count),0)).filter_by(user_id=uid).scalar() or 0
-    rank_row=db.query(ClickerAccount.user_id,func.row_number().over(order_by=ClickerAccount.xp.desc()).label('rn')).subquery()
-    rank=db.query(rank_row.c.rn).filter(rank_row.c.user_id==uid).scalar() or 0
+    # The single public leaderboard ranks by total E, not XP. The profile
+    # should show a consistent position rather than the former XP-only rank.
+    # Prefer the exact already-computed (BOT-ledger) leaderboard if cached.
+    cached_all = _LEADERBOARD_CACHE.get('all')
+    rank = 0
+    if cached_all and time.time()-cached_all['ts'] < LEADERBOARD_CACHE_SECONDS:
+        own_row = next((row for row in cached_all['rows'] if row['user_id']==uid), None)
+        if own_row: rank = int(own_row['position'])
+    if not rank:
+        ranked = db.query(
+            ClickerAccount.user_id,
+            func.row_number().over(order_by=(
+                ClickerAccount.e_balance.desc(), ClickerAccount.xp.desc(),
+                ClickerAccount.user_id.asc(),
+            )).label('rn')
+        ).filter(ClickerAccount.banned.is_(False))
+        excluded_staff = hidden_staff_ids(db)
+        if excluded_staff:
+            ranked = ranked.filter(~ClickerAccount.user_id.in_(excluded_staff))
+        rank_row = ranked.subquery()
+        rank = int(db.query(rank_row.c.rn).filter(rank_row.c.user_id==uid).scalar() or 0)
     # Тот же класс бага, что и с active_slot выше - убираем повторный
     # запрос той же самой строки.
     auto_upgrade_row = db.query(ClickerUpgrade).filter_by(user_id=uid,kind='auto').first()
@@ -2740,6 +2759,65 @@ _DB_EXECUTOR = _ThreadPoolExecutor(max_workers=_configured_db_workers(), thread_
 _USER_LOCKS = [_asyncio.Lock() for _ in range(512)]
 # Rate-limited slow-request diagnostics; successful rapid tap access logs remain off.
 _SLOW_HTTP_LAST_LOG = {}
+
+
+def _pending_tap_user_ids(limit=8):
+    """Oldest distinct users with undelivered E; reads local Clicker DB only."""
+    db = SessionLocal()
+    try:
+        return [int(uid) for (uid,) in (
+            db.query(ClickerTapOutbox.user_id)
+            .filter(ClickerTapOutbox.delivered_at.is_(None))
+            .group_by(ClickerTapOutbox.user_id)
+            .order_by(func.min(ClickerTapOutbox.id))
+            .limit(limit).all()
+        )]
+    finally:
+        db.close()
+
+
+def _deliver_pending_taps_for_user(uid):
+    """Run under the same per-user lock as HTTP clicks/bonus purchases."""
+    db = SessionLocal()
+    try:
+        return dispatch_pending_tap_credits(db, int(uid), max_events=32)
+    except Exception:
+        db.rollback()
+        raise
+    finally:
+        db.close()
+
+
+async def pending_tap_credits_watchdog():
+    """Automatically retry saved Clicker -> SCM Bot credits, even after app exit.
+
+    Never award fresh E here: only replay outbox events using the BOT ledger's
+    durable event key and unique receipt. Offload blocking DB work; never
+    interfere with the Telegram polling event loop or user click transaction.
+    """
+    while True:
+        await _asyncio.sleep(30)
+        try:
+            loop = _asyncio.get_running_loop()
+            ids = await loop.run_in_executor(_DB_EXECUTOR, _pending_tap_user_ids)
+            failures = 0
+            for uid in ids:
+                async with _USER_LOCKS[uid % len(_USER_LOCKS)]:
+                    try:
+                        await loop.run_in_executor(
+                            _DB_EXECUTOR, _deliver_pending_taps_for_user, uid
+                        )
+                    except _asyncio.CancelledError:
+                        raise
+                    except Exception:
+                        failures += 1
+            if failures:
+                log.warning('CLICKER_AUTO_SYNC retry_pending_users=%s', failures)
+        except _asyncio.CancelledError:
+            raise
+        except Exception:
+            log.exception('CLICKER_AUTO_SYNC background reconciliation error')
+
 
 def _offload(handler):
     """Оборачивает async-хендлер aiohttp так, чтобы его выполнение (включая

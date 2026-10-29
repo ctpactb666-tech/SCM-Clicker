@@ -22,11 +22,19 @@ class ClickerSimplifiedUiTests(unittest.TestCase):
         ):
             with self.subTest(banned=banned):
                 self.assertNotIn(banned, source)
+        for removed in (
+            'syncToMainBot()', 'id="syncMainBotCard"', 'id="botSyncAction"',
+            'id="syncMainBotButton"', "loadRating('week'", "loadRating('month'",
+            '>Недельный</button>', '>Месячный</button>', '>Всего</button>',
+        ):
+            with self.subTest(removed=removed):
+                self.assertNotIn(removed, source)
         for kept in (
             'id="statTaps"', 'id="statEarned"', 'id="statRank"',
-            'id="syncMainBotCard"', 'syncToMainBot()', 'id="taskGrid"',
-            "openUser('rating')",
-            "openUser('upgrades')", 'Общий баланс SCM Party',
+            'id="taskGrid"',
+            "openUser('rating')", "openUser('upgrades')",
+            "loadRating()", "/api/leaderboard?period=all",
+            'Общий рейтинг', 'Игроки по общему балансу Е', 'Общий баланс SCM Party',
         ):
             with self.subTest(kept=kept):
                 self.assertIn(kept, source)

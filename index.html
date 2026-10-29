@@ -232,10 +232,6 @@
       <div class="grow"><div class="row" style="border:0;padding:2px 0"><span class="muted small">⚡ <span id="profileEnergyVal">0</span>/<span id="profileEnergyMax">1000</span></span><span class="grow"></span><span class="muted small" id="profileEnergyTimer">ГОТОВО</span></div><div class="energybar"><i id="profileEnergyFill"></i></div></div>
     </div>
     
-    <div class="profile-actions-row">
-      <button class="profile-action-btn" id="botSyncAction" onclick="syncToMainBot()"><b>🔄</b>Синхронизировать Е с ботом</button>
-      
-    </div>
   </div>
   <div class="stat-row">
     <div class="card stat-card"><div class="stat-icon">👆</div><b id="statTaps">0</b><div class="muted small">Тапов</div></div>
@@ -246,9 +242,8 @@
   <div class="grid two section"><div class="card"><div class="muted"><span class="e-icon">E</span> E-баллы</div><b class="metric val" id="profileE">0 E</b><div class="muted small">Общий баланс SCM Party</div></div></div>
   
   <div class="card section"><div class="row"><h2 class="grow" style="margin:0">🕘 Последняя активность</h2></div><div id="activityFeed"></div></div>
-  <div class="card section" id="syncMainBotCard"><h3>🔄 Е-баллы в SCM Bot</h3><p class="muted small">Баланс кликера уже общий с основным SCM Bot. Если начисления за клики не успели отправиться из-за сбоя связи, выполните синхронизацию. Повторного начисления не будет.</p><div class="row"><span class="muted">Общий баланс</span><span class="grow"></span><b id="sendBalance">0 E</b></div><button class="btn primary" id="syncMainBotButton" style="width:100%" onclick="syncToMainBot()">🔄 Синхронизировать с SCM Bot</button><p class="muted small" id="botSyncResult" aria-live="polite"></p></div>
 </div></section>
-<section id="rating" class="view"><div class="head"><div><h1>Рейтинг</h1><p>Игроки по XP и активности</p></div></div><div class="card"><div class="tabs"><button class="active" onclick="loadRating('week',this)">Недельный</button><button onclick="loadRating('month',this)">Месячный</button><button onclick="loadRating('all',this)">Всего</button></div><div id="ratingPodium" style="display:flex;align-items:flex-end;justify-content:center;gap:18px;margin:20px 0"></div><div id="ratingList" style="display:flex;flex-direction:column;gap:8px"></div></div></section>
+<section id="rating" class="view"><div class="head"><div><h1>Общий рейтинг</h1><p>Игроки по общему балансу Е</p></div></div><div class="card"><div id="ratingPodium" style="display:flex;align-items:flex-end;justify-content:center;gap:18px;margin:20px 0"></div><div id="ratingList" style="display:flex;flex-direction:column;gap:8px"></div></div></section>
 
 <section id="players" class="view"><div class="head"><div><h1>👥 Игроки</h1><p>Игроки, уровни и рейтинг</p></div></div><div class="card"><div class="field"><input id="playersSearch" placeholder="Поиск по имени, ID или тегу..." oninput="filterPlayers()"></div><div id="playersList"></div><div class="row" style="margin-top:12px"><button class="btn" id="playersPrev" onclick="playersPageChange(-1)">← Назад</button><span class="grow muted" id="playersPageInfo"></span><button class="btn" id="playersNext" onclick="playersPageChange(1)">Вперёд →</button></div></div></section>
 <section id="player-profile" class="view"><div class="head"><button class="btn" onclick="closePlayerProfile()" style="flex:0 0 auto">← Назад</button><div><h1>Профиль игрока</h1></div></div><div class="card" id="playerProfileBody"></div></section>
@@ -409,7 +404,7 @@ function apply(s){
   if(!validGameState(s))throw stateUnavailable();
   state=s;
   setTapEnergyLock(Number(s.energy||0)<=0);
-  ['topE','statE','profileE','sendBalance','upgradeBalance'].forEach(id=>{const el=$(id);if(el)el.textContent=fmt(s.e)+' E'});
+  ['topE','statE','profileE','upgradeBalance'].forEach(id=>{const el=$(id);if(el)el.textContent=fmt(s.e)+' E'});
   const energyEl=$('energy'),maxEnergyEl=$('maxEnergy'),energyFill=$('energyFill');
   if(energyEl)energyEl.textContent=fmt(s.energy);
   if(maxEnergyEl)maxEnergyEl.textContent=fmt(s.max_energy);
@@ -516,7 +511,7 @@ setInterval(()=>{
 function showView(id){document.querySelectorAll('.view').forEach(v=>v.classList.remove('active'));$(id)?.classList.add('active');document.querySelectorAll('.nav button').forEach(b=>b.classList.toggle('active',b.dataset.view===id));}
 function syncShell(){const admin=mode==='admin';document.querySelector('.top')?.classList.toggle('admin-top',admin);$('adminMobileNav')?.classList.remove('open');$('adminFab')?.classList.toggle('active',admin);$('adminFab')?.setAttribute('aria-hidden',admin?'false':'true');$('bottomNav')?.classList.toggle('admin-hidden',admin);$('modeBtn')?.setAttribute('aria-label',admin?'Вернуться в пользовательский режим':'Открыть админ-панель');}
 function toggleAdminMenu(){if(mode!=='admin')return;const el=$('adminMobileNav');const open=!el.classList.contains('open');el.classList.toggle('open',open);$('adminFab')?.setAttribute('aria-expanded',open?'true':'false');$('adminInlineBurger')?.setAttribute('aria-expanded',open?'true':'false')}
-function openUser(id){document.activeElement?.blur();mode='user';currentUserView=id;showView(id);syncShell();if(state&&['upgrades','profile'].includes(id))paintTapCounters();document.querySelectorAll('.mini-nav button').forEach(b=>b.classList.remove('active'));document.querySelector(`.mini-nav button[onclick*="'${id}'"]`)?.classList.add('active');document.querySelectorAll('.bottom button[data-user]').forEach(b=>{const selected=b.dataset.user===id;b.classList.toggle('active',selected);if(selected)b.setAttribute('aria-current','page');else b.removeAttribute('aria-current')});window.scrollTo(0,0);if(id==='clicker')loadTasksQuick();if(id==='upgrades')loadUpgrades();if(id==='profile')loadProfile();if(id==='rating')loadRating('week',document.querySelector('#rating .tabs button'));if(id==='players')loadPlayers();if(id==='tasks')loadTasks();}
+function openUser(id){document.activeElement?.blur();mode='user';currentUserView=id;showView(id);syncShell();if(state&&['upgrades','profile'].includes(id))paintTapCounters();document.querySelectorAll('.mini-nav button').forEach(b=>b.classList.remove('active'));document.querySelector(`.mini-nav button[onclick*="'${id}'"]`)?.classList.add('active');document.querySelectorAll('.bottom button[data-user]').forEach(b=>{const selected=b.dataset.user===id;b.classList.toggle('active',selected);if(selected)b.setAttribute('aria-current','page');else b.removeAttribute('aria-current')});window.scrollTo(0,0);if(id==='clicker')loadTasksQuick();if(id==='upgrades')loadUpgrades();if(id==='profile')loadProfile();if(id==='rating')loadRating();if(id==='players')loadPlayers();if(id==='tasks')loadTasks();}
 function openAdmin(id){if(!state?.is_admin)return toast('Доступ только администратору');document.activeElement?.blur();mode='admin';showView(id);syncShell();document.querySelectorAll('.nav button,.admin-mobile-nav button').forEach(b=>b.classList.toggle('active',b.dataset.view===id));window.scrollTo(0,0);loadAdmin(id)}
 function toggleMode(){if(!state?.is_admin)return toast('Доступ к Admin доступен только администратору');if(mode==='user')openAdmin('admin-dashboard');else openUser('clicker')}
 let tapQueue=0,tapSending=false,tapFlushTimer=null;
@@ -690,31 +685,6 @@ function avaHtml(userId,initial){
     style="display:block;width:100%;height:100%;max-width:100%;max-height:100%;object-fit:cover;border-radius:50%"
     onerror="this.onerror=null;unavailableAvatarIds.add(${id});this.parentElement.textContent=this.dataset.fallback||'👤'">`;
 }
-let syncingMainBot=false;
-async function syncToMainBot(){
-  if(syncingMainBot)return;
-  syncingMainBot=true;
-  const button=$('syncMainBotButton'), result=$('botSyncResult'), action=$('botSyncAction');
-  if(button)button.disabled=true;
-  if(action)action.disabled=true;
-  if(result)result.textContent='Проверяю отложенные начисления...';
-  try{
-    const d=await api('/api/bot/sync',{method:'POST',body:'{}'});
-    if(d&&d.state)await applyActionState(d.state);
-    const status=d.delivered>0?'Доставлено начислений: '+fmt(d.delivered)+'.':'Все начисления уже учтены.';
-    const remaining=d.remaining>0?' Осталось в очереди: '+fmt(d.remaining)+'.':'';
-    if(result)result.textContent=status+' Общий баланс SCM Bot: '+fmt(d.bot_balance)+' E.'+remaining;
-    toast(d.delivered>0?'Начисления синхронизированы':'Баланс с основным ботом уже общий');
-  }catch(e){
-    if(result)result.textContent=e.message||'Синхронизация временно недоступна';
-    toast(e.message||'Ошибка синхронизации');
-  }finally{
-    syncingMainBot=false;
-    if(button)button.disabled=false;
-    if(action)action.disabled=false;
-  }
-}
-
 let playersPage=1,playersPages=1,playersSearchTimer=null;
 let playersViewRequest=0;
 async function loadPlayers(page=playersPage){
@@ -761,11 +731,10 @@ async function openPlayerProfile(userId, fromView='players'){
 function closePlayerProfile(){openUser(playerProfileReturnView)}
 
 let ratingViewRequest=0;
-async function loadRating(period,btn){
+async function loadRating(){
   const request=++ratingViewRequest;
   try{
-    document.querySelectorAll('#rating .tabs button').forEach(b=>b.classList.remove('active'));btn?.classList.add('active');
-    const d=await api('/api/leaderboard?period='+period);if(request!==ratingViewRequest)return;const rows=d.rows||[];
+    const d=await api('/api/leaderboard?period=all');if(request!==ratingViewRequest)return;const rows=d.rows||[];
     const myId=state?.user_id;
     if(!rows.length){$('ratingPodium').innerHTML='';$('ratingList').innerHTML='<p class="muted small" style="text-align:center">Рейтинг пуст.</p>';return}
     // Подиум - те же цвета рангов и раскладка (2-1-3 слева направо, первое
@@ -793,7 +762,7 @@ async function loadRating(period,btn){
     </div>`};
     let listHtml=rows.slice(3).map(x=>{if(x.user_id===myId)selfShown=true;return rowHtml(x)}).join('');
     if(!selfShown&&d.me){listHtml+='<div class="muted" style="text-align:center;margin:8px 0">···</div>'+rowHtml(d.me)}
-    listHtml+='<p class="muted small" style="text-align:center;margin-top:10px">ⓘ Рейтинг обновляется раз в 60 минут</p>';
+    listHtml+='<p class="muted small" style="text-align:center;margin-top:10px">ⓘ Рейтинг обновляется примерно раз в 5 минут</p>';
     $('ratingList').innerHTML=listHtml;
   }catch(e){toast(e.message)}
 }

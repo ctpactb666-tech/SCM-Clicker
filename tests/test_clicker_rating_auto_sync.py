@@ -1,0 +1,55 @@
+"""The visible ranking uses common E, and Clicker awards sync without a button."""
+import asyncio
+import inspect
+import json
+from pathlib import Path
+import unittest
+from unittest.mock import MagicMock, patch
+
+import clicker_api as api
+
+
+class OneRatingAutomaticSyncTests(unittest.TestCase):
+    def test_single_leaderboard_and_no_manual_sync_controls(self):
+        html=(Path(__file__).resolve().parents[1]/'index.html').read_text('utf-8')
+        self.assertIn('Общий рейтинг',html)
+        self.assertIn('Игроки по общему балансу Е',html)
+        self.assertIn("api('/api/leaderboard?period=all')",html)
+        self.assertNotIn("loadRating('week'",html)
+        self.assertNotIn("loadRating('month'",html)
+        self.assertNotIn("syncToMainBot()",html)
+        self.assertNotIn('id="botSyncAction"',html)
+        self.assertNotIn('id="syncMainBotCard"',html)
+        self.assertIn('Общий баланс SCM Party',html)
+
+    def test_service_registers_automatic_recovery_watchdog(self):
+        bot=(Path(__file__).resolve().parents[1]/'bot.py').read_text('utf-8')
+        self.assertIn('asyncio.create_task(pending_tap_credits_watchdog())',bot)
+        src=inspect.getsource(api.pending_tap_credits_watchdog)
+        self.assertIn('_USER_LOCKS[uid % len(_USER_LOCKS)]',src)
+        self.assertIn('run_in_executor',src)
+        self.assertIn('_deliver_pending_taps_for_user',src)
+        # The same immutable outbox event key is used for every retry.
+        sender=inspect.getsource(api.dispatch_pending_tap_credits)
+        self.assertIn('event_key=row.event_key',sender)
+        self.assertIn('post_tap_credit_once(',sender)
+
+    def test_retries_only_stored_outbox_events(self):
+        session=MagicMock()
+        with (patch.object(api,'SessionLocal',return_value=session),
+              patch.object(api,'dispatch_pending_tap_credits',
+                           return_value={'delivered':2,'remaining':0}) as dispatch):
+            result=api._deliver_pending_taps_for_user(123)
+        self.assertEqual(result,{'delivered':2,'remaining':0})
+        dispatch.assert_called_once_with(session,123,max_events=32)
+        session.close.assert_called_once()
+
+    def test_single_rating_defaults_for_legacy_clients(self):
+        src=inspect.getsource(api.leaderboard)
+        self.assertIn("if period=='all':",src)
+        self.assertIn("vals.sort(key=lambda t:(t[2],t[1]),reverse=True)",src)
+        self.assertEqual(api.LEADERBOARD_CACHE_SECONDS,300)
+
+
+if __name__=='__main__':
+    unittest.main()
