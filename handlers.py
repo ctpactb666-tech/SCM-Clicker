@@ -18807,7 +18807,8 @@ async def process_manual_guests_no(callback: CallbackQuery, state: FSMContext):
     if not is_admin(callback.from_user.id):
         await callback.answer("⛔ Доступ запрещён", show_alert=True)
         return
-    await state.update_data(manual_max_guest=0, manual_randomizer_enabled=False)
+    await state.update_data(manual_max_guest=0, manual_randomizer_enabled=False,
+                            manual_guest_mode="none", manual_guest_e_cost=0)
     await show_manual_collection_confirm(callback, state)
 
 @router.callback_query(F.data == "manual_guests_yes")
@@ -18823,39 +18824,57 @@ async def process_manual_guests_yes(callback: CallbackQuery, state: FSMContext):
 async def process_manual_max_guest(message: Message, state: FSMContext):
     if not is_admin(message.from_user.id):
         return
-    count = validate_input(message.text.strip() if message.text else "", 1, 10000)
+    count = validate_input((message.text or "").strip(), 0, 10000)
     if count is None:
         await message.answer("❌ Введите целое число")
         return
-
     await state.update_data(manual_max_guest=count)
-    await message.answer(
-        "Подключить рандомайзер гостей?\n\n"
-        "Если включить - как только заполнятся ВСЕ места дилеров/спонсоров, "
-        "бот сам разыграет гостевые места случайно среди тех, кто уже написал "
-        "боту и ждёт роли (⏳ «Ожидают выбора роли»), и пришлёт вам финальный "
-        "список с кнопкой «🎮 Пригласить в игру».\n\n"
-        "Если выключить - можно будет запустить рандомайзер вручную в любой "
-        "момент через «🎲 Гости SCM».",
-        reply_markup=InlineKeyboardMarkup(inline_keyboard=[
-            [InlineKeyboardButton(text="✅ Да, подключить", callback_data="manual_randomizer_yes")],
-            [InlineKeyboardButton(text="❌ Нет, вручную", callback_data="manual_randomizer_no")],
-        ]),
-        parse_mode="Markdown"
-    )
+    await message.answer(_guest_mode_prompt(count),
+                         reply_markup=_guest_mode_keyboard("manual", count), parse_mode=None)
     await state.set_state(None)
 
-@router.callback_query(F.data.in_({"manual_randomizer_yes", "manual_randomizer_no"}))
+@router.callback_query(F.data.in_({"manual_randomizer_yes", "manual_randomizer_no", "manual_guest_mode_e"}))
 async def process_manual_randomizer_choice(callback: CallbackQuery, state: FSMContext):
     if not is_admin(callback.from_user.id):
         await callback.answer("⛔ Доступ запрещён", show_alert=True)
         return
-    await state.update_data(manual_randomizer_enabled=callback.data == "manual_randomizer_yes")
+    data = await state.get_data()
+    count = data.get("manual_max_guest", 0)
+    mode = ("e" if callback.data == "manual_guest_mode_e" else
+            "random" if callback.data == "manual_randomizer_yes" else "none")
+    if mode != "none" and (type(count) is not int or count < 1):
+        await callback.answer("Для гостей нужно хотя бы одно место", show_alert=True)
+        return
+    await state.update_data(manual_guest_mode=mode,
+                            manual_max_guest=(count if mode != "none" else 0),
+                            manual_randomizer_enabled=(mode == "random"), manual_guest_e_cost=0)
+    if mode == "e":
+        await safe_edit_text(callback.message,
+            f"🪙 Гости за ебалы: максимум {count} мест. Введите стоимость ОДНОГО "
+            "места в Е-баллах. Если никто не оплатит, гостей не будет.",
+            parse_mode=None)
+        await state.set_state(AdminStates.waiting_manual_guest_e_cost)
+        await callback.answer()
+        return
     await show_manual_collection_confirm(callback, state)
 
-async def show_manual_collection_confirm(callback: CallbackQuery, state: FSMContext):
+
+@router.message(AdminStates.waiting_manual_guest_e_cost)
+async def process_manual_guest_e_cost(message: Message, state: FSMContext):
+    if not is_admin(message.from_user.id):
+        return
+    cost = validate_input((message.text or "").strip(), 1, 1000000000)
+    if cost is None:
+        await message.answer("Введите целую положительную стоимость (до 1 миллиарда Е).")
+        return
+    await state.update_data(manual_guest_e_cost=cost)
+    await state.set_state(None)
+    await show_manual_collection_confirm(None, state, text_message=message)
+
+
+async def show_manual_collection_confirm(callback: CallbackQuery, state: FSMContext, *, text_message=None):
     data = await state.get_data()
-    randomizer_line = "✅ Включён" if data.get('manual_randomizer_enabled') else "❌ Выключен (вручную)"
+    randomizer_line = _guest_mode_label(data.get("manual_guest_mode", "legacy"), data.get("manual_guest_e_cost", 0))
     max_guest = data.get('manual_max_guest', 0)
 
     lines = [
@@ -18891,7 +18910,7 @@ async def show_manual_collection_confirm(callback: CallbackQuery, state: FSMCont
     if max_guest > 0:
         lines += [
             f"🎲 *Мест гостям:* {max_guest}",
-            f"🎰 *Рандомайзер гостей:* {randomizer_line}",
+            f"👥 *Режим гостей:* {randomizer_line}",
             "",
         ]
     lines.append("Опубликовать анонс и открыть сбор с этими настройками?")
@@ -18900,8 +18919,11 @@ async def show_manual_collection_confirm(callback: CallbackQuery, state: FSMCont
         [InlineKeyboardButton(text="✅ Опубликовать и открыть сбор", callback_data="admin_manual_collection_confirm")],
         [InlineKeyboardButton(text="❌ Отмена", callback_data="admin_main")]
     ])
-    await safe_edit_text(callback.message, "\n".join(lines), reply_markup=keyboard, parse_mode="Markdown")
-    await callback.answer()
+    if text_message is not None:
+        await text_message.answer("\n".join(lines), reply_markup=keyboard, parse_mode="Markdown")
+    else:
+        await safe_edit_text(callback.message, "\n".join(lines), reply_markup=keyboard, parse_mode="Markdown")
+        await callback.answer()
 
 @router.callback_query(F.data == "admin_manual_collection_confirm")
 async def admin_manual_collection_confirm(callback: CallbackQuery, state: FSMContext):
@@ -18976,6 +18998,8 @@ async def admin_manual_collection_confirm(callback: CallbackQuery, state: FSMCon
         db.set_setting('min_ruby_override', str(data['manual_min_ruby']) if include_ruby else '0')
 
         db.set_setting('max_guest', str(max_guest))
+        db.set_setting('guest_admission_mode', data.get('manual_guest_mode', 'legacy'))
+        db.set_setting('guest_e_cost', str(data.get('manual_guest_e_cost', 0)))
         db.set_setting('auto_randomizer_enabled', '1' if randomizer_enabled else '0')
         db.set_setting('randomizer_triggered', '')
 
@@ -19031,7 +19055,7 @@ async def admin_manual_collection_confirm(callback: CallbackQuery, state: FSMCon
     )
 
     await state.clear()
-    randomizer_line = "✅ Включён" if randomizer_enabled else "❌ Выключен"
+    randomizer_line = _guest_mode_label(data.get("manual_guest_mode", "legacy"), data.get("manual_guest_e_cost", 0))
     summary = [
         "✅ *Готово! Анонс опубликован, сбор открыт.*",
         "",
@@ -19048,7 +19072,7 @@ async def admin_manual_collection_confirm(callback: CallbackQuery, state: FSMCon
         summary.append(f"💎 Мест спонсорам: {data['manual_max_ruby']} (мин. {data['manual_min_ruby']} рубинов)")
     if max_guest > 0:
         summary.append(f"🎲 Мест гостям: {max_guest}")
-        summary.append(f"🎰 Рандомайзер гостей: {randomizer_line}")
+        summary.append(f"👥 Режим гостей: {randomizer_line}")
 
     await safe_edit_text(callback.message, "\n".join(summary), parse_mode="Markdown")
     await update_party_slots_message(callback.bot)
