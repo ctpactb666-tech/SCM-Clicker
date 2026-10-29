@@ -1984,8 +1984,13 @@ class BlockedUserMiddleware(BaseMiddleware):
                 or re.match(r"\s*/delete_me(?:@\w+)?(?:\s|$)", event.text, re.IGNORECASE)
             ):
                 return await handler(event, data)
-        with Database() as db:
-            blocked = db.is_user_blocked(user.id)
+        # The blocklist must be read live (never cache permissions), but
+        # remote PostgreSQL must not pause the entire Telegram event loop.
+        def lookup_blocked():
+            with Database() as db:
+                return db.is_user_blocked(user.id)
+
+        blocked = await asyncio.to_thread(lookup_blocked)
         if not blocked:
             return await handler(event, data)
         if isinstance(event, CallbackQuery):
@@ -3433,6 +3438,11 @@ class GroupActivityMiddleware(BaseMiddleware):
     сообщение останется, только текстовое напоминание всё равно придёт),
     с одним напоминанием нажать кнопку (не на каждое сообщение подряд)."""
     async def __call__(self, handler, event: Message, data):
+        # Record activity after the user-facing group handler. Otherwise each
+        # incoming group message causes two synchronous DB writes BEFORE /party
+        # or nickname commands can reply. Security/check-in checks still run
+        # before the handler, and the audit write is awaited afterwards.
+        activity_metadata = None
         try:
             # БАГ, который это чинит: get_activity_module_enabled() сам по
             # себе ходит в базу - раньше он стоял ПЕРВЫМ условием в and-цепочке,
@@ -3487,17 +3497,28 @@ class GroupActivityMiddleware(BaseMiddleware):
                                     logger.debug(f"Не удалось отправить напоминание про 'Я здесь': {e}")
                             return
 
-                with Database() as db:
-                    db.touch_chat_member_activity(
-                        event.chat.id, event.from_user.id,
-                        event.from_user.full_name, event.from_user.username
-                    )
-                    db.increment_daily_activity(
-                        event.chat.id, event.from_user.id, datetime.now().strftime('%Y-%m-%d')
-                    )
+                activity_metadata = (
+                    event.chat.id, event.from_user.id,
+                    event.from_user.full_name, event.from_user.username,
+                    datetime.now().strftime('%Y-%m-%d'),
+                )
         except Exception as e:
-            logger.debug(f"Не удалось обновить активность участника: {e}")
-        return await handler(event, data)
+            logger.debug(f"Не удалось подготовить учёт активности участника: {e}")
+
+        try:
+            return await handler(event, data)
+        finally:
+            if activity_metadata:
+                def write_activity():
+                    chat_id, user_id, name, username, day = activity_metadata
+                    with Database() as db:
+                        db.touch_chat_member_activity(chat_id, user_id, name, username)
+                        db.increment_daily_activity(chat_id, user_id, day)
+
+                try:
+                    await asyncio.to_thread(write_activity)
+                except Exception as exc:
+                    logger.debug("Не удалось обновить активность участника: %s", exc)
 
 # Точный список текстов всех reply-кнопок меню по всему боту (и обычных
 # пользовательских, и админских) - собран сверкой со всеми
