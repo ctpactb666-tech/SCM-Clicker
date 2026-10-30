@@ -142,23 +142,40 @@ async def safe_send_message(bot, chat_id: int, text: str, **kwargs) -> bool:
         logger.warning(f"Не удалось отправить сообщение {chat_id}: {e}")
         return False
 
-async def send_freeform_text_safe(bot, chat_id: int, text: str, **kwargs) -> bool:
-    """Как safe_send_message, но для СВОБОДНОГО текста, который печатает админ
-    (рассылка и т.п.) - пробует отправить с Markdown-разметкой, и если Telegram
-    не смог её распарсить, отправляет тот же текст уже без форматирования,
-    вместо того чтобы тихо потерять сообщение.
+def _is_markdown_parse_error(error: Exception) -> bool:
+    """Only Telegram entity-parser errors warrant sending plain text instead."""
+    return isinstance(error, TelegramBadRequest) and (
+        "can't parse entities" in str(error).lower()
+        or "can't find end of the entity" in str(error).lower()
+    )
 
-    БАГ, который это чинит: легаси-Markdown Telegram считает `_` переключателем
-    курсива - если в тексте админа их нечётное количество (например одно
-    упоминание вида "@scm_maria" - одно подчёркивание), ВЕСЬ текст не парсится
-    целиком ("Can't find end of the entity"), и раньше это либо ронялось
-    необработанным исключением (глобальное "Произошла ошибка" пользователю),
-    либо в рассылке по многим получателям молча проваливало доставку ВСЕМ
-    подряд одинаково, без единой подсказки, в чём причина."""
-    ok = await safe_send_message(bot, chat_id, text, parse_mode="Markdown", **kwargs)
-    if ok:
-        return True
-    return await safe_send_message(bot, chat_id, text, **kwargs)
+
+async def send_freeform_text_safe(bot, chat_id: int, text: str, **kwargs) -> bool:
+    """Send freeform Markdown; retry plain text only for broken Markdown entities.
+
+    Blocked users, missing chats and users who never started the bot cannot
+    receive messages in either format. Do not issue a second API request for
+    those permanent failures. TelegramRetryAfter still gets one timed retry.
+    """
+    for attempt in range(2):
+        try:
+            await bot.send_message(chat_id, text, parse_mode="Markdown", **kwargs)
+            return True
+        except TelegramRetryAfter as error:
+            if attempt == 0:
+                await asyncio.sleep(error.retry_after + 0.5)
+                continue
+            logger.warning("Не удалось отправить сообщение %s после RetryAfter: %s", chat_id, error)
+            return False
+        except TelegramBadRequest as error:
+            if _is_markdown_parse_error(error):
+                return await safe_send_message(bot, chat_id, text, **kwargs)
+            logger.warning("Не удалось отправить сообщение %s: %s", chat_id, error)
+            return False
+        except Exception as error:
+            logger.warning("Не удалось отправить сообщение %s: %s", chat_id, error)
+            return False
+    return False
 
 CAPTION_LIMIT = 1024  # лимит Telegram для подписи к фото/видео/файлу - у обычного текстового сообщения лимит 4096, у подписи к медиа он куда меньше
 
@@ -184,17 +201,23 @@ async def send_broadcast_message(bot, chat_id: int, text: str, photo: str = None
         if photo:
             try:
                 await bot.send_photo(chat_id, photo, caption=caption, parse_mode="Markdown" if caption else None, **kwargs)
-            except Exception:
+            except TelegramBadRequest as error:
+                if not _is_markdown_parse_error(error):
+                    raise
                 await bot.send_photo(chat_id, photo, caption=caption, **kwargs)
         elif video:
             try:
                 await bot.send_video(chat_id, video, caption=caption, parse_mode="Markdown" if caption else None, **kwargs)
-            except Exception:
+            except TelegramBadRequest as error:
+                if not _is_markdown_parse_error(error):
+                    raise
                 await bot.send_video(chat_id, video, caption=caption, **kwargs)
         elif document:
             try:
                 await bot.send_document(chat_id, document, caption=caption, parse_mode="Markdown" if caption else None, **kwargs)
-            except Exception:
+            except TelegramBadRequest as error:
+                if not _is_markdown_parse_error(error):
+                    raise
                 await bot.send_document(chat_id, document, caption=caption, **kwargs)
         else:
             return await send_freeform_text_safe(bot, chat_id, text, **kwargs)
@@ -1602,28 +1625,38 @@ async def send_broadcast_pin_copy(bot, text: str, photo: str = None, video: str 
         if photo:
             try:
                 sent = await bot.send_photo(chat_id, photo, caption=caption, parse_mode="Markdown" if caption else None, message_thread_id=topic_id)
-            except Exception:
+            except TelegramBadRequest as error:
+                if not _is_markdown_parse_error(error):
+                    raise
                 sent = await bot.send_photo(chat_id, photo, caption=caption, message_thread_id=topic_id)
         elif video:
             try:
                 sent = await bot.send_video(chat_id, video, caption=caption, parse_mode="Markdown" if caption else None, message_thread_id=topic_id)
-            except Exception:
+            except TelegramBadRequest as error:
+                if not _is_markdown_parse_error(error):
+                    raise
                 sent = await bot.send_video(chat_id, video, caption=caption, message_thread_id=topic_id)
         elif document:
             try:
                 sent = await bot.send_document(chat_id, document, caption=caption, parse_mode="Markdown" if caption else None, message_thread_id=topic_id)
-            except Exception:
+            except TelegramBadRequest as error:
+                if not _is_markdown_parse_error(error):
+                    raise
                 sent = await bot.send_document(chat_id, document, caption=caption, message_thread_id=topic_id)
         else:
             try:
                 sent = await bot.send_message(chat_id, text, parse_mode="Markdown", message_thread_id=topic_id)
-            except Exception:
+            except TelegramBadRequest as error:
+                if not _is_markdown_parse_error(error):
+                    raise
                 sent = await bot.send_message(chat_id, text, message_thread_id=topic_id)
 
         if followup_text:
             try:
                 await bot.send_message(chat_id, followup_text, parse_mode="Markdown", message_thread_id=topic_id)
-            except Exception:
+            except TelegramBadRequest as error:
+                if not _is_markdown_parse_error(error):
+                    raise
                 await bot.send_message(chat_id, followup_text, message_thread_id=topic_id)
     except Exception as e:
         logger.warning(f"Не удалось продублировать рассылку в закреплённый топик: {e}")
