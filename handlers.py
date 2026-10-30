@@ -4304,7 +4304,7 @@ async def collection_two_quantity_message(message: Message, state: FSMContext):
     if value == "⬅️ Назад":
         await state.clear()
         await message.answer("Выбор количества отменён. Нажмите «🎟 УЧАСТВОВАТЬ», чтобы начать снова.",
-                             reply_markup=Keyboards.main_keyboard(is_admin_user=is_admin(message.from_user.id)))
+                             reply_markup=await main_keyboard_for(message.from_user.id)
         return
     if not value.isascii() or not value.isdecimal():
         await message.answer("Введите количество целым числом, например: 3.")
@@ -4376,7 +4376,7 @@ async def save_collection_two_quantity(message: Message, user, role: str, amount
          if profile_id < 0 else "🔵 Сбор №2 — заявка основного профиля сохранена. ") +
         (f"Билетов: {amount}." if role == "donat" else f"Алмазов: {amount}.") +
         instructions, parse_mode=None,
-        reply_markup=Keyboards.main_keyboard(is_admin_user=is_admin(user.id)),
+        reply_markup=await main_keyboard_for(user.id),
     )
     await update_collection_two_slots_message(message.bot)
     return None
@@ -14289,17 +14289,29 @@ async def _admin_display_label(bot, user_id: int) -> str:
     except Exception:
         return f"ID {user_id}"
 
-async def can_use_giveaway(real_user_id: int) -> bool:
-    """Доступность активного розыгрыша."""
+def _has_published_active_giveaway() -> bool:
+    """Published giveaway is the only condition for the public menu button."""
     with Database() as db:
         return db.get_active_giveaway() is not None
 
 
+async def can_use_giveaway(real_user_id: int) -> bool:
+    """Read the current giveaway status off the Telegram event loop."""
+    return await _run_bot_db(_has_published_active_giveaway)
+
+
 async def main_keyboard_for(real_user_id: int, is_admin_user: bool = None) -> ReplyKeyboardMarkup:
-    """Обычное меню SCM Party с учётом административных прав."""
+    """User main menu reflects the current giveaway status, not a stale cache."""
     if is_admin_user is None:
         is_admin_user = is_admin(real_user_id)
-    return Keyboards.main_keyboard(is_admin_user)
+    try:
+        show_giveaway = await can_use_giveaway(real_user_id)
+    except Exception:
+        logger.exception("Failed to load active giveaway for main menu")
+        show_giveaway = False
+    return Keyboards.main_keyboard(
+        is_admin_user=is_admin_user, show_giveaway=show_giveaway
+    )
 
 
 def is_synthetic_no_id(user_id: int) -> bool:
@@ -16562,7 +16574,12 @@ async def update_giveaway_list_message(bot, giveaway_id: int):
 @router.message(F.text == "🎁 Розыгрыши")
 async def handle_giveaway_buy_start(message: Message, state: FSMContext):
     if not await can_use_giveaway(message.from_user.id):
-        await message.answer("🎁 Сейчас нет активных розыгрышей. Загляните позже!")
+        # Telegram reply keyboards stay on screen until the bot sends a new one.
+        # Refresh the old menu as soon as a user taps a stale giveaway button.
+        await message.answer(
+            "🎁 Сейчас нет активных розыгрышей. Загляните позже!",
+            reply_markup=await main_keyboard_for(message.from_user.id),
+        )
         return
 
     with Database() as db:
@@ -16972,7 +16989,7 @@ async def handle_giveaway_finish_btn(message: Message):
         "━━━━━━━━━━━━━━━━━━━━━━\n\n"
         "После завершения:\n"
         "• Кнопка «🎫 Купить» в группе перестанет работать\n"
-        "• «🎁 Розыгрыши» в меню участников покажет «нет активных»\n"
+        "• «🎁 Розыгрыши» исчезнет из главного меню при следующем его открытии\n"
         f"• Список участников останется как есть{warning}\n\n"
         "Точно завершить?",
         reply_markup=InlineKeyboardMarkup(inline_keyboard=[
