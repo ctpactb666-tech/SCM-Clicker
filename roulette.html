@@ -15,7 +15,7 @@
 <div class="app-shell">
 <header class="topbar">
 <button class="wheel-back" type="button" data-nav="home" aria-label="Вернуться на главную">‹</button><div class="top-brand"><span class="top-crown">♛</span><span><strong>SCM PARTY</strong><small>КОЛЕСО УДАЧИ</small></span></div>
-<div class="top-right"><span class="wallet-chip" title="Общий баланс SCM"><span class="coin-sm">🪙</span><b id="walletBalance">—</b><small>Е</small></span><button class="round-help" id="helpBtn" type="button" aria-label="Правила">?</button></div>
+<div class="top-right"><span class="wallet-chip" title="Общий баланс SCM"><span class="coin-sm e-coin" aria-label="Е-баллы">Е</span><b id="walletBalance">—</b><small>Е</small></span><button class="round-help" id="helpBtn" type="button" aria-label="Правила">?</button></div>
 </header>
 
 <div id="boot" class="boot-card"><div class="boot-glow">♛</div><h1>SCM PARTY</h1><p>Подключаем защищённый профиль Telegram…</p></div>
@@ -28,16 +28,16 @@
 <h1 class="brand-logo"><span>SCM</span><b>PARTY</b></h1>
 <div class="hero-subtitle">КОЛЕСО УДАЧИ</div>
 <p>Крути рулетку и выигрывай<br>е-баллы и другие крутые призы!</p>
-<div class="hero-coins">🪙</div>
+<div class="hero-coins"><span class="e-coin e-coin-hero" aria-hidden="true">Е</span></div>
 <div class="hero-stage-decor" aria-hidden="true">
 <svg class="hero-palm left" viewBox="0 0 160 240"><path d="M102 245Q87 152 111 71" fill="none" stroke="#160a3d" stroke-width="11"/><path d="M111 72Q60 38 13 66Q61 11 112 67Q102 17 63 0Q132 12 119 67Q133 20 155 15Q143 55 115 75Q160 57 160 90Q131 86 114 78Q70 108 40 92Q70 67 111 72" fill="#130532" stroke="#6f17a6" stroke-width="2"/></svg>
 <svg class="hero-palm right" viewBox="0 0 160 240"><path d="M102 245Q87 152 111 71" fill="none" stroke="#160a3d" stroke-width="11"/><path d="M111 72Q60 38 13 66Q61 11 112 67Q102 17 63 0Q132 12 119 67Q133 20 155 15Q143 55 115 75Q160 57 160 90Q131 86 114 78Q70 108 40 92Q70 67 111 72" fill="#130532" stroke="#6f17a6" stroke-width="2"/></svg>
 <div class="speaker speaker-left"><span></span><span></span></div>
 <div class="speaker speaker-right"><span></span><span></span></div>
-<span class="stage-coin c1">🪙</span><span class="stage-coin c2">💎</span>
+<span class="stage-coin c1 e-coin" aria-hidden="true">Е</span><span class="stage-coin c2">💎</span>
 </div>
 </div>
-<div class="home-balance neon-card"><span class="coin-stack">🪙</span><span class="home-balance-text"><small>Ваш баланс:</small><strong id="homeBalance">—</strong><span>е-баллов</span></span><button class="balance-plus" type="button" data-nav="tasks" title="Заработать е-баллы">＋</button></div>
+<div class="home-balance neon-card"><span class="coin-stack e-coin" aria-label="Е-баллы">Е</span><span class="home-balance-text"><small>Ваш баланс:</small><strong id="homeBalance">—</strong><span>е-баллов</span></span><button class="balance-plus" type="button" data-nav="tasks" title="Заработать е-баллы">＋</button></div>
 <button type="button" class="neon-button giant" data-nav="wheel"><span>🎡</span> КРУТИТЬ РУЛЕТКУ</button>
 <div class="home-quick">
 <button type="button" data-nav="prizes"><span>🎁</span>Возможные призы</button>
@@ -58,7 +58,7 @@
 <div class="wheel-pointer"><span>▼</span></div>
 </div>
 <div class="spin-panel">
-<div class="spin-cost"><span>Стоимость вращения:</span><b><span class="coin-sm">🪙</span><span id="spinCost">—</span> е-баллов</b></div>
+<div class="spin-cost"><span>Стоимость вращения:</span><b><span class="coin-sm e-coin" aria-label="Е-баллы">Е</span><span id="spinCost">—</span> е-баллов</b></div>
 <div class="spin-info"><span id="spinLimit">— вращений осталось</span><span id="freeCount">🎟 0 бесплатных</span></div>
 <div id="spinLedger" class="spin-ledger" aria-live="polite" hidden>
 <span id="spinLedgerCost">−50 Е</span><span id="spinLedgerNote">Стоимость вращения списана</span>
@@ -92,7 +92,7 @@
 <div class="admin-menu" id="adminMenu">
 <button data-adminview="settings"><span>⚙️</span> Настройки призов <b>›</b></button>
 <button data-adminview="probability"><span>🎯</span> Вероятности выпадения <b>›</b></button>
-<button data-adminview="cost"><span>🪙</span> Стоимость вращения <b>›</b></button>
+<button data-adminview="cost"><span class="e-coin e-coin-admin" aria-hidden="true">Е</span> Стоимость вращения <b>›</b></button>
 <button data-adminview="limits"><span>🛡️</span> Лимиты и ограничения <b>›</b></button>
 <button data-adminview="missions"><span>📆</span> Ежедневные задания <b>›</b></button>
 <button data-adminview="statistics"><span>📊</span> Статистика <b>›</b></button>
@@ -121,7 +121,7 @@
 <div id="confetti" class="confetti-layer"></div>
 <h2 id="winHeading">ПОЗДРАВЛЯЕМ!</h2>
 <p>Вы выиграли</p>
-<div class="win-coin">🪙</div>
+<div class="win-coin" id="winCoin"><span class="e-coin e-coin-win" aria-label="Е-баллы">Е</span></div>
 <strong class="win-prize" id="winPrize">500</strong>
 <p class="win-subtitle" id="winDetail">е-баллов</p>
 <div class="prize-receipt" id="prizeReceipt" aria-label="Расчёт вращения">
