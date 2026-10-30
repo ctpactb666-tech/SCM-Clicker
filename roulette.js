@@ -153,7 +153,7 @@ function showWin(result){
  const p=result.prize,price=Number(result.price_e??p.price_e??0),win=Number(result.won_e??(p.kind==='e'?p.amount:0));
  const net=Number(result.net_e??(win-price)),isFree=price===0;
  $('winPrize').textContent=p.kind==='e'?fmt(p.amount):p.title;
- $('winDetail').textContent=p.kind==='e'?'е-баллов':p.kind==='free'?'Бесплатное вращение добавлено':p.kind==='boost'?'Бонус появится в «Моих призах»':p.kind==='pass'?'🎟 В «Моих призах» → «В бота» выберите сбор для бесплатной записи гостем':'Подарок ожидает выдачи администратором';
+ $('winDetail').textContent=p.kind==='e'?'е-баллов':p.kind==='free'?'Бесплатное вращение добавлено':p.kind==='boost'?'Бонус появится в «Моих призах»':p.kind==='pass'?'🎟 Пропуск сохранён! В SCM Bot: «Участвовать» → сбор → «Гость за Е» → «Применить пропуск»':'Подарок ожидает выдачи администратором';
  $('receiptCost').textContent=isFree?'Бесплатно':'−'+fmt(price)+' Е';
  $('receiptWin').textContent=win?'+'+fmt(win)+' Е':(p.kind==='free'?'🎟 1 вращение':p.kind==='pass'?'🎟 Пропуск':'Предмет');
  $('receiptNet').textContent=(net>0?'+':'')+fmt(net)+' Е';
@@ -298,19 +298,12 @@ async function loadInventory(){
   $('myPrizeList').innerHTML=inventoryData.prizes.map(p=>{
    const expiry=p.expires_at&&new Date(p.expires_at+'Z').getTime()<Date.now();
    const status=p.status==='pending'?'Ожидает выдачи':p.status==='used'?(p.kind==='pass'?'Применён':'Выдан'):p.status==='activated'?(expiry?'Истёк':'Активен до '+dateStr(p.expires_at)):'Доступен';
-   const btn=p.status==='active'&&p.kind==='boost'?'<button class="tinybtn" data-useprize="'+p.id+'">Использовать</button>':p.status==='active'&&p.kind==='pass'?'<button class="tinybtn" data-passbot="'+p.id+'">В бота</button>':'<span class="percentage">'+esc(status)+'</span>';
+   const btn=p.status==='active'&&p.kind==='boost'?'<button class="tinybtn" data-useprize="'+p.id+'">Использовать</button>':p.status==='active'&&p.kind==='pass'?'<span class="percentage">🎟 Сохранён</span>':'<span class="percentage">'+esc(status)+'</span>';
    return '<div class="list-card"><span class="emblem">'+(icons[p.kind]||'🎁')+'</span><span class="list-card-main"><b>'+esc(p.title)+'</b><small>'+dateStr(p.acquired_at)+(p.kind==='pass'?' · гостевое место за 0 Е':'')+'</small></span>'+btn+'</div>';
   }).join('')||'<div class="empty-card">Полученных предметов ещё нет. Денежные выигрыши сразу зачисляются в баланс Е.</div>';
  }catch(e){$('myPrizeList').innerHTML='<div class="empty-card">'+esc(e.message)+'</div>'}
 }
 $('myPrizeList').addEventListener('click',async e=>{
- const pass=e.target.closest('[data-passbot]');
- if(pass){
-  const link=inventoryData&&inventoryData.bot_pass_link;
-  notify('В SCM Bot нажмите «🎟 Мои пропуска» или отправьте /passes');
-  if(link&&tg&&tg.openTelegramLink){try{tg.openTelegramLink(link);return}catch(err){}}
-  if(tg&&tg.close)tg.close();return;
- }
  const b=e.target.closest('[data-useprize]');if(!b)return;
  b.disabled=true;
  try{await api('/api/roulette/prizes/use','POST',{id:Number(b.dataset.useprize)});notify('⚡ Бонус активирован! Открой SCM Clicker');await loadInventory()}
