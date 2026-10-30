@@ -2056,6 +2056,8 @@ AVATAR_CACHE_DIR=os.path.join(
 )
 AVATAR_CACHE_SECONDS=7*24*60*60
 AVATAR_MISS_CACHE_SECONDS=5*60
+# Ignore files cached by the old partial-stream downloader.
+AVATAR_FILE_VERSION='v4'
 _AVATAR_FORMATS={
     'jpg':'image/jpeg',
     'png':'image/png',
@@ -2107,9 +2109,9 @@ async def avatar(req):
         return web.Response(status=404)
     try:
         os.makedirs(AVATAR_CACHE_DIR, exist_ok=True)
-        miss_path=os.path.join(AVATAR_CACHE_DIR, f'{target}.miss-v3')
+        miss_path=os.path.join(AVATAR_CACHE_DIR, f'{target}.miss-{AVATAR_FILE_VERSION}')
         for ext in _AVATAR_FORMATS:
-            candidate=os.path.join(AVATAR_CACHE_DIR, f'{target}.{ext}')
+            candidate=os.path.join(AVATAR_CACHE_DIR, f'{target}.{AVATAR_FILE_VERSION}.{ext}')
             if not os.path.exists(candidate):
                 continue
             try:
@@ -2184,7 +2186,7 @@ async def avatar(req):
             )
             return web.Response(status=503, headers={'Retry-After':'60'})
         import tempfile as _tempfile
-        dest=os.path.join(AVATAR_CACHE_DIR, f'{target}.{fmt}')
+        dest=os.path.join(AVATAR_CACHE_DIR, f'{target}.{AVATAR_FILE_VERSION}.{fmt}')
         tmp_path=None
         try:
             with _tempfile.NamedTemporaryFile(
