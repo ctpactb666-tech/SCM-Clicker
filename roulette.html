@@ -1,0 +1,163 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#090916">
+<title>SCM PARTY — Рулетка</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<style>
+:root{color-scheme:dark;--bg:#080916;--panel:#14162d;--border:#333656;--text:#fff;--muted:#a3a7c3;--purple:#9b35fb;--gold:#ffc74c}
+*{box-sizing:border-box}body{background:radial-gradient(ellipse at 45% 25%,#291052 0%,var(--bg) 52%);margin:0;color:var(--text);font-family:Inter,-apple-system,system-ui,Arial,sans-serif;font-size:14px;min-height:100vh}
+header{display:flex;align-items:center;justify-content:space-between;padding:14px 16px;border-bottom:1px solid #302547;background:#0a0a17ba;position:sticky;top:0;z-index:20}
+header strong{font-size:17px}h1{font-size:25px;line-height:1.1;margin:17px 0 10px;text-align:center;color:var(--gold);text-shadow:0 0 22px #ff9b3b66}
+main{max-width:560px;margin:0 auto;padding:8px 14px 40px}
+.muted{color:var(--muted)}.balance{background:#22113b;border:1px solid #6c2ea8;border-radius:18px;padding:8px 12px;color:#ffd776;font-weight:800;white-space:nowrap}
+.card{background:linear-gradient(180deg,#171830,#0f1023);border:1px solid var(--border);border-radius:17px;padding:16px;margin:12px 0}
+.row{display:flex;align-items:center;gap:10px;justify-content:space-between}.stack{display:grid;gap:12px}
+button{font:inherit;cursor:pointer}button:disabled{opacity:.5;cursor:default}.btn{display:block;border:1px solid #8e35fa;border-radius:15px;color:#fff;padding:14px 18px;font-weight:850;background:linear-gradient(165deg,#ce52ff,#7b0bef 65%,#540bc0);box-shadow:0 7px 22px #7109cb4a;text-align:center}.btn.secondary{background:#241638;border-color:#7142a7;box-shadow:none}.btn.ghost{background:#151629;box-shadow:none;border:1px solid var(--border)}.btn.small{padding:9px 11px;font-size:12px}.btn.full{width:100%;margin-top:12px}
+.tabs{display:flex;gap:6px;overflow:auto;margin-top:12px}.tabs button{flex:1;min-width:78px;border:1px solid #32274b;background:#17112e;color:#c5b6ed;border-radius:11px;padding:10px 4px}.tabs button.active{background:#6122a8;color:#fff;border-color:#ae55f9}
+.screen{display:none}.screen.active{display:block}
+.wheel-wrap{position:relative;max-width:430px;width:100%;margin:24px auto 16px;aspect-ratio:1}
+.wheel{border-radius:50%;position:absolute;inset:6px;border:10px solid #f9bb3a;background:#7b29e8;box-shadow:0 0 0 5px #704018,0 0 0 9px #ffcc59,0 0 55px #a134f66c,inset 0 0 35px #0005;transition:transform 4.2s cubic-bezier(.1,.77,.1,1);overflow:hidden}
+.wheel:after{content:"";position:absolute;inset:0;border-radius:50%;box-shadow:inset 0 0 24px #17002570;pointer-events:none}
+.sector{position:absolute;left:50%;top:50%;width:78px;min-height:37px;transform-origin:center;display:flex;align-items:center;justify-content:center;text-align:center;text-shadow:0 1px 5px #000;color:white;font-size:11px;font-weight:900;line-height:1.1;pointer-events:none}
+.hub{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);width:27%;aspect-ratio:1;border-radius:50%;display:grid;place-items:center;z-index:2;background:radial-gradient(circle,#ffdf76,#bf7d00);border:6px solid #5d2892;box-shadow:0 0 10px #fff6;color:#3f1168;font-weight:1000;font-size:clamp(16px,5vw,24px)}
+.pointer{position:absolute;top:-8px;left:50%;transform:translateX(-50%);z-index:5;font-size:38px;filter:drop-shadow(0 2px 4px #000)}
+.meta{display:flex;align-items:center;justify-content:space-between;gap:7px;padding:4px 6px}.meta>span{color:var(--muted)}
+.list{display:grid;gap:8px}.entry{background:#191a33;border:1px solid #2c2c51;border-radius:12px;padding:12px;display:flex;justify-content:space-between;align-items:center;gap:9px}
+.entry .caption{font-size:11px;color:var(--muted);margin-top:4px}
+h2{font-size:18px;margin:16px 0 12px}p{line-height:1.45}
+input,select{min-width:0;background:#101122;color:#fff;border:1px solid #454564;border-radius:9px;padding:10px;font:inherit}
+label{display:grid;gap:5px;color:var(--muted);font-size:12px;font-weight:650}.fields{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.admin-prize{padding:13px;background:#17172b;border:1px solid #35344c;border-radius:13px;margin-top:9px}.admin-prize-grid{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:10px}
+.toast{position:fixed;top:85px;left:50%;transform:translateX(-50%);z-index:50;max-width:90vw;padding:12px 19px;border-radius:12px;background:#6026a3;color:white;box-shadow:0 8px 30px #000b;display:none;text-align:center}
+.overlay{position:fixed;inset:0;z-index:40;background:#050510d9;display:none;align-items:center;justify-content:center;padding:22px}
+.modal{width:min(380px,100%);background:radial-gradient(circle at 50% 10%,#6b1c9e,#181225 72%);border:1px solid #9d4dfa;border-radius:24px;padding:26px;text-align:center;box-shadow:0 0 65px #ba41ff42}
+.modal .gifticon{font-size:65px}.modal h2{color:var(--gold);font-size:26px}.modal .prize-name{font-size:24px;font-weight:950}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<header><strong>👑 SCM PARTY</strong><div class="balance">🪙 <span id="balance">—</span> Е</div></header>
+<div id="toast" class="toast"></div>
+<main>
+<section id="boot"><h1>🎰 Колесо удачи</h1><div class="card muted">Подключаем защищённый профиль Telegram…</div></section>
+<div id="app" hidden>
+<div class="tabs">
+<button class="active" data-screen="game">🎰 Рулетка</button>
+<button data-screen="prizes">🎁 Призы</button>
+<button data-screen="history">📜 История</button>
+<button id="adminTab" data-screen="admin" hidden>⚙️ Админ</button>
+</div>
+<section id="game" class="screen active">
+<h1>🎰 КОЛЕСО УДАЧИ</h1>
+<p class="muted" style="text-align:center;margin:0">Крути колесо и выигрывай е-баллы!</p>
+<div class="wheel-wrap">
+<div id="wheel" class="wheel"><div id="wheelLabels"></div></div>
+<div class="hub">SCM</div><div class="pointer">📍</div>
+</div>
+<div class="card">
+<div class="meta"><span>Стоимость вращения</span><b id="cost">—</b></div>
+<div class="meta"><span>Бесплатных вращений</span><b id="freeSpins">—</b></div>
+<div class="meta"><span>Вращений сегодня</span><b id="dailySpins">—</b></div>
+<button id="spin" class="btn full" type="button">🎰 КРУТИТЬ</button>
+</div>
+</section>
+<section id="prizes" class="screen"><h2>🎁 Возможные призы</h2><p class="muted">Шансы рассчитываются по активным секторам.</p><div id="prizesList" class="list"></div></section>
+<section id="history" class="screen"><h2>📜 История вращений</h2><div id="historyList" class="list"></div></section>
+<section id="admin" class="screen"><h2>⚙️ Настройка рулетки</h2>
+<div id="publicStatus" class="card"></div>
+<div class="card">
+<div class="fields">
+<label>Стоимость вращения, Е<input type="number" id="adminCost" min="1" max="10000"></label>
+<label>Лимит вращений в день<input type="number" id="adminLimit" min="1" max="200"></label>
+<label>Минимальный выигрыш, Е<input type="number" id="adminMin" min="1" max="500"></label>
+<label>Максимальный выигрыш, Е<input type="number" id="adminMax" min="1" max="500"></label>
+</div>
+<p class="muted" style="font-size:12px">Доступ обычным пользователям включается только из суперадмин-панели SCM Bot.</p>
+</div>
+<h2>🎁 Сектора колеса</h2>
+<div id="prizeEditor"></div>
+<button type="button" id="addPrize" class="btn secondary full">＋ Добавить слот</button>
+<button type="button" id="saveAdmin" class="btn full">💾 Сохранить настройки</button>
+<div class="card"><b>Примечание о подарках</b><p class="muted">Приз типа «Подарок» попадает в историю для ручной выдачи администрацией. Автоматическую доставку пока не подключали.</p></div>
+<h2>📊 Последние выигрыши</h2><div id="adminHistory" class="list"></div>
+</section>
+</div>
+</main>
+<div id="resultOverlay" class="overlay"><div class="modal"><div class="gifticon">🎉</div><h2>ПОЗДРАВЛЯЕМ!</h2><p>Твой выигрыш</p><div id="prizeWon" class="prize-name"></div><p id="giftNote" class="muted"></p><button id="closeResult" class="btn full">ЗАБРАТЬ ПРИЗ</button></div></div>
+<script>
+'use strict';
+const tg=window.Telegram?.WebApp;
+try{tg?.ready();tg?.expand();}catch(e){}
+const $=id=>document.getElementById(id);
+const SECTIONS=['game','prizes','history','admin'];
+let state=null,rotation=0,busy=false,adminConf=null,adminData=null;
+const baseColor=['#9022ed','#f38a11','#046dbd','#e11c87','#039b7b','#6231d3','#e07e06','#cf2463','#5b36f2','#007fc7'];
+function toast(s){$('toast').textContent=s;$('toast').style.display='block';setTimeout(()=>$('toast').style.display='none',3500)}
+function escapeHtml(s){return String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
+async function api(path,method='GET',data){let h={'X-Telegram-Init-Data':tg?.initData||''};if(data)h['Content-Type']='application/json';let res=await fetch(path,{method,headers:h,body:data?JSON.stringify(data):undefined,credentials:'same-origin',cache:'no-store'});let obj=await res.json();if(!res.ok)throw new Error(obj.error||'Ошибка сервера '+res.status);return obj}
+function showScreen(which){SECTIONS.forEach(x=>$(x).classList.toggle('active',x===which));document.querySelectorAll('[data-screen]').forEach(b=>b.classList.toggle('active',b.dataset.screen===which));if(which==='admin')loadAdmin().catch(e=>toast(e.message))}
+document.querySelectorAll('[data-screen]').forEach(x=>x.addEventListener('click',()=>showScreen(x.dataset.screen)));
+function activePrizes(){return (state?.config?.prizes||[]).filter(p=>p.active&&p.weight>0)}
+function drawWheel(){
+let prizes=activePrizes(),total=prizes.reduce((s,p)=>s+p.weight,0)||1,angle=0,stops=[],parts=[],labels='';
+prizes.forEach((p,i)=>{let a=360*p.weight/total,m=angle+a/2;parts.push(baseColor[i%baseColor.length]+' '+angle+'deg '+(angle+a)+'deg');stops.push({id:p.id,mid:m});let r=33;let x=50+r*Math.sin(m*Math.PI/180),y=50-r*Math.cos(m*Math.PI/180);labels+='<div class="sector" style="left:'+x+'%;top:'+y+'%;transform:translate(-50%,-50%)">'+(p.kind==='e'?'🪙 ':p.kind==='free'?'🎟 ':'🎁 ')+escapeHtml(p.kind==='e'?p.amount+' Е':p.title)+'</div>';angle+=a});
+$('wheel').style.background='conic-gradient('+parts.join(',')+')';$('wheelLabels').innerHTML=labels;return stops
+}
+function render(){
+$('balance').textContent=(state.balance_e??0).toLocaleString('ru-RU');
+$('cost').textContent=state.config.cost_e+' е-баллов';
+$('freeSpins').textContent=state.free_spins;
+$('dailySpins').textContent=state.spins_today+' / '+state.config.daily_spin_limit;
+$('adminTab').hidden=!state.is_admin;drawWheel();
+$('prizesList').innerHTML=state.config.prizes.filter(p=>p.active).map(p=>'<div class="entry"><strong>'+escapeHtml(p.title)+'</strong><span class="muted">'+p.chance+'%</span></div>').join('');
+$('historyList').innerHTML=state.history.length?state.history.map(p=>'<div class="entry"><div><b>'+escapeHtml(p.title)+'</b><div class="caption">'+new Date(p.date+'Z').toLocaleString('ru-RU')+'</div></div><span class="muted">−'+p.price_e+' Е</span></div>').join(''):'<p class="muted">Вращений ещё не было</p>';
+$('spin').disabled=busy||state.spins_today>=state.config.daily_spin_limit;
+$('spin').textContent=busy?'КРУТИМ…':state.free_spins?'🎟 БЕСПЛАТНО КРУТИТЬ':'🎰 КРУТИТЬ ЗА '+state.config.cost_e+' Е';
+}
+function randomKey(){return (crypto.randomUUID?.()||('spin_'+Date.now()+'_'+Math.random().toString(36).slice(2)+'_long'))}
+$('spin').addEventListener('click',async()=>{
+if(busy)return;busy=true;render();
+let key=sessionStorage.getItem('scmRoulettePending')||randomKey();sessionStorage.setItem('scmRoulettePending',key);
+try{
+let result=await api('/api/roulette/spin','POST',{request_key:key});
+sessionStorage.removeItem('scmRoulettePending');
+const targets=drawWheel(),found=targets.find(p=>p.id===result.prize.id);
+let target=found?((360-found.mid)%360):0;
+let current=((rotation%360)+360)%360;
+rotation+=6*360+((target-current+360)%360);
+$('wheel').style.transform='rotate('+rotation+'deg)';
+await new Promise(resolve=>setTimeout(resolve,4350));
+$('prizeWon').textContent=result.prize.title;
+$('giftNote').textContent=result.gift_pending?'Администратор выдаст подарок вручную':'Награда уже учтена на сервере SCM PARTY';
+$('resultOverlay').style.display='flex';
+state=await api('/api/roulette/state');busy=false;render();
+}catch(e){busy=false;render();toast(e.message+' — при повторе не создаётся второе списание.')}
+});
+$('closeResult').addEventListener('click',()=>{$('resultOverlay').style.display='none'});
+async function loadAdmin(){if(!state.is_admin)return;adminData=await api('/api/roulette/admin');adminConf=structuredClone(adminData.config);renderAdmin()}
+function renderAdmin(){
+if(!adminConf)return;
+$('publicStatus').innerHTML='Доступ другим пользователям: <b style="color:'+(adminData.enabled?'#5cec9e':'#ff9c9c')+'">'+(adminData.enabled?'ВКЛЮЧЁН':'ВЫКЛЮЧЕН')+'</b>';
+$('adminCost').value=adminConf.cost_e;$('adminLimit').value=adminConf.daily_spin_limit;$('adminMin').value=adminConf.min_e;$('adminMax').value=adminConf.max_e;
+$('prizeEditor').innerHTML=adminConf.prizes.map((p,i)=>'<div class="admin-prize" data-i="'+i+'"><div class="row"><b>Слот '+(i+1)+'</b><button type="button" class="btn small ghost" data-remove="'+i+'">Удалить</button></div><div class="admin-prize-grid">'+
+'<label>Название<input data-name="title" value="'+escapeHtml(p.title)+'" maxlength="120"></label>'+
+'<label>Тип<select data-name="kind"><option value="e" '+(p.kind==='e'?'selected':'')+'>Е-баллы</option><option value="free" '+(p.kind==='free'?'selected':'')+'>Бесплатный спин</option><option value="gift" '+(p.kind==='gift'?'selected':'')+'>Подарок</option></select></label>'+
+'<label>Количество<input data-name="amount" type="number" value="'+p.amount+'"></label>'+
+'<label>Вес вероятности<input data-name="weight" type="number" min="0" max="100000" value="'+p.weight+'"></label>'+
+'<label style="display:flex;align-items:center;flex-direction:row"><input data-name="active" type="checkbox" '+(p.active?'checked':'')+'> Активен</label></div></div>').join('');
+$('adminHistory').innerHTML=adminData.recent_spins.slice(0,30).map(x=>'<div class="entry"><span>'+escapeHtml(x.prize)+'<div class="caption">ID '+x.user_id+'</div></span><span class="muted">'+new Date(x.date+'Z').toLocaleDateString('ru-RU')+'</span></div>').join('')||'<p class="muted">Пока нет вращений</p>'
+}
+function readAdmin(){
+adminConf.cost_e=Number($('adminCost').value);adminConf.daily_spin_limit=Number($('adminLimit').value);adminConf.min_e=Number($('adminMin').value);adminConf.max_e=Number($('adminMax').value);
+document.querySelectorAll('.admin-prize').forEach(row=>{let p=adminConf.prizes[Number(row.dataset.i)];row.querySelectorAll('[data-name]').forEach(el=>{let key=el.dataset.name;p[key]=key==='active'?el.checked:(key==='amount'||key==='weight'?Number(el.value):el.value)})})
+}
+$('prizeEditor').addEventListener('click',e=>{let b=e.target.closest('[data-remove]');if(!b)return;readAdmin();if(adminConf.prizes.length<=2)return toast('Нужно хотя бы два слота');adminConf.prizes.splice(Number(b.dataset.remove),1);renderAdmin()});
+$('addPrize').addEventListener('click',()=>{readAdmin();if(adminConf.prizes.length>=24)return toast('Максимум 24 слота');adminConf.prizes.push({id:'slot_'+Date.now().toString(36),title:'Новый подарок',kind:'gift',amount:0,weight:1,active:false});renderAdmin()});
+$('saveAdmin').addEventListener('click',async()=>{readAdmin();try{let d=await api('/api/roulette/admin/save','POST',adminConf);adminConf=d.config;toast('Настройки сохранены');state=await api('/api/roulette/state');render();renderAdmin()}catch(e){toast(e.message)}});
+(async()=>{try{state=await api('/api/roulette/state');$('boot').hidden=true;$('app').hidden=false;render()}catch(e){$('boot').innerHTML='<h1>🎰 SCM PARTY</h1><div class="card">'+escapeHtml(e.message)+'</div><p class="muted">Откройте рулетку через кнопку в SCM Bot.</p>'}})();
+</script>
+</body>
+</html>
