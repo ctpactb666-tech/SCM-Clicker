@@ -648,7 +648,7 @@ def mark_collection_closed_early(db):
     удалять её вызовы по всему коду ручного закрытия/завершения сбора."""
     pass
 
-def mark_collection_opened(db):
+def mark_collection_opened(db, *, new_round: bool = True):
     """Открывает сбор (collection_open='1') И сбрасывает достижение "Гость
     без очереди" в Clicker (ключ 'guest') всем игрокам - по просьбе: при
     каждом НОВОМ сборе привилегию гостя можно получить заново, а не один
@@ -658,6 +658,10 @@ def mark_collection_opened(db):
     происходит реальная проверка мест и списание баллов/назначение роли, во
     избежание рассинхрона двух копий одной и той же лимитной логики."""
     db.set_setting('collection_open', '1')
+    if new_round:
+        # An actual NEW round can earn one rating credit. Restoring a backup
+        # does not reset this marker and must not double-count an old result.
+        db.set_setting('rating_primary_round_counted', '0')
     try:
         from clicker_api import SessionLocal as ClickerSessionLocal, ClickerAchievement
         cdb = ClickerSessionLocal()
@@ -19320,6 +19324,7 @@ async def close_collection_after_invite(bot, delay_seconds: int = 300):
             reset_ids = [p.user_id for p in paid_participants]
             # Как при ручном завершении: не переносить деньги и регистрации
             # прошедшего сбора в статистику следующего. Бэкап выше уже создан.
+            rating_count = db.credit_completed_primary_round()
             db.reset_stats()
             db.close_primary_round()
 
@@ -19338,7 +19343,9 @@ async def close_collection_after_invite(bot, delay_seconds: int = 300):
                 logger.warning(f"Не удалось опубликовать 'Игра окончена' в группу: {e}")
 
         await update_party_slots_message(bot)
-        logger.info(f"🏁 Авто-закрытие сбора (через 5 мин после 'Войти в игру'): сброшено {len(reset_ids)} участников")
+        logger.info(
+            "🏁 Авто-закрытие сбора после приглашения в игру: очищено %s, "
+            "зачтено в рейтинге %s участников", len(reset_ids), rating_count)
     except Exception as e:
         logger.error(f"Ошибка в close_collection_after_invite: {e}")
 
@@ -24175,7 +24182,6 @@ async def complete_finalize(callback: CallbackQuery):
         event_date = get_party_date()
         for uid, role, name, username, tickets, ruby_amount in eligible_info:
             spent_amount = tickets if role == ParticipantRole.DONAT else ruby_amount if role == ParticipantRole.RUBY else 0
-            db.increment_badge_stats(uid, name, username, role, amount=spent_amount)
             db.add_participation_history({
                 'user_id': uid,
                 'event_name': event_name,
@@ -24185,6 +24191,10 @@ async def complete_finalize(callback: CallbackQuery):
                 'ruby_amount': ruby_amount,
                 'status': 'active'
             })
+        # Same once-per-round rating path as auto-close. Never count twice
+        # if admins trigger overlapping completion requests.
+        credited_ratings = db.credit_completed_primary_round()
+        logger.info("🎮 Primary manual completion: %s rating credits", credited_ratings)
 
         db.create_backup("Авто: перед завершением сбора (🎯 Завершить сбор)")
 
@@ -24841,7 +24851,7 @@ async def admin_backup_restore_confirm(callback: CallbackQuery):
         db.create_backup(f"Авто: перед восстановлением бэкапа #{backup_id}")
         restored = db.restore_backup(backup_id)
         if restored:
-            mark_collection_opened(db)
+            mark_collection_opened(db, new_round=False)
 
     if not restored:
         await callback.answer("❌ Не удалось восстановить (бэкап не найден)", show_alert=True)
