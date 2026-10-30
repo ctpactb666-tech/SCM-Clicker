@@ -155,9 +155,11 @@ def _referral_progress(db, uid):
     accepted=0
     for x in rows:
         p=db.query(Participant).filter_by(user_id=x.invitee_id).first()
-        if p and p.consent_given and not p.external_member and p.registered_at:
-            if p.registered_at >= x.invited_at - timedelta(minutes=2):
-                accepted+=1
+        # Attribution was written only when no Participant existed yet.
+        # Avoid comparing naive datetime.now() (bot) to datetime.utcnow()
+        # (roulette), which can differ with Bothost server timezone.
+        if p and p.consent_given and not p.external_member:
+            accepted+=1
     return accepted
 
 
