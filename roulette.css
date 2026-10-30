@@ -471,7 +471,7 @@ body{background:
  margin-top:15px!important;max-width:442px}
 .wheel-aura{inset:-7%;background:radial-gradient(circle,transparent 44%,#ffdb5b45 53%,#ffa62329 64%,transparent 77%);
  filter:blur(8px);animation:none}
-.wheel-beams{z-index:-1;inset:-9%;filter:blur(9px);opacity:.25;animation:none}
+.wheel-beams{z-index:0;inset:-9%;filter:blur(9px);opacity:.25;animation:none}
 .bulb-ring{border:12px solid transparent;
  background:radial-gradient(circle at 30% 11%,#fff6b4,#ffc632 27%,#a9600d 56%,#fff0a0 73%,#8e4007 92%) border-box;
  box-shadow:0 0 0 3px #61300a,0 0 0 6px #edac2d44,0 0 11px #ffd65b,
@@ -488,7 +488,7 @@ body{background:
  0%,100%{opacity:.94;box-shadow:0 0 4px #fff,0 0 9px #ffeb97,0 0 15px #ffb833}
  50%{opacity:.55;box-shadow:0 0 2px #fff,0 0 5px #ffda46}
 }
-.wheel-spotlights{position:absolute;inset:-8%;z-index:-1;pointer-events:none;opacity:0;
+.wheel-spotlights{position:absolute;inset:-8%;z-index:0;pointer-events:none;opacity:0;
  transition:opacity .2s}
 .wheel-spotlights i{position:absolute;left:50%;top:50%;width:16px;height:62%;
  transform-origin:50% 0;transform:rotate(calc(var(--i)*45deg)) translateY(-100%);
@@ -594,3 +594,13 @@ main{padding-bottom:calc(85px + env(safe-area-inset-bottom,0px))}
  .bulb,.win-rays{animation:none!important}
  .wheel-spotlights,.wheel-sparks{display:none!important}
 }
+
+/* Fixed angles instead of calc() multiplication; compatible with Android WebView. */
+.wheel-spotlights i:nth-child(1){transform:rotate(0deg) translateY(-100%)}
+.wheel-spotlights i:nth-child(2){transform:rotate(45deg) translateY(-100%)}
+.wheel-spotlights i:nth-child(3){transform:rotate(90deg) translateY(-100%)}
+.wheel-spotlights i:nth-child(4){transform:rotate(135deg) translateY(-100%)}
+.wheel-spotlights i:nth-child(5){transform:rotate(180deg) translateY(-100%)}
+.wheel-spotlights i:nth-child(6){transform:rotate(225deg) translateY(-100%)}
+.wheel-spotlights i:nth-child(7){transform:rotate(270deg) translateY(-100%)}
+.wheel-spotlights i:nth-child(8){transform:rotate(315deg) translateY(-100%)}
