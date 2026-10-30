@@ -1756,8 +1756,6 @@ class AdminStates(StatesGroup):
     waiting_addcol_amount = State()
     waiting_announcement_edit = State()
     waiting_add_admin_id = State()
-    waiting_plus_reset_target = State()
-    waiting_plus_reset_reason = State()
     waiting_plus_redeem_cost = State()
     waiting_plus_guest_ratio = State()
     waiting_plus_guest_extra = State()
@@ -13926,186 +13924,19 @@ async def process_plus_guest_extra_edit(message: Message, state: FSMContext):
     )
     await handle_admin_plus_system_btn(message)
 
+# The per-user E-balance reset workflow was removed from the admin UI.
+# Legacy Telegram buttons must never execute an old balance mutation.
 @router.message(F.text == "🔄 Обнулить пользователю")
-async def handle_plus_reset_start_btn(message: Message, state: FSMContext):
-    if not is_admin(message.from_user.id):
-        return
-    await _admin_open_via_message(message, lambda cb: render_plus_reset_pick_page(cb, 0))
+async def retired_plus_reset_message(message: Message):
+    if message.chat.type == "private" and is_admin(message.from_user.id):
+        await message.answer("ℹ️ Обнуление пользователя отключено.")
 
-async def render_plus_reset_pick_page(callback: CallbackQuery, page: int):
-    """Список для выбора ОДНОГО человека - тап сразу выбирает (в отличие от
-    начислить/списать, тут цель одна, чекбоксы не нужны). Плюс кнопка
-    "Ввести вручную" - можно пропустить листание, если ID/тег уже знаете."""
-    chat_id = get_welcome_chat_id()
-    if not chat_id:
-        await send_callback_with_background(
-            callback, "❌ Группа не привязана (Привязка к группе).",
-            reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="🔙 Назад", callback_data="plusadm_cancel")]])
-        )
-        await safe_callback_answer(callback)
-        return
 
-    per_page = 15
-    with Database() as db:
-        members = db.get_all_chat_members_activity(chat_id)
-    members = sorted(members, key=lambda m: (m.username or m.full_name or "").lower())
+@router.callback_query(F.data.startswith("plusreset_"))
+@router.callback_query(F.data.startswith("plusreq_"))
+async def retired_plus_reset_callback(callback: CallbackQuery):
+    await callback.answer("Обнуление пользователей отключено.", show_alert=True)
 
-    total_pages = max(1, (len(members) + per_page - 1) // per_page)
-    page = max(0, min(page, total_pages - 1))
-    chunk = members[page * per_page: page * per_page + per_page]
-
-    text = (
-        "🔄 *ОБНУЛИТЬ ПОЛЬЗОВАТЕЛЮ*\n"
-        "━━━━━━━━━━━━━━━━━━━━━━\n\n"
-        "Выберите из списка или введите ID/тег/username вручную.\n\n"
-        f"📄 Страница {page + 1}/{total_pages}"
-    )
-    await send_callback_with_background(
-        callback, text,
-        reply_markup=Keyboards.plus_reset_pick_list(chunk, page, total_pages),
-        parse_mode="Markdown"
-    )
-    await safe_callback_answer(callback)
-
-@router.callback_query(F.data.startswith("plusreset_page_"))
-async def plusreset_page(callback: CallbackQuery):
-    if not is_admin(callback.from_user.id):
-        await callback.answer("⛔ Доступ запрещен", show_alert=True)
-        return
-    page = int(callback.data[len("plusreset_page_"):])
-    await render_plus_reset_pick_page(callback, page)
-
-@router.callback_query(F.data.startswith("plusreset_pick_"))
-async def plusreset_pick(callback: CallbackQuery, state: FSMContext):
-    if not is_admin(callback.from_user.id):
-        await callback.answer("⛔ Доступ запрещен", show_alert=True)
-        return
-    target_id = int(callback.data[len("plusreset_pick_"):])
-    await _ask_plus_reset_reason(callback, state, target_id)
-
-@router.callback_query(F.data == "plusreset_manual")
-async def plusreset_manual(callback: CallbackQuery, state: FSMContext):
-    if not is_admin(callback.from_user.id):
-        await callback.answer("⛔ Доступ запрещен", show_alert=True)
-        return
-    await send_callback_with_background(
-        callback,
-        "✏️ Пришлите ID пользователя, тег или @username:",
-        reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="❌ Отмена", callback_data="plusadm_cancel")]])
-    )
-    await state.set_state(AdminStates.waiting_plus_reset_target)
-    await callback.answer()
-
-@router.message(AdminStates.waiting_plus_reset_target)
-async def process_plus_reset_target_manual(message: Message, state: FSMContext):
-    if not is_admin(message.from_user.id):
-        return
-    if message.text in KNOWN_MENU_BUTTON_TEXTS:
-        await state.clear()
-        return
-
-    raw = (message.text or "").strip().lstrip("@")
-    chat_id = get_welcome_chat_id()
-    if not chat_id:
-        await message.answer("❌ Группа не привязана.")
-        await state.clear()
-        return
-
-    with Database() as db:
-        target_id = None
-        if raw.isdigit():
-            target_id = int(raw)
-        else:
-            p = db.get_participant_by_tag(raw)
-            if p:
-                target_id = p.user_id
-            else:
-                # БАГ, который это чинит: тут искали ТОЛЬКО по игровому тегу
-                # и по ChatMember (модуль активности группы) - реальный
-                # Telegram @username (не игровой тег) при выключенном/пустом
-                # модуле активности не находился, хотя человек мог быть давно
-                # зарегистрирован на SCM Party. Добавлена доп. проверка по
-                # Participant.username - тот же источник, что уже
-                # используется в resolve_plus_display_name.
-                p2 = db.get_participant_by_username(raw)
-                if p2:
-                    target_id = p2.user_id
-                else:
-                    m = next((mem for mem in db.get_all_chat_members_activity(chat_id) if mem.username and mem.username.lower() == raw.lower()), None)
-                    if m:
-                        target_id = m.user_id
-    if target_id is None:
-        await message.answer("❌ Не нашёл такого пользователя. Пришлите ID, тег или @username ещё раз (или «🔙 Назад к панели», чтобы отменить):")
-        return
-
-    await _ask_plus_reset_reason(message, state, target_id)
-
-async def _ask_plus_reset_reason(event, state: FSMContext, target_id: int):
-    """Общий следующий шаг после выбора цели - что через список (callback),
-    что через ручной ввод ID (message) - оба ведут сюда."""
-    await state.update_data(plus_reset_target=target_id)
-    prompt = "✏️ Введите причину нарушения - уйдёт всем супер-админам на подтверждение:"
-    if isinstance(event, CallbackQuery):
-        await send_callback_with_background(
-            event, prompt,
-            reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="❌ Отмена", callback_data="plusadm_cancel")]])
-        )
-        await event.answer()
-    else:
-        await event.answer(prompt)
-    await state.set_state(AdminStates.waiting_plus_reset_reason)
-
-@router.message(AdminStates.waiting_plus_reset_reason)
-async def process_plus_reset_reason(message: Message, state: FSMContext):
-    if not is_admin(message.from_user.id):
-        return
-    if message.text in KNOWN_MENU_BUTTON_TEXTS:
-        await state.clear()
-        return
-
-    reason = (message.text or "").strip()
-    if not reason:
-        await message.answer("❌ Пришлите текст причины. Попробуйте ещё раз:")
-        return
-
-    data = await state.get_data()
-    target_id = data.get('plus_reset_target')
-    chat_id = get_welcome_chat_id()
-    if not target_id or not chat_id:
-        await message.answer("❌ Данные потерялись, начните заново.")
-        await state.clear()
-        return
-
-    with Database() as db:
-        req = db.create_plus_reset_request(chat_id, message.from_user.id, [target_id], reason)
-        target_label = resolve_plus_display_name(db, chat_id, target_id)
-
-    await state.clear()
-    requester_name = sanitize_text(message.from_user.full_name)
-    review_text = (
-        "📩 *ЗАЯВКА НА ОБНУЛЕНИЕ БАЛЛОВ*\n"
-        "━━━━━━━━━━━━━━━━━━━━━━\n\n"
-        f"От: {requester_name}\n"
-        f"Кого обнулить: {sanitize_text(target_label)}\n\n"
-        f"Причина: {sanitize_text(reason)}"
-    )
-    sent_ids = []
-    for admin_id_str in get_all_admin_ids():
-        admin_id = int(admin_id_str)
-        try:
-            sent = await message.bot.send_message(
-                admin_id, review_text,
-                reply_markup=Keyboards.plus_reset_request_review_keyboard(req.id),
-                parse_mode="Markdown"
-            )
-            sent_ids.append(f"{admin_id}:{sent.message_id}")
-        except Exception as e:
-            logger.warning(f"Не удалось отправить заявку на обнуление админу {admin_id}: {e}")
-
-    with Database() as db:
-        db.update_plus_reset_request(req.id, {'admin_message_ids': ",".join(sent_ids)})
-
-    await message.answer("✅ Заявка отправлена на подтверждение супер-админам.")
 
 @router.callback_query(F.data.startswith("plusadm_toggle_"))
 async def plusadm_toggle(callback: CallbackQuery):
@@ -14220,114 +14051,6 @@ async def process_plus_amount_or_reason(message: Message, state: FSMContext):
             parse_mode="Markdown"
         )
         return
-
-@router.callback_query(F.data.startswith("plusreq_accept_"))
-async def plusreq_accept(callback: CallbackQuery):
-    if not is_super_admin(callback.from_user.id):
-        await callback.answer("⛔ Доступ запрещен", show_alert=True)
-        return
-    request_id = int(callback.data[len("plusreq_accept_"):])
-    await _resolve_plus_reset_request(callback, request_id, accept=True)
-
-@router.callback_query(F.data.startswith("plusreq_decline_"))
-async def plusreq_decline(callback: CallbackQuery):
-    if not is_super_admin(callback.from_user.id):
-        await callback.answer("⛔ Доступ запрещен", show_alert=True)
-        return
-    request_id = int(callback.data[len("plusreq_decline_"):])
-    await _resolve_plus_reset_request(callback, request_id, accept=False)
-
-@router.callback_query(F.data.startswith("plusreq_view_"))
-async def plusreq_view(callback: CallbackQuery):
-    if not is_super_admin(callback.from_user.id):
-        await callback.answer("⛔ Доступ запрещен", show_alert=True)
-        return
-    request_id = int(callback.data[len("plusreq_view_"):])
-    with Database() as db:
-        req = db.get_plus_reset_request(request_id)
-        if not req or req.status != 'pending':
-            await callback.answer("Заявка уже обработана или не найдена", show_alert=True)
-            return
-        target_ids = [int(x) for x in req.target_user_ids.split(",") if x.strip()]
-        labels = [resolve_plus_display_name(db, req.chat_id, tid) for tid in target_ids]
-        requester_label = resolve_plus_display_name(db, req.chat_id, req.requested_by)
-
-    text = (
-        "📩 *ЗАЯВКА НА ОБНУЛЕНИЕ БАЛЛОВ*\n"
-        "━━━━━━━━━━━━━━━━━━━━━━\n\n"
-        f"От: {sanitize_text(requester_label)}\n"
-        f"Кого обнулить: {sanitize_text(', '.join(labels))}\n\n"
-        f"Причина: {sanitize_text(req.reason)}"
-    )
-    await send_callback_with_background(
-        callback, text,
-        reply_markup=Keyboards.plus_reset_request_review_keyboard(req.id),
-        parse_mode="Markdown"
-    )
-    await callback.answer()
-
-async def _resolve_plus_reset_request(callback: CallbackQuery, request_id: int, accept: bool):
-    with Database() as db:
-        req = db.get_plus_reset_request(request_id)
-        if not req:
-            await callback.answer("❌ Заявка не найдена", show_alert=True)
-            return
-        if req.status != 'pending':
-            await callback.answer("Заявка уже обработана кем-то другим", show_alert=True)
-            return
-
-        target_ids = [int(x) for x in req.target_user_ids.split(",") if x.strip()]
-        if accept:
-            for uid in target_ids:
-                db.reset_user_plus_points(req.chat_id, uid, admin_id=callback.from_user.id)
-
-        db.update_plus_reset_request(request_id, {
-            'status': 'accepted' if accept else 'declined',
-            'decided_at': datetime.now(),
-            'decided_by': callback.from_user.id,
-        })
-
-    decision_label = "✅ ПРИНЯТО" if accept else "❌ ОТКАЗАНО"
-    decider_name = sanitize_text(callback.from_user.full_name)
-    result_line = f"\n\n{decision_label} - {decider_name}"
-
-    # Убираем кнопки со ВСЕХ разосланных копий (не только с той, с которой
-    # решение приняли) - иначе кто-то другой мог бы попытаться нажать на уже
-    # решённую заявку ещё раз, на своей копии сообщения. У ТОЙ копии, с
-    # которой реально нажали - дописываем ещё и текст с решением; у
-    # остальных копий просто убираем кнопки (переписывать их текст не
-    # обязательно, кнопки исчезнут - и так понятно, что решение уже принято).
-    if req.admin_message_ids:
-        for entry in req.admin_message_ids.split(","):
-            try:
-                admin_id_str, msg_id_str = entry.split(":")
-                target_admin_id, target_msg_id = int(admin_id_str), int(msg_id_str)
-            except ValueError:
-                continue
-            is_the_pressed_one = (target_admin_id == callback.from_user.id and target_msg_id == callback.message.message_id)
-            try:
-                if is_the_pressed_one:
-                    await callback.bot.edit_message_text(
-                        callback.message.text + result_line,
-                        chat_id=target_admin_id, message_id=target_msg_id
-                    )
-                else:
-                    await callback.bot.edit_message_reply_markup(
-                        chat_id=target_admin_id, message_id=target_msg_id, reply_markup=None
-                    )
-            except Exception:
-                pass
-
-    try:
-        requester_chat_id = resolve_chat_id(req.requested_by)
-        await callback.bot.send_message(
-            requester_chat_id,
-            f"{decision_label}: ваша заявка на обнуление баллов от {decider_name}."
-        )
-    except Exception as e:
-        logger.warning(f"Не удалось уведомить автора заявки {req.requested_by}: {e}")
-
-    await callback.answer("Готово")
 
 @router.message(F.text == "🔄 Сброс SCM")
 async def handle_admin_reset_btn(message: Message, state: FSMContext):

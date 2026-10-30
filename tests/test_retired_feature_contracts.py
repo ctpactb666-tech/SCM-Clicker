@@ -45,6 +45,10 @@ class RetiredFeatureContracts(unittest.TestCase):
         self.assertNotIn("cleanup_legacy_voice_assistant_data", self.bot)
         self.assertNotIn("'gifts','achievements'", self.clicker)
         self.assertNotIn("usercol_text:", self.keyboards)
+        self.assertNotIn("def render_plus_reset_pick_page(", src)
+        self.assertNotIn("def _resolve_plus_reset_request(", src)
+        self.assertNotIn("def plus_reset_pick_list(", self.keyboards)
+        self.assertIn("db.admin_grant_points(", src)
 
 
 if __name__ == "__main__":

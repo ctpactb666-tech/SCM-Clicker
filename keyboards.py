@@ -749,35 +749,3 @@ class Keyboards:
         builder.row(InlineKeyboardButton(text="🔙 Назад", callback_data="plusadm_cancel"))
         return builder.as_markup()
 
-    @staticmethod
-    def plus_reset_request_review_keyboard(request_id: int) -> InlineKeyboardMarkup:
-        return InlineKeyboardMarkup(inline_keyboard=[
-            [InlineKeyboardButton(text="✅ Принять", callback_data=f"plusreq_accept_{request_id}")],
-            [InlineKeyboardButton(text="❌ Отказать", callback_data=f"plusreq_decline_{request_id}")],
-        ])
-
-    @staticmethod
-    def plus_reset_pick_list(chunk: List, page: int, total_pages: int) -> InlineKeyboardMarkup:
-        """Выбор ОДНОГО человека для заявки на обнуление - тап сразу выбирает
-        (не чекбоксы, как у начислить/списать - тут цель одна, подтверждение
-        через галочку не нужно). Плюс кнопка ввести ID/тег/username вручную -
-        быстрее, если админ уже знает, кого искать, не листая страницы."""
-        builder = InlineKeyboardBuilder()
-        for m in chunk:
-            label = f"@{m.username}" if m.username else m.full_name
-            builder.button(text=sanitize_text(label), callback_data=f"plusreset_pick_{m.user_id}")
-        builder.adjust(1)
-
-        nav_row = []
-        if page > 0:
-            nav_row.append(InlineKeyboardButton(text="◀️ Пред", callback_data=f"plusreset_page_{page - 1}"))
-        if total_pages > 1:
-            nav_row.append(InlineKeyboardButton(text=f"{page + 1}/{total_pages}", callback_data="noop"))
-        if page + 1 < total_pages:
-            nav_row.append(InlineKeyboardButton(text="След ▶️", callback_data=f"plusreset_page_{page + 1}"))
-        if nav_row:
-            builder.row(*nav_row)
-
-        builder.row(InlineKeyboardButton(text="✏️ Ввести ID/тег/username вручную", callback_data="plusreset_manual"))
-        builder.row(InlineKeyboardButton(text="🔙 Назад", callback_data="plusadm_cancel"))
-        return builder.as_markup()
