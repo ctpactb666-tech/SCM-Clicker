@@ -9110,6 +9110,31 @@ def collection_two_roster_text(db, *, guests_only: bool = False, include_pending
     return result
 
 
+# Fixed two-collection menus use Telegram's bottom reply keyboard.
+# Prefixes are intentionally DIFFERENT from user participation buttons
+# ("🟢 Сбор №1", "🔵 Сбор №2"), so no user-registration handler catches
+# an admin's click on payment/threshold/announcement menus.
+ADMIN_SLOT_LABELS = {
+    "collection": ("📂 Сбор №1", "📂 Сбор №2"),
+    "threshold": ("📊 Сбор №1", "📊 Сбор №2"),
+    "payment": ("💰 Сбор №1", "💰 Сбор №2"),
+    "topup": ("📦 Сбор №1", "📦 Сбор №2"),
+    "announce": ("📝 Сбор №1", "📝 Сбор №2"),
+}
+
+def admin_slot_reply_keyboard(kind: str) -> ReplyKeyboardMarkup:
+    one, two = ADMIN_SLOT_LABELS[kind]
+    return ReplyKeyboardMarkup(
+        keyboard=[
+            [KeyboardButton(text=one)],
+            [KeyboardButton(text=two)],
+            [KeyboardButton(text="🔙 Назад")],
+        ],
+        resize_keyboard=True,
+        input_field_placeholder="Выберите сбор...",
+    )
+
+
 def collection_slot_picker(action: str) -> InlineKeyboardMarkup:
     """Choose a collection; only supported slot-2 admin actions are enabled."""
     return InlineKeyboardMarkup(inline_keyboard=[
@@ -9119,6 +9144,11 @@ def collection_slot_picker(action: str) -> InlineKeyboardMarkup:
 
 
 async def prompt_collection_slot(message: Message, action: str):
+    if message.chat.type != "private" or not is_admin(message.from_user.id):
+        await message.answer("Выберите сбор в личном чате с ботом.")
+        return
+    temp_data.setdefault(message.from_user.id, {})["admin_slot_action"] = action
+    temp_data[message.from_user.id]["admin_back_target"] = "admin_root"
     second_chat, second_topic = get_collection_two_topic()
     second_status = (f"Привязан: {second_chat}/{second_topic}"
                      if second_chat and second_topic else "Топик пока не привязан")
@@ -9130,7 +9160,21 @@ async def prompt_collection_slot(message: Message, action: str):
         f"🔵 №2 — {second_status}; статус: {two['status']}.\n\n"
         "Сбор №2 имеет независимые заявки, отдельные чеки, тарифы, топик "
         "и управление запуском/закрытием.",
-        reply_markup=collection_slot_picker(action), parse_mode=None,
+        reply_markup=admin_slot_reply_keyboard("collection"), parse_mode=None,
+    )
+
+
+@router.message(F.text.in_(ADMIN_SLOT_LABELS["collection"]))
+async def handle_admin_collection_slot_reply(message: Message, state: FSMContext):
+    if message.chat.type != "private" or not is_admin(message.from_user.id):
+        return
+    action = temp_data.get(message.from_user.id, {}).get("admin_slot_action")
+    if action not in ("auto", "manual", "test", "final", "guests", "complete", "close", "invite"):
+        await message.answer("Сначала откройте нужный раздел панели администратора.")
+        return
+    slot = 1 if message.text == ADMIN_SLOT_LABELS["collection"][0] else 2
+    await handle_collection_slot_choice(
+        _ReplyButtonCallback(message, f"collection_slot:{action}:{slot}"), state,
     )
 
 
@@ -21601,8 +21645,8 @@ async def render_payment_slot_picker(message: Message, real_user_id: int):
     temp_data[real_user_id]["payment_collection_slot"] = None
     keyboard = ReplyKeyboardMarkup(
         keyboard=[
-            [KeyboardButton(text="🟢 Сбор №1 — основной")],
-            [KeyboardButton(text="🔵 Сбор №2 — дополнительный")],
+            [KeyboardButton(text=ADMIN_SLOT_LABELS["payment"][0])],
+            [KeyboardButton(text=ADMIN_SLOT_LABELS["payment"][1])],
             [KeyboardButton(text="🔙 Назад")],
         ],
         resize_keyboard=True,
@@ -21617,13 +21661,13 @@ async def render_payment_slot_picker(message: Message, real_user_id: int):
     await clear_previous_tab_after(message, real_user_id, sent.message_id)
 
 
-@router.message(F.text.in_({"🟢 Сбор №1 — основной", "🔵 Сбор №2 — дополнительный"}))
+@router.message(F.text.in_(ADMIN_SLOT_LABELS["payment"]))
 async def handle_payment_slot_reply_choice(message: Message, state: FSMContext):
     """Reply-keyboard equivalent of the old inline payment_slot callback."""
     admin_id = message.from_user.id
     if message.chat.type != "private" or not is_admin(admin_id):
         return
-    slot = 1 if message.text == "🟢 Сбор №1 — основной" else 2
+    slot = 1 if message.text == ADMIN_SLOT_LABELS["payment"][0] else 2
     if not _threshold_slot_allowed(admin_id, slot):
         await message.answer("⛔ Недостаточно прав для настроек выбранного сбора.")
         return
