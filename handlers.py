@@ -12369,6 +12369,9 @@ async def handle_admin_edit_thresholds_btn(message: Message):
 async def handle_admin_edit_payment_btn(message: Message):
     if not is_admin(message.from_user.id):
         return
+    if message.chat.type != "private":
+        await message.answer("Настройте оплату в личном чате с ботом.")
+        return
     await render_payment_slot_picker(message, message.from_user.id)
 
 @router.message(F.text == "📦 Докупить пакеты")
@@ -21714,6 +21717,9 @@ async def admin_edit_payment(callback: CallbackQuery):
         await callback.answer("Некорректный номер сбора", show_alert=True)
         return
     if not suffix:
+        if callback.message.chat.type != "private":
+            await callback.answer("Настройте оплату в личном чате с ботом.", show_alert=True)
+            return
         await render_payment_slot_picker(callback.message, callback.from_user.id)
         await callback.answer()
         return
@@ -24181,7 +24187,6 @@ async def complete_finalize(callback: CallbackQuery):
         event_name = config.PARTY_TITLE
         event_date = get_party_date()
         for uid, role, name, username, tickets, ruby_amount in eligible_info:
-            spent_amount = tickets if role == ParticipantRole.DONAT else ruby_amount if role == ParticipantRole.RUBY else 0
             db.add_participation_history({
                 'user_id': uid,
                 'event_name': event_name,
