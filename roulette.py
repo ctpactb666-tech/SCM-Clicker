@@ -210,7 +210,10 @@ def _date_start():
 def _history(db, uid, limit=20):
     spins = db.query(RouletteSpin).filter_by(user_id=uid).order_by(RouletteSpin.id.desc()).limit(limit).all()
     return [{"title": x.prize_title, "kind": x.prize_kind, "amount": x.amount,
-             "price_e": x.price_e, "date": x.created_at.isoformat()} for x in spins]
+             "price_e": x.price_e,
+             "won_e": x.amount if x.prize_kind == "e" else 0,
+             "net_e": (x.amount if x.prize_kind == "e" else 0) - x.price_e,
+             "date": x.created_at.isoformat()} for x in spins]
 
 
 def _principal(req):
@@ -260,7 +263,12 @@ async def spin(req):
                 result = {"id": prior.prize_id, "title": prior.prize_title, "kind": prior.prize_kind,
                           "amount": prior.amount, "price_e": prior.price_e}
                 db.rollback()
-                return j({"ok": True, "replayed": True, "prize": result, "balance_e": balance})
+                # Existing request_key must not charge or award anything again.
+                # Return the stored receipt so the UI can show real price/win.
+                win_e = prior.amount if prior.prize_kind == "e" else 0
+                return j({"ok": True, "replayed": True, "prize": result, "price_e": prior.price_e,
+                          "won_e": win_e, "net_e": win_e - prior.price_e,
+                          "balance_e": balance, "balance_after": balance})
             # No spins without registration; admins can preview before public launch.
             if not is_admin(db, uid) and not db.query(Participant.user_id).filter_by(user_id=uid).first():
                 db.rollback()
@@ -294,10 +302,19 @@ async def spin(req):
             db.add(RouletteSpin(user_id=uid, request_key=key, prize_id=prize["id"],
                                 prize_title=prize["title"], prize_kind=prize["kind"],
                                 amount=prize["amount"], price_e=price))
+            # Verify both the negative debit and positive award in the same
+            # authoritative PlusPoint transaction BEFORE committing the spin.
+            win_e = prize["amount"] if prize["kind"] == "e" else 0
+            expected_after = balance - price + win_e
+            db.flush()
+            ledger_after = _wallet_read(db, uid)
+            if ledger_after != expected_after:
+                raise RuntimeError("Roulette E ledger mismatch: aborted spin without charging")
             db.commit()
             return j({"ok": True, "prize": {**prize, "price_e": price},
-                      "balance_e": balance - price + (prize["amount"] if prize["kind"] == "e" else 0),
-                      "gift_pending": prize["kind"] == "gift"})
+                      "price_e": price, "won_e": win_e, "net_e": win_e - price,
+                      "balance_before": balance, "balance_after": ledger_after,
+                      "balance_e": ledger_after, "gift_pending": prize["kind"] == "gift"})
         except Exception:
             db.rollback()
             raise
