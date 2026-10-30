@@ -1392,6 +1392,30 @@ class Database:
                     self.db.rollback()
                     return None
                 new_status = "finished"
+                # Match manual open -> finished rating accounting. The
+                # five-minute auto-finish previously bypassed it entirely.
+                # This runs only while slot.status == open, under the row lock;
+                # ratings, archive and status commit in a single transaction.
+                for e in entries:
+                    approved_guest = (
+                        e.role == "guest" and e.is_guest
+                        and e.approved_at is not None
+                        and e.receipt_status != "rejected"
+                    )
+                    approved_paid = (
+                        e.role in ("donat", "ruby")
+                        and e.receipt_status == "approved"
+                    )
+                    if not (approved_guest or approved_paid):
+                        continue
+                    role = {
+                        "guest": ParticipantRole.GUEST,
+                        "donat": ParticipantRole.DONAT,
+                        "ruby": ParticipantRole.RUBY,
+                    }[e.role]
+                    self._stage_completed_rating_credit(
+                        e.user_id, e.display_name, e.username, role,
+                        tickets=e.tickets, ruby_amount=e.ruby_amount)
             self.create_collection_two_backup(
                 label="Авто: перед завершением через 5 мин после приглашения в игру",
                 _commit=False,
