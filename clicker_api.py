@@ -2050,7 +2050,8 @@ def admin_guard(req):
     return auth(req)
 MAX_UPLOAD_BYTES=25*1024*1024  # 25 МБ - с запасом хватает на фото и короткое видео с телефона
 AVATAR_CACHE_DIR=os.path.join(os.path.dirname(__file__),'assets','avatars')
-AVATAR_CACHE_SECONDS=7*24*60*60  # аватар хранится локально неделю; обновление не требует Telegram API на каждом открытии
+AVATAR_CACHE_SECONDS=7*24*60*60  # успешные фотографии кешируются до семи дней
+AVATAR_MISS_CACHE_SECONDS=30*60  # отсутствие фотографии перепроверяется через 30 минут
 async def avatar(req):
     """Фото профиля Telegram через Bot API (getUserProfilePhotos + getFile),
     с кешем на диске. Клиентский JS Telegram Mini App не может получить ЧУЖОЕ
@@ -2072,20 +2073,28 @@ async def avatar(req):
     try:
         if os.path.exists(cache_path) and (time.time()-os.path.getmtime(cache_path))<AVATAR_CACHE_SECONDS:
             return web.FileResponse(cache_path,headers={'Cache-Control':'public, max-age=604800, immutable'})
-        if os.path.exists(miss_path) and (time.time()-os.path.getmtime(miss_path))<AVATAR_CACHE_SECONDS:
+        if os.path.exists(miss_path) and (time.time()-os.path.getmtime(miss_path))<AVATAR_MISS_CACHE_SECONDS:
             return web.Response(status=404)
         import aiohttp as _aiohttp
         # Remote avatar requests must never keep server resources busy indefinitely.
         timeout = _aiohttp.ClientTimeout(total=12, connect=4)
         async with _aiohttp.ClientSession(timeout=timeout) as s:
             async with s.get(f'https://api.telegram.org/bot{BOT_TOKEN}/getUserProfilePhotos',params={'user_id':target,'limit':1}) as r:
+                if r.status!=200:
+                    raise RuntimeError('Telegram avatar profile request failed')
                 data=await r.json()
+            if not data.get('ok'):
+                raise RuntimeError('Telegram avatar profile response failed')
             photos=(data.get('result') or {}).get('photos') or []
             if not photos:
                 open(miss_path,'w').close();return web.Response(status=404)
             file_id=photos[0][-1]['file_id']
             async with s.get(f'https://api.telegram.org/bot{BOT_TOKEN}/getFile',params={'file_id':file_id}) as r:
+                if r.status!=200:
+                    raise RuntimeError('Telegram avatar file request failed')
                 fdata=await r.json()
+            if not fdata.get('ok'):
+                raise RuntimeError('Telegram avatar file response failed')
             file_path=(fdata.get('result') or {}).get('file_path')
             if not file_path:
                 open(miss_path,'w').close();return web.Response(status=404)
