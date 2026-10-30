@@ -9150,6 +9150,7 @@ async def prompt_collection_slot(message: Message, action: str, *, real_user_id:
         await message.answer("Выберите сбор в личном чате с ботом.")
         return
     temp_data.setdefault(admin_id, {})["admin_slot_action"] = action
+    temp_data[admin_id]["admin_slot_picker_active"] = True
     temp_data[admin_id]["admin_back_target"] = "admin_root"
     second_chat, second_topic = get_collection_two_topic()
     second_status = (f"Привязан: {second_chat}/{second_topic}"
@@ -9170,11 +9171,14 @@ async def prompt_collection_slot(message: Message, action: str, *, real_user_id:
 async def handle_admin_collection_slot_reply(message: Message, state: FSMContext):
     if message.chat.type != "private" or not is_admin(message.from_user.id):
         return
-    action = temp_data.get(message.from_user.id, {}).get("admin_slot_action")
-    if action not in ("auto", "manual", "test", "final", "guests", "complete", "close", "invite"):
+    menu = temp_data.get(message.from_user.id, {})
+    action = menu.get("admin_slot_action")
+    if (menu.get("admin_slot_picker_active") is not True or
+            action not in ("auto", "manual", "test", "final", "guests", "complete", "close", "invite")):
         await message.answer("Сначала откройте нужный раздел панели администратора.")
         return
     slot = 1 if message.text == ADMIN_SLOT_LABELS["collection"][0] else 2
+    menu.pop("admin_slot_picker_active", None)
     # Admin callback flows edit the originating BOT message. A Telegram
     # reply-keyboard click is a USER message, which cannot be edited.
     placeholder = await send_message_with_background(message, "⏳", parse_mode=None)
@@ -14404,6 +14408,8 @@ async def handle_admin_nested_back_btn(message: Message, state: FSMContext):
     # after the user has already navigated away.
     await state.clear()
     target = temp_data.get(real_user_id, {}).get('admin_back_target', 'manage_users')
+    if target == "admin_root":
+        temp_data.setdefault(real_user_id, {}).pop("admin_slot_picker_active", None)
     render_fn = ADMIN_BACK_RENDERERS.get(target, _render_back_manage_users)
     await render_fn(message, real_user_id)
 
