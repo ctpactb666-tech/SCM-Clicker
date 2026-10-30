@@ -14280,6 +14280,8 @@ ADMIN_BACK_RENDERERS = {
     'manage_users_users': _render_back_manage_users_users,
     'activity_active_list': _render_back_activity_menu,
     'manage_scm': _render_back_manage_scm,
+    'admin_root': lambda message, user_id: show_admin_panel(message),
+    'announcement_picker': lambda message, user_id: render_announcement_slot_picker(message, user_id),
     'scm_settings': _render_back_scm_settings,
     'threshold_picker': lambda message, user_id: render_thresholds_slot_picker(message, user_id),
     'payment_picker': lambda message, user_id: render_payment_slot_picker(message, user_id),
@@ -15848,13 +15850,20 @@ async def render_topup_slot_picker(message: Message, real_user_id: int):
     sent = await message.answer(
         "📦 *ДОКУПИТЬ ПАКЕТЫ*\n\nВыберите сбор. "
         "Заявки и чеки первого и второго сбора нельзя объединять.",
-        reply_markup=InlineKeyboardMarkup(inline_keyboard=[
-            [InlineKeyboardButton(text="🟢 Сбор №1 — основной", callback_data="topup_slot:1")],
-            [InlineKeyboardButton(text="🔵 Сбор №2 — дополнительный", callback_data="topup_slot:2")],
-        ]),
+        reply_markup=admin_slot_reply_keyboard("topup"),
         parse_mode="Markdown",
     )
     await clear_previous_tab_after(message, real_user_id, sent.message_id)
+
+
+@router.message(F.text.in_(ADMIN_SLOT_LABELS["topup"]))
+async def handle_topup_slot_reply_choice(message: Message, state: FSMContext):
+    if message.chat.type != "private" or not is_admin(message.from_user.id):
+        return
+    slot = 1 if message.text == ADMIN_SLOT_LABELS["topup"][0] else 2
+    await handle_topup_slot_choice(
+        _ReplyButtonCallback(message, f"topup_slot:{slot}"), state,
+    )
 
 
 @router.callback_query(F.data.startswith("topup_slot:"))
@@ -21183,14 +21192,20 @@ async def render_thresholds_slot_picker(message: Message, real_user_id: int):
     sent = await message.answer(
         "📊 *НАСТРОЙКА ПОРОГОВ*\n\nВыберите сбор. "
         "Значения первого и второго сборов независимы.",
-        reply_markup=InlineKeyboardMarkup(inline_keyboard=[
-            [InlineKeyboardButton(text="🟢 Сбор №1 — основной", callback_data="threshold_slot:1")],
-            [InlineKeyboardButton(text="🔵 Сбор №2 — дополнительный", callback_data="threshold_slot:2")],
-            [InlineKeyboardButton(text="🔙 Назад к настройкам", callback_data="threshold_picker_back")],
-        ]),
+        reply_markup=admin_slot_reply_keyboard("threshold"),
         parse_mode="Markdown",
     )
     await clear_previous_tab_after(message, real_user_id, sent.message_id)
+
+
+@router.message(F.text.in_(ADMIN_SLOT_LABELS["threshold"]))
+async def handle_threshold_slot_reply_choice(message: Message, state: FSMContext):
+    if message.chat.type != "private" or not is_admin(message.from_user.id):
+        return
+    slot = 1 if message.text == ADMIN_SLOT_LABELS["threshold"][0] else 2
+    await handle_thresholds_slot_choice(
+        _ReplyButtonCallback(message, f"threshold_slot:{slot}"), state,
+    )
 
 
 @router.callback_query(F.data == "threshold_picker_back")
