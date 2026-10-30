@@ -5,6 +5,7 @@ const tg=window.Telegram&&window.Telegram.WebApp;
 try{tg&&tg.ready();tg&&tg.expand();}catch(e){}
 let state=null,taskData=null,inventoryData=null,adminData=null,adminTaskData=null;
 let currentPage='home',prizeTab='possible',rotation=0,spinning=false,timer=null,soundOn=true;
+let activeWheelAnimation=null;
 let adminHistoryOffset=0;
 const icons={e:'🪙',free:'🎟️',gift:'🎁',boost:'⚡'};
 const taskIcons={visit_bot:'🏠',taps:'👆',clicker_registered:'🎮',collection:'🏆',chat_member:'👥',referrals:'💌'};
@@ -29,7 +30,7 @@ function goto(page){
  if(page==='admin'&&!state.is_admin)return;
  document.querySelectorAll('.page').forEach(x=>x.classList.toggle('active',x.id===page));
  document.querySelectorAll('[data-nav]').forEach(b=>b.classList.toggle('active',b.dataset.nav===page));
- currentPage=page;window.scrollTo(0,0);
+ currentPage=page;document.body.dataset.page=page;window.scrollTo(0,0);
  if(page==='tasks')loadTasks();
  if(page==='prizes'&&prizeTab==='mine')loadInventory();
  if(page==='admin')loadAdmin();
@@ -52,22 +53,27 @@ function setPrizeTab(){
 function sectors(){return state?state.config.prizes.filter(p=>p.active&&p.weight>0):[]}
 function drawWheel(){
  const cvs=$('wheelCanvas');const c=cvs.getContext('2d');if(!c||!state)return;
- const d=cvs.width,mid=d/2,r=d/2-12,items=sectors(),sum=items.reduce((acc,p)=>acc+p.weight,0)||1;
+ const d=cvs.width,mid=d/2,r=d/2-12,items=sectors(),count=items.length||1;
  c.clearRect(0,0,d,d);
  let a=-Math.PI/2;
  items.forEach((p,i)=>{
-  const sweep=2*Math.PI*p.weight/sum;
+  // Visual slots are equal-size, exactly like the approved mockup.
+  // Real probabilities are exclusively the configured server weights.
+  const sweep=2*Math.PI/count;
   c.beginPath();c.moveTo(mid,mid);c.arc(mid,mid,r,a,a+sweep);c.closePath();
-  const g=c.createRadialGradient(mid,mid,r*.06,mid,mid,r*1.01);
-  const color=palette[i%palette.length];g.addColorStop(0,'#191032');g.addColorStop(.38,color);g.addColorStop(1,color);
+  const color=palette[i%palette.length];
+  const g=c.createRadialGradient(mid-r*.14,mid-r*.19,r*.08,mid,mid,r);
+  g.addColorStop(0,'#18071e');g.addColorStop(.29,color);g.addColorStop(.78,color);g.addColorStop(1,'#150024');
   c.fillStyle=g;c.fill();
-  c.lineWidth=5;c.strokeStyle='#fadd866d';c.stroke();
+  c.lineWidth=6;c.strokeStyle='#f6d26bb5';c.shadowColor='#ffcb3b';c.shadowBlur=5;c.stroke();c.shadowBlur=0;
+  c.beginPath();c.moveTo(mid+Math.cos(a+.05)*r*.41,mid+Math.sin(a+.05)*r*.41);
+  c.arc(mid,mid,r*.92,a+.05,a+sweep-.05);c.strokeStyle='#ffffff35';c.lineWidth=4;c.stroke();
   const m=a+sweep/2;
   c.save();c.translate(mid+Math.cos(m)*r*.68,mid+Math.sin(m)*r*.68);
   c.rotate(m+Math.PI/2);
   c.textAlign='center';c.textBaseline='middle';
-  let size=Math.max(17,Math.min(34,Math.floor(450/(items.length+4))));
-  if(sweep<.18)size=15;
+  let size=Math.max(22,Math.min(39,Math.floor(585/(items.length+4))));
+  if(sweep<.18)size=18;
   c.font=(size+13)+'px Arial';c.shadowColor='#000';c.shadowBlur=6;
   c.fillText(icons[p.kind]||'🎁',0,-size*.8);
   c.font='900 '+size+'px Arial';c.fillStyle='#fff';c.shadowBlur=6;
@@ -81,9 +87,8 @@ function drawWheel(){
  c.beginPath();c.arc(mid,mid,r-2,0,Math.PI*2);c.strokeStyle='#ffe59e';c.lineWidth=10;c.stroke();
 }
 function prizeMiddleDeg(prizeid){
- const p=sectors(),sum=p.reduce((n,x)=>n+x.weight,0)||1;
- let from=0;
- for(const x of p){const span=360*x.weight/sum;if(x.id===prizeid)return from+span/2;from+=span;}
+ const p=sectors(),span=360/(p.length||1);
+ for(let i=0;i<p.length;i++)if(p[i].id===prizeid)return (i+.5)*span;
  return 0;
 }
 function bulbs(){
@@ -103,8 +108,10 @@ function render(){
  $('spinBtn').textContent=spinning?'✨ КРУТИМ КОЛЕСО…':state.free_spins>0?'🎟 КРУТИТЬ БЕСПЛАТНО':'⟳ КРУТИТЬ ЗА '+fmt(state.config.cost_e)+' Е';
  $('possibleList').innerHTML=state.config.prizes.filter(x=>x.active).map(p=>
  '<div class="list-card"><span class="emblem">'+(icons[p.kind]||'🎁')+'</span><span class="list-card-main"><b>'+esc(p.title)+'</b><small>'+(p.kind==='boost'?'Действует '+p.amount+' минут':kindLabels[p.kind]||'Приз')+'</small></span><span class="percentage">'+p.chance+'%</span></div>').join('')||'<div class="empty-card">Нет активных призов</div>';
- $('historyList').innerHTML=(state.history||[]).map(p=>
- '<div class="list-card"><span class="emblem">'+(icons[p.kind]||'🎁')+'</span><span class="list-card-main"><b>'+esc(p.title)+'</b><small>'+dateStr(p.date)+'</small></span><span class="percentage">'+(p.price_e?'−'+fmt(p.price_e)+' Е':'Бесплатно')+'</span></div>').join('')||'<div class="empty-card">Пока не было вращений</div>';
+ $('historyList').innerHTML=(state.history||[]).map(p=>{
+  const net=Number(p.net_e??((p.kind==='e'?p.amount:0)-p.price_e));
+  return '<div class="list-card"><span class="emblem">'+(icons[p.kind]||'🎁')+'</span><span class="list-card-main"><b>'+esc(p.title)+'</b><small>'+dateStr(p.date)+'</small><small>Прокрут: '+(p.price_e?'−'+fmt(p.price_e)+' Е':'бесплатно')+' · Приз: '+(p.won_e?'+'+fmt(p.won_e)+' Е':esc(p.title))+'</small></span><span class="percentage '+(net<0?'negative':'')+'">'+(net>0?'+':'')+fmt(net)+' Е</span></div>';
+ }).join('')||'<div class="empty-card">Пока не было вращений</div>';
  drawWheel();
 }
 async function refreshState(redraw=true){
@@ -127,35 +134,84 @@ function winConfetti(){
  $('confetti').innerHTML=Array.from({length:64},(_,i)=>'<span class="confetti-piece" style="left:'+(Math.random()*100).toFixed(1)+'%;animation-delay:'+(Math.random()*1.7).toFixed(2)+'s;background:'+colors[i%colors.length]+';transform:rotate('+(Math.random()*360).toFixed(0)+'deg)"></span>').join('');
 }
 function showWin(result){
- const p=result.prize;
+ const p=result.prize,price=Number(result.price_e??p.price_e??0),win=Number(result.won_e??(p.kind==='e'?p.amount:0));
+ const net=Number(result.net_e??(win-price)),isFree=price===0;
  $('winPrize').textContent=p.kind==='e'?fmt(p.amount):p.title;
  $('winDetail').textContent=p.kind==='e'?'е-баллов':p.kind==='free'?'Бесплатное вращение добавлено':p.kind==='boost'?'Бонус появится в «Моих призах»':'Подарок ожидает выдачи администратором';
+ $('receiptCost').textContent=isFree?'Бесплатно':'−'+fmt(price)+' Е';
+ $('receiptWin').textContent=win?'+'+fmt(win)+' Е':(p.kind==='free'?'🎟 1 вращение':'Предмет');
+ $('receiptNet').textContent=(net>0?'+':'')+fmt(net)+' Е';
+ $('receiptNet').classList.toggle('negative',net<0);
+ $('receiptBalance').textContent=fmt(result.balance_after??result.balance_e??state.balance_e)+' Е';
  $('overlay').hidden=false;winConfetti();soundTick(1050);setTimeout(()=>soundTick(1300),140);
 }
 function closeWin(){$('overlay').hidden=true;$('confetti').innerHTML=''}
 $('claimWin').addEventListener('click',closeWin);
 $('spinAgain').addEventListener('click',()=>{closeWin();goto('wheel');if(!spinning)spin()});
 const keyGen=()=>window.crypto&&window.crypto.randomUUID?window.crypto.randomUUID():'roulette_'+Date.now()+'_'+Math.random().toString(36).slice(2)+'____';
+function beginWheelMotion(){
+ const node=$('wheelRotor');
+ if(window.matchMedia('(prefers-reduced-motion: reduce)').matches)return;
+ // Keep wheel visibly moving during the server request without guessing
+ // an outcome or modifying the prize the server will return.
+ activeWheelAnimation=node.animate(
+  [{transform:'rotate('+rotation+'deg)'},{transform:'rotate('+(rotation+360)+'deg)'}],
+  {duration:680,iterations:Infinity,easing:'linear'});
+}
+function landWheel(prizeid){
+ const node=$('wheelRotor');
+ if(activeWheelAnimation){
+  const matrix=getComputedStyle(node).transform;
+  if(matrix&&matrix!=='none'){
+   const nums=matrix.match(/-?[\d.]+(?:e[-+]?\d+)?/gi);
+   if(nums&&nums.length>=4)rotation=(Math.atan2(Number(nums[1]),Number(nums[0]))*180/Math.PI+360)%360;
+  }
+  activeWheelAnimation.cancel();activeWheelAnimation=null;
+ }
+ node.style.transition='none';
+ node.style.transform='rotate('+rotation+'deg)';
+ void node.offsetWidth;
+ const target=(360-prizeMiddleDeg(prizeid))%360,prior=((rotation%360)+360)%360;
+ rotation+=360*7+(target-prior+360)%360;
+ node.style.transition='';
+ node.style.transform='rotate('+rotation+'deg)';
+}
+function showSpinDebit(result){
+ const price=Number(result.price_e??result.prize?.price_e??0);
+ const before=Number(result.balance_before??(result.balance_after??result.balance_e)+price-Number(result.won_e||0));
+ const ledger=$('spinLedger');
+ $('spinLedgerCost').textContent=price?'−'+fmt(price)+' Е':'🎟 Бесплатно';
+ $('spinLedgerNote').textContent=price?'Баланс: '+fmt(before)+' → '+fmt(before-price)+' Е':'Бесплатное вращение без списания';
+ ledger.hidden=false;
+ // Show the immediate, pre-win debit while the wheel is still spinning.
+ const shown=fmt(before-price);
+ $('walletBalance').textContent=shown;
+ $('homeBalance').textContent=shown;
+}
 async function spin(){
  if(spinning||!state)return;
  if(state.spins_today>=state.config.daily_spin_limit){notify('Дневной лимит вращений исчерпан');return}
  spinning=true;render();
+ $('spinLedger').hidden=true;
+ beginWheelMotion();
  const key=sessionStorage.getItem('scmRoulettePendingKey')||keyGen();
  sessionStorage.setItem('scmRoulettePendingKey',key);
  try{
   const out=await api('/api/roulette/spin','POST',{request_key:key});
   sessionStorage.removeItem('scmRoulettePendingKey');
-  const target=(360-prizeMiddleDeg(out.prize.id))%360,prior=((rotation%360)+360)%360;
-  rotation+=360*7+(target-prior+360)%360;
-  $('spinTrack').hidden=false;$('spinTrack').classList.remove('play');void $('spinTrack').offsetWidth;$('spinTrack').classList.add('play');
-  $('wheelRotor').style.transform='rotate('+rotation+'deg)';
+  showSpinDebit(out);
+  landWheel(out.prize.id);
+  $('spinTrack').hidden=false;$('spinTrack').classList.remove('play');void $('spinTrack').offsetWidth;$('spinTrack').classList.add('play';
   for(let i=0;i<8;i++)setTimeout(()=>soundTick(670+(i*45)),i*450);
   const duration=window.matchMedia('(prefers-reduced-motion: reduce)').matches?160:4300;
   await new Promise(resolve=>setTimeout(resolve,duration));
   showWin(out);
   await refreshState();
  }catch(e){notify(e.message+' Повторный запрос с тем же ключом не спишет Е повторно.')}
- finally{spinning=false;$('spinTrack').hidden=true;render()}
+ finally{
+  if(activeWheelAnimation){activeWheelAnimation.cancel();activeWheelAnimation=null}
+  spinning=false;$('spinTrack').hidden=true;render()
+ }
 }
 $('spinBtn').addEventListener('click',spin);
 
