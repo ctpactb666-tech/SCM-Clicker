@@ -22196,7 +22196,7 @@ async def render_invite_send_confirm(callback: CallbackQuery, data: dict):
             callback, "\n".join(lines),
             reply_markup=InlineKeyboardMarkup(inline_keyboard=[
                 [InlineKeyboardButton(text=f"📨 Отправить ({len(candidates)})",
-                                      callback_data="invsel_send")],
+                                      callback_data="invsel_send:2")],
                 [InlineKeyboardButton(text="🔄 Другой собиратель", callback_data="admin_invite")],
                 [InlineKeyboardButton(text="❌ Отмена", callback_data="admin_main")],
             ]), parse_mode=None,
@@ -22227,7 +22227,7 @@ async def render_invite_send_confirm(callback: CallbackQuery, data: dict):
         f"👥 Всего получат: {len(candidates)}"
     )
     kb = InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text=f"📨 Отправить всем ({len(candidates)})", callback_data="invsel_send")],
+        [InlineKeyboardButton(text=f"📨 Отправить всем ({len(candidates)})", callback_data="invsel_send:1")],
         [InlineKeyboardButton(text="🔄 Выбрать другого собирателя", callback_data="admin_invite")],
         [InlineKeyboardButton(text="❌ Отмена", callback_data="admin_main")]
     ])
@@ -22413,13 +22413,21 @@ async def send_collection_two_game_invitations(
     )
 
 
-@router.callback_query(F.data == "invsel_send")
+@router.callback_query(F.data.startswith("invsel_send"))
 async def invsel_send(callback: CallbackQuery, state: FSMContext):
     if not is_admin(callback.from_user.id):
         await callback.answer("⛔ Доступ запрещен", show_alert=True)
         return
 
     data = await state.get_data()
+    slot = data.get("invite_collection_slot")
+    if slot not in (1, 2) or callback.data != f"invsel_send:{slot}":
+        await callback.answer("Кнопка устарела. Выберите собирателя заново.", show_alert=True)
+        return
+    with Database() as db:
+        if not db.is_collection_roster_open(slot):
+            await callback.answer(f"Сбор №{slot} уже закрыт.", show_alert=True)
+            return
     collector_id = data.get('invite_collector_id')
     if not collector_id:
         await callback.answer("❌ Данные потерялись, начните заново", show_alert=True)
