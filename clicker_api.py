@@ -2967,6 +2967,11 @@ def make_app():
     app.router.add_get('/',index)
     app.router.add_get('/index.html',index)
     # Independent roulette Mini App and isolated BOT-authoritative API.
-    from roulette import install_routes
-    install_routes(app)
+    try:
+        from roulette import install_routes
+        install_routes(app)
+    except Exception:
+        # Never prevent the production Clicker and SCM Bot from booting if
+        # the optional roulette tables/routes fail to initialize.
+        log.exception('ROULETTE_INIT_FAILED: optional feature disabled, Clicker remains available')
     return app
