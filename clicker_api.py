@@ -2087,8 +2087,8 @@ async def avatar(req):
                 else:
                     suffix = b''
             # Do not reuse files that a previous deployment saved partially.
-            if (size >= 100 and prefix == b'\\xff\\xd8\\xff'
-                    and suffix == b'\\xff\\xd9'
+            if (size >= 100 and prefix == bytes((255,216,255))
+                    and suffix == bytes((255,217))
                     and (time.time()-os.path.getmtime(cache_path))<AVATAR_CACHE_SECONDS):
                 return web.FileResponse(cache_path,headers={'Cache-Control':'public, max-age=3600'})
             # A corrupt/expired cache entry is not a legitimate avatar.
