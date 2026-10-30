@@ -9617,7 +9617,7 @@ async def scm_two_settings_callback(callback: CallbackQuery, state: FSMContext):
         await callback.answer("Неизвестный раздел.", show_alert=True)
         return
     if action == "announce":
-        await show_scm_announcement_slot(callback.message, 2)
+        await show_scm_announcement_slot(callback.message, 2, real_user_id=callback.from_user.id)
     elif action == "places":
         await state.clear()
         await render_thresholds_menu_reply(callback.message, callback.from_user.id, 2)
@@ -12636,9 +12636,12 @@ async def report_scm_announcement_publication(message: Message, slot: int, *, fo
         )
 
 
-async def show_scm_announcement_slot(message, slot: int):
-    temp_data.setdefault(message.from_user.id, {})["admin_back_target"] = "announcement_picker"
-    temp_data[message.from_user.id]["scm_announce_reply_slot"] = slot
+async def show_scm_announcement_slot(message, slot: int, *, real_user_id: int = None):
+    # CallbackQuery.message.from_user is THE BOT. Always use the actual
+    # requesting administrator for reply navigation and per-user state.
+    admin_id = real_user_id if real_user_id is not None else message.from_user.id
+    temp_data.setdefault(admin_id, {})["admin_back_target"] = "announcement_picker"
+    temp_data[admin_id]["scm_announce_reply_slot"] = slot
     with Database() as db:
         body, start = get_scm_announcement_snapshot(db, slot)
     sent = await message.answer(
@@ -12658,7 +12661,7 @@ async def show_scm_announcement_slot(message, slot: int):
         ),
         parse_mode=None,
     )
-    await clear_previous_tab_after(message, message.from_user.id, sent.message_id)
+    await clear_previous_tab_after(message, admin_id, sent.message_id)
 
 
 @router.message(F.text == "📝 Настройка Анонса")
@@ -12687,7 +12690,7 @@ async def scm_announcement_navigation(callback: CallbackQuery, state: FSMContext
             await render_announcement_slot_picker(callback.message, callback.from_user.id)
         elif action == "show":
             await state.clear()
-            await show_scm_announcement_slot(callback.message, slot)
+            await show_scm_announcement_slot(callback.message, slot, real_user_id=callback.from_user.id)
         elif action in ("edit", "time"):
             with Database() as db:
                 body, current_time = get_scm_announcement_snapshot(db, slot)
