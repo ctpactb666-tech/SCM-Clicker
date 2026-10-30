@@ -1243,13 +1243,13 @@ async def notify_guests_selected(bot, confirmed_ids: list, source: str):
         f"💎 *Спонсоры ({len(ruby_list)}):*\n{fmt(ruby_list)}\n\n"
         f"🎲 *Гости ({len(guest_list)}):*\n{fmt(guest_list)}\n\n"
         "━━━━━━━━━━━━━━━━━━━━━━\n"
-        "🎮 *Кнопка «Пригласить в игру» ниже:* выберите (или впишите вручную) "
+        "🎮 *Кнопка «Выбрать собирателя №1» ниже:* выберите (или впишите вручную) "
         "собирателя - главного по сбору, кто первым заходит в игру и всех "
         "принимает. Его данные и ссылка «Войти в игру» уйдут всем участникам "
         "лично и отдельным сообщением в группу."
     )
     kb = InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="🎮 Пригласить в игру", callback_data="admin_invite")]
+        [InlineKeyboardButton(text="🎮 Выбрать собирателя №1", callback_data="admin_invite:1")]
     ])
     for admin_id_str in get_all_admin_ids():
         admin_id = int(admin_id_str)
@@ -3618,7 +3618,8 @@ KNOWN_MENU_BUTTON_TEXTS = {
     "💰 Донатер", "💎 Спонсор", "⬅️ Назад",
     "🤖 Авторежим", "🎛 Управление SCM вечеринок",
     "👥 Управление Учас/Гос", "📊 Статистика SCM", "📋 Финальный список",
-    "🎮 Пригласить в игру", "🎯 Завершить сбор", "👑 Супер админ панель", "✅ Завершить/закрыть сбор",
+    "🎮 Пригласить в игру", "🎮 Выбрать собирателя №1",
+    "🎮 Выбрать собирателя №2", "🎯 Завершить сбор", "👑 Супер админ панель", "✅ Завершить/закрыть сбор",
     "🚀 Открыть сбор", "⏸ Закрыть сбор", "🔙 Назад к панели",
     "💰 Настройка оплаты/доп. пакетов", "📝 Настройка Анонса", "📣 Рассылка", "🎮 Сборы игроков",
     "➕ Система +", "📋 Список баллов", "🔄 Обнулить пользователю", "➕ Добавить в текущий сбор",
@@ -8244,6 +8245,8 @@ async def render_scm_two_settings(message):
                               callback_data="scm2_manage:auto")],
         [InlineKeyboardButton(text="👥 Участники сбора №2",
                               callback_data="scm2_manage:members")],
+        [InlineKeyboardButton(text="🎮 Выбрать собирателя",
+                              callback_data="scm2_manage:invite")],
         [InlineKeyboardButton(text="🔄 Обновить настройки",
                               callback_data="scm2_manage:refresh")],
     ]
@@ -8266,7 +8269,7 @@ async def scm_two_settings_callback(callback: CallbackQuery, state: FSMContext):
         return
     action = (callback.data or "").partition(":")[2]
     if action not in ("announce", "places", "add", "topup", "payment",
-                      "auto", "members", "refresh"):
+                      "auto", "members", "invite", "refresh"):
         await callback.answer("Неизвестный раздел.", show_alert=True)
         return
     if action == "announce":
@@ -8290,6 +8293,16 @@ async def scm_two_settings_callback(callback: CallbackQuery, state: FSMContext):
     elif action == "members":
         await show_admin_participants_bottom_menu(
             callback.message, callback.from_user.id, 2)
+    elif action == "invite":
+        with Database() as db:
+            if not db.is_collection_roster_open(2):
+                await callback.answer("Сбор №2 не открыт.", show_alert=True)
+                return
+        await state.clear()
+        await state.update_data(invite_collection_slot=2)
+        await render_invite_collector_list(callback, 0)
+        await callback.answer()
+        return
     else:
         await render_scm_two_settings(callback.message)
     await callback.answer()
@@ -8994,12 +9007,21 @@ async def handle_final_export_excel_btn(message: Message):
         return
     await final_export_excel(message)
 
-@router.message(F.text == "🎮 Пригласить в игру")
+@router.message(F.text.in_({
+    "🎮 Выбрать собирателя №1", "🎮 Выбрать собирателя №2",
+    "🎮 Пригласить в игру",  # obsolete root keyboard = first round
+}))
 async def handle_admin_invite_btn(message: Message, state: FSMContext):
-    if not is_admin(message.from_user.id):
+    if message.chat.type != "private" or not is_admin(message.from_user.id):
         return
+    slot = 2 if message.text == "🎮 Выбрать собирателя №2" else 1
+    with Database() as db:
+        if not db.is_collection_roster_open(slot):
+            await message.answer(f"🔒 Сбор №{slot} сейчас не открыт.")
+            return
     await state.clear()
-    await prompt_collection_slot(message, "invite")
+    await state.update_data(invite_collection_slot=slot)
+    await send_invite_collector_list_new(message, 0)
 
 @router.message(F.text == "✅ Завершить/закрыть сбор")
 async def handle_admin_finish_close_menu_btn(message: Message):
@@ -22005,18 +22027,16 @@ async def process_invite_manual_tag(message: Message, state: FSMContext):
     ])
     await message.answer(text, reply_markup=kb, parse_mode="Markdown")
 
-@router.callback_query(F.data == "admin_invite")
+@router.callback_query(F.data.in_({"admin_invite", "admin_invite:1"}))
 async def admin_invite(callback: CallbackQuery, state: FSMContext):
     if not is_admin(callback.from_user.id):
         await callback.answer("⛔ Доступ запрещен", show_alert=True)
         return
     data = await state.get_data()
     if data.get("invite_collection_slot") not in (1, 2):
-        # Entry from other admin panels must not default silently to slot 1.
-        await prompt_collection_slot(
-            callback.message, "invite", real_user_id=callback.from_user.id)
-        await callback.answer()
-        return
+        # Legacy guest-selection button is explicitly from the first round.
+        await state.clear()
+        await state.update_data(invite_collection_slot=1)
     await state.update_data(invite_collector_id=None, invite_collector_name=None,
                              invite_collector_username=None, invite_collector_nick=None,
                              invite_collector_tag=None, invite_selected=[], invite_page=0)
@@ -22028,8 +22048,10 @@ async def cmd_invite_all(message: Message, state: FSMContext):
     if not is_admin(message.from_user.id):
         await message.answer("⛔ Доступ запрещен")
         return
-    await state.clear()
-    await prompt_collection_slot(message, "invite")
+    await message.answer(
+        "Выберите собирателя из панели администратора кнопкой "
+        "«🎮 Выбрать собирателя №1» или «🎮 Выбрать собирателя №2»."
+    )
 
 @router.callback_query(F.data.startswith("invcol_page_"))
 async def invcol_page(callback: CallbackQuery, state: FSMContext):
