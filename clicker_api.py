@@ -2117,10 +2117,10 @@ async def avatar(req):
                 raise RuntimeError('Telegram avatar file response failed')
             file_path=(fdata.get('result') or {}).get('file_path')
             if not file_path:
-                open(miss_path,'w').close();return web.Response(status=404)
+                raise RuntimeError('Telegram avatar file path missing')
             async with s.get(f'https://api.telegram.org/file/bot{BOT_TOKEN}/{file_path}') as r:
                 if r.status!=200:
-                    open(miss_path,'w').close();return web.Response(status=404)
+                    raise RuntimeError('Telegram avatar download failed')
                 content=await r.content.read(5*1024*1024+1)
                 if len(content)>5*1024*1024:
                     raise ValueError('Telegram avatar exceeds 5 MB')
@@ -2148,7 +2148,7 @@ async def avatar(req):
     except Exception as e:
         # Library exceptions may include Telegram API URLs containing BOT_TOKEN.
         log.warning('avatar fetch failed for %s (%s)', target, type(e).__name__)
-        return web.Response(status=404)
+        return web.Response(status=503, headers={'Retry-After':'60'})
 async def admin_dashboard(req):
     uid,_=admin_guard(req);db=SessionLocal()
     try:
