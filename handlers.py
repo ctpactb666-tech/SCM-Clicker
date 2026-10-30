@@ -21901,7 +21901,7 @@ def build_invite_collector_list_screen(page: int, slot: int = 1):
             "Собирателя можно ввести вручную."
         )
         kb = InlineKeyboardMarkup(inline_keyboard=[
-            [InlineKeyboardButton(text="✏️ Ввести ник и тег вручную", callback_data="invcol_manual")],
+            [InlineKeyboardButton(text="✏️ Ввести ник и тег вручную", callback_data=f"invcol_manual:{slot}")],
             [InlineKeyboardButton(text="🔙 Назад", callback_data="admin_main")],
         ])
         return text, kb
@@ -21915,20 +21915,20 @@ def build_invite_collector_list_screen(page: int, slot: int = 1):
         label = sanitize_text(p.name)
         if p.username:
             label += f" (@{sanitize_text(p.username)})"
-        rows.append([InlineKeyboardButton(text=f"👤 {label}", callback_data=f"invcol_pick_{p.user_id}")])
+        rows.append([InlineKeyboardButton(text=f"👤 {label}", callback_data=f"invcol_pick_{slot}_{p.user_id}")])
 
     nav = []
     if page > 0:
-        nav.append(InlineKeyboardButton(text="◀️", callback_data=f"invcol_page_{page - 1}"))
+        nav.append(InlineKeyboardButton(text="◀️", callback_data=f"invcol_page_{slot}_{page - 1}"))
     if total_pages > 1:
         nav.append(InlineKeyboardButton(text=f"{page + 1}/{total_pages}", callback_data="noop"))
     if (page + 1) * INVITE_PAGE_SIZE < len(candidates):
-        nav.append(InlineKeyboardButton(text="▶️", callback_data=f"invcol_page_{page + 1}"))
+        nav.append(InlineKeyboardButton(text="▶️", callback_data=f"invcol_page_{slot}_{page + 1}"))
     if nav:
         rows.append(nav)
 
-    rows.append([InlineKeyboardButton(text="🔍 Поиск по ID или тегу", callback_data="invcol_search")])
-    rows.append([InlineKeyboardButton(text="✏️ Ввести ник и тег вручную", callback_data="invcol_manual")])
+    rows.append([InlineKeyboardButton(text="🔍 Поиск по ID или тегу", callback_data=f"invcol_search:{slot}")])
+    rows.append([InlineKeyboardButton(text="✏️ Ввести ник и тег вручную", callback_data=f"invcol_manual:{slot}")])
     rows.append([InlineKeyboardButton(text="❌ Отмена", callback_data="admin_main")])
 
     text = (
@@ -21961,7 +21961,7 @@ def build_invite_collector_confirm_screen(p, slot: int = 1):
         "*Шаг 2 из 2.* Нажмите «➡️ Далее», чтобы выбрать, кому разослать эти данные."
     )
     kb = InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="➡️ Далее", callback_data="invcol_next")],
+        [InlineKeyboardButton(text="➡️ Далее", callback_data=f"invcol_next:{slot}")],
         [InlineKeyboardButton(text="🔄 Выбрать другого", callback_data=f"admin_invite:{slot}")],
         [InlineKeyboardButton(text="❌ Отмена", callback_data="admin_main")]
     ])
@@ -21975,16 +21975,20 @@ async def send_invite_collector_confirm_new(message: Message, p, *, slot: int = 
     text, kb = build_invite_collector_confirm_screen(p, slot=slot)
     await send_message_with_background(message, text, reply_markup=kb, parse_mode="Markdown")
 
-@router.callback_query(F.data == "invcol_manual")
+@router.callback_query(F.data.startswith("invcol_manual"))
 async def invcol_manual(callback: CallbackQuery, state: FSMContext):
     """Собиратель вручную - ник и тег вводятся текстом, НЕ сохраняются как
     пользователь бота, действуют только для этой одной рассылки/списка."""
     if not is_admin(callback.from_user.id):
         await callback.answer("⛔ Доступ запрещен", show_alert=True)
         return
+    slot = (await state.get_data()).get("invite_collection_slot")
+    if slot not in (1, 2) or callback.data != f"invcol_manual:{slot}":
+        await callback.answer("Устаревшая кнопка собирателя.", show_alert=True)
+        return
     await safe_edit_text(
         callback.message,
-        "✏️ *СОБИРАТЕЛЬ ВРУЧНУЮ*\n"
+        f"✏️ *СОБИРАТЕЛЬ ВРУЧНУЮ — СБОР №{slot}*\n"
         "━━━━━━━━━━━━━━━━━━━━━━\n\n"
         "Не сохраняется как пользователь бота - действует только для этой рассылки.\n\n"
         "Введите игровой никнейм собирателя:",
@@ -22029,14 +22033,14 @@ async def process_invite_manual_tag(message: Message, state: FSMContext):
 
     tag_line = f"`{sanitize_for_code_span(tag)}`"
     text = (
-        "🎮 *ПРИГЛАШЕНИЕ В ИГРУ*\n"
+        f"🎮 *ВЫБРАТЬ СОБИРАТЕЛЯ — СБОР №{data.get('invite_collection_slot')}*\n"
         "━━━━━━━━━━━━━━━━━━━━━━\n\n"
         f"✅ Собиратель (вручную): *{sanitize_text(nick)}*\n"
         f"🏷 Тег: {tag_line}\n\n"
         "*Шаг 2 из 2.* Нажмите «➡️ Далее», чтобы разослать эти данные."
     )
     kb = InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="➡️ Далее", callback_data="invcol_next")],
+        [InlineKeyboardButton(text="➡️ Далее", callback_data=f"invcol_next:{data.get('invite_collection_slot')}")],
         [InlineKeyboardButton(text="🔄 Выбрать другого", callback_data=f"admin_invite:{data.get('invite_collection_slot')}")],
         [InlineKeyboardButton(text="❌ Отмена", callback_data="admin_main")]
     ])
@@ -22080,7 +22084,15 @@ async def invcol_page(callback: CallbackQuery, state: FSMContext):
     if slot not in (1, 2):
         await callback.answer("Откройте выбор собирателя заново.", show_alert=True)
         return
-    page = int(callback.data[len("invcol_page_"):])
+    suffix = callback.data[len("invcol_page_"):]
+    if not suffix.startswith(f"{slot}_"):
+        await callback.answer("Устаревшая кнопка другого сбора.", show_alert=True)
+        return
+    try:
+        page = int(suffix[len(f"{slot}_"):])
+    except ValueError:
+        await callback.answer("Некорректная страница.", show_alert=True)
+        return
     await state.update_data(invite_page=page)
     await render_invite_collector_list(callback, page, slot=slot)
     await callback.answer()
@@ -22094,7 +22106,15 @@ async def invcol_pick(callback: CallbackQuery, state: FSMContext):
     if slot not in (1, 2):
         await callback.answer("Откройте выбор собирателя заново.", show_alert=True)
         return
-    picked_id = int(callback.data[len("invcol_pick_"):])
+    suffix = callback.data[len("invcol_pick_"):]
+    if not suffix.startswith(f"{slot}_"):
+        await callback.answer("Устаревшая кнопка другого сбора.", show_alert=True)
+        return
+    try:
+        picked_id = int(suffix[len(f"{slot}_"):])
+    except ValueError:
+        await callback.answer("Некорректный участник.", show_alert=True)
+        return
     p = next((x for x in get_invite_collector_candidates(slot)
               if x.user_id == picked_id), None)
     if not p:
@@ -22104,16 +22124,20 @@ async def invcol_pick(callback: CallbackQuery, state: FSMContext):
     await render_invite_collector_confirm(callback, p, slot=slot)
     await callback.answer()
 
-@router.callback_query(F.data == "invcol_search")
+@router.callback_query(F.data.startswith("invcol_search"))
 async def invcol_search(callback: CallbackQuery, state: FSMContext):
     if not is_admin(callback.from_user.id):
         await callback.answer("⛔ Доступ запрещен", show_alert=True)
         return
+    slot = (await state.get_data()).get("invite_collection_slot")
+    if slot not in (1, 2) or callback.data != f"invcol_search:{slot}":
+        await callback.answer("Устаревшая кнопка другого сбора.", show_alert=True)
+        return
     await send_callback_with_background(
         callback,
-        "🔍 *ПОИСК СОБИРАТЕЛЯ*\n━━━━━━━━━━━━━━━━━━━━━━\n\n"
+        f"🔍 *ПОИСК СОБИРАТЕЛЯ — СБОР №{slot}*\n━━━━━━━━━━━━━━━━━━━━━━\n\n"
         "Пришлите числовой ID пользователя или его игровой тег (можно с @ или без):",
-        reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="❌ Отмена", callback_data="admin_invite")]]),
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="❌ Отмена", callback_data=f"admin_invite:{slot}")]]),
         parse_mode="Markdown"
     )
     await state.set_state(AdminStates.waiting_invite_collector_search)
@@ -22149,14 +22173,16 @@ async def process_invite_collector_search(message: Message, state: FSMContext):
     await set_invite_collector(state, found)
     await send_invite_collector_confirm_new(message, found, slot=slot)
 
-@router.callback_query(F.data == "invcol_next")
+@router.callback_query(F.data.startswith("invcol_next"))
 async def invcol_next(callback: CallbackQuery, state: FSMContext):
     if not is_admin(callback.from_user.id):
         await callback.answer("⛔ Доступ запрещен", show_alert=True)
         return
     data = await state.get_data()
-    if not data.get('invite_collector_id') or data.get("invite_collection_slot") not in (1, 2):
-        await callback.answer("❌ Выберите собирателя нужного сбора", show_alert=True)
+    slot = data.get("invite_collection_slot")
+    if (not data.get('invite_collector_id') or slot not in (1, 2)
+            or callback.data != f"invcol_next:{slot}"):
+        await callback.answer("❌ Выберите собирателя нужного сбора заново", show_alert=True)
         return
     await render_invite_send_confirm(callback, data)
     await callback.answer()
