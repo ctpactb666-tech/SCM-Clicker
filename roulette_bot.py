@@ -124,7 +124,7 @@ async def roulette_toggle(callback: CallbackQuery):
 
 @router.message(F.chat.type == "private", F.text == "🎟 Мои пропуска")
 @router.message(F.chat.type == "private", Command("passes"))
-@router.message(F.chat.type == "private", F.text.regexp(r"^/start(?:@\\w+)? roulette_pass$"))
+@router.message(F.chat.type == "private", F.text.regexp(r"^/start(?:@\w+)? roulette_pass$"))
 async def guest_pass_info(message: Message):
     """Legacy old-keyboard entry: passes are usable ONLY during E-guest signup."""
     await message.answer(
@@ -169,7 +169,6 @@ async def guest_one_pay(callback: CallbackQuery, state: FSMContext):
     from database import Database
     from handlers import (check_subscription, get_plus_guest_slot_limit,
                           update_party_slots_message, main_keyboard_for)
-    from keyboards import Keyboards
     if callback.message.chat.type != "private":
         await callback.answer("Откройте личный чат.", show_alert=True)
         return
@@ -184,6 +183,7 @@ async def guest_one_pay(callback: CallbackQuery, state: FSMContext):
         expected_cost, profile_id = int(parts[2]), int(parts[3])
         if expected_cost <= 0 or abs(profile_id) != callback.from_user.id:
             raise ValueError("Некорректные параметры")
+        plus_cap = get_plus_guest_slot_limit()
         with Database() as db:
             current_profile = db.get_effective_user_id(callback.from_user.id)
             if current_profile != profile_id:
@@ -194,7 +194,7 @@ async def guest_one_pay(callback: CallbackQuery, state: FSMContext):
                 raise ValueError("Цена участия изменилась. Откройте предложение заново.")
             remaining = db.redeem_primary_guest_slot(
                 current_profile, callback.from_user.id, chat_id,
-                cost, get_plus_guest_slot_limit(),
+                cost, plus_cap,
             )
     except ValueError as exc:
         await callback.answer(str(exc)[:180], show_alert=True)
