@@ -61,7 +61,7 @@ async def games_selection_menu(message: Message, state: FSMContext):
         "🎮 НАШИ ИГРЫ — SCM PARTY\n\n"
         "Выберите игру кнопкой под строкой ввода.\n"
         "После выбора нажмите «Открыть», чтобы запустить её в Telegram.\n\n"
-        "🎟 Ваши выигранные пропуска доступны в «Мои пропуска».\n"
+        "🎟 Бесплатные пропуска применяются при записи гостем за Е.\n"
         "Для возврата нажмите «🔙 Главное меню».",
         reply_markup=Keyboards.games_keyboard(is_admin_user=show_roulette),
         parse_mode=None,
@@ -85,7 +85,6 @@ async def roulette_open(message: Message):
         return
     keyboard = InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text="🎰 Открыть рулетку SCM", web_app=WebAppInfo(url=url))],
-        [InlineKeyboardButton(text="🎟 Мои бесплатные пропуска", callback_data="roulette:pass:list")],
     ])
     await message.answer("🎰 SCM PARTY — Колесо удачи\n\nОткрывайте рулетку кнопкой ниже.", reply_markup=keyboard)
 
@@ -123,138 +122,106 @@ async def roulette_toggle(callback: CallbackQuery):
     await callback.answer("Доступ обновлён")
 
 
-async def _send_passes(message, telegram_id):
-    from roulette_features import available_guest_passes
-    from models import Participant
-    with SessionLocal() as db:
-        registered = bool(db.query(Participant.user_id).filter_by(user_id=telegram_id).first())
-    if not registered:
-        await message.answer("Сначала зарегистрируйтесь в SCM Bot. Пропуск сохраняется в рулетке.")
-        return
-    passes = available_guest_passes(telegram_id)
-    if not passes:
-        await message.answer(
-            "🎟 У вас пока нет неиспользованных пропусков.\n"
-            "Они выпадают в рулетке SCM PARTY и отображаются в «Моих призах»."
-        )
-        return
-    rows = [[InlineKeyboardButton(
-        text=f"🎟 {p['title']} · №{p['id']}",
-        callback_data=f"roulette:pass:choose:{p['id']}"
-    )] for p in passes[:20]]
-    await message.answer(
-        f"🎟 Ваши бесплатные пропуска: {len(passes)}\n\n"
-        "Один пропуск заменяет оплату ОДНОГО гостевого места за Е "
-        "в открытом сборе №1 или №2. Е-баллы при применении не списываются.\n"
-        "Пропуск не расходуется, если мест нет или гости за Е отключены.\n\n"
-        "Выберите пропуск, затем сбор:",
-        reply_markup=InlineKeyboardMarkup(inline_keyboard=rows),
-    )
-
-
 @router.message(F.chat.type == "private", F.text == "🎟 Мои пропуска")
 @router.message(F.chat.type == "private", Command("passes"))
-@router.message(F.chat.type == "private", F.text.regexp(r"^/start(?:@\w+)? roulette_pass$"))
-async def roulette_my_passes(message: Message):
-    await _send_passes(message, message.from_user.id)
-
-
-@router.callback_query(F.data == "roulette:pass:list")
-async def roulette_passes_list(callback: CallbackQuery):
-    if callback.message.chat.type != "private":
-        await callback.answer("Откройте личный чат с ботом.", show_alert=True)
-        return
-    await _send_passes(callback.message, callback.from_user.id)
-    await callback.answer()
+@router.message(F.chat.type == "private", F.text.regexp(r"^/start(?:@\\w+)? roulette_pass$"))
+async def guest_pass_info(message: Message):
+    """Legacy old-keyboard entry: passes are usable ONLY during E-guest signup."""
+    await message.answer(
+        "🎟 Бесплатный гостевой пропуск хранится в разделе «Мои призы» рулетки.\n\n"
+        "Для применения откройте «🎟 УЧАСТВОВАТЬ», выберите сбор №1 или №2, "
+        "затем «🎖 Гость за Е». Если пропуск есть, бот предложит применить "
+        "его за 0 Е вместо списания е-баллов.\n"
+        "Если гости за Е отключены или нет свободных мест, пропуск сохранится.",
+        parse_mode=None,
+    )
 
 
 @router.callback_query(F.data.startswith("roulette:pass:choose:"))
-async def roulette_pass_choose(callback: CallbackQuery):
-    from roulette_features import available_guest_passes
-    if callback.message.chat.type != "private":
-        await callback.answer("Только в личном чате.", show_alert=True)
-        return
-    try:
-        pass_id = int(callback.data.rsplit(":", 1)[1])
-    except (ValueError, IndexError):
-        await callback.answer("Некорректный пропуск", show_alert=True)
-        return
-    if not any(p["id"] == pass_id for p in available_guest_passes(callback.from_user.id)):
-        await callback.answer("Пропуск уже использован или недоступен", show_alert=True)
-        return
-    keyboard = InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="☀️ Применить к сбору №1",
-                              callback_data=f"roulette:pass:pick:1:{pass_id}")],
-        [InlineKeyboardButton(text="🌙 Применить к сбору №2",
-                              callback_data=f"roulette:pass:pick:2:{pass_id}")],
-        [InlineKeyboardButton(text="⬅️ Назад к пропускам", callback_data="roulette:pass:list")]
-    ])
-    await callback.message.answer(
-        "🎟 Выберите сбор для бесплатного гостевого пропуска.\n"
-        "Должен быть открыт набор гостей именно за Е-баллы. "
-        "В режиме рандомайзера и «Без гостей» пропуск неприменим.",
-        reply_markup=keyboard,
-    )
-    await callback.answer()
-
-
 @router.callback_query(F.data.startswith("roulette:pass:pick:"))
-async def roulette_pass_pick(callback: CallbackQuery):
-    from database import Database
-    from roulette_features import available_guest_passes
-    from handlers import check_subscription
+@router.callback_query(F.data == "roulette:pass:list")
+async def guest_pass_old_button(callback: CallbackQuery):
+    """Old inline cards are not a parallel shortcut around collection signup."""
+    await callback.answer(
+        "Пропуск применяется при записи: Участвовать → Сбор → Гость за Е.",
+        show_alert=True,
+    )
+
+
+@router.callback_query(F.data == "scm1_eguest:cancel")
+async def guest_one_cancel(callback: CallbackQuery):
     if callback.message.chat.type != "private":
         await callback.answer("Только в личном чате.", show_alert=True)
         return
     try:
-        _, _, _, slot_s, pass_s = callback.data.split(":")
-        slot, pass_id = int(slot_s), int(pass_s)
-        if slot not in (1, 2) or pass_id < 1:
-            raise ValueError()
-    except (ValueError, IndexError):
-        await callback.answer("Неверные данные", show_alert=True)
+        await callback.message.edit_reply_markup(reply_markup=None)
+    except Exception:
+        pass
+    await callback.answer("Отменено, пропуск и е-баллы сохранены.")
+
+
+@router.callback_query(F.data.startswith("scm1_eguest:pay:"))
+async def guest_one_pay(callback: CallbackQuery, state: FSMContext):
+    """Pay for slot #1 after the user declined their prize pass.
+
+    All price/profile/seat checks happen under the regular Database method.
+    """
+    from database import Database
+    from handlers import (check_subscription, get_plus_guest_slot_limit,
+                          update_party_slots_message, main_keyboard_for)
+    from keyboards import Keyboards
+    if callback.message.chat.type != "private":
+        await callback.answer("Откройте личный чат.", show_alert=True)
         return
     subscribed, reason = await check_subscription(callback.bot, callback.from_user.id)
     if not subscribed:
         await callback.answer(reason[:180], show_alert=True)
         return
-    if not any(p["id"] == pass_id for p in available_guest_passes(callback.from_user.id)):
-        await callback.answer("Этот пропуск уже недоступен", show_alert=True)
+    try:
+        parts = callback.data.split(":")
+        if len(parts) != 4:
+            raise ValueError("Некорректная кнопка")
+        expected_cost, profile_id = int(parts[2]), int(parts[3])
+        if expected_cost <= 0 or abs(profile_id) != callback.from_user.id:
+            raise ValueError("Некорректные параметры")
+        with Database() as db:
+            current_profile = db.get_effective_user_id(callback.from_user.id)
+            if current_profile != profile_id:
+                raise ValueError("Игровой профиль изменился. Начните запись заново.")
+            chat_id = db.get_guest_wallet_chat_id()
+            cost = db._primary_guest_e_cost()
+            if cost != expected_cost:
+                raise ValueError("Цена участия изменилась. Откройте предложение заново.")
+            remaining = db.redeem_primary_guest_slot(
+                current_profile, callback.from_user.id, chat_id,
+                cost, get_plus_guest_slot_limit(),
+            )
+    except ValueError as exc:
+        await callback.answer(str(exc)[:180], show_alert=True)
         return
-    with Database() as db:
-        profile_id = db.get_effective_user_id(callback.from_user.id)
-        if not db._valid_collection_profile_id(profile_id):
-            await callback.answer("Сначала зарегистрируйте игровой профиль", show_alert=True)
-            return
-        if slot == 1:
-            opened = db._primary_live_setting("collection_open", "0") == "1"
-            mode = db._primary_guest_mode()
-            seats = db._primary_capacity_limits()["guest"]
-            info = f"Режим гостей: {mode}; максимум мест: {seats}"
-            possible = opened and mode in ("e", "legacy") and seats > 0
-        else:
-            item = db.get_collection_slot(2)
-            offer = db.get_collection_two_e_guest_availability()
-            possible = bool(item and item.status == "open" and offer["available"] > 0)
-            info = f"Свободных мест за Е: {offer['available']}"
-    if not possible:
-        await callback.answer("В этом сборе нет доступных гостевых мест за Е. Пропуск сохранён.", show_alert=True)
+    except Exception:
+        import logging
+        logging.getLogger(__name__).exception("SCM_GUEST_ONE_E_PAY_FAILED")
+        await callback.answer("Ошибка оплаты. Проверьте баланс и повторите запись.", show_alert=True)
         return
-    keyboard = InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(
-            text=f"✅ Стать гостем сбора №{slot} за пропуск (0 Е)",
-            callback_data=f"roulette:pass:use:{slot}:{pass_id}:{profile_id}")],
-        [InlineKeyboardButton(text="❌ Отмена", callback_data=f"roulette:pass:choose:{pass_id}")],
-    ])
+    await state.clear()
+    try:
+        await callback.message.edit_reply_markup(reply_markup=None)
+    except Exception:
+        pass
     await callback.message.answer(
-        f"🎟 Пропуск №{pass_id} · сбор №{slot}\n"
-        f"Игровой профиль: {profile_id}\n"
-        f"{info}\n\n"
-        "Стоимость: 0 Е. Пропуск расходуется только после подтверждённой записи.\n"
-        "После нажатия откройте профиль бота для проверки участия.",
-        reply_markup=keyboard,
+        f"🎉 Вы записаны гостем сбора №1!\n"
+        f"🪙 Списано: {cost} Е. Остаток: {remaining} Е.\n"
+        "🎟 Бесплатный пропуск не использован и сохранён.",
+        reply_markup=await main_keyboard_for(callback.from_user.id),
+        parse_mode=None,
     )
-    await callback.answer()
+    try:
+        await update_party_slots_message(callback.bot)
+    except Exception:
+        import logging
+        logging.getLogger(__name__).exception("SCM_GUEST_ONE_PAID_BOARD_REFRESH_FAILED")
+    await callback.answer("Участие подтверждено")
 
 
 @router.callback_query(F.data.startswith("roulette:pass:use:"))
