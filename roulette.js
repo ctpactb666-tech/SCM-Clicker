@@ -7,9 +7,9 @@ let state=null,taskData=null,inventoryData=null,adminData=null,adminTaskData=nul
 let currentPage='home',prizeTab='possible',rotation=0,spinning=false,timer=null,soundOn=true;
 let activeWheelAnimation=null;
 let adminHistoryOffset=0;
-const icons={e:'🪙',free:'🎟️',gift:'🎁',boost:'⚡'};
+const icons={e:'🪙',free:'🎟️',gift:'🎁',boost:'⚡',pass:'🎟️'};
 const taskIcons={visit_bot:'🏠',taps:'👆',clicker_registered:'🎮',collection:'🏆',chat_member:'👥',referrals:'💌'};
-const kindLabels={e:'Е-баллы',free:'Бесплатный прокрут',gift:'Подарок',boost:'×2 к доходу за тап'};
+const kindLabels={e:'Е-баллы',free:'Бесплатный прокрут',gift:'Подарок',boost:'×2 к доходу за тап',pass:'Бесплатный пропуск гостя на сбор за Е'};
 const taskKindLabels={visit_bot:'Вход в SCM Bot',taps:'Клики в Clicker',clicker_registered:'Аккаунт Clicker',collection:'Участие в сборе',chat_member:'Участие в основном чате',referrals:'Приглашённые друзья'};
 const palette=['#a809ea','#e98008','#0665e7','#d91677','#13a85a','#6b28d2','#e34b21','#884bd5','#e1aa10','#17a1c2','#ed38a6','#6e26e1'];
 const fmt=n=>Number(n||0).toLocaleString('ru-RU');
@@ -77,10 +77,10 @@ function drawWheel(){
   c.font=(size+13)+'px Arial';c.shadowColor='#000';c.shadowBlur=6;
   c.fillText(icons[p.kind]||'🎁',0,-size*.8);
   c.font='900 '+size+'px Arial';c.fillStyle='#fff';c.shadowBlur=6;
-  const label=p.kind==='e'?fmt(p.amount):p.kind==='free'?'БЕСПЛ.':p.kind==='boost'?'×2 ТАП':'ПОДАРОК';
+  const label=p.kind==='e'?fmt(p.amount):p.kind==='free'?'БЕСПЛ.':p.kind==='boost'?'×2 ТАП':p.kind==='pass'?'ПРОПУСК':'ПОДАРОК';
   c.fillText(label,0,size*.37);
   c.font='bold '+Math.max(13,Math.floor(size*.54))+'px Arial';c.fillStyle='#ffeeb5';
-  c.fillText(p.kind==='e'?'е-баллов':p.kind==='boost'?p.amount+' мин':p.kind==='free'?'прокрут':'сюрприз',0,size*1.16);
+  c.fillText(p.kind==='e'?'е-баллов':p.kind==='boost'?p.amount+' мин':p.kind==='free'?'прокрут':p.kind==='pass'?'на сбор':'сюрприз',0,size*1.16);
   c.restore();
   a+=sweep;
  });
@@ -137,9 +137,9 @@ function showWin(result){
  const p=result.prize,price=Number(result.price_e??p.price_e??0),win=Number(result.won_e??(p.kind==='e'?p.amount:0));
  const net=Number(result.net_e??(win-price)),isFree=price===0;
  $('winPrize').textContent=p.kind==='e'?fmt(p.amount):p.title;
- $('winDetail').textContent=p.kind==='e'?'е-баллов':p.kind==='free'?'Бесплатное вращение добавлено':p.kind==='boost'?'Бонус появится в «Моих призах»':'Подарок ожидает выдачи администратором';
+ $('winDetail').textContent=p.kind==='e'?'е-баллов':p.kind==='free'?'Бесплатное вращение добавлено':p.kind==='boost'?'Бонус появится в «Моих призах»':p.kind==='pass'?'🎟 В «Моих призах» → «В бота» выберите сбор для бесплатной записи гостем':'Подарок ожидает выдачи администратором';
  $('receiptCost').textContent=isFree?'Бесплатно':'−'+fmt(price)+' Е';
- $('receiptWin').textContent=win?'+'+fmt(win)+' Е':(p.kind==='free'?'🎟 1 вращение':'Предмет');
+ $('receiptWin').textContent=win?'+'+fmt(win)+' Е':(p.kind==='free'?'🎟 1 вращение':p.kind==='pass'?'🎟 Пропуск':'Предмет');
  $('receiptNet').textContent=(net>0?'+':'')+fmt(net)+' Е';
  $('receiptNet').classList.toggle('negative',net<0);
  $('receiptBalance').textContent=fmt(result.balance_after??result.balance_e??state.balance_e)+' Е';
@@ -277,13 +277,20 @@ async function loadInventory(){
   inventoryData=await api('/api/roulette/prizes');
   $('myPrizeList').innerHTML=inventoryData.prizes.map(p=>{
    const expiry=p.expires_at&&new Date(p.expires_at+'Z').getTime()<Date.now();
-   const status=p.status==='pending'?'Ожидает выдачи':p.status==='used'?'Выдан':p.status==='activated'?(expiry?'Истёк':'Активен до '+dateStr(p.expires_at)):'Доступен';
-   const btn=p.status==='active'&&p.kind==='boost'?'<button class="tinybtn" data-useprize="'+p.id+'">Использовать</button>':'<span class="percentage">'+esc(status)+'</span>';
-   return '<div class="list-card"><span class="emblem">'+(icons[p.kind]||'🎁')+'</span><span class="list-card-main"><b>'+esc(p.title)+'</b><small>'+dateStr(p.acquired_at)+'</small></span>'+btn+'</div>';
+   const status=p.status==='pending'?'Ожидает выдачи':p.status==='used'?(p.kind==='pass'?'Применён':'Выдан'):p.status==='activated'?(expiry?'Истёк':'Активен до '+dateStr(p.expires_at)):'Доступен';
+   const btn=p.status==='active'&&p.kind==='boost'?'<button class="tinybtn" data-useprize="'+p.id+'">Использовать</button>':p.status==='active'&&p.kind==='pass'?'<button class="tinybtn" data-passbot="'+p.id+'">В бота</button>':'<span class="percentage">'+esc(status)+'</span>';
+   return '<div class="list-card"><span class="emblem">'+(icons[p.kind]||'🎁')+'</span><span class="list-card-main"><b>'+esc(p.title)+'</b><small>'+dateStr(p.acquired_at)+(p.kind==='pass'?' · гостевое место за 0 Е':'')+'</small></span>'+btn+'</div>';
   }).join('')||'<div class="empty-card">Полученных предметов ещё нет. Денежные выигрыши сразу зачисляются в баланс Е.</div>';
  }catch(e){$('myPrizeList').innerHTML='<div class="empty-card">'+esc(e.message)+'</div>'}
 }
 $('myPrizeList').addEventListener('click',async e=>{
+ const pass=e.target.closest('[data-passbot]');
+ if(pass){
+  const link=inventoryData&&inventoryData.bot_pass_link;
+  notify('В SCM Bot нажмите «🎟 Мои пропуска» или отправьте /passes');
+  if(link&&tg&&tg.openTelegramLink){try{tg.openTelegramLink(link);return}catch(err){}}
+  if(tg&&tg.close)tg.close();return;
+ }
  const b=e.target.closest('[data-useprize]');if(!b)return;
  b.disabled=true;
  try{await api('/api/roulette/prizes/use','POST',{id:Number(b.dataset.useprize)});notify('⚡ Бонус активирован! Открой SCM Clicker');await loadInventory()}
@@ -310,7 +317,7 @@ function renderPrizeEditor(){
  adminData.config.prizes.forEach((p,i)=>{
  html+='<div class="admin-block" data-prizeindex="'+i+'"><div class="action-row"><h4>🎁 Слот №'+(i+1)+'</h4><button type="button" data-removeprize="'+i+'" class="danger mini-control">Удалить</button></div><div class="form-grid">'+
  '<label>Название<input data-field="title" maxlength="120" value="'+at(p.title)+'"></label>'+
- '<label>Тип<select data-field="kind"><option value="e" '+(p.kind==='e'?'selected':'')+'>Е-баллы</option><option value="free" '+(p.kind==='free'?'selected':'')+'>Бесплатный прокрут</option><option value="boost" '+(p.kind==='boost'?'selected':'')+'>×2 к тапу</option><option value="gift" '+(p.kind==='gift'?'selected':'')+'>Подарок</option></select></label>'+
+ '<label>Тип<select data-field="kind"><option value="e" '+(p.kind==='e'?'selected':'')+'>Е-баллы</option><option value="free" '+(p.kind==='free'?'selected':'')+'>Бесплатный прокрут</option><option value="boost" '+(p.kind==='boost'?'selected':'')+'>×2 к тапу</option><option value="gift" '+(p.kind==='gift'?'selected':'')+'>Подарок</option><option value="pass" '+(p.kind==='pass'?'selected':'')+'>Бесплатный пропуск на сбор</option></select></label>'+
  '<label>Количество Е / минут<input data-field="amount" type="number" value="'+p.amount+'"></label>'+
  '<label>Вес вероятности<input data-field="weight" type="number" min="0" max="100000" value="'+p.weight+'"></label>'+
  '<label class="checkline"><input type="checkbox" data-field="active" '+(p.active?'checked':'')+'> Активен</label></div></div>';
@@ -412,7 +419,7 @@ $('adminBack').addEventListener('click',adminBack);
 $('adminMenu').addEventListener('click',e=>{const b=e.target.closest('[data-adminview]');if(b)adminOpen(b.dataset.adminview)});
 $('adminDetail').addEventListener('change',e=>{
  const c=e.target.closest('[data-field="kind"]');
- if(c){const row=c.closest('[data-prizeindex]'),amt=row&&row.querySelector('[data-field="amount"]');if(amt){const defaults={e:50,free:1,boost:60,gift:0};amt.value=defaults[c.value]||0}}
+ if(c){const row=c.closest('[data-prizeindex]'),amt=row&&row.querySelector('[data-field="amount"]');if(amt){const defaults={e:50,free:1,boost:60,gift:0,pass:1};amt.value=defaults[c.value]||0}}
 });
 $('adminDetail').addEventListener('click',async e=>{
  const sub=e.target.closest('[data-adminview]');if(sub){adminOpen(sub.dataset.adminview);return}
