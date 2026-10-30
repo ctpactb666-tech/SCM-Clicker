@@ -99,6 +99,21 @@ class CollectorRoundScopeTests(unittest.TestCase):
         state.update_data.assert_awaited_once_with(invite_collection_slot=2)
         show.assert_awaited_once_with(message, 0, slot=2)
 
+    def test_legacy_unscoped_button_cannot_pick_first_round_silently(self):
+        message = SimpleNamespace(
+            chat=SimpleNamespace(type="private"),
+            from_user=SimpleNamespace(id=55),
+            text="🎮 Пригласить в игру",
+            answer=AsyncMock(),
+        )
+        state = SimpleNamespace(clear=AsyncMock(), update_data=AsyncMock())
+        with patch.object(handlers, "is_admin", return_value=True), \
+             patch.object(handlers, "Database") as db:
+            asyncio.run(handlers.handle_admin_invite_btn(message, state))
+        message.answer.assert_awaited_once()
+        state.clear.assert_not_awaited()
+        db.assert_not_called()
+
     def test_stale_send_button_rejected_before_any_database_write(self):
         callback = SimpleNamespace(
             from_user=SimpleNamespace(id=55),
