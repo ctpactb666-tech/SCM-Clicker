@@ -6,6 +6,7 @@ try{tg&&tg.ready();tg&&tg.expand();}catch(e){}
 let state=null,taskData=null,inventoryData=null,adminData=null,adminTaskData=null;
 let currentPage='home',prizeTab='possible',rotation=0,spinning=false,timer=null,soundOn=true;
 let activeWheelAnimation=null;
+let paintedWheelSignature='';
 let adminHistoryOffset=0;
 const icons={e:'🪙',free:'🎟️',gift:'🎁',boost:'⚡',pass:'🎟️'};
 const taskIcons={visit_bot:'🏠',taps:'👆',clicker_registered:'🎮',collection:'🏆',chat_member:'👥',referrals:'💌'};
@@ -26,15 +27,22 @@ async function api(path,method='GET',data){
  return out;
 }
 function goto(page){
- if(!state||!['home','wheel','tasks','prizes','history','admin'].includes(page))return;
+ if(!state||!['home','wheel','tasks','prizes','admin'].includes(page))return;
+ if(spinning&&page!==currentPage)return;
  if(page==='admin'&&!state.is_admin)return;
  document.querySelectorAll('.page').forEach(x=>x.classList.toggle('active',x.id===page));
- document.querySelectorAll('[data-nav]').forEach(b=>b.classList.toggle('active',b.dataset.nav===page));
+ document.querySelectorAll('#bottomNav [data-nav]').forEach(b=>{
+  b.classList.toggle('active',b.dataset.nav===page);
+  if(b.dataset.nav===page)b.setAttribute('aria-current','page');
+  else b.removeAttribute('aria-current');
+ });
  currentPage=page;document.body.dataset.page=page;window.scrollTo(0,0);
  if(page==='tasks')loadTasks();
- if(page==='prizes'&&prizeTab==='mine')loadInventory();
+ if(page==='prizes'){
+  if(prizeTab==='mine')loadInventory();
+  if(prizeTab==='history')refreshState(false);
+ }
  if(page==='admin')loadAdmin();
- if(page==='history')refreshState(false);
 }
 document.addEventListener('click',e=>{
  const nav=e.target.closest('[data-nav]');
@@ -45,15 +53,23 @@ document.addEventListener('click',e=>{
 $('helpBtn').addEventListener('click',()=>{$('helpOverlay').hidden=false});
 $('closeHelp').addEventListener('click',()=>{$('helpOverlay').hidden=true});
 function setPrizeTab(){
+ if(!['possible','mine','history'].includes(prizeTab))prizeTab='possible';
  document.querySelectorAll('[data-prizetab]').forEach(b=>b.classList.toggle('selected',b.dataset.prizetab===prizeTab));
  $('possibleList').hidden=prizeTab!=='possible';
  $('myPrizeList').hidden=prizeTab!=='mine';
+ $('historyList').hidden=prizeTab!=='history';
  if(prizeTab==='mine')loadInventory();
+ if(prizeTab==='history'&&!spinning)refreshState(false);
 }
 function sectors(){return state?state.config.prizes.filter(p=>p.active&&p.weight>0):[]}
 function drawWheel(){
  const cvs=$('wheelCanvas');const c=cvs.getContext('2d');if(!c||!state)return;
  const d=cvs.width,mid=d/2,r=d/2-12,items=sectors(),count=items.length||1;
+ // Redraw only when wheel contents change. Frequent full 900×900 canvas
+ // repaints during the rotor animation caused compositing churn in WebView.
+ const signature=JSON.stringify(items.map(p=>[p.id,p.kind,p.amount,p.title,p.weight]));
+ if(signature===paintedWheelSignature)return;
+ paintedWheelSignature=signature;
  c.clearRect(0,0,d,d);
  let a=-Math.PI/2;
  items.forEach((p,i)=>{
@@ -196,7 +212,9 @@ function showSpinDebit(result){
 async function spin(){
  if(spinning||!state)return;
  if(state.spins_today>=state.config.daily_spin_limit){notify('Дневной лимит вращений исчерпан');return}
- spinning=true;render();
+ spinning=true;
+ document.body.classList.add('roulette-spinning');
+ render();
  $('spinLedger').hidden=true;
  beginWheelMotion();
  const key=sessionStorage.getItem('scmRoulettePendingKey')||keyGen();
@@ -226,7 +244,9 @@ async function spin(){
  }catch(e){notify(e.message+' Повторный запрос с тем же ключом не спишет Е повторно.')}
  finally{
   if(activeWheelAnimation){activeWheelAnimation.cancel();activeWheelAnimation=null}
-  spinning=false;$('spinTrack').hidden=true;render()
+  spinning=false;
+  document.body.classList.remove('roulette-spinning');
+  $('spinTrack').hidden=true;render()
  }
 }
 $('spinBtn').addEventListener('click',spin);
@@ -480,7 +500,12 @@ bulbs();
 (async function init(){
  try{
   state=await api('/api/roulette/state');
-  $('boot').hidden=true;$('app').hidden=false;render();
+  $('boot').hidden=true;$('app').hidden=false;
+  // Menu lives outside <main> so the spinning wheel cannot reflow it.
+  // Reveal only after Telegram auth and the rest of the UI are ready.
+  $('bottomNav').hidden=false;
+  document.querySelector('#bottomNav [data-nav="home"]').setAttribute('aria-current','page');
+  render();
  }catch(e){
   $('boot').innerHTML='<div class="boot-glow">🔒</div><h1>SCM PARTY</h1><p>'+esc(e.message)+'</p><p>Откройте рулетку через кнопку в SCM Bot.</p>';
  }
