@@ -15,7 +15,7 @@ import aiohttp
 from aiohttp import web
 from sqlalchemy import BigInteger, Column, DateTime, Integer, String, UniqueConstraint, func
 
-from models import Settings, Participant, CollectionEntry
+from models import Settings, Participant, CollectionEntry, CollectionSlot
 from roulette import RouletteBase, RouletteSpin, BotSession, ROOT_IDS, _principal, allowed, is_admin, is_super
 
 TASKS_KEY = "scm_roulette_tasks_v1"
@@ -142,9 +142,10 @@ def _collection_progress(db, uid):
     # Only confirmed participation, not pending/rejected receipts.
     p=db.query(Participant).filter_by(user_id=uid).first()
     primary=bool(p and (p.paid or p.is_guest or (p.receipt_status or "").lower()=="approved"))
-    secondary=bool(db.query(CollectionEntry.id).filter(
-        CollectionEntry.user_id==uid,
-        CollectionEntry.receipt_status=="approved").first())
+    secondary=bool(db.query(CollectionEntry.id)
+        .join(CollectionSlot, CollectionSlot.id==CollectionEntry.collection_id)
+        .filter(CollectionEntry.user_id==uid, CollectionEntry.receipt_status=="approved",
+                CollectionSlot.status.notin_(("closed","finished","cancelled"))).first())
     return int(primary or secondary)
 
 
