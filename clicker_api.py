@@ -2977,6 +2977,7 @@ def make_app():
     try:
         from roulette import install_routes
         install_routes(app)
+        log.info("ROULETTE_INIT_OK: routes installed for /roulette and /api/roulette")
     except Exception:
         # Never prevent the production Clicker and SCM Bot from booting if
         # the optional roulette tables/routes fail to initialize.
