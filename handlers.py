@@ -21586,18 +21586,45 @@ async def process_numeric_setting(message: Message, state: FSMContext):
 
 
 async def render_payment_slot_picker(message: Message, real_user_id: int):
+    """Show ALL payment collection actions below Telegram's text input."""
     temp_data.setdefault(real_user_id, {})["admin_back_target"] = "scm_settings"
     temp_data[real_user_id]["payment_collection_slot"] = None
+    keyboard = ReplyKeyboardMarkup(
+        keyboard=[
+            [KeyboardButton(text="🟢 Сбор №1 — основной")],
+            [KeyboardButton(text="🔵 Сбор №2 — дополнительный")],
+            [KeyboardButton(text="🔙 Назад")],
+        ],
+        resize_keyboard=True,
+        input_field_placeholder="Выберите сбор для настройки оплаты...",
+    )
     sent = await message.answer(
         "💰 *НАСТРОЙКА ОПЛАТЫ*\n\nВыберите сбор. "
         "Реквизиты сборов №1 и №2 сохраняются независимо.",
-        reply_markup=InlineKeyboardMarkup(inline_keyboard=[
-            [InlineKeyboardButton(text="🟢 Сбор №1 — основной", callback_data="payment_slot:1")],
-            [InlineKeyboardButton(text="🔵 Сбор №2 — дополнительный", callback_data="payment_slot:2")],
-        ]),
+        reply_markup=keyboard,
         parse_mode="Markdown",
     )
     await clear_previous_tab_after(message, real_user_id, sent.message_id)
+
+
+@router.message(F.text.in_({"🟢 Сбор №1 — основной", "🔵 Сбор №2 — дополнительный"}))
+async def handle_payment_slot_reply_choice(message: Message, state: FSMContext):
+    """Reply-keyboard equivalent of the old inline payment_slot callback."""
+    admin_id = message.from_user.id
+    if message.chat.type != "private" or not is_admin(admin_id):
+        return
+    slot = 1 if message.text == "🟢 Сбор №1 — основной" else 2
+    if not _threshold_slot_allowed(admin_id, slot):
+        await message.answer("⛔ Недостаточно прав для настроек выбранного сбора.")
+        return
+    if slot == 2:
+        with Database() as db:
+            second = db.get_collection_slot(2)
+        if second is None or second.status not in ("draft", "open"):
+            await message.answer("Для настройки оплаты №2 подготовьте или откройте второй сбор.")
+            return
+    await state.clear()
+    await render_payment_edit_menu_reply(message, admin_id, slot)
 
 
 @router.callback_query(F.data.startswith("payment_slot:"))
@@ -21679,7 +21706,11 @@ async def admin_edit_payment(callback: CallbackQuery):
     if suffix not in ("", ":1", ":2"):
         await callback.answer("Некорректный номер сбора", show_alert=True)
         return
-    slot = int(suffix[1:]) if suffix else 1
+    if not suffix:
+        await render_payment_slot_picker(callback.message, callback.from_user.id)
+        await callback.answer()
+        return
+    slot = int(suffix[1:])
     if (not _threshold_slot_allowed(callback.from_user.id, slot)
             or (slot == 2 and callback.message.chat.type != "private")):
         await callback.answer("⛔ Доступ запрещён", show_alert=True)
