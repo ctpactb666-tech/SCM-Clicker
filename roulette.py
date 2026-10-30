@@ -46,6 +46,11 @@ DEFAULT = {
         {"id": "free", "title": "Бесплатное вращение", "kind": "free", "amount": 1, "weight": 10, "active": True},
         {"id": "boost_60", "title": "×2 к доходу за тап — 1 час", "kind": "boost", "amount": 60, "weight": 4, "active": True},
         {"id": "mystery", "title": "Секретный подарок", "kind": "gift", "amount": 0, "weight": 2, "active": True},
+        # One-use guest entry for the currently open E-paid collection.
+        # Administrators enable this prize explicitly; its value may be
+        # much higher than the ordinary capped monetary awards.
+        {"id": "guest_pass", "title": "🎟 Бесплатный пропуск гостя", "kind": "pass",
+         "amount": 1, "weight": 1, "active": False},
     ],
 }
 
@@ -159,10 +164,10 @@ def validate_config(data):
         active = p.get("active")
         if (not isinstance(pid, str) or not re.fullmatch(r"[a-zA-Z0-9_-]{1,40}", pid)
                 or pid in ids or not isinstance(title, str) or not 1 <= len(title.strip()) <= 120
-                or kind not in ("e", "free", "gift", "boost") or type(amount) is not int
+                or kind not in ("e", "free", "gift", "boost", "pass") or type(amount) is not int
                 or type(weight) is not int or not 0 <= weight <= 100000 or type(active) is not bool):
             raise ValueError("Некорректные данные или повторяющийся ID приза")
-        if (kind == "e" and not mn <= amount <= mx) or (kind == "free" and amount != 1) or (kind == "gift" and amount != 0) or (kind == "boost" and not 1 <= amount <= 1440):
+        if (kind == "e" and not mn <= amount <= mx) or (kind == "free" and amount != 1) or (kind == "gift" and amount != 0) or (kind == "boost" and not 1 <= amount <= 1440) or (kind == "pass" and amount != 1):
             raise ValueError("Размер приза вне диапазона")
         ids.add(pid)
         clean.append({"id": pid, "title": title.strip(), "kind": kind,
