@@ -446,7 +446,7 @@ function setAvatarPhoto(el,initial){
   const telegramUser=tg&&tg.initDataUnsafe&&tg.initDataUnsafe.user;
   const userId=Number(state?.user_id||telegramUser?.id||0);
   const serverUrl=Number.isSafeInteger(userId)&&userId>0
-    ?API_BASE+'/api/avatar/'+userId+'?v=20261030-2':'';
+    ?API_BASE+'/api/avatar/'+userId+'?v=20261030-4':'';
   const url=(telegramUser&&telegramUser.photo_url)||serverUrl;
   // Настоящий <img> с onerror вместо background-image - если ссылка Telegram
   // почему-то не грузится (бывает по CORS/протухшей ссылке), надёжно
@@ -675,7 +675,7 @@ function avaHtml(userId,initial,prominent=false){
   const placeholder=`<span class="avatar-fallback" aria-hidden="true">${fallback}</span>`;
   if(!Number.isSafeInteger(id)||id<=0||(avatarFailures.get(id)||0)>Date.now())
     return placeholder;
-  return placeholder+`<img src="${API_BASE}/api/avatar/${id}?v=20261030-2" alt=""
+  return placeholder+`<img src="${API_BASE}/api/avatar/${id}?v=20261030-4" alt=""
     loading="${prominent?'eager':'lazy'}" decoding="async" width="96" height="96"
     style="position:absolute;inset:0;display:block;width:100%;height:100%;object-fit:cover;object-position:center;border-radius:50%"
     onerror="this.onerror=null;avatarFailures.set(${id},Date.now()+60000);this.remove()">`;
