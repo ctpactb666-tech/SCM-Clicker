@@ -79,8 +79,8 @@ class AnnouncementFormattingTests(unittest.TestCase):
         self.assertNotIn("Перейти к дневному сбору", text)
         self.assertNotIn("<a href=", text)
         self.assertEqual([len(row) for row in keyboard.inline_keyboard], [1, 1])
-        self.assertEqual(keyboard.inline_keyboard[0][0].text, "☀️ ПЕРЕЙТИ К ДНЕВНОМУ СБОРУ №1")
-        self.assertEqual(keyboard.inline_keyboard[1][0].text, "🌙 ПЕРЕЙТИ К ВЕЧЕРНЕМУ СБОРУ №2")
+        self.assertEqual(keyboard.inline_keyboard[0][0].text, "☀️ Перейти к сбору №1")
+        self.assertEqual(keyboard.inline_keyboard[1][0].text, "🌙 Перейти к сбору №2")
 
     def test_sponsors_remain_joinable_after_dealer_tickets_sell_out(self):
         day = round_state(dealers=4, sponsors=2, tickets=0)
