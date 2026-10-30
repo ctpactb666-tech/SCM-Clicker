@@ -17268,6 +17268,7 @@ async def ask_manual_guests_step(message: Message, state: FSMContext):
             manual_max_guest=0, manual_randomizer_enabled=False,
             manual_guest_mode="none", manual_guest_e_cost=0,
         )
+        await state.set_state(None)
         await show_manual_collection_confirm(None, state, text_message=message)
         return
     await message.answer(

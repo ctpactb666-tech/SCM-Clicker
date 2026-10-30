@@ -97,6 +97,7 @@ class SponsorOnlyWizardTests(unittest.IsolatedAsyncioTestCase):
             "manual_include_ruby": True, "manual_include_donat": False,
         })
         state.update_data = AsyncMock()
+        state.set_state = AsyncMock()
         with patch.object(handlers, "show_manual_collection_confirm",
                           new_callable=AsyncMock) as confirm:
             await handlers.ask_manual_guests_step(message, state)
