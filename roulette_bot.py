@@ -8,6 +8,7 @@ from urllib.parse import urlsplit
 
 from aiogram import F, Router
 from aiogram.filters import Command
+from aiogram.fsm.context import FSMContext
 from aiogram.types import Message, CallbackQuery, InlineKeyboardMarkup, InlineKeyboardButton, WebAppInfo
 
 from models import SessionLocal
@@ -33,6 +34,42 @@ def _toggle_keyboard(enabled):
             text="🔴 Выключить для пользователей" if enabled else "🟢 Включить для пользователей",
             callback_data="roulette:public:toggle")],
     ])
+
+
+@router.message(F.chat.type == "private", F.text == "🎮 Наши игры")
+async def games_selection_menu(message: Message, state: FSMContext):
+    """Open Telegram reply keyboard with all games; preserve signed Mini App launches.
+
+    The selection remains visible beneath the input. SCM Clicker and roulette
+    have their own existing handlers that send authenticated INLINE WebApp
+    launch buttons when tapped. No database or wallet changes occur here.
+    """
+    from keyboards import Keyboards
+    from roulette import allowed
+    try:
+        # The Clicker must remain accessible even if the optional roulette
+        # storage/settings are temporarily unavailable.
+        with SessionLocal() as db:
+            show_roulette = allowed(db, message.from_user.id)
+    except Exception:
+        show_roulette = False
+
+    # Do not leave an old registration/admin FSM state active: otherwise
+    # a game button could be interpreted as a nickname, amount, or receipt.
+    await state.clear()
+    await message.answer(
+        "🎮 НАШИ ИГРЫ — SCM PARTY\n\n"
+        "Выберите игру кнопкой под строкой ввода.\n"
+        "После выбора нажмите «Открыть», чтобы запустить её в Telegram.\n\n"
+        "🎟 Ваши выигранные пропуска доступны в «Мои пропуска».\n"
+        "Для возврата нажмите «🔙 Главное меню».",
+        reply_markup=Keyboards.games_keyboard(is_admin_user=show_roulette),
+        parse_mode=None,
+    )
+    try:
+        await message.delete()
+    except Exception:
+        pass
 
 
 @router.message(F.chat.type == "private", F.text == "🎰 Рулетка")
