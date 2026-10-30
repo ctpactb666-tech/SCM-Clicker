@@ -4,6 +4,7 @@ Only root superadmins can turn public access on/off.
 Admins can preview while the public gate is closed.
 """
 import os
+from urllib.parse import urlsplit
 
 from aiogram import F, Router
 from aiogram.types import Message, CallbackQuery, InlineKeyboardMarkup, InlineKeyboardButton, WebAppInfo
@@ -16,8 +17,13 @@ router = Router(name="scm_roulette")
 
 def _miniapp_url():
     from config import config
-    source = (os.getenv("BOTHOST_PUBLIC_URL") or config.MINIAPP_API_URL or config.MINIAPP_URL).strip().rstrip("/")
-    return source + "/roulette"
+    source = (os.getenv("BOTHOST_PUBLIC_URL") or config.MINIAPP_API_URL or config.MINIAPP_URL).strip()
+    # The Clicker may be configured with an index.html path or ?api=...
+    # Roulette runs on the same server but at /roulette, not at /index.html/roulette.
+    parts = urlsplit(source)
+    if parts.scheme != "https" or not parts.netloc:
+        return ""
+    return parts.scheme + "://" + parts.netloc + "/roulette"
 
 
 def _toggle_keyboard(enabled):
