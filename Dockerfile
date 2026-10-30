@@ -13,6 +13,10 @@ RUN python -m pip install --no-cache-dir -r /app/requirements.txt \
 
 COPY . /app
 
+# Reject syntax errors during image build, before Bothost starts the bot.
+# This catches accidental unclosed calls in handlers.py and other entrypoints.
+RUN python -m py_compile /app/bot.py /app/handlers.py /app/keyboards.py /app/collection_announcements.py
+
 # Persist application data through the configured Bothost volume.
 ENV DATA_DIR=/app/data
 RUN mkdir -p /app/data
