@@ -48,7 +48,8 @@ class Keyboards:
                 # Ordinary SCM Party menus must still render normally.
                 show_roulette = False
         if show_roulette:
-            keyboard.append([KeyboardButton(text="🎰 Рулетка")])
+            keyboard.append([KeyboardButton(text="🎰 Рулетка"),
+                             KeyboardButton(text="🎟 Мои пропуска")])
         keyboard += [
             [KeyboardButton(text="🎮 SCM Clicker")],
             [KeyboardButton(text="👤 Профиль"), KeyboardButton(text="📋 Список")],
