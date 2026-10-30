@@ -18,7 +18,7 @@ class Keyboards:
 
     # ===== ГЛАВНОЕ МЕНЮ (кнопки ПОД полем ввода текста) =====
     @staticmethod
-    def main_keyboard(is_admin_user: bool = False) -> ReplyKeyboardMarkup:
+    def main_keyboard(is_admin_user: bool = False, show_giveaway: bool = False) -> ReplyKeyboardMarkup:
         """
         Постоянное меню внизу экрана (Reply-клавиатура).
         Показывается после /start и остаётся под полем ввода.
@@ -26,14 +26,16 @@ class Keyboards:
         Победитель/Оплата/Гости убраны отсюда - это функции админ-панели,
         не нужны как быстрый доступ в общем меню.
 
-        "🎁 Розыгрыши" - ВСЕГДА видна всем (не только пока есть активный
-        розыгрыш), чтобы не пропадала/появлялась непредсказуемо - при
-        отсутствии активного розыгрыша сам обработчик кнопки просто скажет
-        об этом, а не прячет саму кнопку.
+        "🎁 Розыгрыши" показывается только во время активного
+        опубликованного розыгрыша. У черновиков и завершённых
+        розыгрышей кнопка в главном меню отсутствует.
         """
         keyboard = [
             [KeyboardButton(text="🎟 УЧАСТВОВАТЬ")],
-            [KeyboardButton(text="🎁 Розыгрыши")],
+        ]
+        if show_giveaway:
+            keyboard.append([KeyboardButton(text="🎁 Розыгрыши")])
+        keyboard += [
             [KeyboardButton(text="🎮 SCM Clicker")],
             [KeyboardButton(text="👤 Профиль"), KeyboardButton(text="📋 Список")],
             [KeyboardButton(text="📊 Статистика"), KeyboardButton(text="🏆 Рейтинг")],
