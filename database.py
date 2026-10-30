@@ -4360,6 +4360,13 @@ class Database:
         """
         marker_key = "rating_primary_round_counted"
         try:
+            # Callers may have opened a read-only SQLite transaction while
+            # building backup/roster snapshots. BEGIN IMMEDIATE inside it
+            # fails with "cannot start a transaction within a transaction".
+            # Both completion callers commit any preceding writes first.
+            if (self.db.get_bind().dialect.name == "sqlite"
+                    and self.db.in_transaction()):
+                self.db.commit()
             self._lock_primary_collection_capacity()
             if self._primary_live_setting("collection_open", "0") != "1":
                 self.db.rollback()
