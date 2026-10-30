@@ -79,14 +79,11 @@
 <div class="seg-tabs">
 <button type="button" class="selected" data-prizetab="possible">Возможные</button>
 <button type="button" data-prizetab="mine">Мои призы</button>
+<button type="button" data-prizetab="history">История</button>
 </div>
 <div class="list-stack" id="possibleList"></div>
 <div class="list-stack" id="myPrizeList" hidden></div>
-</section>
-
-<section class="page" id="history">
-<div class="page-title"><h2>📜 История выигрышей</h2><p>Твои последние вращения</p></div>
-<div class="list-stack" id="historyList"></div>
+<div class="list-stack" id="historyList" hidden></div>
 </section>
 
 <section class="page" id="admin">
@@ -112,11 +109,10 @@
 
 </main>
 <nav hidden class="bottom-nav" id="bottomNav" aria-label="Разделы рулетки">
-<button class="active" data-nav="home"><span>⌂</span>Главная</button>
-<button data-nav="wheel"><span>🎡</span>Рулетка</button>
-<button data-nav="tasks"><span>▣</span>Задания</button>
-<button data-nav="prizes"><span>🎁</span>Призы</button>
-<button data-nav="history"><span>◷</span>История</button>
+<button type="button" class="active" data-nav="home" aria-label="Главная"><span aria-hidden="true">⌂</span><b>Главная</b></button>
+<button type="button" data-nav="wheel" aria-label="Рулетка"><span aria-hidden="true">🎡</span><b>Рулетка</b></button>
+<button type="button" data-nav="tasks" aria-label="Задания"><span aria-hidden="true">▣</span><b>Задания</b></button>
+<button type="button" data-nav="prizes" aria-label="Призы"><span aria-hidden="true">🎁</span><b>Призы</b></button>
 </nav>
 </div>
 
