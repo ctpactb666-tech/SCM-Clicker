@@ -250,19 +250,29 @@ function wheelNoise(){
  }
  return noiseBuffer;
 }
+
 function ratchetClick(intensity=.42,timing=0){
  if(!audioReady())return;
  try{
   const t=audioCtx.currentTime+Math.max(0,timing);
-  const noise=audioCtx.createBufferSource(),f=audioCtx.createBiquadFilter(),env=audioCtx.createGain();
-  noise.buffer=wheelNoise();noise.playbackRate.value=.90+Math.random()*.55;
-  f.type='highpass';f.frequency.value=820+Math.random()*850;f.Q.value=.55;
-  const level=Math.min(.085,soundVolume*.16)*intensity;
+  // Brief, woody ratchet impact followed by a short bright metal overtone.
+  const noise=audioCtx.createBufferSource(),body=audioCtx.createBiquadFilter(),env=audioCtx.createGain();
+  noise.buffer=wheelNoise();noise.playbackRate.value=.83+Math.random()*.35;
+  body.type='bandpass';body.frequency.value=580+Math.random()*170;body.Q.value=1.1;
+  const level=Math.min(.10,soundVolume*.13)*intensity;
   env.gain.setValueAtTime(.0001,t);
   env.gain.exponentialRampToValueAtTime(Math.max(.0002,level),t+.002);
-  env.gain.exponentialRampToValueAtTime(.0001,t+.036);
-  noise.connect(f).connect(env).connect(audioCtx.destination);
-  noise.start(t);noise.stop(t+.045);
+  env.gain.exponentialRampToValueAtTime(.0001,t+.026);
+  noise.connect(body).connect(env).connect(audioCtx.destination);
+  noise.start(t);noise.stop(t+.031);
+  const metal=audioCtx.createOscillator(),metalEnv=audioCtx.createGain();
+  metal.type='triangle';metal.frequency.setValueAtTime(1100,t);
+  metal.frequency.exponentialRampToValueAtTime(620,t+.025);
+  metalEnv.gain.setValueAtTime(.0001,t);
+  metalEnv.gain.exponentialRampToValueAtTime(Math.max(.0002,level*.12),t+.002);
+  metalEnv.gain.exponentialRampToValueAtTime(.0001,t+.028);
+  metal.connect(metalEnv).connect(audioCtx.destination);
+  metal.start(t);metal.stop(t+.031);
  }catch(e){}
 }
 function startWheelMotor(){
@@ -302,10 +312,12 @@ function spinTickSound(i){
 function stopTicks(){audioTickTimers.forEach(clearTimeout);audioTickTimers=[]}
 function startTicks(){
  stopTicks();
- // Detents slow naturally as the server-selected prize comes to rest.
- for(let i=0;i<19;i++){
-  const delay=Math.round(75+i*120+i*i*6.4);
-  if(delay>4100)break;
+ // The linked roulette example uses a fast ratchet that progressively
+ // slows: tick intervals grow from ~30 ms to ~390 ms near the final stop.
+ // Keep total sound duration within the 4.15 s physical wheel slowdown.
+ for(let i=0;i<=20;i++){
+  const delay=Math.round(22*i+9*i*i);
+  if(delay>=4100)break;
   audioTickTimers.push(setTimeout(()=>spinTickSound(i),delay));
  }
 }
@@ -443,6 +455,8 @@ async function spin(){
   const duration=window.matchMedia('(prefers-reduced-motion: reduce)').matches?160:4300;
   await new Promise(resolve=>setTimeout(resolve,duration));
   stopWheelMotor();
+  // The final detent corresponds to the pointer settling on the server prize.
+  ratchetClick(.63);
   showWin(out);
   // An HTTP refresh can fail after a successful committed spin. Never
   // revert to the pre-spin balance on that transient failure.
