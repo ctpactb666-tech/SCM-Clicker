@@ -1,0 +1,404 @@
+"""SCM roulette prizes, verifiable tasks, referral attribution and clicker boosts.
+
+All new tables use separate RouletteBase metadata. Wallet credits stay in BOT
+PlusPoint, with the same advisory lock as clicker purchases/transfers.
+"""
+import hashlib
+import hmac
+import json
+import os
+import re
+import time
+from datetime import datetime, timedelta
+
+import aiohttp
+from aiohttp import web
+from sqlalchemy import BigInteger, Column, DateTime, Integer, String, UniqueConstraint, func
+
+from models import Settings, Participant, CollectionEntry
+from roulette import RouletteBase, RouletteSpin, BotSession, ROOT_IDS, _principal, allowed, is_admin, is_super
+
+TASKS_KEY = "scm_roulette_tasks_v1"
+DEFAULT_TASKS = [
+    {"id":"visit_bot","title":"Зайти в SCM Bot","kind":"visit_bot","target":1,"reward_kind":"free","reward":1,"period":"daily","active":True},
+    {"id":"tap_10","title":"Сделать 10 кликов","kind":"taps","target":10,"reward_kind":"e","reward":50,"period":"daily","active":True},
+    {"id":"open_clicker","title":"Открыть SCM Clicker","kind":"clicker_registered","target":1,"reward_kind":"e","reward":50,"period":"once","active":True},
+    {"id":"join_collection","title":"Подтвердить участие в сборе","kind":"collection","target":1,"reward_kind":"e","reward":100,"period":"daily","active":True},
+    {"id":"chat_member","title":"Быть в основном чате","kind":"chat_member","target":1,"reward_kind":"e","reward":50,"period":"once","active":True},
+    {"id":"invite_5","title":"Пригласить 5 друзей","kind":"referrals","target":5,"reward_kind":"e","reward":500,"period":"once","active":True},
+]
+KINDS = {"visit_bot","taps","clicker_registered","collection","chat_member","referrals"}
+BOOST_CACHE = {}
+BOOST_CACHE_TTL = 5
+
+
+class RouletteInventory(RouletteBase):
+    __tablename__ = "scm_roulette_inventory"
+    id = Column(Integer, primary_key=True)
+    user_id = Column(BigInteger, nullable=False, index=True)
+    request_key = Column(String(80), nullable=False)
+    prize_id = Column(String(40), nullable=False)
+    title = Column(String(120), nullable=False)
+    kind = Column(String(12), nullable=False)  # gift | boost
+    amount = Column(Integer, nullable=False, default=0)  # boost minutes
+    status = Column(String(16), nullable=False, default="active") # active, activated, pending, used
+    acquired_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    activated_at = Column(DateTime, nullable=True)
+    expires_at = Column(DateTime, nullable=True)
+    __table_args__ = (UniqueConstraint("user_id","request_key",name="uq_scm_roulette_inventory_request"),)
+
+
+class RouletteTaskClaim(RouletteBase):
+    __tablename__ = "scm_roulette_task_claims"
+    id = Column(Integer, primary_key=True)
+    user_id = Column(BigInteger, nullable=False, index=True)
+    task_id = Column(String(40), nullable=False)
+    period_key = Column(String(20), nullable=False)
+    kind = Column(String(12), nullable=False)
+    amount = Column(Integer, nullable=False)
+    claimed_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    __table_args__ = (UniqueConstraint("user_id","task_id","period_key",name="uq_scm_roulette_task_once"),)
+
+
+class RouletteReferral(RouletteBase):
+    __tablename__ = "scm_roulette_referrals"
+    invitee_id = Column(BigInteger, primary_key=True)
+    inviter_id = Column(BigInteger, nullable=False, index=True)
+    invited_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+
+
+def validate_tasks(raw):
+    if not isinstance(raw, list) or len(raw) > 30:
+        raise ValueError("Ожидается список до 30 заданий")
+    out, names = [], set()
+    for t in raw:
+        if not isinstance(t, dict):
+            raise ValueError("Неверный формат задания")
+        tid, title, kind = t.get("id"), t.get("title"), t.get("kind")
+        target, reward, typ = t.get("target"), t.get("reward"), t.get("reward_kind")
+        period, active = t.get("period"), t.get("active")
+        if (not isinstance(tid,str) or not re.fullmatch(r"[a-zA-Z0-9_-]{1,40}",tid)
+            or tid in names or not isinstance(title,str) or not 1<=len(title.strip())<=120
+            or kind not in KINDS or type(target) is not int or not 1<=target<=10000
+            or typ not in ("e","free") or type(reward) is not int or not 1<=reward<=(500 if typ=="e" else 20)
+            or period not in ("daily","once") or type(active) is not bool):
+            raise ValueError("Некорректные настройки задания")
+        if kind in ("visit_bot","clicker_registered","chat_member","collection") and target!=1:
+            raise ValueError("Для данного задания цель должна быть равна 1")
+        if kind=="clicker_registered" and period!="once":
+            raise ValueError("Регистрация в кликере может быть награждена только один раз")
+        names.add(tid)
+        out.append({"id":tid,"title":title.strip(),"kind":kind,"target":target,
+                    "reward_kind":typ,"reward":reward,"period":period,"active":active})
+    return out
+
+
+def current_tasks(db):
+    raw = db.query(Settings.value).filter_by(key=TASKS_KEY).scalar()
+    if not raw:
+        return json.loads(json.dumps(DEFAULT_TASKS))
+    try:
+        return validate_tasks(json.loads(raw))
+    except (ValueError,TypeError,KeyError):
+        return json.loads(json.dumps(DEFAULT_TASKS))
+
+
+def _period(task, now=None):
+    now=now or datetime.utcnow()
+    return now.strftime("%Y-%m-%d") if task["period"]=="daily" else "once"
+
+
+def _tap_progress(uid, period):
+    from clicker_api import SessionLocal, ClickerTap
+    with SessionLocal() as db:
+        q=db.query(func.coalesce(func.sum(ClickerTap.tap_count),0)).filter(ClickerTap.user_id==uid)
+        if period=="daily":
+            day=datetime.utcnow().replace(hour=0,minute=0,second=0,microsecond=0)
+            q=q.filter(ClickerTap.created_at>=day)
+        return int(q.scalar() or 0)
+
+
+def _has_clicker_account(uid):
+    from clicker_api import SessionLocal, ClickerAccount
+    with SessionLocal() as db:
+        return bool(db.query(ClickerAccount.user_id).filter_by(user_id=uid).first())
+
+
+def _collection_progress(db, uid):
+    # Only confirmed participation, not pending/rejected receipts.
+    p=db.query(Participant).filter_by(user_id=uid).first()
+    primary=bool(p and (p.paid or p.is_guest or (p.receipt_status or "").lower()=="approved"))
+    secondary=bool(db.query(CollectionEntry.id).filter(
+        CollectionEntry.user_id==uid,
+        CollectionEntry.receipt_status=="approved").first())
+    return int(primary or secondary)
+
+
+def _referral_progress(db, uid):
+    # Count unique Telegram invitees with valid SCM registration and consent.
+    # Existing users cannot be attributed when entering via start=roulette...
+    rows=db.query(RouletteReferral).filter_by(inviter_id=uid).all()
+    accepted=0
+    for x in rows:
+        p=db.query(Participant).filter_by(user_id=x.invitee_id).first()
+        if p and p.consent_given and not p.external_member and p.registered_at:
+            if p.registered_at >= x.invited_at - timedelta(minutes=2):
+                accepted+=1
+    return accepted
+
+
+async def _membership(uid):
+    token=os.getenv("BOT_TOKEN","")
+    if not token: return False
+    with BotSession() as db:
+        raw=(db.query(Settings.value).filter_by(key="welcome_chat_id").scalar()
+             or os.getenv("REQUIRED_CHAT_ID",""))
+    try:
+        chatid=int(raw)
+    except (ValueError,TypeError):
+        return False
+    if chatid==0:return False
+    try:
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=5)) as session:
+            async with session.post(
+                "https://api.telegram.org/bot"+token+"/getChatMember",
+                json={"chat_id":chatid,"user_id":uid},
+            ) as r:
+                obj=await r.json()
+        if not obj.get("ok"):return False
+        member=obj.get("result") or {}
+        status=member.get("status")
+        return status in ("creator","administrator","member") or (status=="restricted" and member.get("is_member") is True)
+    except (aiohttp.ClientError,ValueError,TimeoutError):
+        return False
+
+
+def _progress(db, uid, task, chat_member=None):
+    kind=task["kind"]
+    if kind=="visit_bot":return 1  # Signed Telegram Mini App launched via bot.
+    if kind=="clicker_registered":return int(_has_clicker_account(uid))
+    if kind=="taps":return _tap_progress(uid, task["period"])
+    if kind=="collection":return _collection_progress(db, uid)
+    if kind=="referrals":return _referral_progress(db, uid)
+    if kind=="chat_member":return int(bool(chat_member))
+    return 0
+
+
+def _ref_code(uid):
+    key=os.getenv("BOT_TOKEN","").encode()
+    sig=hmac.new(key,("roulette-ref:"+str(uid)).encode(),hashlib.sha256).hexdigest()[:12]
+    return "rlt_"+str(uid)+"_"+sig
+
+
+def parse_ref_code(text):
+    m=re.fullmatch(r"/start(?:@\w+)?\s+rlt_([0-9]{1,19})_([0-9a-f]{12})",text or "")
+    if not m or not os.getenv("BOT_TOKEN"):return None
+    inviter=int(m.group(1))
+    if inviter<=0:return None
+    return inviter if hmac.compare_digest(_ref_code(inviter), "rlt_"+m.group(1)+"_"+m.group(2)) else None
+
+
+def capture_referral(invitee_id, inviter_id):
+    """Called BEFORE ordinary /start processing; never consumes the original /start."""
+    if type(invitee_id) is not int or type(inviter_id) is not int or invitee_id<=0 or inviter_id<=0 or invitee_id==inviter_id:
+        return False
+    with BotSession() as db:
+        if db.query(Participant.user_id).filter_by(user_id=invitee_id).first():
+            return False
+        if db.get(RouletteReferral,invitee_id):return False
+        db.add(RouletteReferral(invitee_id=invitee_id,inviter_id=inviter_id))
+        db.commit()
+        return True
+
+
+async def tasks_state(req):
+    from clicker_api import j
+    uid=_principal(req)
+    with BotSession() as db:
+        if not allowed(db,uid):return j({"error":"Рулетка закрыта"},403)
+        tasks=current_tasks(db)
+        chat_member=await _membership(uid) if any(t["kind"]=="chat_member" and t["active"] for t in tasks) else False
+        out=[]
+        for t in tasks:
+            if not t["active"]:continue
+            progress=min(t["target"],_progress(db,uid,t,chat_member))
+            claimed=bool(db.query(RouletteTaskClaim.id).filter_by(
+                user_id=uid,task_id=t["id"],period_key=_period(t)).first())
+            out.append({**t,"progress":progress,"claimed":claimed})
+        username=os.getenv("BOT_USERNAME","").replace("@","").strip()
+        link="https://t.me/"+username+"?start="+_ref_code(uid) if re.fullmatch(r"[a-zA-Z0-9_]{5,32}",username) else ""
+        return j({"tasks":out,"referral_link":link})
+
+
+async def claim_task(req):
+    from clicker_api import j, core_delta, locked_transfer_balance
+    uid=_principal(req)
+    data=await req.json()
+    task_id=data.get("task_id")
+    if not isinstance(task_id,str) or len(task_id)>40:
+        return j({"error":"Неверный ID задания"},400)
+    # Network check happens outside DB lock.
+    with BotSession() as db:
+        task=next((t for t in current_tasks(db) if t["id"]==task_id and t["active"]),None)
+        if not allowed(db,uid):return j({"error":"Рулетка закрыта"},403)
+    if not task:return j({"error":"Задание отключено"},404)
+    member=await _membership(uid) if task["kind"]=="chat_member" else False
+    with BotSession() as db:
+        try:
+            locked_transfer_balance(db,uid)
+            if not allowed(db,uid):
+                db.rollback()
+                return j({"error":"Рулетка закрыта"},403)
+            actual=next((t for t in current_tasks(db) if t["id"]==task_id and t["active"]),None)
+            if not actual:
+                db.rollback()
+                return j({"error":"Задание отключено"},404)
+            period=_period(actual)
+            if db.query(RouletteTaskClaim.id).filter_by(user_id=uid,task_id=task_id,period_key=period).first():
+                db.rollback()
+                return j({"error":"Награда уже получена"},409)
+            if _progress(db,uid,actual,member)<actual["target"]:
+                db.rollback()
+                return j({"error":"Условие ещё не выполнено"},409)
+            claim=RouletteTaskClaim(user_id=uid,task_id=task_id,period_key=period,
+                                    kind=actual["reward_kind"],amount=actual["reward"])
+            db.add(claim)
+            if actual["reward_kind"]=="e":
+                core_delta(None,uid,actual["reward"],giver=uid,reason="roulette_task",bot_db=db)
+            else:
+                from roulette import RouletteAllowance
+                allowance=db.get(RouletteAllowance,uid)
+                if not allowance:
+                    allowance=RouletteAllowance(user_id=uid,free_spins=0)
+                    db.add(allowance)
+                allowance.free_spins+=actual["reward"]
+            db.commit()
+            return j({"ok":True,"title":actual["title"],"reward_kind":actual["reward_kind"],
+                      "reward":actual["reward"]})
+        except Exception:
+            db.rollback()
+            raise
+
+
+def record_spin_inventory(db,uid,prize,request_key):
+    if prize["kind"] not in ("gift","boost"):return
+    db.add(RouletteInventory(user_id=uid,request_key=request_key,
+        prize_id=prize["id"],title=prize["title"],kind=prize["kind"],amount=prize["amount"],
+        status="pending" if prize["kind"]=="gift" else "active"))
+
+
+def _inventory_dict(x):
+    return {"id":x.id,"kind":x.kind,"title":x.title,"amount":x.amount,
+            "status":x.status,"acquired_at":x.acquired_at.isoformat(),
+            "expires_at":x.expires_at.isoformat() if x.expires_at else None}
+
+
+async def user_prizes(req):
+    from clicker_api import j
+    uid=_principal(req)
+    with BotSession() as db:
+        if not allowed(db,uid):return j({"error":"Рулетка закрыта"},403)
+        items=db.query(RouletteInventory).filter_by(user_id=uid).order_by(RouletteInventory.id.desc()).limit(100).all()
+        return j({"prizes":[_inventory_dict(x) for x in items]})
+
+
+async def use_prize(req):
+    from clicker_api import j, locked_transfer_balance
+    uid=_principal(req);data=await req.json()
+    rid=data.get("id")
+    if type(rid) is not int or rid<=0:return j({"error":"Неверный приз"},400)
+    with BotSession() as db:
+        try:
+            locked_transfer_balance(db,uid)
+            if not allowed(db,uid):
+                db.rollback();return j({"error":"Рулетка закрыта"},403)
+            item=db.query(RouletteInventory).filter_by(id=rid,user_id=uid).first()
+            if not item or item.kind!="boost" or item.status!="active":
+                db.rollback();return j({"error":"Приз недоступен"},409)
+            item.activated_at=datetime.utcnow()
+            item.expires_at=item.activated_at+timedelta(minutes=item.amount)
+            item.status="activated"
+            db.commit()
+            BOOST_CACHE.pop(uid,None)
+            return j({"ok":True,"expires_at":item.expires_at.isoformat()})
+        except Exception:
+            db.rollback()
+            raise
+
+
+def active_clicker_bonus_multiplier(uid):
+    """Optional Clicker hook. Short per-user cache, fail-open for normal taps.
+
+    When roulette is unavailable, always return 1.0; never block tapping.
+    """
+    now=time.monotonic()
+    cached=BOOST_CACHE.get(uid)
+    if cached and now<cached[0]:return cached[1]
+    try:
+        with BotSession() as db:
+            active=bool(db.query(RouletteInventory.id).filter(
+                RouletteInventory.user_id==uid,
+                RouletteInventory.kind=="boost",
+                RouletteInventory.status=="activated",
+                RouletteInventory.expires_at>datetime.utcnow()).first())
+        multiplier=2.0 if active else 1.0
+        if len(BOOST_CACHE)>3000:BOOST_CACHE.clear()
+        BOOST_CACHE[uid]=(now+BOOST_CACHE_TTL,multiplier)
+        return multiplier
+    except Exception:
+        BOOST_CACHE[uid]=(now+2,1.0)
+        return 1.0
+
+
+async def admin_tasks(req):
+    from clicker_api import j
+    uid=_principal(req)
+    with BotSession() as db:
+        if not is_admin(db,uid):return j({"error":"Только администраторам"},403)
+        claims=db.query(RouletteTaskClaim).order_by(RouletteTaskClaim.id.desc()).limit(50).all()
+        pending=db.query(RouletteInventory).filter_by(kind="gift",status="pending").order_by(RouletteInventory.id.desc()).limit(100).all()
+        return j({"tasks":current_tasks(db),
+                  "claims":[{"user_id":x.user_id,"task_id":x.task_id,"amount":x.amount,
+                              "kind":x.kind,"date":x.claimed_at.isoformat()} for x in claims],
+                  "pending_gifts":[{"id":x.id,"user_id":x.user_id,"title":x.title} for x in pending]})
+
+
+async def admin_save_tasks(req):
+    from clicker_api import j
+    uid=_principal(req);raw=await req.json()
+    with BotSession() as db:
+        if not is_admin(db,uid):return j({"error":"Только администраторам"},403)
+        try:tasks=validate_tasks(raw.get("tasks"))
+        except ValueError as e:return j({"error":str(e)},400)
+        row=db.query(Settings).filter_by(key=TASKS_KEY).first()
+        serialized=json.dumps(tasks,ensure_ascii=False)
+        if row:row.value=serialized
+        else:db.add(Settings(key=TASKS_KEY,value=serialized))
+        db.commit()
+        return j({"ok":True,"tasks":tasks})
+
+
+async def admin_fulfill_gift(req):
+    from clicker_api import j
+    uid=_principal(req);data=await req.json()
+    rid=data.get("id")
+    if type(rid) is not int or rid<=0:return j({"error":"Неверный приз"},400)
+    with BotSession() as db:
+        if not is_admin(db,uid):return j({"error":"Только администраторам"},403)
+        item=db.query(RouletteInventory).filter_by(id=rid,kind="gift",status="pending").first()
+        if not item:return j({"error":"Подарок уже выдан или не найден"},409)
+        item.status="used"
+        db.commit()
+        return j({"ok":True})
+
+
+def extra_routes():
+    return [
+        ("get","/api/roulette/tasks",tasks_state),
+        ("post","/api/roulette/tasks/claim",claim_task),
+        ("get","/api/roulette/prizes",user_prizes),
+        ("post","/api/roulette/prizes/use",use_prize),
+        ("get","/api/roulette/admin/tasks",admin_tasks),
+        ("post","/api/roulette/admin/tasks/save",admin_save_tasks),
+        ("post","/api/roulette/admin/gifts/fulfilled",admin_fulfill_gift),
+    ]
