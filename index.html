@@ -224,7 +224,7 @@
     
     <div class="card stat-card"><div class="stat-icon">🏆</div><b id="statRank">#—</b><div class="muted small">В рейтинге</div></div>
   </div>
-  <div class="grid two section"><div class="card"><div class="muted"><span class="e-icon">E</span> E-баллы</div><b class="metric val" id="profileE">0 E</b><div class="muted small">Общий баланс SCM Party</div></div></div>
+  
   
   <div class="card section"><div class="row"><h2 class="grow" style="margin:0">🕘 Последняя активность</h2></div><div id="activityFeed"></div></div>
 </div></section>
@@ -389,7 +389,7 @@ function apply(s){
   if(!validGameState(s))throw stateUnavailable();
   state=s;
   setTapEnergyLock(Number(s.energy||0)<=0);
-  ['topE','profileE','upgradeBalance'].forEach(id=>{const el=$(id);if(el)el.textContent=fmt(s.e)+' E'});
+  ['topE','upgradeBalance'].forEach(id=>{const el=$(id);if(el)el.textContent=fmt(s.e)+' E'});
   const energyEl=$('energy'),maxEnergyEl=$('maxEnergy'),energyFill=$('energyFill');
   if(energyEl)energyEl.textContent=fmt(s.energy);
   if(maxEnergyEl)maxEnergyEl.textContent=fmt(s.max_energy);
@@ -541,7 +541,6 @@ function paintTapCounters(){
   if($('energy'))$('energy').textContent=fmt(state.energy);
   if($('energyFill'))$('energyFill').style.width=Math.min(100,state.max_energy?state.energy/state.max_energy*100:0)+'%';
   if(currentUserView==='profile'||currentUserView==='upgrades'){
-    if($('profileE'))$('profileE').textContent=balance;
     if($('profileHeroE'))$('profileHeroE').textContent=fmt(state.e);
     if($('upgradeBalance'))$('upgradeBalance').textContent=balance;
     if($('statTaps'))$('statTaps').textContent=fmt(state.total_taps||0);
