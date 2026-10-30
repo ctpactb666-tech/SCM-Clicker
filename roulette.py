@@ -12,8 +12,12 @@ from pathlib import Path
 
 from aiohttp import web
 from sqlalchemy import BigInteger, Column, DateTime, Integer, String, Text, UniqueConstraint, func
+from sqlalchemy.orm import declarative_base
 
-from models import Base as BotBase, SessionLocal as BotSession, engine as bot_engine, Settings, PlusPoint, Participant
+from models import SessionLocal as BotSession, engine as bot_engine, Settings, PlusPoint, Participant
+
+# Separate metadata: models.init_db() must NOT depend on roulette tables.
+RouletteBase = declarative_base()
 
 
 FLAG = "scm_roulette_public_enabled"
@@ -43,7 +47,7 @@ DEFAULT = {
 }
 
 
-class RouletteSpin(BotBase):
+class RouletteSpin(RouletteBase):
     __tablename__ = "scm_roulette_spins"
     id = Column(Integer, primary_key=True)
     user_id = Column(BigInteger, index=True, nullable=False)
@@ -57,7 +61,7 @@ class RouletteSpin(BotBase):
     __table_args__ = (UniqueConstraint("user_id", "request_key", name="uq_scm_roulette_once"),)
 
 
-class RouletteAllowance(BotBase):
+class RouletteAllowance(RouletteBase):
     __tablename__ = "scm_roulette_allowances"
     user_id = Column(BigInteger, primary_key=True)
     free_spins = Column(Integer, nullable=False, default=0)
@@ -65,7 +69,7 @@ class RouletteAllowance(BotBase):
 
 def init_roulette():
     # Only our isolated tables are created; existing bot/clicker tables are untouched.
-    BotBase.metadata.create_all(bot_engine, tables=[RouletteSpin.__table__, RouletteAllowance.__table__], checkfirst=True)
+    RouletteBase.metadata.create_all(bot_engine, checkfirst=True)
 
 
 def is_super(uid):
