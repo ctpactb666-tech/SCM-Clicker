@@ -12430,12 +12430,49 @@ class CollectionAnnouncementStates(StatesGroup):
 
 
 def scm_announce_picker_keyboard():
-    return InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="🟢 Сбор №1 — анонс и время",
-                              callback_data="scm_announce:show:1")],
-        [InlineKeyboardButton(text="🔵 Сбор №2 — анонс и время",
-                              callback_data="scm_announce:show:2")],
-    ])
+    """Legacy helper name; all static collection choices are reply keys."""
+    return admin_slot_reply_keyboard("announce")
+
+
+async def render_announcement_slot_picker(message: Message, real_user_id: int):
+    temp_data.setdefault(real_user_id, {})["admin_back_target"] = "manage_scm"
+    temp_data[real_user_id]["scm_announce_reply_slot"] = None
+    sent = await message.answer(
+        "📝 НАСТРОЙКА АНОНСОВ SCM PARTY\n"
+        "Время и текст каждого сбора сохраняются отдельно. Выберите сбор:",
+        reply_markup=scm_announce_picker_keyboard(), parse_mode=None,
+    )
+    await clear_previous_tab_after(message, real_user_id, sent.message_id)
+
+
+@router.message(F.text.in_(ADMIN_SLOT_LABELS["announce"]))
+async def handle_announce_slot_reply_choice(message: Message, state: FSMContext):
+    if message.chat.type != "private" or not is_admin(message.from_user.id):
+        return
+    slot = 1 if message.text == ADMIN_SLOT_LABELS["announce"][0] else 2
+    await scm_announcement_navigation(
+        _ReplyButtonCallback(message, f"scm_announce:show:{slot}"), state,
+    )
+
+
+ANNOUNCEMENT_REPLY_ACTIONS = {
+    "✏️ Изменить анонс": "edit",
+    "🕒 Изменить время": "time",
+    "📤 Опубликовать анонс": "send",
+}
+
+
+@router.message(F.text.in_(set(ANNOUNCEMENT_REPLY_ACTIONS)))
+async def handle_announce_action_reply_choice(message: Message, state: FSMContext):
+    if message.chat.type != "private" or not is_admin(message.from_user.id):
+        return
+    slot = temp_data.get(message.from_user.id, {}).get("scm_announce_reply_slot")
+    if slot not in (1, 2):
+        await message.answer("Сначала выберите сбор для анонса.")
+        return
+    await scm_announcement_navigation(
+        _ReplyButtonCallback(message, f"scm_announce:{ANNOUNCEMENT_REPLY_ACTIONS[message.text]}:{slot}"), state,
+    )
 
 
 def scm_announce_slot_keyboard(slot: int):
@@ -12600,26 +12637,35 @@ async def report_scm_announcement_publication(message: Message, slot: int, *, fo
 
 
 async def show_scm_announcement_slot(message, slot: int):
+    temp_data.setdefault(message.from_user.id, {})["admin_back_target"] = "announcement_picker"
+    temp_data[message.from_user.id]["scm_announce_reply_slot"] = slot
     with Database() as db:
         body, start = get_scm_announcement_snapshot(db, slot)
-    await message.answer(
+    sent = await message.answer(
         f"📝 АНОНС SCM PARTY — СБОР №{slot}\n"
         f"━━━━━━━━━━━━━━━━━━\n"
         f"🕒 Время: {start or 'не задано'} ({config.BOT_TIMEZONE})\n\n"
         + (body or "Анонс пока не задан."),
-        reply_markup=scm_announce_slot_keyboard(slot), parse_mode=None,
+        reply_markup=ReplyKeyboardMarkup(
+            keyboard=[
+                [KeyboardButton(text="✏️ Изменить анонс")],
+                [KeyboardButton(text="🕒 Изменить время")],
+                [KeyboardButton(text="📤 Опубликовать анонс")],
+                [KeyboardButton(text="🔙 Назад")],
+            ],
+            resize_keyboard=True,
+            input_field_placeholder=f"Анонс сбора №{slot}...",
+        ),
+        parse_mode=None,
     )
+    await clear_previous_tab_after(message, message.from_user.id, sent.message_id)
 
 
 @router.message(F.text == "📝 Настройка Анонса")
 async def handle_admin_announce_btn(message: Message):
     if not is_admin(message.from_user.id) or message.chat.type != "private":
         return
-    await message.answer(
-        "📝 НАСТРОЙКА АНОНСОВ SCM PARTY\n"
-        "Время и текст каждого сбора сохраняются отдельно. Выберите сбор:",
-        reply_markup=scm_announce_picker_keyboard(), parse_mode=None,
-    )
+    await render_announcement_slot_picker(message, message.from_user.id)
 
 
 @router.callback_query(F.data.startswith("scm_announce:"))
@@ -12638,9 +12684,7 @@ async def scm_announcement_navigation(callback: CallbackQuery, state: FSMContext
             raise ValueError("Настройки второго сбора доступны администраторам")
         if action == "picker":
             await state.clear()
-            await callback.message.answer(
-                "📝 Выберите сбор для настройки анонса:",
-                reply_markup=scm_announce_picker_keyboard())
+            await render_announcement_slot_picker(callback.message, callback.from_user.id)
         elif action == "show":
             await state.clear()
             await show_scm_announcement_slot(callback.message, slot)
@@ -12685,6 +12729,15 @@ async def scm_announcement_navigation(callback: CallbackQuery, state: FSMContext
 async def scm_announcement_text_input(message: Message, state: FSMContext):
     if not is_admin(message.from_user.id) or message.chat.type != "private":
         return
+    if message.text == "🔙 Назад":
+        values = await state.get_data()
+        slot = values.get("scm_announce_slot")
+        await state.clear()
+        if slot in (1, 2):
+            await show_scm_announcement_slot(message, slot)
+        else:
+            await render_announcement_slot_picker(message, message.from_user.id)
+        return
     new_text = (message.text or "").strip()
     if new_text.lower() in ("/cancel", "отмена"):
         await state.clear()
@@ -12711,6 +12764,15 @@ async def scm_announcement_text_input(message: Message, state: FSMContext):
 @router.message(CollectionAnnouncementStates.waiting_time)
 async def scm_announcement_time_input(message: Message, state: FSMContext):
     if not is_admin(message.from_user.id) or message.chat.type != "private":
+        return
+    if message.text == "🔙 Назад":
+        values = await state.get_data()
+        slot = values.get("scm_announce_slot")
+        await state.clear()
+        if slot in (1, 2):
+            await show_scm_announcement_slot(message, slot)
+        else:
+            await render_announcement_slot_picker(message, message.from_user.id)
         return
     new_time = (message.text or "").strip()
     if new_time.lower() in ("/cancel", "отмена"):
