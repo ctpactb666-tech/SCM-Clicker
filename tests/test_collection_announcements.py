@@ -35,20 +35,23 @@ class AnnouncementFormattingTests(unittest.TestCase):
         self.assertIn("в этом чате", text)
         self.assertIn("статус подтверждения", text)
 
-    def test_diamond_only_day_and_ticket_only_evening_get_correct_icons(self):
+    def test_diamond_only_day_and_ticket_only_evening_get_correct_buttons(self):
         day = round_state(dealers=0, dealer_limit=0, sponsors=4,
                           sponsor_limit=6, tickets=0, ticket_limit=0)
         evening = round_state(dealers=7, dealer_limit=14, sponsors=0,
                               sponsor_limit=0, tickets=70, ticket_limit=70,
                               time="21:00")
         text, active = ad.format_recruitment_announcement(day, evening, bot_username="SCMPartyBot")
+        keyboard = ad.recruitment_inline_keyboard(day, evening, bot_username="SCMPartyBot")
         self.assertTrue(active)
         self.assertIn("☀️ <b>ДНЕВНОЙ СБОР №1</b>", text)
-        self.assertIn('💎 <a href="' + ad.collection_bot_deep_link("SCMPartyBot", 1), text)
-        self.assertIn('🎟 <a href="' + ad.collection_bot_deep_link("SCMPartyBot", 2), text)
         self.assertIn("21:00", text)
         self.assertNotIn("Гости", text)
         self.assertIn("Спонсоры: свободно 4", text)
+        self.assertNotIn("<a href=", text)
+        self.assertEqual(len(keyboard.inline_keyboard), 2)
+        self.assertEqual(keyboard.inline_keyboard[0][0].url, ad.collection_bot_deep_link("SCMPartyBot", 1))
+        self.assertEqual(keyboard.inline_keyboard[1][0].url, ad.collection_bot_deep_link("SCMPartyBot", 2))
 
     def test_links_go_to_exact_bot_roles_not_group_topics(self):
         first = ad.collection_bot_deep_link("@SCMPartyBot", 1)
@@ -68,39 +71,50 @@ class AnnouncementFormattingTests(unittest.TestCase):
                                (5, "мест"), (11, "мест"), (21, "место")):
             self.assertEqual(ad._place_word(quantity), word)
 
-    def test_uses_both_icons_when_both_roles_available(self):
+    def test_buttons_use_full_width_separate_rows(self):
         day = round_state()
         evening = round_state()
         text, _ = ad.format_recruitment_announcement(day, evening, bot_username="SCMPartyBot")
-        self.assertEqual(text.count("🎟💎 <a href="), 2)
+        keyboard = ad.recruitment_inline_keyboard(day, evening, bot_username="SCMPartyBot")
+        self.assertNotIn("Перейти к дневному сбору", text)
+        self.assertNotIn("<a href=", text)
+        self.assertEqual([len(row) for row in keyboard.inline_keyboard], [1, 1])
+        self.assertEqual(keyboard.inline_keyboard[0][0].text, "☀️ ПЕРЕЙТИ К ДНЕВНОМУ СБОРУ №1")
+        self.assertEqual(keyboard.inline_keyboard[1][0].text, "🌙 ПЕРЕЙТИ К ВЕЧЕРНЕМУ СБОРУ №2")
 
-    def test_no_dealer_invitation_after_tickets_sell_out(self):
+    def test_sponsors_remain_joinable_after_dealer_tickets_sell_out(self):
         day = round_state(dealers=4, sponsors=2, tickets=0)
         evening = round_state(open=False)
         text, _ = ad.format_recruitment_announcement(day, evening, bot_username="SCMPartyBot")
+        keyboard = ad.recruitment_inline_keyboard(day, evening, bot_username="SCMPartyBot")
         self.assertIn("🎫 Билеты закончились", text)
         self.assertIn("🎟 Дилеры: мест нет", text)
-        self.assertIn('💎 <a href="' + ad.collection_bot_deep_link("SCMPartyBot", 1), text)
-        self.assertNotIn('🎟 <a href="' + ad.collection_bot_deep_link("SCMPartyBot", 1), text)
+        self.assertEqual(len(keyboard.inline_keyboard), 1)
+        self.assertEqual(keyboard.inline_keyboard[0][0].url,
+                         ad.collection_bot_deep_link("SCMPartyBot", 1))
 
-    def test_closed_day_open_evening_has_only_evening_link(self):
+    def test_closed_day_open_evening_has_only_evening_button(self):
         day = round_state(open=False)
         evening = round_state(guests=2, guest_limit=2, dealers=0,
                               sponsors=0, dealer_limit=0, sponsor_limit=0)
         text, active = ad.format_recruitment_announcement(day, evening, bot_username="SCMPartyBot")
+        keyboard = ad.recruitment_inline_keyboard(day, evening, bot_username="SCMPartyBot")
         self.assertTrue(active)
         self.assertIn("🔒 Набор закрыт.", text)
-        self.assertNotIn(ad.collection_bot_deep_link("SCMPartyBot", 1), text)
-        self.assertIn('🎲 <a href="' + ad.collection_bot_deep_link("SCMPartyBot", 2), text)
+        self.assertNotIn("<a href=", text)
+        self.assertEqual(len(keyboard.inline_keyboard), 1)
+        self.assertEqual(keyboard.inline_keyboard[0][0].url, ad.collection_bot_deep_link("SCMPartyBot", 2))
 
-    def test_full_and_closed_have_no_join_link(self):
+    def test_full_and_closed_have_no_join_button(self):
         day = round_state(dealers=0, sponsors=0, tickets=0)
         evening = round_state(open=False)
         text, active = ad.format_recruitment_announcement(day, evening, bot_username="SCMPartyBot")
+        keyboard = ad.recruitment_inline_keyboard(day, evening, bot_username="SCMPartyBot")
         self.assertFalse(active)
         self.assertIn("НАБОР УЧАСТНИКОВ ЗАВЕРШЁН", text)
         self.assertIn("Набор завершён — свободных мест нет", text)
         self.assertNotIn("<a href=", text)
+        self.assertIsNone(keyboard)
 
     def test_primary_pending_receipts_reserve_places_and_tickets(self):
         dealer = SimpleNamespace(
@@ -173,8 +187,11 @@ class AnnouncementPublishingTests(unittest.TestCase):
         args = self.bot.send_message.await_args
         self.assertEqual(args.args[0], -1003786224111)
         self.assertEqual(args.kwargs["message_thread_id"], 327246)
-        self.assertIn("https://t.me/SCMPartyBot?start=scmjoin1", args.args[1])
-        self.assertNotIn("https://t.me/c/", args.args[1])
+        self.assertNotIn("<a href=", args.args[1])
+        keyboard = args.kwargs["reply_markup"]
+        self.assertEqual(len(keyboard.inline_keyboard), 1)
+        self.assertEqual(keyboard.inline_keyboard[0][0].url,
+                         "https://t.me/SCMPartyBot?start=scmjoin1")
 
     def test_capacity_change_reposts_before_timeout(self):
         self.run_async(now=1000)
@@ -207,7 +224,9 @@ class AnnouncementPublishingTests(unittest.TestCase):
         text = self.bot.send_message.await_args.args[1]
         self.assertIn("СБОР №2", text)
         self.assertNotIn("scmjoin1", text)
-        self.assertIn("scmjoin2", text)
+        keyboard = self.bot.send_message.await_args.kwargs["reply_markup"]
+        self.assertEqual(len(keyboard.inline_keyboard), 1)
+        self.assertIn("scmjoin2", keyboard.inline_keyboard[0][0].url)
         self.assertTrue(self.run_async(now=2800))
         self.evening["open"] = False
         self.assertTrue(self.run_async(now=2850))
@@ -221,8 +240,11 @@ class AnnouncementPublishingTests(unittest.TestCase):
         self.evening["open"] = False
         self.assertTrue(self.run_async(now=1030))
         text = self.bot.send_message.await_args.args[1]
-        self.assertIn("scmjoin1", text)
-        self.assertNotIn("scmjoin2", text)
+        self.assertNotIn("<a href=", text)
+        keyboard = self.bot.send_message.await_args.kwargs["reply_markup"]
+        self.assertEqual(len(keyboard.inline_keyboard), 1)
+        self.assertIn("scmjoin1", keyboard.inline_keyboard[0][0].url)
+        self.assertNotIn("scmjoin2", keyboard.inline_keyboard[0][0].url)
         self.assertEqual(self.stored()["message_id"], 102)
         self.day["open"] = False
         self.assertTrue(self.run_async(now=1060))
@@ -249,6 +271,14 @@ class AnnouncementPublishingTests(unittest.TestCase):
         self.assertTrue(self.run_async(now=2800))
         self.assertEqual(self.bot.send_message.await_count, 2)
         self.assertEqual(self.bot.delete_message.await_count, 1)
+
+    def test_bot_username_change_reposts_keyboard_even_if_text_unchanged(self):
+        self.assertTrue(self.run_async(now=1000))
+        ad._resolve_bot_username.return_value = "NewSCMPartyBot"
+        self.assertTrue(self.run_async(now=1030))
+        self.assertEqual(self.bot.send_message.await_count, 2)
+        keyboard = self.bot.send_message.await_args.kwargs["reply_markup"]
+        self.assertIn("NewSCMPartyBot", keyboard.inline_keyboard[0][0].url)
 
     def test_failed_deletion_when_closed_retries_without_new_post(self):
         self.assertTrue(self.run_async(now=1000))
