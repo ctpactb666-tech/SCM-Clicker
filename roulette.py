@@ -214,8 +214,15 @@ def _history(db, uid, limit=20):
 
 
 def _principal(req):
-    from clicker_api import auth
-    return auth(req)[0]
+    # Require a *fresh signed* Telegram WebApp identity, not just a session
+    # cookie. This prevents cross-site requests from spending E or minting
+    # prizes with a cookie that the browser attaches automatically.
+    from clicker_api import valid_init
+    user = valid_init(req.headers.get("X-Telegram-Init-Data", ""))
+    if not user:
+        raise web.HTTPUnauthorized(text=json.dumps({"error": "Откройте рулетку через SCM Bot в Telegram"}),
+                                   content_type="application/json")
+    return int(user["id"])
 
 
 async def get_state(req):
