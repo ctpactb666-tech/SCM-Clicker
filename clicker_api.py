@@ -2163,7 +2163,18 @@ async def avatar(req):
                 if response.status!=200:
                     raise RuntimeError('telegram_download_status')
                 upstream_mime=response.headers.get('Content-Type', '').split(';',1)[0].lower()
-                content=await response.content.read(_AVATAR_SIZE_LIMIT+1)
+                # aiohttp StreamReader.read(n) is NOT guaranteed to reach
+                # EOF. A single read used to save only the first image chunk,
+                # causing the truncated-photo strips and rejected JPEG EOI.
+                # Drain every chunk until EOF while enforcing a hard size cap.
+                chunks=[]
+                size=0
+                async for chunk in response.content.iter_chunked(64*1024):
+                    size+=len(chunk)
+                    if size>_AVATAR_SIZE_LIMIT:
+                        raise ValueError('Telegram avatar download exceeds size limit')
+                    chunks.append(chunk)
+                content=b''.join(chunks)
         fmt=_avatar_image_format(content)
         if not fmt:
             # Safe diagnostic: never log Telegram URLs, file_ids or bot tokens.
