@@ -40,8 +40,13 @@ class Keyboards:
         if is_admin_user:
             show_roulette = True
         else:
-            from roulette import public_enabled_for_keyboard
-            show_roulette = public_enabled_for_keyboard()
+            try:
+                from roulette import public_enabled_for_keyboard
+                show_roulette = public_enabled_for_keyboard()
+            except Exception:
+                # Public roulette remains closed until its optional extension works.
+                # Ordinary SCM Party menus must still render normally.
+                show_roulette = False
         if show_roulette:
             keyboard.append([KeyboardButton(text="🎰 Рулетка")])
         keyboard += [
