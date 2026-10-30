@@ -6,9 +6,16 @@ try{tg&&tg.ready();tg&&tg.expand();}catch(e){}
 let state=null,taskData=null,inventoryData=null,adminData=null,adminTaskData=null;
 let currentPage='home',prizeTab='possible',rotation=0,spinning=false,timer=null,soundOn=true;
 let activeWheelAnimation=null;
+let soundTheme='vip',soundVolume=.35,audioTickTimers=[];
+try{
+ const saved=JSON.parse(localStorage.getItem('scm_roulette_sound_v1')||'{}');
+ if(typeof saved.enabled==='boolean')soundOn=saved.enabled;
+ if(['vip','casino','arcade'].includes(saved.theme))soundTheme=saved.theme;
+ if(Number.isFinite(saved.volume))soundVolume=Math.max(0,Math.min(1,saved.volume));
+}catch(e){}
 let paintedWheelSignature='';
 let adminHistoryOffset=0;
-const icons={e:'🪙',free:'🎟️',gift:'🎁',boost:'⚡',pass:'🎟️'};
+const icons={e:'<span class="e-coin e-coin-list" aria-label="Е-баллы">Е</span>',free:'🎟️',gift:'🎁',boost:'⚡',pass:'🎟️'};
 const taskIcons={visit_bot:'🏠',taps:'👆',clicker_registered:'🎮',collection:'🏆',chat_member:'👥',referrals:'💌'};
 const kindLabels={e:'Е-баллы',free:'Бесплатный прокрут',gift:'Подарок',boost:'×2 к доходу за тап',pass:'Бесплатный пропуск гостя на сбор за Е'};
 const taskKindLabels={visit_bot:'Вход в SCM Bot',taps:'Клики в Clicker',clicker_registered:'Аккаунт Clicker',collection:'Участие в сборе',chat_member:'Участие в основном чате',referrals:'Приглашённые друзья'};
@@ -62,6 +69,20 @@ function setPrizeTab(){
  if(prizeTab==='history'&&!spinning)refreshState(false);
 }
 function sectors(){return state?state.config.prizes.filter(p=>p.active&&p.weight>0):[]}
+function drawCanvasECoin(c,x,y,r){
+ c.save();c.translate(x,y);
+ c.shadowColor='#ffca35';c.shadowBlur=r*.5;
+ const gold=c.createRadialGradient(-r*.4,-r*.5,r*.1,0,0,r);
+ gold.addColorStop(0,'#fff9ae');gold.addColorStop(.23,'#ffdc47');
+ gold.addColorStop(.58,'#f3a01e');gold.addColorStop(.85,'#b35d0b');gold.addColorStop(1,'#ffe774');
+ c.beginPath();c.arc(0,0,r,0,Math.PI*2);c.fillStyle=gold;c.fill();
+ c.shadowBlur=0;c.lineWidth=Math.max(1,r*.085);c.strokeStyle='#ffe7a1';c.stroke();
+ c.beginPath();c.arc(0,0,r*.79,0,Math.PI*2);c.lineWidth=Math.max(1,r*.055);c.strokeStyle='#ba7319';c.stroke();
+ c.font='900 '+Math.round(r*1.43)+'px Arial,sans-serif';
+ c.fillStyle='#8c3801';c.strokeStyle='#ffec88';c.lineWidth=Math.max(1,r*.035);
+ c.textAlign='center';c.textBaseline='middle';c.strokeText('Е',-r*.05,r*.08);c.fillText('Е',-r*.05,r*.08);
+ c.restore();
+}
 function drawWheel(){
  const cvs=$('wheelCanvas');const c=cvs.getContext('2d');if(!c||!state)return;
  const d=cvs.width,mid=d/2,r=d/2-12,items=sectors(),count=items.length||1;
@@ -91,7 +112,8 @@ function drawWheel(){
   let size=Math.max(22,Math.min(39,Math.floor(585/(items.length+4))));
   if(sweep<.18)size=18;
   c.font=(size+13)+'px Arial';c.shadowColor='#000';c.shadowBlur=6;
-  c.fillText(icons[p.kind]||'🎁',0,-size*.8);
+  if(p.kind==='e')drawCanvasECoin(c,0,-size*.83,size*.72);
+  else c.fillText(icons[p.kind]||'🎁',0,-size*.8);
   c.font='900 '+size+'px Arial';c.fillStyle='#fff';c.shadowBlur=6;
   const label=p.kind==='e'?fmt(p.amount):p.kind==='free'?'БЕСПЛ.':p.kind==='boost'?'×2 ТАП':p.kind==='pass'?'ПРОПУСК':'ПОДАРОК';
   c.fillText(label,0,size*.37);
