@@ -298,7 +298,7 @@ async def claim_task(req):
 
 
 def record_spin_inventory(db,uid,prize,request_key):
-    if prize["kind"] not in ("gift","boost"):return
+    if prize["kind"] not in ("gift","boost","pass"):return
     db.add(RouletteInventory(user_id=uid,request_key=request_key,
         prize_id=prize["id"],title=prize["title"],kind=prize["kind"],amount=prize["amount"],
         status="pending" if prize["kind"]=="gift" else "active"))
@@ -316,7 +316,10 @@ async def user_prizes(req):
     with BotSession() as db:
         if not allowed(db,uid):return j({"error":"Рулетка закрыта"},403)
         items=db.query(RouletteInventory).filter_by(user_id=uid).order_by(RouletteInventory.id.desc()).limit(100).all()
-        return j({"prizes":[_inventory_dict(x) for x in items]})
+        username=os.getenv("BOT_USERNAME","").replace("@","").strip()
+        link=("https://t.me/"+username+"?start=roulette_pass"
+              if re.fullmatch(r"[A-Za-z0-9_]{5,32}",username) else "")
+        return j({"prizes":[_inventory_dict(x) for x in items],"bot_pass_link":link})
 
 
 async def use_prize(req):
@@ -502,6 +505,127 @@ async def admin_mass_grant(req):
             return j({"ok":True,"recipients":len(ids)})
         except Exception:
             db.rollback()
+            raise
+
+
+
+def available_guest_passes(telegram_user_id):
+    """List only unused passes tied to the real Telegram identity."""
+    with BotSession() as db:
+        return [
+            {"id": item.id, "title": item.title}
+            for item in db.query(RouletteInventory)
+                .filter_by(user_id=telegram_user_id, kind="pass", status="active")
+                .order_by(RouletteInventory.id.asc()).limit(30).all()
+        ]
+
+
+def apply_guest_pass(telegram_user_id, pass_id, slot_number, *,
+                     expected_profile_id=None, display_name="", username=""):
+    """Atomically trade ONE unused roulette pass for ONE confirmed E-guest seat.
+
+    No PlusPoint write is made. The guest seat and the pass are committed in
+    the same BOT DB transaction. The existing E-paid admission capacity locks
+    and constraints are preserved. Does not allow free candidates in E-only
+    mode or entry when guests are disabled.
+    """
+    from database import Database
+    from models import ParticipantRole, CollectionSlot, CollectionEntry
+    from sqlalchemy import text
+
+    if (type(telegram_user_id) is not int or telegram_user_id <= 0
+            or type(pass_id) is not int or pass_id <= 0
+            or slot_number not in (1, 2)):
+        raise ValueError("Некорректные данные пропуска")
+    with Database() as db:
+        try:
+            # First obtain the same collection-specific admission lock as the
+            # standard E-payment method. SQLite needs a single write lock.
+            if slot_number == 1:
+                db._lock_primary_collection_capacity()
+            elif db.db.get_bind().dialect.name == "sqlite":
+                db.db.execute(text("BEGIN IMMEDIATE"))
+            slot = (db.db.query(CollectionSlot).filter_by(slot_number=2)
+                    .with_for_update().first()) if slot_number == 2 else None
+
+            profile_id = db.get_effective_user_id(telegram_user_id)
+            if (abs(profile_id) != telegram_user_id
+                    or (expected_profile_id is not None and profile_id != expected_profile_id)
+                    or not db._valid_collection_profile_id(profile_id)):
+                raise ValueError("Игровой профиль изменился. Откройте применение пропуска заново.")
+            pass_item = (db.db.query(RouletteInventory)
+                         .filter_by(id=pass_id, user_id=telegram_user_id, kind="pass")
+                         .with_for_update().first())
+            if pass_item is None or pass_item.status != "active":
+                raise ValueError("Пропуск уже использован или не найден")
+
+            if slot_number == 1:
+                if db._primary_live_setting("collection_open", "0") != "1":
+                    raise ValueError("Сбор №1 закрыт — пропуск сохранён")
+                if db._primary_live_setting("collection_test_mode", "0") == "1":
+                    raise ValueError("В тестовом сборе платные гости отключены — пропуск сохранён")
+                mode = db._primary_guest_mode()
+                if mode not in ("e", "legacy"):
+                    raise ValueError("Участие за Е в сборе №1 отключено — пропуск сохранён")
+                capacity = db._primary_capacity_limits()["guest"]
+                if capacity < 1 or db._primary_guest_e_cost() <= 0:
+                    raise ValueError("Гостевые места за Е не настроены — пропуск сохранён")
+                participant = db.get_participant(profile_id)
+                if participant is None or participant.role != ParticipantRole.PENDING:
+                    raise ValueError("Место уже назначено или профиль не зарегистрирован")
+                approved_guests = db.get_participants_by_role(ParticipantRole.GUEST)
+                if len(approved_guests) >= capacity:
+                    raise ValueError("Гостевые места сбора №1 закончились — пропуск сохранён")
+                if mode == "e":
+                    e_cap = capacity
+                else:
+                    ratio = db._live_plus_guest_ratio()
+                    extra_raw = db._primary_live_setting("plus_guest_extra_slots", "0")
+                    try:
+                        extra = int(extra_raw)
+                    except (TypeError, ValueError):
+                        extra = 0
+                    e_cap = max(0, capacity * ratio // 100 + max(0, extra))
+                used_e_slots = sum(bool(p.guest_via_plus) for p in approved_guests)
+                if used_e_slots >= e_cap:
+                    raise ValueError("Места за Е в сборе №1 закончились — пропуск сохранён")
+                participant.role = ParticipantRole.GUEST
+                participant.is_guest = True
+                participant.guest_via_plus = True
+            else:
+                if slot is None or slot.status != "open":
+                    raise ValueError("Сбор №2 закрыт — пропуск сохранён")
+                if slot.mode == "test":
+                    raise ValueError("В тестовом сборе пропуск применить нельзя")
+                if db.get_collection_entry(2, profile_id) is not None:
+                    raise ValueError("Вы уже участвуете в сборе №2 — пропуск сохранён")
+                offer = db.get_collection_two_e_guest_availability()
+                if offer["available"] <= 0 or offer["cost"] <= 0:
+                    raise ValueError("Нет доступных гостевых мест за Е в сборе №2 — пропуск сохранён")
+                registry = db.get_nickname_tag(profile_id)
+                primary = db.get_participant(profile_id)
+                if primary is None:
+                    raise ValueError("Игровой профиль не зарегистрирован")
+                db.db.add(CollectionEntry(
+                    collection_id=slot.id, user_id=profile_id,
+                    display_name=str(display_name or primary.name or "")[:255],
+                    username=str(username or primary.username or "")[:255],
+                    game_nickname=str((registry.game_nickname if registry else None)
+                                      or primary.game_nickname or "")[:100],
+                    game_tag=str((registry.game_tag if registry else None)
+                                 or primary.game_tag or "")[:50],
+                    role="guest", is_guest=True, tickets=0, ruby_amount=0,
+                    total_price=0, receipt_status="redeemed_e",
+                    approved_at=datetime.now(),
+                ))
+            # No E credit or debit: the prize directly exempts E admission.
+            pass_item.status = "used"
+            pass_item.activated_at = datetime.utcnow()
+            db.db.commit()
+            return {"slot": slot_number, "profile_id": profile_id,
+                    "pass_id": pass_id, "charged_e": 0}
+        except Exception:
+            db.db.rollback()
             raise
 
 
