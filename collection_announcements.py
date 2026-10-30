@@ -11,6 +11,8 @@ import os
 import re
 import time
 
+from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+
 from database import Database
 from db_offload import run_background_db
 from models import ParticipantRole
@@ -127,16 +129,6 @@ def _place_word(count):
     return "мест"
 
 
-def _cta_icon(roles):
-    if "dealer" in roles and "sponsor" in roles:
-        return "🎟💎"
-    if "dealer" in roles:
-        return "🎟"
-    if "sponsor" in roles:
-        return "💎"
-    return "🎲"
-
-
 def collection_bot_deep_link(username: str, slot: int) -> str:
     """Validated Telegram /start link to the requested collection, not its chat."""
     value = str(username or "").strip().lstrip("@")
@@ -160,7 +152,7 @@ async def _resolve_bot_username(bot):
     return value
 
 
-def _round_section(state, *, day, bot_username):
+def _round_section(state, *, day):
     name = "☀️ <b>ДНЕВНОЙ СБОР №1</b>" if day else "🌙 <b>ВЕЧЕРНИЙ СБОР №2</b>"
     time_label = state.get("time")
     if time_label:
@@ -192,11 +184,23 @@ def _round_section(state, *, day, bot_username):
             f"🎲 Гости: свободно {state['guest_free']} {_place_word(state['guest_free'])}"
             if "guest" in roles else "🎲 Гости: мест нет"
         )
-    link = collection_bot_deep_link(bot_username, 1 if day else 2)
-    label = "дневному" if day else "вечернему"
-    icon = _cta_icon(roles)
-    lines.append(f'{icon} <a href="{link}">Перейти к {label} сбору</a>')
     return "\n".join(lines)
+
+
+def recruitment_inline_keyboard(day, evening, *, bot_username: str):
+    """Two full-row Telegram buttons, shown only for rounds accepting players."""
+    rows = []
+    if available_roles(day):
+        rows.append([InlineKeyboardButton(
+            text="☀️ ПЕРЕЙТИ К ДНЕВНОМУ СБОРУ №1",
+            url=collection_bot_deep_link(bot_username, 1),
+        )])
+    if available_roles(evening):
+        rows.append([InlineKeyboardButton(
+            text="🌙 ПЕРЕЙТИ К ВЕЧЕРНЕМУ СБОРУ №2",
+            url=collection_bot_deep_link(bot_username, 2),
+        )])
+    return InlineKeyboardMarkup(inline_keyboard=rows) if rows else None
 
 
 def format_recruitment_announcement(day, evening, *, bot_username: str):
@@ -207,9 +211,9 @@ def format_recruitment_announcement(day, evening, *, bot_username: str):
         "🎉 <b>SCM PARTY</b> 🎉",
         intro,
         "━━━━━━━━━━━━━━━━━━━━━━",
-        _round_section(day, day=True, bot_username=bot_username),
+        _round_section(day, day=True),
         "━━━━━━━━━━━━━━━━━━━━━━",
-        _round_section(evening, day=False, bot_username=bot_username),
+        _round_section(evening, day=False),
     ]
     sections.append(
         "⚡ Не упустите свой шанс — выбирайте доступный сбор и записывайтесь!"
@@ -325,7 +329,13 @@ async def publish_recruitment_announcement(bot, *, now=None):
         content, active = format_recruitment_announcement(
             day, evening, bot_username=bot_username,
         )
-        digest = hashlib.sha256(content.encode("utf-8")).hexdigest()
+        keyboard = recruitment_inline_keyboard(day, evening, bot_username=bot_username)
+        # The keyboard is part of the public board: a changed bot link or
+        # available round must refresh the post even if text stays identical.
+        keyboard_signature = keyboard.model_dump_json(exclude_none=True) if keyboard else ""
+        digest = hashlib.sha256(
+            f"{content}\n{keyboard_signature}".encode("utf-8")
+        ).hexdigest()
         elapsed = now - float(previous.get("sent_at") or 0)
         changed = digest != previous.get("digest")
         if previous_id and not changed and elapsed < REPOST_SECONDS:
@@ -335,6 +345,7 @@ async def publish_recruitment_announcement(bot, *, now=None):
                 ANNOUNCEMENT_CHAT_ID, content,
                 message_thread_id=ANNOUNCEMENT_TOPIC_ID,
                 parse_mode="HTML", disable_web_page_preview=True,
+                reply_markup=keyboard,
             ), timeout=15,
         )
         next_state = {
