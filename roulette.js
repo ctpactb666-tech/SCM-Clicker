@@ -5,6 +5,7 @@ const tg=window.Telegram&&window.Telegram.WebApp;
 try{tg&&tg.ready();tg&&tg.expand();}catch(e){}
 let state=null,taskData=null,inventoryData=null,adminData=null,adminTaskData=null;
 let currentPage='home',prizeTab='possible',rotation=0,spinning=false,timer=null,soundOn=true;
+let adminHistoryOffset=0;
 const icons={e:'🪙',free:'🎟️',gift:'🎁',boost:'⚡'};
 const taskIcons={visit_bot:'🏠',taps:'👆',clicker_registered:'🎮',collection:'🏆',chat_member:'👥',referrals:'💌'};
 const kindLabels={e:'Е-баллы',free:'Бесплатный прокрут',gift:'Подарок',boost:'×2 к доходу за тап'};
@@ -224,9 +225,10 @@ async function loadAdmin(){
   const [a,t]=await Promise.all([api('/api/roulette/admin'),api('/api/roulette/admin/tasks')]);
   adminData=a;adminTaskData=t;
   $('publicStatus').innerHTML='Доступ обычным пользователям: <strong style="color:'+(a.enabled?'#62f6a3':'#ff8c9b')+'">'+(a.enabled?'🟢 ВКЛЮЧЁН':'🔴 ВЫКЛЮЧЕН')+'</strong><br><small>Включает и выключает только суперадминистратор в SCM Bot.</small>';
+  const mass=document.querySelector('[data-adminview="mass"]');if(mass)mass.hidden=!state.is_super;
  }catch(e){notify(e.message)}
 }
-const adminTitles={settings:'Настройка призов',probability:'Вероятности выпадения',cost:'Стоимость вращения',limits:'Лимиты и ограничения',missions:'Ежедневные задания',statistics:'Статистика',allhistory:'История всех выигрышей',gifts:'Выдача подарков'};
+const adminTitles={settings:'Настройка призов',probability:'Вероятности выпадения',cost:'Стоимость вращения',limits:'Лимиты и ограничения',missions:'Ежедневные задания',statistics:'Статистика',allhistory:'История всех выигрышей',gifts:'Выдача подарков',mass:'Массовая выдача призов'};
 function numberField(name,value,min,max,label){
  return '<label>'+label+'<input type="number" data-config="'+name+'" value="'+Number(value)+'" min="'+min+'" max="'+max+'"></label>';
 }
@@ -293,18 +295,45 @@ async function adminOpen(key){
  if(key==='limits')h='<div class="admin-block"><div class="form-grid">'+numberField('min_e',adminData.config.min_e,1,500,'Минимальная награда Е')+numberField('max_e',adminData.config.max_e,1,500,'Максимальная награда Е')+numberField('daily_spin_limit',adminData.config.daily_spin_limit,1,200,'Вращений в день')+'</div></div>'+adminNotice('Изменение минимума или максимума требует скорректировать денежные слоты, иначе сервер не сохранит настройки.')+'<button class="neon-button" id="saveConfig">💾 Сохранить</button>';
  if(key==='missions')h=renderTasksEditor();
  if(key==='statistics'){
-  const spins=adminData.recent_spins||[];
-  const counts={};spins.forEach(p=>{counts[p.prize]=(counts[p.prize]||0)+1});
-  h=adminNotice('Показаны последние 50 вращений; это не итоговая статистика за всё время.')+
-  '<div class="list-stack"><div class="list-card"><span class="emblem">🎰</span><span class="list-card-main"><b>'+spins.length+' последних вращений</b><small>Только доступная выборка</small></span></div>'+
-  Object.entries(counts).sort((a,b)=>b[1]-a[1]).map(([name,count])=>'<div class="list-card"><b>'+esc(name)+'</b><span class="percentage">'+count+'</span></div>').join('')+'</div>';
+  try{
+   const stats=await api('/api/roulette/admin/stats');
+   h='<div class="list-stack">'+
+   '<div class="list-card"><span class="emblem">🎰</span><span class="list-card-main"><b>'+fmt(stats.spins_total)+' вращений</b><small>За всё время</small></span></div>'+
+   '<div class="list-card"><span class="emblem">🪙</span><span class="list-card-main"><b>'+fmt(stats.spent_e)+' Е потрачено</b><small>На вращения</small></span></div>'+
+   '<div class="list-card"><span class="emblem">🎁</span><span class="list-card-main"><b>'+fmt(stats.won_e)+' Е выиграно</b><small>Е-баллы, без подарков</small></span></div>'+
+   '<div class="list-card"><span class="emblem">📦</span><span class="list-card-main"><b>'+fmt(stats.pending_gifts)+' подарков на выдаче</b></span></div>'+
+   stats.distribution.map(p=>'<div class="list-card"><span class="list-card-main"><b>'+esc(p.title)+'</b></span><span class="percentage">'+fmt(p.count)+'</span></div>').join('')+'</div>';
+  }catch(err){h=adminNotice(err.message)}
  }
- if(key==='allhistory')h='<div class="list-stack">'+(adminData.recent_spins||[]).map(p=>
-  '<div class="list-card"><span class="emblem">'+(icons[p.kind]||'🎰')+'</span><span class="list-card-main"><b>'+esc(p.prize)+'</b><small>ID '+p.user_id+' · '+dateStr(p.date)+'</small></span></div>').join('')+'</div>';
+ if(key==='allhistory'){
+  adminHistoryOffset=0;
+  h='<div id="historyAll" class="list-stack"></div><button id="loadAllHistory" type="button" class="outlined-button" style="margin-top:14px">Загрузить ещё</button>';
+ }
+ if(key==='mass'){
+  h=!state.is_super?adminNotice('Только для суперадминистраторов'):adminNotice('Для безопасности выдача Е и бесплатных вращений ограничена 100 получателями за операцию. ID должны принадлежать зарегистрированным пользователям SCM Bot. Повторная отправка с тем же ключом не начислит награды дважды.')+
+  '<div class="admin-block"><div class="form-grid">'+
+  '<label>Награда<select id="grantKind"><option value="e">Е-баллы</option><option value="free">Бесплатные вращения</option><option value="gift">Подарок (ручная выдача)</option></select></label>'+
+  '<label>Количество Е / вращений<input id="grantAmount" type="number" min="0" max="500" value="50"></label>'+
+  '<label style="grid-column:span 2">Название награды<input id="grantTitle" value="Подарок от SCM PARTY" maxlength="120"></label>'+
+  '<label style="grid-column:span 2">Telegram ID получателей, по одному в строке<textarea id="grantRecipients" rows="7" style="width:100%;background:#200e25;color:#fff;border:1px solid #6c2a49;border-radius:9px;padding:9px" placeholder="123456789&#10;987654321"></textarea></label>'+
+  '</div></div><button id="grantSubmit" type="button" class="neon-button">🎁 Выдать призы</button>';
+ }
  if(key==='gifts')h=adminNotice('Отметка «Выдан» делается только после реальной передачи подарка пользователю.')+
  '<div class="list-stack">'+(adminTaskData.pending_gifts||[]).map(p=>'<div class="list-card"><span class="emblem">🎁</span><span class="list-card-main"><b>'+esc(p.title)+'</b><small>ID пользователя: '+p.user_id+'</small></span><button class="tinybtn" data-giftfulfilled="'+p.id+'">Выдан</button></div>').join('')+
  ((adminTaskData.pending_gifts||[]).length?'':'<div class="empty-card">Подарков на выдаче нет</div>')+'</div>';
  $('adminDetailContent').innerHTML=h||'<div class="empty-card">Раздел не найден</div>';window.scrollTo(0,0);
+ if(key==='allhistory')loadAllHistory();
+}
+async function loadAllHistory(){
+ try{
+  const data=await api('/api/roulette/admin/history?offset='+adminHistoryOffset);
+  const rows=data.items||[];
+  $('historyAll').insertAdjacentHTML('beforeend',rows.map(x=>
+   '<div class="list-card"><span class="emblem">'+(icons[x.kind]||'🎰')+'</span><span class="list-card-main"><b>'+esc(x.title)+'</b><small>ID '+x.user_id+' · '+dateStr(x.date)+'</small></span><span class="percentage">'+(x.price_e?'−'+fmt(x.price_e)+' Е':'Бесплатно')+'</span></div>').join(''));
+  if(!rows.length&&adminHistoryOffset===0)$('historyAll').innerHTML='<div class="empty-card">История пока пуста</div>';
+  adminHistoryOffset+=rows.length;
+  $('loadAllHistory').hidden=!data.has_more;
+ }catch(err){notify(err.message)}
 }
 function adminBack(){$('adminMenu').hidden=false;$('adminDetail').hidden=true;$('adminDetailContent').innerHTML=''}
 $('adminBack').addEventListener('click',adminBack);
@@ -344,6 +373,21 @@ $('adminDetail').addEventListener('click',async e=>{
    const out=await api('/api/roulette/admin/tasks/save','POST',{tasks:adminTaskData.tasks});
    adminTaskData.tasks=out.tasks;notify('✓ Задания сохранены');
   }catch(err){notify(err.message)}return;
+ }
+ if(e.target.closest('#loadAllHistory')){await loadAllHistory();return;}
+ if(e.target.closest('#grantSubmit')){
+  if(!state.is_super)return notify('Доступно только суперадминистратору');
+  const ids=$('grantRecipients').value.split(/[\s,;]+/).filter(Boolean);
+  const numbers=ids.map(x=>Number(x));
+  const kind=$('grantKind').value,amount=Number($('grantAmount').value),title=$('grantTitle').value.trim();
+  if(ids.length<1||ids.length>100||numbers.some(x=>!Number.isSafeInteger(x)||x<=0))return notify('Введите от 1 до 100 действительных Telegram ID');
+  if(!window.confirm('Выдать '+title+' для '+new Set(numbers).size+' пользователей?'))return;
+  const key=keyGen();e.target.disabled=true;
+  try{
+   const out=await api('/api/roulette/admin/grant','POST',{batch_key:key,kind,amount,title,user_ids:[...new Set(numbers)]});
+   notify('✓ Награды выданы: '+out.recipients+' получателей');
+  }catch(err){notify(err.message)}finally{e.target.disabled=false}
+  return;
  }
  const gift=e.target.closest('[data-giftfulfilled]');
  if(gift){
