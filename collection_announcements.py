@@ -192,12 +192,12 @@ def recruitment_inline_keyboard(day, evening, *, bot_username: str):
     rows = []
     if available_roles(day):
         rows.append([InlineKeyboardButton(
-            text="☀️ ПЕРЕЙТИ К ДНЕВНОМУ СБОРУ №1",
+            text="☀️ Перейти к сбору №1",
             url=collection_bot_deep_link(bot_username, 1),
         )])
     if available_roles(evening):
         rows.append([InlineKeyboardButton(
-            text="🌙 ПЕРЕЙТИ К ВЕЧЕРНЕМУ СБОРУ №2",
+            text="🌙 Перейти к сбору №2",
             url=collection_bot_deep_link(bot_username, 2),
         )])
     return InlineKeyboardMarkup(inline_keyboard=rows) if rows else None
