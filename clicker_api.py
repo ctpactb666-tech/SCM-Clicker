@@ -2049,7 +2049,12 @@ async def tour_join(req):
 def admin_guard(req):
     return auth(req)
 MAX_UPLOAD_BYTES=25*1024*1024  # 25 МБ - с запасом хватает на фото и короткое видео с телефона
-AVATAR_CACHE_DIR=os.path.join(os.path.dirname(__file__),'assets','avatars')
+# Keep Telegram photo cache on Bothost's persistent data volume, not inside
+# the disposable Docker application image.
+AVATAR_CACHE_DIR=os.path.join(
+    os.getenv('DATA_DIR') or os.path.join(os.path.dirname(__file__), 'data'),
+    'avatars',
+)
 AVATAR_CACHE_SECONDS=7*24*60*60  # успешные фотографии кешируются до семи дней
 AVATAR_MISS_CACHE_SECONDS=30*60  # отсутствие фотографии перепроверяется через 30 минут
 async def avatar(req):
@@ -2071,8 +2076,23 @@ async def avatar(req):
     cache_path=os.path.join(AVATAR_CACHE_DIR,f'{target}.jpg')
     miss_path=os.path.join(AVATAR_CACHE_DIR,f'{target}.miss')
     try:
-        if os.path.exists(cache_path) and (time.time()-os.path.getmtime(cache_path))<AVATAR_CACHE_SECONDS:
-            return web.FileResponse(cache_path,headers={'Cache-Control':'public, max-age=604800, immutable'})
+        if os.path.exists(cache_path):
+            with open(cache_path, 'rb') as existing:
+                prefix = existing.read(3)
+                existing.seek(0, 2)
+                size = existing.tell()
+                if size >= 4:
+                    existing.seek(-2, 2)
+                    suffix = existing.read(2)
+                else:
+                    suffix = b''
+            # Do not reuse files that a previous deployment saved partially.
+            if (size >= 100 and prefix == b'\\xff\\xd8\\xff'
+                    and suffix == b'\\xff\\xd9'
+                    and (time.time()-os.path.getmtime(cache_path))<AVATAR_CACHE_SECONDS):
+                return web.FileResponse(cache_path,headers={'Cache-Control':'public, max-age=3600'})
+            # A corrupt/expired cache entry is not a legitimate avatar.
+            os.remove(cache_path)
         if os.path.exists(miss_path) and (time.time()-os.path.getmtime(miss_path))<AVATAR_MISS_CACHE_SECONDS:
             return web.Response(status=404)
         import aiohttp as _aiohttp
@@ -2103,9 +2123,28 @@ async def avatar(req):
                     open(miss_path,'w').close();return web.Response(status=404)
                 content=await r.content.read(5*1024*1024+1)
                 if len(content)>5*1024*1024:
-                    return web.Response(status=404)
-        with open(cache_path,'wb') as f:f.write(content)
-        return web.FileResponse(cache_path,headers={'Cache-Control':'public, max-age=604800, immutable'})
+                    raise ValueError('Telegram avatar exceeds 5 MB')
+        # Telegram profile photos are JPEG. An interrupted or non-image
+        # download must not be cached as an apparently successful avatar.
+        if (len(content)<100 or not content.startswith(bytes((255,216,255)))
+                or not content.endswith(bytes((255,217)))):
+            raise ValueError('Telegram avatar is not a complete JPEG')
+        # Atomic rename prevents concurrent HTTP requests from reading a
+        # half-written image and displaying only its top strip.
+        import tempfile as _tempfile
+        tmp_path = None
+        try:
+            with _tempfile.NamedTemporaryFile(
+                mode='wb', prefix=f'.{target}.', suffix='.tmp',
+                dir=AVATAR_CACHE_DIR, delete=False,
+            ) as outfile:
+                tmp_path = outfile.name
+                outfile.write(content)
+            os.replace(tmp_path, cache_path)
+        finally:
+            if tmp_path and os.path.exists(tmp_path):
+                os.remove(tmp_path)
+        return web.FileResponse(cache_path,headers={'Cache-Control':'public, max-age=3600'})
     except Exception as e:
         # Library exceptions may include Telegram API URLs containing BOT_TOKEN.
         log.warning('avatar fetch failed for %s (%s)', target, type(e).__name__)
@@ -2652,7 +2691,11 @@ async def cors_middleware(request, handler):
         if not check_api_rate_limit(request):
             raise web.HTTPTooManyRequests(text="Rate limit exceeded", headers={"Retry-After": "5"})
         resp = await handler(request)
-    if request.path.startswith("/api/"):
+    if request.path.startswith("/api/avatar/") and resp.status == 200:
+        # Public profile photos may be browser-cached briefly. 404 and 5xx
+        # must not be cached, so they can recover after Telegram API errors.
+        resp.headers["Cache-Control"] = "public, max-age=3600"
+    elif request.path.startswith("/api/"):
         resp.headers["Cache-Control"] = "no-store"
     resp.headers["X-Content-Type-Options"] = "nosniff"
     resp.headers["Referrer-Policy"] = "no-referrer"
