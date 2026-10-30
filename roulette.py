@@ -347,3 +347,11 @@ def install_routes(app):
         return web.FileResponse(Path(__file__).with_name("roulette.html"),
                                 headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
     app.router.add_get("/roulette", page)
+    async def style(req):
+        return web.FileResponse(Path(__file__).with_name("roulette.css"),
+                                headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
+    async def script(req):
+        return web.FileResponse(Path(__file__).with_name("roulette.js"),
+                                headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
+    app.router.add_get("/roulette.css", style)
+    app.router.add_get("/roulette.js", script)
