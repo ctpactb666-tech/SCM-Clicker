@@ -135,7 +135,16 @@ def current_config(db):
         return json.loads(json.dumps(DEFAULT))
     try:
         parsed = json.loads(raw)
-        return validate_config(parsed)
+        validated = validate_config(parsed)
+        # Preserve every existing administrator-defined probability and prize.
+        # Existing deployments saved roulette settings before the pass type
+        # existed; expose the new pass in their editor as OFF by default.
+        if (len(validated["prizes"]) < 24
+                and not any(p["id"] == "guest_pass" or p["kind"] == "pass"
+                            for p in validated["prizes"])):
+            new_prize = next(p for p in DEFAULT["prizes"] if p["id"] == "guest_pass")
+            validated["prizes"].append(dict(new_prize))
+        return validated
     except (ValueError, TypeError, json.JSONDecodeError, KeyError):
         return json.loads(json.dumps(DEFAULT))
 
