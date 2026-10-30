@@ -29,6 +29,13 @@
 <div class="hero-subtitle">КОЛЕСО УДАЧИ</div>
 <p>Крути рулетку и выигрывай<br>е-баллы и другие крутые призы!</p>
 <div class="hero-coins">🪙</div>
+<div class="hero-stage-decor" aria-hidden="true">
+<svg class="hero-palm left" viewBox="0 0 160 240"><path d="M102 245Q87 152 111 71" fill="none" stroke="#160a3d" stroke-width="11"/><path d="M111 72Q60 38 13 66Q61 11 112 67Q102 17 63 0Q132 12 119 67Q133 20 155 15Q143 55 115 75Q160 57 160 90Q131 86 114 78Q70 108 40 92Q70 67 111 72" fill="#130532" stroke="#6f17a6" stroke-width="2"/></svg>
+<svg class="hero-palm right" viewBox="0 0 160 240"><path d="M102 245Q87 152 111 71" fill="none" stroke="#160a3d" stroke-width="11"/><path d="M111 72Q60 38 13 66Q61 11 112 67Q102 17 63 0Q132 12 119 67Q133 20 155 15Q143 55 115 75Q160 57 160 90Q131 86 114 78Q70 108 40 92Q70 67 111 72" fill="#130532" stroke="#6f17a6" stroke-width="2"/></svg>
+<div class="speaker speaker-left"><span></span><span></span></div>
+<div class="speaker speaker-right"><span></span><span></span></div>
+<span class="stage-coin c1">🪙</span><span class="stage-coin c2">💎</span>
+</div>
 </div>
 <div class="home-balance neon-card"><span class="coin-stack">🪙</span><span class="home-balance-text"><small>Ваш баланс:</small><strong id="homeBalance">—</strong><span>е-баллов</span></span><button class="balance-plus" type="button" data-nav="tasks" title="Заработать е-баллы">＋</button></div>
 <button type="button" class="neon-button giant" data-nav="wheel"><span>🎡</span> КРУТИТЬ РУЛЕТКУ</button>
@@ -42,7 +49,7 @@
 <section class="page" id="wheel">
 <div class="wheel-heading"><h2>🎰 КОЛЕСО УДАЧИ</h2><p>Поймай свою удачу!</p></div>
 <div class="wheel-arena">
-<div class="wheel-aura"></div>
+<div class="wheel-aura"></div><div class="wheel-beams" aria-hidden="true"></div>
 <div class="bulb-ring" id="bulbRing"></div>
 <div class="wheel-rotor" id="wheelRotor">
 <canvas id="wheelCanvas" width="900" height="900" aria-label="Призы рулетки"></canvas>
@@ -53,6 +60,9 @@
 <div class="spin-panel">
 <div class="spin-cost"><span>Стоимость вращения:</span><b><span class="coin-sm">🪙</span><span id="spinCost">—</span> е-баллов</b></div>
 <div class="spin-info"><span id="spinLimit">— вращений осталось</span><span id="freeCount">🎟 0 бесплатных</span></div>
+<div id="spinLedger" class="spin-ledger" aria-live="polite" hidden>
+<span id="spinLedgerCost">−50 Е</span><span id="spinLedgerNote">Стоимость вращения списана</span>
+</div>
 <button type="button" class="neon-button" id="spinBtn">⟳ КРУТИТЬ</button>
 <div class="progress-track" id="spinTrack" hidden><div></div></div>
 </div>
@@ -118,6 +128,12 @@
 <div class="win-coin">🪙</div>
 <strong class="win-prize" id="winPrize">500</strong>
 <p class="win-subtitle" id="winDetail">е-баллов</p>
+<div class="prize-receipt" id="prizeReceipt" aria-label="Расчёт вращения">
+<div><span>Стоимость прокрута</span><strong id="receiptCost">−50 Е</strong></div>
+<div><span>Начислено за приз</span><strong class="green" id="receiptWin">+500 Е</strong></div>
+<div class="receipt-net"><span>Изменение баланса</span><strong id="receiptNet">+450 Е</strong></div>
+<div><span>Баланс после прокрута</span><strong id="receiptBalance">12 950 Е</strong></div>
+</div>
 <button class="neon-button" id="claimWin" type="button">ЗАБРАТЬ ПРИЗ</button>
 <button class="outlined-button" id="spinAgain" type="button">⟳ КРУТИТЬ ЕЩЁ</button>
 </div>
