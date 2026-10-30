@@ -5776,22 +5776,36 @@ def build_profile_view(real_user_id: int):
         if not participant:
             return None
 
+        first_open = db.is_collection_roster_open(1)
         role_name = get_role_name(participant.role)
         role_emoji = get_role_emoji(participant.role)
 
-        if participant.role == ParticipantRole.PENDING:
-            if participant.receipt_status == 'pending' and participant.receipt_file_id:
-                role_status = "🧾 Чек на проверке у администратора"
-            elif participant.receipt_status == 'pending' and participant.pending_role is not None:
-                role_status = "🧾 Ожидается новый чек по сбору №1"
-            elif participant.receipt_status == 'rejected':
-                role_status = "❌ Чек отклонён - попробуйте снова"
+        # Show the CURRENT collection state, not a role left over from a
+        # previous round. Short labels fit on one line in Telegram mobile.
+        if not first_open:
+            role_status = "🔒 Закрыт"
+        elif participant.role == ParticipantRole.PENDING:
+            if participant.receipt_status == "pending" and participant.receipt_file_id:
+                role_status = "🧾 Чек на проверке"
+            elif participant.receipt_status == "pending" and participant.pending_role is not None:
+                role_status = "⏳ Ожидается чек"
+            elif participant.receipt_status == "rejected":
+                role_status = "❌ Чек отклонён"
             elif participant.is_guest:
-                role_status = "🎖 Заявка гостя ожидает решения"
+                role_status = "⏳ Заявка гостя"
             else:
-                role_status = "⏳ Ожидает выбора роли"
+                role_status = "🟢 Открыт · Нет заявки"
+        elif (participant.paid or participant.receipt_status == "approved"
+              or participant.approved_at is not None):
+            role_status = "✅ Участвуете"
+        elif participant.receipt_status == "pending":
+            role_status = "🧾 Чек на проверке"
+        elif participant.receipt_status == "rejected":
+            role_status = "❌ Чек отклонён"
+        elif participant.role == ParticipantRole.GUEST:
+            role_status = "⏳ Заявка гостя"
         else:
-            role_status = f"{role_emoji} {role_name}"
+            role_status = "⏳ Ждём подтверждения"
 
         profile_label = "🟣 *Второй профиль*" if active_slot == '2' else "🔵 *Основной профиль*"
         text = (
@@ -5824,7 +5838,9 @@ def build_profile_view(real_user_id: int):
             "☀️ *СБОР №1*\n"
             f"📊 *Статус:* {role_status}\n"
         )
-        if participant.role == ParticipantRole.DONAT:
+        if first_open and participant.role != ParticipantRole.PENDING:
+            text += f"🎭 *Роль:* {role_emoji} {role_name}\n"
+        if first_open and participant.role == ParticipantRole.DONAT:
             text += f"🎫 *Билетов:* {participant.tickets}\n"
             text += f"💵 *Сумма:* {participant.total_price}₽\n"
             # First collection also keeps topups uncredited until review:
@@ -5835,9 +5851,9 @@ def build_profile_view(real_user_id: int):
                 extra = int(participant.pending_tickets)
                 text += f"🧾 *Докупка на проверке:* +{extra} билетов\n"
                 text += f"📊 *После подтверждения:* {int(participant.tickets or 0) + extra} билетов\n"
-        elif participant.role == ParticipantRole.RUBY:
+        elif first_open and participant.role == ParticipantRole.RUBY:
             text += f"💎 *Алмазов:* {participant.ruby_amount}\n"
-        elif participant.role == ParticipantRole.GUEST:
+        elif first_open and participant.role == ParticipantRole.GUEST:
             text += "🎲 *Статус:* Приглашенный гость\n"
 
         # БАГ, который это чинит: "Оплачено" показывалось ВСЕГДА, даже когда
@@ -5845,7 +5861,7 @@ def build_profile_view(real_user_id: int):
         # вообще не имеет смысла (платить пока не за что), но из-за старых
         # неполных сбросов (см. фикс в admin_remove_guest_action) там могло
         # виснуть "Да" от предыдущей, уже завершённой роли, вводя в заблуждение.
-        if participant.role != ParticipantRole.PENDING:
+        if first_open and participant.role != ParticipantRole.PENDING:
             text += f"✅ *Оплачено:* {'Да' if participant.paid else 'Нет'}\n"
 
         topup_text = ""
@@ -5856,40 +5872,46 @@ def build_profile_view(real_user_id: int):
         )
         if participant.role != ParticipantRole.PENDING:
             text += f"\n🎮 [{config.GAME_BUTTON_TEXT}]({config.GAME_LINK})\n"
-            if (db.get_setting("collection_open", "0") == "1"
+            if (first_open
                     and participant.role in (ParticipantRole.DONAT, ParticipantRole.RUBY)
                     and participant.receipt_status != "pending"):
                 topup_text = "➕ Докупить"
 
         # Round two is independent of the active game-profile switcher and
         # legacy Participant balance. Never sum tickets from the two rounds.
-        second_entry = db.get_collection_entry(2, user_id)
-        if second_entry is not None:
+        second_slot = db.get_collection_slot(2)
+        second_open = second_slot is not None and second_slot.status == "open"
+        # Closed rounds must not show an old application as live participation.
+        second_entry = db.get_collection_entry(2, user_id) if second_open else None
+        if not second_open:
+            text += "\n🔵 *СБОР №2*\n📊 *Статус:* 🔒 Закрыт\n"
+        elif second_entry is None:
+            text += "\n🔵 *СБОР №2*\n📊 *Статус:* 🟢 Открыт · Нет заявки\n"
+        else:
             show_cancel = True
-            second_slot = db.get_collection_slot(2)
-            if (second_slot is not None and second_slot.status == "open"
-                    and second_slot.mode != "test"
+            if (second_slot.mode != "test"
                     and second_entry.role in ("donat", "ruby")
                     and second_entry.receipt_status == "approved"):
                 topup_text = "➕ Докупить"
             second_role = {
                 "donat": "🎟 Дилер", "ruby": "💎 Спонсор",
                 "guest": "🎲 Гость",
-            }.get(second_entry.role, "⏳ Ожидает выбора роли")
-            if second_entry.approved_at is not None:
-                second_status = "✅ Участие подтверждено"
+            }.get(second_entry.role, "Не выбрана")
+            if (second_entry.approved_at is not None
+                    or second_entry.receipt_status == "approved"):
+                second_status = "✅ Участвуете"
             elif second_entry.receipt_status == "pending":
                 second_status = "🧾 Чек на проверке"
             elif second_entry.receipt_status == "rejected":
                 second_status = "❌ Чек отклонён"
             elif second_entry.role == "guest":
-                second_status = "⏳ Кандидат в гости"
+                second_status = "⏳ Заявка гостя"
             else:
                 second_status = "⏳ Ожидается чек"
             text += (
-                f"\n🔵 *СБОР №2*\n"
-                f"🎭 *Роль:* {second_role}\n"
+                "\n🔵 *СБОР №2*\n"
                 f"📊 *Статус:* {second_status}\n"
+                f"🎭 *Роль:* {second_role}\n"
             )
             if second_entry.role in ("donat", "ruby"):
                 second_pending = sum(
@@ -5905,13 +5927,6 @@ def build_profile_view(real_user_id: int):
                     second_entry.role, second_count,
                     pending=second_pending, total_price=second_entry.total_price,
                 ) + "\n"
-            else:
-                text += (
-                    "✅ Гость подтверждён\n" if second_entry.approved_at
-                    else "⏳ Заявка гостя на рассмотрении\n"
-                )
-        else:
-            text += "\n🔵 *СБОР №2*\n📊 *Статус:* не участвует\n"
 
         # Создание пользовательского сбора за алмазы отключено, поэтому
         # запрос активного сбора здесь был бесполезным SELECT при каждом
