@@ -3984,7 +3984,8 @@ async def collection_participation_choice(callback: CallbackQuery, state: FSMCon
                 dealer=dealer["free"] > 0 and tickets["free"] > 0,
                 sponsor=sponsor["free"] > 0,
                 guest=limits.get("guest", 0) > 0 and guest_mode in ("random", "legacy"),
-                e_guest_cost=(e_guest["cost"] if limits.get("guest", 0) > 0
+                e_guest_cost=(e_guest["cost"] if guest_mode in ("e", "legacy")
+                              and limits.get("guest", 0) > 0
                               and e_guest["available"] > 0
                               and (guest_mode == "e" or e_balance >= e_guest["cost"] or has_guest_pass)
                               else 0),
