@@ -14,6 +14,15 @@
 .user-wrap{max-width:1180px;margin:auto}.game-grid{display:grid;grid-template-columns:minmax(430px,1fr) minmax(390px,520px);gap:14px}.game-card{padding:15px;min-height:690px;display:flex;flex-direction:column;overflow:visible}.playerbar{display:grid;grid-template-columns:54px 1fr auto;gap:10px;align-items:center}.pava{width:54px;height:54px;border-radius:50%;display:grid;place-items:center;background:linear-gradient(135deg,#efbd3e,#7540ed);font-size:28px;overflow:hidden;clip-path:circle(50%)}.name-line{font-size:16px;font-weight:900}.e-icon{display:inline-flex;align-items:center;justify-content:center;width:1.12em;height:1.12em;border-radius:50%;background:linear-gradient(145deg,#ffe47a,#d99a18);color:#5b3500;font-size:.72em;font-weight:1000;line-height:1;box-shadow:inset 0 0 0 2px rgba(255,255,255,.35),0 1px 3px rgba(0,0,0,.35);vertical-align:-.08em;font-family:Arial,sans-serif}.e-icon.sm{font-size:.68em}.e-icon.lg{font-size:.9em}.balance{background:#121a27;border:1px solid #4b3616;border-radius:13px;padding:9px 13px;font-size:19px;font-weight:900;white-space:nowrap}.energy{margin-top:11px;background:#0d1420;border:1px solid #1b2433;border-radius:10px;padding:9px}.energy-plus{border:0;background:#1d9c45;color:#fff;border-radius:8px;width:22px;height:22px;font-size:15px;line-height:1;margin-left:8px;flex:0 0 auto;padding:0}.lvl-badge{margin-top:3px;font-size:10px;padding:3px 8px;background:#27164f;border-color:#6d3ee6;color:#c9b6ff}.player-panel{background:#111824;border:1px solid var(--line);border-radius:14px;padding:12px}.player-panel .playerbar{padding-bottom:10px;border-bottom:1px solid #1b2433;margin-bottom:9px}.player-panel .energy{background:transparent;border:0;padding:0;margin-top:0}.energy-head{display:flex;align-items:center}.energybar,.progress{height:8px;background:#1d2938;border-radius:8px;overflow:hidden}.energybar{margin-top:7px}.energybar i,.progress i{display:block;height:100%;background:linear-gradient(90deg,#27d47e,#7139ef);width:0}.coin-stage{flex:1;min-height:390px;display:grid;place-items:center;position:relative}.coin-art-wrap{width:min(390px,76vw);aspect-ratio:1;filter:drop-shadow(0 0 35px rgba(113,57,239,.38));user-select:none;touch-action:manipulation;cursor:pointer;transition:transform .08s;display:grid;place-items:center}.coin-art-wrap .coin-svg{width:100%;height:100%;display:block}.coin-art-wrap:active{transform:scale(.96)}.coin-art-wrap.energy-locked{opacity:.58;filter:grayscale(.2) drop-shadow(0 0 22px rgba(113,57,239,.18));cursor:not-allowed}.coin-art-wrap.energy-locked:active{transform:none}.tap-floating{position:absolute;color:#ffd75a;font-size:22px;font-weight:900;pointer-events:none;animation:float .7s ease-out forwards}@keyframes float{to{transform:translateY(-75px);opacity:0}}.taptext{text-align:center;font-size:28px;font-weight:1000}.tapgain{text-align:center;font-size:17px}.side-actions{position:absolute;right:8px;top:18px;display:grid;gap:10px}.round-action{width:58px;height:58px;border-radius:50%;border:1px solid #4b3c1b;background:#101722;color:#fff;display:grid;place-items:center;text-align:center;font-size:11px}.round-action b{display:block;font-size:24px}.auto-strip{margin-top:12px;padding:9px 12px;display:flex;align-items:center;gap:10px}.auto-strip-icon{font-size:20px;flex:0 0 auto}.auto-strip-status{flex:0 0 auto;font-size:9px}.auto-strip-bar{flex:1;height:6px;margin:0}.auto-strip-timer{flex:0 0 auto;font-size:12px;white-space:nowrap}.upgrade{display:grid;grid-template-columns:48px 1fr 120px;align-items:center;gap:10px;padding:11px 0;border-bottom:1px solid #1b2433}.upicon{font-size:29px}.buy{border:0;background:#1d9c45;color:#fff;border-radius:8px;padding:8px;font-weight:800}.buy:disabled{opacity:.45}.profile-top{display:grid;grid-template-columns:1.2fr 1fr;gap:12px}.profile-nickname,.profile-tagline{margin-top:5px}.bigava{width:90px;height:90px;border-radius:50%;display:grid;place-items:center;background:linear-gradient(135deg,#efbd3e,#713cf0);font-size:45px;position:relative;overflow:hidden;clip-path:circle(50%)}
 .profile-hero{grid-column:1/-1}.profile-hero-top{display:flex;gap:14px;align-items:flex-start;flex-wrap:wrap}
 .ava-ring{position:relative;flex:0 0 auto}
+/* Telegram Android WebView can resolve percentage image height inside flex
+   avatars to a narrow strip. Anchor the image to a fixed-size avatar box. */
+.pava,.bigava,.miniava,.avatar-photo-frame{position:relative}
+.miniava,.avatar-photo-frame{display:grid;place-items:center;overflow:hidden;border-radius:50%}
+.miniava>img,.avatar-photo-frame>img,.pava>img.avatar-photo,.bigava>img.avatar-photo{
+  position:absolute!important;inset:0;width:100%!important;height:100%!important;
+  max-width:none!important;max-height:none!important;object-fit:cover;
+  object-position:center;display:block;border-radius:50%
+}
 .ava-ring-inner{padding:4px;border-radius:50%;overflow:hidden;clip-path:circle(50%);background:conic-gradient(from 180deg,#efbd3e,#ffe9a8,#efbd3e,#bd7b0e,#efbd3e)}
 .ava-ring .bigava,.ava-ring .miniava{border:3px solid #0e131d;clip-path:circle(50%)}
 .lvl-chip-overlay{position:absolute;left:50%;bottom:-8px;transform:translateX(-50%);background:#27164f;border:1px solid #6d3ee6;color:#c9b6ff;font-size:10px;font-weight:800;padding:3px 9px;border-radius:9px;white-space:nowrap}
@@ -426,7 +435,7 @@ function setAvatarPhoto(el,initial){
   // откатываемся на букву+градиент, а не оставляем битую/пустую картинку.
   if(url){
     let img=el.querySelector('img.avatar-photo');
-    if(!img){img=document.createElement('img');img.className='avatar-photo';img.style.cssText='width:100%;height:100%;object-fit:cover;border-radius:50%;display:block';el.textContent='';el.appendChild(img)}
+    if(!img){img=document.createElement('img');img.className='avatar-photo';img.style.cssText='position:absolute;inset:0;width:100%;height:100%;object-fit:cover;object-position:center;border-radius:50%;display:block';el.textContent='';el.appendChild(img)}
     if(img.dataset.src!==url){
       img.dataset.src=url;img.src=url;
       img.onerror=()=>{img.remove();el.textContent=initial};
@@ -640,7 +649,7 @@ function avaHtml(userId,initial){
     return `<span aria-hidden="true">${fallback}</span>`;
   return `<img src="${API_BASE}/api/avatar/${id}" alt="" loading="lazy"
     data-fallback="${fallback}"
-    style="display:block;width:100%;height:100%;max-width:100%;max-height:100%;object-fit:cover;border-radius:50%"
+    style="position:absolute;inset:0;display:block;width:100%;height:100%;object-fit:cover;object-position:center;border-radius:50%"
     onerror="this.onerror=null;unavailableAvatarIds.add(${id});this.parentElement.textContent=this.dataset.fallback||'👤'">`;
 }
 let playersPage=1,playersPages=1,playersSearchTimer=null;
@@ -704,7 +713,7 @@ async function loadRating(){
       return `<div style="flex:1;text-align:center;margin-top:${topOffset[oi]}px;cursor:pointer" onclick="openPlayerProfile(${x.user_id},'rating')">
         <div style="width:22px;height:22px;border-radius:50%;background:${ringColor[oi]};color:#14101c;font-weight:700;font-size:12px;display:flex;align-items:center;justify-content:center;margin:0 auto 4px">${x.position}</div>
         <div style="width:${sz+6}px;height:${sz+6}px;border-radius:50%;border:2.2px solid ${ringColor[oi]};display:flex;align-items:center;justify-content:center;margin:0 auto">
-          <div style="width:${sz}px;height:${sz}px;border-radius:50%;overflow:hidden;background:var(--card2,#191422);display:flex;align-items:center;justify-content:center;font-weight:700">${avaHtml(x.user_id,initial)}</div>
+          <div class="avatar-photo-frame" style="width:${sz}px;height:${sz}px;background:var(--card2,#191422);font-weight:700">${avaHtml(x.user_id,initial)}</div>
         </div>
         <div style="font-weight:700;font-size:12px;margin-top:6px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(x.name)}</div>
         <div style="font-size:11px;color:${ringColor[oi]}">E ${fmt(x.e)}</div>
@@ -714,7 +723,7 @@ async function loadRating(){
     let selfShown=rows.slice(0,3).some(x=>x.user_id===myId);
     const rowHtml=x=>{const mine=x.user_id===myId;return `<div onclick="openPlayerProfile(${x.user_id},'rating')" style="display:flex;align-items:center;gap:10px;padding:8px 10px;border-radius:12px;cursor:pointer;background:${mine?'#241a38':'#15111d'};${mine?'border:1.6px solid var(--primary,#8b48ee)':''}">
       <b style="width:26px;text-align:center;color:${mine?'#fff':'var(--muted)'}">${x.position||''}</b>
-      <div style="width:32px;height:32px;border-radius:50%;overflow:hidden;background:var(--bg2,#0c0912);flex-shrink:0">${avaHtml(x.user_id,(x.name||'?').slice(0,1).toUpperCase())}</div>
+      <div class="avatar-photo-frame" style="width:32px;height:32px;background:var(--bg2,#0c0912);flex-shrink:0">${avaHtml(x.user_id,(x.name||'?').slice(0,1).toUpperCase())}</div>
       <div style="flex:1;min-width:0"><div style="font-weight:700;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(x.name)}</div><div class="muted small">Уровень ${x.level}</div></div>
       <b style="color:${mine?'var(--primary,#8b48ee)':'inherit'}">E ${fmt(x.e)}</b>
     </div>`};
