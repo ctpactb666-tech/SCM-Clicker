@@ -78,9 +78,6 @@ class Keyboards:
                 show_roulette = False
         if show_roulette:
             keyboard.append([KeyboardButton(text="🎰 Рулетка")])
-        # A pass already won by the user remains redeemable through the bot
-        # even when public access to new roulette spins is temporarily closed.
-        keyboard.append([KeyboardButton(text="🎟 Мои пропуска")])
         keyboard.append([KeyboardButton(text="🔙 Главное меню")])
         return ReplyKeyboardMarkup(
             keyboard=keyboard,
