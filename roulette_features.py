@@ -67,6 +67,20 @@ class RouletteReferral(RouletteBase):
     invited_at = Column(DateTime, default=datetime.utcnow, nullable=False)
 
 
+class RouletteAdminGrant(RouletteBase):
+    """Receipt for one recipient in a manually issued batch."""
+    __tablename__ = "scm_roulette_admin_grants"
+    id = Column(Integer, primary_key=True)
+    batch_key = Column(String(60), nullable=False)
+    recipient_id = Column(BigInteger, nullable=False)
+    actor_id = Column(BigInteger, nullable=False)
+    kind = Column(String(12), nullable=False)
+    title = Column(String(120), nullable=False)
+    amount = Column(Integer, nullable=False)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    __table_args__ = (UniqueConstraint("batch_key","recipient_id",name="uq_scm_roulette_grant_once"),)
+
+
 def validate_tasks(raw):
     if not isinstance(raw, list) or len(raw) > 30:
         raise ValueError("Ожидается список до 30 заданий")
@@ -392,6 +406,96 @@ async def admin_fulfill_gift(req):
         return j({"ok":True})
 
 
+async def admin_statistics(req):
+    from clicker_api import j
+    uid=_principal(req)
+    with BotSession() as db:
+        if not is_admin(db,uid):return j({"error":"Только администраторам"},403)
+        count=int(db.query(func.count(RouletteSpin.id)).scalar() or 0)
+        spend=int(db.query(func.coalesce(func.sum(RouletteSpin.price_e),0)).scalar() or 0)
+        awards=int(db.query(func.coalesce(func.sum(RouletteSpin.amount),0)).filter(RouletteSpin.prize_kind=="e").scalar() or 0)
+        distribution=[{"title":t,"count":int(c)} for t,c in
+             db.query(RouletteSpin.prize_title,func.count(RouletteSpin.id)).group_by(RouletteSpin.prize_title).order_by(func.count(RouletteSpin.id).desc()).limit(50)]
+        pending_gifts=int(db.query(func.count(RouletteInventory.id)).filter_by(kind="gift",status="pending").scalar() or 0)
+        return j({"spins_total":count,"spent_e":spend,"won_e":awards,
+                  "pending_gifts":pending_gifts,"distribution":distribution})
+
+
+async def admin_history(req):
+    from clicker_api import j
+    uid=_principal(req)
+    try:offset=max(0,min(int(req.query.get("offset","0")),100000))
+    except (ValueError,TypeError):offset=0
+    with BotSession() as db:
+        if not is_admin(db,uid):return j({"error":"Только администраторам"},403)
+        rows=db.query(RouletteSpin).order_by(RouletteSpin.id.desc()).offset(offset).limit(50).all()
+        return j({"offset":offset,"limit":50,"has_more":len(rows)==50,
+                  "items":[{"user_id":x.user_id,"title":x.prize_title,"kind":x.prize_kind,
+                            "amount":x.amount,"price_e":x.price_e,
+                            "date":x.created_at.isoformat()} for x in rows]})
+
+
+async def admin_mass_grant(req):
+    """Only root admins may mint E or free spins or issue gifts in a batch.
+
+    Validate all recipients before beginning; use BOT advisory wallet locks in
+    ascending ID order, with receipts and credits in one transaction.
+    """
+    from clicker_api import j, core_delta, locked_transfer_balance
+    actor=_principal(req)
+    if not is_super(actor):return j({"error":"Только суперадминистратор"},403)
+    data=await req.json()
+    key=data.get("batch_key");kind=data.get("kind");title=data.get("title");amount=data.get("amount")
+    targets=data.get("user_ids")
+    if not isinstance(key,str) or not re.fullmatch(r"[A-Za-z0-9_-]{16,60}",key):
+        return j({"error":"Недопустимый ключ операции"},400)
+    if kind not in ("e","free","gift") or type(amount) is not int:
+        return j({"error":"Неверный тип награды"},400)
+    if (kind=="e" and not 1<=amount<=500) or (kind=="free" and not 1<=amount<=20) or (kind=="gift" and amount!=0):
+        return j({"error":"Недопустимый размер награды"},400)
+    if not isinstance(title,str) or not 1<=len(title.strip())<=120:
+        return j({"error":"Введите название награды"},400)
+    if not isinstance(targets,list) or not 1<=len(targets)<=100 or any(type(x) is not int or x<=0 for x in targets):
+        return j({"error":"От 1 до 100 действительных Telegram ID"},400)
+    ids=sorted(set(targets))
+    with BotSession() as db:
+        try:
+            # Lock all recipients in deterministic order to avoid deadlocks.
+            for target in ids:
+                locked_transfer_balance(db,target)
+            registered={v for (v,) in db.query(Participant.user_id).filter(Participant.user_id.in_(ids)).all()}
+            if set(ids)-registered:
+                db.rollback()
+                return j({"error":"Среди получателей есть незарегистрированные пользователи"},400)
+            existing=db.query(RouletteAdminGrant).filter_by(batch_key=key).all()
+            if existing:
+                shape={(x.recipient_id,x.kind,x.amount,x.title) for x in existing}
+                expected={(i,kind,amount,title.strip()) for i in ids}
+                if shape!=expected:
+                    db.rollback()
+                    return j({"error":"Ключ операции уже использован с другими параметрами"},409)
+                db.rollback()
+                return j({"ok":True,"replayed":True,"recipients":len(ids)})
+            for target in ids:
+                if kind=="e":
+                    core_delta(None,target,amount,giver=actor,reason="roulette_admin",bot_db=db)
+                elif kind=="free":
+                    from roulette import RouletteAllowance
+                    a=db.get(RouletteAllowance,target)
+                    if not a:a=RouletteAllowance(user_id=target,free_spins=0);db.add(a)
+                    a.free_spins+=amount
+                elif kind=="gift":
+                    db.add(RouletteInventory(user_id=target,request_key="grant_"+key,
+                        prize_id="admin_gift",title=title.strip(),kind="gift",amount=0,status="pending"))
+                db.add(RouletteAdminGrant(batch_key=key,recipient_id=target,actor_id=actor,
+                    kind=kind,title=title.strip(),amount=amount))
+            db.commit()
+            return j({"ok":True,"recipients":len(ids)})
+        except Exception:
+            db.rollback()
+            raise
+
+
 def extra_routes():
     return [
         ("get","/api/roulette/tasks",tasks_state),
@@ -401,4 +505,7 @@ def extra_routes():
         ("get","/api/roulette/admin/tasks",admin_tasks),
         ("post","/api/roulette/admin/tasks/save",admin_save_tasks),
         ("post","/api/roulette/admin/gifts/fulfilled",admin_fulfill_gift),
+        ("get","/api/roulette/admin/stats",admin_statistics),
+        ("get","/api/roulette/admin/history",admin_history),
+        ("post","/api/roulette/admin/grant",admin_mass_grant),
     ]
