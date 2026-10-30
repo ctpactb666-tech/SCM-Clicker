@@ -14,8 +14,9 @@ from aiogram.types import Update
 from aiohttp import web
 from aiohttp.web_log import AccessLogger
 from clicker_api import make_app, offload_db_handler, pending_tap_credits_watchdog
-from roulette_bot import router as roulette_router
-from roulette_features import parse_ref_code, capture_referral
+# Optional roulette must never stop the existing SCM Bot + Clicker from starting.
+# Do not import new feature models at module load time.
+roulette_router = None
 
 
 from config import config
@@ -63,6 +64,9 @@ class RouletteReferralCaptureMiddleware(BaseMiddleware):
             if (isinstance(event, Message) and event.chat.type == "private"
                     and event.from_user and not event.from_user.is_bot
                     and event.text and event.text.startswith("/start ")):
+                # Lazy, optional import: keep ordinary /start working even
+                # when roulette models are temporarily unavailable.
+                from roulette_features import parse_ref_code, capture_referral
                 inviter = parse_ref_code(event.text)
                 if inviter and inviter != event.from_user.id:
                     await asyncio.to_thread(capture_referral, event.from_user.id, inviter)
@@ -267,8 +271,13 @@ async def main():
     dp.message.middleware(GroupActivityMiddleware())
     dp.message.middleware(DeleteMenuButtonPressMiddleware())
 
-    # Handle roulette launcher and root-only feature switch before generic bot commands.
-    dp.include_router(roulette_router)
+    # The roulette is optional: one broken extension must not take down
+    # Telegram handlers, both collections, or Clicker.
+    try:
+        from roulette_bot import router as optional_roulette_router
+        dp.include_router(optional_roulette_router)
+    except Exception:
+        logger.exception("ROULETTE_BOT_ROUTER_INIT_FAILED: SCM Bot runs without roulette")
     dp.include_router(router)
     dp.include_router(group_router)
     dp.include_router(debug_router)
