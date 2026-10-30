@@ -1,0 +1,330 @@
+"""SCM Party roulette: separate BOT-authoritative E ledger and gated Mini App API.
+
+This module does not alter Clicker taps, upgrades, collection registration,
+or either collection's lifecycle. Feature is OFF for ordinary users by default.
+"""
+import json
+import os
+import re
+import secrets
+from datetime import datetime, timedelta
+from pathlib import Path
+
+from aiohttp import web
+from sqlalchemy import BigInteger, Column, DateTime, Integer, String, Text, UniqueConstraint, func
+
+from models import Base as BotBase, SessionLocal as BotSession, engine as bot_engine, Settings, PlusPoint, Participant
+
+
+FLAG = "scm_roulette_public_enabled"
+CONFIG = "scm_roulette_config_v1"
+ROOT_IDS = {
+    int(part.strip())
+    for part in (os.getenv("SCM_ROOT_ADMINS", "") + "," + os.getenv("ADMIN_IDS", "")).split(",")
+    if part.strip().isdigit() and int(part.strip()) > 0
+}
+
+DEFAULT = {
+    "cost_e": 50,
+    "min_e": 50,
+    "max_e": 500,
+    "daily_spin_limit": 20,
+    "prizes": [
+        {"id": "e50", "title": "50 е-баллов", "kind": "e", "amount": 50, "weight": 12, "active": True},
+        {"id": "e75", "title": "75 е-баллов", "kind": "e", "amount": 75, "weight": 16, "active": True},
+        {"id": "e100", "title": "100 е-баллов", "kind": "e", "amount": 100, "weight": 16, "active": True},
+        {"id": "e150", "title": "150 е-баллов", "kind": "e", "amount": 150, "weight": 14, "active": True},
+        {"id": "e200", "title": "200 е-баллов", "kind": "e", "amount": 200, "weight": 12, "active": True},
+        {"id": "e250", "title": "250 е-баллов", "kind": "e", "amount": 250, "weight": 10, "active": True},
+        {"id": "e350", "title": "350 е-баллов", "kind": "e", "amount": 350, "weight": 6, "active": True},
+        {"id": "e500", "title": "500 е-баллов", "kind": "e", "amount": 500, "weight": 4, "active": True},
+        {"id": "free", "title": "Бесплатное вращение", "kind": "free", "amount": 1, "weight": 10, "active": True},
+    ],
+}
+
+
+class RouletteSpin(BotBase):
+    __tablename__ = "scm_roulette_spins"
+    id = Column(Integer, primary_key=True)
+    user_id = Column(BigInteger, index=True, nullable=False)
+    request_key = Column(String(80), nullable=False)
+    prize_id = Column(String(40), nullable=False)
+    prize_title = Column(String(120), nullable=False)
+    prize_kind = Column(String(12), nullable=False)
+    amount = Column(Integer, nullable=False, default=0)
+    price_e = Column(Integer, nullable=False, default=0)
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+    __table_args__ = (UniqueConstraint("user_id", "request_key", name="uq_scm_roulette_once"),)
+
+
+class RouletteAllowance(BotBase):
+    __tablename__ = "scm_roulette_allowances"
+    user_id = Column(BigInteger, primary_key=True)
+    free_spins = Column(Integer, nullable=False, default=0)
+
+
+def init_roulette():
+    # Only our isolated tables are created; existing bot/clicker tables are untouched.
+    BotBase.metadata.create_all(bot_engine, tables=[RouletteSpin.__table__, RouletteAllowance.__table__], checkfirst=True)
+
+
+def is_super(uid):
+    return int(uid) in ROOT_IDS
+
+
+def is_admin(db, uid):
+    if is_super(uid):
+        return True
+    row = db.query(Settings.value).filter_by(key="dynamic_admin_ids").scalar()
+    if not row:
+        return False
+    return str(uid) in {part.strip() for part in row.split(",")}
+
+
+def public_enabled(db):
+    return db.query(Settings.value).filter_by(key=FLAG).scalar() == "1"
+
+
+def public_enabled_for_keyboard():
+    """Fail closed; used when rendering normal Telegram reply keyboards."""
+    try:
+        with BotSession() as db:
+            return public_enabled(db)
+    except Exception:
+        return False
+
+
+def toggle_public():
+    with BotSession() as db:
+        row = db.query(Settings).filter_by(key=FLAG).first()
+        state = not (row and row.value == "1")
+        if row is None:
+            db.add(Settings(key=FLAG, value="1" if state else "0"))
+        else:
+            row.value = "1" if state else "0"
+        db.commit()
+        return state
+
+
+def allowed(db, uid):
+    return is_admin(db, uid) or public_enabled(db)
+
+
+def current_config(db):
+    raw = db.query(Settings.value).filter_by(key=CONFIG).scalar()
+    if not raw:
+        return json.loads(json.dumps(DEFAULT))
+    try:
+        parsed = json.loads(raw)
+        return validate_config(parsed)
+    except (ValueError, TypeError, json.JSONDecodeError, KeyError):
+        return json.loads(json.dumps(DEFAULT))
+
+
+def validate_config(data):
+    if not isinstance(data, dict):
+        raise ValueError("Неверный формат настроек")
+    mn, mx = data.get("min_e"), data.get("max_e")
+    cost, limit = data.get("cost_e"), data.get("daily_spin_limit")
+    if any(type(x) is not int for x in (mn, mx, cost, limit)):
+        raise ValueError("Параметры должны быть целыми числами")
+    if not (1 <= mn <= mx <= 500 and 1 <= cost <= 10000 and 1 <= limit <= 200):
+        raise ValueError("Лимиты вне допустимого диапазона (максимальный приз 500 Е)")
+    prizes = data.get("prizes")
+    if not isinstance(prizes, list) or not 2 <= len(prizes) <= 24:
+        raise ValueError("Нужно от 2 до 24 слотов")
+    clean, ids = [], set()
+    for p in prizes:
+        if not isinstance(p, dict):
+            raise ValueError("Неверный слот")
+        pid = p.get("id")
+        title = p.get("title")
+        kind = p.get("kind")
+        amount = p.get("amount")
+        weight = p.get("weight")
+        active = p.get("active")
+        if (not isinstance(pid, str) or not re.fullmatch(r"[a-zA-Z0-9_-]{1,40}", pid)
+                or pid in ids or not isinstance(title, str) or not 1 <= len(title.strip()) <= 120
+                or kind not in ("e", "free", "gift") or type(amount) is not int
+                or type(weight) is not int or not 0 <= weight <= 100000 or type(active) is not bool):
+            raise ValueError("Некорректные данные или повторяющийся ID приза")
+        if (kind == "e" and not mn <= amount <= mx) or (kind == "free" and amount != 1) or (kind == "gift" and amount != 0):
+            raise ValueError("Размер приза вне диапазона")
+        ids.add(pid)
+        clean.append({"id": pid, "title": title.strip(), "kind": kind,
+                      "amount": amount, "weight": weight, "active": active})
+    if not any(p["active"] and p["weight"] > 0 for p in clean):
+        raise ValueError("Нет активных призов с ненулевым шансом")
+    return {"cost_e": cost, "min_e": mn, "max_e": mx, "daily_spin_limit": limit, "prizes": clean}
+
+
+def wheel_summary(config):
+    prizes = config["prizes"]
+    total = sum(p["weight"] for p in prizes if p["active"])
+    return [
+        {**p, "chance": round((100 * p["weight"] / total), 2) if p["active"] else 0}
+        for p in prizes
+    ]
+
+
+def choose_prize(config):
+    entries = [p for p in config["prizes"] if p["active"] and p["weight"] > 0]
+    total = sum(p["weight"] for p in entries)
+    # Server-only cryptographically secure selection; no client-controlled prize.
+    ticket = secrets.randbelow(total)
+    for p in entries:
+        ticket -= p["weight"]
+        if ticket < 0:
+            return p
+    raise RuntimeError("Wheel selection failed")
+
+
+def _wallet_read(db, uid):
+    from clicker_api import core_chat_id
+    cid = core_chat_id(db)
+    q = db.query(func.coalesce(func.sum(PlusPoint.amount), 0)).filter(PlusPoint.receiver_id == uid)
+    if cid:
+        q = q.filter(PlusPoint.chat_id == cid)
+    return max(0, int(q.scalar() or 0))
+
+
+def _date_start():
+    now = datetime.utcnow()
+    return datetime(now.year, now.month, now.day)
+
+
+def _history(db, uid, limit=20):
+    spins = db.query(RouletteSpin).filter_by(user_id=uid).order_by(RouletteSpin.id.desc()).limit(limit).all()
+    return [{"title": x.prize_title, "kind": x.prize_kind, "amount": x.amount,
+             "price_e": x.price_e, "date": x.created_at.isoformat()} for x in spins]
+
+
+def _principal(req):
+    from clicker_api import auth
+    return auth(req)[0]
+
+
+async def get_state(req):
+    from clicker_api import j
+    uid = _principal(req)
+    with BotSession() as db:
+        if not allowed(db, uid):
+            return j({"error": "Рулетка пока доступна только администрации"}, 403)
+        conf = current_config(db)
+        allowance = db.get(RouletteAllowance, uid)
+        today = db.query(RouletteSpin).filter(RouletteSpin.user_id == uid, RouletteSpin.created_at >= _date_start()).count()
+        return j({"enabled": public_enabled(db), "is_admin": is_admin(db, uid),
+                  "is_super": is_super(uid), "balance_e": _wallet_read(db, uid),
+                  "free_spins": allowance.free_spins if allowance else 0,
+                  "spins_today": today, "config": {**conf, "prizes": wheel_summary(conf)},
+                  "history": _history(db, uid)})
+
+
+async def spin(req):
+    from clicker_api import j, core_delta, locked_transfer_balance
+    uid = _principal(req)
+    data = await req.json()
+    key = data.get("request_key")
+    if not isinstance(key, str) or not re.fullmatch(r"[a-zA-Z0-9_-]{16,80}", key):
+        return j({"error": "Некорректный ключ вращения"}, 400)
+    with BotSession() as db:
+        try:
+            # Same lock as transfers and Clicker purchases, BOT DB is source of truth.
+            balance = locked_transfer_balance(db, uid)
+            if not allowed(db, uid):
+                db.rollback()
+                return j({"error": "Рулетка недоступна"}, 403)
+            prior = db.query(RouletteSpin).filter_by(user_id=uid, request_key=key).first()
+            if prior:
+                result = {"id": prior.prize_id, "title": prior.prize_title, "kind": prior.prize_kind,
+                          "amount": prior.amount, "price_e": prior.price_e}
+                db.rollback()
+                return j({"ok": True, "replayed": True, "prize": result, "balance_e": balance})
+            # No spins without registration; admins can preview before public launch.
+            if not is_admin(db, uid) and not db.query(Participant.user_id).filter_by(user_id=uid).first():
+                db.rollback()
+                return j({"error": "Сначала зарегистрируйтесь в SCM Bot"}, 403)
+            conf = current_config(db)
+            today = db.query(RouletteSpin.id).filter(
+                RouletteSpin.user_id == uid, RouletteSpin.created_at >= _date_start()).count()
+            if today >= conf["daily_spin_limit"]:
+                db.rollback()
+                return j({"error": "Достигнут дневной лимит вращений"}, 409)
+            allowance = db.get(RouletteAllowance, uid)
+            free = bool(allowance and allowance.free_spins > 0)
+            price = 0 if free else conf["cost_e"]
+            if balance < price:
+                db.rollback()
+                return j({"error": "Недостаточно е-баллов"}, 409)
+            prize = choose_prize(conf)
+            if free:
+                allowance.free_spins -= 1
+            elif price:
+                core_delta(None, uid, -price, giver=uid, reason="roulette_debit", bot_db=db)
+            if prize["kind"] == "e":
+                core_delta(None, uid, prize["amount"], giver=uid, reason="roulette_win", bot_db=db)
+            if prize["kind"] == "free":
+                if allowance is None:
+                    allowance = RouletteAllowance(user_id=uid, free_spins=0)
+                    db.add(allowance)
+                allowance.free_spins += 1
+            db.add(RouletteSpin(user_id=uid, request_key=key, prize_id=prize["id"],
+                                prize_title=prize["title"], prize_kind=prize["kind"],
+                                amount=prize["amount"], price_e=price))
+            db.commit()
+            return j({"ok": True, "prize": {**prize, "price_e": price},
+                      "balance_e": balance - price + (prize["amount"] if prize["kind"] == "e" else 0),
+                      "gift_pending": prize["kind"] == "gift"})
+        except Exception:
+            db.rollback()
+            raise
+
+
+async def admin_get(req):
+    from clicker_api import j
+    uid = _principal(req)
+    with BotSession() as db:
+        if not is_admin(db, uid):
+            return j({"error": "Только для администраторов"}, 403)
+        spins = db.query(RouletteSpin).order_by(RouletteSpin.id.desc()).limit(50).all()
+        return j({"enabled": public_enabled(db), "config": current_config(db),
+                  "recent_spins": [{"user_id": x.user_id, "prize": x.prize_title,
+                                     "kind": x.prize_kind, "date": x.created_at.isoformat()}
+                                    for x in spins]})
+
+
+async def admin_save(req):
+    from clicker_api import j
+    uid = _principal(req)
+    data = await req.json()
+    with BotSession() as db:
+        if not is_admin(db, uid):
+            return j({"error": "Только для администраторов"}, 403)
+        try:
+            conf = validate_config(data)
+        except ValueError as exc:
+            return j({"error": str(exc)}, 400)
+        row = db.query(Settings).filter_by(key=CONFIG).first()
+        serialized = json.dumps(conf, ensure_ascii=False)
+        if row:
+            row.value = serialized
+        else:
+            db.add(Settings(key=CONFIG, value=serialized))
+        db.commit()
+        return j({"ok": True, "config": conf})
+
+
+def install_routes(app):
+    init_roulette()
+    from clicker_api import _offload
+    for method, path, fn in [
+        ("get", "/api/roulette/state", get_state),
+        ("post", "/api/roulette/spin", spin),
+        ("get", "/api/roulette/admin", admin_get),
+        ("post", "/api/roulette/admin/save", admin_save),
+    ]:
+        getattr(app.router, "add_" + method)(path, _offload(fn))
+    async def page(req):
+        return web.FileResponse(Path(__file__).with_name("roulette.html"),
+                                headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
+    app.router.add_get("/roulette", page)
