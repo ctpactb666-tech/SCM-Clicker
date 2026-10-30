@@ -443,7 +443,11 @@ $('statRank')&&($('statRank').textContent=s.rank?'#'+fmt(s.rank):'#—');
 }
 function setAvatarPhoto(el,initial){
   if(!el)return;
-  const url=tg&&tg.initDataUnsafe&&tg.initDataUnsafe.user&&tg.initDataUnsafe.user.photo_url;
+  const telegramUser=tg&&tg.initDataUnsafe&&tg.initDataUnsafe.user;
+  const userId=Number(state?.user_id||telegramUser?.id||0);
+  const serverUrl=Number.isSafeInteger(userId)&&userId>0
+    ?API_BASE+'/api/avatar/'+userId+'?v=20261030-2':'';
+  const url=(telegramUser&&telegramUser.photo_url)||serverUrl;
   // Настоящий <img> с onerror вместо background-image - если ссылка Telegram
   // почему-то не грузится (бывает по CORS/протухшей ссылке), надёжно
   // откатываемся на букву+градиент, а не оставляем битую/пустую картинку.
@@ -451,8 +455,18 @@ function setAvatarPhoto(el,initial){
     let img=el.querySelector('img.avatar-photo');
     if(!img){img=document.createElement('img');img.className='avatar-photo';img.style.cssText='position:absolute;inset:0;width:100%;height:100%;object-fit:cover;object-position:center;border-radius:50%;display:block';el.textContent='';el.appendChild(img)}
     if(img.dataset.src!==url){
-      img.dataset.src=url;img.src=url;
-      img.onerror=()=>{img.remove();el.textContent=initial};
+      img.dataset.src=url;
+      img.dataset.serverFallback='0';
+      img.onerror=()=>{
+        if(serverUrl&&img.dataset.serverFallback!=='1'&&img.src!==serverUrl){
+          img.dataset.serverFallback='1';
+          img.src=serverUrl;
+          return;
+        }
+        img.remove();
+        el.textContent=initial;
+      };
+      img.src=url;
     }
   }else{
     const img=el.querySelector('img.avatar-photo');if(img)img.remove();
