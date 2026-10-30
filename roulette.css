@@ -1,4 +1,5 @@
 :root{color-scheme:dark;--ink:#fff;--muted:#aaa6d2;--deep:#060719;--panel:#10132c;--line:#352656;--gold:#ffd356;--violet:#9f1dff;--red:#fa3658;--nav-h:69px}
+[hidden]{display:none!important}
 *{box-sizing:border-box}html{scroll-behavior:smooth}body{margin:0;color:var(--ink);background:radial-gradient(ellipse at 50% 2%,#301060,#0b071b 55%,#07091c 95%);font-family:Inter,"Segoe UI",Roboto,Arial,sans-serif;min-height:100dvh;overscroll-behavior-y:contain}
 button,input,select{font:inherit}button{cursor:pointer;-webkit-tap-highlight-color:transparent}button:disabled{opacity:.46;cursor:not-allowed}a{color:#deacff}
 .app-shell{position:relative;z-index:1;max-width:560px;min-height:100dvh;margin:auto;border-left:1px solid #6432aa44;border-right:1px solid #6432aa44;background:linear-gradient(160deg,#090a1d44,#0000 55%);box-shadow:0 0 70px #8f23f41c}
