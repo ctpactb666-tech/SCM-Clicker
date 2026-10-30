@@ -65,6 +65,17 @@
 </div>
 <button type="button" class="neon-button" id="spinBtn">⟳ КРУТИТЬ</button>
 <div class="progress-track" id="spinTrack" hidden><div></div></div>
+<div class="roulette-sound-settings" aria-label="Звуковое сопровождение">
+ <button id="soundToggle" type="button" class="sound-toggle" aria-pressed="true">🔊 Звук</button>
+ <label for="soundTheme">Эффекты:</label>
+ <select id="soundTheme" aria-label="Стиль звуков рулетки">
+  <option value="vip">👑 VIP Party</option>
+  <option value="casino">🎰 Казино</option>
+  <option value="arcade">🎮 Аркада</option>
+ </select>
+ <label for="soundVolume">Громк.</label>
+ <input id="soundVolume" type="range" min="0" max="100" step="5" value="35" aria-label="Громкость эффектов">
+</div>
 </div>
 </section>
 
