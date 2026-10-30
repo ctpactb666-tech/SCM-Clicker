@@ -6,11 +6,10 @@ try{tg&&tg.ready();tg&&tg.expand();}catch(e){}
 let state=null,taskData=null,inventoryData=null,adminData=null,adminTaskData=null;
 let currentPage='home',prizeTab='possible',rotation=0,spinning=false,timer=null,soundOn=true;
 let activeWheelAnimation=null;
-let soundTheme='vip',soundVolume=.35,audioTickTimers=[];
+let soundVolume=.35,audioTickTimers=[];
 try{
  const saved=JSON.parse(localStorage.getItem('scm_roulette_sound_v1')||'{}');
  if(typeof saved.enabled==='boolean')soundOn=saved.enabled;
- if(['vip','casino','arcade'].includes(saved.theme))soundTheme=saved.theme;
  if(Number.isFinite(saved.volume))soundVolume=Math.max(0,Math.min(1,saved.volume));
 }catch(e){}
 let paintedWheelSignature='';
@@ -221,15 +220,18 @@ async function refreshState(redraw=true){
  catch(e){notify(e.message);return false}
 }
 
-let audioCtx;
+
+/* Mechanical roulette audio — filtered wheel friction, ratchet clicks,
+   and bright metal/glass chimes. No musical oscillating "pum-pum" themes.
+   All sound begins only after the user taps the spin or sound control. */
+let audioCtx,noiseBuffer,wheelMotor=null;
 function saveAudio(){
- try{localStorage.setItem('scm_roulette_sound_v1',JSON.stringify({enabled:soundOn,theme:soundTheme,volume:soundVolume}))}catch(e){}
+ try{localStorage.setItem('scm_roulette_sound_v1',JSON.stringify({enabled:soundOn,volume:soundVolume}))}catch(e){}
 }
 function updateSoundUI(){
- $('soundToggle').textContent=soundOn?'🔊 Звук':'🔇 Выкл.';
+ $('soundToggle').textContent=soundOn?'🔊 Звук колеса':'🔇 Звук выключен';
  $('soundToggle').setAttribute('aria-pressed',String(soundOn));
- $('soundTheme').value=soundTheme;$('soundVolume').value=Math.round(soundVolume*100);
- $('soundVolume').disabled=!soundOn;
+ $('soundVolume').value=Math.round(soundVolume*100);$('soundVolume').disabled=!soundOn;
 }
 function audioReady(){
  if(!soundOn||soundVolume<=0)return false;
@@ -240,50 +242,97 @@ function audioReady(){
   return true;
  }catch(e){return false}
 }
-function playTone(f,d=.13,delay=0,type='sine',gain=.3,bend=1){
+function wheelNoise(){
+ if(!noiseBuffer){
+  noiseBuffer=audioCtx.createBuffer(1,Math.ceil(audioCtx.sampleRate*.11),audioCtx.sampleRate);
+  const data=noiseBuffer.getChannelData(0);
+  for(let i=0;i<data.length;i++)data[i]=(Math.random()*2-1)*(.74+Math.sin(i*.14)*.13);
+ }
+ return noiseBuffer;
+}
+function ratchetClick(intensity=.42,timing=0){
  if(!audioReady())return;
  try{
-  const t=audioCtx.currentTime+Math.max(0,delay);
-  const osc=audioCtx.createOscillator(),env=audioCtx.createGain();
-  osc.type=type;osc.frequency.setValueAtTime(Math.max(70,f),t);
-  if(bend!==1)osc.frequency.exponentialRampToValueAtTime(Math.max(70,f*bend),t+d);
+  const t=audioCtx.currentTime+Math.max(0,timing);
+  const noise=audioCtx.createBufferSource(),f=audioCtx.createBiquadFilter(),env=audioCtx.createGain();
+  noise.buffer=wheelNoise();noise.playbackRate.value=.90+Math.random()*.55;
+  f.type='highpass';f.frequency.value=820+Math.random()*850;f.Q.value=.55;
+  const level=Math.min(.085,soundVolume*.16)*intensity;
   env.gain.setValueAtTime(.0001,t);
-  env.gain.exponentialRampToValueAtTime(Math.max(.0002,Math.min(.08,soundVolume*.065)*gain),t+.015);
-  env.gain.exponentialRampToValueAtTime(.0001,t+d);
-  osc.connect(env).connect(audioCtx.destination);osc.start(t);osc.stop(t+d+.01);
+  env.gain.exponentialRampToValueAtTime(Math.max(.0002,level),t+.002);
+  env.gain.exponentialRampToValueAtTime(.0001,t+.036);
+  noise.connect(f).connect(env).connect(audioCtx.destination);
+  noise.start(t);noise.stop(t+.045);
  }catch(e){}
 }
+function startWheelMotor(){
+ if(!audioReady())return;
+ stopWheelMotor();
+ try{
+  const src=audioCtx.createBufferSource(),filter=audioCtx.createBiquadFilter(),gain=audioCtx.createGain();
+  src.buffer=wheelNoise();src.loop=true;
+  src.playbackRate.value=.9;
+  filter.type='bandpass';filter.frequency.value=500;filter.Q.value=.55;
+  const t=audioCtx.currentTime;
+  filter.frequency.setValueAtTime(520,t);filter.frequency.exponentialRampToValueAtTime(1230,t+.40);
+  gain.gain.setValueAtTime(.0001,t);
+  gain.gain.linearRampToValueAtTime(Math.min(.028,soundVolume*.057),t+.35);
+  src.connect(filter).connect(gain).connect(audioCtx.destination);
+  src.start(t);wheelMotor={src,gain};
+ }catch(e){}
+}
+function stopWheelMotor(){
+ if(!wheelMotor)return;
+ try{
+  const t=audioCtx.currentTime;
+  wheelMotor.gain.gain.cancelScheduledValues(t);
+  wheelMotor.gain.gain.setValueAtTime(Math.max(.0001,wheelMotor.gain.gain.value),t);
+  wheelMotor.gain.gain.exponentialRampToValueAtTime(.0001,t+.17);
+  wheelMotor.src.stop(t+.19);
+ }catch(e){}
+ wheelMotor=null;
+}
 function spinStartSound(){
- if(soundTheme==='casino'){playTone(440,.1,0,'triangle',.5);playTone(600,.18,.12,'triangle',.6,1.6)}
- else if(soundTheme==='arcade'){playTone(390,.12,0,'square',.21,1.6);playTone(660,.2,.13,'square',.24,1.3)}
- else{playTone(165,.32,0,'sawtooth',.26,2.3);playTone(330,.28,.15,'triangle',.33,1.55);playTone(660,.19,.35,'sine',.22,1.2)}
+ startWheelMotor();
+ ratchetClick(.46);ratchetClick(.4,.12);
 }
 function spinTickSound(i){
- if(!spinning)return;
- if(soundTheme==='casino')playTone(790-i*13,.045,0,'triangle',.36,.78);
- else if(soundTheme==='arcade')playTone(495+i*20,.05,0,'square',.18,1.12);
- else playTone(475+i*12,.047,0,'sine',.24,1.17);
+ if(spinning)ratchetClick(.42+Math.min(i*.028,.25));
 }
 function stopTicks(){audioTickTimers.forEach(clearTimeout);audioTickTimers=[]}
 function startTicks(){
  stopTicks();
- for(let i=0;i<15;i++)audioTickTimers.push(setTimeout(()=>spinTickSound(i),Math.round(120+i*235+i*i*4)));
+ // Detents slow naturally as the server-selected prize comes to rest.
+ for(let i=0;i<19;i++){
+  const delay=Math.round(75+i*120+i*i*6.4);
+  if(delay>4100)break;
+  audioTickTimers.push(setTimeout(()=>spinTickSound(i),delay));
+ }
+}
+function shimmer(freq=900,delay=0,weight=.4){
+ if(!audioReady())return;
+ try{
+  const t=audioCtx.currentTime+delay;
+  for(const [harm,power,duration] of [[1,.70,.55],[1.51,.25,.39],[2.43,.12,.27]]){
+   const o=audioCtx.createOscillator(),g=audioCtx.createGain();
+   o.type='sine';o.frequency.value=freq*harm;
+   g.gain.setValueAtTime(.0001,t);
+   g.gain.exponentialRampToValueAtTime(Math.max(.0002,Math.min(.048,soundVolume*.077)*power*weight),t+.005);
+   g.gain.exponentialRampToValueAtTime(.0001,t+duration);
+   o.connect(g).connect(audioCtx.destination);o.start(t);o.stop(t+duration+.02);
+  }
+ }catch(e){}
 }
 function winSound(level){
- if(!soundOn)return;
- const jackpot=level==='super',rare=level==='rare';
- let notes,type,vol,interval;
- if(soundTheme==='casino'){
-  notes=jackpot?[523,659,784,1046,1318,1568,2093]:rare?[659,784,1046,1318]:[784,987];type='triangle';vol=jackpot?.55:.4;interval=.13;
- }else if(soundTheme==='arcade'){
-  notes=jackpot?[392,523,659,784,1046,1568]:rare?[523,659,1046,1318]:[659,880];type='square';vol=jackpot?.27:.20;interval=.13;
- }else{
-  notes=jackpot?[261,392,523,659,784,1046,1318,1568]:rare?[523,659,784,1175]:[784,1175];
-  type='sine';vol=jackpot?.42:.27;interval=jackpot?.12:.15;
-  playTone(jackpot?116:216,jackpot?.65:.25,0,'sine',.30,.68);
+ if(!audioReady())return;
+ // Normal: one short crisp coin chime. Rare: 3 glass/metal glints.
+ // Super: sparkling cascade (not a melody) plus bright final bell.
+ const n=level==='super'?7:level==='rare'?3:1;
+ for(let i=0;i<n;i++){
+  const offset=level==='super'?i*.085:level==='rare'?i*.13:0;
+  shimmer(740+i*(level==='super'?142:188),offset,level==='normal'?.70:.57);
  }
- notes.forEach((freq,i)=>playTone(freq,jackpot?.4:.2,.07+i*interval,type,vol));
- if(jackpot)playTone(1470,.8,notes.length*interval,'triangle',.24,.66);
+ if(level==='super'){ratchetClick(.8,.1);shimmer(1830,.66,.7)}
 }
 function prizeAudioLevel(prize){
  const p=(state?.config?.prizes||[]).find(x=>x.id===prize.id);
@@ -293,13 +342,15 @@ function prizeAudioLevel(prize){
  return 'normal';
 }
 $('soundToggle').addEventListener('click',()=>{
- soundOn=!soundOn;saveAudio();updateSoundUI();if(soundOn)playTone(880,.1,0,'sine',.35)
-});
-$('soundTheme').addEventListener('change',e=>{
- soundTheme=['vip','casino','arcade'].includes(e.target.value)?e.target.value:'vip';saveAudio();winSound('normal')
+ soundOn=!soundOn;
+ if(!soundOn){stopTicks();stopWheelMotor()}
+ saveAudio();updateSoundUI();
+ if(soundOn)ratchetClick(.45);
 });
 $('soundVolume').addEventListener('input',e=>{
- soundVolume=Math.max(0,Math.min(1,Number(e.target.value)/100));saveAudio()
+ soundVolume=Math.max(0,Math.min(1,Number(e.target.value)/100));
+ if(soundVolume===0)stopWheelMotor();
+ saveAudio();
 });
 updateSoundUI();
 function winConfetti(){
@@ -391,6 +442,7 @@ async function spin(){
   startTicks();
   const duration=window.matchMedia('(prefers-reduced-motion: reduce)').matches?160:4300;
   await new Promise(resolve=>setTimeout(resolve,duration));
+  stopWheelMotor();
   showWin(out);
   // An HTTP refresh can fail after a successful committed spin. Never
   // revert to the pre-spin balance on that transient failure.
@@ -407,7 +459,7 @@ async function spin(){
  }catch(e){notify(e.message+' Повторный запрос с тем же ключом не спишет Е повторно.')}
  finally{
   if(activeWheelAnimation){activeWheelAnimation.cancel();activeWheelAnimation=null}
-  stopTicks();
+  stopTicks();stopWheelMotor();
   spinning=false;
   document.body.classList.remove('roulette-spinning');
   $('spinTrack').hidden=true;render()
