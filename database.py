@@ -1009,8 +1009,13 @@ class Database:
                 if any(e.receipt_status == "pending" and e.receipt_file_id for e in entries):
                     raise ValueError("Проверьте все ожидающие чеки сбора №2 перед завершением")
                 eligible = [e for e in entries if (
-                    e.is_guest and e.approved_at is not None or
-                    not e.is_guest and e.receipt_status == "approved"
+                    (e.role == "guest" and e.is_guest
+                     and e.approved_at is not None
+                     and e.receipt_status != "rejected")
+                    or (e.role in ("donat", "ruby") and
+                        (e.receipt_status == "approved" or
+                         (slot.mode == "test" and e.receipt_status == "not_required"
+                          and e.approved_at is not None)))
                 )]
                 if not eligible:
                     raise ValueError("Нельзя завершить сбор №2 без подтверждённых участников. Для отмены выберите закрытие.")
