@@ -2048,107 +2048,154 @@ async def tour_join(req):
 
 def admin_guard(req):
     return auth(req)
-MAX_UPLOAD_BYTES=25*1024*1024  # 25 МБ - с запасом хватает на фото и короткое видео с телефона
-# Keep Telegram photo cache on Bothost's persistent data volume, not inside
-# the disposable Docker application image.
+MAX_UPLOAD_BYTES=25*1024*1024  # 25 MB for uploads
+# Cache public Telegram profile pictures on Bothost's persistent data volume.
 AVATAR_CACHE_DIR=os.path.join(
     os.getenv('DATA_DIR') or os.path.join(os.path.dirname(__file__), 'data'),
     'avatars',
 )
-AVATAR_CACHE_SECONDS=7*24*60*60  # успешные фотографии кешируются до семи дней
-AVATAR_MISS_CACHE_SECONDS=30*60  # отсутствие фотографии перепроверяется через 30 минут
+AVATAR_CACHE_SECONDS=7*24*60*60
+AVATAR_MISS_CACHE_SECONDS=5*60
+_AVATAR_FORMATS={
+    'jpg':'image/jpeg',
+    'png':'image/png',
+    'webp':'image/webp',
+    'gif':'image/gif',
+}
+_AVATAR_SIZE_LIMIT=5*1024*1024
+
+
+def _avatar_image_format(content: bytes):
+    """Identify browser-safe image types by signature, not a guessed .jpg suffix.
+
+    JPEG EOI bytes need not be the literal final bytes: some otherwise
+    renderable Telegram files have trailing metadata/padding. The fully read
+    HTTP body is staged and atomically published before any client sees it.
+    """
+    if len(content)<64 or len(content)>_AVATAR_SIZE_LIMIT:
+        return None
+    if content.startswith(bytes((255, 216, 255))):
+        return 'jpg'
+    if content.startswith(bytes((137, 80, 78, 71, 13, 10, 26, 10))):
+        return 'png'
+    if content[:4]==b'RIFF' and content[8:12]==b'WEBP':
+        return 'webp'
+    if content.startswith((b'GIF87a', b'GIF89a')):
+        return 'gif'
+    return None
+
+
+def _avatar_cached_response(path, fmt):
+    return web.FileResponse(path, headers={
+        'Content-Type':_AVATAR_FORMATS[fmt],
+        'Cache-Control':'public, max-age=3600',
+    })
+
+
 async def avatar(req):
-    """Фото профиля Telegram через Bot API (getUserProfilePhotos + getFile),
-    с кешем на диске. Клиентский JS Telegram Mini App не может получить ЧУЖОЕ
-    фото напрямую - Telegram отдаёт photo_url только для самого текущего
-    пользователя. А вот у бота есть доступ к фото любого, кто с ним хоть раз
-    взаимодействовал (если у человека не стоит запрет в приватности) - через
-    Bot API, а не через мини-апп JS. Не требует авторизации - фото профиля
-    не более чувствительны, чем в самом Telegram."""
+    """Serve cached Telegram profile photos with a checked image MIME type.
+
+    True photo absence returns 404 for a short interval. Telegram failures
+    and unsupported binary data return 503, never a permanent negative cache.
+    No credentials or Telegram download URL are recorded in logs.
+    """
     try:
-        target=int(req.match_info.get('user_id',0))
-    except (TypeError,ValueError):
+        target=int(req.match_info.get('user_id', 0))
+    except (TypeError, ValueError):
         return web.Response(status=404)
-    # Reject negative and out-of-range Telegram IDs before touching the cache or network.
-    if not 0 < target < (1 << 63) or not BOT_TOKEN:
+    if not 0<target<(1<<63) or not BOT_TOKEN:
         return web.Response(status=404)
-    os.makedirs(AVATAR_CACHE_DIR,exist_ok=True)
-    cache_path=os.path.join(AVATAR_CACHE_DIR,f'{target}.jpg')
-    miss_path=os.path.join(AVATAR_CACHE_DIR,f'{target}.miss')
     try:
-        if os.path.exists(cache_path):
-            with open(cache_path, 'rb') as existing:
-                prefix = existing.read(3)
-                existing.seek(0, 2)
-                size = existing.tell()
-                if size >= 4:
-                    existing.seek(-2, 2)
-                    suffix = existing.read(2)
-                else:
-                    suffix = b''
-            # Do not reuse files that a previous deployment saved partially.
-            if (size >= 100 and prefix == bytes((255,216,255))
-                    and suffix == bytes((255,217))
-                    and (time.time()-os.path.getmtime(cache_path))<AVATAR_CACHE_SECONDS):
-                return web.FileResponse(cache_path,headers={'Cache-Control':'public, max-age=3600'})
-            # A corrupt/expired cache entry is not a legitimate avatar.
-            os.remove(cache_path)
-        if os.path.exists(miss_path) and (time.time()-os.path.getmtime(miss_path))<AVATAR_MISS_CACHE_SECONDS:
+        os.makedirs(AVATAR_CACHE_DIR, exist_ok=True)
+        miss_path=os.path.join(AVATAR_CACHE_DIR, f'{target}.miss-v3')
+        for ext in _AVATAR_FORMATS:
+            candidate=os.path.join(AVATAR_CACHE_DIR, f'{target}.{ext}')
+            if not os.path.exists(candidate):
+                continue
+            try:
+                with open(candidate, 'rb') as existing:
+                    head=existing.read(16)
+                    size=os.fstat(existing.fileno()).st_size
+                valid=size>=64 and _avatar_image_format(head + b'\x00'*64)==ext
+                fresh=time.time()-os.path.getmtime(candidate)<AVATAR_CACHE_SECONDS
+                if valid and fresh:
+                    return _avatar_cached_response(candidate, ext)
+                os.remove(candidate)
+            except FileNotFoundError:
+                pass
+        # Versioned name bypasses stale .miss files created by previous builds.
+        if (os.path.exists(miss_path)
+                and time.time()-os.path.getmtime(miss_path)<AVATAR_MISS_CACHE_SECONDS):
             return web.Response(status=404)
         import aiohttp as _aiohttp
-        # Remote avatar requests must never keep server resources busy indefinitely.
-        timeout = _aiohttp.ClientTimeout(total=12, connect=4)
-        async with _aiohttp.ClientSession(timeout=timeout) as s:
-            async with s.get(f'https://api.telegram.org/bot{BOT_TOKEN}/getUserProfilePhotos',params={'user_id':target,'limit':1}) as r:
-                if r.status!=200:
-                    raise RuntimeError('Telegram avatar profile request failed')
-                data=await r.json()
+        timeout=_aiohttp.ClientTimeout(total=12, connect=4)
+        async with _aiohttp.ClientSession(timeout=timeout) as session:
+            async with session.get(
+                f'https://api.telegram.org/bot{BOT_TOKEN}/getUserProfilePhotos',
+                params={'user_id':target,'limit':1},
+            ) as response:
+                if response.status!=200:
+                    raise RuntimeError('telegram_photo_lookup_status')
+                data=await response.json()
             if not data.get('ok'):
-                raise RuntimeError('Telegram avatar profile response failed')
+                raise RuntimeError('telegram_photo_lookup_failure')
             photos=(data.get('result') or {}).get('photos') or []
             if not photos:
-                open(miss_path,'w').close();return web.Response(status=404)
+                with open(miss_path, 'wb'):
+                    pass
+                return web.Response(status=404)
             file_id=photos[0][-1]['file_id']
-            async with s.get(f'https://api.telegram.org/bot{BOT_TOKEN}/getFile',params={'file_id':file_id}) as r:
-                if r.status!=200:
-                    raise RuntimeError('Telegram avatar file request failed')
-                fdata=await r.json()
-            if not fdata.get('ok'):
-                raise RuntimeError('Telegram avatar file response failed')
-            file_path=(fdata.get('result') or {}).get('file_path')
+            async with session.get(
+                f'https://api.telegram.org/bot{BOT_TOKEN}/getFile',
+                params={'file_id':file_id},
+            ) as response:
+                if response.status!=200:
+                    raise RuntimeError('telegram_getfile_status')
+                file_data=await response.json()
+            if not file_data.get('ok'):
+                raise RuntimeError('telegram_getfile_failure')
+            file_path=(file_data.get('result') or {}).get('file_path')
             if not file_path:
-                raise RuntimeError('Telegram avatar file path missing')
-            async with s.get(f'https://api.telegram.org/file/bot{BOT_TOKEN}/{file_path}') as r:
-                if r.status!=200:
-                    raise RuntimeError('Telegram avatar download failed')
-                content=await r.content.read(5*1024*1024+1)
-                if len(content)>5*1024*1024:
-                    raise ValueError('Telegram avatar exceeds 5 MB')
-        # Telegram profile photos are JPEG. An interrupted or non-image
-        # download must not be cached as an apparently successful avatar.
-        if (len(content)<100 or not content.startswith(bytes((255,216,255)))
-                or not content.endswith(bytes((255,217)))):
-            raise ValueError('Telegram avatar is not a complete JPEG')
-        # Atomic rename prevents concurrent HTTP requests from reading a
-        # half-written image and displaying only its top strip.
+                raise RuntimeError('telegram_getfile_missing_path')
+            async with session.get(
+                f'https://api.telegram.org/file/bot{BOT_TOKEN}/{file_path}',
+            ) as response:
+                if response.status!=200:
+                    raise RuntimeError('telegram_download_status')
+                upstream_mime=response.headers.get('Content-Type', '').split(';',1)[0].lower()
+                content=await response.content.read(_AVATAR_SIZE_LIMIT+1)
+        fmt=_avatar_image_format(content)
+        if not fmt:
+            # Safe diagnostic: never log Telegram URLs, file_ids or bot tokens.
+            log.warning(
+                'avatar invalid image user=%s bytes=%s mime=%s magic=%s',
+                target, len(content), upstream_mime[:45], content[:12].hex(),
+            )
+            return web.Response(status=503, headers={'Retry-After':'60'})
         import tempfile as _tempfile
-        tmp_path = None
+        dest=os.path.join(AVATAR_CACHE_DIR, f'{target}.{fmt}')
+        tmp_path=None
         try:
             with _tempfile.NamedTemporaryFile(
-                mode='wb', prefix=f'.{target}.', suffix='.tmp',
+                mode='wb', prefix=f'.avatar-{target}-', suffix='.tmp',
                 dir=AVATAR_CACHE_DIR, delete=False,
-            ) as outfile:
-                tmp_path = outfile.name
-                outfile.write(content)
-            os.replace(tmp_path, cache_path)
+            ) as out:
+                tmp_path=out.name
+                out.write(content)
+            os.replace(tmp_path, dest)
         finally:
             if tmp_path and os.path.exists(tmp_path):
                 os.remove(tmp_path)
-        return web.FileResponse(cache_path,headers={'Cache-Control':'public, max-age=3600'})
-    except Exception as e:
-        # Library exceptions may include Telegram API URLs containing BOT_TOKEN.
-        log.warning('avatar fetch failed for %s (%s)', target, type(e).__name__)
+        try:
+            os.remove(miss_path)
+        except FileNotFoundError:
+            pass
+        return _avatar_cached_response(dest, fmt)
+    except Exception as exc:
+        log.warning('avatar fetch failed for %s (%s)', target, type(exc).__name__)
         return web.Response(status=503, headers={'Retry-After':'60'})
+
+
 async def admin_dashboard(req):
     uid,_=admin_guard(req);db=SessionLocal()
     try:
