@@ -108,7 +108,8 @@ class Keyboards:
     @staticmethod
     def admin_root_keyboard(show_danger_zone: bool = True, show_collection_start: bool = True) -> ReplyKeyboardMarkup:
         keyboard = [
-            [KeyboardButton(text="🎮 Пригласить в игру")],
+            [KeyboardButton(text="🎮 Выбрать собирателя №1")],
+            [KeyboardButton(text="🎮 Выбрать собирателя №2")],
         ]
         if show_collection_start:
             # БАГ, который это чинит: пока уже идёт какой-то сбор (обычный или
