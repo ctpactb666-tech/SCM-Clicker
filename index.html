@@ -662,7 +662,7 @@ function avaHtml(userId,initial,prominent=false){
   const placeholder=`<span class="avatar-fallback" aria-hidden="true">${fallback}</span>`;
   if(!Number.isSafeInteger(id)||id<=0||(avatarFailures.get(id)||0)>Date.now())
     return placeholder;
-  return placeholder+`<img src="${API_BASE}/api/avatar/${id}" alt=""
+  return placeholder+`<img src="${API_BASE}/api/avatar/${id}?v=20261030-2" alt=""
     loading="${prominent?'eager':'lazy'}" decoding="async" width="96" height="96"
     style="position:absolute;inset:0;display:block;width:100%;height:100%;object-fit:cover;object-position:center;border-radius:50%"
     onerror="this.onerror=null;avatarFailures.set(${id},Date.now()+60000);this.remove()">`;
