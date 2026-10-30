@@ -319,3 +319,53 @@ html,body{max-width:100%;overflow-x:clip}
  #overlay .prize-receipt strong{font-size:12px}
  #overlay .neon-button,#overlay .outlined-button{min-height:45px;font-size:14px}
 }
+
+
+/* Native SCM Е currency emblem: CSS-rendered gold token, never platform-specific 1 emoji */
+.e-coin{
+ display:inline-grid;place-items:center;flex:none;box-sizing:border-box;
+ width:1em;height:1em;aspect-ratio:1;
+ position:relative;isolation:isolate;border-radius:50%;
+ color:#9d3900;
+ font-family:Arial,"Noto Sans",sans-serif;font-style:normal;
+ font-size:1em;font-weight:1000;line-height:1;letter-spacing:-.08em;
+ text-indent:-.06em;
+ background:radial-gradient(circle at 26% 22%,#fffaac 0%,#ffe660 19%,#ffbc27 40%,#dd800e 67%,#a44807 88%,#ffeb65 98%);
+ border:.065em solid #fff1a2;
+ box-shadow:inset .045em .04em .075em #fffec9,inset -.055em -.075em .09em #9d450a,0 .025em .035em #6a2d00,0 0 .21em #ffbf24a8;
+ text-shadow:.025em .025em 0 #ffe879,-.018em -.018em 0 #ffdd65,0 .028em .06em #5b2b01;
+}
+.e-coin:before{
+ content:"";position:absolute;inset:.095em;border-radius:50%;
+ border:.025em solid #fff0a9;box-shadow:inset .028em .026em .05em #ffd93a,0 0 .03em #9b3700;
+ z-index:-1;
+}
+.e-coin:after{content:"";position:absolute;top:16%;left:19%;width:22%;height:10%;border-radius:50%;background:#fff8bd9e;transform:rotate(-35deg);filter:blur(.012em)}
+.coin-sm.e-coin{font-size:19px;vertical-align:middle;margin-right:5px}
+.wallet-chip .e-coin{font-size:21px}
+.coin-stack.e-coin{font-size:60px;margin:0 3px;filter:drop-shadow(0 0 9px #ffbc2588)}
+.hero-coins .e-coin-hero{font-size:36px}
+.stage-coin.e-coin{font-size:26px;padding:0;color:#9d3900}
+#winCoin .e-coin-win{font-size:90px;animation:coinFly 2.9s ease-in-out infinite alternate}
+.win-coin:has(.e-coin){font-size:1px;line-height:1}
+.e-coin-admin{font-size:22px;vertical-align:middle}
+@media(max-width:365px){#winCoin .e-coin-win{font-size:70px}.coin-stack.e-coin{font-size:52px}}
+@media(prefers-reduced-motion:reduce){#winCoin .e-coin-win{animation:none}}
+/* Compact per-user sound selection, not an auto-playing background track */
+.roulette-sound-settings{
+ display:flex;align-items:center;justify-content:center;flex-wrap:wrap;gap:7px;
+ margin:10px auto 0;padding:7px 8px;border-radius:12px;
+ background:linear-gradient(110deg,#191030,#100b29);
+ border:1px solid #633292aa;color:#cfbaff;font-size:12px;
+}
+.roulette-sound-settings label{white-space:nowrap}
+.roulette-sound-settings select{
+ appearance:auto;color:#f7e8ff;background:#20123f;border:1px solid #9b5feb;
+ border-radius:8px;font-size:12px;padding:7px 5px;max-width:132px
+}
+.roulette-sound-settings .sound-toggle{
+ color:#fff;background:#301353;border:1px solid #9e55e3;border-radius:8px;
+ padding:6px 7px;min-width:77px;min-height:32px;font-size:12px;font-weight:800
+}
+.roulette-sound-settings input[type=range]{width:67px;min-width:54px;accent-color:#d53fff}
+.roulette-sound-settings [disabled]{opacity:.45}
