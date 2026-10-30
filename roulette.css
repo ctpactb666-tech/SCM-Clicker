@@ -369,3 +369,19 @@ html,body{max-width:100%;overflow-x:clip}
 }
 .roulette-sound-settings input[type=range]{width:67px;min-width:54px;accent-color:#d53fff}
 .roulette-sound-settings [disabled]{opacity:.45}
+
+
+/* Coin badges in reward catalogs are custom Е tokens, not emoji font glyphs. */
+.list-card .emblem .e-coin-list{font-size:30px;vertical-align:middle}
+#overlay[data-reward="rare"] .win-popup{
+ border-color:#ebbc69;
+ box-shadow:0 0 28px #e1b52974,0 0 48px #ad43ec65;
+}
+#overlay[data-reward="super"] .win-popup{
+ border-color:#fff3aa;
+ box-shadow:0 0 22px #ffdb4a,0 0 60px #f6aa11ad,0 0 90px #e82bd9a6;
+}
+#overlay[data-reward="super"] .win-prize{
+ text-shadow:0 0 12px #ffe96e,0 0 30px #ffba21;
+}
+#overlay[data-reward="super"] .e-coin-win{box-shadow:0 0 16px #fff5a1,0 0 35px #ffc533,inset 0 0 9px #ffdd86}
