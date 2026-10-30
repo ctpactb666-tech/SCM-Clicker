@@ -2964,4 +2964,9 @@ def make_app():
     os.makedirs(os.path.join(root,'assets','avatars'),exist_ok=True)
     app.router.add_static('/assets/',os.path.join(root,'assets'),show_index=False)
     async def index(req):return web.FileResponse(os.path.join(root,'index.html'),headers={'Cache-Control':'no-cache, no-store, must-revalidate'})
-    app.router.add_get('/',index);app.router.add_get('/index.html',index);return app
+    app.router.add_get('/',index)
+    app.router.add_get('/index.html',index)
+    # Independent roulette Mini App and isolated BOT-authoritative API.
+    from roulette import install_routes
+    install_routes(app)
+    return app
