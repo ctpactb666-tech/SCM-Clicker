@@ -35,6 +35,15 @@ class Keyboards:
         ]
         if show_giveaway:
             keyboard.append([KeyboardButton(text="🎁 Розыгрыши")])
+        # Roulette stays in admin preview until a root superadmin enables public access.
+        # Read BOT flag, not the Clicker database, so neither wallet nor collections change.
+        if is_admin_user:
+            show_roulette = True
+        else:
+            from roulette import public_enabled_for_keyboard
+            show_roulette = public_enabled_for_keyboard()
+        if show_roulette:
+            keyboard.append([KeyboardButton(text="🎰 Рулетка")])
         keyboard += [
             [KeyboardButton(text="🎮 SCM Clicker")],
             [KeyboardButton(text="👤 Профиль"), KeyboardButton(text="📋 Список")],
@@ -124,6 +133,7 @@ class Keyboards:
             keyboard.append([KeyboardButton(text="🧪 Тестовый сбор")])
         keyboard += [
             [KeyboardButton(text="🎁 Розыгрыш")],
+            [KeyboardButton(text="🎰 Рулетка")],
             [KeyboardButton(text="🎛 Управление SCM вечеринок")],
             [KeyboardButton(text="👥 Управление Учас/Гос")],
             [KeyboardButton(text="📊 Статистика SCM")],
@@ -324,6 +334,7 @@ class Keyboards:
             [KeyboardButton(text="🔄 Сброс SCM")],
         ]
         if show_admin_management:
+            keyboard.append([KeyboardButton(text="🎰 Доступ к рулетке")])
             keyboard.append([KeyboardButton(text="➕ Добавить администратора")])
             keyboard.append([KeyboardButton(text="➖ Удалить админа")])
             keyboard.append([KeyboardButton(text="➕ Управление системой +")])

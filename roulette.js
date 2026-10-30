@@ -1,0 +1,409 @@
+'use strict';
+(function(){
+const $=id=>document.getElementById(id);
+const tg=window.Telegram&&window.Telegram.WebApp;
+try{tg&&tg.ready();tg&&tg.expand();}catch(e){}
+let state=null,taskData=null,inventoryData=null,adminData=null,adminTaskData=null;
+let currentPage='home',prizeTab='possible',rotation=0,spinning=false,timer=null,soundOn=true;
+let adminHistoryOffset=0;
+const icons={e:'🪙',free:'🎟️',gift:'🎁',boost:'⚡'};
+const taskIcons={visit_bot:'🏠',taps:'👆',clicker_registered:'🎮',collection:'🏆',chat_member:'👥',referrals:'💌'};
+const kindLabels={e:'Е-баллы',free:'Бесплатный прокрут',gift:'Подарок',boost:'×2 к доходу за тап'};
+const taskKindLabels={visit_bot:'Вход в SCM Bot',taps:'Клики в Clicker',clicker_registered:'Аккаунт Clicker',collection:'Участие в сборе',chat_member:'Участие в основном чате',referrals:'Приглашённые друзья'};
+const palette=['#a809ea','#e98008','#0665e7','#d91677','#13a85a','#6b28d2','#e34b21','#884bd5','#e1aa10','#17a1c2','#ed38a6','#6e26e1'];
+const fmt=n=>Number(n||0).toLocaleString('ru-RU');
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const at=s=>esc(s);
+const dateStr=t=>{try{return new Date(t.endsWith('Z')?t:t+'Z').toLocaleString('ru-RU',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'})}catch(e){return t}};
+let toastTimeout=null;
+function notify(text){const x=$('toast');x.textContent=String(text);x.classList.add('visible');clearTimeout(toastTimeout);toastTimeout=setTimeout(()=>x.classList.remove('visible'),3500)}
+async function api(path,method='GET',data){
+ const opts={method,credentials:'same-origin',cache:'no-store',headers:{'X-Telegram-Init-Data':tg&&tg.initData||''}};
+ if(data!==undefined){opts.headers['Content-Type']='application/json';opts.body=JSON.stringify(data);}
+ const res=await fetch(path,opts);let out={};try{out=await res.json()}catch(e){}
+ if(!res.ok)throw Error(out.error||'Ошибка сервера: '+res.status);
+ return out;
+}
+function goto(page){
+ if(!state||!['home','wheel','tasks','prizes','history','admin'].includes(page))return;
+ if(page==='admin'&&!state.is_admin)return;
+ document.querySelectorAll('.page').forEach(x=>x.classList.toggle('active',x.id===page));
+ document.querySelectorAll('[data-nav]').forEach(b=>b.classList.toggle('active',b.dataset.nav===page));
+ currentPage=page;window.scrollTo(0,0);
+ if(page==='tasks')loadTasks();
+ if(page==='prizes'&&prizeTab==='mine')loadInventory();
+ if(page==='admin')loadAdmin();
+ if(page==='history')refreshState(false);
+}
+document.addEventListener('click',e=>{
+ const nav=e.target.closest('[data-nav]');
+ if(nav){goto(nav.dataset.nav);return;}
+ const tab=e.target.closest('[data-prizetab]');
+ if(tab){prizeTab=tab.dataset.prizetab;setPrizeTab();}
+});
+$('helpBtn').addEventListener('click',()=>{$('helpOverlay').hidden=false});
+$('closeHelp').addEventListener('click',()=>{$('helpOverlay').hidden=true});
+function setPrizeTab(){
+ document.querySelectorAll('[data-prizetab]').forEach(b=>b.classList.toggle('selected',b.dataset.prizetab===prizeTab));
+ $('possibleList').hidden=prizeTab!=='possible';
+ $('myPrizeList').hidden=prizeTab!=='mine';
+ if(prizeTab==='mine')loadInventory();
+}
+function sectors(){return state?state.config.prizes.filter(p=>p.active&&p.weight>0):[]}
+function drawWheel(){
+ const cvs=$('wheelCanvas');const c=cvs.getContext('2d');if(!c||!state)return;
+ const d=cvs.width,mid=d/2,r=d/2-12,items=sectors(),sum=items.reduce((acc,p)=>acc+p.weight,0)||1;
+ c.clearRect(0,0,d,d);
+ let a=-Math.PI/2;
+ items.forEach((p,i)=>{
+  const sweep=2*Math.PI*p.weight/sum;
+  c.beginPath();c.moveTo(mid,mid);c.arc(mid,mid,r,a,a+sweep);c.closePath();
+  const g=c.createRadialGradient(mid,mid,r*.06,mid,mid,r*1.01);
+  const color=palette[i%palette.length];g.addColorStop(0,'#191032');g.addColorStop(.38,color);g.addColorStop(1,color);
+  c.fillStyle=g;c.fill();
+  c.lineWidth=5;c.strokeStyle='#fadd866d';c.stroke();
+  const m=a+sweep/2;
+  c.save();c.translate(mid+Math.cos(m)*r*.68,mid+Math.sin(m)*r*.68);
+  c.rotate(m+Math.PI/2);
+  c.textAlign='center';c.textBaseline='middle';
+  let size=Math.max(17,Math.min(34,Math.floor(450/(items.length+4))));
+  if(sweep<.18)size=15;
+  c.font=(size+13)+'px Arial';c.shadowColor='#000';c.shadowBlur=6;
+  c.fillText(icons[p.kind]||'🎁',0,-size*.8);
+  c.font='900 '+size+'px Arial';c.fillStyle='#fff';c.shadowBlur=6;
+  const label=p.kind==='e'?fmt(p.amount):p.kind==='free'?'БЕСПЛ.':p.kind==='boost'?'×2 ТАП':'ПОДАРОК';
+  c.fillText(label,0,size*.37);
+  c.font='bold '+Math.max(13,Math.floor(size*.54))+'px Arial';c.fillStyle='#ffeeb5';
+  c.fillText(p.kind==='e'?'е-баллов':p.kind==='boost'?p.amount+' мин':p.kind==='free'?'прокрут':'сюрприз',0,size*1.16);
+  c.restore();
+  a+=sweep;
+ });
+ c.beginPath();c.arc(mid,mid,r-2,0,Math.PI*2);c.strokeStyle='#ffe59e';c.lineWidth=10;c.stroke();
+}
+function prizeMiddleDeg(prizeid){
+ const p=sectors(),sum=p.reduce((n,x)=>n+x.weight,0)||1;
+ let from=0;
+ for(const x of p){const span=360*x.weight/sum;if(x.id===prizeid)return from+span/2;from+=span;}
+ return 0;
+}
+function bulbs(){
+ let html='';
+ for(let i=0;i<48;i++){const a=i*Math.PI*2/48-Math.PI/2;html+='<span class="bulb" style="left:'+(50+47.1*Math.cos(a)).toFixed(2)+'%;top:'+(50+47.1*Math.sin(a)).toFixed(2)+'%"></span>'}
+ $('bulbRing').innerHTML=html;
+}
+function render(){
+ if(!state)return;
+ $('walletBalance').textContent=fmt(state.balance_e);
+ $('homeBalance').textContent=fmt(state.balance_e);
+ $('spinCost').textContent=fmt(state.config.cost_e);
+ $('freeCount').textContent='🎟 '+fmt(state.free_spins)+' бесплатных';
+ $('spinLimit').textContent=fmt(Math.max(0,state.config.daily_spin_limit-state.spins_today))+' вращений осталось';
+ $('staffEntry').hidden=!state.is_admin;
+ $('spinBtn').disabled=spinning||state.spins_today>=state.config.daily_spin_limit;
+ $('spinBtn').textContent=spinning?'✨ КРУТИМ КОЛЕСО…':state.free_spins>0?'🎟 КРУТИТЬ БЕСПЛАТНО':'⟳ КРУТИТЬ ЗА '+fmt(state.config.cost_e)+' Е';
+ $('possibleList').innerHTML=state.config.prizes.filter(x=>x.active).map(p=>
+ '<div class="list-card"><span class="emblem">'+(icons[p.kind]||'🎁')+'</span><span class="list-card-main"><b>'+esc(p.title)+'</b><small>'+(p.kind==='boost'?'Действует '+p.amount+' минут':kindLabels[p.kind]||'Приз')+'</small></span><span class="percentage">'+p.chance+'%</span></div>').join('')||'<div class="empty-card">Нет активных призов</div>';
+ $('historyList').innerHTML=(state.history||[]).map(p=>
+ '<div class="list-card"><span class="emblem">'+(icons[p.kind]||'🎁')+'</span><span class="list-card-main"><b>'+esc(p.title)+'</b><small>'+dateStr(p.date)+'</small></span><span class="percentage">'+(p.price_e?'−'+fmt(p.price_e)+' Е':'Бесплатно')+'</span></div>').join('')||'<div class="empty-card">Пока не было вращений</div>';
+ drawWheel();
+}
+async function refreshState(redraw=true){
+ try{const newState=await api('/api/roulette/state');state=newState;if(redraw)render();else render();return true}
+ catch(e){notify(e.message);return false}
+}
+let audioCtx;
+function soundTick(freq=780){
+ if(!soundOn)return;
+ try{
+  const AC=window.AudioContext||window.webkitAudioContext;if(!AC)return;
+  audioCtx=audioCtx||new AC();const o=audioCtx.createOscillator(),g=audioCtx.createGain(),t=audioCtx.currentTime;
+  o.type='triangle';o.frequency.setValueAtTime(freq,t);o.frequency.exponentialRampToValueAtTime(freq*.74,t+.07);
+  g.gain.setValueAtTime(.025,t);g.gain.exponentialRampToValueAtTime(.0001,t+.09);
+  o.connect(g).connect(audioCtx.destination);o.start(t);o.stop(t+.10);
+ }catch(e){}
+}
+function winConfetti(){
+ const colors=['#ffb900','#ff4adb','#38ecf4','#b537ff','#ff7b30','#cbf542'];
+ $('confetti').innerHTML=Array.from({length:64},(_,i)=>'<span class="confetti-piece" style="left:'+(Math.random()*100).toFixed(1)+'%;animation-delay:'+(Math.random()*1.7).toFixed(2)+'s;background:'+colors[i%colors.length]+';transform:rotate('+(Math.random()*360).toFixed(0)+'deg)"></span>').join('');
+}
+function showWin(result){
+ const p=result.prize;
+ $('winPrize').textContent=p.kind==='e'?fmt(p.amount):p.title;
+ $('winDetail').textContent=p.kind==='e'?'е-баллов':p.kind==='free'?'Бесплатное вращение добавлено':p.kind==='boost'?'Бонус появится в «Моих призах»':'Подарок ожидает выдачи администратором';
+ $('overlay').hidden=false;winConfetti();soundTick(1050);setTimeout(()=>soundTick(1300),140);
+}
+function closeWin(){$('overlay').hidden=true;$('confetti').innerHTML=''}
+$('claimWin').addEventListener('click',closeWin);
+$('spinAgain').addEventListener('click',()=>{closeWin();goto('wheel');if(!spinning)spin()});
+const keyGen=()=>window.crypto&&window.crypto.randomUUID?window.crypto.randomUUID():'roulette_'+Date.now()+'_'+Math.random().toString(36).slice(2)+'____';
+async function spin(){
+ if(spinning||!state)return;
+ if(state.spins_today>=state.config.daily_spin_limit){notify('Дневной лимит вращений исчерпан');return}
+ spinning=true;render();
+ const key=sessionStorage.getItem('scmRoulettePendingKey')||keyGen();
+ sessionStorage.setItem('scmRoulettePendingKey',key);
+ try{
+  const out=await api('/api/roulette/spin','POST',{request_key:key});
+  sessionStorage.removeItem('scmRoulettePendingKey');
+  const target=(360-prizeMiddleDeg(out.prize.id))%360,prior=((rotation%360)+360)%360;
+  rotation+=360*7+(target-prior+360)%360;
+  $('spinTrack').hidden=false;$('spinTrack').classList.remove('play');void $('spinTrack').offsetWidth;$('spinTrack').classList.add('play');
+  $('wheelRotor').style.transform='rotate('+rotation+'deg)';
+  for(let i=0;i<8;i++)setTimeout(()=>soundTick(670+(i*45)),i*450);
+  const duration=window.matchMedia('(prefers-reduced-motion: reduce)').matches?160:4300;
+  await new Promise(resolve=>setTimeout(resolve,duration));
+  showWin(out);
+  await refreshState();
+ }catch(e){notify(e.message+' Повторный запрос с тем же ключом не спишет Е повторно.')}
+ finally{spinning=false;$('spinTrack').hidden=true;render()}
+}
+$('spinBtn').addEventListener('click',spin);
+
+function rewardText(t){return t.reward_kind==='e'?fmt(t.reward)+' Е':fmt(t.reward)+' бесплатных вращ.'}
+function taskAction(t){
+ if(t.claimed)return '<button class="tinybtn claimed" disabled>✓ Получено</button>';
+ if(t.progress>=t.target)return '<button class="tinybtn" data-claimtask="'+at(t.id)+'">Забрать</button>';
+ if(t.kind==='taps'||t.kind==='clicker_registered')return '<button class="tinybtn" data-go-clicker="1">Перейти</button>';
+ if(t.kind==='collection')return '<button class="tinybtn" data-go-bot="1">Перейти</button>';
+ if(t.kind==='referrals')return '<button class="tinybtn" data-invite="1">Пригласить</button>';
+ return '<button class="tinybtn" disabled>Не выполнено</button>';
+}
+async function loadTasks(){
+ try{
+  taskData=await api('/api/roulette/tasks');
+  $('referralBlock').hidden=!taskData.referral_link;
+  $('taskList').innerHTML=taskData.tasks.map(t=>
+   '<div class="list-card"><span class="emblem">'+(taskIcons[t.kind]||'⚡')+'</span><div class="list-card-main"><b>'+esc(t.title)+'</b><small>Награда: '+rewardText(t)+'</small>'+
+   '<div class="progress-inline"><span style="width:'+Math.min(100,100*t.progress/t.target)+'%"></span></div><small>'+fmt(t.progress)+' / '+fmt(t.target)+'</small></div>'+taskAction(t)+'</div>').join('')||'<div class="empty-card">Задания временно отключены</div>';
+ }catch(e){$('taskList').innerHTML='<div class="empty-card">'+esc(e.message)+'</div>'}
+}
+async function claimTask(id){
+ try{
+  const out=await api('/api/roulette/tasks/claim','POST',{task_id:id});
+  notify('🎁 '+out.title+': +'+fmt(out.reward)+(out.reward_kind==='e'?' Е':' вращений'));
+  await Promise.all([refreshState(),loadTasks()]);
+ }catch(e){notify(e.message)}
+}
+function inviteFriend(){
+ const link=taskData&&taskData.referral_link;
+ if(!link)return notify('Ссылка пока не сформирована. Проверьте имя пользователя бота.');
+ const share='https://t.me/share/url?url='+encodeURIComponent(link)+'&text='+encodeURIComponent('Присоединяйся к SCM PARTY!');
+ if(tg&&tg.openTelegramLink){try{tg.openTelegramLink(share);return}catch(e){}}
+ if(navigator.share){navigator.share({url:link,text:'Присоединяйся к SCM PARTY!'}).catch(()=>{});return}
+ if(navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(link).then(()=>notify('Ссылка скопирована')).catch(()=>notify(link));return}
+ notify(link);
+}
+$('inviteBtn').addEventListener('click',inviteFriend);
+$('taskList').addEventListener('click',e=>{
+ const b=e.target.closest('[data-claimtask]');if(b){claimTask(b.dataset.claimtask);return}
+ if(e.target.closest('[data-invite]'))return inviteFriend();
+ if(e.target.closest('[data-go-clicker]')){notify('Откройте SCM Clicker через кнопку основного бота');if(tg&&tg.close)tg.close();return}
+ if(e.target.closest('[data-go-bot]')){notify('Запишитесь на сбор №1 или №2 и подтвердите участие');if(tg&&tg.close)tg.close();}
+});
+async function loadInventory(){
+ try{
+  inventoryData=await api('/api/roulette/prizes');
+  $('myPrizeList').innerHTML=inventoryData.prizes.map(p=>{
+   const expiry=p.expires_at&&new Date(p.expires_at+'Z').getTime()<Date.now();
+   const status=p.status==='pending'?'Ожидает выдачи':p.status==='used'?'Выдан':p.status==='activated'?(expiry?'Истёк':'Активен до '+dateStr(p.expires_at)):'Доступен';
+   const btn=p.status==='active'&&p.kind==='boost'?'<button class="tinybtn" data-useprize="'+p.id+'">Использовать</button>':'<span class="percentage">'+esc(status)+'</span>';
+   return '<div class="list-card"><span class="emblem">'+(icons[p.kind]||'🎁')+'</span><span class="list-card-main"><b>'+esc(p.title)+'</b><small>'+dateStr(p.acquired_at)+'</small></span>'+btn+'</div>';
+  }).join('')||'<div class="empty-card">Полученных предметов ещё нет. Денежные выигрыши сразу зачисляются в баланс Е.</div>';
+ }catch(e){$('myPrizeList').innerHTML='<div class="empty-card">'+esc(e.message)+'</div>'}
+}
+$('myPrizeList').addEventListener('click',async e=>{
+ const b=e.target.closest('[data-useprize]');if(!b)return;
+ b.disabled=true;
+ try{await api('/api/roulette/prizes/use','POST',{id:Number(b.dataset.useprize)});notify('⚡ Бонус активирован! Открой SCM Clicker');await loadInventory()}
+ catch(err){notify(err.message);b.disabled=false}
+});
+
+function adminNotice(text){return '<p class="admin-note">'+esc(text)+'</p>'}
+async function loadAdmin(){
+ if(!state||!state.is_admin)return;
+ try{
+  const [a,t]=await Promise.all([api('/api/roulette/admin'),api('/api/roulette/admin/tasks')]);
+  adminData=a;adminTaskData=t;
+  $('publicStatus').innerHTML='Доступ обычным пользователям: <strong style="color:'+(a.enabled?'#62f6a3':'#ff8c9b')+'">'+(a.enabled?'🟢 ВКЛЮЧЁН':'🔴 ВЫКЛЮЧЕН')+'</strong><br><small>Включает и выключает только суперадминистратор в SCM Bot.</small>';
+  const mass=document.querySelector('[data-adminview="mass"]');if(mass)mass.hidden=!state.is_super;
+ }catch(e){notify(e.message)}
+}
+const adminTitles={settings:'Настройка призов',probability:'Вероятности выпадения',cost:'Стоимость вращения',limits:'Лимиты и ограничения',missions:'Ежедневные задания',statistics:'Статистика',allhistory:'История всех выигрышей',gifts:'Выдача подарков',mass:'Массовая выдача призов'};
+function numberField(name,value,min,max,label){
+ return '<label>'+label+'<input type="number" data-config="'+name+'" value="'+Number(value)+'" min="'+min+'" max="'+max+'"></label>';
+}
+function renderPrizeEditor(){
+ if(!adminData)return '';
+ let html='<div id="editorPrizes">';
+ adminData.config.prizes.forEach((p,i)=>{
+ html+='<div class="admin-block" data-prizeindex="'+i+'"><div class="action-row"><h4>🎁 Слот №'+(i+1)+'</h4><button type="button" data-removeprize="'+i+'" class="danger mini-control">Удалить</button></div><div class="form-grid">'+
+ '<label>Название<input data-field="title" maxlength="120" value="'+at(p.title)+'"></label>'+
+ '<label>Тип<select data-field="kind"><option value="e" '+(p.kind==='e'?'selected':'')+'>Е-баллы</option><option value="free" '+(p.kind==='free'?'selected':'')+'>Бесплатный прокрут</option><option value="boost" '+(p.kind==='boost'?'selected':'')+'>×2 к тапу</option><option value="gift" '+(p.kind==='gift'?'selected':'')+'>Подарок</option></select></label>'+
+ '<label>Количество Е / минут<input data-field="amount" type="number" value="'+p.amount+'"></label>'+
+ '<label>Вес вероятности<input data-field="weight" type="number" min="0" max="100000" value="'+p.weight+'"></label>'+
+ '<label class="checkline"><input type="checkbox" data-field="active" '+(p.active?'checked':'')+'> Активен</label></div></div>';
+ });
+ return html+'</div><button class="outlined-button" id="addPrize" type="button">＋ Добавить сектор</button><button id="savePrizes" class="neon-button" style="margin-top:13px" type="button">💾 Сохранить призы</button>';
+}
+function renderTasksEditor(){
+ if(!adminTaskData)return '';
+ let html='<div id="editorTasks">';
+ adminTaskData.tasks.forEach((t,i)=>{
+ html+='<div class="admin-block" data-taskindex="'+i+'"><div class="action-row"><h4>📋 Задание '+(i+1)+'</h4><button type="button" data-removetask="'+i+'" class="danger mini-control">Удалить</button></div><div class="form-grid">'+
+ '<label>Название<input maxlength="120" data-taskfield="title" value="'+at(t.title)+'"></label>'+
+ '<label>Проверяемое действие<select data-taskfield="kind">'+Object.keys(taskKindLabels).map(k=>'<option value="'+k+'" '+(k===t.kind?'selected':'')+'>'+esc(taskKindLabels[k])+'</option>').join('')+'</select></label>'+
+ '<label>Цель<input type="number" data-taskfield="target" min="1" max="10000" value="'+t.target+'"></label>'+
+ '<label>Тип награды<select data-taskfield="reward_kind"><option value="e" '+(t.reward_kind==='e'?'selected':'')+'>Е-баллы</option><option value="free" '+(t.reward_kind==='free'?'selected':'')+'>Вращения</option></select></label>'+
+ '<label>Сколько выдать<input type="number" data-taskfield="reward" min="1" max="500" value="'+t.reward+'"></label>'+
+ '<label>Период<select data-taskfield="period"><option value="once" '+(t.period==='once'?'selected':'')+'>Один раз</option><option value="daily" '+(t.period==='daily'?'selected':'')+'>Ежедневно</option></select></label>'+
+ '<label class="checkline"><input type="checkbox" data-taskfield="active" '+(t.active?'checked':'')+'> Включено</label></div></div>';
+ });
+ return adminNotice('Задания проверяются сервером. Регистрация в SCM Clicker может награждаться только один раз.')+
+ html+'</div><button class="outlined-button" id="addTask" type="button">＋ Добавить задание</button><button class="neon-button" style="margin-top:13px" id="saveTasks" type="button">💾 Сохранить задания</button>';
+}
+function pullPrizes(){
+ if(!adminData)return;
+ document.querySelectorAll('[data-prizeindex]').forEach(row=>{
+  const p=adminData.config.prizes[Number(row.dataset.prizeindex)];
+  row.querySelectorAll('[data-field]').forEach(input=>{
+   const k=input.dataset.field;
+   p[k]=k==='active'?input.checked:(k==='amount'||k==='weight'?Number(input.value):input.value);
+  });
+ });
+}
+function pullTasks(){
+ if(!adminTaskData)return;
+ document.querySelectorAll('[data-taskindex]').forEach(row=>{
+  const t=adminTaskData.tasks[Number(row.dataset.taskindex)];
+  row.querySelectorAll('[data-taskfield]').forEach(input=>{
+   const k=input.dataset.taskfield;
+   t[k]=k==='active'?input.checked:(k==='target'||k==='reward'?Number(input.value):input.value);
+  });
+ });
+}
+async function adminOpen(key){
+ if(!adminData||!adminTaskData)return notify('Настройки ещё загружаются');
+ $('adminMenu').hidden=true;$('adminDetail').hidden=false;$('adminDetailTitle').textContent=adminTitles[key]||key;
+ $('adminDetail').dataset.view=key;
+ let h='';
+ if(key==='settings')h=renderPrizeEditor();
+ if(key==='probability'){
+  h='<div class="admin-block">'+adminNotice('Вероятности определяются весами активных секторов. Результат выбирает сервер; сумма автоматически нормализуется до 100%.')+
+  adminData.config.prizes.map(p=>'<div class="list-card"><span class="emblem">'+(icons[p.kind]||'🎁')+'</span><span class="list-card-main"><b>'+esc(p.title)+'</b><small>Вес '+p.weight+' · '+(p.active?'Включён':'Отключён')+'</small></span></div>').join('')+'</div><button data-adminview="settings" class="outlined-button">Редактировать веса в настройке призов</button>';
+ }
+ if(key==='cost')h='<div class="admin-block"><div class="form-grid">'+numberField('cost_e',adminData.config.cost_e,1,10000,'Стоимость вращения в Е')+'</div></div><button class="neon-button" id="saveConfig">💾 Сохранить</button>';
+ if(key==='limits')h='<div class="admin-block"><div class="form-grid">'+numberField('min_e',adminData.config.min_e,1,500,'Минимальная награда Е')+numberField('max_e',adminData.config.max_e,1,500,'Максимальная награда Е')+numberField('daily_spin_limit',adminData.config.daily_spin_limit,1,200,'Вращений в день')+'</div></div>'+adminNotice('Изменение минимума или максимума требует скорректировать денежные слоты, иначе сервер не сохранит настройки.')+'<button class="neon-button" id="saveConfig">💾 Сохранить</button>';
+ if(key==='missions')h=renderTasksEditor();
+ if(key==='statistics'){
+  try{
+   const stats=await api('/api/roulette/admin/stats');
+   h='<div class="list-stack">'+
+   '<div class="list-card"><span class="emblem">🎰</span><span class="list-card-main"><b>'+fmt(stats.spins_total)+' вращений</b><small>За всё время</small></span></div>'+
+   '<div class="list-card"><span class="emblem">🪙</span><span class="list-card-main"><b>'+fmt(stats.spent_e)+' Е потрачено</b><small>На вращения</small></span></div>'+
+   '<div class="list-card"><span class="emblem">🎁</span><span class="list-card-main"><b>'+fmt(stats.won_e)+' Е выиграно</b><small>Е-баллы, без подарков</small></span></div>'+
+   '<div class="list-card"><span class="emblem">📦</span><span class="list-card-main"><b>'+fmt(stats.pending_gifts)+' подарков на выдаче</b></span></div>'+
+   stats.distribution.map(p=>'<div class="list-card"><span class="list-card-main"><b>'+esc(p.title)+'</b></span><span class="percentage">'+fmt(p.count)+'</span></div>').join('')+'</div>';
+  }catch(err){h=adminNotice(err.message)}
+ }
+ if(key==='allhistory'){
+  adminHistoryOffset=0;
+  h='<div id="historyAll" class="list-stack"></div><button id="loadAllHistory" type="button" class="outlined-button" style="margin-top:14px">Загрузить ещё</button>';
+ }
+ if(key==='mass'){
+  h=!state.is_super?adminNotice('Только для суперадминистраторов'):adminNotice('Для безопасности выдача Е и бесплатных вращений ограничена 100 получателями за операцию. ID должны принадлежать зарегистрированным пользователям SCM Bot. Повторная отправка с тем же ключом не начислит награды дважды.')+
+  '<div class="admin-block"><div class="form-grid">'+
+  '<label>Награда<select id="grantKind"><option value="e">Е-баллы</option><option value="free">Бесплатные вращения</option><option value="gift">Подарок (ручная выдача)</option></select></label>'+
+  '<label>Количество Е / вращений<input id="grantAmount" type="number" min="0" max="500" value="50"></label>'+
+  '<label style="grid-column:span 2">Название награды<input id="grantTitle" value="Подарок от SCM PARTY" maxlength="120"></label>'+
+  '<label style="grid-column:span 2">Telegram ID получателей, по одному в строке<textarea id="grantRecipients" rows="7" style="width:100%;background:#200e25;color:#fff;border:1px solid #6c2a49;border-radius:9px;padding:9px" placeholder="123456789&#10;987654321"></textarea></label>'+
+  '</div></div><button id="grantSubmit" type="button" class="neon-button">🎁 Выдать призы</button>';
+ }
+ if(key==='gifts')h=adminNotice('Отметка «Выдан» делается только после реальной передачи подарка пользователю.')+
+ '<div class="list-stack">'+(adminTaskData.pending_gifts||[]).map(p=>'<div class="list-card"><span class="emblem">🎁</span><span class="list-card-main"><b>'+esc(p.title)+'</b><small>ID пользователя: '+p.user_id+'</small></span><button class="tinybtn" data-giftfulfilled="'+p.id+'">Выдан</button></div>').join('')+
+ ((adminTaskData.pending_gifts||[]).length?'':'<div class="empty-card">Подарков на выдаче нет</div>')+'</div>';
+ $('adminDetailContent').innerHTML=h||'<div class="empty-card">Раздел не найден</div>';window.scrollTo(0,0);
+ if(key==='allhistory')loadAllHistory();
+}
+async function loadAllHistory(){
+ try{
+  const data=await api('/api/roulette/admin/history?offset='+adminHistoryOffset);
+  const rows=data.items||[];
+  $('historyAll').insertAdjacentHTML('beforeend',rows.map(x=>
+   '<div class="list-card"><span class="emblem">'+(icons[x.kind]||'🎰')+'</span><span class="list-card-main"><b>'+esc(x.title)+'</b><small>ID '+x.user_id+' · '+dateStr(x.date)+'</small></span><span class="percentage">'+(x.price_e?'−'+fmt(x.price_e)+' Е':'Бесплатно')+'</span></div>').join(''));
+  if(!rows.length&&adminHistoryOffset===0)$('historyAll').innerHTML='<div class="empty-card">История пока пуста</div>';
+  adminHistoryOffset+=rows.length;
+  $('loadAllHistory').hidden=!data.has_more;
+ }catch(err){notify(err.message)}
+}
+function adminBack(){$('adminMenu').hidden=false;$('adminDetail').hidden=true;$('adminDetailContent').innerHTML=''}
+$('adminBack').addEventListener('click',adminBack);
+$('adminMenu').addEventListener('click',e=>{const b=e.target.closest('[data-adminview]');if(b)adminOpen(b.dataset.adminview)});
+$('adminDetail').addEventListener('change',e=>{
+ const c=e.target.closest('[data-field="kind"]');
+ if(c){const row=c.closest('[data-prizeindex]'),amt=row&&row.querySelector('[data-field="amount"]');if(amt){const defaults={e:50,free:1,boost:60,gift:0};amt.value=defaults[c.value]||0}}
+});
+$('adminDetail').addEventListener('click',async e=>{
+ const sub=e.target.closest('[data-adminview]');if(sub){adminOpen(sub.dataset.adminview);return}
+ const rem=e.target.closest('[data-removeprize]');if(rem){
+  pullPrizes();if(adminData.config.prizes.length<=2)return notify('Должно быть не менее двух секторов');
+  adminData.config.prizes.splice(Number(rem.dataset.removeprize),1);
+  $('adminDetailContent').innerHTML=renderPrizeEditor();return;
+ }
+ if(e.target.closest('#addPrize')){
+  pullPrizes();if(adminData.config.prizes.length>=24)return notify('Максимум 24 сектора');
+  adminData.config.prizes.push({id:'p_'+Date.now().toString(36),title:'Новый подарок',kind:'gift',amount:0,weight:1,active:false});
+  $('adminDetailContent').innerHTML=renderPrizeEditor();return;
+ }
+ if(e.target.closest('#savePrizes')||e.target.closest('#saveConfig')){
+  pullPrizes();
+  document.querySelectorAll('[data-config]').forEach(el=>{adminData.config[el.dataset.config]=Number(el.value)});
+  try{
+   const out=await api('/api/roulette/admin/save','POST',adminData.config);adminData.config=out.config;
+   notify('✓ Настройки рулетки сохранены');await refreshState();
+  }catch(err){notify(err.message)}return;
+ }
+ const rm=e.target.closest('[data-removetask]');if(rm){pullTasks();adminTaskData.tasks.splice(Number(rm.dataset.removetask),1);$('adminDetailContent').innerHTML=renderTasksEditor();return}
+ if(e.target.closest('#addTask')){
+  pullTasks();if(adminTaskData.tasks.length>=30)return notify('Максимум 30 заданий');
+  adminTaskData.tasks.push({id:'task_'+Date.now().toString(36),title:'Новое задание',kind:'taps',target:10,reward_kind:'e',reward:50,period:'daily',active:false});
+  $('adminDetailContent').innerHTML=renderTasksEditor();return;
+ }
+ if(e.target.closest('#saveTasks')){
+  pullTasks();try{
+   const out=await api('/api/roulette/admin/tasks/save','POST',{tasks:adminTaskData.tasks});
+   adminTaskData.tasks=out.tasks;notify('✓ Задания сохранены');
+  }catch(err){notify(err.message)}return;
+ }
+ if(e.target.closest('#loadAllHistory')){await loadAllHistory();return;}
+ if(e.target.closest('#grantSubmit')){
+  if(!state.is_super)return notify('Доступно только суперадминистратору');
+  const ids=$('grantRecipients').value.split(/[\s,;]+/).filter(Boolean);
+  const numbers=ids.map(x=>Number(x));
+  const kind=$('grantKind').value,amount=Number($('grantAmount').value),title=$('grantTitle').value.trim();
+  if(ids.length<1||ids.length>100||numbers.some(x=>!Number.isSafeInteger(x)||x<=0))return notify('Введите от 1 до 100 действительных Telegram ID');
+  if(!window.confirm('Выдать '+title+' для '+new Set(numbers).size+' пользователей?'))return;
+  const key=keyGen();e.target.disabled=true;
+  try{
+   const out=await api('/api/roulette/admin/grant','POST',{batch_key:key,kind,amount,title,user_ids:[...new Set(numbers)]});
+   notify('✓ Награды выданы: '+out.recipients+' получателей');
+  }catch(err){notify(err.message)}finally{e.target.disabled=false}
+  return;
+ }
+ const gift=e.target.closest('[data-giftfulfilled]');
+ if(gift){
+  if(!window.confirm('Подарок действительно передан пользователю?'))return;
+  gift.disabled=true;
+  try{await api('/api/roulette/admin/gifts/fulfilled','POST',{id:Number(gift.dataset.giftfulfilled)});notify('Подарок отмечен как выданный');await loadAdmin();await adminOpen('gifts')}
+  catch(err){gift.disabled=false;notify(err.message)}return;
+ }
+});
+bulbs();
+(async function init(){
+ try{
+  state=await api('/api/roulette/state');
+  $('boot').hidden=true;$('app').hidden=false;render();
+ }catch(e){
+  $('boot').innerHTML='<div class="boot-glow">🔒</div><h1>SCM PARTY</h1><p>'+esc(e.message)+'</p><p>Откройте рулетку через кнопку в SCM Bot.</p>';
+ }
+})();
+})();

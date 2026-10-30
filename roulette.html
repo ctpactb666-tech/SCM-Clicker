@@ -1,0 +1,129 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#080718">
+<meta name="description" content="SCM PARTY — Колесо удачи">
+<title>SCM PARTY • Колесо удачи</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<link rel="stylesheet" href="/roulette.css">
+<script src="/roulette.js" defer></script>
+</head>
+<body>
+<div class="stage-lights" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></div>
+<div class="app-shell">
+<header class="topbar">
+<div class="top-brand"><span class="top-crown">♛</span><span><strong>SCM PARTY</strong><small>КОЛЕСО УДАЧИ</small></span></div>
+<div class="top-right"><span class="wallet-chip" title="Общий баланс SCM"><span class="coin-sm">🪙</span><b id="walletBalance">—</b><small>Е</small></span><button class="round-help" id="helpBtn" type="button" aria-label="Правила">?</button></div>
+</header>
+
+<div id="boot" class="boot-card"><div class="boot-glow">♛</div><h1>SCM PARTY</h1><p>Подключаем защищённый профиль Telegram…</p></div>
+
+<main id="app" hidden>
+<section class="page active" id="home">
+<div class="hero">
+<div class="sparkle star-one">✦</div><div class="sparkle star-two">✧</div><div class="sparkle star-three">✦</div>
+<div class="hero-crown">👑</div>
+<h1 class="brand-logo"><span>SCM</span><b>PARTY</b></h1>
+<div class="hero-subtitle">КОЛЕСО УДАЧИ</div>
+<p>Крути рулетку и выигрывай<br>е-баллы и другие крутые призы!</p>
+<div class="hero-coins">🪙</div>
+</div>
+<div class="home-balance neon-card"><span class="coin-stack">🪙</span><span class="home-balance-text"><small>Ваш баланс:</small><strong id="homeBalance">—</strong><span>е-баллов</span></span><button class="balance-plus" type="button" data-nav="tasks" title="Заработать е-баллы">＋</button></div>
+<button type="button" class="neon-button giant" data-nav="wheel"><span>🎡</span> КРУТИТЬ РУЛЕТКУ</button>
+<div class="home-quick">
+<button type="button" data-nav="prizes"><span>🎁</span>Возможные призы</button>
+<button type="button" data-nav="tasks"><span>⚡</span>Задания и бонусы</button>
+</div>
+<div class="staff-entry" id="staffEntry" hidden><button class="outlined-button" data-nav="admin" type="button">⚙️ Перейти в админ-панель рулетки</button></div>
+</section>
+
+<section class="page" id="wheel">
+<div class="wheel-heading"><h2>🎰 КОЛЕСО УДАЧИ</h2><p>Поймай свою удачу!</p></div>
+<div class="wheel-arena">
+<div class="wheel-aura"></div>
+<div class="bulb-ring" id="bulbRing"></div>
+<div class="wheel-rotor" id="wheelRotor">
+<canvas id="wheelCanvas" width="900" height="900" aria-label="Призы рулетки"></canvas>
+<div class="wheel-hub"><span>👑</span><b>PARTY</b></div>
+</div>
+<div class="wheel-pointer"><span>▼</span></div>
+</div>
+<div class="spin-panel">
+<div class="spin-cost"><span>Стоимость вращения:</span><b><span class="coin-sm">🪙</span><span id="spinCost">—</span> е-баллов</b></div>
+<div class="spin-info"><span id="spinLimit">— вращений осталось</span><span id="freeCount">🎟 0 бесплатных</span></div>
+<button type="button" class="neon-button" id="spinBtn">⟳ КРУТИТЬ</button>
+<div class="progress-track" id="spinTrack" hidden><div></div></div>
+</div>
+</section>
+
+<section class="page" id="tasks">
+<div class="page-title"><h2>⚡ Задания и бонусы</h2><p>Выполняй задания и забирай награды</p></div>
+<div class="list-stack" id="taskList"><div class="loading-card">Загружаем задания…</div></div>
+<div class="referral-block" id="referralBlock" hidden><h3>👥 Пригласи друзей</h3><p>Друг должен зарегистрироваться в SCM Bot. Простые переходы по ссылке не считаются.</p><button class="neon-button compact" id="inviteBtn">🔗 Поделиться приглашением</button></div>
+</section>
+
+<section class="page" id="prizes">
+<div class="page-title"><h2>🎁 Призы рулетки</h2><p>Посмотри возможные выигрыши и полученные награды</p></div>
+<div class="seg-tabs">
+<button type="button" class="selected" data-prizetab="possible">Возможные</button>
+<button type="button" data-prizetab="mine">Мои призы</button>
+</div>
+<div class="list-stack" id="possibleList"></div>
+<div class="list-stack" id="myPrizeList" hidden></div>
+</section>
+
+<section class="page" id="history">
+<div class="page-title"><h2>📜 История выигрышей</h2><p>Твои последние вращения</p></div>
+<div class="list-stack" id="historyList"></div>
+</section>
+
+<section class="page" id="admin">
+<div class="page-title"><h2>⚙️ Админ-панель — Рулетка</h2><p>Управление призами, заданиями и статистикой</p></div>
+<div class="admin-public-status" id="publicStatus"></div>
+<div class="admin-menu" id="adminMenu">
+<button data-adminview="settings"><span>⚙️</span> Настройки призов <b>›</b></button>
+<button data-adminview="probability"><span>🎯</span> Вероятности выпадения <b>›</b></button>
+<button data-adminview="cost"><span>🪙</span> Стоимость вращения <b>›</b></button>
+<button data-adminview="limits"><span>🛡️</span> Лимиты и ограничения <b>›</b></button>
+<button data-adminview="missions"><span>📆</span> Ежедневные задания <b>›</b></button>
+<button data-adminview="statistics"><span>📊</span> Статистика <b>›</b></button>
+<button data-adminview="allhistory"><span>📜</span> История всех выигрышей <b>›</b></button>
+<button data-adminview="gifts"><span>🎁</span> Выдача подарков <b>›</b></button>
+<button data-adminview="mass"><span>👥</span> Массовая выдача призов <b>›</b></button>
+</div>
+<div id="adminDetail" hidden>
+<button type="button" id="adminBack" class="back-action">‹ Назад к настройкам</button>
+<h3 id="adminDetailTitle"></h3>
+<div id="adminDetailContent"></div>
+</div>
+</section>
+
+<nav class="bottom-nav" id="bottomNav" aria-label="Разделы рулетки">
+<button class="active" data-nav="home"><span>⌂</span>Главная</button>
+<button data-nav="wheel"><span>🎡</span>Рулетка</button>
+<button data-nav="tasks"><span>▣</span>Задания</button>
+<button data-nav="prizes"><span>🎁</span>Призы</button>
+<button data-nav="history"><span>◷</span>История</button>
+</nav>
+</main>
+</div>
+
+<div id="overlay" class="overlay" hidden>
+<div class="win-popup" role="dialog" aria-modal="true" aria-labelledby="winHeading">
+<div id="confetti" class="confetti-layer"></div>
+<h2 id="winHeading">ПОЗДРАВЛЯЕМ!</h2>
+<p>Вы выиграли</p>
+<div class="win-coin">🪙</div>
+<strong class="win-prize" id="winPrize">500</strong>
+<p class="win-subtitle" id="winDetail">е-баллов</p>
+<button class="neon-button" id="claimWin" type="button">ЗАБРАТЬ ПРИЗ</button>
+<button class="outlined-button" id="spinAgain" type="button">⟳ КРУТИТЬ ЕЩЁ</button>
+</div>
+</div>
+
+<div id="helpOverlay" class="overlay" hidden><div class="help-popup"><h2>🎰 Правила рулетки</h2><p>Колесо выбирает приз на сервере SCM PARTY. Шансы видны в разделе «Призы», стоимость вращения — под колесом. Е-баллы списываются и начисляются на общий баланс SCM Clicker.</p><p>Бесплатные вращения и бонусы можно получить за подтверждённые задания. Подарки выдаёт администрация.</p><button id="closeHelp" class="neon-button">ПОНЯТНО</button></div></div>
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+</body>
+</html>

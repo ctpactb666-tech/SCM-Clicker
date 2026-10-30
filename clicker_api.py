@@ -1175,6 +1175,13 @@ async def click(req):
         earned_today=float(db.query(func.coalesce(func.sum(ClickerTap.gain),0)).filter(ClickerTap.user_id==uid,ClickerTap.created_at>=today_start).scalar() or 0)
         daily_cap=daily_cap_setting(db,'daily_e_cap_tap',4)+purchased_upgrade_effect(db,uid,'click')
         gain_each=effective_tap_reward(db,a,active_clicker_multiplier(db,a))
+        # Optional SCM roulette booster. Any fault must leave ordinary Clicker
+        # taps unchanged; cache avoids a BOT SQL request on every tap.
+        try:
+            from roulette_features import active_clicker_bonus_multiplier
+            gain_each *= active_clicker_bonus_multiplier(uid)
+        except Exception:
+            log.exception("Roulette tap boost unavailable; falling back to normal earnings")
         remaining=max(0,float(daily_cap)-earned_today)
         total_display=round(min(gain_each*count,remaining),2)
         a.energy-=count;a.xp+=gain_each*count
@@ -2964,4 +2971,14 @@ def make_app():
     os.makedirs(os.path.join(root,'assets','avatars'),exist_ok=True)
     app.router.add_static('/assets/',os.path.join(root,'assets'),show_index=False)
     async def index(req):return web.FileResponse(os.path.join(root,'index.html'),headers={'Cache-Control':'no-cache, no-store, must-revalidate'})
-    app.router.add_get('/',index);app.router.add_get('/index.html',index);return app
+    app.router.add_get('/',index)
+    app.router.add_get('/index.html',index)
+    # Independent roulette Mini App and isolated BOT-authoritative API.
+    try:
+        from roulette import install_routes
+        install_routes(app)
+    except Exception:
+        # Never prevent the production Clicker and SCM Bot from booting if
+        # the optional roulette tables/routes fail to initialize.
+        log.exception('ROULETTE_INIT_FAILED: optional feature disabled, Clicker remains available')
+    return app

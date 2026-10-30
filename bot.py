@@ -14,6 +14,8 @@ from aiogram.types import Update
 from aiohttp import web
 from aiohttp.web_log import AccessLogger
 from clicker_api import make_app, offload_db_handler, pending_tap_credits_watchdog
+from roulette_bot import router as roulette_router
+from roulette_features import parse_ref_code, capture_referral
 
 
 from config import config
@@ -47,6 +49,26 @@ logging.basicConfig(
 
 
 logger = logging.getLogger(__name__)
+
+
+class RouletteReferralCaptureMiddleware(BaseMiddleware):
+    """Record only valid deep-link invitations, without swallowing /start.
+
+    Does not touch database on regular messages; all existing SCM registration
+    handlers continue to run normally after this middleware.
+    """
+    async def __call__(self, handler, event, data):
+        try:
+            from aiogram.types import Message
+            if (isinstance(event, Message) and event.chat.type == "private"
+                    and event.from_user and not event.from_user.is_bot
+                    and event.text and event.text.startswith("/start ")):
+                inviter = parse_ref_code(event.text)
+                if inviter and inviter != event.from_user.id:
+                    await asyncio.to_thread(capture_referral, event.from_user.id, inviter)
+        except Exception:
+            logger.exception("Roulette referral attribution skipped")
+        return await handler(event, data)
 
 
 class ImportantHTTPAccessLogger(AccessLogger):
@@ -239,11 +261,14 @@ async def main():
     # до активности/остальных групповых обработчиков.
     # Persistent SCM user ban applies to commands, callbacks and nickname registration.
     dp.message.outer_middleware(BlockedUserMiddleware())
+    dp.message.outer_middleware(RouletteReferralCaptureMiddleware())
     dp.callback_query.outer_middleware(BlockedUserMiddleware())
     dp.message.middleware(PartyTopicCleanMiddleware())
     dp.message.middleware(GroupActivityMiddleware())
     dp.message.middleware(DeleteMenuButtonPressMiddleware())
 
+    # Handle roulette launcher and root-only feature switch before generic bot commands.
+    dp.include_router(roulette_router)
     dp.include_router(router)
     dp.include_router(group_router)
     dp.include_router(debug_router)
