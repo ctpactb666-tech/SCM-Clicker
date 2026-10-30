@@ -9120,6 +9120,7 @@ ADMIN_SLOT_LABELS = {
     "payment": ("💰 Сбор №1", "💰 Сбор №2"),
     "topup": ("📦 Сбор №1", "📦 Сбор №2"),
     "announce": ("📝 Сбор №1", "📝 Сбор №2"),
+    "participants": ("👥 Сбор №1", "👥 Сбор №2"),
 }
 
 def admin_slot_reply_keyboard(kind: str) -> ReplyKeyboardMarkup:
@@ -9518,11 +9519,35 @@ async def send_admin_reserved_seats(message, slot: int, *, page: int = 0,
     await render_admin_collection_participants(message, admin_id, slot, page, edit=edit)
 
 
+async def show_admin_participants_bottom_menu(message: Message, admin_id: int, slot: int = 1):
+    """Bottom switch between both participant rosters; inline only for user IDs."""
+    temp_data.setdefault(admin_id, {})["admin_back_target"] = "manage_scm"
+    sent = await message.answer(
+        "👥 Участники и чеки — выберите сбор кнопками под полем ввода. "
+        "Кнопки конкретных участников останутся непосредственно в списке.",
+        reply_markup=admin_slot_reply_keyboard("participants"),
+        parse_mode=None,
+    )
+    await clear_previous_tab_after(message, admin_id, sent.message_id)
+    await send_admin_reserved_seats(message, slot, admin_id=admin_id)
+
+
+@router.message(F.text.in_(ADMIN_SLOT_LABELS["participants"]))
+async def admin_participants_slot_reply_choice(message: Message):
+    if message.chat.type != "private" or not is_admin(message.from_user.id):
+        return
+    if temp_data.get(message.from_user.id, {}).get("admin_back_target") != "manage_scm":
+        await message.answer("Откройте раздел «🔎 Занятые места и чеки» заново.")
+        return
+    slot = 1 if message.text == ADMIN_SLOT_LABELS["participants"][0] else 2
+    await send_admin_reserved_seats(message, slot, admin_id=message.from_user.id)
+
+
 @router.message(F.text == "🔎 Занятые места и чеки")
 async def admin_reserved_seats_start(message: Message):
     if message.chat.type != "private" or not is_admin(message.from_user.id):
         return
-    await send_admin_reserved_seats(message, 1)
+    await show_admin_participants_bottom_menu(message, message.from_user.id, 1)
 
 
 @router.callback_query(F.data.startswith("scm_reserved:"))
@@ -9639,8 +9664,8 @@ async def scm_two_settings_callback(callback: CallbackQuery, state: FSMContext):
         await collection_two_auto_open_menu(callback)
         return
     elif action == "members":
-        await send_admin_reserved_seats(
-            callback.message, 2, admin_id=callback.from_user.id)
+        await show_admin_participants_bottom_menu(
+            callback.message, callback.from_user.id, 2)
     else:
         await render_scm_two_settings(callback.message)
     await callback.answer()
@@ -9781,10 +9806,8 @@ async def render_admin_collection_participants(message, admin_id: int, slot: int
             text="Далее ▶️", callback_data=f"scm_transfer:list:{slot}:{page+1}"))
     if nav:
         buttons.append(nav)
-    buttons.append([
-        InlineKeyboardButton(text="🟢 Сбор №1", callback_data="scm_transfer:list:1:0"),
-        InlineKeyboardButton(text="🔵 Сбор №2", callback_data="scm_transfer:list:2:0"),
-    ])
+    # Collection switch is in the persistent reply keyboard under input;
+    # leave only record-specific actions in the inline list.
     if selected:
         buttons.append([InlineKeyboardButton(
             text=f"🔄 Перенести {len(selected)} в сбор №{3-slot}",
