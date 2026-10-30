@@ -9174,9 +9174,12 @@ async def handle_admin_collection_slot_reply(message: Message, state: FSMContext
         await message.answer("Сначала откройте нужный раздел панели администратора.")
         return
     slot = 1 if message.text == ADMIN_SLOT_LABELS["collection"][0] else 2
-    await handle_collection_slot_choice(
-        _ReplyButtonCallback(message, f"collection_slot:{action}:{slot}"), state,
-    )
+    # Admin callback flows edit the originating BOT message. A Telegram
+    # reply-keyboard click is a USER message, which cannot be edited.
+    placeholder = await send_message_with_background(message, "⏳", parse_mode=None)
+    fake_callback = _FakeCallbackFromMessage(message, placeholder)
+    fake_callback.data = f"collection_slot:{action}:{slot}"
+    await handle_collection_slot_choice(fake_callback, state)
 
 
 @router.callback_query(F.data.startswith("collection_slot:"))
