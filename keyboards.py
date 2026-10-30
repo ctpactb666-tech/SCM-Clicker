@@ -35,23 +35,10 @@ class Keyboards:
         ]
         if show_giveaway:
             keyboard.append([KeyboardButton(text="🎁 Розыгрыши")])
-        # Roulette stays in admin preview until a root superadmin enables public access.
-        # Read BOT flag, not the Clicker database, so neither wallet nor collections change.
-        if is_admin_user:
-            show_roulette = True
-        else:
-            try:
-                from roulette import public_enabled_for_keyboard
-                show_roulette = public_enabled_for_keyboard()
-            except Exception:
-                # Public roulette remains closed until its optional extension works.
-                # Ordinary SCM Party menus must still render normally.
-                show_roulette = False
-        if show_roulette:
-            keyboard.append([KeyboardButton(text="🎰 Рулетка"),
-                             KeyboardButton(text="🎟 Мои пропуска")])
+        # Keep only one launcher in the main keyboard: all Mini Apps live
+        # inside the "Наши игры" reply-keyboard submenu.
         keyboard += [
-            [KeyboardButton(text="🎮 SCM Clicker")],
+            [KeyboardButton(text="🎮 Наши игры")],
             [KeyboardButton(text="👤 Профиль"), KeyboardButton(text="📋 Список")],
             [KeyboardButton(text="📊 Статистика"), KeyboardButton(text="🏆 Рейтинг")],
             [KeyboardButton(text="🆘 Поддержка"), KeyboardButton(text="ℹ️ Помощь")],
@@ -70,6 +57,35 @@ class Keyboards:
             keyboard=keyboard,
             resize_keyboard=True,
             input_field_placeholder="Выберите действие..."
+        )
+
+    @staticmethod
+    def games_keyboard(is_admin_user: bool = False) -> ReplyKeyboardMarkup:
+        """Games list under the Telegram input field (not an unsigned WebApp).
+
+        Launchers must stay authenticated INLINE WebApp buttons sent in response
+        to a game selection. Those provide Telegram-signed initData; direct
+        KeyboardButton(web_app) does not supply the Clicker auth flow.
+        """
+        keyboard = [[KeyboardButton(text="🎮 SCM Clicker")]]
+        if is_admin_user:
+            show_roulette = True
+        else:
+            try:
+                from roulette import public_enabled_for_keyboard
+                show_roulette = public_enabled_for_keyboard()
+            except Exception:
+                show_roulette = False
+        if show_roulette:
+            keyboard.append([KeyboardButton(text="🎰 Рулетка")])
+        # A pass already won by the user remains redeemable through the bot
+        # even when public access to new roulette spins is temporarily closed.
+        keyboard.append([KeyboardButton(text="🎟 Мои пропуска")])
+        keyboard.append([KeyboardButton(text="🔙 Главное меню")])
+        return ReplyKeyboardMarkup(
+            keyboard=keyboard,
+            resize_keyboard=True,
+            input_field_placeholder="Выберите игру...",
         )
 
     @staticmethod
@@ -139,7 +155,7 @@ class Keyboards:
             keyboard.append([KeyboardButton(text="🧪 Тестовый сбор")])
         keyboard += [
             [KeyboardButton(text="🎁 Розыгрыш")],
-            [KeyboardButton(text="🎰 Рулетка")],
+            [KeyboardButton(text="🎮 Наши игры")],
             [KeyboardButton(text="🎛 Управление SCM вечеринок")],
             [KeyboardButton(text="👥 Управление Учас/Гос")],
             [KeyboardButton(text="📊 Статистика SCM")],
