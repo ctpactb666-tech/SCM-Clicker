@@ -45,6 +45,8 @@ DEFAULT = {
         {"id": "e350", "title": "350 е-баллов", "kind": "e", "amount": 350, "weight": 6, "active": True},
         {"id": "e500", "title": "500 е-баллов", "kind": "e", "amount": 500, "weight": 4, "active": True},
         {"id": "free", "title": "Бесплатное вращение", "kind": "free", "amount": 1, "weight": 10, "active": True},
+        {"id": "boost_60", "title": "×2 к доходу за тап — 1 час", "kind": "boost", "amount": 60, "weight": 4, "active": True},
+        {"id": "mystery", "title": "Секретный подарок", "kind": "gift", "amount": 0, "weight": 2, "active": True},
     ],
 }
 
@@ -158,10 +160,10 @@ def validate_config(data):
         active = p.get("active")
         if (not isinstance(pid, str) or not re.fullmatch(r"[a-zA-Z0-9_-]{1,40}", pid)
                 or pid in ids or not isinstance(title, str) or not 1 <= len(title.strip()) <= 120
-                or kind not in ("e", "free", "gift") or type(amount) is not int
+                or kind not in ("e", "free", "gift", "boost") or type(amount) is not int
                 or type(weight) is not int or not 0 <= weight <= 100000 or type(active) is not bool):
             raise ValueError("Некорректные данные или повторяющийся ID приза")
-        if (kind == "e" and not mn <= amount <= mx) or (kind == "free" and amount != 1) or (kind == "gift" and amount != 0):
+        if (kind == "e" and not mn <= amount <= mx) or (kind == "free" and amount != 1) or (kind == "gift" and amount != 0) or (kind == "boost" and not 1 <= amount <= 1440):
             raise ValueError("Размер приза вне диапазона")
         ids.add(pid)
         clean.append({"id": pid, "title": title.strip(), "kind": kind,
@@ -281,6 +283,8 @@ async def spin(req):
                     allowance = RouletteAllowance(user_id=uid, free_spins=0)
                     db.add(allowance)
                 allowance.free_spins += 1
+            from roulette_features import record_spin_inventory
+            record_spin_inventory(db, uid, prize, key)
             db.add(RouletteSpin(user_id=uid, request_key=key, prize_id=prize["id"],
                                 prize_title=prize["title"], prize_kind=prize["kind"],
                                 amount=prize["amount"], price_e=price))
@@ -328,6 +332,8 @@ async def admin_save(req):
 
 
 def install_routes(app):
+    # Import add-on models before creating isolated roulette tables.
+    from roulette_features import extra_routes
     init_roulette()
     from clicker_api import _offload
     for method, path, fn in [
@@ -335,7 +341,7 @@ def install_routes(app):
         ("post", "/api/roulette/spin", spin),
         ("get", "/api/roulette/admin", admin_get),
         ("post", "/api/roulette/admin/save", admin_save),
-    ]:
+    ] + extra_routes():
         getattr(app.router, "add_" + method)(path, _offload(fn))
     async def page(req):
         return web.FileResponse(Path(__file__).with_name("roulette.html"),
