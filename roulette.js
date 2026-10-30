@@ -181,10 +181,22 @@ function prizeMiddleDeg(prizeid){
  for(let i=0;i<p.length;i++)if(p[i].id===prizeid)return (i+.5)*span;
  return 0;
 }
+
 function bulbs(){
- let html='';
- for(let i=0;i<48;i++){const a=i*Math.PI*2/48-Math.PI/2;html+='<span class="bulb" style="left:'+(50+47.1*Math.cos(a)).toFixed(2)+'%;top:'+(50+47.1*Math.sin(a)).toFixed(2)+'%"></span>'}
+ let html='',sparks='';
+ for(let i=0;i<48;i++){
+  const a=i*Math.PI*2/48-Math.PI/2;
+  const left=(50+47.3*Math.cos(a)).toFixed(2),top=(50+47.3*Math.sin(a)).toFixed(2);
+  html+='<span class="bulb" style="left:'+left+'%;top:'+top+'%;--blink:'+(i%7*.18).toFixed(2)+'s;--chase:'+(i%6*-.08).toFixed(2)+'s"></span>';
+ }
+ for(let i=0;i<24;i++){
+  const a=i*Math.PI*2/24-.7,rad=53+(i%4)*5;
+  sparks+='<i style="left:'+(50+rad*Math.cos(a)).toFixed(2)+'%;top:'+
+          (50+rad*Math.sin(a)).toFixed(2)+'%;--angle:'+(a*180/Math.PI+90).toFixed(1)+
+          'deg;--delay:'+(i%11*-.13).toFixed(2)+'s;--duration:'+(1+i%5*.13).toFixed(2)+'s"></i>';
+ }
  $('bulbRing').innerHTML=html;
+ $('wheelSparks').innerHTML=sparks;
 }
 function render(){
  if(!state)return;
