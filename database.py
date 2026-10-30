@@ -1014,6 +1014,22 @@ class Database:
                 )]
                 if not eligible:
                     raise ValueError("Нельзя завершить сбор №2 без подтверждённых участников. Для отмены выберите закрытие.")
+                # The exact same transaction archives and finishes this round.
+                # Status open -> finished is a one-time transition, so the
+                # guests and paid roles cannot be credited twice by callbacks.
+                # Test collections never contribute to the public rating.
+                if slot.mode != "test":
+                    role_map = {
+                        "donat": ParticipantRole.DONAT,
+                        "ruby": ParticipantRole.RUBY,
+                        "guest": ParticipantRole.GUEST,
+                    }
+                    for e in eligible:
+                        if e.role not in role_map:
+                            continue
+                        self._stage_completed_rating_credit(
+                            e.user_id, e.display_name, e.username, role_map[e.role],
+                            tickets=e.tickets, ruby_amount=e.ruby_amount)
             if slot_number == 2 and (
                     new_status in ("closed", "finished") or
                     (new_status == "draft" and slot.status in ("closed", "finished"))):
@@ -4280,6 +4296,69 @@ class Database:
         return self.db.query(ParticipationHistory).all()
 
     # ===== БЕЙДЖИ / РЕЙТИНГ (только успешно ЗАВЕРШЁННЫЕ сборы) =====
+
+    def _stage_completed_rating_credit(self, user_id: int, name: str,
+                                      username: Optional[str], role: ParticipantRole,
+                                      tickets: int = 0, ruby_amount: int = 0):
+        """Stage a completed-game score without committing separately.
+
+        The caller commits ratings together with the finished-round transition
+        or a primary-round completion marker, preventing partial/duplicate wins.
+        """
+        if role not in (ParticipantRole.DONAT, ParticipantRole.RUBY, ParticipantRole.GUEST):
+            raise ValueError("Invalid rating role")
+        row = self.db.query(UserRatingStats).filter_by(user_id=int(user_id)).first()
+        if row is None:
+            row = UserRatingStats(user_id=int(user_id), name=name, username=username)
+            self.db.add(row)
+        row.name = name or row.name or f"ID {user_id}"
+        row.username = username
+        if role == ParticipantRole.DONAT:
+            row.times_donat = (row.times_donat or 0) + 1
+            row.tickets_total = (row.tickets_total or 0) + max(0, int(tickets or 0))
+        elif role == ParticipantRole.RUBY:
+            row.times_ruby = (row.times_ruby or 0) + 1
+            row.ruby_total = (row.ruby_total or 0) + max(0, int(ruby_amount or 0))
+        else:
+            row.times_guest = (row.times_guest or 0) + 1
+
+    def credit_completed_primary_round(self) -> int:
+        """Count actual primary guests/dealers/sponsors once per completed round.
+
+        This also covers the automatic close five minutes after game invitations.
+        It intentionally does NOT credit cancellations, incomplete registrations,
+        or test rounds. The marker and scores are committed atomically.
+        """
+        marker_key = "rating_primary_round_counted"
+        try:
+            self._lock_primary_collection_capacity()
+            if self._primary_live_setting("collection_open", "0") != "1":
+                self.db.rollback()
+                return 0
+            if (self._primary_live_setting("collection_test_mode", "0") == "1"
+                    or self._primary_live_setting(marker_key, "0") == "1"):
+                self.db.rollback()
+                return 0
+            participants = self.get_eligible_participants()
+            if not participants:
+                self.db.rollback()
+                return 0
+            for p in participants:
+                self._stage_completed_rating_credit(
+                    p.user_id, p.name, p.username, p.role,
+                    tickets=p.tickets, ruby_amount=p.ruby_amount)
+            marker = self.db.query(Settings).filter_by(key=marker_key).first()
+            if marker is None:
+                self.db.add(Settings(key=marker_key, value="1"))
+            else:
+                marker.value = "1"
+            self.db.commit()
+            Database._settings_cache.pop(marker_key, None)
+            logger.info("Completed primary round credited: %s confirmed players", len(participants))
+            return len(participants)
+        except Exception:
+            self.db.rollback()
+            raise
 
     def increment_badge_stats(self, user_id: int, name: str, username: Optional[str], role: ParticipantRole, amount: int = 0):
         """Засчитывает +1 участие нужной роли (+ суммирует потраченное - билеты
