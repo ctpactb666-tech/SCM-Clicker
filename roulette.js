@@ -201,7 +201,7 @@ async function spin(){
   sessionStorage.removeItem('scmRoulettePendingKey');
   showSpinDebit(out);
   landWheel(out.prize.id);
-  $('spinTrack').hidden=false;$('spinTrack').classList.remove('play');void $('spinTrack').offsetWidth;$('spinTrack').classList.add('play';
+  $('spinTrack').hidden=false;$('spinTrack').classList.remove('play');void $('spinTrack').offsetWidth;$('spinTrack').classList.add('play');
   for(let i=0;i<8;i++)setTimeout(()=>soundTick(670+(i*45)),i*450);
   const duration=window.matchMedia('(prefers-reduced-motion: reduce)').matches?160:4300;
   await new Promise(resolve=>setTimeout(resolve,duration));
