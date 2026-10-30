@@ -24,11 +24,10 @@ RouletteBase = declarative_base()
 FLAG = "scm_roulette_public_enabled"
 CONFIG = "scm_roulette_config_v1"
 _PUBLIC_BUTTON_CACHE = {'until': 0, 'value': False}
-ROOT_IDS = {
-    int(part.strip())
-    for part in (os.getenv("SCM_ROOT_ADMINS", "") + "," + os.getenv("ADMIN_IDS", "")).split(",")
-    if part.strip().isdigit() and int(part.strip()) > 0
-}
+# Use the exact SCM Bot root role definition, not the union of all admins.
+# A dynamic or ordinary ADMIN_IDS user must not gain the public feature toggle.
+from config import SCM_ROOT_ADMINS
+ROOT_IDS = set(SCM_ROOT_ADMINS)
 
 DEFAULT = {
     "cost_e": 50,
