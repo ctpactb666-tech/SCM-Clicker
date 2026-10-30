@@ -9143,12 +9143,13 @@ def collection_slot_picker(action: str) -> InlineKeyboardMarkup:
     ])
 
 
-async def prompt_collection_slot(message: Message, action: str):
-    if message.chat.type != "private" or not is_admin(message.from_user.id):
+async def prompt_collection_slot(message: Message, action: str, *, real_user_id: int = None):
+    admin_id = real_user_id if real_user_id is not None else message.from_user.id
+    if message.chat.type != "private" or not is_admin(admin_id):
         await message.answer("Выберите сбор в личном чате с ботом.")
         return
-    temp_data.setdefault(message.from_user.id, {})["admin_slot_action"] = action
-    temp_data[message.from_user.id]["admin_back_target"] = "admin_root"
+    temp_data.setdefault(admin_id, {})["admin_slot_action"] = action
+    temp_data[admin_id]["admin_back_target"] = "admin_root"
     second_chat, second_topic = get_collection_two_topic()
     second_status = (f"Привязан: {second_chat}/{second_topic}"
                      if second_chat and second_topic else "Топик пока не привязан")
@@ -23633,10 +23634,8 @@ async def admin_invite(callback: CallbackQuery, state: FSMContext):
     data = await state.get_data()
     if data.get("invite_collection_slot") not in (1, 2):
         # Entry from other admin panels must not default silently to slot 1.
-        await callback.message.answer(
-            "🎮 Выберите сбор для отправки приглашений в игру:",
-            reply_markup=collection_slot_picker("invite"),
-        )
+        await prompt_collection_slot(
+            callback.message, "invite", real_user_id=callback.from_user.id)
         await callback.answer()
         return
     await state.update_data(invite_collector_id=None, invite_collector_name=None,
