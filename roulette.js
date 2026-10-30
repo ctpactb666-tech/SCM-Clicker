@@ -246,6 +246,9 @@ function showWin(result){
  const p=result.prize,price=Number(result.price_e??p.price_e??0),win=Number(result.won_e??(p.kind==='e'?p.amount:0));
  const net=Number(result.net_e??(win-price)),isFree=price===0;
  $('winPrize').textContent=p.kind==='e'?fmt(p.amount):p.title;
+ $('winCoin').innerHTML=p.kind==='e'
+  ?'<span class="e-coin e-coin-win" aria-label="Е-баллы">Е</span>'
+  :'<span aria-hidden="true">'+(p.kind==='pass'?'🎟️':p.kind==='free'?'🎡':p.kind==='boost'?'⚡':'🎁')+'</span>';
  $('winDetail').textContent=p.kind==='e'?'е-баллов':p.kind==='free'?'Бесплатное вращение добавлено':p.kind==='boost'?'Бонус появится в «Моих призах»':p.kind==='pass'?'🎟 Пропуск сохранён! В SCM Bot: «Участвовать» → сбор → «Гость за Е» → «Применить пропуск»':'Подарок ожидает выдачи администратором';
  $('receiptCost').textContent=isFree?'Бесплатно':'−'+fmt(price)+' Е';
  $('receiptWin').textContent=win?'+'+fmt(win)+' Е':(p.kind==='free'?'🎟 1 вращение':p.kind==='pass'?'🎟 Пропуск':'Предмет');
@@ -488,7 +491,7 @@ async function adminOpen(key){
    const stats=await api('/api/roulette/admin/stats');
    h='<div class="list-stack">'+
    '<div class="list-card"><span class="emblem">🎰</span><span class="list-card-main"><b>'+fmt(stats.spins_total)+' вращений</b><small>За всё время</small></span></div>'+
-   '<div class="list-card"><span class="emblem">🪙</span><span class="list-card-main"><b>'+fmt(stats.spent_e)+' Е потрачено</b><small>На вращения</small></span></div>'+
+   '<div class="list-card"><span class="emblem">'+icons.e+'</span><span class="list-card-main"><b>'+fmt(stats.spent_e)+' Е потрачено</b><small>На вращения</small></span></div>'+
    '<div class="list-card"><span class="emblem">🎁</span><span class="list-card-main"><b>'+fmt(stats.won_e)+' Е выиграно</b><small>Е-баллы, без подарков</small></span></div>'+
    '<div class="list-card"><span class="emblem">📦</span><span class="list-card-main"><b>'+fmt(stats.pending_gifts)+' подарков на выдаче</b></span></div>'+
    stats.distribution.map(p=>'<div class="list-card"><span class="list-card-main"><b>'+esc(p.title)+'</b></span><span class="percentage">'+fmt(p.count)+'</span></div>').join('')+'</div>';
