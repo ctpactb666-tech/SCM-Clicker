@@ -56,6 +56,10 @@ class ImportantHTTPAccessLogger(AccessLogger):
     loggers continue independently through the application's root logger.
     """
     def log(self, request, response, elapsed):
+        # Missing public Telegram avatars are normal (many users have none).
+        # Keep real API errors, slow-operation diagnostics and 5xx visible.
+        if request.path.startswith("/api/avatar/") and response.status == 404:
+            return
         if response.status >= 400:
             super().log(request, response, elapsed)
 

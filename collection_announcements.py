@@ -36,13 +36,14 @@ def _remaining(limit, occupied):
 
 def _day_capacity(db):
     """Primary collection: use the same pending-reservation accounting as its board."""
-    limits = db._primary_capacity_limits()
     first_time = db._primary_live_setting("party_time", "")
     if db._primary_live_setting("collection_open", "0") != "1":
-        return dict(open=False, time=first_time, dealer_limit=limits["donat"],
-                    sponsor_limit=limits["ruby"], guest_limit=limits["guest"],
-                    ticket_limit=limits["tickets"], dealer_free=0,
-                    sponsor_free=0, guest_free=0, ticket_free=0)
+        # Closed sections display only the status/time. Do not query four
+        # capacity settings or any old participants on each 60-second tick.
+        return dict(open=False, time=first_time, dealer_limit=0,
+                    sponsor_limit=0, guest_limit=0, ticket_limit=0,
+                    dealer_free=0, sponsor_free=0, guest_free=0, ticket_free=0)
+    limits = db._primary_capacity_limits()
     people = db.get_all_participants()
     dealers = [p for p in people if p.role == ParticipantRole.DONAT]
     sponsors = [p for p in people if p.role == ParticipantRole.RUBY]
@@ -71,6 +72,22 @@ def _day_capacity(db):
 
 
 def _evening_capacity(db):
+    # An inactive second round needs no entry/top-up/limit scans. The
+    # announcement renders just its closing status and configured time.
+    slot = db.get_collection_slot(2)
+    if slot is None or slot.status != "open":
+        start_time = None
+        if slot is not None:
+            try:
+                value = json.loads(slot.settings_json or "{}").get("start_time")
+                if isinstance(value, str) and re.fullmatch(
+                        r"(?:[01][0-9]|2[0-3]):[0-5][0-9]", value):
+                    start_time = value
+            except (TypeError, ValueError, AttributeError):
+                pass
+        return dict(open=False, time=start_time, dealer_limit=0,
+                    sponsor_limit=0, guest_limit=0, ticket_limit=0,
+                    dealer_free=0, sponsor_free=0, guest_free=0, ticket_free=0)
     snapshot = db.get_collection_two_capacity()
     start_time = db.get_collection_two_time()
     dealers = snapshot["donat"]

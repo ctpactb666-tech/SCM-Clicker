@@ -404,6 +404,10 @@ class Database:
             val = settings.get(field)
             if type(val) is int and 0 <= val <= 1000:
                 defaults[role] = val
+        # A sponsor-only game has no guest role. A previous round's saved
+        # max_guest must not re-enable guests after a new round is configured.
+        if defaults["donat"] == 0 or settings.get("guest_admission_mode") == "none":
+            defaults["guest"] = 0
         return defaults
 
     def get_collection_two_places(self):
@@ -563,6 +567,8 @@ class Database:
             value = settings.get(field)
             if type(value) is int and lower <= value <= upper:
                 defaults[code] = value
+        if defaults["max_donat"] == 0 or settings.get("guest_admission_mode") == "none":
+            defaults["max_guest"] = 0
         return defaults
 
     def update_collection_two_threshold(self, code: str, value: int):
@@ -2863,6 +2869,10 @@ class Database:
         ruby = int(self._primary_live_setting("max_ruby", str(config.MAX_RUBY)))
         guest = int(self._primary_live_setting("max_guest", str(config.MAX_GUEST)))
         tickets = int(self._primary_live_setting("max_tickets", str(donat)))
+        # Only an explicitly enabled guest mode with dealers may offer
+        # guest seats. Guard the actual admission capacity, not only UI text.
+        if donat <= 0 or self._primary_live_setting("guest_admission_mode", "legacy") == "none":
+            guest = 0
         return {"donat": max(0, donat), "ruby": max(0, ruby),
                 "guest": max(0, guest), "tickets": max(0, tickets)}
 

@@ -703,12 +703,19 @@ def get_max_ruby() -> int:
         return config.MAX_RUBY
 
 def get_max_guest() -> int:
+    """Effective guest seats for this round, not the possibly stale saved cap."""
     with Database() as db:
         val = db.get_setting('max_guest', '')
+        admission = db.get_setting('guest_admission_mode', 'legacy')
+        dealers = db.get_setting('max_donat', str(config.MAX_DONAT))
+    if admission == 'none':
+        return 0
     try:
-        return int(val) if val else config.MAX_GUEST
-    except ValueError:
-        return config.MAX_GUEST
+        if int(dealers) <= 0:
+            return 0
+        return max(0, int(val) if val else config.MAX_GUEST)
+    except (TypeError, ValueError):
+        return 0
 
 def is_collection_test_mode() -> bool:
     """Идёт ли сейчас ТЕСТОВЫЙ сбор (см. "🧪 Тестовый сбор" в панели админа) -
@@ -1372,15 +1379,26 @@ async def maybe_trigger_auto_randomizer(bot):
     await notify_guests_selected(bot, confirmed_ids, source="рандомайзер")
 
 def get_party_info() -> Dict:
+    """Read consistent primary summary without opening nested DB sessions."""
     with Database() as db:
-        party_count = get_party_count()
-        min_tickets = get_min_tickets_effective()
-        min_ruby = get_min_ruby_effective()
-
-        donat_count = len(db.get_participants_by_role(ParticipantRole.DONAT))
-        ruby_count = len(db.get_participants_by_role(ParticipantRole.RUBY))
-        guest_count = len(db.get_participants_by_role(ParticipantRole.GUEST))
-        total_participants = donat_count + ruby_count
+        # Settings getters share the existing immediately-invalidated cache,
+        # just as the former helpers did, but avoid repeated session creation.
+        party_count = int(db.get_setting('party_count', '51'))
+        raw_tickets = db.get_setting('min_tickets_override', '')
+        raw_ruby = db.get_setting('min_ruby_override', '')
+        try:
+            min_tickets = int(raw_tickets) if raw_tickets else 3
+        except ValueError:
+            min_tickets = 3
+        try:
+            min_ruby = int(raw_ruby) if raw_ruby else 200
+        except ValueError:
+            min_ruby = 200
+        people = db.get_all_participants()
+        donat_count = sum(p.role == ParticipantRole.DONAT for p in people)
+        ruby_count = sum(p.role == ParticipantRole.RUBY for p in people)
+        guest_count = sum(p.role == ParticipantRole.GUEST for p in people)
+        limits = db._primary_capacity_limits()
 
         return {
             'party_count': party_count,
@@ -1389,9 +1407,9 @@ def get_party_info() -> Dict:
             'total_donat': donat_count,
             'total_ruby': ruby_count,
             'total_guest': guest_count,
-            'total_participants': total_participants,
-            'max_donat': get_max_donat(),
-            'max_ruby': get_max_ruby()
+            'total_participants': donat_count + ruby_count,
+            'max_donat': limits['donat'],
+            'max_ruby': limits['ruby']
         }
 
 def validate_nickname(nickname: str) -> bool:
@@ -4529,19 +4547,25 @@ async def process_join(message: Message, state: FSMContext, real_user_id: int = 
                         'game_tag': registry.game_tag
                     })
 
-            donat_count = len(db.get_participants_by_role(ParticipantRole.DONAT))
-            ruby_count = len(db.get_participants_by_role(ParticipantRole.RUBY))
-            guest_count = len(db.get_participants_by_role(ParticipantRole.GUEST))
+            # One live participant query replaces four sequential database
+            # round-trips on the Telegram event loop. Keep precisely the same
+            # receipt-proof filter; unpaid drafts never reserve a place.
+            current_participants = db.get_all_participants()
+            donat_count = sum(p.role == ParticipantRole.DONAT for p in current_participants)
+            ruby_count = sum(p.role == ParticipantRole.RUBY for p in current_participants)
             pending_proofs = [
-                p for p in db.get_pending_receipts()
+                p for p in current_participants
                 if p.role == ParticipantRole.PENDING
+                and p.receipt_status == "pending"
+                and isinstance(p.receipt_file_id, str)
+                and bool(p.receipt_file_id.strip())
             ]
             donat_pending = sum(p.pending_role == ParticipantRole.DONAT for p in pending_proofs)
             ruby_pending = sum(p.pending_role == ParticipantRole.RUBY for p in pending_proofs)
 
-            max_donat = get_max_donat()
-            max_ruby = get_max_ruby()
-            max_guest = get_max_guest()
+            limits = db._primary_capacity_limits()
+            max_donat = limits["donat"]
+            max_ruby = limits["ruby"]
             if donat_count + donat_pending >= max_donat and ruby_count + ruby_pending >= max_ruby:
                 full_text = (
                     "😢 *К сожалению, все места на SCM Party заняты!*\n\n"
@@ -4623,8 +4647,9 @@ async def handle_guest_wish(message: Message, state: FSMContext):
     участвовать вообще. Теперь только те, кто сам явно заявил желание."""
     real_user_id = message.from_user.id
     with Database() as db:
-        if db.get_setting('guest_admission_mode', 'legacy') not in ("random", "legacy"):
-            await message.answer("В текущем сборе бесплатных гостевых заявок нет.")
+        if (db.get_setting('guest_admission_mode', 'legacy') not in ("random", "legacy")
+                or db._primary_capacity_limits()["guest"] <= 0):
+            await message.answer("В текущем сборе гостевые места отключены.")
             return
         user_id = db.get_effective_user_id(real_user_id)
         participant = db.get_participant(user_id)
@@ -7117,8 +7142,9 @@ async def show_guest_randomizer_entry(message: Message):
         return
 
     with Database() as db:
-        if db.get_setting("guest_admission_mode", "legacy") in ("e", "none"):
-            await message.answer("Рандомайзер в этом сборе отключён. Гости только за Е либо недоступны.")
+        if (db.get_setting("guest_admission_mode", "legacy") in ("e", "none")
+                or db._primary_capacity_limits()["guest"] <= 0):
+            await message.answer("Рандомайзер в этом сборе отключён. Гостевые места недоступны.")
             return
         participants = db.get_all_participants()
         available_count = len([p for p in participants if p.role == ParticipantRole.PENDING and p.is_guest])
@@ -15648,7 +15674,8 @@ def build_collection_two_wizard_settings(data: dict, mode: str, existing: dict) 
     guest_mode = data.get(f"{prefix}_guest_mode", "legacy")
     if guest_mode not in ("random", "e", "none", "legacy"):
         raise ValueError("Недопустимый режим гостей")
-    if guest_mode == "none":
+    if guest_mode == "none" or (ruby_enabled and not donat_enabled):
+        guest_mode = "none"
         max_guest = 0
     guest_cost = data.get(f"{prefix}_guest_e_cost", 0)
     if guest_mode == "e" and (type(guest_cost) is not int or
@@ -17233,6 +17260,16 @@ async def process_manual_min_ruby(message: Message, state: FSMContext):
     await ask_manual_guests_step(message, state)
 
 async def ask_manual_guests_step(message: Message, state: FSMContext):
+    selection = await state.get_data()
+    if selection.get("manual_include_ruby") and not selection.get("manual_include_donat"):
+        # A sponsors-only manual collection has never had guest admission.
+        # Force the invariant even when last round's cap was nonzero.
+        await state.update_data(
+            manual_max_guest=0, manual_randomizer_enabled=False,
+            manual_guest_mode="none", manual_guest_e_cost=0,
+        )
+        await show_manual_collection_confirm(None, state, text_message=message)
+        return
     await message.answer(
         "Нужны гости в этом сборе?",
         reply_markup=InlineKeyboardMarkup(inline_keyboard=[
@@ -17255,6 +17292,10 @@ async def process_manual_guests_no(callback: CallbackQuery, state: FSMContext):
 async def process_manual_guests_yes(callback: CallbackQuery, state: FSMContext):
     if not is_admin(callback.from_user.id):
         await callback.answer("⛔ Доступ запрещён", show_alert=True)
+        return
+    data = await state.get_data()
+    if data.get("manual_include_ruby") and not data.get("manual_include_donat"):
+        await callback.answer("В сборе только для спонсоров гости отключены.", show_alert=True)
         return
     await safe_edit_text(callback.message, "Сколько мест для гостей?", parse_mode="Markdown")
     await state.set_state(AdminStates.waiting_manual_max_guest)
@@ -17372,6 +17413,9 @@ async def admin_manual_collection_confirm(callback: CallbackQuery, state: FSMCon
         return
 
     data = await state.get_data()
+    if data.get("manual_include_ruby") and not data.get("manual_include_donat"):
+        data = dict(data, manual_max_guest=0, manual_guest_mode="none",
+                    manual_guest_e_cost=0, manual_randomizer_enabled=False)
     required = ['manual_announce', 'manual_time', 'manual_include_donat', 'manual_include_ruby']
     if data.get('manual_include_donat'):
         required += ['manual_payment_method', 'manual_payment_phone', 'manual_payment_bank', 'manual_party_count']

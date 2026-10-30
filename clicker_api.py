@@ -685,9 +685,16 @@ def core_chat_id(bot_db=None):
     own_session = bot_db is None
     session = bot_db or _bot_db()
     try:
-        for key in ('plus_points_chat_id','welcome_chat_id'):
-            raw=session.query(Settings).filter_by(key=key).first()
-            if raw and str(raw.value).strip().lstrip('-').isdigit(): return int(raw.value)
+        # Fetch both wallet settings in one DB round-trip. Preserve priority:
+        # plus_points_chat_id first, welcome_chat_id as the fallback.
+        rows = session.query(Settings).filter(
+            Settings.key.in_(('plus_points_chat_id', 'welcome_chat_id'))
+        ).all()
+        values = {item.key: item.value for item in rows}
+        for key in ('plus_points_chat_id', 'welcome_chat_id'):
+            raw = values.get(key)
+            if raw and str(raw).strip().lstrip('-').isdigit():
+                return int(raw)
         return int(os.getenv('REQUIRED_CHAT_ID','0') or 0)
     finally:
         if own_session: session.close()
