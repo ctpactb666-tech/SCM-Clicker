@@ -4304,7 +4304,7 @@ async def collection_two_quantity_message(message: Message, state: FSMContext):
     if value == "⬅️ Назад":
         await state.clear()
         await message.answer("Выбор количества отменён. Нажмите «🎟 УЧАСТВОВАТЬ», чтобы начать снова.",
-                             reply_markup=await main_keyboard_for(message.from_user.id)
+                             reply_markup=await main_keyboard_for(message.from_user.id))
         return
     if not value.isascii() or not value.isdecimal():
         await message.answer("Введите количество целым числом, например: 3.")
