@@ -463,9 +463,15 @@ async def admin_mass_grant(req):
     ids=sorted(set(targets))
     with BotSession() as db:
         try:
-            # Lock all recipients in deterministic order to avoid deadlocks.
-            for target in ids:
-                locked_transfer_balance(db,target)
+            # PostgreSQL: acquire per-user advisory locks in ascending order.
+            # SQLite: BEGIN IMMEDIATE is a *database-wide* writer lock;
+            # repeating it for every user raises "cannot start a transaction
+            # within a transaction" and aborts an otherwise valid grant.
+            if db.get_bind().dialect.name == "sqlite":
+                locked_transfer_balance(db, ids[0])
+            else:
+                for target in ids:
+                    locked_transfer_balance(db,target)
             registered={v for (v,) in db.query(Participant.user_id).filter(Participant.user_id.in_(ids)).all()}
             if set(ids)-registered:
                 db.rollback()
