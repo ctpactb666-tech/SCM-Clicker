@@ -14,6 +14,7 @@ from aiogram.types import Update
 from aiohttp import web
 from aiohttp.web_log import AccessLogger
 from clicker_api import make_app, offload_db_handler, pending_tap_credits_watchdog
+from roulette_bot import router as roulette_router
 
 
 from config import config
@@ -244,6 +245,8 @@ async def main():
     dp.message.middleware(GroupActivityMiddleware())
     dp.message.middleware(DeleteMenuButtonPressMiddleware())
 
+    # Handle roulette launcher and root-only feature switch before generic bot commands.
+    dp.include_router(roulette_router)
     dp.include_router(router)
     dp.include_router(group_router)
     dp.include_router(debug_router)
