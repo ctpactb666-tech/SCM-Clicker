@@ -225,11 +225,11 @@ async def guest_one_pay(callback: CallbackQuery, state: FSMContext):
 
 
 @router.callback_query(F.data.startswith("roulette:pass:use:"))
-async def roulette_pass_use(callback: CallbackQuery):
+async def roulette_pass_use(callback: CallbackQuery, state: FSMContext):
     from roulette_features import apply_guest_pass
     from handlers import (check_subscription, update_party_slots_message,
                           update_collection_two_slots_message,
-                          notify_collection_two_superadmins)
+                          notify_collection_two_superadmins, main_keyboard_for)
     if callback.message.chat.type != "private":
         await callback.answer("Только в личном чате.", show_alert=True)
         return
@@ -262,6 +262,7 @@ async def roulette_pass_use(callback: CallbackQuery):
         logging.getLogger(__name__).exception("SCM GUEST_PASS_REDEEM_FAILED")
         await callback.answer("Ошибка применения. Пропуск сохранён, если запись не прошла.", show_alert=True)
         return
+    await state.clear()
     try:
         await callback.message.edit_reply_markup(reply_markup=None)
     except Exception:
@@ -272,6 +273,7 @@ async def roulette_pass_use(callback: CallbackQuery):
         "🪙 Списано: 0 Е.\n"
         "🎟 Пропуск использован (одноразовый).\n"
         "Чек и подтверждение оплаты не требуются.",
+        reply_markup=await main_keyboard_for(callback.from_user.id),
     )
     try:
         if slot == 1:
