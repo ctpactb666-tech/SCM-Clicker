@@ -422,15 +422,13 @@ class Keyboards:
     # ===== МЕНЮ ПРОФИЛЯ (подменяет главное меню, пока человек "внутри" профиля) =====
     @staticmethod
     def profile_menu_keyboard(topup_text: str = "", show_cancel: bool = False,
-                               usercol_text: str = "", switcher_rows: Optional[List[List[str]]] = None,
-                               show_send_plus: bool = False, *,
+                               switcher_rows: Optional[List[List[str]]] = None, *,
                                cancel_primary: bool = False,
                                cancel_secondary: bool = False) -> ReplyKeyboardMarkup:
-        """Функции профиля (Сбор за алмазы/Докупка/Переключение профилей)
+        """Функции профиля (Докупка/Переключение профилей)
         снизу экрана вместо инлайн-кнопок под сообщением - выход обратно кнопкой
         "🔙 Главное меню".
-        show_send_plus - "📤 Отправить Е-баллы" - только зарплатным админам
-        группы (см. is_salaried_admin), обычным участникам недоступно."""
+        """
         keyboard = []
         if topup_text:
             keyboard.append([KeyboardButton(text=topup_text)])
@@ -440,14 +438,6 @@ class Keyboards:
         # только командами /nickname и /tag прямо в чате бота (так же, как
         # раньше писали "+ник .../тег ..." в теме "Ники и теги"), а не
         # отдельной кнопкой-мастером в профиле.
-        # Пользовательское создание сбора за алмазы отключено: функция не используется.
-        # «Мой сбор» при уже существующем старом/активном сборе остаётся доступным.
-        if usercol_text and usercol_text != "💎 Создать сбор (за алмазы)":
-            keyboard.append([KeyboardButton(text=usercol_text)])
-        # По просьбе - кнопка "📤 Отправить Е-баллы" убрана из профиля.
-        # "Е"-баллы теперь только через Кликер, ручная отправка не нужна
-        # (show_send_plus параметр оставлен в сигнатуре ради обратной
-        # совместимости вызовов, но больше ни на что не влияет).
         for row in (switcher_rows or []):
             keyboard.append([KeyboardButton(text=t) for t in row])
         keyboard.append([KeyboardButton(text="🔙 Главное меню")])

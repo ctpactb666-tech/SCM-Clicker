@@ -141,56 +141,6 @@ class UpdateLoggingMiddleware(BaseMiddleware):
 
 
 
-def cleanup_legacy_voice_assistant_data():
-    """Remove retired assistant IDs and release only unconfirmed voice bookings.
-
-    Do not alter already paid roles or receipts awaiting an admin decision.
-    The operation is idempotent and runs only after database initialization.
-    """
-    from models import SessionLocal, Settings, Participant, ParticipantRole
-
-    prefixes = ("alice_id_", "alice_pending_created_", "alice_pending_admin_messages_")
-    cleaned = 0
-    reservations_released = 0
-    with SessionLocal() as session:
-        # Filter in Python too: SQL LIKE treats underscores as wildcards.
-        rows = session.query(Settings).filter(Settings.key.like("alice%")).all()
-        for setting in rows:
-            key = setting.key
-            if not key.startswith(prefixes):
-                continue
-            if key.startswith("alice_pending_created_") and setting.value:
-                suffix = key[len("alice_pending_created_"):]
-                try:
-                    profile_id = int(suffix)
-                except ValueError:
-                    profile_id = None
-                if profile_id is not None:
-                    participant = session.query(Participant).filter(
-                        Participant.user_id == profile_id
-                    ).first()
-                    if (participant
-                            and participant.role == ParticipantRole.PENDING
-                            and participant.pending_role in (ParticipantRole.DONAT, ParticipantRole.RUBY)
-                            and participant.receipt_status not in ("pending", "approved")):
-                        participant.pending_role = None
-                        participant.pending_tickets = 0
-                        participant.pending_ruby_amount = 0
-                        participant.pending_total_price = 0
-                        participant.receipt_status = "none"
-                        participant.receipt_file_id = None
-                        reservations_released += 1
-            session.delete(setting)
-            cleaned += 1
-        if cleaned:
-            session.commit()
-            logger.info(
-                "🧹 Удалено устаревших настроек голосового помощника: %s; "
-                "освобождено неподтверждённых броней: %s",
-                cleaned, reservations_released
-            )
-
-
 async def event_loop_lag_watchdog(interval: float = 1.0, warn_ms: int = 400):
     """Warn when a synchronous DB or CPU task freezes Telegram responsiveness.
 
@@ -227,7 +177,6 @@ async def main():
     with Database() as db:
         cleaned_secondary = db.cleanup_closed_collection_two()
     logger.info("Closed-round cleanup: first=%s second=%s", cleaned_primary, cleaned_secondary)
-    cleanup_legacy_voice_assistant_data()
     # Load the group activity / «Я здесь» switches just once, off the event
     # loop. Ordinary group messages must not create a DB thread job just to
     # discover that the optional feature is disabled.

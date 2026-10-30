@@ -528,7 +528,7 @@ def hidden_staff_ids(db):
         pass
     return ids
 
-ADMIN_PERMS={'users','gifts','achievements','payments','security','settings','tours'}
+ADMIN_PERMS={'users','achievements','payments','security','settings','tours'}
 def _admin_roles(db):
     # clicker_admin_roles - своя, чисто клиkерная настройка (роли модераторов
     # ВНУТРИ кликера, не связана с ботом напрямую) - но исторически хранится
