@@ -252,7 +252,9 @@ function showWin(result){
  $('receiptNet').textContent=(net>0?'+':'')+fmt(net)+' Е';
  $('receiptNet').classList.toggle('negative',net<0);
  $('receiptBalance').textContent=fmt(result.balance_after??result.balance_e??state.balance_e)+' Е';
- $('overlay').hidden=false;winConfetti();soundTick(1050);setTimeout(()=>soundTick(1300),140);
+ const level=prizeAudioLevel(p);
+ $('overlay').dataset.reward=level;
+ $('overlay').hidden=false;winConfetti();winSound(level);
 }
 function closeWin(){$('overlay').hidden=true;$('confetti').innerHTML=''}
 $('claimWin').addEventListener('click',closeWin);
@@ -306,6 +308,7 @@ async function spin(){
  if(spinning||!state)return;
  if(state.spins_today>=state.config.daily_spin_limit){notify('Дневной лимит вращений исчерпан');return}
  spinning=true;
+ audioReady();spinStartSound();
  document.body.classList.add('roulette-spinning');
  render();
  $('spinLedger').hidden=true;
@@ -318,7 +321,7 @@ async function spin(){
   showSpinDebit(out);
   landWheel(out.prize.id);
   $('spinTrack').hidden=false;$('spinTrack').classList.remove('play');void $('spinTrack').offsetWidth;$('spinTrack').classList.add('play');
-  for(let i=0;i<8;i++)setTimeout(()=>soundTick(670+(i*45)),i*450);
+  startTicks();
   const duration=window.matchMedia('(prefers-reduced-motion: reduce)').matches?160:4300;
   await new Promise(resolve=>setTimeout(resolve,duration));
   showWin(out);
@@ -337,6 +340,7 @@ async function spin(){
  }catch(e){notify(e.message+' Повторный запрос с тем же ключом не спишет Е повторно.')}
  finally{
   if(activeWheelAnimation){activeWheelAnimation.cancel();activeWheelAnimation=null}
+  stopTicks();
   spinning=false;
   document.body.classList.remove('roulette-spinning');
   $('spinTrack').hidden=true;render()
