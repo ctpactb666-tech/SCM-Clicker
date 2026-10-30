@@ -751,8 +751,14 @@ def current_role_selection_keyboard(user_id: int = None) -> ReplyKeyboardMarkup:
                 points = db.get_user_plus_total(chat_id, user_id)
                 current_guest_count = len(db.get_participants_by_role(ParticipantRole.GUEST))
                 plus_guest_used = len([p for p in db.get_participants_by_role(ParticipantRole.GUEST) if p.guest_via_plus])
+            try:
+                from roulette_features import available_guest_passes
+                has_guest_pass = bool(available_guest_passes(user_id))
+            except Exception:
+                logger.exception("Guest-pass availability check failed (primary)")
+                has_guest_pass = False
             show_guest_no_queue = (
-                (admission_mode == "e" or points >= get_plus_redeem_cost())
+                (admission_mode == "e" or points >= get_plus_redeem_cost() or has_guest_pass)
                 and current_guest_count < get_max_guest()
                 and plus_guest_used < get_plus_guest_slot_limit()
             )
@@ -3956,7 +3962,13 @@ async def collection_participation_choice(callback: CallbackQuery, state: FSMCon
                 e_guest = db.get_collection_two_e_guest_availability()
                 wallet_chat = db.get_guest_wallet_chat_id()
                 e_balance = db.get_user_plus_total(wallet_chat, callback.from_user.id) if wallet_chat else 0
-            if e_guest["available"] > 0 and (guest_mode == "e" or e_balance >= e_guest["cost"]):
+            try:
+                from roulette_features import available_guest_passes
+                has_guest_pass = bool(available_guest_passes(callback.from_user.id))
+            except Exception:
+                logger.exception("Guest-pass availability check failed (second)")
+                has_guest_pass = False
+            if e_guest["available"] > 0 and (guest_mode == "e" or e_balance >= e_guest["cost"] or has_guest_pass):
                 options.append([InlineKeyboardButton(
                     text=f"🎖 Гость без очереди за {e_guest['cost']} Е",
                     callback_data="scm2_eguest:start",
@@ -3974,7 +3986,7 @@ async def collection_participation_choice(callback: CallbackQuery, state: FSMCon
                 guest=limits.get("guest", 0) > 0 and guest_mode in ("random", "legacy"),
                 e_guest_cost=(e_guest["cost"] if limits.get("guest", 0) > 0
                               and e_guest["available"] > 0
-                              and (guest_mode == "e" or e_balance >= e_guest["cost"])
+                              and (guest_mode == "e" or e_balance >= e_guest["cost"] or has_guest_pass)
                               else 0),
             ),
         )
@@ -4084,23 +4096,35 @@ async def collection_two_e_guest_start(callback: CallbackQuery, state: FSMContex
     if slot is None or slot.status != "open" or entry is not None or offer["available"] <= 0:
         await callback.answer("Нет свободных мест или заявка уже подана.", show_alert=True)
         return
-    if balance < offer["cost"]:
+    try:
+        from roulette_features import available_guest_passes
+        passes = available_guest_passes(callback.from_user.id)
+    except Exception:
+        logger.exception("Guest-pass lookup failed in second collection")
+        passes = []
+    if balance < offer["cost"] and not passes:
         await callback.answer(f"Нужно {offer['cost']} Е, доступно {balance} Е.", show_alert=True)
         return
+    guest_buttons = []
+    if balance >= offer["cost"]:
+        guest_buttons.append([InlineKeyboardButton(
+            text=f"🪙 Оплатить {offer['cost']} Е и стать гостем",
+            callback_data=f"scm2_eguest:pay:{offer['cost']}:{profile_id}",
+        )])
+    if passes:
+        guest_buttons.append([InlineKeyboardButton(
+            text=f"🎟 Применить бесплатный пропуск (есть: {len(passes)})",
+            callback_data=f"roulette:pass:use:2:{passes[0]['id']}:{profile_id}",
+        )])
+    guest_buttons.append([InlineKeyboardButton(text="❌ Отмена", callback_data="scm_choose:2")])
     await callback.message.answer(
-        "🎖 Гость без очереди — сбор №2\n\n"
-        f"Стоимость: {offer['cost']} Е\n"
-        f"Общий баланс: {balance} Е\n"
-        f"Останется: {balance-offer['cost']} Е\n\n"
-        "Е-баллы будут списаны сразу после подтверждения, а роль гостя "
-        "будет назначена автоматически. Повторная регистрация не требуется.",
-        reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
-            InlineKeyboardButton(
-                text=f"✅ Списать {offer['cost']} Е и стать гостем",
-                callback_data=f"scm2_eguest:pay:{offer['cost']}:{profile_id}",
-            ),
-            InlineKeyboardButton(text="❌ Отмена", callback_data="scm_choose:2"),
-        ]]),
+        "🎖 Гостевое место — сбор №2\n\n"
+        f"Обычная стоимость: {offer['cost']} Е\n"
+        f"Ваш баланс: {balance} Е\n"
+        + (f"🎟 Бесплатных пропусков: {len(passes)}\n" if passes else "")
+        + "\nВыберите способ участия. Списание Е или пропуска "
+        "выполнится только после подтверждения и успешной записи.",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=guest_buttons),
         parse_mode=None,
     )
     await callback.answer()
@@ -4689,6 +4713,40 @@ async def handle_guest_no_queue(message: Message, state: FSMContext):
 
     redeem_cost = get_plus_redeem_cost()
     plus_cap = get_plus_guest_slot_limit()
+    try:
+        from roulette_features import available_guest_passes
+        passes = available_guest_passes(real_user_id)
+    except Exception:
+        logger.exception("Guest-pass lookup failed in first collection")
+        passes = []
+    if passes:
+        with Database() as db:
+            profile_id = db.get_effective_user_id(real_user_id)
+            points = db.get_user_plus_total(chat_id, real_user_id)
+        guest_buttons = []
+        if points >= redeem_cost:
+            guest_buttons.append([InlineKeyboardButton(
+                text=f"🪙 Оплатить {redeem_cost} Е и стать гостем",
+                callback_data=f"scm1_eguest:pay:{redeem_cost}:{profile_id}",
+            )])
+        guest_buttons.append([InlineKeyboardButton(
+            text=f"🎟 Применить бесплатный пропуск (есть: {len(passes)})",
+            callback_data=f"roulette:pass:use:1:{passes[0]['id']}:{profile_id}",
+        )])
+        guest_buttons.append([InlineKeyboardButton(
+            text="❌ Отмена", callback_data="scm1_eguest:cancel",
+        )])
+        await message.answer(
+            "🎖 Гостевое место — сбор №1\n\n"
+            f"Обычная стоимость: {redeem_cost} Е\n"
+            f"Ваш баланс: {points} Е\n"
+            f"🎟 Бесплатных пропусков: {len(passes)}\n\n"
+            "Выберите способ участия. Пропуск расходуется только "
+            "после успешной записи, без списания Е.",
+            reply_markup=InlineKeyboardMarkup(inline_keyboard=guest_buttons),
+            parse_mode=None,
+        )
+        return
     try:
         with Database() as db:
             user_id = db.get_effective_user_id(real_user_id)
