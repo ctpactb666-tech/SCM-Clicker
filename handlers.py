@@ -9015,6 +9015,12 @@ async def handle_final_export_excel_btn(message: Message):
 async def handle_admin_invite_btn(message: Message, state: FSMContext):
     if message.chat.type != "private" or not is_admin(message.from_user.id):
         return
+    if message.text == "🎮 Пригласить в игру":
+        await message.answer(
+            "Эта кнопка устарела. Откройте админ-панель и нажмите "
+            "«🎮 Выбрать собирателя №1» или «🎮 Выбрать собирателя №2»."
+        )
+        return
     slot = 2 if message.text == "🎮 Выбрать собирателя №2" else 1
     with Database() as db:
         if not db.is_collection_roster_open(slot):
@@ -22053,9 +22059,16 @@ async def admin_invite(callback: CallbackQuery, state: FSMContext):
         return
     data = await state.get_data()
     raw = callback.data or ""
-    slot = int(raw.rsplit(":", 1)[1]) if ":" in raw else data.get("invite_collection_slot", 1)
+    if raw == "admin_invite":
+        await callback.answer(
+            "Старая кнопка отключена. Откройте выбор собирателя в админ-панели.",
+            show_alert=True,
+        )
+        return
+    slot = int(raw.rsplit(":", 1)[1])
     if slot not in (1, 2):
-        slot = 1  # Unscoped, historic first-round notifications.
+        await callback.answer("Некорректный сбор.", show_alert=True)
+        return
     with Database() as db:
         if not db.is_collection_roster_open(slot):
             await callback.answer(f"Сбор №{slot} закрыт.", show_alert=True)
