@@ -178,12 +178,17 @@ function landWheel(prizeid){
 }
 function showSpinDebit(result){
  const price=Number(result.price_e??result.prize?.price_e??0);
- const before=Number(result.balance_before??(result.balance_after??result.balance_e)+price-Number(result.won_e||0));
  const ledger=$('spinLedger');
- $('spinLedgerCost').textContent=price?'−'+fmt(price)+' Е':'🎟 Бесплатно';
- $('spinLedgerNote').textContent=price?'Баланс: '+fmt(before)+' → '+fmt(before-price)+' Е':'Бесплатное вращение без списания';
  ledger.hidden=false;
- // Show the immediate, pre-win debit while the wheel is still spinning.
+ if(result.replayed){
+  $('spinLedgerCost').textContent='✓ Повтор';
+  $('spinLedgerNote').textContent='Вращение уже оплачено ранее. Повторного списания нет.';
+  return;
+ }
+ const before=Number(result.balance_before??(result.balance_after??result.balance_e)+price-Number(result.won_e||0));
+ $('spinLedgerCost').textContent=price?'−'+fmt(price)+' Е':'🎟 Бесплатно';
+ $('spinLedgerNote').textContent=price?'Списано: '+fmt(before)+' → '+fmt(before-price)+' Е':'Бесплатное вращение без списания';
+ // Show the debit before adding the win while the wheel still spins.
  const shown=fmt(before-price);
  $('walletBalance').textContent=shown;
  $('homeBalance').textContent=shown;
@@ -206,6 +211,17 @@ async function spin(){
   const duration=window.matchMedia('(prefers-reduced-motion: reduce)').matches?160:4300;
   await new Promise(resolve=>setTimeout(resolve,duration));
   showWin(out);
+  // An HTTP refresh can fail after a successful committed spin. Never
+  // revert to the pre-spin balance on that transient failure.
+  if(!out.replayed){
+   state.balance_e=Number(out.balance_after??out.balance_e);
+   state.spins_today+=1;
+   if(Number(out.price_e||0)===0&&state.free_spins>0)state.free_spins-=1;
+   if(out.prize?.kind==='free')state.free_spins+=1;
+  }else{
+   state.balance_e=Number(out.balance_e);
+  }
+  render();
   await refreshState();
  }catch(e){notify(e.message+' Повторный запрос с тем же ключом не спишет Е повторно.')}
  finally{
