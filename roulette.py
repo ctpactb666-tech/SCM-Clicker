@@ -7,6 +7,7 @@ import json
 import os
 import re
 import secrets
+import time
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -22,6 +23,7 @@ RouletteBase = declarative_base()
 
 FLAG = "scm_roulette_public_enabled"
 CONFIG = "scm_roulette_config_v1"
+_PUBLIC_BUTTON_CACHE = {'until': 0, 'value': False}
 ROOT_IDS = {
     int(part.strip())
     for part in (os.getenv("SCM_ROOT_ADMINS", "") + "," + os.getenv("ADMIN_IDS", "")).split(",")
@@ -90,11 +92,17 @@ def public_enabled(db):
 
 
 def public_enabled_for_keyboard():
-    """Fail closed; used when rendering normal Telegram reply keyboards."""
+    """Fail closed. Tiny TTL avoids slow SQL reads for every normal menu."""
+    now = time.monotonic()
+    if now < _PUBLIC_BUTTON_CACHE['until']:
+        return _PUBLIC_BUTTON_CACHE['value']
     try:
         with BotSession() as db:
-            return public_enabled(db)
+            active = public_enabled(db)
+        _PUBLIC_BUTTON_CACHE.update(until=now + 5, value=active)
+        return active
     except Exception:
+        _PUBLIC_BUTTON_CACHE.update(until=now + 1, value=False)
         return False
 
 
@@ -107,6 +115,7 @@ def toggle_public():
         else:
             row.value = "1" if state else "0"
         db.commit()
+        _PUBLIC_BUTTON_CACHE['until'] = 0
         return state
 
 
