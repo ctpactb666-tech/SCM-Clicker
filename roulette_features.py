@@ -312,7 +312,9 @@ async def private_group_invite(uid):
     payload = {
         "chat_id": chat_id,
         "name": ("SCM Party referral " + str(uid)[-10:])[:32],
-        "expire_date": int(expires_at.timestamp()),
+        # datetime.utcnow() is naive; datetime.timestamp() would interpret it
+        # as server-local time. Unix expiry must be UTC on NL-region hosts.
+        "expire_date": int(time.time()) + 24 * 3600,
         "member_limit": 1,
     }
     try:
