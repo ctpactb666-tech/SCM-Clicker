@@ -1230,31 +1230,8 @@ async def notify_guests_selected(bot, confirmed_ids: list, source: str):
         except Exception as e:
             logger.warning(f"Не удалось объявить выбранных гостей в группе: {e}")
 
-    def fmt(rows):
-        if not rows:
-            return "_никого_"
-        lines = []
-        for name, username in rows:
-            line = f"• {sanitize_text(name)}"
-            if username:
-                line += f" (@{sanitize_text(username)})"
-            lines.append(line)
-        return "\n".join(lines)
-
-    source_label = "АВТОМАТИЧЕСКИ (РАНДОМАЙЗЕР)" if source == "рандомайзер" else "ПО ВАШЕМУ СПИСКУ"
-    admin_text = (
-        f"🎰 *ГОСТИ ВЫБРАНЫ {source_label}!*\n"
-        "━━━━━━━━━━━━━━━━━━━━━━\n\n"
-        f"Донатеры и спонсоры заполнены - {len(confirmed_ids)} гостевых мест "
-        f"из {max_guest}.\n\n"
-        f"💰 *Донатеры ({len(donat_list)}):*\n{fmt(donat_list)}\n\n"
-        f"💎 *Спонсоры ({len(ruby_list)}):*\n{fmt(ruby_list)}\n\n"
-        f"🎲 *Гости ({len(guest_list)}):*\n{fmt(guest_list)}\n\n"
-        "━━━━━━━━━━━━━━━━━━━━━━\n"
-        "После заполнения активных мест и подтверждения чеков бот "
-        "сам пришлёт админам кнопку «🎮 Пригласить всех в игру»."
-    )
-    # No premature publish buttons here: the readiness watchdog handles it.
+    # No separate admin menu or premature invitation button here.
+    # collector_ready_invite_watchdog waits for confirmed capacity for both slots.
 
     if confirmed_ids:
         await update_party_slots_message(bot)
@@ -22521,7 +22498,7 @@ async def render_invite_send_confirm(callback: CallbackQuery, data: dict):
         await send_callback_with_background(
             callback, "\n".join(lines),
             reply_markup=InlineKeyboardMarkup(inline_keyboard=[
-                [InlineKeyboardButton(text="📤 Опубликовать список №2",
+                [InlineKeyboardButton(text="🎮 Пригласить всех в игру",
                                       callback_data="invsel_send:2")],
                 *([] if data.get("invite_collector_from_setup") else [[
                     InlineKeyboardButton(text="🔄 Другой собиратель",
@@ -22557,7 +22534,7 @@ async def render_invite_send_confirm(callback: CallbackQuery, data: dict):
         f"👥 Всего получат: {len(candidates)}"
     )
     kb = InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="📤 Опубликовать список №1", callback_data="invsel_send:1")],
+        [InlineKeyboardButton(text="🎮 Пригласить всех в игру", callback_data="invsel_send:1")],
         *([] if data.get("invite_collector_from_setup") else [[
             InlineKeyboardButton(text="🔄 Выбрать другого собирателя",
                                  callback_data="admin_invite:1")
