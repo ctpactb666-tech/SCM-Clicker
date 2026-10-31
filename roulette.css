@@ -1577,3 +1577,37 @@ body[data-page="admin"] #bottomNav{display:none!important}
 .hero.hero-with-video .hero-title-layer{z-index:3}
 .hero.hero-with-video .hero-stage-decor{z-index:4}
 @media(max-height:690px){#home .hero.hero-with-video{height:296px}}
+
+
+/* Four unmistakable prize rarity levels, with exact odds server-side */
+.rarity-chip{display:inline-flex;align-items:center;margin-top:6px;padding:3px 9px;
+ border-radius:99px;border:1px solid #6077a9;background:#1d2d4d;color:#bfdcff;
+ font-weight:800;font-size:10px;letter-spacing:.3px}
+.prize-card[data-rarity="rare"]{border-color:#ad842b;box-shadow:0 0 14px #d6a1261a}
+.prize-card[data-rarity="rare"]:before{background:#ffcd38}
+.prize-card[data-rarity="rare"] .rarity-chip{color:#ffdf5b;border-color:#b98720;background:#43300b}
+.prize-card[data-rarity="epic"]{border-color:#8551cf}
+.prize-card[data-rarity="epic"]:before{background:#ba76ff}
+.prize-card[data-rarity="epic"] .rarity-chip{color:#e0acff;border-color:#8756c8;background:#2a134a}
+.prize-card[data-rarity="legendary"]{border-color:#d54358;box-shadow:0 0 17px #f52c4725}
+.prize-card[data-rarity="legendary"]:before{background:#ff3b50}
+.prize-card[data-rarity="legendary"] .rarity-chip{color:#ff8b8b;border-color:#d13d50;background:#4a1127}
+.prize-card[data-rarity="rare"] .percentage{color:#ffda56}
+.prize-card[data-rarity="epic"] .percentage{color:#d6a1ff}
+.prize-card[data-rarity="legendary"] .percentage{color:#ff8585}
+.admin-prize-card[data-rarity="rare"] .admin-prize-icon{color:#ffdb56}
+.admin-prize-card[data-rarity="legendary"] .admin-prize-icon{color:#ff6677}
+.prize-link-fields{display:grid;grid-template-columns:minmax(0,1fr);gap:12px;
+ border:1px solid #8551ae80;border-radius:12px;padding:12px;background:#190f2a}
+.prize-link-fields label,.prize-link-fields input{min-width:0;max-width:100%}
+.coupon-code{font-size:11px;color:#ffdb84;line-height:1.8;margin-top:8px;overflow-wrap:anywhere}
+.coupon-code strong{user-select:text;font-size:13px;letter-spacing:.4px}
+.coupon-code .tinybtn{margin-left:5px}
+.coupon-link{display:inline-flex;margin-top:7px;border:1px solid #616fdc;border-radius:9px;
+ background:#24225a;padding:7px 9px;font-size:11px;font-weight:750;color:#c1efff;
+ text-decoration:none;overflow-wrap:anywhere}
+.coupon-link:hover{background:#303078}
+.coupon-use{max-width:100px;white-space:normal}
+#overlay[data-reward="super"] .win-popup{border-color:#ffb23b;box-shadow:0 0 50px #fa405a55}
+#overlay[data-reward="rare"] .win-popup{border-color:#f4c857;box-shadow:0 0 40px #ffd33c35}
+@media(max-width:380px){.coupon-code .tinybtn{margin-left:0;margin-top:4px}}

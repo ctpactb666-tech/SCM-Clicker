@@ -141,7 +141,7 @@ function setPrizeTab(){
  if(prizeTab==='mine')loadInventory();
  if(prizeTab==='history'&&!spinning)refreshState(false);
 }
-function sectors(){return state?state.config.prizes.filter(p=>p.active&&p.weight>0):[]}
+function sectors(){return state?state.config.prizes.filter(p=>p.active&&(p.weight>0||p.chance_percent!=null)&&Number(p.chance||0)>0):[]}
 function drawCanvasECoin(c,x,y,r){
  c.save();c.translate(x,y);
  c.shadowColor='#ffca35';c.shadowBlur=r*.5;
