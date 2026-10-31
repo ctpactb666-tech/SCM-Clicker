@@ -1567,3 +1567,13 @@ body[data-page="admin"] #bottomNav{display:none!important}
 #bgMusicPlay[data-playing="true"] .icon-pause,#bgMusicMute[data-muted="true"] .icon-muted{display:block}
 .hero-control[aria-pressed="true"]{border-color:#f8c3ff;background:rgba(130,15,181,.85)}
 @media(prefers-reduced-motion:reduce){.hero-stage-decor .speaker,.hero.music-active .speaker span{animation:none!important}}
+
+/* The dancing video supplies its own soundtrack; no separate player. */
+.hero-media-controls,.hero-control{display:none!important}
+.hero.hero-with-video .hero-title-layer{min-height:100%;height:100%;box-sizing:border-box}
+#home .hero.hero-with-video{min-height:0;height:clamp(296px,43dvh,366px);padding:0}
+.hero.hero-with-video .hero-video{z-index:0}
+.hero.hero-with-video .hero-video-shade{z-index:1}
+.hero.hero-with-video .hero-title-layer{z-index:3}
+.hero.hero-with-video .hero-stage-decor{z-index:4}
+@media(max-height:690px){#home .hero.hero-with-video{height:296px}}
