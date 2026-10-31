@@ -61,6 +61,9 @@ class NicknameReferralCodeMiddleware(BaseMiddleware):
     """
     async def __call__(self, handler, event, data):
         from aiogram.types import Message
+        bot_api = data.get("bot")
+        if bot_api is None:
+            return await handler(event, data)
         if not isinstance(event, Message) or event.chat.type not in ("supergroup", "group"):
             return await handler(event, data)
         if not event.from_user or event.from_user.is_bot:
@@ -109,7 +112,7 @@ class NicknameReferralCodeMiddleware(BaseMiddleware):
                     if not message_id:
                         return
                     try:
-                        await asyncio.wait_for(event.bot.delete_message(event.chat.id, message_id), timeout=5)
+                        await asyncio.wait_for(bot_api.delete_message(event.chat.id, message_id), timeout=5)
                     except Exception:
                         logger.debug("REFERRAL_CODE_MESSAGE_CLEANUP_FAILED chat=%s msg=%s",
                                      event.chat.id, message_id)
@@ -130,7 +133,7 @@ class NicknameReferralCodeMiddleware(BaseMiddleware):
                 }.get(status, "")
                 if reply:
                     try:
-                        notice = await event.bot.send_message(
+                        notice = await bot_api.send_message(
                             chat_id=event.chat.id,
                             message_thread_id=event.message_thread_id,
                             text=reply
@@ -157,7 +160,7 @@ class NicknameReferralCodeMiddleware(BaseMiddleware):
 
         try:
             from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
-            prompt = await event.bot.send_message(
+            prompt = await bot_api.send_message(
                 chat_id=event.chat.id,
                 message_thread_id=event.message_thread_id,
                 text=(
@@ -181,9 +184,34 @@ class NicknameReferralCodeMiddleware(BaseMiddleware):
                 uid, event.chat.id, event.message_thread_id,
                 prompt.message_id, event.message_id
             )
+            if stored:
+                # Exact 90-second timer in this bot process. The watchdog
+                # deletes unfinished prompts after a Bothost restart.
+                from roulette_features import expire_specific_referral_prompt
+                async def expire_after_90_seconds():
+                    await asyncio.sleep(90)
+                    expired = await asyncio.to_thread(
+                        expire_specific_referral_prompt,
+                        uid, event.chat.id, prompt.message_id
+                    )
+                    if expired:
+                        for message_id in (expired[1], expired[2]):
+                            if not message_id:
+                                continue
+                            try:
+                                await asyncio.wait_for(
+                                    bot_api.delete_message(event.chat.id, message_id),
+                                    timeout=5
+                                )
+                            except Exception:
+                                logger.debug(
+                                    "REFERRAL_CODE_TIMER_DELETE_FAILED chat=%s message=%s",
+                                    event.chat.id, message_id
+                                )
+                asyncio.create_task(expire_after_90_seconds())
             if not stored:
                 try:
-                    await event.bot.delete_message(event.chat.id, prompt.message_id)
+                    await bot_api.delete_message(event.chat.id, prompt.message_id)
                 except Exception:
                     pass
         except Exception:
