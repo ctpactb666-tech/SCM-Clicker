@@ -1,0 +1,66 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 180 340" role="img" aria-label="Неоновая киберпанк-колонка">
+<defs>
+ <linearGradient id="housing" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#24335b"/><stop offset=".20" stop-color="#09081b"/><stop offset=".56" stop-color="#241042"/><stop offset=".85" stop-color="#0c0d21"/><stop offset="1" stop-color="#38335b"/></linearGradient>
+ <linearGradient id="face" x1="0" y1=".1" x2="1" y2=".9"><stop stop-color="#201737"/><stop offset=".4" stop-color="#070918"/><stop offset=".72" stop-color="#17102b"/><stop offset="1" stop-color="#321854"/></linearGradient>
+ <linearGradient id="edge" x1="0" x2="1"><stop stop-color="#d82dfd"/><stop offset=".25" stop-color="#4a1ad6"/><stop offset=".62" stop-color="#42deff"/><stop offset="1" stop-color="#7823ed"/></linearGradient>
+ <linearGradient id="cyan" x1="0" x2="1"><stop stop-color="#1d42fb"/><stop offset=".45" stop-color="#18ecff"/><stop offset="1" stop-color="#b59fff"/></linearGradient>
+ <linearGradient id="pink" x1="0" x2="1"><stop stop-color="#7a18ff"/><stop offset=".55" stop-color="#ff42ed"/><stop offset="1" stop-color="#ffd0ff"/></linearGradient>
+ <radialGradient id="woofer"><stop stop-color="#d566ff" offset="0"/><stop stop-color="#6212b4" offset=".24"/><stop stop-color="#1c103c" offset=".46"/><stop stop-color="#611c9a" offset=".69"/><stop stop-color="#08051d" offset=".85"/><stop stop-color="#ed68ff" offset=".98"/></radialGradient>
+ <radialGradient id="smallwoofer"><stop stop-color="#ff96ff" offset="0"/><stop stop-color="#9e35de" offset=".23"/><stop stop-color="#251342" offset=".56"/><stop stop-color="#0a0823" offset=".85"/><stop stop-color="#ee61ff" offset="1"/></radialGradient>
+ <radialGradient id="dustcap"><stop stop-color="#bc85fb"/><stop offset=".3" stop-color="#5b287e"/><stop offset=".65" stop-color="#100c22"/><stop offset="1" stop-color="#040510"/></radialGradient>
+ <radialGradient id="floor"><stop stop-color="#c923ff" stop-opacity=".66"/><stop offset=".5" stop-color="#8024fd" stop-opacity=".19"/><stop offset="1" stop-color="#ac29ff" stop-opacity="0"/></radialGradient>
+ <filter id="softglow" x="-60%" y="-60%" width="220%" height="220%"><feGaussianBlur stdDeviation="3.2"/></filter>
+ <filter id="strongglow" x="-90%" y="-90%" width="280%" height="280%"><feGaussianBlur stdDeviation="6"/></filter>
+</defs>
+<ellipse cx="90" cy="326" rx="89" ry="13" fill="url(#floor)"/>
+<path d="M11 309 L169 309 L177 324 L154 334 L24 333 L3 323 Z" fill="#130e2f" stroke="#7841d2" stroke-width="2.5"/>
+<path d="M14 319 L166 319" stroke="url(#pink)" stroke-width="6" filter="url(#softglow)" opacity=".9"/>
+<path d="M15 319 L166 319" stroke="url(#pink)" stroke-width="3"/>
+<!-- angular cyber housing, side faces and top crown -->
+<path d="M9 74 L30 28 L63 14 L127 19 L160 44 L172 78 L171 286 L147 317 L31 317 L8 289 Z" fill="url(#housing)" stroke="#351456" stroke-width="4"/>
+<path d="M31 28 L61 5 L129 11 L160 36 L138 48 L48 46 Z" fill="#24264f" stroke="#873af0" stroke-width="3"/>
+<path d="M38 27 L81 17 L134 26 L141 37 L48 38Z" fill="#131025"/>
+<path d="M49 27 L130 27" stroke="url(#pink)" stroke-width="4" filter="url(#softglow)"/>
+<path d="M49 27 L130 27" stroke="#e967ff" stroke-width="2.4"/>
+<path d="M11 79 L29 58 L37 297 L18 286 Z" fill="#171842" stroke="#7527e9" stroke-width="2"/>
+<path d="M153 52 L173 79 L171 285 L150 306 L146 65 Z" fill="#201335" stroke="#5922b8" stroke-width="2"/>
+<path d="M39 44 L141 44 L151 66 L151 295 L138 313 L41 313 L28 295 L28 70 Z" fill="url(#face)" stroke="#3f255d" stroke-width="3"/>
+<path d="M41 55 L139 55 L144 68 L144 288 L132 302 L46 302 L35 287 L35 72 Z" fill="none" stroke="#633e97" stroke-width="1.5"/>
+<!-- segmented blue and magenta edge lights -->
+<path d="M21 77 L21 158 L11 171 L11 247 L20 263 L20 290" stroke="#32c5ff" stroke-width="6" opacity=".9" filter="url(#strongglow)" fill="none"/>
+<path d="M21 77 L21 158 L11 171 L11 247 L20 263 L20 290" stroke="url(#cyan)" stroke-width="3.5" fill="none"/>
+<path d="M159 77 L159 159 L170 173 L170 245 L160 260 L160 291" stroke="#da3bff" stroke-width="6" filter="url(#strongglow)" fill="none"/>
+<path d="M159 77 L159 159 L170 173 L170 245 L160 260 L160 291" stroke="url(#pink)" stroke-width="3.5" fill="none"/>
+<path d="M11 179 L11 238 M169 179 L169 238" stroke="#ff52ed" stroke-width="9" filter="url(#softglow)" opacity=".6"/>
+<path d="M11 179 L11 238 M169 179 L169 238" stroke="#ed4fff" stroke-width="3" stroke-dasharray="3 6"/>
+<path d="M43 45 L63 51 L61 60 L48 56 Z M122 50 L137 45 L133 57 L120 61 Z" fill="#ad37fd"/>
+<path d="M49 51 L60 55 M124 55 L134 51" stroke="#38e3ff" stroke-width="2.7"/>
+<path d="M49 294 L64 301 M120 301 L135 294" stroke="#30e4ff" stroke-width="2.6"/>
+<!-- top tweeter with multiple luminous rings -->
+<circle cx="90" cy="119" r="39" fill="#cf28ff" opacity=".55" filter="url(#strongglow)"/>
+<circle cx="90" cy="119" r="43" fill="#070819" stroke="#39204e" stroke-width="4"/>
+<circle cx="90" cy="119" r="39" fill="url(#smallwoofer)" stroke="#ee74ff" stroke-width="2.5"/>
+<circle cx="90" cy="119" r="34" fill="none" stroke="#8522e9" stroke-width="4"/>
+<circle cx="90" cy="119" r="30" fill="none" stroke="#ffc4ff" stroke-width="2.8" opacity=".9"/>
+<circle cx="90" cy="119" r="22" fill="url(#smallwoofer)" stroke="#220b43" stroke-width="3"/>
+<circle cx="90" cy="119" r="12" fill="url(#dustcap)" stroke="#b45ae5" stroke-width="1.4"/>
+<circle cx="87" cy="114" r="3" fill="#b47fff" opacity=".65"/>
+<!-- large concert bass driver -->
+<circle cx="90" cy="233" r="60" fill="#c321ff" opacity=".5" filter="url(#strongglow)"/>
+<circle cx="90" cy="233" r="62" fill="#07081c" stroke="#1e1032" stroke-width="3"/>
+<circle cx="90" cy="233" r="57" fill="none" stroke="#62379f" stroke-width="7"/>
+<circle cx="90" cy="233" r="52" fill="#110920" stroke="#f264ff" stroke-width="4.2"/>
+<circle cx="90" cy="233" r="46" fill="url(#woofer)" stroke="#a938fc" stroke-width="3.6"/>
+<circle cx="90" cy="233" r="42" fill="none" stroke="#b554ff" stroke-width="1.7" opacity=".9"/>
+<path d="M51 210 Q90 162 128 210" fill="none" stroke="#ffa1ff" stroke-width="3.2" opacity=".58"/>
+<circle cx="90" cy="233" r="27" fill="#38104f" stroke="#241039" stroke-width="2"/>
+<circle cx="90" cy="233" r="22" fill="url(#dustcap)" stroke="#bc5ff3" stroke-width="2.5"/>
+<circle cx="85" cy="226" r="4" fill="#aa71fc" opacity=".45"/>
+<!-- dramatic 3D housing plates -->
+<path d="M24 76 L38 57 L39 304 L29 298 Z" fill="#07091c" opacity=".7"/>
+<path d="M145 57 L158 77 L158 290 L145 306 Z" fill="#06091b" opacity=".56"/>
+<path d="M42 305 L140 305 L133 318 L49 318Z" fill="#14122d" stroke="#6528bd" stroke-width="2"/>
+<path d="M48 312 L135 312" stroke="url(#pink)" stroke-width="4" filter="url(#softglow)"/>
+<path d="M48 312 L135 312" stroke="#f561ff" stroke-width="2"/>
+<g fill="#dda8ff" stroke="#39204e" stroke-width="1"><circle cx="43" cy="65" r="2.5"/><circle cx="136" cy="64" r="2.5"/><circle cx="44" cy="294" r="2.5"/><circle cx="137" cy="294" r="2.5"/></g>
+</svg>

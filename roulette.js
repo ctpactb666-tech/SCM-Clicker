@@ -10,6 +10,71 @@ let videoWantsPlay=true;
 if(heroVideo){
  heroVideo.muted=false;
  heroVideo.volume=1;
+ // Video sound is the only audio source; there is no background music file.
+ // When the browser permits, drive speaker diaphragms from the actual bass
+ // frequency of the playing video, keeping its original sound audible.
+ const reduceSpeakerMotion=window.matchMedia('(prefers-reduced-motion: reduce)');
+ let heroAudioContext=null,heroAnalyser=null,bassFrame=0,lastBassFrame=0,previousBass=.12;
+ const videoAudible=()=>!document.hidden&&!heroVideo.paused&&!heroVideo.muted&&heroVideo.volume>0;
+ const stopBassAnimation=()=>{
+  if(bassFrame){cancelAnimationFrame(bassFrame);bassFrame=0;}
+  hero?.style.removeProperty('--scm-speaker-bass');
+  previousBass=.12;
+ };
+ const runBassAnimation=()=>{
+  if(!heroAnalyser||!heroAudioContext||heroAudioContext.state!=='running'||!videoAudible()||reduceSpeakerMotion.matches){stopBassAnimation();return;}
+  if(bassFrame)return;
+  const bands=new Uint8Array(heroAnalyser.frequencyBinCount);
+  const sample=timestamp=>{
+   bassFrame=0;
+   if(!videoAudible()||!heroAnalyser||heroAudioContext.state!=='running'||reduceSpeakerMotion.matches){stopBassAnimation();return;}
+   if(timestamp-lastBassFrame>=42){
+    lastBassFrame=timestamp;
+    try{
+     heroAnalyser.getByteFrequencyData(bands);
+     let total=0;
+     // At fftSize 256, bins 1–12 cover the low/mid bass range.
+     const count=Math.min(13,bands.length);
+     for(let i=1;i<count;i++)total+=bands[i];
+     const raw=total/Math.max(1,count-1)/255;
+     previousBass=previousBass*.53+Math.min(1,raw*2.35)*.47;
+     hero.style.setProperty('--scm-speaker-bass',previousBass.toFixed(3));
+    }catch(e){stopBassAnimation();return;}
+   }
+   bassFrame=requestAnimationFrame(sample);
+  };
+  bassFrame=requestAnimationFrame(sample);
+ };
+ const initVideoBass=()=>{
+  if(reduceSpeakerMotion.matches||!heroVideo||!hero)return;
+  if(heroAudioContext){
+   if(heroAudioContext.state==='suspended'){
+    heroAudioContext.resume().then(runBassAnimation).catch(()=>{hero.classList.remove('audio-reactive')});
+   }else runBassAnimation();
+   return;
+  }
+  const AC=window.AudioContext||window.webkitAudioContext;
+  if(!AC)return;
+  try{
+   const ctx=new AC();
+   heroAudioContext=ctx;
+   // Only reroute the audio after WebAudio is running, to avoid muting
+   // video when Telegram's autoplay restrictions block an AudioContext.
+   Promise.resolve(ctx.resume()).then(()=>{
+    if(ctx.state!=='running')return;
+    const source=ctx.createMediaElementSource(heroVideo);
+    const analyser=ctx.createAnalyser();
+    analyser.fftSize=256;analyser.smoothingTimeConstant=.76;
+    source.connect(analyser);
+    analyser.connect(ctx.destination);
+    heroAnalyser=analyser;
+    hero.classList.add('audio-reactive');
+    runBassAnimation();
+   }).catch(()=>{
+    hero.classList.remove('audio-reactive');
+   });
+  }catch(e){hero.classList.remove('audio-reactive');}
+ };
  const syncVideoSound=()=>{
   const muted=heroVideo.muted||heroVideo.volume===0;
   if(heroSoundToggle){
@@ -19,6 +84,8 @@ if(heroVideo){
    heroSoundToggle.title=muted?'Включить звук видео':'Выключить звук видео';
   }
   hero?.classList.toggle('music-active',!heroVideo.paused&&!muted);
+  if(muted||heroVideo.paused||document.hidden)stopBassAnimation();
+  else runBassAnimation();
  };
  const playVideo=()=>{
   if(document.hidden||!videoWantsPlay)return;
@@ -31,6 +98,7 @@ if(heroVideo){
  heroSoundToggle?.addEventListener('click',()=>{
   heroVideo.muted=!heroVideo.muted;
   syncVideoSound();
+  if(!heroVideo.muted)initVideoBass();
   playVideo();
  });
  heroVideo.addEventListener('volumechange',syncVideoSound);
@@ -38,12 +106,13 @@ if(heroVideo){
  heroVideo.addEventListener('pause',syncVideoSound);
  heroVideo.addEventListener('error',syncVideoSound);
  hero?.addEventListener('pointerdown',()=>{
+  initVideoBass();
   if(!heroVideo.paused)return;
   playVideo();
  },{passive:true});
  document.addEventListener('visibilitychange',()=>{
-  if(document.hidden){heroVideo.pause()}
-  else playVideo();
+  if(document.hidden){stopBassAnimation();heroVideo.pause();}
+  else {playVideo();runBassAnimation();}
  });
  syncVideoSound();
  playVideo();
