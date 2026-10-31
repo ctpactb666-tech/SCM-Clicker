@@ -601,11 +601,19 @@ document.addEventListener('keydown',e=>{
 });
 
 function rewardText(t){return t.reward_kind==='e'?fmt(t.reward)+' Е':fmt(t.reward)+' бесплатных вращ.'}
+const taskExplanations={
+ taps:'Открой SCM Clicker и выполни нужное число нажатий.',
+ clicker_registered:'Открой SCM Clicker хотя бы один раз.',
+ collection:'Только оплаченный дилер или спонсор с подтверждённым чеком в открытом сборе.',
+ chat_member:'Вступи в основной чат SCM Sunday City Mafia.',
+ referrals:'Друг должен открыть бота по ссылке, вступить в группу и зарегистрировать ник и тег в теме «Ники и теги».'
+};
 function taskAction(t){
  if(t.claimed)return '<button class="tinybtn claimed" disabled>✓ Получено</button>';
  if(t.progress>=t.target)return '<button class="tinybtn" data-claimtask="'+at(t.id)+'">Забрать</button>';
  if(t.kind==='taps'||t.kind==='clicker_registered')return '<button class="tinybtn" data-go-clicker="1">Перейти</button>';
  if(t.kind==='collection')return '<button class="tinybtn" data-go-bot="1">Перейти</button>';
+ if(t.kind==='chat_member')return '<button class="tinybtn" data-go-group="1">Вступить</button>';
  if(t.kind==='referrals')return '<button class="tinybtn" data-invite="1">Пригласить</button>';
  return '<button class="tinybtn" disabled>Не выполнено</button>';
 }
@@ -615,7 +623,8 @@ async function loadTasks(){
   $('referralBlock').hidden=!taskData.referral_link;
   $('taskList').innerHTML=taskData.tasks.map(t=>
    '<div class="list-card task-card" data-complete="'+(t.claimed?'claimed':t.progress>=t.target?'ready':'pending')+'"><span class="emblem">'+(taskIcons[t.kind]||'⚡')+'</span><div class="list-card-main"><b>'+esc(t.title)+'</b><small>Награда: '+rewardText(t)+'</small>'+
-   '<div class="progress-inline"><span style="width:'+Math.min(100,100*t.progress/t.target)+'%"></span></div><small>'+fmt(t.progress)+' / '+fmt(t.target)+'</small></div>'+taskAction(t)+'</div>').join('')||'<div class="empty-card">Задания временно отключены</div>';
+   '<div class="progress-inline"><span style="width:'+Math.min(100,100*t.progress/t.target)+'%"></span></div><small>'+fmt(t.progress)+' / '+fmt(t.target)+'</small>'+
+   '<small class="task-instructions">'+esc(taskExplanations[t.kind]||'')+'</small></div>'+taskAction(t)+'</div>').join('')||'<div class="empty-card">Задания временно отключены</div>';
  }catch(e){$('taskList').innerHTML='<div class="empty-card">'+esc(e.message)+'</div>'}
 }
 async function claimTask(id){
@@ -628,18 +637,56 @@ async function claimTask(id){
 function inviteFriend(){
  const link=taskData&&taskData.referral_link;
  if(!link)return notify('Ссылка пока не сформирована. Проверьте имя пользователя бота.');
- const share='https://t.me/share/url?url='+encodeURIComponent(link)+'&text='+encodeURIComponent('Присоединяйся к SCM PARTY!');
+ const description='Присоединяйся к SCM Sunday City Mafia! Открой SCM Bot по этой ссылке, вступи в основную группу, зарегистрируй игровой ник и тег в теме «Ники и теги». Тогда приглашение засчитается.';
+ const share='https://t.me/share/url?url='+encodeURIComponent(link)+'&text='+encodeURIComponent(description);
  if(tg&&tg.openTelegramLink){try{tg.openTelegramLink(share);return}catch(e){}}
  if(navigator.share){navigator.share({url:link,text:'Присоединяйся к SCM PARTY!'}).catch(()=>{});return}
  if(navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(link).then(()=>notify('Ссылка скопирована')).catch(()=>notify(link));return}
  notify(link);
 }
 $('inviteBtn').addEventListener('click',inviteFriend);
+// Both Mini Apps are served by the same trusted Bothost HTTPS origin.
+// Preserve Telegram WebApp launch parameters when navigating from /roulette
+// to /index.html; an external browser link or tg.close() loses signed initData.
+function openScmClicker(){
+ if(!tg||!tg.initData){
+  notify('Откройте рулетку через кнопку Telegram в SCM Bot.');
+  return;
+ }
+ try{
+  const target=new URL('/index.html',window.location.origin);
+  target.search=window.location.search;
+  const fragment=new URLSearchParams(window.location.hash.replace(/^#/,''));
+  if(!fragment.has('tgWebAppData'))fragment.set('tgWebAppData',tg.initData);
+  if(!fragment.has('tgWebAppVersion')&&tg.version)fragment.set('tgWebAppVersion',tg.version);
+  if(!fragment.has('tgWebAppPlatform')&&tg.platform)fragment.set('tgWebAppPlatform',tg.platform);
+  target.hash=fragment.toString();
+  window.location.assign(target.toString());
+ }catch(e){
+  notify('Не удалось открыть SCM Clicker: '+(e?.message||'ошибка перехода'));
+ }
+}
+function openMainGroup(){
+ const link=taskData&&taskData.group_link;
+ if(!link){
+  notify('Ссылка на основной чат не настроена. Открой SCM Sunday City Mafia через бота.');
+  return;
+ }
+ if(tg&&tg.openTelegramLink){
+  try{tg.openTelegramLink(link);return}catch(e){}
+ }
+ window.open(link,'_blank','noopener,noreferrer');
+}
 $('taskList').addEventListener('click',e=>{
- const b=e.target.closest('[data-claimtask]');if(b){claimTask(b.dataset.claimtask);return}
- if(e.target.closest('[data-invite]'))return inviteFriend();
- if(e.target.closest('[data-go-clicker]')){notify('Откройте SCM Clicker через кнопку основного бота');if(tg&&tg.close)tg.close();return}
- if(e.target.closest('[data-go-bot]')){notify('Запишитесь на сбор №1 или №2 и подтвердите участие');if(tg&&tg.close)tg.close();}
+ const claim=e.target.closest('[data-claimtask]');
+ if(claim){claimTask(claim.dataset.claimtask);return}
+ if(e.target.closest('[data-invite]')){inviteFriend();return}
+ if(e.target.closest('[data-go-clicker]')){openScmClicker();return}
+ if(e.target.closest('[data-go-group]')){openMainGroup();return}
+ if(e.target.closest('[data-go-bot]')){
+  notify('Запишитесь дилером или спонсором в сбор №1/№2 и дождитесь подтверждения чека.');
+  if(tg&&tg.close)tg.close();
+ }
 });
 function inventoryExpired(p){
  if(!p?.expires_at)return false;
