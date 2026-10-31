@@ -1251,19 +1251,10 @@ async def notify_guests_selected(bot, confirmed_ids: list, source: str):
         f"💎 *Спонсоры ({len(ruby_list)}):*\n{fmt(ruby_list)}\n\n"
         f"🎲 *Гости ({len(guest_list)}):*\n{fmt(guest_list)}\n\n"
         "━━━━━━━━━━━━━━━━━━━━━━\n"
-        "📤 *Опубликовать список:* игровой ник и тег собирателя уже сохранены "
-        "при создании раунда. Нажмите кнопку, чтобы опубликовать готовый список "
-        "в топике №1 и отправить участникам приглашения в игру."
+        "После заполнения активных мест и подтверждения чеков бот "
+        "сам пришлёт админам кнопку «🎮 Пригласить всех в игру»."
     )
-    kb = InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="📤 Опубликовать список №1", callback_data="admin_invite:1")]
-    ])
-    for admin_id_str in get_all_admin_ids():
-        admin_id = int(admin_id_str)
-        try:
-            await bot.send_message(admin_id, admin_text, reply_markup=kb, parse_mode="Markdown")
-        except Exception as e:
-            logger.warning(f"Не удалось уведомить админа {admin_id} о выбранных гостях: {e}")
+    # No premature publish buttons here: the readiness watchdog handles it.
 
     if confirmed_ids:
         await update_party_slots_message(bot)
@@ -7888,23 +7879,9 @@ async def handle_collection_slot_choice(callback: CallbackQuery, state: FSMConte
         await callback.answer("Некорректный выбор", show_alert=True)
         return
     if action == "invite":
-        if callback.message.chat.type != "private":
-            await callback.answer("Откройте личный чат с ботом.", show_alert=True)
-            return
-        with Database() as db:
-            if not db.is_collection_roster_open(slot):
-                await callback.answer(f"Сбор №{slot} не открыт.", show_alert=True)
-                return
-        await state.clear()
-        if not await prepare_saved_collector(state, slot):
-            await callback.answer(
-                "Для этого раунда не задан игровой ник и тег собирателя. "
-                "Они вводятся при создании сбора в авторежиме или ручном режиме.",
-                show_alert=True,
-            )
-            return
-        await render_invite_send_confirm(callback, await state.get_data())
-        await callback.answer()
+        await callback.answer("Публикация доступна только через кнопку из "
+                              "автоматического уведомления о готовности сбора.",
+                              show_alert=True)
         return
     if slot == 2:
         if action in ("auto", "manual", "test"):
@@ -8311,8 +8288,7 @@ async def render_scm_two_settings(message):
                               callback_data="scm2_manage:auto")],
         [InlineKeyboardButton(text="👥 Участники сбора №2",
                               callback_data="scm2_manage:members")],
-        [InlineKeyboardButton(text="📤 Опубликовать список №2",
-                              callback_data="scm2_manage:invite")],
+
         [InlineKeyboardButton(text="🔄 Обновить настройки",
                               callback_data="scm2_manage:refresh")],
     ]
@@ -8360,19 +8336,8 @@ async def scm_two_settings_callback(callback: CallbackQuery, state: FSMContext):
         await show_admin_participants_bottom_menu(
             callback.message, callback.from_user.id, 2)
     elif action == "invite":
-        with Database() as db:
-            if not db.is_collection_roster_open(2):
-                await callback.answer("Сбор №2 не открыт.", show_alert=True)
-                return
-        await state.clear()
-        if not await prepare_saved_collector(state, 2):
-            await callback.answer(
-                "В мастере создания этого раунда не задан собиратель №2.",
-                show_alert=True,
-            )
-            return
-        await render_invite_send_confirm(callback, await state.get_data())
-        await callback.answer()
+        await callback.answer("Дождитесь автоматической кнопки приглашения в игру.",
+                              show_alert=True)
         return
     else:
         await render_scm_two_settings(callback.message)
@@ -9088,7 +9053,8 @@ async def handle_admin_publish_list_btn(message: Message, state: FSMContext):
     """Choose №1/№2 then publish the roster with the saved round collector."""
     if message.chat.type != "private" or not is_admin(message.from_user.id):
         return
-    await prompt_collection_slot(message, "invite")
+    await message.answer("Кнопка публикации убрана. Бот сам пришлёт «🎮 Пригласить всех в игру» "
+                         "после заполнения и проверки сбора.")
 
 
 @router.message(F.text.in_({
@@ -9102,7 +9068,7 @@ async def handle_admin_invite_btn(message: Message, state: FSMContext):
     await message.answer(
         "Отдельный выбор собирателя убран. Игровой ник и тег вводятся "
         "в шагах авторежима или ручного сбора. "
-        "Для отправки в группу нажмите «📤 Опубликовать список»."
+        "После заполнения сбора бот сам пришлёт кнопку «🎮 Пригласить всех в игру»."
     )
 
 
@@ -22094,7 +22060,13 @@ def get_invite_recipient_candidates(exclude_id: Optional[int]) -> list:
     рассылки всем: оплатившие донатеры/спонсоры и гости. Собиратель из списка
     исключается - незачем присылать ему самому его же данные."""
     with Database() as db:
-        eligible = db.get_eligible_participants()
+        if db.get_setting("collection_test_mode", "0") == "1":
+            eligible = [p for p in db.get_current_collection_roster(1)
+                        if p.role == ParticipantRole.GUEST or
+                        (p.role in (ParticipantRole.DONAT, ParticipantRole.RUBY)
+                         and p.approved_at is not None)]
+        else:
+            eligible = db.get_eligible_participants()
     return [p for p in eligible if p.user_id != exclude_id]
 
 async def set_invite_collector(state: FSMContext, p):
@@ -22277,7 +22249,7 @@ async def admin_invite(callback: CallbackQuery, state: FSMContext):
     raw = callback.data or ""
     if raw == "admin_invite":
         await callback.answer(
-            "Откройте «📤 Опубликовать список» в админ-панели.",
+            "Дождитесь кнопки «🎮 Пригласить всех в игру» от SCM Bot.",
             show_alert=True,
         )
         return
@@ -22289,13 +22261,9 @@ async def admin_invite(callback: CallbackQuery, state: FSMContext):
         if not db.is_collection_roster_open(slot):
             await callback.answer(f"Сбор №{slot} закрыт.", show_alert=True)
             return
-    await state.clear()
-    if not await prepare_saved_collector(state, slot):
-        await callback.answer("Игровой ник и тег собирателя не указаны при создании сбора.",
-                              show_alert=True)
-        return
-    await render_invite_send_confirm(callback, await state.get_data())
-    await callback.answer()
+    await callback.answer("Отдельный выбор собирателя отключён. "
+                          "Бот пришлёт приглашение после заполнения сбора.",
+                          show_alert=True)
 
 @router.message(Command("invite"))
 async def cmd_invite_all(message: Message, state: FSMContext):
@@ -22303,8 +22271,8 @@ async def cmd_invite_all(message: Message, state: FSMContext):
         await message.answer("⛔ Доступ запрещен")
         return
     await message.answer(
-        "Чтобы отправить готовый список, откройте админ-панель и "
-        "нажмите «📤 Опубликовать список». Ник и игровой тег уже сохранены в раунде."
+        "Ник и тег собирателя сохраняются при создании. После заполнения "
+        "сбора бот пришлёт «🎮 Пригласить всех в игру»."
     )
 
 @router.callback_query(F.data.startswith("invcol_page_"))
@@ -22760,6 +22728,11 @@ async def invsel_send(callback: CallbackQuery, state: FSMContext):
     if welcome_chat_id:
         with Database() as db:
             eligible = db.get_eligible_participants()
+            if db.get_setting("collection_test_mode", "0") == "1":
+                eligible = [p for p in db.get_current_collection_roster(1)
+                            if p.role == ParticipantRole.GUEST or
+                            (p.role in (ParticipantRole.DONAT, ParticipantRole.RUBY)
+                             and p.approved_at is not None)]
             party_time = db.get_setting('party_time', '')
         donat_names = [sanitize_text(p.name) for p in eligible if p.role == ParticipantRole.DONAT]
         ruby_names = [sanitize_text(p.name) for p in eligible if p.role == ParticipantRole.RUBY]
@@ -22807,6 +22780,9 @@ async def invsel_send(callback: CallbackQuery, state: FSMContext):
                 ]),
                 parse_mode="Markdown"
             )
+            with Database() as db:
+                db.set_setting("collection_1_game_invite_published_token",
+                               str(data["invite_round_token"]))
             # Сбор закроется через 5 минут после этого сообщения (не по
             # заранее заданному времени party_time) - см. close_collection_after_invite.
             asyncio.create_task(close_collection_after_invite(callback.bot))
