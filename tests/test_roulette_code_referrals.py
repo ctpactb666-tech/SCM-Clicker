@@ -173,7 +173,7 @@ class ReferralCodeTests(unittest.TestCase):
         html = (root / "roulette.html").read_text(encoding="utf-8")
         backend = (root / "roulette_features.py").read_text(encoding="utf-8")
         self.assertIn("class NicknameReferralCodeMiddleware", bot)
-        self.assertIn("event.message_thread_id != config.NICKNAME_TOPIC_ID", bot)
+        self.assertIn("topic_id != config.NICKNAME_TOPIC_ID", bot)
         self.assertIn("was_registered", bot)
         self.assertIn("start_nickname_referral_prompt", bot)
         self.assertIn("1 минута 30 секунд", bot)
