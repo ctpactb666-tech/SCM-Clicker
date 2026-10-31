@@ -7645,7 +7645,8 @@ async def show_admin_panel(message: Message):
         return
     # Send SQL work to bounded workers rather than block the Telegram loop.
     text = await _run_bot_db(build_admin_panel_view)
-    sent = await send_message_with_background(message, text, parse_mode="Markdown", reply_markup=Keyboards.admin_root_keyboard(is_super_admin(real_user_id), show_collection_start=True))
+    ready_slots = await _run_bot_db(_get_ready_invite_slots)
+    sent = await send_message_with_background(message, text, parse_mode="Markdown", reply_markup=Keyboards.admin_root_keyboard(is_super_admin(real_user_id), show_collection_start=True, show_ready_invite=bool(ready_slots)))
     await clear_previous_tab_after(message, real_user_id, sent.message_id)
 
 @router.callback_query(F.data == "admin_warning_ack")
@@ -7747,7 +7748,8 @@ async def handle_admin_back_to_panel(message: Message):
     real_user_id = message.from_user.id
     # Send SQL work to bounded workers rather than block the Telegram loop.
     text = await _run_bot_db(build_admin_panel_view)
-    sent = await send_message_with_background(message, text, parse_mode="Markdown", reply_markup=Keyboards.admin_root_keyboard(is_super_admin(real_user_id), show_collection_start=True))
+    ready_slots = await _run_bot_db(_get_ready_invite_slots)
+    sent = await send_message_with_background(message, text, parse_mode="Markdown", reply_markup=Keyboards.admin_root_keyboard(is_super_admin(real_user_id), show_collection_start=True, show_ready_invite=bool(ready_slots)))
     await clear_previous_tab_after(message, real_user_id, sent.message_id)
 
 # ----- КОРЕНЬ АДМИНКИ: 9 ПУНКТОВ REPLY-КЛАВИАТУРЫ -----
@@ -22016,7 +22018,7 @@ async def admin_test_group(callback: CallbackQuery):
     await callback.answer()
 
 # ===== АВТОМАТИЧЕСКОЕ ПРИГЛАШЕНИЕ В ИГРУ ПО ГОТОВНОСТИ СБОРА =====
-from collector_ready import ready_invite_snapshot
+from collector_ready import ready_invite_snapshot, invite_readiness_problems
 
 _READY_ALERT_KEY = "collection_ready_invite_alert_{}"
 _ready_invite_locks = {1: asyncio.Lock(), 2: asyncio.Lock()}
@@ -22027,32 +22029,58 @@ def _get_ready_invite_snapshot(slot):
         return ready_invite_snapshot(db, slot)
 
 
-def _ready_invite_alert_snapshot(slot):
+def _get_ready_invite_slots():
+    """Show the shortcut only for ready, currently open rounds."""
+    with Database() as db:
+        return [slot for slot in (1, 2) if ready_invite_snapshot(db, slot)]
+
+
+def _ready_invite_alert_snapshot(slot, admin_ids):
+    """Remember actual delivery to every administrator, not globally."""
     with Database() as db:
         ready = ready_invite_snapshot(db, slot)
-        if (ready and db.get_setting(_READY_ALERT_KEY.format(slot), "")
-                == ready["token"]):
+        if not ready:
             return None
-        return ready
+        missing = [
+            str(uid) for uid in admin_ids
+            if db.get_setting(
+                _READY_ALERT_KEY.format(slot) + "_" + str(uid), ""
+            ) != ready["token"]
+        ]
+        return {**ready, "pending_admin_ids": missing} if missing else None
 
 
-def _mark_ready_invite_alert(slot, token):
+def _mark_ready_invite_alert(slot, token, admin_id):
     with Database() as db:
         ready = ready_invite_snapshot(db, slot)
-        if ready and ready["token"] == token:
-            db.set_setting(_READY_ALERT_KEY.format(slot), token)
+        if ready and ready["token"] == str(token):
+            db.set_setting(
+                _READY_ALERT_KEY.format(slot) + "_" + str(admin_id),
+                str(token),
+            )
+
+
+def _ready_invite_inline_keyboard(ready):
+    return InlineKeyboardMarkup(inline_keyboard=[[
+        InlineKeyboardButton(
+            text=f"🎮 Пригласить всех в игру — сбор №{ready['slot']}",
+            callback_data=f"ready_invite:{ready['slot']}:{ready['token']}",
+        )
+    ]])
 
 
 async def collector_ready_invite_watchdog(bot, interval=10):
-    """One private notification per completed round, persists across restarts."""
+    """Send each admin one action button per round; never auto-publish."""
     while True:
         try:
+            admin_ids = get_all_admin_ids()
             for slot in (1, 2):
-                ready = await _run_bot_db(_ready_invite_alert_snapshot, slot)
+                ready = await _run_bot_db(
+                    _ready_invite_alert_snapshot, slot, admin_ids
+                )
                 if not ready:
                     continue
-                delivered = False
-                for raw_id in get_all_admin_ids():
+                for raw_id in ready["pending_admin_ids"]:
                     try:
                         await bot.send_message(
                             int(raw_id),
@@ -22061,21 +22089,22 @@ async def collector_ready_invite_watchdog(bot, interval=10):
                             f"👥 Участников: {ready['participants']}\n"
                             f"👑 Собиратель: {ready['collector_nick']}\n"
                             f"🏷 Игровой тег: {ready['collector_tag']}\n\n"
-                            "Нажмите кнопку — список сразу уйдёт в топик "
+                            "Нажмите кнопку — список уйдёт в топик "
                             f"сбора №{slot}, а участники получат приглашения. "
                             "Повторный ввод ника и тега не нужен.",
-                            reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
-                                InlineKeyboardButton(
-                                    text="🎮 Пригласить всех в игру",
-                                    callback_data=f"ready_invite:{slot}:{ready['token']}",
-                                )
-                            ]]), parse_mode=None,
+                            reply_markup=_ready_invite_inline_keyboard(ready),
+                            parse_mode=None,
                         )
-                        delivered = True
                     except Exception:
-                        logger.exception("Не удалось отправить готовность сбора №%s админу", slot)
-                if delivered:
-                    await _run_bot_db(_mark_ready_invite_alert, slot, ready["token"])
+                        logger.exception(
+                            "Не удалось отправить готовность сбора №%s админу %s",
+                            slot, raw_id,
+                        )
+                    else:
+                        await _run_bot_db(
+                            _mark_ready_invite_alert,
+                            slot, ready["token"], raw_id,
+                        )
         except asyncio.CancelledError:
             raise
         except Exception:
@@ -22378,13 +22407,59 @@ async def admin_invite(callback: CallbackQuery, state: FSMContext):
                           show_alert=True)
 
 @router.message(Command("invite"))
+@router.message(Command("invite1"))
+@router.message(F.text == "🎮 Пригласить всех в игру")
 async def cmd_invite_all(message: Message, state: FSMContext):
+    """Manual recovery for a ready live round, never an automatic publish."""
     if not is_admin(message.from_user.id):
         await message.answer("⛔ Доступ запрещен")
         return
+    if message.chat.type != "private":
+        await message.answer(
+            "Проверка приглашений доступна в личном чате с SCM Bot: /invite"
+        )
+        return
+    target_slots = (1,) if (message.text or "").split("@", 1)[0].strip() == "/invite1" else (1, 2)
+    def _check_live_rounds():
+        with Database() as db:
+            result = []
+            blocked = []
+            for slot in target_slots:
+                ready = ready_invite_snapshot(db, slot)
+                if ready:
+                    result.append(ready)
+                else:
+                    problems = invite_readiness_problems(db, slot)
+                    if problems:
+                        blocked.append((slot, problems))
+            return result, blocked
+    ready_rounds, blocked = await _run_bot_db(_check_live_rounds)
+    if not ready_rounds:
+        details = "\n".join(
+            f"Сбор №{slot}:\n" + "\n".join("• " + reason for reason in reasons)
+            for slot, reasons in blocked
+        )
+        await message.answer(
+            "⏳ Приглашение пока не готово.\n\n"
+            + (details or "Нет открытого, подтверждённого сбора.")
+            + "\n\nВажно: табло «мест нет» учитывает также чеки, "
+              "которые ещё находятся на проверке. "
+              "Сначала подтвердите участников. Публикация не выполнялась.",
+            parse_mode=None,
+        )
+        return
     await message.answer(
-        "Ник и тег собирателя сохраняются при создании. После заполнения "
-        "сбора бот пришлёт «🎮 Пригласить всех в игру»."
+        "✅ Готовые сборы: " + ", ".join(
+            f"№{ready['slot']}" for ready in ready_rounds
+        ) + ".\nНажмите кнопку нужного сбора. "
+        "Приглашения отправляются только после нажатия.",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(
+                text=f"🎮 Пригласить всех — сбор №{ready['slot']}",
+                callback_data=f"ready_invite:{ready['slot']}:{ready['token']}",
+            )] for ready in ready_rounds
+        ]),
+        parse_mode=None,
     )
 
 @router.callback_query(F.data.startswith("invcol_page_"))

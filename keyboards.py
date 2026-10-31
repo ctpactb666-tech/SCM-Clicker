@@ -136,7 +136,7 @@ class Keyboards:
     # переведены на reply только те уровни, что представляют собой фиксированный
     # список пунктов меню (не зависящий от количества записей в базе).
     @staticmethod
-    def admin_root_keyboard(show_danger_zone: bool = True, show_collection_start: bool = True) -> ReplyKeyboardMarkup:
+    def admin_root_keyboard(show_danger_zone: bool = True, show_collection_start: bool = True, show_ready_invite: bool = False) -> ReplyKeyboardMarkup:
         # Админ получает кнопку приглашения автоматически после заполнения сбора.
         keyboard = []
         if show_collection_start:
@@ -157,6 +157,11 @@ class Keyboards:
             [KeyboardButton(text="📋 Финальный список")],
             [KeyboardButton(text="✅ Завершить/закрыть сбор")],
         ]
+        if show_ready_invite:
+            # Visible only when a currently OPEN, fully confirmed round exists.
+            keyboard.insert(-1, [
+                KeyboardButton(text="🎮 Пригласить всех в игру")
+            ])
         if show_danger_zone:
             keyboard.append([KeyboardButton(text="👑 Супер админ панель")])
         keyboard.append([KeyboardButton(text="🔙 Главное меню")])
