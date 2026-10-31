@@ -140,22 +140,27 @@ def _has_clicker_account(uid):
 
 
 def _collection_progress(db, uid):
-    """Only a currently open PAID dealer/sponsor slot with an approved receipt.
+    """Confirmed paid dealer/sponsor in an open collection, on either profile.
 
-    Guest admissions, test-mode roles, unsubmitted/pending receipts and old
-    rounds must never qualify for the paid participation task.
+    A user's registered second game profile uses virtual user_id=-telegram_id.
+    Its receipts belong to the SAME Telegram person but guests/test registrations
+    and stale approvals must not earn the paid-participation reward.
     """
-    p = db.query(Participant).filter_by(user_id=uid).first()
+    profile_ids = (uid, -uid) if uid >= 1_000_000 and db.query(
+        Participant.user_id).filter_by(user_id=-uid).first() else (uid,)
     open_primary = db.query(Settings.value).filter_by(key="collection_open").scalar() == "1"
-    primary = bool(
-        open_primary and p and not p.is_guest
-        and p.role in (ParticipantRole.DONAT, ParticipantRole.RUBY)
-        and p.paid and (p.receipt_status or "").lower() == "approved"
-    )
+    primary = False
+    if open_primary:
+        primary = bool(db.query(Participant.user_id).filter(
+            Participant.user_id.in_(profile_ids),
+            Participant.role.in_((ParticipantRole.DONAT, ParticipantRole.RUBY)),
+            Participant.is_guest.is_(False),
+            Participant.paid.is_(True),
+            Participant.receipt_status == "approved").first())
     secondary = bool(
         db.query(CollectionEntry.id)
           .join(CollectionSlot, CollectionSlot.id == CollectionEntry.collection_id)
-          .filter(CollectionEntry.user_id == uid,
+          .filter(CollectionEntry.user_id.in_(profile_ids),
                   CollectionEntry.role.in_(("donat", "ruby")),
                   CollectionEntry.is_guest.is_(False),
                   CollectionEntry.receipt_status == "approved",
