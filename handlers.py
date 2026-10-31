@@ -15366,7 +15366,7 @@ async def admin_auto_mode_start(callback: CallbackQuery, state: FSMContext, *, c
         callback,
         "🤖 *АВТОРЕЖИМ - КАК ЭТО РАБОТАЕТ*\n"
         "━━━━━━━━━━━━━━━━━━━━━━\n\n"
-        "*1. Запуск.* Мастер из 15 шагов (анонс, время, оплата, реквизиты, "
+        "*1. Запуск.* Мастер из 16 шагов (анонс, время, оплата, реквизиты, "
         "номер вечеринки, лимиты и билеты донатеров, лимиты спонсоров, "
         "гости, рандомайзер) - в конце публикует анонс в группу "
         "и сразу открывает сбор.\n\n"
@@ -15405,7 +15405,7 @@ async def admin_auto_mode_begin(callback: CallbackQuery, state: FSMContext):
         callback,
         "🤖 *АВТОРЕЖИМ*\n"
         "━━━━━━━━━━━━━━━━━━━━━━\n\n"
-        "*Шаг 1 из 15.* Введите текст анонса (то, что увидят в группе):",
+        "*Шаг 1 из 16.* Введите текст анонса (то, что увидят в группе):",
         reply_markup=InlineKeyboardMarkup(
             inline_keyboard=[[InlineKeyboardButton(text="❌ Отмена", callback_data="admin_main")]]
         ),
@@ -15425,7 +15425,7 @@ async def process_auto_announce(message: Message, state: FSMContext):
 
     await state.update_data(auto_announce=text)
     await message.answer(
-        "*Шаг 2 из 15.* Введите время начала (например `14:00`):",
+        "*Шаг 2 из 16.* Введите время начала (например `14:00`):",
         parse_mode="Markdown"
     )
     await state.set_state(AdminStates.waiting_auto_time)
@@ -15441,7 +15441,7 @@ async def process_auto_time(message: Message, state: FSMContext):
 
     await state.update_data(auto_time=time_str)
     await message.answer(
-        "*Шаг 3 из 15.* Выберите способ оплаты:",
+        "*Шаг 3 из 16.* Выберите способ оплаты:",
         reply_markup=InlineKeyboardMarkup(inline_keyboard=[
             [InlineKeyboardButton(text="💳 СБП", callback_data="auto_payment_sbp")],
             [InlineKeyboardButton(text="🏢 Самозанятый", callback_data="auto_payment_self_employed")],
@@ -15463,7 +15463,7 @@ async def process_auto_payment_method(callback: CallbackQuery, state: FSMContext
     await safe_edit_text(
         callback.message,
         f"✅ Способ: {method_name}\n\n"
-        "*Шаг 4 из 15.* Введите номер телефона для оплаты:",
+        "*Шаг 4 из 16.* Введите номер телефона для оплаты:",
         parse_mode="Markdown"
     )
     await state.set_state(AdminStates.waiting_auto_payment_phone)
@@ -15480,7 +15480,7 @@ async def process_auto_payment_phone(message: Message, state: FSMContext):
 
     await state.update_data(auto_payment_phone=phone)
     await message.answer(
-        "*Шаг 5 из 15.* Следующим сообщением введите банк:",
+        "*Шаг 5 из 16.* Следующим сообщением введите банк:",
         parse_mode="Markdown"
     )
     await state.set_state(AdminStates.waiting_auto_payment_bank)
@@ -15496,7 +15496,7 @@ async def process_auto_payment_bank(message: Message, state: FSMContext):
 
     await state.update_data(auto_payment_bank=bank)
     await message.answer(
-        "*Шаг 6 из 15.* Комментарий к оплате (например «На поддержку игры») - "
+        "*Шаг 6 из 16.* Комментарий к оплате (например «На поддержку игры») - "
         "участники увидят его рядом с реквизитами. Если не нужен - отправьте `-`:",
         parse_mode="Markdown"
     )
@@ -15512,7 +15512,7 @@ async def process_auto_payment_comment(message: Message, state: FSMContext):
 
     await state.update_data(auto_payment_comment=comment)
     await message.answer(
-        f"*Шаг 7 из 15.* Сколько всего будет вечеринок (сейчас стоит {get_party_count()})?",
+        f"*Шаг 7 из 16.* Сколько всего будет вечеринок (сейчас стоит {get_party_count()})?",
         parse_mode="Markdown"
     )
     await state.set_state(AdminStates.waiting_auto_party_count)
@@ -15528,7 +15528,7 @@ async def process_auto_party_count(message: Message, state: FSMContext):
 
     await state.update_data(auto_party_count=count)
     await message.answer(
-        "*Шаг 8 из 15.* Сколько мест (билетов) для донатеров?",
+        "*Шаг 8 из 16.* Сколько мест (билетов) для донатеров?",
         parse_mode="Markdown"
     )
     await state.set_state(AdminStates.waiting_auto_max_donat)
@@ -15544,7 +15544,7 @@ async def process_auto_max_donat(message: Message, state: FSMContext):
 
     await state.update_data(auto_max_donat=count)
     await message.answer(
-        "*Шаг 9 из 15.* Сколько билетов всего для донатеров (общий пул, "
+        "*Шаг 9 из 16.* Сколько билетов всего для донатеров (общий пул, "
         "не путать с местами - один донатер может взять больше одного билета)?",
         parse_mode="Markdown"
     )
@@ -15561,7 +15561,7 @@ async def process_auto_max_tickets(message: Message, state: FSMContext):
 
     await state.update_data(auto_max_tickets=count)
     await message.answer(
-        "*Шаг 10 из 15.* Сколько билетов минимально для донатеров?",
+        "*Шаг 10 из 16.* Сколько билетов минимально для донатеров?",
         parse_mode="Markdown"
     )
     await state.set_state(AdminStates.waiting_auto_min_tickets)
@@ -15577,7 +15577,7 @@ async def process_auto_min_tickets(message: Message, state: FSMContext):
 
     await state.update_data(auto_min_tickets=count)
     await message.answer(
-        "*Шаг 11 из 15.* Сколько стоит 1 билет (в рублях)?",
+        "*Шаг 11 из 16.* Сколько стоит 1 билет (в рублях)?",
         parse_mode="Markdown"
     )
     await state.set_state(AdminStates.waiting_auto_price_per_ticket)
@@ -15593,7 +15593,7 @@ async def process_auto_price_per_ticket(message: Message, state: FSMContext):
 
     await state.update_data(auto_price_per_ticket=count)
     await message.answer(
-        "*Шаг 12 из 15.* Сколько мест для спонсоров?",
+        "*Шаг 12 из 16.* Сколько мест для спонсоров?",
         parse_mode="Markdown"
     )
     await state.set_state(AdminStates.waiting_auto_max_ruby)
@@ -15609,7 +15609,7 @@ async def process_auto_max_ruby(message: Message, state: FSMContext):
 
     await state.update_data(auto_max_ruby=count)
     await message.answer(
-        "*Шаг 13 из 15.* Сколько минимальное количество рубинов для спонсоров?",
+        "*Шаг 13 из 16.* Сколько минимальное количество рубинов для спонсоров?",
         parse_mode="Markdown"
     )
     await state.set_state(AdminStates.waiting_auto_min_ruby)
@@ -15625,7 +15625,7 @@ async def process_auto_min_ruby(message: Message, state: FSMContext):
 
     await state.update_data(auto_min_ruby=count)
     await message.answer(
-        "*Шаг 14 из 15.* Сколько мест для гостей?",
+        "*Шаг 14 из 16.* Сколько мест для гостей?",
         parse_mode="Markdown"
     )
     await state.set_state(AdminStates.waiting_auto_max_guest)
@@ -15649,7 +15649,7 @@ def _guest_mode_keyboard(prefix: str, count: int) -> InlineKeyboardMarkup:
 
 def _guest_mode_prompt(count: int) -> str:
     return (
-        f"Шаг 15 из 15. Режим гостей. Мест максимум: {count}.\n\n"
+        f"Шаг 15 из 16. Режим гостей. Мест максимум: {count}.\n\n"
         "🎲 Рандомайзер — бесплатные кандидаты и случайный отбор.\n\n"
         "🪙 Только за ебалы — гостем становится только оплативший; "
         "без оплаты гостей будет ноль. Бесплатные заявки и добор отключаются.\n\n"
@@ -15717,8 +15717,9 @@ async def process_auto_guest_e_cost(message: Message, state: FSMContext):
 async def prompt_wizard_collector(callback, state: FSMContext, mode: str, *, text_message=None):
     """One combined game nick and tag step for auto/manual/test and both rounds."""
     slot = (await state.get_data()).get("collection_slot", 1)
+    step = "Шаг 16 из 16" if mode == "auto" else "Заключительный шаг"
     text = (
-        f"🎮 СБОР №{slot} — СОБИРАТЕЛЬ\n\n"
+        f"🎮 СБОР №{slot} — СОБИРАТЕЛЬ\n{step}\n\n"
         "Введите игровой ник и игровой тег одним сообщением:\n\n"
         "ИгровойНик | ИгровойТег\n\n"
         "Пример: Ivan Amen | bxnxx\n\n"
@@ -23775,7 +23776,7 @@ async def admin_test_mode_start(callback: CallbackQuery, state: FSMContext, *, c
         callback,
         "🧪 *СБОР ПРОВЕРКА - КАК ЭТО РАБОТАЕТ*\n"
         "━━━━━━━━━━━━━━━━━━━━━━\n\n"
-        "Тот же мастер из 15 шагов, что и в Авторежиме (анонс, время, оплата, "
+        "Тот же мастер из 16 шагов, что и в Авторежиме (анонс, время, оплата, "
         "реквизиты, лимиты, гости, рандомайзер) - заполняете один раз, "
         "включая реквизиты оплаты.\n\n"
         "*Разница:* пока сбор идёт как тестовый - участники записываются на "
