@@ -1652,7 +1652,7 @@ body[data-page="admin"] #bottomNav{display:none!important}
  box-shadow:0 0 0 1px #ab690c,0 0 5px #ffd977}
 #home .neon-button.giant .scm-wheel-icon{width:39px;height:39px}
 #bottomNav [data-nav="wheel"] .scm-wheel-icon{width:32px;height:32px;filter:drop-shadow(0 0 4px #eaa23460)}
-#bottomNav [data-nav="wheel"] .scm-wheel-core{width:28%}
+#bottomNav [data-nav="wheel"] .scm-wheel-core{width:28%;height:28%}
 #bottomNav [data-nav="wheel"] .scm-wheel-icon:after{width:9px;height:10px;top:-5px}
 #bottomNav [data-nav="wheel"].active .scm-wheel-icon{filter:drop-shadow(0 0 7px #f4b631)}
 /* Rainbow outside the rotor preserves the fixed pointer and true prize landing. */
