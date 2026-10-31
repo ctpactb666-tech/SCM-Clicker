@@ -38,7 +38,7 @@
 </div>
 </div>
 <div class="home-balance neon-card"><span class="coin-stack e-coin" aria-label="Е-баллы">Е</span><span class="home-balance-text"><small>Ваш баланс:</small><strong id="homeBalance">—</strong><span>е-баллов</span></span><button class="balance-plus" type="button" data-nav="tasks" title="Заработать е-баллы">＋</button></div>
-<button type="button" class="neon-button giant" data-nav="wheel"><span>🎡</span> КРУТИТЬ РУЛЕТКУ</button>
+<button type="button" class="neon-button giant" data-nav="wheel"><svg class="cta-wheel-icon" viewBox="0 0 48 48" fill="none" aria-hidden="true"><circle cx="24" cy="24" r="19" stroke="currentColor" stroke-width="3"/><circle cx="24" cy="24" r="4" fill="#ffe597" stroke="#ffbc30" stroke-width="2"/><path d="M24 5v15M24 28v15M5 24h15m8 0h15M10.6 10.6l10.6 10.6m5.6 5.6 10.6 10.6m0-26.8L26.8 21.2m-5.6 5.6L10.6 37.4" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"/><path d="m24 3 3.4 8h-6.8z" fill="#ffb42e" stroke="#fff1ae" stroke-width="1.2"/></svg><span>КРУТИТЬ РУЛЕТКУ</span></button>
 <div class="home-quick">
 <button type="button" data-nav="prizes"><span>🎁</span>Возможные призы</button>
 <button type="button" data-nav="tasks"><span>⚡</span>Задания и бонусы</button>
@@ -60,6 +60,7 @@
 <div class="spin-panel">
 <div class="spin-cost"><span>Стоимость вращения:</span><b><span class="coin-sm e-coin" aria-label="Е-баллы">Е</span><span id="spinCost">—</span> е-баллов</b></div>
 <div class="spin-info"><span id="spinLimit">— вращений осталось</span><span id="freeCount">🎟 0 бесплатных</span></div>
+<div id="wheelStatus" class="wheel-status" role="status" aria-live="polite" data-mode="idle"><span class="status-spark" aria-hidden="true">✦</span> Готово к вращению</div>
 <div id="spinLedger" class="spin-ledger" aria-live="polite" hidden>
 <span id="spinLedgerCost">−50 Е</span><span id="spinLedgerNote">Стоимость вращения списана</span>
 </div>
@@ -74,13 +75,13 @@
 </section>
 
 <section class="page" id="tasks">
-<div class="page-title"><h2>⚡ Задания и бонусы</h2><p>Выполняй задания и забирай награды</p></div>
+<div class="page-title"><h2>⚡ Бесплатные вращения</h2><p>Выполняй задания, получай Е и дополнительные попытки</p></div>
 <div class="list-stack" id="taskList"><div class="loading-card">Загружаем задания…</div></div>
 <div class="referral-block" id="referralBlock" hidden><h3>👥 Пригласи друзей</h3><p>Друг должен зарегистрироваться в SCM Bot. Простые переходы по ссылке не считаются.</p><button class="neon-button compact" id="inviteBtn">🔗 Поделиться приглашением</button></div>
 </section>
 
 <section class="page" id="prizes">
-<div class="page-title"><h2>🎁 Призы рулетки</h2><p>Посмотри возможные выигрыши и полученные награды</p></div>
+<div class="page-title"><h2 id="prizeHeading">🎁 Возможные призы</h2><p id="prizeSubheading">Настоящие шансы и действующие призы рулетки</p></div>
 <div class="seg-tabs">
 <button type="button" class="selected" data-prizetab="possible">Возможные</button>
 <button type="button" data-prizetab="mine">Мои призы</button>
@@ -92,7 +93,7 @@
 </section>
 
 <section class="page" id="admin">
-<div class="page-title"><h2>⚙️ Админ-панель — Рулетка</h2><p>Управление призами, заданиями и статистикой</p></div>
+<div class="page-title"><h2>⚙️ Админ-панель рулетки</h2><p>Призы, вероятности, задания и статистика</p></div>
 <div class="admin-public-status" id="publicStatus"></div>
 <div class="admin-menu" id="adminMenu">
 <button data-adminview="settings"><span>⚙️</span> Настройки призов <b>›</b></button>
