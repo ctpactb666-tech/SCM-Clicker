@@ -193,8 +193,17 @@ function updateVisibleViewport(){
  const viewport=window.visualViewport;
  const height=(viewport&&Number.isFinite(viewport.height)&&viewport.height>280)
   ?viewport.height:window.innerHeight;
- if(Number.isFinite(height)&&height>280)
+ if(Number.isFinite(height)&&height>280){
   document.documentElement.style.setProperty('--scm-viewport-height',Math.round(height)+'px');
+  const header=document.querySelector('.topbar');
+  const bar=document.getElementById('bottomNav');
+  const headerHeight=header?.getBoundingClientRect().height||58;
+  const navHeight=bar?.hidden?76:(bar?.getBoundingClientRect().height||76);
+  const usable=height-headerHeight-navHeight;
+  // Avoid clipping the hero title on unusually short Telegram windows.
+  // This fallback is never needed on normal-height phones.
+  document.body.classList.toggle('home-compact-scroll',usable<520);
+ }
 }
 updateVisibleViewport();
 window.addEventListener('resize',updateVisibleViewport,{passive:true});
@@ -475,8 +484,8 @@ function renderHallOfFame(data){
  const footer=$('hallFootnote');
  if(footer){
   footer.textContent=leaders.length
-   ?'Учитываются только выигранные е-баллы, без списаний и бонусов.'
-   :'На этой неделе ещё нет выигрышей Е. Стань первым!';
+   ?'Только выигранные Е · без расходов и бонусов'
+   :'Пока нет победителей. Стань первым!';
  }
 }
 async function loadHallOfFame(force=false){
@@ -510,6 +519,7 @@ function render(){
  // Server-issued role is the sole source for admin navigation visibility.
  // Guests and regular players retain exactly four bottom tabs.
  $('navAdmin').hidden=!state.is_admin;
+ $('bottomNav').classList.toggle('has-staff-nav',Boolean(state.is_admin));
  $('spinBtn').disabled=spinning||state.spins_today>=state.config.daily_spin_limit||(state.free_spins<=0&&state.balance_e<state.config.cost_e);
  $('spinBtn').textContent=spinning?'✨ КРУТИМ КОЛЕСО…':state.spins_today>=state.config.daily_spin_limit?'ЛИМИТ НА СЕГОДНЯ':state.free_spins>0?'🎟 КРУТИТЬ БЕСПЛАТНО':state.balance_e<state.config.cost_e?'НЕ ХВАТАЕТ '+fmt(state.config.cost_e-state.balance_e)+' Е':'⟳ КРУТИТЬ ЗА '+fmt(state.config.cost_e)+' Е';
  $('possibleList').innerHTML=state.config.prizes.filter(x=>x.active).map(p=>{
