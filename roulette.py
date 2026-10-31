@@ -486,6 +486,15 @@ def install_routes(app):
     app.router.add_get("/roulette-dance.mp4", dance_video)
     app.router.add_get("/roulette-dance-poster.jpg", dance_poster)
 
+    # Local, reviewed vector decoration used only on the roulette home banner.
+    # Do not expose the rest of the repository as a public directory.
+    async def cyber_speaker(req):
+        return web.FileResponse(
+            Path(__file__).with_name("roulette-cyber-speaker.svg"),
+            headers={"Cache-Control": "public, max-age=86400", "Content-Type": "image/svg+xml"},
+        )
+    app.router.add_get("/roulette-cyber-speaker.svg", cyber_speaker)
+
     # Explicit endpoints for the two ORIGINAL user-provided MP3 recordings.
     # Do not mount an entire directory: this limits public files to approved SFX.
     async def sound_spin(req):
