@@ -22002,6 +22002,105 @@ async def admin_test_group(callback: CallbackQuery):
 
     await callback.answer()
 
+# ===== АВТОМАТИЧЕСКОЕ ПРИГЛАШЕНИЕ В ИГРУ ПО ГОТОВНОСТИ СБОРА =====
+from collector_ready import ready_invite_snapshot
+
+_READY_ALERT_KEY = "collection_ready_invite_alert_{}"
+_ready_invite_locks = {1: asyncio.Lock(), 2: asyncio.Lock()}
+
+
+def _get_ready_invite_snapshot(slot):
+    with Database() as db:
+        return ready_invite_snapshot(db, slot)
+
+
+def _ready_invite_alert_snapshot(slot):
+    with Database() as db:
+        ready = ready_invite_snapshot(db, slot)
+        if (ready and db.get_setting(_READY_ALERT_KEY.format(slot), "")
+                == ready["token"]):
+            return None
+        return ready
+
+
+def _mark_ready_invite_alert(slot, token):
+    with Database() as db:
+        ready = ready_invite_snapshot(db, slot)
+        if ready and ready["token"] == token:
+            db.set_setting(_READY_ALERT_KEY.format(slot), token)
+
+
+async def collector_ready_invite_watchdog(bot, interval=10):
+    """One private notification per completed round, persists across restarts."""
+    while True:
+        try:
+            for slot in (1, 2):
+                ready = await _run_bot_db(_ready_invite_alert_snapshot, slot)
+                if not ready:
+                    continue
+                delivered = False
+                for raw_id in get_all_admin_ids():
+                    try:
+                        await bot.send_message(
+                            int(raw_id),
+                            f"✅ СБОР №{slot} СОБРАН!\n"
+                            f"━━━━━━━━━━━━━━━━━━━━━━\n"
+                            f"👥 Участников: {ready['participants']}\n"
+                            f"👑 Собиратель: {ready['collector_nick']}\n"
+                            f"🏷 Игровой тег: {ready['collector_tag']}\n\n"
+                            "Нажмите кнопку — список сразу уйдёт в топик "
+                            f"сбора №{slot}, а участники получат приглашения. "
+                            "Повторный ввод ника и тега не нужен.",
+                            reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
+                                InlineKeyboardButton(
+                                    text="🎮 Пригласить всех в игру",
+                                    callback_data=f"ready_invite:{slot}:{ready['token']}",
+                                )
+                            ]]), parse_mode=None,
+                        )
+                        delivered = True
+                    except Exception:
+                        logger.exception("Не удалось отправить готовность сбора №%s админу", slot)
+                if delivered:
+                    await _run_bot_db(_mark_ready_invite_alert, slot, ready["token"])
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception("Не удалось проверить готовность сборов к игре")
+        await asyncio.sleep(interval)
+
+
+@router.callback_query(F.data.startswith("ready_invite:"))
+async def ready_invite_one_tap(callback: CallbackQuery, state: FSMContext):
+    """Use the exact announced round; no collector picker or extra confirmation."""
+    if not is_admin(callback.from_user.id) or callback.message.chat.type != "private":
+        await callback.answer("⛔ Только для администратора в личном чате", show_alert=True)
+        return
+    match = re.fullmatch(r"ready_invite:([12]):([0-9]{1,15})", callback.data or "")
+    if not match:
+        await callback.answer("Некорректная кнопка", show_alert=True)
+        return
+    slot, token = int(match.group(1)), match.group(2)
+    async with _ready_invite_locks[slot]:
+        ready = await _run_bot_db(_get_ready_invite_snapshot, slot)
+        if not ready or ready["token"] != token:
+            await callback.answer(
+                "Это сообщение уже устарело либо сбор ещё не заполнен.",
+                show_alert=True,
+            )
+            return
+        await state.clear()
+        if not await prepare_saved_collector(state, slot):
+            await callback.answer("Собиратель текущего раунда не задан.", show_alert=True)
+            return
+        data = await state.get_data()
+        if str(data.get("invite_round_token")) != token:
+            await callback.answer("Это старая кнопка от другого раунда.", show_alert=True)
+            return
+        # The existing dispatcher performs the actual messages and group post.
+        await invsel_send(callback, state, from_ready=True)
+
+
 # ===== АДМИН: ПРИГЛАШЕНИЕ В ИГРУ =====
 
 def saved_collector_for_open_collection(slot: int):
@@ -22648,15 +22747,21 @@ async def send_collection_two_game_invitations(
 
 
 @router.callback_query(F.data.startswith("invsel_send"))
-async def invsel_send(callback: CallbackQuery, state: FSMContext):
+async def invsel_send(callback: CallbackQuery, state: FSMContext, *, from_ready=False):
     if not is_admin(callback.from_user.id):
         await callback.answer("⛔ Доступ запрещен", show_alert=True)
         return
 
     data = await state.get_data()
     slot = data.get("invite_collection_slot")
-    if slot not in (1, 2) or callback.data != f"invsel_send:{slot}":
-        await callback.answer("Кнопка устарела. Откройте «Опубликовать список» заново.", show_alert=True)
+    if slot not in (1, 2) or (not from_ready and
+            callback.data != f"invsel_send:{slot}"):
+        await callback.answer("Кнопка устарела.", show_alert=True)
+        return
+    if not from_ready:
+        await callback.answer("Старая кнопка отключена. После заполнения "
+                              "сбора бот пришлёт новое приглашение в игру.",
+                              show_alert=True)
         return
     if not data.get("invite_collector_from_setup"):
         # Old interactive picker messages may still exist in private chats.
