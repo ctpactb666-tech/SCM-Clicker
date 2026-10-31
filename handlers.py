@@ -7788,6 +7788,10 @@ def collection_two_roster_text(db, *, guests_only: bool = False, include_pending
     description = ("В финальный список включены только гости и участники с подтверждённым чеком.\n"
                    if not guests_only and not include_pending else "")
     result = title + "\n\n" + description + ("\n".join(rows) if rows else "Список пока пуст.")
+    if not guests_only and not include_pending:
+        collector = configured_collector(db, 2)
+        if collector:
+            result += "\n\n━━━━━━━━━━━━━━━━━━━━━━\n" + "\n".join(collector_plain_lines(collector))
     if not include_inactive and not db.is_collection_roster_open(2):
         result = title + "\n\nСбор закрыт. Текущий список пуст."
     return result
@@ -22435,6 +22439,7 @@ async def render_invite_send_confirm(callback: CallbackQuery, data: dict):
         lines = [
             "🎮 ПРИГЛАШЕНИЕ В ИГРУ — СБОР №2",
             f"👑 Собиратель: {data.get('invite_collector_name') or '?'}",
+            f"🏷 Игровой тег: {data.get('invite_collector_tag') or '?'}",
             f"🎫 Дилеры: {counts['donat']}",
             f"💎 Спонсоры: {counts['ruby']}",
             f"🎲 Гости: {counts['guest']}",
@@ -22470,8 +22475,9 @@ async def render_invite_send_confirm(callback: CallbackQuery, data: dict):
 
     text = (
         "🎮 *ПРИГЛАШЕНИЕ В ИГРУ*\n━━━━━━━━━━━━━━━━━━━━━━\n\n"
-        f"👑 Собиратель: *{sanitize_text(collector_name)}*\n\n"
-        "*Шаг 2 из 2.* Данные собирателя уйдут всем, кто сейчас в сборе "
+        f"👑 Собиратель: *{sanitize_text(collector_name)}*\n"
+        f"🏷 Игровой тег: {sanitize_text(data.get('invite_collector_tag') or '?')}\n\n"
+        "Данные собирателя уйдут всем, кто сейчас в сборе "
         f"(донатеры, спонсоры, гости) - выбирать вручную не нужно:\n\n"
         f"{role_lines}\n"
         f"👥 Всего получат: {len(candidates)}"
@@ -22678,6 +22684,19 @@ async def invsel_send(callback: CallbackQuery, state: FSMContext):
         if not db.is_collection_roster_open(slot):
             await callback.answer(f"Сбор №{slot} уже закрыт.", show_alert=True)
             return
+        if data.get("invite_collector_from_setup"):
+            saved = configured_collector(db, slot)
+            if slot == 1:
+                current_token = str(db.get_setting("announcement_message_id", ""))
+            else:
+                active = db.get_collection_slot(2)
+                current_token = str(active.announcement_message_id or "") if active else ""
+            if (not saved or saved["nick"] != data.get("invite_collector_nick")
+                    or saved["tag"] != data.get("invite_collector_tag")
+                    or str(data.get("invite_round_token")) != current_token):
+                await callback.answer("Данные сбора изменились. Откройте публикацию списка заново.",
+                                      show_alert=True)
+                return
     collector_id = data.get('invite_collector_id')
     if not collector_id:
         await callback.answer("❌ Данные потерялись, начните заново", show_alert=True)
