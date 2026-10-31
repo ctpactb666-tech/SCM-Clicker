@@ -1339,3 +1339,149 @@ body[data-page="admin"] #bottomNav{display:none!important}
  #adminDetailTitle{margin:8px 0 10px}
  #app>#wheel.page.active{padding-bottom:calc(var(--nav-h) + 26px)}
 }
+
+
+/* 31.10.2026: explicit personal invite link / copy / Telegram share.
+   Kept above the game nav, scrollable in small Android Telegram WebViews. */
+#referralBlock .referral-availability{
+ padding:9px 11px;
+ margin:11px 0 14px;
+ border-radius:9px;
+ background:#251337;
+ border:1px solid #6f4290;
+ color:#f2d9ff;
+ font-size:11.5px;
+ line-height:1.45;
+}
+#referralBlock .neon-button.compact{
+ min-height:48px;
+ font-size:13px;
+}
+#referralOverlay{
+ z-index:80;
+ padding:calc(14px + env(safe-area-inset-top,0px)) 12px calc(14px + env(safe-area-inset-bottom,0px));
+}
+#referralOverlay .referral-popup{
+ position:relative;
+ padding:24px 17px 22px;
+ width:min(100%,420px);
+ max-height:min(90dvh,670px);
+ overflow-x:hidden;
+ overflow-y:auto;
+ -webkit-overflow-scrolling:touch;
+ overscroll-behavior:contain;
+ border:1.5px solid #bb60f0;
+ border-radius:19px;
+ background:radial-gradient(ellipse at 55% 2%,#4e206a,#170e30 45%,#090e23 100%);
+ box-shadow:0 0 32px #a539e072,inset 0 1px 0 #ffccff4d;
+ color:white;
+ text-align:left;
+}
+#referralOverlay h2{
+ padding-right:30px;
+ margin:0 0 11px;
+ color:#ffdb74;
+ font-size:clamp(21px,5.3vw,27px);
+ font-weight:900;
+ text-shadow:0 0 14px #e8a42980;
+}
+#referralOverlay .referral-close{
+ position:absolute;
+ right:11px;
+ top:10px;
+ display:grid;
+ place-items:center;
+ width:38px;
+ height:38px;
+ border:1px solid #6e4d94;
+ border-radius:11px;
+ color:#eedbfa;
+ background:#1d1438;
+ font-size:19px;
+}
+#referralOverlay p{
+ margin:9px 0 13px;
+ color:#d9caef;
+ font-size:12px;
+ line-height:1.53;
+}
+#referralOverlay .referral-input-label{
+ display:block;
+ margin:14px 0 7px;
+ font-size:12px;
+ font-weight:750;
+ color:#ffe1a9;
+}
+#referralLinkInput{
+ display:block;
+ width:100%;
+ min-height:48px;
+ padding:11px 12px;
+ border-radius:11px;
+ border:1px solid #ba61ec;
+ background:#0c1028;
+ color:#ffffff;
+ font-size:12px;
+ line-height:1.4;
+ text-overflow:clip;
+ -webkit-user-select:text;
+ user-select:text;
+ touch-action:auto;
+}
+#referralLinkInput:focus{
+ outline:2px solid #ffd46c;
+ outline-offset:2px;
+}
+#referralOverlay .referral-dialog-status{
+ min-height:36px;
+ margin:10px 0 12px;
+ padding:8px 11px;
+ border-radius:10px;
+ background:#133b30;
+ border:1px solid #427a61;
+ color:#affbd4;
+ font-size:11.5px;
+ line-height:1.5;
+ overflow-wrap:anywhere;
+}
+#referralOverlay .referral-dialog-status.error{
+ background:#41202b;
+ border-color:#ac4e6b;
+ color:#ffc2d3;
+}
+#referralOverlay .referral-actions{
+ display:grid;
+ gap:9px;
+}
+#referralOverlay .referral-actions .neon-button,
+#referralOverlay .referral-actions .outlined-button{
+ margin:0;
+ min-height:49px;
+ border-radius:11px;
+ font-size:13px;
+ font-weight:850;
+}
+#referralOverlay .referral-actions button:disabled{
+ filter:grayscale(.6);
+ opacity:.43;
+}
+#referralOverlay .referral-retry{
+ min-height:45px;
+ border:1px solid #bf88ed;
+ border-radius:11px;
+ background:#251341;
+ color:#f5d4ff;
+ font-weight:750;
+}
+#referralOverlay .referral-retry[hidden]{display:none}
+#referralOverlay .referral-footnote{
+ margin-top:13px;
+ padding-top:11px;
+ border-top:1px solid #5c417f;
+ font-size:11px;
+ color:#baaacf;
+}
+@media(max-width:355px){
+ #referralOverlay .referral-popup{padding:20px 12px 17px}
+ #referralOverlay .referral-actions .neon-button{font-size:12px}
+}
