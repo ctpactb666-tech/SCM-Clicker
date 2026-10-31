@@ -20,7 +20,7 @@
 
 <div id="boot" class="boot-card"><div class="boot-glow">♛</div><h1>SCM PARTY</h1><p>Подключаем защищённый профиль Telegram…</p></div>
 
-<main id="app" hidden>
+<main id="app" hidden tabindex="-1" aria-label="Содержимое SCM PARTY">
 <section class="page active" id="home">
 <div class="hero"><div class="hero-burst" aria-hidden="true"></div><div class="hero-laser hero-laser-left" aria-hidden="true"></div><div class="hero-laser hero-laser-right" aria-hidden="true"></div><div class="hero-stage-floor" aria-hidden="true"></div>
 <div class="sparkle star-one">✦</div><div class="sparkle star-two">✧</div><div class="sparkle star-three">✦</div>
@@ -67,11 +67,6 @@
 </div>
 <button type="button" class="neon-button" id="spinBtn">⟳ КРУТИТЬ</button>
 <div class="progress-track" id="spinTrack" hidden><div></div></div>
-<div class="roulette-sound-settings" aria-label="Звук рулетки">
- <button id="soundToggle" type="button" class="sound-toggle" aria-pressed="true">🔊 Звук колеса</button>
- <label for="soundVolume">Громкость</label>
- <input id="soundVolume" type="range" min="0" max="100" step="5" value="35" aria-label="Громкость звука колеса">
-</div>
 </div>
 </section>
 
@@ -100,6 +95,7 @@
 </section>
 
 <section class="page" id="admin">
+<button type="button" id="adminExit" class="admin-exit" aria-label="Вернуться к рулетке">‹ К рулетке</button>
 <div class="page-title"><h2>⚙️ Админ-панель рулетки</h2><p>Призы, вероятности, задания и статистика</p></div>
 <div class="admin-public-status" id="publicStatus"></div>
 <div class="admin-menu" id="adminMenu">
