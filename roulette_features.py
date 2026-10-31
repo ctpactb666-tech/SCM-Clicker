@@ -885,6 +885,7 @@ def apply_guest_pass(telegram_user_id, pass_id, slot_number, *,
 def extra_routes():
     return [
         ("get","/api/roulette/tasks",tasks_state),
+        ("post","/api/roulette/group-invite",group_invite),
         ("post","/api/roulette/tasks/claim",claim_task),
         ("get","/api/roulette/prizes",user_prizes),
         ("post","/api/roulette/prizes/use",use_prize),
