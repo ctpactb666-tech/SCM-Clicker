@@ -22018,10 +22018,12 @@ async def admin_test_group(callback: CallbackQuery):
     await callback.answer()
 
 # ===== АВТОМАТИЧЕСКОЕ ПРИГЛАШЕНИЕ В ИГРУ ПО ГОТОВНОСТИ СБОРА =====
-from collector_ready import ready_invite_snapshot, invite_readiness_problems
+from collector_ready import ready_invite_snapshot, ready_invite_blockers
 
 _READY_ALERT_KEY = "collection_ready_invite_alert_{}"
 _ready_invite_locks = {1: asyncio.Lock(), 2: asyncio.Lock()}
+_ready_invite_failed_dm_at = {}
+
 
 
 def _get_ready_invite_snapshot(slot):
@@ -22081,6 +22083,12 @@ async def collector_ready_invite_watchdog(bot, interval=10):
                 if not ready:
                     continue
                 for raw_id in ready["pending_admin_ids"]:
+                    # A bot cannot DM admins who never pressed /start.
+                    # Avoid retrying/logging a blocked chat every 10 seconds.
+                    error_key = (slot, ready["token"], str(raw_id))
+                    now = asyncio.get_running_loop().time()
+                    if now - _ready_invite_failed_dm_at.get(error_key, -1e9) < 120:
+                        continue
                     try:
                         await bot.send_message(
                             int(raw_id),
@@ -22096,11 +22104,13 @@ async def collector_ready_invite_watchdog(bot, interval=10):
                             parse_mode=None,
                         )
                     except Exception:
+                        _ready_invite_failed_dm_at[error_key] = now
                         logger.exception(
                             "Не удалось отправить готовность сбора №%s админу %s",
                             slot, raw_id,
                         )
                     else:
+                        _ready_invite_failed_dm_at.pop(error_key, None)
                         await _run_bot_db(
                             _mark_ready_invite_alert,
                             slot, ready["token"], raw_id,
@@ -22407,7 +22417,6 @@ async def admin_invite(callback: CallbackQuery, state: FSMContext):
                           show_alert=True)
 
 @router.message(Command("invite"))
-@router.message(Command("invite1"))
 @router.message(F.text == "🎮 Пригласить всех в игру")
 async def cmd_invite_all(message: Message, state: FSMContext):
     """Manual recovery for a ready live round, never an automatic publish."""
@@ -22419,32 +22428,33 @@ async def cmd_invite_all(message: Message, state: FSMContext):
             "Проверка приглашений доступна в личном чате с SCM Bot: /invite"
         )
         return
-    target_slots = (1,) if (message.text or "").split("@", 1)[0].strip() == "/invite1" else (1, 2)
     def _check_live_rounds():
         with Database() as db:
-            result = []
-            blocked = []
-            for slot in target_slots:
-                ready = ready_invite_snapshot(db, slot)
-                if ready:
-                    result.append(ready)
-                else:
-                    problems = invite_readiness_problems(db, slot)
-                    if problems:
-                        blocked.append((slot, problems))
-            return result, blocked
-    ready_rounds, blocked = await _run_bot_db(_check_live_rounds)
+            ready = [data for slot in (1, 2)
+                     if (data := ready_invite_snapshot(db, slot))]
+            # Only diagnose open rounds; a closed second round is unrelated
+            # to an already full first round.
+            blockers = {
+                slot: ready_invite_blockers(db, slot)
+                for slot in (1, 2)
+                if db.is_collection_roster_open(slot)
+                and not any(data["slot"] == slot for data in ready)
+            }
+            return ready, blockers
+    ready_rounds, blockers = await _run_bot_db(_check_live_rounds)
     if not ready_rounds:
         details = "\n".join(
-            f"Сбор №{slot}:\n" + "\n".join("• " + reason for reason in reasons)
-            for slot, reasons in blocked
+            f"Сбор №{slot}: " + "; ".join(reasons)
+            for slot, reasons in blockers.items()
         )
         await message.answer(
-            "⏳ Приглашение пока не готово.\n\n"
-            + (details or "Нет открытого, подтверждённого сбора.")
-            + "\n\nВажно: табло «мест нет» учитывает также чеки, "
-              "которые ещё находятся на проверке. "
-              "Сначала подтвердите участников. Публикация не выполнялась.",
+            "⏳ Кнопка приглашения пока недоступна.\n"
+            + (details or "Нет открытых сборов.")
+            + "\n\nВажно: в табло занятые места могут включать чеки "
+              "на проверке, а кнопка выдаётся только после подтверждения. "
+              "При ручном добавлении участника с подтверждённой оплатой "
+              "он учитывается наравне с обычной записью. "
+              "Приглашения пока НЕ отправлялись.",
             parse_mode=None,
         )
         return
@@ -22896,7 +22906,17 @@ async def invsel_send(callback: CallbackQuery, state: FSMContext, *, from_ready=
     await callback.answer("⏳ Отправляю приглашения...")
     await send_callback_with_background(callback, "⏳ *Отправка приглашений...*", parse_mode="Markdown")
 
-    recipient_ids = [p.user_id for p in candidates]
+    # A manual record without a real Telegram ID is still listed in the
+    # group roster, but Telegram cannot deliver a private DM to it.
+    # Only attempt a DM once per actual participant for this round:
+    # if the group post failed, a retry must not resend already delivered DMs.
+    recipient_ids = [
+        p.user_id for p in candidates
+        if p.user_id > 0 and not p.invite_sent
+    ]
+    unreachable_names = [
+        p.name for p in candidates if p.user_id <= 0
+    ]
     recipient_names = {p.user_id: p.name for p in candidates}
 
     success_count = 0
@@ -22988,6 +23008,11 @@ async def invsel_send(callback: CallbackQuery, state: FSMContext, *, from_ready=
         f"👑 Собиратель: {sanitize_text(collector['name'] or '?')}\n"
         f"📨 Доставлено: {success_count} из {len(recipient_ids)}\n"
     )
+    if unreachable_names:
+        result_text += (
+            "\n📵 *Без Telegram ID — личные сообщения недоступны:*\n"
+            + "\n".join(f"• {sanitize_text(n)}" for n in unreachable_names[:10])
+        )
     if failed_names:
         result_text += "\n❌ *Не удалось отправить:*\n" + "\n".join(f"• {sanitize_text(n)}" for n in failed_names[:10])
         if len(failed_names) > 10:

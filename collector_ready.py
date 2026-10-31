@@ -168,3 +168,92 @@ def invite_readiness_problems(db, slot):
     if not db.get_collection_two_invite_recipients(None):
         issues.append("Нет подтверждённых получателей приглашений.")
     return issues
+
+
+def ready_invite_blockers(db, slot):
+    """Admin-facing explanation of why a public 'sold out' board is not ready.
+
+    The board counts uploaded but not yet verified receipts as occupied.
+    This helper never modifies the round, payments, invitations or balances.
+    """
+    if slot not in (1, 2):
+        return ["Выберите сбор №1 или №2"]
+    if not db.is_collection_roster_open(slot):
+        return ["Набор в этом сборе закрыт"]
+    issues = []
+    collector = configured_collector(db, slot)
+    token = collector_round_token(db, slot)
+    if not collector:
+        issues.append("Не сохранены игровой ник и тег собирателя")
+    if not token:
+        issues.append("Не найден идентификатор текущего раунда")
+    if slot == 1:
+        from config import config
+        people = db.get_current_collection_roster(1)
+        is_test = db.get_setting("collection_test_mode", "0") == "1"
+        eligible = [
+            p for p in people if p.role == ParticipantRole.GUEST or (
+                p.role in (ParticipantRole.DONAT, ParticipantRole.RUBY)
+                and (p.paid or (is_test and p.approved_at is not None))
+            )
+        ]
+        dealers = [p for p in eligible if p.role == ParticipantRole.DONAT]
+        sponsors = [p for p in eligible if p.role == ParticipantRole.RUBY]
+        max_d = int(db.get_setting("max_donat", str(config.MAX_DONAT)))
+        max_r = int(db.get_setting("max_ruby", str(config.MAX_RUBY)))
+        max_t = int(db.get_setting("max_tickets", "0") or 0)
+        tickets = sum(max(0, int(p.tickets or 0)) for p in dealers)
+        pending = db.get_pending_receipts()
+        if max_d <= 0 and max_r <= 0:
+            issues.append("Не настроены места дилеров и спонсоров")
+        if max_d > 0 and len(dealers) < max_d and not (max_t > 0 and tickets >= max_t):
+            issues.append(f"Подтверждено дилеров {len(dealers)}/{max_d}, билетов {tickets}/{max_t}")
+        if max_r > 0 and len(sponsors) < max_r:
+            issues.append(f"Подтверждено спонсоров {len(sponsors)}/{max_r}")
+        if pending:
+            issues.append(f"Ожидают проверки чеки: {len(pending)}")
+        max_g = int(db.get_setting("max_guest", "0") or 0)
+        if max_g > 0 and max_d > 0:
+            mode = db.get_setting("guest_admission_mode", "none")
+            if mode == "random" and db.get_setting("randomizer_triggered", "0") != "1":
+                issues.append("Рандомайзер гостей ещё не завершён")
+            elif mode not in ("none", "e", "random"):
+                guests = sum(p.role == ParticipantRole.GUEST for p in eligible)
+                if guests < max_g:
+                    issues.append(f"Гости: {guests}/{max_g}")
+        if not eligible:
+            issues.append("Нет подтверждённых участников")
+        if db.get_setting("collection_1_game_invite_published_token", "") == str(token):
+            issues.append("Приглашения текущего раунда уже опубликованы")
+    else:
+        record = db.get_collection_slot(2)
+        if record is None or record.status != "open":
+            return ["Сбор №2 закрыт"]
+        try:
+            settings = json.loads(record.settings_json or "{}")
+        except (TypeError, ValueError):
+            return ["Настройки сбора №2 повреждены"]
+        if not isinstance(settings, dict):
+            return ["Некорректные настройки сбора №2"]
+        if settings.get("game_invitation"):
+            issues.append("Приглашения текущего раунда уже запущены")
+        capacity = db.get_collection_two_capacity()
+        d, r, t, g = (capacity[key] for key in ("donat", "ruby", "tickets", "guest"))
+        if d["limit"] <= 0 and r["limit"] <= 0:
+            issues.append("Не настроены места дилеров и спонсоров")
+        if d["limit"] > 0 and d["confirmed"] < d["limit"] and not (
+                t["limit"] > 0 and t["confirmed"] >= t["limit"]):
+            issues.append(f"Подтверждено дилеров {d['confirmed']}/{d['limit']}, билетов {t['confirmed']}/{t['limit']}")
+        if r["limit"] > 0 and r["confirmed"] < r["limit"]:
+            issues.append(f"Подтверждено спонсоров {r['confirmed']}/{r['limit']}")
+        if d["unconfirmed"] or r["unconfirmed"] or t.get("pending_registrations") or t.get("pending_topups"):
+            issues.append("Есть чеки или докупки, ожидающие проверки")
+        if g["limit"] > 0 and d["limit"] > 0:
+            mode = settings.get("guest_admission_mode", "none")
+            if mode == "random" and not settings.get("randomizer_triggered") and g["confirmed"] < g["limit"]:
+                issues.append("Рандомайзер гостей ещё не завершён")
+            elif mode not in ("none", "e", "random") and g["confirmed"] < g["limit"]:
+                issues.append(f"Гости: {g['confirmed']}/{g['limit']}")
+        if not db.get_collection_two_invite_recipients(None):
+            issues.append("Нет подтверждённых участников")
+    return issues or ["Повторите проверку готовности: список изменился"]
