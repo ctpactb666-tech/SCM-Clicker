@@ -291,7 +291,7 @@ async def _membership(uid, *, chat_id=None, session=None):
 # The bot is administrator and creates a one-person Telegram invite per user.
 # One invite is cached for that user until it is near expiry, so repeated
 # button taps do not flood Telegram with new one-use links.
-async def private_group_invite(uid):
+async def private_group_invite(uid, *, refresh=False):
     if type(uid) is not int or uid <= 0:
         raise ValueError("Неверный Telegram ID")
     token = os.getenv("BOT_TOKEN", "").strip()
@@ -305,7 +305,10 @@ async def private_group_invite(uid):
         cached = db.get(RoulettePrivateGroupInvite, uid)
         if (cached is not None and cached.chat_id == chat_id
                 and cached.expires_at > now + timedelta(minutes=5)):
-            return cached.invite_link
+            # Optional regeneration after 2 minutes lets users recover if a
+            # one-use link was accidentally consumed or rejected by Telegram.
+            if not refresh or cached.issued_at > now - timedelta(minutes=2):
+                return cached.invite_link
     # Calls to Telegram never hold a DB transaction open.
     # The caller must be a trusted signed Telegram user or the /start handler.
     expires_at = now + timedelta(hours=24)
@@ -365,7 +368,9 @@ async def group_invite(req):
     if await _membership(uid):
         return j({"already_member": True, "invite_link": ""})
     try:
-        url = await private_group_invite(uid)
+        request_data = await req.json()
+        refresh = isinstance(request_data, dict) and request_data.get("refresh") is True
+        url = await private_group_invite(uid, refresh=refresh)
     except (RuntimeError, ValueError) as exc:
         return j({"error": str(exc)}, 503)
     return j({"already_member": False, "invite_link": url})
