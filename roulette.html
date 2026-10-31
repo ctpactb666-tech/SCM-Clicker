@@ -73,7 +73,12 @@
 <section class="page" id="tasks">
 <div class="page-title"><h2>⚡ Бесплатные вращения</h2><p>Выполняй задания, получай Е и дополнительные попытки</p><button id="refreshTasks" type="button" class="tasks-refresh">↻ Проверить выполнение</button></div>
 <div class="list-stack" id="taskList"><div class="loading-card">Загружаем задания…</div></div>
-<div class="referral-block" id="referralBlock" hidden><h3>👥 Пригласи друзей</h3><p>Каждый новый друг должен: открыть SCM Bot по твоей ссылке, вступить в основной чат SCM Sunday City Mafia, зарегистрировать игровой ник и тег в теме «Ники и теги» и начать пользоваться ботом. Только после этих условий он засчитывается. Нужно 5 разных друзей.</p><button class="neon-button compact" id="inviteBtn">🔗 Пригласить друга</button></div>
+<div class="referral-block" id="referralBlock" hidden>
+<h3>👥 Пригласи 5 друзей</h3>
+<p>У каждого участника своя ссылка. Друг переходит по ней в SCM Bot, впервые запускает бота, вступает в SCM Sunday City Mafia и регистрирует игровой ник и тег в теме «Ники и теги». Пять разных друзей — пять подтверждённых приглашений.</p>
+<p id="referralAvailability" class="referral-availability" role="status">Подготавливаем твою индивидуальную ссылку…</p>
+<button class="neon-button compact" id="inviteBtn" type="button">🔗 Моя ссылка для приглашения</button>
+</div>
 </section>
 
 <section class="page" id="prizes">
@@ -145,6 +150,22 @@
 </div>
 </div>
 
+<div id="referralOverlay" class="overlay" hidden>
+<div class="referral-popup help-popup" role="dialog" aria-modal="true" aria-labelledby="referralDialogHeading">
+<button id="closeReferral" class="referral-close" type="button" aria-label="Закрыть приглашение">✕</button>
+<h2 id="referralDialogHeading">👥 Пригласи друга</h2>
+<p>Это <strong>твоя персональная ссылка</strong>. Каждый новый друг засчитывается отдельно, когда зарегистрирует SCM Bot, вступит в основную группу и добавит свой игровой ник и тег.</p>
+<label for="referralLinkInput" class="referral-input-label">Ссылка для приглашения</label>
+<input id="referralLinkInput" type="text" readonly autocomplete="off" spellcheck="false" value="" aria-label="Моя индивидуальная ссылка SCM Bot">
+<div id="referralDialogStatus" class="referral-dialog-status" role="status" aria-live="polite"></div>
+<div class="referral-actions">
+<button id="referralCopyBtn" class="neon-button" type="button">📋 Скопировать ссылку</button>
+<button id="referralShareBtn" class="outlined-button" type="button">↗ Отправить в Telegram</button>
+<button id="referralRetryBtn" class="referral-retry" type="button" hidden>↻ Повторно получить ссылку</button>
+</div>
+<p class="referral-footnote">Простое открытие ссылки не считается. Для награды необходимо 5 уникальных приглашённых пользователей, выполнивших все условия.</p>
+</div>
+</div>
 <div id="helpOverlay" class="overlay" hidden><div class="help-popup"><h2>🎰 Правила рулетки</h2><p>Колесо выбирает приз на сервере SCM PARTY. Шансы видны в разделе «Призы», стоимость вращения — под колесом. Е-баллы списываются и начисляются на общий баланс SCM Clicker.</p><p>Бесплатные вращения и бонусы можно получить за подтверждённые задания. Подарки выдаёт администрация.</p><button id="closeHelp" class="neon-button">ПОНЯТНО</button></div></div>
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
 </body>
