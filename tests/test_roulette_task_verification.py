@@ -51,6 +51,22 @@ class RouletteTaskVerificationTests(unittest.TestCase):
                 user_id=uid, game_nickname=nickname, game_tag=tag or "",
             ))
 
+    def test_clicker_link_preserves_telegram_auth_without_closing_roulette(self):
+        from pathlib import Path
+        script = (Path(__file__).resolve().parent.parent / "roulette.js").read_text(encoding="utf-8")
+        clicker = script.split("function openScmClicker(){", 1)[1].split("function openMainGroup(){", 1)[0]
+        self.assertIn("new URL('/index.html',window.location.origin)", clicker)
+        self.assertIn("window.location.assign(target.toString())", clicker)
+        self.assertIn("fragment.set('tgWebAppData',tg.initData)", clicker)
+        self.assertIn("target.search=window.location.search", clicker)
+        self.assertNotIn("tg.close()", clicker)
+        self.assertIn('data-go-clicker="1"', script)
+        self.assertIn('data-go-group="1"', script)
+        self.assertIn("group_link", script)
+        self.assertIn("('refreshTasks')", script)
+        from roulette_features import DEFAULT_TASKS
+        self.assertEqual(next(t for t in DEFAULT_TASKS if t["kind"] == "referrals")["target"], 5)
+
     def test_new_friends_require_bot_start_and_registered_nick_and_tag(self):
         with self.sessions() as db:
             # All four were attributed via first /start (existing rows disallowed).
