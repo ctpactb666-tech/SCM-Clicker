@@ -166,6 +166,20 @@
 <p class="referral-footnote">Простое открытие ссылки не считается. Для награды необходимо 5 уникальных приглашённых пользователей, выполнивших все условия.</p>
 </div>
 </div>
+<div id="groupInviteOverlay" class="overlay" hidden>
+<div class="referral-popup help-popup group-invite-popup" role="dialog" aria-modal="true" aria-labelledby="groupInviteHeading">
+<button id="closeGroupInvite" class="referral-close" type="button" aria-label="Закрыть приглашение">✕</button>
+<h2 id="groupInviteHeading">🔐 Закрытая группа SCM</h2>
+<p>SCM Bot создал индивидуальное приглашение в <strong>SCM Sunday City Mafia</strong>. Оно действует 24 часа и подходит для одного вступления.</p>
+<label for="groupInviteInput" class="referral-input-label">Ссылка на группу</label>
+<input id="groupInviteInput" type="text" readonly value="" autocomplete="off" spellcheck="false" aria-label="Одноразовая ссылка для вступления в группу">
+<div class="referral-actions">
+<button id="groupOpenBtn" type="button" class="neon-button">🔐 Вступить в группу</button>
+<button id="groupCopyBtn" type="button" class="outlined-button">📋 Скопировать ссылку</button>
+</div>
+<p class="referral-footnote">После вступления зарегистрируй игровой ник и тег в теме «Ники и теги», чтобы приглашение засчиталось.</p>
+</div>
+</div>
 <div id="helpOverlay" class="overlay" hidden><div class="help-popup"><h2>🎰 Правила рулетки</h2><p>Колесо выбирает приз на сервере SCM PARTY. Шансы видны в разделе «Призы», стоимость вращения — под колесом. Е-баллы списываются и начисляются на общий баланс SCM Clicker.</p><p>Бесплатные вращения и бонусы можно получить за подтверждённые задания. Подарки выдаёт администрация.</p><button id="closeHelp" class="neon-button">ПОНЯТНО</button></div></div>
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
 </body>
