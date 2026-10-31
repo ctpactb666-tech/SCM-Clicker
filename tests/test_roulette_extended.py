@@ -5,6 +5,7 @@ Uses an in-memory SQL database for roulette receipts; does not touch live data.
 """
 import copy
 import os
+from pathlib import Path
 import unittest
 from unittest.mock import patch
 
@@ -61,6 +62,29 @@ class RouletteExtendedTest(unittest.TestCase):
             self.assertEqual(parse_ref_code("/start " + code), 123456789)
             self.assertIsNone(parse_ref_code("/start rlt_123456788_" + code.rsplit("_", 1)[-1]))
             self.assertIsNone(parse_ref_code("/start rlt_123456789_ffffffffffff"))
+
+    def test_webview_sound_and_spin_resilience(self):
+        """Guard against missing MP3 paths and stuck Telegram WebView spins."""
+        script = (Path(__file__).resolve().parent.parent / "roulette.js").read_text(encoding="utf-8")
+        self.assertNotIn("new Audio('/roulette-spin.mp3')", script)
+        self.assertNotIn("new Audio('/roulette-rare.mp3')", script)
+        for feature in (
+            "AudioContext", "spinStartSound()", "stopAllAudio()",
+            "startTicks()", "stopTicks()", "winSound(out.prize)",
+        ):
+            if feature == "winSound(out.prize)":
+                # showWin() calls winSound(p), where p is out.prize.
+                self.assertIn("winSound(p)", script)
+            else:
+                self.assertIn(feature, script)
+        self.assertIn("AbortController", script)
+        self.assertIn("sessionStorage.getItem('scmRoulettePendingKey')", script)
+        self.assertIn("sessionStorage.removeItem('scmRoulettePendingKey')", script)
+        self.assertIn("document.addEventListener('visibilitychange'", script)
+        self.assertIn("const target=(360-prizeMiddleDeg(prizeid))%360", script)
+        html = (Path(__file__).resolve().parent.parent / "roulette.html").read_text(encoding="utf-8")
+        for element_id in ("soundToggle", "soundVolume", "spinTrack", "wheelRotor", "winCoin"):
+            self.assertIn('id="'+element_id+'"', html)
 
     def test_db_unique_receipts(self):
         engine = create_engine("sqlite:///:memory:")
