@@ -2607,6 +2607,23 @@ def get_plus_redeem_cost() -> int:
     except ValueError:
         return 100
 
+def get_configured_guest_e_price() -> int:
+    """Price for ALL new E-paid guest rounds, as set by the superadmin.
+
+    The superadmin editor stores this in plus_redeem_cost. Do not read
+    guest_e_cost here: that is the frozen price of an already opened round.
+    """
+    with Database() as db:
+        raw = db.get_setting('plus_redeem_cost', '100')
+    try:
+        cost = int(raw)
+    except (ValueError, TypeError):
+        raise ValueError("Укажите стоимость гостя за Е в суперадмин-панели")
+    if not 1 <= cost <= 1000000000:
+        raise ValueError("Стоимость гостя за Е должна быть от 1 до 1 000 000 000")
+    return cost
+
+
 def get_plus_guest_ratio_percent() -> int:
     """Доля гостевых мест сбора, которую можно занять обменом Е-баллов - в
     процентах от max_guest, по умолчанию 50% (округление вниз). Например:
@@ -13808,7 +13825,7 @@ async def handle_plus_redeem_cost_edit_btn(message: Message, state: FSMContext):
     if not is_super_admin(message.from_user.id):
         return
     await message.answer(
-        f"✏️ Сейчас порог для «гостя без очереди»: *{get_plus_redeem_cost()}* баллов.\n\n"
+        f"✏️ Стоимость гостя из настроек суперадмина: *{get_configured_guest_e_price()}* Е.\n\n"
         "Введите новое значение (целое число):",
         parse_mode="Markdown"
     )
@@ -13825,10 +13842,10 @@ async def process_plus_redeem_cost_edit(message: Message, state: FSMContext):
     raw = (message.text or "").strip()
     try:
         new_value = int(raw)
-        if new_value <= 0:
+        if not 1 <= new_value <= 1000000000:
             raise ValueError
     except ValueError:
-        await message.answer("❌ Введите целое положительное число. Попробуйте ещё раз:")
+        await message.answer("❌ Введите целое число от 1 до 1 000 000 000. Попробуйте ещё раз:")
         return
 
     with Database() as db:
@@ -15597,7 +15614,8 @@ def _guest_mode_prompt(count: int) -> str:
         f"Шаг 15 из 16. Режим гостей. Мест максимум: {count}.\n\n"
         "🎲 Рандомайзер — бесплатные кандидаты и случайный отбор.\n\n"
         "🪙 Только за ебалы — гостем становится только оплативший; "
-        "без оплаты гостей будет ноль. Бесплатные заявки и добор отключаются.\n\n"
+        "цена автоматически берётся из суперадмин-панели, повторный ввод не нужен. "
+        "Без оплаты гостей будет ноль. Бесплатные заявки и добор отключаются.\n\n"
         "🚫 Без гостей — гостевых мест не будет."
     )
 
@@ -15631,17 +15649,18 @@ async def process_auto_randomizer_choice(callback: CallbackQuery, state: FSMCont
     if mode == "e" and data.get("test_mode"):
         await callback.answer("В тестовом сборе Е не списываются. Выберите другой режим.", show_alert=True)
         return
-    await state.update_data(auto_guest_mode=mode, auto_guest_e_cost=0,
+    # Only the superadmin price is authoritative. No extra wizard question:
+    # mode -> stored E price -> next collector step / creation preview.
+    price = 0
+    if mode == "e":
+        try:
+            price = await _run_bot_db(get_configured_guest_e_price)
+        except ValueError as exc:
+            await callback.answer(str(exc), show_alert=True)
+            return
+    await state.update_data(auto_guest_mode=mode, auto_guest_e_cost=price,
                             auto_randomizer_enabled=(mode == "random"),
                             auto_max_guest=(count if mode != "none" else 0))
-    if mode == "e":
-        await safe_edit_text(callback.message,
-            f"🪙 Гости за ебалы: максимум {count} мест. Введите стоимость ОДНОГО "
-            "места в Е-баллах. Если никто не оплатит — гостей будет ноль.",
-            parse_mode=None)
-        await state.set_state(AdminStates.waiting_auto_guest_e_cost)
-        await callback.answer()
-        return
     await show_auto_collection_confirm(callback, state)
 
 
@@ -15649,9 +15668,12 @@ async def process_auto_randomizer_choice(callback: CallbackQuery, state: FSMCont
 async def process_auto_guest_e_cost(message: Message, state: FSMContext):
     if not is_admin(message.from_user.id):
         return
-    cost = validate_input((message.text or "").strip(), 1, 1000000000)
-    if cost is None:
-        await message.answer("Введите целую положительную стоимость (до 1 миллиарда Е).")
+    # Compatibility for a wizard paused at the old input step during upgrade.
+    # Ignore the typed price; use the superadmin-configured value instead.
+    try:
+        cost = await _run_bot_db(get_configured_guest_e_price)
+    except ValueError as exc:
+        await message.answer(str(exc), parse_mode=None)
         return
     await state.update_data(auto_guest_e_cost=cost)
     await state.set_state(None)
@@ -17465,17 +17487,17 @@ async def process_manual_randomizer_choice(callback: CallbackQuery, state: FSMCo
     if mode != "none" and (type(count) is not int or count < 1):
         await callback.answer("Для гостей нужно хотя бы одно место", show_alert=True)
         return
+    price = 0
+    if mode == "e":
+        try:
+            price = await _run_bot_db(get_configured_guest_e_price)
+        except ValueError as exc:
+            await callback.answer(str(exc), show_alert=True)
+            return
     await state.update_data(manual_guest_mode=mode,
                             manual_max_guest=(count if mode != "none" else 0),
-                            manual_randomizer_enabled=(mode == "random"), manual_guest_e_cost=0)
-    if mode == "e":
-        await safe_edit_text(callback.message,
-            f"🪙 Гости за ебалы: максимум {count} мест. Введите стоимость ОДНОГО "
-            "места в Е-баллах. Если никто не оплатит, гостей не будет.",
-            parse_mode=None)
-        await state.set_state(AdminStates.waiting_manual_guest_e_cost)
-        await callback.answer()
-        return
+                            manual_randomizer_enabled=(mode == "random"),
+                            manual_guest_e_cost=price)
     await show_manual_collection_confirm(callback, state)
 
 
@@ -17483,9 +17505,11 @@ async def process_manual_randomizer_choice(callback: CallbackQuery, state: FSMCo
 async def process_manual_guest_e_cost(message: Message, state: FSMContext):
     if not is_admin(message.from_user.id):
         return
-    cost = validate_input((message.text or "").strip(), 1, 1000000000)
-    if cost is None:
-        await message.answer("Введите целую положительную стоимость (до 1 миллиарда Е).")
+    # Backward compatibility with FSM states from earlier deployments.
+    try:
+        cost = await _run_bot_db(get_configured_guest_e_price)
+    except ValueError as exc:
+        await message.answer(str(exc), parse_mode=None)
         return
     await state.update_data(manual_guest_e_cost=cost)
     await state.set_state(None)

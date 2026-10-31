@@ -4,6 +4,112 @@ import handlers
 
 
 class GuestModesThreeWayTests(unittest.TestCase):
+    def test_wizard_reads_superadmin_price_once_and_skips_extra_question(self):
+        import asyncio
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock, patch
+
+        class MemoryState:
+            def __init__(self, **data):
+                self.data = data
+            async def get_data(self):
+                return self.data.copy()
+            async def update_data(self, **values):
+                self.data.update(values)
+            async def set_state(self, value):
+                raise AssertionError("Do not enter a price input state")
+
+        async def scenario(prefix):
+            state = MemoryState(**{
+                "collection_slot": 2,
+                f"{prefix}_max_guest": 3,
+            })
+            callback = SimpleNamespace(
+                data=f"{prefix}_guest_mode_e",
+                from_user=SimpleNamespace(id=123),
+                answer=AsyncMock(),
+                message=SimpleNamespace(),
+            )
+            handler = (handlers.process_auto_randomizer_choice if prefix == "auto"
+                       else handlers.process_manual_randomizer_choice)
+            preview_name = ("show_auto_collection_confirm" if prefix == "auto"
+                            else "show_manual_collection_confirm")
+            with (patch.object(handlers, "is_admin", return_value=True),
+                  patch.object(handlers, "_run_bot_db", new_callable=AsyncMock,
+                               return_value=8000) as price_reader,
+                  patch.object(handlers, preview_name,
+                               new_callable=AsyncMock) as preview):
+                await handler(callback, state)
+                self.assertEqual(state.data[f"{prefix}_guest_e_cost"], 8000)
+                self.assertEqual(state.data[f"{prefix}_max_guest"], 3)
+                self.assertEqual(state.data[f"{prefix}_guest_mode"], "e")
+                price_reader.assert_awaited_once_with(
+                    handlers.get_configured_guest_e_price)
+                preview.assert_awaited_once_with(callback, state)
+
+        asyncio.run(scenario("auto"))
+        asyncio.run(scenario("manual"))
+
+    def test_superadmin_cost_source_not_old_round_guest_cost(self):
+        from types import SimpleNamespace
+        from unittest.mock import MagicMock, patch
+
+        session = MagicMock()
+        session.get_setting.side_effect = lambda key, default="": (
+            "8000" if key == "plus_redeem_cost" else "9999")
+        cm = MagicMock()
+        cm.__enter__.return_value = session
+        with patch.object(handlers, "Database", return_value=cm):
+            self.assertEqual(handlers.get_configured_guest_e_price(), 8000)
+        session.get_setting.assert_called_once_with("plus_redeem_cost", "100")
+
+    def test_invalid_superadmin_price_never_opens_paid_guest_mode(self):
+        import asyncio
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock, patch
+
+        async def run():
+            state = SimpleNamespace(
+                get_data=AsyncMock(return_value={"auto_max_guest": 3}),
+                update_data=AsyncMock(),
+            )
+            cb = SimpleNamespace(data="auto_guest_mode_e",
+                                 from_user=SimpleNamespace(id=11),
+                                 answer=AsyncMock())
+            with (patch.object(handlers, "is_admin", return_value=True),
+                  patch.object(handlers, "_run_bot_db", new_callable=AsyncMock,
+                               side_effect=ValueError("Нет цены")),
+                  patch.object(handlers, "show_auto_collection_confirm",
+                               new_callable=AsyncMock) as preview):
+                await handlers.process_auto_randomizer_choice(cb, state)
+                state.update_data.assert_not_awaited()
+                preview.assert_not_awaited()
+                self.assertTrue(cb.answer.await_args.kwargs["show_alert"])
+        asyncio.run(run())
+
+    def test_test_collection_still_forbids_real_e_charges(self):
+        import asyncio
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock, patch
+
+        async def run():
+            state = SimpleNamespace(
+                get_data=AsyncMock(return_value={
+                    "auto_max_guest": 3, "test_mode": True}),
+                update_data=AsyncMock(),
+            )
+            cb = SimpleNamespace(data="auto_guest_mode_e",
+                                 from_user=SimpleNamespace(id=11),
+                                 answer=AsyncMock())
+            with (patch.object(handlers, "is_admin", return_value=True),
+                  patch.object(handlers, "_run_bot_db",
+                               new_callable=AsyncMock) as reader):
+                await handlers.process_auto_randomizer_choice(cb, state)
+                state.update_data.assert_not_awaited()
+                reader.assert_not_awaited()
+                self.assertTrue(cb.answer.await_args.kwargs["show_alert"])
+        asyncio.run(run())
+
     def test_step_15_three_choices_for_positive_cap(self):
         def options(prefix, count):
             kb=handlers._guest_mode_keyboard(prefix, count)
