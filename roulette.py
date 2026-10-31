@@ -259,7 +259,8 @@ def validate_config(data):
 
 def wheel_summary(config):
     tickets = prize_ticket_weights(config)
-    return [{**prize, "chance": round(ticket / 10_000, 4)}
+    return [{**{k: v for k, v in prize.items() if k not in ("url", "coupon_code")},
+             "chance": round(ticket / 10_000, 4)}
             for prize, ticket in zip(config["prizes"], tickets)]
 
 
@@ -340,7 +341,8 @@ async def spin(req):
                 win_e = prior.amount if prior.prize_kind == "e" else 0
                 return j({"ok": True, "replayed": True, "prize": result, "price_e": prior.price_e,
                           "won_e": win_e, "net_e": win_e - prior.price_e,
-                          "balance_e": balance, "balance_after": balance})
+                          "balance_e": balance, "balance_after": balance,
+                          "config": {**(conf := current_config(db)), "prizes": wheel_summary(conf)}})
             # No spins without registration; admins can preview before public launch.
             if not is_admin(db, uid) and not db.query(Participant.user_id).filter_by(user_id=uid).first():
                 db.rollback()
@@ -386,7 +388,8 @@ async def spin(req):
             return j({"ok": True, "prize": {**prize, "price_e": price},
                       "price_e": price, "won_e": win_e, "net_e": win_e - price,
                       "balance_before": balance, "balance_after": ledger_after,
-                      "balance_e": ledger_after, "gift_pending": prize["kind"] == "gift"})
+                      "balance_e": ledger_after, "gift_pending": prize["kind"] == "gift",
+                       "config": {**conf, "prizes": wheel_summary(conf)}})
         except Exception:
             db.rollback()
             raise
@@ -399,7 +402,9 @@ async def admin_get(req):
         if not is_admin(db, uid):
             return j({"error": "Только для администраторов"}, 403)
         spins = db.query(RouletteSpin).order_by(RouletteSpin.id.desc()).limit(50).all()
-        return j({"enabled": public_enabled(db), "config": current_config(db),
+        conf = current_config(db)
+        shown = conf if is_super(uid) else {**conf, "prizes": wheel_summary(conf)}
+        return j({"enabled": public_enabled(db), "config": shown,
                   "recent_spins": [{"user_id": x.user_id, "prize": x.prize_title,
                                      "kind": x.prize_kind, "date": x.created_at.isoformat()}
                                     for x in spins]})

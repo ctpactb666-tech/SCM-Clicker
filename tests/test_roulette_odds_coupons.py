@@ -61,6 +61,9 @@ class RouletteOddsCouponTests(unittest.TestCase):
                       chance_percent=1, weight=0)
         valid = validate_config(cfg)
         self.assertEqual(valid["prizes"][-1]["coupon_code"], "SCM-GOLD")
+        public = wheel_summary(valid)
+        self.assertNotIn("coupon_code", public[-1])
+        self.assertNotIn("url", public[-1])
         coupon["url"] = "javascript:alert(1)"
         with self.assertRaises(ValueError):
             validate_config(cfg)

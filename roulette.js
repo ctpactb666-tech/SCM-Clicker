@@ -572,13 +572,20 @@ async function spin(){
   pendingSpinKey=null;
   try{sessionStorage.removeItem('scmRoulettePendingKey')}catch(e){}
   showSpinDebit(out);
-  landWheel(out.prize.id);
+  if(out.config){
+   state.config=out.config;
+   paintedWheelSignature='';
+   drawWheel();
+  }
+  const canLand=sectors().some(p=>p.id===out.prize.id);
+  if(canLand)landWheel(out.prize.id);
+  else if(activeWheelAnimation){activeWheelAnimation.cancel();activeWheelAnimation=null;}
   document.body.classList.add('roulette-landing');
   $('wheelStatus').textContent='Колесо замедляется…';
   alignSpinSound();
   $('spinTrack').hidden=false;$('spinTrack').classList.remove('play');void $('spinTrack').offsetWidth;$('spinTrack').classList.add('play');
   startTicks();
-  const duration=window.matchMedia('(prefers-reduced-motion: reduce)').matches?160:4200;
+  const duration=!canLand||window.matchMedia('(prefers-reduced-motion: reduce)').matches?160:4200;
   await new Promise(resolve=>setTimeout(resolve,duration));
   stopWheelMotor();
   $('wheelStatus').textContent='Приз определён!';
