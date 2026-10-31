@@ -69,6 +69,44 @@ async def private_group_invitation_command(message: Message):
     )
 
 
+@router.callback_query(F.data.startswith("referralcode:cancel:"))
+async def cancel_nickname_referral_code(callback: CallbackQuery):
+    """Cancel the 90-second prompt without affecting nickname registration."""
+    from roulette_features import finish_referral_prompt
+    import asyncio
+    import logging
+
+    uid = callback.from_user.id if callback.from_user else 0
+    try:
+        owner = int(str(callback.data or "").rsplit(":", 1)[-1])
+    except (TypeError, ValueError):
+        await callback.answer("Некорректный запрос", show_alert=True)
+        return
+    if not uid or uid != owner:
+        await callback.answer("Это приглашение другого пользователя", show_alert=True)
+        return
+    if not callback.message or not getattr(callback.message, "chat", None):
+        await callback.answer("Время ввода кода истекло")
+        return
+    status, info = await asyncio.to_thread(
+        finish_referral_prompt, uid, callback.message.chat.id, None, cancel=True
+    )
+    if info:
+        for message_id in (info["prompt_message_id"], info["registration_message_id"]):
+            if message_id:
+                try:
+                    await callback.bot.delete_message(callback.message.chat.id, message_id)
+                except Exception:
+                    logging.getLogger(__name__).debug(
+                        "referral cancel cleanup unavailable chat=%s message=%s",
+                        callback.message.chat.id, message_id
+                    )
+    await callback.answer(
+        "✅ Без кода. Регистрация ника и тега сохранена."
+        if status == "cancelled" else "Запрос уже закрыт."
+    )
+
+
 def _toggle_keyboard(enabled):
     return InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(
