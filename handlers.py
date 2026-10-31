@@ -22031,12 +22031,10 @@ async def admin_test_group(callback: CallbackQuery):
 # ===== АДМИН: ПРИГЛАШЕНИЕ В ИГРУ =====
 
 def saved_collector_for_open_collection(slot: int):
-    """Read the game collector configured when this exact round was created."""
+    """Caller checks open status; read only this round's stored game identity."""
     if slot not in (1, 2):
         return None
     with Database() as db:
-        if not db.is_collection_roster_open(slot):
-            return None
         return configured_collector(db, slot)
 
 
