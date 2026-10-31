@@ -1611,3 +1611,64 @@ body[data-page="admin"] #bottomNav{display:none!important}
 #overlay[data-reward="super"] .win-popup{border-color:#ffb23b;box-shadow:0 0 50px #fa405a55}
 #overlay[data-reward="rare"] .win-popup{border-color:#f4c857;box-shadow:0 0 40px #ffd33c35}
 @media(max-width:380px){.coupon-code .tinybtn{margin-left:0;margin-top:4px}}
+
+/* SCM PARTY • 31 Oct: video mute, colorful wheel icons, rainbow marquee. */
+.hero.hero-with-video .hero-sound-toggle{
+ position:absolute;top:12px;right:12px;z-index:8;display:grid;place-items:center;
+ width:44px;height:44px;min-width:44px;border-radius:13px;
+ border:1.5px solid #e8a9ff;background:linear-gradient(145deg,#3c155cae,#160821e8);
+ color:#fff4ff;box-shadow:0 0 15px #b736ff9d,inset 0 1px 1px #ffffff55;
+ backdrop-filter:blur(7px);-webkit-backdrop-filter:blur(7px);
+ padding:9px;touch-action:manipulation;
+}
+.hero-sound-toggle svg{width:24px;height:24px;display:block;filter:drop-shadow(0 0 4px #e18cff)}
+.hero-sound-toggle .hero-volume-off{display:none}
+.hero-sound-toggle[data-muted="true"] .hero-volume-on{display:none}
+.hero-sound-toggle[data-muted="true"] .hero-volume-off{display:block}
+.hero-sound-toggle[data-muted="true"]{color:#e5d5f2;border-color:#8067a7;background:#130d2dd9;box-shadow:inset 0 1px 3px #0007}
+.hero-sound-toggle:focus-visible{outline:2px solid #ffe18c;outline-offset:3px}
+.hero-sound-toggle:active{transform:scale(.94)}
+/* One consistent miniature roulette in the CTA and bottom navigation. */
+.scm-wheel-icon{position:relative;display:inline-block;flex:none;width:37px;height:37px;
+ box-sizing:border-box;border-radius:50%;border:2px solid #ffedaf;
+ background:linear-gradient(145deg,#fff9be,#d78311 35%,#fff07d 75%,#a55e11);
+ box-shadow:0 0 0 1px #ab640f,0 0 10px #ffb82b,inset 0 1px 1px #fff;
+ vertical-align:middle}
+.scm-wheel-icon:before{content:"";position:absolute;inset:4px;border-radius:50%;
+ border:1px solid #ffdc72;
+ background:radial-gradient(circle at 25% 22%,#ffffffa8 0%,transparent 38%),
+ conic-gradient(from -22.5deg,#f842a4 0deg 45deg,#8a36ee 45deg 90deg,
+ #267afa 90deg 135deg,#09c67b 135deg 180deg,#ffd33e 180deg 225deg,
+ #f27e16 225deg 270deg,#ec2f62 270deg 315deg,#284edb 315deg 360deg);
+ box-shadow:inset 0 0 5px #1d092f6b,0 0 3px #ffca54}
+.scm-wheel-icon:after{content:"";position:absolute;top:-5px;left:50%;
+ width:10px;height:12px;transform:translateX(-50%);z-index:2;
+ background:linear-gradient(#fff8cc,#fb9c19 65%,#b74c00);
+ clip-path:polygon(0 0,100% 0,50% 100%);
+ filter:drop-shadow(0 1px 1px #290f12)}
+.scm-wheel-core{position:absolute;z-index:1;left:50%;top:50%;
+ width:27%;aspect-ratio:1;transform:translate(-50%,-50%);border-radius:50%;
+ border:1px solid #ffe7ad;background:radial-gradient(circle at 30% 30%,#fff8bc,#f6ab2a 56%,#9b4b0b);
+ box-shadow:0 0 0 1px #ab690c,0 0 5px #ffd977}
+#home .neon-button.giant .scm-wheel-icon{width:39px;height:39px}
+#bottomNav [data-nav="wheel"] .scm-wheel-icon{width:32px;height:32px;filter:drop-shadow(0 0 4px #eaa23460)}
+#bottomNav [data-nav="wheel"] .scm-wheel-core{width:28%}
+#bottomNav [data-nav="wheel"] .scm-wheel-icon:after{width:9px;height:10px;top:-5px}
+#bottomNav [data-nav="wheel"].active .scm-wheel-icon{filter:drop-shadow(0 0 7px #f4b631)}
+/* Rainbow outside the rotor preserves the fixed pointer and true prize landing. */
+.wheel-arena:before{content:"";position:absolute;inset:-7%;z-index:0;border-radius:50%;
+ pointer-events:none;opacity:0;
+ background:conic-gradient(#ff3f9e,#a736ff,#2170ff,#1cecd3,#f5e945,#ff8d20,#ff3f9e);
+ -webkit-mask-image:radial-gradient(farthest-side,transparent 66%,#000 78%,#000 93%,transparent 100%);
+ mask-image:radial-gradient(farthest-side,transparent 66%,#000 78%,#000 93%,transparent 100%);
+ filter:blur(11px);transition:opacity .24s ease}
+body.roulette-spinning .wheel-arena:before{opacity:1;animation:scmRainbowOrbit 2.15s linear infinite}
+body.roulette-spinning .bulb{filter:hue-rotate(var(--bulb-hue,0deg));
+ box-shadow:0 0 5px currentColor,0 0 13px #ffe78a,0 0 18px #ec91ff}
+body.roulette-spinning .wheel-spotlights i{background:linear-gradient(0deg,
+ #fff 0%,#ef38edc8 13%,#4e84ff90 36%,#2bf9d13d 61%,transparent 88%)}
+@keyframes scmRainbowOrbit{to{transform:rotate(360deg)}}
+@media(prefers-reduced-motion:reduce){
+ body.roulette-spinning .wheel-arena:before{animation:none!important;opacity:.45}
+ body.roulette-spinning .bulb{filter:none}
+}

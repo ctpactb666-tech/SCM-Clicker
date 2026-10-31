@@ -7,8 +7,8 @@
 <meta name="description" content="SCM PARTY — Колесо удачи">
 <title>SCM PARTY • Колесо удачи</title>
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
-<link rel="stylesheet" href="/roulette.css">
-<script src="/roulette.js" defer></script>
+<link rel="stylesheet" href="/roulette.css?v=20261031-wheel-ui2">
+<script src="/roulette.js?v=20261031-wheel-ui2" defer></script>
 </head>
 <body data-page="home">
 <div class="stage-lights" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></div>
@@ -27,6 +27,10 @@
          autoplay loop playsinline webkit-playsinline preload="metadata"
          aria-hidden="true" tabindex="-1"></video>
   <div class="hero-video-shade" aria-hidden="true"></div>
+  <button id="heroSoundToggle" class="hero-sound-toggle" type="button" aria-label="Выключить звук видео" aria-pressed="false" title="Выключить звук видео">
+    <svg class="hero-volume-on" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 5 6.5 9H3v6h3.5L11 19V5Z"/><path d="M15 9a4 4 0 0 1 0 6"/><path d="M18 6a8 8 0 0 1 0 12"/></svg>
+    <svg class="hero-volume-off" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 5 6.5 9H3v6h3.5L11 19V5Z"/><path d="m16 9 5 6m0-6-5 6"/></svg>
+  </button>
   <div class="hero-title-layer">
     <div class="hero-crown" aria-hidden="true">👑</div>
     <h1 class="brand-logo"><span>SCM</span><b>PARTY</b></h1>
@@ -39,7 +43,7 @@
   </div>
 </div>
 <div class="home-balance neon-card"><span class="coin-stack e-coin" aria-label="Е-баллы">Е</span><span class="home-balance-text"><small>Ваш баланс:</small><strong id="homeBalance">—</strong><span>е-баллов</span></span><button class="balance-plus" type="button" data-nav="tasks" title="Заработать е-баллы">＋</button></div>
-<button type="button" class="neon-button giant" data-nav="wheel"><svg class="cta-wheel-icon" viewBox="0 0 48 48" fill="none" aria-hidden="true"><circle cx="24" cy="24" r="19" stroke="currentColor" stroke-width="3"/><circle cx="24" cy="24" r="4" fill="#ffe597" stroke="#ffbc30" stroke-width="2"/><path d="M24 5v15M24 28v15M5 24h15m8 0h15M10.6 10.6l10.6 10.6m5.6 5.6 10.6 10.6m0-26.8L26.8 21.2m-5.6 5.6L10.6 37.4" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"/><path d="m24 3 3.4 8h-6.8z" fill="#ffb42e" stroke="#fff1ae" stroke-width="1.2"/></svg><span>КРУТИТЬ РУЛЕТКУ</span></button>
+<button type="button" class="neon-button giant" data-nav="wheel"><span class="scm-wheel-icon" aria-hidden="true"><span class="scm-wheel-core"></span></span><span>КРУТИТЬ РУЛЕТКУ</span></button>
 <div class="home-quick">
 <button type="button" data-nav="prizes"><span>🎁</span>Возможные призы</button>
 <button type="button" data-nav="tasks"><span>⚡</span>Задания и бонусы</button>
@@ -126,7 +130,7 @@
 </main>
 <nav hidden class="bottom-nav" id="bottomNav" aria-label="Разделы рулетки">
 <button type="button" class="active" data-nav="home" aria-label="Главная"><span class="nav-art"><svg class="nav-icon" viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 15.3L16 5l12 10.3"/><path d="M7 13.2V28h18V13.2"/><path d="M13 28V19h6v9"/></svg></span><b>Главная</b></button>
-<button type="button" data-nav="wheel" aria-label="Рулетка"><span class="nav-art"><svg class="nav-icon" viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="16" cy="16" r="12.5"/><circle cx="16" cy="16" r="3.7"/><path d="M16 3.5v8.7M16 19.8v8.7M3.5 16h8.7M19.8 16h8.7M7.2 7.2l6.1 6.1M18.7 18.7l6.1 6.1M24.8 7.2l-6.1 6.1M13.3 18.7l-6.1 6.1"/></svg></span><b>Рулетка</b></button>
+<button type="button" data-nav="wheel" aria-label="Рулетка"><span class="nav-art"><span class="scm-wheel-icon" aria-hidden="true"><span class="scm-wheel-core"></span></span></span><b>Рулетка</b></button>
 <button type="button" data-nav="tasks" aria-label="Задания"><span class="nav-art"><svg class="nav-icon nav-icon-bolt" viewBox="0 0 32 32" fill="currentColor" aria-hidden="true"><path d="M18 2L6.5 18h8l-1.4 12L26 13.4h-9.1z" stroke="#ffdf64" stroke-width="1.5" stroke-linejoin="round"/></svg></span><b>Задания</b></button>
 <button type="button" data-nav="prizes" aria-label="Призы"><span class="nav-art"><svg class="nav-icon nav-icon-gift" viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="12" width="24" height="5" rx="1.5"/><rect x="6" y="17" width="20" height="12" rx="1.5"/><path d="M16 12v17M16 12S6 11 8.2 6.7C10.2 3 15 7.1 16 12zm0 0S26 11 23.8 6.7C21.8 3 17 7.1 16 12z"/></svg></span><b>Призы</b></button>
 </nav>

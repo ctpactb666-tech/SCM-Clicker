@@ -5,21 +5,38 @@ const $=id=>document.getElementById(id);
 // Telegram WebView may block autoplay with sound until the first gesture.
 const heroVideo=$('heroVideo');
 const hero=$('home')?.querySelector('.hero');
+const heroSoundToggle=$('heroSoundToggle');
 let videoWantsPlay=true;
 if(heroVideo){
  heroVideo.muted=false;
  heroVideo.volume=1;
+ const syncVideoSound=()=>{
+  const muted=heroVideo.muted||heroVideo.volume===0;
+  if(heroSoundToggle){
+   heroSoundToggle.dataset.muted=String(muted);
+   heroSoundToggle.setAttribute('aria-pressed',String(muted));
+   heroSoundToggle.setAttribute('aria-label',muted?'Включить звук видео':'Выключить звук видео');
+   heroSoundToggle.title=muted?'Включить звук видео':'Выключить звук видео';
+  }
+  hero?.classList.toggle('music-active',!heroVideo.paused&&!muted);
+ };
  const playVideo=()=>{
   if(document.hidden||!videoWantsPlay)return;
   const pending=heroVideo.play();
   if(pending&&typeof pending.catch==='function')pending.catch(()=>{
-   // Never force muted playback: the video and its sound are one asset.
-   // The first direct tap on the banner retries playback with audio.
+   // Telegram may require a direct tap to start video with sound.
   });
  };
- heroVideo.addEventListener('play',()=>hero?.classList.add('music-active'));
- heroVideo.addEventListener('pause',()=>hero?.classList.remove('music-active'));
- heroVideo.addEventListener('error',()=>hero?.classList.remove('music-active'));
+ heroSoundToggle?.addEventListener('pointerdown',event=>event.stopPropagation());
+ heroSoundToggle?.addEventListener('click',()=>{
+  heroVideo.muted=!heroVideo.muted;
+  syncVideoSound();
+  playVideo();
+ });
+ heroVideo.addEventListener('volumechange',syncVideoSound);
+ heroVideo.addEventListener('play',syncVideoSound);
+ heroVideo.addEventListener('pause',syncVideoSound);
+ heroVideo.addEventListener('error',syncVideoSound);
  hero?.addEventListener('pointerdown',()=>{
   if(!heroVideo.paused)return;
   playVideo();
@@ -28,6 +45,7 @@ if(heroVideo){
   if(document.hidden){heroVideo.pause()}
   else playVideo();
  });
+ syncVideoSound();
  playVideo();
 }
 
@@ -186,26 +204,37 @@ function drawGiftIcon(c,x,y,r,kind){
  }
  c.restore();
 }
-// Use administrator-defined prize titles rather than generic gift labels.
-// Keep labels inside the visible wedge on 2–24-sector configurations.
-function wheelLabelLines(ctx,title,maxWidth,maxLines=2){
+// Preserve original prize titles in inventory and win receipts.
+// Only the small wheel sectors use compact display titles.
+function wheelDisplayTitle(prize,count){
+ if(prize.kind==='e')return fmt(prize.amount);
+ if(count>=15){
+  const compact={free:'ПРОКРУТ',pass:'ГОСТЬ',boost:'×2 ТАП',coupon:'КУПОН',gift:'ПРИЗ'};
+  return compact[prize.kind]||'ПРИЗ';
+ }
+ if(prize.kind==='free')return 'БЕСПЛАТНЫЙ ПРОКРУТ';
+ if(prize.kind==='pass')return 'ПРОПУСК ГОСТЯ';
+ if(prize.kind==='boost'&&/доход|тап/i.test(prize.title||''))return '×2 ДОХОД ЗА ТАП';
+ return String(prize.title||'ПРИЗ').replace(/[\u{1F300}-\u{1FAFF}\u2600-\u27BF\uFE0F]/gu,'').trim()||'ПРИЗ';
+}
+function wheelLabelLines(ctx,title,maxWidth,maxLines=3){
  const words=String(title||'ПРИЗ').trim().toUpperCase().split(/\s+/).filter(Boolean);
- const result=[];
+ const lines=[];let current='';
  for(const word of words){
-  const prev=result.length?result[result.length-1]:'';
-  const candidate=prev?prev+' '+word:word;
-  if(prev&&ctx.measureText(candidate).width>maxWidth&&result.length<maxLines)result.push(word);
-  else if(!result.length)result.push(word);
-  else result[result.length-1]=candidate;
+  const candidate=current?current+' '+word:word;
+  if(current&&ctx.measureText(candidate).width>maxWidth){lines.push(current);current=word;}
+  else current=candidate;
  }
- if(result.length>maxLines)result.length=maxLines;
- for(let i=0;i<result.length;i++){
-  let line=result[i];
-  if(ctx.measureText(line).width<=maxWidth)continue;
+ if(current)lines.push(current);
+ if(lines.length>maxLines){
+  lines.splice(maxLines-1,lines.length-maxLines+1,lines.slice(maxLines-1).join(' '));
+ }
+ return (lines.length?lines:['ПРИЗ']).map(line=>{
+  if(ctx.measureText(line).width<=maxWidth)return line;
+  const original=line;
   while(line.length>1&&ctx.measureText(line+'…').width>maxWidth)line=line.slice(0,-1);
-  result[i]=line+(line.length<result[i].length?'…':'');
- }
- return result.length?result:['ПРИЗ'];
+  return line===original?line:line+'…';
+ });
 }
 function drawWheel(){
  const cvs=$('wheelCanvas'),c=cvs.getContext('2d');if(!c||!state)return;
@@ -255,24 +284,34 @@ function drawWheel(){
   if(p.kind==='e')drawCanvasECoin(c,0,-iconSize*.85,iconSize*.72);
   else drawGiftIcon(c,0,-iconSize*.85,iconSize*.8,p.kind);
   c.shadowColor='#130017';c.shadowBlur=5;c.fillStyle='#fff';
-  const label=p.kind==='e'?fmt(p.amount):String(p.title||'ПРИЗ');
+  const label=wheelDisplayTitle(p,count);
   const subtitle=p.rarity==='legendary'?'★ ЛЕГЕНДА':p.rarity==='rare'?'★ РЕДКИЙ':p.rarity==='epic'?'✦ ЭПИК':p.kind==='e'?'е-баллов':p.kind==='boost'?fmt(p.amount)+' мин':'';
-  const available=r*.75*Math.sin(Math.min(Math.PI/2,sweep*.75));
-  const maxTextWidth=Math.max(66,Math.min(r*.72,available*1.65));
-  let fontSize=Math.max(15,Math.min(34,Math.round(270/count+12)));
-  if(count>14)fontSize=Math.min(fontSize,19);
-  c.font='900 '+fontSize+'px Arial,sans-serif';
-  const lines=wheelLabelLines(c,label,maxTextWidth,2);
-  const labelY=lines.length===1?fontSize*.48:fontSize*.10;
-  lines.forEach((line,index)=>{
+  // Restrict text to the width of the inner wedge, not its outer border.
+  const safeRadius=r*.55;
+  const maxTextWidth=Math.max(46,Math.min(r*.76,2*safeRadius*Math.sin(sweep/2)*.91));
+  let fontSize=Math.max(13,Math.min(29,Math.round(216/count+2)));
+  const maxLines=count>=11?2:3;
+  let lines=[];
+  while(fontSize>=13){
    c.font='900 '+fontSize+'px Arial,sans-serif';
-   c.fillStyle='#fff';c.shadowColor='#0a0419';c.shadowBlur=6;
-   c.fillText(line,0,labelY+index*fontSize*.94,maxTextWidth);
+   lines=wheelLabelLines(c,label,maxTextWidth,maxLines);
+   if(!lines.some(line=>line.endsWith('…')))break;
+   if(fontSize===13)break;
+   fontSize--;
+  }
+  const labelY=lines.length===1?fontSize*.32:-fontSize*.20;
+  lines.forEach((line,index)=>{
+   const y=labelY+index*fontSize*.94;
+   c.font='900 '+fontSize+'px Arial,sans-serif';
+   c.fillStyle='#fff';c.shadowColor='#100420';c.shadowBlur=5;
+   c.strokeStyle='#2b0b45';c.lineWidth=Math.max(2,fontSize*.11);
+   c.strokeText(line,0,y,maxTextWidth);
+   c.fillText(line,0,y,maxTextWidth);
   });
   if(subtitle){
-   c.font='700 '+Math.max(12,Math.round(fontSize*.57))+'px Arial,sans-serif';
-   c.fillStyle='#fff1c5';c.shadowBlur=3;
-   c.fillText(subtitle,0,(lines.length===1?fontSize*1.22:fontSize*1.70),maxTextWidth);
+   c.font='700 '+Math.max(11,Math.round(fontSize*.57))+'px Arial,sans-serif';
+   c.fillStyle='#fff2c6';c.shadowBlur=3;
+   c.fillText(subtitle,0,labelY+lines.length*fontSize*.94+fontSize*.20,maxTextWidth);
   }
   c.restore();
  }
@@ -293,7 +332,7 @@ function bulbs(){
  for(let i=0;i<48;i++){
   const a=i*Math.PI*2/48-Math.PI/2;
   const left=(50+47.3*Math.cos(a)).toFixed(2),top=(50+47.3*Math.sin(a)).toFixed(2);
-  html+='<span class="bulb" style="left:'+left+'%;top:'+top+'%;--blink:'+(i%7*.18).toFixed(2)+'s;--chase:'+(i%6*-.08).toFixed(2)+'s"></span>';
+  html+='<span class="bulb" style="left:'+left+'%;top:'+top+'%;--blink:'+(i%7*.18).toFixed(2)+'s;--chase:'+(i%6*-.08).toFixed(2)+'s;--bulb-hue:'+(i*360/48).toFixed(0)+'deg"></span>';
  }
  for(let i=0;i<24;i++){
   const a=i*Math.PI*2/24-.7,rad=53+(i%4)*5;
