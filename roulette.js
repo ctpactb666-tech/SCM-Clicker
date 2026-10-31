@@ -15,10 +15,15 @@ if(heroVideo){
  // frequency of the playing video, keeping its original sound audible.
  const reduceSpeakerMotion=window.matchMedia('(prefers-reduced-motion: reduce)');
  let heroAudioContext=null,heroAnalyser=null,bassFrame=0,lastBassFrame=0,previousBass=.12;
+ let bassLastNonzero=0;
  const videoAudible=()=>!document.hidden&&!heroVideo.paused&&!heroVideo.muted&&heroVideo.volume>0;
  const stopBassAnimation=()=>{
   if(bassFrame){cancelAnimationFrame(bassFrame);bassFrame=0;}
   hero?.style.removeProperty('--scm-speaker-bass');
+  hero?.style.removeProperty('--scm-speaker-scale');
+  hero?.style.removeProperty('--scm-speaker-ring-scale');
+  hero?.style.removeProperty('--scm-speaker-ring-opacity');
+  hero?.classList.remove('audio-reactive');
   previousBass=.12;
  };
  const runBassAnimation=()=>{
@@ -37,8 +42,22 @@ if(heroVideo){
      const count=Math.min(13,bands.length);
      for(let i=1;i<count;i++)total+=bands[i];
      const raw=total/Math.max(1,count-1)/255;
-     previousBass=previousBass*.53+Math.min(1,raw*2.35)*.47;
-     hero.style.setProperty('--scm-speaker-bass',previousBass.toFixed(3));
+     if(raw>.022)bassLastNonzero=timestamp;
+     // Android WebView can return silent analyser samples during playback.
+     const bassAvailable=timestamp-bassLastNonzero<1100;
+     hero.classList.toggle('audio-reactive',bassAvailable);
+     previousBass=previousBass*.5+Math.min(1,raw*3.15)*.5;
+     if(bassAvailable){
+      const level=Math.max(.18,previousBass);
+      // Precompute CSS values: older WebView doesn't support calc multiplication.
+      hero.style.setProperty('--scm-speaker-scale',(1+level*.47).toFixed(3));
+      hero.style.setProperty('--scm-speaker-ring-scale',(1+level*.22).toFixed(3));
+      hero.style.setProperty('--scm-speaker-ring-opacity',(0.22+level*.7).toFixed(3));
+     }else{
+      hero.style.removeProperty('--scm-speaker-scale');
+      hero.style.removeProperty('--scm-speaker-ring-scale');
+      hero.style.removeProperty('--scm-speaker-ring-opacity');
+     }
     }catch(e){stopBassAnimation();return;}
    }
    bassFrame=requestAnimationFrame(sample);
@@ -68,7 +87,8 @@ if(heroVideo){
     source.connect(analyser);
     analyser.connect(ctx.destination);
     heroAnalyser=analyser;
-    hero.classList.add('audio-reactive');
+    bassLastNonzero=0;
+    hero.classList.remove('audio-reactive');
     runBassAnimation();
    }).catch(()=>{
     hero.classList.remove('audio-reactive');
@@ -83,7 +103,7 @@ if(heroVideo){
    heroSoundToggle.setAttribute('aria-label',muted?'Включить звук видео':'Выключить звук видео');
    heroSoundToggle.title=muted?'Включить звук видео':'Выключить звук видео';
   }
-  hero?.classList.toggle('music-active',!heroVideo.paused&&!muted);
+  hero?.classList.toggle('music-active',!document.hidden&&!heroVideo.paused&&!muted&&!heroVideo.ended);
   if(muted||heroVideo.paused||document.hidden)stopBassAnimation();
   else runBassAnimation();
  };
@@ -103,6 +123,7 @@ if(heroVideo){
  });
  heroVideo.addEventListener('volumechange',syncVideoSound);
  heroVideo.addEventListener('play',syncVideoSound);
+ heroVideo.addEventListener('playing',syncVideoSound);
  heroVideo.addEventListener('pause',syncVideoSound);
  heroVideo.addEventListener('error',syncVideoSound);
  hero?.addEventListener('pointerdown',()=>{

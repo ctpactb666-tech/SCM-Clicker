@@ -1740,3 +1740,133 @@ body.roulette-spinning .wheel-spotlights i{background:linear-gradient(0deg,
   animation:none!important;transition:none!important;filter:none!important;
  }
 }
+
+/* SCM PARTY: speaker vibration / travelling music / audio waves (31 Oct).
+   The existing dance video is the only music source. No added soundtrack. */
+.hero.hero-with-video .cyber-speaker .speaker-driver{
+ z-index:3!important;
+ transition:transform .065s ease-out,filter .07s linear;
+}
+.hero.hero-with-video .cyber-speaker .speaker-pulse{
+ display:block;position:absolute;left:50%;z-index:2;
+ padding:0;margin:0;border:2px solid #d849ff!important;
+ border-radius:50%;background:transparent!important;
+ box-shadow:0 0 6px #f13cff,0 0 14px #8648ff!important;
+ transform:translate(-50%,-50%) scale(.97);
+ opacity:.16;pointer-events:none;animation:none!important;
+}
+.hero.hero-with-video .cyber-speaker .speaker-pulse-top{
+ top:35%;width:44%;height:auto;aspect-ratio:1;
+}
+.hero.hero-with-video .cyber-speaker .speaker-pulse-bottom{
+ top:68.5%;width:64%;height:auto;aspect-ratio:1;
+}
+.hero.hero-with-video.music-active:not(.audio-reactive) .cyber-speaker .speaker-driver-top{
+ animation:scmVisibleKick .48s ease-in-out infinite!important;
+}
+.hero.hero-with-video.music-active:not(.audio-reactive) .cyber-speaker .speaker-driver-bottom{
+ animation:scmVisibleKick .38s cubic-bezier(.15,.7,.35,1) infinite!important;
+}
+.hero.hero-with-video.music-active:not(.audio-reactive) .speaker-right .speaker-driver{
+ animation-delay:-.15s!important;
+}
+.hero.hero-with-video.music-active:not(.audio-reactive) .cyber-speaker .speaker-pulse{
+ animation:scmVisiblePulse .55s ease-out infinite!important;
+}
+.hero.hero-with-video.music-active:not(.audio-reactive) .cyber-speaker .speaker-pulse-bottom{
+ animation-duration:.38s!important;
+}
+.hero.hero-with-video.music-active.audio-reactive .cyber-speaker .speaker-driver{
+ animation:none!important;
+ transform:translate(-50%,-50%) scale(var(--scm-speaker-scale,1.08))!important;
+ filter:brightness(1.25);
+}
+.hero.hero-with-video.music-active.audio-reactive .cyber-speaker .speaker-pulse{
+ animation:none!important;
+ transform:translate(-50%,-50%) scale(var(--scm-speaker-ring-scale,1.04))!important;
+ opacity:var(--scm-speaker-ring-opacity,.45)!important;
+}
+@keyframes scmVisibleKick{
+ 0%,100%{transform:translate(-50%,-50%) scale(.96);filter:brightness(.90)}
+ 15%{transform:translate(-50%,-50%) scale(1.36);filter:brightness(1.65)}
+ 36%{transform:translate(-50%,-50%) scale(1.04);filter:brightness(1.14)}
+ 70%{transform:translate(-50%,-50%) scale(1.19);filter:brightness(1.30)}
+}
+@keyframes scmVisiblePulse{
+ 0%{opacity:.12;transform:translate(-50%,-50%) scale(.88)}
+ 26%{opacity:.9;transform:translate(-50%,-50%) scale(1.1)}
+ 100%{opacity:.08;transform:translate(-50%,-50%) scale(1.26)}
+}
+/* FX overlays are siblings of the SVG housing; the visuals never obstruct taps. */
+.hero.hero-with-video .speaker-fx{
+ display:block;position:absolute;z-index:6;bottom:44px;height:150px;
+ width:65px;pointer-events:none;opacity:0;visibility:hidden;
+ transition:opacity .18s linear,visibility .18s linear;
+}
+.hero.hero-with-video .speaker-fx-left{left:clamp(25px,10%,50px)}
+.hero.hero-with-video .speaker-fx-right{right:clamp(25px,10%,50px)}
+.hero.hero-with-video.music-active .speaker-fx{opacity:1;visibility:visible}
+.hero.hero-with-video .speaker-fx .speaker-note{
+ position:absolute;bottom:9px;left:15px;display:block;
+ color:#f2b9ff;font:900 24px/1 Arial,sans-serif;
+ text-shadow:0 0 5px #ffffffc0,0 0 10px #e82bff,0 0 17px #7437ff;
+ opacity:0;animation:none;will-change:transform,opacity;
+}
+.hero.hero-with-video .speaker-fx .note-1{
+ --dx:19px;--rise:-119px;--delay:0s;--dur:2.45s;font-size:24px;color:#f4b0ff;
+}
+.hero.hero-with-video .speaker-fx .note-2{
+ --dx:32px;--rise:-151px;--delay:-.68s;--dur:2.3s;font-size:21px;color:#88eaff;left:31px;
+}
+.hero.hero-with-video .speaker-fx .note-3{
+ --dx:10px;--rise:-132px;--delay:-1.26s;--dur:2.7s;font-size:22px;color:#ffdf77;left:10px;
+}
+.hero.hero-with-video .speaker-fx .note-4{
+ --dx:27px;--rise:-157px;--delay:-1.86s;--dur:2.35s;font-size:20px;color:#ee8aff;left:26px;
+}
+.hero.hero-with-video .speaker-fx-right .note-1{--dx:-19px}
+.hero.hero-with-video .speaker-fx-right .note-2{--dx:-32px}
+.hero.hero-with-video .speaker-fx-right .note-3{--dx:-10px}
+.hero.hero-with-video .speaker-fx-right .note-4{--dx:-27px}
+.hero.hero-with-video.music-active .speaker-fx .speaker-note{
+ animation:scmMusicNotesFly var(--dur,2.5s) linear var(--delay,0s) infinite!important;
+}
+@keyframes scmMusicNotesFly{
+ 0%{opacity:0;transform:translate(0,0) rotate(-14deg) scale(.45)}
+ 13%{opacity:.96}
+ 48%{opacity:.9}
+ 87%{opacity:.3}
+ 100%{opacity:0;transform:translate(var(--dx,20px),var(--rise,-132px)) rotate(19deg) scale(1.14)}
+}
+.hero.hero-with-video .speaker-fx .speaker-wave{
+ display:block;position:absolute;width:33px;height:60px;
+ top:52px;left:30px;border:2px solid #df7cff;border-left:0;
+ border-radius:50%;box-shadow:3px 0 8px #d953ff;
+ transform-origin:center;opacity:0;animation:none;
+}
+.hero.hero-with-video .speaker-fx-right .speaker-wave{
+ left:4px;border-left:2px solid #df7cff;border-right:0;
+ box-shadow:-3px 0 8px #d953ff;
+}
+.hero.hero-with-video.music-active .speaker-fx .speaker-wave{
+ animation:scmSpeakerSoundWave 1.08s ease-out infinite!important;
+}
+.hero.hero-with-video.music-active .speaker-fx .wave-two{animation-delay:-.54s!important}
+@keyframes scmSpeakerSoundWave{
+ 0%{opacity:0;transform:scale(.6)}
+ 28%{opacity:.92}
+ 100%{opacity:0;transform:scale(1.62)}
+}
+@media(max-width:350px){
+ .hero.hero-with-video .speaker-fx{width:47px;bottom:38px}
+ .hero.hero-with-video .speaker-fx-left{left:28px}
+ .hero.hero-with-video .speaker-fx-right{right:28px}
+ .hero.hero-with-video .speaker-fx .speaker-note{font-size:18px}
+}
+@media(prefers-reduced-motion:reduce){
+ .hero.hero-with-video .speaker-fx{display:none!important}
+ .hero.hero-with-video .cyber-speaker .speaker-pulse{display:none!important}
+ .hero.hero-with-video.music-active .cyber-speaker .speaker-driver{
+  animation:none!important;transform:translate(-50%,-50%) scale(1)!important;
+ }
+}
