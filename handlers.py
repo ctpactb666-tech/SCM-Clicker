@@ -15872,12 +15872,20 @@ def build_collection_two_wizard_settings(data: dict, mode: str, existing: dict) 
     # screenshot, not a cash transfer. Keep legacy ruby_price for schema
     # compatibility, but do not invent a new monetary charge in this wizard.
     sponsor_payment_required = False
+    # Older direct callers may omit these fields. The new master always asks
+    # for both before confirmation; old tests and archived rounds stay readable.
+    collector_nick = data.get("collector_nick", "")
+    collector_tag = data.get("collector_tag", "")
+    if collector_nick or collector_tag:
+        collector_nick, collector_tag = validate_collector(collector_nick, collector_tag)
     # A new wizard defines the next round's announcement and time.
     # Earlier edits in the standalone announcement menu must not replace
     # the values the administrator just entered in this wizard.
     return {
         "start_time": start_time,
         "announcement_text": announce.strip(),
+        "collector_nick": collector_nick,
+        "collector_tag": collector_tag,
         "ticket_price": ticket_price,
         "ruby_price": ruby_price,
         "max_donat": max_donat, "max_ruby": max_ruby, "max_guest": max_guest,
@@ -15993,10 +16001,17 @@ async def admin_auto_mode_confirm(callback: CallbackQuery, state: FSMContext):
     required = ('auto_announce', 'auto_time', 'auto_payment_method', 'auto_payment_phone',
                 'auto_payment_bank', 'auto_party_count', 'auto_max_donat', 'auto_max_tickets',
                 'auto_min_tickets', 'auto_price_per_ticket', 'auto_max_ruby', 'auto_min_ruby',
-                'auto_max_guest', 'auto_randomizer_enabled')
+                'auto_max_guest', 'auto_randomizer_enabled',
+                'collector_nick', 'collector_tag')
     if not all(k in data for k in required):
         await callback.answer("❌ Данные потерялись, начните заново", show_alert=True)
         await state.clear()
+        return
+
+    try:
+        wizard_collector(data)
+    except ValueError as exc:
+        await callback.answer("❌ " + str(exc), show_alert=True)
         return
 
     # Never execute the legacy slot-1 publisher for slot 2.
@@ -16100,6 +16115,8 @@ async def admin_auto_mode_confirm(callback: CallbackQuery, state: FSMContext):
     with Database() as db:
         db.set_setting('announcement_message_id', str(sent.message_id))
         db.set_setting('announcement_chat_id', str(chat_id))
+        db.set_setting('collection_1_collector_nick', data['collector_nick'])
+        db.set_setting('collection_1_collector_tag', data['collector_tag'])
         mark_collection_opened(db)
         # БАГ, который это чинит: "Собрано SCM" (total_revenue) - накопительный
         # счётчик, который раньше обнулялся ТОЛЬКО при явном закрытии/
@@ -17582,12 +17599,19 @@ async def admin_manual_collection_confirm(callback: CallbackQuery, state: FSMCon
     if data.get("manual_include_ruby") and not data.get("manual_include_donat"):
         data = dict(data, manual_max_guest=0, manual_guest_mode="none",
                     manual_guest_e_cost=0, manual_randomizer_enabled=False)
-    required = ['manual_announce', 'manual_time', 'manual_include_donat', 'manual_include_ruby']
+    required = ['manual_announce', 'manual_time', 'manual_include_donat', 'manual_include_ruby',
+                'collector_nick', 'collector_tag']
     if data.get('manual_include_donat'):
         required += ['manual_payment_method', 'manual_payment_phone', 'manual_payment_bank', 'manual_party_count']
     if not all(k in data for k in required):
         await callback.answer("❌ Данные потерялись, начните заново", show_alert=True)
         await state.clear()
+        return
+
+    try:
+        wizard_collector(data)
+    except ValueError as exc:
+        await callback.answer("❌ " + str(exc), show_alert=True)
         return
 
     # Manual slot 2 has its own settings, topic, applications and receipts.
@@ -17689,6 +17713,8 @@ async def admin_manual_collection_confirm(callback: CallbackQuery, state: FSMCon
     with Database() as db:
         db.set_setting('announcement_message_id', str(sent.message_id))
         db.set_setting('announcement_chat_id', str(chat_id))
+        db.set_setting('collection_1_collector_nick', data['collector_nick'])
+        db.set_setting('collection_1_collector_tag', data['collector_tag'])
         mark_collection_opened(db)
         db.set_setting('collection_created_by', str(callback.from_user.id))
         db.set_setting('collection_created_by_name', callback.from_user.full_name)
