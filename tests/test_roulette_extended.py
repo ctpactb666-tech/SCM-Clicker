@@ -63,26 +63,39 @@ class RouletteExtendedTest(unittest.TestCase):
             self.assertIsNone(parse_ref_code("/start rlt_123456788_" + code.rsplit("_", 1)[-1]))
             self.assertIsNone(parse_ref_code("/start rlt_123456789_ffffffffffff"))
 
-    def test_webview_sound_and_spin_resilience(self):
-        """Guard against missing MP3 paths and stuck Telegram WebView spins."""
-        script = (Path(__file__).resolve().parent.parent / "roulette.js").read_text(encoding="utf-8")
-        self.assertNotIn("new Audio('/roulette-spin.mp3')", script)
-        self.assertNotIn("new Audio('/roulette-rare.mp3')", script)
-        for feature in (
-            "AudioContext", "spinStartSound()", "stopAllAudio()",
-            "startTicks()", "stopTicks()", "winSound(out.prize)",
-        ):
-            if feature == "winSound(out.prize)":
-                # showWin() calls winSound(p), where p is out.prize.
-                self.assertIn("winSound(p)", script)
-            else:
-                self.assertIn(feature, script)
+    def test_original_sound_files_and_webview_roulette(self):
+        """The uploaded MP3s must ship with the app, not missing/synthetic melodies."""
+        root = Path(__file__).resolve().parent.parent
+        script = (root / "roulette.js").read_text(encoding="utf-8")
+        server = (root / "roulette.py").read_text(encoding="utf-8")
+        for asset, minimum_size in (("roulette-spin.mp3", 70000), ("roulette-rare.mp3", 25000)):
+            path = root / asset
+            self.assertTrue(path.is_file(), f"Missing uploaded sound: {asset}")
+            self.assertGreater(path.stat().st_size, minimum_size)
+            with path.open("rb") as stream:
+                self.assertIn(stream.read(3)[:2], (b"ID", b"\xff\xfb", b"\xff\xf3"))
+            self.assertIn(f"new Audio('/{asset}')", script)
+            self.assertIn(f'app.router.add_get("/{asset}"', server)
+
+        # Ratchet plays while spinning and is aligned to the CSS landing.
+        self.assertIn("spinStartSound()", script)
+        self.assertIn("alignSpinSound()", script)
+        self.assertIn("track.playbackRate=4.493063/4.15", script)
+        self.assertIn("track.loop=true", script)
+        self.assertIn("stopWheelMotor()", script)
+        self.assertIn("stopAllAudio()", script)
+        # All non-E items receive the supplied rare-gift MP3, while ordinary
+        # e-ball winnings play only the short synthesized beep.
+        self.assertIn("if(prize?.kind==='e')shortECoinBeep()", script)
+        self.assertIn("userAudioPlay(rouletteAudio.rare)", script)
+        self.assertIn("function startTicks(){}", script)
+        self.assertNotIn("sfxTone(", script)
         self.assertIn("AbortController", script)
         self.assertIn("sessionStorage.getItem('scmRoulettePendingKey')", script)
         self.assertIn("sessionStorage.removeItem('scmRoulettePendingKey')", script)
         self.assertIn("document.addEventListener('visibilitychange'", script)
         self.assertIn("const target=(360-prizeMiddleDeg(prizeid))%360", script)
-        html = (Path(__file__).resolve().parent.parent / "roulette.html").read_text(encoding="utf-8")
+        html = (root / "roulette.html").read_text(encoding="utf-8")
         for element_id in ("soundToggle", "soundVolume", "spinTrack", "wheelRotor", "winCoin"):
             self.assertIn('id="'+element_id+'"', html)
 
