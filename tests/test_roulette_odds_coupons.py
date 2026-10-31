@@ -17,6 +17,51 @@ from roulette_features import (
 
 
 class RouletteOddsCouponTests(unittest.TestCase):
+    def test_wallet_read_uses_same_chat_scope_as_core_ledger(self):
+        from types import SimpleNamespace
+        from unittest.mock import MagicMock
+        from roulette import _wallet_read
+
+        db = MagicMock()
+        query = db.query.return_value
+        query.filter.return_value = query
+        query.scalar.return_value = 177
+        with patch("clicker_api.core_chat_id", return_value=-1001234) as chat:
+            self.assertEqual(_wallet_read(db, 1234), 177)
+        chat.assert_called_once_with(db)
+        self.assertEqual(query.filter.call_count, 2)
+
+    def test_state_endpoint_reads_wallet_without_500(self):
+        import asyncio
+        import json
+        from types import SimpleNamespace
+        from unittest.mock import MagicMock
+        from roulette import get_state
+
+        db = MagicMock()
+        db.__enter__.return_value = db
+        db.get.return_value = None
+        db.query.return_value.filter.return_value.count.return_value = 0
+        # wallet lookup can use a distinct SQLAlchemy query from spin count
+        query = db.query.return_value
+        query.filter.return_value = query
+        query.count.return_value = 0
+        query.scalar.return_value = 250
+        with (patch("roulette.BotSession", return_value=db),
+              patch("roulette._principal", return_value=1234),
+              patch("roulette.allowed", return_value=True),
+              patch("roulette.public_enabled", return_value=False),
+              patch("roulette.is_admin", return_value=True),
+              patch("roulette.is_super", return_value=True),
+              patch("roulette.current_config", return_value=copy.deepcopy(DEFAULT)),
+              patch("roulette._history", return_value=[]),
+              patch("clicker_api.core_chat_id", return_value=-1001234)):
+            response = asyncio.run(get_state(SimpleNamespace()))
+        self.assertEqual(response.status, 200)
+        payload = json.loads(response.text)
+        self.assertEqual(payload["balance_e"], 250)
+        self.assertEqual(len(payload["config"]["prizes"]), len(DEFAULT["prizes"]))
+
     def test_fixed_percent_is_exact_and_old_weights_share_remainder(self):
         cfg = copy.deepcopy(DEFAULT)
         cfg["prizes"][0]["chance_percent"] = 2

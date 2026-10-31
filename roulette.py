@@ -275,6 +275,22 @@ def choose_prize(config):
     raise RuntimeError("Wheel selection failed")
 
 
+def _wallet_read(db, uid):
+    """Read authoritative SCM Bot E balance in the active transaction.
+
+    A completed spin and the displayed balance must use the same chat_id
+    filter as the shared Clicker/SCM balance ledger, without a second session.
+    """
+    from clicker_api import core_chat_id
+    cid = core_chat_id(db)
+    query = db.query(func.coalesce(func.sum(PlusPoint.amount), 0)).filter(
+        PlusPoint.receiver_id == uid
+    )
+    if cid:
+        query = query.filter(PlusPoint.chat_id == cid)
+    return max(0, int(query.scalar() or 0))
+
+
 def _date_start():
     now = datetime.utcnow()
     return datetime(now.year, now.month, now.day)
