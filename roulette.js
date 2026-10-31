@@ -221,130 +221,68 @@ async function refreshState(redraw=true){
 }
 
 
-/* Mechanical roulette audio — filtered wheel friction, ratchet clicks,
-   and bright metal/glass chimes. No musical oscillating "pum-pum" themes.
-   All sound begins only after the user taps the spin or sound control. */
-let audioCtx,noiseBuffer,wheelMotor=null;
+/* User-supplied roulette recordings. Do not synthesize substitute musical
+   themes. Sound is only started after a user gesture (Telegram WebView policy). */
+const rouletteAudio={
+ spin:new Audio('/roulette-spin.mp3'),
+ rare:new Audio('/roulette-rare.mp3')
+};
+for(const track of Object.values(rouletteAudio)){
+ track.preload='auto';
+ track.loop=false;
+ track.volume=soundVolume;
+}
+let beepCtx=null;
 function saveAudio(){
  try{localStorage.setItem('scm_roulette_sound_v1',JSON.stringify({enabled:soundOn,volume:soundVolume}))}catch(e){}
 }
 function updateSoundUI(){
  $('soundToggle').textContent=soundOn?'🔊 Звук колеса':'🔇 Звук выключен';
  $('soundToggle').setAttribute('aria-pressed',String(soundOn));
- $('soundVolume').value=Math.round(soundVolume*100);$('soundVolume').disabled=!soundOn;
+ $('soundVolume').value=Math.round(soundVolume*100);
+ $('soundVolume').disabled=!soundOn;
 }
-function audioReady(){
- if(!soundOn||soundVolume<=0)return false;
+function silenceTrack(track){
+ if(!track)return;
+ try{track.pause();track.currentTime=0}catch(e){}
+}
+function stopAllAudio(){
+ silenceTrack(rouletteAudio.spin);silenceTrack(rouletteAudio.rare);
+}
+function userAudioPlay(track){
+ if(!soundOn||soundVolume<=0)return;
  try{
-  const AC=window.AudioContext||window.webkitAudioContext;if(!AC)return false;
-  audioCtx=audioCtx||new AC();
-  if(audioCtx.state==='suspended')audioCtx.resume().catch(()=>{});
-  return true;
- }catch(e){return false}
-}
-function wheelNoise(){
- if(!noiseBuffer){
-  noiseBuffer=audioCtx.createBuffer(1,Math.ceil(audioCtx.sampleRate*.11),audioCtx.sampleRate);
-  const data=noiseBuffer.getChannelData(0);
-  for(let i=0;i<data.length;i++)data[i]=(Math.random()*2-1)*(.74+Math.sin(i*.14)*.13);
- }
- return noiseBuffer;
-}
-
-function ratchetClick(intensity=.42,timing=0){
- if(!audioReady())return;
- try{
-  const t=audioCtx.currentTime+Math.max(0,timing);
-  // Brief, woody ratchet impact followed by a short bright metal overtone.
-  const noise=audioCtx.createBufferSource(),body=audioCtx.createBiquadFilter(),env=audioCtx.createGain();
-  noise.buffer=wheelNoise();noise.playbackRate.value=.83+Math.random()*.35;
-  body.type='bandpass';body.frequency.value=580+Math.random()*170;body.Q.value=1.1;
-  const level=Math.min(.10,soundVolume*.13)*intensity;
-  env.gain.setValueAtTime(.0001,t);
-  env.gain.exponentialRampToValueAtTime(Math.max(.0002,level),t+.002);
-  env.gain.exponentialRampToValueAtTime(.0001,t+.026);
-  noise.connect(body).connect(env).connect(audioCtx.destination);
-  noise.start(t);noise.stop(t+.031);
-  const metal=audioCtx.createOscillator(),metalEnv=audioCtx.createGain();
-  metal.type='triangle';metal.frequency.setValueAtTime(1100,t);
-  metal.frequency.exponentialRampToValueAtTime(620,t+.025);
-  metalEnv.gain.setValueAtTime(.0001,t);
-  metalEnv.gain.exponentialRampToValueAtTime(Math.max(.0002,level*.12),t+.002);
-  metalEnv.gain.exponentialRampToValueAtTime(.0001,t+.028);
-  metal.connect(metalEnv).connect(audioCtx.destination);
-  metal.start(t);metal.stop(t+.031);
+  silenceTrack(track);
+  track.volume=soundVolume;
+  const started=track.play();
+  if(started?.catch)started.catch(()=>{});
  }catch(e){}
-}
-function startWheelMotor(){
- if(!audioReady())return;
- stopWheelMotor();
- try{
-  const src=audioCtx.createBufferSource(),filter=audioCtx.createBiquadFilter(),gain=audioCtx.createGain();
-  src.buffer=wheelNoise();src.loop=true;
-  src.playbackRate.value=.9;
-  filter.type='bandpass';filter.frequency.value=500;filter.Q.value=.55;
-  const t=audioCtx.currentTime;
-  filter.frequency.setValueAtTime(520,t);filter.frequency.exponentialRampToValueAtTime(1230,t+.40);
-  gain.gain.setValueAtTime(.0001,t);
-  gain.gain.linearRampToValueAtTime(Math.min(.028,soundVolume*.057),t+.35);
-  src.connect(filter).connect(gain).connect(audioCtx.destination);
-  src.start(t);wheelMotor={src,gain};
- }catch(e){}
-}
-function stopWheelMotor(){
- if(!wheelMotor)return;
- try{
-  const t=audioCtx.currentTime;
-  wheelMotor.gain.gain.cancelScheduledValues(t);
-  wheelMotor.gain.gain.setValueAtTime(Math.max(.0001,wheelMotor.gain.gain.value),t);
-  wheelMotor.gain.gain.exponentialRampToValueAtTime(.0001,t+.17);
-  wheelMotor.src.stop(t+.19);
- }catch(e){}
- wheelMotor=null;
 }
 function spinStartSound(){
- startWheelMotor();
- ratchetClick(.46);ratchetClick(.4,.12);
+ // 4.49-second supplied MP3. Rate matches 4.15-second wheel landing.
+ rouletteAudio.spin.playbackRate=1.08;
+ userAudioPlay(rouletteAudio.spin);
 }
-function spinTickSound(i){
- if(spinning)ratchetClick(.42+Math.min(i*.028,.25));
-}
-function stopTicks(){audioTickTimers.forEach(clearTimeout);audioTickTimers=[]}
-function startTicks(){
- stopTicks();
- // The linked roulette example uses a fast ratchet that progressively
- // slows: tick intervals grow from ~30 ms to ~390 ms near the final stop.
- // Keep total sound duration within the 4.15 s physical wheel slowdown.
- for(let i=0;i<=20;i++){
-  const delay=Math.round(22*i+9*i*i);
-  if(delay>=4100)break;
-  audioTickTimers.push(setTimeout(()=>spinTickSound(i),delay));
- }
-}
-function shimmer(freq=900,delay=0,weight=.4){
- if(!audioReady())return;
+function stopWheelMotor(){silenceTrack(rouletteAudio.spin)}
+function stopTicks(){} // No synthetic ticks over the authentic recording.
+function startTicks(){}
+function shortECoinBeep(){
+ if(!soundOn||soundVolume<=0)return;
  try{
-  const t=audioCtx.currentTime+delay;
-  for(const [harm,power,duration] of [[1,.70,.55],[1.51,.25,.39],[2.43,.12,.27]]){
-   const o=audioCtx.createOscillator(),g=audioCtx.createGain();
-   o.type='sine';o.frequency.value=freq*harm;
-   g.gain.setValueAtTime(.0001,t);
-   g.gain.exponentialRampToValueAtTime(Math.max(.0002,Math.min(.048,soundVolume*.077)*power*weight),t+.005);
-   g.gain.exponentialRampToValueAtTime(.0001,t+duration);
-   o.connect(g).connect(audioCtx.destination);o.start(t);o.stop(t+duration+.02);
-  }
+  const AudioContextCtor=window.AudioContext||window.webkitAudioContext;
+  if(!AudioContextCtor)return;
+  beepCtx=beepCtx||new AudioContextCtor();
+  if(beepCtx.state==='suspended')beepCtx.resume().catch(()=>{});
+  const t=beepCtx.currentTime,o=beepCtx.createOscillator(),g=beepCtx.createGain();
+  o.type='sine';o.frequency.setValueAtTime(1050,t);o.frequency.exponentialRampToValueAtTime(1330,t+.085);
+  g.gain.setValueAtTime(.0001,t);g.gain.exponentialRampToValueAtTime(Math.max(.0002,.038*soundVolume),t+.009);
+  g.gain.exponentialRampToValueAtTime(.0001,t+.125);
+  o.connect(g).connect(beepCtx.destination);o.start(t);o.stop(t+.135);
  }catch(e){}
 }
-function winSound(level){
- if(!audioReady())return;
- // Normal: one short crisp coin chime. Rare: 3 glass/metal glints.
- // Super: sparkling cascade (not a melody) plus bright final bell.
- const n=level==='super'?7:level==='rare'?3:1;
- for(let i=0;i<n;i++){
-  const offset=level==='super'?i*.085:level==='rare'?i*.13:0;
-  shimmer(740+i*(level==='super'?142:188),offset,level==='normal'?.70:.57);
- }
- if(level==='super'){ratchetClick(.8,.1);shimmer(1830,.66,.7)}
+function winSound(prize){
+ if(prize?.kind==='e')shortECoinBeep();
+ else userAudioPlay(rouletteAudio.rare);
 }
 function prizeAudioLevel(prize){
  const p=(state?.config?.prizes||[]).find(x=>x.id===prize.id);
@@ -355,13 +293,13 @@ function prizeAudioLevel(prize){
 }
 $('soundToggle').addEventListener('click',()=>{
  soundOn=!soundOn;
- if(!soundOn){stopTicks();stopWheelMotor()}
+ if(!soundOn)stopAllAudio();
  saveAudio();updateSoundUI();
- if(soundOn)ratchetClick(.45);
 });
 $('soundVolume').addEventListener('input',e=>{
  soundVolume=Math.max(0,Math.min(1,Number(e.target.value)/100));
- if(soundVolume===0)stopWheelMotor();
+ for(const track of Object.values(rouletteAudio))track.volume=soundVolume;
+ if(!soundVolume)stopAllAudio();
  saveAudio();
 });
 updateSoundUI();
@@ -384,7 +322,7 @@ function showWin(result){
  $('receiptBalance').textContent=fmt(result.balance_after??result.balance_e??state.balance_e)+' Е';
  const level=prizeAudioLevel(p);
  $('overlay').dataset.reward=level;
- $('overlay').hidden=false;winConfetti();winSound(level);
+ $('overlay').hidden=false;winConfetti();winSound(p);
 }
 function closeWin(){$('overlay').hidden=true;$('confetti').innerHTML=''}
 $('claimWin').addEventListener('click',closeWin);
@@ -438,7 +376,7 @@ async function spin(){
  if(spinning||!state)return;
  if(state.spins_today>=state.config.daily_spin_limit){notify('Дневной лимит вращений исчерпан');return}
  spinning=true;
- audioReady();spinStartSound();
+ spinStartSound();
  document.body.classList.add('roulette-spinning');
  render();
  $('spinLedger').hidden=true;
@@ -455,8 +393,6 @@ async function spin(){
   const duration=window.matchMedia('(prefers-reduced-motion: reduce)').matches?160:4300;
   await new Promise(resolve=>setTimeout(resolve,duration));
   stopWheelMotor();
-  // The final detent corresponds to the pointer settling on the server prize.
-  ratchetClick(.63);
   showWin(out);
   // An HTTP refresh can fail after a successful committed spin. Never
   // revert to the pre-spin balance on that transient failure.
