@@ -14243,7 +14243,9 @@ def _get_dynamic_admin_ids() -> list:
 def get_all_admin_ids() -> list:
     """Супер-админы из .env + динамические (модераторы) - полный список
     админов бота, одним списком строк-ID."""
+    from config import SCM_ROOT_ADMINS
     ids = {str(x) for x in config.ADMIN_IDS}
+    ids |= {str(x) for x in SCM_ROOT_ADMINS}
     ids |= set(_get_dynamic_admin_ids())
     return sorted(ids, key=int)
 

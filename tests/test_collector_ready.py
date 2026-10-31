@@ -88,6 +88,59 @@ class ReadyTest(unittest.TestCase):
             db.record.settings_json = '{"game_invitation":{"attempted":[]}}'
             self.assertIsNone(ready_invite_snapshot(db, 2))
 
+    def test_watchdog_notification_includes_root_administrators(self):
+        from unittest.mock import patch
+        with (patch.object(handlers.config, "ADMIN_IDS", [101]),
+              patch("config.SCM_ROOT_ADMINS", [201]),
+              patch.object(handlers, "_get_dynamic_admin_ids", return_value=["301"])):
+            self.assertEqual(handlers.get_all_admin_ids(), ["101", "201", "301"])
+
+    def test_single_tap_ready_callback_dispatches_without_confirmation(self):
+        async def run():
+            cb = SimpleNamespace(
+                from_user=SimpleNamespace(id=101),
+                message=SimpleNamespace(chat=SimpleNamespace(type="private")),
+                data="ready_invite:2:202",
+                answer=AsyncMock(),
+            )
+            state = MagicMock()
+            state.clear = AsyncMock()
+            state.get_data = AsyncMock(return_value={"invite_round_token": "202"})
+            snapshot = {"slot": 2, "token": "202",
+                        "collector_nick": "Night Lead", "collector_tag": "TAG"}
+            async def db_read(fn, slot):
+                return snapshot
+            with (patch.object(handlers, "is_admin", return_value=True),
+                  patch.object(handlers, "_run_bot_db", side_effect=db_read),
+                  patch.object(handlers, "prepare_saved_collector",
+                               new_callable=AsyncMock, return_value=True) as collector,
+                  patch.object(handlers, "invsel_send",
+                               new_callable=AsyncMock) as publisher):
+                await handlers.ready_invite_one_tap(cb, state)
+                collector.assert_awaited_once_with(state, 2)
+                publisher.assert_awaited_once_with(cb, state, from_ready=True)
+        asyncio.run(run())
+
+    def test_stale_round_does_not_publish(self):
+        async def run():
+            cb = SimpleNamespace(
+                from_user=SimpleNamespace(id=101),
+                message=SimpleNamespace(chat=SimpleNamespace(type="private")),
+                data="ready_invite:2:202",
+                answer=AsyncMock(),
+            )
+            state = MagicMock()
+            async def db_read(fn, slot):
+                return {"slot": 2, "token": "203"}
+            with (patch.object(handlers, "is_admin", return_value=True),
+                  patch.object(handlers, "_run_bot_db", side_effect=db_read),
+                  patch.object(handlers, "invsel_send",
+                               new_callable=AsyncMock) as publisher):
+                await handlers.ready_invite_one_tap(cb, state)
+                publisher.assert_not_awaited()
+                self.assertTrue(cb.answer.await_args.kwargs["show_alert"])
+        asyncio.run(run())
+
     def test_closed_round_is_not_ready(self):
         db = Db()
         db.open[1] = False
