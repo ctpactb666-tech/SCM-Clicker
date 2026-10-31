@@ -9,12 +9,14 @@ import hmac
 import json
 import os
 import re
+import secrets
 import time
 from datetime import datetime, timedelta
 
 import aiohttp
 from aiohttp import web
 from sqlalchemy import BigInteger, Column, DateTime, Integer, String, UniqueConstraint, func
+from sqlalchemy.exc import IntegrityError
 
 from models import Settings, Participant, ParticipantRole, NicknameRegistry, CollectionEntry, CollectionSlot
 from roulette import RouletteBase, RouletteSpin, BotSession, ROOT_IDS, _principal, allowed, is_admin, is_super
@@ -105,6 +107,186 @@ class RouletteReferral(RouletteBase):
     invitee_id = Column(BigInteger, primary_key=True)
     inviter_id = Column(BigInteger, nullable=False, index=True)
     invited_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+
+
+class RouletteReferralCode(RouletteBase):
+    """One stable, random invite CODE per SCM user; never exposes Telegram ID."""
+    __tablename__ = "scm_roulette_referral_codes"
+    user_id = Column(BigInteger, primary_key=True)
+    code = Column(String(20), unique=True, nullable=False, index=True)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+
+
+class RoulettePendingReferralCode(RouletteBase):
+    """A 90-second prompt only after FIRST successful nick/tag registration."""
+    __tablename__ = "scm_roulette_pending_referral_codes"
+    user_id = Column(BigInteger, primary_key=True)
+    chat_id = Column(BigInteger, nullable=False)
+    topic_id = Column(BigInteger, nullable=False)
+    prompt_message_id = Column(BigInteger, nullable=False)
+    registration_message_id = Column(BigInteger, nullable=True)
+    expires_at = Column(DateTime, nullable=False)
+
+
+REFERRAL_CODE_ALPHABET = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ"
+REFERRAL_CODE_PATTERN = re.compile(r"SCM-[23456789ABCDEFGHJKLMNPQRSTUVWXYZ]{10}")
+
+
+def referral_code_for_user(uid):
+    """Generate one permanent code, race-safe via DB uniqueness.
+
+    Older users also receive a code on their own Tasks screen. Only a new
+    invitee can enter a code within 90 seconds of first nick/tag registration.
+    """
+    uid = int(uid)
+    if uid <= 0:
+        raise ValueError("Недопустимый Telegram ID")
+    with BotSession() as db:
+        current = db.get(RouletteReferralCode, uid)
+        if current:
+            return current.code
+        for _ in range(6):
+            code = "SCM-" + "".join(secrets.choice(REFERRAL_CODE_ALPHABET) for i in range(10))
+            try:
+                db.add(RouletteReferralCode(user_id=uid, code=code))
+                db.commit()
+                return code
+            except IntegrityError:
+                db.rollback()
+                # Concurrent request for the same Telegram user should reuse
+                # the code committed by the other request.
+                found = db.get(RouletteReferralCode, uid)
+                if found:
+                    return found.code
+    raise RuntimeError("Не удалось создать код. Повтори попытку.")
+
+
+def nickname_is_registered(uid):
+    with BotSession() as db:
+        reg = db.query(NicknameRegistry.id).filter(
+            NicknameRegistry.user_id == uid,
+            func.length(func.trim(NicknameRegistry.game_nickname)) > 0,
+            func.length(func.trim(NicknameRegistry.game_tag)) > 0,
+        ).first()
+        return bool(reg)
+
+
+def start_nickname_referral_prompt(uid, chat_id, topic_id, prompt_id, registration_id):
+    """Persist a one-shot 90-second code entry window after successful +ник.
+
+    Does not mark ANY referral merely because user joined a chat. An admin
+    may independently send a usual private-group invitation link.
+    """
+    now = datetime.utcnow()
+    with BotSession() as db:
+        if db.get(RouletteReferral, uid):
+            return False
+        if not nickname_is_registered_session(db, uid):
+            return False
+        row = db.get(RoulettePendingReferralCode, uid)
+        if row is None:
+            db.add(RoulettePendingReferralCode(
+                user_id=uid, chat_id=chat_id, topic_id=topic_id,
+                prompt_message_id=prompt_id,
+                registration_message_id=registration_id,
+                expires_at=now + timedelta(seconds=90),
+            ))
+        else:
+            row.chat_id = chat_id
+            row.topic_id = topic_id
+            row.prompt_message_id = prompt_id
+            row.registration_message_id = registration_id
+            row.expires_at = now + timedelta(seconds=90)
+        db.commit()
+        return True
+
+
+def nickname_is_registered_session(db, uid):
+    return bool(db.query(NicknameRegistry.id).filter(
+        NicknameRegistry.user_id == uid,
+        func.length(func.trim(NicknameRegistry.game_nickname)) > 0,
+        func.length(func.trim(NicknameRegistry.game_tag)) > 0,
+    ).first())
+
+
+def get_pending_referral_prompt(uid, chat_id, topic_id=None):
+    with BotSession() as db:
+        row = db.get(RoulettePendingReferralCode, uid)
+        if row is None or row.chat_id != chat_id:
+            return None
+        if topic_id is not None and row.topic_id != topic_id:
+            return None
+        return {
+            "user_id": uid, "chat_id": row.chat_id, "topic_id": row.topic_id,
+            "prompt_message_id": row.prompt_message_id,
+            "registration_message_id": row.registration_message_id,
+            "expired": row.expires_at <= datetime.utcnow()
+        }
+
+
+def finish_referral_prompt(uid, chat_id, code=None, *, cancel=False):
+    """Atomically attribute an invitee once; invalid codes keep the 90s window.
+
+    Returns (status, prompt metadata). Only nick/tag-registered users with a
+    prompt created by their own first +ник in the approved topic may claim.
+    """
+    with BotSession() as db:
+        row = db.get(RoulettePendingReferralCode, uid)
+        if not row or row.chat_id != chat_id:
+            return "absent", None
+        info = {
+            "chat_id": row.chat_id, "prompt_message_id": row.prompt_message_id,
+            "registration_message_id": row.registration_message_id
+        }
+        now = datetime.utcnow()
+        if cancel or row.expires_at <= now:
+            db.delete(row)
+            db.commit()
+            return ("cancelled" if cancel else "expired"), info
+        cleaned = str(code or "").strip().upper().replace(" ", "")
+        if not REFERRAL_CODE_PATTERN.fullmatch(cleaned):
+            return "invalid", info
+        token = db.query(RouletteReferralCode).filter_by(code=cleaned).first()
+        if token is None:
+            return "invalid", info
+        if token.user_id == uid:
+            return "self", info
+        if not nickname_is_registered_session(db, uid):
+            return "unregistered", info
+        if db.get(RouletteReferral, uid):
+            db.delete(row)
+            db.commit()
+            return "already", info
+        try:
+            db.add(RouletteReferral(
+                invitee_id=uid,
+                inviter_id=token.user_id,
+                invited_at=now,
+            ))
+            db.delete(row)
+            db.commit()
+            return "accepted", info
+        except IntegrityError:
+            db.rollback()
+            return "already", info
+
+
+def pop_expired_referral_prompts():
+    """Called by a bot background worker, so prompts expire after restarts."""
+    now = datetime.utcnow()
+    with BotSession() as db:
+        rows = db.query(RoulettePendingReferralCode).filter(
+            RoulettePendingReferralCode.expires_at <= now
+        ).limit(100).all()
+        result = [
+            (row.chat_id, row.prompt_message_id, row.registration_message_id)
+            for row in rows
+        ]
+        for row in rows:
+            db.delete(row)
+        if rows:
+            db.commit()
+        return result
 
 
 class RoulettePrivateGroupInvite(RouletteBase):
@@ -470,8 +652,6 @@ async def tasks_state(req):
     friend_ids = await _verified_referral_ids(invitee_ids, required, chat_id) if needs_referrals else []
     member = await _membership(uid, chat_id=chat_id) if needs_group else False
 
-    # Do not hold the BOT DB transaction while resolving Telegram bot info.
-    username = await _resolve_bot_username()
     with BotSession() as db:
         if not allowed(db, uid):
             return j({"error": "Рулетка закрыта"}, 403)
@@ -483,17 +663,16 @@ async def tasks_state(req):
             claimed = bool(db.query(RouletteTaskClaim.id).filter_by(
                 user_id=uid, task_id=t["id"], period_key=_period(t)).first())
             out.append({**t, "progress": progress, "claimed": claimed})
-        link = ("https://t.me/" + username + "?start=" + _ref_code(uid)
-                if username and os.getenv("BOT_TOKEN") else "")
-        # The main chat is PRIVATE: do not expose a reusable group invite in
-        # /tasks or in messages sent to five friends. The bot issues one-use
-        # invites after referral /start, or on demand via group_invite.
+        # Admins can invite newcomers using the group's regular invitation.
+        # Attribution happens only after the newcomer enters this CODE in the
+        # nickname/topic prompt, not after following a Telegram deep link.
+        code = referral_code_for_user(uid)
         return j({
             "tasks": out,
-            "referral_link": link,
+            "referral_code": code,
+            "referral_status": "ready",
             "group_link": "",
-            "group_invite_mode": "single_use_bot",
-            "referral_status": "ready" if link else "unavailable",
+            "group_invite_mode": "admin_invite",
         })
 
 
