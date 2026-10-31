@@ -7,6 +7,8 @@ const heroVideo=$('heroVideo');
 const hero=$('home')?.querySelector('.hero');
 const heroSoundToggle=$('heroSoundToggle');
 let videoWantsPlay=true;
+// A single controller follows page navigation and Telegram app visibility.
+let syncHeroVideoPlayback=()=>{};
 if(heroVideo){
  heroVideo.muted=false;
  heroVideo.volume=1;
@@ -16,7 +18,8 @@ if(heroVideo){
  const reduceSpeakerMotion=window.matchMedia('(prefers-reduced-motion: reduce)');
  let heroAudioContext=null,heroAnalyser=null,bassFrame=0,lastBassFrame=0,previousBass=.12;
  let bassLastNonzero=0;
- const videoAudible=()=>!document.hidden&&!heroVideo.paused&&!heroVideo.muted&&heroVideo.volume>0;
+ const onVisibleHome=()=>!document.hidden&&(!document.body.dataset.page||document.body.dataset.page==='home');
+ const videoAudible=()=>onVisibleHome()&&!heroVideo.paused&&!heroVideo.muted&&heroVideo.volume>0;
  const stopBassAnimation=()=>{
   if(bassFrame){cancelAnimationFrame(bassFrame);bassFrame=0;}
   hero?.style.removeProperty('--scm-speaker-bass');
@@ -65,7 +68,7 @@ if(heroVideo){
   bassFrame=requestAnimationFrame(sample);
  };
  const initVideoBass=()=>{
-  if(reduceSpeakerMotion.matches||!heroVideo||!hero)return;
+  if(reduceSpeakerMotion.matches||!heroVideo||!hero||!onVisibleHome())return;
   if(heroAudioContext){
    if(heroAudioContext.state==='suspended'){
     heroAudioContext.resume().then(runBassAnimation).catch(()=>{hero.classList.remove('audio-reactive')});
@@ -103,16 +106,42 @@ if(heroVideo){
    heroSoundToggle.setAttribute('aria-label',muted?'Включить звук видео':'Выключить звук видео');
    heroSoundToggle.title=muted?'Включить звук видео':'Выключить звук видео';
   }
-  hero?.classList.toggle('music-active',!document.hidden&&!heroVideo.paused&&!muted&&!heroVideo.ended);
+  hero?.classList.toggle('music-active',onVisibleHome()&&!heroVideo.paused&&!muted&&!heroVideo.ended);
   if(muted||heroVideo.paused||document.hidden)stopBassAnimation();
   else runBassAnimation();
  };
  const playVideo=()=>{
-  if(document.hidden||!videoWantsPlay)return;
+  if(!onVisibleHome()||!videoWantsPlay||!heroVideo.paused)return;
   const pending=heroVideo.play();
   if(pending&&typeof pending.catch==='function')pending.catch(()=>{
    // Telegram may require a direct tap to start video with sound.
   });
+ };
+ syncHeroVideoPlayback=()=>{
+  if(!onVisibleHome()){
+   // Pause the media itself, not merely mute it: Android WebView must stop
+   // decoding frames and producing audio while another tab is shown.
+   stopBassAnimation();
+   hero?.classList.remove('music-active');
+   if(!heroVideo.paused)heroVideo.pause();
+   if(heroAudioContext&&heroAudioContext.state==='running'){
+    // Rapid tab changes can race an in-flight suspend(). Resume again if
+    // the player already returned to Home before suspension completed.
+    heroAudioContext.suspend().then(()=>{
+     if(onVisibleHome())heroAudioContext.resume().then(runBassAnimation).catch(()=>{});
+    }).catch(()=>{});
+   }
+   return;
+  }
+  // Keep the user's muted/unmuted selection and the current playback
+  // position. Telegram may require another user gesture for sound.
+  if(heroAudioContext&&heroAudioContext.state==='suspended'){
+   heroAudioContext.resume().then(()=>{
+    if(onVisibleHome())runBassAnimation();
+   }).catch(()=>{});
+  }
+  if(heroVideo.paused)playVideo();
+  else syncVideoSound();
  };
  heroSoundToggle?.addEventListener('pointerdown',event=>event.stopPropagation());
  heroSoundToggle?.addEventListener('click',()=>{
@@ -131,9 +160,10 @@ if(heroVideo){
   if(!heroVideo.paused)return;
   playVideo();
  },{passive:true});
- document.addEventListener('visibilitychange',()=>{
-  if(document.hidden){stopBassAnimation();heroVideo.pause();}
-  else {playVideo();runBassAnimation();}
+ document.addEventListener('visibilitychange',syncHeroVideoPlayback);
+ window.addEventListener('pagehide',()=>{
+  stopBassAnimation();
+  if(!heroVideo.paused)heroVideo.pause();
  });
  syncVideoSound();
  playVideo();
@@ -148,6 +178,7 @@ let pendingSpinKey=null;
 // Sound is always enabled at full app output: users control device volume.
 const soundVolume=1;
 let paintedWheelSignature='';
+let renderedPrizeListSignature=null,renderedHistorySignature=null;
 // Reuse the same approved classic gold 3D coin on the wallet, the spin
 // cost and the actual wheel canvas. Keep canvas fallback until asset loads.
 const goldCoinArt=new Image();
@@ -252,6 +283,7 @@ function goto(page){
   else b.removeAttribute('aria-current');
  });
  currentPage=page;document.body.dataset.page=page;scrollContentTop();
+ syncHeroVideoPlayback();
  if(page==='tasks')loadTasks();
  if(page==='prizes'){
   if(prizeTab==='mine')loadInventory();
@@ -548,7 +580,11 @@ function render(){
  $('heroAdminBtn').hidden=!state.is_super;
  $('spinBtn').disabled=spinning||!state.registered||state.spins_today>=state.config.daily_spin_limit||(state.free_spins<=0&&state.balance_e<state.config.cost_e);
  $('spinBtn').textContent=!state.registered?'🏷 СНАЧАЛА ЗАРЕГИСТРИРУЙТЕСЬ':spinning?'✨ КРУТИМ КОЛЕСО…':state.spins_today>=state.config.daily_spin_limit?'ЛИМИТ НА СЕГОДНЯ':state.free_spins>0?'🎟 КРУТИТЬ БЕСПЛАТНО':state.balance_e<state.config.cost_e?'НЕ ХВАТАЕТ '+fmt(state.config.cost_e-state.balance_e)+' Е':'⟳ КРУТИТЬ ЗА '+fmt(state.config.cost_e)+' Е';
- $('possibleList').innerHTML=state.config.prizes.filter(x=>x.active).map(p=>{
+ const visiblePrizes=state.config.prizes.filter(x=>x.active);
+ const prizesSignature=JSON.stringify(visiblePrizes);
+ if(prizesSignature!==renderedPrizeListSignature){
+  renderedPrizeListSignature=prizesSignature;
+  $('possibleList').innerHTML=visiblePrizes.map(p=>{
   const chance=Math.max(0,Math.min(100,Number(p.chance)||0));
   const chanceText=chance.toLocaleString('ru-RU',{maximumFractionDigits:2})+'%';
   const details=p.kind==='boost'?'Действует '+fmt(p.amount)+' минут':kindLabels[p.kind]||'Приз';
@@ -557,11 +593,17 @@ function render(){
    '<span class="rarity-chip">'+esc(rarityLabels[p.rarity]||'Обычный')+'</span>'+
     '<span class="chance-track" aria-hidden="true"><span style="width:'+chance+'%"></span></span></span>'+
    '<span class="percentage" aria-label="Вероятность '+chanceText+'">'+chanceText+'</span></div>';
- }).join('')||'<div class="empty-card">Нет активных призов</div>';
- $('historyList').innerHTML=(state.history||[]).map(p=>{
+  }).join('')||'<div class="empty-card">Нет активных призов</div>';
+ }
+ const history=state.history||[];
+ const historySignature=JSON.stringify(history);
+ if(historySignature!==renderedHistorySignature){
+  renderedHistorySignature=historySignature;
+  $('historyList').innerHTML=history.map(p=>{
   const net=Number(p.net_e??((p.kind==='e'?p.amount:0)-p.price_e));
   return '<div class="list-card"><span class="emblem">'+(icons[p.kind]||'🎁')+'</span><span class="list-card-main"><b>'+esc(p.title)+'</b><small>'+dateStr(p.date)+'</small><small>Прокрут: '+(p.price_e?'−'+fmt(p.price_e)+' Е':'бесплатно')+' · Приз: '+(p.won_e?'+'+fmt(p.won_e)+' Е':esc(p.title))+'</small></span><span class="percentage '+(net<0?'negative':'')+'">'+(net>0?'+':'')+fmt(net)+' Е</span></div>';
- }).join('')||'<div class="empty-card">Пока не было вращений</div>';
+  }).join('')||'<div class="empty-card">Пока не было вращений</div>';
+ }
  drawWheel();
 }
 async function refreshState(redraw=true){
@@ -810,7 +852,8 @@ async function spin(){
   if(!out.replayed)hallLoadedAt=0;
   if(out.config){
    state.config=out.config;
-   paintedWheelSignature='';
+   // Repaint only if server prize metadata changed. The canvas is static;
+   // the rotor CSS transform alone animates each spin.
    drawWheel();
   }
   const canLand=sectors().some(p=>p.id===out.prize.id);
@@ -1551,6 +1594,7 @@ bulbs();
   $('bottomNav').hidden=false;
   document.querySelector('#bottomNav [data-nav="home"]').setAttribute('aria-current','page');
   render();
+  syncHeroVideoPlayback();
   if(!state.registered)showRegistrationGuide();
   loadHallOfFame();
  }catch(e){

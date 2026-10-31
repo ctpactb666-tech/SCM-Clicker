@@ -4,6 +4,7 @@ This module does not alter Clicker taps, upgrades, collection registration,
 or either collection's lifecycle. Feature is OFF for ordinary users by default.
 """
 import json
+import logging
 import os
 import re
 import secrets
@@ -20,6 +21,32 @@ from models import SessionLocal as BotSession, engine as bot_engine, Settings, P
 
 # Separate metadata: models.init_db() must NOT depend on roulette tables.
 RouletteBase = declarative_base()
+_RL_LOGGER = logging.getLogger("scm.roulette")
+_RL_SLOW_LOG_TS = {}
+
+
+def _timed_roulette_api(handler):
+    """Log only unusually slow roulette HTTP routes, without private data.
+
+    Includes worker queueing, database locks and external verification.
+    Throttled per path to avoid overwhelming Bothost logs during bursts.
+    """
+    async def wrapped(request):
+        started = time.monotonic()
+        try:
+            return await handler(request)
+        finally:
+            elapsed_ms = (time.monotonic() - started) * 1000
+            if elapsed_ms >= 800:
+                path = request.path
+                now = time.monotonic()
+                if now - _RL_SLOW_LOG_TS.get(path, -1e9) >= 60:
+                    _RL_SLOW_LOG_TS[path] = now
+                    _RL_LOGGER.warning(
+                        "SLOW_ROULETTE_API path=%s duration_ms=%.0f",
+                        path, elapsed_ms
+                    )
+    return wrapped
 
 
 FLAG = "scm_roulette_public_enabled"
@@ -548,7 +575,9 @@ def install_routes(app):
         ("get", "/api/roulette/admin", admin_get),
         ("post", "/api/roulette/admin/save", admin_save),
     ] + extra_routes():
-        getattr(app.router, "add_" + method)(path, _offload(fn))
+        getattr(app.router, "add_" + method)(
+            path, _timed_roulette_api(_offload(fn))
+        )
     async def page(req):
         return web.FileResponse(Path(__file__).with_name("roulette.html"),
                                 headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
