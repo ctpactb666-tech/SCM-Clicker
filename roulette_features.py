@@ -652,6 +652,7 @@ async def tasks_state(req):
     friend_ids = await _verified_referral_ids(invitee_ids, required, chat_id) if needs_referrals else []
     member = await _membership(uid, chat_id=chat_id) if needs_group else False
 
+    code = referral_code_for_user(uid)
     with BotSession() as db:
         if not allowed(db, uid):
             return j({"error": "Рулетка закрыта"}, 403)
@@ -666,7 +667,6 @@ async def tasks_state(req):
         # Admins can invite newcomers using the group's regular invitation.
         # Attribution happens only after the newcomer enters this CODE in the
         # nickname/topic prompt, not after following a Telegram deep link.
-        code = referral_code_for_user(uid)
         return j({
             "tasks": out,
             "referral_code": code,
