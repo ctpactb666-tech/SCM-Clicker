@@ -1165,3 +1165,37 @@ body.roulette-spinning .wheel-hub{
 @media(prefers-reduced-motion:reduce){
  #overlay .win-coin.money-win .e-coin-win{animation:none!important}
 }
+
+
+/* Roulette verified tasks — compact explanatory copy + explicit re-check. */
+#tasks .page-title{padding-bottom:14px}
+#tasks .tasks-refresh{
+ display:inline-flex;align-items:center;justify-content:center;
+ margin-top:12px;min-height:37px;padding:7px 14px;
+ border:1px solid #8a55c6;border-radius:10px;
+ background:linear-gradient(120deg,#27143b,#1c1234);
+ color:#e1c9ff;font-size:12px;font-weight:750;
+ box-shadow:inset 0 1px 0 #ffffff18;
+}
+#tasks .tasks-refresh:disabled{opacity:.5}
+#tasks .task-card{align-items:center;min-height:88px}
+#tasks .task-card .list-card-main{min-width:0}
+#tasks .task-instructions{
+ display:block;margin-top:6px;line-height:1.4;
+ color:#aca4c6;font-size:10.5px;
+ overflow-wrap:anywhere;
+}
+#tasks .task-card .tinybtn{
+ min-width:88px;min-height:40px;padding:8px 10px;
+ border:1px solid #57f4b5;
+ border-radius:11px;
+}
+#tasks .task-card .tinybtn.claimed{
+ background:linear-gradient(160deg,#27213c,#201934);
+ border-color:#413558;color:#a69bb9;box-shadow:none;
+}
+#tasks .referral-block p{line-height:1.55}
+@media(max-width:355px){
+ #tasks .task-card{gap:8px;padding-inline:8px}
+ #tasks .task-card .tinybtn{min-width:75px;padding-inline:7px}
+}
