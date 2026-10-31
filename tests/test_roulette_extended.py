@@ -99,6 +99,42 @@ class RouletteExtendedTest(unittest.TestCase):
         for element_id in ("soundToggle", "soundVolume", "spinTrack", "wheelRotor", "winCoin"):
             self.assertIn('id="'+element_id+'"', html)
 
+    def test_reference_ui_prize_names_and_live_navigation(self):
+        """Protect the nine-screen visual design without affecting real odds."""
+        root = Path(__file__).resolve().parent.parent
+        script = (root / "roulette.js").read_text(encoding="utf-8")
+        html = (root / "roulette.html").read_text(encoding="utf-8")
+        css = (root / "roulette.css").read_text(encoding="utf-8")
+
+        # The drawn labels must use actual prize titles, not generic gift tags.
+        self.assertIn("function wheelLabelLines(", script)
+        self.assertIn("String(p.title||'ПРИЗ')", script)
+        self.assertIn("wheelLabelLines(c,label,maxTextWidth,2)", script)
+        self.assertIn("const chance=Math.max(0,Math.min(100,Number(p.chance)||0))", script)
+        self.assertIn("chance-track", script)
+        self.assertIn("data-complete=", script)
+        self.assertIn("data-kind=", script)
+        for text in ("Крутим колесо…", "Колесо замедляется…", "Приз определён!"):
+            self.assertIn(text, script)
+
+        for element_id in ("wheelStatus", "prizeHeading", "prizeSubheading"):
+            self.assertIn('id="' + element_id + '"', html)
+            self.assertIn("('" + element_id + "')", script)
+        for name in ('home', 'wheel', 'tasks', 'prizes'):
+            self.assertIn('data-nav="' + name + '"', html)
+        self.assertIn('class="cta-wheel-icon"', html)
+        for rule in ("SCM PARTY • DESIGN SYSTEM V3", ".chance-track",
+                     ".wheel-status", ".cta-wheel-icon",
+                     "#bottomNav button.active", "scmBulbChaseGPU"):
+            self.assertIn(rule, css)
+
+        # Wheel animation is isolated to the rotor: the bottom bar must not
+        # be translated or jitter when the wheel moves.
+        self.assertIn("contain:layout style", css)
+        self.assertIn("position:fixed", css)
+        self.assertEqual(css.count("SCM PARTY • DESIGN SYSTEM V3"), 1)
+        self.assertEqual(css.count("{"), css.count("}"))
+
     def test_db_unique_receipts(self):
         engine = create_engine("sqlite:///:memory:")
         RouletteBase.metadata.create_all(engine)
