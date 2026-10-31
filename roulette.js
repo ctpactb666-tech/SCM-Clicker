@@ -932,21 +932,26 @@ const adminTitles={settings:'Настройка призов',prize_edit:'Ред
 function numberField(name,value,min,max,label){
  return '<label>'+label+'<input type="number" data-config="'+name+'" value="'+Number(value)+'" min="'+min+'" max="'+max+'"></label>';
 }
+function effectivePrizeChance(prize,prizes){
+ const fixed=prizes.reduce((n,p)=>n+(p.active&&p.chance_percent!=null?Number(p.chance_percent)||0:0),0);
+ const flexible=prizes.reduce((n,p)=>n+(p.active&&p.chance_percent==null&&p.weight>0?Number(p.weight):0),0);
+ if(!prize.active)return 0;
+ if(prize.chance_percent!=null)return Number(prize.chance_percent)||0;
+ return flexible&&prize.weight>0?Math.max(0,100-fixed)*prize.weight/flexible:0;
+}
 function prizeChanceText(prize,prizes){
- const total=prizes.reduce((n,p)=>n+(p.active&&p.weight>0?p.weight:0),0);
- return (total&&prize.active&&prize.weight>0?100*prize.weight/total:0)
-  .toLocaleString('ru-RU',{maximumFractionDigits:2})+'%';
+ return effectivePrizeChance(prize,prizes).toLocaleString('ru-RU',{maximumFractionDigits:4})+'%';
 }
 function renderPrizeEditor(){
  if(!adminData)return '';
  const prizes=adminData.config.prizes;
  let html='<div class="admin-prize-list">';
  prizes.forEach((p,i)=>{
-  const active=p.active&&p.weight>0;
-  html+='<button type="button" class="admin-prize-card" data-editprize="'+i+'">'+
+  const active=p.active&&(p.weight>0||p.chance_percent!=null);
+  html+='<button type="button" class="admin-prize-card" data-editprize="'+i+'" data-rarity="'+at(p.rarity||'common')+'">'+
    '<span class="admin-prize-icon">'+(icons[p.kind]||'🎁')+'</span>'+
    '<span class="admin-prize-copy"><strong>'+esc(p.title)+'</strong>'+
-   '<small>Слот №'+(i+1)+' · '+esc(kindLabels[p.kind]||'Приз')+'</small></span>'+
+   '<small>Слот №'+(i+1)+' · '+esc(kindLabels[p.kind]||'Приз')+' · '+esc(rarityLabels[p.rarity]||'Обычный')+'</small></span>'+
    '<span class="admin-prize-odds">'+prizeChanceText(p,prizes)+
    '<small class="'+(active?'is-on':'is-off')+'">'+(active?'Активен':'Отключён')+'</small></span>'+
    '<span class="admin-prize-chevron" aria-hidden="true">›</span></button>';
@@ -954,7 +959,7 @@ function renderPrizeEditor(){
  html+='</div><button class="admin-add-prize" type="button" id="addPrize">＋ Добавить приз</button>';
  return html+
   '<button class="admin-primary-save" id="savePrizes" type="button">Сохранить все изменения</button>'+
-  adminNotice('Вероятности автоматически рассчитываются из веса активных призов. Итог определяет сервер.');
+  adminNotice('Точный шанс 1–50% закрепляется за призом. Остаток распределяется по весу остальных активных призов. Выигрыш выбирает только сервер.');
 }
 function renderSinglePrizeEditor(){
  if(!adminData||adminEditorIndex<0||adminEditorIndex>=adminData.config.prizes.length){
@@ -963,23 +968,31 @@ function renderSinglePrizeEditor(){
  const p=adminData.config.prizes[adminEditorIndex];
  const typeOptions=[
   ['e','Е-баллы'],['free','Бесплатный прокрут'],['boost','×2 к тапу'],
-  ['gift','Подарок'],['pass','Пропуск на сбор']
+  ['gift','Подарок'],['coupon','Купон / ссылка'],['pass','Пропуск на сбор']
  ].map(([type,label])=>'<option value="'+type+'"'+(p.kind===type?' selected':'')+'>'+label+'</option>').join('');
+ const rarityOptions=Object.entries(rarityLabels).map(([key,label])=>
+  '<option value="'+key+'"'+((p.rarity||'common')===key?' selected':'')+'>'+label+'</option>').join('');
  return '<div class="admin-single-prize" data-prizeindex="'+adminEditorIndex+'">'+
   '<div class="prize-editor-preview">'+
-    '<span class="prize-editor-emblem">'+(icons[p.kind]||'🎁')+'</span>'+
-    '<span><strong>'+esc(p.title)+'</strong><small>Вероятность сейчас: '+prizeChanceText(p,adminData.config.prizes)+'</small></span>'+
+   '<span class="prize-editor-emblem">'+(icons[p.kind]||'🎁')+'</span>'+
+   '<span><strong>'+esc(p.title)+'</strong><small>Вероятность сейчас: '+prizeChanceText(p,adminData.config.prizes)+'</small></span>'+
   '</div>'+
   '<div class="prize-editor-fields">'+
     '<label class="field-wide">Название приза<input data-field="title" maxlength="120" value="'+at(p.title)+'" required></label>'+
     '<label class="field-wide">Тип приза<select data-field="kind">'+typeOptions+'</select></label>'+
-    '<label data-amount-label>'+(p.kind==='e'?'Количество Е':p.kind==='boost'?'Длительность (мин)':p.kind==='gift'?'Количество (не используется)':p.kind==='pass'?'Количество пропусков':'Количество вращений')+'<input data-field="amount" inputmode="numeric" type="number" step="1" value="'+Number(p.amount)+'"></label>'+
-    '<label>Вес вероятности<input data-field="weight" inputmode="numeric" type="number" step="1" min="0" max="100000" value="'+Number(p.weight)+'"></label>'+
+    '<label data-amount-label>'+(p.kind==='e'?'Количество Е':p.kind==='boost'?'Длительность (мин)':p.kind==='gift'||p.kind==='coupon'?'Количество (не используется)':p.kind==='pass'?'Количество пропусков':'Количество вращений')+'<input data-field="amount" inputmode="numeric" type="number" step="1" value="'+Number(p.amount)+'"></label>'+
+    '<label>Редкость<select data-field="rarity">'+rarityOptions+'</select></label>'+
+    '<label>Точный шанс 1–50%<input data-field="chance_percent" type="number" step="1" min="1" max="50" inputmode="numeric" placeholder="Авто (по весу)" value="'+(p.chance_percent??'')+'"></label>'+
+    '<label>Вес обычной вероятности<input data-field="weight" type="number" step="1" min="0" max="100000" inputmode="numeric" value="'+Number(p.weight)+'"></label>'+
+    '<div class="prize-link-fields field-wide" data-link-fields '+(['gift','coupon'].includes(p.kind)?'':'hidden')+'>'+
+      '<label>HTTPS-ссылка на приз<input data-field="url" type="url" maxlength="500" placeholder="https://example.com/redeem" value="'+at(p.url||'')+'"></label>'+
+      '<label data-promo-field '+(p.kind==='coupon'?'':'hidden')+'>Промокод<input data-field="coupon_code" maxlength="80" placeholder="SCM-2026" value="'+at(p.coupon_code||'')+'"></label>'+
+    '</div>'+
     '<label class="admin-switch-row field-wide">Активен'+
       '<span class="admin-switch"><input type="checkbox" data-field="active" '+(p.active?'checked':'')+' aria-label="Приз активен"><span class="admin-switch-track" aria-hidden="true"></span></span>'+
     '</label>'+
   '</div>'+
-  '<p class="editor-hint">Вес — относительный шанс. Указанные проценты пересчитываются для всех активных призов. Для Е установите сумму в пределах настроенного лимита.</p>'+
+  '<p class="editor-hint">Пустой процент означает распределение по весу. Например, 1% у легендарного приза — один выигрыш из 100 вращений в среднем, но не гарантия в каждом блоке из 100. Сумма точных процентов не должна превышать 100%. Купону нужен промокод или HTTPS-ссылка.</p>'+
   '<button class="admin-primary-save" type="button" id="savePrizes">Сохранить изменения</button>'+
   '<button class="admin-delete-prize" type="button" data-removeprize="'+adminEditorIndex+'">🗑 Удалить приз</button>'+
   '</div>';
@@ -1006,7 +1019,9 @@ function pullPrizes(){
   const p=adminData.config.prizes[Number(row.dataset.prizeindex)];
   row.querySelectorAll('[data-field]').forEach(input=>{
    const k=input.dataset.field;
-   p[k]=k==='active'?input.checked:(k==='amount'||k==='weight'?Number(input.value):input.value);
+   p[k]=k==='active'?input.checked:
+     k==='chance_percent'?(input.value.trim()===''?null:Number(input.value)):
+     (k==='amount'||k==='weight'?Number(input.value):input.value);
   });
  });
 }
@@ -1022,6 +1037,7 @@ function pullTasks(){
 }
 async function adminOpen(key){
  if(!adminData||!adminTaskData)return notify('Настройки ещё загружаются');
+ if(!state.is_super&&['settings','prize_edit','probability','cost','limits'].includes(key))return notify('Редактирование настроек доступно только суперадминистратору');
  $('adminMenu').hidden=true;$('adminDetail').hidden=false;$('returnBotBtn').hidden=true;
  $('admin').classList.add('admin-detail-open');
  $('adminDetailTitle').textContent=adminTitles[key]||key;
@@ -1030,8 +1046,9 @@ async function adminOpen(key){
  if(key==='settings')h=renderPrizeEditor();
  if(key==='prize_edit')h=renderSinglePrizeEditor();
  if(key==='probability'){
-  h='<div class="admin-block">'+adminNotice('Вероятности определяются весами активных секторов. Результат выбирает сервер; сумма автоматически нормализуется до 100%.')+
-  adminData.config.prizes.map(p=>'<div class="list-card"><span class="emblem">'+(icons[p.kind]||'🎁')+'</span><span class="list-card-main"><b>'+esc(p.title)+'</b><small>Вес '+p.weight+' · '+(p.active?'Включён':'Отключён')+'</small></span></div>').join('')+'</div><button data-adminview="settings" class="outlined-button">Редактировать веса в настройке призов</button>';
+  h='<div class="admin-block">'+adminNotice('Точный шанс (1–50%) резервируется за выбранным призом. Остаток распределяется между другими активными призами по весу; неактивные призы не выпадают.')+
+   adminData.config.prizes.map(p=>'<div class="list-card prize-card" data-rarity="'+at(p.rarity||'common')+'"><span class="emblem">'+(icons[p.kind]||'🎁')+'</span><span class="list-card-main"><b>'+esc(p.title)+'</b><small>'+esc(rarityLabels[p.rarity]||'Обычный')+' · '+(p.chance_percent==null?'Вес '+p.weight:'Точно '+p.chance_percent+'%')+' · '+(p.active?'Включён':'Отключён')+'</small></span><span class="percentage">'+prizeChanceText(p,adminData.config.prizes)+'</span></div>').join('')+
+   '</div><button data-adminview="settings" class="outlined-button">Редактировать призы и проценты</button>';
  }
  if(key==='cost')h='<div class="admin-block"><div class="form-grid">'+numberField('cost_e',adminData.config.cost_e,1,10000,'Стоимость вращения в Е')+'</div></div><button class="neon-button" id="saveConfig">💾 Сохранить</button>';
  if(key==='limits')h='<div class="admin-block"><div class="form-grid">'+numberField('min_e',adminData.config.min_e,1,500,'Минимальная награда Е')+numberField('max_e',adminData.config.max_e,1,500,'Максимальная награда Е')+numberField('daily_spin_limit',adminData.config.daily_spin_limit,1,200,'Вращений в день')+'</div></div>'+adminNotice('Изменение минимума или максимума требует скорректировать денежные слоты, иначе сервер не сохранит настройки.')+'<button class="neon-button" id="saveConfig">💾 Сохранить</button>';
@@ -1119,16 +1136,25 @@ $('returnBotBtn').addEventListener('click',()=>{
 $('adminMenu').addEventListener('click',e=>{const b=e.target.closest('[data-adminview]');if(b)adminOpen(b.dataset.adminview)});
 $('adminDetail').addEventListener('change',e=>{
  const c=e.target.closest('[data-field="kind"]');
- if(c){
-  const row=c.closest('[data-prizeindex]'),amt=row&&row.querySelector('[data-field="amount"]');
-  if(amt){const defaults={e:50,free:1,boost:60,gift:0,pass:1};amt.value=defaults[c.value]??0}
-  const amountLabel=row&&row.querySelector('[data-amount-label]');
-  if(amountLabel&&amountLabel.firstChild){
-   amountLabel.firstChild.textContent={
-    e:'Количество Е',free:'Количество вращений',boost:'Длительность (мин)',
-    gift:'Количество (не используется)',pass:'Количество пропусков'
-   }[c.value]||'Количество';
-  }
+ if(!c)return;
+ const row=c.closest('[data-prizeindex]'),amt=row?.querySelector('[data-field="amount"]');
+ if(amt){const defaults={e:50,free:1,boost:60,gift:0,coupon:0,pass:1};amt.value=defaults[c.value]??0}
+ const amountLabel=row?.querySelector('[data-amount-label]');
+ if(amountLabel&&amountLabel.firstChild){
+  amountLabel.firstChild.textContent={
+   e:'Количество Е',free:'Количество вращений',boost:'Длительность (мин)',
+   gift:'Количество (не используется)',coupon:'Количество (не используется)',pass:'Количество пропусков'
+  }[c.value]||'Количество';
+ }
+ const linkFields=row?.querySelector('[data-link-fields]');
+ if(linkFields)linkFields.hidden=!['gift','coupon'].includes(c.value);
+ const promo=row?.querySelector('[data-promo-field]');
+ if(promo)promo.hidden=c.value!=='coupon';
+ if(row&&!['gift','coupon'].includes(c.value)){
+  const url=row.querySelector('[data-field="url"]'),code=row.querySelector('[data-field="coupon_code"]');
+  if(url)url.value='';if(code)code.value='';
+ }else if(row&&c.value==='gift'){
+  const code=row.querySelector('[data-field="coupon_code"]');if(code)code.value='';
  }
 });
 $('adminDetail').addEventListener('click',async e=>{
@@ -1169,7 +1195,7 @@ $('adminDetail').addEventListener('click',async e=>{
   if(adminData.config.prizes.length>=24)return notify('Максимум 24 сектора');
   adminData.config.prizes.push({
    id:'p_'+Date.now().toString(36),title:'Новый подарок',
-   kind:'gift',amount:0,weight:1,active:false
+   kind:'gift',amount:0,weight:1,active:false,rarity:'rare',chance_percent:null,url:'',coupon_code:''
   });
   adminEditorIndex=adminData.config.prizes.length-1;
   await adminOpen('prize_edit');
