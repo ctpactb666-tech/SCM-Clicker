@@ -29,7 +29,19 @@ function notify(text){const x=$('toast');x.textContent=String(text);x.classList.
 async function api(path,method='GET',data){
  const opts={method,credentials:'same-origin',cache:'no-store',headers:{'X-Telegram-Init-Data':tg&&tg.initData||''}};
  if(data!==undefined){opts.headers['Content-Type']='application/json';opts.body=JSON.stringify(data);}
- const res=await fetch(path,opts);let out={};try{out=await res.json()}catch(e){}
+ // A stalled Telegram WebView request must never leave the wheel spinning
+ // forever. A timed-out POST may still have committed server-side, so the
+ // spin idempotency key is intentionally retained for the next retry.
+ const controller=typeof AbortController==='function'?new AbortController():null;
+ if(controller)opts.signal=controller.signal;
+ const timeout=controller?setTimeout(()=>controller.abort(),18000):null;
+ let res;
+ try{res=await fetch(path,opts)}
+ catch(err){
+  if(err&&err.name==='AbortError')throw Error('Сервер не ответил вовремя');
+  throw err;
+ }finally{if(timeout!==null)clearTimeout(timeout)}
+ let out={};try{out=await res.json()}catch(e){}
  if(!res.ok){const error=Error(out.error||'Ошибка сервера: '+res.status);error.status=res.status;throw error}
  return out;
 }
@@ -471,6 +483,12 @@ async function spin(){
   render();
   await refreshState();
  }catch(e){
+  // Definitive client rejections do not represent an unfinished charge.
+  // Keep the same key for timeouts/5xx because the server may have committed.
+  if(e.status>=400&&e.status<500){
+   pendingSpinKey=null;
+   try{sessionStorage.removeItem('scmRoulettePendingKey')}catch(err){}
+  }
   // A failed/ambiguous HTTP request must not leave a spinning UI or a stale
   // displayed debit. Reusing the same key is safe if the server committed.
   $('spinLedger').hidden=true;
@@ -486,6 +504,16 @@ async function spin(){
  }
 }
 $('spinBtn').addEventListener('click',spin);
+// Mobile WebView can suspend when Telegram is backgrounded. Stop the sound
+// immediately; never interrupt the server transaction or erase its result.
+document.addEventListener('visibilitychange',()=>{
+ if(document.hidden)stopAllAudio();
+});
+document.addEventListener('keydown',e=>{
+ if(e.key!=='Escape')return;
+ if(!$('helpOverlay').hidden)$('helpOverlay').hidden=true;
+ else if(!$('overlay').hidden&&!spinning)closeWin();
+});
 
 function rewardText(t){return t.reward_kind==='e'?fmt(t.reward)+' Е':fmt(t.reward)+' бесплатных вращ.'}
 function taskAction(t){
