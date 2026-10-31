@@ -15,6 +15,7 @@ try{
 }catch(e){}
 let paintedWheelSignature='';
 let adminHistoryOffset=0;
+let adminEditorIndex=-1;
 const icons={e:'<span class="e-coin e-coin-list" aria-label="Е-баллы">Е</span>',free:'🎟️',gift:'🎁',boost:'⚡',pass:'🎟️'};
 const taskIcons={visit_bot:'🏠',taps:'👆',clicker_registered:'🎮',collection:'🏆',chat_member:'👥',referrals:'💌'};
 const kindLabels={e:'Е-баллы',free:'Бесплатный прокрут',gift:'Подарок',boost:'×2 к доходу за тап',pass:'Бесплатный пропуск гостя на сбор за Е'};
@@ -693,22 +694,61 @@ async function loadAdmin(){
   const mass=document.querySelector('[data-adminview="mass"]');if(mass)mass.hidden=!state.is_super;
  }catch(e){notify(e.message)}
 }
-const adminTitles={settings:'Настройка призов',probability:'Вероятности выпадения',cost:'Стоимость вращения',limits:'Лимиты и ограничения',missions:'Ежедневные задания',statistics:'Статистика',allhistory:'История всех выигрышей',gifts:'Выдача подарков',mass:'Массовая выдача призов'};
+const adminTitles={settings:'Настройка призов',prize_edit:'Редактирование приза',probability:'Вероятности выпадения',cost:'Стоимость вращения',limits:'Лимиты и ограничения',missions:'Ежедневные задания',statistics:'Статистика',allhistory:'История всех выигрышей',gifts:'Выдача подарков',mass:'Массовая выдача призов'};
 function numberField(name,value,min,max,label){
  return '<label>'+label+'<input type="number" data-config="'+name+'" value="'+Number(value)+'" min="'+min+'" max="'+max+'"></label>';
 }
+function prizeChanceText(prize,prizes){
+ const total=prizes.reduce((n,p)=>n+(p.active&&p.weight>0?p.weight:0),0);
+ return (total&&prize.active&&prize.weight>0?100*prize.weight/total:0)
+  .toLocaleString('ru-RU',{maximumFractionDigits:2})+'%';
+}
 function renderPrizeEditor(){
  if(!adminData)return '';
- let html='<div id="editorPrizes">';
- adminData.config.prizes.forEach((p,i)=>{
- html+='<div class="admin-block" data-prizeindex="'+i+'"><div class="action-row"><h4>🎁 Слот №'+(i+1)+'</h4><button type="button" data-removeprize="'+i+'" class="danger mini-control">Удалить</button></div><div class="form-grid">'+
- '<label>Название<input data-field="title" maxlength="120" value="'+at(p.title)+'"></label>'+
- '<label>Тип<select data-field="kind"><option value="e" '+(p.kind==='e'?'selected':'')+'>Е-баллы</option><option value="free" '+(p.kind==='free'?'selected':'')+'>Бесплатный прокрут</option><option value="boost" '+(p.kind==='boost'?'selected':'')+'>×2 к тапу</option><option value="gift" '+(p.kind==='gift'?'selected':'')+'>Подарок</option><option value="pass" '+(p.kind==='pass'?'selected':'')+'>Бесплатный пропуск на сбор</option></select></label>'+
- '<label>Количество Е / минут<input data-field="amount" type="number" value="'+p.amount+'"></label>'+
- '<label>Вес вероятности<input data-field="weight" type="number" min="0" max="100000" value="'+p.weight+'"></label>'+
- '<label class="checkline"><input type="checkbox" data-field="active" '+(p.active?'checked':'')+'> Активен</label></div></div>';
+ const prizes=adminData.config.prizes;
+ let html='<div class="admin-prize-list">';
+ prizes.forEach((p,i)=>{
+  const active=p.active&&p.weight>0;
+  html+='<button type="button" class="admin-prize-card" data-editprize="'+i+'">'+
+   '<span class="admin-prize-icon">'+(icons[p.kind]||'🎁')+'</span>'+
+   '<span class="admin-prize-copy"><strong>'+esc(p.title)+'</strong>'+
+   '<small>Слот №'+(i+1)+' · '+esc(kindLabels[p.kind]||'Приз')+'</small></span>'+
+   '<span class="admin-prize-odds">'+prizeChanceText(p,prizes)+
+   '<small class="'+(active?'is-on':'is-off')+'">'+(active?'Активен':'Отключён')+'</small></span>'+
+   '<span class="admin-prize-chevron" aria-hidden="true">›</span></button>';
  });
- return html+'</div><button class="outlined-button" id="addPrize" type="button">＋ Добавить сектор</button><button id="savePrizes" class="neon-button" style="margin-top:13px" type="button">💾 Сохранить призы</button>';
+ html+='</div><button class="admin-add-prize" type="button" id="addPrize">＋ Добавить приз</button>';
+ return html+
+  '<button class="admin-primary-save" id="savePrizes" type="button">Сохранить все изменения</button>'+
+  adminNotice('Вероятности автоматически рассчитываются из веса активных призов. Итог определяет сервер.');
+}
+function renderSinglePrizeEditor(){
+ if(!adminData||adminEditorIndex<0||adminEditorIndex>=adminData.config.prizes.length){
+  return adminNotice('Не удалось найти приз для редактирования.');
+ }
+ const p=adminData.config.prizes[adminEditorIndex];
+ const typeOptions=[
+  ['e','Е-баллы'],['free','Бесплатный прокрут'],['boost','×2 к тапу'],
+  ['gift','Подарок'],['pass','Пропуск на сбор']
+ ].map(([type,label])=>'<option value="'+type+'"'+(p.kind===type?' selected':'')+'>'+label+'</option>').join('');
+ return '<div class="admin-single-prize" data-prizeindex="'+adminEditorIndex+'">'+
+  '<div class="prize-editor-preview">'+
+    '<span class="prize-editor-emblem">'+(icons[p.kind]||'🎁')+'</span>'+
+    '<span><strong>'+esc(p.title)+'</strong><small>Вероятность сейчас: '+prizeChanceText(p,adminData.config.prizes)+'</small></span>'+
+  '</div>'+
+  '<div class="prize-editor-fields">'+
+    '<label class="field-wide">Название приза<input data-field="title" maxlength="120" value="'+at(p.title)+'" required></label>'+
+    '<label class="field-wide">Тип приза<select data-field="kind">'+typeOptions+'</select></label>'+
+    '<label>Количество / длительность<input data-field="amount" inputmode="numeric" type="number" step="1" value="'+Number(p.amount)+'"></label>'+
+    '<label>Вес вероятности<input data-field="weight" inputmode="numeric" type="number" step="1" min="0" max="100000" value="'+Number(p.weight)+'"></label>'+
+    '<label class="admin-switch-row field-wide">Активен'+
+      '<span class="admin-switch"><input type="checkbox" data-field="active" '+(p.active?'checked':'')+' aria-label="Приз активен"><span class="admin-switch-track" aria-hidden="true"></span></span>'+
+    '</label>'+
+  '</div>'+
+  '<p class="editor-hint">Вес — относительный шанс. Указанные проценты пересчитываются для всех активных призов. Для Е установите сумму в пределах настроенного лимита.</p>'+
+  '<button class="admin-primary-save" type="button" id="savePrizes">Сохранить изменения</button>'+
+  '<button class="admin-delete-prize" type="button" data-removeprize="'+adminEditorIndex+'">🗑 Удалить приз</button>'+
+  '</div>';
 }
 function renderTasksEditor(){
  if(!adminTaskData)return '';
@@ -752,6 +792,7 @@ async function adminOpen(key){
  $('adminDetail').dataset.view=key;
  let h='';
  if(key==='settings')h=renderPrizeEditor();
+ if(key==='prize_edit')h=renderSinglePrizeEditor();
  if(key==='probability'){
   h='<div class="admin-block">'+adminNotice('Вероятности определяются весами активных секторов. Результат выбирает сервер; сумма автоматически нормализуется до 100%.')+
   adminData.config.prizes.map(p=>'<div class="list-card"><span class="emblem">'+(icons[p.kind]||'🎁')+'</span><span class="list-card-main"><b>'+esc(p.title)+'</b><small>Вес '+p.weight+' · '+(p.active?'Включён':'Отключён')+'</small></span></div>').join('')+'</div><button data-adminview="settings" class="outlined-button">Редактировать веса в настройке призов</button>';
@@ -800,7 +841,16 @@ async function loadAllHistory(){
   $('loadAllHistory').hidden=!data.has_more;
  }catch(err){notify(err.message)}
 }
-function adminBack(){$('adminMenu').hidden=false;$('adminDetail').hidden=true;$('adminDetailContent').innerHTML=''}
+function adminBack(){
+ if($('adminDetail').dataset.view==='prize_edit'){
+  adminEditorIndex=-1;
+  adminOpen('settings');
+  return;
+ }
+ $('adminMenu').hidden=false;
+ $('adminDetail').hidden=true;
+ $('adminDetailContent').innerHTML='';
+}
 $('adminBack').addEventListener('click',adminBack);
 $('adminMenu').addEventListener('click',e=>{const b=e.target.closest('[data-adminview]');if(b)adminOpen(b.dataset.adminview)});
 $('adminDetail').addEventListener('change',e=>{
@@ -808,24 +858,65 @@ $('adminDetail').addEventListener('change',e=>{
  if(c){const row=c.closest('[data-prizeindex]'),amt=row&&row.querySelector('[data-field="amount"]');if(amt){const defaults={e:50,free:1,boost:60,gift:0,pass:1};amt.value=defaults[c.value]||0}}
 });
 $('adminDetail').addEventListener('click',async e=>{
- const sub=e.target.closest('[data-adminview]');if(sub){adminOpen(sub.dataset.adminview);return}
- const rem=e.target.closest('[data-removeprize]');if(rem){
-  pullPrizes();if(adminData.config.prizes.length<=2)return notify('Должно быть не менее двух секторов');
-  adminData.config.prizes.splice(Number(rem.dataset.removeprize),1);
-  $('adminDetailContent').innerHTML=renderPrizeEditor();return;
+ const sub=e.target.closest('[data-adminview]');
+ if(sub){adminOpen(sub.dataset.adminview);return}
+ const edit=e.target.closest('[data-editprize]');
+ if(edit){
+  pullPrizes();
+  adminEditorIndex=Number(edit.dataset.editprize);
+  await adminOpen('prize_edit');
+  return;
+ }
+ const rem=e.target.closest('[data-removeprize]');
+ if(rem){
+  pullPrizes();
+  const index=Number(rem.dataset.removeprize);
+  const prizes=adminData.config.prizes;
+  if(prizes.length<=2)return notify('Должно быть не менее двух секторов');
+  if(!Number.isInteger(index)||index<0||index>=prizes.length)return;
+  if(!window.confirm('Удалить приз «'+prizes[index].title+'» из рулетки?'))return;
+  const snapshot=prizes.slice();
+  prizes.splice(index,1);
+  rem.disabled=true;
+  try{
+   const out=await api('/api/roulette/admin/save','POST',adminData.config);
+   adminData.config=out.config;adminEditorIndex=-1;
+   await refreshState();await adminOpen('settings');
+   notify('Приз удалён. Настройки рулетки сохранены.');
+  }catch(err){
+   adminData.config.prizes=snapshot;
+   rem.disabled=false;
+   notify(err.message);
+  }
+  return;
  }
  if(e.target.closest('#addPrize')){
-  pullPrizes();if(adminData.config.prizes.length>=24)return notify('Максимум 24 сектора');
-  adminData.config.prizes.push({id:'p_'+Date.now().toString(36),title:'Новый подарок',kind:'gift',amount:0,weight:1,active:false});
-  $('adminDetailContent').innerHTML=renderPrizeEditor();return;
- }
- if(e.target.closest('#savePrizes')||e.target.closest('#saveConfig')){
   pullPrizes();
-  document.querySelectorAll('[data-config]').forEach(el=>{adminData.config[el.dataset.config]=Number(el.value)});
+  if(adminData.config.prizes.length>=24)return notify('Максимум 24 сектора');
+  adminData.config.prizes.push({
+   id:'p_'+Date.now().toString(36),title:'Новый подарок',
+   kind:'gift',amount:0,weight:1,active:false
+  });
+  adminEditorIndex=adminData.config.prizes.length-1;
+  await adminOpen('prize_edit');
+  return;
+ }
+ const save=e.target.closest('#savePrizes, #saveConfig');
+ if(save){
+  pullPrizes();
+  document.querySelectorAll('[data-config]').forEach(el=>{
+   adminData.config[el.dataset.config]=Number(el.value);
+  });
+  save.disabled=true;
   try{
-   const out=await api('/api/roulette/admin/save','POST',adminData.config);adminData.config=out.config;
-   notify('✓ Настройки рулетки сохранены');await refreshState();
-  }catch(err){notify(err.message)}return;
+   const out=await api('/api/roulette/admin/save','POST',adminData.config);
+   adminData.config=out.config;adminEditorIndex=-1;
+   await refreshState();
+   if($('adminDetail').dataset.view==='prize_edit')await adminOpen('settings');
+   notify('✓ Настройки рулетки сохранены');
+  }catch(err){notify(err.message)}
+  finally{save.disabled=false}
+  return;
  }
  const rm=e.target.closest('[data-removetask]');if(rm){pullTasks();adminTaskData.tasks.splice(Number(rm.dataset.removetask),1);$('adminDetailContent').innerHTML=renderTasksEditor();return}
  if(e.target.closest('#addTask')){
