@@ -174,36 +174,63 @@ class CollectorWizardTests(unittest.TestCase):
                         (manual_preview if mode == "manual" else auto_preview).assert_awaited_once()
         asyncio.run(run())
 
-    def test_saved_collector_skips_repeated_picker_in_reply_admin_menu(self):
+    def test_publish_list_uses_saved_collector_for_both_rounds(self):
         async def run():
             db = FakeRounds()
-            msg = SimpleNamespace(
-                chat=SimpleNamespace(type="private"),
+            for slot, nick, tag in ((1, "Day Lead", "DAY-123"),
+                                    (2, "Night Lead", "NIGHT-456")):
+                with self.subTest(slot=slot):
+                    cb = SimpleNamespace(
+                        from_user=SimpleNamespace(id=55),
+                        message=SimpleNamespace(chat=SimpleNamespace(type="private")),
+                        data=f"collection_slot:invite:{slot}",
+                        answer=AsyncMock(),
+                    )
+                    state = MemoryState()
+                    with (
+                        patch.object(handlers, "is_admin", return_value=True),
+                        patch.object(handlers, "Database", return_value=context(db)),
+                        patch.object(handlers, "render_invite_send_confirm",
+                                     new_callable=AsyncMock) as confirmation,
+                        patch.object(handlers, "render_invite_collector_list",
+                                     new_callable=AsyncMock) as picker,
+                    ):
+                        await handlers.handle_collection_slot_choice(cb, state)
+                        self.assertEqual(state.data["invite_collector_nick"], nick)
+                        self.assertEqual(state.data["invite_collector_tag"], tag)
+                        self.assertTrue(state.data["invite_collector_from_setup"])
+                        picker.assert_not_awaited()
+                        confirmation.assert_awaited_once()
+        asyncio.run(run())
+
+    def test_publish_list_fails_closed_without_wizard_identity(self):
+        async def run():
+            db = FakeRounds(second=("", ""))
+            cb = SimpleNamespace(
                 from_user=SimpleNamespace(id=55),
-                text="🎮 Выбрать собирателя №2",
+                message=SimpleNamespace(chat=SimpleNamespace(type="private")),
+                data="collection_slot:invite:2",
                 answer=AsyncMock(),
             )
             state = MemoryState()
             with (
                 patch.object(handlers, "is_admin", return_value=True),
                 patch.object(handlers, "Database", return_value=context(db)),
-                patch.object(handlers, "send_message_with_background",
-                             new_callable=AsyncMock,
-                             return_value=SimpleNamespace(message_id=80)),
-                patch.object(handlers, "render_invite_send_confirm",
-                             new_callable=AsyncMock) as confirmation,
-                patch.object(handlers, "send_invite_collector_list_new",
+                patch.object(handlers, "render_invite_collector_list",
                              new_callable=AsyncMock) as picker,
             ):
-                msg.bot = SimpleNamespace()
-                await handlers.handle_admin_invite_btn(msg, state)
-                self.assertEqual(state.data["invite_collector_nick"], "Night Lead")
-                self.assertEqual(state.data["invite_collector_tag"], "NIGHT-456")
-                self.assertTrue(state.data["invite_collector_from_setup"])
-                self.assertEqual(state.data["invite_round_token"], "202")
+                await handlers.handle_collection_slot_choice(cb, state)
                 picker.assert_not_awaited()
-                confirmation.assert_awaited_once()
+                self.assertTrue(cb.answer.await_args.kwargs["show_alert"])
         asyncio.run(run())
+
+    def test_admin_keyboard_has_one_publish_action_not_collector_pickers(self):
+        from keyboards import Keyboards
+        buttons = [button.text for row in
+                   Keyboards.admin_root_keyboard().keyboard for button in row]
+        self.assertIn("📤 Опубликовать список", buttons)
+        self.assertNotIn("🎮 Выбрать собирателя №1", buttons)
+        self.assertNotIn("🎮 Выбрать собирателя №2", buttons)
 
     def test_stale_buttons_cannot_publish_previous_collector(self):
         async def run():
