@@ -417,11 +417,12 @@ def _collection_progress(db, uid):
 
 
 def _referral_candidates(db, inviter_id, limit=200):
-    """Verified BOT first use + new registration + valid nick/tag in SCM topic.
+    """Eligible unique friends attributed after first nickname/tag registration.
 
-    capture_referral() only inserts on the invitee's first authenticated /start
-    and rejects already registered participants and nickname-registry users.
-    Linking alone is not enough. Final membership is checked LIVE separately.
+    New friends enter their inviter's permanent code in the 90-second topic
+    prompt. Final task progress still requires SCM Bot registration/consent,
+    a valid nick/tag record and LIVE membership of the main chat.
+    Historical /start attributions remain readable for compatibility.
     """
     rows = (
         db.query(RouletteReferral.invitee_id)
