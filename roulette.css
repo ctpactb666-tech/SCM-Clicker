@@ -960,3 +960,173 @@ body:not(.roulette-spinning) .wheel-sparks i{will-change:auto}
 @media(prefers-reduced-motion:reduce){
  .bulb,body.roulette-spinning .bulb{animation:none!important;opacity:.88}
 }
+
+
+/* ================= SCM PARTY V4 • PRIZE CABINET =================
+   Additional reference-matched states, scoped to existing roulette
+   screens. Preserve wheel layout and Telegram safe areas.
+   =============================================================== */
+/* During pre-result rotation use the rainbow blur shown in the reference.
+   Landing reveals the true server-selected sector before the pointer stops. */
+.wheel-motion-blur{
+ position:absolute;inset:0;border-radius:50%;z-index:4;pointer-events:none;opacity:0;
+ background:
+  radial-gradient(circle at 46% 44%,#ffffff20 2%,transparent 48%),
+  repeating-conic-gradient(from -8deg,#e720be 0deg 17deg,#ffae20 25deg,#73e447 39deg,
+    #18cef3 54deg,#1556f5 68deg,#8e24e9 84deg,#e720be 100deg);
+ filter:blur(12px) saturate(1.6);
+ transform:scale(1.04);
+ transition:opacity .12s linear;
+}
+body.roulette-spinning:not(.roulette-landing) .wheel-motion-blur{opacity:.96}
+body.roulette-spinning.roulette-landing .wheel-motion-blur{
+ animation:scmWheelReveal 4.15s ease-out forwards;
+}
+@keyframes scmWheelReveal{
+ 0%,33%{opacity:.98;filter:blur(13px) saturate(1.6)}
+ 68%{opacity:.78;filter:blur(9px) saturate(1.4)}
+ 89%{opacity:.27;filter:blur(4px)}
+ 100%{opacity:0;filter:blur(0)}
+}
+body.roulette-landing .wheel-pointer{
+ filter:drop-shadow(0 0 8px #ffdf72)
+}
+body.roulette-spinning .wheel-hub{
+ box-shadow:0 0 0 4px #a2600c,0 0 0 6px #ffe991,0 0 29px #ffc653,inset 0 0 19px #d64aff;
+}
+@media(prefers-reduced-motion:reduce){
+ .wheel-motion-blur,body.roulette-spinning:not(.roulette-landing) .wheel-motion-blur{
+  display:none!important;opacity:0!important;animation:none!important;
+ }
+}
+/* "Мои призы" — active/used genuine server inventory tabs. */
+.inventory-panel{min-width:0}
+.inventory-tabs{display:grid;grid-template-columns:1fr 1fr;gap:5px;
+ margin:1px 0 13px;padding:4px;border:1px solid #50377c;
+ background:#0e1129;border-radius:12px}
+.inventory-tabs button{display:flex;align-items:center;justify-content:center;gap:7px;
+ padding:9px 5px;min-height:43px;border-radius:9px;border:1px solid transparent;
+ background:transparent;color:#c2b4de;font-size:clamp(11px,3vw,13px);
+ font-weight:750}
+.inventory-tabs button span{display:grid;place-items:center;min-width:22px;min-height:21px;
+ padding:0 4px;border-radius:7px;background:#2b2046;color:#d7c7eb;
+ font-size:10px;font-variant-numeric:tabular-nums}
+.inventory-tabs button.selected{color:#fff;border-color:#e69cfc;
+ background:linear-gradient(180deg,#e648fa,#8f0cf2 80%);
+ box-shadow:inset 0 1px 0 #ffe2ffd1,0 0 13px #bb3af657}
+.inventory-tabs button.selected span{background:#f8cfff38;color:#fff}
+.inventory-tabs button:focus-visible{outline:2px solid #ffe58a;outline-offset:2px}
+.inventory-card{min-height:61px}
+.inventory-state{display:block;max-width:43%;text-align:right;color:#7dffb8;
+ font-size:clamp(10px,2.8vw,12px);font-weight:750;line-height:1.25}
+.inventory-state.pending{color:#ffd374}
+.inventory-state.muted{color:#a9a5c2}
+#myPrizeList .tinybtn{background:linear-gradient(180deg,#38f197,#04ae57);
+ border-color:#9effd0;min-width:95px}
+#myPrizeList .empty-card{margin-top:6px}
+/* Admin prize catalogue. Clearly distinguish display and edit states. */
+#admin .admin-return-bot{
+ display:block;width:100%;min-height:49px;margin:17px 0 11px;
+ border:1.5px solid #d34b65;border-radius:12px;
+ color:#ffaebf;background:linear-gradient(100deg,#2a0b18,#1b0b1e);
+ font-size:13px;font-weight:850;
+ box-shadow:inset 0 1px 0 #e95f7930,0 0 10px #a92d3924;
+}
+#admin .admin-return-bot[hidden]{display:none}
+#adminDetailTitle{font-size:clamp(18px,5vw,23px);margin:10px 0 15px;
+ text-align:center;color:#fff1f5;text-shadow:0 0 15px #ea395e70}
+.admin-prize-list{display:grid;gap:8px}
+.admin-prize-card{
+ display:grid;grid-template-columns:40px minmax(0,1fr) auto 14px;
+ align-items:center;gap:10px;min-height:64px;width:100%;
+ padding:10px;border-radius:12px;border:1px solid #71364e;
+ background:linear-gradient(95deg,#3c1424,#210e20 74%,#1b0d1d);
+ color:#fff;text-align:left;
+ box-shadow:inset 0 1px 0 #ffdcdd13,0 3px 7px #0800083a;
+}
+.admin-prize-card:active{background:#4f1d31}
+.admin-prize-icon{display:grid;place-items:center;width:38px;height:38px;
+ background:linear-gradient(145deg,#5c2043,#321129);
+ border:1px solid #894065;border-radius:10px;font-size:23px}
+.admin-prize-icon .e-coin{font-size:26px}
+.admin-prize-copy{min-width:0;display:flex;flex-direction:column;gap:4px}
+.admin-prize-copy strong{font-size:clamp(12px,3.3vw,14px);font-weight:800;
+ white-space:normal;overflow-wrap:anywhere;line-height:1.15}
+.admin-prize-copy small{color:#caadb9;font-size:10px;line-height:1.3}
+.admin-prize-odds{display:flex;flex-direction:column;align-items:end;gap:5px;
+ font-weight:800;font-size:12px;color:#ffdfab;white-space:nowrap;
+ font-variant-numeric:tabular-nums}
+.admin-prize-odds small{font-weight:700;font-size:10px}
+.admin-prize-odds .is-on{color:#65ef9f}
+.admin-prize-odds .is-off{color:#ffa0ac}
+.admin-prize-chevron{font-size:21px;line-height:1;color:#ef91ad}
+#admin .admin-add-prize{display:block;width:100%;margin:14px 0 9px;
+ padding:13px;border:1px dashed #cd758a;border-radius:11px;
+ background:#250e20;color:#ffd5df;font-size:13px;font-weight:850}
+#admin .admin-add-prize:active{background:#481829}
+#adminDetail .admin-primary-save{
+ display:block;position:relative;width:100%;min-height:54px;margin:10px 0;
+ border:1.5px solid #ff8a8d;border-radius:12px;color:#fff;
+ background:linear-gradient(180deg,#ff526c,#e90830 65%,#bd002c);
+ font-size:14px;font-weight:900;letter-spacing:.15px;
+ box-shadow:inset 0 2px 0 #ffc5c58a,inset 0 -3px 3px #900321,
+ 0 3px 0 #650b1b,0 0 16px #f31a3a54;
+}
+#adminDetail .admin-primary-save:disabled{opacity:.48;box-shadow:none}
+#adminDetail .admin-primary-save:not(:disabled):active{transform:translateY(2px);box-shadow:inset 0 2px 5px #8d0027}
+#adminDetail .admin-delete-prize{width:100%;min-height:48px;margin:2px 0 8px;
+ border:1.3px solid #a63a55;border-radius:12px;
+ color:#ff809c;font-size:13px;font-weight:800;background:#230d1b;
+ box-shadow:inset 0 1px 0 #f4718222}
+#adminDetail .admin-delete-prize:active{background:#551328}
+/* Dedicated editor matches one-prize reference, not a 24-slot form dump. */
+.admin-single-prize{display:grid;gap:10px;margin-top:3px}
+.prize-editor-preview{display:flex;align-items:center;gap:11px;padding:10px 12px;
+ background:#301321;border:1px solid #763a50;border-radius:11px}
+.prize-editor-preview>span:last-child{min-width:0}
+.prize-editor-preview strong{display:block;font-size:13px;overflow-wrap:anywhere}
+.prize-editor-preview small{display:block;color:#e4bdc7;margin-top:4px;font-size:11px}
+.prize-editor-emblem{display:grid;place-items:center;flex:none;width:43px;height:43px;
+ border-radius:11px;background:#521b36;font-size:27px}
+.prize-editor-emblem .e-coin{font-size:30px}
+.prize-editor-fields{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);
+ gap:13px 10px;padding:13px 12px 15px;border-radius:13px;
+ border:1px solid #753247;background:linear-gradient(150deg,#2c0d1e,#150c1e)}
+.prize-editor-fields label{display:flex;flex-direction:column;gap:6px;min-width:0;
+ color:#ead6e0;font-size:12px;font-weight:750}
+.prize-editor-fields .field-wide{grid-column:1/-1}
+.prize-editor-fields input:not([type="checkbox"]),.prize-editor-fields select{
+ width:100%;min-height:44px;padding:9px 12px;min-width:0;
+ background:linear-gradient(120deg,#34162a,#231223);
+ border:1px solid #84536b;border-radius:10px;color:#fff;
+ font-size:14px;font-weight:750;outline:none;box-shadow:inset 0 1px 3px #0006}
+.prize-editor-fields input:focus,.prize-editor-fields select:focus{
+ border-color:#ff95b6;box-shadow:0 0 0 2px #f34c8238}
+.prize-editor-fields select{appearance:auto}
+.admin-switch-row{display:flex!important;flex-direction:row!important;
+ justify-content:space-between;align-items:center;min-height:44px;
+ margin-top:1px;font-size:13px!important}
+.admin-switch{position:relative;display:inline-block;width:57px;height:30px;flex:none}
+.admin-switch input{position:absolute;inset:0;width:100%;height:100%;opacity:0;
+ margin:0;cursor:pointer;z-index:2}
+.admin-switch-track{position:absolute;inset:0;border-radius:20px;
+ background:linear-gradient(#652a39,#442033);border:1px solid #8a5161;
+ transition:background .16s}
+.admin-switch-track:after{content:"";position:absolute;top:3px;left:3px;
+ width:22px;height:22px;border-radius:50%;
+ background:linear-gradient(#fff,#dedfe2);box-shadow:0 1px 4px #0008;
+ transition:transform .16s}
+.admin-switch input:checked+.admin-switch-track{background:linear-gradient(#28e881,#009c55);
+ border-color:#6cffa9}
+.admin-switch input:checked+.admin-switch-track:after{transform:translateX(27px)}
+.admin-switch input:focus-visible+.admin-switch-track{outline:2px solid #ffe58a;outline-offset:3px}
+.editor-hint{margin:2px 2px;color:#c2a3b5;font-size:11px;line-height:1.5}
+@media(max-width:345px){
+ .admin-prize-card{grid-template-columns:34px minmax(0,1fr) auto 11px;gap:6px;padding:8px}
+ .admin-prize-icon{width:33px;height:33px;font-size:19px}
+ .admin-prize-odds{font-size:11px}
+ .prize-editor-fields{gap:11px 7px;padding:11px 9px}
+}
+@media(prefers-reduced-motion:reduce){
+ .admin-switch-track,.admin-switch-track:after{transition:none!important}
+}
