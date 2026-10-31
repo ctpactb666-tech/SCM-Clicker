@@ -174,63 +174,50 @@ class CollectorWizardTests(unittest.TestCase):
                         (manual_preview if mode == "manual" else auto_preview).assert_awaited_once()
         asyncio.run(run())
 
-    def test_publish_list_uses_saved_collector_for_both_rounds(self):
-        async def run():
-            db = FakeRounds()
-            for slot, nick, tag in ((1, "Day Lead", "DAY-123"),
-                                    (2, "Night Lead", "NIGHT-456")):
-                with self.subTest(slot=slot):
-                    cb = SimpleNamespace(
-                        from_user=SimpleNamespace(id=55),
-                        message=SimpleNamespace(chat=SimpleNamespace(type="private")),
-                        data=f"collection_slot:invite:{slot}",
-                        answer=AsyncMock(),
-                    )
-                    state = MemoryState()
-                    with (
-                        patch.object(handlers, "is_admin", return_value=True),
-                        patch.object(handlers, "Database", return_value=context(db)),
-                        patch.object(handlers, "render_invite_send_confirm",
-                                     new_callable=AsyncMock) as confirmation,
-                        patch.object(handlers, "render_invite_collector_list",
-                                     new_callable=AsyncMock) as picker,
-                    ):
-                        await handlers.handle_collection_slot_choice(cb, state)
-                        self.assertEqual(state.data["invite_collector_nick"], nick)
-                        self.assertEqual(state.data["invite_collector_tag"], tag)
-                        self.assertTrue(state.data["invite_collector_from_setup"])
-                        picker.assert_not_awaited()
-                        confirmation.assert_awaited_once()
-        asyncio.run(run())
-
-    def test_publish_list_fails_closed_without_wizard_identity(self):
-        async def run():
-            db = FakeRounds(second=("", ""))
-            cb = SimpleNamespace(
-                from_user=SimpleNamespace(id=55),
-                message=SimpleNamespace(chat=SimpleNamespace(type="private")),
-                data="collection_slot:invite:2",
-                answer=AsyncMock(),
-            )
-            state = MemoryState()
-            with (
-                patch.object(handlers, "is_admin", return_value=True),
-                patch.object(handlers, "Database", return_value=context(db)),
-                patch.object(handlers, "render_invite_collector_list",
-                             new_callable=AsyncMock) as picker,
-            ):
-                await handlers.handle_collection_slot_choice(cb, state)
-                picker.assert_not_awaited()
-                self.assertTrue(cb.answer.await_args.kwargs["show_alert"])
-        asyncio.run(run())
-
-    def test_admin_keyboard_has_one_publish_action_not_collector_pickers(self):
+    def test_admin_keyboard_has_no_standalone_publish_or_picker(self):
         from keyboards import Keyboards
-        buttons = [button.text for row in
-                   Keyboards.admin_root_keyboard().keyboard for button in row]
-        self.assertIn("📤 Опубликовать список", buttons)
-        self.assertNotIn("🎮 Выбрать собирателя №1", buttons)
-        self.assertNotIn("🎮 Выбрать собирателя №2", buttons)
+        for keyboard in (Keyboards.admin_root_keyboard(),
+                         Keyboards.admin_collection_roster_reply()):
+            buttons = [button.text for row in keyboard.keyboard for button in row]
+            self.assertFalse(any("Опубликовать список" in label for label in buttons))
+            self.assertFalse(any("Выбрать собирателя" in label for label in buttons))
+
+    def test_ready_button_directly_dispatches_without_secondary_confirmation(self):
+        async def run():
+            for slot in (1, 2):
+                token = "101" if slot == 1 else "202"
+                callback = SimpleNamespace(
+                    from_user=SimpleNamespace(id=55),
+                    message=SimpleNamespace(chat=SimpleNamespace(type="private")),
+                    data=f"ready_invite:{slot}:{token}",
+                    answer=AsyncMock(),
+                )
+                state = MemoryState()
+                ready = {"slot": slot, "token": token,
+                         "collector_nick": "Lead", "collector_tag": "TAG",
+                         "participants": 3}
+                async def instant(fn, number):
+                    return ready
+                async def prepare(state, number):
+                    await state.update_data(
+                        invite_collection_slot=slot, invite_round_token=token,
+                        invite_collector_nick="Lead", invite_collector_tag="TAG",
+                        invite_collector_from_setup=True)
+                    return True
+                with (patch.object(handlers, "is_admin", return_value=True),
+                      patch.object(handlers, "_run_bot_db",
+                                   new_callable=AsyncMock, side_effect=instant),
+                      patch.object(handlers, "prepare_saved_collector",
+                                   new_callable=AsyncMock, side_effect=prepare),
+                      patch.object(handlers, "invsel_send",
+                                   new_callable=AsyncMock) as send,
+                      patch.object(handlers, "render_invite_send_confirm",
+                                   new_callable=AsyncMock) as confirm):
+                    await handlers.ready_invite_one_tap(callback, state)
+                    send.assert_awaited_once()
+                    self.assertEqual(send.await_args.kwargs, {"from_ready": True})
+                    confirm.assert_not_awaited()
+        asyncio.run(run())
 
     def test_stale_buttons_cannot_publish_previous_collector(self):
         async def run():
