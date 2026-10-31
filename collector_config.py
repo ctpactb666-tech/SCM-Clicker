@@ -43,8 +43,9 @@ def wizard_collector(data):
 def configured_collector(db, slot):
     """Current collector for the selected collection, never a cross-slot fallback.
 
-    Returns stable identity for the existing invitation path. -1 means manual
-    game identity, not a Telegram member; no recipient is excluded by this ID.
+    Returns stable identity for the existing invitation path. A reserved
+    negative sentinel is NOT a Telegram member and cannot clash with ordinary
+    unregistered profile IDs (-1, -2, ...).
     """
     if slot == 1:
         nick = db.get_setting("collection_1_collector_nick", "")
@@ -68,7 +69,7 @@ def configured_collector(db, slot):
     except ValueError:
         return None
     return {
-        "user_id": -1,
+        "user_id": -(1 << 62) - slot,
         "name": nick,
         "username": None,
         "nick": nick,
