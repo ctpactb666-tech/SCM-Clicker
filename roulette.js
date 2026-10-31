@@ -225,6 +225,7 @@ function goto(page){
   if(prizeTab==='history')refreshState(false);
  }
  if(page==='admin')loadAdmin();
+ if(page==='home')loadHallOfFame();
 }
 document.addEventListener('click',e=>{
  const nav=e.target.closest('[data-nav]');
@@ -443,6 +444,62 @@ function bulbs(){
  $('bulbRing').innerHTML=html;
  $('wheelSparks').innerHTML=sparks;
 }
+let hallLoadedAt=0;
+let hallLoading=false;
+function renderHallOfFame(data){
+ const board=$('hallLeaders');
+ if(!board)return;
+ const leaders=Array.isArray(data?.leaders)?data.leaders:[];
+ const lookup=new Map(leaders.map(item=>[Number(item.place),item]));
+ const decorations={
+  1:{medal:'👑',rank:'1 МЕСТО'},
+  2:{medal:'🥈',rank:'2 МЕСТО'},
+  3:{medal:'🥉',rank:'3 МЕСТО'}
+ };
+ board.innerHTML=[2,1,3].map(place=>{
+  const player=lookup.get(place);
+  const meta=decorations[place];
+  const label=player?String(player.nickname||'Игрок без ника').slice(0,32):'Место свободно';
+  const points=player?fmt(Math.max(0,Number(player.won_e)||0)):'—';
+  const wins=player?fmt(Math.max(0,Number(player.wins)||0))+' выигр.':'Ожидаем победителя';
+  return '<article class="hof-place hof-place-'+place+(player?'':' hof-vacant')+'" aria-label="'+meta.rank+'">'+
+   '<div class="hof-medal" aria-hidden="true">'+meta.medal+'</div>'+
+   '<div class="hof-position">'+meta.rank+'</div>'+
+   '<div class="hof-nickname" title="'+at(label)+'">'+esc(label)+'</div>'+
+   '<div class="hof-prize"><span class="coin-sm e-coin" aria-hidden="true">Е</span><strong>'+points+'</strong></div>'+
+   '<div class="hof-wins">'+wins+'</div></article>';
+ }).join('');
+ const shortDate=raw=>/^\d{4}-\d{2}-\d{2}$/.test(raw||'')?raw.slice(8,10)+'.'+raw.slice(5,7):'';
+ const start=shortDate(data?.week_start),end=shortDate(data?.week_end);
+ $('hallWeek').textContent=start&&end?start+' — '+end+' · по UTC':'Текущая неделя · по UTC';
+ const footer=$('hallFootnote');
+ if(footer){
+  footer.textContent=leaders.length
+   ?'Учитываются только выигранные е-баллы, без списаний и бонусов.'
+   :'На этой неделе ещё нет выигрышей Е. Стань первым!';
+ }
+}
+async function loadHallOfFame(force=false){
+ if(!state||hallLoading||(!force&&hallLoadedAt&&Date.now()-hallLoadedAt<60000))return;
+ hallLoading=true;
+ try{
+  const data=await api('/api/roulette/hall-of-fame');
+  renderHallOfFame(data);
+  hallLoadedAt=Date.now();
+ }catch(error){
+  if(!hallLoadedAt&&$('hallLeaders')){
+   $('hallLeaders').innerHTML='<div class="hof-loading">Не удалось загрузить рейтинг. Открой главную ещё раз.</div>';
+  }
+ }finally{hallLoading=false}
+}
+// A lightweight refresh only while this screen is visible. No polling on the
+// wheel page, in admin settings, or while the Telegram app is backgrounded.
+window.setInterval(()=>{
+ if(!document.hidden&&currentPage==='home'&&state)loadHallOfFame();
+},120000);
+document.addEventListener('visibilitychange',()=>{
+ if(!document.hidden&&currentPage==='home'&&state)loadHallOfFame();
+});
 function render(){
  if(!state)return;
  $('walletBalance').textContent=fmt(state.balance_e);
@@ -713,6 +770,7 @@ async function spin(){
   pendingSpinKey=null;
   try{sessionStorage.removeItem('scmRoulettePendingKey')}catch(e){}
   showSpinDebit(out);
+  if(!out.replayed)hallLoadedAt=0;
   if(out.config){
    state.config=out.config;
    paintedWheelSignature='';
@@ -1435,6 +1493,7 @@ bulbs();
   $('bottomNav').hidden=false;
   document.querySelector('#bottomNav [data-nav="home"]').setAttribute('aria-current','page');
   render();
+  loadHallOfFame();
  }catch(e){
   $('boot').innerHTML='<div class="boot-glow">🔒</div><h1>SCM PARTY</h1><p>'+esc(e.message)+'</p><p>Откройте рулетку через кнопку в SCM Bot.</p>';
  }

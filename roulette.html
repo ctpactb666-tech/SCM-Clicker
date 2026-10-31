@@ -7,8 +7,8 @@
 <meta name="description" content="SCM PARTY — Колесо удачи">
 <title>SCM PARTY • Колесо удачи</title>
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
-<link rel="stylesheet" href="/roulette.css?v=20261031-admin-nav-five">
-<script src="/roulette.js?v=20261031-admin-nav-five" defer></script>
+<link rel="stylesheet" href="/roulette.css?v=20261031-hall-of-fame">
+<script src="/roulette.js?v=20261031-hall-of-fame" defer></script>
 </head>
 <body data-page="home">
 <div class="stage-lights" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></div>
@@ -62,6 +62,18 @@
 </div>
 <div class="home-balance neon-card"><span class="coin-stack e-coin" aria-label="Е-баллы">Е</span><span class="home-balance-text"><small>Ваш баланс:</small><strong id="homeBalance">—</strong><span>е-баллов</span></span><button class="balance-plus" type="button" data-nav="tasks" title="Заработать е-баллы">＋</button></div>
 <button type="button" class="neon-button giant" data-nav="wheel"><span class="scm-wheel-icon" aria-hidden="true"><span class="scm-wheel-core"></span></span><span>КРУТИТЬ РУЛЕТКУ</span></button>
+<section class="hof-panel" id="hallOfFame" aria-labelledby="hallTitle">
+  <div class="hof-header">
+    <span class="hof-header-icon" aria-hidden="true">🏆</span>
+    <div class="hof-heading"><h2 id="hallTitle">ЗАЛ СЛАВЫ SCM PARTY</h2><small>ТОП-3 счастливчиков недели</small></div>
+    <span class="hof-header-stars" aria-hidden="true">✦</span>
+  </div>
+  <div class="hof-week" id="hallWeek">Текущая неделя · по UTC</div>
+  <div class="hof-leaders" id="hallLeaders" aria-live="polite">
+    <div class="hof-loading">Загружаем победителей…</div>
+  </div>
+  <div class="hof-footer" id="hallFootnote">Рейтинг по выигранным Е на колесе · обновляется автоматически</div>
+</section>
 <div class="home-quick">
 <button type="button" data-nav="prizes"><span>🎁</span>Возможные призы</button>
 <button type="button" data-nav="tasks"><span>⚡</span>Задания и бонусы</button>

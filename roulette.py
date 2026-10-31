@@ -16,7 +16,7 @@ from aiohttp import web
 from sqlalchemy import BigInteger, Column, DateTime, Integer, String, Text, UniqueConstraint, func
 from sqlalchemy.orm import declarative_base
 
-from models import SessionLocal as BotSession, engine as bot_engine, Settings, PlusPoint, Participant
+from models import SessionLocal as BotSession, engine as bot_engine, Settings, PlusPoint, Participant, NicknameRegistry
 
 # Separate metadata: models.init_db() must NOT depend on roulette tables.
 RouletteBase = declarative_base()
@@ -317,6 +317,66 @@ def _principal(req):
     return int(user["id"])
 
 
+def weekly_winners(db, now=None):
+    """Three actual players with the most E prizes this UTC calendar week.
+
+    Count only successful, recorded roulette E prizes. Do not include bonus
+    tasks, Clicker clicks, deposits, spin costs or non-monetary prizes.
+    Publish only registered game nicknames, never Telegram IDs or legal names.
+    """
+    today=(now or datetime.utcnow()).replace(hour=0,minute=0,second=0,microsecond=0)
+    week_start=today-timedelta(days=today.weekday())
+    next_week=week_start+timedelta(days=7)
+    totals=(
+        db.query(
+            RouletteSpin.user_id,
+            func.sum(RouletteSpin.amount).label("won_e"),
+            func.count(RouletteSpin.id).label("wins")
+        )
+        .filter(
+            RouletteSpin.prize_kind=="e",
+            RouletteSpin.amount>0,
+            RouletteSpin.created_at>=week_start,
+            RouletteSpin.created_at<next_week,
+        )
+        .group_by(RouletteSpin.user_id)
+        .order_by(
+            func.sum(RouletteSpin.amount).desc(),
+            func.count(RouletteSpin.id).desc(),
+            RouletteSpin.user_id.asc(),
+        )
+        .limit(3)
+        .all()
+    )
+    ids=[int(row.user_id) for row in totals]
+    nicknames={}
+    if ids:
+        nicknames={
+            int(user_id): str(nick or "").strip()[:32]
+            for user_id,nick in db.query(
+                NicknameRegistry.user_id,NicknameRegistry.game_nickname,
+            ).filter(NicknameRegistry.user_id.in_(ids)).all()
+        }
+    return {
+        "week_start":week_start.strftime("%Y-%m-%d"),
+        "week_end":(next_week-timedelta(days=1)).strftime("%Y-%m-%d"),
+        "leaders":[
+            {"place":index+1,"nickname":nicknames.get(int(row.user_id)) or "Игрок без ника",
+             "won_e":int(row.won_e or 0),"wins":int(row.wins or 0)}
+            for index,row in enumerate(totals)
+        ]
+    }
+
+
+async def hall_of_fame(req):
+    from clicker_api import j
+    uid=_principal(req)
+    with BotSession() as db:
+        if not allowed(db,uid):
+            return j({"error":"Рулетка пока недоступна"},403)
+        return j(weekly_winners(db))
+
+
 async def get_state(req):
     from clicker_api import j
     uid = _principal(req)
@@ -454,6 +514,7 @@ def install_routes(app):
     from clicker_api import _offload
     for method, path, fn in [
         ("get", "/api/roulette/state", get_state),
+        ("get", "/api/roulette/hall-of-fame", hall_of_fame),
         ("post", "/api/roulette/spin", spin),
         ("get", "/api/roulette/admin", admin_get),
         ("post", "/api/roulette/admin/save", admin_save),

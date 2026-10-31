@@ -1903,3 +1903,134 @@ body.roulette-spinning .wheel-spotlights i{background:linear-gradient(0deg,
  #bottomNav:has([data-nav="admin"]:not([hidden])) button .nav-art{width:32px!important;height:30px!important}
  #bottomNav:has([data-nav="admin"]:not([hidden])) .nav-icon{max-width:26px;max-height:26px}
 }
+
+/* SCM PARTY Hall of Fame — real weekly roulette E winnings.
+   Compact podium deliberately fits the former admin button's free space. */
+#home .hof-panel{
+ position:relative;isolation:isolate;overflow:hidden;
+ margin:15px 0 13px;padding:12px 10px 11px;
+ border-radius:19px;border:1.4px solid #b651f9;
+ background:radial-gradient(ellipse at 50% -20%,#9c39e075,transparent 67%),
+ linear-gradient(155deg,#201033 0%,#0b1029 47%,#220b36 100%);
+ box-shadow:0 0 13px #bb32f84a,inset 0 1px 1px #ffffff26,
+ inset 0 -13px 17px #170b3869;
+}
+#home .hof-panel:before{
+ content:"";position:absolute;pointer-events:none;inset:-3px;border-radius:20px;
+ background:linear-gradient(125deg,#fff4ba36,transparent 26%,transparent 72%,#c145fa2a);
+ z-index:-1;
+}
+#home .hof-header{display:flex;gap:9px;align-items:center;justify-content:center}
+#home .hof-header-icon{
+ font-size:27px;line-height:1;filter:drop-shadow(0 0 8px #ffc44da2);
+ animation:hofTrophyPulse 3.5s ease-in-out infinite;
+}
+#home .hof-heading{min-width:0}
+#home .hof-heading h2{
+ margin:0;color:#ffe9a2;font-weight:950;
+ font-size:clamp(14px,4vw,19px);line-height:1.12;letter-spacing:.22px;
+ text-shadow:0 2px 3px #390b36,0 0 8px #df95ff6e;
+}
+#home .hof-heading small{
+ display:block;margin-top:4px;color:#e5b4fd;font-weight:800;
+ font-size:10px;letter-spacing:.55px;
+}
+#home .hof-header-stars{
+ color:#ffc45d;font-size:19px;text-shadow:0 0 8px #ffd34a;
+ animation:hofStarBlink 2.2s ease-in-out infinite;
+}
+#home .hof-week{text-align:center;color:#c6b1db;font-size:10px;
+ letter-spacing:.4px;margin:7px 0 11px}
+#home .hof-leaders{
+ display:grid;grid-template-columns:repeat(3,minmax(0,1fr));
+ gap:6px;align-items:end;
+}
+#home .hof-loading{
+ grid-column:1/-1;min-height:95px;display:grid;place-items:center;
+ font-size:12px;color:#c1a6d5;text-align:center;padding:12px;
+}
+#home .hof-place{
+ position:relative;min-width:0;min-height:139px;display:flex;
+ flex-direction:column;align-items:center;justify-content:flex-start;
+ gap:5px;padding:9px 3px 8px;overflow:hidden;border-radius:13px;
+ border:1px solid #89559f;
+ background:linear-gradient(145deg,#332145e8,#1b1434e8 70%,#251439);
+ box-shadow:inset 0 1px 0 #ffffff21,0 3px 9px #0903166b;
+ color:#f7e9ff;
+}
+#home .hof-place:before{
+ content:"";position:absolute;inset:0 0 auto;height:39%;
+ background:linear-gradient(#ffffff24,transparent);pointer-events:none;
+}
+#home .hof-place-1{
+ min-height:164px;border:1.5px solid #ffce5e;
+ background:radial-gradient(ellipse at 50% 0%,#bd721e75,transparent 67%),
+ linear-gradient(155deg,#493019,#301542 70%,#372014);
+ box-shadow:0 0 13px #ffcb475f,inset 0 1px 0 #fff0ae8f;
+}
+#home .hof-place-2{
+ border-color:#bcc4e8;background:
+ linear-gradient(140deg,#35334e,#1b1739 70%,#29263f);
+}
+#home .hof-place-3{
+ border-color:#d69d76;background:
+ linear-gradient(140deg,#453047,#201436 70%,#352133);
+}
+#home .hof-medal{
+ font-size:clamp(25px,7vw,36px);height:38px;display:grid;place-items:center;
+ filter:drop-shadow(0 0 7px #c794f4);line-height:1;
+}
+#home .hof-place-1 .hof-medal{
+ font-size:37px;filter:drop-shadow(0 0 9px #ffe069);
+ animation:hofTrophyPulse 2.6s ease-in-out infinite;
+}
+#home .hof-position{
+ font-size:9px;letter-spacing:.5px;font-weight:950;
+ color:#e9d5ff;text-shadow:0 1px 2px #14071b;
+}
+#home .hof-place-1 .hof-position{color:#fff0a4}
+#home .hof-nickname{
+ max-width:100%;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;
+ font-weight:850;font-size:clamp(10px,2.7vw,12px);
+ color:#fff;text-align:center;line-height:1.22;
+}
+#home .hof-prize{
+ display:flex;justify-content:center;align-items:center;
+ gap:2px;max-width:100%;min-width:0;color:#ffe588;
+}
+#home .hof-prize .e-coin{flex:none;font-size:clamp(15px,4.5vw,21px)}
+#home .hof-prize strong{
+ min-width:0;font-size:clamp(13px,3.9vw,19px);font-weight:1000;
+ line-height:1.15;letter-spacing:-.3px;
+ overflow:hidden;text-overflow:ellipsis;
+}
+#home .hof-wins{
+ margin-top:auto;color:#c6b3d9;text-align:center;
+ font-size:10px;line-height:1.2;
+}
+#home .hof-place-1 .hof-wins{color:#fbe0a2}
+#home .hof-vacant{opacity:.68}
+#home .hof-vacant .hof-prize{color:#a6a1be}
+#home .hof-footer{
+ margin:11px 2px 0;text-align:center;color:#a999c0;
+ font-size:10px;line-height:1.38;letter-spacing:.07px;
+}
+@keyframes hofTrophyPulse{
+ 0%,100%{transform:translateY(0);filter:drop-shadow(0 0 5px #ffcd7675)}
+ 50%{transform:translateY(-2px);filter:drop-shadow(0 0 11px #ffd562c7)}
+}
+@keyframes hofStarBlink{0%,100%{opacity:.55}50%{opacity:1}}
+@media(max-width:365px){
+ #home .hof-panel{margin-top:12px;padding:11px 7px 9px}
+ #home .hof-leaders{gap:4px}
+ #home .hof-place{min-height:128px;padding:8px 2px 7px;gap:4px}
+ #home .hof-place-1{min-height:151px}
+ #home .hof-medal,#home .hof-place-1 .hof-medal{height:32px;font-size:29px}
+ #home .hof-heading h2{font-size:14px}
+ #home .hof-position{font-size:8px}
+ #home .hof-nickname{font-size:10px}
+ #home .hof-wins{font-size:9px}
+}
+@media(prefers-reduced-motion:reduce){
+ #home .hof-panel .hof-medal,#home .hof-panel .hof-header-stars{animation:none!important}
+}
