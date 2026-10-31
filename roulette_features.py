@@ -3,6 +3,7 @@
 All new tables use separate RouletteBase metadata. Wallet credits stay in BOT
 PlusPoint, with the same advisory lock as clicker purchases/transfers.
 """
+import asyncio
 import hashlib
 import hmac
 import json
@@ -15,7 +16,7 @@ import aiohttp
 from aiohttp import web
 from sqlalchemy import BigInteger, Column, DateTime, Integer, String, UniqueConstraint, func
 
-from models import Settings, Participant, CollectionEntry, CollectionSlot
+from models import Settings, Participant, ParticipantRole, NicknameRegistry, CollectionEntry, CollectionSlot
 from roulette import RouletteBase, RouletteSpin, BotSession, ROOT_IDS, _principal, allowed, is_admin, is_super
 
 TASKS_KEY = "scm_roulette_tasks_v1"
@@ -139,65 +140,142 @@ def _has_clicker_account(uid):
 
 
 def _collection_progress(db, uid):
-    # Only confirmed participation, not pending/rejected receipts.
-    p=db.query(Participant).filter_by(user_id=uid).first()
-    primary=bool(p and (p.paid or p.is_guest or (p.receipt_status or "").lower()=="approved"))
-    secondary=bool(db.query(CollectionEntry.id)
-        .join(CollectionSlot, CollectionSlot.id==CollectionEntry.collection_id)
-        .filter(CollectionEntry.user_id==uid, CollectionEntry.receipt_status=="approved",
-                CollectionSlot.status.notin_(("closed","finished","cancelled"))).first())
+    """Only a currently open PAID dealer/sponsor slot with an approved receipt.
+
+    Guest admissions, test-mode roles, unsubmitted/pending receipts and old
+    rounds must never qualify for the paid participation task.
+    """
+    p = db.query(Participant).filter_by(user_id=uid).first()
+    open_primary = db.query(Settings.value).filter_by(key="collection_open").scalar() == "1"
+    primary = bool(
+        open_primary and p and not p.is_guest
+        and p.role in (ParticipantRole.DONAT, ParticipantRole.RUBY)
+        and p.paid and (p.receipt_status or "").lower() == "approved"
+    )
+    secondary = bool(
+        db.query(CollectionEntry.id)
+          .join(CollectionSlot, CollectionSlot.id == CollectionEntry.collection_id)
+          .filter(CollectionEntry.user_id == uid,
+                  CollectionEntry.role.in_(("donat", "ruby")),
+                  CollectionEntry.is_guest.is_(False),
+                  CollectionEntry.receipt_status == "approved",
+                  CollectionEntry.approved_at.is_not(None),
+                  CollectionSlot.status == "open")
+          .first()
+    )
     return int(primary or secondary)
 
 
-def _referral_progress(db, uid):
-    # Count unique Telegram invitees with valid SCM registration and consent.
-    # Existing users cannot be attributed when entering via start=roulette...
-    rows=db.query(RouletteReferral).filter_by(inviter_id=uid).all()
-    accepted=0
-    for x in rows:
-        p=db.query(Participant).filter_by(user_id=x.invitee_id).first()
-        # Attribution was written only when no Participant existed yet.
-        # Avoid comparing naive datetime.now() (bot) to datetime.utcnow()
-        # (roulette), which can differ with Bothost server timezone.
-        if p and p.consent_given and not p.external_member:
-            accepted+=1
+def _referral_candidates(db, inviter_id, limit=200):
+    """Verified BOT first use + new registration + valid nick/tag in SCM topic.
+
+    capture_referral() only inserts on the invitee's first authenticated /start
+    and rejects already registered participants and nickname-registry users.
+    Linking alone is not enough. Final membership is checked LIVE separately.
+    """
+    rows = (
+        db.query(RouletteReferral.invitee_id)
+          .join(Participant, Participant.user_id == RouletteReferral.invitee_id)
+          .join(NicknameRegistry, NicknameRegistry.user_id == RouletteReferral.invitee_id)
+          .filter(RouletteReferral.inviter_id == inviter_id,
+                  Participant.consent_given.is_(True),
+                  Participant.external_member.is_(False),
+                  func.length(func.trim(NicknameRegistry.game_nickname)) > 0,
+                  func.length(func.trim(NicknameRegistry.game_tag)) > 0)
+          .order_by(RouletteReferral.invited_at.asc())
+          .limit(limit).all()
+    )
+    return [int(row[0]) for row in rows]
+
+
+def _main_chat_id(db):
+    """Exactly the same required SCM group used for ordinary chat membership."""
+    raw = (db.query(Settings.value).filter_by(key="welcome_chat_id").scalar()
+           or os.getenv("REQUIRED_CHAT_ID", ""))
+    try:
+        cid = int(raw)
+    except (ValueError, TypeError):
+        return None
+    return cid or None
+
+
+async def _membership(uid, *, chat_id=None, session=None):
+    """Live Telegram group membership, fail closed on API/network errors."""
+    token = os.getenv("BOT_TOKEN", "")
+    if not token:
+        return False
+    if chat_id is None:
+        with BotSession() as db:
+            chat_id = _main_chat_id(db)
+    if not chat_id:
+        return False
+    if session is None:
+        try:
+            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=5)) as client:
+                return await _membership(uid, chat_id=chat_id, session=client)
+        except (aiohttp.ClientError, asyncio.TimeoutError, ValueError, OSError):
+            return False
+    try:
+        async with session.post(
+            "https://api.telegram.org/bot" + token + "/getChatMember",
+            json={"chat_id":chat_id, "user_id":uid}
+        ) as response:
+            if response.status != 200:
+                return False
+            obj = await response.json()
+        if not isinstance(obj, dict) or not obj.get("ok"):
+            return False
+        member = obj.get("result") or {}
+        status = member.get("status")
+        return status in ("creator", "administrator", "member") or (
+            status == "restricted" and member.get("is_member") is True)
+    except (aiohttp.ClientError, asyncio.TimeoutError, ValueError, OSError):
+        return False
+
+
+async def _verified_referral_ids(invitee_ids, target, chat_id):
+    """Bounded, parallel membership validation; no Telegram calls under DB lock.
+
+    Only candidates already known to have started the bot and registered
+    nick/tag are checked. Never assume a historical group entry means that
+    the member still belongs to the group.
+    """
+    if not chat_id or not invitee_ids:
+        return []
+    accepted = []
+    try:
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=5)) as session:
+            for start in range(0, min(len(invitee_ids), 200), 6):
+                batch = invitee_ids[start:start+6]
+                checks = await asyncio.gather(*[
+                    _membership(int(friend), chat_id=chat_id, session=session)
+                    for friend in batch
+                ], return_exceptions=True)
+                accepted.extend(int(friend) for friend, member in zip(batch, checks) if member is True)
+                if len(accepted) >= target:
+                    break
+    except (aiohttp.ClientError, asyncio.TimeoutError, OSError):
+        return []
     return accepted
 
 
-async def _membership(uid):
-    token=os.getenv("BOT_TOKEN","")
-    if not token: return False
-    with BotSession() as db:
-        raw=(db.query(Settings.value).filter_by(key="welcome_chat_id").scalar()
-             or os.getenv("REQUIRED_CHAT_ID",""))
-    try:
-        chatid=int(raw)
-    except (ValueError,TypeError):
-        return False
-    if chatid==0:return False
-    try:
-        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=5)) as session:
-            async with session.post(
-                "https://api.telegram.org/bot"+token+"/getChatMember",
-                json={"chat_id":chatid,"user_id":uid},
-            ) as r:
-                obj=await r.json()
-        if not obj.get("ok"):return False
-        member=obj.get("result") or {}
-        status=member.get("status")
-        return status in ("creator","administrator","member") or (status=="restricted" and member.get("is_member") is True)
-    except (aiohttp.ClientError,ValueError,TimeoutError):
-        return False
-
-
-def _progress(db, uid, task, chat_member=None):
-    kind=task["kind"]
-    if kind=="visit_bot":return 1  # Signed Telegram Mini App launched via bot.
-    if kind=="clicker_registered":return int(_has_clicker_account(uid))
-    if kind=="taps":return _tap_progress(uid, task["period"])
-    if kind=="collection":return _collection_progress(db, uid)
-    if kind=="referrals":return _referral_progress(db, uid)
-    if kind=="chat_member":return int(bool(chat_member))
+def _progress(db, uid, task, chat_member=None, referral_verified=None):
+    kind = task["kind"]
+    if kind == "visit_bot":
+        return 1  # This task requires signed Mini App data; /start gate applies to invitees.
+    if kind == "clicker_registered":
+        return int(_has_clicker_account(uid))
+    if kind == "taps":
+        return _tap_progress(uid, task["period"])
+    if kind == "collection":
+        return _collection_progress(db, uid)
+    if kind == "referrals":
+        # Re-query registration during the locked claim to avoid stale credit
+        # after a nickname/tag or bot registration is removed.
+        eligible = set(_referral_candidates(db, uid))
+        return len(eligible.intersection(referral_verified or ()))
+    if kind == "chat_member":
+        return int(bool(chat_member))
     return 0
 
 
@@ -222,6 +300,10 @@ def capture_referral(invitee_id, inviter_id):
     with BotSession() as db:
         if db.query(Participant.user_id).filter_by(user_id=invitee_id).first():
             return False
+        # A participant imported only into the nickname/topic registry is
+        # also an existing SCM member, not a newly invited friend.
+        if db.query(NicknameRegistry.user_id).filter_by(user_id=invitee_id).first():
+            return False
         if db.get(RouletteReferral,invitee_id):return False
         db.add(RouletteReferral(invitee_id=invitee_id,inviter_id=inviter_id))
         db.commit()
@@ -230,21 +312,40 @@ def capture_referral(invitee_id, inviter_id):
 
 async def tasks_state(req):
     from clicker_api import j
-    uid=_principal(req)
+    uid = _principal(req)
     with BotSession() as db:
-        if not allowed(db,uid):return j({"error":"Рулетка закрыта"},403)
-        tasks=current_tasks(db)
-        chat_member=await _membership(uid) if any(t["kind"]=="chat_member" and t["active"] for t in tasks) else False
-        out=[]
-        for t in tasks:
-            if not t["active"]:continue
-            progress=min(t["target"],_progress(db,uid,t,chat_member))
-            claimed=bool(db.query(RouletteTaskClaim.id).filter_by(
-                user_id=uid,task_id=t["id"],period_key=_period(t)).first())
-            out.append({**t,"progress":progress,"claimed":claimed})
-        username=os.getenv("BOT_USERNAME","").replace("@","").strip()
-        link="https://t.me/"+username+"?start="+_ref_code(uid) if re.fullmatch(r"[a-zA-Z0-9_]{5,32}",username) else ""
-        return j({"tasks":out,"referral_link":link})
+        if not allowed(db, uid):
+            return j({"error": "Рулетка закрыта"}, 403)
+        tasks = current_tasks(db)
+        needs_referrals = [t for t in tasks if t["active"] and t["kind"] == "referrals"]
+        needs_group = any(t["active"] and t["kind"] == "chat_member" for t in tasks)
+        chat_id = _main_chat_id(db) if needs_group or needs_referrals else None
+        invitee_ids = _referral_candidates(db, uid) if needs_referrals else []
+        required = max((t["target"] for t in needs_referrals), default=0)
+
+    # Do not hold the BOT DB transaction open during Telegram network calls.
+    friend_ids = await _verified_referral_ids(invitee_ids, required, chat_id) if needs_referrals else []
+    member = await _membership(uid, chat_id=chat_id) if needs_group else False
+
+    with BotSession() as db:
+        if not allowed(db, uid):
+            return j({"error": "Рулетка закрыта"}, 403)
+        out = []
+        for t in current_tasks(db):
+            if not t["active"]:
+                continue
+            progress = min(t["target"], _progress(db, uid, t, member, friend_ids))
+            claimed = bool(db.query(RouletteTaskClaim.id).filter_by(
+                user_id=uid, task_id=t["id"], period_key=_period(t)).first())
+            out.append({**t, "progress": progress, "claimed": claimed})
+        username = os.getenv("BOT_USERNAME", "").replace("@", "").strip()
+        link = ("https://t.me/" + username + "?start=" + _ref_code(uid)
+                if re.fullmatch(r"[a-zA-Z0-9_]{5,32}", username) else "")
+        from config import config
+        group_url = str(config.REQUIRED_CHAT_LINK or "").strip()
+        if not re.fullmatch(r"https://(?:t\.me|telegram\.me)/[^\s]+", group_url):
+            group_url = ""
+        return j({"tasks": out, "referral_link": link, "group_link": group_url})
 
 
 async def claim_task(req):
@@ -259,7 +360,15 @@ async def claim_task(req):
         task=next((t for t in current_tasks(db) if t["id"]==task_id and t["active"]),None)
         if not allowed(db,uid):return j({"error":"Рулетка закрыта"},403)
     if not task:return j({"error":"Задание отключено"},404)
-    member=await _membership(uid) if task["kind"]=="chat_member" else False
+    member = False
+    verified_friends = []
+    with BotSession() as db:
+        chat_id = _main_chat_id(db) if task["kind"] in ("chat_member", "referrals") else None
+        invitees = _referral_candidates(db, uid) if task["kind"] == "referrals" else []
+    if task["kind"] == "chat_member":
+        member = await _membership(uid, chat_id=chat_id)
+    elif task["kind"] == "referrals":
+        verified_friends = await _verified_referral_ids(invitees, task["target"], chat_id)
     with BotSession() as db:
         try:
             locked_transfer_balance(db,uid)
@@ -274,7 +383,7 @@ async def claim_task(req):
             if db.query(RouletteTaskClaim.id).filter_by(user_id=uid,task_id=task_id,period_key=period).first():
                 db.rollback()
                 return j({"error":"Награда уже получена"},409)
-            if _progress(db,uid,actual,member)<actual["target"]:
+            if _progress(db,uid,actual,member,verified_friends)<actual["target"]:
                 db.rollback()
                 return j({"error":"Условие ещё не выполнено"},409)
             claim=RouletteTaskClaim(user_id=uid,task_id=task_id,period_key=period,
