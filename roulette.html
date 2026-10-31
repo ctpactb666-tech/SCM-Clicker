@@ -12,7 +12,6 @@
 </head>
 <body data-page="home">
 <div class="stage-lights" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></div>
-<audio id="bgMusic" preload="none" aria-hidden="true"></audio>
 <div class="app-shell">
 <header class="topbar">
 <button class="wheel-back" type="button" data-nav="home" aria-label="Вернуться на главную">‹</button><div class="top-brand"><span class="top-crown">♛</span><span><strong>SCM PARTY</strong><small>КОЛЕСО УДАЧИ</small></span></div>
@@ -25,21 +24,9 @@
 <section class="page active" id="home">
 <div class="hero hero-with-video">
   <video id="heroVideo" class="hero-video" src="/roulette-dance.mp4" poster="/roulette-dance-poster.jpg"
-         autoplay muted loop playsinline webkit-playsinline preload="metadata"
+         autoplay loop playsinline webkit-playsinline preload="metadata"
          aria-hidden="true" tabindex="-1"></video>
   <div class="hero-video-shade" aria-hidden="true"></div>
-  <div class="hero-media-controls" role="group" aria-label="Фоновая музыка SCM PARTY">
-    <button id="bgMusicPlay" type="button" class="hero-control" data-playing="false"
-            aria-label="Воспроизвести фоновую музыку" aria-pressed="false" title="Воспроизведение / пауза">
-      <svg class="icon-play" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.5 19 12 8 18.5Z" fill="currentColor"/></svg>
-      <svg class="icon-pause" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 5h4v14H7zm6 0h4v14h-4z" fill="currentColor"/></svg>
-    </button>
-    <button id="bgMusicMute" type="button" class="hero-control" data-muted="false"
-            aria-label="Отключить звук фоновой музыки" aria-pressed="false" title="Звук включить / выключить">
-      <svg class="icon-volume" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9v6h4l5 4V5L8 9H4zm12-1a5 5 0 0 1 0 8m2-11a9 9 0 0 1 0 14" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg>
-      <svg class="icon-muted" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9v6h4l5 4V5L8 9H4zm12 0 5 6m0-6-5 6" stroke="currentColor" stroke-width="2" stroke-linecap="round" fill="none"/></svg>
-    </button>
-  </div>
   <div class="hero-title-layer">
     <div class="hero-crown" aria-hidden="true">👑</div>
     <h1 class="brand-logo"><span>SCM</span><b>PARTY</b></h1>
