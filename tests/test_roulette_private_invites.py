@@ -105,17 +105,16 @@ class PrivateGroupInviteTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "основной чат"):
                 asyncio.run(private_group_invite(self.UID))
 
-    def test_private_group_links_are_not_shared_as_public_referrals(self):
+    def test_private_group_link_is_independent_of_referral_code(self):
         root = Path(__file__).resolve().parent.parent
         script = (root / "roulette.js").read_text(encoding="utf-8")
         page = (root / "roulette.html").read_text(encoding="utf-8")
         backend = (root / "roulette_features.py").read_text(encoding="utf-8")
         bot = (root / "bot.py").read_text(encoding="utf-8")
 
-        # One signed referrer-specific /start URL tracks the inviter, while the
-        # SCM Bot delivers the private group invitation to the new friend.
-        self.assertIn('"?start="', backend)
-        self.assertIn("_ref_code(uid)", backend)
+        # The bot may issue private group links for users who explicitly
+        # request them, but invitation attribution uses a random CODE shown
+        # in Tasks and entered after FIRST nickname/tag registration.
         self.assertIn('"/createChatInviteLink"', backend)
         self.assertIn("RoulettePrivateGroupInvite", backend)
         self.assertIn("member_limit", backend)
@@ -124,11 +123,13 @@ class PrivateGroupInviteTests(unittest.TestCase):
         self.assertIn('id="groupInviteOverlay"', page)
         self.assertIn("groupInviteInput", script)
         self.assertIn("groupCopyBtn", script)
-        self.assertIn("asyncio.to_thread(", bot)
-        self.assertIn("captured = bool(", bot)
-        self.assertIn("private_group_invite(event.from_user.id)", bot)
-        self.assertIn("result = await handler(event, data)", bot)
+        self.assertIn("referral_code_for_user(uid)", backend)
+        self.assertIn("class NicknameReferralCodeMiddleware", bot)
+        self.assertIn("start_nickname_referral_prompt", bot)
+        self.assertNotIn("RouletteReferralCaptureMiddleware", bot)
+        self.assertNotIn("private_group_invite(event.from_user.id)", bot)
         self.assertIn("return result", bot)
+
 
 
 if __name__ == "__main__":
