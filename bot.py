@@ -71,15 +71,26 @@ class NicknameReferralCodeMiddleware(BaseMiddleware):
         if event.message_thread_id != config.NICKNAME_TOPIC_ID:
             return await handler(event, data)
 
-        from roulette_features import (
-            nickname_is_registered, get_pending_referral_prompt,
-            finish_referral_prompt, start_nickname_referral_prompt,
-            _main_chat_id, BotSession, REFERRAL_CODE_PATTERN
-        )
+        # The optional roulette extension must NEVER interrupt standard
+        # '+ник' registration if its tables/config are temporarily unavailable.
+        try:
+            from roulette_features import (
+                nickname_is_registered, get_pending_referral_prompt,
+                finish_referral_prompt, start_nickname_referral_prompt,
+                _main_chat_id, BotSession, REFERRAL_CODE_PATTERN
+            )
+        except Exception:
+            logger.exception("REFERRAL_CODE_IMPORT_UNAVAILABLE")
+            return await handler(event, data)
         def same_group():
             with BotSession() as db:
                 return _main_chat_id(db) == event.chat.id
-        if not await asyncio.to_thread(same_group):
+        try:
+            correct_group = await asyncio.to_thread(same_group)
+        except Exception:
+            logger.exception("REFERRAL_CODE_GROUP_CHECK_FAILED")
+            return await handler(event, data)
+        if not correct_group:
             return await handler(event, data)
 
         uid = event.from_user.id
@@ -92,10 +103,14 @@ class NicknameReferralCodeMiddleware(BaseMiddleware):
             REFERRAL_CODE_PATTERN.fullmatch(txt.upper().replace(" ", "")) or
             txt.lower() in ("отмена", "/cancel")
         ):
-            pending = await asyncio.to_thread(
-                get_pending_referral_prompt, uid, event.chat.id,
-                event.message_thread_id
-            )
+            try:
+                pending = await asyncio.to_thread(
+                    get_pending_referral_prompt, uid, event.chat.id,
+                    event.message_thread_id
+                )
+            except Exception:
+                logger.exception("REFERRAL_CODE_SESSION_LOOKUP_FAILED")
+                return await handler(event, data)
         if pending:
             replying = bool(
                 event.reply_to_message is not None and
@@ -104,10 +119,19 @@ class NicknameReferralCodeMiddleware(BaseMiddleware):
             is_code = bool(REFERRAL_CODE_PATTERN.fullmatch(txt.upper().replace(" ", "")))
             cancelling = txt.lower() in ("отмена", "/cancel")
             if replying or is_code or cancelling:
-                status, info = await asyncio.to_thread(
-                    finish_referral_prompt, uid, event.chat.id, txt,
-                    cancel=cancelling
-                )
+                try:
+                    status, info = await asyncio.to_thread(
+                        finish_referral_prompt, uid, event.chat.id, txt,
+                        cancel=cancelling
+                    )
+                except Exception:
+                    logger.exception("REFERRAL_CODE_CONFIRMATION_FAILED")
+                    # Avoid leaking typed private codes to generic group routes.
+                    try:
+                        await bot_api.delete_message(event.chat.id, event.message_id)
+                    except Exception:
+                        pass
+                    return None
                 async def safe_delete(message_id):
                     if not message_id:
                         return
@@ -150,12 +174,21 @@ class NicknameReferralCodeMiddleware(BaseMiddleware):
         if not registration:
             return await handler(event, data)
 
-        was_registered = await asyncio.to_thread(nickname_is_registered, uid)
+        try:
+            was_registered = await asyncio.to_thread(nickname_is_registered, uid)
+        except Exception:
+            logger.exception("REFERRAL_CODE_REGISTRATION_CHECK_FAILED")
+            return await handler(event, data)
         # Existing nickname/tag registration remains authoritative.
         result = await handler(event, data)
         if was_registered:
             return result
-        if not await asyncio.to_thread(nickname_is_registered, uid):
+        try:
+            now_registered = await asyncio.to_thread(nickname_is_registered, uid)
+        except Exception:
+            logger.exception("REFERRAL_CODE_POST_REGISTRATION_CHECK_FAILED")
+            return result
+        if not now_registered:
             return result
 
         try:
