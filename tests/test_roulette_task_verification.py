@@ -62,7 +62,7 @@ class RouletteTaskVerificationTests(unittest.TestCase):
         self.assertNotIn("tg.close()", clicker)
         self.assertIn('data-go-clicker="1"', script)
         self.assertIn('data-go-group="1"', script)
-        self.assertIn("group_link", script)
+        self.assertIn("/api/roulette/group-invite", script)
         self.assertIn("('refreshTasks')", script)
         from roulette_features import DEFAULT_TASKS
         self.assertEqual(next(t for t in DEFAULT_TASKS if t["kind"] == "referrals")["target"], 5)
