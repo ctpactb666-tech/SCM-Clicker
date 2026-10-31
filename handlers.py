@@ -22690,19 +22690,24 @@ async def invsel_send(callback: CallbackQuery, state: FSMContext):
     if slot not in (1, 2) or callback.data != f"invsel_send:{slot}":
         await callback.answer("Кнопка устарела. Откройте «Опубликовать список» заново.", show_alert=True)
         return
+    if not data.get("invite_collector_from_setup"):
+        # Old interactive picker messages may still exist in private chats.
+        # They must never override the identity saved by the active wizard.
+        await callback.answer("Повторный выбор собирателя отключён. Откройте публикацию заново.",
+                              show_alert=True)
+        return
     with Database() as db:
         if not db.is_collection_roster_open(slot):
             await callback.answer(f"Сбор №{slot} уже закрыт.", show_alert=True)
             return
-        if data.get("invite_collector_from_setup"):
-            saved = configured_collector(db, slot)
-            current_token = collector_round_token(db, slot)
-            if (not saved or saved["nick"] != data.get("invite_collector_nick")
-                    or saved["tag"] != data.get("invite_collector_tag")
-                    or str(data.get("invite_round_token")) != current_token):
-                await callback.answer("Данные сбора изменились. Откройте публикацию списка заново.",
-                                      show_alert=True)
-                return
+        saved = configured_collector(db, slot)
+        current_token = collector_round_token(db, slot)
+        if (not saved or saved["nick"] != data.get("invite_collector_nick")
+                or saved["tag"] != data.get("invite_collector_tag")
+                or str(data.get("invite_round_token")) != current_token):
+            await callback.answer("Данные сбора изменились. Откройте публикацию списка заново.",
+                                  show_alert=True)
+            return
     collector_id = data.get('invite_collector_id')
     if not collector_id:
         await callback.answer("❌ Данные потерялись, начните заново", show_alert=True)

@@ -259,6 +259,29 @@ class CollectorWizardTests(unittest.TestCase):
                 send.assert_not_awaited()
         asyncio.run(run())
 
+    def test_old_manual_collector_cannot_override_saved_round(self):
+        async def run():
+            db = FakeRounds()
+            cb = SimpleNamespace(
+                from_user=SimpleNamespace(id=55),
+                data="invsel_send:1",
+                answer=AsyncMock(),
+            )
+            state = MemoryState(invite_collection_slot=1,
+                                invite_collector_id=987654,
+                                invite_collector_nick="Wrong Name",
+                                invite_collector_tag="WRONG")
+            with (
+                patch.object(handlers, "is_admin", return_value=True),
+                patch.object(handlers, "Database", return_value=context(db)),
+                patch.object(handlers, "send_collection_two_game_invitations",
+                             new_callable=AsyncMock) as sender,
+            ):
+                await handlers.invsel_send(cb, state)
+                self.assertTrue(cb.answer.await_args.kwargs["show_alert"])
+                sender.assert_not_awaited()
+        asyncio.run(run())
+
     def test_second_round_final_roster_includes_saved_identity(self):
         db = FakeRounds()
         db.get_current_collection_roster = lambda slot: []
