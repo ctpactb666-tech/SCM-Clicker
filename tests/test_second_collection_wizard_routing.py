@@ -162,11 +162,13 @@ class SecondCollectionWizardRoutingTests(unittest.TestCase):
                 "auto_min_tickets": 1, "auto_price_per_ticket": 10,
                 "auto_max_ruby": 1, "auto_min_ruby": 2,
                 "auto_max_guest": 1, "auto_randomizer_enabled": False,
+                "collector_nick": "LeadA", "collector_tag": "TAG-A",
             }
             manual = {
                 "collection_slot": 2, "manual_announce": "Test",
                 "manual_time": "21:00", "manual_include_donat": False,
                 "manual_include_ruby": True,
+                "collector_nick": "LeadB", "collector_tag": "TAG-B",
             }
             for fn, payload, expected in (
                 (handlers.admin_auto_mode_confirm, auto, "auto"),
