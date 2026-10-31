@@ -6,6 +6,7 @@ try{tg&&tg.ready();tg&&tg.expand();}catch(e){}
 let state=null,taskData=null,inventoryData=null,adminData=null,adminTaskData=null;
 let currentPage='home',prizeTab='possible',rotation=0,spinning=false,timer=null,soundOn=true;
 let activeWheelAnimation=null;
+let pendingSpinKey=null;
 let soundVolume=.35,audioTickTimers=[];
 try{
  const saved=JSON.parse(localStorage.getItem('scm_roulette_sound_v1')||'{}');
@@ -29,7 +30,7 @@ async function api(path,method='GET',data){
  const opts={method,credentials:'same-origin',cache:'no-store',headers:{'X-Telegram-Init-Data':tg&&tg.initData||''}};
  if(data!==undefined){opts.headers['Content-Type']='application/json';opts.body=JSON.stringify(data);}
  const res=await fetch(path,opts);let out={};try{out=await res.json()}catch(e){}
- if(!res.ok)throw Error(out.error||'Ошибка сервера: '+res.status);
+ if(!res.ok){const error=Error(out.error||'Ошибка сервера: '+res.status);error.status=res.status;throw error}
  return out;
 }
 function goto(page){
@@ -205,8 +206,8 @@ function render(){
  $('freeCount').textContent='🎟 '+fmt(state.free_spins)+' бесплатных';
  $('spinLimit').textContent=fmt(Math.max(0,state.config.daily_spin_limit-state.spins_today))+' вращений осталось';
  $('staffEntry').hidden=!state.is_admin;
- $('spinBtn').disabled=spinning||state.spins_today>=state.config.daily_spin_limit;
- $('spinBtn').textContent=spinning?'✨ КРУТИМ КОЛЕСО…':state.free_spins>0?'🎟 КРУТИТЬ БЕСПЛАТНО':'⟳ КРУТИТЬ ЗА '+fmt(state.config.cost_e)+' Е';
+ $('spinBtn').disabled=spinning||state.spins_today>=state.config.daily_spin_limit||(state.free_spins<=0&&state.balance_e<state.config.cost_e);
+ $('spinBtn').textContent=spinning?'✨ КРУТИМ КОЛЕСО…':state.spins_today>=state.config.daily_spin_limit?'ЛИМИТ НА СЕГОДНЯ':state.free_spins>0?'🎟 КРУТИТЬ БЕСПЛАТНО':state.balance_e<state.config.cost_e?'НЕ ХВАТАЕТ '+fmt(state.config.cost_e-state.balance_e)+' Е':'⟳ КРУТИТЬ ЗА '+fmt(state.config.cost_e)+' Е';
  $('possibleList').innerHTML=state.config.prizes.filter(x=>x.active).map(p=>
  '<div class="list-card"><span class="emblem">'+(icons[p.kind]||'🎁')+'</span><span class="list-card-main"><b>'+esc(p.title)+'</b><small>'+(p.kind==='boost'?'Действует '+p.amount+' минут':kindLabels[p.kind]||'Приз')+'</small></span><span class="percentage">'+p.chance+'%</span></div>').join('')||'<div class="empty-card">Нет активных призов</div>';
  $('historyList').innerHTML=(state.history||[]).map(p=>{
@@ -221,68 +222,108 @@ async function refreshState(redraw=true){
 }
 
 
-/* User-supplied roulette recordings. Do not synthesize substitute musical
-   themes. Sound is only started after a user gesture (Telegram WebView policy). */
-const rouletteAudio={
- spin:new Audio('/roulette-spin.mp3'),
- rare:new Audio('/roulette-rare.mp3')
-};
-for(const track of Object.values(rouletteAudio)){
- track.preload='auto';
- track.loop=false;
- track.volume=soundVolume;
-}
-let beepCtx=null;
+/* File-independent, original Web Audio effects. The earlier MP3 paths are
+   not present in this repository and were never served by roulette.py.
+   Audio is activated only by a user's gesture (Telegram WebView policy).
+   This sound engine makes no network requests and never affects the ledger. */
+let sfxContext=null,sfxMaster=null,sfxMotor=null,sfxMotorGain=null;
+let sfxTickTimeout=null,sfxLandingDeadline=0,sfxTickCount=0;
+const sfxVoices=new Set();
 function saveAudio(){
  try{localStorage.setItem('scm_roulette_sound_v1',JSON.stringify({enabled:soundOn,volume:soundVolume}))}catch(e){}
 }
 function updateSoundUI(){
- $('soundToggle').textContent=soundOn?'🔊 Звук колеса':'🔇 Звук выключен';
+ $('soundToggle').textContent=soundOn?'🔊 Звук включён':'🔇 Звук выключен';
  $('soundToggle').setAttribute('aria-pressed',String(soundOn));
  $('soundVolume').value=Math.round(soundVolume*100);
  $('soundVolume').disabled=!soundOn;
 }
-function silenceTrack(track){
- if(!track)return;
- try{track.pause();track.currentTime=0}catch(e){}
-}
-function stopAllAudio(){
- silenceTrack(rouletteAudio.spin);silenceTrack(rouletteAudio.rare);
-}
-function userAudioPlay(track){
- if(!soundOn||soundVolume<=0)return;
- try{
-  silenceTrack(track);
-  track.volume=soundVolume;
-  const started=track.play();
-  if(started?.catch)started.catch(()=>{});
- }catch(e){}
-}
-function spinStartSound(){
- // 4.49-second supplied MP3. Rate matches 4.15-second wheel landing.
- rouletteAudio.spin.playbackRate=1.08;
- userAudioPlay(rouletteAudio.spin);
-}
-function stopWheelMotor(){silenceTrack(rouletteAudio.spin)}
-function stopTicks(){} // No synthetic ticks over the authentic recording.
-function startTicks(){}
-function shortECoinBeep(){
- if(!soundOn||soundVolume<=0)return;
+function audioReady(){
+ if(!soundOn||soundVolume<=0)return null;
  try{
   const AudioContextCtor=window.AudioContext||window.webkitAudioContext;
-  if(!AudioContextCtor)return;
-  beepCtx=beepCtx||new AudioContextCtor();
-  if(beepCtx.state==='suspended')beepCtx.resume().catch(()=>{});
-  const t=beepCtx.currentTime,o=beepCtx.createOscillator(),g=beepCtx.createGain();
-  o.type='sine';o.frequency.setValueAtTime(1050,t);o.frequency.exponentialRampToValueAtTime(1330,t+.085);
-  g.gain.setValueAtTime(.0001,t);g.gain.exponentialRampToValueAtTime(Math.max(.0002,.038*soundVolume),t+.009);
-  g.gain.exponentialRampToValueAtTime(.0001,t+.125);
-  o.connect(g).connect(beepCtx.destination);o.start(t);o.stop(t+.135);
+  if(!AudioContextCtor)return null;
+  if(!sfxContext){
+   sfxContext=new AudioContextCtor();
+   sfxMaster=sfxContext.createGain();
+   sfxMaster.connect(sfxContext.destination);
+  }
+  sfxMaster.gain.value=soundVolume;
+  if(sfxContext.state==='suspended'){
+   const promise=sfxContext.resume();
+   if(promise&&promise.catch)promise.catch(()=>{});
+  }
+  return sfxContext;
+ }catch(e){return null}
+}
+function sfxTone(freq,delay=.0,duration=.10,strength=.16,wave='sine'){
+ const ctx=audioReady();if(!ctx)return;
+ try{
+  const osc=ctx.createOscillator(),gain=ctx.createGain(),start=ctx.currentTime+delay;
+  osc.type=wave;osc.frequency.setValueAtTime(Math.max(40,freq),start);
+  gain.gain.setValueAtTime(.0001,start);
+  gain.gain.exponentialRampToValueAtTime(Math.max(.0002,strength),start+.009);
+  gain.gain.exponentialRampToValueAtTime(.0001,start+duration);
+  osc.connect(gain);gain.connect(sfxMaster);
+  sfxVoices.add(osc);osc.onended=()=>{sfxVoices.delete(osc);try{osc.disconnect();gain.disconnect()}catch(e){}};
+  osc.start(start);osc.stop(start+duration+.015);
  }catch(e){}
 }
-function winSound(prize){
- if(prize?.kind==='e')shortECoinBeep();
- else userAudioPlay(rouletteAudio.rare);
+function stopWheelMotor(){
+ if(sfxMotor){
+  try{sfxMotor.stop()}catch(e){}
+  try{sfxMotor.disconnect()}catch(e){}
+  sfxMotor=null;
+ }
+ if(sfxMotorGain){try{sfxMotorGain.disconnect()}catch(e){}sfxMotorGain=null}
+}
+function stopTicks(){
+ if(sfxTickTimeout!==null)clearTimeout(sfxTickTimeout);
+ sfxTickTimeout=null;sfxLandingDeadline=0;
+}
+function stopAllAudio(){
+ stopTicks();stopWheelMotor();
+ for(const voice of sfxVoices){try{voice.stop()}catch(e){}}
+ sfxVoices.clear();
+}
+function tickOnce(){
+ if(!spinning||!soundOn||soundVolume<=0){stopTicks();return}
+ sfxTone(760,0,.033,.065,'triangle');
+ sfxTickCount++;
+ let delay=105;
+ if(sfxLandingDeadline){
+  const remaining=Math.max(0,sfxLandingDeadline-performance.now());
+  if(remaining<=0){stopTicks();return}
+  const progress=1-Math.min(1,remaining/4150);
+  delay=75+Math.round(265*progress*progress);
+ }
+ sfxTickTimeout=setTimeout(tickOnce,delay);
+}
+function startTicks(){
+ sfxLandingDeadline=performance.now()+4150;
+ if(sfxTickTimeout===null)tickOnce();
+}
+function spinStartSound(){
+ const ctx=audioReady();
+ if(!ctx)return;
+ stopTicks();stopWheelMotor();
+ sfxTickCount=0;
+ try{
+  sfxMotor=ctx.createOscillator();
+  sfxMotorGain=ctx.createGain();
+  sfxMotor.type='triangle';
+  sfxMotor.frequency.setValueAtTime(105,ctx.currentTime);
+  sfxMotor.frequency.linearRampToValueAtTime(155,ctx.currentTime+.8);
+  sfxMotorGain.gain.value=.018;
+  sfxMotor.connect(sfxMotorGain);sfxMotorGain.connect(sfxMaster);
+  sfxMotor.start();
+ }catch(e){stopWheelMotor()}
+ sfxTone(540,0,.09,.14,'triangle');
+ sfxTickTimeout=setTimeout(tickOnce,95);
+}
+function shortECoinBeep(){
+ sfxTone(880,0,.14,.20);
+ sfxTone(1320,.09,.20,.16);
 }
 function prizeAudioLevel(prize){
  const p=(state?.config?.prizes||[]).find(x=>x.id===prize.id);
@@ -291,15 +332,32 @@ function prizeAudioLevel(prize){
  if(prize.kind==='gift'||prize.kind==='boost'||chance<=5)return 'rare';
  return 'normal';
 }
+function winSound(prize){
+ const level=prizeAudioLevel(prize);
+ if(level==='super'){
+  [523,659,784,1047].forEach((freq,i)=>sfxTone(freq,i*.14,.32,.20,'triangle'));
+  sfxTone(1568,.62,.48,.14);
+ }else if(level==='rare'){
+  [659,880,1175].forEach((freq,i)=>sfxTone(freq,i*.12,.27,.17));
+ }else if(prize.kind==='e'){
+  shortECoinBeep();
+ }else{
+  sfxTone(587,0,.12,.15);
+  sfxTone(784,.11,.20,.16);
+ }
+}
 $('soundToggle').addEventListener('click',()=>{
  soundOn=!soundOn;
  if(!soundOn)stopAllAudio();
+ else audioReady();
  saveAudio();updateSoundUI();
+ if(soundOn&&!window.AudioContext&&!window.webkitAudioContext)notify('Звук не поддерживается этим WebView');
 });
 $('soundVolume').addEventListener('input',e=>{
  soundVolume=Math.max(0,Math.min(1,Number(e.target.value)/100));
- for(const track of Object.values(rouletteAudio))track.volume=soundVolume;
+ if(sfxMaster)sfxMaster.gain.value=soundVolume;
  if(!soundVolume)stopAllAudio();
+ else audioReady();
  saveAudio();
 });
 updateSoundUI();
@@ -381,16 +439,22 @@ async function spin(){
  render();
  $('spinLedger').hidden=true;
  beginWheelMotion();
- const key=sessionStorage.getItem('scmRoulettePendingKey')||keyGen();
- sessionStorage.setItem('scmRoulettePendingKey',key);
+ // Preserve the idempotency token across transient network errors, even when
+ // Telegram's private WebView refuses sessionStorage access.
+ let savedKey=null;
+ try{savedKey=sessionStorage.getItem('scmRoulettePendingKey')}catch(e){}
+ const key=savedKey||pendingSpinKey||keyGen();
+ pendingSpinKey=key;
+ try{sessionStorage.setItem('scmRoulettePendingKey',key)}catch(e){}
  try{
   const out=await api('/api/roulette/spin','POST',{request_key:key});
-  sessionStorage.removeItem('scmRoulettePendingKey');
+  pendingSpinKey=null;
+  try{sessionStorage.removeItem('scmRoulettePendingKey')}catch(e){}
   showSpinDebit(out);
   landWheel(out.prize.id);
   $('spinTrack').hidden=false;$('spinTrack').classList.remove('play');void $('spinTrack').offsetWidth;$('spinTrack').classList.add('play');
   startTicks();
-  const duration=window.matchMedia('(prefers-reduced-motion: reduce)').matches?160:4300;
+  const duration=window.matchMedia('(prefers-reduced-motion: reduce)').matches?160:4200;
   await new Promise(resolve=>setTimeout(resolve,duration));
   stopWheelMotor();
   showWin(out);
@@ -406,7 +470,13 @@ async function spin(){
   }
   render();
   await refreshState();
- }catch(e){notify(e.message+' Повторный запрос с тем же ключом не спишет Е повторно.')}
+ }catch(e){
+  // A failed/ambiguous HTTP request must not leave a spinning UI or a stale
+  // displayed debit. Reusing the same key is safe if the server committed.
+  $('spinLedger').hidden=true;
+  notify((e.message||'Ошибка соединения')+'. Повторный запрос защищён от двойного списания.');
+  await refreshState();
+ }
  finally{
   if(activeWheelAnimation){activeWheelAnimation.cancel();activeWheelAnimation=null}
   stopTicks();stopWheelMotor();
