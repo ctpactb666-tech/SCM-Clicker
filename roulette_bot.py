@@ -62,7 +62,8 @@ async def private_group_invitation_command(message: Message):
         "🔐 Твоё приглашение в SCM Sunday City Mafia:\n"
         "Ссылка на одно вступление, действует 24 часа.\n\n"
         "После входа в группу зарегистрируй игровой ник и тег "
-        "в теме «Ники и теги», чтобы приглашение засчиталось.",
+        "в теме «Ники и теги». Бот предложит ввести код пригласившего "
+        "в течение 90 секунд. Если кода нет — нажми «Отмена».",
         reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
             InlineKeyboardButton(text="🔐 Вступить в SCM Sunday City Mafia", url=link)
         ]]),
