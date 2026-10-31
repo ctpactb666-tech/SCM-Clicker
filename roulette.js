@@ -1,6 +1,59 @@
 'use strict';
 (function(){
 const $=id=>document.getElementById(id);
+// Background music is independent from roulette spin/win SFX.
+const bgMusic=$('bgMusic');
+const heroVideo=$('heroVideo');
+const hero=$('home')?.querySelector('.hero');
+const musicPlay=$('bgMusicPlay');
+const musicMute=$('bgMusicMute');
+let musicWantsPlay=false;
+let musicMuted=false;
+try{musicMuted=localStorage.getItem('scm-party-music-muted')==='1'}catch(e){}
+if(bgMusic){
+ bgMusic.src='/roulette-background-music.mp3';
+ bgMusic.loop=true;
+ bgMusic.preload='none';
+ bgMusic.volume=1;
+ bgMusic.muted=musicMuted;
+}
+function syncBackgroundMusic(){
+ const playing=!!(bgMusic&&!bgMusic.paused);
+ musicPlay?.setAttribute('data-playing',String(playing));
+ musicPlay?.setAttribute('aria-pressed',String(playing));
+ musicPlay?.setAttribute('aria-label',playing?'Пауза фоновой музыки':'Воспроизвести фоновую музыку');
+ musicMute?.setAttribute('data-muted',String(musicMuted));
+ musicMute?.setAttribute('aria-pressed',String(musicMuted));
+ musicMute?.setAttribute('aria-label',musicMuted?'Включить звук фоновой музыки':'Отключить звук фоновой музыки');
+ hero?.classList.toggle('music-active',playing&&!musicMuted);
+}
+async function startBackgroundMusic(){
+ if(!bgMusic)return;
+ musicWantsPlay=true;
+ try{await bgMusic.play()}catch(e){musicWantsPlay=false;notify('Нажмите ▶ для запуска музыки')}
+ syncBackgroundMusic();
+}
+musicPlay?.addEventListener('click',()=>{
+ if(!bgMusic)return;
+ if(bgMusic.paused){void startBackgroundMusic()}
+ else{musicWantsPlay=false;bgMusic.pause();syncBackgroundMusic()}
+});
+musicMute?.addEventListener('click',()=>{
+ if(!bgMusic)return;
+ musicMuted=!musicMuted;bgMusic.muted=musicMuted;
+ try{localStorage.setItem('scm-party-music-muted',musicMuted?'1':'0')}catch(e){}
+ syncBackgroundMusic();
+});
+bgMusic?.addEventListener('play',syncBackgroundMusic);
+bgMusic?.addEventListener('pause',syncBackgroundMusic);
+bgMusic?.addEventListener('ended',syncBackgroundMusic);
+heroVideo?.play().catch(()=>{});
+document.addEventListener('visibilitychange',()=>{
+ if(document.hidden){heroVideo?.pause();if(bgMusic&&!bgMusic.paused){bgMusic.pause();syncBackgroundMusic()}}
+ else{heroVideo?.play().catch(()=>{});}
+});
+syncBackgroundMusic();
+
 const tg=window.Telegram&&window.Telegram.WebApp;
 try{tg&&tg.ready();tg&&tg.expand();}catch(e){}
 let state=null,taskData=null,inventoryData=null,adminData=null,adminTaskData=null;

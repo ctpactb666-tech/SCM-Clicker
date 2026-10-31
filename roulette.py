@@ -392,6 +392,27 @@ def install_routes(app):
                                 headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
     app.router.add_get("/roulette.css", style)
     app.router.add_get("/roulette.js", script)
+
+    # Only explicitly approved media paths are exposed.
+    async def dance_video(req):
+        return web.FileResponse(
+            Path(__file__).with_name("roulette-dance.mp4"),
+            headers={"Cache-Control":"public, max-age=3600", "Content-Type":"video/mp4"},
+        )
+    async def dance_poster(req):
+        return web.FileResponse(
+            Path(__file__).with_name("roulette-dance-poster.jpg"),
+            headers={"Cache-Control":"public, max-age=3600", "Content-Type":"image/jpeg"},
+        )
+    async def background_music(req):
+        return web.FileResponse(
+            Path(__file__).with_name("roulette-background-music.mp3"),
+            headers={"Cache-Control":"public, max-age=3600", "Content-Type":"audio/mpeg"},
+        )
+    app.router.add_get("/roulette-dance.mp4", dance_video)
+    app.router.add_get("/roulette-dance-poster.jpg", dance_poster)
+    app.router.add_get("/roulette-background-music.mp3", background_music)
+
     # Explicit endpoints for the two ORIGINAL user-provided MP3 recordings.
     # Do not mount an entire directory: this limits public files to approved SFX.
     async def sound_spin(req):
