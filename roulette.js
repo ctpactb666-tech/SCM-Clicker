@@ -514,6 +514,8 @@ function render(){
  $('walletBalance').textContent=fmt(state.balance_e);
  $('homeBalance').textContent=fmt(state.balance_e);
  $('spinCost').textContent=fmt(state.config.cost_e);
+ $('rulesSpinCost').textContent=fmt(state.config.cost_e);
+ $('rulesDailyLimit').textContent=fmt(state.config.daily_spin_limit);
  $('freeCount').textContent='🎟 '+fmt(state.free_spins)+' бесплатных';
  $('spinLimit').textContent=fmt(Math.max(0,state.config.daily_spin_limit-state.spins_today))+' вращений осталось';
  // Server-issued role is the sole source for admin navigation visibility.

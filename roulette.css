@@ -2260,3 +2260,43 @@ body.home-compact-scroll #home .hof-panel{flex:0 0 158px;height:158px}
 .hero.hero-with-video .hero-sound-toggle:focus-visible{
  outline:2px solid #ffdf8c;outline-offset:2px;
 }
+
+/* Updated, scrollable roulette rules — keeps the close button visible on
+   compact Android/Telegram WebView windows, including when the body is locked. */
+#helpOverlay .roulette-rules-popup{
+ box-sizing:border-box;display:flex;flex-direction:column;
+ width:min(100%,430px);max-width:100%;
+ max-height:calc(100dvh - env(safe-area-inset-top,0px) - env(safe-area-inset-bottom,0px) - 36px);
+ padding:15px 14px 13px;
+ overflow:hidden;overscroll-behavior:contain;
+ border:1.5px solid #bd60f5;border-radius:18px;
+}
+#helpOverlay .roulette-rules-popup h2{
+ margin:0 0 9px;text-align:center;
+ color:#ffe09a;font-size:clamp(19px,5.4vw,23px);
+ line-height:1.15;text-shadow:0 0 10px #d94cf099;
+}
+#helpOverlay .roulette-rules-scroll{
+ flex:1 1 auto;min-height:0;max-height:100%;
+ padding:0 4px 4px 0;overflow-y:auto;
+ -webkit-overflow-scrolling:touch;
+ overscroll-behavior:contain;
+ scrollbar-width:thin;scrollbar-color:#9041cc #180e31;
+}
+#helpOverlay .roulette-rules-scroll section{margin:0 0 11px;padding:0 0 8px;border-bottom:1px solid #b34bd02c}
+#helpOverlay .roulette-rules-scroll section:last-child{border-bottom:0;margin-bottom:0}
+#helpOverlay .roulette-rules-scroll h3{margin:3px 0 6px;color:#ffe2a4;font-size:14px;line-height:1.23}
+#helpOverlay .roulette-rules-scroll p{
+ margin:0 0 6px;color:#e6dbee;font-size:12px;line-height:1.46;
+ overflow-wrap:anywhere;
+}
+#helpOverlay .roulette-rules-scroll strong{color:#fff1a6}
+#helpOverlay #closeHelp{
+ flex:0 0 auto;margin:10px 0 0;width:100%;min-height:43px;
+ font-size:14px;border-radius:12px;
+}
+@media(max-height:610px){
+ #helpOverlay .roulette-rules-popup{max-height:calc(100dvh - 24px);padding:10px}
+ #helpOverlay .roulette-rules-scroll p{font-size:11px}
+ #helpOverlay #closeHelp{min-height:39px}
+}
