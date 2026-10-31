@@ -234,13 +234,22 @@ async function refreshState(redraw=true){
 }
 
 
-/* File-independent, original Web Audio effects. The earlier MP3 paths are
-   not present in this repository and were never served by roulette.py.
-   Audio is activated only by a user's gesture (Telegram WebView policy).
-   This sound engine makes no network requests and never affects the ledger. */
-let sfxContext=null,sfxMaster=null,sfxMotor=null,sfxMotorGain=null;
-let sfxTickTimeout=null,sfxLandingDeadline=0,sfxTickCount=0;
-const sfxVoices=new Set();
+/* SCM PARTY sounds: original user-supplied MP3 recordings.
+   'roulette-spin.mp3' is the physical ratchet sound (4.493 seconds).
+   'roulette-rare.mp3' is the rare gift melody (2.665 seconds).
+   Only E-ball winnings use the short Web Audio beep.
+   Sound runs after a user gesture, never as autoplay background music. */
+const rouletteAudio={
+ spin:new Audio('/roulette-spin.mp3'),
+ rare:new Audio('/roulette-rare.mp3')
+};
+for(const track of Object.values(rouletteAudio)){
+ track.preload='auto';
+ track.loop=false;
+ track.volume=soundVolume;
+ track.load();
+}
+let beepCtx=null,spinAudioPrimed=false,rareAudioPrimed=false;
 function saveAudio(){
  try{localStorage.setItem('scm_roulette_sound_v1',JSON.stringify({enabled:soundOn,volume:soundVolume}))}catch(e){}
 }
@@ -250,126 +259,137 @@ function updateSoundUI(){
  $('soundVolume').value=Math.round(soundVolume*100);
  $('soundVolume').disabled=!soundOn;
 }
-function audioReady(){
+function silenceTrack(track){
+ if(!track)return;
+ try{track.pause();track.currentTime=0}catch(e){}
+}
+function stopWheelMotor(){
+ rouletteAudio.spin.loop=false;
+ silenceTrack(rouletteAudio.spin);
+}
+function stopTicks(){} // The user's ratchet MP3 includes clicks and slowdown.
+function startTicks(){} // Do not overlay synthetic clicks on the recording.
+function stopAllAudio(){
+ stopWheelMotor();
+ silenceTrack(rouletteAudio.rare);
+ if(beepCtx&&beepCtx.state==='running'){
+  try{beepCtx.suspend().catch(()=>{})}catch(e){}
+ }
+}
+function audioContextReady(){
  if(!soundOn||soundVolume<=0)return null;
  try{
   const AudioContextCtor=window.AudioContext||window.webkitAudioContext;
   if(!AudioContextCtor)return null;
-  if(!sfxContext){
-   sfxContext=new AudioContextCtor();
-   sfxMaster=sfxContext.createGain();
-   sfxMaster.connect(sfxContext.destination);
-  }
-  sfxMaster.gain.value=soundVolume;
-  if(sfxContext.state==='suspended'){
-   const promise=sfxContext.resume();
+  beepCtx=beepCtx||new AudioContextCtor();
+  if(beepCtx.state==='suspended'){
+   const promise=beepCtx.resume();
    if(promise&&promise.catch)promise.catch(()=>{});
   }
-  return sfxContext;
+  return beepCtx;
  }catch(e){return null}
 }
-function sfxTone(freq,delay=.0,duration=.10,strength=.16,wave='sine'){
- const ctx=audioReady();if(!ctx)return;
+function primeRareAudio(){
+ // Prime the gift recording while the wheel button's gesture is active.
+ // It remains inaudible until the server returns a non-E prize.
+ if(!soundOn||soundVolume<=0||rareAudioPrimed)return;
+ const track=rouletteAudio.rare;
  try{
-  const osc=ctx.createOscillator(),gain=ctx.createGain(),start=ctx.currentTime+delay;
-  osc.type=wave;osc.frequency.setValueAtTime(Math.max(40,freq),start);
-  gain.gain.setValueAtTime(.0001,start);
-  gain.gain.exponentialRampToValueAtTime(Math.max(.0002,strength),start+.009);
-  gain.gain.exponentialRampToValueAtTime(.0001,start+duration);
-  osc.connect(gain);gain.connect(sfxMaster);
-  sfxVoices.add(osc);osc.onended=()=>{sfxVoices.delete(osc);try{osc.disconnect();gain.disconnect()}catch(e){}};
-  osc.start(start);osc.stop(start+duration+.015);
- }catch(e){}
+  track.muted=true;
+  const p=track.play();
+  if(p&&p.then){
+   p.then(()=>{
+    track.pause();track.currentTime=0;track.muted=false;
+    rareAudioPrimed=true;
+   }).catch(()=>{track.muted=false});
+  }else{
+   track.pause();track.currentTime=0;track.muted=false;
+   rareAudioPrimed=true;
+  }
+ }catch(e){track.muted=false}
 }
-function stopWheelMotor(){
- if(sfxMotor){
-  try{sfxMotor.stop()}catch(e){}
-  try{sfxMotor.disconnect()}catch(e){}
-  sfxMotor=null;
- }
- if(sfxMotorGain){try{sfxMotorGain.disconnect()}catch(e){}sfxMotorGain=null}
-}
-function stopTicks(){
- if(sfxTickTimeout!==null)clearTimeout(sfxTickTimeout);
- sfxTickTimeout=null;sfxLandingDeadline=0;
-}
-function stopAllAudio(){
- stopTicks();stopWheelMotor();
- for(const voice of sfxVoices){try{voice.stop()}catch(e){}}
- sfxVoices.clear();
-}
-function tickOnce(){
- if(!spinning||!soundOn||soundVolume<=0){stopTicks();return}
- sfxTone(760,0,.033,.065,'triangle');
- sfxTickCount++;
- let delay=105;
- if(sfxLandingDeadline){
-  const remaining=Math.max(0,sfxLandingDeadline-performance.now());
-  if(remaining<=0){stopTicks();return}
-  const progress=1-Math.min(1,remaining/4150);
-  delay=75+Math.round(265*progress*progress);
- }
- sfxTickTimeout=setTimeout(tickOnce,delay);
-}
-function startTicks(){
- sfxLandingDeadline=performance.now()+4150;
- if(sfxTickTimeout===null)tickOnce();
+function userAudioPlay(track){
+ if(!soundOn||soundVolume<=0||document.hidden)return;
+ try{
+  silenceTrack(track);
+  track.volume=soundVolume;
+  track.muted=false;
+  const started=track.play();
+  if(started&&started.catch)started.catch(err=>{
+   // Telegram WebView can reject audio when the OS is in silent mode.
+   console.warn('SCM roulette audio blocked:',err?.name||'unknown');
+  });
+ }catch(e){console.warn('SCM roulette audio unavailable:',e)}
 }
 function spinStartSound(){
- const ctx=audioReady();
- if(!ctx)return;
- stopTicks();stopWheelMotor();
- sfxTickCount=0;
+ if(!soundOn||soundVolume<=0)return;
+ audioContextReady(); // Unlock E beep now; outcome is resolved asynchronously.
+ primeRareAudio();
+ silenceTrack(rouletteAudio.rare);
+ const track=rouletteAudio.spin;
+ track.loop=true; // If the HTTP response is slow, ratchet still sounds.
+ track.playbackRate=1;
+ userAudioPlay(track);
+ spinAudioPrimed=true;
+}
+function alignSpinSound(){
+ // Actual landing transition is 4.15 s. The supplied recording is 4.493 s.
+ // Play it at 1.083x to finish together with the physical wheel animation.
+ if(!soundOn||soundVolume<=0||document.hidden)return;
+ const track=rouletteAudio.spin;
+ track.loop=false;
+ track.playbackRate=4.493063/4.15;
  try{
-  sfxMotor=ctx.createOscillator();
-  sfxMotorGain=ctx.createGain();
-  sfxMotor.type='triangle';
-  sfxMotor.frequency.setValueAtTime(105,ctx.currentTime);
-  sfxMotor.frequency.linearRampToValueAtTime(155,ctx.currentTime+.8);
-  sfxMotorGain.gain.value=.018;
-  sfxMotor.connect(sfxMotorGain);sfxMotorGain.connect(sfxMaster);
-  sfxMotor.start();
- }catch(e){stopWheelMotor()}
- sfxTone(540,0,.09,.14,'triangle');
- sfxTickTimeout=setTimeout(tickOnce,95);
+  track.currentTime=0;
+  if(track.paused){
+   const started=track.play();
+   if(started&&started.catch)started.catch(()=>{});
+  }
+ }catch(e){userAudioPlay(track)}
 }
 function shortECoinBeep(){
- sfxTone(880,0,.14,.20);
- sfxTone(1320,.09,.20,.16);
+ if(!soundOn||soundVolume<=0||document.hidden)return;
+ const ctx=audioContextReady();if(!ctx)return;
+ try{
+  const t=ctx.currentTime,osc=ctx.createOscillator(),gain=ctx.createGain();
+  osc.type='sine';
+  osc.frequency.setValueAtTime(1050,t);
+  osc.frequency.exponentialRampToValueAtTime(1330,t+.085);
+  gain.gain.setValueAtTime(.0001,t);
+  gain.gain.exponentialRampToValueAtTime(Math.max(.0002,.038*soundVolume),t+.009);
+  gain.gain.exponentialRampToValueAtTime(.0001,t+.125);
+  osc.connect(gain);gain.connect(ctx.destination);
+  osc.onended=()=>{try{osc.disconnect();gain.disconnect()}catch(e){}};
+  osc.start(t);osc.stop(t+.135);
+ }catch(e){}
 }
 function prizeAudioLevel(prize){
  const p=(state?.config?.prizes||[]).find(x=>x.id===prize.id);
  const chance=Number(p?.chance??100);
  if(prize.kind==='pass'||(prize.kind==='gift'&&chance<=2)||chance<=1)return 'super';
- if(prize.kind==='gift'||prize.kind==='boost'||chance<=5)return 'rare';
+ if(prize.kind==='gift'||prize.kind==='boost'||prize.kind==='free'||chance<=5)return 'rare';
  return 'normal';
 }
 function winSound(prize){
- const level=prizeAudioLevel(prize);
- if(level==='super'){
-  [523,659,784,1047].forEach((freq,i)=>sfxTone(freq,i*.14,.32,.20,'triangle'));
-  sfxTone(1568,.62,.48,.14);
- }else if(level==='rare'){
-  [659,880,1175].forEach((freq,i)=>sfxTone(freq,i*.12,.27,.17));
- }else if(prize.kind==='e'){
-  shortECoinBeep();
- }else{
-  sfxTone(587,0,.12,.15);
-  sfxTone(784,.11,.20,.16);
+ if(!soundOn||soundVolume<=0||document.hidden)return;
+ if(prize?.kind==='e')shortECoinBeep();
+ else{
+  // Tickets, boosts, boxes, gifts, guest passes: all use the supplied melody.
+  rouletteAudio.rare.playbackRate=1;
+  userAudioPlay(rouletteAudio.rare);
  }
 }
 $('soundToggle').addEventListener('click',()=>{
  soundOn=!soundOn;
  if(!soundOn)stopAllAudio();
- else audioReady();
+ else audioContextReady();
  saveAudio();updateSoundUI();
- if(soundOn&&!window.AudioContext&&!window.webkitAudioContext)notify('Звук не поддерживается этим WebView');
 });
 $('soundVolume').addEventListener('input',e=>{
  soundVolume=Math.max(0,Math.min(1,Number(e.target.value)/100));
- if(sfxMaster)sfxMaster.gain.value=soundVolume;
+ for(const track of Object.values(rouletteAudio))track.volume=soundVolume;
  if(!soundVolume)stopAllAudio();
- else audioReady();
+ else audioContextReady();
  saveAudio();
 });
 updateSoundUI();
@@ -464,6 +484,7 @@ async function spin(){
   try{sessionStorage.removeItem('scmRoulettePendingKey')}catch(e){}
   showSpinDebit(out);
   landWheel(out.prize.id);
+  alignSpinSound();
   $('spinTrack').hidden=false;$('spinTrack').classList.remove('play');void $('spinTrack').offsetWidth;$('spinTrack').classList.add('play');
   startTicks();
   const duration=window.matchMedia('(prefers-reduced-motion: reduce)').matches?160:4200;
