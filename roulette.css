@@ -697,7 +697,7 @@ button:not(:disabled):active{filter:brightness(1.1)}
 .hero .hero-stage-decor{opacity:.99}
 .hero .hero-palm{width:clamp(112px,38vw,153px)}
 .hero .speaker{bottom:11px}
-.hero .hero-coins{bottom:12px;right:13%}
+.hero .hero-coins{position:absolute;bottom:12px;right:13%;margin:0;pointer-events:none}
 .hero .stage-coin.c1{top:52%}
 .hero .stage-coin.c2{top:56%}
 .home-quick{display:none!important}
