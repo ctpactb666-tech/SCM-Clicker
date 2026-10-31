@@ -114,7 +114,7 @@ class PrivateGroupInviteTests(unittest.TestCase):
 
         # One signed referrer-specific /start URL tracks the inviter, while the
         # SCM Bot delivers the private group invitation to the new friend.
-        self.assertIn("'?start='", backend)
+        self.assertIn('"?start="', backend)
         self.assertIn("_ref_code(uid)", backend)
         self.assertIn('"/createChatInviteLink"', backend)
         self.assertIn("RoulettePrivateGroupInvite", backend)
