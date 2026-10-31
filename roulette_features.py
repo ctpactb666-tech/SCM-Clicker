@@ -862,7 +862,7 @@ async def admin_tasks(req):
     from clicker_api import j
     uid=_principal(req)
     with BotSession() as db:
-        if not is_admin(db,uid):return j({"error":"Только администраторам"},403)
+        if not is_super(uid):return j({"error":"Только суперадминистраторам"},403)
         claims=db.query(RouletteTaskClaim).order_by(RouletteTaskClaim.id.desc()).limit(50).all()
         pending=db.query(RouletteInventory).filter_by(kind="gift",status="pending").order_by(RouletteInventory.id.desc()).limit(100).all()
         return j({"tasks":current_tasks(db),
@@ -875,7 +875,7 @@ async def admin_save_tasks(req):
     from clicker_api import j
     uid=_principal(req);raw=await req.json()
     with BotSession() as db:
-        if not is_admin(db,uid):return j({"error":"Только администраторам"},403)
+        if not is_super(uid):return j({"error":"Только суперадминистраторам"},403)
         try:tasks=validate_tasks(raw.get("tasks"))
         except ValueError as e:return j({"error":str(e)},400)
         row=db.query(Settings).filter_by(key=TASKS_KEY).first()
@@ -892,7 +892,7 @@ async def admin_fulfill_gift(req):
     rid=data.get("id")
     if type(rid) is not int or rid<=0:return j({"error":"Неверный приз"},400)
     with BotSession() as db:
-        if not is_admin(db,uid):return j({"error":"Только администраторам"},403)
+        if not is_super(uid):return j({"error":"Только суперадминистраторам"},403)
         item=db.query(RouletteInventory).filter_by(id=rid,kind="gift",status="pending").first()
         if not item:return j({"error":"Подарок уже выдан или не найден"},409)
         item.status="used"
@@ -904,7 +904,7 @@ async def admin_statistics(req):
     from clicker_api import j
     uid=_principal(req)
     with BotSession() as db:
-        if not is_admin(db,uid):return j({"error":"Только администраторам"},403)
+        if not is_super(uid):return j({"error":"Только суперадминистраторам"},403)
         count=int(db.query(func.count(RouletteSpin.id)).scalar() or 0)
         spend=int(db.query(func.coalesce(func.sum(RouletteSpin.price_e),0)).scalar() or 0)
         awards=int(db.query(func.coalesce(func.sum(RouletteSpin.amount),0)).filter(RouletteSpin.prize_kind=="e").scalar() or 0)
@@ -921,7 +921,7 @@ async def admin_history(req):
     try:offset=max(0,min(int(req.query.get("offset","0")),100000))
     except (ValueError,TypeError):offset=0
     with BotSession() as db:
-        if not is_admin(db,uid):return j({"error":"Только администраторам"},403)
+        if not is_super(uid):return j({"error":"Только суперадминистраторам"},403)
         rows=db.query(RouletteSpin).order_by(RouletteSpin.id.desc()).offset(offset).limit(50).all()
         return j({"offset":offset,"limit":50,"has_more":len(rows)==50,
                   "items":[{"user_id":x.user_id,"title":x.prize_title,"kind":x.prize_kind,

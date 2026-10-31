@@ -1,33 +1,45 @@
-"""Keep roulette staff navigation private and ordinary navigation compact."""
+"""SCM PARTY: four bottom tabs for everyone, superadmin hero shortcut only."""
 from pathlib import Path
 import unittest
 
-
-ROOT=Path(__file__).resolve().parent.parent
+ROOT = Path(__file__).resolve().parent.parent
 
 
 class RouletteStaffNavigationTest(unittest.TestCase):
-    def test_only_staff_get_the_fifth_tab(self):
-        html=(ROOT/"roulette.html").read_text(encoding="utf-8")
-        js=(ROOT/"roulette.js").read_text(encoding="utf-8")
-        css=(ROOT/"roulette.css").read_text(encoding="utf-8")
+    def test_superadmin_shortcut_is_overlaid_on_video(self):
+        html = (ROOT / "roulette.html").read_text(encoding="utf-8")
+        js = (ROOT / "roulette.js").read_text(encoding="utf-8")
+        css = (ROOT / "roulette.css").read_text(encoding="utf-8")
+        self.assertIn('id="heroAdminBtn" class="hero-admin-toggle"', html)
+        self.assertIn('data-nav="admin" aria-label="Админ-панель рулетки"', html)
+        self.assertIn("hidden>", html)
+        self.assertIn("id=\"heroSoundToggle\"", html)
+        self.assertLess(html.index('id="heroAdminBtn"'), html.index('id="heroSoundToggle"'))
+        self.assertIn(".hero.hero-with-video .hero-admin-toggle", css)
+        self.assertIn(".hero.hero-with-video .hero-admin-toggle[hidden]{display:none!important}", css)
+        self.assertIn("$('heroAdminBtn').hidden=!state.is_super", js)
+        self.assertIn("if(page==='admin'&&!state.is_super)return;", js)
+        self.assertIn("if(!state||!state.is_super)return;", js)
 
-        # Four public tabs, plus one staff-only tab that starts hidden.
-        self.assertIn('id="navAdmin" aria-label="Админ-панель рулетки" hidden',html)
-        for page in ("home","wheel","tasks","prizes"):
-            self.assertIn(f'data-nav="{page}"',html)
-        self.assertNotIn('id="staffEntry"',html)
-        self.assertNotIn("$('staffEntry')",js)
-        self.assertIn("$('navAdmin').hidden=!state.is_admin",js)
-        self.assertIn("if(page==='admin'&&!state.is_admin)return",js)
-        self.assertIn('#bottomNav [data-nav="admin"][hidden]{display:none!important}',css)
+    def test_bottom_has_exactly_four_tabs(self):
+        html = (ROOT / "roulette.html").read_text(encoding="utf-8")
+        css = (ROOT / "roulette.css").read_text(encoding="utf-8")
+        nav = html.split('<nav hidden class="bottom-nav"',1)[1].split("</nav>",1)[0]
+        for name in ("home","wheel","tasks","prizes"):
+            self.assertEqual(nav.count('data-nav="'+name+'"'),1)
+        self.assertEqual(nav.count('data-nav='),4)
+        self.assertNotIn("navAdmin",html)
+        self.assertIn("grid-template-columns:repeat(4,minmax(0,1fr))!important", css)
 
-    def test_staff_button_is_not_an_auth_bypass(self):
-        js=(ROOT/"roulette.js").read_text(encoding="utf-8")
-        self.assertIn("state=await api('/api/roulette/state')",js)
-        self.assertIn("if(!state||!state.is_admin)return",js)
-        self.assertIn("api('/api/roulette/admin')",js)
+    def test_superadmin_only_server_permissions(self):
+        py = (ROOT / "roulette.py").read_text(encoding="utf-8")
+        extra = (ROOT / "roulette_features.py").read_text(encoding="utf-8")
+        self.assertIn('if not is_super(uid):',py.split("async def admin_get(req):",1)[1].split("async def admin_save(req):",1)[0])
+        for endpoint in ("admin_tasks","admin_save_tasks","admin_fulfill_gift","admin_statistics","admin_history"):
+            body = extra.split("async def "+endpoint+"(req):",1)[1].split("\n\nasync def ",1)[0]
+            self.assertIn("if not is_super(uid):",body)
+        self.assertIn("api('/api/roulette/admin')", (ROOT/"roulette.js").read_text(encoding="utf-8"))
 
 
-if __name__=="__main__":
+if __name__ == "__main__":
     unittest.main()

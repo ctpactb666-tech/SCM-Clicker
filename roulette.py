@@ -475,12 +475,11 @@ async def admin_get(req):
     from clicker_api import j
     uid = _principal(req)
     with BotSession() as db:
-        if not is_admin(db, uid):
-            return j({"error": "Только для администраторов"}, 403)
+        if not is_super(uid):
+            return j({"error": "Только для суперадминистраторов"}, 403)
         spins = db.query(RouletteSpin).order_by(RouletteSpin.id.desc()).limit(50).all()
         conf = current_config(db)
-        shown = conf if is_super(uid) else {**conf, "prizes": wheel_summary(conf)}
-        return j({"enabled": public_enabled(db), "config": shown,
+        return j({"enabled": public_enabled(db), "config": conf,
                   "recent_spins": [{"user_id": x.user_id, "prize": x.prize_title,
                                      "kind": x.prize_kind, "date": x.created_at.isoformat()}
                                     for x in spins]})

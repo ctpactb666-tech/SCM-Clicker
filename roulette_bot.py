@@ -108,12 +108,51 @@ async def cancel_nickname_referral_code(callback: CallbackQuery):
     )
 
 
+# Register additional games here when their public access gate is implemented.
+# No placeholder controls are shown for games that have not been installed.
+GAME_ACCESS_REGISTRY = (("roulette", "🎰 Рулетка"),)
+
+
+def _games_access_keyboard(db):
+    rows = []
+    for game_key, label in GAME_ACCESS_REGISTRY:
+        if game_key == "roulette":
+            on = public_enabled(db)
+        else:
+            continue  # Do not expose a new game without its actual settings gate.
+        rows.append([InlineKeyboardButton(
+            text=f"{label} — {'🟢 ВКЛЮЧЕНА' if on else '🔴 ВЫКЛЮЧЕНА'}",
+            callback_data=f"games:access:open:{game_key}",
+        )])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
 def _toggle_keyboard(enabled):
     return InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(
             text="🔴 Выключить для пользователей" if enabled else "🟢 Включить для пользователей",
             callback_data="roulette:public:toggle")],
+        [InlineKeyboardButton(text="⬅️ Ко всем играм", callback_data="games:access:list")],
     ])
+
+
+def _roulette_access_message(enabled):
+    return (
+        "🎰 ДОСТУП К РУЛЕТКЕ — SCM PARTY\n\n"
+        "Для администрации: доступна всегда.\n"
+        "Для обычных пользователей: "
+        + ("🟢 ВКЛЮЧЕНА" if enabled else "🔴 ВЫКЛЮЧЕНА")
+        + "\n\nНастройка не меняет балансы, призы и записи в сборы."
+    )
+
+
+def _games_access_message():
+    return (
+        "👑 🎮 ДОСТУП К ИГРАМ — SCM PARTY\n\n"
+        "Выберите игру, чтобы открыть её настройки доступа.\n"
+        "Включать и выключать игры могут только суперадминистраторы.\n"
+        "Новые игры появятся здесь после их подключения."
+    )
 
 
 @router.message(F.chat.type == "private", F.text == "🎮 Наши игры")
@@ -168,34 +207,52 @@ async def roulette_open(message: Message):
     await message.answer("🎰 SCM PARTY — Колесо удачи\n\nОткрывайте рулетку кнопкой ниже.", reply_markup=keyboard)
 
 
+@router.message(F.chat.type == "private", F.text == "🎮 Доступ к играм")
 @router.message(F.chat.type == "private", F.text == "🎰 Доступ к рулетке")
-async def roulette_super_admin_menu(message: Message):
-    uid = message.from_user.id
-    if uid not in ROOT_IDS:
-        await message.answer("⛔ Только суперадминистратор может включать рулетку для участников.")
+async def games_super_admin_menu(message: Message):
+    # The former roulette menu label is accepted for old Telegram keyboards,
+    # but always redirects to the new parent access menu.
+    if not message.from_user or message.from_user.id not in ROOT_IDS:
+        await message.answer("⛔ Доступ к настройкам игр только для суперадминистраторов.")
+        return
+    with SessionLocal() as db:
+        markup = _games_access_keyboard(db)
+    await message.answer(_games_access_message(), reply_markup=markup)
+
+
+@router.callback_query(F.data == "games:access:list")
+async def games_access_list(callback: CallbackQuery):
+    if not callback.from_user or callback.from_user.id not in ROOT_IDS:
+        await callback.answer("Только для суперадминистраторов", show_alert=True)
+        return
+    with SessionLocal() as db:
+        markup = _games_access_keyboard(db)
+    await callback.message.edit_text(_games_access_message(), reply_markup=markup)
+    await callback.answer()
+
+
+@router.callback_query(F.data == "games:access:open:roulette")
+async def roulette_access_detail(callback: CallbackQuery):
+    if not callback.from_user or callback.from_user.id not in ROOT_IDS:
+        await callback.answer("Только для суперадминистраторов", show_alert=True)
         return
     with SessionLocal() as db:
         enabled = public_enabled(db)
-    await message.answer(
-        "👑 Рулетка SCM PARTY\n\n"
-        "Для администрации: доступна всегда.\n"
-        "Для остальных пользователей: " + ("🟢 ВКЛЮЧЕНА" if enabled else "🔴 ВЫКЛЮЧЕНА") +
-        "\n\nИзменение этой настройки не меняет балансы и не влияет на сборы.",
-        reply_markup=_toggle_keyboard(enabled),
+    await callback.message.edit_text(
+        _roulette_access_message(enabled), reply_markup=_toggle_keyboard(enabled)
     )
+    await callback.answer()
 
 
 @router.callback_query(F.data == "roulette:public:toggle")
 async def roulette_toggle(callback: CallbackQuery):
-    if callback.from_user.id not in ROOT_IDS:
+    if not callback.from_user or callback.from_user.id not in ROOT_IDS:
         await callback.answer("Только для суперадминистраторов", show_alert=True)
         return
     enabled = toggle_public()
     await callback.message.edit_text(
-        "👑 Рулетка SCM PARTY\n\n"
-        "Для администрации: доступна всегда.\n"
-        "Для остальных пользователей: " + ("🟢 ВКЛЮЧЕНА" if enabled else "🔴 ВЫКЛЮЧЕНА") +
-        "\n\nКнопка появится в главном меню пользователей при следующем открытии меню.",
+        _roulette_access_message(enabled)
+        + "\n\nНовый статус появится в разделе «🎮 Наши игры» при его следующем открытии.",
         reply_markup=_toggle_keyboard(enabled),
     )
     await callback.answer("Доступ обновлён")

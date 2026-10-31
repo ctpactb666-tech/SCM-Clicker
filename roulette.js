@@ -220,7 +220,7 @@ function scrollContentTop(){
 function goto(page){
  if(!state||!['home','wheel','tasks','prizes','admin'].includes(page))return;
  if(spinning&&page!==currentPage)return;
- if(page==='admin'&&!state.is_admin)return;
+ if(page==='admin'&&!state.is_super)return;
  document.querySelectorAll('.page').forEach(x=>x.classList.toggle('active',x.id===page));
  document.querySelectorAll('#bottomNav [data-nav]').forEach(b=>{
   b.classList.toggle('active',b.dataset.nav===page);
@@ -518,8 +518,7 @@ function render(){
  $('spinLimit').textContent=fmt(Math.max(0,state.config.daily_spin_limit-state.spins_today))+' вращений осталось';
  // Server-issued role is the sole source for admin navigation visibility.
  // Guests and regular players retain exactly four bottom tabs.
- $('navAdmin').hidden=!state.is_admin;
- $('bottomNav').classList.toggle('has-staff-nav',Boolean(state.is_admin));
+ $('heroAdminBtn').hidden=!state.is_super;
  $('spinBtn').disabled=spinning||state.spins_today>=state.config.daily_spin_limit||(state.free_spins<=0&&state.balance_e<state.config.cost_e);
  $('spinBtn').textContent=spinning?'✨ КРУТИМ КОЛЕСО…':state.spins_today>=state.config.daily_spin_limit?'ЛИМИТ НА СЕГОДНЯ':state.free_spins>0?'🎟 КРУТИТЬ БЕСПЛАТНО':state.balance_e<state.config.cost_e?'НЕ ХВАТАЕТ '+fmt(state.config.cost_e-state.balance_e)+' Е':'⟳ КРУТИТЬ ЗА '+fmt(state.config.cost_e)+' Е';
  $('possibleList').innerHTML=state.config.prizes.filter(x=>x.active).map(p=>{
@@ -1135,7 +1134,7 @@ $('myPrizeList').addEventListener('click',async e=>{
 
 function adminNotice(text){return '<p class="admin-note">'+esc(text)+'</p>'}
 async function loadAdmin(){
- if(!state||!state.is_admin)return;
+ if(!state||!state.is_super)return;
  try{
   const [a,t]=await Promise.all([api('/api/roulette/admin'),api('/api/roulette/admin/tasks')]);
   adminData=a;adminTaskData=t;

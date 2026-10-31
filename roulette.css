@@ -2226,3 +2226,37 @@ body.home-compact-scroll #home .hero.hero-with-video{
  flex:0 0 220px;min-height:220px!important;
 }
 body.home-compact-scroll #home .hof-panel{flex:0 0 158px;height:158px}
+
+/* SCM Party — only four bottom tabs, on ALL accounts. The superadmin's
+   smaller settings shortcut sits opposite the muted-video button. */
+#bottomNav,#bottomNav.has-staff-nav{
+ display:grid!important;
+ grid-template-columns:repeat(4,minmax(0,1fr))!important;
+ grid-template-rows:minmax(0,1fr)!important;
+ gap:3px!important;
+}
+.hero.hero-with-video .hero-admin-toggle,
+.hero.hero-with-video .hero-sound-toggle{
+ position:absolute;top:10px;z-index:9;box-sizing:border-box;
+ width:37px!important;height:37px!important;min-width:37px!important;
+ padding:8px!important;
+ display:grid;place-items:center;cursor:pointer;touch-action:manipulation;
+ border:1.5px solid #dda1f7;border-radius:12px;
+ background:linear-gradient(145deg,#38124fbf,#180b2bf0);
+ box-shadow:0 0 10px #af42ed78,inset 0 1px 1px #ffffff3b;
+ color:#fff4ff;
+ backdrop-filter:blur(6px);
+ -webkit-backdrop-filter:blur(6px);
+}
+.hero.hero-with-video .hero-admin-toggle{left:10px;right:auto}
+.hero.hero-with-video .hero-sound-toggle{right:10px;left:auto}
+.hero.hero-with-video .hero-admin-toggle[hidden]{display:none!important}
+.hero.hero-with-video .hero-admin-toggle svg,
+.hero.hero-with-video .hero-sound-toggle svg{
+ display:block;width:20px!important;height:20px!important;
+ stroke-width:2;
+}
+.hero.hero-with-video .hero-admin-toggle:focus-visible,
+.hero.hero-with-video .hero-sound-toggle:focus-visible{
+ outline:2px solid #ffdf8c;outline-offset:2px;
+}
