@@ -42,9 +42,10 @@ const soundVolume=1;
 let paintedWheelSignature='';
 let adminHistoryOffset=0;
 let adminEditorIndex=-1;
-const icons={e:'<span class="e-coin e-coin-list" aria-label="Е-баллы">Е</span>',free:'🎟️',gift:'🎁',boost:'⚡',pass:'🎟️'};
+const icons={e:'<span class="e-coin e-coin-list" aria-label="Е-баллы">Е</span>',free:'🎟️',gift:'🎁',boost:'⚡',pass:'🎟️',coupon:'🎫'};
 const taskIcons={visit_bot:'🏠',taps:'👆',clicker_registered:'🎮',collection:'🏆',chat_member:'👥',referrals:'💌'};
-const kindLabels={e:'Е-баллы',free:'Бесплатный прокрут',gift:'Подарок',boost:'×2 к доходу за тап',pass:'Бесплатный пропуск гостя на сбор за Е'};
+const kindLabels={e:'Е-баллы',free:'Бесплатный прокрут',gift:'Подарок',boost:'×2 к доходу за тап',pass:'Бесплатный пропуск гостя на сбор за Е',coupon:'Купон или промокод'};
+const rarityLabels={common:'Обычный',rare:'Редкий',epic:'Эпический',legendary:'Легендарный'};
 const taskKindLabels={visit_bot:'Вход в SCM Bot',taps:'Клики в Clicker',clicker_registered:'Аккаунт Clicker',collection:'Участие в сборе',chat_member:'Участие в основном чате',referrals:'Приглашённые друзья'};
 const palette=['#a809ea','#e98008','#0665e7','#d91677','#13a85a','#6b28d2','#e34b21','#884bd5','#e1aa10','#17a1c2','#ed38a6','#6e26e1'];
 const fmt=n=>Number(n||0).toLocaleString('ru-RU');
@@ -209,7 +210,7 @@ function wheelLabelLines(ctx,title,maxWidth,maxLines=2){
 function drawWheel(){
  const cvs=$('wheelCanvas'),c=cvs.getContext('2d');if(!c||!state)return;
  const d=cvs.width,mid=d/2,r=d/2-13,items=sectors(),count=items.length||1;
- const signature=JSON.stringify(items.map(p=>[p.id,p.kind,p.amount,p.title,p.weight,p.active]));
+ const signature=JSON.stringify(items.map(p=>[p.id,p.kind,p.amount,p.title,p.weight,p.active,p.rarity,p.chance_percent]));
  if(signature===paintedWheelSignature)return;
  paintedWheelSignature=signature;c.clearRect(0,0,d,d);
  const colors=[
@@ -228,7 +229,11 @@ function drawWheel(){
  for(let i=0;i<count;i++){
   const p=items[i],start=-Math.PI/2+i*sweep,end=start+sweep,m=start+sweep/2;
   c.save();c.beginPath();c.moveTo(mid,mid);c.arc(mid,mid,r-8,start,end);c.closePath();c.clip();
-  const col=colors[i%colors.length],gx=mid+Math.cos(m)*r*.65,gy=mid+Math.sin(m)*r*.65;
+  const rarity=p.rarity||'common';
+   const col=rarity==='legendary'?['#ff8565','#d31c41','#58091b']:
+    rarity==='rare'?['#ffe37b','#dfaa20','#633300']:
+    rarity==='epic'?['#c77eff','#8223c6','#310651']:colors[i%colors.length];
+   const gx=mid+Math.cos(m)*r*.65,gy=mid+Math.sin(m)*r*.65;
   const g=c.createLinearGradient(mid,mid,gx,gy);
   g.addColorStop(0,col[2]);g.addColorStop(.40,col[1]);g.addColorStop(.72,col[0]);g.addColorStop(1,col[1]);
   c.fillStyle=g;c.fillRect(0,0,d,d);
@@ -251,7 +256,7 @@ function drawWheel(){
   else drawGiftIcon(c,0,-iconSize*.85,iconSize*.8,p.kind);
   c.shadowColor='#130017';c.shadowBlur=5;c.fillStyle='#fff';
   const label=p.kind==='e'?fmt(p.amount):String(p.title||'ПРИЗ');
-  const subtitle=p.kind==='e'?'е-баллов':p.kind==='boost'?fmt(p.amount)+' мин':'';
+  const subtitle=p.rarity==='legendary'?'★ ЛЕГЕНДА':p.rarity==='rare'?'★ РЕДКИЙ':p.rarity==='epic'?'✦ ЭПИК':p.kind==='e'?'е-баллов':p.kind==='boost'?fmt(p.amount)+' мин':'';
   const available=r*.75*Math.sin(Math.min(Math.PI/2,sweep*.75));
   const maxTextWidth=Math.max(66,Math.min(r*.72,available*1.65));
   let fontSize=Math.max(15,Math.min(34,Math.round(270/count+12)));
@@ -313,9 +318,10 @@ function render(){
   const chance=Math.max(0,Math.min(100,Number(p.chance)||0));
   const chanceText=chance.toLocaleString('ru-RU',{maximumFractionDigits:2})+'%';
   const details=p.kind==='boost'?'Действует '+fmt(p.amount)+' минут':kindLabels[p.kind]||'Приз';
-  return '<div class="list-card prize-card" data-kind="'+at(p.kind)+'"><span class="emblem">'+(icons[p.kind]||'🎁')+'</span>'+
+  return '<div class="list-card prize-card" data-kind="'+at(p.kind)+'" data-rarity="'+at(p.rarity||'common')+'"><span class="emblem">'+(icons[p.kind]||'🎁')+'</span>'+
    '<span class="list-card-main"><b>'+esc(p.title)+'</b><small>'+esc(details)+'</small>'+
-   '<span class="chance-track" aria-hidden="true"><span style="width:'+chance+'%"></span></span></span>'+
+   '<span class="rarity-chip">'+esc(rarityLabels[p.rarity]||'Обычный')+'</span>'+
+    '<span class="chance-track" aria-hidden="true"><span style="width:'+chance+'%"></span></span></span>'+
    '<span class="percentage" aria-label="Вероятность '+chanceText+'">'+chanceText+'</span></div>';
  }).join('')||'<div class="empty-card">Нет активных призов</div>';
  $('historyList').innerHTML=(state.history||[]).map(p=>{
@@ -451,8 +457,8 @@ function shortECoinBeep(){
 function prizeAudioLevel(prize){
  const p=(state?.config?.prizes||[]).find(x=>x.id===prize.id);
  const chance=Number(p?.chance??100);
- if(prize.kind==='pass'||(prize.kind==='gift'&&chance<=2)||chance<=1)return 'super';
- if(prize.kind==='gift'||prize.kind==='boost'||prize.kind==='free'||chance<=5)return 'rare';
+ if(p?.rarity==='legendary'||prize.kind==='pass'||(prize.kind==='gift'&&chance<=2)||chance<=1)return 'super';
+ if(['rare','epic'].includes(p?.rarity)||prize.kind==='gift'||prize.kind==='coupon'||prize.kind==='boost'||prize.kind==='free'||chance<=5)return 'rare';
  return 'normal';
 }
 function winSound(prize){
@@ -474,8 +480,8 @@ function showWin(result){
  $('winPrize').textContent=p.kind==='e'?fmt(p.amount):p.title;
  $('winCoin').innerHTML=p.kind==='e'
   ?'<span class="e-coin e-coin-win" aria-label="Е-баллы">Е</span>'
-  :'<span aria-hidden="true">'+(p.kind==='pass'?'🎟️':p.kind==='free'?'🎡':p.kind==='boost'?'⚡':'🎁')+'</span>';
- $('winDetail').textContent=p.kind==='e'?'е-баллов':p.kind==='free'?'Бесплатное вращение добавлено':p.kind==='boost'?'Бонус появится в «Моих призах»':p.kind==='pass'?'🎟 Пропуск сохранён! В SCM Bot: «Участвовать» → сбор → «Гость за Е» → «Применить пропуск»':'Подарок ожидает выдачи администратором';
+  :'<span aria-hidden="true">'+(p.kind==='pass'?'🎟️':p.kind==='free'?'🎡':p.kind==='boost'?'⚡':p.kind==='coupon'?'🎫':'🎁')+'</span>';
+ $('winDetail').textContent=p.kind==='e'?'е-баллов':p.kind==='free'?'Бесплатное вращение добавлено':p.kind==='boost'?'Бонус появится в «Моих призах»':p.kind==='pass'?'🎟 Пропуск сохранён! В SCM Bot: «Участвовать» → сбор → «Гость за Е» → «Применить пропуск»':p.kind==='coupon'?'🎫 Купон сохранён в разделе «Мои призы»':'Подарок ожидает выдачи администратором';
  $('receiptCost').textContent=isFree?'Бесплатно':'−'+fmt(price)+' Е';
  $('receiptWin').textContent=win?'+'+fmt(win)+' Е':(p.kind==='free'?'🎟 1 вращение':p.kind==='pass'?'🎟 Пропуск':'Предмет');
  $('receiptNet').textContent=(net>0?'+':'')+fmt(net)+' Е';
@@ -879,9 +885,14 @@ function renderInventory(){
   const details=dateStr(p.acquired_at)+
    (p.kind==='pass'?' · пропуск в SCM Bot':
     p.kind==='boost'?' · ×2 на '+fmt(p.amount)+' мин':'');
+  const promo=p.coupon_code?'<div class="coupon-code">Промокод: <strong>'+esc(p.coupon_code)+'</strong> <button class="tinybtn" type="button" data-copycode="'+at(p.coupon_code)+'">Копировать</button></div>':'';
+  const link=p.url&&/^https:\/\/[a-z0-9.-]+(?:[\/:?#]|$)/i.test(p.url)?
+   '<a class="coupon-link" href="'+at(p.url)+'" target="_blank" rel="noopener noreferrer">🔗 Открыть ссылку приза</a>':'';
+  const action=p.kind==='coupon'&&p.status==='active'?
+   '<button class="tinybtn coupon-use" type="button" data-useprize="'+p.id+'">Использован</button>':btn;
   return '<div class="list-card prize-card inventory-card" data-kind="'+at(p.kind)+'"><span class="emblem">'+
    (icons[p.kind]||'🎁')+'</span><span class="list-card-main"><b>'+esc(p.title)+'</b><small>'+
-   esc(details)+'</small></span>'+btn+'</div>';
+   esc(details)+'</small>'+promo+link+'</span>'+action+'</div>';
  }).join('')||
   '<div class="empty-card">'+(inventoryTab==='used'?
   'Использованных призов пока нет.':'Активных призов пока нет. Е-баллы сразу поступают на баланс, бесплатные вращения отображаются у колеса.')+'</div>';
@@ -893,9 +904,16 @@ async function loadInventory(){
  }catch(e){$('myPrizeList').innerHTML='<div class="empty-card">'+esc(e.message)+'</div>'}
 }
 $('myPrizeList').addEventListener('click',async e=>{
+ const copy=e.target.closest('[data-copycode]');
+ if(copy){
+  try{await navigator.clipboard.writeText(copy.dataset.copycode);notify('Промокод скопирован')}
+  catch(err){notify('Выделите и скопируйте код вручную')}
+  return;
+ }
  const b=e.target.closest('[data-useprize]');if(!b)return;
+ if(b.classList.contains('coupon-use')&&!window.confirm('Отметить купон как использованный?'))return;
  b.disabled=true;
- try{await api('/api/roulette/prizes/use','POST',{id:Number(b.dataset.useprize)});notify('⚡ Бонус активирован! Открой SCM Clicker');await loadInventory()}
+ try{await api('/api/roulette/prizes/use','POST',{id:Number(b.dataset.useprize)});notify(b.classList.contains('coupon-use')?'Купон отмечен как использованный':'⚡ Бонус активирован! Открой SCM Clicker');await loadInventory()}
  catch(err){notify(err.message);b.disabled=false}
 });
 
@@ -907,6 +925,7 @@ async function loadAdmin(){
   adminData=a;adminTaskData=t;
   $('publicStatus').innerHTML='Доступ обычным пользователям: <strong style="color:'+(a.enabled?'#62f6a3':'#ff8c9b')+'">'+(a.enabled?'🟢 ВКЛЮЧЁН':'🔴 ВЫКЛЮЧЕН')+'</strong><br><small>Включает и выключает только суперадминистратор в SCM Bot.</small>';
   const mass=document.querySelector('[data-adminview="mass"]');if(mass)mass.hidden=!state.is_super;
+   document.querySelectorAll('[data-adminview="settings"],[data-adminview="probability"],[data-adminview="cost"],[data-adminview="limits"]').forEach(el=>el.hidden=!state.is_super);
  }catch(e){notify(e.message)}
 }
 const adminTitles={settings:'Настройка призов',prize_edit:'Редактирование приза',probability:'Вероятности выпадения',cost:'Стоимость вращения',limits:'Лимиты и ограничения',missions:'Ежедневные задания',statistics:'Статистика',allhistory:'История всех выигрышей',gifts:'Выдача подарков',mass:'Массовая выдача призов'};
