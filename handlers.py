@@ -22452,7 +22452,10 @@ async def render_invite_send_confirm(callback: CallbackQuery, data: dict):
             reply_markup=InlineKeyboardMarkup(inline_keyboard=[
                 [InlineKeyboardButton(text=f"📨 Отправить ({len(candidates)})",
                                       callback_data="invsel_send:2")],
-                [InlineKeyboardButton(text="🔄 Другой собиратель", callback_data="admin_invite")],
+                *([] if data.get("invite_collector_from_setup") else [[
+                    InlineKeyboardButton(text="🔄 Другой собиратель",
+                                         callback_data="admin_invite:2")
+                ]]),
                 [InlineKeyboardButton(text="❌ Отмена", callback_data="admin_main")],
             ]), parse_mode=None,
         )
@@ -22484,7 +22487,10 @@ async def render_invite_send_confirm(callback: CallbackQuery, data: dict):
     )
     kb = InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text=f"📨 Отправить всем ({len(candidates)})", callback_data="invsel_send:1")],
-        [InlineKeyboardButton(text="🔄 Выбрать другого собирателя", callback_data="admin_invite")],
+        *([] if data.get("invite_collector_from_setup") else [[
+            InlineKeyboardButton(text="🔄 Выбрать другого собирателя",
+                                 callback_data="admin_invite:1")
+        ]]),
         [InlineKeyboardButton(text="❌ Отмена", callback_data="admin_main")]
     ])
     await send_callback_with_background(callback, text, reply_markup=kb, parse_mode="Markdown")
