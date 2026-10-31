@@ -75,9 +75,9 @@
 <div class="list-stack" id="taskList"><div class="loading-card">Загружаем задания…</div></div>
 <div class="referral-block" id="referralBlock" hidden>
 <h3>👥 Пригласи 5 друзей</h3>
-<p>У каждого участника своя ссылка. Друг переходит по ней в SCM Bot, впервые запускает бота, вступает в SCM Sunday City Mafia и регистрирует игровой ник и тег в теме «Ники и теги». Пять разных друзей — пять подтверждённых приглашений.</p>
-<p id="referralAvailability" class="referral-availability" role="status">Подготавливаем твою индивидуальную ссылку…</p>
-<button class="neon-button compact" id="inviteBtn" type="button">🔗 Моя ссылка для приглашения</button>
+<p>Тебе выдаётся личный пригласительный код. Администратор приглашает нового игрока в закрытую SCM Sunday City Mafia. После регистрации игрового ника и тега в теме «Ники и теги» бот предложит ввести код пригласившего в течение 90 секунд. Если кода нет, игрок нажмёт «Отмена».</p>
+<p id="referralAvailability" class="referral-availability" role="status">Подготавливаем твой персональный код…</p>
+<button class="neon-button compact" id="inviteBtn" type="button">🎟 Мой пригласительный код</button>
 </div>
 </section>
 
@@ -153,17 +153,17 @@
 <div id="referralOverlay" class="overlay" hidden>
 <div class="referral-popup help-popup" role="dialog" aria-modal="true" aria-labelledby="referralDialogHeading">
 <button id="closeReferral" class="referral-close" type="button" aria-label="Закрыть приглашение">✕</button>
-<h2 id="referralDialogHeading">👥 Пригласи друга</h2>
-<p>Это <strong>твоя персональная ссылка</strong>. Каждый новый друг засчитывается отдельно, когда зарегистрирует SCM Bot, вступит в основную группу и добавит свой игровой ник и тег.</p>
-<label for="referralLinkInput" class="referral-input-label">Ссылка для приглашения</label>
-<input id="referralLinkInput" type="text" readonly autocomplete="off" spellcheck="false" value="" aria-label="Моя индивидуальная ссылка SCM Bot">
+<h2 id="referralDialogHeading">🎟 Мой код приглашения</h2>
+<p>Это <strong>твой постоянный персональный код</strong>. Передай его другу. Когда друг впервые зарегистрирует игровой ник и тег в SCM Sunday City Mafia, бот попросит код пригласившего.</p>
+<label for="referralLinkInput" class="referral-input-label">Твой пригласительный код</label>
+<input id="referralLinkInput" type="text" readonly autocomplete="off" spellcheck="false" value="" aria-label="Мой персональный код SCM PARTY">
 <div id="referralDialogStatus" class="referral-dialog-status" role="status" aria-live="polite"></div>
 <div class="referral-actions">
-<button id="referralCopyBtn" class="neon-button" type="button">📋 Скопировать ссылку</button>
-<button id="referralShareBtn" class="outlined-button" type="button">↗ Отправить в Telegram</button>
-<button id="referralRetryBtn" class="referral-retry" type="button" hidden>↻ Повторно получить ссылку</button>
+<button id="referralCopyBtn" class="neon-button" type="button">📋 Скопировать код</button>
+<button id="referralShareBtn" class="outlined-button" type="button">↗ Отправить код в Telegram</button>
+<button id="referralRetryBtn" class="referral-retry" type="button" hidden>↻ Повторно получить код</button>
 </div>
-<p class="referral-footnote">Простое открытие ссылки не считается. Для награды необходимо 5 уникальных приглашённых пользователей, выполнивших все условия.</p>
+<p class="referral-footnote">У друга есть 1 минута 30 секунд на ввод кода после регистрации ника и тега. Если кода нет — кнопка «Отмена». Окошко и сообщение с введённым кодом удаляются. Для награды нужно 5 разных подтверждённых друзей.</p>
 </div>
 </div>
 <div id="groupInviteOverlay" class="overlay" hidden>
