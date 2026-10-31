@@ -347,9 +347,9 @@ def validate_tasks(raw):
     if not isinstance(raw, list) or len(raw) > 30:
         raise ValueError("Ожидается список до 30 заданий")
     out, names = [], set()
-    for t in raw:
+    for task_num, t in enumerate(raw, start=1):
         if not isinstance(t, dict):
-            raise ValueError("Неверный формат задания")
+            raise ValueError(f"Задание №{task_num}: неверный формат")
         tid, title, kind = t.get("id"), t.get("title"), t.get("kind")
         target, reward, typ = t.get("target"), t.get("reward"), t.get("reward_kind")
         period, active = t.get("period"), t.get("active")
@@ -358,15 +358,15 @@ def validate_tasks(raw):
             or kind not in KINDS or type(target) is not int or not 1<=target<=10000
             or typ not in ("e","free") or type(reward) is not int
             or period not in ("daily","once") or type(active) is not bool):
-            raise ValueError("Некорректные настройки задания")
+            raise ValueError(f"Задание №{task_num}: проверьте название, действие, цель, тип награды, период и статус")
         if typ == "e" and not 1 <= reward <= MAX_TASK_REWARD_E:
-            raise ValueError(f"Награда задания «{title}»: укажите от 1 до {MAX_TASK_REWARD_E:,} Е".replace(",", " "))
+            raise ValueError(f"Задание №{task_num} «{title}»: награда от 1 до {MAX_TASK_REWARD_E:,} Е".replace(",", " "))
         if typ == "free" and not 1 <= reward <= MAX_TASK_REWARD_SPINS:
-            raise ValueError(f"Награда задания «{title}»: укажите от 1 до {MAX_TASK_REWARD_SPINS} бесплатных вращений")
+            raise ValueError(f"Задание №{task_num} «{title}»: награда от 1 до {MAX_TASK_REWARD_SPINS} бесплатных вращений")
         if kind in ("visit_bot","clicker_registered","chat_member","collection") and target!=1:
-            raise ValueError("Для данного задания цель должна быть равна 1")
+            raise ValueError(f"Задание №{task_num}: для этого действия цель должна быть равна 1")
         if kind=="clicker_registered" and period!="once":
-            raise ValueError("Регистрация в кликере может быть награждена только один раз")
+            raise ValueError(f"Задание №{task_num}: регистрация в кликере может награждаться только один раз")
         names.add(tid)
         out.append({"id":tid,"title":title.strip(),"kind":kind,"target":target,
                     "reward_kind":typ,"reward":reward,"period":period,"active":active})
