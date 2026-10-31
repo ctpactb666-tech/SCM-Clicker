@@ -96,7 +96,7 @@ class RouletteExtendedTest(unittest.TestCase):
         self.assertIn("document.addEventListener('visibilitychange'", script)
         self.assertIn("const target=(360-prizeMiddleDeg(prizeid))%360", script)
         html = (root / "roulette.html").read_text(encoding="utf-8")
-        for element_id in ("soundToggle", "soundVolume", "spinTrack", "wheelRotor", "winCoin"):
+        for element_id in ("spinTrack", "wheelRotor", "winCoin"):
             self.assertIn('id="'+element_id+'"', html)
 
     def test_reference_ui_prize_names_and_live_navigation(self):
@@ -170,6 +170,46 @@ class RouletteExtendedTest(unittest.TestCase):
         self.assertIn(".admin-primary-save", css)
         self.assertIn(".win-coin.money-win", css)
         self.assertIn("money-win", js)
+        self.assertEqual(css.count("{"), css.count("}"))
+
+    def test_admin_scroll_telegram_viewport_and_full_volume_sounds(self):
+        """Regression: admin action buttons must not be masked by fixed nav."""
+        root = Path(__file__).resolve().parent.parent
+        script = (root / "roulette.js").read_text(encoding="utf-8")
+        page = (root / "roulette.html").read_text(encoding="utf-8")
+        css = (root / "roulette.css").read_text(encoding="utf-8")
+
+        # Original uploaded MP3 files are still used, at full output gain.
+        self.assertIn("new Audio('/roulette-spin.mp3')", script)
+        self.assertIn("new Audio('/roulette-rare.mp3')", script)
+        self.assertIn("const soundVolume=1;", script)
+        self.assertNotIn("scm_roulette_sound_v1", script)
+        self.assertNotIn("soundToggle", script)
+        self.assertNotIn("soundVolume')", script)
+        self.assertNotIn("id=\"soundToggle\"", page)
+        self.assertNotIn("id=\"soundVolume\"", page)
+        self.assertIn("track.volume=soundVolume", script)
+
+        # Inner independent touch-scroll is a sibling of fixed player nav,
+        # keeping long admin lists and save buttons accessible in Telegram.
+        self.assertIn('id="app" hidden tabindex="-1"', page)
+        self.assertIn('id="adminExit"', page)
+        self.assertIn("function updateVisibleViewport()", script)
+        self.assertIn("window.visualViewport.addEventListener('resize'", script)
+        self.assertIn("function scrollContentTop()", script)
+        self.assertIn("content.scrollTop=0", script)
+        self.assertIn("scrollContentTop();", script)
+        self.assertIn("$('admin').classList.add('admin-detail-open')", script)
+        self.assertIn("$('admin').classList.remove('admin-detail-open')", script)
+        self.assertIn("$('adminExit').addEventListener('click'", script)
+        self.assertIn("field.scrollIntoView({block:'center'", script)
+        self.assertIn(".app-shell{", css)
+        self.assertIn("height:var(--scm-viewport-height,100dvh)", css)
+        self.assertIn("overflow-y:auto!important;", css)
+        self.assertIn("-webkit-overflow-scrolling:touch;", css)
+        self.assertIn('body[data-page="admin"] #bottomNav{display:none!important}', css)
+        self.assertIn("#admin.admin-detail-open>.page-title", css)
+        self.assertIn("#adminBack{", css)
         self.assertEqual(css.count("{"), css.count("}"))
 
     def test_db_unique_receipts(self):
