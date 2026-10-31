@@ -197,7 +197,7 @@ function drawWheel(){
   if(p.kind==='e')drawCanvasECoin(c,0,-iconSize*.85,iconSize*.72);
   else drawGiftIcon(c,0,-iconSize*.85,iconSize*.8,p.kind);
   c.shadowColor='#130017';c.shadowBlur=5;c.fillStyle='#fff';
-  const label=p.kind==='e'?fmt(p.amount):p.kind==='boost'?'×2 К ТАПУ':String(p.title||'ПРИЗ');
+  const label=p.kind==='e'?fmt(p.amount):String(p.title||'ПРИЗ');
   const subtitle=p.kind==='e'?'е-баллов':p.kind==='boost'?fmt(p.amount)+' мин':'';
   const available=r*.75*Math.sin(Math.min(Math.PI/2,sweep*.75));
   const maxTextWidth=Math.max(66,Math.min(r*.72,available*1.65));
