@@ -135,6 +135,43 @@ class RouletteExtendedTest(unittest.TestCase):
         self.assertEqual(css.count("SCM PARTY • DESIGN SYSTEM V3"), 1)
         self.assertEqual(css.count("{"), css.count("}"))
 
+    def test_inventory_tabs_single_prize_editor_and_rainbow_spin(self):
+        """Visual reference controls must remain wired to real UI functions."""
+        root = Path(__file__).resolve().parent.parent
+        html = (root / "roulette.html").read_text(encoding="utf-8")
+        js = (root / "roulette.js").read_text(encoding="utf-8")
+        css = (root / "roulette.css").read_text(encoding="utf-8")
+        for element_id in ("myPrizePanel", "myPrizeList", "activePrizeCount",
+                           "usedPrizeCount", "returnBotBtn"):
+            self.assertIn('id="' + element_id + '"', html)
+        for tab in ("active", "used"):
+            self.assertIn('data-inventorytab="' + tab + '"', html)
+
+        for func in ("function inventoryExpired(", "function inventoryIsUsed(",
+                     "function renderInventory(", "function renderSinglePrizeEditor(",
+                     "function prizeChanceText("):
+            self.assertIn(func, js)
+        self.assertIn("inventoryTab='active'", js)
+        self.assertIn("p.status==='pending'", js)
+        self.assertIn("p.status==='used'", js)
+        self.assertIn("p.status==='activated'", js)
+        self.assertIn("data-editprize", js)
+        self.assertIn('id="savePrizes"', js)
+        self.assertIn("adminEditorIndex", js)
+        self.assertIn("window.confirm('Удалить приз", js)
+        self.assertIn("app.router.add_get(\"/roulette-rare.mp3\"", (root / "roulette.py").read_text(encoding="utf-8"))
+        self.assertIn("roulette-spin.mp3", js)
+
+        self.assertIn('class="wheel-motion-blur"', html)
+        self.assertIn("roulette-landing", js)
+        self.assertIn("scmWheelReveal", css)
+        self.assertIn(".inventory-tabs", css)
+        self.assertIn(".admin-single-prize", css)
+        self.assertIn(".admin-primary-save", css)
+        self.assertIn(".win-coin.money-win", css)
+        self.assertIn("money-win", js)
+        self.assertEqual(css.count("{"), css.count("}"))
+
     def test_db_unique_receipts(self):
         engine = create_engine("sqlite:///:memory:")
         RouletteBase.metadata.create_all(engine)
