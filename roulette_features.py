@@ -478,14 +478,14 @@ async def tasks_state(req):
             out.append({**t, "progress": progress, "claimed": claimed})
         link = ("https://t.me/" + username + "?start=" + _ref_code(uid)
                 if username and os.getenv("BOT_TOKEN") else "")
-        from config import config
-        group_url = str(config.REQUIRED_CHAT_LINK or "").strip()
-        if not re.fullmatch(r"https://(?:t\.me|telegram\.me)/[^\s]+", group_url):
-            group_url = ""
+        # The main chat is PRIVATE: do not expose a reusable group invite in
+        # /tasks or in messages sent to five friends. The bot issues one-use
+        # invites after referral /start, or on demand via group_invite.
         return j({
             "tasks": out,
             "referral_link": link,
-            "group_link": group_url,
+            "group_link": "",
+            "group_invite_mode": "single_use_bot",
             "referral_status": "ready" if link else "unavailable",
         })
 
