@@ -4,7 +4,7 @@ const $=id=>document.getElementById(id);
 const tg=window.Telegram&&window.Telegram.WebApp;
 try{tg&&tg.ready();tg&&tg.expand();}catch(e){}
 let state=null,taskData=null,inventoryData=null,adminData=null,adminTaskData=null;
-let currentPage='home',prizeTab='possible',rotation=0,spinning=false,timer=null,soundOn=true;
+let currentPage='home',prizeTab='possible',inventoryTab='active',rotation=0,spinning=false,timer=null,soundOn=true;
 let activeWheelAnimation=null;
 let pendingSpinKey=null;
 let soundVolume=.35,audioTickTimers=[];
@@ -67,7 +67,12 @@ document.addEventListener('click',e=>{
  const nav=e.target.closest('[data-nav]');
  if(nav){goto(nav.dataset.nav);return;}
  const tab=e.target.closest('[data-prizetab]');
- if(tab){prizeTab=tab.dataset.prizetab;setPrizeTab();}
+ if(tab){prizeTab=tab.dataset.prizetab;setPrizeTab();return}
+ const inventory=e.target.closest('[data-inventorytab]');
+ if(inventory&&prizeTab==='mine'){
+  inventoryTab=inventory.dataset.inventorytab==='used'?'used':'active';
+  renderInventory();
+ }
 });
 $('helpBtn').addEventListener('click',()=>{$('helpOverlay').hidden=false});
 $('closeHelp').addEventListener('click',()=>{$('helpOverlay').hidden=true});
@@ -82,7 +87,7 @@ function setPrizeTab(){
  $('prizeSubheading').textContent=prizeHeadings[prizeTab][1];
  document.querySelectorAll('[data-prizetab]').forEach(b=>b.classList.toggle('selected',b.dataset.prizetab===prizeTab));
  $('possibleList').hidden=prizeTab!=='possible';
- $('myPrizeList').hidden=prizeTab!=='mine';
+ $('myPrizePanel').hidden=prizeTab!=='mine';
  $('historyList').hidden=prizeTab!=='history';
  if(prizeTab==='mine')loadInventory();
  if(prizeTab==='history'&&!spinning)refreshState(false);
@@ -624,15 +629,51 @@ $('taskList').addEventListener('click',e=>{
  if(e.target.closest('[data-go-clicker]')){notify('Откройте SCM Clicker через кнопку основного бота');if(tg&&tg.close)tg.close();return}
  if(e.target.closest('[data-go-bot]')){notify('Запишитесь на сбор №1 или №2 и подтвердите участие');if(tg&&tg.close)tg.close();}
 });
+function inventoryExpired(p){
+ if(!p?.expires_at)return false;
+ const iso=String(p.expires_at);
+ const expiry=new Date(/[zZ]$|[+-]\d\d:\d\d$/.test(iso)?iso:iso+'Z').getTime();
+ return Number.isFinite(expiry)&&expiry<=Date.now();
+}
+function inventoryIsUsed(p){
+ return p.status==='used'||p.status==='expired'||
+       (p.status==='activated'&&inventoryExpired(p));
+}
+function renderInventory(){
+ const items=Array.isArray(inventoryData?.prizes)?inventoryData.prizes:[];
+ const active=items.filter(p=>!inventoryIsUsed(p)),used=items.filter(inventoryIsUsed);
+ $('activePrizeCount').textContent=fmt(active.length);
+ $('usedPrizeCount').textContent=fmt(used.length);
+ document.querySelectorAll('[data-inventorytab]').forEach(b=>{
+  const selected=b.dataset.inventorytab===inventoryTab;
+  b.classList.toggle('selected',selected);
+  b.setAttribute('aria-pressed',String(selected));
+ });
+ const visible=inventoryTab==='used'?used:active;
+ $('myPrizeList').innerHTML=visible.map(p=>{
+  const expired=inventoryExpired(p);
+  const status=p.status==='pending'?'Ожидает выдачи':
+   p.status==='used'?(p.kind==='pass'?'Применён':'Использован'):
+   p.status==='activated'?(expired?'Истёк':'Активен до '+dateStr(p.expires_at)):
+   p.status==='expired'?'Истёк':'Доступен';
+  const btn=p.status==='active'&&p.kind==='boost'?
+   '<button class="tinybtn" type="button" data-useprize="'+p.id+'">Использовать</button>':
+   p.status==='pending'?'<span class="inventory-state pending">На выдаче</span>':
+   '<span class="inventory-state'+(inventoryIsUsed(p)?' muted':'')+'">'+esc(status)+'</span>';
+  const details=dateStr(p.acquired_at)+
+   (p.kind==='pass'?' · пропуск в SCM Bot':
+    p.kind==='boost'?' · ×2 на '+fmt(p.amount)+' мин':'');
+  return '<div class="list-card prize-card inventory-card" data-kind="'+at(p.kind)+'"><span class="emblem">'+
+   (icons[p.kind]||'🎁')+'</span><span class="list-card-main"><b>'+esc(p.title)+'</b><small>'+
+   esc(details)+'</small></span>'+btn+'</div>';
+ }).join('')||
+  '<div class="empty-card">'+(inventoryTab==='used'?
+  'Использованных призов пока нет.':'Активных призов пока нет. Е-баллы сразу поступают на баланс, бесплатные вращения отображаются у колеса.')+'</div>';
+}
 async function loadInventory(){
  try{
   inventoryData=await api('/api/roulette/prizes');
-  $('myPrizeList').innerHTML=inventoryData.prizes.map(p=>{
-   const expiry=p.expires_at&&new Date(p.expires_at+'Z').getTime()<Date.now();
-   const status=p.status==='pending'?'Ожидает выдачи':p.status==='used'?(p.kind==='pass'?'Применён':'Выдан'):p.status==='activated'?(expiry?'Истёк':'Активен до '+dateStr(p.expires_at)):'Доступен';
-   const btn=p.status==='active'&&p.kind==='boost'?'<button class="tinybtn" data-useprize="'+p.id+'">Использовать</button>':p.status==='active'&&p.kind==='pass'?'<span class="percentage">🎟 Сохранён</span>':'<span class="percentage">'+esc(status)+'</span>';
-   return '<div class="list-card prize-card inventory-card" data-kind="'+at(p.kind)+'"><span class="emblem">'+(icons[p.kind]||'🎁')+'</span><span class="list-card-main"><b>'+esc(p.title)+'</b><small>'+dateStr(p.acquired_at)+(p.kind==='pass'?' · гостевое место за 0 Е':'')+'</small></span>'+btn+'</div>';
-  }).join('')||'<div class="empty-card">Полученных предметов ещё нет. Денежные выигрыши сразу зачисляются в баланс Е.</div>';
+  renderInventory();
  }catch(e){$('myPrizeList').innerHTML='<div class="empty-card">'+esc(e.message)+'</div>'}
 }
 $('myPrizeList').addEventListener('click',async e=>{
