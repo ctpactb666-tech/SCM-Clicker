@@ -271,6 +271,20 @@ def finish_referral_prompt(uid, chat_id, code=None, *, cancel=False):
             return "already", info
 
 
+def expire_specific_referral_prompt(uid, chat_id, message_id):
+    """Exact 90s expiry; watchdog separately recovers pending rows on restart."""
+    with BotSession() as db:
+        row = db.get(RoulettePendingReferralCode, uid)
+        if (not row or row.chat_id != chat_id or
+                row.prompt_message_id != message_id or
+                row.expires_at > datetime.utcnow()):
+            return None
+        data = (row.chat_id, row.prompt_message_id, row.registration_message_id)
+        db.delete(row)
+        db.commit()
+        return data
+
+
 def pop_expired_referral_prompts():
     """Called by a bot background worker, so prompts expire after restarts."""
     now = datetime.utcnow()
