@@ -7,8 +7,8 @@
 <meta name="description" content="SCM PARTY — Колесо удачи">
 <title>SCM PARTY • Колесо удачи</title>
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
-<link rel="stylesheet" href="/roulette.css?v=20261031-help-guides4">
-<script src="/roulette.js?v=20261031-help-guides4" defer></script>
+<link rel="stylesheet" href="/roulette.css?v=20261031-registration-gate6">
+<script src="/roulette.js?v=20261031-registration-gate6" defer></script>
 </head>
 <body data-page="home">
 <div class="stage-lights" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></div>
@@ -225,6 +225,7 @@
     <div class="roulette-rules-scroll">
       <section>
         <h3>🎡 Как вращать колесо</h3>
+        <p>Сначала зарегистрируйте игровой ник и тег в SCM Bot, в группе SCM Sunday City Mafia → теме «Ники и теги», командой «+ник ВашНик тег ВашТег». Без регистрации вращения и получение наград недоступны.</p>
         <p>Во вкладке «Рулетка» нажмите «Крутить». Текущая стоимость — <strong><span id="rulesSpinCost">—</span> Е</strong> за платное вращение. Дневной лимит — <strong><span id="rulesDailyLimit">—</span></strong> вращений. Остаток отображается под колесом. Лимит обновляется с началом суток по UTC.</p>
         <p>Если есть бесплатные вращения, сначала расходуются они. Иначе стоимость списывается с общего баланса Е. При нехватке Е или исчерпанном лимите вращение недоступно.</p>
       </section>
@@ -253,6 +254,19 @@
       </section>
     </div>
     <button id="closeHelp" class="neon-button" type="button">ПОНЯТНО</button>
+  </div>
+</div>
+<div id="registrationOverlay" class="overlay" hidden>
+  <div class="help-popup registration-popup" role="dialog" aria-modal="true" aria-labelledby="registrationTitle">
+    <div class="registration-icon" aria-hidden="true">🏷️</div>
+    <h2 id="registrationTitle">Сначала зарегистрируйтесь в SCM Bot</h2>
+    <p>Чтобы играть в рулетку и получать награды, нужно привязать <strong>игровой ник и игровой тег</strong> к вашему Telegram-аккаунту.</p>
+    <p>Откройте группу <strong>SCM Sunday City Mafia</strong> → тему <strong>«Ники и теги»</strong> и отправьте:</p>
+    <div class="registration-command">+ник ВашНик тег ВашТег</div>
+    <p class="registration-hint">После подтверждения регистрации вернитесь в рулетку и нажмите «Проверить регистрацию». До этого вращения и получение наград недоступны.</p>
+    <button id="registrationCheck" class="neon-button" type="button">✅ ПРОВЕРИТЬ РЕГИСТРАЦИЮ</button>
+    <button id="registrationBot" class="outlined-button" type="button">↩ Вернуться в SCM Bot</button>
+    <button id="registrationLater" class="registration-later" type="button">Посмотреть рулетку без игры</button>
   </div>
 </div>
 <div class="toast" id="toast" role="status" aria-live="polite"></div>

@@ -184,7 +184,7 @@ async function api(path,method='GET',data){
   throw err;
  }finally{if(timeout!==null)clearTimeout(timeout)}
  let out={};try{out=await res.json()}catch(e){}
- if(!res.ok){const error=Error(out.error||'Ошибка сервера: '+res.status);error.status=res.status;throw error}
+ if(!res.ok){const error=Error(out.error||'Ошибка сервера: '+res.status);error.status=res.status;error.registrationRequired=out.registration_required===true;throw error}
  return out;
 }
 // Telegram WebView sometimes prevents document/body scrolling. Keep one
@@ -217,6 +217,30 @@ function scrollContentTop(){
  // Harmless compatibility fallback when the browser uses document scrolling.
  try{window.scrollTo({top:0,behavior:'instant'})}catch(e){try{window.scrollTo(0,0)}catch(_){}}
 }
+function showRegistrationGuide(){
+ if($('registrationOverlay'))$('registrationOverlay').hidden=false;
+}
+async function checkRegistration(){
+ const btn=$('registrationCheck');
+ btn.disabled=true;btn.textContent='⏳ Проверяем…';
+ try{
+  const fresh=await api('/api/roulette/state');
+  state=fresh;render();
+  if(state.registered){
+   $('registrationOverlay').hidden=true;
+   notify('✅ Игровой ник и тег подтверждены. Теперь можно крутить рулетку!');
+  }else{
+   notify('Регистрация ещё не найдена. Сначала укажите ник и тег в группе.');
+  }
+ }catch(error){notify(error.message||'Не удалось проверить регистрацию')}
+ finally{btn.disabled=false;btn.textContent='✅ ПРОВЕРИТЬ РЕГИСТРАЦИЮ'}
+}
+$('registrationCheck').addEventListener('click',checkRegistration);
+$('registrationBot').addEventListener('click',()=>{
+ if(tg&&typeof tg.close==='function')tg.close();
+ else notify('Вернитесь в SCM Bot в Telegram');
+});
+$('registrationLater').addEventListener('click',()=>{$('registrationOverlay').hidden=true});
 function goto(page){
  if(!state||!['home','wheel','tasks','prizes','admin'].includes(page))return;
  if(spinning&&page!==currentPage)return;
@@ -235,6 +259,7 @@ function goto(page){
  }
  if(page==='admin')loadAdmin();
  if(page==='home')loadHallOfFame();
+ if((page==='wheel'||page==='tasks')&&!state.registered)showRegistrationGuide();
 }
 document.addEventListener('click',e=>{
  const nav=e.target.closest('[data-nav]');
@@ -521,8 +546,8 @@ function render(){
  // Server-issued role is the sole source for admin navigation visibility.
  // Guests and regular players retain exactly four bottom tabs.
  $('heroAdminBtn').hidden=!state.is_super;
- $('spinBtn').disabled=spinning||state.spins_today>=state.config.daily_spin_limit||(state.free_spins<=0&&state.balance_e<state.config.cost_e);
- $('spinBtn').textContent=spinning?'✨ КРУТИМ КОЛЕСО…':state.spins_today>=state.config.daily_spin_limit?'ЛИМИТ НА СЕГОДНЯ':state.free_spins>0?'🎟 КРУТИТЬ БЕСПЛАТНО':state.balance_e<state.config.cost_e?'НЕ ХВАТАЕТ '+fmt(state.config.cost_e-state.balance_e)+' Е':'⟳ КРУТИТЬ ЗА '+fmt(state.config.cost_e)+' Е';
+ $('spinBtn').disabled=spinning||!state.registered||state.spins_today>=state.config.daily_spin_limit||(state.free_spins<=0&&state.balance_e<state.config.cost_e);
+ $('spinBtn').textContent=!state.registered?'🏷 СНАЧАЛА ЗАРЕГИСТРИРУЙТЕСЬ':spinning?'✨ КРУТИМ КОЛЕСО…':state.spins_today>=state.config.daily_spin_limit?'ЛИМИТ НА СЕГОДНЯ':state.free_spins>0?'🎟 КРУТИТЬ БЕСПЛАТНО':state.balance_e<state.config.cost_e?'НЕ ХВАТАЕТ '+fmt(state.config.cost_e-state.balance_e)+' Е':'⟳ КРУТИТЬ ЗА '+fmt(state.config.cost_e)+' Е';
  $('possibleList').innerHTML=state.config.prizes.filter(x=>x.active).map(p=>{
   const chance=Math.max(0,Math.min(100,Number(p.chance)||0));
   const chanceText=chance.toLocaleString('ru-RU',{maximumFractionDigits:2})+'%';
@@ -760,6 +785,7 @@ function showSpinDebit(result){
 }
 async function spin(){
  if(spinning||!state)return;
+ if(!state.registered){showRegistrationGuide();return}
  if(state.spins_today>=state.config.daily_spin_limit){notify('Дневной лимит вращений исчерпан');return}
  spinning=true;
  $('wheelStatus').textContent='Крутим колесо…';
@@ -823,7 +849,8 @@ async function spin(){
   // displayed debit. Reusing the same key is safe if the server committed.
   $('spinLedger').hidden=true;
   $('wheelStatus').textContent='Не удалось завершить вращение';
-  notify((e.message||'Ошибка соединения')+'. Повторный запрос защищён от двойного списания.');
+  if(e.registrationRequired){await refreshState();showRegistrationGuide()}
+  else notify((e.message||'Ошибка соединения')+'. Повторный запрос защищён от двойного списания.');
   await refreshState();
  }
  finally{
@@ -878,12 +905,32 @@ async function loadTasks(){
    '<small class="task-instructions">'+esc(taskExplanations[t.kind]||'')+'</small></div>'+taskAction(t)+'</div>').join('')||'<div class="empty-card">Задания временно отключены</div>';
  }catch(e){$('taskList').innerHTML='<div class="empty-card">'+esc(e.message)+'</div>'}
 }
+// A Telegram WebView can dispatch rapid repeated taps while a task claim
+// waits for DB/Telegram verification. Never submit duplicate POSTs in flight.
+const pendingTaskClaims=new Set();
 async function claimTask(id){
+ id=String(id||'');
+ if(!state||!state.registered){showRegistrationGuide();return}
+ if(!id||pendingTaskClaims.has(id))return;
+ pendingTaskClaims.add(id);
+ const buttons=[...document.querySelectorAll('[data-claimtask]')].filter(b=>b.dataset.claimtask===id);
+ buttons.forEach(b=>{b.disabled=true;b.textContent='⏳ Проверяем…'});
  try{
   const out=await api('/api/roulette/tasks/claim','POST',{task_id:id});
   notify('🎁 '+out.title+': +'+fmt(out.reward)+(out.reward_kind==='e'?' Е':' вращений'));
   await Promise.all([refreshState(),loadTasks()]);
- }catch(e){notify(e.message)}
+ }catch(e){
+  if(e.registrationRequired){await refreshState();showRegistrationGuide();return}
+  // 409 means already claimed or not yet verified. Refresh before allowing
+  // another attempt; never accidentally grant a second reward client-side.
+  if(e.status===409)await loadTasks();
+  notify(e.message||'Не удалось проверить задание');
+ }finally{
+  pendingTaskClaims.delete(id);
+  buttons.forEach(b=>{
+   if(b.isConnected){b.disabled=false;b.textContent='Забрать'}
+  });
+ }
 }
 // Attribution uses a stable PERSONAL CODE, not an invite link to the closed
 // group. Admins separately invite newcomers to SCM Sunday City Mafia.
@@ -1504,6 +1551,7 @@ bulbs();
   $('bottomNav').hidden=false;
   document.querySelector('#bottomNav [data-nav="home"]').setAttribute('aria-current','page');
   render();
+  if(!state.registered)showRegistrationGuide();
   loadHallOfFame();
  }catch(e){
   $('boot').innerHTML='<div class="boot-glow">🔒</div><h1>SCM PARTY</h1><p>'+esc(e.message)+'</p><p>Откройте рулетку через кнопку в SCM Bot.</p>';

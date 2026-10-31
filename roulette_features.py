@@ -19,7 +19,7 @@ from sqlalchemy import BigInteger, Column, DateTime, Integer, String, UniqueCons
 from sqlalchemy.exc import IntegrityError
 
 from models import Settings, Participant, ParticipantRole, NicknameRegistry, CollectionEntry, CollectionSlot
-from roulette import RouletteBase, RouletteSpin, BotSession, ROOT_IDS, _principal, allowed, is_admin, is_super
+from roulette import RouletteBase, RouletteSpin, BotSession, ROOT_IDS, _principal, allowed, is_admin, is_super, registered_for_roulette, REGISTRATION_MESSAGE
 
 TASKS_KEY = "scm_roulette_tasks_v1"
 # Separate task-reward limits from wheel-sector prize limits (max 500 E).
@@ -724,6 +724,8 @@ async def claim_task(req):
     with BotSession() as db:
         task=next((t for t in current_tasks(db) if t["id"]==task_id and t["active"]),None)
         if not allowed(db,uid):return j({"error":"Рулетка закрыта"},403)
+        if not registered_for_roulette(db,uid):
+            return j({"error":REGISTRATION_MESSAGE,"registration_required":True},403)
     if not task:return j({"error":"Задание отключено"},404)
     member = False
     verified_friends = []
@@ -740,6 +742,9 @@ async def claim_task(req):
             if not allowed(db,uid):
                 db.rollback()
                 return j({"error":"Рулетка закрыта"},403)
+            if not registered_for_roulette(db,uid):
+                db.rollback()
+                return j({"error":REGISTRATION_MESSAGE,"registration_required":True},403)
             actual=next((t for t in current_tasks(db) if t["id"]==task_id and t["active"]),None)
             if not actual:
                 db.rollback()

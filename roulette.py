@@ -183,6 +183,32 @@ def allowed(db, uid):
     return is_admin(db, uid) or public_enabled(db)
 
 
+REGISTRATION_MESSAGE = (
+    "Сначала зарегистрируйтесь в SCM Bot: откройте группу SCM Sunday City Mafia, "
+    "тему «Ники и теги» и отправьте «+ник ВашНик тег ВашТег». "
+    "После сохранения ника и тега вернитесь в рулетку и проверьте регистрацию."
+)
+
+
+def registered_for_roulette(db, uid):
+    """True only with an actual game nickname AND tag tied to Telegram user.
+
+    NicknameRegistry is canonical for registrations from the group topic.
+    Preserve older valid bot profiles which have both credentials in
+    Participant but predate the registry synchronization.
+    Do not count a name-only bot account or a pending role as registration.
+    """
+    record = db.query(NicknameRegistry.game_nickname, NicknameRegistry.game_tag).filter(
+        NicknameRegistry.user_id == uid
+    ).first()
+    if record and str(record[0] or "").strip() and str(record[1] or "").strip():
+        return True
+    legacy = db.query(Participant.game_nickname, Participant.game_tag).filter(
+        Participant.user_id == uid
+    ).first()
+    return bool(legacy and str(legacy[0] or "").strip() and str(legacy[1] or "").strip())
+
+
 def current_config(db):
     raw = db.query(Settings.value).filter_by(key=CONFIG).scalar()
     if not raw:
@@ -384,10 +410,13 @@ async def get_state(req):
         if not allowed(db, uid):
             return j({"error": "Рулетка пока доступна только администрации"}, 403)
         conf = current_config(db)
+        registered = registered_for_roulette(db, uid)
         allowance = db.get(RouletteAllowance, uid)
         today = db.query(RouletteSpin).filter(RouletteSpin.user_id == uid, RouletteSpin.created_at >= _date_start()).count()
         return j({"enabled": public_enabled(db), "is_admin": is_admin(db, uid),
-                  "is_super": is_super(uid), "balance_e": _wallet_read(db, uid),
+                  "is_super": is_super(uid), "registered": registered,
+                  "registration_message": "" if registered else REGISTRATION_MESSAGE,
+                  "balance_e": _wallet_read(db, uid),
                   "free_spins": allowance.free_spins if allowance else 0,
                   "spins_today": today, "config": {**conf, "prizes": wheel_summary(conf)},
                   "history": _history(db, uid)})
@@ -419,10 +448,11 @@ async def spin(req):
                           "won_e": win_e, "net_e": win_e - prior.price_e,
                           "balance_e": balance, "balance_after": balance,
                           "config": {**(conf := current_config(db)), "prizes": wheel_summary(conf)}})
-            # No spins without registration; admins can preview before public launch.
-            if not is_admin(db, uid) and not db.query(Participant.user_id).filter_by(user_id=uid).first():
+            # Check the actual saved game nickname + tag, not just the
+            # existence of a Telegram account. Also applies to staff spins.
+            if not registered_for_roulette(db, uid):
                 db.rollback()
-                return j({"error": "Сначала зарегистрируйтесь в SCM Bot"}, 403)
+                return j({"error": REGISTRATION_MESSAGE, "registration_required": True}, 403)
             conf = current_config(db)
             today = db.query(RouletteSpin.id).filter(
                 RouletteSpin.user_id == uid, RouletteSpin.created_at >= _date_start()).count()
