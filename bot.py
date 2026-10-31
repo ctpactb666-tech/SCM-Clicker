@@ -20,7 +20,7 @@ roulette_router = None
 
 
 from config import config
-from handlers import router, group_router, debug_router, game_reminder_watchdog, PartyTopicCleanMiddleware, GroupActivityMiddleware, DeleteMenuButtonPressMiddleware, BlockedUserMiddleware, nickname_commands_watchdog, update_collection_two_slots_message, update_party_slots_message, warm_activity_runtime_flags
+from handlers import router, group_router, debug_router, game_reminder_watchdog, PartyTopicCleanMiddleware, GroupActivityMiddleware, DeleteMenuButtonPressMiddleware, BlockedUserMiddleware, nickname_commands_watchdog, collector_ready_invite_watchdog, update_collection_two_slots_message, update_party_slots_message, warm_activity_runtime_flags
 from models import init_db
 from background import ensure_background_exists
 from collection_scheduler import collection_two_auto_open_watchdog, collection_backup_watchdog
@@ -530,6 +530,7 @@ async def main():
         asyncio.create_task(collection_two_auto_open_watchdog(bot)),
         asyncio.create_task(collection_backup_watchdog()),
         asyncio.create_task(nickname_commands_watchdog(bot)),
+        asyncio.create_task(collector_ready_invite_watchdog(bot)),
         asyncio.create_task(referral_code_prompt_watchdog(bot)),
         asyncio.create_task(recruitment_announcement_watchdog(bot)),
     ]

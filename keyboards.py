@@ -125,7 +125,6 @@ class Keyboards:
             keyboard=[
                 [KeyboardButton(text="📋 Точный список №1"), KeyboardButton(text="📋 Точный список №2")],
                 [KeyboardButton(text="📋 Компактный №1"), KeyboardButton(text="📋 Компактный №2")],
-                [KeyboardButton(text="📤 Опубликовать список")],
                 [KeyboardButton(text="🔙 Назад к панели")],
             ], resize_keyboard=True, input_field_placeholder="Список: выберите сбор...",
         )
@@ -138,9 +137,8 @@ class Keyboards:
     # список пунктов меню (не зависящий от количества записей в базе).
     @staticmethod
     def admin_root_keyboard(show_danger_zone: bool = True, show_collection_start: bool = True) -> ReplyKeyboardMarkup:
-        # Игровой собиратель вводится в мастере открытия каждого раунда,
-        # здесь только публикация готового списка без повторного выбора.
-        keyboard = [[KeyboardButton(text="📤 Опубликовать список")]]
+        # Админ получает кнопку приглашения автоматически после заполнения сбора.
+        keyboard = []
         if show_collection_start:
             # БАГ, который это чинит: пока уже идёт какой-то сбор (обычный или
             # тестовый), эти три кнопки всё равно были видны и нажимаемы -
