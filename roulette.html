@@ -53,6 +53,7 @@
 <div class="bulb-ring" id="bulbRing"></div>
 <div class="wheel-rotor" id="wheelRotor">
 <canvas id="wheelCanvas" width="900" height="900" aria-label="Призы рулетки"></canvas>
+<div class="wheel-motion-blur" aria-hidden="true"></div>
 <div class="wheel-hub"><span>👑</span><b>PARTY</b></div>
 </div>
 <div class="wheel-pointer"><span>▼</span></div>
@@ -88,7 +89,13 @@
 <button type="button" data-prizetab="history">История</button>
 </div>
 <div class="list-stack" id="possibleList"></div>
-<div class="list-stack" id="myPrizeList" hidden></div>
+<div id="myPrizePanel" class="inventory-panel" hidden>
+  <div class="inventory-tabs" role="group" aria-label="Состояние полученных призов">
+    <button type="button" class="selected" data-inventorytab="active" aria-pressed="true">Активные <span id="activePrizeCount">0</span></button>
+    <button type="button" data-inventorytab="used" aria-pressed="false">Использованные <span id="usedPrizeCount">0</span></button>
+  </div>
+  <div class="list-stack" id="myPrizeList" aria-live="polite"></div>
+</div>
 <div class="list-stack" id="historyList" hidden></div>
 </section>
 
@@ -106,6 +113,7 @@
 <button data-adminview="gifts"><span>🎁</span> Выдача подарков <b>›</b></button>
 <button data-adminview="mass"><span>👥</span> Массовая выдача призов <b>›</b></button>
 </div>
+<button type="button" class="admin-return-bot" id="returnBotBtn">↩ Вернуться в бота</button>
 <div id="adminDetail" hidden>
 <button type="button" id="adminBack" class="back-action">‹ Назад к настройкам</button>
 <h3 id="adminDetailTitle"></h3>
