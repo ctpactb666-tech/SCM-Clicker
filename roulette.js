@@ -249,7 +249,7 @@ for(const track of Object.values(rouletteAudio)){
  track.volume=soundVolume;
  track.load();
 }
-let beepCtx=null,spinAudioPrimed=false,rareAudioPrimed=false;
+let beepCtx=null,rareAudioPrimed=false;
 function saveAudio(){
  try{localStorage.setItem('scm_roulette_sound_v1',JSON.stringify({enabled:soundOn,volume:soundVolume}))}catch(e){}
 }
@@ -324,13 +324,11 @@ function userAudioPlay(track){
 function spinStartSound(){
  if(!soundOn||soundVolume<=0)return;
  audioContextReady(); // Unlock E beep now; outcome is resolved asynchronously.
- primeRareAudio();
- silenceTrack(rouletteAudio.rare);
  const track=rouletteAudio.spin;
  track.loop=true; // If the HTTP response is slow, ratchet still sounds.
  track.playbackRate=1;
  userAudioPlay(track);
- spinAudioPrimed=true;
+ primeRareAudio(); // Prime the rare-prize recording in the same user gesture.
 }
 function alignSpinSound(){
  // Actual landing transition is 4.15 s. The supplied recording is 4.493 s.
