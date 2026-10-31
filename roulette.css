@@ -1130,3 +1130,38 @@ body.roulette-spinning .wheel-hub{
 @media(prefers-reduced-motion:reduce){
  .admin-switch-track,.admin-switch-track:after{transition:none!important}
 }
+
+
+/* Gold-coin pile on cash wins, matching the large reward illustration. */
+#overlay .win-coin.money-win{position:relative;isolation:isolate;display:grid;place-items:center;
+ min-height:119px;margin:11px auto 0;max-width:190px;overflow:visible}
+#overlay .win-coin.money-win .e-coin-win{z-index:4;position:relative;
+ transform:translate(-15px,17px);filter:drop-shadow(0 0 12px #ffbc34)}
+#overlay .win-coin.money-win:before,
+#overlay .win-coin.money-win:after{
+ content:"Е";position:absolute;display:grid;place-items:center;
+ width:68px;height:68px;border-radius:50%;
+ font:bold 44px/1 Arial,sans-serif;color:#a64a05;
+ background:radial-gradient(circle at 33% 21%,#fff9b7 5%,#ffd545 25%,#ef9e16 55%,#b95a09 82%,#ffeb78 100%);
+ border:5px solid #ffe490;
+ text-shadow:1px 2px 1px #ffe47c;
+ box-shadow:0 0 0 2px #ab560d,inset 0 2px 5px #fff9b8,0 0 15px #ffb01e;
+}
+#overlay .win-coin.money-win:before{z-index:3;left:53%;top:6px;transform:rotate(7deg)}
+#overlay .win-coin.money-win:after{z-index:2;left:35%;top:-4px;transform:rotate(-11deg)}
+#overlay .win-coin.money-win .e-coin-win{animation:scmCoinFloat 2s ease-in-out infinite alternate}
+@keyframes scmCoinFloat{to{translate:0 -7px}}
+#overlay .win-popup .neon-button{min-height:53px}
+#overlay .win-popup .outlined-button{min-height:50px;border:1.2px solid #d45aff}
+#overlay .win-popup .outlined-button:disabled{opacity:.42;cursor:not-allowed}
+#overlay .win-popup .prize-receipt{margin-top:15px}
+#overlay .receipt-net strong{font-weight:900}
+@media(max-width:360px){
+ #overlay .win-coin.money-win{min-height:96px}
+ #overlay .win-coin.money-win:before,
+ #overlay .win-coin.money-win:after{width:54px;height:54px;font-size:34px}
+ #overlay .win-coin.money-win .e-coin-win{font-size:72px}
+}
+@media(prefers-reduced-motion:reduce){
+ #overlay .win-coin.money-win .e-coin-win{animation:none!important}
+}
