@@ -1,5 +1,5 @@
 from roster_pagination import split_roster_message
-from collector_config import parse_collector_step, validate_collector, wizard_collector, configured_collector, collector_plain_lines
+from collector_config import parse_collector_step, validate_collector, wizard_collector, configured_collector, collector_plain_lines, collector_round_token
 from aiogram import Router, types, F, BaseMiddleware
 from aiogram.filters import Command, StateFilter, CommandObject
 from aiogram.fsm.context import FSMContext
@@ -15971,6 +15971,7 @@ async def publish_collection_two_from_wizard(callback: CallbackQuery, state: FSM
         await callback.message.answer(f"❌ Анонс сбора №2 не опубликован: {str(exc)[:180]}")
         return
     try:
+        settings["collector_round_token"] = str(sent.message_id)
         with Database() as db:
             db.launch_collection_two_from_wizard(
                 mode=mode, settings=settings, announcement_message_id=sent.message_id,
@@ -16133,6 +16134,7 @@ async def admin_auto_mode_confirm(callback: CallbackQuery, state: FSMContext):
         db.set_setting('announcement_chat_id', str(chat_id))
         db.set_setting('collection_1_collector_nick', data['collector_nick'])
         db.set_setting('collection_1_collector_tag', data['collector_tag'])
+        db.set_setting('collection_1_collector_round_token', str(sent.message_id))
         mark_collection_opened(db)
         # БАГ, который это чинит: "Собрано SCM" (total_revenue) - накопительный
         # счётчик, который раньше обнулялся ТОЛЬКО при явном закрытии/
@@ -17731,6 +17733,7 @@ async def admin_manual_collection_confirm(callback: CallbackQuery, state: FSMCon
         db.set_setting('announcement_chat_id', str(chat_id))
         db.set_setting('collection_1_collector_nick', data['collector_nick'])
         db.set_setting('collection_1_collector_tag', data['collector_tag'])
+        db.set_setting('collection_1_collector_round_token', str(sent.message_id))
         mark_collection_opened(db)
         db.set_setting('collection_created_by', str(callback.from_user.id))
         db.set_setting('collection_created_by_name', callback.from_user.full_name)
@@ -22045,11 +22048,9 @@ async def prepare_saved_collector(state: FSMContext, slot: int):
     if not collector:
         return False
     with Database() as db:
-        if slot == 1:
-            token = db.get_setting("announcement_message_id", "")
-        else:
-            live = db.get_collection_slot(2)
-            token = str(live.announcement_message_id or "") if live else ""
+        token = collector_round_token(db, slot)
+    if not token:
+        return False
     await state.update_data(
         invite_collection_slot=slot,
         invite_collector_id=collector["user_id"],
@@ -22691,11 +22692,7 @@ async def invsel_send(callback: CallbackQuery, state: FSMContext):
             return
         if data.get("invite_collector_from_setup"):
             saved = configured_collector(db, slot)
-            if slot == 1:
-                current_token = str(db.get_setting("announcement_message_id", ""))
-            else:
-                active = db.get_collection_slot(2)
-                current_token = str(active.announcement_message_id or "") if active else ""
+            current_token = collector_round_token(db, slot)
             if (not saved or saved["nick"] != data.get("invite_collector_nick")
                     or saved["tag"] != data.get("invite_collector_tag")
                     or str(data.get("invite_round_token")) != current_token):
