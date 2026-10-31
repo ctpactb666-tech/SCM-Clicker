@@ -600,7 +600,7 @@ const taskExplanations={
  clicker_registered:'Открой SCM Clicker хотя бы один раз.',
  collection:'Только оплаченный дилер или спонсор с подтверждённым чеком в открытом сборе.',
  chat_member:'Вступи в основной чат SCM Sunday City Mafia.',
- referrals:'Друг должен открыть бота по ссылке, вступить в группу и зарегистрировать ник и тег в теме «Ники и теги».'
+ referrals:'Друг вступает в группу по приглашению администратора. После регистрации ника и тега он вводит твой код в течение 90 секунд.'
 };
 function taskAction(t){
  if(t.claimed)return '<button class="tinybtn claimed" disabled>✓ Получено</button>';
@@ -616,9 +616,9 @@ async function loadTasks(){
   taskData=await api('/api/roulette/tasks');
   const referralTask=(taskData.tasks||[]).find(t=>t.kind==='referrals'&&t.active);
   $('referralBlock').hidden=!referralTask;
-  $('referralAvailability').textContent=taskData.referral_link
-   ?'✓ Персональная ссылка сформирована. Нажми кнопку, чтобы скопировать или отправить её.'
-   :'⚠️ Ссылка временно недоступна. Нажми кнопку, чтобы повторить получение.';
+  $('referralAvailability').textContent=taskData.referral_code
+   ?'✓ Твой постоянный пригласительный код: '+taskData.referral_code
+   :'⚠️ Код временно недоступен. Нажми кнопку, чтобы повторить получение.';
   $('taskList').innerHTML=taskData.tasks.map(t=>
    '<div class="list-card task-card" data-complete="'+(t.claimed?'claimed':t.progress>=t.target?'ready':'pending')+'"><span class="emblem">'+(taskIcons[t.kind]||'⚡')+'</span><div class="list-card-main"><b>'+esc(t.title)+'</b><small>Награда: '+rewardText(t)+'</small>'+
    '<div class="progress-inline"><span style="width:'+Math.min(100,100*t.progress/t.target)+'%"></span></div><small>'+fmt(t.progress)+' / '+fmt(t.target)+'</small>'+
@@ -632,17 +632,11 @@ async function claimTask(id){
   await Promise.all([refreshState(),loadTasks()]);
  }catch(e){notify(e.message)}
 }
-const referralIntro='Присоединяйся к SCM Sunday City Mafia! Запусти SCM Bot по персональной ссылке, вступи в нашу основную группу, зарегистрируй игровой ник и тег в теме «Ники и теги» командой +ник ВашНик тег ВашТег и начни пользоваться ботом.';
-function currentReferralLink(){
- const link=taskData&&taskData.referral_link;
- if(typeof link!=='string')return '';
- try{
-  const url=new URL(link);
-  // Only signed Telegram bot links returned by the authenticated server.
-  if(url.protocol!=='https:'||!['t.me','telegram.me'].includes(url.hostname))return '';
-  if(!/^rlt_[0-9]{1,19}_[a-f0-9]{12}$/.test(url.searchParams.get('start')||''))return '';
-  return url.toString();
- }catch(e){return ''}
+// Attribution uses a stable PERSONAL CODE, not an invite link to the closed
+// group. Admins separately invite newcomers to SCM Sunday City Mafia.
+function currentReferralCode(){
+ const code=String(taskData?.referral_code||'').trim().toUpperCase();
+ return /^SCM-[23456789ABCDEFGHJKLMNPQRSTUVWXYZ]{10}$/.test(code)?code:'';
 }
 function referralMessage(text,isError=false){
  const el=$('referralDialogStatus');
@@ -650,86 +644,73 @@ function referralMessage(text,isError=false){
  el.classList.toggle('error',!!isError);
 }
 function syncReferralDialog(){
- const link=currentReferralLink();
- const field=$('referralLinkInput');
- field.value=link;
- $('referralCopyBtn').disabled=!link;
- $('referralShareBtn').disabled=!link;
- $('referralRetryBtn').hidden=!!link;
- referralMessage(link
-  ?'✓ Ссылка готова. Можно скопировать её или отправить другу в Telegram.'
-  :'Не удалось получить ссылку от SCM Bot. Проверь подключение и попробуй ещё раз.',
-  !link);
+ const code=currentReferralCode();
+ $('referralLinkInput').value=code;
+ $('referralCopyBtn').disabled=!code;
+ $('referralShareBtn').disabled=!code;
+ $('referralRetryBtn').hidden=!!code;
+ referralMessage(code
+  ?'✓ Код готов. Отправь его другу, чтобы он указал код после регистрации ника и тега.'
+  :'Не удалось получить персональный код. Нажми «Повторить».',!code);
 }
 function inviteFriend(){
- // Always show a working panel. Telegram may silently reject openTelegramLink
- // for t.me/share/url, so never treat that API call as proof of success.
  syncReferralDialog();
  $('referralOverlay').hidden=false;
 }
-function closeReferral(){
- $('referralOverlay').hidden=true;
-}
+function closeReferral(){$('referralOverlay').hidden=true}
 async function copyReferralLink(){
- const link=currentReferralLink();
- if(!link){syncReferralDialog();return}
+ const code=currentReferralCode();
+ if(!code){syncReferralDialog();return}
  try{
-  if(navigator.clipboard&&navigator.clipboard.writeText){
-   await navigator.clipboard.writeText(link);
-   referralMessage('✓ Персональная ссылка скопирована. Отправь её другу.');
+  if(navigator.clipboard?.writeText){
+   await navigator.clipboard.writeText(code);
+   referralMessage('✓ Код '+code+' скопирован. Отправь его другу.');
    return;
   }
- }catch(e){/* Telegram Android may block navigator.clipboard: use selection. */}
+ }catch(e){}
  const field=$('referralLinkInput');
+ field.focus();field.select();
  try{
-  field.focus();
-  field.select();
-  field.setSelectionRange(0,field.value.length);
-  if(document.execCommand&&document.execCommand('copy')){
-   referralMessage('✓ Ссылка скопирована. Можешь отправить её другу.');
+  if(document.execCommand?.('copy')){
+   referralMessage('✓ Пригласительный код скопирован.');
    field.blur();
    return;
   }
  }catch(e){}
- referralMessage('Выдели ссылку в поле выше и скопируй её вручную.',true);
+ referralMessage('Выдели код в поле и скопируй вручную.',true);
 }
 function shareReferralLink(){
- const link=currentReferralLink();
- if(!link){syncReferralDialog();return}
- // Do NOT put the closed-group invitation link in a message intended for
- // five friends. The bot issues a separate single-use group link to EACH new
- // person after their first /start through their referrer's personal URL.
- const text=referralIntro+'\nПосле запуска бот пришлёт приглашение в закрытую группу.';
- const share='https://t.me/share/url?url='+encodeURIComponent(link)+'&text='+encodeURIComponent(text);
- // Show feedback even if the WebView silently ignores the Telegram request.
- referralMessage('Открываем отправку в Telegram… Если окно не появилось, нажми «Скопировать ссылку».');
+ const code=currentReferralCode();
+ if(!code){syncReferralDialog();return}
+ const message='🎟 Мой пригласительный код SCM PARTY: '+code+
+  '\nВступи в закрытую SCM Sunday City Mafia по ссылке от администратора. '+
+  'Зарегистрируй ник и тег в теме «Ники и теги» командой +ник ВашНик тег ВашТег. '+
+  'Бот попросит код пригласившего: отправь '+code+' в течение 90 секунд. '+
+  'Если кода нет, можно нажать «Отмена».';
+ referralMessage('Открываем отправку кода… Если Telegram не открылся, скопируй его кнопкой выше.');
  try{
-  if(tg&&typeof tg.openTelegramLink==='function'){
-   tg.openTelegramLink(share);
-   return;
-  }
   if(navigator.share){
-   Promise.resolve(navigator.share({title:'Приглашение SCM PARTY',url:link,text}))
-    .catch(()=>referralMessage('Отправка не открылась. Скопируй ссылку кнопкой выше.',true));
+   Promise.resolve(navigator.share({title:'Пригласительный код SCM PARTY',text:message}))
+    .catch(()=>referralMessage('Отправка не открылась. Скопируй код кнопкой выше.',true));
    return;
   }
-  const tab=window.open(share,'_blank','noopener,noreferrer');
-  if(!tab)referralMessage('Telegram заблокировал окно отправки. Скопируй ссылку кнопкой выше.',true);
- }catch(err){
-  referralMessage('Не удалось открыть Telegram. Скопируй ссылку кнопкой выше.',true);
- }
+  const link='https://t.me/share/url?text='+encodeURIComponent(message);
+  if(tg?.openTelegramLink){tg.openTelegramLink(link);return}
+  const opened=window.open(link,'_blank','noopener,noreferrer');
+  if(!opened)referralMessage('Не удалось открыть отправку. Скопируй код кнопкой выше.',true);
+ }catch(e){referralMessage('Не удалось открыть отправку. Скопируй код кнопкой выше.',true)}
 }
 $('inviteBtn').addEventListener('click',inviteFriend);
 $('closeReferral').addEventListener('click',closeReferral);
 $('referralCopyBtn').addEventListener('click',copyReferralLink);
 $('referralShareBtn').addEventListener('click',shareReferralLink);
-$('referralRetryBtn').addEventListener('click',async ()=>{
- const retry=$('referralRetryBtn');
- retry.disabled=true;
- referralMessage('Получаем ссылку от SCM Bot…');
- try{await loadTasks();syncReferralDialog();}
- catch(e){referralMessage('Не удалось получить ссылку. Повтори попытку.',true)}
- finally{retry.disabled=false}
+$('referralRetryBtn').addEventListener('click',async()=>{
+ const button=$('referralRetryBtn');
+ button.disabled=true;
+ referralMessage('Получаем персональный код…');
+ try{await loadTasks();syncReferralDialog()}
+ catch(e){referralMessage('Не удалось получить код. Попробуй ещё раз.',true)}
+ finally{button.disabled=false}
 });
 $('referralOverlay').addEventListener('click',e=>{
  if(e.target===$('referralOverlay'))closeReferral();
