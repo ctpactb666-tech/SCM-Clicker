@@ -125,6 +125,27 @@ function drawGiftIcon(c,x,y,r,kind){
  }
  c.restore();
 }
+// Use administrator-defined prize titles rather than generic gift labels.
+// Keep labels inside the visible wedge on 2–24-sector configurations.
+function wheelLabelLines(ctx,title,maxWidth,maxLines=2){
+ const words=String(title||'ПРИЗ').trim().toUpperCase().split(/\s+/).filter(Boolean);
+ const result=[];
+ for(const word of words){
+  const prev=result.length?result[result.length-1]:'';
+  const candidate=prev?prev+' '+word:word;
+  if(prev&&ctx.measureText(candidate).width>maxWidth&&result.length<maxLines)result.push(word);
+  else if(!result.length)result.push(word);
+  else result[result.length-1]=candidate;
+ }
+ if(result.length>maxLines)result.length=maxLines;
+ for(let i=0;i<result.length;i++){
+  let line=result[i];
+  if(ctx.measureText(line).width<=maxWidth)continue;
+  while(line.length>1&&ctx.measureText(line+'…').width>maxWidth)line=line.slice(0,-1);
+  result[i]=line+(line.length<result[i].length?'…':'');
+ }
+ return result.length?result:['ПРИЗ'];
+}
 function drawWheel(){
  const cvs=$('wheelCanvas'),c=cvs.getContext('2d');if(!c||!state)return;
  const d=cvs.width,mid=d/2,r=d/2-13,items=sectors(),count=items.length||1;
@@ -169,17 +190,25 @@ function drawWheel(){
   if(p.kind==='e')drawCanvasECoin(c,0,-iconSize*.85,iconSize*.72);
   else drawGiftIcon(c,0,-iconSize*.85,iconSize*.8,p.kind);
   c.shadowColor='#130017';c.shadowBlur=5;c.fillStyle='#fff';
-  let label=p.kind==='e'?fmt(p.amount):p.kind==='boost'?'×2 ТАП':p.kind==='free'?'БЕСПЛ.':p.kind==='pass'?'ПРОПУСК':'ПОДАРОК';
-  let fontSize=Math.max(19,Math.min(35,Math.round(270/count+12)));
-  c.font='900 '+fontSize+'px Arial,sans-serif';
+  const label=p.kind==='e'?fmt(p.amount):p.kind==='boost'?'×2 К ТАПУ':String(p.title||'ПРИЗ');
+  const subtitle=p.kind==='e'?'е-баллов':p.kind==='boost'?fmt(p.amount)+' мин':'';
   const available=r*.75*Math.sin(Math.min(Math.PI/2,sweep*.75));
-  while(c.measureText(label).width>Math.max(64,available*1.5)&&fontSize>14){
-   fontSize-=2;c.font='900 '+fontSize+'px Arial,sans-serif';
+  const maxTextWidth=Math.max(66,Math.min(r*.72,available*1.65));
+  let fontSize=Math.max(15,Math.min(34,Math.round(270/count+12)));
+  if(count>14)fontSize=Math.min(fontSize,19);
+  c.font='900 '+fontSize+'px Arial,sans-serif';
+  const lines=wheelLabelLines(c,label,maxTextWidth,2);
+  const labelY=lines.length===1?fontSize*.48:fontSize*.10;
+  lines.forEach((line,index)=>{
+   c.font='900 '+fontSize+'px Arial,sans-serif';
+   c.fillStyle='#fff';c.shadowColor='#0a0419';c.shadowBlur=6;
+   c.fillText(line,0,labelY+index*fontSize*.94,maxTextWidth);
+  });
+  if(subtitle){
+   c.font='700 '+Math.max(12,Math.round(fontSize*.57))+'px Arial,sans-serif';
+   c.fillStyle='#fff1c5';c.shadowBlur=3;
+   c.fillText(subtitle,0,(lines.length===1?fontSize*1.22:fontSize*1.70),maxTextWidth);
   }
-  c.fillText(label,0,fontSize*.44);
-  c.font='700 '+Math.max(13,Math.round(fontSize*.55))+'px Arial,sans-serif';
-  c.fillStyle='#fff1c5';c.shadowBlur=4;
-  c.fillText(p.kind==='e'?'е-баллов':p.kind==='boost'?(p.amount+' мин'):p.kind==='pass'?'на сбор':p.kind==='free'?'вращение':'приз',0,fontSize*1.13);
   c.restore();
  }
  c.beginPath();c.arc(mid,mid,r-5,0,Math.PI*2);c.strokeStyle='#ffeda9';c.lineWidth=10;c.shadowColor='#ffdf4e';c.shadowBlur=8;c.stroke();c.shadowBlur=0;
@@ -220,8 +249,15 @@ function render(){
  $('staffEntry').hidden=!state.is_admin;
  $('spinBtn').disabled=spinning||state.spins_today>=state.config.daily_spin_limit||(state.free_spins<=0&&state.balance_e<state.config.cost_e);
  $('spinBtn').textContent=spinning?'✨ КРУТИМ КОЛЕСО…':state.spins_today>=state.config.daily_spin_limit?'ЛИМИТ НА СЕГОДНЯ':state.free_spins>0?'🎟 КРУТИТЬ БЕСПЛАТНО':state.balance_e<state.config.cost_e?'НЕ ХВАТАЕТ '+fmt(state.config.cost_e-state.balance_e)+' Е':'⟳ КРУТИТЬ ЗА '+fmt(state.config.cost_e)+' Е';
- $('possibleList').innerHTML=state.config.prizes.filter(x=>x.active).map(p=>
- '<div class="list-card"><span class="emblem">'+(icons[p.kind]||'🎁')+'</span><span class="list-card-main"><b>'+esc(p.title)+'</b><small>'+(p.kind==='boost'?'Действует '+p.amount+' минут':kindLabels[p.kind]||'Приз')+'</small></span><span class="percentage">'+p.chance+'%</span></div>').join('')||'<div class="empty-card">Нет активных призов</div>';
+ $('possibleList').innerHTML=state.config.prizes.filter(x=>x.active).map(p=>{
+  const chance=Math.max(0,Math.min(100,Number(p.chance)||0));
+  const chanceText=chance.toLocaleString('ru-RU',{maximumFractionDigits:2})+'%';
+  const details=p.kind==='boost'?'Действует '+fmt(p.amount)+' минут':kindLabels[p.kind]||'Приз';
+  return '<div class="list-card prize-card" data-kind="'+at(p.kind)+'"><span class="emblem">'+(icons[p.kind]||'🎁')+'</span>'+
+   '<span class="list-card-main"><b>'+esc(p.title)+'</b><small>'+esc(details)+'</small>'+
+   '<span class="chance-track" aria-hidden="true"><span style="width:'+chance+'%"></span></span></span>'+
+   '<span class="percentage" aria-label="Вероятность '+chanceText+'">'+chanceText+'</span></div>';
+ }).join('')||'<div class="empty-card">Нет активных призов</div>';
  $('historyList').innerHTML=(state.history||[]).map(p=>{
   const net=Number(p.net_e??((p.kind==='e'?p.amount:0)-p.price_e));
   return '<div class="list-card"><span class="emblem">'+(icons[p.kind]||'🎁')+'</span><span class="list-card-main"><b>'+esc(p.title)+'</b><small>'+dateStr(p.date)+'</small><small>Прокрут: '+(p.price_e?'−'+fmt(p.price_e)+' Е':'бесплатно')+' · Приз: '+(p.won_e?'+'+fmt(p.won_e)+' Е':esc(p.title))+'</small></span><span class="percentage '+(net<0?'negative':'')+'">'+(net>0?'+':'')+fmt(net)+' Е</span></div>';
@@ -464,6 +500,8 @@ async function spin(){
  if(spinning||!state)return;
  if(state.spins_today>=state.config.daily_spin_limit){notify('Дневной лимит вращений исчерпан');return}
  spinning=true;
+ $('wheelStatus').textContent='Крутим колесо…';
+ $('wheelStatus').dataset.mode='spinning';
  spinStartSound();
  document.body.classList.add('roulette-spinning');
  render();
@@ -482,12 +520,14 @@ async function spin(){
   try{sessionStorage.removeItem('scmRoulettePendingKey')}catch(e){}
   showSpinDebit(out);
   landWheel(out.prize.id);
+  $('wheelStatus').textContent='Колесо замедляется…';
   alignSpinSound();
   $('spinTrack').hidden=false;$('spinTrack').classList.remove('play');void $('spinTrack').offsetWidth;$('spinTrack').classList.add('play');
   startTicks();
   const duration=window.matchMedia('(prefers-reduced-motion: reduce)').matches?160:4200;
   await new Promise(resolve=>setTimeout(resolve,duration));
   stopWheelMotor();
+  $('wheelStatus').textContent='Приз определён!';
   showWin(out);
   // An HTTP refresh can fail after a successful committed spin. Never
   // revert to the pre-spin balance on that transient failure.
@@ -511,6 +551,7 @@ async function spin(){
   // A failed/ambiguous HTTP request must not leave a spinning UI or a stale
   // displayed debit. Reusing the same key is safe if the server committed.
   $('spinLedger').hidden=true;
+  $('wheelStatus').textContent='Не удалось завершить вращение';
   notify((e.message||'Ошибка соединения')+'. Повторный запрос защищён от двойного списания.');
   await refreshState();
  }
@@ -519,6 +560,7 @@ async function spin(){
   stopTicks();stopWheelMotor();
   spinning=false;
   document.body.classList.remove('roulette-spinning');
+  $('wheelStatus').dataset.mode='idle';
   $('spinTrack').hidden=true;render()
  }
 }
@@ -548,7 +590,7 @@ async function loadTasks(){
   taskData=await api('/api/roulette/tasks');
   $('referralBlock').hidden=!taskData.referral_link;
   $('taskList').innerHTML=taskData.tasks.map(t=>
-   '<div class="list-card"><span class="emblem">'+(taskIcons[t.kind]||'⚡')+'</span><div class="list-card-main"><b>'+esc(t.title)+'</b><small>Награда: '+rewardText(t)+'</small>'+
+   '<div class="list-card task-card" data-complete="'+(t.claimed?'claimed':t.progress>=t.target?'ready':'pending')+'"><span class="emblem">'+(taskIcons[t.kind]||'⚡')+'</span><div class="list-card-main"><b>'+esc(t.title)+'</b><small>Награда: '+rewardText(t)+'</small>'+
    '<div class="progress-inline"><span style="width:'+Math.min(100,100*t.progress/t.target)+'%"></span></div><small>'+fmt(t.progress)+' / '+fmt(t.target)+'</small></div>'+taskAction(t)+'</div>').join('')||'<div class="empty-card">Задания временно отключены</div>';
  }catch(e){$('taskList').innerHTML='<div class="empty-card">'+esc(e.message)+'</div>'}
 }
@@ -582,7 +624,7 @@ async function loadInventory(){
    const expiry=p.expires_at&&new Date(p.expires_at+'Z').getTime()<Date.now();
    const status=p.status==='pending'?'Ожидает выдачи':p.status==='used'?(p.kind==='pass'?'Применён':'Выдан'):p.status==='activated'?(expiry?'Истёк':'Активен до '+dateStr(p.expires_at)):'Доступен';
    const btn=p.status==='active'&&p.kind==='boost'?'<button class="tinybtn" data-useprize="'+p.id+'">Использовать</button>':p.status==='active'&&p.kind==='pass'?'<span class="percentage">🎟 Сохранён</span>':'<span class="percentage">'+esc(status)+'</span>';
-   return '<div class="list-card"><span class="emblem">'+(icons[p.kind]||'🎁')+'</span><span class="list-card-main"><b>'+esc(p.title)+'</b><small>'+dateStr(p.acquired_at)+(p.kind==='pass'?' · гостевое место за 0 Е':'')+'</small></span>'+btn+'</div>';
+   return '<div class="list-card prize-card inventory-card" data-kind="'+at(p.kind)+'"><span class="emblem">'+(icons[p.kind]||'🎁')+'</span><span class="list-card-main"><b>'+esc(p.title)+'</b><small>'+dateStr(p.acquired_at)+(p.kind==='pass'?' · гостевое место за 0 Е':'')+'</small></span>'+btn+'</div>';
   }).join('')||'<div class="empty-card">Полученных предметов ещё нет. Денежные выигрыши сразу зачисляются в баланс Е.</div>';
  }catch(e){$('myPrizeList').innerHTML='<div class="empty-card">'+esc(e.message)+'</div>'}
 }
