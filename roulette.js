@@ -750,7 +750,7 @@ function renderSinglePrizeEditor(){
   '<div class="prize-editor-fields">'+
     '<label class="field-wide">Название приза<input data-field="title" maxlength="120" value="'+at(p.title)+'" required></label>'+
     '<label class="field-wide">Тип приза<select data-field="kind">'+typeOptions+'</select></label>'+
-    '<label>Количество / длительность<input data-field="amount" inputmode="numeric" type="number" step="1" value="'+Number(p.amount)+'"></label>'+
+    '<label data-amount-label>'+(p.kind==='e'?'Количество Е':p.kind==='boost'?'Длительность (мин)':p.kind==='gift'?'Количество (не используется)':p.kind==='pass'?'Количество пропусков':'Количество вращений')+'<input data-field="amount" inputmode="numeric" type="number" step="1" value="'+Number(p.amount)+'"></label>'+
     '<label>Вес вероятности<input data-field="weight" inputmode="numeric" type="number" step="1" min="0" max="100000" value="'+Number(p.weight)+'"></label>'+
     '<label class="admin-switch-row field-wide">Активен'+
       '<span class="admin-switch"><input type="checkbox" data-field="active" '+(p.active?'checked':'')+' aria-label="Приз активен"><span class="admin-switch-track" aria-hidden="true"></span></span>'+
@@ -871,7 +871,17 @@ $('returnBotBtn').addEventListener('click',()=>{
 $('adminMenu').addEventListener('click',e=>{const b=e.target.closest('[data-adminview]');if(b)adminOpen(b.dataset.adminview)});
 $('adminDetail').addEventListener('change',e=>{
  const c=e.target.closest('[data-field="kind"]');
- if(c){const row=c.closest('[data-prizeindex]'),amt=row&&row.querySelector('[data-field="amount"]');if(amt){const defaults={e:50,free:1,boost:60,gift:0,pass:1};amt.value=defaults[c.value]||0}}
+ if(c){
+  const row=c.closest('[data-prizeindex]'),amt=row&&row.querySelector('[data-field="amount"]');
+  if(amt){const defaults={e:50,free:1,boost:60,gift:0,pass:1};amt.value=defaults[c.value]??0}
+  const amountLabel=row&&row.querySelector('[data-amount-label]');
+  if(amountLabel&&amountLabel.firstChild){
+   amountLabel.firstChild.textContent={
+    e:'Количество Е',free:'Количество вращений',boost:'Длительность (мин)',
+    gift:'Количество (не используется)',pass:'Количество пропусков'
+   }[c.value]||'Количество';
+  }
+ }
 });
 $('adminDetail').addEventListener('click',async e=>{
  const sub=e.target.closest('[data-adminview]');
