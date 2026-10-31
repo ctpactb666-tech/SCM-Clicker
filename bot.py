@@ -52,66 +52,165 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 
-class RouletteReferralCaptureMiddleware(BaseMiddleware):
-    """Attribute each new invitee once and privately send their group invite.
+class NicknameReferralCodeMiddleware(BaseMiddleware):
+    """90-second invite CODE prompt after successful first +ник ... тег ...
 
-    A referrer shares ONE personal SCM Bot deep link. The new friend starts
-    the bot, the normal /start handler runs, then a separate single-use private
-    chat invite is sent. This does not bypass nickname/tag registration.
+    Only the configured SCM Sunday City Mafia nickname topic is handled.
+    All normal registration messages still pass through the existing handlers;
+    code replies are immediately removed before generic group handlers run.
     """
     async def __call__(self, handler, event, data):
-        captured = False
-        try:
-            from aiogram.types import Message
-            if (isinstance(event, Message) and event.chat.type == "private"
-                    and event.from_user and not event.from_user.is_bot
-                    and event.text and event.text.startswith("/start ")):
-                from roulette_features import parse_ref_code, capture_referral
-                inviter = parse_ref_code(event.text)
-                if inviter and inviter != event.from_user.id:
-                    captured = bool(await asyncio.to_thread(
-                        capture_referral, event.from_user.id, inviter
-                    ))
-        except Exception:
-            logger.exception("Roulette referral attribution skipped")
+        from aiogram.types import Message
+        if not isinstance(event, Message) or event.chat.type not in ("supergroup", "group"):
+            return await handler(event, data)
+        if not event.from_user or event.from_user.is_bot:
+            return await handler(event, data)
+        if event.message_thread_id != config.NICKNAME_TOPIC_ID:
+            return await handler(event, data)
 
-        # The standard /start onboarding must finish before the invite message.
-        result = await handler(event, data)
+        from roulette_features import (
+            nickname_is_registered, get_pending_referral_prompt,
+            finish_referral_prompt, start_nickname_referral_prompt,
+            _main_chat_id, BotSession, REFERRAL_CODE_PATTERN
+        )
+        def same_group():
+            with BotSession() as db:
+                return _main_chat_id(db) == event.chat.id
+        if not await asyncio.to_thread(same_group):
+            return await handler(event, data)
 
-        if captured:
-            try:
-                from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
-                from roulette_features import private_group_invite
-                invite_link = await private_group_invite(event.from_user.id)
-                await event.answer(
-                    "👥 Добро пожаловать в SCM Sunday City Mafia!\n\n"
-                    "🔐 Для вступления в закрытую группу нажми кнопку ниже. "
-                    "Ссылка действует 24 часа и рассчитана на одно вступление.\n\n"
-                    "После входа в группу зарегистрируй свой игровой ник и тег "
-                    "в теме «Ники и теги» командой:\n"
-                    "+ник ВашНик тег ВашТег\n\n"
-                    "После регистрации ты будешь засчитан как приглашённый друг.",
-                    reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
-                        InlineKeyboardButton(
-                            text="🔐 Вступить в SCM Sunday City Mafia",
-                            url=invite_link,
+        uid = event.from_user.id
+        txt = str(event.text or "").strip()
+        # Accept code either as direct text in topic or as a reply to the
+        # individual prompt. The bot erases the submitted code immediately.
+        pending = None
+        if txt and (
+            event.reply_to_message is not None or
+            REFERRAL_CODE_PATTERN.fullmatch(txt.upper().replace(" ", "")) or
+            txt.lower() in ("отмена", "/cancel")
+        ):
+            pending = await asyncio.to_thread(
+                get_pending_referral_prompt, uid, event.chat.id,
+                event.message_thread_id
+            )
+        if pending:
+            replying = bool(
+                event.reply_to_message is not None and
+                event.reply_to_message.message_id == pending["prompt_message_id"]
+            )
+            is_code = bool(REFERRAL_CODE_PATTERN.fullmatch(txt.upper().replace(" ", "")))
+            cancelling = txt.lower() in ("отмена", "/cancel")
+            if replying or is_code or cancelling:
+                status, info = await asyncio.to_thread(
+                    finish_referral_prompt, uid, event.chat.id, txt,
+                    cancel=cancelling
+                )
+                async def safe_delete(message_id):
+                    if not message_id:
+                        return
+                    try:
+                        await asyncio.wait_for(event.bot.delete_message(event.chat.id, message_id), timeout=5)
+                    except Exception:
+                        logger.debug("REFERRAL_CODE_MESSAGE_CLEANUP_FAILED chat=%s msg=%s",
+                                     event.chat.id, message_id)
+
+                await safe_delete(event.message_id)
+                if status not in ("invalid", "self", "unregistered") and info:
+                    await safe_delete(info["prompt_message_id"])
+                    await safe_delete(info["registration_message_id"])
+
+                reply = {
+                    "accepted": "✅ Код пригласившего принят. Спасибо!",
+                    "cancelled": "✅ Пропущено. Код приглашения не указан.",
+                    "expired": "⌛ Время ввода кода истекло.",
+                    "already": "Этот участник уже учитывается в реферальной системе.",
+                    "self": "Нельзя использовать собственный код. Введите код другого участника.",
+                    "invalid": "Неверный код. Попробуйте ещё раз в течение 90 секунд.",
+                    "unregistered": "Сначала зарегистрируйте ник и тег.",
+                }.get(status, "")
+                if reply:
+                    try:
+                        notice = await event.bot.send_message(
+                            chat_id=event.chat.id,
+                            message_thread_id=event.message_thread_id,
+                            text=reply
                         )
-                    ]])
-                )
-            except Exception:
-                logger.exception(
-                    "ROULETTE_PRIVATE_GROUP_INVITE_FAILED user_id=%s",
-                    getattr(getattr(event, "from_user", None), "id", None),
-                )
-                try:
-                    await event.answer(
-                        "⚠️ Приглашение в закрытую группу временно недоступно. "
-                        "Администратор должен дать SCM Bot право приглашать участников. "
-                        "Повтори попытку позже через раздел «Задания»."
+                        async def delete_notice():
+                            await asyncio.sleep(6)
+                            await safe_delete(notice.message_id)
+                        asyncio.create_task(delete_notice())
+                    except Exception:
+                        logger.exception("REFERRAL_CODE_NOTICE_FAILED")
+                return None
+
+        registration = txt.lower().startswith("+ник ")
+        if not registration:
+            return await handler(event, data)
+
+        was_registered = await asyncio.to_thread(nickname_is_registered, uid)
+        # Existing nickname/tag registration remains authoritative.
+        result = await handler(event, data)
+        if was_registered:
+            return result
+        if not await asyncio.to_thread(nickname_is_registered, uid):
+            return result
+
+        try:
+            from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+            prompt = await event.bot.send_message(
+                chat_id=event.chat.id,
+                message_thread_id=event.message_thread_id,
+                text=(
+                    "👤 " + (event.from_user.full_name or "Участник") + "\n"
+                    "✅ Игровой ник и тег зарегистрированы.\n\n"
+                    "🎟 Есть код пригласившего? Введите его СООБЩЕНИЕМ "
+                    "в этой теме или ответом на это сообщение.\n\n"
+                    "⏱ Время на ввод — 1 минута 30 секунд.\n"
+                    "Если кода нет, нажмите «Отмена».\n"
+                    "Это сообщение и введённый код будут удалены."
+                ),
+                reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
+                    InlineKeyboardButton(
+                        text="❌ Отмена — у меня нет кода",
+                        callback_data="referralcode:cancel:" + str(uid),
                     )
+                ]])
+            )
+            stored = await asyncio.to_thread(
+                start_nickname_referral_prompt,
+                uid, event.chat.id, event.message_thread_id,
+                prompt.message_id, event.message_id
+            )
+            if not stored:
+                try:
+                    await event.bot.delete_message(event.chat.id, prompt.message_id)
                 except Exception:
-                    logger.exception("ROULETTE_PRIVATE_GROUP_INVITE_NOTICE_FAILED")
+                    pass
+        except Exception:
+            logger.exception("REFERRAL_CODE_PROMPT_FAILED uid=%s", uid)
         return result
+
+
+async def referral_code_prompt_watchdog(bot):
+    """Delete abandoned prompts at 90 seconds, surviving Bothost restarts."""
+    from roulette_features import pop_expired_referral_prompts
+    while True:
+        try:
+            expired = await asyncio.to_thread(pop_expired_referral_prompts)
+            for chat_id, prompt_id, registration_id in expired:
+                for message_id in (prompt_id, registration_id):
+                    if not message_id:
+                        continue
+                    try:
+                        await asyncio.wait_for(bot.delete_message(chat_id, message_id), timeout=5)
+                    except Exception:
+                        logger.debug("REFERRAL_PROMPT_EXPIRED_CLEANUP_FAILED chat=%s message=%s",
+                                     chat_id, message_id)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception("REFERRAL_CODE_WATCHDOG_FAILED")
+        await asyncio.sleep(5)
 
 
 class ImportantHTTPAccessLogger(AccessLogger):
@@ -304,7 +403,7 @@ async def main():
     # до активности/остальных групповых обработчиков.
     # Persistent SCM user ban applies to commands, callbacks and nickname registration.
     dp.message.outer_middleware(BlockedUserMiddleware())
-    dp.message.outer_middleware(RouletteReferralCaptureMiddleware())
+    dp.message.outer_middleware(NicknameReferralCodeMiddleware())
     dp.callback_query.outer_middleware(BlockedUserMiddleware())
     dp.message.middleware(PartyTopicCleanMiddleware())
     dp.message.middleware(GroupActivityMiddleware())
@@ -367,6 +466,7 @@ async def main():
         asyncio.create_task(collection_two_auto_open_watchdog(bot)),
         asyncio.create_task(collection_backup_watchdog()),
         asyncio.create_task(nickname_commands_watchdog(bot)),
+        asyncio.create_task(referral_code_prompt_watchdog(bot)),
         asyncio.create_task(recruitment_announcement_watchdog(bot)),
     ]
     logger.info("⏰ Сторожевой цикл напоминания о начале игры запущен")
