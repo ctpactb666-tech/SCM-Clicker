@@ -80,6 +80,27 @@ def configured_collector(db, slot):
     }
 
 
+def collector_round_token(db, slot):
+    """Stable launch identity; does not change when a 30-min announcement rolls."""
+    if slot == 1:
+        value = db.get_setting("collection_1_collector_round_token", "")
+        return value if isinstance(value, str) else ""
+    if slot == 2:
+        reader = getattr(db, "get_collection_slot", None)
+        if not callable(reader):
+            return ""
+        current = reader(2)
+        if not current:
+            return ""
+        try:
+            values = json.loads(current.settings_json or "{}")
+        except (ValueError, TypeError):
+            return ""
+        value = values.get("collector_round_token") if isinstance(values, dict) else ""
+        return str(value) if isinstance(value, (str, int)) else ""
+    raise ValueError("Неизвестный номер сбора")
+
+
 def collector_plain_lines(data):
     """For plain-text published rosters; no Telegram Markdown escaping needed."""
     return ["👑 Собиратель: " + data["nick"], "🏷 Игровой тег: " + data["tag"]]
