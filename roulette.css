@@ -938,3 +938,25 @@ main{padding-bottom:calc(var(--nav-h) + env(safe-area-inset-bottom,0px) + 17px)}
  .neon-button:before{animation:none!important}
  #overlay .win-rays,#overlay .confetti-piece{animation:none!important}
 }
+
+
+/* Compositor-friendly bulbs: avoid repainting 48 glowing box-shadows
+   every frame. Lights still chase when the wheel spins. */
+.bulb{animation:scmBulbIdleGPU 2.1s ease-in-out infinite alternate;
+ animation-delay:var(--blink,0s);box-shadow:0 0 4px #fff,0 0 10px #ffe48d,0 0 14px #fcae2c}
+@keyframes scmBulbIdleGPU{from{opacity:.53}to{opacity:1}}
+body.roulette-spinning .bulb{
+ animation:scmBulbChaseGPU .48s steps(3,end) infinite;
+ animation-delay:var(--chase,0s);
+ animation-play-state:running;
+}
+@keyframes scmBulbChaseGPU{
+ 0%,100%{opacity:1}
+ 34%,66%{opacity:.32}
+ 67%,99%{opacity:.78}
+}
+body.roulette-spinning .wheel-sparks i{will-change:opacity,transform}
+body:not(.roulette-spinning) .wheel-sparks i{will-change:auto}
+@media(prefers-reduced-motion:reduce){
+ .bulb,body.roulette-spinning .bulb{animation:none!important;opacity:.88}
+}
