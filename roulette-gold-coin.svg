@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256" role="img" aria-label="Золотая 3D-монета Е">
+<defs>
+ <radialGradient id="outer" cx=".29" cy=".18" r=".93"><stop offset="0" stop-color="#fff9d9"/><stop offset=".13" stop-color="#fff2a2"/><stop offset=".28" stop-color="#ffdf59"/><stop offset=".51" stop-color="#e99b11"/><stop offset=".7" stop-color="#b96308"/><stop offset=".88" stop-color="#ffd34d"/><stop offset="1" stop-color="#8c4004"/></radialGradient>
+ <linearGradient id="rim" x1=".04" y1="0" x2=".96" y2="1"><stop stop-color="#ffffda"/><stop offset=".19" stop-color="#f8cc39"/><stop offset=".45" stop-color="#b76a09"/><stop offset=".61" stop-color="#ffe47d"/><stop offset=".88" stop-color="#c77a0d"/><stop offset="1" stop-color="#fff6b7"/></linearGradient>
+ <radialGradient id="face" cx=".24" cy=".14" r=".87"><stop stop-color="#fff8c5"/><stop offset=".16" stop-color="#ffde61"/><stop offset=".44" stop-color="#f9b522"/><stop offset=".73" stop-color="#d7800a"/><stop offset=".95" stop-color="#a95406"/><stop offset="1" stop-color="#efac20"/></radialGradient>
+ <linearGradient id="letter" x1=".1" y1="0" x2=".93" y2="1"><stop offset="0" stop-color="#fffdcc"/><stop offset=".15" stop-color="#ffe777"/><stop offset=".4" stop-color="#f8b532"/><stop offset=".66" stop-color="#d47109"/><stop offset="1" stop-color="#ffdb6f"/></linearGradient>
+ <linearGradient id="side" x1="0" y1="0" x2=".2" y2="1"><stop stop-color="#6f3006"/><stop offset=".5" stop-color="#a65004"/><stop offset="1" stop-color="#e4a11c"/></linearGradient>
+ <linearGradient id="shine" x1="0" y1="0" x2=".85" y2=".9"><stop stop-color="#fff" stop-opacity=".83"/><stop offset=".43" stop-color="#fff" stop-opacity=".13"/><stop offset=".8" stop-color="#fff" stop-opacity="0"/></linearGradient>
+ <filter id="softshadow" x="-40%" y="-40%" width="180%" height="200%"><feGaussianBlur stdDeviation="7"/></filter>
+</defs>
+<!-- sculpted thickness below the front face -->
+<ellipse cx="127" cy="232" rx="91" ry="12" fill="#8d4d08" opacity=".27" filter="url(#softshadow)"/>
+<circle cx="128" cy="133" r="110" fill="#7b3403" stroke="#f6bd33" stroke-width="3"/>
+<circle cx="128" cy="131" r="107" fill="url(#side)" stroke="#9d4e05" stroke-width="2"/>
+<path d="M23 134 A105 105 0 0 0 233 134" fill="none" stroke="#7c3b08" stroke-width="8" opacity=".65"/>
+<!-- metal outer rim -->
+<circle cx="128" cy="119" r="109" fill="url(#outer)" stroke="#f7bd3f" stroke-width="2"/>
+<circle cx="128" cy="119" r="104" fill="none" stroke="url(#rim)" stroke-width="8"/>
+<circle cx="128" cy="119" r="98" fill="none" stroke="#fff2af" stroke-width="2.6"/>
+<circle cx="128" cy="119" r="92" fill="#c2780b" stroke="#8a4104" stroke-width="4.5"/>
+<circle cx="128" cy="119" r="86" fill="url(#face)" stroke="#fff5ad" stroke-width="2.8"/>
+<circle cx="128" cy="119" r="80" fill="none" stroke="#c87811" stroke-width="2" opacity=".8"/>
+<path d="M48 96 C65 37 140 26 190 69" fill="none" stroke="#fff8d2" stroke-width="7" stroke-linecap="round" opacity=".85"/>
+<path d="M207 141 C198 174 169 198 136 204" fill="none" stroke="#ffd655" stroke-width="5" stroke-linecap="round" opacity=".75"/>
+<!-- deep, bevelled E relief (Cyrillic capital Е has the same glyph) -->
+<path d="M89 66 H172 V91 H122 V113 H163 V141 H122 V164 H174 V192 H89 Z" fill="#743602" opacity=".95" transform="translate(5 7)"/>
+<path d="M89 66 H172 V91 H122 V113 H163 V141 H122 V164 H174 V192 H89 Z" fill="url(#side)" stroke="#7f3b00" stroke-width="3.5" transform="translate(1 3)"/>
+<path d="M89 66 H172 V91 H122 V113 H163 V141 H122 V164 H174 V192 H89 Z" fill="url(#letter)" stroke="#fff5b0" stroke-width="3"/>
+<path d="M93 69 H167 M93 70 V187 M93 72 H118 M93 118 H159 M93 169 H170" fill="none" stroke="#fff6c3" stroke-width="3.2" opacity=".67"/>
+<path d="M166 90 V86 H118 M159 139 V135 H118 M170 190 V186 H118" fill="none" stroke="#97530a" stroke-width="2.5" opacity=".7"/>
+<path d="M58 39 C119 7 190 41 208 93 C164 55 100 62 58 113Z" fill="url(#shine)" opacity=".3"/>
+<path d="M36 78 L40 87 L49 91 L40 95 L36 104 L32 95 L23 91 L32 87Z" fill="#fffadd" opacity=".84"/>
+<path d="M211 174 L214 181 L221 184 L214 187 L211 194 L207 187 L200 184 L207 181Z" fill="#fff7c6" opacity=".78"/>
+</svg>

@@ -22,6 +22,9 @@ from models import Settings, Participant, ParticipantRole, NicknameRegistry, Col
 from roulette import RouletteBase, RouletteSpin, BotSession, ROOT_IDS, _principal, allowed, is_admin, is_super
 
 TASKS_KEY = "scm_roulette_tasks_v1"
+# Separate task-reward limits from wheel-sector prize limits (max 500 E).
+MAX_TASK_REWARD_E = 100_000
+MAX_TASK_REWARD_SPINS = 20
 DEFAULT_TASKS = [
     {"id":"visit_bot","title":"Зайти в SCM Bot","kind":"visit_bot","target":1,"reward_kind":"free","reward":1,"period":"daily","active":True},
     {"id":"tap_10","title":"Сделать 10 кликов","kind":"taps","target":10,"reward_kind":"e","reward":50,"period":"daily","active":True},
@@ -353,9 +356,13 @@ def validate_tasks(raw):
         if (not isinstance(tid,str) or not re.fullmatch(r"[a-zA-Z0-9_-]{1,40}",tid)
             or tid in names or not isinstance(title,str) or not 1<=len(title.strip())<=120
             or kind not in KINDS or type(target) is not int or not 1<=target<=10000
-            or typ not in ("e","free") or type(reward) is not int or not 1<=reward<=(500 if typ=="e" else 20)
+            or typ not in ("e","free") or type(reward) is not int
             or period not in ("daily","once") or type(active) is not bool):
             raise ValueError("Некорректные настройки задания")
+        if typ == "e" and not 1 <= reward <= MAX_TASK_REWARD_E:
+            raise ValueError(f"Награда задания «{title}»: укажите от 1 до {MAX_TASK_REWARD_E:,} Е".replace(",", " "))
+        if typ == "free" and not 1 <= reward <= MAX_TASK_REWARD_SPINS:
+            raise ValueError(f"Награда задания «{title}»: укажите от 1 до {MAX_TASK_REWARD_SPINS} бесплатных вращений")
         if kind in ("visit_bot","clicker_registered","chat_member","collection") and target!=1:
             raise ValueError("Для данного задания цель должна быть равна 1")
         if kind=="clicker_registered" and period!="once":

@@ -148,6 +148,12 @@ let pendingSpinKey=null;
 // Sound is always enabled at full app output: users control device volume.
 const soundVolume=1;
 let paintedWheelSignature='';
+// Reuse the same approved classic gold 3D coin on the wallet, the spin
+// cost and the actual wheel canvas. Keep canvas fallback until asset loads.
+const goldCoinArt=new Image();
+goldCoinArt.onload=()=>{paintedWheelSignature='';if(state)drawWheel()};
+goldCoinArt.src='/roulette-gold-coin.svg?v=20261031-gold3d';
+
 let adminHistoryOffset=0;
 let adminEditorIndex=-1;
 const icons={e:'<span class="e-coin e-coin-list" aria-label="Е-баллы">Е</span>',free:'🎟️',gift:'🎁',boost:'⚡',pass:'🎟️',coupon:'🎫'};
@@ -251,6 +257,10 @@ function setPrizeTab(){
 }
 function sectors(){return state?state.config.prizes.filter(p=>p.active&&(p.weight>0||p.chance_percent!=null)&&Number(p.chance||0)>0):[]}
 function drawCanvasECoin(c,x,y,r){
+ if(goldCoinArt.complete&&goldCoinArt.naturalWidth>0){
+  c.drawImage(goldCoinArt,x-r,y-r,r*2,r*2);
+  return;
+ }
  c.save();c.translate(x,y);
  c.shadowColor='#ffca35';c.shadowBlur=r*.5;
  const gold=c.createRadialGradient(-r*.4,-r*.5,r*.1,0,0,r);
@@ -1133,6 +1143,7 @@ function renderSinglePrizeEditor(){
   '<button class="admin-delete-prize" type="button" data-removeprize="'+adminEditorIndex+'">🗑 Удалить приз</button>'+
   '</div>';
 }
+const MAX_TASK_REWARD_E=100000, MAX_TASK_REWARD_SPINS=20;
 function renderTasksEditor(){
  if(!adminTaskData)return '';
  let html='<div id="editorTasks">';
@@ -1142,11 +1153,11 @@ function renderTasksEditor(){
  '<label>Проверяемое действие<select data-taskfield="kind">'+Object.keys(taskKindLabels).map(k=>'<option value="'+k+'" '+(k===t.kind?'selected':'')+'>'+esc(taskKindLabels[k])+'</option>').join('')+'</select></label>'+
  '<label>Цель<input type="number" data-taskfield="target" min="1" max="10000" value="'+t.target+'"></label>'+
  '<label>Тип награды<select data-taskfield="reward_kind"><option value="e" '+(t.reward_kind==='e'?'selected':'')+'>Е-баллы</option><option value="free" '+(t.reward_kind==='free'?'selected':'')+'>Вращения</option></select></label>'+
- '<label>Сколько выдать<input type="number" data-taskfield="reward" min="1" max="500" value="'+t.reward+'"></label>'+
+ '<label>Сколько выдать<input type="number" data-taskfield="reward" inputmode="numeric" step="1" min="1" max="'+(t.reward_kind==='e'?MAX_TASK_REWARD_E:MAX_TASK_REWARD_SPINS)+'" value="'+t.reward+'"></label>'+
  '<label>Период<select data-taskfield="period"><option value="once" '+(t.period==='once'?'selected':'')+'>Один раз</option><option value="daily" '+(t.period==='daily'?'selected':'')+'>Ежедневно</option></select></label>'+
  '<label class="checkline"><input type="checkbox" data-taskfield="active" '+(t.active?'checked':'')+'> Включено</label></div></div>';
  });
- return adminNotice('Задания проверяются сервером. Регистрация в SCM Clicker может награждаться только один раз.')+
+ return adminNotice('Награды настраиваются отдельно для каждого задания: 1–100 000 Е или 1–20 бесплатных вращений. Призы на колесе имеют собственные ограничения. Регистрация в SCM Clicker награждается только один раз.')+
  html+'</div><button class="outlined-button" id="addTask" type="button">＋ Добавить задание</button><button class="neon-button" style="margin-top:13px" id="saveTasks" type="button">💾 Сохранить задания</button>';
 }
 function pullPrizes(){
@@ -1170,6 +1181,22 @@ function pullTasks(){
    t[k]=k==='active'?input.checked:(k==='target'||k==='reward'?Number(input.value):input.value);
   });
  });
+}
+function validateTaskEditorRows(){
+ const rows=[...document.querySelectorAll('[data-taskindex]')];
+ for(const row of rows){
+  const kind=row.querySelector('[data-taskfield="reward_kind"]')?.value;
+  const amount=row.querySelector('[data-taskfield="reward"]');
+  if(!amount)continue;
+  const max=kind==='e'?MAX_TASK_REWARD_E:MAX_TASK_REWARD_SPINS;
+  const value=Number(amount.value);
+  if(!amount.value.trim()||!Number.isSafeInteger(value)||value<1||value>max){
+   const name=row.querySelector('h4')?.textContent||'Задание';
+   notify(name+': награда должна быть от 1 до '+fmt(max)+(kind==='e'?' Е':' вращений'));
+   amount.focus();return false;
+  }
+ }
+ return true;
 }
 async function adminOpen(key){
  if(!adminData||!adminTaskData)return notify('Настройки ещё загружаются');
@@ -1293,6 +1320,12 @@ $('adminDetail').addEventListener('change',e=>{
   const code=row.querySelector('[data-field="coupon_code"]');if(code)code.value='';
  }
 });
+$('adminDetail').addEventListener('change',e=>{
+ const source=e.target.closest('[data-taskfield="reward_kind"]');
+ if(!source)return;
+ const input=source.closest('[data-taskindex]')?.querySelector('[data-taskfield="reward"]');
+ if(input)input.max=source.value==='e'?String(MAX_TASK_REWARD_E):String(MAX_TASK_REWARD_SPINS);
+});
 $('adminDetail').addEventListener('click',async e=>{
  const sub=e.target.closest('[data-adminview]');
  if(sub){adminOpen(sub.dataset.adminview);return}
@@ -1361,6 +1394,7 @@ $('adminDetail').addEventListener('click',async e=>{
   $('adminDetailContent').innerHTML=renderTasksEditor();return;
  }
  if(e.target.closest('#saveTasks')){
+  if(!validateTaskEditorRows())return;
   pullTasks();try{
    const out=await api('/api/roulette/admin/tasks/save','POST',{tasks:adminTaskData.tasks});
    adminTaskData.tasks=out.tasks;notify('✓ Задания сохранены');

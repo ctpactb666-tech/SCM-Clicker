@@ -495,6 +495,14 @@ def install_routes(app):
         )
     app.router.add_get("/roulette-cyber-speaker.svg", cyber_speaker)
 
+    # The same vetted currency emblem is served to HTML and canvas.
+    async def gold_coin(req):
+        return web.FileResponse(
+            Path(__file__).with_name("roulette-gold-coin.svg"),
+            headers={"Cache-Control": "public, max-age=86400", "Content-Type": "image/svg+xml"},
+        )
+    app.router.add_get("/roulette-gold-coin.svg", gold_coin)
+
     # Explicit endpoints for the two ORIGINAL user-provided MP3 recordings.
     # Do not mount an entire directory: this limits public files to approved SFX.
     async def sound_spin(req):

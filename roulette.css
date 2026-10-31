@@ -1870,3 +1870,16 @@ body.roulette-spinning .wheel-spotlights i{background:linear-gradient(0deg,
   animation:none!important;transform:translate(-50%,-50%) scale(1)!important;
  }
 }
+
+/* Classic gold E currency (chosen variant #1): one original 3D vector
+   across home wallet, top roulette balance, spin cost and earned rewards. */
+.e-coin{
+ background:transparent url('/roulette-gold-coin.svg?v=20261031-gold3d') center/contain no-repeat!important;
+ color:transparent!important;text-shadow:none!important;letter-spacing:0!important;
+ border:0!important;box-shadow:none!important;
+ vertical-align:middle;
+ filter:drop-shadow(0 0 .095em #eeb83465);
+}
+.e-coin:before,.e-coin:after{content:none!important;display:none!important}
+.coin-stack.e-coin{filter:drop-shadow(0 0 12px #ffbf2990)!important}
+.wallet-chip .e-coin,.spin-cost .e-coin{filter:drop-shadow(0 0 5px #ffde6a80)}
