@@ -107,6 +107,16 @@ class RouletteReferral(RouletteBase):
     invited_at = Column(DateTime, default=datetime.utcnow, nullable=False)
 
 
+class RoulettePrivateGroupInvite(RouletteBase):
+    """Single-use private SCM Sunday City Mafia invitation for a Telegram ID."""
+    __tablename__ = "scm_roulette_private_group_invites"
+    user_id = Column(BigInteger, primary_key=True)
+    chat_id = Column(BigInteger, nullable=False)
+    invite_link = Column(String(350), nullable=False)
+    expires_at = Column(DateTime, nullable=False)
+    issued_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+
+
 class RouletteAdminGrant(RouletteBase):
     """Receipt for one recipient in a manually issued batch."""
     __tablename__ = "scm_roulette_admin_grants"
@@ -275,6 +285,88 @@ async def _membership(uid, *, chat_id=None, session=None):
             status == "restricted" and member.get("is_member") is True)
     except (aiohttp.ClientError, asyncio.TimeoutError, ValueError, OSError):
         return False
+
+
+# Access to the private main SCM group is never a public t.me/username URL.
+# The bot is administrator and creates a one-person Telegram invite per user.
+# One invite is cached for that user until it is near expiry, so repeated
+# button taps do not flood Telegram with new one-use links.
+async def private_group_invite(uid):
+    if type(uid) is not int or uid <= 0:
+        raise ValueError("Неверный Telegram ID")
+    token = os.getenv("BOT_TOKEN", "").strip()
+    if not token:
+        raise RuntimeError("Не указан токен SCM Bot для приглашений")
+    now = datetime.utcnow()
+    with BotSession() as db:
+        chat_id = _main_chat_id(db)
+        if not chat_id:
+            raise RuntimeError("Администратор должен привязать основной чат SCM Sunday City Mafia")
+        cached = db.get(RoulettePrivateGroupInvite, uid)
+        if (cached is not None and cached.chat_id == chat_id
+                and cached.expires_at > now + timedelta(minutes=5)):
+            return cached.invite_link
+    # Calls to Telegram never hold a DB transaction open.
+    # The caller must be a trusted signed Telegram user or the /start handler.
+    expires_at = now + timedelta(hours=24)
+    payload = {
+        "chat_id": chat_id,
+        "name": ("SCM Party referral " + str(uid)[-10:])[:32],
+        "expire_date": int(expires_at.timestamp()),
+        "member_limit": 1,
+    }
+    try:
+        timeout = aiohttp.ClientTimeout(total=6)
+        async with aiohttp.ClientSession(timeout=timeout) as session:
+            async with session.post(
+                "https://api.telegram.org/bot" + token + "/createChatInviteLink",
+                json=payload
+            ) as response:
+                body = await response.json(content_type=None)
+    except (aiohttp.ClientError, asyncio.TimeoutError, ValueError, OSError):
+        raise RuntimeError("Не удалось получить ссылку от Telegram. Повтори позже.")
+    if not isinstance(body, dict) or body.get("ok") is not True:
+        raise RuntimeError(
+            "SCM Bot не может создать приглашение. "
+            "Выдайте ему права администратора «Приглашать пользователей» в основной группе."
+        )
+    info = body.get("result") or {}
+    invite_url = str(info.get("invite_link") or "")
+    if not re.fullmatch(
+        r"https://(?:t\.me|telegram\.me)/(?:\+|joinchat/)[A-Za-z0-9_-]+",
+        invite_url
+    ):
+        raise RuntimeError("Telegram вернул некорректную ссылку на закрытую группу")
+    with BotSession() as db:
+        record = db.get(RoulettePrivateGroupInvite, uid)
+        if record is None:
+            db.add(RoulettePrivateGroupInvite(
+                user_id=uid, chat_id=chat_id, invite_link=invite_url,
+                issued_at=now, expires_at=expires_at
+            ))
+        else:
+            record.chat_id = chat_id
+            record.invite_link = invite_url
+            record.issued_at = now
+            record.expires_at = expires_at
+        db.commit()
+    return invite_url
+
+
+async def group_invite(req):
+    """Request a private one-use group link from signed SCM PARTY Mini App."""
+    from clicker_api import j
+    uid = _principal(req)
+    with BotSession() as db:
+        if not allowed(db, uid):
+            return j({"error": "Рулетка закрыта"}, 403)
+    if await _membership(uid):
+        return j({"already_member": True, "invite_link": ""})
+    try:
+        url = await private_group_invite(uid)
+    except (RuntimeError, ValueError) as exc:
+        return j({"error": str(exc)}, 503)
+    return j({"already_member": False, "invite_link": url})
 
 
 async def _verified_referral_ids(invitee_ids, target, chat_id):
