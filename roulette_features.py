@@ -90,6 +90,19 @@ class RouletteInventory(RouletteBase):
     __table_args__ = (UniqueConstraint("user_id","request_key",name="uq_scm_roulette_inventory_request"),)
 
 
+class RoulettePrizeDetails(RouletteBase):
+    """Immutable coupon code or HTTPS prize link from a completed spin."""
+    __tablename__ = "scm_roulette_prize_details"
+    id = Column(Integer, primary_key=True)
+    user_id = Column(BigInteger, nullable=False, index=True)
+    request_key = Column(String(80), nullable=False)
+    prize_url = Column(String(500), nullable=False, default="")
+    coupon_code = Column(String(80), nullable=False, default="")
+    __table_args__ = (
+        UniqueConstraint("user_id", "request_key", name="uq_scm_roulette_prize_details"),
+    )
+
+
 class RouletteTaskClaim(RouletteBase):
     __tablename__ = "scm_roulette_task_claims"
     id = Column(Integer, primary_key=True)
@@ -752,16 +765,21 @@ async def claim_task(req):
 
 
 def record_spin_inventory(db,uid,prize,request_key):
-    if prize["kind"] not in ("gift","boost","pass"):return
+    if prize["kind"] not in ("gift","boost","pass","coupon"):return
     db.add(RouletteInventory(user_id=uid,request_key=request_key,
         prize_id=prize["id"],title=prize["title"],kind=prize["kind"],amount=prize["amount"],
         status="pending" if prize["kind"]=="gift" else "active"))
+    if prize.get("url") or prize.get("coupon_code"):
+        db.add(RoulettePrizeDetails(user_id=uid,request_key=request_key,
+            prize_url=prize.get("url",""),coupon_code=prize.get("coupon_code","")))
 
 
-def _inventory_dict(x):
+def _inventory_dict(x, detail=None):
     return {"id":x.id,"kind":x.kind,"title":x.title,"amount":x.amount,
             "status":x.status,"acquired_at":x.acquired_at.isoformat(),
-            "expires_at":x.expires_at.isoformat() if x.expires_at else None}
+            "expires_at":x.expires_at.isoformat() if x.expires_at else None,
+            "url":detail.prize_url if detail else "",
+            "coupon_code":detail.coupon_code if detail else ""}
 
 
 async def user_prizes(req):
@@ -773,7 +791,12 @@ async def user_prizes(req):
         username=os.getenv("BOT_USERNAME","").replace("@","").strip()
         link=("https://t.me/"+username+"?start=roulette_pass"
               if re.fullmatch(r"[A-Za-z0-9_]{5,32}",username) else "")
-        return j({"prizes":[_inventory_dict(x) for x in items],"bot_pass_link":link})
+        keys=[x.request_key for x in items]
+        details={x.request_key:x for x in db.query(RoulettePrizeDetails).filter(
+            RoulettePrizeDetails.user_id==uid,
+            RoulettePrizeDetails.request_key.in_(keys)).all()} if keys else {}
+        return j({"prizes":[_inventory_dict(x,details.get(x.request_key))
+                            for x in items],"bot_pass_link":link})
 
 
 async def use_prize(req):
@@ -787,14 +810,18 @@ async def use_prize(req):
             if not allowed(db,uid):
                 db.rollback();return j({"error":"Рулетка закрыта"},403)
             item=db.query(RouletteInventory).filter_by(id=rid,user_id=uid).first()
-            if not item or item.kind!="boost" or item.status!="active":
+            if not item or item.kind not in ("boost","coupon") or item.status!="active":
                 db.rollback();return j({"error":"Приз недоступен"},409)
             item.activated_at=datetime.utcnow()
-            item.expires_at=item.activated_at+timedelta(minutes=item.amount)
-            item.status="activated"
+            if item.kind=="boost":
+                item.expires_at=item.activated_at+timedelta(minutes=item.amount)
+                item.status="activated"
+            else:
+                item.status="used"
             db.commit()
-            BOOST_CACHE.pop(uid,None)
-            return j({"ok":True,"expires_at":item.expires_at.isoformat()})
+            if item.kind=="boost":
+                BOOST_CACHE.pop(uid,None)
+            return j({"ok":True,"expires_at":item.expires_at.isoformat() if item.expires_at else None})
         except Exception:
             db.rollback()
             raise

@@ -10,6 +10,7 @@ import secrets
 import time
 from datetime import datetime, timedelta
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from aiohttp import web
 from sqlalchemy import BigInteger, Column, DateTime, Integer, String, Text, UniqueConstraint, func
@@ -53,6 +54,59 @@ DEFAULT = {
          "amount": 1, "weight": 1, "active": False},
     ],
 }
+
+
+
+RARITIES = ("common", "rare", "epic", "legendary")
+PROBABILITY_TICKETS = 1_000_000
+
+# Existing administrator weights are left intact on migration.
+for _default_prize in DEFAULT["prizes"]:
+    _default_prize["rarity"] = ("legendary" if _default_prize["kind"] == "pass"
+                                else "rare" if _default_prize["kind"] in ("gift", "boost")
+                                else "common")
+    _default_prize["chance_percent"] = None
+    _default_prize["url"] = ""
+    _default_prize["coupon_code"] = ""
+
+
+def _valid_prize_url(value):
+    if not isinstance(value, str) or len(value) > 500 or any(
+            ord(ch) <= 32 or ord(ch) == 127 for ch in value):
+        return False
+    try:
+        parsed = urlsplit(value)
+        return (parsed.scheme == "https" and bool(parsed.hostname)
+                and not parsed.username and not parsed.password
+                and re.fullmatch(r"[A-Za-z0-9.-]+", parsed.hostname or "") is not None)
+    except ValueError:
+        return False
+
+
+def prize_ticket_weights(config):
+    """One million tickets; fixed percentages first, remainder by weight."""
+    prizes = config["prizes"]
+    fixed = sum(p.get("chance_percent") or 0 for p in prizes if p["active"])
+    flexible = [(i, p["weight"]) for i, p in enumerate(prizes)
+                if p["active"] and p.get("chance_percent") is None and p["weight"] > 0]
+    if fixed > 100:
+        raise ValueError("Сумма точных вероятностей превышает 100%")
+    if (flexible and fixed >= 100) or (not flexible and fixed != 100):
+        raise ValueError("Для остатка вероятности нужен активный приз с ненулевым весом")
+    tickets = [(p.get("chance_percent") or 0) * (PROBABILITY_TICKETS // 100)
+               if p["active"] else 0 for p in prizes]
+    remainder = PROBABILITY_TICKETS - sum(tickets)
+    if remainder and flexible:
+        weight_total = sum(weight for _, weight in flexible)
+        fractions = []
+        for index, weight in flexible:
+            base, rest = divmod(remainder * weight, weight_total)
+            tickets[index] += base
+            fractions.append((rest, index))
+        shortfall = PROBABILITY_TICKETS - sum(tickets)
+        for _, index in sorted(fractions, key=lambda x: (-x[0], x[1]))[:shortfall]:
+            tickets[index] += 1
+    return tickets
 
 
 class RouletteSpin(RouletteBase):
@@ -165,55 +219,59 @@ def validate_config(data):
     for p in prizes:
         if not isinstance(p, dict):
             raise ValueError("Неверный слот")
-        pid = p.get("id")
-        title = p.get("title")
-        kind = p.get("kind")
-        amount = p.get("amount")
-        weight = p.get("weight")
-        active = p.get("active")
+        pid, title, kind = p.get("id"), p.get("title"), p.get("kind")
+        amount, weight, active = p.get("amount"), p.get("weight"), p.get("active")
+        rarity = p.get("rarity", "legendary" if kind == "pass" else
+                       "rare" if kind in ("gift", "boost") else "common")
+        percent, url, code = p.get("chance_percent"), p.get("url", ""), p.get("coupon_code", "")
         if (not isinstance(pid, str) or not re.fullmatch(r"[a-zA-Z0-9_-]{1,40}", pid)
                 or pid in ids or not isinstance(title, str) or not 1 <= len(title.strip()) <= 120
-                or kind not in ("e", "free", "gift", "boost", "pass") or type(amount) is not int
-                or type(weight) is not int or not 0 <= weight <= 100000 or type(active) is not bool):
-            raise ValueError("Некорректные данные или повторяющийся ID приза")
-        if (kind == "e" and not mn <= amount <= mx) or (kind == "free" and amount != 1) or (kind == "gift" and amount != 0) or (kind == "boost" and not 1 <= amount <= 1440) or (kind == "pass" and amount != 1):
+                or kind not in ("e", "free", "gift", "boost", "pass", "coupon")
+                or type(amount) is not int or type(weight) is not int
+                or not 0 <= weight <= 100000 or type(active) is not bool
+                or rarity not in RARITIES
+                or (percent is not None and (type(percent) is not int or not 1 <= percent <= 50))
+                or not isinstance(url, str) or not isinstance(code, str)
+                or len(code.strip()) > 80 or any(ord(ch) < 32 for ch in code)):
+            raise ValueError("Некорректные данные, редкость или процент приза (1–50%)")
+        if ((kind == "e" and not mn <= amount <= mx)
+                or (kind == "free" and amount != 1)
+                or (kind in ("gift", "coupon") and amount != 0)
+                or (kind == "boost" and not 1 <= amount <= 1440)
+                or (kind == "pass" and amount != 1)):
             raise ValueError("Размер приза вне диапазона")
+        url, code = url.strip(), code.strip()
+        if url and (kind not in ("coupon", "gift") or not _valid_prize_url(url)):
+            raise ValueError("Для купона и подарка разрешены только HTTPS-ссылки")
+        if code and kind != "coupon":
+            raise ValueError("Промокод допускается только для купона")
+        if kind == "coupon" and not (code or url):
+            raise ValueError("Для купона укажите промокод или HTTPS-ссылку")
         ids.add(pid)
-        clean.append({"id": pid, "title": title.strip(), "kind": kind,
-                      "amount": amount, "weight": weight, "active": active})
-    if not any(p["active"] and p["weight"] > 0 for p in clean):
-        raise ValueError("Нет активных призов с ненулевым шансом")
-    return {"cost_e": cost, "min_e": mn, "max_e": mx, "daily_spin_limit": limit, "prizes": clean}
+        clean.append({"id": pid, "title": title.strip(), "kind": kind, "amount": amount,
+                      "weight": weight, "active": active, "rarity": rarity,
+                      "chance_percent": percent, "url": url, "coupon_code": code})
+    config = {"cost_e": cost, "min_e": mn, "max_e": mx,
+              "daily_spin_limit": limit, "prizes": clean}
+    prize_ticket_weights(config)
+    return config
 
 
 def wheel_summary(config):
-    prizes = config["prizes"]
-    total = sum(p["weight"] for p in prizes if p["active"])
-    return [
-        {**p, "chance": round((100 * p["weight"] / total), 2) if p["active"] else 0}
-        for p in prizes
-    ]
+    tickets = prize_ticket_weights(config)
+    return [{**prize, "chance": round(ticket / 10_000, 4)}
+            for prize, ticket in zip(config["prizes"], tickets)]
 
 
 def choose_prize(config):
-    entries = [p for p in config["prizes"] if p["active"] and p["weight"] > 0]
-    total = sum(p["weight"] for p in entries)
-    # Server-only cryptographically secure selection; no client-controlled prize.
-    ticket = secrets.randbelow(total)
-    for p in entries:
-        ticket -= p["weight"]
+    prizes, tickets = config["prizes"], prize_ticket_weights(config)
+    # Server-side secure draw; frontend never determines or overrides winners.
+    ticket = secrets.randbelow(PROBABILITY_TICKETS)
+    for prize, weight in zip(prizes, tickets):
+        ticket -= weight
         if ticket < 0:
-            return p
+            return prize
     raise RuntimeError("Wheel selection failed")
-
-
-def _wallet_read(db, uid):
-    from clicker_api import core_chat_id
-    cid = core_chat_id(db)
-    q = db.query(func.coalesce(func.sum(PlusPoint.amount), 0)).filter(PlusPoint.receiver_id == uid)
-    if cid:
-        q = q.filter(PlusPoint.chat_id == cid)
-    return max(0, int(q.scalar() or 0))
 
 
 def _date_start():
@@ -352,8 +410,8 @@ async def admin_save(req):
     uid = _principal(req)
     data = await req.json()
     with BotSession() as db:
-        if not is_admin(db, uid):
-            return j({"error": "Только для администраторов"}, 403)
+        if not is_super(uid):
+            return j({"error": "Только суперадминистратор может менять призы"}, 403)
         try:
             conf = validate_config(data)
         except ValueError as exc:
