@@ -32,6 +32,45 @@ KINDS = {"visit_bot","taps","clicker_registered","collection","chat_member","ref
 BOOST_CACHE = {}
 BOOST_CACHE_TTL = 5
 
+# A public bot username may not be injected into the web server process:
+# Telegram polling publishes BOT_USERNAME after getMe, while the Clicker API
+# can be started separately. Resolve it from Bot API only when absent, with
+# short timeouts and a bounded cache. Never expose the token to browsers.
+_BOT_LINK_CACHE = {"username": "", "until": 0.0}
+
+
+def _valid_bot_name(raw):
+    username = str(raw or "").strip().lstrip("@")
+    return username if re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{4,31}", username) else ""
+
+
+async def _resolve_bot_username():
+    configured = _valid_bot_name(os.getenv("BOT_USERNAME"))
+    if configured:
+        return configured
+    now = time.monotonic()
+    if now < _BOT_LINK_CACHE["until"]:
+        return _BOT_LINK_CACHE["username"]
+    token = os.getenv("BOT_TOKEN", "")
+    if not token:
+        _BOT_LINK_CACHE.update(username="", until=now + 30)
+        return ""
+    try:
+        timeout = aiohttp.ClientTimeout(total=4)
+        async with aiohttp.ClientSession(timeout=timeout) as client:
+            async with client.get("https://api.telegram.org/bot" + token + "/getMe") as response:
+                if response.status != 200:
+                    raise ValueError("Telegram getMe HTTP " + str(response.status))
+                data = await response.json()
+        user = data.get("result") if isinstance(data, dict) and data.get("ok") else {}
+        username = _valid_bot_name((user or {}).get("username"))
+        _BOT_LINK_CACHE.update(username=username, until=now + (3600 if username else 60))
+        return username
+    except (aiohttp.ClientError, asyncio.TimeoutError, ValueError, OSError, TypeError):
+        _BOT_LINK_CACHE.update(username="", until=now + 30)
+        return ""
+
+
 
 class RouletteInventory(RouletteBase):
     __tablename__ = "scm_roulette_inventory"
@@ -332,6 +371,8 @@ async def tasks_state(req):
     friend_ids = await _verified_referral_ids(invitee_ids, required, chat_id) if needs_referrals else []
     member = await _membership(uid, chat_id=chat_id) if needs_group else False
 
+    # Do not hold the BOT DB transaction while resolving Telegram bot info.
+    username = await _resolve_bot_username()
     with BotSession() as db:
         if not allowed(db, uid):
             return j({"error": "Рулетка закрыта"}, 403)
@@ -343,14 +384,20 @@ async def tasks_state(req):
             claimed = bool(db.query(RouletteTaskClaim.id).filter_by(
                 user_id=uid, task_id=t["id"], period_key=_period(t)).first())
             out.append({**t, "progress": progress, "claimed": claimed})
-        username = os.getenv("BOT_USERNAME", "").replace("@", "").strip()
         link = ("https://t.me/" + username + "?start=" + _ref_code(uid)
-                if re.fullmatch(r"[a-zA-Z0-9_]{5,32}", username) else "")
+                if username and os.getenv("BOT_TOKEN") else "")
         from config import config
         group_url = str(config.REQUIRED_CHAT_LINK or "").strip()
         if not re.fullmatch(r"https://(?:t\.me|telegram\.me)/[^\s]+", group_url):
             group_url = ""
-        return j({"tasks": out, "referral_link": link, "group_link": group_url})
+        return j({
+            "tasks": out,
+            "referral_link": link,
+            "group_link": group_url,
+            "referral_status": "ready" if link else "unavailable",
+        })
+
+
 
 
 async def claim_task(req):
