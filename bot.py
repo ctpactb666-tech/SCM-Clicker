@@ -53,26 +53,65 @@ logger = logging.getLogger(__name__)
 
 
 class RouletteReferralCaptureMiddleware(BaseMiddleware):
-    """Record only valid deep-link invitations, without swallowing /start.
+    """Attribute each new invitee once and privately send their group invite.
 
-    Does not touch database on regular messages; all existing SCM registration
-    handlers continue to run normally after this middleware.
+    A referrer shares ONE personal SCM Bot deep link. The new friend starts
+    the bot, the normal /start handler runs, then a separate single-use private
+    chat invite is sent. This does not bypass nickname/tag registration.
     """
     async def __call__(self, handler, event, data):
+        captured = False
         try:
             from aiogram.types import Message
             if (isinstance(event, Message) and event.chat.type == "private"
                     and event.from_user and not event.from_user.is_bot
                     and event.text and event.text.startswith("/start ")):
-                # Lazy, optional import: keep ordinary /start working even
-                # when roulette models are temporarily unavailable.
                 from roulette_features import parse_ref_code, capture_referral
                 inviter = parse_ref_code(event.text)
                 if inviter and inviter != event.from_user.id:
-                    await asyncio.to_thread(capture_referral, event.from_user.id, inviter)
+                    captured = bool(await asyncio.to_thread(
+                        capture_referral, event.from_user.id, inviter
+                    ))
         except Exception:
             logger.exception("Roulette referral attribution skipped")
-        return await handler(event, data)
+
+        # The standard /start onboarding must finish before the invite message.
+        result = await handler(event, data)
+
+        if captured:
+            try:
+                from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+                from roulette_features import private_group_invite
+                invite_link = await private_group_invite(event.from_user.id)
+                await event.answer(
+                    "👥 Добро пожаловать в SCM Sunday City Mafia!\n\n"
+                    "🔐 Для вступления в закрытую группу нажми кнопку ниже. "
+                    "Ссылка действует 24 часа и рассчитана на одно вступление.\n\n"
+                    "После входа в группу зарегистрируй свой игровой ник и тег "
+                    "в теме «Ники и теги» командой:\n"
+                    "+ник ВашНик тег ВашТег\n\n"
+                    "После регистрации ты будешь засчитан как приглашённый друг.",
+                    reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
+                        InlineKeyboardButton(
+                            text="🔐 Вступить в SCM Sunday City Mafia",
+                            url=invite_link,
+                        )
+                    ]])
+                )
+            except Exception:
+                logger.exception(
+                    "ROULETTE_PRIVATE_GROUP_INVITE_FAILED user_id=%s",
+                    getattr(getattr(event, "from_user", None), "id", None),
+                )
+                try:
+                    await event.answer(
+                        "⚠️ Приглашение в закрытую группу временно недоступно. "
+                        "Администратор должен дать SCM Bot право приглашать участников. "
+                        "Повтори попытку позже через раздел «Задания»."
+                    )
+                except Exception:
+                    logger.exception("ROULETTE_PRIVATE_GROUP_INVITE_NOTICE_FAILED")
+        return result
 
 
 class ImportantHTTPAccessLogger(AccessLogger):
