@@ -2238,10 +2238,10 @@ body.home-compact-scroll #home .hof-panel{flex:0 0 158px;height:158px}
 .hero.hero-with-video .hero-admin-toggle,
 .hero.hero-with-video .hero-sound-toggle{
  position:absolute;top:10px;z-index:9;box-sizing:border-box;
- width:37px!important;height:37px!important;min-width:37px!important;
- padding:8px!important;
+ width:32px!important;height:32px!important;min-width:32px!important;min-height:32px!important;
+ padding:6px!important;
  display:grid;place-items:center;cursor:pointer;touch-action:manipulation;
- border:1.5px solid #dda1f7;border-radius:12px;
+ border:1.5px solid #dda1f7;border-radius:10px;
  background:linear-gradient(145deg,#38124fbf,#180b2bf0);
  box-shadow:0 0 10px #af42ed78,inset 0 1px 1px #ffffff3b;
  color:#fff4ff;
@@ -2253,8 +2253,23 @@ body.home-compact-scroll #home .hof-panel{flex:0 0 158px;height:158px}
 .hero.hero-with-video .hero-admin-toggle[hidden]{display:none!important}
 .hero.hero-with-video .hero-admin-toggle svg,
 .hero.hero-with-video .hero-sound-toggle svg{
- display:block;width:20px!important;height:20px!important;
+ display:block;width:17px!important;height:17px!important;
  stroke-width:2;
+}
+/* Keep exactly ONE volume glyph visible. Previous broad 'svg display:block'
+   had greater specificity than the earlier sound on/off selectors and thus
+   showed both images simultaneously (one leaking below the button). */
+.hero.hero-with-video .hero-sound-toggle .hero-volume-on{
+ display:block!important;
+}
+.hero.hero-with-video .hero-sound-toggle .hero-volume-off{
+ display:none!important;
+}
+.hero.hero-with-video .hero-sound-toggle[data-muted="true"] .hero-volume-on{
+ display:none!important;
+}
+.hero.hero-with-video .hero-sound-toggle[data-muted="true"] .hero-volume-off{
+ display:block!important;
 }
 .hero.hero-with-video .hero-admin-toggle:focus-visible,
 .hero.hero-with-video .hero-sound-toggle:focus-visible{
