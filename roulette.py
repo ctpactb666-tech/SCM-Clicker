@@ -392,3 +392,17 @@ def install_routes(app):
                                 headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
     app.router.add_get("/roulette.css", style)
     app.router.add_get("/roulette.js", script)
+    # Explicit endpoints for the two ORIGINAL user-provided MP3 recordings.
+    # Do not mount an entire directory: this limits public files to approved SFX.
+    async def sound_spin(req):
+        return web.FileResponse(
+            Path(__file__).with_name("roulette-spin.mp3"),
+            headers={"Cache-Control": "public, max-age=3600", "Content-Type": "audio/mpeg"},
+        )
+    async def sound_rare(req):
+        return web.FileResponse(
+            Path(__file__).with_name("roulette-rare.mp3"),
+            headers={"Cache-Control": "public, max-age=3600", "Content-Type": "audio/mpeg"},
+        )
+    app.router.add_get("/roulette-spin.mp3", sound_spin)
+    app.router.add_get("/roulette-rare.mp3", sound_rare)
