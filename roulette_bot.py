@@ -28,6 +28,47 @@ def _miniapp_url():
     return parts.scheme + "://" + parts.netloc + "/roulette"
 
 
+@router.message(F.chat.type == "private", Command("groupinvite"))
+async def private_group_invitation_command(message: Message):
+    """Recovery for referral guests after an expired/failed group invitation.
+
+    No public permanent join URL is used. Users must already have started
+    registration or have a signed referral attribution in SCM Bot.
+    """
+    uid = message.from_user.id if message.from_user else 0
+    if not uid:
+        return
+    from models import Participant
+    from roulette_features import RouletteReferral, _membership, private_group_invite
+    from roulette import BotSession
+    with BotSession() as db:
+        registered = bool(db.query(Participant.user_id).filter_by(user_id=uid).first())
+        invited = bool(db.query(RouletteReferral.invitee_id).filter_by(invitee_id=uid).first())
+    if not (registered or invited):
+        await message.answer(
+            "🔐 Основная группа SCM закрыта. Сначала открой SCM Bot "
+            "по приглашению друга или пройди регистрацию в боте."
+        )
+        return
+    if await _membership(uid):
+        await message.answer("✓ Ты уже состоишь в основной группе SCM Sunday City Mafia.")
+        return
+    try:
+        link = await private_group_invite(uid)
+    except (RuntimeError, ValueError) as err:
+        await message.answer("⚠️ " + str(err))
+        return
+    await message.answer(
+        "🔐 Твоё приглашение в SCM Sunday City Mafia:\n"
+        "Ссылка на одно вступление, действует 24 часа.\n\n"
+        "После входа в группу зарегистрируй игровой ник и тег "
+        "в теме «Ники и теги», чтобы приглашение засчиталось.",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
+            InlineKeyboardButton(text="🔐 Вступить в SCM Sunday City Mafia", url=link)
+        ]]),
+    )
+
+
 def _toggle_keyboard(enabled):
     return InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(
