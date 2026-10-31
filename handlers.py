@@ -1,4 +1,5 @@
 from roster_pagination import split_roster_message
+from collector_config import parse_collector_step, validate_collector, wizard_collector, configured_collector, collector_plain_lines
 from aiogram import Router, types, F, BaseMiddleware
 from aiogram.filters import Command, StateFilter, CommandObject
 from aiogram.fsm.context import FSMContext
@@ -1736,6 +1737,7 @@ class AdminStates(StatesGroup):
     waiting_complete_captcha = State()
     waiting_close_captcha = State()
     waiting_reset_password = State()
+    waiting_collection_collector = State()  # one combined nickname/tag step for both collection wizards
     waiting_auto_announce = State()
     waiting_auto_time = State()
     waiting_auto_payment_phone = State()
@@ -15696,8 +15698,57 @@ async def process_auto_guest_e_cost(message: Message, state: FSMContext):
     await show_auto_collection_confirm(None, state, text_message=message)
 
 
+
+async def prompt_wizard_collector(callback, state: FSMContext, mode: str, *, text_message=None):
+    """One combined game nick and tag step for auto/manual/test and both rounds."""
+    slot = (await state.get_data()).get("collection_slot", 1)
+    text = (
+        f"🎮 СБОР №{slot} — СОБИРАТЕЛЬ\n\n"
+        "Введите игровой ник и игровой тег одним сообщением:\n\n"
+        "ИгровойНик | ИгровойТег\n\n"
+        "Пример: Ivan Amen | bxnxx\n\n"
+        "После запуска сбора эти данные сохранятся и автоматически появятся "
+        "в итоговом списке и приглашениях в игру."
+    )
+    await state.update_data(collector_wizard_mode=mode)
+    if text_message is not None:
+        await text_message.answer(text, parse_mode=None)
+    else:
+        await safe_edit_text(callback.message, text, parse_mode=None)
+        await callback.answer()
+    await state.set_state(AdminStates.waiting_collection_collector)
+
+
+@router.message(AdminStates.waiting_collection_collector)
+async def process_collection_collector_step(message: Message, state: FSMContext):
+    if not is_admin(message.from_user.id) or message.chat.type != "private":
+        return
+    data = await state.get_data()
+    if (data.get("collection_slot", 1) not in (1, 2)
+            or data.get("collector_wizard_mode") not in ("auto", "manual")):
+        await message.answer("❌ Мастер сбора устарел. Начните настройку заново.")
+        await state.clear()
+        return
+    try:
+        nick, tag = parse_collector_step(message.text)
+    except ValueError as exc:
+        await message.answer("❌ " + str(exc) + "\nПример: Ivan Amen | bxnxx", parse_mode=None)
+        return
+    await state.update_data(collector_nick=nick, collector_tag=tag)
+    await state.set_state(None)
+    if data["collector_wizard_mode"] == "manual":
+        await show_manual_collection_confirm(None, state, text_message=message)
+    else:
+        await show_auto_collection_confirm(None, state, text_message=message)
+
+
 async def show_auto_collection_confirm(callback: CallbackQuery, state: FSMContext, *, text_message=None):
     data = await state.get_data()
+    try:
+        collector_nick, collector_tag = wizard_collector(data)
+    except ValueError:
+        await prompt_wizard_collector(callback, state, "auto", text_message=text_message)
+        return
     selected_slot = data.get("collection_slot", 1)
 
     details_preview = f"📱 {sanitize_text(data['auto_payment_phone'])}\n🏦 {sanitize_text(data['auto_payment_bank'])}"
@@ -15721,6 +15772,8 @@ async def show_auto_collection_confirm(callback: CallbackQuery, state: FSMContex
         f"💎 *Мин. рубинов:* {data['auto_min_ruby']}\n\n"
         f"🎲 *Мест гостям:* {data['auto_max_guest']}\n"
         f"👥 *Режим гостей:* {randomizer_line}\n\n"
+        f"👑 *Собиратель:* {sanitize_text(collector_nick)}\n"
+        f"🏷 *Игровой тег:* {sanitize_text(collector_tag)}\n\n"
         "Опубликовать анонс и открыть сбор с этими настройками?"
     )
     keyboard = InlineKeyboardMarkup(inline_keyboard=[
@@ -17461,6 +17514,11 @@ async def process_manual_guest_e_cost(message: Message, state: FSMContext):
 
 async def show_manual_collection_confirm(callback: CallbackQuery, state: FSMContext, *, text_message=None):
     data = await state.get_data()
+    try:
+        collector_nick, collector_tag = wizard_collector(data)
+    except ValueError:
+        await prompt_wizard_collector(callback, state, "manual", text_message=text_message)
+        return
     randomizer_line = _guest_mode_label(data.get("manual_guest_mode", "legacy"), data.get("manual_guest_e_cost", 0))
     max_guest = data.get('manual_max_guest', 0)
 
@@ -17471,6 +17529,8 @@ async def show_manual_collection_confirm(callback: CallbackQuery, state: FSMCont
         f"📝 *Анонс:*\n{sanitize_text(data['manual_announce'])}",
         "",
         f"🕐 *Время:* {data['manual_time']}",
+        f"👑 *Собиратель:* {sanitize_text(collector_nick)}",
+        f"🏷 *Игровой тег:* {sanitize_text(collector_tag)}",
         "",
     ]
     if data['manual_include_donat']:
