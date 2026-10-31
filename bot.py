@@ -68,7 +68,10 @@ class NicknameReferralCodeMiddleware(BaseMiddleware):
             return await handler(event, data)
         if not event.from_user or event.from_user.is_bot:
             return await handler(event, data)
-        if event.message_thread_id != config.NICKNAME_TOPIC_ID:
+        topic_id = event.message_thread_id or getattr(
+            event.reply_to_message, "message_thread_id", None
+        )
+        if topic_id != config.NICKNAME_TOPIC_ID:
             return await handler(event, data)
 
         # The optional roulette extension must NEVER interrupt standard
@@ -106,7 +109,7 @@ class NicknameReferralCodeMiddleware(BaseMiddleware):
             try:
                 pending = await asyncio.to_thread(
                     get_pending_referral_prompt, uid, event.chat.id,
-                    event.message_thread_id
+                    topic_id
                 )
             except Exception:
                 logger.exception("REFERRAL_CODE_SESSION_LOOKUP_FAILED")
@@ -159,7 +162,7 @@ class NicknameReferralCodeMiddleware(BaseMiddleware):
                     try:
                         notice = await bot_api.send_message(
                             chat_id=event.chat.id,
-                            message_thread_id=event.message_thread_id,
+                            message_thread_id=topic_id,
                             text=reply
                         )
                         async def delete_notice():
@@ -195,12 +198,12 @@ class NicknameReferralCodeMiddleware(BaseMiddleware):
             from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
             prompt = await bot_api.send_message(
                 chat_id=event.chat.id,
-                message_thread_id=event.message_thread_id,
+                message_thread_id=topic_id,
                 text=(
                     "👤 " + (event.from_user.full_name or "Участник") + "\n"
                     "✅ Игровой ник и тег зарегистрированы.\n\n"
-                    "🎟 Есть код пригласившего? Введите его СООБЩЕНИЕМ "
-                    "в этой теме или ответом на это сообщение.\n\n"
+                    "🎟 Есть код пригласившего? Нажмите «Ответить» "
+                    "на это сообщение и отправьте ваш код формата SCM-XXXXXXXXXX.\n\n"
                     "⏱ Время на ввод — 1 минута 30 секунд.\n"
                     "Если кода нет, нажмите «Отмена».\n"
                     "Это сообщение и введённый код будут удалены."
@@ -214,7 +217,7 @@ class NicknameReferralCodeMiddleware(BaseMiddleware):
             )
             stored = await asyncio.to_thread(
                 start_nickname_referral_prompt,
-                uid, event.chat.id, event.message_thread_id,
+                uid, event.chat.id, topic_id,
                 prompt.message_id, event.message_id
             )
             if stored:
