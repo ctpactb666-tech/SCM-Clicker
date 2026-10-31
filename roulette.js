@@ -696,8 +696,10 @@ async function copyReferralLink(){
 function shareReferralLink(){
  const link=currentReferralLink();
  if(!link){syncReferralDialog();return}
- const group=taskData&&taskData.group_link?'\nОсновной чат: '+taskData.group_link:'';
- const text=referralIntro+group;
+ // Do NOT put the closed-group invitation link in a message intended for
+ // five friends. The bot issues a separate single-use group link to EACH new
+ // person after their first /start through their referrer's personal URL.
+ const text=referralIntro+'\nПосле запуска бот пришлёт приглашение в закрытую группу.';
  const share='https://t.me/share/url?url='+encodeURIComponent(link)+'&text='+encodeURIComponent(text);
  // Show feedback even if the WebView silently ignores the Telegram request.
  referralMessage('Открываем отправку в Telegram… Если окно не появилось, нажми «Скопировать ссылку».');
@@ -764,17 +766,63 @@ function openScmClicker(){
   notify('Не удалось открыть SCM Clicker: '+(e?.message||'ошибка перехода'));
  }
 }
-function openMainGroup(){
- const link=taskData&&taskData.group_link;
- if(!link){
-  notify('Ссылка на основной чат не настроена. Открой SCM Sunday City Mafia через бота.');
-  return;
+async function openMainGroup(){
+ // The group has no public URL. Ask the verified SCM Bot backend to create
+ // a Telegram single-use 24-hour invitation for THIS authenticated user.
+ const el=$('taskList').querySelector('[data-go-group]');
+ if(el?.disabled)return;
+ if(el)el.disabled=true;
+ try{
+  const data=await api('/api/roulette/group-invite','POST',{});
+  if(data.already_member){
+   notify('✓ Ты уже состоишь в SCM Sunday City Mafia');
+   await loadTasks();
+   return;
+  }
+  const link=String(data.invite_link||'');
+  if(!/^https:\/\/(?:t\.me|telegram\.me)\/(?:\+|joinchat\/)[\w-]+$/.test(link))
+   throw Error('Telegram не вернул действительную ссылку-приглашение');
+  // Users can SEE and copy their one-time invite even if native Telegram
+  // opening is blocked after the asynchronous API request.
+  $('groupInviteInput').value=link;
+  $('groupInviteOverlay').hidden=false;
+ }catch(err){
+  notify('Не удалось получить приглашение: '+(err.message||'ошибка'));
+ }finally{
+  if(el)el.disabled=false;
  }
- if(tg&&tg.openTelegramLink){
+}
+function closeGroupInvite(){$('groupInviteOverlay').hidden=true}
+$('closeGroupInvite').addEventListener('click',closeGroupInvite);
+$('groupInviteOverlay').addEventListener('click',e=>{
+ if(e.target===$('groupInviteOverlay'))closeGroupInvite();
+});
+$('groupCopyBtn').addEventListener('click',async ()=>{
+ const link=$('groupInviteInput').value;
+ if(!link)return;
+ try{
+  if(navigator.clipboard?.writeText){
+   await navigator.clipboard.writeText(link);
+   notify('✓ Приглашение в группу скопировано');
+   return;
+  }
+ }catch(e){}
+ const field=$('groupInviteInput');
+ field.focus();field.select();
+ try{
+  if(document.execCommand?.('copy')){notify('✓ Ссылка скопирована');return}
+ }catch(e){}
+ notify('Выдели ссылку и скопируй вручную');
+});
+$('groupOpenBtn').addEventListener('click',()=>{
+ const link=$('groupInviteInput').value;
+ if(!link)return;
+ if(tg&&typeof tg.openTelegramLink==='function'){
   try{tg.openTelegramLink(link);return}catch(e){}
  }
- window.open(link,'_blank','noopener,noreferrer');
-}
+ const opened=window.open(link,'_blank','noopener,noreferrer');
+ if(!opened)notify('Не удалось открыть Telegram. Скопируй ссылку выше.');
+});
 $('taskList').addEventListener('click',e=>{
  const claim=e.target.closest('[data-claimtask]');
  if(claim){claimTask(claim.dataset.claimtask);return}
