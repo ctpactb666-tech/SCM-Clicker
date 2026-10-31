@@ -1485,3 +1485,32 @@ body[data-page="admin"] #bottomNav{display:none!important}
  #referralOverlay .referral-popup{padding:20px 12px 17px}
  #referralOverlay .referral-actions .neon-button{font-size:12px}
 }
+
+
+/* The bot generates SINGLE-USE invitations to the private main group.
+   Use the same compact mobile dialog as the personal referral link. */
+#groupInviteOverlay{z-index:81;padding:calc(14px + env(safe-area-inset-top,0px)) 12px calc(14px + env(safe-area-inset-bottom,0px))}
+#groupInviteOverlay .group-invite-popup{
+ width:min(100%,420px);max-height:min(90dvh,670px);
+ padding:25px 17px 23px;overflow-x:hidden;overflow-y:auto;
+ -webkit-overflow-scrolling:touch;overscroll-behavior:contain;
+ border:1.5px solid #bb60f0;border-radius:19px;
+ background:radial-gradient(ellipse at 50% 0%,#4e206a,#170e30 45%,#090e23 100%);
+ box-shadow:0 0 34px #a539e075;color:#fff;text-align:left;
+}
+#groupInviteOverlay h2{margin:0 32px 10px 0;color:#ffdb74;font-size:clamp(20px,5.3vw,27px);font-weight:900}
+#groupInviteOverlay p{color:#e1d0f1;font-size:12px;line-height:1.52}
+#groupInviteOverlay .referral-close{
+ position:absolute;right:11px;top:10px;display:grid;place-items:center;
+ width:38px;height:38px;border:1px solid #77509d;border-radius:11px;
+ background:#211538;color:#fff;font-size:18px;
+}
+#groupInviteOverlay .referral-input-label{display:block;margin:13px 0 6px;color:#ffe5a7;font-size:12px;font-weight:750}
+#groupInviteInput{
+ display:block;width:100%;min-height:48px;max-width:100%;padding:11px 12px;
+ border:1px solid #b75add;border-radius:11px;background:#090e29;
+ color:#fff;font-size:12px;-webkit-user-select:text;user-select:text;touch-action:auto;
+}
+#groupInviteOverlay .referral-actions{display:grid;gap:9px;margin:12px 0}
+#groupInviteOverlay .referral-actions button{width:100%;min-height:49px;border-radius:11px;font-size:13px;font-weight:800}
+#groupInviteOverlay .referral-footnote{border-top:1px solid #634182;padding-top:12px;font-size:11px;color:#c9b8dc}
