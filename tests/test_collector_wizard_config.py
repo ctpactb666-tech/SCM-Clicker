@@ -12,7 +12,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import handlers
 from collector_config import (
     parse_collector_step, validate_collector, configured_collector,
-    wizard_collector, collector_plain_lines,
+    wizard_collector, collector_plain_lines, collector_round_token,
 )
 
 
@@ -47,6 +47,7 @@ class FakeRounds:
             "collection_1_collector_nick": self.first[0],
             "collection_1_collector_tag": self.first[1],
             "announcement_message_id": "101",
+            "collection_1_collector_round_token": "101",
         }.get(key, default)
 
     def get_collection_slot(self, number):
@@ -58,6 +59,7 @@ class FakeRounds:
             settings_json=json.dumps({
                 "collector_nick": self.second[0],
                 "collector_tag": self.second[1],
+                "collector_round_token": "202",
             }, ensure_ascii=False),
         )
 
@@ -90,12 +92,20 @@ class CollectorWizardTests(unittest.TestCase):
         second = configured_collector(db, 2)
         self.assertEqual((first["nick"], first["tag"]), ("Day Lead", "DAY-123"))
         self.assertEqual((second["nick"], second["tag"]), ("Night Lead", "NIGHT-456"))
+        self.assertEqual(collector_round_token(db, 1), "101")
+        self.assertEqual(collector_round_token(db, 2), "202")
         self.assertNotEqual(first["user_id"], second["user_id"])
         self.assertLess(first["user_id"], -(1 << 61))
         self.assertEqual(collector_plain_lines(second)[1], "🏷 Игровой тег: NIGHT-456")
         db.second_status = "finished"
         self.assertIsNone(configured_collector(db, 2))
         self.assertEqual(configured_collector(db, 1)["tag"], "DAY-123")
+        # Replacing the announcement message does not invalidate a live round.
+        old_get = db.get_setting
+        def changed_announcement(key, default=""):
+            return "999" if key == "announcement_message_id" else old_get(key, default)
+        db.get_setting = changed_announcement
+        self.assertEqual(collector_round_token(db, 1), "101")
 
     def test_slot_two_wizard_settings_persist_in_all_modes(self):
         auto = {
