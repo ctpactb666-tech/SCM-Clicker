@@ -7899,7 +7899,10 @@ async def handle_collection_slot_choice(callback: CallbackQuery, state: FSMConte
                 return
         await state.clear()
         await state.update_data(invite_collection_slot=slot)
-        await render_invite_collector_list(callback, 0, slot=slot)
+        if await prepare_saved_collector(state, slot):
+            await render_invite_send_confirm(callback, await state.get_data())
+        else:
+            await render_invite_collector_list(callback, 0, slot=slot)
         await callback.answer()
         return
     if slot == 2:
@@ -8362,7 +8365,10 @@ async def scm_two_settings_callback(callback: CallbackQuery, state: FSMContext):
                 return
         await state.clear()
         await state.update_data(invite_collection_slot=2)
-        await render_invite_collector_list(callback, 0, slot=2)
+        if await prepare_saved_collector(state, 2):
+            await render_invite_send_confirm(callback, await state.get_data())
+        else:
+            await render_invite_collector_list(callback, 0, slot=2)
         await callback.answer()
         return
     else:
@@ -9089,7 +9095,12 @@ async def handle_admin_invite_btn(message: Message, state: FSMContext):
             return
     await state.clear()
     await state.update_data(invite_collection_slot=slot)
-    await send_invite_collector_list_new(message, 0, slot=slot)
+    if await prepare_saved_collector(state, slot):
+        placeholder = await send_message_with_background(message, "⏳", parse_mode=None)
+        fake_callback = _FakeCallbackFromMessage(message, placeholder)
+        await render_invite_send_confirm(fake_callback, await state.get_data())
+    else:
+        await send_invite_collector_list_new(message, 0, slot=slot)
 
 @router.message(F.text == "✅ Завершить/закрыть сбор")
 async def handle_admin_finish_close_menu_btn(message: Message):
@@ -22015,6 +22026,41 @@ async def admin_test_group(callback: CallbackQuery):
 
 # ===== АДМИН: ПРИГЛАШЕНИЕ В ИГРУ =====
 
+def saved_collector_for_open_collection(slot: int):
+    """Read the game collector configured when this exact round was created."""
+    if slot not in (1, 2):
+        return None
+    with Database() as db:
+        if not db.is_collection_roster_open(slot):
+            return None
+        return configured_collector(db, slot)
+
+
+async def prepare_saved_collector(state: FSMContext, slot: int):
+    """Directly enter the send-list confirmation, without another picker."""
+    collector = saved_collector_for_open_collection(slot)
+    if not collector:
+        return False
+    with Database() as db:
+        if slot == 1:
+            token = db.get_setting("announcement_message_id", "")
+        else:
+            live = db.get_collection_slot(2)
+            token = str(live.announcement_message_id or "") if live else ""
+    await state.update_data(
+        invite_collection_slot=slot,
+        invite_collector_id=collector["user_id"],
+        invite_collector_name=collector["name"],
+        invite_collector_username=collector["username"],
+        invite_collector_nick=collector["nick"],
+        invite_collector_tag=collector["tag"],
+        invite_collector_from_setup=True,
+        invite_round_token=str(token),
+        invite_selected=[], invite_page=0,
+    )
+    return True
+
+
 INVITE_PAGE_SIZE = 12  # сколько карточек показывать на странице выбора собирателя/получателей
 
 def get_invite_collector_candidates(slot: int = 1) -> list:
@@ -22237,7 +22283,10 @@ async def admin_invite(callback: CallbackQuery, state: FSMContext):
             return
     await state.clear()
     await state.update_data(invite_collection_slot=slot)
-    await render_invite_collector_list(callback, 0, slot=slot)
+    if await prepare_saved_collector(state, slot):
+        await render_invite_send_confirm(callback, await state.get_data())
+    else:
+        await render_invite_collector_list(callback, 0, slot=slot)
     await callback.answer()
 
 @router.message(Command("invite"))
