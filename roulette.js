@@ -459,6 +459,16 @@ function showWin(result){
  $('receiptBalance').textContent=fmt(result.balance_after??result.balance_e??state.balance_e)+' Е';
  const level=prizeAudioLevel(p);
  $('overlay').dataset.reward=level;
+ $('winCoin').classList.toggle('money-win',p.kind==='e');
+ const after=Number(result.balance_after??result.balance_e??state.balance_e);
+ const freeAfter=Math.max(0,Number(state.free_spins||0)-(price===0&&!result.replayed?1:0)+(p.kind==='free'&&!result.replayed?1:0));
+ const remaining=Number(state.config.daily_spin_limit)-Number(state.spins_today)-(result.replayed?0:1);
+ const nextFree=freeAfter>0;
+ const canSpinAgain=remaining>0&&(nextFree||after>=Number(state.config.cost_e));
+ $('spinAgain').disabled=!canSpinAgain;
+ $('spinAgain').textContent=remaining<=0?'ДНЕВНОЙ ЛИМИТ ИСЧЕРПАН':
+  nextFree?'⟳ КРУТИТЬ ЕЩЁ (БЕСПЛАТНО)':
+  '⟳ КРУТИТЬ ЕЩЁ ('+fmt(state.config.cost_e)+' Е)';
  $('overlay').hidden=false;winConfetti();winSound(p);
 }
 function closeWin(){$('overlay').hidden=true;$('confetti').innerHTML=''}
@@ -533,6 +543,7 @@ async function spin(){
   try{sessionStorage.removeItem('scmRoulettePendingKey')}catch(e){}
   showSpinDebit(out);
   landWheel(out.prize.id);
+  document.body.classList.add('roulette-landing');
   $('wheelStatus').textContent='Колесо замедляется…';
   alignSpinSound();
   $('spinTrack').hidden=false;$('spinTrack').classList.remove('play');void $('spinTrack').offsetWidth;$('spinTrack').classList.add('play');
@@ -572,7 +583,7 @@ async function spin(){
   if(activeWheelAnimation){activeWheelAnimation.cancel();activeWheelAnimation=null}
   stopTicks();stopWheelMotor();
   spinning=false;
-  document.body.classList.remove('roulette-spinning');
+  document.body.classList.remove('roulette-spinning','roulette-landing');
   $('wheelStatus').dataset.mode='idle';
   $('spinTrack').hidden=true;render()
  }
@@ -788,7 +799,7 @@ function pullTasks(){
 }
 async function adminOpen(key){
  if(!adminData||!adminTaskData)return notify('Настройки ещё загружаются');
- $('adminMenu').hidden=true;$('adminDetail').hidden=false;$('adminDetailTitle').textContent=adminTitles[key]||key;
+ $('adminMenu').hidden=true;$('adminDetail').hidden=false;$('returnBotBtn').hidden=true;$('adminDetailTitle').textContent=adminTitles[key]||key;
  $('adminDetail').dataset.view=key;
  let h='';
  if(key==='settings')h=renderPrizeEditor();
@@ -848,10 +859,15 @@ function adminBack(){
   return;
  }
  $('adminMenu').hidden=false;
+ $('returnBotBtn').hidden=false;
  $('adminDetail').hidden=true;
  $('adminDetailContent').innerHTML='';
 }
 $('adminBack').addEventListener('click',adminBack);
+$('returnBotBtn').addEventListener('click',()=>{
+ if(tg&&typeof tg.close==='function'){tg.close();return}
+ goto('home');
+});
 $('adminMenu').addEventListener('click',e=>{const b=e.target.closest('[data-adminview]');if(b)adminOpen(b.dataset.adminview)});
 $('adminDetail').addEventListener('change',e=>{
  const c=e.target.closest('[data-field="kind"]');
