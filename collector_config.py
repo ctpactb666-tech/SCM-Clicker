@@ -51,7 +51,10 @@ def configured_collector(db, slot):
         nick = db.get_setting("collection_1_collector_nick", "")
         tag = db.get_setting("collection_1_collector_tag", "")
     elif slot == 2:
-        record = db.get_collection_slot(2)
+        reader = getattr(db, "get_collection_slot", None)
+        if not callable(reader):
+            return None
+        record = reader(2)
         if record is None or getattr(record, "status", None) != "open":
             return None
         try:
