@@ -7,12 +7,8 @@ let state=null,taskData=null,inventoryData=null,adminData=null,adminTaskData=nul
 let currentPage='home',prizeTab='possible',inventoryTab='active',rotation=0,spinning=false,timer=null,soundOn=true;
 let activeWheelAnimation=null;
 let pendingSpinKey=null;
-let soundVolume=.35,audioTickTimers=[];
-try{
- const saved=JSON.parse(localStorage.getItem('scm_roulette_sound_v1')||'{}');
- if(typeof saved.enabled==='boolean')soundOn=saved.enabled;
- if(Number.isFinite(saved.volume))soundVolume=Math.max(0,Math.min(1,saved.volume));
-}catch(e){}
+// Sound is always enabled at full app output: users control device volume.
+const soundVolume=1;
 let paintedWheelSignature='';
 let adminHistoryOffset=0;
 let adminEditorIndex=-1;
@@ -46,6 +42,27 @@ async function api(path,method='GET',data){
  if(!res.ok){const error=Error(out.error||'Ошибка сервера: '+res.status);error.status=res.status;throw error}
  return out;
 }
+// Telegram WebView sometimes prevents document/body scrolling. Keep one
+// independent scroll surface for every page and every admin editor.
+function updateVisibleViewport(){
+ const viewport=window.visualViewport;
+ const height=(viewport&&Number.isFinite(viewport.height)&&viewport.height>280)
+  ?viewport.height:window.innerHeight;
+ if(Number.isFinite(height)&&height>280)
+  document.documentElement.style.setProperty('--scm-viewport-height',Math.round(height)+'px');
+}
+updateVisibleViewport();
+window.addEventListener('resize',updateVisibleViewport,{passive:true});
+if(window.visualViewport)window.visualViewport.addEventListener('resize',updateVisibleViewport,{passive:true});
+if(tg&&tg.onEvent){
+ try{tg.onEvent('viewportChanged',updateVisibleViewport)}catch(e){}
+}
+function scrollContentTop(){
+ const content=$('app');
+ if(content)content.scrollTop=0;
+ // Harmless compatibility fallback when the browser uses document scrolling.
+ try{window.scrollTo({top:0,behavior:'instant'})}catch(e){try{window.scrollTo(0,0)}catch(_){}}
+}
 function goto(page){
  if(!state||!['home','wheel','tasks','prizes','admin'].includes(page))return;
  if(spinning&&page!==currentPage)return;
@@ -56,7 +73,7 @@ function goto(page){
   if(b.dataset.nav===page)b.setAttribute('aria-current','page');
   else b.removeAttribute('aria-current');
  });
- currentPage=page;document.body.dataset.page=page;window.scrollTo(0,0);
+ currentPage=page;document.body.dataset.page=page;scrollContentTop();
  if(page==='tasks')loadTasks();
  if(page==='prizes'){
   if(prizeTab==='mine')loadInventory();
@@ -299,15 +316,6 @@ for(const track of Object.values(rouletteAudio)){
  track.load();
 }
 let beepCtx=null,rareAudioPrimed=false;
-function saveAudio(){
- try{localStorage.setItem('scm_roulette_sound_v1',JSON.stringify({enabled:soundOn,volume:soundVolume}))}catch(e){}
-}
-function updateSoundUI(){
- $('soundToggle').textContent=soundOn?'🔊 Звук включён':'🔇 Звук выключен';
- $('soundToggle').setAttribute('aria-pressed',String(soundOn));
- $('soundVolume').value=Math.round(soundVolume*100);
- $('soundVolume').disabled=!soundOn;
-}
 function silenceTrack(track){
  if(!track)return;
  try{track.pause();track.currentTime=0}catch(e){}
@@ -426,20 +434,6 @@ function winSound(prize){
   userAudioPlay(rouletteAudio.rare);
  }
 }
-$('soundToggle').addEventListener('click',()=>{
- soundOn=!soundOn;
- if(!soundOn)stopAllAudio();
- else audioContextReady();
- saveAudio();updateSoundUI();
-});
-$('soundVolume').addEventListener('input',e=>{
- soundVolume=Math.max(0,Math.min(1,Number(e.target.value)/100));
- for(const track of Object.values(rouletteAudio))track.volume=soundVolume;
- if(!soundVolume)stopAllAudio();
- else audioContextReady();
- saveAudio();
-});
-updateSoundUI();
 function winConfetti(){
  const colors=['#ffb900','#ff4adb','#38ecf4','#b537ff','#ff7b30','#cbf542'];
  $('confetti').innerHTML=Array.from({length:64},(_,i)=>'<span class="confetti-piece" style="left:'+(Math.random()*100).toFixed(1)+'%;animation-delay:'+(Math.random()*1.7).toFixed(2)+'s;background:'+colors[i%colors.length]+';transform:rotate('+(Math.random()*360).toFixed(0)+'deg)"></span>').join('');
@@ -858,7 +852,9 @@ function pullTasks(){
 }
 async function adminOpen(key){
  if(!adminData||!adminTaskData)return notify('Настройки ещё загружаются');
- $('adminMenu').hidden=true;$('adminDetail').hidden=false;$('returnBotBtn').hidden=true;$('adminDetailTitle').textContent=adminTitles[key]||key;
+ $('adminMenu').hidden=true;$('adminDetail').hidden=false;$('returnBotBtn').hidden=true;
+ $('admin').classList.add('admin-detail-open');
+ $('adminDetailTitle').textContent=adminTitles[key]||key;
  $('adminDetail').dataset.view=key;
  let h='';
  if(key==='settings')h=renderPrizeEditor();
@@ -897,7 +893,8 @@ async function adminOpen(key){
  if(key==='gifts')h=adminNotice('Отметка «Выдан» делается только после реальной передачи подарка пользователю.')+
  '<div class="list-stack">'+(adminTaskData.pending_gifts||[]).map(p=>'<div class="list-card"><span class="emblem">🎁</span><span class="list-card-main"><b>'+esc(p.title)+'</b><small>ID пользователя: '+p.user_id+'</small></span><button class="tinybtn" data-giftfulfilled="'+p.id+'">Выдан</button></div>').join('')+
  ((adminTaskData.pending_gifts||[]).length?'':'<div class="empty-card">Подарков на выдаче нет</div>')+'</div>';
- $('adminDetailContent').innerHTML=h||'<div class="empty-card">Раздел не найден</div>';window.scrollTo(0,0);
+ $('adminDetailContent').innerHTML=h||'<div class="empty-card">Раздел не найден</div>';
+ scrollContentTop();
  if(key==='allhistory')loadAllHistory();
 }
 async function loadAllHistory(){
@@ -920,9 +917,31 @@ function adminBack(){
  $('adminMenu').hidden=false;
  $('returnBotBtn').hidden=false;
  $('adminDetail').hidden=true;
+ $('admin').classList.remove('admin-detail-open');
  $('adminDetailContent').innerHTML='';
+ scrollContentTop();
 }
 $('adminBack').addEventListener('click',adminBack);
+$('adminExit').addEventListener('click',()=>{
+ if($('admin').classList.contains('admin-detail-open'))adminBack();
+ else goto('wheel');
+});
+// When the Android keyboard opens, scroll the focused input into the visible
+// part of the editor (never underneath the Telegram keyboard).
+$('admin').addEventListener('focusin',e=>{
+ const field=e.target;
+ if(!field.matches('input,select,textarea'))return;
+ setTimeout(()=>{
+  if(document.activeElement!==field||currentPage!=='admin')return;
+  updateVisibleViewport();
+  const rect=field.getBoundingClientRect();
+  const bottom=window.visualViewport?.height||window.innerHeight;
+  if(rect.bottom>bottom-24||rect.top<12){
+   try{field.scrollIntoView({block:'center',inline:'nearest',behavior:'smooth'})}
+   catch(err){field.scrollIntoView()}
+  }
+ },280);
+});
 $('returnBotBtn').addEventListener('click',()=>{
  if(tg&&typeof tg.close==='function'){tg.close();return}
  goto('home');
