@@ -637,7 +637,8 @@ async function claimTask(id){
 function inviteFriend(){
  const link=taskData&&taskData.referral_link;
  if(!link)return notify('Ссылка пока не сформирована. Проверьте имя пользователя бота.');
- const description='Присоединяйся к SCM Sunday City Mafia! Открой SCM Bot по этой ссылке, вступи в основную группу, зарегистрируй игровой ник и тег в теме «Ники и теги». Тогда приглашение засчитается.';
+ const group=taskData&&taskData.group_link?('\nОсновной чат: '+taskData.group_link):'';
+ const description='Присоединяйся к SCM Sunday City Mafia! Открой SCM Bot по моей ссылке, вступи в группу, зарегистрируй ник и тег в теме «Ники и теги» (команда: +ник ВашНик тег ВашТег), начни пользоваться ботом. Только после этого приглашение засчитается.'+group;
  const share='https://t.me/share/url?url='+encodeURIComponent(link)+'&text='+encodeURIComponent(description);
  if(tg&&tg.openTelegramLink){try{tg.openTelegramLink(share);return}catch(e){}}
  if(navigator.share){navigator.share({url:link,text:'Присоединяйся к SCM PARTY!'}).catch(()=>{});return}
@@ -645,6 +646,17 @@ function inviteFriend(){
  notify(link);
 }
 $('inviteBtn').addEventListener('click',inviteFriend);
+$('refreshTasks').addEventListener('click',async ()=>{
+ const btn=$('refreshTasks');
+ if(btn.disabled)return;
+ btn.disabled=true;
+ try{await loadTasks();notify('Данные заданий обновлены');}
+ finally{btn.disabled=false}
+});
+// Returning from SCM Clicker or the Telegram group should refresh statuses.
+document.addEventListener('visibilitychange',()=>{
+ if(!document.hidden&&currentPage==='tasks'&&!spinning)loadTasks();
+});
 // Both Mini Apps are served by the same trusted Bothost HTTPS origin.
 // Preserve Telegram WebApp launch parameters when navigating from /roulette
 // to /index.html; an external browser link or tg.close() loses signed initData.
