@@ -1883,3 +1883,23 @@ body.roulette-spinning .wheel-spotlights i{background:linear-gradient(0deg,
 .e-coin:before,.e-coin:after{content:none!important;display:none!important}
 .coin-stack.e-coin{filter:drop-shadow(0 0 12px #ffbf2990)!important}
 .wallet-chip .e-coin,.spin-cost .e-coin{filter:drop-shadow(0 0 5px #ffde6a80)}
+
+/* Bottom navigation: 4 tabs for players, 5 for server-authorized staff. */
+#bottomNav [data-nav="admin"][hidden]{display:none!important}
+#bottomNav [data-nav="admin"] .nav-art{color:#dda3ff}
+#bottomNav [data-nav="admin"] .nav-icon-admin{
+ width:29px!important;height:29px!important;
+ color:#d9a1ff;stroke:#dca3ff;
+ filter:drop-shadow(0 0 4px #b735fb82);
+}
+#bottomNav [data-nav="admin"].active .nav-icon-admin{
+ color:#ffe7a3;stroke:#ffe7a3;
+ filter:drop-shadow(0 0 6px #e6a13b);
+}
+#bottomNav:has([data-nav="admin"]:not([hidden])){gap:2px;padding-left:5px!important;padding-right:5px!important}
+#bottomNav:has([data-nav="admin"]:not([hidden])) button{padding-left:1px!important;padding-right:1px!important}
+#bottomNav:has([data-nav="admin"]:not([hidden])) button b{font-size:clamp(9px,2.5vw,11px)}
+@media(max-width:365px){
+ #bottomNav:has([data-nav="admin"]:not([hidden])) button .nav-art{width:32px!important;height:30px!important}
+ #bottomNav:has([data-nav="admin"]:not([hidden])) .nav-icon{max-width:26px;max-height:26px}
+}

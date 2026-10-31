@@ -450,7 +450,9 @@ function render(){
  $('spinCost').textContent=fmt(state.config.cost_e);
  $('freeCount').textContent='🎟 '+fmt(state.free_spins)+' бесплатных';
  $('spinLimit').textContent=fmt(Math.max(0,state.config.daily_spin_limit-state.spins_today))+' вращений осталось';
- $('staffEntry').hidden=!state.is_admin;
+ // Server-issued role is the sole source for admin navigation visibility.
+ // Guests and regular players retain exactly four bottom tabs.
+ $('navAdmin').hidden=!state.is_admin;
  $('spinBtn').disabled=spinning||state.spins_today>=state.config.daily_spin_limit||(state.free_spins<=0&&state.balance_e<state.config.cost_e);
  $('spinBtn').textContent=spinning?'✨ КРУТИМ КОЛЕСО…':state.spins_today>=state.config.daily_spin_limit?'ЛИМИТ НА СЕГОДНЯ':state.free_spins>0?'🎟 КРУТИТЬ БЕСПЛАТНО':state.balance_e<state.config.cost_e?'НЕ ХВАТАЕТ '+fmt(state.config.cost_e-state.balance_e)+' Е':'⟳ КРУТИТЬ ЗА '+fmt(state.config.cost_e)+' Е';
  $('possibleList').innerHTML=state.config.prizes.filter(x=>x.active).map(p=>{
