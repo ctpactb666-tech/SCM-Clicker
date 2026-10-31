@@ -73,6 +73,13 @@ $('helpBtn').addEventListener('click',()=>{$('helpOverlay').hidden=false});
 $('closeHelp').addEventListener('click',()=>{$('helpOverlay').hidden=true});
 function setPrizeTab(){
  if(!['possible','mine','history'].includes(prizeTab))prizeTab='possible';
+ const prizeHeadings={
+  possible:['🎁 Возможные призы','Настоящие шансы и действующие призы рулетки'],
+  mine:['🎁 Мои призы','Полученные награды, пропуска и усилители'],
+  history:['📜 История вращений','Списания, выигрыши и результат каждого прокрута']
+ };
+ $('prizeHeading').textContent=prizeHeadings[prizeTab][0];
+ $('prizeSubheading').textContent=prizeHeadings[prizeTab][1];
  document.querySelectorAll('[data-prizetab]').forEach(b=>b.classList.toggle('selected',b.dataset.prizetab===prizeTab));
  $('possibleList').hidden=prizeTab!=='possible';
  $('myPrizeList').hidden=prizeTab!=='mine';
