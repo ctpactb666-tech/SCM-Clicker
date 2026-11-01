@@ -190,6 +190,13 @@ jobs:
         run: |
           mkdir -p data
           python -m unittest discover -s tests -p "test_nickname_topic_commands.py" -v
+      - name: Verify nickname-tag consistency and conservative legacy repairs
+        env:
+          DATABASE_URL: sqlite:///data/scm-party-nickname-identity-test.db
+          CLICKER_DATABASE_URL: sqlite:///data/scm-clicker-nickname-identity-test.db
+        run: |
+          mkdir -p data
+          python -m unittest discover -s tests -p "test_nickname_identity_consistency.py" -v
       - name: Verify Clicker API authentication and hardening
         env:
           DATABASE_URL: sqlite:///data/scm-party-api-security.db
