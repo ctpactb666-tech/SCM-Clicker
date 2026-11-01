@@ -93,6 +93,14 @@ jobs:
         run: |
           mkdir -p data
           python -m unittest discover -s tests -p "test_nickname_identity_consistency.py" -v
+      - name: Verify admin collector replacement in both rounds
+        env:
+          DATABASE_URL: sqlite:///data/scm-admin-collector-tests.db
+          CLICKER_DATABASE_URL: sqlite:///data/scm-admin-collector-clicker-tests.db
+        run: |
+          mkdir -p data
+          python -m py_compile collector_admin.py collector_config.py bot.py keyboards.py tests/test_admin_collector_edit.py
+          python -m unittest discover -s tests -p "test_admin_collector_edit.py" -v
       - name: Verify independent second collection scheduling
         env:
           DATABASE_URL: sqlite:///data/scm-party-scheduler-test.db
