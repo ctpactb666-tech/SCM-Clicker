@@ -104,3 +104,85 @@ def collector_round_token(db, slot):
 def collector_plain_lines(data):
     """For plain-text published rosters; no Telegram Markdown escaping needed."""
     return ["👑 Собиратель: " + data["nick"], "🏷 Игровой тег: " + data["tag"]]
+
+
+def replace_round_collector(db, slot: int, nick: str, tag: str, *, expected_token: str):
+    """Change ONLY the selected open round's game collector.
+
+    Keep the existing round token, participant/receipt state, invitations and
+    all other settings unchanged. A stale admin confirmation must not edit a
+    newly created round. The replacement is all-or-nothing.
+    """
+    from models import Settings, CollectionSlot
+    from sqlalchemy import text
+    import time
+
+    if slot not in (1, 2):
+        raise ValueError("Выберите сбор №1 или №2")
+    nick, tag = validate_collector(nick, tag)
+    if not isinstance(expected_token, str) or not expected_token.strip():
+        raise ValueError("Не найден номер текущего сбора. Откройте выбор заново.")
+
+    session = db.db
+    try:
+        if session.get_bind().dialect.name == "sqlite":
+            session.execute(text("BEGIN IMMEDIATE"))
+
+        if slot == 1:
+            # Query directly instead of the settings cache; serialize against
+            # transitions of this round and recheck the same token.
+            state = (session.query(Settings).filter_by(key="collection_open")
+                     .with_for_update().first())
+            if state is None or state.value != "1":
+                raise ValueError("Сбор №1 уже закрыт. Собиратель не изменён.")
+            rows = {row.key: row for row in session.query(Settings).filter(
+                Settings.key.in_((
+                    "collection_1_collector_round_token",
+                    "collection_1_game_invite_published_token",
+                    "collection_1_collector_nick",
+                    "collection_1_collector_tag",
+                ))
+            ).all()}
+            current_token = (rows.get("collection_1_collector_round_token").value
+                             if rows.get("collection_1_collector_round_token") else "")
+            if current_token != expected_token:
+                raise ValueError("Сбор №1 изменился. Выберите сбор заново.")
+            posted = rows.get("collection_1_game_invite_published_token")
+            if posted and posted.value == current_token:
+                raise ValueError("Приглашения сбора №1 уже опубликованы. Замена собирателя заблокирована.")
+            for key, value in (
+                ("collection_1_collector_nick", nick),
+                ("collection_1_collector_tag", tag),
+            ):
+                row = rows.get(key)
+                if row is None:
+                    session.add(Settings(key=key, value=value))
+                else:
+                    row.value = value
+            session.commit()
+            # Clear stale read-through cache on successful commit only.
+            db.__class__._settings_cache.pop("collection_1_collector_nick", None)
+            db.__class__._settings_cache.pop("collection_1_collector_tag", None)
+        else:
+            record = (session.query(CollectionSlot).filter_by(slot_number=2)
+                      .with_for_update().first())
+            if record is None or record.status != "open":
+                raise ValueError("Сбор №2 уже закрыт. Собиратель не изменён.")
+            try:
+                values = json.loads(record.settings_json or "{}")
+            except (TypeError, ValueError) as exc:
+                raise ValueError("Настройки сбора №2 повреждены.") from exc
+            if not isinstance(values, dict):
+                raise ValueError("Настройки сбора №2 повреждены.")
+            if str(values.get("collector_round_token") or "") != expected_token:
+                raise ValueError("Сбор №2 изменился. Выберите сбор заново.")
+            if values.get("game_invitation"):
+                raise ValueError("Приглашения сбора №2 уже опубликованы. Замена собирателя заблокирована.")
+            values["collector_nick"] = nick
+            values["collector_tag"] = tag
+            record.settings_json = json.dumps(values, ensure_ascii=False)
+            session.commit()
+        return {"slot": slot, "nick": nick, "tag": tag, "round_token": expected_token}
+    except Exception:
+        session.rollback()
+        raise

@@ -236,6 +236,7 @@ class Keyboards:
     def admin_manage_scm_reply() -> ReplyKeyboardMarkup:
         return ReplyKeyboardMarkup(
             keyboard=[
+                [KeyboardButton(text="✏️ Изменить собирателя")],
                 [KeyboardButton(text="💰 Настройка оплаты/доп. пакетов")],
                 [KeyboardButton(text="🔎 Занятые места и чеки")],
                 [KeyboardButton(text="📝 Настройка Анонса")],
