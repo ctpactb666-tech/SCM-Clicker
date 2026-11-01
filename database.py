@@ -2232,8 +2232,9 @@ class Database:
                     raise ValueError(
                         "Истекли 5 минут на фото чека. Заявка уже аннулирована. "
                         "Если оплатили, обратитесь к администратору.")
-                if entry.receipt_status == "rejected":
-                    raise ValueError("Чек отклонён. Создайте новую заявку, если места ещё есть.")
+                # A replacement proof follows the same capacity checks as a
+                # first upload. Rejection freed the seat, so it must be claimed
+                # again; it must never redirect to another collection.
                 limits = self.get_collection_two_thresholds()
                 proven = self.get_collection_two_places()[entry.role]
                 if proven["free"] <= 0:
@@ -2380,6 +2381,82 @@ class Database:
             self.db.rollback()
             raise
 
+    def admin_confirm_guest_tags(self, slot_number: int, tags: list, *, expected_round_token: str):
+        """Confirm a pasted winner list atomically in one explicitly pinned round."""
+        from models import CollectionSlot, CollectionEntry
+        from sqlalchemy import text
+        if slot_number not in (1, 2) or not isinstance(expected_round_token, str):
+            raise ValueError("Выберите сбор заново")
+        if not tags or any(not isinstance(tag, str) or not tag.strip() for tag in tags):
+            raise ValueError("Пришлите теги гостей по одному на строку")
+        tags = list(dict.fromkeys(tag.strip().casefold() for tag in tags))
+        try:
+            if slot_number == 1:
+                self._lock_primary_collection_capacity()
+                if self._primary_live_setting("collection_open", "0") != "1":
+                    raise ValueError("Сбор №1 закрыт")
+                token = self._primary_live_setting("collection_1_collector_round_token", "")
+                if self._primary_guest_mode() in ("e", "none"):
+                    raise ValueError("Бесплатные гости в сборе №1 отключены")
+                rows = self.db.query(Participant).with_for_update().all()
+                candidates = [p for p in rows if p.role == ParticipantRole.PENDING and p.is_guest
+                              and p.pending_role not in (ParticipantRole.DONAT, ParticipantRole.RUBY)
+                              and p.receipt_status not in ("pending", "processing")]
+                free = self._primary_capacity_limits()["guest"] - sum(
+                    p.role == ParticipantRole.GUEST for p in rows)
+            else:
+                if self.db.get_bind().dialect.name == "sqlite":
+                    self.db.execute(text("BEGIN IMMEDIATE"))
+                slot = self.db.query(CollectionSlot).filter_by(slot_number=2).with_for_update().first()
+                if slot is None or slot.status != "open":
+                    raise ValueError("Сбор №2 закрыт")
+                settings = json.loads(slot.settings_json or "{}")
+                if not isinstance(settings, dict):
+                    raise ValueError("Настройки сбора №2 повреждены")
+                token = str(settings.get("collector_round_token") or "")
+                if settings.get("guest_admission_mode", "legacy") in ("e", "none"):
+                    raise ValueError("Бесплатные гости в сборе №2 отключены")
+                rows = self.db.query(CollectionEntry).filter_by(collection_id=slot.id).with_for_update().all()
+                candidates = [e for e in rows if e.role == "guest" and e.is_guest
+                              and e.approved_at is None and e.receipt_status != "rejected"]
+                free = self.get_collection_two_capacity()["guest"]["free"]
+            if str(token or "") != expected_round_token:
+                raise ValueError(f"Сбор №{slot_number} сменился. Выберите его заново")
+            matched = []
+            for tag in tags:
+                matches = [p for p in candidates if (p.game_tag or "").strip().casefold() == tag]
+                if len(matches) != 1:
+                    raise ValueError(f"Тег {tag} не найден среди однозначных кандидатов сбора №{slot_number}")
+                matched.append(matches[0])
+            if len(matched) > free:
+                raise ValueError(f"В сборе №{slot_number} свободно гостевых мест: {max(0, free)}")
+            result = []
+            for person in matched:
+                person.approved_at = datetime.now()
+                person.receipt_status = "none" if slot_number == 1 else "not_required"
+                if slot_number == 1:
+                    person.role = ParticipantRole.GUEST
+                    person.tickets = person.ruby_amount = person.total_price = 0
+                    person.paid = person.guest_via_plus = False
+                result.append((person.user_id, person.game_nickname or
+                               (person.name if slot_number == 1 else person.display_name) or str(person.user_id)))
+            if slot_number == 1:
+                marker = self.db.query(Settings).filter_by(key="randomizer_triggered").first()
+                if marker is None:
+                    self.db.add(Settings(key="randomizer_triggered", value="1"))
+                else:
+                    marker.value = "1"
+            else:
+                settings["randomizer_triggered"] = True
+                slot.settings_json = json.dumps(settings, ensure_ascii=False)
+            self.db.commit()
+            if slot_number == 1:
+                Database._settings_cache.pop("randomizer_triggered", None)
+            return result
+        except Exception:
+            self.db.rollback()
+            raise
+
     def review_collection_guest(self, user_id: int, approve: bool):
         """Approve or reject a guest candidate without requiring payment."""
         from models import CollectionEntry, CollectionSlot
@@ -2522,7 +2599,7 @@ class Database:
                 self._lock_primary_collection_capacity()
                 if self._primary_live_setting("collection_open", "0") != "1":
                     raise ValueError("Сбор №1 закрыт — участник не добавлен")
-                if expected_round_token:
+                if expected_round_token is not None:
                     token = self._primary_live_setting("collection_1_collector_round_token", "")
                     if str(token) != str(expected_round_token):
                         raise ValueError("Сбор №1 уже сменился. Откройте форму заново")
@@ -2539,7 +2616,7 @@ class Database:
                     raise ValueError("Настройки сбора №2 повреждены") from exc
                 if not isinstance(round_settings, dict):
                     raise ValueError("Настройки сбора №2 повреждены")
-                if expected_round_token and str(
+                if expected_round_token is not None and str(
                     round_settings.get("collector_round_token") or ""
                 ) != str(expected_round_token):
                     raise ValueError("Сбор №2 уже сменился. Откройте форму заново")

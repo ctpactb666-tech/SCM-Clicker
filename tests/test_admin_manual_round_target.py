@@ -8,7 +8,7 @@ import os
 import tempfile
 import unittest
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
@@ -27,6 +27,8 @@ class InMemoryState:
         self.data.update(values)
     async def get_data(self):
         return self.data.copy()
+    async def set_state(self, value):
+        self.active_state = value
 
 
 class AdminRoundTargetTests(unittest.TestCase):
@@ -300,6 +302,310 @@ class AdminRoundTargetTests(unittest.TestCase):
             self.assertEqual(db.get_participant(812351).role, ParticipantRole.PENDING)
             self.assertEqual(db.get_collection_entry(2, 812351).tickets, 2)
             self.assertEqual(db.get_collection_entry(2, 812351).receipt_status, "approved")
+
+
+
+    def test_dedicated_second_button_pins_second_without_reselecting(self):
+        async def scenario():
+            cb = SimpleNamespace(
+                from_user=SimpleNamespace(id=98765), answer=AsyncMock(),
+                data="collection_two_add_participant",
+                message=SimpleNamespace(chat=SimpleNamespace(type="private")),
+            )
+            state = InMemoryState()
+            await state.update_data(ext_slot=1, ext_user_id=999)
+            with (patch.object(handlers, "is_admin", return_value=True),
+                  patch.object(handlers, "send_callback_with_background", new_callable=AsyncMock)):
+                await handlers.collection_two_add_participant_start(cb, state)
+            self.assertEqual(state.data["ext_slot"], 2)
+            self.assertEqual(state.data["ext_round_token"], "NIGHT-B")
+            self.assertNotIn("ext_user_id", state.data)
+        asyncio.run(scenario())
+
+    def test_existing_user_ui_inserts_into_second_with_first_open_or_closed(self):
+        async def scenario(first_open, uid):
+            with Database() as db:
+                db.set_setting("collection_open", first_open)
+                db.add_participant({**self._create(uid, "Manual"), "role": ParticipantRole.PENDING})
+            state = InMemoryState()
+            cb = SimpleNamespace(
+                from_user=SimpleNamespace(id=98765), answer=AsyncMock(),
+                data="collection_two_add_participant",
+                message=SimpleNamespace(chat=SimpleNamespace(type="private"), answer=AsyncMock()),
+            )
+            msg = SimpleNamespace(
+                from_user=cb.from_user, text="3", answer=AsyncMock(),
+                bot=SimpleNamespace(send_message=AsyncMock()),
+            )
+            with (patch.object(handlers, "is_admin", return_value=True),
+                  patch.object(handlers, "send_callback_with_background", new_callable=AsyncMock),
+                  patch.object(handlers, "safe_edit_text", new_callable=AsyncMock),
+                  patch.object(handlers, "update_collection_two_slots_message", new_callable=AsyncMock) as second,
+                  patch.object(handlers, "maybe_trigger_collection_two_randomizer", new_callable=AsyncMock) as second_draw,
+                  patch.object(handlers, "update_party_slots_message", new_callable=AsyncMock) as first,
+                  patch.object(handlers, "show_admin_panel", new_callable=AsyncMock)):
+                await handlers.collection_two_add_participant_start(cb, state)
+                cb.data = f"premcur_pick_{uid}"
+                await handlers.premcur_pick(cb, state)
+                cb.data = "premcurrole_donat"
+                await handlers.premcur_pick_role(cb, state)
+                await handlers.process_addcol_amount(msg, state)
+                second.assert_awaited_once()
+                second_draw.assert_awaited_once()
+                first.assert_not_awaited()
+            with Database() as db:
+                self.assertEqual(db.get_collection_entry(2, uid).tickets, 3)
+                self.assertEqual(db.get_participant(uid).role, ParticipantRole.PENDING)
+                self.assertEqual(db.get_participant(uid).tickets, 0)
+            self.assertEqual(state.data, {})
+        asyncio.run(scenario("0", 812350))
+        asyncio.run(scenario("1", 812351))
+
+    def test_empty_round_token_does_not_bypass_round_change(self):
+        with Database() as db:
+            for slot in (1, 2):
+                db.set_setting("collection_open", "1")
+                with self.assertRaisesRegex(ValueError, "сменился"):
+                    db.admin_place_participant_in_round(
+                        slot, 812352, ParticipantRole.DONAT, 1,
+                        new_profile=self._create(812352, "Stale"),
+                        expected_round_token="")
+            self.assertIsNone(db.get_participant(812352))
+
+    def test_direct_retry_preserves_second_slot_and_rechecks_capacity(self):
+        with Database() as db:
+            db.register_collection_two(812353, "donat", 3)
+            db.submit_collection_receipt(2, 812353, "bad-proof")
+            db.review_collection_receipt(2, 812353, False)
+            with self.assertRaisesRegex(ValueError, "уже отклонён"):
+                db.submit_collection_receipt(2, 812353, "bad-proof")
+            retry = db.submit_collection_receipt(2, 812353, "new-proof")
+            self.assertEqual(retry.receipt_status, "pending")
+            self.assertIsNone(retry.approved_at)
+            self.assertIsNone(db.get_collection_entry(1, 812353))
+            db.review_collection_receipt(2, 812353, False)
+            db.register_collection_two(812354, "donat", 10)
+            db.submit_collection_receipt(2, 812354, "full-proof")
+            with self.assertRaisesRegex(ValueError, "Билеты"):
+                db.submit_collection_receipt(2, 812353, "another-proof")
+            self.assertEqual(db.get_collection_entry(2, 812353).receipt_file_id, "new-proof")
+            self.assertEqual(db.get_collection_entry(2, 812353).receipt_status, "rejected")
+
+    def test_rejected_receipt_keeps_selected_game_profile(self):
+        async def scenario():
+            uid = 812355
+            state = InMemoryState()
+            db = MagicMock()
+            db.get_effective_user_id.return_value = -uid
+            db.get_collection_slot.return_value = SimpleNamespace(
+                status="open", mode="manual")
+            db.get_collection_entry.return_value = SimpleNamespace(
+                receipt_status="rejected", role="ruby", ruby_amount=200)
+            cm = MagicMock()
+            cm.__enter__.return_value = db
+            cb = SimpleNamespace(
+                data="scm_choose:2", from_user=SimpleNamespace(id=uid),
+                answer=AsyncMock(), bot=MagicMock(),
+                message=SimpleNamespace(chat=SimpleNamespace(type="private"), answer=AsyncMock()),
+            )
+            with (patch.object(handlers, "Database", return_value=cm),
+                  patch.object(handlers, "check_subscription", new_callable=AsyncMock, return_value=(True, ""))):
+                await handlers.collection_participation_choice(cb, state)
+                db.get_effective_user_id.return_value = uid
+                self.assertEqual(await handlers.collection_two_player_id(state, uid), -uid)
+            self.assertEqual(state.data["collection_two_profile_id"], -uid)
+        asyncio.run(scenario())
+
+    def test_no_id_full_wizard_uses_chosen_round(self):
+        async def scenario(slot, uid):
+            with Database() as db:
+                db.set_setting("collection_open", "1")
+            cb = SimpleNamespace(
+                from_user=SimpleNamespace(id=98765), answer=AsyncMock(),
+                data=f"admin_addcol_slot_{slot}", bot=SimpleNamespace(),
+                message=SimpleNamespace(chat=SimpleNamespace(type="private"), answer=AsyncMock()),
+            )
+            state = InMemoryState()
+            msg = SimpleNamespace(from_user=cb.from_user, answer=AsyncMock(), text=f"ManualNick{slot}")
+            with (patch.object(handlers, "is_admin", return_value=True),
+                  patch.object(handlers, "send_callback_with_background", new_callable=AsyncMock),
+                  patch.object(handlers, "safe_edit_text", new_callable=AsyncMock),
+                  patch.object(handlers, "generate_synthetic_user_id", return_value=uid),
+                  patch.object(handlers, "update_party_slots_message", new_callable=AsyncMock) as first,
+                  patch.object(handlers, "maybe_trigger_auto_randomizer", new_callable=AsyncMock),
+                  patch.object(handlers, "update_collection_two_slots_message", new_callable=AsyncMock) as second,
+                  patch.object(handlers, "maybe_trigger_collection_two_randomizer", new_callable=AsyncMock)):
+                await handlers.admin_add_collection_pick_slot(cb, state)
+                cb.data = "admin_noreg_collection"
+                await handlers.handle_noreg_participant(cb, state)
+                cb.data = "ext_role_donat"
+                await handlers.process_external_role(cb, state)
+                await handlers.process_external_nickname(msg, state)
+                msg.text = f"TAG{slot}"
+                await handlers.process_external_tag(msg, state)
+                msg.text = "2"
+                await handlers.process_external_amount(msg, state)
+                cb.data = "admin_create_user_confirm"
+                await handlers.admin_create_user_confirm(cb, state)
+                (first if slot == 1 else second).assert_awaited_once()
+                (second if slot == 1 else first).assert_not_awaited()
+            with Database() as db:
+                person = db.get_participant(uid)
+                self.assertEqual(person.role, ParticipantRole.DONAT if slot == 1 else ParticipantRole.PENDING)
+                if slot == 1:
+                    self.assertIsNone(db.get_collection_entry(2, uid))
+                else:
+                    self.assertEqual(db.get_collection_entry(2, uid).tickets, 2)
+                    self.assertEqual(person.tickets, 0)
+        asyncio.run(scenario(1, -14))
+        asyncio.run(scenario(2, -15))
+
+    def test_closing_second_midway_does_not_send_ui_addition_to_first(self):
+        async def scenario():
+            uid = 812356
+            with Database() as db:
+                db.set_setting("collection_open", "1")
+                db.add_participant({**self._create(uid, "ClosedMidway"), "role": ParticipantRole.PENDING})
+            state = InMemoryState()
+            await state.update_data(ext_slot=2, ext_round_token="NIGHT-B", premcur_target_id=uid,
+                                    premcur_target_name="ClosedMidway", premcur_role="donat")
+            with Database() as db:
+                db.configure_collection_slot(2, status="closed")
+            msg = SimpleNamespace(from_user=SimpleNamespace(id=98765), text="1", answer=AsyncMock())
+            with patch.object(handlers, "is_admin", return_value=True):
+                await handlers.process_addcol_amount(msg, state)
+            self.assertIn("№2 закрыт", msg.answer.await_args.args[0])
+            with Database() as db:
+                self.assertIsNone(db.get_collection_entry(2, uid))
+                self.assertEqual(db.get_participant(uid).role, ParticipantRole.PENDING)
+                self.assertEqual(db.get_participant(uid).tickets, 0)
+        asyncio.run(scenario())
+
+    def _guest_candidates(self):
+        with Database() as db:
+            db.set_setting("collection_open", "1")
+            db.set_setting("max_guest", "2")
+            db.set_setting("guest_admission_mode", "random")
+            slot = db.get_collection_slot(2)
+            settings = json.loads(slot.settings_json)
+            settings.update(max_guest=2, guest_admission_mode="random")
+            db.configure_collection_slot(2, settings_json=json.dumps(settings))
+            for uid in (812361, 812362):
+                db.add_participant({**self._create(uid, "Candidate"), "role": ParticipantRole.PENDING,
+                                    "is_guest": True})
+                db.register_collection_two(uid, "guest")
+
+    def test_pasted_guest_tags_are_isolated_for_both_slots(self):
+        self._guest_candidates()
+        with Database() as db:
+            db.admin_confirm_guest_tags(2, ["T-812361"], expected_round_token="NIGHT-B")
+            self.assertIsNotNone(db.get_collection_entry(2, 812361).approved_at)
+            self.assertEqual(db.get_participant(812361).role, ParticipantRole.PENDING)
+            self.assertIsNone(db.get_collection_entry(2, 812362).approved_at)
+            db.admin_confirm_guest_tags(1, ["T-812362"], expected_round_token="DAY-A")
+            self.assertEqual(db.get_participant(812362).role, ParticipantRole.GUEST)
+            self.assertIsNone(db.get_collection_entry(2, 812362).approved_at)
+
+    def test_pasted_guest_tags_reject_closed_stale_and_foreign_candidates_atomically(self):
+        self._guest_candidates()
+        with Database() as db:
+            with self.assertRaisesRegex(ValueError, "сменился"):
+                db.admin_confirm_guest_tags(2, ["T-812361"], expected_round_token="OLD")
+            with self.assertRaisesRegex(ValueError, "не найден"):
+                db.admin_confirm_guest_tags(2, ["T-812361", "MISSING"], expected_round_token="NIGHT-B")
+            self.assertIsNone(db.get_collection_entry(2, 812361).approved_at)
+            db.configure_collection_slot(2, status="closed")
+            with self.assertRaisesRegex(ValueError, "№2 закрыт"):
+                db.admin_confirm_guest_tags(2, ["T-812361"], expected_round_token="NIGHT-B")
+            self.assertEqual(db.get_participant(812361).role, ParticipantRole.PENDING)
+
+    def test_pasted_guest_tags_respect_modes_capacity_and_duplicate_delivery(self):
+        self._guest_candidates()
+        with Database() as db:
+            slot = db.get_collection_slot(2)
+            settings = json.loads(slot.settings_json)
+            settings.update(max_guest=1)
+            db.configure_collection_slot(2, settings_json=json.dumps(settings))
+            with self.assertRaisesRegex(ValueError, "мест"):
+                db.admin_confirm_guest_tags(2, ["T-812361", "T-812362"], expected_round_token="NIGHT-B")
+            self.assertIsNone(db.get_collection_entry(2, 812361).approved_at)
+            self.assertEqual(len(db.admin_confirm_guest_tags(2, ["T-812361", "t-812361"], expected_round_token="NIGHT-B")), 1)
+            with self.assertRaisesRegex(ValueError, "не найден"):
+                db.admin_confirm_guest_tags(2, ["T-812361"], expected_round_token="NIGHT-B")
+            settings.update(guest_admission_mode="e")
+            db.configure_collection_slot(2, settings_json=json.dumps(settings))
+            with self.assertRaisesRegex(ValueError, "отключены"):
+                db.admin_confirm_guest_tags(2, ["T-812362"], expected_round_token="NIGHT-B")
+
+    def test_guest_paste_ui_pins_second_and_never_updates_first(self):
+        self._guest_candidates()
+        async def scenario():
+            state = InMemoryState()
+            cb = SimpleNamespace(data="guest_winners_slot:2", from_user=SimpleNamespace(id=98765),
+                                 answer=AsyncMock(), message=SimpleNamespace(chat=SimpleNamespace(type="private"), answer=AsyncMock()))
+            msg = SimpleNamespace(from_user=cb.from_user, chat=SimpleNamespace(type="private"),
+                                  text="T-812361", bot=SimpleNamespace(), answer=AsyncMock())
+            with (patch.object(handlers, "is_admin", return_value=True),
+                  patch.object(handlers, "safe_send_message", new_callable=AsyncMock),
+                  patch.object(handlers, "update_collection_two_slots_message", new_callable=AsyncMock) as second,
+                  patch.object(handlers, "update_party_slots_message", new_callable=AsyncMock) as first):
+                await handlers.guest_winners_pick_slot(cb, state)
+                self.assertEqual(state.data["guest_paste_slot"], 2)
+                await handlers.process_guest_winners_paste(msg, state)
+                second.assert_awaited_once()
+                first.assert_not_awaited()
+            with Database() as db:
+                self.assertEqual(db.get_participant(812361).role, ParticipantRole.PENDING)
+                self.assertIsNotNone(db.get_collection_entry(2, 812361).approved_at)
+        asyncio.run(scenario())
+
+    def test_existing_guest_can_use_the_unified_second_round_admin_wizard(self):
+        self._guest_candidates()
+        with Database() as db:
+            db.cancel_collection_two_application(812361)
+        async def scenario():
+            state = InMemoryState()
+            await state.update_data(ext_slot=2, ext_round_token="NIGHT-B",
+                                    premcur_target_id=812361, premcur_target_name="Candidate")
+            cb = SimpleNamespace(data="premcurrole_guest", from_user=SimpleNamespace(id=98765),
+                                 answer=AsyncMock(), message=SimpleNamespace())
+            msg = SimpleNamespace(text="1", from_user=cb.from_user, answer=AsyncMock(),
+                                  bot=SimpleNamespace(send_message=AsyncMock()))
+            with (patch.object(handlers, "is_admin", return_value=True),
+                  patch.object(handlers, "safe_edit_text", new_callable=AsyncMock),
+                  patch.object(handlers, "update_collection_two_slots_message", new_callable=AsyncMock),
+                  patch.object(handlers, "maybe_trigger_collection_two_randomizer", new_callable=AsyncMock),
+                  patch.object(handlers, "show_admin_panel", new_callable=AsyncMock)):
+                await handlers.premcur_pick_role(cb, state)
+                await handlers.process_addcol_amount(msg, state)
+            with Database() as db:
+                self.assertEqual(db.get_collection_entry(2, 812361).role, "guest")
+                self.assertIsNotNone(db.get_collection_entry(2, 812361).approved_at)
+                self.assertEqual(db.get_participant(812361).role, ParticipantRole.PENDING)
+        asyncio.run(scenario())
+
+    def test_concurrent_guest_lists_cannot_overbook_second_round(self):
+        from concurrent.futures import ThreadPoolExecutor
+        self._guest_candidates()
+        with Database() as db:
+            slot = db.get_collection_slot(2)
+            settings = json.loads(slot.settings_json)
+            settings["max_guest"] = 1
+            db.configure_collection_slot(2, settings_json=json.dumps(settings))
+        def attempt(tag):
+            with Database() as db:
+                try:
+                    db.admin_confirm_guest_tags(2, [tag], expected_round_token="NIGHT-B")
+                    return "confirmed"
+                except ValueError:
+                    return "full"
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            result = list(pool.map(attempt, ["T-812361", "T-812362"]))
+        self.assertEqual(result.count("confirmed"), 1)
+        self.assertEqual(result.count("full"), 1)
+        with Database() as db:
+            self.assertEqual(db.get_collection_two_capacity()["guest"]["confirmed"], 1)
+            self.assertEqual(len(db.get_participants_by_role(ParticipantRole.GUEST)), 0)
 
 
 if __name__ == "__main__":

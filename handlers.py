@@ -502,6 +502,8 @@ def get_role_name(role: ParticipantRole) -> str:
         return "Ожидает"
 
 def role_pref_label(role_pref: str) -> str:
+    if role_pref == "guest":
+        return "🎲 Гость"
     return "💰 Донатер" if role_pref == 'donat' else "💎 Спонсор"
 
 async def clear_previous_tab(message: Message, user_id: int = None):
@@ -1329,7 +1331,7 @@ async def maybe_trigger_auto_randomizer(bot):
             "Нажмите кнопку ниже, чтобы прислать список."
         )
         kb = InlineKeyboardMarkup(inline_keyboard=[
-            [InlineKeyboardButton(text="📋 Скиньте список гостей", callback_data="admin_manual_guest_list_start")]
+            [InlineKeyboardButton(text="📋 Скиньте список гостей — сбор №1", callback_data="admin_manual_guest_list_start")]
         ])
         for admin_id_str in get_all_admin_ids():
             admin_id = int(admin_id_str)
@@ -3985,6 +3987,7 @@ async def collection_participation_choice(callback: CallbackQuery, state: FSMCon
             )
         else:
             await state.clear()
+            await state.update_data(collection_two_profile_id=profile_id)
             await state.set_state(SecondCollectionUserStates.waiting_receipt)
             amount = (
                 f"🎫 Билетов: {entry.tickets} · {entry.total_price} ₽"
@@ -10354,20 +10357,9 @@ async def collection_two_add_participant_start(callback: CallbackQuery, state: F
     if not is_admin(callback.from_user.id) or callback.message.chat.type != "private":
         await callback.answer("⛔ Доступ запрещён", show_alert=True)
         return
-    with Database() as db:
-        slot = db.get_collection_slot(2)
-    if slot is None or not slot.chat_id or not slot.topic_id:
-        await callback.answer("Сначала привяжите топик сбора №2.", show_alert=True)
-        return
-    await state.set_state(SecondCollectionAdminStates.waiting_participant)
-    await callback.message.answer(
-        "🔵 Добавление участника в сбор №2\n\n"
-        "Введите Telegram ID, роль и количество через пробел.\n"
-        "Роли: donat, ruby, guest.\n"
-        "Пример: 123456789 donat 3\nДля гостя: 123456789 guest.\n\n"
-        "Для отмены отправьте /cancel."
-    )
-    await callback.answer()
+    # The dedicated #2 button uses the same paid/manual wizard as #1,
+    # with the target and round identity pinned before any user input.
+    await admin_add_collection_pick_slot(callback, state, slot=2)
 
 
 @router.message(SecondCollectionAdminStates.waiting_participant)
@@ -10375,40 +10367,17 @@ async def collection_two_add_participant_save(message: Message, state: FSMContex
     if message.chat.type != "private" or not is_admin(message.from_user.id):
         await state.clear()
         return
-    fields = (message.text or "").strip().split()
-    if fields and fields[0].lower() in ("/cancel", "отмена"):
-        await state.clear()
+    # An unfinished wizard from the old version has no round token.
+    # Restart in the explicit #2 flow instead of accepting stale input.
+    await state.clear()
+    if (message.text or "").strip().lower() in ("/cancel", "отмена"):
         await message.answer("Добавление отменено.")
         return
-    if (len(fields) not in (2, 3) or not fields[0].isascii()
-            or not fields[0].isdigit() or fields[1].lower() not in ("donat", "ruby", "guest")):
-        await message.answer("❌ Формат: Telegram_ID donat/ruby/guest [количество]. Например: 123456789 donat 3")
-        return
-    user_id, role = int(fields[0]), fields[1].lower()
-    try:
-        if role == "guest":
-            if len(fields) != 2:
-                raise ValueError("Для гостя количество не требуется")
-            amount = 1
-        else:
-            if len(fields) != 3 or not fields[2].isascii() or not fields[2].isdecimal():
-                raise ValueError("Укажите количество: 1, 3, 5 или 10")
-            amount = int(fields[2])
-        with Database() as db:
-            entry = db.register_collection_two(user_id, role, amount)
-            if role == "guest":
-                db.review_collection_guest(user_id, True)
-    except ValueError as exc:
-        await message.answer(f"❌ {exc}")
-        return
-    await state.clear()
-    await update_collection_two_slots_message(message.bot)
-    await message.answer(
-        f"✅ Пользователь {user_id} внесён в сбор №2. "
-        + ("Гость подтверждён администратором." if role == "guest" else
-           f"Количество: {amount}, стоимость: {entry.total_price} ₽. "
-           "Участие будет подтверждено только после проверки чека.")
+    await message.answer("Форма добавления обновлена. Выберите участника для сбора №2 заново.")
+    await admin_add_collection_pick_slot(
+        _ReplyButtonCallback(message, "admin_addcol_slot_2"), state, slot=2,
     )
+
 
 @router.callback_query(F.data == "collection_two_guest_candidates")
 async def collection_two_guest_candidates(callback: CallbackQuery):
@@ -12564,110 +12533,85 @@ async def handle_guest_preliminary_list_btn(message: Message):
 
 @router.message(F.text == "✍️ Вставить список гостей")
 async def handle_guest_winners_paste_btn(message: Message, state: FSMContext):
-    if not is_admin(message.from_user.id):
+    if not is_admin(message.from_user.id) or message.chat.type != "private":
+        return
+    await state.clear()
+    with Database() as db:
+        slots = [slot for slot in (1, 2) if db.is_collection_roster_open(slot)]
+    if not slots:
+        await message.answer("Оба сбора закрыты. Подтверждение гостей недоступно.")
         return
     await message.answer(
-        "✍️ Пришлите теги победителей - *по одному тегу на строку* "
-        "(ровно как во втором столбце предварительного списка):",
-        parse_mode="Markdown"
+        "✍️ В какой сбор внести список гостей?",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
+            InlineKeyboardButton(text=f"Сбор №{slot}", callback_data=f"guest_winners_slot:{slot}")
+        ] for slot in slots]),
     )
+
+
+@router.callback_query(F.data.regexp(r"^guest_winners_slot:[12]$"))
+async def guest_winners_pick_slot(callback: CallbackQuery, state: FSMContext):
+    if not is_admin(callback.from_user.id) or callback.message.chat.type != "private":
+        await callback.answer("⛔ Доступ запрещён", show_alert=True)
+        return
+    slot = int(callback.data.rsplit(":", 1)[1])
+    with Database() as db:
+        if not db.is_collection_roster_open(slot):
+            await callback.answer(f"Сбор №{slot} закрыт", show_alert=True)
+            return
+        token = collector_round_token(db, slot)
+    await state.clear()
+    await state.update_data(guest_paste_slot=slot, guest_paste_round_token=str(token or ""))
     await state.set_state(AdminStates.waiting_guest_winners_paste)
+    await callback.message.answer(
+        f"✍️ Сбор №{slot}: пришлите теги победителей по одному на строку.\n"
+        "Будут подтверждены только кандидаты выбранного сбора. Для отмены: /cancel.",
+        parse_mode=None,
+    )
+    await callback.answer()
+
 
 @router.message(AdminStates.waiting_guest_winners_paste)
 async def process_guest_winners_paste(message: Message, state: FSMContext):
-    if not is_admin(message.from_user.id):
+    if not is_admin(message.from_user.id) or message.chat.type != "private":
         return
-    if message.text in KNOWN_MENU_BUTTON_TEXTS:
+    if message.text in KNOWN_MENU_BUTTON_TEXTS or (message.text or "").strip().lower() == "/cancel":
         await state.clear()
         return
-
-    tags = [line.strip() for line in (message.text or "").split("\n") if line.strip()]
-    if not tags:
-        await message.answer("❌ Пусто. Пришлите хотя бы один тег, по одному на строку:")
+    data = await state.get_data()
+    slot, token = data.get("guest_paste_slot"), data.get("guest_paste_round_token")
+    tags = [line.strip() for line in (message.text or "").splitlines() if line.strip()]
+    try:
+        with Database() as db:
+            matched = db.admin_confirm_guest_tags(slot, tags, expected_round_token=token)
+    except ValueError as exc:
+        await message.answer(f"❌ {exc}", parse_mode=None)
         return
-
-    real_user_id = message.from_user.id
-    with Database() as db:
-        max_guest = get_max_guest()
-        current_guest_count = len(db.get_participants_by_role(ParticipantRole.GUEST))
-        free_slots = max_guest - current_guest_count
-
-        matched, not_found, not_eligible = [], [], []
-        seen_ids = set()
-        for tag in tags:
-            p = db.get_participant_by_tag(tag)
-            if not p:
-                not_found.append(tag)
-            elif p.role != ParticipantRole.PENDING or not p.is_guest:
-                not_eligible.append(tag)
-            elif p.user_id in seen_ids:
-                continue
-            else:
-                matched.append(p)
-                seen_ids.add(p.user_id)
-
-    if not matched:
-        await message.answer(
-            "❌ Ни один тег не совпал с кандидатом в PENDING+«хочу быть гостем». "
-            "Проверьте список и пришлите заново (или «🔙 Назад», чтобы отменить):"
-        )
-        return
-
-    if len(matched) > free_slots:
-        await message.answer(
-            f"❌ Свободных мест для гостей: {free_slots}, а в списке {len(matched)} "
-            "совпавших - уберите лишних и пришлите список заново."
-        )
-        return
-
-    confirmed = []
-    with Database() as db:
-        for p in matched:
-            try:
-                db.assign_primary_guest(p.user_id)
-            except ValueError:
-                continue
-            confirmed.append(p)
-        if confirmed:
-            db.set_setting('randomizer_triggered', '1')
-    matched = confirmed
-
-    for p in matched:
-        try:
-            await message.bot.send_message(
-                resolve_chat_id(p.user_id),
-                "🎉 *ПОЗДРАВЛЯЕМ!*\n\n"
-                "Вы стали гостем SCM Party! 🎲\n"
-                f"📅 {get_party_date()}\n\n"
-                "🔥 Ждём вас на вечеринке!",
-                parse_mode="Markdown"
-            )
-        except Exception as e:
-            logger.warning(f"Не удалось уведомить гостя {p.user_id} (ручной список): {e}")
-
     await state.clear()
-
-    # Убираем черновик предварительного списка, раз победители уже вставлены -
-    # он своё отслужил.
-    with Database() as db:
-        prelist_msg_id = db.get_setting(f'guest_prelist_msg_{real_user_id}', '')
+    for uid, _ in matched:
+        await safe_send_message(
+            message.bot, resolve_chat_id(uid),
+            f"🎉 Вы стали гостем SCM Party в сборе №{slot}! Следите за приглашением в игру.",
+            parse_mode=None,
+        )
+    if slot == 1:
+        with Database() as db:
+            prelist_msg_id = db.get_setting(f'guest_prelist_msg_{message.from_user.id}', '')
+            if prelist_msg_id:
+                db.set_setting(f'guest_prelist_msg_{message.from_user.id}', '')
         if prelist_msg_id:
-            db.set_setting(f'guest_prelist_msg_{real_user_id}', '')
-    if prelist_msg_id:
-        try:
-            await message.bot.delete_message(message.chat.id, int(prelist_msg_id))
-        except Exception:
-            pass
-
-    summary = f"✅ *Назначено гостей: {len(matched)}*\n"
-    for i, p in enumerate(matched, 1):
-        summary += f"{i}. {sanitize_text(p.name)}\n"
-    if not_found:
-        summary += f"\n⚠️ Не найдено по тегу: {', '.join(sanitize_text(t) for t in not_found)}"
-    if not_eligible:
-        summary += f"\n⚠️ Найдено, но не подходят (уже не в ожидании / не нажимали «хочу быть гостем»): {', '.join(sanitize_text(t) for t in not_eligible)}"
-    await message.answer(summary, parse_mode="Markdown")
-    await update_party_slots_message(message.bot)
+            try:
+                await message.bot.delete_message(message.chat.id, int(prelist_msg_id))
+            except Exception:
+                pass
+        await update_party_slots_message(message.bot)
+    else:
+        await update_collection_two_slots_message(message.bot)
+    await message.answer(
+        f"✅ Назначено гостей в сбор №{slot}: {len(matched)}\n"
+        + "\n".join(f"{i}. {name}" for i, (_, name) in enumerate(matched, 1)),
+        parse_mode=None,
+    )
 
 def format_admin_pending_seat_claims(primary, evening):
     """Only current unchecked applications; show whether a receipt file exists.
@@ -18188,11 +18132,11 @@ async def admin_add_collection_user_start(callback: CallbackQuery, state: FSMCon
 
 
 @router.callback_query(F.data.regexp(r"^admin_addcol_slot_[12]$"))
-async def admin_add_collection_pick_slot(callback: CallbackQuery, state: FSMContext):
+async def admin_add_collection_pick_slot(callback: CallbackQuery, state: FSMContext, *, slot: int = None):
     if not is_admin(callback.from_user.id):
         await callback.answer("⛔ Доступ запрещен", show_alert=True)
         return
-    slot = int(callback.data.rsplit("_", 1)[1])
+    slot = slot if slot is not None else int(callback.data.rsplit("_", 1)[1])
     with Database() as db:
         if not db.is_collection_roster_open(slot):
             await callback.answer(f"Сбор №{slot} уже закрыт. Выберите другой.", show_alert=True)
@@ -18699,7 +18643,7 @@ async def admin_create_user_confirm(callback: CallbackQuery, state: FSMContext):
                         slot, user_id, role,
                         amount if role != ParticipantRole.GUEST else 1,
                         new_profile=profile_data,
-                        expected_round_token=data.get('ext_round_token') or None,
+                        expected_round_token=data.get('ext_round_token'),
                     )
                     total_price = int(saved.total_price or 0)
                     participant = db.get_participant(user_id)
@@ -18764,6 +18708,7 @@ async def admin_create_user_confirm(callback: CallbackQuery, state: FSMContext):
             await maybe_trigger_auto_randomizer(callback.bot)
         else:
             await update_collection_two_slots_message(callback.bot)
+            await maybe_trigger_collection_two_randomizer(callback.bot)
     else:
         await safe_edit_text(
             callback.message,
@@ -19152,7 +19097,7 @@ async def admin_manual_guest_list_start(callback: CallbackQuery, state: FSMConte
         return
     await safe_edit_text(
         callback.message,
-        "📋 *СПИСОК ГОСТЕЙ*\n"
+        "📋 *СПИСОК ГОСТЕЙ — СБОР №1*\n"
         "━━━━━━━━━━━━━━━━━━━━━━\n\n"
         "Пришлите список одним сообщением, по одному человеку на строку, "
         "формат - номер, имя, слово «тег» и сам тег:\n\n"
@@ -23446,6 +23391,7 @@ async def premcur_ask_role(message: Message, state: FSMContext):
         reply_markup=InlineKeyboardMarkup(inline_keyboard=[
             [InlineKeyboardButton(text="💰 Дилер (донатер)", callback_data="premcurrole_donat")],
             [InlineKeyboardButton(text="💎 Спонсор", callback_data="premcurrole_ruby")],
+            [InlineKeyboardButton(text="🎲 Гость", callback_data="premcurrole_guest")],
         ])
     )
 
@@ -23455,11 +23401,16 @@ async def premcur_pick_role(callback: CallbackQuery, state: FSMContext):
         await callback.answer("⛔ Доступ запрещен", show_alert=True)
         return
     role_pref = callback.data[len("premcurrole_"):]
+    if role_pref not in ("donat", "ruby", "guest"):
+        await callback.answer("Некорректная роль", show_alert=True)
+        return
     await state.update_data(premcur_role=role_pref)
     unit = "билетов" if role_pref == 'donat' else "алмазов"
+    prompt = ("🎲 Введите 1 для подтверждения гостевого места." if role_pref == "guest"
+              else f"🔢 Сколько {unit} указать? Введите число:")
     await safe_edit_text(
         callback.message,
-        f"🔢 Сколько {unit} указать? Введите число:",
+        prompt,
         reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="❌ Отмена", callback_data="admin_manage_users")]])
     )
     await state.set_state(AdminStates.waiting_addcol_amount)
@@ -23483,16 +23434,17 @@ async def process_addcol_amount(message: Message, state: FSMContext):
     target_id = data.get('premcur_target_id')
     target_name = data.get('premcur_target_name', '?')
     role_pref = data.get('premcur_role')
-    if not target_id or role_pref not in ('donat', 'ruby'):
+    if not target_id or role_pref not in ('donat', 'ruby', 'guest'):
         await message.answer("❌ Данные потерялись. Начните добавление заново.")
         await state.clear()
         return
-    role = ParticipantRole.DONAT if role_pref == 'donat' else ParticipantRole.RUBY
+    role = {'donat': ParticipantRole.DONAT, 'ruby': ParticipantRole.RUBY,
+            'guest': ParticipantRole.GUEST}[role_pref]
     try:
         with Database() as db:
             db.admin_place_participant_in_round(
                 slot, target_id, role, amount,
-                expected_round_token=data.get("ext_round_token") or None,
+                expected_round_token=data.get("ext_round_token"),
             )
     except ValueError as exc:
         await message.answer(f"❌ {sanitize_text(str(exc))}", parse_mode=None)
@@ -23519,6 +23471,7 @@ async def process_addcol_amount(message: Message, state: FSMContext):
         await maybe_trigger_auto_randomizer(message.bot)
     else:
         await update_collection_two_slots_message(message.bot)
+        await maybe_trigger_collection_two_randomizer(message.bot)
     await show_admin_panel(message)
 
 # Хэш пароля подтверждения для "🔄 Сброс SCM" - сам пароль нигде в коде не хранится
