@@ -131,6 +131,24 @@ class NicknameIdentityConsistencyTests(unittest.TestCase):
             self.assertEqual(db.reconcile_legacy_duplicate_tags(dry_run=False), (0, 1))
             self.assertEqual(db.get_participant(USER_ID).game_tag, "163812")
 
+    def test_literal_tag_lookup_does_not_treat_underscore_or_percent_as_wildcards(self):
+        with Database() as db:
+            db.add_participant({
+                "user_id": OTHER_ID, "name": "Another Player",
+                "game_nickname": "Other", "game_tag": "163812Aдубль",
+                "role": ParticipantRole.PENDING,
+            })
+            # The wildcard spelling previously matched the other player
+            # despite the sought tag not existing in the database.
+            self.assertIsNone(db.get_participant_by_tag("163812_дубль"))
+            self.assertIsNone(db.get_participant_by_tag("163812%"))
+            self.assertEqual(db.search_bot_users("163812_дубль"), [])
+            self.assertEqual(db.search_bot_users("163812%"), [])
+            db.update_participant(OTHER_ID, {"game_tag": "163812_дубль"})
+            self.assertEqual(db.get_participant_by_tag("163812_дубль").user_id, OTHER_ID)
+            self.assertEqual([p.user_id for p in db.search_bot_users("163812_дубль")], [OTHER_ID])
+            self.assertEqual(db.get_participant_by_tag("163812").user_id, USER_ID)
+
     def test_second_profile_suffix_is_never_treated_as_primary_duplicate(self):
         with Database() as db:
             db.save_nickname_tag(USER_ID, "Диана", "Диана", "163812")
