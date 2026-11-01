@@ -109,22 +109,14 @@ jobs:
           mkdir -p data
           python -m py_compile game_profile_access.py clicker_api.py roulette.py bot.py
           python -m unittest discover -s tests -p "test_primary_only_game_profiles.py" -v
-      - name: Diagnose admin manual participant routing (temporary)
+      - name: Verify explicit target collection for manual admin additions
+        env:
+          DATABASE_URL: sqlite:///data/scm-admin-manual-target.db
+          CLICKER_DATABASE_URL: sqlite:///data/scm-clicker-manual-target.db
         run: |
-          python - <<'PY'
-          from pathlib import Path
-          import re
-          a=Path('handlers.py').read_text(encoding='utf-8').splitlines()
-          print('=== ADMIN FLOW REFERENCES ===')
-          for i,line in enumerate(a):
-            if ('admin_add_collection' in line or 'admin_created_' in line
-                or 'AdminAddCollection' in line or 'AdminCreateUser' in line):
-              print(f'{i+1}: {line[:250]}')
-          for start,end in ((11605,11685),(18145,18350),(18350,18590)):
-              print('=== SOURCE SPAN',start,end,'===')
-              for i in range(start-1,end):
-                  print(f'{i+1}: {a[i][:260]}')
-          PY
+          mkdir -p data
+          python -m py_compile database.py handlers.py tests/test_admin_manual_round_target.py
+          python -m unittest discover -s tests -p "test_admin_manual_round_target.py" -v
       - name: Verify independent second collection scheduling
         env:
           DATABASE_URL: sqlite:///data/scm-party-scheduler-test.db
