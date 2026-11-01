@@ -210,5 +210,79 @@ class AdminRoundTargetTests(unittest.TestCase):
         asyncio.run(scenario())
 
 
+    def test_new_user_confirm_callback_commits_only_to_selected_second_round(self):
+        async def run():
+            callback = SimpleNamespace(
+                from_user=SimpleNamespace(id=98765),
+                answer=AsyncMock(), message=SimpleNamespace(), bot=SimpleNamespace(),
+            )
+            state = InMemoryState()
+            await state.update_data(
+                ext_mode="collection", ext_slot=2, ext_round_token="NIGHT-B",
+                ext_user_id=812350, ext_name="Manually paid", ext_username=None,
+                ext_nickname="Manually paid", ext_tag="TAG-812350",
+                ext_role="donat", ext_role_label="💰 Донатер", ext_amount=3,
+                ext_claim_synthetic_id=None,
+            )
+            with (
+                patch.object(handlers, "is_admin", return_value=True),
+                patch.object(handlers, "safe_edit_text", new_callable=AsyncMock) as edit,
+                patch.object(handlers, "update_collection_two_slots_message",
+                             new_callable=AsyncMock) as second_board,
+                patch.object(handlers, "update_party_slots_message",
+                             new_callable=AsyncMock) as first_board,
+                patch.object(handlers, "maybe_trigger_auto_randomizer",
+                             new_callable=AsyncMock),
+            ):
+                await handlers.admin_create_user_confirm(callback, state)
+                second_board.assert_awaited_once()
+                first_board.assert_not_awaited()
+                self.assertIn("сбор №2", edit.await_args.args[1].lower())
+                self.assertEqual(state.data, {})
+        asyncio.run(run())
+        with Database() as db:
+            row = db.get_collection_entry(2, 812350)
+            self.assertIsNotNone(row)
+            self.assertEqual(row.tickets, 3)
+            self.assertEqual(row.total_price, 300)
+            self.assertEqual(db.get_participant(812350).role, ParticipantRole.PENDING)
+
+    def test_existing_pending_admin_amount_handler_never_changes_closed_primary(self):
+        with Database() as db:
+            db.add_participant({
+                **self._create(812351, "Existing"), "role": ParticipantRole.PENDING,
+            })
+        async def run():
+            state = InMemoryState()
+            await state.update_data(
+                ext_mode="collection", ext_slot=2, ext_round_token="NIGHT-B",
+                premcur_target_id=812351, premcur_target_name="Existing",
+                premcur_role="donat",
+            )
+            bot = SimpleNamespace(send_message=AsyncMock())
+            msg = SimpleNamespace(
+                from_user=SimpleNamespace(id=98765),
+                text="2", answer=AsyncMock(), bot=bot,
+            )
+            with (
+                patch.object(handlers, "is_admin", return_value=True),
+                patch.object(handlers, "update_collection_two_slots_message",
+                             new_callable=AsyncMock) as second_board,
+                patch.object(handlers, "update_party_slots_message",
+                             new_callable=AsyncMock) as first_board,
+                patch.object(handlers, "show_admin_panel", new_callable=AsyncMock),
+            ):
+                await handlers.process_addcol_amount(msg, state)
+                first_board.assert_not_awaited()
+                second_board.assert_awaited_once()
+                self.assertIn("сбор №2", msg.answer.await_args.args[0].lower())
+                self.assertEqual(state.data, {})
+        asyncio.run(run())
+        with Database() as db:
+            self.assertEqual(db.get_participant(812351).role, ParticipantRole.PENDING)
+            self.assertEqual(db.get_collection_entry(2, 812351).tickets, 2)
+            self.assertEqual(db.get_collection_entry(2, 812351).receipt_status, "approved")
+
+
 if __name__ == "__main__":
     unittest.main()
