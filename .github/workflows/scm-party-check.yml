@@ -93,16 +93,6 @@ jobs:
         run: |
           mkdir -p data
           python -m unittest discover -s tests -p "test_nickname_identity_consistency.py" -v
-      - name: Diagnose SCM identity and receipt call paths (temporary)
-        run: |
-          python - <<'PY'
-          from pathlib import Path
-          a=Path('handlers.py').read_text(encoding='utf-8').splitlines()
-          for start,end in ((3075,3207),(4480,4542),(5160,5210),(9915,9994),(3550,3585)):
-              print('=== SOURCE SPAN',start,end,'===')
-              for i in range(start-1,end):
-                  print(f'{i+1}: {a[i][:280]}')
-          PY
       - name: Verify independent second collection scheduling
         env:
           DATABASE_URL: sqlite:///data/scm-party-scheduler-test.db
