@@ -98,18 +98,10 @@ jobs:
           python - <<'PY'
           from pathlib import Path
           a=Path('handlers.py').read_text(encoding='utf-8').splitlines()
-          terms=('save_nickname_tag(', 'get_nickname_tag(', 'Новый чек на проверку', 'НАЙДЕНО (',
-            'search_bot_users(', 'nickname_registration', 'nickname_change', 'game_tag =',
-            'game_tag=', 'команды бота', 'not registered', 'is_registered')
-          seen=set()
-          for i,line in enumerate(a):
-            if any(t.casefold() in line.casefold() for t in terms):
-              if any(abs(i-old)<10 for old in seen): continue
-              seen.add(i)
-              print('------ FILE handlers.py lines',i+1,'------')
-              for j in range(max(0,i-9),min(len(a),i+14)):
-                print(f'{j+1}: {a[j][:230]}')
-              if len(seen)>48: break
+          for start,end in ((3075,3207),(4480,4542),(5160,5210),(9915,9994),(3550,3585)):
+              print('=== SOURCE SPAN',start,end,'===')
+              for i in range(start-1,end):
+                  print(f'{i+1}: {a[i][:280]}')
           PY
       - name: Verify independent second collection scheduling
         env:
