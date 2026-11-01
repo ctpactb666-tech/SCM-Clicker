@@ -6,7 +6,6 @@ unaffected; already sent invitations cannot be silently rewritten.
 from __future__ import annotations
 
 import logging
-from html import escape
 
 from aiogram import F, Router
 from aiogram.filters import StateFilter
@@ -60,7 +59,7 @@ async def admin_collector_edit_open(message: Message):
     if not _is_private_staff(message):
         return
     await message.answer(
-        "✏️ ИЗМЕНИТЬ СОБИРАТЕЛЯ\\n\\n"
+        "✏️ ИЗМЕНИТЬ СОБИРАТЕЛЯ\n\n"
         "Выберите сбор. Изменяются только игровой ник и игровой тег "
         "собирателя текущего раунда.",
         reply_markup=_choose_keyboard(), parse_mode=None,
@@ -86,11 +85,11 @@ async def admin_collector_edit_select(callback: CallbackQuery, state: FSMContext
     await state.update_data(collector_edit_slot=slot, collector_edit_token=str(token))
     await state.set_state(CollectorEditStates.waiting_value)
     await callback.message.answer(
-        f"✏️ Сбор №{slot}\\n\\n"
-        f"Сейчас собиратель: {collector['nick']}\\n"
-        f"Игровой тег: {collector['tag']}\\n\\n"
-        "Отправьте новые данные одним сообщением:\\n"
-        "НовыйНик | НовыйТег\\n\\n"
+        f"✏️ Сбор №{slot}\n\n"
+        f"Сейчас собиратель: {collector['nick']}\n"
+        f"Игровой тег: {collector['tag']}\n\n"
+        "Отправьте новые данные одним сообщением:\n"
+        "НовыйНик | НовыйТег\n\n"
         "Или напишите «Отмена».",
         parse_mode=None,
     )
@@ -110,7 +109,7 @@ async def admin_collector_edit_value(message: Message, state: FSMContext):
     try:
         nick, tag = parse_collector_step(text)
     except ValueError as exc:
-        await message.answer(f"⚠️ {exc}\\nПример: ИгровойНик | ИгровойТег",
+        await message.answer(f"⚠️ {exc}\nПример: ИгровойНик | ИгровойТег",
                              parse_mode=None)
         return
     data = await state.get_data()
@@ -122,8 +121,8 @@ async def admin_collector_edit_value(message: Message, state: FSMContext):
     await state.update_data(collector_edit_nick=nick, collector_edit_tag=tag)
     await state.set_state(CollectorEditStates.waiting_confirmation)
     await message.answer(
-        f"✅ Подтвердите замену собирателя сбора №{slot}:\\n\\n"
-        f"🎮 Ник: {nick}\\n🏷 Тег: {tag}\\n\\n"
+        f"✅ Подтвердите замену собирателя сбора №{slot}:\n\n"
+        f"🎮 Ник: {nick}\n🏷 Тег: {tag}\n\n"
         "Участники, чеки и условия сбора не изменятся.",
         reply_markup=_confirm_keyboard(), parse_mode=None,
     )
@@ -173,9 +172,9 @@ async def admin_collector_edit_save(callback: CallbackQuery, state: FSMContext):
     logger.info("SCM_COLLECTOR_CHANGED slot=%s admin=%s token=%s",
                 slot, callback.from_user.id, token)
     await callback.message.answer(
-        f"✅ Собиратель сбора №{result['slot']} изменён!\\n\\n"
-        f"🎮 Игровой ник: {result['nick']}\\n"
-        f"🏷 Игровой тег: {result['tag']}\\n\\n"
+        f"✅ Собиратель сбора №{result['slot']} изменён!\n\n"
+        f"🎮 Игровой ник: {result['nick']}\n"
+        f"🏷 Игровой тег: {result['tag']}\n\n"
         "Новое имя будет использовано при дальнейшей публикации списка и приглашений.",
         reply_markup=Keyboards.admin_manage_scm_reply(), parse_mode=None,
     )
