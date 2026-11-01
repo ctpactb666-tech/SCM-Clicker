@@ -86,6 +86,22 @@ jobs:
           assert '🎟 УЧАСТВОВАТЬ' in labels(kb)
           print('SCM Party imports, menus and database initialization OK')
           PY
+      - name: Verify nickname-tag consistency and conservative legacy repairs
+        env:
+          DATABASE_URL: sqlite:///data/scm-party-nickname-identity-test.db
+          CLICKER_DATABASE_URL: sqlite:///data/scm-clicker-nickname-identity-test.db
+        run: |
+          mkdir -p data
+          python -m unittest discover -s tests -p "test_nickname_identity_consistency.py" -v
+      - name: Diagnose source of legacy nickname duplication in handlers
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          lines = Path("handlers.py").read_text(encoding="utf-8").splitlines()
+          for i, line in enumerate(lines):
+              if any(needle in line.casefold() for needle in ("дубл", "duplicate", "_copy", "suffix")):
+                  print(f"handler {i+1}: {line[:230]}")
+          PY
       - name: Verify independent second collection scheduling
         env:
           DATABASE_URL: sqlite:///data/scm-party-scheduler-test.db
@@ -190,13 +206,6 @@ jobs:
         run: |
           mkdir -p data
           python -m unittest discover -s tests -p "test_nickname_topic_commands.py" -v
-      - name: Verify nickname-tag consistency and conservative legacy repairs
-        env:
-          DATABASE_URL: sqlite:///data/scm-party-nickname-identity-test.db
-          CLICKER_DATABASE_URL: sqlite:///data/scm-clicker-nickname-identity-test.db
-        run: |
-          mkdir -p data
-          python -m unittest discover -s tests -p "test_nickname_identity_consistency.py" -v
       - name: Verify Clicker API authentication and hardening
         env:
           DATABASE_URL: sqlite:///data/scm-party-api-security.db
