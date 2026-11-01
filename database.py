@@ -2481,6 +2481,164 @@ class Database:
             self.db.rollback()
             raise
 
+    def admin_place_participant_in_round(self, slot_number: int, user_id: int,
+                                         role: ParticipantRole, amount: int = 1,
+                                         *, new_profile: dict = None,
+                                         expected_round_token: str = None):
+        """Atomic admin-paid/manual registration into explicitly selected live round.
+
+        For round #1 the Participant carries participation as before. For #2
+        only CollectionEntry carries role, approval and quantities; the global
+        Participant is only a pending bot profile. A stale/closed round never
+        receives a participant, and no existing receipt is silently replaced.
+        """
+        from sqlalchemy import text
+        from models import CollectionSlot, CollectionEntry
+        if slot_number not in (1, 2):
+            raise ValueError("Сначала выберите сбор №1 или №2")
+        if not isinstance(role, ParticipantRole) or role not in (
+                ParticipantRole.DONAT, ParticipantRole.RUBY, ParticipantRole.GUEST):
+            raise ValueError("Выберите корректную роль")
+        if type(user_id) is not int or user_id == 0:
+            raise ValueError("Некорректный Telegram ID")
+        if type(amount) is not int or amount < 1 or amount > 100000:
+            raise ValueError("Количество должно быть положительным")
+        if role == ParticipantRole.GUEST and amount != 1:
+            raise ValueError("Гостевое место назначается только одно")
+        if user_id < 0 and not (
+            new_profile is not None and -1_000_000 < user_id < 0
+            and new_profile.get("external_member") is True
+            and new_profile.get("name") == "Без регистрации"
+        ) and not self._valid_collection_profile_id(user_id):
+            raise ValueError("Второй профиль или участник «Без ID» не найден")
+        if new_profile is not None:
+            if new_profile.get("user_id") != user_id:
+                raise ValueError("Данные нового профиля не совпадают с Telegram ID")
+            if not (new_profile.get("game_nickname") and new_profile.get("game_tag")):
+                raise ValueError("Для нового участника нужны ник и тег")
+
+        try:
+            if slot_number == 1:
+                self._lock_primary_collection_capacity()
+                if self._primary_live_setting("collection_open", "0") != "1":
+                    raise ValueError("Сбор №1 закрыт — участник не добавлен")
+                if expected_round_token:
+                    token = self._primary_live_setting("collection_1_collector_round_token", "")
+                    if str(token) != str(expected_round_token):
+                        raise ValueError("Сбор №1 уже сменился. Откройте форму заново")
+            else:
+                if self.db.get_bind().dialect.name == "sqlite":
+                    self.db.execute(text("BEGIN IMMEDIATE"))
+                round_row = (self.db.query(CollectionSlot)
+                             .filter_by(slot_number=2).with_for_update().first())
+                if round_row is None or round_row.status != "open":
+                    raise ValueError("Сбор №2 закрыт — участник не добавлен")
+                try:
+                    round_settings = json.loads(round_row.settings_json or "{}")
+                except (TypeError, ValueError) as exc:
+                    raise ValueError("Настройки сбора №2 повреждены") from exc
+                if not isinstance(round_settings, dict):
+                    raise ValueError("Настройки сбора №2 повреждены")
+                if expected_round_token and str(
+                    round_settings.get("collector_round_token") or ""
+                ) != str(expected_round_token):
+                    raise ValueError("Сбор №2 уже сменился. Откройте форму заново")
+                if round_settings.get("game_invitation"):
+                    raise ValueError("Приглашения сбора №2 уже отправлены")
+
+            participant = (self.db.query(Participant).filter_by(user_id=user_id)
+                           .with_for_update().first())
+            if new_profile is not None and participant is not None:
+                raise ValueError("Пользователь уже зарегистрирован в базе")
+            if new_profile is None and participant is None:
+                raise ValueError("Пользователь не найден в базе")
+            if participant is None:
+                # Never create a paid legacy participant for collection #2:
+                # its primary profile must remain neutral/pending.
+                participant = Participant(
+                    **{key: value for key, value in new_profile.items()
+                       if hasattr(Participant, key)},
+                )
+                participant.role = ParticipantRole.PENDING
+                participant.tickets = 0
+                participant.ruby_amount = 0
+                participant.total_price = 0
+                participant.paid = False
+                participant.receipt_status = "none"
+                self.db.add(participant)
+
+            if slot_number == 1:
+                if new_profile is None and (
+                    participant.role != ParticipantRole.PENDING
+                    or participant.receipt_status in ("pending", "processing", "approved")
+                    and participant.receipt_file_id
+                ):
+                    raise ValueError("У участника уже есть роль или чек в сборе №1")
+                if role in (ParticipantRole.DONAT, ParticipantRole.RUBY):
+                    self._check_primary_role_capacity(participant, role, amount)
+                else:
+                    if self._primary_guest_mode() in ("e", "none"):
+                        raise ValueError("Бесплатные гости в сборе №1 отключены")
+                    if len(self.get_participants_by_role(ParticipantRole.GUEST)) >= (
+                            self._primary_capacity_limits()["guest"]):
+                        raise ValueError("В сборе №1 закончились гостевые места")
+                participant.role = role
+                participant.tickets = amount if role == ParticipantRole.DONAT else 0
+                participant.ruby_amount = amount if role == ParticipantRole.RUBY else 0
+                participant.total_price = (amount * int(
+                    self._primary_live_setting("price_per_ticket", "0") or 0)
+                    if role == ParticipantRole.DONAT else 0)
+                participant.paid = role in (ParticipantRole.DONAT, ParticipantRole.RUBY)
+                participant.receipt_status = "approved" if participant.paid else "none"
+                participant.approved_at = datetime.now()
+                participant.is_guest = role == ParticipantRole.GUEST
+                result = participant
+            else:
+                if self.get_collection_entry(2, user_id) is not None:
+                    raise ValueError("Пользователь уже записан в сбор №2")
+                capacity = self.get_collection_two_capacity()
+                kind = role.value
+                if kind in ("donat", "ruby"):
+                    if round_settings.get("allow_" + kind) is False:
+                        raise ValueError("Эта роль отключена в сборе №2")
+                    if capacity[kind]["free"] < 1:
+                        raise ValueError("Свободных мест для этой роли в сборе №2 нет")
+                    lower_limit = round_settings.get(
+                        "min_tickets" if kind == "donat" else "min_ruby", 1)
+                    if isinstance(lower_limit, int) and amount < lower_limit:
+                        raise ValueError(f"Минимальное количество: {lower_limit}")
+                    if kind == "donat" and amount > capacity["tickets"]["free"]:
+                        raise ValueError("Билетов в сборе №2 недостаточно")
+                else:
+                    if round_settings.get("guest_admission_mode", "none") in ("none", "e"):
+                        raise ValueError("Бесплатные гости в сборе №2 отключены")
+                    if capacity["guest"]["free"] < 1:
+                        raise ValueError("Гостевые места в сборе №2 закончились")
+                tariffs = self.get_collection_two_tariffs()
+                ticket_cost = int(tariffs[0]) if tariffs else 0
+                entry = CollectionEntry(
+                    collection_id=round_row.id, user_id=user_id,
+                    display_name=str(participant.name or "")[:255],
+                    username=str(participant.username or "")[:255],
+                    game_nickname=str(participant.game_nickname or "")[:100],
+                    game_tag=str(participant.game_tag or "")[:50],
+                    role=kind,
+                    tickets=amount if kind == "donat" else 0,
+                    ruby_amount=amount if kind == "ruby" else 0,
+                    total_price=amount * ticket_cost if kind == "donat" else 0,
+                    is_guest=kind == "guest",
+                    receipt_status="approved" if kind != "guest" else "not_required",
+                    approved_at=datetime.now(),
+                )
+                self.db.add(entry)
+                result = entry
+            self.db.commit()
+            self.db.refresh(result)
+            return result
+        except Exception:
+            self.db.rollback()
+            raise
+
     def register_primary_manual_participant(self, data: Dict) -> Participant:
         """Manual insertion respects the sold-out limit in a single transaction."""
         user_id = data.get("user_id")
