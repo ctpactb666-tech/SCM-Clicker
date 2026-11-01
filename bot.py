@@ -404,6 +404,16 @@ async def main():
     # Инициализация базы данных
     init_db()
     from database import Database
+    # One-time, idempotent repair of the very specific legacy "_дубль"
+    # disagreement. Never guess at other conflicts or touch second profiles.
+    # Do this before publishing rosters / accepting new registration.
+    try:
+        with Database() as db:
+            repaired, unresolved = db.reconcile_legacy_duplicate_tags(dry_run=False)
+        logger.info("SCM nickname consistency: repaired=%s unresolved=%s",
+                    repaired, unresolved)
+    except Exception:
+        logger.exception("SCM nickname consistency check failed; existing data preserved")
     with Database() as db:
         cleaned_primary = db.close_primary_round(only_if_closed=True)
     with Database() as db:
