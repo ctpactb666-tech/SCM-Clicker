@@ -301,7 +301,17 @@ function api(path,opt={}){
     let d=null;try{d=await r.json()}catch(e){}
     if(!r.ok){
       const err=new Error((d&&typeof d==='object'&&d.error)||('Сервер SCM Clicker: HTTP '+r.status));
-      err.status=r.status;err.data=d;throw err;
+      err.status=r.status;err.data=d;
+      if(d&&d.secondary_profile_forbidden===true){
+        // The user can switch profiles while the WebView is already open.
+        // Show a persistent notice rather than a disappearing tap toast.
+        startupStatus(d.error,false);
+        state=null;
+        document.querySelectorAll('button[data-action],#coin').forEach(el=>{
+          el.setAttribute('aria-disabled','true');
+        });
+      }
+      throw err;
     }
     return d;
   });
@@ -902,9 +912,11 @@ async function load(){
     }
   }catch(e){
     reportClientError('startup',e.message,e.stack);
-    const message=e.status===401||e.status===403
-      ? 'Не удалось авторизоваться. Закройте игру и откройте её через кнопку SCM Clicker в боте.'
-      : (e.message||'Сервер SCM Clicker временно недоступен.');
+    const message=e.data&&e.data.secondary_profile_forbidden===true
+      ? e.message
+      : (e.status===401||e.status===403
+        ? 'Не удалось авторизоваться. Закройте игру и откройте её через кнопку SCM Clicker в боте.'
+        : (e.message||'Сервер SCM Clicker временно недоступен.'));
     startupStatus('⚠️ '+message+'\nБаланс не изменён; повторные покупки не выполнялись.',false);
   }finally{startupInFlight=false}
 }

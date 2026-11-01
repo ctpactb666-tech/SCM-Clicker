@@ -367,7 +367,13 @@ def _principal(req):
     if not user:
         raise web.HTTPUnauthorized(text=json.dumps({"error": "Откройте рулетку через SCM Bot в Telegram"}),
                                    content_type="application/json")
-    return int(user["id"])
+    uid = int(user["id"])
+    # Recheck the selected SCM profile on every Roulette API operation,
+    # including spin and prize claims. Signed Telegram identity alone does
+    # not distinguish primary and secondary game nicknames.
+    from game_profile_access import require_primary_game_profile
+    require_primary_game_profile(uid)
+    return uid
 
 
 def weekly_winners(db, now=None):

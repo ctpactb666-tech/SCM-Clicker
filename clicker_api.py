@@ -646,24 +646,36 @@ async def client_error(req):
     return j({'ok':True})
 
 async def auth_session(req):
+    from game_profile_access import require_primary_game_profile
     u=valid_init(req.headers.get('X-Telegram-Init-Data',''))
     if not u:
         uid=_session_user(req)
         if uid:
+            require_primary_game_profile(uid)
             return j({'ok':True,'user_id':uid,'from':'session'})
         raise web.HTTPUnauthorized(text=json.dumps({'error':'Telegram authorization required'}),content_type='application/json')
-    uid=int(u['id']); resp=j({'ok':True,'user_id':uid,'from':'telegram'})
+    uid=int(u['id'])
+    require_primary_game_profile(uid)
+    resp=j({'ok':True,'user_id':uid,'from':'telegram'})
     resp.set_cookie(SESSION_COOKIE,_session_token(uid),max_age=SESSION_TTL,httponly=True,secure=True,samesite='None',path='/')
     return resp
 
 def auth(req):
+    from game_profile_access import require_primary_game_profile
     u=valid_init(req.headers.get('X-Telegram-Init-Data',''))
     if u:
         uid=int(u['id'])
-        return uid,u
-    uid=_session_user(req)
-    if uid:return uid,{'id':uid}
-    raise web.HTTPUnauthorized(text=json.dumps({'error':'Telegram authorization required'}),content_type='application/json')
+    else:
+        uid=_session_user(req)
+        if not uid:
+            raise web.HTTPUnauthorized(text=json.dumps({'error':'Telegram authorization required'}),content_type='application/json')
+        u={'id':uid}
+    # Prevent playing through already-open WebViews and direct API calls.
+    # Web administration remains available to authorized staff regardless of
+    # the nickname profile selected in SCM Bot.
+    if not str(getattr(req,'path','/api/me')).startswith('/api/admin/'):
+        require_primary_game_profile(uid)
+    return uid,u
 
 def _bot_db():
     """Открывает отдельное подключение именно к базе БОТА (PostgreSQL), а не

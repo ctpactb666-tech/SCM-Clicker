@@ -52,6 +52,37 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 
+class PrimaryGameProfileMiddleware(BaseMiddleware):
+    """Prevent launching either Mini App while SCM profile #2 is selected.
+
+    This is a user-friendly launcher check only. APIs independently recheck
+    each request to enforce the rule for previously opened WebViews.
+    """
+    async def __call__(self, handler, event, data):
+        from aiogram.types import Message
+        if (isinstance(event, Message) and event.from_user
+                and event.chat.type == "private"
+                and (event.text or "").strip() in ("🎮 SCM Clicker", "🎰 Рулетка")):
+            from game_profile_access import (
+                PRIMARY_ONLY_MESSAGE, secondary_game_profile_selected,
+            )
+            try:
+                secondary = await asyncio.to_thread(
+                    secondary_game_profile_selected, event.from_user.id)
+            except Exception:
+                logger.exception("SCM_GAME_PROFILE_CHECK_FAILED")
+                await event.answer(
+                    "⚠️ Не удалось проверить выбранный профиль SCM. "
+                    "Попробуйте ещё раз через «👤 Профиль».",
+                    parse_mode=None,
+                )
+                return None
+            if secondary:
+                await event.answer(PRIMARY_ONLY_MESSAGE, parse_mode=None)
+                return None
+        return await handler(event, data)
+
+
 class NicknameReferralCodeMiddleware(BaseMiddleware):
     """90-second invite CODE prompt after successful first +ник ... тег ...
 
@@ -481,6 +512,7 @@ async def main():
     dp.callback_query.outer_middleware(BlockedUserMiddleware())
     dp.message.middleware(PartyTopicCleanMiddleware())
     dp.message.middleware(GroupActivityMiddleware())
+    dp.message.middleware(PrimaryGameProfileMiddleware())
     dp.message.middleware(DeleteMenuButtonPressMiddleware())
 
     # The roulette is optional: one broken extension must not take down

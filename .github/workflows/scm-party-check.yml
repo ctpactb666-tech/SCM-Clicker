@@ -101,6 +101,14 @@ jobs:
           mkdir -p data
           python -m py_compile collector_admin.py collector_config.py bot.py keyboards.py tests/test_admin_collector_edit.py
           python -m unittest discover -s tests -p "test_admin_collector_edit.py" -v
+      - name: Verify primary-profile-only Clicker and roulette access
+        env:
+          DATABASE_URL: sqlite:///data/scm-primary-games-tests.db
+          CLICKER_DATABASE_URL: sqlite:///data/clicker-primary-games-tests.db
+        run: |
+          mkdir -p data
+          python -m py_compile game_profile_access.py clicker_api.py roulette.py bot.py
+          python -m unittest discover -s tests -p "test_primary_only_game_profiles.py" -v
       - name: Verify independent second collection scheduling
         env:
           DATABASE_URL: sqlite:///data/scm-party-scheduler-test.db
