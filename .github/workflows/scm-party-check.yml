@@ -109,6 +109,33 @@ jobs:
           mkdir -p data
           python -m py_compile game_profile_access.py clicker_api.py roulette.py bot.py
           python -m unittest discover -s tests -p "test_primary_only_game_profiles.py" -v
+      - name: Diagnose admin manual participant routing (temporary)
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          import re
+          a=Path('handlers.py').read_text(encoding='utf-8').splitlines()
+          patterns=[
+            r'Добавить в участники сбора',r'Создать / Добавить участников',
+            r'За билеты',r'за билеты',r'Билеты',r'за свой счет',
+            r'admin_create_add',r'admin_user_add',r'admin_add_participant',
+            r'admin_add_user',r'admin_add_in_collection',r'admin_manual_add',
+            r'admin_participant_create',r'admin_users_add',r'admin_add_collection',
+            r'добавить.*участник.*сбор',r'внести.*участник',
+          ]
+          found=[]
+          for i,line in enumerate(a):
+            if any(re.search(p,line,re.IGNORECASE) for p in patterns):
+              found.append(i)
+          print('Total hits:',len(found),'of',len(a),'lines')
+          for i in found[:90]:
+            print(f'HIT {i+1}: {a[i][:280]}')
+          print('--- Selected details ---')
+          for i in found[:22]:
+            print(f'=== {i+1} ===')
+            for j in range(max(0,i-11),min(len(a),i+22)):
+              print(f'{j+1}: {a[j][:320]}')
+          PY
       - name: Verify independent second collection scheduling
         env:
           DATABASE_URL: sqlite:///data/scm-party-scheduler-test.db
