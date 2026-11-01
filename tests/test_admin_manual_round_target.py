@@ -71,6 +71,24 @@ class AdminRoundTargetTests(unittest.TestCase):
             "external_member": True,
         }
 
+    def test_no_id_manually_paid_player_uses_second_only(self):
+        synthetic = -12
+        with Database() as db:
+            row = db.admin_place_participant_in_round(
+                2, synthetic, ParticipantRole.DONAT, 2,
+                new_profile={
+                    "user_id": synthetic, "name": "Без регистрации",
+                    "game_nickname": "Player12", "game_tag": "TAG12",
+                    "external_member": True,
+                },
+                expected_round_token="NIGHT-B",
+            )
+            self.assertEqual(row.user_id, synthetic)
+            self.assertEqual(row.tickets, 2)
+            self.assertEqual(db.get_participant(synthetic).role, ParticipantRole.PENDING)
+            self.assertEqual(db.get_collection_two_capacity()["tickets"]["confirmed"], 2)
+            self.assertEqual(db.get_current_collection_roster(1), [])
+
     def test_create_dealer_while_first_closed_goes_only_to_second(self):
         uid = 812341
         with Database() as db:
