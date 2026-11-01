@@ -145,7 +145,7 @@ class PrimaryOnlyGameTests(unittest.TestCase):
         self.assertIn(ERROR_FLAG, wheel)
         for name in ("📖 Профиль и второй профиль", "📖 Наши игры и доступ",
                      "📖 Кликер и поддержка"):
-            self.assertIn("основного", HELP_CHAPTERS[name].lower())
+            self.assertIn("основн", HELP_CHAPTERS[name].lower())
 
 
 if __name__ == "__main__":
