@@ -1035,7 +1035,7 @@ class Database:
                         "ruby": ParticipantRole.RUBY,
                         "guest": ParticipantRole.GUEST,
                     }
-                    for e in eligible:
+                    for e in sorted(eligible, key=lambda item: item.user_id):
                         if e.role not in role_map:
                             continue
                         self._stage_completed_rating_credit(
@@ -1104,6 +1104,54 @@ class Database:
             self.db.rollback()
             raise
 
+    def open_primary_round(self, *, new_round=True):
+        """Open/reset lifecycle markers in one transaction, preserving backup-resume markers."""
+        try:
+            self._lock_primary_collection_capacity()
+            values = {"collection_open": "1"}
+            if new_round:
+                values.update(rating_primary_round_counted="0", collection_test_mode="0",
+                              collection_1_game_invitation="{}",
+                              collection_1_game_invite_published_token="")
+            for key, value in values.items():
+                row = self.db.query(Settings).filter_by(key=key).first()
+                if row is None:
+                    self.db.add(Settings(key=key, value=value))
+                else:
+                    row.value = value
+            self.db.commit()
+            for key in values:
+                Database._settings_cache.pop(key, None)
+        except Exception:
+            self.db.rollback()
+            raise
+
+    def _stage_primary_round_close(self):
+        """Caller holds the primary admission lock; commit is owned by caller."""
+        self.create_backup("Перед очисткой текущего состава сбора №1", _commit=False)
+        self.db.query(Participant).update({
+            "role": ParticipantRole.PENDING, "tickets": 0, "ruby_amount": 0,
+            "total_price": 0, "paid": False, "is_guest": False, "guest_via_plus": False,
+            "approved_at": None, "invite_sent": False, "meeting_confirmed": False,
+            "pending_role": None, "pending_tickets": 0, "pending_ruby_amount": 0,
+            "pending_total_price": 0, "receipt_file_id": None,
+            "receipt_status": "none", "receipt_admin_messages": None,
+        }, synchronize_session=False)
+        for key, value in (("collection_open", "0"), ("plus_guest_extra_slots", "0")):
+            setting = self.db.query(Settings).filter_by(key=key).first()
+            if setting is None:
+                self.db.add(Settings(key=key, value=value))
+            else:
+                setting.value = value
+        self.db.query(Settings).filter(
+            Settings.key.like("primary_payment_started:%") |
+            Settings.key.like("primary_receipt_token:%") |
+            Settings.key.like("scm_transfer_pending_receipt:1:%")
+        ).delete(synchronize_session=False)
+        self.db.query(Statistic).delete()
+        for key in ("collection_open", "plus_guest_extra_slots"):
+            Database._settings_cache.pop(key, None)
+
     def close_primary_round(self, *, only_if_closed=False):
         """Snapshot and clear all round-specific fields atomically; keep profiles/balances."""
         try:
@@ -1121,27 +1169,7 @@ class Database:
             if only_if_closed and not count:
                 self.db.rollback()
                 return 0
-            self.create_backup("Перед очисткой текущего состава сбора №1", _commit=False)
-            self.db.query(Participant).update({
-                "role": ParticipantRole.PENDING, "tickets": 0, "ruby_amount": 0,
-                "total_price": 0, "paid": False, "is_guest": False, "guest_via_plus": False,
-                "approved_at": None, "invite_sent": False, "meeting_confirmed": False,
-                "pending_role": None, "pending_tickets": 0, "pending_ruby_amount": 0,
-                "pending_total_price": 0, "receipt_file_id": None,
-                "receipt_status": "none", "receipt_admin_messages": None,
-            }, synchronize_session=False)
-            for key, value in (("collection_open", "0"), ("plus_guest_extra_slots", "0")):
-                setting = self.db.query(Settings).filter_by(key=key).first()
-                if setting is None:
-                    self.db.add(Settings(key=key, value=value))
-                else:
-                    setting.value = value
-            self.db.query(Settings).filter(
-                Settings.key.like("primary_payment_started:%") |
-                Settings.key.like("primary_receipt_token:%") |
-                Settings.key.like("scm_transfer_pending_receipt:1:%")
-            ).delete(synchronize_session=False)
-            self.db.query(Statistic).delete()
+            self._stage_primary_round_close()
             self.db.commit()
             self.db.expire_all()
             Database._settings_cache.pop("collection_open", None)
@@ -1402,7 +1430,7 @@ class Database:
                 # five-minute auto-finish previously bypassed it entirely.
                 # This runs only while slot.status == open, under the row lock;
                 # ratings, archive and status commit in a single transaction.
-                for e in entries:
+                for e in sorted(entries, key=lambda item: item.user_id):
                     approved_guest = (
                         e.role == "guest" and e.is_guest
                         and e.approved_at is not None
@@ -4702,62 +4730,142 @@ class Database:
         """
         if role not in (ParticipantRole.DONAT, ParticipantRole.RUBY, ParticipantRole.GUEST):
             raise ValueError("Invalid rating role")
-        row = self.db.query(UserRatingStats).filter_by(user_id=int(user_id)).first()
-        if row is None:
-            row = UserRatingStats(user_id=int(user_id), name=name, username=username)
-            self.db.add(row)
-        row.name = name or row.name or f"ID {user_id}"
-        row.username = username
-        if role == ParticipantRole.DONAT:
-            row.times_donat = (row.times_donat or 0) + 1
-            row.tickets_total = (row.tickets_total or 0) + max(0, int(tickets or 0))
-        elif role == ParticipantRole.RUBY:
-            row.times_ruby = (row.times_ruby or 0) + 1
-            row.ruby_total = (row.ruby_total or 0) + max(0, int(ruby_amount or 0))
+        # Different collections hold different locks. A Python read/modify/write
+        # loses one increment when they finish for the same person concurrently.
+        # UPSERT makes both first insertion and every counter increment atomic.
+        dialect = self.db.get_bind().dialect.name
+        if dialect == "postgresql":
+            from sqlalchemy.dialects.postgresql import insert
+        elif dialect == "sqlite":
+            from sqlalchemy.dialects.sqlite import insert
         else:
-            row.times_guest = (row.times_guest or 0) + 1
+            raise ValueError("Unsupported rating database")
+        increments = {
+            "times_donat": int(role == ParticipantRole.DONAT),
+            "times_ruby": int(role == ParticipantRole.RUBY),
+            "times_guest": int(role == ParticipantRole.GUEST),
+            "tickets_total": max(0, int(tickets or 0)) if role == ParticipantRole.DONAT else 0,
+            "ruby_total": max(0, int(ruby_amount or 0)) if role == ParticipantRole.RUBY else 0,
+        }
+        values = dict(user_id=int(user_id), name=name or f"ID {user_id}", username=username,
+                      updated_at=datetime.now(), **increments)
+        updates = {field: func.coalesce(getattr(UserRatingStats, field), 0) + amount
+                   for field, amount in increments.items()}
+        updates.update(name=name or UserRatingStats.name, username=username, updated_at=datetime.now())
+        self.db.execute(insert(UserRatingStats).values(**values).on_conflict_do_update(
+            index_elements=[UserRatingStats.user_id], set_=updates))
+        for loaded in list(self.db.identity_map.values()):
+            if isinstance(loaded, UserRatingStats) and loaded.__dict__.get("user_id") == int(user_id):
+                self.db.expire(loaded)
+
+    def _stage_completed_primary_round_credit(self) -> int:
+        """Stage scores and the once-per-round marker under the primary lock."""
+        marker_key = "rating_primary_round_counted"
+        if (self._primary_live_setting("collection_open", "0") != "1"
+                or self._primary_live_setting("collection_test_mode", "0") == "1"
+                or self._primary_live_setting(marker_key, "0") == "1"):
+            return 0
+        participants = self.get_eligible_participants()
+        if not participants:
+            return 0
+        for person in sorted(participants, key=lambda item: item.user_id):
+            self._stage_completed_rating_credit(
+                person.user_id, person.name, person.username, person.role,
+                tickets=person.tickets, ruby_amount=person.ruby_amount)
+        marker = self.db.query(Settings).filter_by(key=marker_key).first()
+        if marker is None:
+            self.db.add(Settings(key=marker_key, value="1"))
+        else:
+            marker.value = "1"
+        Database._settings_cache.pop(marker_key, None)
+        return len(participants)
 
     def credit_completed_primary_round(self) -> int:
-        """Count actual primary guests/dealers/sponsors once per completed round.
-
-        This also covers the automatic close five minutes after game invitations.
-        It intentionally does NOT credit cancellations, incomplete registrations,
-        or test rounds. The marker and scores are committed atomically.
-        """
-        marker_key = "rating_primary_round_counted"
+        """Credit every confirmed role once, including manually added/E-paid guests."""
         try:
-            # Callers may have opened a read-only SQLite transaction while
-            # building backup/roster snapshots. BEGIN IMMEDIATE inside it
-            # fails with "cannot start a transaction within a transaction".
-            # Both completion callers commit any preceding writes first.
-            if (self.db.get_bind().dialect.name == "sqlite"
-                    and self.db.in_transaction()):
+            if self.db.get_bind().dialect.name == "sqlite" and self.db.in_transaction():
                 self.db.commit()
+            self._lock_primary_collection_capacity()
+            count = self._stage_completed_primary_round_credit()
+            self.db.commit()
+            return count
+        except Exception:
+            self.db.rollback()
+            raise
+
+    def record_primary_game_invitation(self, expected_round_token: str, *, chat_id=None, topic_id=None):
+        """Persist the real post time; restarts must not lose rating finalization."""
+        token = str(expected_round_token or "")
+        if not token:
+            raise ValueError("Не задан идентификатор сбора №1")
+        try:
+            self._lock_primary_collection_capacity()
+            if (self._primary_live_setting("collection_open", "0") != "1"
+                    or self._primary_live_setting("collection_1_collector_round_token", "") != token):
+                raise ValueError("Сбор №1 уже сменился или закрыт")
+            key = "collection_1_game_invitation"
+            current = self.db.query(Settings).filter_by(key=key).first()
+            try:
+                saved = json.loads(current.value or "{}") if current else {}
+            except (ValueError, TypeError):
+                saved = {}
+            # Retrying a published round must not push its deadline forward.
+            if not isinstance(saved, dict) or saved.get("token") != token:
+                saved = {"token": token, "posted_at": datetime.now(timezone.utc).isoformat(),
+                         "chat_id": chat_id, "topic_id": topic_id}
+            for setting_key, value in (
+                (key, json.dumps(saved, ensure_ascii=False)),
+                ("collection_1_game_invite_published_token", token),
+            ):
+                row = self.db.query(Settings).filter_by(key=setting_key).first()
+                if row is None:
+                    self.db.add(Settings(key=setting_key, value=value))
+                else:
+                    row.value = value
+                Database._settings_cache.pop(setting_key, None)
+            self.db.commit()
+            return saved
+        except Exception:
+            self.db.rollback()
+            raise
+
+    def finish_primary_after_invite_if_due(self, *, now=None, delay_seconds=300):
+        """Atomically rate and clear only the posted primary round, after its deadline."""
+        if type(delay_seconds) is not int or delay_seconds < 0:
+            raise ValueError("Некорректная задержка завершения")
+        now = now or datetime.now(timezone.utc)
+        if now.tzinfo is None:
+            raise ValueError("Требуется время с часовым поясом")
+        try:
             self._lock_primary_collection_capacity()
             if self._primary_live_setting("collection_open", "0") != "1":
                 self.db.rollback()
-                return 0
-            if (self._primary_live_setting("collection_test_mode", "0") == "1"
-                    or self._primary_live_setting(marker_key, "0") == "1"):
+                return None
+            raw = self._primary_live_setting("collection_1_game_invitation", "{}")
+            batch = json.loads(raw)
+            token = self._primary_live_setting("collection_1_collector_round_token", "")
+            if (not isinstance(batch, dict) or not token or batch.get("token") != token
+                    or self._primary_live_setting("collection_1_game_invite_published_token", "") != token):
                 self.db.rollback()
-                return 0
-            participants = self.get_eligible_participants()
-            if not participants:
+                return None
+            posted = datetime.fromisoformat(batch["posted_at"])
+            if posted.tzinfo is None:
+                raise ValueError("Время приглашения без часового пояса")
+            if now.astimezone(timezone.utc) < posted + timedelta(seconds=delay_seconds):
                 self.db.rollback()
-                return 0
-            for p in participants:
-                self._stage_completed_rating_credit(
-                    p.user_id, p.name, p.username, p.role,
-                    tickets=p.tickets, ruby_amount=p.ruby_amount)
-            marker = self.db.query(Settings).filter_by(key=marker_key).first()
-            if marker is None:
-                self.db.add(Settings(key=marker_key, value="1"))
-            else:
-                marker.value = "1"
+                return None
+            test_mode = self._primary_live_setting("collection_test_mode", "0") == "1"
+            if not test_mode and (self.get_pending_receipts() or not self.get_eligible_participants()):
+                self.db.rollback()
+                return None
+            credited = self._stage_completed_primary_round_credit()
+            self._stage_primary_round_close()
             self.db.commit()
-            Database._settings_cache.pop(marker_key, None)
-            logger.info("Completed primary round credited: %s confirmed players", len(participants))
-            return len(participants)
+            self.db.expire_all()
+            for key in ("collection_open", "plus_guest_extra_slots", "rating_primary_round_counted"):
+                Database._settings_cache.pop(key, None)
+            return {"status": "closed" if test_mode else "finished", "ratings_credited": credited,
+                    "chat_id": batch.get("chat_id"), "topic_id": batch.get("topic_id")}
         except Exception:
             self.db.rollback()
             raise
@@ -4767,21 +4875,15 @@ class Database:
         для донатера, рубины для спонсора) - вызывается ТОЛЬКО при настоящем
         "🎯 Завершить сбор" (сбор состоялся), никогда при "⏸ Закрыть сбор"
         (досрочная отмена) - именно это отличает рейтинг от обычной статистики."""
-        entry = self.db.query(UserRatingStats).filter(UserRatingStats.user_id == user_id).first()
-        if not entry:
-            entry = UserRatingStats(user_id=user_id, name=name, username=username)
-            self.db.add(entry)
-        entry.name = name
-        entry.username = username
-        if role == ParticipantRole.DONAT:
-            entry.times_donat = (entry.times_donat or 0) + 1
-            entry.tickets_total = (entry.tickets_total or 0) + amount
-        elif role == ParticipantRole.RUBY:
-            entry.times_ruby = (entry.times_ruby or 0) + 1
-            entry.ruby_total = (entry.ruby_total or 0) + amount
-        elif role == ParticipantRole.GUEST:
-            entry.times_guest = (entry.times_guest or 0) + 1
-        self.db.commit()
+        try:
+            self._stage_completed_rating_credit(
+                user_id, name, username, role,
+                tickets=amount if role == ParticipantRole.DONAT else 0,
+                ruby_amount=amount if role == ParticipantRole.RUBY else 0)
+            self.db.commit()
+        except Exception:
+            self.db.rollback()
+            raise
 
     def get_badge_leaderboard(self, limit: int = 20) -> List[UserRatingStats]:
         """Топ по общему числу участий (донатер+спонсор+гость) за текущий

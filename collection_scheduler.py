@@ -25,6 +25,11 @@ def _auto_open_second(local_now):
         return db.auto_open_collection_two_if_due(local_now)
 
 
+def _finish_primary_after_invite():
+    with Database() as db:
+        return db.finish_primary_after_invite_if_due()
+
+
 def _finish_second_after_invite():
     with Database() as db:
         return db.finish_collection_two_after_invite_if_due()
@@ -112,12 +117,35 @@ async def collection_two_auto_open_watchdog(bot, interval_seconds=20):
         except Exception:
             logger.exception("Error checking scheduled opening of collection 2")
         try:
+            await primary_invitation_finish_once(bot)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception("Error checking primary game invitation finalization")
+        try:
             await collection_two_invitation_finish_once(bot)
         except asyncio.CancelledError:
             raise
         except Exception:
             logger.exception("Error checking collection 2 game invitation finalization")
         await asyncio.sleep(interval_seconds)
+
+
+async def primary_invitation_finish_once(bot):
+    """Resume first-round completion after restart; score/cleanup commits before Telegram."""
+    event = await run_background_db(_finish_primary_after_invite)
+    if not isinstance(event, dict) or event.get("status") not in ("finished", "closed"):
+        return
+    from handlers import update_party_slots_message
+    await update_party_slots_message(bot)
+    logger.info("Primary auto-finish: credited %s participants", event["ratings_credited"])
+    if event.get("chat_id"):
+        await bot.send_message(
+            event["chat_id"],
+            ("🏁 Сбор №1 завершён! Спасибо за участие в SCM Party!"
+             if event["status"] == "finished" else "🧪 Тестовый сбор №1 закрыт."),
+            message_thread_id=event.get("topic_id"), parse_mode=None,
+        )
 
 
 async def collection_two_invitation_finish_once(bot):

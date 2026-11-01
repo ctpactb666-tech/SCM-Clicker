@@ -643,12 +643,9 @@ def set_party_time(db, time_str: str):
     db.set_setting('party_datetime', party_dt.isoformat() if party_dt else '')
 
 def mark_collection_opened(db, *, new_round: bool = True):
-    """Open the primary round and reset the completed-game rating marker."""
-    db.set_setting('collection_open', '1')
-    if new_round:
-        # An actual NEW round can earn one rating credit. Restoring a backup
-        # does not reset this marker and must not double-count an old result.
-        db.set_setting('rating_primary_round_counted', '0')
+    """A new real round resets rating/test/timer state; backup resume preserves it."""
+    db.open_primary_round(new_round=new_round)
+
 def get_active_payment_info() -> Dict[str, str]:
     """Возвращает актуальные реквизиты оплаты: сначала из БД (если админ их менял), иначе из .env"""
     with Database() as db:
@@ -17936,54 +17933,10 @@ async def game_reminder_watchdog(bot):
         await asyncio.sleep(60)
 
 async def close_collection_after_invite(bot, delay_seconds: int = 300):
-    """Закрывает сбор через delay_seconds (по умолчанию 5 минут) после того,
-    как в группу отправлена кнопка "Войти в игру" (см. invsel_send). Заменяет
-    собой старое автозакрытие "через час после party_time" - теперь привязано
-    к реальному моменту, когда все данные разосланы и игра действительно
-    вот-вот начнётся, а не к заранее заданному времени."""
+    """Compatibility wake-up; persisted round metadata owns the actual deadline."""
     await asyncio.sleep(delay_seconds)
-    try:
-        with Database() as db:
-            if db.get_setting('collection_open', '0') != '1':
-                return  # уже закрыт вручную/по-другому - ничего не делаем
-
-            db.create_backup("Авто: закрытие через 5 мин после 'Войти в игру'")
-            # См. тот же комментарий про баг с "чек отклонён - попробуйте
-            # снова", застревающий навсегда - сбрасываем и тех, кто ещё
-            # PENDING с чеком на проверке/отклонённым, не только уже
-            # одобренных.
-            paid_participants = [
-                p for p in db.get_all_participants()
-                if p.role in (ParticipantRole.DONAT, ParticipantRole.RUBY, ParticipantRole.GUEST)
-                or (p.role == ParticipantRole.PENDING and p.receipt_status in ('pending', 'rejected'))
-            ]
-            reset_ids = [p.user_id for p in paid_participants]
-            # Как при ручном завершении: не переносить деньги и регистрации
-            # прошедшего сбора в статистику следующего. Бэкап выше уже создан.
-            rating_count = db.credit_completed_primary_round()
-            db.reset_stats()
-            db.close_primary_round()
-
-        welcome_chat_id = get_welcome_chat_id()
-        if welcome_chat_id and reset_ids:
-            try:
-                await bot.send_message(
-                    welcome_chat_id,
-                    "🏁 *Игра окончена!*\n\n"
-                    "Сбор автоматически закрыт. Спасибо всем за участие, "
-                    "увидимся на следующей SCM Party! 🎉",
-                    message_thread_id=get_welcome_topic_id(),
-                    parse_mode="Markdown"
-                )
-            except Exception as e:
-                logger.warning(f"Не удалось опубликовать 'Игра окончена' в группу: {e}")
-
-        await update_party_slots_message(bot)
-        logger.info(
-            "🏁 Авто-закрытие сбора после приглашения в игру: очищено %s, "
-            "зачтено в рейтинге %s участников", len(reset_ids), rating_count)
-    except Exception as e:
-        logger.error(f"Ошибка в close_collection_after_invite: {e}")
+    from collection_scheduler import primary_invitation_finish_once
+    await primary_invitation_finish_once(bot)
 
 @router.callback_query(F.data == "admin_manage_users")
 async def admin_manage_users(callback: CallbackQuery):
@@ -23020,11 +22973,11 @@ async def invsel_send(callback: CallbackQuery, state: FSMContext, *, from_ready=
                 parse_mode="Markdown"
             )
             with Database() as db:
-                db.set_setting("collection_1_game_invite_published_token",
-                               str(data["invite_round_token"]))
-            # Сбор закроется через 5 минут после этого сообщения (не по
-            # заранее заданному времени party_time) - см. close_collection_after_invite.
-            asyncio.create_task(close_collection_after_invite(callback.bot))
+                db.record_primary_game_invitation(
+                    str(data["invite_round_token"]), chat_id=welcome_chat_id,
+                    topic_id=get_welcome_topic_id(),
+                )
+            # The scheduler persists across restarts and validates this round's token.
         except Exception as e:
             logger.warning(f"Не удалось опубликовать готовый список с кнопкой Войти в игру в группу: {e}")
 
