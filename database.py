@@ -2622,8 +2622,18 @@ class Database:
         return self.db.query(Participant).filter(Participant.username.ilike(clean)).first()
 
     def get_participant_by_tag(self, tag: str) -> Optional[Participant]:
-        """Ищет участника по игровому тегу (регистр не важен)."""
-        return self.db.query(Participant).filter(Participant.game_tag.ilike(tag)).first()
+        """Exact case-insensitive tag lookup; underscores and % are literal.
+
+        Using ILIKE(tag) treated '_' and '%' as SQL wildcards, which could
+        incorrectly report another player's distinct tag as already occupied.
+        """
+        from sqlalchemy import func
+        tag = (tag or "").strip()
+        if not tag:
+            return None
+        return (self.db.query(Participant)
+                .filter(func.lower(Participant.game_tag) == tag.lower())
+                .order_by(Participant.user_id).first())
 
     def get_all_participants(self) -> List[Participant]:
         """Сортировка по времени первого одобрения чека (approved_at) - так
@@ -3918,11 +3928,16 @@ class Database:
         value = query.strip().lstrip('@')[:80]
         if not value:
             return []
+        # Literal substring search: '_' in actual game tags is not an SQL
+        # wildcard and must not cause the wrong player to be displayed.
+        escaped = (value.replace("\\", "\\\\")
+                   .replace("%", "\\%").replace("_", "\\_"))
+        pattern = f"%{escaped}%"
         clauses = [
-            Participant.game_nickname.ilike(f"%{value}%"),
-            Participant.game_tag.ilike(f"%{value}%"),
-            Participant.name.ilike(f"%{value}%"),
-            Participant.username.ilike(f"%{value}%"),
+            Participant.game_nickname.ilike(pattern, escape="\\"),
+            Participant.game_tag.ilike(pattern, escape="\\"),
+            Participant.name.ilike(pattern, escape="\\"),
+            Participant.username.ilike(pattern, escape="\\"),
         ]
         if (value.isdigit() or (value.startswith("-") and value[1:].isdigit())) and len(value.lstrip("-")) <= 18:
             clauses.append(Participant.user_id == int(value))
