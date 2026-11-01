@@ -2745,6 +2745,18 @@ class Database:
                 for key, value in data.items():
                     if hasattr(participant, key):
                         setattr(participant, key, value)
+                # Explicit edits of the primary game identity must reach the
+                # topic registry as well. Never overwrite a second profile.
+                if user_id > 0 and ("game_nickname" in data or "game_tag" in data):
+                    nickname = (participant.game_nickname or "").strip()
+                    tag = (participant.game_tag or "").strip()
+                    if nickname and tag:
+                        registry = self.db.query(NicknameRegistry).filter_by(
+                            user_id=user_id).first()
+                        if registry is not None:
+                            registry.game_nickname = nickname
+                            registry.game_tag = tag
+                        self._sync_active_collection_identity(user_id, nickname, tag)
                 self.db.commit()
                 self.db.refresh(participant)
                 logger.info(f"✅ Обновлен участник: {participant.name}")
@@ -4242,6 +4254,91 @@ class Database:
 
     # ===== НИКИ И ТЕГИ ИЗ ГРУППЫ =====
 
+    def _sync_active_collection_identity(self, user_id: int, nickname: str, tag: str):
+        """Keep live roster copies current without rewriting finished-round history.
+
+        Only the positive Telegram ID is touched: -user_id is an independent
+        second game profile and must never inherit the primary tag.
+        Caller commits the registry, primary user and roster in one transaction.
+        """
+        if user_id <= 0:
+            return
+        from models import CollectionEntry, CollectionSlot
+        open_slots = (self.db.query(CollectionSlot.id)
+                      .filter(CollectionSlot.status == "open").all())
+        slot_ids = [slot_id for (slot_id,) in open_slots]
+        if slot_ids:
+            (self.db.query(CollectionEntry)
+             .filter(CollectionEntry.collection_id.in_(slot_ids),
+                     CollectionEntry.user_id == user_id)
+             .update({"game_nickname": nickname, "game_tag": tag},
+                     synchronize_session="fetch"))
+
+    def reconcile_legacy_duplicate_tags(self, *, dry_run: bool = True) -> tuple[int, int]:
+        """Repair only provable *_дубль disagreements for the SAME primary ID.
+
+        A suffix alone is NOT proof of corruption: a genuine second profile or
+        unrelated tag is never rewritten. If the topic registry and primary
+        participant disagree by exactly this artificial suffix, the unsuffixed
+        value wins only when no different profile or registry owns that tag.
+        All other disagreements need an administrator's explicit decision.
+        Returns (safe_matches, ambiguous_or_conflicting_matches).
+        """
+        from sqlalchemy import or_, func
+        suffix = "_дубль"
+        candidates = (
+            self.db.query(NicknameRegistry, Participant)
+            .join(Participant, Participant.user_id == NicknameRegistry.user_id)
+            .filter(Participant.user_id > 0)
+            .filter(or_(
+                NicknameRegistry.game_tag.ilike("%\\_дубль", escape="\\"),
+                Participant.game_tag.ilike("%\\_дубль", escape="\\"),
+            ))
+            .all()
+        )
+        corrected, skipped = 0, 0
+        try:
+            for registry, primary in candidates:
+                profile_tag = (primary.game_tag or "").strip()
+                registry_tag = (registry.game_tag or "").strip()
+                if (profile_tag.casefold().endswith(suffix)
+                        and profile_tag[:-len(suffix)].casefold() == registry_tag.casefold()):
+                    canonical = registry_tag
+                elif (registry_tag.casefold().endswith(suffix)
+                      and registry_tag[:-len(suffix)].casefold() == profile_tag.casefold()):
+                    canonical = profile_tag
+                else:
+                    skipped += 1
+                    continue
+                if not canonical:
+                    skipped += 1
+                    continue
+                other_user = self.db.query(Participant.id).filter(
+                    Participant.user_id != primary.user_id,
+                    func.lower(Participant.game_tag) == canonical.lower(),
+                ).first()
+                other_registry = self.db.query(NicknameRegistry.id).filter(
+                    NicknameRegistry.user_id != primary.user_id,
+                    func.lower(NicknameRegistry.game_tag) == canonical.lower(),
+                ).first()
+                if other_user or other_registry:
+                    skipped += 1
+                    continue
+                corrected += 1
+                if not dry_run:
+                    primary.game_tag = canonical
+                    registry.game_tag = canonical
+                    self._sync_active_collection_identity(
+                        primary.user_id, (primary.game_nickname or "").strip(), canonical)
+                    logger.info("Reconciled legacy SCM duplicate tag for Telegram ID %s",
+                                primary.user_id)
+            if not dry_run and corrected:
+                self.db.commit()
+            return corrected, skipped
+        except Exception:
+            self.db.rollback()
+            raise
+
     def save_nickname_tag(self, user_id: int, name: str, nickname: str, tag: str, message_id: int = None) -> NicknameRegistry:
         """Сохраняет/обновляет ник и тег пользователя, полученные из темы 'Ники и теги'.
         message_id - id сообщения "+ник/*ник" в группе, запоминаем его, чтобы при следующей
@@ -4261,6 +4358,15 @@ class Database:
                     message_id=message_id
                 )
                 self.db.add(record)
+            # Registration and subsequent *ник edits update the PRIMARY
+            # profile atomically with the nickname-topic registry. This also
+            # makes bot search, /profile and the current roster agree.
+            if user_id > 0:
+                primary = self.db.query(Participant).filter_by(user_id=user_id).first()
+                if primary is not None:
+                    primary.game_nickname = nickname
+                    primary.game_tag = tag
+                    self._sync_active_collection_identity(user_id, nickname, tag)
             self.db.commit()
             self.db.refresh(record)
             logger.info(f"✅ Ник/тег сохранён: {name} -> {nickname} / {tag}")
