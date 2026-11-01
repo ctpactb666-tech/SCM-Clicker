@@ -38,7 +38,7 @@ class ClickerSimplifiedUiTests(unittest.TestCase):
             'id="taskGrid"',
             "openUser('rating')", "openUser('upgrades')",
             "loadRating()", "/api/leaderboard?period=all",
-            'Общий рейтинг', 'Игроки по общему балансу Е', 'Общий баланс SCM Party',
+            'Общий рейтинг', 'Игроки по общему балансу Е',
         ):
             with self.subTest(kept=kept):
                 self.assertIn(kept, source)
@@ -69,10 +69,10 @@ class ClickerSimplifiedUiTests(unittest.TestCase):
 
     def test_avatar_fallback_and_opaque_script_logs_are_nonfatal(self):
         source = (Path(__file__).resolve().parent.parent / "index.html").read_text("utf-8")
-        self.assertIn("const unavailableAvatarIds=new Set()",source)
-        self.assertIn("if(!Number.isSafeInteger(id)||id<=0||unavailableAvatarIds.has(id))",source)
-        self.assertIn("unavailableAvatarIds.add(",source)
-        self.assertIn("this.dataset.fallback",source)
+        self.assertIn("const avatarFailures=new Map()",source)
+        self.assertIn("if(!Number.isSafeInteger(id)||id<=0||(avatarFailures.get(id)||0)>Date.now())",source)
+        self.assertIn("avatarFailures.set(${id},Date.now()+60000)",source)
+        self.assertIn('class="avatar-fallback"',source)
         self.assertIn("const opaque=e.message==='Script error.'&&!e.error&&!e.lineno",source)
         self.assertIn("opaque?'opaque-script':'error'",source)
 

@@ -41,7 +41,7 @@ class RouletteMediaPerformanceTests(unittest.TestCase):
     def test_sound_preference_is_not_reset_on_tab_change(self):
         self.assertIn("heroVideo.muted=!heroVideo.muted;", self.js)
         self.assertIn("heroSoundToggle.dataset.muted=String(muted);", self.js)
-        video_controller = self.js.split("syncHeroVideoPlayback=()=>{", 1)[1].split(
+        video_controller = self.js.rsplit("syncHeroVideoPlayback=()=>{", 1)[1].split(
             "heroSoundToggle?.addEventListener('pointerdown'", 1
         )[0]
         self.assertNotIn("heroVideo.muted=", video_controller)

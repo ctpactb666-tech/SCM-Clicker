@@ -108,8 +108,8 @@ class RouletteExtendedTest(unittest.TestCase):
 
         # The drawn labels must use actual prize titles, not generic gift tags.
         self.assertIn("function wheelLabelLines(", script)
-        self.assertIn("String(p.title||'ПРИЗ')", script)
-        self.assertIn("wheelLabelLines(c,label,maxTextWidth,2)", script)
+        self.assertIn("String(prize.title||'ПРИЗ')", script)
+        self.assertIn("wheelLabelLines(c,label,maxTextWidth,maxLines)", script)
         self.assertIn("const chance=Math.max(0,Math.min(100,Number(p.chance)||0))", script)
         self.assertIn("chance-track", script)
         self.assertIn("data-complete=", script)
@@ -122,9 +122,9 @@ class RouletteExtendedTest(unittest.TestCase):
             self.assertIn("('" + element_id + "')", script)
         for name in ('home', 'wheel', 'tasks', 'prizes'):
             self.assertIn('data-nav="' + name + '"', html)
-        self.assertIn('class="cta-wheel-icon"', html)
+        self.assertIn('class="scm-wheel-icon"', html)
         for rule in ("SCM PARTY • DESIGN SYSTEM V3", ".chance-track",
-                     ".wheel-status", ".cta-wheel-icon",
+                     ".wheel-status", ".scm-wheel-icon",
                      "#bottomNav button.active", "scmBulbChaseGPU"):
             self.assertIn(rule, css)
 

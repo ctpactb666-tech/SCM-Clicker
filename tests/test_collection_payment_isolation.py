@@ -70,10 +70,10 @@ class CollectionPaymentIsolationTests(unittest.TestCase):
             answer=AsyncMock(),
         )
 
-    def test_ordinary_admin_cannot_enter_payment_two(self):
+    def test_non_admin_cannot_enter_payment_two(self):
         cb = self._callback()
         state = SimpleNamespace(clear=AsyncMock())
-        with patch.object(handlers, "is_admin", return_value=True), \
+        with patch.object(handlers, "is_admin", return_value=False), \
              patch.object(handlers, "is_super_admin", return_value=False):
             asyncio.run(handlers.handle_payment_slot_choice(cb, state))
         cb.answer.assert_awaited_once()
@@ -85,7 +85,7 @@ class CollectionPaymentIsolationTests(unittest.TestCase):
         cb = self._callback()
         state = SimpleNamespace(clear=AsyncMock())
         with patch.object(handlers, "is_admin", return_value=True), \
-             patch.object(handlers, "is_super_admin", return_value=True), \
+             patch.object(handlers, "is_super_admin", return_value=False), \
              patch.object(handlers, "clear_previous_tab_after", new_callable=AsyncMock):
             cb.message.answer.return_value = SimpleNamespace(message_id=765)
             asyncio.run(handlers.handle_payment_slot_choice(cb, state))

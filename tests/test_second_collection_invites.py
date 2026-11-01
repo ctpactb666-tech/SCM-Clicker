@@ -225,7 +225,7 @@ class SecondCollectionInvitationTests(unittest.TestCase):
 
         asyncio.run(run())
 
-    def test_invite_choice_sets_state_and_does_not_start_first_collection(self):
+    def test_obsolete_invite_choice_cannot_bypass_ready_notification(self):
         async def run():
             callback = SimpleNamespace(
                 data="collection_slot:invite:2",
@@ -239,9 +239,10 @@ class SecondCollectionInvitationTests(unittest.TestCase):
                  patch.object(handlers, "is_super_admin", return_value=True), \
                  patch.object(handlers, "render_invite_collector_list", new_callable=AsyncMock) as screen:
                 await handlers.handle_collection_slot_choice(callback, state)
-            state.clear.assert_awaited_once()
-            state.update_data.assert_awaited_once_with(invite_collection_slot=2)
-            screen.assert_awaited_once_with(callback, 0)
+            state.clear.assert_not_awaited()
+            state.update_data.assert_not_awaited()
+            screen.assert_not_awaited()
+            self.assertIn("уведомления о готовности", callback.answer.await_args.args[0])
 
         asyncio.run(run())
 

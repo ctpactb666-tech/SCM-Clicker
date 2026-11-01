@@ -27,12 +27,12 @@ class TestAuthenticatedClickerLaunch(unittest.TestCase):
         )
         source = ast.get_source_segment(KEYBOARDS, menu)
         self.assertIn('[KeyboardButton(text="🎁 Розыгрыши")]', source)
-        self.assertIn('[KeyboardButton(text="🎮 SCM Clicker")]', source)
+        self.assertIn('[KeyboardButton(text="🎮 Наши игры")]', source)
         self.assertLess(
-            source.index('🎁 Розыгрыши'), source.index('🎮 SCM Clicker')
+            source.index('🎁 Розыгрыши'), source.index('🎮 Наши игры')
         )
         self.assertLess(
-            source.index('🎮 SCM Clicker'), source.index('👤 Профиль')
+            source.index('🎮 Наши игры'), source.index('👤 Профиль')
         )
         # Every launch carrying a user_id must be signed.
         self.assertNotIn("web_app=WebAppInfo", source)

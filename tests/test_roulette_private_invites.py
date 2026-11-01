@@ -6,7 +6,7 @@ chat is accessed. Run: python -m unittest tests.test_roulette_private_invites -v
 import asyncio
 import os
 import unittest
-from datetime import datetime, timedelta
+from datetime import datetime, timezone, timedelta
 from pathlib import Path
 from unittest.mock import patch
 
@@ -75,8 +75,8 @@ class PrivateGroupInviteTests(unittest.TestCase):
         self.assertTrue(api_url.endswith("/createChatInviteLink"))
         self.assertEqual(payload["chat_id"], -10012345678)
         self.assertEqual(payload["member_limit"], 1)
-        self.assertGreaterEqual(payload["expire_date"], int(datetime.utcnow().timestamp()) + 23 * 3600)
-        self.assertLess(payload["expire_date"], int(datetime.utcnow().timestamp()) + 25 * 3600)
+        self.assertGreaterEqual(payload["expire_date"], int(datetime.now(timezone.utc).timestamp()) + 23 * 3600)
+        self.assertLess(payload["expire_date"], int(datetime.now(timezone.utc).timestamp()) + 25 * 3600)
 
         # Repeated clicks reuse a valid invite instead of generating spam.
         second = asyncio.run(private_group_invite(self.UID))

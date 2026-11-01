@@ -88,6 +88,21 @@ class ReadyTest(unittest.TestCase):
             db.record.settings_json = '{"game_invitation":{"attempted":[]}}'
             self.assertIsNone(ready_invite_snapshot(db, 2))
 
+    def test_manual_full_guest_rosters_have_identical_readiness_in_both_rounds(self):
+        db = Db()
+        db.settings.update(max_guest="2", guest_admission_mode="random", randomizer_triggered="0")
+        db.players.extend([SimpleNamespace(role=ParticipantRole.GUEST) for _ in range(2)])
+        db.record.settings_json = '{"guest_admission_mode":"random","randomizer_triggered":false}'
+        db.capacity["guest"] = {"limit": 2, "confirmed": 2}
+        with (patch("collector_ready.configured_collector", return_value={"nick": "Lead", "tag": "TAG"}),
+              patch("collector_ready.collector_round_token", return_value="same-round")):
+            for slot in (1, 2):
+                self.assertIsNotNone(ready_invite_snapshot(db, slot))
+            db.players.pop()
+            db.capacity["guest"]["confirmed"] = 1
+            for slot in (1, 2):
+                self.assertIsNone(ready_invite_snapshot(db, slot))
+
     def test_watchdog_notification_includes_root_administrators(self):
         from unittest.mock import patch
         with (patch.object(handlers.config, "ADMIN_IDS", [101]),

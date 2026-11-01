@@ -85,6 +85,7 @@ class CollectionTwoNumericInputTests(unittest.TestCase):
             with (
                 patch.object(handlers, "check_subscription", new_callable=AsyncMock, return_value=(True, "")),
                 patch.object(handlers, "save_collection_two_quantity", saver),
+                patch.object(handlers, "collection_two_player_id", new_callable=AsyncMock, return_value=123),
                 patch.object(handlers, "begin_collection_two_receipt_after_registration", new_callable=AsyncMock) as activate_receipt,
             ):
                 await handlers.collection_two_quantity_message(message, state)
@@ -381,6 +382,7 @@ class CollectionTwoNumericInputTests(unittest.TestCase):
             with (
                 patch.object(handlers, "check_subscription", new_callable=AsyncMock, return_value=(True, "")),
                 patch.object(handlers, "save_collection_two_quantity", new_callable=AsyncMock, return_value="Места заняты") as saver,
+                patch.object(handlers, "collection_two_player_id", new_callable=AsyncMock, return_value=123),
             ):
                 await handlers.collection_two_quantity_message(message, state)
                 saver.assert_awaited_once()

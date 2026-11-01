@@ -5714,7 +5714,7 @@ def build_profile_view(real_user_id: int):
             elif participant.is_guest:
                 role_status = "⏳ Заявка гостя"
             else:
-                role_status = "🟢 Открыт · Нет заявки"
+                role_status = "🟢 Открыт · не участвует"
         elif (participant.paid or participant.receipt_status == "approved"
               or participant.approved_at is not None):
             role_status = "✅ Участвуете"
@@ -5806,7 +5806,7 @@ def build_profile_view(real_user_id: int):
         if not second_open:
             text += "\n🔵 *СБОР №2*\n📊 *Статус:* 🔒 Закрыт\n"
         elif second_entry is None:
-            text += "\n🔵 *СБОР №2*\n📊 *Статус:* 🟢 Открыт · Нет заявки\n"
+            text += "\n🔵 *СБОР №2*\n📊 *Статус:* 🟢 Открыт · не участвует\n"
         else:
             show_cancel = True
             if (second_slot.mode != "test"

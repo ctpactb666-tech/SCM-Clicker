@@ -132,9 +132,10 @@ class ClosedCollectionRosterTests(unittest.TestCase):
         with Database() as db:
             db.set_setting('collection_open','0')
             db.change_collection_status(2,'closed')
-        message=SimpleNamespace(from_user=SimpleNamespace(id=123))
+        message=SimpleNamespace(from_user=SimpleNamespace(id=123), bot=SimpleNamespace())
         sender=AsyncMock(return_value=[1])
         with (patch.object(handlers,'send_long_text',sender),
+              patch.object(handlers,'refresh_staff_badges',new_callable=AsyncMock),
               patch.object(handlers,'is_admin',return_value=False),
               patch.object(handlers,'clear_previous_tab_after',new_callable=AsyncMock)):
             asyncio.run(handlers.show_list(message))

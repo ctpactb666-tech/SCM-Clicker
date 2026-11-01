@@ -227,12 +227,11 @@ class CollectionThresholdTests(unittest.TestCase):
             text, kwargs = callback.message.answer.await_args.args[0], (
                 callback.message.answer.await_args.kwargs)
             self.assertIn("Выберите сбор", text)
-            buttons = [button.callback_data
-                       for row in kwargs["reply_markup"].inline_keyboard
+            buttons = [button.text
+                       for row in kwargs["reply_markup"].keyboard
                        for button in row]
             self.assertEqual(buttons,
-                             ["threshold_slot:1", "threshold_slot:2",
-                              "threshold_picker_back"])
+                             [*handlers.ADMIN_SLOT_LABELS["threshold"], "🔙 Назад"])
             self.assertEqual(handlers.temp_data[123]["admin_back_target"],
                              "scm_settings")
             self.assertIsNone(handlers.temp_data[123]["threshold_collection_slot"])

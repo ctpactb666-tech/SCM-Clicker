@@ -490,10 +490,11 @@ class AdminCollectionTransferTests(unittest.TestCase):
     def test_second_round_admin_keyboard_and_announcement_picker(self):
         manage = [b.text for row in Keyboards.admin_manage_scm_reply().keyboard
                   for b in row]
-        self.assertIn("🔵 Управление сбором №2", manage)
-        picker = [b.callback_data for row in handlers.scm_announce_picker_keyboard().inline_keyboard
+        self.assertIn("✏️ Изменить собирателя", manage)
+        self.assertNotIn("🔵 Управление сбором №2", manage)
+        picker = [b.text for row in handlers.scm_announce_picker_keyboard().keyboard
                   for b in row]
-        self.assertEqual(set(picker), {"scm_announce:show:1", "scm_announce:show:2"})
+        self.assertEqual(picker, [*handlers.ADMIN_SLOT_LABELS["announce"], "🔙 Назад"])
 
     def test_menu_has_one_roster_and_no_duplicate_receipts(self):
         texts = [button.text for row in Keyboards.admin_manage_users_reply().keyboard
@@ -504,15 +505,15 @@ class AdminCollectionTransferTests(unittest.TestCase):
                        for button in row]
         self.assertIn("🔎 Занятые места и чеки", scm_buttons)
         self.assertIn("👥 УПРАВЛЕНИЕ УЧАСТНИКАМИ И ГОСТЯМИ",
-                      handlers.build_manage_users_menu_text())
+                      handlers.build_manage_users_menu_text().replace("*", ""))
         self.assertNotIn("👥 Участники сборов №1/№2 —",
-                         handlers.build_manage_users_menu_text())
+                         handlers.build_manage_users_menu_text().replace("*", ""))
         self.assertNotIn("🔎 Заявки, занимающие места", texts)
         self.assertNotIn("🧾 Неподтверждённые чеки", texts)
         profile_source = inspect.getsource(handlers.build_profile_view)
         self.assertLess(profile_source.index('text += f"🪙 *Ебалы:*'),
                         profile_source.index('"☀️ *СБОР №1*'))
-        self.assertIn('📊 *Статус:* не участвует', profile_source)
+        self.assertIn('🟢 Открыт · не участвует', profile_source)
         self.assertIn('second_status = "🧾 Чек на проверке"', profile_source)
 
 

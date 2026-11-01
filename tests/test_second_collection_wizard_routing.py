@@ -105,6 +105,7 @@ class SecondCollectionWizardRoutingTests(unittest.TestCase):
             with (
                 patch.object(handlers, "is_super_admin", return_value=True),
                 patch.object(handlers, "start_manual_collection_wizard", wizard),
+                patch.object(handlers, "is_admin", return_value=True),
             ):
                 await handlers.collection_two_manual_roles(cb, state)
             self.assertEqual(wizard.await_args.kwargs, {

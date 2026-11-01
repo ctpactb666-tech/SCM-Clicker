@@ -17,13 +17,13 @@ class GiveawayMenuVisibilityTests(unittest.TestCase):
         labels = keyboard_labels(Keyboards.main_keyboard())
         self.assertNotIn("🎁 Розыгрыши", labels)
         self.assertIn("🎟 УЧАСТВОВАТЬ", labels)
-        self.assertIn("🎮 SCM Clicker", labels)
+        self.assertIn("🎮 Наши игры", labels)
 
     def test_active_giveaway_adds_button_in_expected_position(self):
         kb = Keyboards.main_keyboard(show_giveaway=True)
         labels = keyboard_labels(kb)
         self.assertEqual(labels[:3],
-                         ["🎟 УЧАСТВОВАТЬ", "🎁 Розыгрыши", "🎮 SCM Clicker"])
+                         ["🎟 УЧАСТВОВАТЬ", "🎁 Розыгрыши", "🎮 Наши игры"])
         self.assertEqual(labels.count("🎁 Розыгрыши"), 1)
 
     def test_admin_creation_menu_remains_independent(self):

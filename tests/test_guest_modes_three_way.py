@@ -121,7 +121,7 @@ class GuestModesThreeWayTests(unittest.TestCase):
             "manual_randomizer_yes", "manual_guest_mode_e", "manual_randomizer_no"
         ])
         self.assertEqual(options("auto", 0), ["auto_randomizer_no"])
-        self.assertIn("Если никто не заплатит", handlers._guest_mode_prompt(5))
+        self.assertIn("Без оплаты гостей будет ноль", handlers._guest_mode_prompt(5))
 
     def test_second_round_has_independent_paid_guest_price_and_cap(self):
         data={
@@ -152,6 +152,7 @@ class GuestModesThreeWayTests(unittest.TestCase):
             "auto_announce": "Анонс", "auto_time": "18:00",
             "auto_max_donat": 1, "auto_max_tickets": 4,
             "auto_min_tickets": 1, "auto_price_per_ticket": 100,
+            "auto_payment_method": "sbp", "auto_payment_phone": "123", "auto_payment_bank": "Банк",
             "auto_max_ruby": 0, "auto_max_guest": 5,
             "auto_guest_mode": "none", "auto_randomizer_enabled": False,
             "auto_party_count": 1,

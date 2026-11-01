@@ -24,6 +24,7 @@ class TapOutboxTests(unittest.TestCase):
             engines.append(create_engine("sqlite:///" + path))
         self.local_engine, self.bot_engine = engines
         api.ClickerTapOutbox.__table__.create(self.local_engine)
+        api.ClickerPurchaseReceipt.__table__.create(self.local_engine)
         ClickerTapCreditReceipt.__table__.create(self.bot_engine)
         PlusPoint.__table__.create(self.bot_engine)
         self.local_sessions = sessionmaker(bind=self.local_engine)
@@ -149,7 +150,7 @@ class TapOutboxTests(unittest.TestCase):
         req = SimpleNamespace()
         with patch.object(api, "auth", return_value=(777, {"id": 777})):
             with patch.object(api, "SessionLocal", side_effect=self.local_sessions):
-                with patch.object(api, "payload", return_value={"ok": True}):
+                with patch.object(api, "payload", return_value={"ok": True, "user_id": 777, "e": 3, "energy": 100, "max_energy": 100}):
                     response = asyncio.run(api.me(req))
         import json
         self.assertFalse(json.loads(response.body)["sync_pending"])
@@ -162,11 +163,11 @@ class TapOutboxTests(unittest.TestCase):
         req = SimpleNamespace()
         with patch.object(api, "auth", return_value=(777, {"id": 777})):
             with patch.object(api, "SessionLocal", side_effect=self.local_sessions):
-                with patch.object(api, "payload", return_value={"ok": True}) as build:
+                with patch.object(api, "payload", return_value={"ok": True, "user_id": 777, "e": 3, "energy": 100, "max_energy": 100}) as build:
                     def verify_credit_is_visible(_db, _uid, _user):
                         with self.bot_sessions() as bot_db:
                             self.assertEqual(bot_db.query(PlusPoint).count(), 1)
-                        return {"ok": True}
+                        return {"ok": True, "user_id": 777, "e": 3, "energy": 100, "max_energy": 100}
                     build.side_effect = verify_credit_is_visible
                     response = asyncio.run(api.me(req))
         self.assertEqual(response.status, 200)
@@ -177,7 +178,7 @@ class TapOutboxTests(unittest.TestCase):
         req = SimpleNamespace()
         with patch.object(api, "auth", return_value=(777, {"id": 777})):
             with patch.object(api, "SessionLocal", side_effect=self.local_sessions):
-                with patch.object(api, "payload", return_value={"ok": True}):
+                with patch.object(api, "payload", return_value={"ok": True, "user_id": 777, "e": 3, "energy": 100, "max_energy": 100}):
                     with patch.object(api, "_bot_db", side_effect=ConnectionError("offline")):
                         response = asyncio.run(api.me(req))
         import json

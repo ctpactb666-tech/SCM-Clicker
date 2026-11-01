@@ -21,12 +21,11 @@ class TransferUiIdempotencyTests(unittest.TestCase):
             with self.subTest(obsolete=obsolete):
                 self.assertNotIn(obsolete, self.index)
 
-    def test_sync_ui_does_not_spend_or_recredit_e_balance(self):
-        self.assertIn("async function syncToMainBot()", self.index)
-        self.assertIn("if(syncingMainBot)return;", self.index)
-        self.assertIn("'/api/bot/sync'", self.index)
-        self.assertIn('id="botSyncResult"', self.index)
-        self.assertIn("Баланс кликера уже общий", self.index)
+    def test_sync_is_automatic_without_a_manual_spend_control(self):
+        for obsolete in ("async function syncToMainBot()", "'/api/bot/sync'",
+                         'id="botSyncResult"', 'id="syncMainBotButton"'):
+            self.assertNotIn(obsolete, self.index)
+        self.assertIn("'/api/me'", self.index)
         self.assertNotIn("function buyGift(", self.index)
 
 

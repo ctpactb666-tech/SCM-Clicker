@@ -85,7 +85,7 @@ class CollectorRoundScopeTests(unittest.TestCase):
         self.assertTrue(any(b.callback_data == "invcol_manual:1"
                             for row in kb.inline_keyboard for b in row))
 
-    def test_direct_second_round_entry_sets_slot_without_picker(self):
+    def test_obsolete_second_round_collector_button_cannot_override_wizard_collector(self):
         db, cm = fake_db()
         message = SimpleNamespace(
             chat=SimpleNamespace(type="private"),
@@ -98,10 +98,11 @@ class CollectorRoundScopeTests(unittest.TestCase):
              patch.object(handlers, "is_admin", return_value=True), \
              patch.object(handlers, "send_invite_collector_list_new", new_callable=AsyncMock) as show:
             asyncio.run(handlers.handle_admin_invite_btn(message, state))
-        db.is_collection_roster_open.assert_called_once_with(2)
-        state.clear.assert_awaited_once()
-        state.update_data.assert_awaited_once_with(invite_collection_slot=2)
-        show.assert_awaited_once_with(message, 0, slot=2)
+        db.is_collection_roster_open.assert_not_called()
+        state.clear.assert_not_awaited()
+        state.update_data.assert_not_awaited()
+        show.assert_not_awaited()
+        message.answer.assert_awaited_once()
 
     def test_legacy_unscoped_button_cannot_pick_first_round_silently(self):
         message = SimpleNamespace(

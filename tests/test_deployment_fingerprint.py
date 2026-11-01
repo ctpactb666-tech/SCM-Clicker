@@ -1,4 +1,5 @@
 """Verify the startup source fingerprint distinguishes Bothost deployments."""
+import asyncio
 import tempfile
 import unittest
 from pathlib import Path
@@ -55,7 +56,7 @@ class BothostHTTPAccessLogTests(unittest.TestCase):
                 if route.method == "GET"
                 and getattr(route.resource, "canonical", "") == "/api/health"
             )
-            result = health.handler(None)
+            result = asyncio.run(health.handler(None))
             self.assertEqual(
                 json.loads(result.text)["source_fingerprint"],
                 "testdeployment567890",

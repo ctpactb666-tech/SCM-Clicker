@@ -20,7 +20,7 @@ class OneRatingAutomaticSyncTests(unittest.TestCase):
         self.assertNotIn("syncToMainBot()",html)
         self.assertNotIn('id="botSyncAction"',html)
         self.assertNotIn('id="syncMainBotCard"',html)
-        self.assertIn('Общий баланс SCM Party',html)
+        self.assertIn('Игроки по общему балансу Е',html)
 
     def test_service_registers_automatic_recovery_watchdog(self):
         bot=(Path(__file__).resolve().parents[1]/'bot.py').read_text('utf-8')

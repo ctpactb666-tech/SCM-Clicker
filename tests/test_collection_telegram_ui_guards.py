@@ -30,9 +30,9 @@ class TelegramCollectionUiGuardsTests(unittest.TestCase):
         self.assertIn('collection_two_roster_text', code)
         self.assertIn('split_roster_message(roster)', code)
 
-    def test_complete_and_close_slot_two_require_superadmin(self):
+    def test_complete_and_close_slot_two_require_admin(self):
         code = ast.unparse(self.function("handle_collection_slot_choice"))
-        self.assertIn('is_super_admin(callback.from_user.id)', code)
+        self.assertIn('not is_admin(callback.from_user.id)', code)
         self.assertIn('scm2_confirm:', code)
 
     def test_admin_slot_callback_rejects_unauthorized_before_db_access(self):
@@ -51,11 +51,40 @@ class TelegramCollectionUiGuardsTests(unittest.TestCase):
         if first_db_use is not None:
             self.assertGreater(first_db_use, 0)
 
-    def test_sensitive_notifications_only_go_to_env_superadmins(self):
+    def test_notifications_recheck_all_current_admin_roles(self):
         code = ast.unparse(self.function("notify_collection_two_superadmins"))
-        self.assertIn('config.ADMIN_IDS', code)
-        self.assertIn('is_super_admin(admin_id)', code)
+        self.assertIn('get_all_admin_ids()', code)
+        self.assertIn('is_admin(admin_id)', code)
         self.assertIn('safe_send_message', code)
+
+    def test_only_current_admins_receive_round_two_notices(self):
+        import asyncio
+        from unittest.mock import AsyncMock, patch
+        import handlers
+        async def scenario():
+            with (patch.object(handlers, "get_all_admin_ids", return_value=["111", "222", "333"]),
+                  patch.object(handlers, "is_admin", side_effect=lambda uid: uid in (111, 222)),
+                  patch.object(handlers, "safe_send_message", new_callable=AsyncMock) as send):
+                await handlers.notify_collection_two_superadmins(object(), "Ready", "collection_two_guest_candidates")
+            self.assertEqual([call.args[1] for call in send.await_args_list], [111, 222])
+        asyncio.run(scenario())
+
+    def test_non_admin_cannot_close_or_finish_either_round(self):
+        import asyncio
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock, patch
+        import handlers
+        async def scenario():
+            for slot in (1, 2):
+                for action in ("close", "complete"):
+                    cb = SimpleNamespace(data=f"collection_slot:{action}:{slot}",
+                                         from_user=SimpleNamespace(id=333), answer=AsyncMock())
+                    with (patch.object(handlers, "is_admin", return_value=False),
+                          patch.object(handlers, "Database") as database):
+                        await handlers.handle_collection_slot_choice(cb, SimpleNamespace())
+                    database.assert_not_called()
+                    self.assertTrue(cb.answer.await_args.kwargs["show_alert"])
+        asyncio.run(scenario())
 
 
 if __name__ == "__main__":

@@ -82,7 +82,7 @@ class RouletteHallOfFameTest(unittest.TestCase):
         css=(root/"roulette.css").read_text(encoding="utf-8")
         py=(root/"roulette.py").read_text(encoding="utf-8")
         self.assertIn('id="hallLeaders"',html)
-        self.assertIn('id="navAdmin"',html)
+        self.assertIn('id="heroAdminBtn"',html)
         self.assertIn("api('/api/roulette/hall-of-fame')",js)
         self.assertIn("esc(label)",js)
         self.assertIn("at(label)",js)

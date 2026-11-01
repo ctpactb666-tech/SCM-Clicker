@@ -117,11 +117,11 @@ class BotResponsivenessTests(unittest.TestCase):
                 result = await handlers.GroupActivityMiddleware().__call__(
                     handler, event, {}
                 )
-            self.assertEqual(result, "handled")
-            # The reply must not wait for the activity ORM transaction.
-            self.assertEqual(sequence[0], "reply")
-            if handlers._GROUP_ACTIVITY_WRITE_TASKS:
-                await asyncio.gather(*list(handlers._GROUP_ACTIVITY_WRITE_TASKS))
+                self.assertEqual(result, "handled")
+                # The reply must not wait for the activity ORM transaction.
+                self.assertEqual(sequence[0], "reply")
+                if handlers._GROUP_ACTIVITY_WRITE_TASKS:
+                    await asyncio.gather(*list(handlers._GROUP_ACTIVITY_WRITE_TASKS))
             self.assertEqual(sequence, ["reply", "activity", "daily"])
 
         asyncio.run(scenario())

@@ -72,6 +72,22 @@ class ReadyInviteRecoveryTests(unittest.TestCase):
             self.assertIn("Есть чеки на проверке: 1.",
                           invite_readiness_problems(db, 1))
 
+    def test_manually_confirmed_full_guest_roster_is_ready_without_lottery_marker(self):
+        db = FakeDB()
+        db.data.update(max_guest="2", guest_admission_mode="random", randomizer_triggered="0")
+        guests = [SimpleNamespace(role=ParticipantRole.GUEST) for _ in range(2)]
+        db.paid.extend(guests)
+        with patch("collector_ready.configured_collector", return_value={"nick": "Lead", "tag": "T-1"}), \
+             patch("collector_ready.collector_round_token", return_value="101"):
+            self.assertEqual(ready_invite_snapshot(db, 1)["participants"], 23)
+            self.assertEqual(invite_readiness_problems(db, 1), [])
+            db.paid.pop()
+            self.assertIsNone(ready_invite_snapshot(db, 1))
+            self.assertTrue(any("Рандомайзер" in reason for reason in invite_readiness_problems(db, 1)))
+            # Explicit completion with fewer candidates is still accepted.
+            db.data["randomizer_triggered"] = "1"
+            self.assertEqual(ready_invite_snapshot(db, 1)["participants"], 22)
+
     def test_missing_collector_has_explicit_reason(self):
         db = FakeDB()
         with patch("collector_ready.configured_collector", return_value=None):
@@ -100,7 +116,8 @@ class ReadyInviteRecoveryTests(unittest.TestCase):
                  patch.object(handlers, "ready_invite_snapshot", side_effect=ready), \
                  patch.object(handlers, "get_all_admin_ids", return_value=["101", "202"]), \
                  patch.object(handlers, "_run_bot_db", side_effect=direct_db), \
-                 patch.object(handlers.asyncio, "sleep", side_effect=stop_after_first_cycle):
+                 patch.object(handlers.asyncio, "sleep", side_effect=stop_after_first_cycle), \
+                 patch.dict(handlers._ready_invite_failed_dm_at, {}, clear=True):
                 bot = SimpleNamespace(send_message=send)
                 with self.assertRaises(asyncio.CancelledError):
                     await handlers.collector_ready_invite_watchdog(bot)
@@ -110,6 +127,11 @@ class ReadyInviteRecoveryTests(unittest.TestCase):
                 self.assertEqual(db.get_setting(
                     "collection_ready_invite_alert_1_202"), "")
                 calls.clear()
+                # A failed DM is throttled for 120s, while successful admins are never resent.
+                with self.assertRaises(asyncio.CancelledError):
+                    await handlers.collector_ready_invite_watchdog(bot)
+                self.assertEqual(calls, [])
+                handlers._ready_invite_failed_dm_at[(1, "101", "202")] -= 121
                 with self.assertRaises(asyncio.CancelledError):
                     await handlers.collector_ready_invite_watchdog(bot)
                 self.assertEqual(calls, [202])
@@ -144,13 +166,13 @@ class ReadyInviteRecoveryTests(unittest.TestCase):
         )
         with patch.object(handlers, "Database", return_value=db), \
              patch.object(handlers, "ready_invite_snapshot", return_value=None), \
-             patch.object(handlers, "invite_readiness_problems",
+             patch.object(handlers, "ready_invite_blockers",
                           return_value=["Есть чеки на проверке: 1."]), \
              patch.object(handlers, "is_admin", return_value=True), \
              patch.object(handlers, "_run_bot_db", side_effect=direct_db):
             asyncio.run(handlers.cmd_invite_all(message, None))
         self.assertIn("Есть чеки на проверке", message.answer.await_args.args[0])
-        self.assertIn("Публикация не выполнялась", message.answer.await_args.args[0])
+        self.assertIn("Приглашения пока НЕ отправлялись", message.answer.await_args.args[0])
         self.assertNotIn("reply_markup", message.answer.await_args.kwargs)
 
     def test_admin_root_reveals_recovery_shortcut_only_if_ready(self):

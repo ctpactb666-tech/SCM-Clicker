@@ -131,7 +131,7 @@ class DualCollectionMenuTests(unittest.TestCase):
                   patch.object(handlers, "send_admin_reserved_seats",
                                new_callable=AsyncMock) as result):
                 await handlers.admin_reserved_seats_start(msg)
-            result.assert_awaited_once_with(msg, 1)
+            result.assert_awaited_once_with(msg, 1, admin_id=555)
         asyncio.run(run())
 
     def test_participation_menu_always_shows_two_choices(self):
@@ -288,7 +288,8 @@ class DualCollectionMenuTests(unittest.TestCase):
                             tickets=5, ruby_amount=0, approved_at=None,
                             receipt_status="pending"),
         ]
-        result = handlers.format_two_collection_public_roster(primary, second)
+        with patch.object(handlers, "admin_badge", return_value=""):
+            result = handlers.format_two_collection_public_roster(primary, second)
         self.assertIn("*СБОР №1*", result)
         self.assertIn("*СБОР №2*", result)
         self.assertIn("Primary", result)

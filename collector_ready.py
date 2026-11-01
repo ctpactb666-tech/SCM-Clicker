@@ -39,7 +39,8 @@ def ready_invite_snapshot(db, slot):
         max_g = int(db.get_setting("max_guest", "0") or 0)
         if max_g > 0 and max_d > 0:
             if guest_mode == "random":
-                if db.get_setting("randomizer_triggered", "0") != "1":
+                if (db.get_setting("randomizer_triggered", "0") != "1"
+                        and len(guests) < max_g):
                     return None
             elif guest_mode not in ("none", "e") and len(guests) < max_g:
                 return None
@@ -126,7 +127,8 @@ def invite_readiness_problems(db, slot):
         guest_mode = db.get_setting("guest_admission_mode", "none")
         max_g = int(db.get_setting("max_guest", "0") or 0)
         if max_g > 0 and max_d > 0:
-            if guest_mode == "random" and db.get_setting("randomizer_triggered", "0") != "1":
+            if (guest_mode == "random" and db.get_setting("randomizer_triggered", "0") != "1"
+                    and len(guests) < max_g):
                 issues.append("Рандомайзер гостей ещё не проведён.")
             elif guest_mode not in ("none", "e", "random") and len(guests) < max_g:
                 issues.append(f"Гостевых мест: {len(guests)}/{max_g}.")
@@ -215,7 +217,8 @@ def ready_invite_blockers(db, slot):
         max_g = int(db.get_setting("max_guest", "0") or 0)
         if max_g > 0 and max_d > 0:
             mode = db.get_setting("guest_admission_mode", "none")
-            if mode == "random" and db.get_setting("randomizer_triggered", "0") != "1":
+            if (mode == "random" and db.get_setting("randomizer_triggered", "0") != "1"
+                    and sum(p.role == ParticipantRole.GUEST for p in eligible) < max_g):
                 issues.append("Рандомайзер гостей ещё не завершён")
             elif mode not in ("none", "e", "random"):
                 guests = sum(p.role == ParticipantRole.GUEST for p in eligible)
