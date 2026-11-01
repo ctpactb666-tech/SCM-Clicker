@@ -490,6 +490,10 @@ async def main():
         dp.include_router(optional_roulette_router)
     except Exception:
         logger.exception("ROULETTE_BOT_ROUTER_INIT_FAILED: SCM Bot runs without roulette")
+    # Collector replacement is a regular-admin workflow. Register its
+    # specific callbacks/messages before the broad legacy SCM handlers.
+    from collector_admin import router as collector_admin_router
+    dp.include_router(collector_admin_router)
     dp.include_router(router)
     dp.include_router(group_router)
     dp.include_router(debug_router)
