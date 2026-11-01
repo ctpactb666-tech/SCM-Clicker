@@ -180,6 +180,9 @@ async def games_selection_menu(message: Message, state: FSMContext):
         "🎮 НАШИ ИГРЫ — SCM PARTY\n\n"
         "Выберите игру кнопкой под строкой ввода.\n"
         "После выбора нажмите «Открыть», чтобы запустить её в Telegram.\n\n"
+        "⚠️ SCM Clicker и рулетка доступны только с основного игрового "
+        "профиля. Со второго профиля играть нельзя. Сменить профиль: "
+        "«👤 Профиль» → «Основной профиль».\n\n"
         "Для возврата нажмите «🔙 Главное меню».",
         reply_markup=Keyboards.games_keyboard(is_admin_user=show_roulette),
         parse_mode=None,
