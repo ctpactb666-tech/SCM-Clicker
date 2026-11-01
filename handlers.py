@@ -18156,32 +18156,71 @@ async def admin_create_user_start(callback: CallbackQuery, state: FSMContext):
 
 @router.callback_query(F.data == "admin_add_collection_user_start")
 async def admin_add_collection_user_start(callback: CallbackQuery, state: FSMContext):
+    """Select the live target round BEFORE choosing or creating a participant."""
     if not is_admin(callback.from_user.id):
         await callback.answer("⛔ Доступ запрещен", show_alert=True)
         return
-
-    await state.update_data(ext_mode='collection')
-
+    await state.clear()  # no stale slot/identity from an earlier wizard
     with Database() as db:
-        pending = db.get_participants_by_role(ParticipantRole.PENDING)[:20]
+        open_slots = [slot for slot in (1, 2) if db.is_collection_roster_open(slot)]
+    if not open_slots:
+        await send_callback_with_background(
+            callback, "⛔ Сейчас оба сбора закрыты. Добавление участников недоступно.",
+            parse_mode=None,
+        )
+        await callback.answer()
+        return
+    buttons = [[InlineKeyboardButton(
+        text=f"{'☀️' if slot == 1 else '🌙'} Сбор №{slot} — открыт",
+        callback_data=f"admin_addcol_slot_{slot}",
+    )] for slot in open_slots]
+    buttons.append([InlineKeyboardButton(text="❌ Отмена", callback_data="admin_manage_users")])
+    await send_callback_with_background(
+        callback,
+        "➕ *ДОБАВИТЬ УЧАСТНИКА В СБОР*\n\n"
+        "Сначала выберите нужный открытый сбор. "
+        "В закрытый сбор никого записывать нельзя.\n"
+        "Ник, роль и билеты/алмазы сохраняются только для выбранного сбора.",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons),
+        parse_mode="Markdown",
+    )
+    await callback.answer()
 
-    rows = [[InlineKeyboardButton(text=f"{p.name[:25]}", callback_data=f"premcur_pick_{p.user_id}")] for p in pending]
+
+@router.callback_query(F.data.regexp(r"^admin_addcol_slot_[12]$"))
+async def admin_add_collection_pick_slot(callback: CallbackQuery, state: FSMContext):
+    if not is_admin(callback.from_user.id):
+        await callback.answer("⛔ Доступ запрещен", show_alert=True)
+        return
+    slot = int(callback.data.rsplit("_", 1)[1])
+    with Database() as db:
+        if not db.is_collection_roster_open(slot):
+            await callback.answer(f"Сбор №{slot} уже закрыт. Выберите другой.", show_alert=True)
+            return
+        token = collector_round_token(db, slot)
+        pending = db.get_participants_by_role(ParticipantRole.PENDING)[:20]
+    await state.clear()
+    await state.update_data(ext_mode="collection", ext_slot=slot,
+                            ext_round_token=str(token or ""))
+    rows = [[InlineKeyboardButton(
+        text=f"{p.name[:25]}", callback_data=f"premcur_pick_{p.user_id}"
+    )] for p in pending]
     rows.append([InlineKeyboardButton(text="🏷 Добавить по тегу", callback_data="premcur_bytag")])
     rows.append([InlineKeyboardButton(text="🆕 Новый человек не из нашей группы (ID/пересылка)", callback_data="admin_add_collection_external")])
     rows.append([InlineKeyboardButton(text="🚫 Без ID (просто занять место)", callback_data="admin_noreg_collection")])
     rows.append([InlineKeyboardButton(text="❌ Отмена", callback_data="admin_manage_users")])
-
     note = "\n\n_(показаны первые 20 из ожидающих)_" if len(pending) == 20 else ""
     await send_callback_with_background(
         callback,
-        "➕ *ДОБАВИТЬ В УЧАСТНИКИ СБОРА*\n"
-        "━━━━━━━━━━━━━━━━━━━━━━\n\n"
-        "Выберите, кого добавить: из своего списка ожидающих (уже писали `+ник` в группе), "
-        "по тегу, или добавьте совсем нового человека, если его нет ни в группе, ни в списках." + note,
+        f"➕ *ДОБАВИТЬ В СБОР №{slot}*\n━━━━━━━━━━━━━━━━━━━━━━\n\n"
+        "Выберите пользователя из списка, найдите по тегу "
+        "или создайте нового.\n\n"
+        "✅ Вся запись будет закреплена именно за сбором №" + str(slot) + note,
         reply_markup=InlineKeyboardMarkup(inline_keyboard=rows),
-        parse_mode="Markdown"
+        parse_mode="Markdown",
     )
     await callback.answer()
+
 
 @router.callback_query(F.data == "admin_add_collection_external")
 async def admin_add_collection_external(callback: CallbackQuery, state: FSMContext):
@@ -18189,6 +18228,10 @@ async def admin_add_collection_external(callback: CallbackQuery, state: FSMConte
         await callback.answer("⛔ Доступ запрещен", show_alert=True)
         return
 
+    data = await state.get_data()
+    if data.get("ext_slot") not in (1, 2):
+        await callback.answer("Сначала выберите сбор №1 или №2", show_alert=True)
+        return
     await state.update_data(ext_mode='collection')
     await send_callback_with_background(
         callback,
@@ -18277,6 +18320,10 @@ async def process_external_user_id(message: Message, state: FSMContext):
 
     data = await state.get_data()
     mode = data.get('ext_mode', 'simple')
+    if mode == 'collection' and data.get('ext_slot') not in (1, 2):
+        await message.answer("Сначала выберите открытый сбор №1 или №2")
+        await state.clear()
+        return
     with Database() as db:
         existing = db.get_participant(resolved_user_id)
     if existing and not (mode == 'simple' and is_super_admin(message.from_user.id)):
@@ -18334,6 +18381,10 @@ async def handle_noreg_participant(callback: CallbackQuery, state: FSMContext):
         return
 
     mode = callback.data[len("admin_noreg_"):]  # 'simple' или 'collection'
+    data = await state.get_data()
+    if mode == 'collection' and data.get('ext_slot') not in (1, 2):
+        await callback.answer("Сначала выберите открытый сбор №1 или №2", show_alert=True)
+        return
     synthetic_id = generate_synthetic_user_id()
 
     await state.update_data(
@@ -18390,6 +18441,9 @@ async def process_external_role(callback: CallbackQuery, state: FSMContext):
 
     role, role_label = role_map[role_key]
     data = await state.get_data()
+    if data.get("ext_mode") != "collection" or data.get("ext_slot") not in (1, 2):
+        await callback.answer("Сначала выберите сбор №1 или №2", show_alert=True)
+        return
     if 'ext_user_id' not in data:
         await callback.answer("❌ Сессия потерялась, начните заново", show_alert=True)
         return
@@ -18502,12 +18556,20 @@ async def show_external_user_confirmation(message: Message, state: FSMContext):
     mode = data.get('ext_mode', 'simple')
     tag = data.get('ext_tag', '')
 
-    role_line = f"🏷 Роль: {data.get('ext_role_label', '?')}\n" if mode == 'collection' else ""
+    slot = data.get("ext_slot")
+    role_line = (f"🎯 Сбор №{slot}\n🏷 Роль: {data.get('ext_role_label', '?')}\n"
+                 if mode == 'collection' else "")
     amount_line = ""
     if mode == 'collection' and 'ext_amount' in data:
         role_value = data.get('ext_role')
         if role_value == ParticipantRole.DONAT.value:
-            amount_line = f"🎫 Билетов: {data['ext_amount']} ({data['ext_amount'] * get_price_per_ticket()}₽)\n"
+            if slot == 2:
+                with Database() as db:
+                    tariff = db.get_collection_two_tariffs()
+                price = int(tariff[0]) if tariff else 0
+            else:
+                price = get_price_per_ticket()
+            amount_line = f"🎫 Билетов: {data['ext_amount']} ({data['ext_amount'] * price}₽)\n"
         elif role_value == ParticipantRole.RUBY.value:
             amount_line = f"💎 Рубинов: {data['ext_amount']}\n"
 
@@ -18583,6 +18645,11 @@ async def admin_create_user_confirm(callback: CallbackQuery, state: FSMContext):
         return
 
     role = ParticipantRole(role_value) if mode == 'collection' else ParticipantRole.PENDING
+    slot = data.get('ext_slot') if mode == 'collection' else None
+    if mode == 'collection' and slot not in (1, 2):
+        await callback.answer("Сначала выберите нужный сбор", show_alert=True)
+        await state.clear()
+        return
     synthetic_id = data.get('ext_claim_synthetic_id')
     if synthetic_id is not None and (
             mode != 'simple' or not is_super_admin(callback.from_user.id)):
@@ -18613,21 +18680,32 @@ async def admin_create_user_confirm(callback: CallbackQuery, state: FSMContext):
                 amount = data.get('ext_amount', 0)
                 tickets = amount if role == ParticipantRole.DONAT else 0
                 ruby_amount = amount if role == ParticipantRole.RUBY else 0
-                total_price = tickets * get_price_per_ticket()
-                participant = db.register_primary_manual_participant({
+                profile_data = {
                     'user_id': user_id,
                     'name': data.get('ext_name') or nickname,
                     'username': data.get('ext_username'),
                     'game_nickname': nickname,
                     'game_tag': tag,
-                    'role': role,
-                    'tickets': tickets,
-                    'ruby_amount': ruby_amount,
-                    'total_price': total_price,
-                    'paid': mode == 'collection' and role != ParticipantRole.GUEST,
-                    'receipt_status': ('approved' if role != ParticipantRole.GUEST else 'none') if mode == 'collection' else 'none',
+                    'role': ParticipantRole.PENDING,
+                    'tickets': 0,
+                    'ruby_amount': 0,
+                    'total_price': 0,
+                    'paid': False,
+                    'receipt_status': 'none',
                     'external_member': True,
-                })
+                }
+                if mode == 'collection':
+                    saved = db.admin_place_participant_in_round(
+                        slot, user_id, role,
+                        amount if role != ParticipantRole.GUEST else 1,
+                        new_profile=profile_data,
+                        expected_round_token=data.get('ext_round_token') or None,
+                    )
+                    total_price = int(saved.total_price or 0)
+                    participant = db.get_participant(user_id)
+                else:
+                    participant = db.register_primary_manual_participant(profile_data)
+                    total_price = 0
 
     except (ValueError, PermissionError) as exc:
         await callback.answer(f"❌ {str(exc)[:175]}", show_alert=True)
@@ -18668,7 +18746,7 @@ async def admin_create_user_confirm(callback: CallbackQuery, state: FSMContext):
             amount_line = f"💎 {ruby_amount} рубинов\n"
         await safe_edit_text(
             callback.message,
-            "✅ *Пользователь создан и сразу в списке участников сбора!*\n\n"
+            f"✅ *Пользователь создан и добавлен в сбор №{slot}!*\n\n"
             f"👤 {sanitize_text(participant.name)}\n"
             f"🏷 Роль: {role_label}\n"
             f"{amount_line}"
@@ -18681,8 +18759,11 @@ async def admin_create_user_confirm(callback: CallbackQuery, state: FSMContext):
             "для ботов. Попросите его один раз запустить бота.",
             parse_mode="Markdown"
         )
-        await update_party_slots_message(callback.bot)
-        await maybe_trigger_auto_randomizer(callback.bot)
+        if slot == 1:
+            await update_party_slots_message(callback.bot)
+            await maybe_trigger_auto_randomizer(callback.bot)
+        else:
+            await update_collection_two_slots_message(callback.bot)
     else:
         await safe_edit_text(
             callback.message,
@@ -23313,6 +23394,10 @@ async def premcur_pick(callback: CallbackQuery, state: FSMContext):
     if not is_admin(callback.from_user.id):
         await callback.answer("⛔ Доступ запрещен", show_alert=True)
         return
+    data = await state.get_data()
+    if data.get("ext_slot") not in (1, 2):
+        await callback.answer("Сначала выберите открытый сбор", show_alert=True)
+        return
     target_id = int(callback.data[len("premcur_pick_"):])
     with Database() as db:
         p = db.get_participant(target_id)
@@ -23327,6 +23412,10 @@ async def premcur_pick(callback: CallbackQuery, state: FSMContext):
 async def premcur_bytag(callback: CallbackQuery, state: FSMContext):
     if not is_admin(callback.from_user.id):
         await callback.answer("⛔ Доступ запрещен", show_alert=True)
+        return
+    data = await state.get_data()
+    if data.get("ext_slot") not in (1, 2):
+        await callback.answer("Сначала выберите открытый сбор", show_alert=True)
         return
     await safe_edit_text(
         callback.message,
@@ -23351,8 +23440,9 @@ async def process_addcol_tag(message: Message, state: FSMContext):
     await premcur_ask_role(message, state)
 
 async def premcur_ask_role(message: Message, state: FSMContext):
+    data = await state.get_data()
     await message.answer(
-        "🎭 Какую роль назначить в этом сборе?",
+        f"🎭 Какую роль назначить в сборе №{data.get('ext_slot', '?')}?",
         reply_markup=InlineKeyboardMarkup(inline_keyboard=[
             [InlineKeyboardButton(text="💰 Дилер (донатер)", callback_data="premcurrole_donat")],
             [InlineKeyboardButton(text="💎 Спонсор", callback_data="premcurrole_ruby")],
@@ -23385,27 +23475,32 @@ async def process_addcol_amount(message: Message, state: FSMContext):
         return
 
     data = await state.get_data()
-    target_id = data['premcur_target_id']
+    slot = data.get("ext_slot")
+    if slot not in (1, 2):
+        await message.answer("❌ Сбор не выбран. Откройте «Добавить в участники сбора» заново.")
+        await state.clear()
+        return
+    target_id = data.get('premcur_target_id')
     target_name = data.get('premcur_target_name', '?')
-    role_pref = data['premcur_role']
+    role_pref = data.get('premcur_role')
+    if not target_id or role_pref not in ('donat', 'ruby'):
+        await message.answer("❌ Данные потерялись. Начните добавление заново.")
+        await state.clear()
+        return
     role = ParticipantRole.DONAT if role_pref == 'donat' else ParticipantRole.RUBY
-
-    updates = {'role': role, 'paid': True, 'receipt_status': 'confirmed'}
-    if role_pref == 'donat':
-        updates['tickets'] = amount
-        updates['total_price'] = amount * get_price_per_ticket()
-        updates['ruby_amount'] = 0
-    else:
-        updates['ruby_amount'] = amount
-        updates['tickets'] = 0
-        updates['total_price'] = 0
-
-    with Database() as db:
-        db.update_participant(target_id, updates)
+    try:
+        with Database() as db:
+            db.admin_place_participant_in_round(
+                slot, target_id, role, amount,
+                expected_round_token=data.get("ext_round_token") or None,
+            )
+    except ValueError as exc:
+        await message.answer(f"❌ {sanitize_text(str(exc))}", parse_mode=None)
+        return
 
     await state.clear()
     await message.answer(
-        f"✅ *Готово!* {sanitize_text(target_name)} добавлен(а) в текущий сбор "
+        f"✅ *Готово!* {sanitize_text(target_name)} добавлен(а) в сбор №{slot} "
         f"({role_pref_label(role_pref)}, {amount}).",
         parse_mode="Markdown"
     )
@@ -23419,8 +23514,11 @@ async def process_addcol_amount(message: Message, state: FSMContext):
         )
     except Exception as e:
         logger.warning(f"Не удалось уведомить {target_id} о добавлении в сбор: {e}")
-    await update_party_slots_message(message.bot)
-    await maybe_trigger_auto_randomizer(message.bot)
+    if slot == 1:
+        await update_party_slots_message(message.bot)
+        await maybe_trigger_auto_randomizer(message.bot)
+    else:
+        await update_collection_two_slots_message(message.bot)
     await show_admin_panel(message)
 
 # Хэш пароля подтверждения для "🔄 Сброс SCM" - сам пароль нигде в коде не хранится
