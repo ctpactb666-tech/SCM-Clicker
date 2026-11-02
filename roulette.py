@@ -4,6 +4,7 @@ This module does not alter Clicker taps, upgrades, collection registration,
 or either collection's lifecycle. Feature is OFF for ordinary users by default.
 """
 import json
+from decimal import Decimal, InvalidOperation
 import logging
 import os
 import re
@@ -113,14 +114,14 @@ def _valid_prize_url(value):
 def prize_ticket_weights(config):
     """One million tickets; fixed percentages first, remainder by weight."""
     prizes = config["prizes"]
-    fixed = sum(p.get("chance_percent") or 0 for p in prizes if p["active"])
+    fixed = sum(Decimal(str(p.get("chance_percent") or 0)) for p in prizes if p["active"])
     flexible = [(i, p["weight"]) for i, p in enumerate(prizes)
                 if p["active"] and p.get("chance_percent") is None and p["weight"] > 0]
     if fixed > 100:
         raise ValueError("Сумма точных вероятностей превышает 100%")
     if (flexible and fixed >= 100) or (not flexible and fixed != 100):
         raise ValueError("Для остатка вероятности нужен активный приз с ненулевым весом")
-    tickets = [(p.get("chance_percent") or 0) * (PROBABILITY_TICKETS // 100)
+    tickets = [int(Decimal(str(p.get("chance_percent") or 0)) * (PROBABILITY_TICKETS // 100))
                if p["active"] else 0 for p in prizes]
     remainder = PROBABILITY_TICKETS - sum(tickets)
     if remainder and flexible:
@@ -277,16 +278,26 @@ def validate_config(data):
         rarity = p.get("rarity", "legendary" if kind == "pass" else
                        "rare" if kind in ("gift", "boost") else "common")
         percent, url, code = p.get("chance_percent"), p.get("url", ""), p.get("coupon_code", "")
+        if percent is not None:
+            try:
+                if isinstance(percent, bool):
+                    raise ValueError()
+                exact = Decimal(str(percent).replace(",", "."))
+                if (not exact.is_finite() or not Decimal("0.1") <= exact <= 50
+                        or exact * 10000 != (exact * 10000).to_integral_value()):
+                    raise ValueError()
+                percent = float(exact)
+            except (InvalidOperation, ValueError):
+                raise ValueError("Точный шанс приза должен быть от 0,1 до 50%")
         if (not isinstance(pid, str) or not re.fullmatch(r"[a-zA-Z0-9_-]{1,40}", pid)
                 or pid in ids or not isinstance(title, str) or not 1 <= len(title.strip()) <= 120
                 or kind not in ("e", "free", "gift", "boost", "pass", "coupon")
                 or type(amount) is not int or type(weight) is not int
                 or not 0 <= weight <= 100000 or type(active) is not bool
                 or rarity not in RARITIES
-                or (percent is not None and (type(percent) is not int or not 1 <= percent <= 50))
                 or not isinstance(url, str) or not isinstance(code, str)
                 or len(code.strip()) > 80 or any(ord(ch) < 32 for ch in code)):
-            raise ValueError("Некорректные данные, редкость или процент приза (1–50%)")
+            raise ValueError("Некорректные данные, редкость или процент приза (0,1–50%)")
         if ((kind == "e" and not mn <= amount <= mx)
                 or (kind == "free" and amount != 1)
                 or (kind in ("gift", "coupon") and amount != 0)
@@ -642,3 +653,4 @@ def install_routes(app):
         )
     app.router.add_get("/roulette-spin.mp3", sound_spin)
     app.router.add_get("/roulette-rare.mp3", sound_rare)
+

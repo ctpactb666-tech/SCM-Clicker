@@ -17,6 +17,34 @@ from roulette_features import (
 
 
 class RouletteOddsCouponTests(unittest.TestCase):
+    def test_fractional_chance_accepts_dot_comma_and_survives_roundtrip(self):
+        import json
+        for value in (0.1, "0.1", "0,1"):
+            cfg = copy.deepcopy(DEFAULT)
+            cfg["prizes"][0]["chance_percent"] = value
+            valid = validate_config(json.loads(json.dumps(validate_config(cfg))))
+            tickets = prize_ticket_weights(valid)
+            self.assertEqual(tickets[0], 1000)
+            self.assertEqual(sum(tickets), 1000000)
+            self.assertEqual(wheel_summary(valid)[0]["chance"], 0.1)
+            with patch("roulette.secrets.randbelow", return_value=999):
+                self.assertEqual(choose_prize(valid)["id"], cfg["prizes"][0]["id"])
+            with patch("roulette.secrets.randbelow", return_value=1000):
+                self.assertNotEqual(choose_prize(valid)["id"], cfg["prizes"][0]["id"])
+
+    def test_fractional_chance_all_prize_types_and_invalid_values(self):
+        for kind in ("e", "free", "gift", "boost", "pass", "coupon"):
+            cfg = copy.deepcopy(DEFAULT)
+            cfg["prizes"][0].update(kind=kind, chance_percent=0.1,
+                amount=cfg["min_e"] if kind=="e" else 0 if kind in ("gift", "coupon") else 1,
+                coupon_code="CODE" if kind=="coupon" else "")
+            self.assertEqual(prize_ticket_weights(validate_config(cfg))[0], 1000)
+        for value in (0, -0.1, 0.01, 50.1, True, "NaN", "Infinity", "bad"):
+            cfg = copy.deepcopy(DEFAULT)
+            cfg["prizes"][0]["chance_percent"] = value
+            with self.assertRaises(ValueError):
+                validate_config(cfg)
+
     def test_wallet_read_uses_same_chat_scope_as_core_ledger(self):
         from types import SimpleNamespace
         from unittest.mock import MagicMock
@@ -140,3 +168,4 @@ class RouletteOddsCouponTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+

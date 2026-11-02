@@ -1277,7 +1277,7 @@ function renderPrizeEditor(){
  html+='</div><button class="admin-add-prize" type="button" id="addPrize">＋ Добавить приз</button>';
  return html+
   '<button class="admin-primary-save" id="savePrizes" type="button">Сохранить все изменения</button>'+
-  adminNotice('Точный шанс 1–50% закрепляется за призом. Остаток распределяется по весу остальных активных призов. Выигрыш выбирает только сервер.');
+  adminNotice('Точный шанс 0,1–50% закрепляется за призом. Остаток распределяется по весу остальных активных призов. Выигрыш выбирает только сервер.');
 }
 function renderSinglePrizeEditor(){
  if(!adminData||adminEditorIndex<0||adminEditorIndex>=adminData.config.prizes.length){
@@ -1300,7 +1300,7 @@ function renderSinglePrizeEditor(){
     '<label class="field-wide">Тип приза<select data-field="kind">'+typeOptions+'</select></label>'+
     '<label data-amount-label>'+(p.kind==='e'?'Количество Е':p.kind==='boost'?'Длительность (мин)':p.kind==='gift'||p.kind==='coupon'?'Количество (не используется)':p.kind==='pass'?'Количество пропусков':'Количество вращений')+'<input data-field="amount" inputmode="numeric" type="number" step="1" value="'+Number(p.amount)+'"></label>'+
     '<label>Редкость<select data-field="rarity">'+rarityOptions+'</select></label>'+
-    '<label>Точный шанс 1–50%<input data-field="chance_percent" type="number" step="1" min="1" max="50" inputmode="numeric" placeholder="Авто (по весу)" value="'+(p.chance_percent??'')+'"></label>'+
+    '<label>Точный шанс 0,1–50%<input data-field="chance_percent" type="text" inputmode="decimal" placeholder="Авто (по весу)" value="'+(p.chance_percent??'')+'"></label>'+
     '<label>Вес обычной вероятности<input data-field="weight" type="number" step="1" min="0" max="100000" inputmode="numeric" value="'+Number(p.weight)+'"></label>'+
     '<div class="prize-link-fields field-wide" data-link-fields '+(['gift','coupon'].includes(p.kind)?'':'hidden')+'>'+
       '<label>HTTPS-ссылка на приз<input data-field="url" type="url" maxlength="500" placeholder="https://example.com/redeem" value="'+at(p.url||'')+'"></label>'+
@@ -1310,7 +1310,7 @@ function renderSinglePrizeEditor(){
       '<span class="admin-switch"><input type="checkbox" data-field="active" '+(p.active?'checked':'')+' aria-label="Приз активен"><span class="admin-switch-track" aria-hidden="true"></span></span>'+
     '</label>'+
   '</div>'+
-  '<p class="editor-hint">Пустой процент означает распределение по весу. Например, 1% у легендарного приза — один выигрыш из 100 вращений в среднем, но не гарантия в каждом блоке из 100. Сумма точных процентов не должна превышать 100%. Купону нужен промокод или HTTPS-ссылка.</p>'+
+  '<p class="editor-hint">Пустой процент означает распределение по весу. Например, 0,1% у легендарного приза — один выигрыш из 1000 вращений в среднем, но не гарантия в каждом блоке из 1000. Сумма точных процентов не должна превышать 100%. Купону нужен промокод или HTTPS-ссылка.</p>'+
   '<button class="admin-primary-save" type="button" id="savePrizes">Сохранить изменения</button>'+
   '<button class="admin-delete-prize" type="button" data-removeprize="'+adminEditorIndex+'">🗑 Удалить приз</button>'+
   '</div>';
@@ -1339,7 +1339,7 @@ function pullPrizes(){
   row.querySelectorAll('[data-field]').forEach(input=>{
    const k=input.dataset.field;
    p[k]=k==='active'?input.checked:
-     k==='chance_percent'?(input.value.trim()===''?null:Number(input.value)):
+     k==='chance_percent'?(input.value.trim()===''?null:input.value.trim().replace(',', '.')):
      (k==='amount'||k==='weight'?Number(input.value):input.value);
   });
  });
@@ -1381,7 +1381,7 @@ async function adminOpen(key){
  if(key==='settings')h=renderPrizeEditor();
  if(key==='prize_edit')h=renderSinglePrizeEditor();
  if(key==='probability'){
-  h='<div class="admin-block">'+adminNotice('Точный шанс (1–50%) резервируется за выбранным призом. Остаток распределяется между другими активными призами по весу; неактивные призы не выпадают.')+
+  h='<div class="admin-block">'+adminNotice('Точный шанс (0,1–50%) резервируется за выбранным призом. Остаток распределяется между другими активными призами по весу; неактивные призы не выпадают.')+
    adminData.config.prizes.map(p=>'<div class="list-card prize-card" data-rarity="'+at(p.rarity||'common')+'"><span class="emblem">'+(icons[p.kind]||'🎁')+'</span><span class="list-card-main"><b>'+esc(p.title)+'</b><small>'+esc(rarityLabels[p.rarity]||'Обычный')+' · '+(p.chance_percent==null?'Вес '+p.weight:'Точно '+p.chance_percent+'%')+' · '+(p.active?'Включён':'Отключён')+'</small></span><span class="percentage">'+prizeChanceText(p,adminData.config.prizes)+'</span></div>').join('')+
    '</div><button data-adminview="settings" class="outlined-button">Редактировать призы и проценты</button>';
  }
