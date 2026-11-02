@@ -14281,17 +14281,77 @@ async def handle_remove_dynamic_admin_cb(callback: CallbackQuery):
         await callback.answer("⛔ Доступ запрещен", show_alert=True)
         return
     target_id = callback.data[len("admin_remove_dynamic_"):]
-    with Database() as db:
-        current = db.get_setting('dynamic_admin_ids', '')
-        ids = [x.strip() for x in current.split(',') if x.strip() and x.strip() != target_id]
-        db.set_setting('dynamic_admin_ids', ','.join(ids))
-        chat_id = get_welcome_chat_id()
-        if chat_id and target_id.isdigit():
-            db.remove_salaried_admin(chat_id, int(target_id))
+    if not target_id.isdigit() or int(target_id) <= 0:
+        await callback.answer("Некорректный Telegram ID", show_alert=True)
+        return
+    result = await _run_bot_db(_remove_dynamic_admin_record, int(target_id))
+    if result.get("protected"):
+        await callback.answer("Права этого администратора заданы в .env и не снимаются этой кнопкой.", show_alert=True)
+        return
+    if not result["removed"]:
+        await callback.answer("Этот пользователь уже не является администратором бота.", show_alert=True)
+        return
     invalidate_dynamic_admin_cache()
     await callback.answer(f"✅ Убран из администраторов: {target_id}")
+    if result["chat_id"]:
+        label = html_escape(result["name"])
+        if result["username"]:
+            label += f" (@{html_escape(result['username'])})"
+        notice = (
+            "ℹ️ <b>Изменение состава администрации</b>\n\n"
+            f"Права администратора SCM Bot у <b>{label}</b> "
+            f"(ID <code>{target_id}</code>) отозваны "
+            "в связи с несоблюдением правил работы с ботом.\n\n"
+            "По вопросам работы бота обращайтесь к действующим администраторам."
+        )
+        try:
+            await callback.bot.send_message(
+                result["chat_id"], notice, message_thread_id=result["topic_id"], parse_mode="HTML")
+        except Exception:
+            logger.exception("Права админа %s сняты, но уведомление в группу не доставлено", target_id)
+            await callback.message.answer(
+                "⚠️ Права администратора сняты, но сообщение в группу не доставлено. Проверьте права бота.")
+    else:
+        await callback.message.answer("Права сняты. Сообщение в группу не отправлено: основная группа не настроена.")
     text, keyboard = build_remove_admin_screen()
     await send_callback_with_background(callback, text, reply_markup=keyboard, parse_mode="Markdown")
+
+
+def _remove_dynamic_admin_record(target_id):
+    """Commit revocation once before announcing it; never announce a stale click."""
+    from config import SCM_ROOT_ADMINS
+    from models import Settings, NicknameRegistry
+    if target_id in set(config.ADMIN_IDS) | set(SCM_ROOT_ADMINS):
+        return {"removed": False, "protected": True}
+    chat_id, topic_id = get_welcome_chat_id(), get_welcome_topic_id()
+    with Database() as db:
+        try:
+            db._lock_primary_collection_capacity()
+            setting = db.db.query(Settings).filter_by(key="dynamic_admin_ids").with_for_update().first()
+            ids = [x.strip() for x in (setting.value if setting else "").split(",") if x.strip()]
+            if str(target_id) not in ids:
+                db.db.rollback()
+                return {"removed": False}
+            person = db.get_participant(target_id)
+            if person is None:
+                person = db.db.query(NicknameRegistry).filter_by(user_id=target_id).first()
+            result = {
+                "removed": True, "chat_id": chat_id, "topic_id": topic_id,
+                "name": str(getattr(person, "name", None) or
+                            getattr(person, "game_nickname", None) or f"пользователь {target_id}"),
+                "username": str(getattr(person, "username", None) or ""),
+            }
+            setting.value = ",".join(x for x in ids if x != str(target_id))
+            if chat_id:
+                salary = db.get_salaried_admin(chat_id, target_id)
+                if salary:
+                    db.db.delete(salary)
+            db.db.commit()
+            Database._settings_cache.pop("dynamic_admin_ids", None)
+            return result
+        except Exception:
+            db.db.rollback()
+            raise
 
 # ===== АДМИН: ПОДСВЕТКА =====
 
