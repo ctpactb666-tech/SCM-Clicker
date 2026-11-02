@@ -71,7 +71,7 @@ class SecondCollectionGuestLimitsTests(unittest.TestCase):
                        "guest_admission_mode": "none"})
         self.assertEqual(Database.get_collection_two_limits(db)["guest"], 0)
 
-    def test_new_sponsor_only_manual_wizard_forces_zero(self):
+    def test_new_sponsor_only_manual_wizard_preserves_paid_guests(self):
         options = {
             "manual_include_donat": False,
             "manual_include_ruby": True,
@@ -83,13 +83,29 @@ class SecondCollectionGuestLimitsTests(unittest.TestCase):
         result = handlers.build_collection_two_wizard_settings(
             options, "manual", {"ticket_price": 100}
         )
-        self.assertEqual(result["max_guest"], 0)
-        self.assertEqual(result["guest_admission_mode"], "none")
-        self.assertEqual(result["guest_e_cost"], 0)
+        self.assertEqual(result["max_guest"], 10)
+        self.assertEqual(result["guest_admission_mode"], "e")
+        self.assertEqual(result["guest_e_cost"], 8000)
 
 
 class SponsorOnlyWizardTests(unittest.IsolatedAsyncioTestCase):
-    async def test_manual_sponsor_only_skips_guest_prompt(self):
+    async def test_sponsor_guest_count_uses_configured_e_price_without_randomizer(self):
+        from test_admin_manual_round_target import InMemoryState
+        state = InMemoryState()
+        await state.update_data(manual_include_ruby=True, manual_include_donat=False)
+        message = SimpleNamespace(text="3", from_user=SimpleNamespace(id=98765),
+                                  answer=AsyncMock())
+        with (patch.object(handlers, "is_admin", return_value=True),
+              patch.object(handlers, "_run_bot_db", new_callable=AsyncMock, return_value=8000),
+              patch.object(handlers, "show_manual_collection_confirm", new_callable=AsyncMock)):
+            await handlers.process_manual_max_guest(message, state)
+        self.assertEqual(state.data["manual_guest_mode"], "e")
+        self.assertEqual(state.data["manual_guest_e_cost"], 8000)
+        self.assertEqual(state.data["manual_max_guest"], 3)
+        self.assertFalse(state.data["manual_randomizer_enabled"])
+        message.answer.assert_not_awaited()
+
+    async def test_manual_sponsor_only_offers_only_none_or_paid_guests(self):
         message = MagicMock()
         message.answer = AsyncMock()
         state = MagicMock()
@@ -101,8 +117,13 @@ class SponsorOnlyWizardTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(handlers, "show_manual_collection_confirm",
                           new_callable=AsyncMock) as confirm:
             await handlers.ask_manual_guests_step(message, state)
-            message.answer.assert_not_awaited()
-            confirm.assert_awaited_once()
+            message.answer.assert_awaited_once()
+            confirm.assert_not_awaited()
+            keyboard = message.answer.await_args.kwargs["reply_markup"]
+            self.assertEqual(
+                [b.callback_data for row in keyboard.inline_keyboard for b in row],
+                ["manual_guests_no", "manual_guests_yes"],
+            )
         kwargs = state.update_data.await_args.kwargs
         self.assertEqual(kwargs["manual_max_guest"], 0)
         self.assertEqual(kwargs["manual_guest_mode"], "none")
@@ -110,3 +131,4 @@ class SponsorOnlyWizardTests(unittest.IsolatedAsyncioTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+

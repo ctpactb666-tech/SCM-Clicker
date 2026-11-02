@@ -45,6 +45,87 @@ class PaidGuestBothCollectionsTests(unittest.TestCase):
                 "ticket_price":100,"ruby_price":100
             }))
 
+    def test_sponsor_only_paid_guests_in_both_rounds_and_none_mode(self):
+        self.participant(1234567)
+        self.fund(1234567, 24000)
+        with Database() as db:
+            db.set_setting("max_donat", "0")
+            slot = db.get_collection_slot(2)
+            settings = json.loads(slot.settings_json)
+            settings.update(max_donat=0, allow_donat=False)
+            db.configure_collection_slot(2, settings_json=json.dumps(settings))
+            self.assertEqual(db._primary_capacity_limits()["guest"], 2)
+            self.assertEqual(db.get_collection_two_limits()["guest"], 2)
+            self.assertEqual(db.get_collection_two_thresholds()["max_guest"], 2)
+            db.redeem_primary_guest_slot(1234567, 1234567, self.CHAT, 8000, 2)
+            db.redeem_collection_two_e_guest(1234567, 8000)
+            self.assertEqual(db.get_participant(1234567).role, ParticipantRole.GUEST)
+            self.assertEqual(db.get_collection_entry(2, 1234567).receipt_status, "redeemed_e")
+            self.assertEqual(db.get_user_plus_total(self.CHAT, 1234567), 8000)
+            db.set_setting("guest_admission_mode", "none")
+            settings["guest_admission_mode"] = "none"
+            db.configure_collection_slot(2, settings_json=json.dumps(settings))
+            self.assertEqual(db._primary_capacity_limits()["guest"], 0)
+            self.assertEqual(db.get_collection_two_e_guest_availability()["available"], 0)
+
+    def _pass(self, uid):
+        from roulette import RouletteBase
+        from roulette_features import RouletteInventory
+        RouletteBase.metadata.create_all(self.engine)
+        with Database() as db:
+            item = RouletteInventory(user_id=uid, request_key=str(uid),
+                                     prize_id="guest", title="Бесплатный пропуск гостя",
+                                     kind="pass", status="active")
+            db.db.add(item)
+            db.db.commit()
+            return item.id
+
+    def test_roulette_pass_works_for_sponsor_only_e_guests_in_both_rounds(self):
+        from roulette_features import apply_guest_pass, RouletteInventory
+        with Database() as db:
+            db.set_setting("max_donat", "0")
+            settings = json.loads(db.get_collection_slot(2).settings_json)
+            settings.update(max_donat=0, allow_donat=False)
+            db.configure_collection_slot(2, settings_json=json.dumps(settings))
+        for slot in (1, 2):
+            uid = 1234500 + slot
+            self.participant(uid)
+            pass_id = self._pass(uid)
+            result = apply_guest_pass(uid, pass_id, slot, expected_profile_id=uid)
+            self.assertEqual(result["charged_e"], 0)
+            with self.assertRaises(ValueError):
+                apply_guest_pass(uid, pass_id, slot, expected_profile_id=uid)
+            with Database() as db:
+                self.assertEqual(db.get_user_plus_total(self.CHAT, uid), 0)
+                self.assertEqual(db.db.get(RouletteInventory, pass_id).status, "used")
+                if slot == 1:
+                    self.assertEqual(db.get_participant(uid).role, ParticipantRole.GUEST)
+                    self.assertIsNone(db.get_collection_entry(2, uid))
+                else:
+                    self.assertEqual(db.get_collection_entry(2, uid).role, "guest")
+                    self.assertEqual(db.get_participant(uid).role, ParticipantRole.PENDING)
+
+    def test_roulette_pass_is_preserved_when_guests_disabled_or_round_full(self):
+        from roulette_features import apply_guest_pass, RouletteInventory
+        for slot in (1, 2):
+            uid = 1234600 + slot
+            self.participant(uid)
+            pass_id = self._pass(uid)
+            for mode, cap in (("none", 2), ("e", 0)):
+                with Database() as db:
+                    if slot == 1:
+                        db.set_setting("guest_admission_mode", mode)
+                        db.set_setting("max_guest", str(cap))
+                    else:
+                        settings = json.loads(db.get_collection_slot(2).settings_json)
+                        settings.update(guest_admission_mode=mode, max_guest=cap)
+                        db.configure_collection_slot(2, settings_json=json.dumps(settings))
+                with self.assertRaises(ValueError):
+                    apply_guest_pass(uid, pass_id, slot)
+                with Database() as db:
+                    self.assertEqual(db.db.get(RouletteInventory, pass_id).status, "active")
+                    self.assertEqual(db.get_user_plus_total(self.CHAT, uid), 0)
+
     def fund(self,uid,balance):
         with Database() as db:
             db.db.add(PlusPoint(chat_id=self.CHAT,giver_id=999,receiver_id=uid,
@@ -255,3 +336,4 @@ class PaidGuestBothCollectionsTests(unittest.TestCase):
 
 if __name__=="__main__":
     unittest.main()
+

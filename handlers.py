@@ -712,7 +712,7 @@ def get_max_guest() -> int:
     if admission == 'none':
         return 0
     try:
-        if int(dealers) <= 0:
+        if int(dealers) <= 0 and admission != 'e':
             return 0
         return max(0, int(val) if val else config.MAX_GUEST)
     except (TypeError, ValueError):
@@ -15763,7 +15763,7 @@ def build_collection_two_wizard_settings(data: dict, mode: str, existing: dict) 
     guest_mode = data.get(f"{prefix}_guest_mode", "legacy")
     if guest_mode not in ("random", "e", "none", "legacy"):
         raise ValueError("Недопустимый режим гостей")
-    if guest_mode == "none" or (ruby_enabled and not donat_enabled):
+    if guest_mode == "none" or (ruby_enabled and not donat_enabled and guest_mode != "e"):
         guest_mode = "none"
         max_guest = 0
     guest_cost = data.get(f"{prefix}_guest_e_cost", 0)
@@ -17375,14 +17375,18 @@ async def process_manual_min_ruby(message: Message, state: FSMContext):
 async def ask_manual_guests_step(message: Message, state: FSMContext):
     selection = await state.get_data()
     if selection.get("manual_include_ruby") and not selection.get("manual_include_donat"):
-        # A sponsors-only manual collection has never had guest admission.
-        # Force the invariant even when last round's cap was nonzero.
         await state.update_data(
             manual_max_guest=0, manual_randomizer_enabled=False,
             manual_guest_mode="none", manual_guest_e_cost=0,
         )
         await state.set_state(None)
-        await show_manual_collection_confirm(None, state, text_message=message)
+        await message.answer(
+            "Гости в сборе за алмазы:",
+            reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+                [InlineKeyboardButton(text="🚫 Без гостей", callback_data="manual_guests_no")],
+                [InlineKeyboardButton(text="🪙 Гости за ебалы", callback_data="manual_guests_yes")],
+            ]),
+        )
         return
     await message.answer(
         "Нужны гости в этом сборе?",
@@ -17407,10 +17411,6 @@ async def process_manual_guests_yes(callback: CallbackQuery, state: FSMContext):
     if not is_admin(callback.from_user.id):
         await callback.answer("⛔ Доступ запрещён", show_alert=True)
         return
-    data = await state.get_data()
-    if data.get("manual_include_ruby") and not data.get("manual_include_donat"):
-        await callback.answer("В сборе только для спонсоров гости отключены.", show_alert=True)
-        return
     await safe_edit_text(callback.message, "Сколько мест для гостей?", parse_mode="Markdown")
     await state.set_state(AdminStates.waiting_manual_max_guest)
     await callback.answer()
@@ -17424,6 +17424,21 @@ async def process_manual_max_guest(message: Message, state: FSMContext):
         await message.answer("❌ Введите целое число")
         return
     await state.update_data(manual_max_guest=count)
+    data = await state.get_data()
+    if data.get("manual_include_ruby") and not data.get("manual_include_donat"):
+        price = 0
+        if count:
+            try:
+                price = await _run_bot_db(get_configured_guest_e_price)
+            except ValueError as exc:
+                await message.answer(str(exc))
+                return
+        await state.update_data(manual_guest_mode="e" if count else "none",
+                                manual_guest_e_cost=price,
+                                manual_randomizer_enabled=False)
+        await state.set_state(None)
+        await show_manual_collection_confirm(None, state, text_message=message)
+        return
     await message.answer(_guest_mode_prompt(count),
                          reply_markup=_guest_mode_keyboard("manual", count), parse_mode=None)
     await state.set_state(None)
@@ -17437,6 +17452,10 @@ async def process_manual_randomizer_choice(callback: CallbackQuery, state: FSMCo
     count = data.get("manual_max_guest", 0)
     mode = ("e" if callback.data == "manual_guest_mode_e" else
             "random" if callback.data == "manual_randomizer_yes" else "none")
+    if (data.get("manual_include_ruby") and not data.get("manual_include_donat")
+            and mode == "random"):
+        await callback.answer("В сборе за алмазы доступны только гости за ебалы или без гостей.", show_alert=True)
+        return
     if mode != "none" and (type(count) is not int or count < 1):
         await callback.answer("Для гостей нужно хотя бы одно место", show_alert=True)
         return
@@ -17536,7 +17555,8 @@ async def admin_manual_collection_confirm(callback: CallbackQuery, state: FSMCon
         return
 
     data = await state.get_data()
-    if data.get("manual_include_ruby") and not data.get("manual_include_donat"):
+    if (data.get("manual_include_ruby") and not data.get("manual_include_donat")
+            and data.get("manual_guest_mode") != "e"):
         data = dict(data, manual_max_guest=0, manual_guest_mode="none",
                     manual_guest_e_cost=0, manual_randomizer_enabled=False)
     required = ['manual_announce', 'manual_time', 'manual_include_donat', 'manual_include_ruby',
