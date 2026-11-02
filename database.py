@@ -2610,7 +2610,16 @@ class Database:
             raise ValueError("Количество должно быть положительным")
         if role == ParticipantRole.GUEST and amount != 1:
             raise ValueError("Гостевое место назначается только одно")
-        if user_id < 0 and not (
+        existing_no_id = (self.get_participant(user_id)
+                          if -1_000_000 < user_id < 0 else None)
+        valid_existing_no_id = (
+            existing_no_id is not None
+            and existing_no_id.external_member is True
+            and existing_no_id.name == "Без регистрации"
+            and bool((existing_no_id.game_nickname or "").strip())
+            and bool((existing_no_id.game_tag or "").strip())
+        )
+        if user_id < 0 and not valid_existing_no_id and not (
             new_profile is not None and -1_000_000 < user_id < 0
             and new_profile.get("external_member") is True
             and new_profile.get("name") == "Без регистрации"
@@ -6376,4 +6385,5 @@ class Database:
         self.db.delete(p)
         self.db.commit()
         return True
+
 

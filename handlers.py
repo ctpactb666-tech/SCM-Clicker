@@ -18402,6 +18402,12 @@ async def process_external_tag(message: Message, state: FSMContext):
         return
 
     synthetic_id = synthetic.user_id if synthetic else None
+    reuse_no_id = (
+        synthetic is not None and mode == 'collection'
+        and type(telegram_id) is int and is_synthetic_no_id(telegram_id)
+        and (synthetic.game_nickname or '').strip().casefold() == nickname.strip().casefold()
+        and (synthetic.game_tag or '').strip().casefold() == tag.strip().casefold()
+    )
     if existing_by_tag and existing_by_tag.user_id not in (synthetic_id, telegram_id):
         await message.answer(
             f"❌ Тег «{sanitize_text(tag)}» уже занят участником "
@@ -18409,13 +18415,19 @@ async def process_external_tag(message: Message, state: FSMContext):
             parse_mode="Markdown"
         )
         return
-    if synthetic:
+    await state.update_data(ext_reuse_no_id=None, ext_claim_synthetic_id=None)
+    if reuse_no_id:
+        # Reuse the manual identity; never bind it to an admin's Telegram ID.
+        await state.update_data(ext_user_id=synthetic_id, ext_reuse_no_id=synthetic_id)
+    elif synthetic:
         if (mode != 'simple' or not is_super_admin(message.from_user.id)
                 or type(telegram_id) is not int or telegram_id < 1000000):
             await message.answer(
                 "❌ Такой ник или тег принадлежит записи «Без регистрации». "
                 "Перевести её на Telegram ID может только супер-администратор. "
-                "Введите другой тег:"
+                "Для записи в сбор выберите «Добавить по тегу» и укажите существующий тег. "
+                "Для привязки Telegram ID откройте «Создать пользователя» у супер-администратора. "
+                "Если это другой человек, начните заново и укажите его собственные ник и тег."
             )
             return
         await state.update_data(
@@ -18491,7 +18503,8 @@ async def show_external_user_confirmation(message: Message, state: FSMContext):
     )
     keyboard = InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(
-            text="🔄 Привязать пользователя" if claimed else "✅ Да, создать",
+            text=("🔄 Привязать пользователя" if claimed else
+                  "✅ Добавить в выбранный сбор" if data.get('ext_reuse_no_id') else "✅ Да, создать"),
             callback_data="admin_create_user_confirm")],
         [InlineKeyboardButton(text="✏️ Ввести заново", callback_data="admin_create_user_restart")],
         [InlineKeyboardButton(text="❌ Отмена", callback_data="admin_manage_users")]
@@ -18564,7 +18577,16 @@ async def admin_create_user_confirm(callback: CallbackQuery, state: FSMContext):
                     admin_id=callback.from_user.id)
             else:
                 existing = db.get_participant(user_id)
-                if existing:
+                reuse_no_id = data.get('ext_reuse_no_id')
+                if reuse_no_id is not None:
+                    if (mode != 'collection' or reuse_no_id != user_id
+                            or existing is None or not is_synthetic_no_id(user_id)
+                            or existing.external_member is not True
+                            or existing.name != "Без регистрации"
+                            or (existing.game_nickname or '').strip().casefold() != nickname.strip().casefold()
+                            or (existing.game_tag or '').strip().casefold() != tag.strip().casefold()):
+                        raise ValueError("Запись «Без регистрации» изменилась. Начните заново.")
+                elif existing:
                     await callback.answer("⚠️ Этот пользователь уже есть в базе", show_alert=True)
                     await state.clear()
                     return
@@ -18572,7 +18594,7 @@ async def admin_create_user_confirm(callback: CallbackQuery, state: FSMContext):
                 # Recheck uniqueness inside the final write path: another admin
                 # may have registered this exact tag since the preview.
                 existing_tag = db.get_participant_by_tag(tag)
-                if existing_tag:
+                if existing_tag and existing_tag.user_id != reuse_no_id:
                     raise ValueError("Тег уже занят другим участником. Повторите ввод.")
                 amount = data.get('ext_amount', 0)
                 tickets = amount if role == ParticipantRole.DONAT else 0
@@ -18595,7 +18617,7 @@ async def admin_create_user_confirm(callback: CallbackQuery, state: FSMContext):
                     saved = db.admin_place_participant_in_round(
                         slot, user_id, role,
                         amount if role != ParticipantRole.GUEST else 1,
-                        new_profile=profile_data,
+                        new_profile=None if reuse_no_id is not None else profile_data,
                         expected_round_token=data.get('ext_round_token'),
                     )
                     total_price = int(saved.total_price or 0)
@@ -18643,7 +18665,7 @@ async def admin_create_user_confirm(callback: CallbackQuery, state: FSMContext):
             amount_line = f"💎 {ruby_amount} рубинов\n"
         await safe_edit_text(
             callback.message,
-            f"✅ *Пользователь создан и добавлен в сбор №{slot}!*\n\n"
+            f"✅ *Участник добавлен в сбор №{slot}!*\n\n"
             f"👤 {sanitize_text(participant.name)}\n"
             f"🏷 Роль: {role_label}\n"
             f"{amount_line}"
@@ -24317,3 +24339,4 @@ async def error_handler(event: ErrorEvent):
     # For a group message, log the exception but never post a public failure
     # announcement (particularly not in the participants/roster topics).
     return True
+

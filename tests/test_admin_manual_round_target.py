@@ -91,6 +91,81 @@ class AdminRoundTargetTests(unittest.TestCase):
             self.assertEqual(db.get_collection_two_capacity()["tickets"]["confirmed"], 2)
             self.assertEqual(db.get_current_collection_roster(1), [])
 
+    def _existing_no_id(self, uid=-12):
+        with Database() as db:
+            db.add_participant({
+                "user_id": uid, "name": "Без регистрации",
+                "game_nickname": "Юльчик gold", "game_tag": "bzgfr",
+                "external_member": True, "role": ParticipantRole.PENDING,
+            })
+
+    def test_existing_no_id_can_be_added_to_either_round_without_new_identity(self):
+        self._existing_no_id()
+        with Database() as db:
+            db.set_setting("collection_open", "1")
+            db.admin_place_participant_in_round(1, -12, ParticipantRole.RUBY, 3,
+                                               expected_round_token="DAY-A")
+            db.admin_place_participant_in_round(2, -12, ParticipantRole.RUBY, 5,
+                                               expected_round_token="NIGHT-B")
+            self.assertEqual(db.get_participant(-12).ruby_amount, 3)
+            self.assertEqual(db.get_collection_entry(2, -12).ruby_amount, 5)
+            with self.assertRaises(ValueError):
+                db.admin_place_participant_in_round(2, -12, ParticipantRole.RUBY, 9)
+            self.assertEqual(db.get_collection_entry(2, -12).ruby_amount, 5)
+
+    def test_missing_or_nonmanual_negative_identity_is_rejected(self):
+        with Database() as db:
+            for uid in (-12, -12345678):
+                with self.assertRaisesRegex(ValueError, "не найден"):
+                    db.admin_place_participant_in_round(2, uid, ParticipantRole.RUBY, 1)
+            db.add_participant({**self._create(-12, "Other"), "role": ParticipantRole.PENDING})
+            with self.assertRaisesRegex(ValueError, "не найден"):
+                db.admin_place_participant_in_round(2, -12, ParticipantRole.RUBY, 1)
+
+    def test_no_id_duplicate_wizard_reuses_identity_without_claiming_telegram(self):
+        self._existing_no_id()
+        async def scenario():
+            state = InMemoryState()
+            await state.update_data(ext_mode="collection", ext_slot=2,
+                                    ext_round_token="NIGHT-B", ext_user_id=-99,
+                                    ext_nickname="Юльчик gold", ext_role="ruby",
+                                    ext_role_label="Спонсор", ext_name="Без регистрации")
+            msg = SimpleNamespace(text="bzgfr", from_user=SimpleNamespace(id=98765),
+                                  answer=AsyncMock())
+            cb = SimpleNamespace(from_user=msg.from_user, answer=AsyncMock(),
+                                 message=SimpleNamespace(), bot=SimpleNamespace())
+            with (patch.object(handlers, "is_admin", return_value=True),
+                  patch.object(handlers, "is_super_admin", return_value=False),
+                  patch.object(handlers, "safe_edit_text", new_callable=AsyncMock),
+                  patch.object(handlers, "update_collection_two_slots_message", new_callable=AsyncMock),
+                  patch.object(handlers, "maybe_trigger_collection_two_randomizer", new_callable=AsyncMock)):
+                await handlers.process_external_tag(msg, state)
+                self.assertEqual(state.data["ext_user_id"], -12)
+                self.assertIsNone(state.data["ext_claim_synthetic_id"])
+                msg.text = "7"
+                await handlers.process_external_amount(msg, state)
+                await handlers.admin_create_user_confirm(cb, state)
+            with Database() as db:
+                self.assertEqual(db.get_collection_entry(2, -12).ruby_amount, 7)
+                self.assertEqual(db.get_participant(-12).role, ParticipantRole.PENDING)
+                self.assertIsNone(db.get_participant(-99))
+        asyncio.run(scenario())
+
+    def test_no_id_does_not_reuse_a_different_nickname_or_tag(self):
+        self._existing_no_id()
+        async def scenario():
+            for nick, tag in (("Other", "bzgfr"), ("Юльчик gold", "other")):
+                state = InMemoryState()
+                await state.update_data(ext_mode="collection", ext_slot=2,
+                                        ext_user_id=-99, ext_nickname=nick)
+                msg = SimpleNamespace(text=tag, from_user=SimpleNamespace(id=98765),
+                                      answer=AsyncMock())
+                with patch.object(handlers, "is_admin", return_value=True):
+                    await handlers.process_external_tag(msg, state)
+                self.assertIsNone(state.data.get("ext_reuse_no_id"))
+                self.assertEqual(state.data["ext_user_id"], -99)
+        asyncio.run(scenario())
+
     def test_create_dealer_while_first_closed_goes_only_to_second(self):
         uid = 812341
         with Database() as db:
@@ -610,3 +685,4 @@ class AdminRoundTargetTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
