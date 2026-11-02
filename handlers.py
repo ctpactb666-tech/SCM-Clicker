@@ -22106,7 +22106,7 @@ def _ready_invite_alert_snapshot(slot, admin_ids):
         return {**ready, "pending_admin_ids": missing} if missing else None
 
 
-def _mark_ready_invite_alert(slot, token, admin_id):
+def _mark_ready_invite_alert(slot, token, admin_id, message_id=None):
     with Database() as db:
         ready = ready_invite_snapshot(db, slot)
         if ready and ready["token"] == str(token):
@@ -22114,6 +22114,60 @@ def _mark_ready_invite_alert(slot, token, admin_id):
                 _READY_ALERT_KEY.format(slot) + "_" + str(admin_id),
                 str(token),
             )
+            if type(message_id) is int and message_id > 0:
+                db.set_setting(f"ready_invite_message_{slot}_{token}_{admin_id}", str(message_id))
+
+
+def _claim_ready_invite(slot, token):
+    """Persist acceptance under a DB lock before any Telegram side effect."""
+    from models import Settings
+    with Database() as db:
+        try:
+            db._lock_primary_collection_capacity()
+            key = f"collection_ready_invite_claim_{slot}"
+            row = db.db.query(Settings).filter_by(key=key).first()
+            if row is not None and row.value == str(token):
+                db.db.rollback()
+                return False
+            ready = ready_invite_snapshot(db, slot)
+            if not ready or ready["token"] != str(token):
+                db.db.rollback()
+                return False
+            if row is None:
+                db.db.add(Settings(key=key, value=str(token)))
+            else:
+                row.value = str(token)
+            db.db.commit()
+            Database._settings_cache.pop(key, None)
+            return True
+        except Exception:
+            db.db.rollback()
+            raise
+
+
+def _ready_invite_message_refs(slot, token):
+    from models import Settings
+    prefix = f"ready_invite_message_{slot}_{token}_"
+    with Database() as db:
+        rows = db.db.query(Settings).filter(Settings.key.startswith(prefix)).all()
+        return [(int(row.key[len(prefix):]), int(row.value)) for row in rows
+                if row.key[len(prefix):].isdigit() and str(row.value).isdigit()]
+
+
+async def clear_ready_invite_messages(bot, slot, token, *, active_message=None):
+    refs = await _run_bot_db(_ready_invite_message_refs, slot, token)
+    for admin_id, message_id in refs:
+        if active_message == (admin_id, message_id):
+            continue  # The dispatcher replaces this copy with progress/results.
+        try:
+            await bot.delete_message(admin_id, message_id)
+        except Exception:
+            try:
+                await bot.edit_message_text(
+                    f"✅ Сбор №{slot}: приглашение уже подтверждено администратором.",
+                    chat_id=admin_id, message_id=message_id, reply_markup=None)
+            except Exception:
+                logger.warning("Не удалось убрать уведомление готовности %s/%s", admin_id, message_id)
 
 
 def _ready_invite_inline_keyboard(ready):
@@ -22131,44 +22185,45 @@ async def collector_ready_invite_watchdog(bot, interval=10):
         try:
             admin_ids = get_all_admin_ids()
             for slot in (1, 2):
-                ready = await _run_bot_db(
-                    _ready_invite_alert_snapshot, slot, admin_ids
-                )
-                if not ready:
-                    continue
-                for raw_id in ready["pending_admin_ids"]:
-                    # A bot cannot DM admins who never pressed /start.
-                    # Avoid retrying/logging a blocked chat every 10 seconds.
-                    error_key = (slot, ready["token"], str(raw_id))
-                    now = asyncio.get_running_loop().time()
-                    if now - _ready_invite_failed_dm_at.get(error_key, -1e9) < 120:
+                async with _ready_invite_locks[slot]:
+                    ready = await _run_bot_db(
+                        _ready_invite_alert_snapshot, slot, admin_ids
+                    )
+                    if not ready:
                         continue
-                    try:
-                        await bot.send_message(
-                            int(raw_id),
-                            f"✅ СБОР №{slot} СОБРАН!\n"
-                            f"━━━━━━━━━━━━━━━━━━━━━━\n"
-                            f"👥 Участников: {ready['participants']}\n"
-                            f"👑 Собиратель: {ready['collector_nick']}\n"
-                            f"🏷 Игровой тег: {ready['collector_tag']}\n\n"
-                            "Нажмите кнопку — список уйдёт в топик "
-                            f"сбора №{slot}, а участники получат приглашения. "
-                            "Повторный ввод ника и тега не нужен.",
-                            reply_markup=_ready_invite_inline_keyboard(ready),
-                            parse_mode=None,
-                        )
-                    except Exception:
-                        _ready_invite_failed_dm_at[error_key] = now
-                        logger.exception(
-                            "Не удалось отправить готовность сбора №%s админу %s",
-                            slot, raw_id,
-                        )
-                    else:
-                        _ready_invite_failed_dm_at.pop(error_key, None)
-                        await _run_bot_db(
-                            _mark_ready_invite_alert,
-                            slot, ready["token"], raw_id,
-                        )
+                    for raw_id in ready["pending_admin_ids"]:
+                        # A bot cannot DM admins who never pressed /start.
+                        # Avoid retrying/logging a blocked chat every 10 seconds.
+                        error_key = (slot, ready["token"], str(raw_id))
+                        now = asyncio.get_running_loop().time()
+                        if now - _ready_invite_failed_dm_at.get(error_key, -1e9) < 120:
+                            continue
+                        try:
+                            sent = await bot.send_message(
+                                int(raw_id),
+                                f"✅ СБОР №{slot} СОБРАН!\n"
+                                f"━━━━━━━━━━━━━━━━━━━━━━\n"
+                                f"👥 Участников: {ready['participants']}\n"
+                                f"👑 Собиратель: {ready['collector_nick']}\n"
+                                f"🏷 Игровой тег: {ready['collector_tag']}\n\n"
+                                "Нажмите кнопку — список уйдёт в топик "
+                                f"сбора №{slot}, а участники получат приглашения. "
+                                "Повторный ввод ника и тега не нужен.",
+                                reply_markup=_ready_invite_inline_keyboard(ready),
+                                parse_mode=None,
+                            )
+                        except Exception:
+                            _ready_invite_failed_dm_at[error_key] = now
+                            logger.exception(
+                                "Не удалось отправить готовность сбора №%s админу %s",
+                                slot, raw_id,
+                            )
+                        else:
+                            _ready_invite_failed_dm_at.pop(error_key, None)
+                            await _run_bot_db(
+                                _mark_ready_invite_alert,
+                                slot, ready["token"], raw_id, getattr(sent, "message_id", None),
+                            )
         except asyncio.CancelledError:
             raise
         except Exception:
@@ -22194,6 +22249,11 @@ async def ready_invite_one_tap(callback: CallbackQuery, state: FSMContext):
                 "Это сообщение уже устарело либо сбор ещё не заполнен.",
                 show_alert=True,
             )
+            if getattr(callback.message, "message_id", None) and getattr(callback, "bot", None):
+                try:
+                    await callback.bot.delete_message(callback.from_user.id, callback.message.message_id)
+                except Exception:
+                    pass
             return
         await state.clear()
         if not await prepare_saved_collector(state, slot):
@@ -22203,8 +22263,24 @@ async def ready_invite_one_tap(callback: CallbackQuery, state: FSMContext):
         if str(data.get("invite_round_token")) != token:
             await callback.answer("Это старая кнопка от другого раунда.", show_alert=True)
             return
+        if not await _run_bot_db(_claim_ready_invite, slot, token):
+            await callback.answer("Другой администратор уже подтвердил приглашение.", show_alert=True)
+            return
+        await clear_ready_invite_messages(callback.bot, slot, token,
+            active_message=(callback.from_user.id, getattr(callback.message, "message_id", None)))
+        if getattr(callback.message, "edit_reply_markup", None):
+            try:
+                await callback.message.edit_reply_markup(reply_markup=None)
+            except Exception:
+                pass
         # The existing dispatcher performs the actual messages and group post.
-        await invsel_send(callback, state, from_ready=True)
+        try:
+            await invsel_send(callback, state, from_ready=True)
+        except Exception:
+            logger.exception("Ошибка отправки приглашений сбора №%s", slot)
+            await callback.bot.send_message(callback.from_user.id,
+                f"⚠️ Приглашение сбора №{slot} принято, но отправку не удалось завершить. "
+                "Проверьте список в топике и доставки. Повторный запуск заблокирован от дублей.")
 
 
 # ===== АДМИН: ПРИГЛАШЕНИЕ В ИГРУ =====
@@ -22734,7 +22810,7 @@ async def send_collector_invite_to_participant(bot, user_id: int, collector: dic
         id_line = f"🆔 ID: `{collector_id}`\n" if collector_id and collector_id > 0 else ""
 
         message_text = (
-            ("🎮 *ПРИГЛАШЕНИЕ В ИГРУ — СБОР №2!*\n" if collection_slot == 2 else "🎮 *ПРИГЛАШЕНИЕ В ИГРУ SCM PARTY!*\n") +
+            f"🎮 *ПРИГЛАШЕНИЕ В ИГРУ — СБОР №{collection_slot}!*\n" +
             "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n\n"
             f"👑 Ваш собиратель (главный по сбору): *{collector_name}*{collector_username}\n\n"
             "Добавьте его в друзья в игре или дождитесь, пока добавится он сам - вот его данные:\n"
@@ -22743,7 +22819,9 @@ async def send_collector_invite_to_participant(bot, user_id: int, collector: dic
             f"🏷 Тег: {tag_line}\n"
             "_(тег можно скопировать нажатием)_\n\n"
             "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
-            "🔥 *Заходите в игру!*"
+            "🔥 *Просим вас пройти в игру!*\n"
+            "Скопируйте тег собирателя выше, добавьте его в друзья "
+            "и нажмите кнопку входа в игру."
         )
         keyboard = InlineKeyboardMarkup(inline_keyboard=[
             [InlineKeyboardButton(text=config.GAME_BUTTON_TEXT, url=config.GAME_LINK)]
@@ -22964,12 +23042,13 @@ async def invsel_send(callback: CallbackQuery, state: FSMContext, *, from_ready=
     # group roster, but Telegram cannot deliver a private DM to it.
     # Only attempt a DM once per actual participant for this round:
     # if the group post failed, a retry must not resend already delivered DMs.
-    recipient_ids = [
-        p.user_id for p in candidates
-        if p.user_id > 0 and not p.invite_sent
-    ]
+    recipient_profiles = {}
+    for p in candidates:
+        if not is_synthetic_no_id(p.user_id) and not p.invite_sent:
+            recipient_profiles.setdefault(resolve_chat_id(p.user_id), []).append(p.user_id)
+    recipient_ids = list(recipient_profiles)
     unreachable_names = [
-        p.name for p in candidates if p.user_id <= 0
+        p.name for p in candidates if is_synthetic_no_id(p.user_id)
     ]
     recipient_names = {p.user_id: p.name for p in candidates}
 
@@ -22980,7 +23059,8 @@ async def invsel_send(callback: CallbackQuery, state: FSMContext, *, from_ready=
         if ok:
             success_count += 1
             with Database() as db:
-                db.update_participant(uid, {'invite_sent': True})
+                for profile_id in recipient_profiles[uid]:
+                    db.update_participant(profile_id, {'invite_sent': True})
         else:
             failed_names.append(recipient_names.get(uid, str(uid)))
         # Дублируем тем же приглашением в личные уведомления самого Clicker -

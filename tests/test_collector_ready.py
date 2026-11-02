@@ -116,6 +116,7 @@ class ReadyTest(unittest.TestCase):
                 from_user=SimpleNamespace(id=101),
                 message=SimpleNamespace(chat=SimpleNamespace(type="private")),
                 data="ready_invite:2:202",
+                bot=SimpleNamespace(),
                 answer=AsyncMock(),
             )
             state = MagicMock()
@@ -123,7 +124,11 @@ class ReadyTest(unittest.TestCase):
             state.get_data = AsyncMock(return_value={"invite_round_token": "202"})
             snapshot = {"slot": 2, "token": "202",
                         "collector_nick": "Night Lead", "collector_tag": "TAG"}
-            async def db_read(fn, slot):
+            async def db_read(fn, slot, *args):
+                if fn is handlers._claim_ready_invite:
+                    return True
+                if fn is handlers._ready_invite_message_refs:
+                    return []
                 return snapshot
             with (patch.object(handlers, "is_admin", return_value=True),
                   patch.object(handlers, "_run_bot_db", side_effect=db_read),
@@ -166,3 +171,4 @@ class ReadyTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+

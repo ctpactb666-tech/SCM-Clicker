@@ -11,6 +11,8 @@ def ready_invite_snapshot(db, slot):
     token = collector_round_token(db, slot)
     if not collector or not token:
         return None
+    if db.get_setting(f"collection_ready_invite_claim_{slot}", "") == str(token):
+        return None
     if slot == 1:
         if db.get_setting("collection_1_game_invite_published_token", "") == str(token):
             return None
@@ -260,3 +262,4 @@ def ready_invite_blockers(db, slot):
         if not db.get_collection_two_invite_recipients(None):
             issues.append("Нет подтверждённых участников")
     return issues or ["Повторите проверку готовности: список изменился"]
+
