@@ -196,162 +196,33 @@ def validate_data(func):
     return wrapper
 
 
-# ===== ПРОВЕРКА ПОДПИСКИ =====
-
-# Проверка членства требует сетевого вызова Telegram getChatMember и раньше
-# выполнялась при КАЖДОМ открытии профиля/команды. На обычном соединении это
-# легко добавляет 0.3-2+ секунды к любой кнопке. Членство не меняется каждую
-# секунду, поэтому короткий кэш резко ускоряет повторные переходы, сохраняя
-# достаточно быстрое обнаружение выхода из группы.
-_subscription_cache = {}  # (chat_id, user_id) -> (is_subscribed, error_msg, monotonic_ts)
-_SUBSCRIPTION_CACHE_TTL = 120.0
-
-def _subscription_db_snapshot(user_id, include_override):
-    """Return primitives only; DB sessions must stay in their worker thread."""
-    from database import Database
-    with Database() as db:
-        participant = db.get_participant(user_id)
-        external_member = bool(participant and getattr(participant, 'external_member', False))
-        override = db.get_setting('required_chat_id', '') if include_override else ''
-    return external_member, override
+# ===== ДОСТУП ПО РЕГИСТРАЦИИ =====
+# Compatibility only: old membership results never control SCM access.
+_subscription_cache = {}
 
 
-def _subscription_gate_setting(key):
-    from database import Database
-    with Database() as db:
-        return db.get_setting(key, '')
+async def check_subscription(bot, user_id: int, chat_id=None, *, force_refresh=False, enforce=False) -> tuple:
+    """Legacy call name; access now requires a saved SCM nickname and tag.
 
-
-def _subscription_denied_details():
-    from config import config
-    from database import Database
-    with Database() as db:
-        return (
-            db.get_setting('required_chat_link', '') or config.REQUIRED_CHAT_LINK,
-            db.get_setting('required_chat_name', '') or config.REQUIRED_CHAT_NAME,
-        )
-
-
-async def check_subscription(bot, user_id: int, chat_id=None) -> tuple:
-    """Проверяет подписан ли пользователь на обязательную группу.
-    chat_id, если не передан явно, берётся с учётом ручной привязки из админ-панели
-    (см. get_required_chat_id в handlers.py) - иначе используется REQUIRED_CHAT_ID из .env."""
-    from config import config
+    Telegram group lookup is deliberately not used: the closed group already
+    handles admission. CHECK_SUBSCRIPTION and stale membership caches cannot
+    admit an unregistered user or lock out a registered one.
+    """
+    from account_access import bot_access_reason
     from db_offload import run_background_db
-
-    if not config.CHECK_SUBSCRIPTION:
-        return True, ""
-
-    # БАГ, который это чинит: администраторы (и супер-админы из .env, и
-    # динамически добавленные модераторы) должны иметь возможность управлять
-    # ботом, даже не будучи участником самой группы SCM Party - иначе
-    # владелец бота технически не может им пользоваться без захода в чужую
-    # группу. is_admin() уже сама проверяет и .env-список, и динамических
-    # модераторов - не завязываемся тут отдельно на config.ADMIN_IDS напрямую
-    # (это тот самый повторяющийся баг, отмеченный в README).
-    if await run_background_db(is_admin, user_id):
-        return True, ""
-
-    external_member, override = await run_background_db(
-        _subscription_db_snapshot, user_id, chat_id is None)
-    if external_member:
-        return True, ""
-
-    if chat_id is None:
-        chat_id = int(override) if override else (config.REQUIRED_CHAT_ID_INT or config.REQUIRED_CHAT_ID)
-
-    if not chat_id:
-        return True, ""
-
-    # Не дёргаем Telegram API повторно при каждом нажатии кнопки.
-    import time as _time
-    cache_key = (str(chat_id), int(user_id))
-    cached = _subscription_cache.get(cache_key)
-    now_mono = _time.monotonic()
-    if cached and now_mono - cached[2] < _SUBSCRIPTION_CACHE_TTL:
-        return cached[0], cached[1]
-
-    try:
-        # БАГ, который это чинит: bot.get_chat_member() без таймаута мог
-        # виснуть на минуту+ при сетевых проблемах между bothost.ru и
-        # Telegram (реальный случай в логах: "Request timeout error"). Пока
-        # этот запрос висел, обработка апдейтов остальных пользователей
-        # вставала следом за ним - выглядело как полное зависание бота.
-        # Ограничиваем явным таймаутом: если Telegram не ответил за 8 секунд -
-        # считаем как временную сетевую проблему (тот же фолбэк, что и при
-        # любой другой ошибке ниже) и не держим весь бот в подвешенном
-        # состоянии дольше нескольких секунд.
-        chat_member = await asyncio.wait_for(
-            bot.get_chat_member(chat_id=chat_id, user_id=user_id),
-            timeout=8
-        )
-
-        if chat_member.status in ['member', 'administrator', 'creator']:
-            result = (True, "")
-        else:
-            result = (False, f"❌ Вы не подписаны на {config.REQUIRED_CHAT_NAME}!")
-        _subscription_cache[cache_key] = (result[0], result[1], now_mono)
-        return result
-
-    except Exception as e:
-        # Нельзя считать пользователя подписанным, когда Telegram не ответил:
-        # это обход обязательной проверки членства через сетевой сбой.
-        logger.warning("Проверка подписки не удалась для %s: %s", user_id, e)
-        return False, (
-            "⚠️ Сейчас не удалось проверить подписку через Telegram. "
-            "Попробуйте повторить проверку чуть позже."
-        )
+    reason = await run_background_db(bot_access_reason, user_id)
+    return not bool(reason), reason
 
 
 def require_subscription(func):
-    """Декоратор: требует подписку на группу перед выполнением команды"""
+    """Compatibility decorator for the SCM registration gate."""
     @wraps(func)
     async def wrapper(message: Message, *args, **kwargs):
-        from config import config
-        from db_offload import run_background_db
-
-        if not config.CHECK_SUBSCRIPTION:
-            return await func(message, *args, **kwargs)
-
-        override = await run_background_db(_subscription_gate_setting, 'required_chat_id')
-        if not override and not config.REQUIRED_CHAT_ID:
-            return await func(message, *args, **kwargs)
-
-        is_subscribed, error_msg = await check_subscription(
-            message.bot,
-            message.from_user.id
-        )
-
-        if not is_subscribed:
-            chat_link, chat_name = await run_background_db(_subscription_denied_details)
-
-            # Telegram rejects URL="#" and crashes the handler when there
-            # is no configured invite link. Show only a valid link button.
-            from urllib.parse import urlsplit
-            buttons = []
-            try:
-                parsed_link = urlsplit(chat_link.strip())
-                if parsed_link.scheme in ("https", "http") and parsed_link.netloc:
-                    buttons.append([InlineKeyboardButton(
-                        text=f"📢 Подписаться на {chat_name}",
-                        url=chat_link.strip()
-                    )])
-            except (ValueError, AttributeError):
-                pass
-            buttons.append([InlineKeyboardButton(
-                text="✅ Проверить подписку",
-                callback_data="check_subscription"
-            )])
-            keyboard = InlineKeyboardMarkup(inline_keyboard=buttons)
-
-            await message.answer(
-                f"{error_msg}\n\n"
-                f"🔗 Для участия в SCM Party необходимо быть подписанным на {chat_name}.\n\n"
-                f"📌 Нажмите кнопку ниже, чтобы подписаться, затем проверьте подписку.",
-                reply_markup=keyboard,
-                parse_mode="Markdown"
-            )
+        allowed, reason = await check_subscription(message.bot, message.from_user.id)
+        if not allowed:
+            from account_access import registration_keyboard, REGISTRATION_REQUIRED
+            await message.answer(reason, parse_mode=None,
+                                 reply_markup=registration_keyboard() if reason == REGISTRATION_REQUIRED else None)
             return
-
         return await func(message, *args, **kwargs)
     return wrapper

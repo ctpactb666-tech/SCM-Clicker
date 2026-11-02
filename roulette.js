@@ -218,13 +218,16 @@ async function api(path,method='GET',data){
  }finally{if(timeout!==null)clearTimeout(timeout)}
  let out={};try{out=await res.json()}catch(e){}
  if(!res.ok){
-  if(out.secondary_profile_forbidden===true){
+  if(out.secondary_profile_forbidden===true||out.registration_required===true||out.account_blocked===true){
    // Close the game view even if profile #2 was selected after opening it.
    $('app').hidden=true;
    $('bottomNav').hidden=true;
    $('boot').hidden=false;
    $('boot').innerHTML='<div class="boot-glow">⛔</div><h1>Игра недоступна</h1>'+
      '<p>'+esc(out.error)+'</p><p>Вернитесь в SCM Bot, выберите основной профиль и откройте рулетку заново.</p>';
+  }
+  if(out.registration_required===true){
+   $('boot').innerHTML='<div class="boot-glow">🏷️</div><h1>Нужна регистрация SCM</h1><p>'+esc(out.error)+'</p><p><a href="https://t.me/Scm_maria" target="_blank" rel="noopener">💬 Связаться с администратором SCM</a></p>';
   }
   const error=Error(out.error||'Ошибка сервера: '+res.status);
   error.status=res.status;error.registrationRequired=out.registration_required===true;throw error
@@ -1665,7 +1668,8 @@ bulbs();
   if(!state.registered)showRegistrationGuide();
   loadHallOfFame();
  }catch(e){
-  $('boot').innerHTML='<div class="boot-glow">🔒</div><h1>SCM PARTY</h1><p>'+esc(e.message)+'</p><p>Откройте рулетку через кнопку в SCM Bot.</p>';
+  $('boot').innerHTML='<div class="boot-glow">🔒</div><h1>SCM PARTY</h1><p>'+esc(e.message)+'</p>'+
+   (e.registrationRequired?'<p><a href="https://t.me/Scm_maria" target="_blank" rel="noopener">💬 Связаться с администратором SCM</a></p>':'<p>Откройте рулетку через кнопку в SCM Bot.</p>');
  }
 })();
 })();

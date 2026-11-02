@@ -2075,18 +2075,41 @@ class BlockedUserMiddleware(BaseMiddleware):
                 return await handler(event, data)
         # The blocklist must be read live (never cache permissions), but
         # remote PostgreSQL must not pause the entire Telegram event loop.
-        def lookup_blocked():
+        def lookup_access():
+            from account_access import access_reason
+            from security_cases import record_admin_probe
+            staff = is_admin(user.id)
+            if (isinstance(event, CallbackQuery) and not staff
+                    and (event.data or '').startswith(('admin_', 'security_'))):
+                record_admin_probe(user.id)
+                return "⛔ Доступ к панели администратора запрещён."
             with Database() as db:
-                return db.is_user_blocked(user.id)
+                if isinstance(event, Message) and event.chat.type != "private":
+                    return ("⛔ Доступ заблокирован." if db.is_user_blocked(user.id) else "")
+                return access_reason(db.db, user.id, staff=staff)
 
-        blocked = await _run_bot_db(lookup_blocked)
-        if not blocked:
+        reason = await _run_bot_db(lookup_access)
+        if not reason:
             return await handler(event, data)
+        # An old membership prompt is replaced by the registration message.
         if isinstance(event, CallbackQuery):
-            await event.answer("⛔ Доступ к SCM Party заблокирован администратором.", show_alert=True)
+            if event.data == 'check_subscription' and event.message:
+                from account_access import registration_keyboard
+                await safe_edit_text(event.message, reason, reply_markup=registration_keyboard(), parse_mode=None)
+            from account_access import REGISTRATION_REQUIRED, registration_keyboard
+            if reason == REGISTRATION_REQUIRED and event.data != 'check_subscription':
+                try:
+                    await event.bot.send_message(user.id, reason, parse_mode=None,
+                                                 reply_markup=registration_keyboard())
+                except Exception:
+                    logger.warning("Registration contact delivery failed for %s", user.id)
+            await event.answer(reason[:200], show_alert=True)
         elif isinstance(event, Message) and event.chat.type == "private":
-            await event.answer("⛔ Ваш доступ к SCM Party заблокирован. Обратитесь к администратору.")
+            from account_access import registration_keyboard, REGISTRATION_REQUIRED
+            await event.answer(reason, parse_mode=None,
+                               reply_markup=registration_keyboard() if reason == REGISTRATION_REQUIRED else None)
         return None
+
 
 
 # ===== ЕЖЕДНЕВНАЯ ОТМЕТКА "Я ЗДЕСЬ" =====
@@ -2414,44 +2437,12 @@ temp_data: Dict[int, dict] = {}
 
 @router.callback_query(F.data == "check_subscription")
 async def check_subscription_callback(callback: CallbackQuery):
-    user_id = callback.from_user.id
-
-    is_subscribed, error_msg = await check_subscription(
-        callback.bot,
-        user_id
-    )
-
-    if is_subscribed:
-        await safe_edit_text(callback.message, 
-            f"✅ *Вы подписаны на {get_required_chat_name()}!*\n\n"
-            "Теперь вы можете участвовать в SCM Party.\n"
-            "Нажмите /start чтобы продолжить.",
-            parse_mode="Markdown"
-        )
-        await callback.answer("✅ Подписка подтверждена!")
-    else:
-        keyboard = InlineKeyboardMarkup(
-            inline_keyboard=[
-                [InlineKeyboardButton(
-                    text=f"📢 Подписаться на {get_required_chat_name()}",
-                    url=get_required_chat_link() if get_required_chat_link() else "#"
-                )],
-                [InlineKeyboardButton(
-                    text="🔄 Проверить еще раз",
-                    callback_data="check_subscription"
-                )]
-            ]
-        )
-
-        await safe_edit_text(callback.message, 
-            f"{error_msg}\n\n"
-            f"🔗 Подпишитесь на {get_required_chat_name()} и нажмите 'Проверить еще раз'.",
-            reply_markup=keyboard,
-            parse_mode="Markdown"
-        )
-        # Сообщение могло не измениться (человек всё ещё не подписан, как и в прошлый раз) -
-        # edit в этом случае тихо ничего не делает, поэтому явно подсказываем всплывашкой
-        await callback.answer("❌ Подписка всё ещё не найдена. Подпишитесь и попробуйте снова.", show_alert=True)
+    from account_access import registration_keyboard
+    allowed, reason = await check_subscription(callback.bot, callback.from_user.id)
+    text = "✅ Регистрация найдена. Нажмите /start, чтобы продолжить." if allowed else reason
+    # Remove obsolete subscribe/recheck buttons from old messages too.
+    await safe_edit_text(callback.message, text, reply_markup=(None if allowed else registration_keyboard()), parse_mode=None)
+    await callback.answer("✅ Регистрация найдена" if allowed else reason, show_alert=not allowed)
 
 # ===== ПРИВЕТСТВИЕ =====
 
@@ -3621,6 +3612,7 @@ class GroupActivityMiddleware(BaseMiddleware):
 # задеть обычный текст от человека (ник, тег, сумму, текст анонса и т.п.),
 # который тоже проходит через message-хендлеры.
 KNOWN_MENU_BUTTON_TEXTS = {
+    "🛡 Блокировка",
     "🎮 SCM Clicker",
     "🎟 УЧАСТВОВАТЬ", "👤 Профиль", "📋 Список", "📊 Статистика", "🏆 Рейтинг",
     "🟢 Сбор №1", "🔵 Сбор №2", "🎟 Дилер — сбор №2",
@@ -4255,11 +4247,13 @@ async def collection_two_select_role(callback: CallbackQuery, state: FSMContext)
         if role == "guest":
             try:
                 profile = db.get_participant(profile_id)
-                db.register_collection_two(
-                    profile_id, "guest",
-                    display_name=(profile.name if profile is not None else callback.from_user.full_name),
-                    username=callback.from_user.username or "",
-                )
+                guest_name = profile.name if profile is not None else callback.from_user.full_name
+                def register_guest():
+                    with Database() as guest_db:
+                        guest_db.register_collection_two(
+                            profile_id, "guest", require_identity=True,
+                            display_name=guest_name, username=callback.from_user.username or "")
+                await _run_bot_db(register_guest)
             except ValueError as exc:
                 await callback.answer(str(exc)[:180], show_alert=True)
                 return
@@ -4378,18 +4372,23 @@ async def collection_two_quantity_message(message: Message, state: FSMContext):
 
 async def save_collection_two_quantity(message: Message, user, role: str, amount: int, *, profile_id: int = None):
     try:
-        with Database() as db:
-            profile_id = profile_id if profile_id is not None else db.get_effective_user_id(user.id)
-            profile = db.get_participant(profile_id)
-            entry = db.register_collection_two(
-                profile_id, role, amount,
-                display_name=(profile.name if profile is not None else user.full_name),
-                username=user.username or "",
-            )
-            price = entry.total_price
-            slot = db.get_collection_slot(2)
-            settings = json.loads(slot.settings_json or "{}")
-            test = slot.mode == "test"
+        def register_snapshot(profile_id=profile_id):
+            with Database() as db:
+                profile_id = profile_id if profile_id is not None else db.get_effective_user_id(user.id)
+                if type(profile_id) is not int or abs(profile_id) != user.id:
+                    raise ValueError("Игровой профиль не принадлежит отправителю")
+                profile = db.get_participant(profile_id)
+                entry = db.register_collection_two(
+                    profile_id, role, amount, require_identity=True,
+                    display_name=(profile.name if profile is not None else user.full_name),
+                    username=user.username or "",
+                )
+                price = entry.total_price
+                slot = db.get_collection_slot(2)
+                settings = json.loads(slot.settings_json or "{}")
+                test = slot.mode == "test"
+            return price, settings, test
+        price, settings, test = await _run_bot_db(register_snapshot)
     except ValueError as exc:
         return str(exc)
     if test:
@@ -5130,6 +5129,11 @@ async def process_receipt(message: Message, state: FSMContext):
                 await state.clear()
                 return
             participant = db.get_participant(user_id)
+        def validate_primary_receipt_identity():
+            from account_access import require_collection_identity
+            with Database() as db:
+                require_collection_identity(db.db, user_id)
+        await _run_bot_db(validate_primary_receipt_identity)
 
         data = temp_data.get(user_id, {})
         role_type = data.get('role')
@@ -5381,26 +5385,32 @@ async def receipt_approve(callback: CallbackQuery):
     user_id = int(parts[2])
     token = parts[3]
 
-    with Database() as db:
-        participant, reason = db.approve_payment(user_id, expected_token=token)
-        if participant is None:
-            outcome, finalized = primary_receipt_card_outcome(db, user_id, token)
-        else:
-            outcome, finalized = None, False
+    def approve_snapshot():
+        p_role = p_tickets = p_ruby_amount = p_total_price = admin_messages_raw = None
+        with Database() as db:
+            participant, reason = db.approve_payment(user_id, expected_token=token, require_identity=True)
+            if participant is None:
+                outcome, finalized = primary_receipt_card_outcome(db, user_id, token)
+            else:
+                outcome, finalized = None, False
 
-        # Забираем всё нужное СЕЙЧАС, пока сессия открыта -
-        # после выхода из "with" объект participant "отвязывается" от базы
-        # и повторное обращение к его полям упадёт с DetachedInstanceError
-        if participant is not None:
-            p_role = participant.role
-            p_tickets = participant.tickets
-            p_ruby_amount = participant.ruby_amount
-            p_total_price = participant.total_price
-            admin_messages_raw = participant.receipt_admin_messages
+            # Забираем всё нужное СЕЙЧАС, пока сессия открыта -
+            # после выхода из "with" объект participant "отвязывается" от базы
+            # и повторное обращение к его полям упадёт с DetachedInstanceError
+            if participant is not None:
+                p_role = participant.role
+                p_tickets = participant.tickets
+                p_ruby_amount = participant.ruby_amount
+                p_total_price = participant.total_price
+                admin_messages_raw = participant.receipt_admin_messages
 
-        # Payment totals were committed atomically by approve_payment().
+            # Payment totals were committed atomically by approve_payment().
 
-    if participant is None:
+        return (participant is not None, reason, outcome, finalized,
+                p_role, p_tickets, p_ruby_amount, p_total_price, admin_messages_raw)
+    approved, reason, outcome, finalized, p_role, p_tickets, p_ruby_amount, p_total_price, admin_messages_raw = await _run_bot_db(approve_snapshot)
+
+    if not approved:
         if finalized:
             await dismiss_processed_primary_receipt_card(callback, outcome)
         else:
@@ -10081,23 +10091,26 @@ async def collection_two_receipt_save(message: Message, state: FSMContext):
         return
     try:
         profile_id = await collection_two_player_id(state, message.from_user.id)
-        with Database() as db:
-            db.submit_collection_receipt(2, profile_id, file_id)
-            entry = db.get_collection_entry(2, profile_id)
-            moved_from = db.recent_transfer_origin(2, profile_id)
-            receipt_info = {
-                "transferred_from": moved_from,
-                "user_id": profile_id,
-                "role": entry.role,
-                "game_nickname": entry.game_nickname or "",
-                "game_tag": entry.game_tag or "",
-                "display_name": entry.display_name or "",
-                "tickets": entry.tickets or 0,
-                "ruby_amount": entry.ruby_amount or 0,
-                "total_price": entry.total_price or 0,
-                "file_id": file_id,
-                "is_document": bool(message.document),
-            }
+        def submit_snapshot():
+            with Database() as db:
+                db.submit_collection_receipt(2, profile_id, file_id, require_identity=True)
+                entry = db.get_collection_entry(2, profile_id)
+                moved_from = db.recent_transfer_origin(2, profile_id)
+                receipt_info = {
+                    "transferred_from": moved_from,
+                    "user_id": profile_id,
+                    "role": entry.role,
+                    "game_nickname": entry.game_nickname or "",
+                    "game_tag": entry.game_tag or "",
+                    "display_name": entry.display_name or "",
+                    "tickets": entry.tickets or 0,
+                    "ruby_amount": entry.ruby_amount or 0,
+                    "total_price": entry.total_price or 0,
+                    "file_id": file_id,
+                    "is_document": bool(message.document),
+                }
+            return receipt_info
+        receipt_info = await _run_bot_db(submit_snapshot)
     except ValueError as exc:
         await message.answer(f"❌ {exc}")
         await state.clear()
@@ -10727,26 +10740,29 @@ async def collection_two_review_receipt(callback: CallbackQuery):
         if decision not in ("yes", "no") or not re.fullmatch(r"[0-9a-f]{16}", receipt_token):
             raise ValueError("Некорректное решение или идентификатор чека")
         user_id = int(user_id_raw)
-        with Database() as db:
-            reviewed_entry = db.review_collection_receipt(
-                2, user_id, approve=(decision == "yes"),
-                expected_receipt_token=receipt_token,
-            )
-            # Only the real pending -> decided transition sends a new user notice.
-            role = reviewed_entry.role
-            tickets = reviewed_entry.tickets or 0
-            diamonds = reviewed_entry.ruby_amount or 0
-            price = reviewed_entry.total_price or 0
-            file_id = getattr(reviewed_entry, "receipt_file_id", None)
-            caption = format_collection_two_receipt_caption(
-                user_id=user_id, role=role, tickets=tickets,
-                ruby_amount=diamonds, total_price=price,
-                game_nickname=getattr(reviewed_entry, "game_nickname", "") or "",
-                game_tag=getattr(reviewed_entry, "game_tag", "") or "",
-                display_name=getattr(reviewed_entry, "display_name", "") or "",
-            )
-            raw_time = db.get_collection_two_time()
-            start_time = raw_time if isinstance(raw_time, str) else ""
+        def review_snapshot():
+            with Database() as db:
+                reviewed_entry = db.review_collection_receipt(
+                    2, user_id, approve=(decision == "yes"),
+                    expected_receipt_token=receipt_token, require_identity=True,
+                )
+                # Only the real pending -> decided transition sends a new user notice.
+                role = reviewed_entry.role
+                tickets = reviewed_entry.tickets or 0
+                diamonds = reviewed_entry.ruby_amount or 0
+                price = reviewed_entry.total_price or 0
+                file_id = getattr(reviewed_entry, "receipt_file_id", None)
+                caption = format_collection_two_receipt_caption(
+                    user_id=user_id, role=role, tickets=tickets,
+                    ruby_amount=diamonds, total_price=price,
+                    game_nickname=getattr(reviewed_entry, "game_nickname", "") or "",
+                    game_tag=getattr(reviewed_entry, "game_tag", "") or "",
+                    display_name=getattr(reviewed_entry, "display_name", "") or "",
+                )
+                raw_time = db.get_collection_two_time()
+                start_time = raw_time if isinstance(raw_time, str) else ""
+            return role, tickets, diamonds, price, file_id, caption, start_time
+        role, tickets, diamonds, price, file_id, caption, start_time = await _run_bot_db(review_snapshot)
         user_notice = format_collection_two_receipt_user_result(
             approved=(decision == "yes"), role=role,
             tickets=tickets, ruby_amount=diamonds,
@@ -22082,53 +22098,17 @@ async def process_room_binding(message: Message, state: FSMContext):
 @router.callback_query(F.data == "admin_test_group")
 async def admin_test_group(callback: CallbackQuery):
     if not is_super_admin(callback.from_user.id):
-        await callback.answer("⛔ Доступ запрещен", show_alert=True)
+        await callback.answer("⛔ Доступ запрещён", show_alert=True)
         return
-
-    user_id = callback.from_user.id
-
-    if not get_required_chat_id():
-        await send_callback_with_background(callback, 
-            "❌ *ID группы не указан!*\n\n"
-            "Задайте его кнопкой «Изменить группу подписки» или в REQUIRED_CHAT_ID в .env",
-            reply_markup=Keyboards.admin_back(),
-            parse_mode="Markdown"
-        )
-        await callback.answer()
-        return
-
-    is_subscribed, error_msg = await check_subscription(
-        callback.bot,
-        user_id
-    )
-
-    if is_subscribed:
-        await send_callback_with_background(callback, 
-            f"✅ *Проверка пройдена!*\n\n"
-            f"📌 Вы подписаны на {get_required_chat_name()}\n"
-            f"🆔 ID группы: {get_required_chat_id()}",
-            reply_markup=Keyboards.admin_back(),
-            parse_mode="Markdown"
-        )
-    else:
-        keyboard = InlineKeyboardMarkup(
-            inline_keyboard=[
-                [InlineKeyboardButton(
-                    text=f"📢 Подписаться на {get_required_chat_name()}",
-                    url=get_required_chat_link() if get_required_chat_link() else "#"
-                )],
-                [InlineKeyboardButton(text="🔙 Назад", callback_data="admin_danger_zone")]
-            ]
-        )
-
-        await send_callback_with_background(callback, 
-            f"❌ *Проверка не пройдена!*\n\n"
-            f"{error_msg}\n\n"
-            f"📌 ID группы: {get_required_chat_id()}",
-            reply_markup=keyboard,
-            parse_mode="Markdown"
-        )
-
+    # This screen shows publishing configuration, never claims membership.
+    def group_snapshot():
+        return get_required_chat_id(), get_required_chat_name()
+    chat_id, name = await _run_bot_db(group_snapshot)
+    await send_callback_with_background(
+        callback, f"Группа SCM: {name}\nID: {chat_id or 'не задан'}\n\n"
+        "Доступ к боту определяется сохранёнными игровым ником и тегом. "
+        "Повторная проверка подписки не требуется.",
+        reply_markup=Keyboards.admin_back(), parse_mode=None)
     await callback.answer()
 
 # ===== АВТОМАТИЧЕСКОЕ ПРИГЛАШЕНИЕ В ИГРУ ПО ГОТОВНОСТИ СБОРА =====

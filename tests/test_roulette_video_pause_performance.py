@@ -29,7 +29,7 @@ class RouletteMediaPerformanceTests(unittest.TestCase):
 
     def test_navigation_and_visibility_use_same_controller(self):
         self.assertIn(
-            "currentPage=page;document.body.dataset.page=page;scrollContentTop();\n syncHeroVideoPlayback();",
+            "currentPage=page;document.body.dataset.page=page;scrollContentTop();\n updateVisibleViewport();\n syncHeroVideoPlayback();",
             self.js,
         )
         self.assertIn("document.addEventListener('visibilitychange',syncHeroVideoPlayback);", self.js)
@@ -64,7 +64,7 @@ class RouletteMediaPerformanceTests(unittest.TestCase):
         self.assertIn("SLOW_ROULETTE_API path=%s duration_ms=%.0f", self.py)
         self.assertIn("_timed_roulette_api(_offload(fn))", self.py)
         self.assertIn("now - _RL_SLOW_LOG_TS.get(path, -1e9) >= 60", self.py)
-        self.assertIn("/roulette.js?v=20261031-video-tab-pause-perf8", self.html)
+        self.assertIn("/roulette.js?v=20261102-registration-access", self.html)
 
 
 if __name__ == "__main__":

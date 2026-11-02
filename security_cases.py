@@ -1,0 +1,197 @@
+"""Persistent, owner-reviewed blocks. Incidents use verified Telegram senders only."""
+from datetime import datetime, timedelta
+from sqlalchemy import text
+from aiogram import Router, F
+from aiogram.fsm.state import State, StatesGroup
+from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton
+from database import Database
+from models import SecurityCase, BotUserBlock, Settings
+from utils import is_super_admin, is_admin
+from db_offload import run_background_db
+
+router = Router(name='security_cases')
+
+
+def valid_id(raw):
+    raw = str(raw).strip()
+    if not raw.isascii() or not raw.isdigit() or not 0 < int(raw) < 2**63:
+        raise ValueError('Введите положительный Telegram ID цифрами.')
+    return int(raw)
+
+
+def _lock(session, uid):
+    if session.get_bind().dialect.name == 'sqlite':
+        session.execute(text('BEGIN IMMEDIATE'))
+    else:
+        session.execute(text('SELECT pg_advisory_xact_lock(:uid)'), {'uid': uid})
+
+
+def _ban(session, uid, actor):
+    if session.query(BotUserBlock).filter_by(user_id=uid).first() is None:
+        session.add(BotUserBlock(user_id=uid, admin_id=actor))
+
+
+def seed_owner_block():
+    """One-time explicit owner instruction; releasing it survives restarts."""
+    uid = 1640409336
+    with Database() as db:
+        _lock(db.db, uid)
+        key = 'security_seed_1640409336_v1'
+        if db.db.query(Settings).filter_by(key=key).first():
+            return
+        _ban(db.db, uid, 806156388)
+        case = db.db.get(SecurityCase, uid)
+        if case is None:
+            case = SecurityCase(user_id=uid)
+            db.db.add(case)
+        case.status = 'blocked'
+        case.code = 'owner_instruction'
+        case.reason = 'По указанию владельца: заявка без зарегистрированного игрового профиля.'
+        db.db.add(Settings(key=key, value='done'))
+        db.db.commit()
+
+
+def record_admin_probe(uid):
+    """Repeated privileged callbacks, never onboarding/typos/network failures.
+
+    Caller must obtain uid from Telegram's authenticated update, not payload.
+    Five attempts in ten minutes quarantine the real sender for owner review.
+    """
+    uid = valid_id(uid)
+    if is_admin(uid):
+        return False
+    now = datetime.utcnow()
+    with Database() as db:
+        _lock(db.db, uid)
+        case = db.db.get(SecurityCase, uid)
+        if case and case.status in ('blocked', 'quarantined'):
+            return True
+        if case is None:
+            case = SecurityCase(user_id=uid, attempts=0, window_started_at=now,
+                                code='admin_probe', reason='Повторные обращения к закрытым кнопкам администратора.')
+            db.db.add(case)
+        if case.status == 'released' or now - case.window_started_at > timedelta(minutes=10):
+            case.attempts = 0
+            case.window_started_at = now
+        case.attempts += 1
+        case.updated_at = now
+        case.code = 'admin_probe'
+        case.reason = 'Повторные обращения к закрытым кнопкам администратора.'
+        case.status = 'quarantined' if case.attempts >= 5 else 'watch'
+        if case.status == 'quarantined':
+            _ban(db.db, uid, 0)
+        db.db.commit()
+        return case.status == 'quarantined'
+
+
+def review_case(uid, actor, block):
+    if not is_super_admin(actor):
+        raise ValueError('Доступ только суперадминистратору.')
+    uid = valid_id(uid)
+    if uid == actor or is_super_admin(uid):
+        raise ValueError('Нельзя блокировать владельца бота.')
+    with Database() as db:
+        _lock(db.db, uid)
+        case = db.db.get(SecurityCase, uid)
+        if case is None:
+            case = SecurityCase(user_id=uid, code='manual', reason='Ручное решение суперадминистратора.')
+            db.db.add(case)
+        if block:
+            _ban(db.db, uid, actor)
+        else:
+            db.db.query(BotUserBlock).filter_by(user_id=uid).delete()
+        case.status = 'blocked' if block else 'released'
+        case.reviewed_by = actor
+        case.reviewed_at = case.updated_at = datetime.utcnow()
+        db.db.commit()
+
+
+def case_page(page):
+    page = max(0, min(int(page), 100000))
+    with Database() as db:
+        rows = db.db.query(SecurityCase).filter(SecurityCase.status != 'released').order_by(
+            SecurityCase.updated_at.desc(), SecurityCase.user_id).offset(page*10).limit(11).all()
+        return [(r.user_id, r.status, r.attempts, r.reason) for r in rows[:10]], len(rows) > 10
+
+
+class SecurityState(StatesGroup):
+    user_id = State()
+    confirm = State()
+
+
+async def show_list(message, page=0):
+    rows, more = await run_background_db(case_page, page)
+    lines = ['🛡 Блокировка — список на проверку']
+    buttons = [[InlineKeyboardButton(text='⛔ Блокировать по ID', callback_data='security_add')]]
+    for uid, status, attempts, reason in rows:
+        label = {'watch': 'На проверке', 'quarantined': 'Автоблокировка', 'blocked': 'Заблокирован'}.get(status, status)
+        lines.append(f'\nID {uid} | {label} | попыток: {attempts}\n{reason}')
+        buttons.append([InlineKeyboardButton(text=f'⛔ Оставить {uid}', callback_data=f'security_keep:{uid}'),
+                        InlineKeyboardButton(text=f'🔓 Убрать {uid}', callback_data=f'security_release:{uid}')])
+    nav = []
+    if page:
+        nav.append(InlineKeyboardButton(text='←', callback_data=f'security_page:{page-1}'))
+    if more:
+        nav.append(InlineKeyboardButton(text='→', callback_data=f'security_page:{page+1}'))
+    if nav:
+        buttons.append(nav)
+    if not rows:
+        lines.append('\nСписок пуст.')
+    await message.answer('\n'.join(lines), reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons), parse_mode=None)
+
+
+@router.message(F.text == '🛡 Блокировка')
+async def panel(message, state):
+    if not is_super_admin(message.from_user.id):
+        return
+    await state.clear()
+    await show_list(message)
+
+
+@router.callback_query(F.data.startswith('security_'))
+async def action(callback, state):
+    if not is_super_admin(callback.from_user.id):
+        await callback.answer('Доступ запрещён', show_alert=True)
+        return
+    value = callback.data
+    try:
+        if value == 'security_add':
+            await state.set_state(SecurityState.user_id)
+            await callback.message.answer('Введите Telegram ID для блокировки. /cancel — отмена.')
+        elif value.startswith('security_page:'):
+            await show_list(callback.message, max(0, int(value.split(':')[1])))
+        elif value.startswith(('security_keep:', 'security_release:')):
+            uid = valid_id(value.split(':')[1])
+            block = value.startswith('security_keep:')
+            await run_background_db(review_case, uid, callback.from_user.id, block)
+            await show_list(callback.message)
+        elif value.startswith('security_confirm:'):
+            uid = valid_id(value.split(':')[1])
+            data = await state.get_data()
+            if await state.get_state() != SecurityState.confirm.state or data.get('security_uid') != uid:
+                raise ValueError('Подтверждение устарело. Введите ID заново.')
+            await run_background_db(review_case, uid, callback.from_user.id, True)
+            await state.clear()
+            await show_list(callback.message)
+        await callback.answer()
+    except (ValueError, IndexError) as exc:
+        await callback.answer(str(exc), show_alert=True)
+
+
+@router.message(SecurityState.user_id)
+async def input_id(message, state):
+    if not is_super_admin(message.from_user.id):
+        return
+    if message.text == '/cancel':
+        await state.clear()
+        await message.answer('Отменено.')
+        return
+    try:
+        uid = valid_id(message.text)
+    except ValueError as exc:
+        await message.answer(str(exc))
+        return
+    await state.update_data(security_uid=uid)
+    await state.set_state(SecurityState.confirm)
+    await message.answer(f'Заблокировать Telegram ID {uid}?', reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
+        InlineKeyboardButton(text='⛔ Подтвердить', callback_data=f'security_confirm:{uid}')]]))

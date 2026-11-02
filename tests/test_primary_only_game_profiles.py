@@ -19,7 +19,7 @@ import game_profile_access as access
 import clicker_api
 import roulette
 import bot
-from models import Base, Settings
+from models import Base, Settings, Participant
 
 
 UID = 848484848
@@ -34,6 +34,9 @@ class PrimaryOnlyGameTests(unittest.TestCase):
         self.addCleanup(engine.dispose)
         Base.metadata.create_all(engine)
         self.session_factory = sessionmaker(bind=engine)
+        with self.session_factory() as db:
+            db.add(Participant(user_id=UID, name="Registered",game_nickname="Player",game_tag="TAG"))
+            db.commit()
         patcher = patch.object(access, "BotSessionLocal", self.session_factory)
         patcher.start()
         self.addCleanup(patcher.stop)

@@ -244,6 +244,21 @@ class BotUserBlock(Base):
     created_at = Column(DateTime, default=datetime.now, nullable=False)
 
 
+class SecurityCase(Base):
+    """Owner-reviewable security quarantine; no player profile is required."""
+    __tablename__ = 'security_cases'
+    user_id = Column(BigInteger, primary_key=True)
+    status = Column(String(20), nullable=False, default='watch', index=True)
+    code = Column(String(40), nullable=False)
+    reason = Column(String(500), nullable=False)
+    attempts = Column(Integer, nullable=False, default=1)
+    window_started_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+    updated_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+    reviewed_by = Column(BigInteger, nullable=True)
+    reviewed_at = Column(DateTime, nullable=True)
+
+
 class CollectionSlot(Base):
     """Independent collection instance; slot 1 is legacy until handlers migrate."""
     __tablename__ = 'collection_slots'

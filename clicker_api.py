@@ -675,6 +675,9 @@ def auth(req):
     # the nickname profile selected in SCM Bot.
     if not str(getattr(req,'path','/api/me')).startswith('/api/admin/'):
         require_primary_game_profile(uid)
+    else:
+        from game_profile_access import require_unblocked_game_account
+        require_unblocked_game_account(uid)
     return uid,u
 
 def _bot_db():

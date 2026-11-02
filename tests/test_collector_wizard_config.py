@@ -189,6 +189,7 @@ class CollectorWizardTests(unittest.TestCase):
                 callback = SimpleNamespace(
                     from_user=SimpleNamespace(id=55),
                     message=SimpleNamespace(chat=SimpleNamespace(type="private")),
+                    bot=SimpleNamespace(delete_message=AsyncMock()),
                     data=f"ready_invite:{slot}:{token}",
                     answer=AsyncMock(),
                 )
@@ -196,7 +197,12 @@ class CollectorWizardTests(unittest.TestCase):
                 ready = {"slot": slot, "token": token,
                          "collector_nick": "Lead", "collector_tag": "TAG",
                          "participants": 3}
-                async def instant(fn, number):
+                async def instant(fn, number, *args):
+                    if fn is handlers._ready_invite_message_refs:
+                        return []
+                    if fn is handlers._claim_ready_invite:
+                        self.assertEqual(args, (token,))
+                        return True
                     return ready
                 async def prepare(state, number):
                     await state.update_data(

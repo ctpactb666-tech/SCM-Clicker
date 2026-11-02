@@ -80,10 +80,12 @@ class ClickerSecurityTests(unittest.TestCase):
             with (
                 patch.object(api, "BOT_TOKEN", TEST_TOKEN),
                 patch.object(api, "SessionLocal", session),
+                patch("game_profile_access.BotSessionLocal") as bot_sessions,
                 patch.object(api, "get_role_info", return_value=(None, set())),
                 patch.object(api, "core_delta") as balance_change,
                 patch.object(api, "account") as account_lookup,
             ):
+                bot_sessions.return_value.__enter__.return_value.query.return_value.filter_by.return_value.first.return_value = None
                 response = await api.admin_user_adjust(req)
                 self.assertEqual(response.status, 403)
                 balance_change.assert_not_called()
@@ -93,9 +95,11 @@ class ClickerSecurityTests(unittest.TestCase):
             with (
                 patch.object(api, "BOT_TOKEN", TEST_TOKEN),
                 patch.object(api, "SessionLocal", session),
+                patch("game_profile_access.BotSessionLocal") as bot_sessions,
                 patch.object(api, "is_super_admin", return_value=False),
                 patch.object(api, "_save_admin_roles") as save_roles,
             ):
+                bot_sessions.return_value.__enter__.return_value.query.return_value.filter_by.return_value.first.return_value = None
                 response = await api.admin_user_set_admin(req)
                 self.assertEqual(response.status, 403)
                 save_roles.assert_not_called()

@@ -1877,7 +1877,7 @@ class Database:
                 return None
         return 3 - target_slot
 
-    def register_collection_two(self, user_id: int, role: str, amount: int = 1, *, display_name: str = "", username: str = ""):
+    def register_collection_two(self, user_id: int, role: str, amount: int = 1, *, display_name: str = "", username: str = "", require_identity: bool = False):
         """Insert a slot-2 application exactly once, never modifying old approvals.
 
         The unique DB constraint prevents duplicate applications from parallel
@@ -1899,6 +1899,9 @@ class Database:
                 self.db.execute(text("BEGIN IMMEDIATE"))
             slot = (self.db.query(CollectionSlot)
                     .filter_by(slot_number=2).with_for_update().first())
+            if require_identity:
+                from account_access import require_collection_identity
+                registered_pair = require_collection_identity(self.db, user_id)
             if slot is None or slot.status != "open":
                 raise ValueError("Сбор №2 сейчас закрыт")
             if self.get_collection_entry(2, user_id):
@@ -1958,6 +1961,8 @@ class Database:
                 (registry.game_tag if registry else None) or
                 (participant.game_tag if participant else None) or ""
             )
+            if require_identity:
+                game_nickname, game_tag = registered_pair
             entry = CollectionEntry(
                 collection_id=slot.id,
                 user_id=user_id,
@@ -2221,7 +2226,7 @@ class Database:
             self.db.rollback()
             raise
 
-    def submit_collection_receipt(self, slot_number: int, user_id: int, file_id: str):
+    def submit_collection_receipt(self, slot_number: int, user_id: int, file_id: str, *, require_identity=False):
         """Store a receipt in the selected collection only; no auto-approval."""
         if slot_number not in (1, 2) or not self._valid_collection_profile_id(user_id):
             raise ValueError("Некорректный сбор или пользователь")
@@ -2235,11 +2240,18 @@ class Database:
                 self.db.execute(text("BEGIN IMMEDIATE"))
             slot = (self.db.query(CollectionSlot)
                     .filter_by(slot_number=slot_number).with_for_update().first())
+            if require_identity:
+                from account_access import require_collection_identity
+                require_collection_identity(self.db, user_id)
             if slot is None or slot.status != "open":
                 raise ValueError("Сбор закрыт для отправки чеков")
             entry = (self.db.query(CollectionEntry)
                      .filter_by(collection_id=slot.id, user_id=user_id)
                      .with_for_update().first())
+            if require_identity and entry is not None:
+                from account_access import complete_identity
+                if not complete_identity(entry.game_nickname, entry.game_tag):
+                    raise ValueError("В заявке отсутствуют игровой ник и тег. Подайте заявку заново.")
             if entry is None or entry.role not in ("donat", "ruby"):
                 raise ValueError("Участник не зарегистрирован для оплаты")
             if entry.role == "donat" and (entry.tickets <= 0 or entry.total_price <= 0):
@@ -2525,7 +2537,7 @@ class Database:
             self.db.rollback()
             raise
 
-    def review_collection_receipt(self, slot_number: int, user_id: int, approve: bool, expected_receipt_token: str = None):
+    def review_collection_receipt(self, slot_number: int, user_id: int, approve: bool, expected_receipt_token: str = None, *, require_identity=False):
         """Approve/reject only an actually pending receipt in the given slot."""
         if slot_number not in (1, 2) or not self._valid_collection_profile_id(user_id):
             raise ValueError("Некорректный сбор или пользователь")
@@ -2543,6 +2555,9 @@ class Database:
             slot = (self.db.query(CollectionSlot)
                     .filter_by(slot_number=slot_number)
                     .with_for_update().first())
+            if require_identity and approve:
+                from account_access import require_collection_identity
+                require_collection_identity(self.db, user_id)
             if slot is None:
                 raise ValueError("Сбор не найден")
             if slot_number == 2 and (slot.status != "open" or slot.mode == "test"):
@@ -2550,6 +2565,10 @@ class Database:
             entry = (self.db.query(CollectionEntry)
                      .filter_by(collection_id=slot.id, user_id=user_id)
                      .with_for_update().first())
+            if require_identity and approve and entry is not None:
+                from account_access import complete_identity
+                if not complete_identity(entry.game_nickname, entry.game_tag):
+                    raise ValueError("В заявке отсутствуют игровой ник и тег. Подайте заявку заново.")
             if (entry is None or entry.receipt_status != "pending"
                     or not isinstance(entry.receipt_file_id, str)
                     or not entry.receipt_file_id.strip()):
@@ -3578,7 +3597,7 @@ class Database:
             self.db.rollback()
             raise
 
-    def approve_payment(self, user_id: int, *, expected_token=None) -> tuple[Optional[Participant], str]:
+    def approve_payment(self, user_id: int, *, expected_token=None, require_identity=False) -> tuple[Optional[Participant], str]:
         """Подтверждает чек ровно один раз даже при одновременном нажатии
         нескольких администраторов.
 
@@ -3590,6 +3609,16 @@ class Database:
         from config import config
         try:
             self._lock_primary_collection_capacity()
+            if require_identity:
+                from account_access import require_collection_identity, complete_identity, REGISTRATION_REQUIRED
+                try:
+                    require_collection_identity(self.db, user_id)
+                    profile = self.get_participant(user_id)
+                    if profile is None or not complete_identity(profile.game_nickname, profile.game_tag):
+                        raise ValueError(REGISTRATION_REQUIRED)
+                except ValueError as exc:
+                    self.db.rollback()
+                    return None, str(exc)
             if expected_token is not None and (not expected_token or expected_token != self.primary_receipt_token(user_id)):
                 self.db.rollback()
                 return None, "Эта карточка устарела. Откройте актуальный чек в разделе «Все чеки»"
@@ -4228,6 +4257,15 @@ class Database:
         from models import BotUserBlock
         if user_id <= 0 or admin_id <= 0:
             raise ValueError("Required positive Telegram IDs")
+        from models import SecurityCase
+        from utils import is_super_admin
+        case = self.db.get(SecurityCase, user_id)
+        if not blocked and case and case.status in ('blocked', 'quarantined'):
+            if not is_super_admin(admin_id):
+                raise ValueError("Блокировку безопасности может снять только суперадминистратор")
+            case.status = 'released'
+            case.reviewed_by = admin_id
+            case.reviewed_at = datetime.utcnow()
         row = self.db.query(BotUserBlock).filter_by(user_id=user_id).first()
         try:
             if blocked and row is None:

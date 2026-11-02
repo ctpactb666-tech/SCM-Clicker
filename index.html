@@ -160,6 +160,7 @@
 <aside class="sidebar"><div class="side-title">SCM CLICKER · ADMIN</div><nav class="nav" id="adminNav"><button data-view="admin-dashboard">🏠 Главная</button><button data-view="admin-users">👥 Пользователи</button><button data-view="admin-upgrades">🚀 Улучшения</button><button data-view="admin-ach">✅ Задания</button><button data-view="admin-security">🛡 Security Core</button><button data-view="admin-settings">⚙ Система / Settings</button></nav><div class="section"><button class="btn primary" style="width:100%" onclick="openUser('clicker')">🎮 Перейти в кликер</button></div></aside>
 <main class="main">
 <div id="startupStatus" class="startup-status" role="alert" aria-live="assertive">
+  <a id="registrationSupport" href="https://t.me/Scm_maria" target="_blank" rel="noopener" hidden>💬 Связаться с администратором SCM</a>
   <div id="startupStatusText">Подключение к SCM Clicker…</div>
   <button type="button" id="startupRetry" onclick="load()">🔄 Повторить подключение</button>
 </div>
@@ -302,10 +303,11 @@ function api(path,opt={}){
     if(!r.ok){
       const err=new Error((d&&typeof d==='object'&&d.error)||('Сервер SCM Clicker: HTTP '+r.status));
       err.status=r.status;err.data=d;
-      if(d&&d.secondary_profile_forbidden===true){
+      if(d&&(d.secondary_profile_forbidden===true||d.registration_required===true||d.account_blocked===true)){
         // The user can switch profiles while the WebView is already open.
         // Show a persistent notice rather than a disappearing tap toast.
         startupStatus(d.error,false);
+        $('registrationSupport').hidden=d.registration_required!==true;
         state=null;
         document.querySelectorAll('button[data-action],#coin').forEach(el=>{
           el.setAttribute('aria-disabled','true');
@@ -912,7 +914,7 @@ async function load(){
     }
   }catch(e){
     reportClientError('startup',e.message,e.stack);
-    const message=e.data&&e.data.secondary_profile_forbidden===true
+    const message=e.data&&(e.data.secondary_profile_forbidden===true||e.data.registration_required===true||e.data.account_blocked===true)
       ? e.message
       : (e.status===401||e.status===403
         ? 'Не удалось авторизоваться. Закройте игру и откройте её через кнопку SCM Clicker в боте.'

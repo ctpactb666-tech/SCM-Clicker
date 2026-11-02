@@ -1,0 +1,245 @@
+"""Registration/ban boundaries using real disposable SQLite sessions."""
+import asyncio
+import json
+import tempfile
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+from aiohttp import web
+from aiogram.types import Message, CallbackQuery, User, Chat
+import database
+import utils
+import handlers
+import security_cases as security
+import game_profile_access as games
+from account_access import (access_reason, identity_present, REGISTRATION_REQUIRED,
+                            complete_identity, SCM_ADMIN_URL, registration_keyboard)
+from models import (Base, Participant, NicknameRegistry, BotUserBlock, SecurityCase,
+                    CollectionSlot, CollectionEntry)
+
+UID = 789123456
+ROOT = 806156388
+
+
+class AccountAccessTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.engine = create_engine('sqlite:///' + self.tmp.name + '/access.sqlite',
+                                    connect_args={'timeout': 20})
+        Base.metadata.create_all(self.engine)
+        self.addCleanup(self.engine.dispose)
+        self.sessions = sessionmaker(bind=self.engine)
+        for module, attr in ((database, 'SessionLocal'), (games, 'BotSessionLocal')):
+            p = patch.object(module, attr, self.sessions)
+            p.start()
+            self.addCleanup(p.stop)
+        self.roots = patch.object(utils.config if hasattr(utils,'config') else __import__('config').config,
+                                  'ADMIN_IDS', [ROOT])
+        self.roots.start()
+        self.addCleanup(self.roots.stop)
+        self.admins = patch.object(utils, '_get_dynamic_admin_ids_cached', return_value=set())
+        self.admins.start()
+        self.addCleanup(self.admins.stop)
+
+    def register(self, uid=UID, nick='Игрок', tag='SCM42', registry=False):
+        with self.sessions() as db:
+            cls = NicknameRegistry if registry else Participant
+            db.add(cls(user_id=uid, name='Test', game_nickname=nick, game_tag=tag))
+            db.commit()
+
+    def test_empty_and_partial_profiles_are_not_registration(self):
+        for nick, tag in ((None,None),('','42'),('Игрок',' '),('не указан','42')):
+            with self.subTest(nick=nick,tag=tag):
+                self.assertFalse(complete_identity(nick,tag))
+        self.register(nick='Игрок',tag='')
+        self.register(nick='',tag='42',registry=True)
+        with self.sessions() as db:
+            self.assertFalse(identity_present(db,UID))
+            self.assertEqual(access_reason(db,UID), REGISTRATION_REQUIRED)
+
+    def test_either_complete_saved_source_is_valid(self):
+        self.register(registry=True)
+        with self.sessions() as db:
+            self.assertTrue(identity_present(db,UID))
+            self.assertEqual(access_reason(db,UID),'')
+        # No synthetic Participant is created to grant access.
+        with self.sessions() as db:
+            self.assertEqual(db.query(Participant).count(),0)
+
+    def test_no_membership_api_or_stale_cache_for_registered_users(self):
+        self.register()
+        bot = SimpleNamespace(get_chat_member=AsyncMock(side_effect=TimeoutError()))
+        utils._subscription_cache[('-100123', UID)] = (False,'old subscription denial',0)
+        from config import config
+        for enabled in (True, False):
+            with patch.object(config,'CHECK_SUBSCRIPTION',enabled):
+                self.assertEqual(asyncio.run(utils.check_subscription(bot,UID,chat_id=-100123)),(True,''))
+        bot.get_chat_member.assert_not_awaited()
+
+    def test_disabling_old_subscription_switch_cannot_allow_unknown_user(self):
+        from config import config
+        with patch.object(config,'CHECK_SUBSCRIPTION',False):
+            allowed,reason = asyncio.run(utils.check_subscription(None,UID))
+        self.assertFalse(allowed)
+        self.assertEqual(reason,REGISTRATION_REQUIRED)
+
+    def test_only_contact_link_is_shown(self):
+        markup=registration_keyboard()
+        self.assertEqual(len(markup.inline_keyboard),1)
+        self.assertEqual(markup.inline_keyboard[0][0].url,SCM_ADMIN_URL)
+        self.assertNotIn('Подписаться',markup.model_dump_json())
+        self.assertLessEqual(len(REGISTRATION_REQUIRED),200)
+
+    def test_deleted_profile_and_new_block_affect_open_games_immediately(self):
+        self.register()
+        games.require_primary_game_profile(UID)
+        with self.sessions() as db:
+            db.query(Participant).delete(); db.commit()
+        with self.assertRaises(web.HTTPForbidden):
+            games.require_primary_game_profile(UID)
+        self.register()
+        games.require_primary_game_profile(UID)
+        security.review_case(UID,ROOT,True)
+        with self.assertRaises(web.HTTPForbidden) as caught:
+            games.require_primary_game_profile(UID)
+        self.assertIn('заблокирован',caught.exception.text)
+
+    def test_owner_block_without_profile_and_release_survives_restart(self):
+        security.seed_owner_block()
+        security.seed_owner_block()
+        with self.sessions() as db:
+            self.assertIsNone(db.query(Participant).filter_by(user_id=1640409336).first())
+            self.assertEqual(db.query(BotUserBlock).count(),1)
+        security.review_case(1640409336,ROOT,False)
+        security.seed_owner_block()
+        with self.sessions() as db:
+            self.assertEqual(db.query(BotUserBlock).count(),0)
+            self.assertEqual(db.get(SecurityCase,1640409336).status,'released')
+
+    def test_repeated_verified_admin_probes_are_quarantined(self):
+        for _ in range(4):
+            self.assertFalse(security.record_admin_probe(UID))
+        self.assertTrue(security.record_admin_probe(UID))
+        with self.sessions() as db:
+            self.assertEqual(db.get(SecurityCase,UID).attempts,5)
+            self.assertEqual(db.get(SecurityCase,UID).status,'quarantined')
+            self.assertEqual(db.query(BotUserBlock).count(),1)
+        with database.Database() as db:
+            with self.assertRaisesRegex(ValueError,'суперадминистратор'):
+                db.set_user_blocked(UID,777,False)
+        security.review_case(UID,ROOT,False)
+        self.assertFalse(security.record_admin_probe(UID))
+        with self.sessions() as db:
+            self.assertEqual(db.get(SecurityCase,UID).attempts,1)
+
+    def test_parallel_incidents_do_not_lose_counts_or_duplicate_bans(self):
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            list(pool.map(security.record_admin_probe,[UID]*6))
+        with self.sessions() as db:
+            self.assertEqual(db.query(SecurityCase).count(),1)
+            self.assertEqual(db.query(BotUserBlock).count(),1)
+            self.assertEqual(db.get(SecurityCase,UID).attempts,5)
+
+    def test_normal_onboarding_never_creates_security_case(self):
+        for _ in range(7):
+            asyncio.run(utils.check_subscription(None,UID))
+        with self.sessions() as db:
+            self.assertEqual(db.query(SecurityCase).count(),0)
+            self.assertEqual(db.query(BotUserBlock).count(),0)
+
+    def test_only_owner_can_manage_security_panel(self):
+        with self.assertRaisesRegex(ValueError,'суперадминистратору'):
+            security.review_case(UID,777,True)
+        with self.assertRaises(ValueError):
+            security.review_case(ROOT,ROOT,True)
+        for raw in ('-1','0','1 OR 1=1','9223372036854775808','١٢٣'):
+            with self.subTest(raw=raw),self.assertRaises(ValueError):
+                security.valid_id(raw)
+
+    def test_strict_second_signup_and_receipt_reject_unknown_profile(self):
+        with database.Database() as db:
+            for operation in (
+                lambda:db.register_collection_two(UID,'ruby',400,require_identity=True),
+                lambda:db.submit_collection_receipt(2,UID,'file',require_identity=True),
+                lambda:db.review_collection_receipt(2,UID,True,require_identity=True),
+            ):
+                with self.assertRaisesRegex(ValueError,'игровой ник и тег'):
+                    operation()
+            self.assertEqual(db.db.query(CollectionEntry).count(),0)
+
+    def test_strict_registration_stays_in_second_collection(self):
+        self.register()
+        with self.sessions() as db:
+            db.add_all([CollectionSlot(slot_number=1,status='closed',settings_json='{}'),
+                        CollectionSlot(slot_number=2,status='open',settings_json=json.dumps({
+                            'ticket_price':100,'ruby_price':1,'max_donat':10,'max_ruby':10,'max_guest':10}))])
+            db.commit()
+        with database.Database() as db:
+            db.register_collection_two(UID,'ruby',400,require_identity=True)
+            db.submit_collection_receipt(2,UID,'actual-file',require_identity=True)
+            db.review_collection_receipt(2,UID,True,require_identity=True)
+            self.assertIsNone(db.get_collection_entry(1,UID))
+            self.assertEqual(db.get_collection_entry(2,UID).receipt_status,'approved')
+
+    def test_old_empty_profile_receipt_cannot_be_approved(self):
+        with self.sessions() as db:
+            slot=CollectionSlot(slot_number=2,status='open',settings_json='{}')
+            db.add(slot); db.flush()
+            db.add(CollectionEntry(collection_id=slot.id,user_id=UID,role='ruby',
+                                   ruby_amount=400,receipt_status='pending',receipt_file_id='legacy'))
+            db.commit()
+        with database.Database() as db:
+            with self.assertRaises(ValueError):
+                db.review_collection_receipt(2,UID,True,require_identity=True)
+            self.assertEqual(db.get_collection_entry(2,UID).receipt_status,'pending')
+
+    def test_middleware_uses_telegram_sender_never_id_in_callback(self):
+        event=CallbackQuery(id='cb',from_user=User(id=UID,is_bot=False,first_name='Test'),
+                            chat_instance='private',data=f'admin_user_view_{ROOT}')
+        middleware=handlers.BlockedUserMiddleware()
+        handler=AsyncMock()
+        with patch.object(CallbackQuery,'answer',new=AsyncMock()):
+            for _ in range(5):
+                asyncio.run(middleware(handler,event,{}))
+        handler.assert_not_awaited()
+        with self.sessions() as db:
+            self.assertIsNotNone(db.get(SecurityCase,UID))
+            self.assertIsNone(db.get(SecurityCase,ROOT))
+
+    def test_unregistered_message_gets_direct_support_button(self):
+        message=Message(message_id=1,date=datetime.now(),chat=Chat(id=UID,type='private'),
+                        from_user=User(id=UID,is_bot=False,first_name='Test'),text='/start')
+        with patch.object(Message,'answer',new=AsyncMock()) as answer:
+            handler=AsyncMock()
+            asyncio.run(handlers.BlockedUserMiddleware()(handler,message,{}))
+        handler.assert_not_awaited()
+        self.assertEqual(answer.await_args.kwargs['reply_markup'].inline_keyboard[0][0].url,SCM_ADMIN_URL)
+
+    def test_strict_registration_never_mixes_nickname_and_tag_sources(self):
+        self.register(nick='Original', tag='TagA')
+        self.register(nick='Partial', tag='', registry=True)
+        with self.sessions() as db:
+            db.add(CollectionSlot(slot_number=2,status='open',settings_json=json.dumps({
+                'ticket_price':100,'ruby_price':1,'max_donat':10,'max_ruby':10,'max_guest':10})))
+            db.commit()
+        with database.Database() as db:
+            entry=db.register_collection_two(UID,'ruby',400,require_identity=True)
+            self.assertEqual((entry.game_nickname,entry.game_tag),('Original','TagA'))
+
+    def test_registration_does_not_legitimize_legacy_empty_receipt_card(self):
+        self.register()
+        with self.sessions() as db:
+            slot=CollectionSlot(slot_number=2,status='open',settings_json='{}')
+            db.add(slot);db.flush()
+            db.add(CollectionEntry(collection_id=slot.id,user_id=UID,role='ruby',ruby_amount=400,
+                                   receipt_status='pending',receipt_file_id='legacy'))
+            db.commit()
+        with database.Database() as db:
+            with self.assertRaisesRegex(ValueError,'В заявке отсутствуют'):
+                db.review_collection_receipt(2,UID,True,require_identity=True)
+            self.assertEqual(db.get_collection_entry(2,UID).receipt_status,'pending')

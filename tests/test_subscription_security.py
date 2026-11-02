@@ -1,70 +1,30 @@
-"""The subscription gate must not grant access when Telegram membership lookup fails."""
+"""Legacy subscription entrypoints must use registration and show support only."""
 import asyncio
 import unittest
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock, patch
-
+from unittest.mock import AsyncMock, patch
 import utils
+from account_access import REGISTRATION_REQUIRED, SCM_ADMIN_URL
 
 
 class SubscriptionGateTests(unittest.TestCase):
-    def setUp(self):
-        utils._subscription_cache.clear()
+    def test_registered_player_does_not_call_telegram(self):
+        bot=SimpleNamespace(get_chat_member=AsyncMock(side_effect=TimeoutError()))
+        with patch('account_access.bot_access_reason',return_value=''):
+            self.assertEqual(asyncio.run(utils.check_subscription(bot,777,chat_id=-100123)),(True,''))
+        bot.get_chat_member.assert_not_awaited()
 
-    def test_telegram_failure_is_not_treated_as_subscribed(self):
-        fake_db = MagicMock()
-        fake_db.__enter__.return_value.get_participant.return_value = None
-        bot = SimpleNamespace(get_chat_member=AsyncMock(side_effect=TimeoutError("network unavailable")))
-        with (patch.object(utils, "is_admin", return_value=False),
-              patch("database.Database", return_value=fake_db),
-              patch.object(utils, "config", create=True)):
-            # Explicit chat id bypasses no authentication check: the membership
-            # request still must succeed.
-            from config import config
-            with patch.object(config, "CHECK_SUBSCRIPTION", True):
-                subscribed, reason = asyncio.run(utils.check_subscription(bot, 777, chat_id=-100123456789))
-        self.assertFalse(subscribed)
-        self.assertIn("не удалось проверить", reason)
-        bot.get_chat_member.assert_awaited_once()
+    def test_no_group_or_recheck_links_when_registration_is_missing(self):
+        message=SimpleNamespace(from_user=SimpleNamespace(id=777),bot=None,answer=AsyncMock())
+        protected=AsyncMock()
+        with patch('account_access.bot_access_reason',return_value=REGISTRATION_REQUIRED):
+            asyncio.run(utils.require_subscription(protected)(message))
+        protected.assert_not_awaited()
+        markup=message.answer.await_args.kwargs['reply_markup']
+        self.assertEqual(markup.inline_keyboard[0][0].url,SCM_ADMIN_URL)
+        self.assertNotIn('check_subscription',markup.model_dump_json())
 
-    def test_missing_invite_link_does_not_create_invalid_telegram_button(self):
-        fake_db = MagicMock()
-        fake_db.__enter__.return_value.get_setting.return_value = ""
-        answer = AsyncMock()
-        message = SimpleNamespace(
-            from_user=SimpleNamespace(id=87654321),
-            bot=SimpleNamespace(),
-            answer=answer,
-        )
-        called = []
-        @utils.require_subscription
-        async def protected(msg):
-            called.append(True)
-        with (patch("database.Database", return_value=fake_db),
-              patch.object(utils, "check_subscription",
-                           new=AsyncMock(return_value=(False, "Проверка недоступна")))):
-            from config import config
-            with (patch.object(config, "CHECK_SUBSCRIPTION", True),
-                  patch.object(config, "REQUIRED_CHAT_ID", "-100123456789")):
-                asyncio.run(protected(message))
-        self.assertEqual(called, [])
-        answer.assert_awaited_once()
-        markup = answer.await_args.kwargs["reply_markup"]
-        self.assertEqual(len(markup.inline_keyboard), 1)
-        self.assertEqual(markup.inline_keyboard[0][0].callback_data, "check_subscription")
-
-    def test_verified_member_is_allowed(self):
-        fake_db = MagicMock()
-        fake_db.__enter__.return_value.get_participant.return_value = None
-        bot = SimpleNamespace(get_chat_member=AsyncMock(return_value=SimpleNamespace(status="member")))
-        with (patch.object(utils, "is_admin", return_value=False),
-              patch("database.Database", return_value=fake_db)):
-            from config import config
-            with patch.object(config, "CHECK_SUBSCRIPTION", True):
-                subscribed, reason = asyncio.run(utils.check_subscription(bot, 888, chat_id=-100123456789))
-        self.assertTrue(subscribed)
-        self.assertEqual(reason, "")
-
-
-if __name__ == "__main__":
-    unittest.main()
+    def test_saved_registration_is_required_even_if_old_switch_is_off(self):
+        from config import config
+        with patch.object(config,'CHECK_SUBSCRIPTION',False),patch('account_access.bot_access_reason',return_value=REGISTRATION_REQUIRED):
+            self.assertEqual(asyncio.run(utils.check_subscription(None,777)),(False,REGISTRATION_REQUIRED))

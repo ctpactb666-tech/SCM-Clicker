@@ -434,6 +434,8 @@ async def main():
 
     # Инициализация базы данных
     init_db()
+    from security_cases import seed_owner_block
+    await asyncio.to_thread(seed_owner_block)
     from database import Database
     # One-time, idempotent repair of the very specific legacy "_дубль"
     # disagreement. Never guess at other conflicts or touch second profiles.
@@ -526,6 +528,8 @@ async def main():
     # specific callbacks/messages before the broad legacy SCM handlers.
     from collector_admin import router as collector_admin_router
     dp.include_router(collector_admin_router)
+    from security_cases import router as security_router
+    dp.include_router(security_router)
     dp.include_router(router)
     dp.include_router(group_router)
     dp.include_router(debug_router)

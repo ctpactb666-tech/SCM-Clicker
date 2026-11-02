@@ -134,7 +134,7 @@ class CollectionTwoNumericInputTests(unittest.TestCase):
             ):
                 await handlers.collection_two_receipt_save(msg, state)
             db.submit_collection_receipt.assert_called_once_with(
-                2, 123, "receipt-image-telegram-id",
+                2, 123, "receipt-image-telegram-id", require_identity=True,
             )
             self.assertTrue(state.cleared)
             self.assertIn("отправлен администраторам на проверку", msg.answer.await_args.args[0])
@@ -221,7 +221,7 @@ class CollectionTwoNumericInputTests(unittest.TestCase):
                 patch.object(handlers, "maybe_trigger_collection_two_randomizer", new_callable=AsyncMock),
             ):
                 await handlers.collection_two_review_receipt(callback)
-            db.review_collection_receipt.assert_called_once_with(2, 123, approve=True, expected_receipt_token=hashlib.sha256(b"test-photo-id").hexdigest()[:16])
+            db.review_collection_receipt.assert_called_once_with(2, 123, approve=True, expected_receipt_token=hashlib.sha256(b"test-photo-id").hexdigest()[:16], require_identity=True)
             callback.answer.assert_awaited_once()
         asyncio.run(run())
 
