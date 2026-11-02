@@ -1,4 +1,5 @@
 from roster_pagination import split_roster_message
+from delivery_reports import record_delivery_failure, send_delivery_failure_report, load_report, render_report
 from collector_config import parse_collector_step, validate_collector, wizard_collector, configured_collector, collector_plain_lines, collector_round_token
 from aiogram import Router, types, F, BaseMiddleware
 from aiogram.filters import Command, StateFilter, CommandObject
@@ -115,7 +116,7 @@ def now_local() -> datetime:
     под timezone-aware сравнения."""
     return datetime.now(ZoneInfo(config.BOT_TIMEZONE)).replace(tzinfo=None)
 
-async def safe_send_message(bot, chat_id: int, text: str, **kwargs) -> bool:
+async def safe_send_message(bot, chat_id: int, text: str, *, delivery_failures=None, **kwargs) -> bool:
     """Обёртка над bot.send_message для МАССОВЫХ рассылок (напоминание за 30 минут,
     прощальное сообщение при завершении сбора и т.п.).
 
@@ -138,9 +139,11 @@ async def safe_send_message(bot, chat_id: int, text: str, **kwargs) -> bool:
             await bot.send_message(chat_id, text, **kwargs)
             return True
         except Exception as e2:
+            record_delivery_failure(delivery_failures, chat_id, e2)
             logger.warning(f"Не удалось отправить {chat_id} даже после повтора (RetryAfter): {e2}")
             return False
     except Exception as e:
+        record_delivery_failure(delivery_failures, chat_id, e)
         logger.warning(f"Не удалось отправить сообщение {chat_id}: {e}")
         return False
 
@@ -152,7 +155,7 @@ def _is_markdown_parse_error(error: Exception) -> bool:
     )
 
 
-async def send_freeform_text_safe(bot, chat_id: int, text: str, **kwargs) -> bool:
+async def send_freeform_text_safe(bot, chat_id: int, text: str, *, delivery_failures=None, **kwargs) -> bool:
     """Send freeform Markdown; retry plain text only for broken Markdown entities.
 
     Blocked users, missing chats and users who never started the bot cannot
@@ -171,10 +174,12 @@ async def send_freeform_text_safe(bot, chat_id: int, text: str, **kwargs) -> boo
             return False
         except TelegramBadRequest as error:
             if _is_markdown_parse_error(error):
-                return await safe_send_message(bot, chat_id, text, **kwargs)
+                return await safe_send_message(bot, chat_id, text, delivery_failures=delivery_failures, **kwargs)
+            record_delivery_failure(delivery_failures, chat_id, error)
             logger.warning("Не удалось отправить сообщение %s: %s", chat_id, error)
             return False
         except Exception as error:
+            record_delivery_failure(delivery_failures, chat_id, error)
             logger.warning("Не удалось отправить сообщение %s: %s", chat_id, error)
             return False
     return False
@@ -182,7 +187,8 @@ async def send_freeform_text_safe(bot, chat_id: int, text: str, **kwargs) -> boo
 CAPTION_LIMIT = 1024  # лимит Telegram для подписи к фото/видео/файлу - у обычного текстового сообщения лимит 4096, у подписи к медиа он куда меньше
 
 async def send_broadcast_message(bot, chat_id: int, text: str, photo: str = None,
-                                  video: str = None, document: str = None, **kwargs) -> bool:
+                                  video: str = None, document: str = None, *,
+                                  delivery_failures=None, **kwargs) -> bool:
     """Как send_freeform_text_safe, но умеет прикладывать фото, видео или файл
     (для рассылки) - подпись (caption) точно так же подстраховывается от
     сломанной Markdown-разметки: пробуем с форматированием, при ошибке - без
@@ -222,12 +228,14 @@ async def send_broadcast_message(bot, chat_id: int, text: str, photo: str = None
                     raise
                 await bot.send_document(chat_id, document, caption=caption, **kwargs)
         else:
-            return await send_freeform_text_safe(bot, chat_id, text, **kwargs)
+            return await send_freeform_text_safe(bot, chat_id, text, delivery_failures=delivery_failures, **kwargs)
 
         if followup_text:
-            await send_freeform_text_safe(bot, chat_id, followup_text, **{k: v for k, v in kwargs.items() if k != 'reply_markup'})
+            return await send_freeform_text_safe(bot, chat_id, followup_text,
+                delivery_failures=delivery_failures, **{k: v for k, v in kwargs.items() if k != 'reply_markup'})
         return True
     except Exception as e:
+        record_delivery_failure(delivery_failures, chat_id, e)
         logger.warning(f"Не удалось отправить рассылку {chat_id}: {e}")
         return False
 
@@ -1787,6 +1795,25 @@ class GiveawayStates(StatesGroup):
     waiting_manual_add_tickets = State()
 
 router = Router()
+
+
+@router.callback_query(F.data.startswith("delivery_report:"))
+async def delivery_report_page(callback: CallbackQuery):
+    parts = callback.data.split(":")
+    if (len(parts) != 4 or not parts[1].isdigit() or not parts[3].isdigit()
+            or int(parts[1]) != callback.from_user.id
+            or not is_admin(callback.from_user.id)
+            or callback.message is None
+            or callback.message.chat.id != callback.from_user.id):
+        await callback.answer("⛔ Этот отчёт доступен только отправителю рассылки", show_alert=True)
+        return
+    report = await _run_bot_db(load_report, callback.from_user.id, parts[2])
+    if report is None:
+        await callback.answer("Отчёт заменён более новым. Откройте последнее уведомление.", show_alert=True)
+        return
+    text, keyboard = render_report(callback.from_user.id, report, int(parts[3]))
+    await safe_edit_text(callback.message, text, reply_markup=keyboard, parse_mode="HTML")
+    await callback.answer()
 router.message.filter(F.chat.type == "private")
 router.callback_query.filter(F.message.chat.type == "private")
 
@@ -15217,6 +15244,9 @@ async def admin_topup_confirm(callback: CallbackQuery, state: FSMContext):
         )
     except Exception as e:
         logger.warning(f"Не удалось отправить предложение докупки {target_user_id}: {e}")
+        failures = {}
+        record_delivery_failure(failures, resolve_chat_id(target_user_id), e)
+        await send_delivery_failure_report(callback.bot, callback.from_user.id, failures)
         await safe_edit_text(
             callback.message,
             "⚠️ *Не удалось отправить сообщение участнику*\n\n"
@@ -21062,11 +21092,13 @@ async def admin_broadcast_send(callback: CallbackQuery, state: FSMContext):
     await callback.answer("⏳ Рассылка начата, это может занять время...")
     await safe_edit_text(callback.message, "⏳ *Рассылка отправляется...*", parse_mode="Markdown")
 
+    delivery_failures = {}
     sent_count = 0
     for uid in pending_ids:
         ok = await send_broadcast_message(
             callback.bot, resolve_chat_id(uid), broadcast_text,
-            photo=broadcast_photo, video=broadcast_video, document=broadcast_document
+            photo=broadcast_photo, video=broadcast_video, document=broadcast_document,
+            delivery_failures=delivery_failures
         )
         if ok:
             sent_count += 1
@@ -21099,6 +21131,7 @@ async def admin_broadcast_send(callback: CallbackQuery, state: FSMContext):
         reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="🔙 Назад", callback_data="admin_manage_scm")]]),
         parse_mode="Markdown"
     )
+    await send_delivery_failure_report(callback.bot, callback.from_user.id, delivery_failures)
 
 # ===== АДМИН: ЭКСПОРТ =====
 
@@ -23744,11 +23777,13 @@ async def admin_update_broadcast_send(callback: CallbackQuery):
             if not is_synthetic_no_id(p.user_id)
         ]
 
+    delivery_failures = {}
     sent_count = 0
     for uid in pending_ids:
         ok = await send_broadcast_message(
             callback.bot, resolve_chat_id(uid), saved_text,
-            photo=saved_photo, video=saved_video, document=saved_document
+            photo=saved_photo, video=saved_video, document=saved_document,
+            delivery_failures=delivery_failures
         )
         if ok:
             sent_count += 1
@@ -23780,6 +23815,8 @@ async def admin_update_broadcast_send(callback: CallbackQuery):
         reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="🔙 Назад", callback_data="admin_danger_zone")]]),
         parse_mode="Markdown"
     )
+    await send_delivery_failure_report(callback.bot, callback.from_user.id, delivery_failures)
+
 
 def format_backup_label(b) -> str:
     when = b.created_at.strftime("%d.%m %H:%M") if b.created_at else "?"
