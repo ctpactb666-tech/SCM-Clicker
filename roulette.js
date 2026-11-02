@@ -186,6 +186,8 @@ goldCoinArt.onload=()=>{paintedWheelSignature='';if(state)drawWheel()};
 goldCoinArt.src='/roulette-gold-coin.svg?v=20261031-gold3d';
 
 let adminHistoryOffset=0;
+let adminHistoryUser=null,adminHistorySearch='',adminHistoryVersion=0;
+const adminHistoryUsers=new Map();
 let adminEditorIndex=-1;
 const icons={e:'<span class="e-coin e-coin-list" aria-label="Е-баллы">Е</span>',free:'🎟️',gift:'🎁',boost:'⚡',pass:'🎟️',coupon:'🎫'};
 const taskIcons={visit_bot:'🏠',taps:'👆',clicker_registered:'🎮',collection:'🏆',chat_member:'👥',referrals:'💌'};
@@ -245,9 +247,23 @@ function updateVisibleViewport(){
   // Avoid clipping the hero title on unusually short Telegram windows.
   // This fallback is never needed on normal-height phones.
   document.body.classList.toggle('home-compact-scroll',usable<520);
+  if(document.body.dataset.page==='wheel'){
+   requestAnimationFrame(()=>{
+    const app=$('app'),panel=document.querySelector('#wheel .spin-panel');
+    if(!app||!panel)return;
+    const nav=$('bottomNav').getBoundingClientRect().height;
+    const available=app.clientHeight-nav-panel.getBoundingClientRect().height-32;
+    document.documentElement.style.setProperty('--scm-wheel-size',
+     Math.max(64,Math.min(app.clientWidth-36,available))+'px');
+   });
+  }
  }
 }
 updateVisibleViewport();
+if(typeof ResizeObserver!=='undefined'){
+ const wheelLayoutObserver=new ResizeObserver(updateVisibleViewport);
+ wheelLayoutObserver.observe(document.querySelector('#wheel .spin-panel'));
+}
 window.addEventListener('resize',updateVisibleViewport,{passive:true});
 if(window.visualViewport)window.visualViewport.addEventListener('resize',updateVisibleViewport,{passive:true});
 if(tg&&tg.onEvent){
@@ -294,6 +310,7 @@ function goto(page){
   else b.removeAttribute('aria-current');
  });
  currentPage=page;document.body.dataset.page=page;scrollContentTop();
+ updateVisibleViewport();
  syncHeroVideoPlayback();
  if(page==='tasks')loadTasks();
  if(page==='prizes'){
@@ -1400,8 +1417,9 @@ async function adminOpen(key){
   }catch(err){h=adminNotice(err.message)}
  }
  if(key==='allhistory'){
-  adminHistoryOffset=0;
-  h='<div id="historyAll" class="list-stack"></div><button id="loadAllHistory" type="button" class="outlined-button" style="margin-top:14px">Загрузить ещё</button>';
+  adminHistoryUser=null;adminHistorySearch='';adminHistoryOffset=0;
+  adminHistoryVersion++;adminHistoryUsers.clear();
+  h=historyBrowserMarkup();
  }
  if(key==='mass'){
   h=!state.is_super?adminNotice('Только для суперадминистраторов'):adminNotice('Для безопасности выдача Е и бесплатных вращений ограничена 100 получателями за операцию. ID должны принадлежать зарегистрированным пользователям SCM Bot. Повторная отправка с тем же ключом не начислит награды дважды.')+
@@ -1419,18 +1437,44 @@ async function adminOpen(key){
  scrollContentTop();
  if(key==='allhistory')loadAllHistory();
 }
+function historyBrowserMarkup(){
+ const selected=adminHistoryUser;
+ return (selected?'<button type="button" class="outlined-button" id="historyUsersBack">‹ Все пользователи</button><div class="history-user-heading"><b>'+esc(selected.name)+'</b><small>Telegram ID: '+selected.user_id+'</small></div>':'<p class="admin-history-hint">Выберите пользователя, чтобы посмотреть его выигрыши.</p>')+
+  '<form id="historySearchForm" class="history-search"><label for="historySearch">'+(selected?'Найти приз у этого пользователя':'Найти пользователя по ID, имени или нику')+'</label><div><input id="historySearch" type="search" maxlength="120" value="'+at(adminHistorySearch)+'" placeholder="'+(selected?'Например: пропуск':'Telegram ID или имя')+'"><button type="submit" class="outlined-button">Найти</button></div></form>'+
+  '<div id="historyAll" class="list-stack"></div><button id="loadAllHistory" type="button" class="outlined-button" style="margin-top:14px">Загрузить ещё</button>';
+}
+function resetHistoryBrowser(){
+ adminHistoryOffset=0;adminHistoryVersion++;
+ $('adminDetailContent').innerHTML=historyBrowserMarkup();
+ loadAllHistory();
+}
 async function loadAllHistory(){
+ const version=adminHistoryVersion,offset=adminHistoryOffset,selected=adminHistoryUser;
+ const button=$('loadAllHistory');
+ if(!button||button.disabled)return;
+ button.disabled=true;
  try{
-  const data=await api('/api/roulette/admin/history?offset='+adminHistoryOffset);
-  const rows=data.items||[];
-  $('historyAll').insertAdjacentHTML('beforeend',rows.map(x=>
-   '<div class="list-card"><span class="emblem">'+(icons[x.kind]||'🎰')+'</span><span class="list-card-main"><b>'+esc(x.title)+'</b><small>ID '+x.user_id+' · '+dateStr(x.date)+'</small></span><span class="percentage">'+(x.price_e?'−'+fmt(x.price_e)+' Е':'Бесплатно')+'</span></div>').join(''));
-  if(!rows.length&&adminHistoryOffset===0)$('historyAll').innerHTML='<div class="empty-card">История пока пуста</div>';
+  const params=new URLSearchParams({offset:String(offset)});
+  if(selected){params.set('user_id',String(selected.user_id));params.set('prize',adminHistorySearch)}
+  else{params.set('view','users');params.set('search',adminHistorySearch)}
+  const data=await api('/api/roulette/admin/history?'+params);
+  if(version!==adminHistoryVersion||!$('historyAll'))return;
+  const rows=(selected?data.items:data.users)||[];
+  $('historyAll').insertAdjacentHTML('beforeend',rows.map(x=>{
+   if(!selected){
+    adminHistoryUsers.set(String(x.user_id),x);
+    return '<button type="button" class="list-card history-user" data-history-user="'+x.user_id+'"><span class="emblem">👤</span><span class="list-card-main"><b>'+esc(x.name)+'</b><small>ID '+x.user_id+' · Выигрышей: '+fmt(x.wins)+'</small></span><span aria-hidden="true">›</span></button>';
+   }
+   return '<div class="list-card"><span class="emblem">'+(icons[x.kind]||'🎰')+'</span><span class="list-card-main"><b>'+esc(x.title)+'</b><small>'+dateStr(x.date)+'</small></span><span class="percentage">'+(x.price_e?'−'+fmt(x.price_e)+' Е':'Бесплатно')+'</span></div>';
+  }).join(''));
+  if(!rows.length&&offset===0)$('historyAll').innerHTML='<div class="empty-card">'+(adminHistorySearch?'Ничего не найдено':'История пока пуста')+'</div>';
   adminHistoryOffset+=rows.length;
-  $('loadAllHistory').hidden=!data.has_more;
- }catch(err){notify(err.message)}
+  button.hidden=!data.has_more;
+ }catch(err){if(version===adminHistoryVersion)notify(err.message)}
+ finally{button.disabled=false}
 }
 function adminBack(){
+ adminHistoryVersion++;
  if($('adminDetail').dataset.view==='prize_edit'){
   adminEditorIndex=-1;
   adminOpen('settings');
@@ -1498,7 +1542,19 @@ $('adminDetail').addEventListener('change',e=>{
  const input=source.closest('[data-taskindex]')?.querySelector('[data-taskfield="reward"]');
  if(input)input.max=source.value==='e'?String(MAX_TASK_REWARD_E):String(MAX_TASK_REWARD_SPINS);
 });
+$('adminDetail').addEventListener('submit',e=>{
+ if(e.target.id!=='historySearchForm')return;
+ e.preventDefault();adminHistorySearch=$('historySearch').value.trim();resetHistoryBrowser();
+});
 $('adminDetail').addEventListener('click',async e=>{
+ const historyUser=e.target.closest('[data-history-user]');
+ if(historyUser){
+  adminHistoryUser=adminHistoryUsers.get(historyUser.dataset.historyUser);
+  adminHistorySearch='';resetHistoryBrowser();return;
+ }
+ if(e.target.closest('#historyUsersBack')){
+  adminHistoryUser=null;adminHistorySearch='';resetHistoryBrowser();return;
+ }
  const sub=e.target.closest('[data-adminview]');
  if(sub){adminOpen(sub.dataset.adminview);return}
  const edit=e.target.closest('[data-editprize]');
@@ -1613,3 +1669,4 @@ bulbs();
  }
 })();
 })();
+

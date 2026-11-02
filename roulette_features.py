@@ -920,6 +920,47 @@ async def admin_statistics(req):
                   "pending_gifts":pending_gifts,"distribution":distribution})
 
 
+def admin_history_data(db, *, offset=0, view="history", user_id=None, search="", prize=""):
+    """Search all winners or paginate prizes for one Telegram ID."""
+    from sqlalchemy import cast, or_
+    fold = func.lower
+    if (search or prize) and db.get_bind().dialect.name == "sqlite":
+        # SQLite's built-in lower() only handles ASCII, including for Russian names.
+        db.connection().connection.driver_connection.create_function(
+            "scm_casefold", 1, lambda value: str(value or "").casefold())
+        fold = func.scm_casefold
+    if view == "users":
+        counts = (db.query(RouletteSpin.user_id.label("uid"),
+                          func.count(RouletteSpin.id).label("wins"),
+                          func.max(RouletteSpin.id).label("last"))
+                  .group_by(RouletteSpin.user_id).subquery())
+        name = func.coalesce(Participant.name, NicknameRegistry.name,
+                             NicknameRegistry.game_nickname, "Пользователь")
+        query = (db.query(counts.c.uid, counts.c.wins, name.label("name"))
+                 .outerjoin(Participant, Participant.user_id == counts.c.uid)
+                 .outerjoin(NicknameRegistry, NicknameRegistry.user_id == counts.c.uid))
+        if search:
+            query = query.filter(or_(
+                cast(counts.c.uid, String).contains(search, autoescape=True),
+                fold(name).contains(search.casefold(), autoescape=True),
+                fold(Participant.game_nickname).contains(search.casefold(), autoescape=True),
+                fold(NicknameRegistry.game_nickname).contains(search.casefold(), autoescape=True)))
+        rows = query.order_by(counts.c.last.desc()).offset(offset).limit(51).all()
+        return {"offset": offset, "limit": 50, "has_more": len(rows) > 50,
+                "users": [{"user_id": uid, "name": n, "wins": int(wins)}
+                          for uid, wins, n in rows[:50]]}
+    query = db.query(RouletteSpin)
+    if user_id is not None:
+        query = query.filter(RouletteSpin.user_id == user_id)
+    if prize:
+        query = query.filter(fold(RouletteSpin.prize_title).contains(prize.casefold(), autoescape=True))
+    rows = query.order_by(RouletteSpin.id.desc()).offset(offset).limit(51).all()
+    return {"offset": offset, "limit": 50, "has_more": len(rows) > 50,
+            "items": [{"user_id": x.user_id, "title": x.prize_title, "kind": x.prize_kind,
+                       "amount": x.amount, "price_e": x.price_e,
+                       "date": x.created_at.isoformat()} for x in rows[:50]]}
+
+
 async def admin_history(req):
     from clicker_api import j
     uid=_principal(req)
@@ -927,11 +968,18 @@ async def admin_history(req):
     except (ValueError,TypeError):offset=0
     with BotSession() as db:
         if not is_super(uid):return j({"error":"Только суперадминистраторам"},403)
-        rows=db.query(RouletteSpin).order_by(RouletteSpin.id.desc()).offset(offset).limit(50).all()
-        return j({"offset":offset,"limit":50,"has_more":len(rows)==50,
-                  "items":[{"user_id":x.user_id,"title":x.prize_title,"kind":x.prize_kind,
-                            "amount":x.amount,"price_e":x.price_e,
-                            "date":x.created_at.isoformat()} for x in rows]})
+        raw_id = req.query.get("user_id")
+        try:
+            user_id = int(raw_id) if raw_id else None
+            if user_id is not None and user_id <= 0:
+                raise ValueError()
+        except (ValueError, TypeError):
+            return j({"error": "Введите корректный Telegram ID"}, 400)
+        return j(admin_history_data(
+            db, offset=offset, user_id=user_id,
+            view=req.query.get("view", "history"),
+            search=str(req.query.get("search", "")).strip()[:100],
+            prize=str(req.query.get("prize", "")).strip()[:120]))
 
 
 async def admin_mass_grant(req):
@@ -1136,3 +1184,4 @@ def extra_routes():
         ("get","/api/roulette/admin/history",admin_history),
         ("post","/api/roulette/admin/grant",admin_mass_grant),
     ]
+
