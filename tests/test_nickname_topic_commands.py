@@ -1,4 +1,4 @@
-"""Four-hour nickname topic help, clean deletion prompts and command cleanup."""
+"""Daily morning nickname topic help, deletion prompts and command cleanup."""
 import asyncio
 import os
 import tempfile
@@ -164,7 +164,7 @@ class NicknameTopicDeletionTests(unittest.TestCase):
             )
         )
 
-    def test_old_help_is_replaced_immediately_without_waiting_four_hours(self):
+    def test_yesterdays_old_help_is_replaced_once_after_morning(self):
         import json
         from handlers import NICKNAME_COMMANDS_HELP, NICKNAME_COMMANDS_HELP_VERSION
         bot = SimpleNamespace(
@@ -175,7 +175,7 @@ class NicknameTopicDeletionTests(unittest.TestCase):
         with Database() as db:
             db.set_setting("nickname_commands_help_publication", json.dumps({
                 "chat_id": CHAT, "topic_id": TOPIC, "message_id": 1010,
-                "timestamp": (now - timedelta(minutes=1)).isoformat(),
+                "timestamp": (now - timedelta(days=1)).isoformat(),
             }))
         with patch("handlers.get_nickname_chat_id", return_value=CHAT), \
              patch("handlers.get_nickname_topic_id", return_value=TOPIC):
@@ -191,7 +191,7 @@ class NicknameTopicDeletionTests(unittest.TestCase):
             self.assertEqual(stored["help_version"], NICKNAME_COMMANDS_HELP_VERSION)
             self.assertEqual(stored["message_id"], 2020)
 
-    def test_help_every_four_hours_replaces_only_previous_help(self):
+    def test_help_daily_replaces_only_previous_help(self):
         bot = SimpleNamespace(
             send_message=AsyncMock(side_effect=[
                 SimpleNamespace(message_id=1001),
@@ -207,7 +207,7 @@ class NicknameTopicDeletionTests(unittest.TestCase):
                 bot, now + timedelta(hours=3, minutes=59)
             )))
             self.assertTrue(asyncio.run(publish_nickname_commands_if_due(
-                bot, now + timedelta(hours=4)
+                bot, now + timedelta(days=1)
             )))
         self.assertEqual(bot.send_message.await_count, 2)
         self.assertEqual(bot.send_message.await_args.kwargs["message_thread_id"], TOPIC)
@@ -309,3 +309,4 @@ class NicknameTopicDeletionTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+

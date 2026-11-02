@@ -2819,9 +2819,7 @@ async def handle_plus_stats_command(message: Message):
 # ===== КОМАНДЫ В ТЕМЕ «НИКИ И ТЕГИ» =====
 
 NICKNAME_DELETE_DIALOG_TTL_MINUTES = 15
-NICKNAME_COMMANDS_POST_INTERVAL = timedelta(hours=4)
-# Public help version forces an immediate replacement of the legacy post
-# during the first watchdog cycle after this deployment.
+NICKNAME_COMMANDS_POST_HOUR = 9  # Europe/Moscow, once per local calendar day
 NICKNAME_COMMANDS_HELP_VERSION = 3
 
 NICKNAME_COMMANDS_HELP = (
@@ -2893,6 +2891,9 @@ async def publish_nickname_commands_if_due(bot, current_time=None):
     utc_now = current_time or datetime.now(timezone.utc)
     if utc_now.tzinfo is None:
         raise ValueError("Expected timezone-aware UTC datetime")
+    local_now = utc_now.astimezone(ZoneInfo("Europe/Moscow"))
+    if local_now.hour < NICKNAME_COMMANDS_POST_HOUR:
+        return False
     chat_id, topic_id, raw = await _run_bot_db(_nickname_help_state_snapshot)
     if not chat_id or not topic_id or chat_id >= 0:
         return False
@@ -2902,10 +2903,9 @@ async def publish_nickname_commands_if_due(bot, current_time=None):
             previous = json.loads(raw)
             last_sent = datetime.fromisoformat(previous['timestamp'])
             if last_sent.tzinfo is not None and (
-                utc_now - last_sent < NICKNAME_COMMANDS_POST_INTERVAL
+                last_sent.astimezone(ZoneInfo("Europe/Moscow")).date() >= local_now.date()
                 and previous.get('chat_id') == chat_id
                 and previous.get('topic_id') == topic_id
-                and previous.get('help_version') == NICKNAME_COMMANDS_HELP_VERSION
             ):
                 return False
         except (ValueError, TypeError, KeyError, AttributeError):
@@ -2932,10 +2932,10 @@ async def publish_nickname_commands_if_due(bot, current_time=None):
 
 
 async def nickname_commands_watchdog(bot):
-    """Publish the nickname command cheatsheet every four hours.
+    """Publish the nickname command cheatsheet daily at 09:00 Moscow time.
 
     Also expire unanswered private and group confirmation dialogs after 15 minutes. Database
-    metadata survives bot restarts, so restarting never resets the 4h timer.
+    Metadata survives restarts; an overdue morning post is sent once on recovery.
     """
     while True:
         try:
