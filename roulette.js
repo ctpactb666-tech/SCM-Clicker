@@ -1330,7 +1330,7 @@ function renderSinglePrizeEditor(){
       '<span class="admin-switch"><input type="checkbox" data-field="active" '+(p.active?'checked':'')+' aria-label="Приз активен"><span class="admin-switch-track" aria-hidden="true"></span></span>'+
     '</label>'+
   '</div>'+
-  '<p class="editor-hint">Пустой процент означает распределение по весу. Например, 0,1% у легендарного приза — один выигрыш из 1000 вращений в среднем, но не гарантия в каждом блоке из 1000. Сумма точных процентов не должна превышать 100%. Купону нужен промокод или HTTPS-ссылка.</p>'+
+  '<p class="editor-hint">Пустой процент означает распределение по весу. Например, 0,1% — один выигрыш из 1000 вращений в среднем, без гарантии. Гостевой пропуск дополнительно ограничен: один выигрыш на всех игроков за 7 суток с последнего выпадения. Процент действует только после окончания этого срока. Сумма точных процентов не должна превышать 100%. Купону нужен промокод или HTTPS-ссылка.</p>'+
   '<button class="admin-primary-save" type="button" id="savePrizes">Сохранить изменения</button>'+
   '<button class="admin-delete-prize" type="button" data-removeprize="'+adminEditorIndex+'">🗑 Удалить приз</button>'+
   '</div>';

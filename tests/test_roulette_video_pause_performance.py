@@ -64,7 +64,7 @@ class RouletteMediaPerformanceTests(unittest.TestCase):
         self.assertIn("SLOW_ROULETTE_API path=%s duration_ms=%.0f", self.py)
         self.assertIn("_timed_roulette_api(_offload(fn))", self.py)
         self.assertIn("now - _RL_SLOW_LOG_TS.get(path, -1e9) >= 60", self.py)
-        self.assertIn("/roulette.js?v=20261102-registration-access", self.html)
+        self.assertIn("/roulette.js?v=20261103-weekly-guest-pass", self.html)
 
 
 if __name__ == "__main__":

@@ -408,3 +408,8 @@ jobs:
           SCM_RATING_TEST_DATABASE_URL: postgresql+psycopg2://backup_test:backup_test_only@localhost:5432/postgres
         run: |
           python -m unittest discover -s tests -p "test_security_postgres_concurrency.py" -v
+      - name: Test global seven-day guest-pass concurrency
+        env:
+          SCM_RATING_TEST_DATABASE_URL: postgresql+psycopg2://backup_test:backup_test_only@localhost:5432/postgres
+        run: |
+          python -m unittest discover -s tests -p "test_roulette_guest_pass_cooldown.py" -v

@@ -15,7 +15,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from aiohttp import web
-from sqlalchemy import BigInteger, Column, DateTime, Integer, String, Text, UniqueConstraint, func
+from sqlalchemy import BigInteger, Column, DateTime, Integer, String, Text, UniqueConstraint, func, text
 from sqlalchemy.orm import declarative_base
 
 from models import SessionLocal as BotSession, engine as bot_engine, Settings, PlusPoint, Participant, NicknameRegistry
@@ -328,15 +328,48 @@ def wheel_summary(config):
             for prize, ticket in zip(config["prizes"], tickets)]
 
 
-def choose_prize(config):
+def choose_prize(config, *, exclude_kinds=()):
     prizes, tickets = config["prizes"], prize_ticket_weights(config)
     # Server-side secure draw; frontend never determines or overrides winners.
-    ticket = secrets.randbelow(PROBABILITY_TICKETS)
+    tickets = [0 if p["kind"] in exclude_kinds else weight
+               for p, weight in zip(prizes, tickets)]
+    total = sum(tickets)
+    if not total:
+        raise ValueError("Нет доступных призов: пропуск гостя можно выиграть один раз за 7 суток на всех игроков")
+    ticket = secrets.randbelow(total)
     for prize, weight in zip(prizes, tickets):
         ticket -= weight
         if ticket < 0:
             return prize
     raise RuntimeError("Wheel selection failed")
+
+
+GUEST_PASS_COOLDOWN = timedelta(days=7)
+GUEST_PASS_DRAW_LOCK = -7340261103  # Separate from positive Telegram wallet locks.
+
+
+def choose_spin_prize(db, config, now=None):
+    """One guest-pass winner globally per rolling seven days, across all slots.
+
+    Lock and history check share the spin's debit/award transaction. SQLite
+    spin() already holds BEGIN IMMEDIATE through locked_transfer_balance.
+    Only committed spin receipts consume the cooldown; retries and rollbacks
+    cannot create a second award or consume a new seven-day period.
+    """
+    if not any(p["kind"] == "pass" and p["active"] for p in config["prizes"]):
+        return choose_prize(config)
+    dialect = db.get_bind().dialect.name
+    if dialect == "postgresql":
+        db.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": GUEST_PASS_DRAW_LOCK})
+    elif dialect == "sqlite":
+        if not db.in_transaction():
+            db.execute(text("BEGIN IMMEDIATE"))
+    else:
+        raise RuntimeError("Неподдерживаемая база данных для лимита пропуска")
+    last_win = db.query(func.max(RouletteSpin.created_at)).filter(
+        RouletteSpin.prize_kind == "pass").scalar()
+    blocked = last_win is not None and last_win + GUEST_PASS_COOLDOWN > (now or datetime.utcnow())
+    return choose_prize(config, exclude_kinds=("pass",) if blocked else ())
 
 
 def _wallet_read(db, uid):
@@ -509,7 +542,11 @@ async def spin(req):
             if balance < price:
                 db.rollback()
                 return j({"error": "Недостаточно е-баллов"}, 409)
-            prize = choose_prize(conf)
+            try:
+                prize = choose_spin_prize(db, conf)
+            except ValueError as exc:
+                db.rollback()
+                return j({"error": str(exc)}, 409)
             if free:
                 allowance.free_spins -= 1
             elif price:
