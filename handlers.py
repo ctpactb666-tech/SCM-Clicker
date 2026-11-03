@@ -5426,7 +5426,7 @@ async def receipt_approve(callback: CallbackQuery):
 
     await update_all_admin_receipt_copies(
         callback.bot, admin_messages_raw, callback.message.caption,
-        f"\n\n✅ *ПОДТВЕРЖДЕНО*\n👤 Одобрил: {sanitize_text(admin_display_name(callback.from_user))}",
+        f"\n\n✅ *ПОДТВЕРЖДЕНО*\n👤 Одобрил: {admin_display_name(callback.from_user)}",
         clicked=(callback.message.chat.id, callback.message.message_id)
     )
     await callback.answer("✅ Подтверждено")
@@ -5494,7 +5494,7 @@ async def receipt_reject(callback: CallbackQuery):
 
     await update_all_admin_receipt_copies(
         callback.bot, admin_messages_raw, callback.message.caption,
-        f"\n\n❌ *ОТКЛОНЕНО*\n👤 Отклонил: {sanitize_text(admin_display_name(callback.from_user))}",
+        f"\n\n❌ *ОТКЛОНЕНО*\n👤 Отклонил: {admin_display_name(callback.from_user)}",
         clicked=(callback.message.chat.id, callback.message.message_id)
     )
     await callback.answer("❌ Отклонено")
