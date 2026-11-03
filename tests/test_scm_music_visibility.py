@@ -94,7 +94,7 @@ class SCM_MusicAccessTests(unittest.TestCase):
             with patch("account_access.access_reason", return_value="Нет регистрации"):
                 response = asyncio.run(music_state(request))
         self.assertEqual(response.status, 403)
-        self.assertIn("Нет регистрации", response.text)
+        self.assertIn("Нет регистрации", json.loads(response.text)["error"])
 
     def test_membership_required_even_with_registered_identity(self):
         toggle_public()
@@ -113,7 +113,7 @@ class SCM_MusicAccessTests(unittest.TestCase):
              patch("roulette_features._membership", new_callable=AsyncMock, return_value=False):
             response = asyncio.run(music_state(request))
         self.assertEqual(response.status, 403)
-        self.assertIn("участникам основной группы", response.text)
+        self.assertIn("участникам основной группы", json.loads(response.text)["error"])
 
 
 if __name__ == "__main__":
