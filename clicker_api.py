@@ -830,7 +830,9 @@ def account(db,uid,user=None):
     a=db.query(ClickerAccount).filter_by(user_id=uid).first()
     p=profile(db,uid)
     if not a:
-        maxe=int(setting(db,'max_energy',1000)); a=ClickerAccount(user_id=uid,e_balance=core_balance(db,uid),max_energy=maxe,energy=maxe,click_power=1.0)
+        # refresh_external_balance below initializes the authoritative wallet
+        # once. Reading it here too duplicated the cold-start BOT DB scan.
+        maxe=int(setting(db,'max_energy',1000)); a=ClickerAccount(user_id=uid,e_balance=0,max_energy=maxe,energy=maxe,click_power=1.0)
         db.add(a)
         try:
             db.flush()
@@ -1139,7 +1141,14 @@ async def me(req):
         if isinstance(state,dict):
             state["sync_pending"] = sync_pending
             state["purchase_sync_pending"] = purchase_sync_pending
-        return j(state)
+        response=j(state)
+        # The first signed profile GET also establishes the existing WebView
+        # session. Avoid a separate startup request and duplicate BOT access
+        # lookup while preserving the same signature/profile/ban checks.
+        if valid_init(getattr(req,'headers',{}).get('X-Telegram-Init-Data','')):
+            response.set_cookie(SESSION_COOKIE,_session_token(uid),max_age=SESSION_TTL,
+                                httponly=True,secure=True,samesite='None',path='/')
+        return response
     finally:db.close()
 def dispatch_pending_tap_credits(db, user_id, *, max_events=100):
     """Deliver committed local award intents exactly once to the BOT ledger.

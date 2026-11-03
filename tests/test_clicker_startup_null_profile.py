@@ -15,6 +15,60 @@ API = (ROOT / "clicker_api.py").read_text(encoding="utf-8")
 
 
 class TestClickerStartup(unittest.TestCase):
+    def test_profile_request_establishes_session_without_separate_auth_request(self):
+        import asyncio
+        from types import SimpleNamespace
+        from unittest.mock import MagicMock, patch
+        import clicker_api as api
+        state={'user_id':1234,'e':20,'energy':5,'max_energy':1000}
+        req=SimpleNamespace(headers={'X-Telegram-Init-Data':'signed'})
+        with (patch.object(api,'auth',return_value=(1234,{'id':1234})),
+              patch.object(api,'SessionLocal',return_value=MagicMock()),
+              patch.object(api,'dispatch_pending_tap_credits',return_value={'remaining':0}),
+              patch.object(api,'reconcile_bot_purchases'),
+              patch.object(api,'payload',return_value=state),
+              patch.object(api,'valid_init',return_value={'id':1234}),
+              patch.object(api,'BOT_TOKEN','test-token-only')):
+            response=asyncio.run(api.me(req))
+            cookie=response.cookies[api.SESSION_COOKIE]
+            self.assertTrue(cookie['secure'])
+            self.assertTrue(cookie['httponly'])
+            self.assertEqual(api._session_user(SimpleNamespace(
+                cookies={api.SESSION_COOKIE:cookie.value},headers={})),1234)
+
+    def test_new_account_reads_authoritative_balance_only_once(self):
+        from unittest.mock import patch
+        from sqlalchemy import create_engine
+        from sqlalchemy.orm import sessionmaker
+        import clicker_api as api
+        engine=create_engine('sqlite:///:memory:')
+        self.addCleanup(engine.dispose)
+        api.Base.metadata.create_all(engine)
+        with (sessionmaker(bind=engine)() as db,
+              patch.object(api,'profile',return_value=None),
+              patch.object(api,'core_balance',return_value=123) as balance):
+            row=api.account(db,1234)
+            self.assertEqual(row.e_balance,123)
+            balance.assert_called_once()
+
+    @unittest.skipUnless(shutil.which('node'), 'Node.js required')
+    def test_first_launch_requests_only_profile_and_shows_compact_loading(self):
+        code=HTML[HTML.index('let startupInFlight='):HTML.index('function applyAdminPermGating(')]
+        harness="""
+const assert=require('node:assert/strict');let state=null,calls=[];
+const tg={initData:'signed'},document={querySelectorAll:()=>[]};
+const startupStatus=()=>{},openUser=()=>{},reportClientError=()=>{};
+const api=async path=>{calls.push(path);return {user_id:1,energy:1,max_energy:10,e:10}};
+async function restoreGameState(){return api('/api/me')}
+function apply(s){state=s}
+"""
+        result=subprocess.run(['node','-'],input=harness+code+
+            "load().then(()=>assert.deepEqual(calls,['/api/me'])).catch(e=>{console.error(e);process.exit(1)})",
+            text=True,capture_output=True,timeout=10)
+        self.assertEqual(result.returncode,0,result.stderr)
+        self.assertIn("startupStatus('Загрузка…',true)",HTML)
+        self.assertNotIn('Подключение к SCM Clicker и загрузка профиля',HTML)
+
     def test_empty_profile_rejected_before_rendering_balance(self):
         self.assertIn("function validGameState(s)", HTML)
         self.assertIn("if(!validGameState(s))throw stateUnavailable();", HTML)
