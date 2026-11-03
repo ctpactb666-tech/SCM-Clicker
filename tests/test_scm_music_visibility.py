@@ -85,8 +85,8 @@ class SCM_MusicAccessTests(unittest.TestCase):
         self.assertEqual(response.status, 200)
         self.assertTrue(obj["preview"])
         self.assertFalse(obj["enabled"])
-        self.assertEqual(obj["catalog"], [])
-        self.assertEqual(obj["playlists"], [])
+        self.assertTrue(obj["catalog_ready"])
+        self.assertNotIn("playlists", obj)
 
     def test_static_admin_can_preview_while_public_disabled(self):
         uid = 9912345

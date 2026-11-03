@@ -133,19 +133,41 @@ async def music_state(request: web.Request) -> web.Response:
         return web.json_response(
             {"ok": False, "error": result["reason"], "enabled": result["enabled"]},
             status=403, headers={"Cache-Control": "no-store"})
-    # The catalog and personal playlist endpoints do not exist yet.
-    # Do not expose recordings or make speculative audio requests.
     return web.json_response({
         "ok": True,
         "enabled": result["enabled"],
         "preview": result["preview"],
-        "catalog_ready": False,
-        "catalog": [],
-        "playlists": [],
+        "catalog_ready": True,
         "user": {
             "first_name": str(user.get("first_name") or "")[:80],
         },
     }, headers={"Cache-Control": "no-store"})
+
+
+async def music_catalog(request: web.Request) -> web.Response:
+    """Registered SCM users only; public flag still governs non-staff."""
+    from clicker_api import valid_init
+    user = valid_init(request.headers.get("X-Telegram-Init-Data", ""))
+    if not user:
+        return web.json_response(
+            {"ok": False, "error": "Откройте SCM MUSIC через SCM Bot в Telegram."},
+            status=401, headers={"Cache-Control": "no-store"})
+    access = await check_access(int(user["id"]))
+    if not access["allowed"]:
+        return web.json_response(
+            {"ok": False, "error": access["reason"]},
+            status=403, headers={"Cache-Control": "no-store"})
+    from scm_music_catalog import load_catalog
+    try:
+        catalog = await load_catalog()
+    except Exception:
+        log.exception("SCM_MUSIC_CATALOG_UNAVAILABLE")
+        return web.json_response(
+            {"ok": False, "error": "Каталог ИИ-музыки временно недоступен."},
+            status=503, headers={"Cache-Control": "no-store"})
+    return web.json_response(
+        {"ok": True, **catalog, "count": len(catalog["tracks"])},
+        headers={"Cache-Control": "no-store"})
 
 
 def install_routes(app: web.Application) -> None:
@@ -156,3 +178,12 @@ def install_routes(app: web.Application) -> None:
 
     app.router.add_get("/music", music_page)
     app.router.add_get("/api/music/state", music_state)
+    app.router.add_get("/api/music/catalog", music_catalog)
+    async def music_css(request: web.Request) -> web.StreamResponse:
+        return web.FileResponse(Path(__file__).with_name("scm_music.css"),
+                                headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
+    async def music_js(request: web.Request) -> web.StreamResponse:
+        return web.FileResponse(Path(__file__).with_name("scm_music.js"),
+                                headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
+    app.router.add_get("/scm_music.css", music_css)
+    app.router.add_get("/scm_music.js", music_js)

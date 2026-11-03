@@ -329,6 +329,8 @@ _DEPLOY_SOURCE_FILES = (
     "bot.py", "handlers.py", "database.py", "keyboards.py",
     "models.py", "collection_scheduler.py", "collection_announcements.py",
     "clicker_api.py", "scm_music.py", "scm_music_bot.py", "scm_music.html",
+    "scm_music.js", "scm_music.css", "scm_music_catalog.py",
+    "scm_music_keynata_fallback.json",
 )
 
 
