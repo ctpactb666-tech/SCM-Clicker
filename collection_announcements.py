@@ -40,7 +40,7 @@ def _day_capacity(db):
     """Primary collection: use the same pending-reservation accounting as its board."""
     first_time = db._primary_live_setting("party_time", "")
     if db._primary_live_setting("collection_open", "0") != "1":
-        # Closed sections display only the status/time. Do not query four
+        # Closed sections are hidden. Do not query four
         # capacity settings or any old participants on each 60-second tick.
         return dict(open=False, time=first_time, dealer_limit=0,
                     sponsor_limit=0, guest_limit=0, ticket_limit=0,
@@ -75,7 +75,7 @@ def _day_capacity(db):
 
 def _evening_capacity(db):
     # An inactive second round needs no entry/top-up/limit scans. The
-    # announcement renders just its closing status and configured time.
+    # announcement omits the closed round entirely.
     slot = db.get_collection_slot(2)
     if slot is None or slot.status != "open":
         start_time = None
@@ -210,11 +210,11 @@ def format_recruitment_announcement(day, evening, *, bot_username: str):
     sections = [
         "🎉 <b>SCM PARTY</b> 🎉",
         intro,
-        "━━━━━━━━━━━━━━━━━━━━━━",
-        _round_section(day, day=True),
-        "━━━━━━━━━━━━━━━━━━━━━━",
-        _round_section(evening, day=False),
     ]
+    for state, is_day in ((day, True), (evening, False)):
+        if state["open"]:
+            sections.extend(["━━━━━━━━━━━━━━━━━━━━━━",
+                             _round_section(state, day=is_day)])
     sections.append(
         "⚡ Не упустите свой шанс — выбирайте доступный сбор и записывайтесь!"
         if active else
