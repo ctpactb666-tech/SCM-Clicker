@@ -1,7 +1,7 @@
 """SCM MUSIC Telegram controls and launcher, separate from both games.
 
-Only SCM root superadmins may toggle public visibility or open a disabled
-preview. Ordinary admins never bypass access restrictions.
+Only SCM root superadmins may toggle public visibility. SCM administrators
+and superadmins can preview while public access is switched off.
 """
 import os
 from urllib.parse import urlsplit
@@ -29,8 +29,8 @@ def _music_url() -> str:
 def _music_control_markup(enabled: bool):
     return InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(
-            text="🔴 Выключить кнопку SCM MUSIC" if enabled
-                 else "🟢 Включить кнопку SCM MUSIC",
+            text="🔴 Выключить для пользователей" if enabled
+                 else "🟢 Включить для пользователей",
             callback_data="music:public:toggle")],
         [InlineKeyboardButton(text="🎧 Предпросмотр плеера",
                               callback_data="music:preview")],
@@ -40,10 +40,11 @@ def _music_control_markup(enabled: bool):
 def _music_control_text(enabled: bool) -> str:
     return (
         "🎵 SCM MUSIC — УПРАВЛЕНИЕ\n\n"
-        "Кнопка в главном меню: " +
-        ("🟢 ВКЛЮЧЕНА" if enabled else "🔴 ВЫКЛЮЧЕНА") +
-        "\n\nПо умолчанию SCM MUSIC скрыт от пользователей. "
-        "Предпросмотр доступен суперадминистратору даже при выключенной кнопке.\n\n"
+        "Доступ обычных участников: " +
+        ("🟢 ВКЛЮЧЁН" if enabled else "🔴 ВЫКЛЮЧЕН") +
+        "\n\nАдминистраторы и суперадминистраторы всегда видят SCM MUSIC "
+        "в главном меню и могут открыть плеер для проверки. "
+        "Переключатель влияет только на обычных пользователей.\n\n"
         "Сейчас подключён только макет интерфейса. "
         "Музыкальные каталоги, импорт и воспроизведение подключим отдельно.\n"
         "Изменение не затрагивает SCM Clicker, рулетку и сборы."
@@ -85,7 +86,7 @@ async def music_preview(callback: CallbackQuery):
         await callback.answer("HTTPS-адрес Mini App не настроен", show_alert=True)
         return
     await callback.message.answer(
-        "🎵 SCM MUSIC — закрытый предпросмотр оформления.",
+        "🎵 SCM MUSIC — предпросмотр оформления для администрации.",
         reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
             InlineKeyboardButton(text="🎧 Открыть SCM MUSIC",
                                  web_app=WebAppInfo(url=url))
