@@ -59,19 +59,35 @@ def toggle_public() -> bool:
     return enabled
 
 
+def is_staff(db, uid: int) -> bool:
+    """All SCM admins, including dynamic admins, but not ordinary members.
+
+    Query the authoritative role source for API access; never use a cached
+    keyboard flag as permission to open the app.
+    """
+    from config import config
+    if is_super(uid) or int(uid) in config.ADMIN_IDS:
+        return True
+    raw_ids = db.query(Settings.value).filter_by(key="dynamic_admin_ids").scalar()
+    return str(uid) in {item.strip() for item in (raw_ids or "").split(",")}
+
+
 def _access_info(uid: int):
     """Blocking, always evaluated on a worker for web requests."""
     from account_access import access_reason
     from config import config
     with SessionLocal() as db:
         enabled = public_enabled(db)
-        root = is_super(uid)
-        if root:
-            return {"allowed": True, "enabled": enabled, "preview": True,
-                    "reason": "", "chat_id": None}
+        staff = is_staff(db, uid)
+        # Ban checks apply to both staff and public visitors. Staff members
+        # may preview the UI even when the public toggle is switched OFF.
+        if staff:
+            reason = access_reason(db, uid, staff=True)
+            return {"allowed": not bool(reason), "enabled": enabled,
+                    "preview": not enabled, "reason": reason, "chat_id": None}
         if not enabled:
             return {"allowed": False, "enabled": False, "preview": False,
-                    "reason": "SCM MUSIC пока выключен суперадминистратором.",
+                    "reason": "SCM MUSIC пока выключен для пользователей.",
                     "chat_id": None}
         reason = access_reason(db, uid, staff=False)
         if reason:

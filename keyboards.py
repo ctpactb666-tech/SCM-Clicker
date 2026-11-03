@@ -36,14 +36,17 @@ class Keyboards:
             keyboard.append([KeyboardButton(text="🎟 УЧАСТВОВАТЬ")])
         if show_giveaway:
             keyboard.append([KeyboardButton(text="🎁 Розыгрыши")])
-        # Music is a separate feature, not a game. Invisible by default;
-        # the API independently enforces access even with a stale keyboard.
-        try:
-            from scm_music import public_enabled_for_keyboard
-            if public_enabled_for_keyboard():
-                keyboard.append([KeyboardButton(text="🎵 SCM MUSIC")])
-        except Exception:
-            pass
+        # SCM MUSIC always appears for admins and superadmins. Only the
+        # ordinary-user menu follows the root-managed public switch.
+        if is_admin_user:
+            keyboard.append([KeyboardButton(text="🎵 SCM MUSIC")])
+        else:
+            try:
+                from scm_music import public_enabled_for_keyboard
+                if public_enabled_for_keyboard():
+                    keyboard.append([KeyboardButton(text="🎵 SCM MUSIC")])
+            except Exception:
+                pass
         # Existing game submenu and all its launchers remain unchanged.
         keyboard += [
             [KeyboardButton(text="🎮 Наши игры")],
