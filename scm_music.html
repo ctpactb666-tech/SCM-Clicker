@@ -1,190 +1,118 @@
 <!doctype html>
 <html lang="ru">
 <head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="theme-color" content="#0b0917">
-<title>SCM MUSIC — личная музыка</title>
-<script src="https://telegram.org/js/telegram-web-app.js"></script>
-<style>
-:root{
-  color-scheme:dark;--bg:#0b0917;--panel:#181527;--panel2:#221c35;
-  --edge:rgba(255,255,255,.08);--text:#f9f7ff;--muted:#aaa2c0;
-  --purple:#a476ff;--pink:#f274c2;--cyan:#74e9df;
-  font-family:system-ui,-apple-system,"Segoe UI",Roboto,Arial,sans-serif
-}
-*{box-sizing:border-box}
-html,body{margin:0;min-height:100%;background:var(--bg);color:var(--text)}
-body{background:radial-gradient(ellipse at 90% -10%,#3e225e 0,transparent 47%),
-radial-gradient(ellipse at -15% 60%,#181b35 0,transparent 48%),var(--bg)}
-button{font:inherit;cursor:pointer}button:focus-visible{outline:2px solid var(--cyan);outline-offset:3px}
-.app{max-width:720px;min-height:100dvh;margin:0 auto;padding:calc(env(safe-area-inset-top) + 22px) 19px calc(env(safe-area-inset-bottom) + 124px)}
-.top{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:23px}
-.brand{display:flex;align-items:center;gap:12px}
-.logo{display:grid;place-items:center;height:43px;width:43px;border-radius:15px;
- background:linear-gradient(140deg,#bd6cff,#6636f2);font-size:23px;box-shadow:0 8px 24px #743cce55}
-.wordmark{font-size:21px;font-weight:850;letter-spacing:1.3px;line-height:1}
-.kicker{font-size:10px;letter-spacing:2px;color:var(--muted);font-weight:700;margin-top:7px}
-.avatar{height:43px;min-width:43px;max-width:145px;padding:0 12px;border-radius:16px;display:flex;align-items:center;
-justify-content:center;background:#2a2340;border:1px solid var(--edge);font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.lock{display:none;background:#332036;border:1px solid #9e5267;border-radius:15px;padding:16px;
-font-size:14px;line-height:1.5;margin-bottom:18px}
-.lock.visible{display:block}
-.preview{display:none;padding:9px 13px;background:#302044;border:1px solid #65467f;border-radius:12px;
-color:#eedbff;font-size:12px;margin-bottom:18px}
-.preview.visible{display:block}
-.heading{font-size:28px;font-weight:800;line-height:1.13;letter-spacing:-.7px;margin:5px 0 10px}
-.subheading{color:var(--muted);font-size:14px;line-height:1.5;margin:0 0 18px}
-.main-card{position:relative;overflow:hidden;border:1px solid var(--edge);border-radius:26px;
-padding:22px;background:linear-gradient(135deg,#322058,#231932 65%,#161628)}
-.main-card:before{position:absolute;content:"";width:220px;height:220px;right:-95px;top:-110px;border-radius:50%;
-background:#7d43e8;filter:blur(70px);opacity:.5;pointer-events:none}
-.cover{position:relative;width:min(72%,240px);aspect-ratio:1;margin:2px auto 20px;
-display:grid;place-items:center;border-radius:25px;
-background:radial-gradient(circle at 27% 25%,#ff80b6,transparent 34%),
-linear-gradient(130deg,#9533bd,#342d79 75%,#0f1e3c);box-shadow:0 17px 45px #02010875,inset 0 1px 0 #ffffff55}
-.disc{width:73%;height:73%;border-radius:50%;display:grid;place-items:center;
-background:repeating-radial-gradient(circle at center,#100f1d 0px,#100f1d 3px,#2d1d4e 4px,#100f1d 6px);
-border:4px solid #18102a;box-shadow:0 0 0 1px #ffffff33,0 8px 30px #0007;position:relative}
-.disc:after{position:absolute;content:"";inset:34%;border-radius:50%;
-background:conic-gradient(from 70deg,#f477c6,#a267f4,#76e5e5,#f477c6);border:5px solid #171023}
-.disc span{z-index:1;font-size:19px;color:#151028}
-.status-line{font-size:11px;font-weight:800;color:var(--cyan);letter-spacing:1.5px;text-transform:uppercase}
-.track{font-size:20px;font-weight:800;margin:6px 0}
-.artist{color:#bfb4d2;font-size:13px}
-.timeline{height:4px;background:#ffffff28;border-radius:10px;margin:22px 0 9px}
-.timestamps{display:flex;justify-content:space-between;color:#b5aec6;font-size:11px}
-.controls{display:flex;align-items:center;justify-content:center;gap:29px;margin:14px 0 0}
-.control{border:0;background:transparent;color:#b8aaca;font-size:25px;cursor:not-allowed;opacity:.55}
-.play{width:63px;height:63px;background:linear-gradient(135deg,#bb89ff,#e28bdd);border:0;border-radius:50%;
-font-size:26px;color:#181028;box-shadow:0 7px 25px #a765d455;cursor:not-allowed;opacity:.58}
-.section-head{display:flex;align-items:end;justify-content:space-between;margin:25px 0 13px}
-.section-head strong{font-size:17px;letter-spacing:-.3px}.section-head small{color:var(--muted)}
-.grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}
-.tile{padding:17px 15px;min-height:130px;background:#201a31;border:1px solid var(--edge);
-border-radius:19px;position:relative;overflow:hidden;display:flex;flex-direction:column;justify-content:space-between}
-.tile:before{content:"";position:absolute;inset:auto -26px -60px auto;width:130px;height:130px;
-border-radius:50%;filter:blur(25px);background:#7435b3;opacity:.42}
-.tile.cyan:before{background:#128e9a}.tile.rose:before{background:#c34c85}
-.tile-icon{font-size:25px;z-index:1}.tile-label{font-weight:750;font-size:14px;z-index:1}
-.tile small{display:block;color:var(--muted);font-size:11px;font-weight:400;margin-top:5px}
-.hint{border:1px dashed #54436d;border-radius:19px;padding:24px 17px;text-align:center;
-color:#cabbd9;background:#1b1728;line-height:1.5}
-.hint .symbol{font-size:30px;margin-bottom:5px}
-.hint strong{display:block;color:#f7efff;margin-bottom:6px}
-.hint p{font-size:13px;margin:0}
-.footer-nav{position:fixed;bottom:0;left:0;right:0;background:#130f22f2;
-border-top:1px solid var(--edge);backdrop-filter:blur(16px);padding:13px 15px calc(12px + env(safe-area-inset-bottom));z-index:4}
-.footer-inner{max-width:680px;margin:auto;display:flex;justify-content:space-around;gap:8px}
-.tab{flex:1;border:0;background:transparent;color:#9d91b0;display:flex;align-items:center;justify-content:center;
-flex-direction:column;gap:6px;border-radius:12px;font-size:11px;padding:8px 5px;min-height:54px}
-.tab svg{width:21px;height:21px}.tab.active{background:#2c2048;color:#d5b5ff}
-.page{display:none}.page.active{display:block}
-.pill{display:inline-flex;border-radius:99px;padding:7px 11px;color:#d2b2ff;background:#281d3c;font-size:11px;font-weight:750}
-.source{padding:16px;background:#1d192d;border:1px solid var(--edge);border-radius:17px;margin-bottom:11px;
-display:flex;align-items:center;gap:13px}
-.source-icon{width:42px;height:42px;border-radius:13px;display:grid;place-items:center;background:#32254c;font-size:23px}
-.source strong{display:block;font-size:14px}.source span{font-size:12px;color:var(--muted);display:block;margin-top:5px}
-@media(min-width:650px){.app{padding-inline:36px}.cover{width:215px}}
-@media(prefers-reduced-motion:no-preference){.disc{animation:rotate 28s linear infinite}@keyframes rotate{to{transform:rotate(360deg)}}}
-</style>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="theme-color" content="#080b1b">
+  <meta name="description" content="SCM MUSIC — каталог музыки, созданной искусственным интеллектом">
+  <title>SCM MUSIC — AI PLAYER</title>
+  <link rel="stylesheet" href="/scm_music.css?v=2">
+  <script defer src="https://telegram.org/js/telegram-web-app.js"></script>
+  <script defer src="/scm_music.js?v=2"></script>
 </head>
 <body>
-<main class="app">
-<header class="top">
-  <div class="brand"><div class="logo">♫</div><div><div class="wordmark">SCM MUSIC</div><div class="kicker">SCM PARTY · MUSIC SPACE</div></div></div>
-  <div id="user" class="avatar">SCM</div>
-</header>
-<div id="lock" class="lock" role="alert"></div>
-<div id="preview" class="preview">🔒 Предпросмотр суперадминистратора. Плеер пока скрыт от участников.</div>
-<div id="pages">
-<section class="page active" data-page="home">
-  <h1 class="heading">Твоя музыка.<br>Твой ритм.</h1>
-  <p class="subheading">Личное музыкальное пространство участников SCM PARTY.</p>
-  <div class="main-card">
-    <div class="cover" aria-label="Оформление SCM MUSIC"><div class="disc"><span>♪</span></div></div>
-    <div class="status-line">◌ ПЛЕЕР ГОТОВ К ПОДКЛЮЧЕНИЮ</div>
-    <div class="track">Треки пока не добавлены</div>
-    <div class="artist">Подключим музыку после утверждения дизайна</div>
-    <div class="timeline"></div>
-    <div class="timestamps"><span>0:00</span><span>0:00</span></div>
-    <div class="controls" aria-label="Управление плеером: недоступно до добавления треков">
-      <button class="control" disabled aria-label="Предыдущий трек">⏮</button>
-      <button class="play" disabled aria-label="Воспроизведение пока недоступно">▶</button>
-      <button class="control" disabled aria-label="Следующий трек">⏭</button>
+  <div class="ambient ambient-one" aria-hidden="true"></div>
+  <div class="ambient ambient-two" aria-hidden="true"></div>
+  <main class="app">
+    <header class="header">
+      <div class="brand">
+        <div class="brand-icon" aria-hidden="true">♫</div>
+        <div>
+          <div class="brand-title">SCM <span>MUSIC</span></div>
+          <div class="brand-caption">AI SOUND EXPERIENCE</div>
+        </div>
+      </div>
+      <div class="head-right"><span class="ai-chip">✦ AI MUSIC</span><div class="profile" id="profileName">SCM</div></div>
+    </header>
+
+    <div id="errorScreen" class="screen-error" role="alert" hidden>
+      <div class="error-icon">🔒</div><h2>SCM MUSIC</h2>
+      <p id="errorText">Проверяем доступ к музыкальному плееру…</p>
     </div>
+
+    <div id="mainApp" hidden>
+      <div class="admin-preview" id="adminPreview" hidden>🔐 Предпросмотр для администрации · для участников доступ выключен</div>
+
+      <section class="view active" data-view="home">
+        <div class="heading-area">
+          <div class="overline">СОБСТВЕННЫЙ МУЗЫКАЛЬНЫЙ МИР</div>
+          <h1>Музыка будущего.<br><span>Уже сегодня.</span></h1>
+          <p>ИИ создаёт музыку. Ты выбираешь настроение.</p>
+        </div>
+        <section class="player-card" aria-label="Главный музыкальный плеер">
+          <div class="player-header"><span class="live-tag">♫ SCM AI PLAYER</span><span class="cc-tag">CC0 MUSIC</span></div>
+          <div class="cover-art" id="coverArt" aria-label="Обложка трека">
+            <div class="cover-light"></div>
+            <div class="record" id="spinningRecord">
+              <div class="record-center">SCM</div>
+            </div>
+            <div class="cover-mark">AI · MUSIC</div>
+          </div>
+          <div class="track-meta">
+            <div class="genre-text" id="currentGenre">КАТАЛОГ ИИ-МУЗЫКИ</div>
+            <h2 id="currentTitle">Выбери композицию</h2>
+            <p id="currentArtist">После выбора здесь появится название трека</p>
+          </div>
+          <div class="timeline">
+            <input aria-label="Позиция воспроизведения" type="range" min="0" max="1000" value="0" id="progress" disabled>
+            <div class="time-labels"><span id="timeCurrent">0:00</span><span id="timeDuration">0:00</span></div>
+          </div>
+          <div class="player-actions">
+            <button class="small-round" id="shuffleButton" type="button" aria-label="Перемешать порядок" aria-pressed="false" title="Перемешать">⇄</button>
+            <button class="skip-button" id="prevButton" type="button" aria-label="Предыдущий трек" disabled>⏮</button>
+            <button class="play-button" id="playButton" type="button" aria-label="Воспроизвести" disabled>▶</button>
+            <button class="skip-button" id="nextButton" type="button" aria-label="Следующий трек" disabled>⏭</button>
+            <button class="small-round" id="repeatButton" type="button" aria-label="Повторять трек" aria-pressed="false" title="Повтор">↻</button>
+          </div>
+        </section>
+
+        <section class="section-block">
+          <div class="section-heading">
+            <div><div class="section-kicker">ТВОЯ ФОНОТЕКА</div><h2>Новые композиции</h2></div>
+            <button class="text-action" id="viewAllButton" type="button">Все треки ›</button>
+          </div>
+          <div class="song-list" id="recentTracks"><div class="skeleton-row">Загружаем ИИ-музыку…</div></div>
+        </section>
+
+        <section class="library-info">
+          <div class="library-info-icon">✦</div>
+          <div><strong>Только музыка, созданная алгоритмами и ИИ</strong>
+            <p>Без подписок, внешних музыкальных аккаунтов и загрузки собственных файлов.</p></div>
+        </section>
+      </section>
+
+      <section class="view" data-view="catalog">
+        <div class="heading-area catalog-head">
+          <div class="overline">SCM AI LIBRARY</div>
+          <h1>Вся музыка.<br><span>Один плеер.</span></h1>
+          <p id="catalogSubtitle">Загружаем каталог композиций…</p>
+        </div>
+        <div class="search-field">
+          <span aria-hidden="true">⌕</span>
+          <input type="search" id="searchTracks" placeholder="Найти композицию…" autocomplete="off" aria-label="Найти композицию">
+          <button type="button" id="searchClear" aria-label="Очистить поиск" hidden>✕</button>
+        </div>
+        <div class="filters" id="genreFilters" aria-label="Музыкальные жанры"></div>
+        <div class="catalog-meta"><span id="resultsCount">Загрузка…</span><span id="syncStatus">Обновляется автоматически</span></div>
+        <div class="song-list catalog-list" id="catalogTracks"><div class="skeleton-row">Получаем список ИИ-композиций…</div></div>
+        <div class="catalog-license">Музыкальный каталог: <a href="https://carf-coder.github.io/keynata-commons/" target="_blank" rel="noopener noreferrer">Keynata Commons</a> · CC0 1.0. Аудио воспроизводится напрямую с сервера источника.</div>
+      </section>
+    </div>
+  </main>
+
+  <div class="bottom-dock" id="bottomDock" hidden>
+    <div class="mini-player" id="miniPlayer" hidden>
+      <div class="mini-cover">♫</div>
+      <div class="mini-text"><div class="mini-title" id="miniTitle">SCM MUSIC</div><div class="mini-artist" id="miniArtist">ИИ-музыка</div></div>
+      <button class="mini-action" id="miniPlayButton" type="button" aria-label="Воспроизвести">▶</button>
+      <button class="mini-action" id="miniNextButton" type="button" aria-label="Следующий трек">⏭</button>
+    </div>
+    <nav class="tabs" aria-label="Разделы SCM MUSIC">
+      <button class="tab active" data-tab="home" aria-current="page"><span class="tab-symbol">⌂</span><span>Главная</span></button>
+      <button class="tab" data-tab="catalog"><span class="tab-symbol">♫</span><span>Каталог</span></button>
+    </nav>
   </div>
-  <div class="section-head"><strong>Скоро в SCM MUSIC</strong><small>Планируемые разделы</small></div>
-  <div class="grid">
-    <div class="tile"><span class="tile-icon">🎧</span><div class="tile-label">Каталог музыки<small>Открытые коллекции</small></div></div>
-    <div class="tile cyan"><span class="tile-icon">📻</span><div class="tile-label">Онлайн-радио<small>После согласования</small></div></div>
-    <div class="tile rose"><span class="tile-icon">💜</span><div class="tile-label">Избранное<small>Только твои треки</small></div></div>
-    <div class="tile"><span class="tile-icon">📂</span><div class="tile-label">Мои плейлисты<small>Личная библиотека</small></div></div>
-  </div>
-</section>
-<section class="page" data-page="catalog">
-  <h1 class="heading">Музыкальный каталог</h1>
-  <p class="subheading">Источники будем подключать поэтапно. Ни один трек пока не опубликован.</p>
-  <div class="source"><div class="source-icon">🌙</div><div><strong>Open Lo-Fi</strong><span>Ожидает проверки источников и подключения</span></div></div>
-  <div class="source"><div class="source-icon">💿</div><div><strong>Keynata Commons</strong><span>Ожидает проверки источников и подключения</span></div></div>
-  <div class="source"><div class="source-icon">📻</div><div><strong>Онлайн-радио</strong><span>Только после проверки разрешений на трансляцию</span></div></div>
-  <div class="hint"><div class="symbol">🎶</div><strong>Каталог пока пуст</strong><p>Это прототип интерфейса. Внешние аудиопотоки и API ещё не подключены.</p></div>
-</section>
-<section class="page" data-page="playlists">
-  <h1 class="heading">Мои плейлисты</h1>
-  <p class="subheading">В будущем каждый зарегистрированный участник SCM получит личную библиотеку.</p>
-  <div class="hint"><div class="symbol">💜</div><strong>Здесь появятся твои плейлисты</strong><p>Создание, перенос и хранение плейлистов добавим на следующем этапе. Чужие плейлисты будут недоступны.</p></div>
-</section>
-</div>
-</main>
-<nav class="footer-nav" aria-label="Разделы SCM MUSIC">
-<div class="footer-inner">
-<button class="tab active" data-target="home" aria-current="page"><svg fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><path d="m3 10 9-7 9 7v10H3z"/><path d="M9 20v-7h6v7"/></svg>Главная</button>
-<button class="tab" data-target="catalog"><svg fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="2"/><path d="M18 6 14 10"/></svg>Каталог</button>
-<button class="tab" data-target="playlists"><svg fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><path d="M4 5h16M4 10h16M4 15h11M18 14v7m-3-2 3-2"/></svg>Плейлисты</button>
-</div></nav>
-<script>
-(() => {
-  "use strict";
-  const tg=window.Telegram?.WebApp;
-  const lock=document.getElementById("lock");
-  const preview=document.getElementById("preview");
-  const pages=document.getElementById("pages");
-  function blocked(message) {
-    lock.textContent="🔒 "+message;
-    lock.classList.add("visible");
-    pages.hidden=true;
-    document.querySelector(".footer-nav").hidden=true;
-  }
-  if(tg){tg.ready();tg.expand();tg.setHeaderColor?.("#0b0917");tg.setBackgroundColor?.("#0b0917")}
-  document.querySelectorAll(".tab").forEach(btn=>{
-    btn.addEventListener("click",()=>{
-      document.querySelectorAll(".tab").forEach(b=>{
-        b.classList.toggle("active",b===btn);
-        if(b===btn){b.setAttribute("aria-current","page")}else{b.removeAttribute("aria-current")}
-      });
-      document.querySelectorAll(".page").forEach(p=>p.classList.toggle("active",p.dataset.page===btn.dataset.target));
-      window.scrollTo({top:0,behavior:"instant"});
-    });
-  });
-  async function load() {
-    if(!tg?.initData){blocked("Откройте SCM MUSIC через кнопку в SCM Bot.");return}
-    try{
-      const response=await fetch("/api/music/state",{
-        headers:{"X-Telegram-Init-Data":tg.initData},
-        cache:"no-store"
-      });
-      const data=await response.json();
-      if(!response.ok || !data.ok){blocked(data.error||"Нет доступа к SCM MUSIC.");return}
-      if(data.preview && !data.enabled){preview.classList.add("visible")}
-      const name=String(data.user?.first_name||"").trim();
-      if(name){document.getElementById("user").textContent=name.slice(0,20)}
-    }catch(_){
-      blocked("Не удалось проверить доступ. Повторно откройте приложение через SCM Bot.");
-    }
-  }
-  load();
-})();
-</script>
+  <audio id="musicAudio" preload="none"></audio>
+  <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
 </body>
 </html>
