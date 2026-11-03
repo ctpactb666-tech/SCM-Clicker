@@ -15,7 +15,7 @@ COPY . /app
 
 # Reject syntax errors during image build, before Bothost starts the bot.
 # This catches accidental unclosed calls in handlers.py and other entrypoints.
-RUN python -m py_compile /app/bot.py /app/handlers.py /app/collector_config.py /app/keyboards.py /app/collection_announcements.py /app/roulette.py /app/roulette_bot.py /app/roulette_features.py
+RUN python -m py_compile /app/bot.py /app/handlers.py /app/collector_config.py /app/keyboards.py /app/collection_announcements.py /app/roulette.py /app/roulette_bot.py /app/roulette_features.py /app/scm_music.py /app/scm_music_bot.py /app/scm_music_catalog.py
 
 # Persist application data through the configured Bothost volume.
 ENV DATA_DIR=/app/data
