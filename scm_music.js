@@ -255,9 +255,18 @@
     state.loading = true;
     try {
       const data = await authorizedFetch("/api/music/catalog");
+      const activeTrackId = selected()?.id || "";
       state.tracks = Array.isArray(data.tracks) ? data.tracks.filter(
         t => typeof t.id === "string" && typeof t.url === "string" && t.source === "keynata"
       ) : [];
+      if (activeTrackId) {
+        state.current = state.tracks.findIndex(t => t.id === activeTrackId);
+        if (state.current < 0) {
+          audio.pause();
+          audio.removeAttribute("src");
+          audio.load();
+        }
+      }
       state.catalogLoadedAt = Date.now();
       byId("catalogSubtitle").textContent = state.tracks.length + " композиций, созданных алгоритмами и ИИ.";
       byId("syncStatus").textContent = data.stale ? "Резервная копия каталога" : "Автообновление каждые 6 часов";
