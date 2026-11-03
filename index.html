@@ -237,7 +237,7 @@ html,body{touch-action:pan-x pan-y}
   
   <div class="card section"><div class="row"><h2 class="grow" style="margin:0">🕘 Последняя активность</h2></div><div id="activityFeed"></div></div>
 </div></section>
-<section id="rating" class="view"><div class="head"><div><h1>Общий рейтинг</h1><p>Игроки и администраторы · только Е за ручные и автоматические тапы</p></div></div><div class="card"><div id="ratingPodium" style="display:flex;align-items:flex-end;justify-content:center;gap:18px;margin:20px 0"></div><div id="ratingList" style="display:flex;flex-direction:column;gap:8px"></div></div></section>
+<section id="rating" class="view"><div class="head"><div><h1>Общий рейтинг</h1></div></div><div class="card"><div id="ratingPodium" style="display:flex;align-items:flex-end;justify-content:center;gap:18px;margin:20px 0"></div><div id="ratingList" style="display:flex;flex-direction:column;gap:8px"></div></div></section>
 
 <section id="players" class="view"><div class="head"><div><h1>👥 Игроки</h1><p>Игроки, уровни и рейтинг</p></div></div><div class="card"><div class="field"><input id="playersSearch" placeholder="Поиск по имени, ID или тегу..." oninput="filterPlayers()"></div><div id="playersList"></div><div class="row" style="margin-top:12px"><button class="btn" id="playersPrev" onclick="playersPageChange(-1)">← Назад</button><span class="grow muted" id="playersPageInfo"></span><button class="btn" id="playersNext" onclick="playersPageChange(1)">Вперёд →</button></div></div></section>
 <section id="player-profile" class="view"><div class="head"><button class="btn" onclick="closePlayerProfile()" style="flex:0 0 auto">← Назад</button><div><h1>Профиль игрока</h1></div></div><div class="card" id="playerProfileBody"></div></section>

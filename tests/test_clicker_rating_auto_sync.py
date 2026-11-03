@@ -13,14 +13,14 @@ class OneRatingAutomaticSyncTests(unittest.TestCase):
     def test_single_leaderboard_and_no_manual_sync_controls(self):
         html=(Path(__file__).resolve().parents[1]/'index.html').read_text('utf-8')
         self.assertIn('Общий рейтинг',html)
-        self.assertIn('Игроки и администраторы · только Е за ручные и автоматические тапы',html)
+        self.assertNotIn('Игроки и администраторы',html)
         self.assertIn("api('/api/leaderboard?period=all')",html)
         self.assertNotIn("loadRating('week'",html)
         self.assertNotIn("loadRating('month'",html)
         self.assertNotIn("syncToMainBot()",html)
         self.assertNotIn('id="botSyncAction"',html)
         self.assertNotIn('id="syncMainBotCard"',html)
-        self.assertIn('Игроки и администраторы · только Е за ручные и автоматические тапы',html)
+        self.assertNotIn('Игроки и администраторы',html)
 
     def test_service_registers_automatic_recovery_watchdog(self):
         bot=(Path(__file__).resolve().parents[1]/'bot.py').read_text('utf-8')
