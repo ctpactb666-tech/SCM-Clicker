@@ -100,6 +100,14 @@ jobs:
                   assert ('⚙️ Панель администратора' in labels(kb)) == admin_menu
           print('SCM Party imports, menus and database initialization OK')
           PY
+      - name: Verify hidden SCM MUSIC menu, root preview and registration gate
+        env:
+          DATABASE_URL: sqlite:///data/scm-music-ci.db
+          CLICKER_DATABASE_URL: sqlite:///data/scm-music-clicker-ci.db
+        run: |
+          mkdir -p data
+          python -m py_compile scm_music.py scm_music_bot.py keyboards.py clicker_api.py bot.py tests/test_scm_music_visibility.py
+          python -m unittest discover -s tests -p "test_scm_music_visibility.py" -v
       - name: Verify permanent offline auto taps and earned-only ranking
         env:
           DATABASE_URL: sqlite:///data/scm-auto-ranking-bot.db

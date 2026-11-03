@@ -36,8 +36,15 @@ class Keyboards:
             keyboard.append([KeyboardButton(text="🎟 УЧАСТВОВАТЬ")])
         if show_giveaway:
             keyboard.append([KeyboardButton(text="🎁 Розыгрыши")])
-        # Keep only one launcher in the main keyboard: all Mini Apps live
-        # inside the "Наши игры" reply-keyboard submenu.
+        # Music is a separate feature, not a game. Invisible by default;
+        # the API independently enforces access even with a stale keyboard.
+        try:
+            from scm_music import public_enabled_for_keyboard
+            if public_enabled_for_keyboard():
+                keyboard.append([KeyboardButton(text="🎵 SCM MUSIC")])
+        except Exception:
+            pass
+        # Existing game submenu and all its launchers remain unchanged.
         keyboard += [
             [KeyboardButton(text="🎮 Наши игры")],
             [KeyboardButton(text="👤 Профиль"), KeyboardButton(text="📋 Список")],
@@ -360,6 +367,7 @@ class Keyboards:
         if show_admin_management:
             keyboard.append([KeyboardButton(text="🛡 Блокировка")])
             keyboard.append([KeyboardButton(text="🎮 Доступ к играм")])
+            keyboard.append([KeyboardButton(text="🎵 Доступ к SCM MUSIC")])
             keyboard.append([KeyboardButton(text="➕ Добавить администратора")])
             keyboard.append([KeyboardButton(text="➖ Удалить админа")])
             keyboard.append([KeyboardButton(text="➕ Управление системой +")])
