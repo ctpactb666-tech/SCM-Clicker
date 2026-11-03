@@ -2,10 +2,14 @@
 <html lang="ru">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content">
+<meta name="viewport" content="width=device-width,initial-scale=1,minimum-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover,interactive-widget=resizes-content">
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
 <title>SCM Clicker</title>
 <style>
+/* Keep the Mini App at its fitted scale while preserving normal scrolling. */
+html,body{touch-action:pan-x pan-y}
+@media(max-width:760px){input,select,textarea{font-size:16px}}
+
 :root{--bg:#070a10;--panel:#0e131d;--panel2:#111824;--panel3:#151c28;--line:#222c3d;--text:#f3f5f9;--muted:#8995a8;--gold:#efbd3e;--gold2:#bd7b0e;--purple:#7139ef;--purple2:#35156f;--green:#27d47e;--red:#ff5b68;--blue:#35a8ff;--safe-top:calc(env(safe-area-inset-top,0px) + var(--tg-safe-area-inset-top,0px) + var(--tg-content-safe-area-inset-top,0px));--safe-bottom:calc(env(safe-area-inset-bottom,0px) + var(--tg-safe-area-inset-bottom,0px) + var(--tg-content-safe-area-inset-bottom,0px));--top-base:64px;--top-h:calc(var(--top-base) + var(--safe-top))}
 *{box-sizing:border-box}html,body{margin:0;background:var(--bg);color:var(--text);font:13px Inter,system-ui,-apple-system,Segoe UI,Arial,sans-serif}body{min-height:100vh}button,input,select,textarea{font:inherit}button{cursor:pointer}.app{min-height:100vh}.top{height:var(--top-h);background:#090c13;border-bottom:1px solid var(--line);display:flex;align-items:center;padding:0 18px;gap:12px;padding-top:var(--safe-top);position:sticky;top:0;z-index:100;box-sizing:border-box}.brand{font-size:21px;font-weight:900}.brand span{color:var(--gold)}.online-badge{flex:0 0 auto;padding:6px 9px;font-size:12px;white-space:nowrap}
 .admin-top .brand,.admin-top .online-badge{display:none}
@@ -259,6 +263,10 @@
 </nav>
 <div class="modal" id="modal" onclick="if(event.target===this)closeModal()"><div><div class="head"><h2 id="modalTitle">SCM</h2><div class="spacer"></div><button class="btn" onclick="closeModal()">✕ Закрыть</button></div><div id="modalBody"></div></div></div><div class="toast" id="toast"></div>
 <script>
+// Safari WebViews can ignore the viewport zoom limit; block their pinch gesture.
+for(const type of ['gesturestart','gesturechange']){
+  document.addEventListener(type,event=>event.preventDefault(),{passive:false});
+}
 const tg=window.Telegram&&window.Telegram.WebApp; if(tg){try{tg.ready();tg.expand();tg.setHeaderColor('#090c13');tg.setBackgroundColor('#070a10')}catch(e){}
   // Некоторые клиенты Telegram (особенно на нестандартных экранах вроде
   // Samsung Fold) не проставляют CSS-переменные --tg-safe-area-inset-*
