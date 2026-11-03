@@ -956,6 +956,17 @@ def regen(db,a):
 def level_up(a):
     while a.xp>=a.level*5000:a.xp-=a.level*5000;a.level+=1
 
+def current_tap_reward(db, account_row):
+    """Use the same timed roulette bonus for state refreshes and tap credits."""
+    reward = effective_tap_reward(db, account_row, active_clicker_multiplier(db, account_row))
+    try:
+        from roulette_features import active_clicker_bonus_multiplier
+        reward *= active_clicker_bonus_multiplier(account_row.user_id)
+    except Exception:
+        log.exception("Roulette tap boost unavailable; falling back to normal earnings")
+    return round(reward, 2)
+
+
 def active_clicker_multiplier(db, a):
     """Возвращает временный множитель кликов. Каждая покупка действует 1 час.
     При окончании срока временный множитель автоматически сбрасывается до x1.
@@ -986,7 +997,7 @@ def payload(db,uid,user=None):
     # показывала a.xp и ошибочно подписывала его как E.
     earned_total=int(a.lifetime_clicker_earned or 0)
     daily_cap=daily_cap_setting(db,'daily_e_cap_tap',4)+purchased_upgrade_effect(db,uid,'click')
-    real_tap_reward=effective_tap_reward(db,a,click_multiplier)*vip_multiplier
+    real_tap_reward=current_tap_reward(db,a)*vip_multiplier
     available_tap_reward=round(max(0,min(real_tap_reward,daily_cap-earned_today)),2)
     bot_role=(p.role.value if p and getattr(p,'role',None) else 'pending')
     admin_role,admin_perms_set=get_role_info(db,uid)
@@ -1189,14 +1200,7 @@ async def click(req):
         today_start=datetime.utcnow().replace(hour=0,minute=0,second=0,microsecond=0)
         earned_today=float(db.query(func.coalesce(func.sum(ClickerTap.gain),0)).filter(ClickerTap.user_id==uid,ClickerTap.created_at>=today_start).scalar() or 0)
         daily_cap=daily_cap_setting(db,'daily_e_cap_tap',4)+purchased_upgrade_effect(db,uid,'click')
-        gain_each=effective_tap_reward(db,a,active_clicker_multiplier(db,a))
-        # Optional SCM roulette booster. Any fault must leave ordinary Clicker
-        # taps unchanged; cache avoids a BOT SQL request on every tap.
-        try:
-            from roulette_features import active_clicker_bonus_multiplier
-            gain_each *= active_clicker_bonus_multiplier(uid)
-        except Exception:
-            log.exception("Roulette tap boost unavailable; falling back to normal earnings")
+        gain_each=current_tap_reward(db,a)
         remaining=max(0,float(daily_cap)-earned_today)
         total_display=round(min(gain_each*count,remaining),2)
         a.energy-=count;a.xp+=gain_each*count

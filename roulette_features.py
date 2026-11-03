@@ -849,14 +849,17 @@ def active_clicker_bonus_multiplier(uid):
     if cached and now<cached[0]:return cached[1]
     try:
         with BotSession() as db:
-            active=bool(db.query(RouletteInventory.id).filter(
+            expires_at=db.query(func.max(RouletteInventory.expires_at)).filter(
                 RouletteInventory.user_id==uid,
                 RouletteInventory.kind=="boost",
                 RouletteInventory.status=="activated",
-                RouletteInventory.expires_at>datetime.utcnow()).first())
-        multiplier=2.0 if active else 1.0
+                RouletteInventory.expires_at>datetime.utcnow()).scalar()
+        remaining=max(0.0,(expires_at-datetime.utcnow()).total_seconds()) if expires_at else 0.0
+        multiplier=2.0 if remaining>0 else 1.0
         if len(BOOST_CACHE)>3000:BOOST_CACHE.clear()
-        BOOST_CACHE[uid]=(now+BOOST_CACHE_TTL,multiplier)
+        # A cached positive result must never outlive the prize's deadline.
+        ttl=min(BOOST_CACHE_TTL,remaining) if multiplier>1 else BOOST_CACHE_TTL
+        BOOST_CACHE[uid]=(now+ttl,multiplier)
         return multiplier
     except Exception:
         BOOST_CACHE[uid]=(now+2,1.0)

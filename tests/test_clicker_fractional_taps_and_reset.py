@@ -41,6 +41,70 @@ class FractionalTapAndUpgradeResetTests(unittest.TestCase):
     def request(self,data):
         return SimpleNamespace(json=AsyncMock(return_value=data))
 
+    def test_roulette_hour_boost_survives_400_taps_and_state_refresh(self):
+        import roulette_features as rf
+        from models import Settings
+        bot_engine=create_engine('sqlite:///'+self.tmp.name+'/boost.db')
+        self.addCleanup(bot_engine.dispose)
+        rf.RouletteInventory.__table__.create(bot_engine)
+        Settings.__table__.create(bot_engine)
+        bot_sessions=sessionmaker(bind=bot_engine)
+        start=datetime(2026,11,3,10,0,0)
+        class Clock(datetime):
+            current=start
+            @classmethod
+            def utcnow(cls):
+                return cls.current
+        rf.BOOST_CACHE.clear()
+        self.addCleanup(rf.BOOST_CACHE.clear)
+        with bot_sessions() as db:
+            rf.record_spin_inventory(db,4001,{'id':'boost_60','title':'x2 1 hour',
+                                     'kind':'boost','amount':60},'hour-boost-test')
+            db.commit()
+            rid=db.query(rf.RouletteInventory.id).scalar()
+        def test_account(db,uid,user):
+            return db.query(api.ClickerAccount).filter_by(user_id=uid).one()
+        with (patch.object(rf,'BotSession',bot_sessions),
+              patch.object(rf,'datetime',Clock),
+              patch.object(rf,'_principal',return_value=4001),
+              patch.object(rf,'allowed',return_value=True),
+              patch.object(api,'locked_transfer_balance'),
+              patch.object(api,'auth',return_value=(4001,{'id':4001})),
+              patch.object(api,'account',side_effect=test_account),
+              patch.object(api,'regen'),patch.object(api,'log_action'),
+              patch.object(api,'profile',return_value=None),
+              patch.object(api,'get_role_info',return_value=(None,set())),
+              patch.object(api,'hidden_staff_ids',return_value=set()),
+              patch.object(api,'_bot_db',bot_sessions),
+              patch.object(api,'dispatch_pending_tap_credits',return_value={'remaining':0})):
+            response=asyncio.run(rf.use_prize(self.request({'id':rid})))
+            self.assertEqual(response.status,200,response.text)
+            self.assertEqual(json.loads(response.text)['expires_at'],(start+timedelta(hours=1)).isoformat())
+            for minutes in (5,59):
+                Clock.current=start+timedelta(minutes=minutes)
+                rf.BOOST_CACHE.clear()
+                for _ in range(10):
+                    result=json.loads(asyncio.run(api.click(self.request({'count':20}))).text)
+                    self.assertEqual(result['gain'],20)
+                with self.sessions() as db:
+                    state=api.payload(db,4001)
+                    self.assertEqual(state['tap_reward'],1.0)
+                    self.assertEqual(state['tap_available'],1.0)
+            with self.sessions() as db:
+                self.assertEqual(db.query(api.ClickerTap.tap_count).all(),[(20,)]*20)
+            # Warm the cache immediately before expiry; it must not extend x2.
+            Clock.current=start+timedelta(seconds=3599)
+            rf.BOOST_CACHE.clear()
+            with patch.object(rf.time,'monotonic',return_value=100):
+                self.assertEqual(rf.active_clicker_bonus_multiplier(4001),2.0)
+            Clock.current=start+timedelta(hours=1)
+            with patch.object(rf.time,'monotonic',return_value=101):
+                self.assertEqual(rf.active_clicker_bonus_multiplier(4001),1.0)
+            result=json.loads(asyncio.run(api.click(self.request({'count':1}))).text)
+            self.assertEqual(result['gain'],0.5)
+            with self.sessions() as db:
+                self.assertEqual(api.payload(db,4001)['tap_reward'],0.5)
+
     def test_two_half_e_taps_post_exactly_one_e_and_leave_no_fraction(self):
         def test_account(db,uid,user):
             return db.query(api.ClickerAccount).filter_by(user_id=uid).one()
