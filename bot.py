@@ -328,9 +328,7 @@ class ImportantHTTPAccessLogger(AccessLogger):
 _DEPLOY_SOURCE_FILES = (
     "bot.py", "handlers.py", "database.py", "keyboards.py",
     "models.py", "collection_scheduler.py", "collection_announcements.py",
-    "clicker_api.py", "scm_music.py", "scm_music_bot.py", "scm_music.html",
-    "scm_music.js", "scm_music.css", "scm_music_catalog.py",
-    "scm_music_keynata_fallback.json",
+    "clicker_api.py",
 )
 
 
@@ -526,12 +524,6 @@ async def main():
         dp.include_router(optional_roulette_router)
     except Exception:
         logger.exception("ROULETTE_BOT_ROUTER_INIT_FAILED: SCM Bot runs without roulette")
-    # Optional, separate SCM MUSIC router never interferes with parties/games.
-    try:
-        from scm_music_bot import router as optional_music_router
-        dp.include_router(optional_music_router)
-    except Exception:
-        logger.exception("SCM_MUSIC_BOT_ROUTER_INIT_FAILED: other features remain available")
     # Collector replacement is a regular-admin workflow. Register its
     # specific callbacks/messages before the broad legacy SCM handlers.
     from collector_admin import router as collector_admin_router

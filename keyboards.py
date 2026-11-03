@@ -36,17 +36,6 @@ class Keyboards:
             keyboard.append([KeyboardButton(text="🎟 УЧАСТВОВАТЬ")])
         if show_giveaway:
             keyboard.append([KeyboardButton(text="🎁 Розыгрыши")])
-        # SCM MUSIC always appears for admins and superadmins. Only the
-        # ordinary-user menu follows the root-managed public switch.
-        if is_admin_user:
-            keyboard.append([KeyboardButton(text="🎵 SCM MUSIC")])
-        else:
-            try:
-                from scm_music import public_enabled_for_keyboard
-                if public_enabled_for_keyboard():
-                    keyboard.append([KeyboardButton(text="🎵 SCM MUSIC")])
-            except Exception:
-                pass
         # Existing game submenu and all its launchers remain unchanged.
         keyboard += [
             [KeyboardButton(text="🎮 Наши игры")],
@@ -370,7 +359,6 @@ class Keyboards:
         if show_admin_management:
             keyboard.append([KeyboardButton(text="🛡 Блокировка")])
             keyboard.append([KeyboardButton(text="🎮 Доступ к играм")])
-            keyboard.append([KeyboardButton(text="🎵 Доступ к SCM MUSIC")])
             keyboard.append([KeyboardButton(text="➕ Добавить администратора")])
             keyboard.append([KeyboardButton(text="➖ Удалить админа")])
             keyboard.append([KeyboardButton(text="➕ Управление системой +")])
