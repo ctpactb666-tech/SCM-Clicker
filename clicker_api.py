@@ -2994,11 +2994,4 @@ def make_app():
         # Never prevent the production Clicker and SCM Bot from booting if
         # the optional roulette tables/routes fail to initialize.
         log.exception('ROULETTE_INIT_FAILED: optional feature disabled, Clicker remains available')
-    # Independent SCM MUSIC design preview, public access OFF by default.
-    try:
-        from scm_music import install_routes as install_music_routes
-        install_music_routes(app)
-        log.info("SCM_MUSIC_INIT_OK: routes installed for /music and /api/music/state")
-    except Exception:
-        log.exception("SCM_MUSIC_INIT_FAILED: other SCM features remain available")
     return app
