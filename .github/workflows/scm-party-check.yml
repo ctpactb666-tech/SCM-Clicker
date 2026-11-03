@@ -83,7 +83,21 @@ jobs:
           assert '👑 Супер админ панель' in labels(Keyboards.admin_root_keyboard())
           assert isinstance(handlers.admin_badge(0), str)
           kb = asyncio.run(handlers.main_keyboard_for(0, is_admin_user=False))
-          assert '🎟 УЧАСТВОВАТЬ' in labels(kb)
+          assert '🎟 УЧАСТВОВАТЬ' not in labels(kb)
+          from models import CollectionSlot
+          for first_open, second_open in ((True, False), (False, True), (True, True), (False, False)):
+              with Database() as db:
+                  db.set_setting('collection_open', '1' if first_open else '0')
+                  slot = db.get_collection_slot(2)
+                  if slot is None:
+                      slot = CollectionSlot(slot_number=2)
+                      db.db.add(slot)
+                  slot.status = 'open' if second_open else 'closed'
+                  db.db.commit()
+              for admin_menu in (False, True):
+                  kb = asyncio.run(handlers.main_keyboard_for(0, is_admin_user=admin_menu))
+                  assert ('🎟 УЧАСТВОВАТЬ' in labels(kb)) == (first_open or second_open)
+                  assert ('⚙️ Панель администратора' in labels(kb)) == admin_menu
           print('SCM Party imports, menus and database initialization OK')
           PY
       - name: Verify nickname-tag consistency and conservative legacy repairs
