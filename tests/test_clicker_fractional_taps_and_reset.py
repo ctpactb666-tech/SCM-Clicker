@@ -350,7 +350,34 @@ class FractionalTapAndUpgradeResetTests(unittest.TestCase):
             self.assertEqual(conn.execute(text(
                 "SELECT value FROM clicker_upgrade_levels WHERE id=1")).scalar(),1)
 
-    def test_auto_upgrade_uses_configured_income_not_level_count(self):
+    def test_offline_auto_award_survives_reload_without_duplicate_credit(self):
+        import roulette_features as rf
+        start=datetime(2026,11,3,10)
+        class Clock(datetime):
+            @classmethod
+            def utcnow(cls):
+                return start+timedelta(seconds=61)
+        with self.sessions() as db:
+            a=db.query(api.ClickerAccount).filter_by(user_id=4001).one()
+            a.energy=a.max_energy=2
+            a.auto_per_sec=1
+            a.last_energy_at=a.last_income_at=start
+            db.commit()
+        with patch.object(api,'datetime',Clock),patch.object(rf,'clicker_boost_periods',return_value=[]):
+            for _ in range(2):
+                with self.sessions() as db:
+                    a=db.query(api.ClickerAccount).filter_by(user_id=4001).one()
+                    api.regen(db,a)
+                    db.commit()
+                    self.assertEqual(a.auto_taps_total,3)
+                    self.assertEqual(a.energy,0)
+                    self.assertEqual(a.e_balance,41)
+                    self.assertEqual(a.tap_fraction,.5)
+                    self.assertEqual(api.game_earned(a),6.5)
+                    awards=db.query(api.ClickerTapOutbox).all()
+                    self.assertEqual([(x.amount,x.reason) for x in awards],[(1,'clicker_auto_credit')])
+
+    def test_auto_upgrade_uses_configured_tap_rate_not_level_count(self):
         with self.sessions() as db:
             db.add(api.ClickerUpgradeCatalog(kind='auto',title='Авто',
                    base_price=100,value=3,active=True))
@@ -358,14 +385,15 @@ class FractionalTapAndUpgradeResetTests(unittest.TestCase):
             a=db.query(api.ClickerAccount).filter_by(user_id=4001).one()
             a.auto_per_sec=1
             a.last_income_at=datetime.utcnow()-timedelta(minutes=2)
+            a.last_energy_at=a.last_income_at
             db.commit()
         with self.sessions() as db:
             a=db.query(api.ClickerAccount).filter_by(user_id=4001).one()
             api.regen(db,a)
-            self.assertEqual(a.auto_earned_today,6)
+            self.assertEqual(a.auto_earned_today,180)
             events=db.query(api.ClickerTapOutbox).filter_by(
                 user_id=4001,reason='clicker_auto_credit').all()
-            self.assertEqual([e.amount for e in events],[6])
+            self.assertEqual([e.amount for e in events],[180])
 
     def test_reset_one_or_all_upgrades_preserves_balance_and_earning_history(self):
         with self.sessions() as db:

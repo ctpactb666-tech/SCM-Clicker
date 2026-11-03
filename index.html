@@ -170,7 +170,7 @@
 </div>
 <!-- USER CLICKER -->
 <section id="clicker" class="view active"><div class="user-wrap"><div class="game-grid">
-<div class="card game-card"><div class="player-panel"><div class="playerbar"><div class="pava" id="pava">?</div><div class="grow" style="min-width:0"><div class="name-line" id="uname">Игрок</div><span class="tag lvl-badge" id="lvlBadge">Lvl 1</span></div><div class="balance"><span class="e-icon">E</span> <span id="topE">0</span></div></div><div class="energy"><div class="energy-head"><b>⚡ <span id="energy">0</span> / <span id="maxEnergy">1000</span></b><button class="energy-plus" onclick="openUser('upgrades')" aria-label="Улучшить энергию">＋</button><span class="spacer"></span><span class="muted small" id="energyTimer">ГОТОВО</span></div><div class="energybar"><i id="energyFill"></i></div></div></div><div class="coin-stage" id="coinStage"><div class="coin-burst" id="coinBurst"></div><div class="coin-art-wrap" id="coin" role="button" tabindex="0" aria-label="Нажать и получить E-баллы" onpointerdown="tap(event)" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();tap(event)}"><svg class="coin-svg" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+<div class="card game-card"><div class="player-panel"><div class="playerbar"><div class="pava" id="pava">?</div><div class="grow" style="min-width:0"><div class="name-line" id="uname">Игрок</div><span class="tag lvl-badge" id="lvlBadge">Lvl 1</span></div><div class="balance" title="Заработано ручными и автоматическими тапами"><span class="small muted">Заработано</span> <span class="e-icon">E</span> <span id="topE">0</span></div></div><div class="energy"><div class="energy-head"><b>⚡ <span id="energy">0</span> / <span id="maxEnergy">1000</span></b><button class="energy-plus" onclick="openUser('upgrades')" aria-label="Улучшить энергию">＋</button><span class="spacer"></span><span class="muted small" id="energyTimer">ГОТОВО</span></div><div class="energybar"><i id="energyFill"></i></div></div></div><div class="coin-stage" id="coinStage"><div class="coin-burst" id="coinBurst"></div><div class="coin-art-wrap" id="coin" role="button" tabindex="0" aria-label="Нажать и получить E-баллы" onpointerdown="tap(event)" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();tap(event)}"><svg class="coin-svg" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
 <defs>
  <radialGradient id="face" cx="32%" cy="24%" r="78%"><stop offset="0" stop-color="#fffce0"/><stop offset=".26" stop-color="#ffe58a"/><stop offset=".55" stop-color="#ffc736"/><stop offset=".8" stop-color="#e8990f"/><stop offset="1" stop-color="#a9650a"/></radialGradient>
  <linearGradient id="rimLight" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#fff3b0"/><stop offset=".5" stop-color="#e79c12"/><stop offset="1" stop-color="#7a4906"/></linearGradient>
@@ -201,7 +201,7 @@
 <div id="tapBreakdown" class="muted small" style="text-align:center;margin-top:-3px;margin-bottom:7px">База и прокачка учитываются отдельно</div><div id="tapCapNote" class="muted small" style="display:none;text-align:center;margin-top:-6px;margin-bottom:6px">Загляните завтра 🙂</div><div class="card auto-strip"><div class="auto-strip-icon" id="autoStripIcon">🤖</div><span class="auto-strip-status ok" id="autoStatus">—</span><div class="progress auto-strip-bar"><i id="autoFill"></i></div><b class="auto-strip-timer" id="autoTimer">00:01</b></div></div>
 </div></div></section>
 <!-- USER SCREENS -->
-<section id="upgrades" class="view"><div class="head"><div><h1>Улучшения</h1><p>Прокачивай кликер и автоматизацию</p></div><div class="spacer"></div><span class="tag"><span class="e-icon">E</span> <span id="upgradeBalance">0</span></span></div><div class="card"><div class="tabs" id="upgradeTabs"><button class="active" data-filter="all">Все</button><button data-filter="click">Клики</button><button data-filter="auto">Авто</button><button data-filter="boost">Бусты</button></div><div id="upgradeList"></div></div></section>
+<section id="upgrades" class="view"><div class="head"><div><h1>Улучшения</h1><p>Прокачивай кликер и автоматизацию</p></div><div class="spacer"></div><span class="tag"><span class="e-icon">E</span> Доступно для покупки: <span id="upgradeBalance">0</span></span></div><div class="card"><div class="tabs" id="upgradeTabs"><button class="active" data-filter="all">Все</button><button data-filter="click">Клики</button><button data-filter="auto">Авто</button><button data-filter="boost">Бусты</button></div><div id="upgradeList"></div></div></section>
 <section id="profile" class="view"><div class="head"><div><h1>👤 Профиль</h1><p>Статистика кликера и Е-баллы</p></div><div class="spacer"></div><span class="tag" id="profileUsername">@—</span></div><div class="profile-top">
   <div class="card profile-hero">
     <div class="profile-hero-top">
@@ -213,7 +213,7 @@
         <div class="profile-tagline"><span class="muted">🏷 Тег:</span> <span class="tag" id="profileTag">SCM#0000</span></div>
       </div>
       <div class="hero-balance-col">
-        <div class="tag" style="font-size:15px;padding:9px 13px"><b><span class="e-icon">E</span> <span id="profileHeroE">0</span> E</b></div>
+        <div class="tag" style="font-size:15px;padding:9px 13px"><b><span class="muted small">Заработано</span> <span class="e-icon">E</span> <span id="profileHeroE">0</span> E</b></div>
         <div class="tap-power-chip"><span class="muted small">⚡ Сила тапа</span><b id="profileTapPower">+1 E</b></div>
       </div>
     </div>
@@ -233,7 +233,7 @@
   
   <div class="card section"><div class="row"><h2 class="grow" style="margin:0">🕘 Последняя активность</h2></div><div id="activityFeed"></div></div>
 </div></section>
-<section id="rating" class="view"><div class="head"><div><h1>Общий рейтинг</h1><p>Игроки по общему балансу Е</p></div></div><div class="card"><div id="ratingPodium" style="display:flex;align-items:flex-end;justify-content:center;gap:18px;margin:20px 0"></div><div id="ratingList" style="display:flex;flex-direction:column;gap:8px"></div></div></section>
+<section id="rating" class="view"><div class="head"><div><h1>Общий рейтинг</h1><p>Игроки и администраторы · только Е за ручные и автоматические тапы</p></div></div><div class="card"><div id="ratingPodium" style="display:flex;align-items:flex-end;justify-content:center;gap:18px;margin:20px 0"></div><div id="ratingList" style="display:flex;flex-direction:column;gap:8px"></div></div></section>
 
 <section id="players" class="view"><div class="head"><div><h1>👥 Игроки</h1><p>Игроки, уровни и рейтинг</p></div></div><div class="card"><div class="field"><input id="playersSearch" placeholder="Поиск по имени, ID или тегу..." oninput="filterPlayers()"></div><div id="playersList"></div><div class="row" style="margin-top:12px"><button class="btn" id="playersPrev" onclick="playersPageChange(-1)">← Назад</button><span class="grow muted" id="playersPageInfo"></span><button class="btn" id="playersNext" onclick="playersPageChange(1)">Вперёд →</button></div></div></section>
 <section id="player-profile" class="view"><div class="head"><button class="btn" onclick="closePlayerProfile()" style="flex:0 0 auto">← Назад</button><div><h1>Профиль игрока</h1></div></div><div class="card" id="playerProfileBody"></div></section>
@@ -407,7 +407,8 @@ function apply(s){
   if(!validGameState(s))throw stateUnavailable();
   state=s;
   setTapEnergyLock(Number(s.energy||0)<=0);
-  ['topE','upgradeBalance'].forEach(id=>{const el=$(id);if(el)el.textContent=fmt(s.e)+' E'});
+  if($('topE'))$('topE').textContent=fmt(s.earned_total||0)+' E';
+  if($('upgradeBalance'))$('upgradeBalance').textContent=fmt(s.e)+' E';
   const energyEl=$('energy'),maxEnergyEl=$('maxEnergy'),energyFill=$('energyFill');
   if(energyEl)energyEl.textContent=fmt(s.energy);
   if(maxEnergyEl)maxEnergyEl.textContent=fmt(s.max_energy);
@@ -423,9 +424,9 @@ function apply(s){
   const tapCapped=s.tap_available===0&&(s.tap_reward>0||s.click_power>0)&&s.daily_tap_cap>0;
   const tapCapEl=$('tapCapNote');
   if(tapCapEl){tapCapEl.style.display=tapCapped?'block':'none';tapCapEl.textContent=s.is_admin?'Дневной лимит E тапами исчерпан (обычные игроки этого пояснения не видят) - настраивается в Settings, 0 = без лимита':'Загляните завтра 🙂'}
-  if($('autoStripIcon'))$('autoStripIcon').title='+'+fmt(s.auto_per_sec)+' E в минуту';
-  if($('autoStatus'))$('autoStatus').textContent=s.auto_per_sec>0?(s.auto_enabled?'РАБОТАЕТ':'ОТКЛЮЧЕНО'):'НЕ КУПЛЕНО';
-  autoPulseActive=!!(s.auto_enabled&&s.auto_per_sec>0);autoHasRate=(s.auto_per_sec>0);if(autoPulseActive)syncAutoCycle(s.auto_cycle_progress??0);
+  if($('autoStripIcon'))$('autoStripIcon').title=fmt(s.auto_per_sec)+' автотапов/сек · навсегда · 1 энергия за тап';
+  if($('autoStatus'))$('autoStatus').textContent=s.auto_per_sec>0?(s.auto_enabled?(s.energy>0?'РАБОТАЕТ':'ЖДЁТ ЭНЕРГИЮ'):'ОТКЛЮЧЕНО'):'НЕ КУПЛЕНО';
+  autoPulseActive=!!(s.auto_enabled&&s.auto_per_sec>0&&s.energy>0);autoHasRate=(s.auto_per_sec>0);if(autoPulseActive)syncAutoCycle(s.auto_cycle_progress??0);
   if($('online'))$('online').textContent=fmt(s.online);
   const bp=s.bot_profile||{};
   
@@ -436,7 +437,7 @@ function apply(s){
   if($('lvlBadge'))$('lvlBadge').textContent='Lvl '+(s.level||1);
   if($('profileTag'))$('profileTag').textContent=bp.tag||s.tag||'SCM#0000';
   if($('profileUsername'))$('profileUsername').textContent=(bp.username||s.username)?'@'+(bp.username||s.username):'@—';
-$('profileHeroE')&&($('profileHeroE').textContent=fmt(s.e));
+$('profileHeroE')&&($('profileHeroE').textContent=fmt(s.earned_total||0));
 $('profileTapPower')&&($('profileTapPower').textContent='+'+fmt(s.tap_reward??s.click_power??1)+' E');
 const profileLevel=Math.max(1,Math.floor(Number(s.level)||1));
 const xpTarget=Math.max(1,Math.floor(Number(s.xp_next)||profileLevel*5000));
@@ -518,27 +519,24 @@ setInterval(()=>{
   renderEnergyTimer();
   if(state.energy<state.max_energy&&energySecondsLeft<=0)void refreshPassiveState();
 },500);
-// Автодобыча начисляется раз в 60 секунд. Полоска показывает прогресс до следующего E.
-// Автодобыча: один серверный тик = одна полная минута. UI не запускает
-// собственный цикл с нуля, а синхронизируется с last_income_at через
-// auto_cycle_progress, который приходит из /api/me. Поэтому обновление /api/me
-// каждые 5 секунд не сбрасывает полоску и таймер.
+// Автотап тратит энергию каждую секунду; сервер учитывает также время вне игры.
+// Прогресс приходит с сервера: повторное открытие не сбрасывает цикл.
 let autoPulseActive=false,autoPulseMs=0,autoHasRate=false;
 let autoLastTickAt=0;
 function syncAutoCycle(progressSeconds){
-  const p=Math.max(0,Math.min(59.999,Number(progressSeconds)||0));
+  const p=Math.max(0,Math.min(.999,Number(progressSeconds)||0));
   autoPulseMs=p*1000;
   autoLastTickAt=Date.now();
 }
 setInterval(()=>{
   if(document.hidden||currentUserView!=='clicker')return;
   const el=$('autoTimer'),fill=$('autoFill');if(!el||!fill)return;
-  if(!autoPulseActive){el.textContent=autoHasRate?'—':'нет прокачки';fill.style.width='0%';return}
+  if(!autoPulseActive){el.textContent=autoHasRate?'Пауза':'нет прокачки';fill.style.width='0%';return}
   const elapsed=Math.max(0,Date.now()-autoLastTickAt);
-  if(autoPulseMs+elapsed>=60000)void refreshPassiveState();
-  const cycleMs=Math.min(59999,autoPulseMs+elapsed);
-  const left=Math.max(0,60000-cycleMs);
-  fill.style.width=(cycleMs/60000*100)+'%';
+  if(autoPulseMs+elapsed>=1000)void refreshPassiveState();
+  const cycleMs=Math.min(999,autoPulseMs+elapsed);
+  const left=Math.max(0,1000-cycleMs);
+  fill.style.width=(cycleMs/1000*100)+'%';
   const sec=Math.max(0,Math.ceil(left/1000));
   const m=Math.floor(sec/60),s=sec%60;
   el.textContent=`${String(m).padStart(2,'0')}:${String(s).padStart(2,'0')}`;
@@ -567,7 +565,7 @@ function projectTapClicks(s,requested){
   s.energy-=count;
   s.xp=(Number(s.xp)||0)+reward*count;
   s.earned_today=Math.round((previous+gained)*100)/100;
-  s.earned_total=(Number(s.earned_total)||0)+credited;
+  s.earned_total=Math.round(((Number(s.earned_total)||0)+gained)*100)/100;
   s.total_taps=(Number(s.total_taps)||0)+count;
   s.tap_available=Math.round(Math.max(0,Math.min(reward,cap-s.earned_today))*100)/100;
   return count;
@@ -575,11 +573,11 @@ function projectTapClicks(s,requested){
 function paintTapCounters(){
   if(!state)return;
   const balance=fmt(state.e)+' E';
-  if($('topE'))$('topE').textContent=balance;
+  if($('topE'))$('topE').textContent=fmt(state.earned_total||0)+' E';
   if($('energy'))$('energy').textContent=fmt(state.energy);
   if($('energyFill'))$('energyFill').style.width=Math.min(100,state.max_energy?state.energy/state.max_energy*100:0)+'%';
   if(currentUserView==='profile'||currentUserView==='upgrades'){
-    if($('profileHeroE'))$('profileHeroE').textContent=fmt(state.e);
+    if($('profileHeroE'))$('profileHeroE').textContent=fmt(state.earned_total||0);
     if($('upgradeBalance'))$('upgradeBalance').textContent=balance;
     if($('statTaps'))$('statTaps').textContent=fmt(state.total_taps||0);
     if($('statEarned'))$('statEarned').textContent=fmt(state.earned_total||0)+' E';
@@ -668,7 +666,7 @@ function tap(e){
 }
 async function claimBonus(){if(!state)return startupStatus('Сначала подключите профиль SCM Clicker.',false);try{const d=await api('/api/daily-bonus',{method:'POST',body:'{}'});await applyActionState(d&&d.state);toast('Бонус получен: +'+fmt(d.reward)+' E')}catch(e){toast(e.message)}}
 let upgradesViewRequest=0;
-async function loadUpgrades(){const request=++upgradesViewRequest;try{const d=await api('/api/upgrades');if(request!==upgradesViewRequest)return;$('upgradeBalance').textContent=fmt(state.e)+' E';const icons={click:'☝️',energy:'⚡',auto:'🤖',multiplier:'🟣'};const filter=document.querySelector('#upgradeTabs .active')?.dataset.filter||'all';const groupMap={click:['click'],auto:['auto'],boost:['energy','multiplier']};const upgrades=(filter==='all')?d.upgrades:d.upgrades.filter(x=>(groupMap[filter]||[]).includes(x.key));$('upgradeList').innerHTML=upgrades.map(x=>{const activeMult=x.key==='multiplier'&&Number(state.multiplier||1)>1&&Number(state.multiplier_seconds_left||0)>0;const multInfo=activeMult?` · активно ×${fmt(state.multiplier)}, осталось ${formatDuration(state.multiplier_seconds_left)}`:'';const levelText=x.key==='multiplier'?`Покупок: ${x.level} · 1 час за покупку${multInfo}`:`Ур. ${x.level}`;const nextEffect=x.key==='click'?`<div class="muted small">Следующий уровень: +${fmt(x.value)} E/тап · станет ${fmt(x.next_tap_reward_base)} E/тап без множителя</div>`:'';return `<div class="upgrade"><div class="upicon">${icons[x.key]||'🚀'}</div><div><b>${esc(x.title)}</b><div class="muted small">${esc(x.description)}</div><div class="muted small">${levelText}</div>${nextEffect}</div><button class="buy" ${state.e<x.price?'disabled':''} onclick="buyUpgrade('${esc(x.key)}')"><span class="e-icon">E</span> ${fmt(x.price)} E</button></div>`}).join('')||'<div class="empty">Улучшений в этой категории пока нет.</div>'}catch(e){toast(e.message)}}
+async function loadUpgrades(){const request=++upgradesViewRequest;try{const d=await api('/api/upgrades');if(request!==upgradesViewRequest)return;$('upgradeBalance').textContent=fmt(state.e)+' E';const icons={click:'☝️',energy:'⚡',auto:'🤖',multiplier:'🟣'};const filter=document.querySelector('#upgradeTabs .active')?.dataset.filter||'all';const groupMap={click:['click'],auto:['auto'],boost:['energy','multiplier']};const upgrades=(filter==='all')?d.upgrades:d.upgrades.filter(x=>(groupMap[filter]||[]).includes(x.key));$('upgradeList').innerHTML=upgrades.map(x=>{const activeMult=x.key==='multiplier'&&Number(state.multiplier||1)>1&&Number(state.multiplier_seconds_left||0)>0;const multInfo=activeMult?` · активно ×${fmt(state.multiplier)}, осталось ${formatDuration(state.multiplier_seconds_left)}`:'';const levelText=x.key==='auto'?`Ур. ${x.level} · навсегда · 1 энергия за тап · работает и при закрытой игре`:x.key==='multiplier'?`Покупок: ${x.level} · 1 час за покупку${multInfo}`:`Ур. ${x.level}`;const nextEffect=x.key==='click'?`<div class="muted small">Следующий уровень: +${fmt(x.value)} E/тап · станет ${fmt(x.next_tap_reward_base)} E/тап без множителя</div>`:'';return `<div class="upgrade"><div class="upicon">${icons[x.key]||'🚀'}</div><div><b>${esc(x.title)}</b><div class="muted small">${esc(x.description)}</div><div class="muted small">${levelText}</div>${nextEffect}</div><button class="buy" ${state.e<x.price?'disabled':''} onclick="buyUpgrade('${esc(x.key)}')"><span class="e-icon">E</span> ${fmt(x.price)} E</button></div>`}).join('')||'<div class="empty">Улучшений в этой категории пока нет.</div>'}catch(e){toast(e.message)}}
 function formatDuration(sec){sec=Math.max(0,Number(sec)||0);const h=Math.floor(sec/3600),m=Math.floor((sec%3600)/60),s=sec%60;return h?`${h} ч ${m} мин`:m?`${m} мин`:`${s} сек`}
 const pendingUpgradeRequests=new Map();
 function newClickerPurchaseKey(){
@@ -841,7 +839,7 @@ function openUserDetail(userId){
     <p class="muted small">${x.username?'@'+esc(x.username):x.user_id}${x.tag?' · 🏷 '+esc(x.tag):''} ${x.banned?'<span class="danger">ЗАБЛОКИРОВАН</span>':''}</p>
     <div class="row"><span class="muted">E-баллы</span><span class="grow"></span><b>${fmt(x.e)} E</b></div>
     <div class="row"><span class="muted">Уровень</span><span class="grow"></span><b>${x.level}</b></div>
-    <div class="row"><span class="muted">Автодобыча</span><span class="grow"></span><b>${fmt(x.auto)} E/мин</b></div>
+    <div class="row"><span class="muted">Автотап</span><span class="grow"></span><b>${fmt(x.auto)} тап/сек</b></div>
     <div class="row" style="border-bottom:0"><span class="muted">Роль в SCM Party</span><span class="grow"></span><b>${esc(x.bot_role||'—')}</b></div>
     <div style="margin-top:10px;display:flex;gap:8px;flex-wrap:wrap"><button class="btn" onclick="closeModal();adjustUser(${x.user_id},'e_balance')">Изменить E</button></div>
     ${upgradeControls}
@@ -851,7 +849,7 @@ function openUserDetail(userId){
 }
 
 async function adminResetUpgrades(userId,kind='all'){
-  const names={click:'силу клика',energy:'энергию',auto:'автодобычу',multiplier:'множитель',all:'ВСЕ улучшения'};
+  const names={click:'силу клика',energy:'энергию',auto:'автотап',multiplier:'множитель',all:'ВСЕ улучшения'};
   const name=names[kind];if(!name)return;
   if(!confirm('Сбросить '+name+' у игрока ID '+userId+'? Баланс E и история тапов сохранятся, но потраченные на улучшения E не возвращаются.'))return;
   try{
@@ -895,17 +893,17 @@ const SETTINGS_INFO={
   max_energy:{label:'Максимум энергии',hint:'Верхняя граница шкалы энергии - выше этого числа энергия не копится, тапать без энергии нельзя.'},
   daily_bonus_base:{label:'База ежедневного бонуса',hint:'Базовая награда за ежедневный бонус (день 1 серии), дальше растёт по дням серии.'},
   daily_bonus_cap:{label:'Потолок серии бонуса',hint:'Максимальный день серии ежедневного бонуса, после которого награда больше не растёт.'},
-  auto_enabled:{label:'Автодобыча включена',hint:'true/false - глобально включает или выключает автодобычу E для всех игроков.'},
+  auto_enabled:{label:'Автотап включён',hint:'true/false — включает или приостанавливает купленный автотап у всех. Улучшение остаётся навсегда.'},
   energy_regen_seconds:{label:'Восстановление энергии, сек',hint:'Через сколько секунд восстанавливается 1 единица энергии.'},
-  daily_e_cap_tap:{label:'Дневной лимит E тапами',hint:'Сколько E-баллов максимум можно заработать за день именно тапами по монетке (не считая автодобычу). 0 = без лимита.'},
-  daily_e_cap_auto:{label:'Дневной лимит E автодобычей',hint:'Сколько E-баллов максимум можно получить за день от автодобычи. 0 = без лимита.'},
+  daily_e_cap_tap:{label:'Дневной лимит E тапами',hint:'Сколько E-баллов максимум можно заработать за день именно тапами по монетке (не считая автоматические тапы). 0 = без лимита.'},
+  daily_e_cap_auto:{label:'Дневной лимит E автотапами',hint:'Сколько Е можно заработать автотапами за сутки. Каждый автотап расходует 1 энергию и получает награду ручного тапа. 0 = без лимита.'},
   transfer_commission_percent:{label:'Комиссия перевода E, %',hint:'Комиссия при переводе E-баллов другому игроку (в процентах от суммы перевода).'}
 };
 const HIDDEN_SETTINGS_KEYS=new Set(['transfer_commission_percent']);
 async function loadAdminSettings(){const d=await api('/api/admin/settings');const entries=Object.entries(d.settings||{}).filter(([k])=>!HIDDEN_SETTINGS_KEYS.has(k));$('settingsForm').innerHTML=entries.map(([k,v])=>{const info=SETTINGS_INFO[k];const label=info?info.label:k;const hint=info?`<div class="muted small">${esc(info.hint)} <span class="muted" style="opacity:.6">(${esc(k)})</span></div>`:`<div class="muted small">Без описания - технический ключ.</div>`;const isDecimal=k==='tap_reward';const inputAttrs=isDecimal?'type="text" inputmode="decimal" placeholder="0,5"':'';return `<div class="field"><label>${esc(label)}</label><input id="set_${esc(k)}" ${inputAttrs} value="${esc(v)}">${hint}</div>`}).join('')+'<p class="muted small">Цены и уровни улучшений - в разделе «🚀 Улучшения».</p><button class="btn primary" onclick="saveSettings()">Сохранить</button>'}
 async function loadAdminUpgradesPage(){const u=await api('/api/admin/upgrades');$('adminUpgradeList').innerHTML=u.upgrades.map(x=>`<div class="row"><div class="grow"><b>${esc(x.title)}</b><div class="muted">${x.kind} · база ${fmt(x.base_price)} · значение ${fmt(x.value)}</div></div><span class="${x.active?'ok':'danger'}">${x.active?'ACTIVE':'OFF'}</span><button class="btn" onclick='editAdminUpgrade(${esc(JSON.stringify(x))})'>Изменить</button><button class="btn" onclick="toggleAdminUpgrade(${x.id})">${x.active?'Отключить':'Включить'}</button></div>`).join('')}
 async function saveSettings(){const d=await api('/api/admin/settings');const settings={};for(const k of Object.keys(d.settings||{})){if(HIDDEN_SETTINGS_KEYS.has(k))continue;const el=$('set_'+k);if(el)settings[k]=el.value}try{await api('/api/admin/settings',{method:'POST',body:JSON.stringify({settings})});toast('Настройки сохранены')}catch(e){toast(e.message)}}async function toggleAdminUpgrade(id){await api('/api/admin/upgrades/toggle',{method:'POST',body:JSON.stringify({id})});loadAdminUpgradesPage()}
-function editAdminUpgrade(x){openModal('Улучшение',`<div class="field"><label>Тип (kind)</label><input id="upKind" value="${esc(x.kind)}" readonly></div><div class="field"><label>Название</label><input id="upTitle" value="${esc(x.title)}"></div><div class="field"><label>Базовая цена (если для уровня нет своей настройки ниже)</label><input id="upPrice" type="number" min="1" value="${x.base_price}"></div><div class="field"><label>Базовый эффект одного уровня (для клика можно 0,5 Е)</label><input id="upValue" type="number" min="${x.kind==='click'?'0.01':'1'}" step="${x.kind==='click'?'0.01':'1'}" inputmode="decimal" value="${x.value}"></div><div class="muted small" style="margin-bottom:9px">${x.kind==='click'?(x.inherits_base?'Сейчас эффект наследует базовую ставку из настроек. Если сохранить здесь своё значение, оно станет постоянным.':'Заданный вручную эффект прибавляется за каждый купленный уровень.'):'Эффект каждого купленного уровня добавляется отдельно.'}</div><div class="field"><label>Описание</label><textarea id="upDesc">${esc(x.description||'')}</textarea></div><button class="btn primary" onclick="saveAdminUpgrade(${x.id})">Сохранить</button><hr style="border-color:var(--line);margin:16px 0"><h3>Уровни прокачки</h3><p class="muted small">Для каждого уровня можно задать свою цену и эффект - например уровень 1 автодобычи стоит 500 E и даёт +1 E/мин, уровень 2 - 2000 E и +3 E/мин, и так далее. Для клика: базовые 0,5 E/тап + улучшение 0,5 = 1 E/тап. Эффект каждого уровня прибавляется ровно один раз, без скрытого +1. Если уровень задан отдельно, он заменяет базовое значение эффекта для этого уровня; цена = базовая × номер уровня.</p><div id="upLevelsList">Загрузка...</div><div class="field"><label>Добавить/изменить уровень №</label><input id="upNewLevel" type="number" min="1" placeholder="Например 1"></div><div class="field"><label>Цена за этот уровень (E)</label><input id="upNewPrice" type="number" min="1"></div><div class="field"><label>Эффект на этом уровне</label><input id="upNewValue" type="number" min="${x.kind==='click'?'0.01':'1'}" step="${x.kind==='click'?'0.01':'1'}" inputmode="decimal"></div><button class="btn" onclick="saveAdminUpgradeLevel('${esc(x.kind)}')">Сохранить уровень</button>`);loadAdminUpgradeLevels(x.kind)}
+function editAdminUpgrade(x){openModal('Улучшение',`<div class="field"><label>Тип (kind)</label><input id="upKind" value="${esc(x.kind)}" readonly></div><div class="field"><label>Название</label><input id="upTitle" value="${esc(x.title)}"></div><div class="field"><label>Базовая цена (если для уровня нет своей настройки ниже)</label><input id="upPrice" type="number" min="1" value="${x.base_price}"></div><div class="field"><label>Базовый эффект одного уровня (для клика можно 0,5 Е)</label><input id="upValue" type="number" min="${x.kind==='click'?'0.01':'1'}" step="${x.kind==='click'?'0.01':'1'}" inputmode="decimal" value="${x.value}"></div><div class="muted small" style="margin-bottom:9px">${x.kind==='click'?(x.inherits_base?'Сейчас эффект наследует базовую ставку из настроек. Если сохранить здесь своё значение, оно станет постоянным.':'Заданный вручную эффект прибавляется за каждый купленный уровень.'):'Эффект каждого купленного уровня добавляется отдельно.'}</div><div class="field"><label>Описание</label><textarea id="upDesc">${esc(x.description||'')}</textarea></div><button class="btn primary" onclick="saveAdminUpgrade(${x.id})">Сохранить</button><hr style="border-color:var(--line);margin:16px 0"><h3>Уровни прокачки</h3><p class="muted small">Для каждого уровня можно задать свою цену и эффект — автотап покупается навсегда; например уровень 1 автотапа стоит 500 E и даёт +1 тап/сек, уровень 2 — 2000 E и +3 тапа/сек, и так далее. Для клика: базовые 0,5 E/тап + улучшение 0,5 = 1 E/тап. Эффект каждого уровня прибавляется ровно один раз, без скрытого +1. Если уровень задан отдельно, он заменяет базовое значение эффекта для этого уровня; цена = базовая × номер уровня.</p><div id="upLevelsList">Загрузка...</div><div class="field"><label>Добавить/изменить уровень №</label><input id="upNewLevel" type="number" min="1" placeholder="Например 1"></div><div class="field"><label>Цена за этот уровень (E)</label><input id="upNewPrice" type="number" min="1"></div><div class="field"><label>Эффект на этом уровне</label><input id="upNewValue" type="number" min="${x.kind==='click'?'0.01':'1'}" step="${x.kind==='click'?'0.01':'1'}" inputmode="decimal"></div><button class="btn" onclick="saveAdminUpgradeLevel('${esc(x.kind)}')">Сохранить уровень</button>`);loadAdminUpgradeLevels(x.kind)}
 async function loadAdminUpgradeLevels(kind){try{const d=await api('/api/admin/upgrade-levels?kind='+encodeURIComponent(kind));const el=$('upLevelsList');if(!el)return;el.innerHTML=(d.levels||[]).map(l=>`<div class="row"><span class="grow">Уровень ${l.level} · цена ${fmt(l.price)} E · эффект +${fmt(l.value)}</span><button class="btn" onclick="editAdminUpgradeLevel(${l.level},${l.price},${l.value})">Изменить</button><button class="btn red" onclick="deleteAdminUpgradeLevel(${l.id},'${esc(kind)}')">Удалить</button></div>`).join('')||'<div class="muted small">Уровни не настроены - используется базовая формула.</div>'}catch(e){toast(e.message)}}
 function readUpgradeEffect(id){
   const raw=String($(id).value||'').trim().replace(',','.');
@@ -915,7 +913,7 @@ function readUpgradeEffect(id){
     if(value<0.01||value>1000||Math.abs(value*100-Math.round(value*100))>1e-7)
       throw new Error('Для силы клика: от 0,01 до 1000 Е с точностью до сотых');
   }else if(!Number.isInteger(value)){
-    throw new Error('Для энергии, автодобычи и множителя эффект должен быть целым');
+    throw new Error('Для энергии, автотапа и множителя эффект должен быть целым');
   }
   return value;
 }

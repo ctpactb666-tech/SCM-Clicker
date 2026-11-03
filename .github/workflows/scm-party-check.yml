@@ -100,6 +100,14 @@ jobs:
                   assert ('⚙️ Панель администратора' in labels(kb)) == admin_menu
           print('SCM Party imports, menus and database initialization OK')
           PY
+      - name: Verify permanent offline auto taps and earned-only ranking
+        env:
+          DATABASE_URL: sqlite:///data/scm-auto-ranking-bot.db
+          CLICKER_DATABASE_URL: sqlite:///data/scm-auto-ranking-clicker.db
+        run: |
+          mkdir -p data
+          python -m unittest discover -s tests -p "test_auto_tap.py" -v
+          python -m unittest discover -s tests -p "test_clicker_earned_ranking.py" -v
       - name: Verify nickname-tag consistency and conservative legacy repairs
         env:
           DATABASE_URL: sqlite:///data/scm-party-nickname-identity-test.db

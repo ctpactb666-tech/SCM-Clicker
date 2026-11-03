@@ -13,14 +13,14 @@ class OneRatingAutomaticSyncTests(unittest.TestCase):
     def test_single_leaderboard_and_no_manual_sync_controls(self):
         html=(Path(__file__).resolve().parents[1]/'index.html').read_text('utf-8')
         self.assertIn('Общий рейтинг',html)
-        self.assertIn('Игроки по общему балансу Е',html)
+        self.assertIn('Игроки и администраторы · только Е за ручные и автоматические тапы',html)
         self.assertIn("api('/api/leaderboard?period=all')",html)
         self.assertNotIn("loadRating('week'",html)
         self.assertNotIn("loadRating('month'",html)
         self.assertNotIn("syncToMainBot()",html)
         self.assertNotIn('id="botSyncAction"',html)
         self.assertNotIn('id="syncMainBotCard"',html)
-        self.assertIn('Игроки по общему балансу Е',html)
+        self.assertIn('Игроки и администраторы · только Е за ручные и автоматические тапы',html)
 
     def test_service_registers_automatic_recovery_watchdog(self):
         bot=(Path(__file__).resolve().parents[1]/'bot.py').read_text('utf-8')
@@ -46,8 +46,8 @@ class OneRatingAutomaticSyncTests(unittest.TestCase):
 
     def test_single_rating_defaults_for_legacy_clients(self):
         src=inspect.getsource(api.leaderboard)
-        self.assertIn("if period=='all':",src)
-        self.assertIn("vals.sort(key=lambda t:(t[2],t[1]),reverse=True)",src)
+        self.assertIn("earned_by_taps_and_auto",src)
+        self.assertIn("earned.desc()",src)
         self.assertEqual(api.LEADERBOARD_CACHE_SECONDS,300)
 
 

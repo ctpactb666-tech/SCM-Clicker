@@ -844,6 +844,25 @@ async def use_prize(req):
             raise
 
 
+def clicker_boost_periods(uid,start,end):
+    """Read historical activation windows so offline taps get x2 only during the hour."""
+    from sqlalchemy.exc import OperationalError
+    try:
+        with BotSession() as db:
+            return [(begin,finish) for begin,finish in db.query(
+                RouletteInventory.activated_at,RouletteInventory.expires_at).filter(
+                    RouletteInventory.user_id==uid,RouletteInventory.kind=='boost',
+                    RouletteInventory.status.in_(['activated','expired']),
+                    RouletteInventory.activated_at.isnot(None),
+                    RouletteInventory.activated_at<=end,
+                    RouletteInventory.expires_at>start).all()]
+    except OperationalError as exc:
+        # An installation without the optional roulette has no boost awards.
+        if 'no such table' in str(exc).lower():
+            return []
+        raise
+
+
 def active_clicker_bonus_multiplier(uid):
     """Optional Clicker hook. Short per-user cache, fail-open for normal taps.
 

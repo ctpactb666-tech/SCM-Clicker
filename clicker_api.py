@@ -84,6 +84,7 @@ class ClickerAccount(Base):
     max_energy=Column(Integer, default=1000)
     click_power=Column(Float, default=1)
     auto_per_sec=Column(Integer, default=0)
+    auto_taps_total=Column(BigInteger, default=0)
     multiplier=Column(Integer, default=1)
     multiplier_expires_at=Column(DateTime, nullable=True)
     tap_fraction=Column(Float, default=0.0)  # дробный остаток тапов (например при tap_reward=0.1 E) - копится тут, в баланс уходит только целыми E, когда наберётся 1
@@ -267,7 +268,7 @@ _ensure_clicker_chat_columns()
 def ensure_columns():
     insp=inspect(engine)
     wanted={
-      'clicker_accounts': {'display_name':'TEXT','username':'TEXT','game_tag':'TEXT','tap_fraction':'REAL','banned':'INTEGER','multiplier_expires_at':'DATETIME'},
+      'clicker_accounts': {'display_name':'TEXT','username':'TEXT','game_tag':'TEXT','tap_fraction':'REAL','banned':'INTEGER','multiplier_expires_at':'DATETIME','auto_taps_total':'BIGINT NOT NULL DEFAULT 0'},
       'clicker_gift_purchases': {'recipient_id':'INTEGER','status':'TEXT','currency':'TEXT'},
       'clicker_gift_favorites': {},
       'clicker_gift_catalog': {'currency':'TEXT','preview_url':'TEXT','media_url':'TEXT'},
@@ -301,7 +302,7 @@ def ensure_performance_indexes():
             except Exception: log.exception('Could not create performance index: %s', stmt)
 ensure_performance_indexes()
 
-UPGRADES=[('click','Сила клика',2300,1,'+1 E за тап'),('energy','Энергия',3200,100,'+100 макс. энергии'),('auto','Автодобыча',4750,1,'+1 E в минуту'),('multiplier','Множитель',6000,1,'+1 к множителю на 1 час')]
+UPGRADES=[('click','Сила клика',2300,1,'+1 E за тап'),('energy','Энергия',3200,100,'+100 макс. энергии'),('auto','Автотап',4750,1,'+1 автоматический тап/сек навсегда; каждый тап тратит 1 энергию'),('multiplier','Множитель',6000,1,'+1 к множителю на 1 час')]
 TASKS=[('tap_100','100 кликов','Сделайте 100 кликов','taps',100,100,'daily'),('earn_1000','1000 E кликами','Заработайте 1000 E кликами','tap_gain',1000,250,'daily')]
 
 def seed():
@@ -319,6 +320,9 @@ def seed():
         if auto_cat and int(auto_cat.value or 0)==5 and 'в секунду' in str(auto_cat.description or ''):
             auto_cat.value=1
             auto_cat.description='+1 E в минуту'
+        if auto_cat:
+            auto_cat.title='Автотап'
+            auto_cat.description='+1 автоматический тап/сек навсегда; каждый тап тратит 1 энергию'
         for k,t,p,v,d in UPGRADES:
             existing_cat=db.query(ClickerUpgradeCatalog).filter_by(kind=k).first()
             if not existing_cat:
@@ -885,78 +889,60 @@ def banned_error(a):
         return j({'error':'Ваш аккаунт заблокирован администратором в SCM Clicker'},403)
     return None
 
+def auto_tap_rate(db,a):
+    row=db.query(ClickerUpgrade).filter_by(user_id=a.user_id,kind='auto').first()
+    return max(0,int(purchased_upgrade_effect(db,a.user_id,'auto',row.level)
+                     if row and row.level else (a.auto_per_sec or 0)))
+
+
 def regen(db,a):
-    # A blocked Clicker player must not earn passive E/XP merely by viewing
-    # their profile. Advancing both clocks prevents back-pay after unblocking.
-    if getattr(a, 'banned', False):
-        now = datetime.utcnow()
-        a.last_energy_at = now
-        a.last_income_at = now
+    now=datetime.utcnow()
+    if getattr(a,'banned',False):
+        a.last_energy_at=now; a.last_income_at=now
         return
-    now=datetime.utcnow(); last=a.last_energy_at or now; interval=max(1,int(setting(db,'energy_regen_seconds',60)))
-    if a.last_energy_at is None:
-        a.last_energy_at=now
-    sec=max(0,int((now-last).total_seconds()))
+    interval=max(1,int(setting(db,'energy_regen_seconds',60)))
+    last=min(now,a.last_energy_at or now)
+    start=min(now,a.last_income_at or now)
+    rate=auto_tap_rate(db,a)
+    if rate>0 and setting(db,'auto_enabled','true')!='false':
+        from auto_tap import settle
+        from roulette_features import clicker_boost_periods
+        periods=clicker_boost_periods(a.user_id,start,now)
+        result=settle(start=start,end=now,energy=a.energy,maximum=a.max_energy,
+            energy_at=last,interval=interval,rate=rate,
+            base_reward=effective_tap_reward(db,a,1),multiplier=max(1,int(a.multiplier or 1)),
+            multiplier_until=a.multiplier_expires_at,boosts=periods,
+            cap=daily_cap_setting(db,'daily_e_cap_auto',0),
+            earned_date=a.auto_earned_date,earned_today=a.auto_earned_today)
+        a.energy=result['energy']; a.last_energy_at=result['energy_at']
+        a.last_income_at=result['settled_at']
+        a.auto_earned_date=result['earned_date']; a.auto_earned_today=result['earned_today']
+        a.auto_taps_total=int(a.auto_taps_total or 0)+result['taps']
+        gain=result['gain']
+        if gain>0:
+            accumulated=round(float(a.tap_fraction or 0)+gain,2)
+            credited=int(accumulated+1e-9)
+            a.tap_fraction=round(accumulated-credited,2)
+            a.e_balance=int(a.e_balance or 0)+credited
+            a.lifetime_clicker_earned=int(a.lifetime_clicker_earned or 0)+credited
+            a.xp=float(a.xp or 0)+gain
+            if credited:
+                db.add(ClickerTapOutbox(user_id=a.user_id,event_key=uuid.uuid4().hex,
+                                       amount=credited,reason='clicker_auto_credit'))
+            _LEADERBOARD_CACHE.clear()
+        return
+    # No automatic taps while disabled; no back-pay on a later purchase.
+    a.last_income_at=now
+    seconds=max(0,int((now-last).total_seconds()))
     if a.energy>=a.max_energy:
-        # Энергия и так полная - не копим "долг" по времени, обнуляем точку отсчёта.
         a.last_energy_at=now
-    elif sec>=interval:
-        ticks=sec//interval
+    elif seconds>=interval:
+        ticks=seconds//interval
         a.energy=min(a.max_energy,a.energy+ticks)
-        # ВАЖНО: двигаем last_energy_at только на количество ЗАСЧИТАННЫХ целых
-        # интервалов, а не на "now" целиком - иначе при частом опросе
-        # /api/me (раз в 5 сек, а интервал регена обычно больше) остаток
-        # секунд до следующей единицы энергии терялся бы на каждом опросе и
-        # энергия могла вообще не восстанавливаться в реальности.
-        a.last_energy_at=(now if a.energy>=a.max_energy else
-                          last+timedelta(seconds=ticks*interval))
-    # иначе (sec<interval) - НЕ трогаем last_energy_at, чтобы не терять прогресс.
-    last_income=a.last_income_at or now; inc_sec=max(0,int((now-last_income).total_seconds()))
-    # Автодобыча работает раз в минуту: уровень 1 = 1 E/мин, уровень 2 = 2 E/мин и т.д.
-    # Используем уровень прокачки как источник истины, чтобы старые аккаунты,
-    # где раньше хранилось +5 E/сек на уровень, автоматически перешли на новую шкалу.
-    auto_upgrade=db.query(ClickerUpgrade).filter_by(user_id=a.user_id,kind='auto').first()
-    auto_level=int(auto_upgrade.level or 0) if auto_upgrade else 0
-    auto_rate_per_min=(purchased_upgrade_effect(db,a.user_id,'auto',auto_level)
-                       if auto_level>0 else max(0,int(a.auto_per_sec or 0)))
-    if inc_sec>0 and auto_rate_per_min>0 and setting(db,'auto_enabled','true')!='false':
-        minutes=inc_sec//60
-        if minutes>0:
-            gain_full=minutes*auto_rate_per_min
-            # 0 = без дневного лимита. Существующий пользовательский лимит,
-            # если администратор его специально задал, продолжает работать.
-            # БАГ, который это чинит: раньше "сколько заработано автодоходом
-            # сегодня" считалось суммированием PlusPoint (таблица бота) - это
-            # работало, пока всё было на одной базе, но перестало отражать
-            # реальность после перехода на локальный баланс с выводом по
-            # общему балансу SCM Party Bot
-            # только при одобрении заявки, а не в реальном времени. Дневной
-            # лимит автодохода фактически перестал бы работать. Теперь
-            # считаем локально, в самой записи аккаунта.
-            today_str=datetime.utcnow().strftime('%Y-%m-%d')
-            if a.auto_earned_date!=today_str:
-                a.auto_earned_today=0;a.auto_earned_date=today_str
-            raw_cap=setting(db,'daily_e_cap_auto','0')
-            try: daily_cap_auto=int(raw_cap)
-            except (TypeError,ValueError): daily_cap_auto=0
-            gain=max(0,gain_full if daily_cap_auto<=0 else min(gain_full,daily_cap_auto-a.auto_earned_today))
-            if gain>0:
-                # По просьбе Ивана: баллы копятся ЛОКАЛЬНО (мгновенно видны
-                # игроку), а в общий счёт бота уходят ТОЛЬКО по заявке на
-                # вывод, которую подтверждает админ - не автоматически по
-                # балансу бота напрямую.
-                credited_auto=int(gain)
-                a.e_balance=(a.e_balance or 0)+credited_auto
-                if credited_auto>0:
-                    db.add(ClickerTapOutbox(
-                        user_id=a.user_id,event_key=uuid.uuid4().hex,
-                        amount=credited_auto,reason='clicker_auto_credit'))
-                    a.pending_sync_e=0
-                a.auto_earned_today=(a.auto_earned_today or 0)+gain
-                a.lifetime_clicker_earned=(a.lifetime_clicker_earned or 0)+int(gain)
-            a.xp+=gain
-            a.last_income_at=last_income+timedelta(seconds=minutes*60)
-        # Не теряем секунды до следующей полной минуты.
+        a.last_energy_at=now if a.energy>=a.max_energy else last+timedelta(seconds=ticks*interval)
+    elif a.last_energy_at is None:
+        a.last_energy_at=now
+
 
 def passive_timing(a, interval):
     """Remaining time comes from persisted clocks, never from opening the UI."""
@@ -966,7 +952,7 @@ def passive_timing(a, interval):
     return {
         'energy_seconds_to_next':0 if a.energy>=a.max_energy else
             max(0,math.ceil(interval-elapsed)),
-        'auto_cycle_progress':max(0.0,(now-(a.last_income_at or now)).total_seconds()) % 60,
+        'auto_cycle_progress':max(0.0,(now-(a.last_income_at or now)).total_seconds()) % 1,
     }
 
 
@@ -1012,7 +998,7 @@ def payload(db,uid,user=None):
     # Сколько E игрок реально заработал именно внутри Clicker (тапы + автодобыча).
     # Это отдельная статистика профиля и НЕ XP: раньше карточка "Заработано"
     # показывала a.xp и ошибочно подписывала его как E.
-    earned_total=int(a.lifetime_clicker_earned or 0)
+    earned_total=game_earned(a)
     daily_cap=daily_cap_setting(db,'daily_e_cap_tap',4)+purchased_upgrade_effect(db,uid,'click')
     real_tap_reward=current_tap_reward(db,a)*vip_multiplier
     available_tap_reward=round(max(0,min(real_tap_reward,daily_cap-earned_today)),2)
@@ -1040,34 +1026,13 @@ def payload(db,uid,user=None):
     # Профильная статистика (тапы всего, друзья, место в рейтинге,
     # достижения) - для карточек в стиле "Тапов / Заработано / Друзей /
     # Рейтинг" на странице профиля.
-    total_taps=db.query(func.coalesce(func.sum(ClickerTap.tap_count),0)).filter_by(user_id=uid).scalar() or 0
-    # The single public leaderboard ranks by total E, not XP. The profile
-    # should show a consistent position rather than the former XP-only rank.
-    # Prefer the exact already-computed (BOT-ledger) leaderboard if cached.
-    cached_all = _LEADERBOARD_CACHE.get('all')
-    rank = 0
-    if cached_all and time.time()-cached_all['ts'] < LEADERBOARD_CACHE_SECONDS:
-        own_row = next((row for row in cached_all['rows'] if row['user_id']==uid), None)
-        if own_row: rank = int(own_row['position'])
-    if not rank:
-        ranked = db.query(
-            ClickerAccount.user_id,
-            func.row_number().over(order_by=(
-                ClickerAccount.e_balance.desc(), ClickerAccount.xp.desc(),
-                ClickerAccount.user_id.asc(),
-            )).label('rn')
-        ).filter(ClickerAccount.banned.is_(False))
-        # Do not add a new remote BOT-database query to every /api/me.
-        # Staff status changes rarely; a short cache keeps profile loads fast.
-        now_rank = time.monotonic()
-        if now_rank - _RANK_HIDDEN_CACHE['ts'] >= 120:
-            _RANK_HIDDEN_CACHE['ids'] = hidden_staff_ids(db)
-            _RANK_HIDDEN_CACHE['ts'] = now_rank
-        excluded_staff = _RANK_HIDDEN_CACHE['ids']
-        if excluded_staff:
-            ranked = ranked.filter(~ClickerAccount.user_id.in_(excluded_staff))
-        rank_row = ranked.subquery()
-        rank = int(db.query(rank_row.c.rn).filter(rank_row.c.user_id==uid).scalar() or 0)
+    total_taps=(db.query(func.coalesce(func.sum(ClickerTap.tap_count),0)).filter_by(user_id=uid).scalar() or 0)+int(a.auto_taps_total or 0)
+    # One ranking for users and staff, based only on manual/automatic earnings.
+    earned=func.coalesce(ClickerAccount.lifetime_clicker_earned,0)+func.coalesce(ClickerAccount.tap_fraction,0)
+    ranked=db.query(ClickerAccount.user_id,func.row_number().over(
+        order_by=(earned.desc(),ClickerAccount.user_id.asc())).label('rn')
+        ).filter(ClickerAccount.banned.is_(False)).subquery()
+    rank=int(db.query(ranked.c.rn).filter(ranked.c.user_id==uid).scalar() or 0)
     # Тот же класс бага, что и с active_slot выше - убираем повторный
     # запрос той же самой строки.
     auto_upgrade_row = db.query(ClickerUpgrade).filter_by(user_id=uid,kind='auto').first()
@@ -1080,7 +1045,7 @@ def payload(db,uid,user=None):
       'total_taps':int(total_taps),'rank':int(rank),
       'energy_regen_seconds':regen_interval,'energy_regen_progress':0 if a.energy<a.max_energy else regen_interval,
       **passive_timing(a,regen_interval),
-      'auto_cycle_seconds':60,'is_admin':admin,'is_super_admin':is_super_admin(db,uid),'transfer_commission_percent':max(0,min(100,int(setting(db,'transfer_commission_percent',30)))),
+      'auto_cycle_seconds':1,'is_admin':admin,'is_super_admin':is_super_admin(db,uid),'transfer_commission_percent':max(0,min(100,int(setting(db,'transfer_commission_percent',30)))),
       'is_moderator':admin_role=='moderator','admin_role':admin_role,'admin_perms':sorted(admin_perms_set),'bot_role':bot_role,
       'bot_profile':{
         'name':p.name if p else (a.display_name or 'Игрок'),
@@ -1219,7 +1184,9 @@ async def click(req):
         a=account(db,uid,u);ban=banned_error(a)
         if ban:return ban
         regen(db,a)
-        if a.energy<=0:return j({'error':'Недостаточно энергии'},409)
+        if a.energy<=0:
+            db.commit()  # Keep completed automatic taps even when the manual tap is rejected.
+            return j({'error':'Недостаточно энергии'},409)
         count=min(count,int(a.energy))
         today_start=datetime.utcnow().replace(hour=0,minute=0,second=0,microsecond=0)
         earned_today=float(db.query(func.coalesce(func.sum(ClickerTap.gain),0)).filter(ClickerTap.user_id==uid,ClickerTap.created_at>=today_start).scalar() or 0)
@@ -1245,6 +1212,7 @@ async def click(req):
                 a.lifetime_clicker_earned=(a.lifetime_clicker_earned or 0)+credited
         # Одна агрегированная запись на пачку тапов резко уменьшает число INSERT/commit.
         # gain хранит заработок; число тапов для UI возвращается отдельно.
+        _LEADERBOARD_CACHE.clear()
         db.add(ClickerTap(user_id=uid,gain=total_display,tap_count=count))
         level_up(a);log_action(db,uid,'click',detail=f'x{count}');db.commit()
         # Local click is durable. BOT may be temporarily unavailable; never
@@ -1258,7 +1226,7 @@ async def click(req):
             sync_pending = True
             log.exception('Tap award sync deferred for uid=%s', uid)
         regen_interval=max(1,int(setting(db,'energy_regen_seconds',60)))
-        compact={'e':int(a.e_balance or 0),'tap_fraction':round(float(a.tap_fraction or 0.0),2),'xp':int(a.xp or 0),'level':int(a.level or 1),'xp_next':int((a.level or 1)*5000),'energy':int(a.energy or 0),'max_energy':int(a.max_energy or 1000),'click_power':float(a.click_power or 1),'tap_reward':round(float(gain_each),2),'tap_base':configured_tap_reward(db),'tap_upgrade_bonus':purchased_upgrade_effect(db,uid,'click'),'tap_available':round(max(0,min(gain_each,float(daily_cap)-(earned_today+total_display))),2),'daily_tap_cap':daily_cap,'earned_today':round(earned_today+total_display,2),'earned_total':int(a.lifetime_clicker_earned or 0),'energy_regen_seconds':regen_interval,'energy_seconds_to_next':0 if a.energy>=a.max_energy else max(0,regen_interval-int((datetime.utcnow()-(a.last_energy_at or datetime.utcnow())).total_seconds()))}
+        compact={'e':int(a.e_balance or 0),'tap_fraction':round(float(a.tap_fraction or 0.0),2),'xp':int(a.xp or 0),'level':int(a.level or 1),'xp_next':int((a.level or 1)*5000),'energy':int(a.energy or 0),'max_energy':int(a.max_energy or 1000),'click_power':float(a.click_power or 1),'tap_reward':round(float(gain_each),2),'tap_base':configured_tap_reward(db),'tap_upgrade_bonus':purchased_upgrade_effect(db,uid,'click'),'tap_available':round(max(0,min(gain_each,float(daily_cap)-(earned_today+total_display))),2),'daily_tap_cap':daily_cap,'earned_today':round(earned_today+total_display,2),'earned_total':game_earned(a),'energy_regen_seconds':regen_interval,'energy_seconds_to_next':0 if a.energy>=a.max_energy else max(0,regen_interval-int((datetime.utcnow()-(a.last_energy_at or datetime.utcnow())).total_seconds()))}
         compact.update(passive_timing(a,regen_interval))
         return j({'ok':True,'count':count,'gain':round(total_display,2),'credited':credited,'sync_pending':sync_pending,'capped':total_display < gain_each*count,'state':compact})
     except Exception as e:
@@ -1422,6 +1390,7 @@ def _apply_bot_purchase(db, user_id, receipt):
                 a=db.query(ClickerAccount).filter_by(user_id=user_id).first()
                 if a is None:
                     a=account(db,user_id)
+                regen(db,a)
                 if current is None:
                     current=ClickerUpgrade(user_id=user_id,
                                            kind=receipt.item_key,level=0)
@@ -1551,10 +1520,7 @@ async def upgrade(req):
 
 
 async def players(req):
-    """Paginated public player directory. Admins/moderators are deliberately
-    excluded from all public Clicker lists. Search is server-side, so mobile
-    clients never download the entire user base.
-    """
+    """Public players and staff; expose game earnings, never shared wallet totals."""
     uid,_=auth(req); db=SessionLocal()
     try:
         try: page=max(1,int(req.query.get('page','1')))
@@ -1562,9 +1528,7 @@ async def players(req):
         try: limit=max(10,min(50,int(req.query.get('limit','25'))))
         except Exception: limit=25
         qtext=str(req.query.get('q') or '').strip()[:100]
-        excluded=hidden_staff_ids(db)
         q=db.query(ClickerAccount).filter(ClickerAccount.banned.is_(False))
-        if excluded: q=q.filter(~ClickerAccount.user_id.in_(excluded))
         if qtext:
             like=f'%{qtext}%'
             cond=[ClickerAccount.display_name.ilike(like),ClickerAccount.username.ilike(like),ClickerAccount.game_tag.ilike(like)]
@@ -1573,7 +1537,7 @@ async def players(req):
         total=q.count()
         rows=q.order_by(ClickerAccount.display_name.asc(),ClickerAccount.user_id.asc()).offset((page-1)*limit).limit(limit).all()
         out=[{'user_id':a.user_id,'name':a.display_name or 'Игрок','username':a.username or '',
-              'tag':a.game_tag or '','level':int(a.level or 1),'e':int(a.e_balance or 0)} for a in rows]
+              'tag':a.game_tag or '','level':int(a.level or 1),'e':game_earned(a)} for a in rows]
         return j({'users':out,'page':page,'limit':limit,'total':total,'pages':max(1,(total+limit-1)//limit)})
     finally: db.close()
 async def player_profile(req):
@@ -1584,15 +1548,16 @@ async def player_profile(req):
     if other<=0:return j({'error':'Некорректный пользователь'},400)
     db=SessionLocal()
     try:
-        if other in hidden_staff_ids(db):return j({'error':'Игрок не найден'},404)
         a=db.query(ClickerAccount).filter_by(user_id=other).first()
-        if not a:return j({'error':'Игрок не найден'},404)
+        if not a or a.banned:return j({'error':'Игрок не найден'},404)
         taps=db.query(func.coalesce(func.sum(ClickerTap.tap_count),0)).filter_by(user_id=other).scalar() or 0
-        rank_row=db.query(ClickerAccount.user_id,func.row_number().over(order_by=ClickerAccount.xp.desc()).label('rn')).subquery()
+        earned=func.coalesce(ClickerAccount.lifetime_clicker_earned,0)+func.coalesce(ClickerAccount.tap_fraction,0)
+        rank_row=db.query(ClickerAccount.user_id,func.row_number().over(
+            order_by=(earned.desc(),ClickerAccount.user_id.asc())).label('rn')).filter(ClickerAccount.banned.is_(False)).subquery()
         rank=db.query(rank_row.c.rn).filter(rank_row.c.user_id==other).scalar() or 0
         return j({'user_id':other,'name':a.display_name or f'User {other}',
                   'username':a.username or '', 'tag':a.game_tag or '', 'level':a.level, 'xp':a.xp,
-                  'total_taps':int(taps), 'rank':int(rank)})
+                  'total_taps':int(taps)+int(a.auto_taps_total or 0), 'earned_total':game_earned(a), 'rank':int(rank)})
     finally:db.close()
 
 def parse_transfer_input(d):
@@ -1894,55 +1859,24 @@ async def transfer(req):
             db.commit()
         return j({'ok':True,'sent':amount,'commission':commission,'commission_percent':commission_percent,'received':received,'state':payload(db,uid,u)})
     finally:db.close()
+def game_earned(a):
+    return round(float(a.lifetime_clicker_earned or 0)+float(a.tap_fraction or 0),2)
+
+
 async def leaderboard(req):
     uid,_=auth(req)
-    period=req.query.get('period','week')
-    if period not in ('week','month','all'): period='week'
-    now=time.time(); cached=_LEADERBOARD_CACHE.get(period)
-    if cached and now-cached['ts'] < LEADERBOARD_CACHE_SECONDS:
-        ranked=cached['rows']; me_row=next((dict(x) for x in ranked if x['user_id']==uid),None)
-        if me_row: me_row['is_me']=True
-        return j({'rows':ranked,'me':me_row,'cached_for_seconds':LEADERBOARD_CACHE_SECONDS})
-
     db=SessionLocal()
     try:
-        excluded=hidden_staff_ids(db)
-        vals=[]
-        if period=='all':
-            rows=db.query(ClickerAccount).filter(ClickerAccount.banned.is_(False)).all()
-            rows=[a for a in rows if a.user_id not in excluded]
-            ids=[int(a.user_id) for a in rows]
-            balances={}
-            if ids:
-                bot_session=_bot_db()
-                try:
-                    cid=core_chat_id(bot_session)
-                    bq=bot_session.query(PlusPoint.receiver_id,func.coalesce(func.sum(PlusPoint.amount),0)).filter(PlusPoint.receiver_id.in_(ids))
-                    if cid: bq=bq.filter(PlusPoint.chat_id==cid)
-                    balances={int(k):max(0,int(v or 0)) for k,v in bq.group_by(PlusPoint.receiver_id).all()}
-                finally: bot_session.close()
-            vals=[(a,int(a.xp or 0),balances.get(int(a.user_id),int(a.e_balance or 0))) for a in rows]
-            vals.sort(key=lambda t:(t[2],t[1]),reverse=True)
-        else:
-            since={'week':datetime.utcnow()-timedelta(days=7),'month':datetime.utcnow()-timedelta(days=30)}[period]
-            q=db.query(ClickerTap.user_id,func.sum(ClickerTap.gain)).filter(ClickerTap.created_at>=since).group_by(ClickerTap.user_id).order_by(func.sum(ClickerTap.gain).desc()).limit(150).all()
-            ids=[int(u) for u,_ in q if int(u) not in excluded]
-            accounts={int(a.user_id):a for a in db.query(ClickerAccount).filter(ClickerAccount.user_id.in_(ids)).all()} if ids else {}
-            for u,v in q:
-                u=int(u)
-                if u in excluded: continue
-                a=accounts.get(u)
-                if a and not a.banned:
-                    period_e=int(v or 0); vals.append((a,period_e,period_e))
-        out=[]
-        for i,(a,xp,e) in enumerate(vals[:100],1):
-            out.append({'position':i,'user_id':a.user_id,'name':a.display_name or 'Игрок','username':a.username or '',
-                        'tag':a.game_tag or '','level':int(a.level or 1),'xp':xp,'e':e})
-        _LEADERBOARD_CACHE[period]={'ts':now,'rows':out}
-        me_row=next((dict(x) for x in out if x['user_id']==uid),None)
-        if me_row: me_row['is_me']=True
-        # Staff accounts intentionally have no public `me` row either.
-        return j({'rows':out,'me':me_row,'cached_for_seconds':LEADERBOARD_CACHE_SECONDS})
+        earned=func.coalesce(ClickerAccount.lifetime_clicker_earned,0)+func.coalesce(ClickerAccount.tap_fraction,0)
+        rows=db.query(ClickerAccount).filter(ClickerAccount.banned.is_(False)).order_by(
+            earned.desc(),ClickerAccount.user_id.asc()).limit(100).all()
+        out=[{'position':i,'user_id':a.user_id,'name':a.display_name or 'Игрок',
+              'username':a.username or '', 'tag':a.game_tag or '',
+              'level':int(a.level or 1),'xp':int(a.xp or 0),'e':game_earned(a)}
+             for i,a in enumerate(rows,1)]
+        me_row=next((dict(x,is_me=True) for x in out if x['user_id']==uid),None)
+        return j({'rows':out,'me':me_row,'cached_for_seconds':0,
+                  'metric':'earned_by_taps_and_auto'})
     finally: db.close()
 
 def lock_clicker_reward_claim(db,user_id):
@@ -2893,19 +2827,53 @@ def _deliver_pending_taps_for_user(uid):
         db.close()
 
 
+def _auto_tap_user_ids(limit=16):
+    with SessionLocal() as db:
+        return [int(uid) for uid, in db.query(ClickerAccount.user_id).filter(
+            ClickerAccount.auto_per_sec>0,ClickerAccount.banned.is_(False)
+            ).order_by(ClickerAccount.last_income_at.asc()).limit(limit).all()]
+
+
+def _settle_offline_auto_for_user(uid):
+    """Uses the same per-user lane as HTTP taps; outbox posting stays idempotent."""
+    from game_profile_access import require_primary_game_profile
+    with SessionLocal() as db:
+        a=db.query(ClickerAccount).filter_by(user_id=uid).first()
+        if not a:
+            return
+        try:
+            require_primary_game_profile(uid)
+        except (web.HTTPForbidden,web.HTTPUnauthorized):
+            a.last_income_at=datetime.utcnow()
+            db.commit()
+            return
+        regen(db,a)
+        level_up(a)
+        db.commit()
+        dispatch_pending_tap_credits(db,uid,max_events=32)
+
+
 async def pending_tap_credits_watchdog():
     """Automatically retry saved Clicker -> SCM Bot credits, even after app exit.
 
-    Never award fresh E here: only replay outbox events using the BOT ledger's
-    durable event key and unique receipt. Offload blocking DB work; never
-    interfere with the Telegram polling event loop or user click transaction.
+    Also settle permanent energy-consuming auto taps for closed Mini Apps.
+    Both paths use the HTTP user lane and durable outbox keys.
     """
     while True:
         await _asyncio.sleep(30)
         try:
             loop = _asyncio.get_running_loop()
             ids = await loop.run_in_executor(_DB_EXECUTOR, _pending_tap_user_ids)
+            auto_ids=await loop.run_in_executor(_DB_EXECUTOR,_auto_tap_user_ids)
             failures = 0
+            for uid in auto_ids:
+                async with _USER_LOCKS[uid % len(_USER_LOCKS)]:
+                    try:
+                        await loop.run_in_executor(_DB_EXECUTOR,_settle_offline_auto_for_user,uid)
+                    except _asyncio.CancelledError:
+                        raise
+                    except Exception:
+                        log.exception('CLICKER_AUTO_TAP background settlement failed')
             for uid in ids:
                 async with _USER_LOCKS[uid % len(_USER_LOCKS)]:
                     try:

@@ -65,7 +65,7 @@ class EnergyClockTests(unittest.TestCase):
                           last_income_at=now-timedelta(seconds=35))
         timing=api.passive_timing(a,60)
         self.assertEqual(timing['energy_seconds_to_next'],40)
-        self.assertAlmostEqual(timing['auto_cycle_progress'],35,delta=1)
+        self.assertLess(timing['auto_cycle_progress'],1)
 
 
 @unittest.skipUnless(shutil.which('node'),'Node.js required for live timer regression')
@@ -73,7 +73,7 @@ class EnergyBrowserTimerTests(unittest.TestCase):
     def test_timer_refreshes_unlocks_and_rejects_stale_read_after_a_tap(self):
         src=(Path(__file__).resolve().parents[1]/'index.html').read_text()
         apply=src[src.index('function apply(s){'):src.index('function setAvatarPhoto(')]
-        energy=src[src.index('let energySecondsLeft='):src.index('// Автодобыча начисляется')]
+        energy=src[src.index('let energySecondsLeft='):src.index('// Автотап тратит')]
         lock=src[src.index('let tapEnergyLocked='):src.index('function apply(s){')]
         harness=r'''
 const assert=require('node:assert/strict');

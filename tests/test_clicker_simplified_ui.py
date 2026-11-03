@@ -38,7 +38,7 @@ class ClickerSimplifiedUiTests(unittest.TestCase):
             'id="taskGrid"',
             "openUser('rating')", "openUser('upgrades')",
             "loadRating()", "/api/leaderboard?period=all",
-            'Общий рейтинг', 'Игроки по общему балансу Е',
+            'Общий рейтинг', 'Игроки и администраторы · только Е за ручные и автоматические тапы',
         ):
             with self.subTest(kept=kept):
                 self.assertIn(kept, source)
