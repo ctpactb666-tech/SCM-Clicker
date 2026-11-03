@@ -179,3 +179,11 @@ def install_routes(app: web.Application) -> None:
     app.router.add_get("/music", music_page)
     app.router.add_get("/api/music/state", music_state)
     app.router.add_get("/api/music/catalog", music_catalog)
+    async def music_css(request: web.Request) -> web.StreamResponse:
+        return web.FileResponse(Path(__file__).with_name("scm_music.css"),
+                                headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
+    async def music_js(request: web.Request) -> web.StreamResponse:
+        return web.FileResponse(Path(__file__).with_name("scm_music.js"),
+                                headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
+    app.router.add_get("/scm_music.css", music_css)
+    app.router.add_get("/scm_music.js", music_js)
