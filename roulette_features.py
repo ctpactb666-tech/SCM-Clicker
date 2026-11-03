@@ -787,9 +787,13 @@ def record_spin_inventory(db,uid,prize,request_key):
 
 
 def _inventory_dict(x, detail=None):
+    now=datetime.utcnow()
+    expired=(x.kind=="boost" and x.status=="activated" and
+             x.expires_at is not None and x.expires_at<=now)
     return {"id":x.id,"kind":x.kind,"title":x.title,"amount":x.amount,
-            "status":x.status,"acquired_at":x.acquired_at.isoformat(),
-            "expires_at":x.expires_at.isoformat() if x.expires_at else None,
+            "status":"expired" if expired else x.status,"acquired_at":x.acquired_at.isoformat()+"Z",
+            "activated_at":x.activated_at.isoformat()+"Z" if x.activated_at else None,
+            "expires_at":x.expires_at.isoformat()+"Z" if x.expires_at else None,
             "url":detail.prize_url if detail else "",
             "coupon_code":detail.coupon_code if detail else ""}
 
@@ -808,7 +812,8 @@ async def user_prizes(req):
             RoulettePrizeDetails.user_id==uid,
             RoulettePrizeDetails.request_key.in_(keys)).all()} if keys else {}
         return j({"prizes":[_inventory_dict(x,details.get(x.request_key))
-                            for x in items],"bot_pass_link":link})
+                            for x in items],"bot_pass_link":link,
+                  "server_time":datetime.utcnow().isoformat()+"Z"})
 
 
 async def use_prize(req):

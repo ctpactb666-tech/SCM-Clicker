@@ -77,6 +77,7 @@ class FractionalTapAndUpgradeResetTests(unittest.TestCase):
               patch.object(api,'hidden_staff_ids',return_value=set()),
               patch.object(api,'_bot_db',bot_sessions),
               patch.object(api,'dispatch_pending_tap_credits',return_value={'remaining':0})):
+            self.assertEqual(rf.active_clicker_bonus_multiplier(4001),1.0)
             response=asyncio.run(rf.use_prize(self.request({'id':rid})))
             self.assertEqual(response.status,200,response.text)
             self.assertEqual(json.loads(response.text)['expires_at'],(start+timedelta(hours=1)).isoformat())
@@ -100,6 +101,13 @@ class FractionalTapAndUpgradeResetTests(unittest.TestCase):
             Clock.current=start+timedelta(hours=1)
             with patch.object(rf.time,'monotonic',return_value=101):
                 self.assertEqual(rf.active_clicker_bonus_multiplier(4001),1.0)
+            with bot_sessions() as db:
+                prize=db.get(rf.RouletteInventory,rid)
+                self.assertEqual(rf._inventory_dict(prize)['status'],'expired')
+            replay=asyncio.run(rf.use_prize(self.request({'id':rid})))
+            self.assertEqual(replay.status,409)
+            with bot_sessions() as db:
+                self.assertEqual(db.get(rf.RouletteInventory,rid).expires_at,start+timedelta(hours=1))
             result=json.loads(asyncio.run(api.click(self.request({'count':1}))).text)
             self.assertEqual(result['gain'],0.5)
             with self.sessions() as db:

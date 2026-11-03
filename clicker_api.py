@@ -891,7 +891,9 @@ def regen(db,a):
         a.last_energy_at = now
         a.last_income_at = now
         return
-    now=datetime.utcnow(); last=a.last_energy_at or now; interval=max(1,int(setting(db,'energy_regen_seconds',1)))
+    now=datetime.utcnow(); last=a.last_energy_at or now; interval=max(1,int(setting(db,'energy_regen_seconds',60)))
+    if a.last_energy_at is None:
+        a.last_energy_at=now
     sec=max(0,int((now-last).total_seconds()))
     if a.energy>=a.max_energy:
         # Энергия и так полная - не копим "долг" по времени, обнуляем точку отсчёта.
@@ -904,7 +906,8 @@ def regen(db,a):
         # /api/me (раз в 5 сек, а интервал регена обычно больше) остаток
         # секунд до следующей единицы энергии терялся бы на каждом опросе и
         # энергия могла вообще не восстанавливаться в реальности.
-        a.last_energy_at=last+timedelta(seconds=ticks*interval)
+        a.last_energy_at=(now if a.energy>=a.max_energy else
+                          last+timedelta(seconds=ticks*interval))
     # иначе (sec<interval) - НЕ трогаем last_energy_at, чтобы не терять прогресс.
     last_income=a.last_income_at or now; inc_sec=max(0,int((now-last_income).total_seconds()))
     # Автодобыча работает раз в минуту: уровень 1 = 1 E/мин, уровень 2 = 2 E/мин и т.д.
@@ -953,6 +956,18 @@ def regen(db,a):
             a.last_income_at=last_income+timedelta(seconds=minutes*60)
         # Не теряем секунды до следующей полной минуты.
 
+def passive_timing(a, interval):
+    """Remaining time comes from persisted clocks, never from opening the UI."""
+    import math
+    now=datetime.utcnow()
+    elapsed=max(0.0,(now-(a.last_energy_at or now)).total_seconds())
+    return {
+        'energy_seconds_to_next':0 if a.energy>=a.max_energy else
+            max(0,math.ceil(interval-elapsed)),
+        'auto_cycle_progress':max(0.0,(now-(a.last_income_at or now)).total_seconds()) % 60,
+    }
+
+
 def level_up(a):
     while a.xp>=a.level*5000:a.xp-=a.level*5000;a.level+=1
 
@@ -986,7 +1001,7 @@ def payload(db,uid,user=None):
     a=account(db,uid,user);regen(db,a);p=profile(db,uid)
     db.commit()
     online=db.query(func.count(func.distinct(ClickerTap.user_id))).filter(ClickerTap.created_at>=datetime.utcnow()-timedelta(minutes=5)).scalar() or 0
-    regen_interval=max(1,int(setting(db,'energy_regen_seconds',1)))
+    regen_interval=max(1,int(setting(db,'energy_regen_seconds',60)))
     auto_enabled=setting(db,'auto_enabled','true')!='false'
     vip_multiplier=1  # VIP-система убрана по просьбе Ивана - см. историю правок
     click_multiplier=active_clicker_multiplier(db, a)
@@ -1062,8 +1077,8 @@ def payload(db,uid,user=None):
       'click_power':1+purchased_upgrade_effect(db,uid,'click'),'auto_per_sec':auto_per_sec_display,'multiplier':click_multiplier,'multiplier_expires_at':a.multiplier_expires_at.isoformat() if a.multiplier_expires_at else None,'multiplier_seconds_left':max(0,int((a.multiplier_expires_at-datetime.utcnow()).total_seconds())) if a.multiplier_expires_at else 0,'auto_enabled':auto_enabled,
       'total_taps':int(total_taps),'rank':int(rank),
       'energy_regen_seconds':regen_interval,'energy_regen_progress':0 if a.energy<a.max_energy else regen_interval,
-      'energy_seconds_to_next':0 if a.energy>=a.max_energy else max(0,regen_interval-int((datetime.utcnow()-(a.last_energy_at or datetime.utcnow())).total_seconds())),
-      'auto_cycle_seconds':60,'auto_cycle_progress':0,'is_admin':admin,'is_super_admin':is_super_admin(db,uid),'transfer_commission_percent':max(0,min(100,int(setting(db,'transfer_commission_percent',30)))),
+      **passive_timing(a,regen_interval),
+      'auto_cycle_seconds':60,'is_admin':admin,'is_super_admin':is_super_admin(db,uid),'transfer_commission_percent':max(0,min(100,int(setting(db,'transfer_commission_percent',30)))),
       'is_moderator':admin_role=='moderator','admin_role':admin_role,'admin_perms':sorted(admin_perms_set),'bot_role':bot_role,
       'bot_profile':{
         'name':p.name if p else (a.display_name or 'Игрок'),
@@ -1235,6 +1250,7 @@ async def click(req):
             log.exception('Tap award sync deferred for uid=%s', uid)
         regen_interval=max(1,int(setting(db,'energy_regen_seconds',60)))
         compact={'e':int(a.e_balance or 0),'tap_fraction':round(float(a.tap_fraction or 0.0),2),'xp':int(a.xp or 0),'level':int(a.level or 1),'xp_next':int((a.level or 1)*5000),'energy':int(a.energy or 0),'max_energy':int(a.max_energy or 1000),'click_power':float(a.click_power or 1),'tap_reward':round(float(gain_each),2),'tap_base':configured_tap_reward(db),'tap_upgrade_bonus':purchased_upgrade_effect(db,uid,'click'),'tap_available':round(max(0,min(gain_each,float(daily_cap)-(earned_today+total_display))),2),'daily_tap_cap':daily_cap,'earned_today':round(earned_today+total_display,2),'earned_total':int(a.lifetime_clicker_earned or 0),'energy_regen_seconds':regen_interval,'energy_seconds_to_next':0 if a.energy>=a.max_energy else max(0,regen_interval-int((datetime.utcnow()-(a.last_energy_at or datetime.utcnow())).total_seconds()))}
+        compact.update(passive_timing(a,regen_interval))
         return j({'ok':True,'count':count,'gain':round(total_display,2),'credited':credited,'sync_pending':sync_pending,'capped':total_display < gain_each*count,'state':compact})
     except Exception as e:
         db.rollback();log.exception('click failed for uid=%s',uid);return j({'error':'Внутренняя ошибка сервера'},500)

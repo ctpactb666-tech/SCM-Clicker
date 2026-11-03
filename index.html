@@ -407,6 +407,7 @@ function apply(s){
   if(maxEnergyEl)maxEnergyEl.textContent=fmt(s.max_energy);
   if(energyFill)energyFill.style.width=Math.min(100,s.max_energy?s.energy/s.max_energy*100:0)+'%';
   energySecondsLeft=s.energy>=s.max_energy?0:(s.energy_seconds_to_next??s.energy_regen_seconds??0);
+  energyDeadlineAt=performance.now()+Math.max(0,energySecondsLeft)*1000;
   renderEnergyTimer();
   if($('tapPower'))$('tapPower').textContent=fmt(s.tap_reward??s.click_power??1);
   if($('tapBreakdown')&&s.tap_base!==undefined&&s.tap_upgrade_bonus!==undefined){
@@ -485,14 +486,32 @@ function setAvatarPhoto(el,initial){
     if(el.textContent!==initial)el.textContent=initial;
   }
 }
-let energySecondsLeft=0;
+let energySecondsLeft=0,energyDeadlineAt=0;
+let passiveRefreshPending=false,passiveRetryAt=0;
+async function refreshPassiveState(){
+  if(document.hidden||!state||passiveRefreshPending||tapSending||tapQueue>0||performance.now()<passiveRetryAt)return;
+  passiveRefreshPending=true;
+  const revision=tapRevision;
+  try{
+    const fresh=await api('/api/me');
+    // A read started before a tap must not overwrite its newer result.
+    if(revision===tapRevision&&!tapSending&&tapQueue===0&&validGameState(fresh))apply(fresh);
+  }catch(e){reportClientError('refresh',e.message,e.stack)}
+  finally{passiveRefreshPending=false;passiveRetryAt=performance.now()+3000}
+}
 function renderEnergyTimer(){
   const el=$('energyTimer');if(!el)return;
-  if(!energySecondsLeft||energySecondsLeft<=0){el.textContent='ГОТОВО';return}
+  if(state&&state.energy>=state.max_energy){el.textContent='ГОТОВО';return}
+  if(energySecondsLeft<=0){el.textContent='Пополнение…';return}
   const m=Math.floor(energySecondsLeft/60),s=energySecondsLeft%60;
   el.textContent=`+1 через ${String(m).padStart(2,'0')}:${String(s).padStart(2,'0')}`;
 }
-setInterval(()=>{if(document.hidden||energySecondsLeft<=0)return;energySecondsLeft--;renderEnergyTimer()},1000);
+setInterval(()=>{
+  if(document.hidden||!state)return;
+  energySecondsLeft=Math.max(0,Math.ceil((energyDeadlineAt-performance.now())/1000));
+  renderEnergyTimer();
+  if(state.energy<state.max_energy&&energySecondsLeft<=0)void refreshPassiveState();
+},500);
 // Автодобыча начисляется раз в 60 секунд. Полоска показывает прогресс до следующего E.
 // Автодобыча: один серверный тик = одна полная минута. UI не запускает
 // собственный цикл с нуля, а синхронизируется с last_income_at через
@@ -501,7 +520,7 @@ setInterval(()=>{if(document.hidden||energySecondsLeft<=0)return;energySecondsLe
 let autoPulseActive=false,autoPulseMs=0,autoHasRate=false;
 let autoLastTickAt=0;
 function syncAutoCycle(progressSeconds){
-  const p=Math.max(0,Math.min(59,Number(progressSeconds)||0));
+  const p=Math.max(0,Math.min(59.999,Number(progressSeconds)||0));
   autoPulseMs=p*1000;
   autoLastTickAt=Date.now();
 }
@@ -510,6 +529,7 @@ setInterval(()=>{
   const el=$('autoTimer'),fill=$('autoFill');if(!el||!fill)return;
   if(!autoPulseActive){el.textContent=autoHasRate?'—':'нет прокачки';fill.style.width='0%';return}
   const elapsed=Math.max(0,Date.now()-autoLastTickAt);
+  if(autoPulseMs+elapsed>=60000)void refreshPassiveState();
   const cycleMs=Math.min(59999,autoPulseMs+elapsed);
   const left=Math.max(0,60000-cycleMs);
   fill.style.width=(cycleMs/60000*100)+'%';
@@ -523,7 +543,7 @@ function toggleAdminMenu(){if(mode!=='admin')return;const el=$('adminMobileNav')
 function openUser(id){document.activeElement?.blur();mode='user';currentUserView=id;showView(id);syncShell();if(state&&['upgrades','profile'].includes(id))paintTapCounters();document.querySelectorAll('.bottom button[data-user]').forEach(b=>{const selected=b.dataset.user===id;b.classList.toggle('active',selected);if(selected)b.setAttribute('aria-current','page');else b.removeAttribute('aria-current')});window.scrollTo(0,0);if(id==='upgrades')loadUpgrades();if(id==='profile')loadProfile();if(id==='rating')loadRating();if(id==='players')loadPlayers();if(id==='tasks')loadTasks();}
 function openAdmin(id){if(!state?.is_admin)return toast('Доступ только администратору');document.activeElement?.blur();mode='admin';showView(id);syncShell();document.querySelectorAll('.nav button,.admin-mobile-nav button').forEach(b=>b.classList.toggle('active',b.dataset.view===id));window.scrollTo(0,0);loadAdmin(id)}
 function toggleMode(){if(!state?.is_admin)return toast('Доступ к Admin доступен только администратору');if(mode==='user')openAdmin('admin-dashboard');else openUser('clicker')}
-let tapQueue=0,tapSending=false,tapFlushTimer=null;
+let tapQueue=0,tapSending=false,tapFlushTimer=null,tapRevision=0;
 let coinFxTimer=null,burstFxTimer=null,lastBurstAt=-Infinity,lastFloatAt=-Infinity;
 // Show only the integer E that can actually be spent. Fractional tap E is
 // carried forward until a whole E is earned, exactly like the server ledger.
@@ -633,6 +653,7 @@ function tap(e){
   if(e&&e.clientX!==undefined&&e.clientY!==undefined){const r=currentCoinRect();const cx=r.left+r.width/2,cy=r.top+r.height/2,rr=Math.min(r.width,r.height)/2,dx=e.clientX-cx,dy=e.clientY-cy;if(dx*dx+dy*dy>rr*rr)return}
   const gain=Math.max(0,Number(state?.tap_available??state?.tap_reward??state?.click_power??1));
   if(!projectTapClicks(state,1))return;
+  tapRevision++;
   // Tap, spendable E balance and energy are visible immediately, without
   // awaiting PostgreSQL / Telegram. Server replies later reconcile values.
   paintTapCounters();
@@ -946,7 +967,7 @@ function applyAdminPermGating(){
   });
 }
 document.querySelectorAll('#adminMobileNav .admin-mobile-grid button').forEach(b=>b.addEventListener('click',()=>{openAdmin(b.dataset.view);$('adminMobileNav')?.classList.remove('open');$('adminFab')?.setAttribute('aria-expanded','false');}));
-let lastFullRefreshAt=Date.now();document.addEventListener('visibilitychange',()=>{if(document.hidden)return;if(!state){load();return}if(tapSending||tapQueue>0)return;if(Date.now()-lastFullRefreshAt<60000)return;lastFullRefreshAt=Date.now();api('/api/me').then(s=>{if(validGameState(s))apply(s);}).catch(e=>reportClientError('refresh',e.message,e.stack))});
+document.addEventListener('visibilitychange',()=>{if(document.hidden)return;if(!state){load();return}passiveRetryAt=0;void refreshPassiveState()});
 const upgradeTabsEl=$('upgradeTabs');if(upgradeTabsEl)upgradeTabsEl.addEventListener('click',e=>{const b=e.target.closest('button[data-filter]');if(b){document.querySelectorAll('#upgradeTabs button').forEach(x=>x.classList.remove('active'));b.classList.add('active');loadUpgrades()}});
 load();
 

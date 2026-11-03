@@ -1099,6 +1099,7 @@ $('refreshTasks').addEventListener('click',async ()=>{
 // Returning from SCM Clicker or the Telegram group should refresh statuses.
 document.addEventListener('visibilitychange',()=>{
  if(!document.hidden&&currentPage==='tasks'&&!spinning)loadTasks();
+ if(!document.hidden&&currentPage==='prizes'&&prizeTab==='mine')loadInventory();
 });
 // Both Mini Apps are served by the same trusted Bothost HTTPS origin.
 // Preserve Telegram WebApp launch parameters when navigating from /roulette
@@ -1189,11 +1190,18 @@ $('taskList').addEventListener('click',e=>{
   if(tg&&tg.close)tg.close();
  }
 });
-function inventoryExpired(p){
- if(!p?.expires_at)return false;
+let inventoryServerMs=null,inventoryReceivedAt=0;
+function inventoryNow(){
+ return inventoryServerMs===null?Date.now():inventoryServerMs+performance.now()-inventoryReceivedAt;
+}
+function inventorySecondsLeft(p){
+ if(!p?.expires_at)return null;
  const iso=String(p.expires_at);
  const expiry=new Date(/[zZ]$|[+-]\d\d:\d\d$/.test(iso)?iso:iso+'Z').getTime();
- return Number.isFinite(expiry)&&expiry<=Date.now();
+ return Number.isFinite(expiry)?Math.max(0,Math.ceil((expiry-inventoryNow())/1000)):null;
+}
+function inventoryExpired(p){
+ return inventorySecondsLeft(p)===0;
 }
 function inventoryIsUsed(p){
  return p.status==='used'||p.status==='expired'||
@@ -1201,6 +1209,7 @@ function inventoryIsUsed(p){
 }
 function renderInventory(){
  const items=Array.isArray(inventoryData?.prizes)?inventoryData.prizes:[];
+ for(const p of items){if(p.kind==='boost'&&p.status==='activated'&&inventoryExpired(p))p.status='expired'}
  const active=items.filter(p=>!inventoryIsUsed(p)),used=items.filter(inventoryIsUsed);
  $('activePrizeCount').textContent=fmt(active.length);
  $('usedPrizeCount').textContent=fmt(used.length);
@@ -1214,8 +1223,10 @@ function renderInventory(){
   const expired=inventoryExpired(p);
   const status=p.status==='pending'?'Ожидает выдачи':
    p.status==='used'?(p.kind==='pass'?'Применён':'Использован'):
-   p.status==='activated'?(expired?'Истёк':'Активен до '+dateStr(p.expires_at)):
-   p.status==='expired'?'Истёк':'Доступен';
+   p.status==='activated'?(expired?'Использован':'Используется · осталось '+
+    String(Math.floor(inventorySecondsLeft(p)/60)).padStart(2,'0')+':'+
+    String(inventorySecondsLeft(p)%60).padStart(2,'0')):
+   p.status==='expired'?(p.kind==='boost'?'Использован':'Истёк'):'Доступен';
   const btn=p.status==='active'&&p.kind==='boost'?
    '<button class="tinybtn" type="button" data-useprize="'+p.id+'">Использовать</button>':
    p.status==='pending'?'<span class="inventory-state pending">На выдаче</span>':
@@ -1238,9 +1249,16 @@ function renderInventory(){
 async function loadInventory(){
  try{
   inventoryData=await api('/api/roulette/prizes');
+  const serverMs=Date.parse(inventoryData.server_time||'');
+  inventoryServerMs=Number.isFinite(serverMs)?serverMs:null;
+  inventoryReceivedAt=performance.now();
   renderInventory();
  }catch(e){$('myPrizeList').innerHTML='<div class="empty-card">'+esc(e.message)+'</div>'}
 }
+window.setInterval(()=>{
+ if(!document.hidden&&currentPage==='prizes'&&prizeTab==='mine'&&
+    inventoryData?.prizes?.some(p=>p.kind==='boost'&&p.status==='activated'))renderInventory();
+},1000);
 $('myPrizeList').addEventListener('click',async e=>{
  const copy=e.target.closest('[data-copycode]');
  if(copy){
@@ -1252,7 +1270,7 @@ $('myPrizeList').addEventListener('click',async e=>{
  if(b.classList.contains('coupon-use')&&!window.confirm('Отметить купон как использованный?'))return;
  b.disabled=true;
  try{await api('/api/roulette/prizes/use','POST',{id:Number(b.dataset.useprize)});notify(b.classList.contains('coupon-use')?'Купон отмечен как использованный':'⚡ Бонус активирован! Открой SCM Clicker');await loadInventory()}
- catch(err){notify(err.message);b.disabled=false}
+ catch(err){notify(err.message);await loadInventory()}
 });
 
 function adminNotice(text){return '<p class="admin-note">'+esc(text)+'</p>'}
