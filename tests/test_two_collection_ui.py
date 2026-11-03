@@ -5,6 +5,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import handlers
+from keyboards import Keyboards
 
 
 class DualCollectionMenuTests(unittest.TestCase):
@@ -152,11 +153,20 @@ class DualCollectionMenuTests(unittest.TestCase):
                 answer=AsyncMock(),
                 from_user=SimpleNamespace(id=123456789),
             )
-            with patch.object(handlers, "Database", return_value=ctx):
+            with (patch.object(handlers, "Database", return_value=ctx),
+                  patch.object(handlers, "main_keyboard_for", new_callable=AsyncMock,
+                               return_value=Keyboards.main_keyboard(show_join=False))):
                 # The outer subscription decorator is tested separately.
                 fsm = SimpleNamespace(clear=AsyncMock(), set_state=AsyncMock())
                 await handlers.handle_join_button.__wrapped__(msg, fsm)
                 fsm.clear.assert_awaited_once()
+                if not first_open and second_status != "open":
+                    fsm.set_state.assert_not_awaited()
+                    msg.answer.assert_awaited_once()
+                    self.assertIn("нет открытых сборов", msg.answer.await_args.args[0])
+                    labels = [b.text for row in msg.answer.await_args.kwargs["reply_markup"].keyboard for b in row]
+                    self.assertNotIn("🎟 УЧАСТВОВАТЬ", labels)
+                    return
                 fsm.set_state.assert_awaited_once_with(
                     handlers.CollectionSelectionStates.waiting_choice,
                 )

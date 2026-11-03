@@ -18,7 +18,8 @@ class Keyboards:
 
     # ===== ГЛАВНОЕ МЕНЮ (кнопки ПОД полем ввода текста) =====
     @staticmethod
-    def main_keyboard(is_admin_user: bool = False, show_giveaway: bool = False) -> ReplyKeyboardMarkup:
+    def main_keyboard(is_admin_user: bool = False, show_giveaway: bool = False,
+                      show_join: bool = True) -> ReplyKeyboardMarkup:
         """
         Постоянное меню внизу экрана (Reply-клавиатура).
         Показывается после /start и остаётся под полем ввода.
@@ -30,9 +31,9 @@ class Keyboards:
         опубликованного розыгрыша. У черновиков и завершённых
         розыгрышей кнопка в главном меню отсутствует.
         """
-        keyboard = [
-            [KeyboardButton(text="🎟 УЧАСТВОВАТЬ")],
-        ]
+        keyboard = []
+        if show_join:
+            keyboard.append([KeyboardButton(text="🎟 УЧАСТВОВАТЬ")])
         if show_giveaway:
             keyboard.append([KeyboardButton(text="🎁 Розыгрыши")])
         # Keep only one launcher in the main keyboard: all Mini Apps live

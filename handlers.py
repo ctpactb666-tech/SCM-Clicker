@@ -3793,6 +3793,13 @@ async def handle_join_button(message: Message, state: FSMContext):
     first_open, first_time, slot_two_time, second_open, active_profile = (
         await _run_bot_db(_collection_join_menu_snapshot, message.from_user.id)
     )
+    if not first_open and not second_open:
+        await state.clear()
+        await message.answer(
+            "Сейчас нет открытых сборов. Кнопка участия появится в главном меню, когда откроется сбор.",
+            reply_markup=await main_keyboard_for(message.from_user.id),
+        )
+        return
     first_label = "🟢 Сбор №1" + (f" — {first_time}" if first_time else "")
     second_label = "🔵 Сбор №2" + (f" — {slot_two_time}" if slot_two_time else "")
     if not first_open:
@@ -14394,8 +14401,14 @@ async def can_use_giveaway(real_user_id: int) -> bool:
     return await _run_bot_db(_has_published_active_giveaway)
 
 
+def _main_menu_collections_open():
+    """Read both live recruitment statuses inside the DB worker."""
+    with Database() as db:
+        return db.is_collection_roster_open(1) or db.is_collection_roster_open(2)
+
+
 async def main_keyboard_for(real_user_id: int, is_admin_user: bool = None) -> ReplyKeyboardMarkup:
-    """User main menu reflects the current giveaway status, not a stale cache."""
+    """Main menu reflects live collection and giveaway availability."""
     if is_admin_user is None:
         is_admin_user = is_admin(real_user_id)
     try:
@@ -14403,8 +14416,14 @@ async def main_keyboard_for(real_user_id: int, is_admin_user: bool = None) -> Re
     except Exception:
         logger.exception("Failed to load active giveaway for main menu")
         show_giveaway = False
+    try:
+        show_join = await _run_bot_db(_main_menu_collections_open)
+    except Exception:
+        logger.exception("Failed to load open collections for main menu")
+        show_join = False
     return Keyboards.main_keyboard(
-        is_admin_user=is_admin_user, show_giveaway=show_giveaway
+        is_admin_user=is_admin_user, show_giveaway=show_giveaway,
+        show_join=show_join,
     )
 
 
