@@ -2312,6 +2312,36 @@ class Database:
         if self.db.get_bind().dialect.name == "postgresql":
             self.db.execute(text("SELECT pg_advisory_xact_lock(:uid)"), {"uid": user_id})
 
+    def paid_guest_wait_message(self, real_user_id: int, *, now=None) -> str:
+        """One rolling 168-hour allowance per Telegram wallet across both rounds.
+
+        Use durable payment history, including payments before this update.
+        Reading under _lock_plus_wallet makes the check atomic with the debit.
+        """
+        now = now or datetime.now()
+        last = self.db.query(func.max(PlusPoint.created_at)).filter(
+            PlusPoint.receiver_id == abs(real_user_id),
+            PlusPoint.amount < 0,
+            PlusPoint.reason.in_(("redeem_guest", "redeem_guest2")),
+        ).scalar()
+        if last is None:
+            return ""
+        available_at = last + timedelta(days=7)
+        seconds = (available_at - now).total_seconds()
+        if seconds <= 0:
+            return ""
+        minutes = max(1, int((seconds + 59) // 60))
+        days, minutes = divmod(minutes, 1440)
+        hours, minutes = divmod(minutes, 60)
+        return (f"Гость за Е: осталось {days} дн. {hours} ч. {minutes} мин. "
+                f"Доступно с {available_at:%d.%m.%Y %H:%M} UTC. Ожидайте. "
+                "Можно участвовать дилером или спонсором.")
+
+    def _check_paid_guest_weekly_limit(self, real_user_id: int):
+        message = self.paid_guest_wait_message(real_user_id)
+        if message:
+            raise ValueError(message)
+
     def _live_plus_guest_cost(self) -> int:
         value = int(self._primary_live_setting("plus_redeem_cost", "100"))
         if value <= 0:
@@ -2394,6 +2424,7 @@ class Database:
                 raise ValueError("Стоимость участия изменилась — подтвердите новую цену")
             wallet_user_id = abs(user_id)
             self._lock_plus_wallet(wallet_user_id)
+            self._check_paid_guest_weekly_limit(wallet_user_id)
             chat_id = self.get_guest_wallet_chat_id()
             if not chat_id:
                 raise ValueError("Общий Е-баланс не настроен — Е не списаны")
@@ -3348,6 +3379,7 @@ class Database:
             if participant is None or participant.role != ParticipantRole.PENDING:
                 raise ValueError("Место уже назначено или профиль недоступен")
             self._lock_plus_wallet(real_user_id)
+            self._check_paid_guest_weekly_limit(real_user_id)
             points = self.get_user_plus_total(chat_id, real_user_id)
             if points < cost:
                 raise ValueError("Недостаточно баллов для гостевого места")

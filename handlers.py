@@ -4115,11 +4115,16 @@ async def collection_two_e_guest_start(callback: CallbackQuery, state: FSMContex
     except Exception:
         logger.exception("Guest-pass lookup failed in second collection")
         passes = []
+    with Database() as db:
+        wait_message = db.paid_guest_wait_message(callback.from_user.id)
+    if wait_message and not passes:
+        await callback.answer(wait_message[:180], show_alert=True)
+        return
     if balance < offer["cost"] and not passes:
         await callback.answer(f"Нужно {offer['cost']} Е, доступно {balance} Е.", show_alert=True)
         return
     guest_buttons = []
-    if balance >= offer["cost"]:
+    if balance >= offer["cost"] and not wait_message:
         guest_buttons.append([InlineKeyboardButton(
             text=f"🪙 Оплатить {offer['cost']} Е и стать гостем",
             callback_data=f"scm2_eguest:pay:{offer['cost']}:{profile_id}",
@@ -4135,6 +4140,7 @@ async def collection_two_e_guest_start(callback: CallbackQuery, state: FSMContex
         f"Обычная стоимость: {offer['cost']} Е\n"
         f"Ваш баланс: {balance} Е\n"
         + (f"🎟 Бесплатных пропусков: {len(passes)}\n" if passes else "")
+        + (f"\n{wait_message}\n" if wait_message else "")
         + "\nВыберите способ участия. Списание Е или пропуска "
         "выполнится только после подтверждения и успешной записи.",
         reply_markup=InlineKeyboardMarkup(inline_keyboard=guest_buttons),
@@ -4739,12 +4745,17 @@ async def handle_guest_no_queue(message: Message, state: FSMContext):
     except Exception:
         logger.exception("Guest-pass lookup failed in first collection")
         passes = []
+    with Database() as db:
+        wait_message = db.paid_guest_wait_message(real_user_id)
+    if wait_message and not passes:
+        await message.answer(wait_message, parse_mode=None)
+        return
     if passes:
         with Database() as db:
             profile_id = db.get_effective_user_id(real_user_id)
             points = db.get_user_plus_total(chat_id, real_user_id)
         guest_buttons = []
-        if points >= redeem_cost:
+        if points >= redeem_cost and not wait_message:
             guest_buttons.append([InlineKeyboardButton(
                 text=f"🪙 Оплатить {redeem_cost} Е и стать гостем",
                 callback_data=f"scm1_eguest:pay:{redeem_cost}:{profile_id}",
@@ -4761,6 +4772,7 @@ async def handle_guest_no_queue(message: Message, state: FSMContext):
             f"Обычная стоимость: {redeem_cost} Е\n"
             f"Ваш баланс: {points} Е\n"
             f"🎟 Бесплатных пропусков: {len(passes)}\n\n"
+            f"{wait_message}\n"
             "Выберите способ участия. Пропуск расходуется только "
             "после успешной записи, без списания Е.",
             reply_markup=InlineKeyboardMarkup(inline_keyboard=guest_buttons),

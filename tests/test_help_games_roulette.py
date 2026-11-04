@@ -54,6 +54,40 @@ class SCMGamesHelpTests(unittest.TestCase):
         self.assertIn("20 бесплатных вращений", web)
         self.assertIn("500 Е", web)
 
+    def test_regular_users_cannot_open_admin_help_even_by_typed_button(self):
+        import asyncio
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock, patch
+        import handlers
+        from keyboards import Keyboards
+        labels={b.text for row in Keyboards.help_menu_reply(False,False).keyboard for b in row}
+        self.assertNotIn("⚙️ Раздел администратора",labels)
+        self.assertNotIn("👑 Раздел супер-админа",labels)
+        message=SimpleNamespace(from_user=SimpleNamespace(id=1234),answer=AsyncMock())
+        with patch.object(handlers,'is_admin',return_value=False),patch.object(handlers,'is_super_admin',return_value=False):
+            asyncio.run(handlers.handle_help_section_admin(message))
+            for role in ('admin','super'):
+                for title in HELP_GROUPS[role]:
+                    message.text=title
+                    asyncio.run(handlers.handle_help_topic(message))
+        message.answer.assert_not_awaited()
+
+    def test_regular_admin_does_not_receive_superadmin_help(self):
+        import asyncio
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock, patch
+        import handlers
+        from keyboards import Keyboards
+        labels={b.text for row in Keyboards.help_menu_reply(True,False).keyboard for b in row}
+        self.assertIn("⚙️ Раздел администратора",labels)
+        self.assertNotIn("👑 Раздел супер-админа",labels)
+        message=SimpleNamespace(from_user=SimpleNamespace(id=1234),answer=AsyncMock())
+        with patch.object(handlers,'is_admin',return_value=True),patch.object(handlers,'is_super_admin',return_value=False):
+            for title in HELP_GROUPS['super']:
+                message.text=title
+                asyncio.run(handlers.handle_help_topic(message))
+        message.answer.assert_not_awaited()
+
     def test_rules_popup_is_readable_and_uses_live_game_configuration(self):
         html = (ROOT / "roulette.html").read_text(encoding="utf-8")
         js = (ROOT / "roulette.js").read_text(encoding="utf-8")
