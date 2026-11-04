@@ -2313,27 +2313,28 @@ class Database:
             self.db.execute(text("SELECT pg_advisory_xact_lock(:uid)"), {"uid": user_id})
 
     def paid_guest_wait_message(self, real_user_id: int, *, now=None) -> str:
-        """One rolling 168-hour allowance per Telegram wallet across both rounds.
+        """Two admissions per rolling 168 hours per Telegram wallet across both rounds.
 
         Use durable payment history, including payments before this update.
         Reading under _lock_plus_wallet makes the check atomic with the debit.
         """
         now = now or datetime.now()
-        last = self.db.query(func.max(PlusPoint.created_at)).filter(
+        recent = self.db.query(PlusPoint.created_at).filter(
             PlusPoint.receiver_id == abs(real_user_id),
             PlusPoint.amount < 0,
             PlusPoint.reason.in_(("redeem_guest", "redeem_guest2")),
-        ).scalar()
-        if last is None:
+            PlusPoint.created_at > now - timedelta(days=7),
+        ).order_by(PlusPoint.created_at.desc(), PlusPoint.id.desc()).limit(2).all()
+        if len(recent) < 2:
             return ""
-        available_at = last + timedelta(days=7)
+        available_at = recent[1][0] + timedelta(days=7)
         seconds = (available_at - now).total_seconds()
         if seconds <= 0:
             return ""
         minutes = max(1, int((seconds + 59) // 60))
         days, minutes = divmod(minutes, 1440)
         hours, minutes = divmod(minutes, 60)
-        return (f"Гость за Е: осталось {days} дн. {hours} ч. {minutes} мин. "
+        return (f"Гость за Е: использованы 2 из 2 за 7 суток. Осталось {days} дн. {hours} ч. {minutes} мин. "
                 f"Доступно с {available_at:%d.%m.%Y %H:%M} UTC. Ожидайте. "
                 "Можно участвовать дилером или спонсором.")
 
