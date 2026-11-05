@@ -221,8 +221,8 @@ class SlotsTests(unittest.TestCase):
     def test_jackpot_adds_current_contribution_retains_one_percent_and_fraction(self):
         with Local() as db:db.get(slots.SlotsPool,1).cents=12345;db.commit()
         r=self.play(stake=101,kind='jackpot')
-        self.assertEqual((r['jackpot_gross'],r['won'],r['balance']),(127,125,10024))
-        with Local() as db:self.assertEqual(db.get(slots.SlotsPool,1).cents,249)
+        self.assertEqual((r['jackpot_gross'],r['won'],r['balance']),(127,126,10025))
+        with Local() as db:self.assertEqual(db.get(slots.SlotsPool,1).cents,149)
 
     def test_seeded_jackpot_not_reset_on_upgrade_and_regular_wins_no_fee(self):
         with Local() as db:db.get(slots.SlotsPool,1).cents=1000000;db.commit()

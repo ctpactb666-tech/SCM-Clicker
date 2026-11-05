@@ -67,7 +67,7 @@ def outcome(ticket):
 
 def payout(stake,row,pool_cents):
     if row[0]=="jackpot":
-        return (pool_cents//100)*99//100
+        return pool_cents*99//10000
     return stake*row[2]//10000
 
 
