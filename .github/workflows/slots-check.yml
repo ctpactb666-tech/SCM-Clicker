@@ -1,7 +1,7 @@
 name: SCM Slots checks
 on:
   push:
-    branches: [main, scm-slots]
+    branches: [main, scm-slots, scm-slots-visual]
     paths:
       - 'slots*'
       - 'roulette_bot.py'

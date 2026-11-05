@@ -106,12 +106,16 @@ async def state(req):
         today = datetime.utcnow().replace(hour=0, minute=0, second=0, microsecond=0)
         count = db.query(SlotsSpin.id).filter(SlotsSpin.user_id == uid, SlotsSpin.created_at >= today).count()
         recent = db.query(SlotsSpin).filter(SlotsSpin.won > SlotsSpin.stake).order_by(SlotsSpin.id.desc()).limit(8).all()
-        # No Telegram IDs or personal wallet values are published in a shared feed.
+        from models import NicknameRegistry
+        ids = {r.user_id for r in recent}
+        names = dict(db.query(NicknameRegistry.user_id, NicknameRegistry.game_nickname).filter(
+            NicknameRegistry.user_id.in_(ids)).all()) if ids else {}
+        # Only game nicknames are shown; Telegram IDs and private wallet values stay private.
         return j({"balance": _wallet_read(db, uid), "jackpot": pool.cents // 100,
                   "enabled": public_enabled(db), "is_super": is_super(uid),
                   "config": cfg, "paytable": table(), "rtp": nominal_rtp(cfg["pool_percent"]),
                   "today": count, "history": history(db, uid),
-                  "recent": [{"won": r.won, "stake": r.stake, "title": json.loads(r.result)["title"]} for r in recent]})
+                  "recent": [{"won": r.won, "stake": r.stake, "name": str(names.get(r.user_id) or "Игрок"), "title": json.loads(r.result)["title"]} for r in recent]})
 
 
 def play(uid, data):

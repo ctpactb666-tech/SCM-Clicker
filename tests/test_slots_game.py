@@ -134,6 +134,23 @@ class SlotsTests(unittest.TestCase):
             self.assertEqual(db.get(slots.SlotsPool, 1).cents, 45)
             self.assertEqual(wallet(db, 1), 10033)
 
+    def test_every_paid_outcome_credits_authoritative_wallet(self):
+        cursor = 0
+        for row in PAYTABLE:
+            if row[0] != "jackpot":
+                key = "test_payment_" + row[0].ljust(10, "0")
+                with self.subTest(outcome=row[0]):
+                    with Local() as db:
+                        before = wallet(db, 1)
+                    r = self.play(key=key, stake=100, ticket=cursor)
+                    expected = 100 * row[2] // 10000
+                    self.assertEqual(r["won"], expected)
+                    self.assertEqual(r["net"], expected - 100)
+                    with Local() as db:
+                        self.assertEqual(wallet(db, 1), before - 100 + expected)
+                        self.assertEqual(db.query(slots.SlotsSpin).filter_by(request_key=key).one().won, expected)
+            cursor += row[1]
+
     def test_no_balance_no_charge(self):
         with self.assertRaises(ValueError):
             self.play(stake=10001)
