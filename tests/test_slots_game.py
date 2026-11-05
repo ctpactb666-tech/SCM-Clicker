@@ -38,6 +38,12 @@ class Point(Base):
     amount = Column(BigInteger)
 
 
+class NicknameRegistry(Base):
+    __tablename__ = "nicknames"
+    user_id = Column(BigInteger, primary_key=True)
+    game_nickname = Column(String)
+
+
 Base.metadata.create_all(engine)
 
 
@@ -56,6 +62,7 @@ def delta(_, uid, amount, **kwargs):
 
 models = types.ModuleType("models")
 models.SessionLocal, models.engine, models.Settings = Local, engine, Settings
+models.NicknameRegistry = NicknameRegistry
 roulette = types.ModuleType("roulette")
 roulette.is_super = lambda uid: uid == 1
 roulette.is_admin = lambda db, uid: uid == 1
@@ -246,6 +253,30 @@ class SlotsTests(unittest.TestCase):
         with patch.dict(sys.modules, {"clicker_api": api}):
             response = asyncio.run(slots.admin_save(Request()))
         self.assertEqual(response.status, 403)
+
+    def test_game_settings_cannot_enable_public_access(self):
+        class Request:
+            uid = 1
+            async def json(self):
+                return {"enabled": True, "config": {"stakes": [100, 500], "daily_limit": 100}}
+        with patch.dict(sys.modules, {"clicker_api": api}):
+            response = asyncio.run(slots.admin_save(Request()))
+        self.assertEqual(response.status, 200)
+        with Local() as db:
+            self.assertFalse(slots.public_enabled(db))
+            self.assertEqual(slots.config(db)["daily_limit"], 100)
+
+    def test_regular_player_state_has_no_odds_or_rtp(self):
+        slots.set_public(True)
+        class Request:
+            uid = 2
+        with patch.dict(sys.modules, {"clicker_api": api}):
+            response = asyncio.run(slots.state(Request()))
+        data = json.loads(response.text)
+        self.assertEqual(data["paytable"], [])
+        self.assertIsNone(data["rtp"])
+        self.assertFalse(data["is_super"])
+        self.assertNotIn("pool_percent", data["config"])
 
     def test_routes_install(self):
         app = web.Application()
