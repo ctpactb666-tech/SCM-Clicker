@@ -1,7 +1,7 @@
-SCM Slots reel audio
-Source: https://sfxmint.com/sounds/mechanical-slot-machine-11
-File: https://sfxmint.com/dl/mechanical-slot-machine-11.mp3
-Title: Classic Mechanical Slot Machine Reel Spin 11
-License: CC0 1.0 Universal, https://creativecommons.org/publicdomain/zero/1.0/
-Source describes this asset as AI-generated; it is not a field recording.
-Downloaded 2026-11-06.
+SCM Slots audio assets
+
+slots-reel.mp3: user-supplied mehan-igravtomat.mp3, unmodified.
+slots-jackpot.mp3: user-supplied jackpot.mp3, unmodified.
+Supplied by project owner on 2026-11-06 for use in SCM Slots.
+No third-party licence is inferred from this instruction.
+The earlier SFXMint reel asset has been replaced.

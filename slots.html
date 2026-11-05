@@ -109,7 +109,7 @@ function resultGrid(result){return result.grid||[symbolOrder.slice(0,3),displayS
 function highlightLines(result){const used=result.line_results||[{row_index:1,won:result.won}];document.querySelectorAll('.payline').forEach(el=>{const row=used.find(x=>x.row_index===Number(el.dataset.row));el.classList.toggle('inactive',!row);el.classList.toggle('winning',!!row&&row.won>0);el.classList.toggle('losing',!!row&&row.won===0)})}
 let held=false,holdTimer=null,repeatTimer=null,suppressClick=false,holdStarted=false,holdPointer=null;
 function stopHold(){held=false;holdStarted=false;clearTimeout(holdTimer);clearTimeout(repeatTimer);$('spin').classList.remove('holding');$('holdHint').textContent='Зажмите «Крутить» — авто · нажмите ещё раз — стоп';controls()}
-function nextHeldSpin(){if(!held||pending||!state)return;const n=totalBet();if(n>=state.balance||betValue()<Math.min(...state.config.stakes)){stopHold();return}repeatTimer=setTimeout(()=>{if(held)void run()},1100)}
+function nextHeldSpin(){if(!held||pending||!state)return;const n=totalBet();if(n>=state.balance||betValue()<Math.min(...state.config.stakes)){stopHold();return}repeatTimer=setTimeout(()=>{if(held)void run()},Math.max(1100,jackpotHoldUntil-performance.now()+100))}
 function showResult(r,updateWallet=true){
  const profit=r.net>0,partial=r.won>0&&r.net<0,even=r.net===0;
  $('result').className='result '+(profit?'result-win':partial?'result-partial':'result-loss');
@@ -129,15 +129,16 @@ function showResult(r,updateWallet=true){
 try{muted=localStorage.getItem('scm_slots_muted')==='1'}catch(_){}
 function soundButton(){$('sound').textContent=muted?'🔇':'🔊';$('sound').setAttribute('aria-pressed',String(!muted))}
 soundButton();
-let master=null,spinSound=null,noiseBuffer=null;const reelAudio=new Audio('/slots-reel.mp3');reelAudio.preload='auto';reelAudio.volume=.55;
-function initAudio(){try{if(!audio){audio=new(window.AudioContext||window.webkitAudioContext)({latencyHint:'interactive'});master=audio.createGain();master.gain.value=.55;const limiter=audio.createDynamicsCompressor();limiter.threshold.value=-16;limiter.knee.value=12;limiter.ratio.value=6;master.connect(limiter);limiter.connect(audio.destination);noiseBuffer=audio.createBuffer(1,audio.sampleRate,audio.sampleRate);const samples=noiseBuffer.getChannelData(0);for(let i=0;i<samples.length;i++)samples[i]=Math.random()*2-1}void audio.resume()}catch(_){}}
+let master=null,spinSound=null,jackpotSound=null,jackpotBufferPromise=null,jackpotEpoch=0,jackpotHoldUntil=0;const jackpotBytes=fetch('/slots-jackpot.mp3?v=ivan-20261106').then(r=>{if(!r.ok)throw new Error('Audio unavailable');return r.arrayBuffer()}).catch(()=>null);const reelAudio=new Audio('/slots-reel.mp3?v=ivan-20261106');reelAudio.preload='auto';reelAudio.volume=.55;
+function initAudio(){try{if(!audio){audio=new(window.AudioContext||window.webkitAudioContext)({latencyHint:'interactive'});master=audio.createGain();master.gain.value=.55;const limiter=audio.createDynamicsCompressor();limiter.threshold.value=-16;limiter.knee.value=12;limiter.ratio.value=6;master.connect(limiter);limiter.connect(audio.destination)}void audio.resume();if(!jackpotBufferPromise)jackpotBufferPromise=jackpotBytes.then(bytes=>bytes?audio.decodeAudioData(bytes.slice(0)):null).catch(()=>null)}catch(_){}}
+function stopJackpotSound(){jackpotEpoch++;jackpotHoldUntil=0;if(jackpotSound){try{jackpotSound.stop();jackpotSound.disconnect()}catch(_){}jackpotSound=null}}
+async function playJackpotSound(){stopJackpotSound();if(muted||document.hidden||!audio||!master)return;const epoch=jackpotEpoch;jackpotHoldUntil=performance.now()+4500;const buffer=await jackpotBufferPromise;if(!buffer||epoch!==jackpotEpoch||muted||document.hidden)return;const source=audio.createBufferSource();source.buffer=buffer;source.connect(master);jackpotSound=source;jackpotHoldUntil=performance.now()+buffer.duration*1000;source.onended=()=>{source.disconnect();if(jackpotSound===source)jackpotSound=null};source.start()}
 function tone(freq,duration=.15,type='sine',volume=.05,delay=0){if(muted||!audio||!master)return;const t=audio.currentTime+delay,o=audio.createOscillator(),g=audio.createGain();o.type=type;o.frequency.setValueAtTime(freq,t);g.gain.setValueAtTime(.0001,t);g.gain.exponentialRampToValueAtTime(Math.max(.0002,volume),t+.008);g.gain.exponentialRampToValueAtTime(.0001,t+duration);o.connect(g);g.connect(master);o.start(t);o.stop(t+duration+.02);o.onended=()=>{o.disconnect();g.disconnect()}}
-function noisePulse(duration=.055,volume=.04,frequency=1800){if(muted||!audio||!master||!noiseBuffer)return;const source=audio.createBufferSource(),filter=audio.createBiquadFilter(),gain=audio.createGain(),t=audio.currentTime;source.buffer=noiseBuffer;filter.type='bandpass';filter.frequency.value=frequency;filter.Q.value=1.2;gain.gain.setValueAtTime(volume,t);gain.gain.exponentialRampToValueAtTime(.0001,t+duration);source.connect(filter);filter.connect(gain);gain.connect(master);source.start(t);source.stop(t+duration);source.onended=()=>{source.disconnect();filter.disconnect();gain.disconnect()}}
-function startSpinSound(){stopSpinSound();if(muted||document.hidden)return;spinSound=reelAudio;reelAudio.currentTime=0;void reelAudio.play().catch(()=>{if(spinSound===reelAudio)spinSound=null})}
+function startSpinSound(){stopSpinSound();stopJackpotSound();if(muted||document.hidden)return;spinSound=reelAudio;reelAudio.currentTime=0;void reelAudio.play().catch(()=>{if(spinSound===reelAudio)spinSound=null})}
 function stopSpinSound(){reelAudio.pause();reelAudio.currentTime=0;spinSound=null}
 function reelStopSound(i){try{tg?.HapticFeedback?.impactOccurred('light')}catch(_){}}
-function melody(jackpot=false){const notes=jackpot?[261.63,329.63,392,523.25,659.25,783.99,1046.5,1318.5]:[523.25,659.25,783.99,1046.5];notes.forEach((n,i)=>{tone(n,jackpot?.7:.4,'sine',.075,i*.085);tone(n*2,.25,'triangle',.013,i*.085)});if(jackpot){[261.63,329.63,392,523.25].forEach(n=>tone(n,1.5,'sine',.025,.7));noisePulse(.35,.025,4200)}}
-$('sound').onclick=()=>{muted=!muted;initAudio();soundButton();if(muted)stopSpinSound();else if(busy)startSpinSound();try{localStorage.setItem('scm_slots_muted',muted?'1':'0')}catch(_){}};
+function melody(jackpot=false){if(jackpot){void playJackpotSound();return}const notes=[523.25,659.25,783.99,1046.5];notes.forEach((n,i)=>{tone(n,.4,'sine',.075,i*.085);tone(n*2,.25,'triangle',.013,i*.085)})}
+$('sound').onclick=()=>{muted=!muted;initAudio();soundButton();if(muted){stopSpinSound();stopJackpotSound()}else if(busy)startSpinSound();try{localStorage.setItem('scm_slots_muted',muted?'1':'0')}catch(_){}};
 async function api(path,body){const response=await fetch('/api/slots/'+path,{method:body?'POST':'GET',headers:{'Content-Type':'application/json','X-Telegram-Init-Data':tg?.initData||''},body:body?JSON.stringify(body):undefined,signal:AbortSignal.timeout(20000)});let d;try{d=await response.json()}catch(_){throw new Error('Сервер временно недоступен')}if(!response.ok){const e=new Error(d.error||'Ошибка сервера');e.status=response.status;throw e}return d}
 let pending=null;const pendingKey='scm_slots_pending_'+(tg?.initDataUnsafe?.user?.id||'unknown');
 try{pending=JSON.parse(localStorage.getItem(pendingKey)||'null');if(!pending||!Number.isSafeInteger(pending.stake)||![1,2,3].includes(pending.lines??1)||typeof pending.request_key!=='string')pending=null}catch(_){}
@@ -163,7 +164,7 @@ let ticket=pending;if(!ticket){ticket={stake:betValue(),lines:selectedLines,requ
 const animated=!window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 if(animated)startReels();startSpinSound();
 try{const result=await api('spin',ticket);const grid=resultGrid(result);
-if(animated){await delay(Math.max(0,650-(performance.now()-began)));await Promise.all(reels.map((el,i)=>landReel(el,grid.map(row=>row[i]),i)))}else paintGrid(grid);
+if(animated){await delay(Math.max(0,Math.max(650,(Number.isFinite(reelAudio.duration)?reelAudio.duration:4.023)*1000-1790)-(performance.now()-began)));await Promise.all(reels.map((el,i)=>landReel(el,grid.map(row=>row[i]),i)))}else paintGrid(grid);
 stopSpinSound();remember(null);allIn=false;showResult(result);highlightLines(result);
 if(result.net>0||result.outcome==='jackpot'){$('cabinet').classList.add('win');if(result.outcome==='jackpot')$('cabinet').classList.add('jackpot');melody(result.outcome==='jackpot');if(result.outcome==='jackpot')fireworks();try{tg?.HapticFeedback?.notificationOccurred('success')}catch(_){}}else if(result.won>0){tone(392,.25,'sine',.055)}else{$('cabinet').classList.add('loss');tone(110,.22,'triangle',.035)}
 try{await refresh()}catch(_){state.balance=result.balance;state.jackpot=result.jackpot;state.today++;render()}
@@ -183,7 +184,7 @@ $('spin').onkeyup=e=>{if(e.key===' '||e.key==='Enter'){e.preventDefault();if(hol
 window.addEventListener('blur',stopHold);
 $('cancel').onclick=()=>$('confirm').close();$('accept').onclick=()=>{$('confirm').close();run()};
 document.querySelectorAll('[data-panel]').forEach(b=>b.onclick=()=>{stopHold();document.querySelectorAll('dialog[open]').forEach(d=>d.close());$(b.dataset.panel).showModal()});document.querySelectorAll('[data-close]').forEach(b=>b.onclick=()=>$(b.dataset.close).close());
-document.addEventListener('visibilitychange',()=>{if(document.hidden){stopHold();stopSpinSound();audio?.suspend()}else if(!busy){refresh().catch(e=>{$('result').textContent=e.message})}});
+document.addEventListener('visibilitychange',()=>{if(document.hidden){stopHold();stopSpinSound();stopJackpotSound();audio?.suspend()}else if(!busy){refresh().catch(e=>{$('result').textContent=e.message})}});
 refresh().then(()=>{if(pending)$('result').textContent='Есть незавершённый запрос. Проверьте его результат кнопкой ниже.'}).catch(e=>{$('result').textContent=e.message;$('result').className='result error';$('spin').textContent='Игра недоступна'});
 
 </script></body></html>

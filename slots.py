@@ -258,4 +258,10 @@ def install_routes(app):
                                 headers={"Cache-Control": "public, max-age=86400"})
     app.router.add_get("/slots-reel.mp3", reel_audio)
 
+    async def jackpot_audio(req):
+        return web.FileResponse(Path(__file__).with_name("slots-jackpot.mp3"),
+                                headers={"Cache-Control": "public, max-age=86400"})
+    app.router.add_get("/slots-jackpot.mp3", jackpot_audio)
+
+
 
