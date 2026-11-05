@@ -8,9 +8,10 @@ on:
       - 'keyboards.py'
       - 'clicker_api.py'
       - 'tests/test_slots_game.py'
+      - 'tests/slots_browser.cjs'
       - '.github/workflows/slots-check.yml'
   pull_request:
-    paths: ['slots*', 'tests/test_slots_game.py']
+    paths: ['slots*', 'tests/test_slots_game.py', 'tests/slots_browser.cjs']
 permissions:
   contents: read
 jobs:
