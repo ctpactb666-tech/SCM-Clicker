@@ -114,7 +114,7 @@ async def state(req):
         cfg = {k: cfg[k] for k in ("stakes", "daily_limit")}
         return j({"balance": _wallet_read(db, uid), "jackpot": pool.cents // 100,
                   "enabled": public_enabled(db), "is_super": is_super(uid),
-                  "config": cfg, "paytable": table() if is_super(uid) else [], "rtp": nominal_rtp() if is_super(uid) else None, "jackpot_payout_percent": 99,
+                  "config": cfg, "payout_table": [{k: r[k] for k in ("id", "multiplier", "symbols")} for r in table()], "paytable": table() if is_super(uid) else [], "rtp": nominal_rtp() if is_super(uid) else None, "jackpot_payout_percent": 99,
                   "today": count, "history": history(db, uid),
                   "recent": [{"won": r.won, "stake": r.stake, "name": str(names.get(r.user_id) or "Игрок"), "title": json.loads(r.result)["title"]} for r in recent]})
 
@@ -252,4 +252,10 @@ def install_routes(app):
         return web.FileResponse(Path(__file__).with_name("slots-cabinet.png"),
                                 headers={"Cache-Control": "public, max-age=86400"})
     app.router.add_get("/slots-cabinet.png", frame)
+
+    async def reel_audio(req):
+        return web.FileResponse(Path(__file__).with_name("slots-reel.mp3"),
+                                headers={"Cache-Control": "public, max-age=86400"})
+    app.router.add_get("/slots-reel.mp3", reel_audio)
+
 

@@ -11,6 +11,7 @@ const fs=require('fs'),assert=require('node:assert/strict');
  await page.route('https://slots.test/**',async r=>{
   const url=new URL(r.request().url());
   if(url.pathname==='/slots')return r.fulfill({contentType:'text/html',body:fs.readFileSync('slots.html','utf8')});
+  if(url.pathname==='/slots-reel.mp3')return r.fulfill({contentType:'audio/mpeg',body:fs.readFileSync('slots-reel.mp3')});
   if(url.pathname==='/slots-cabinet.png')return r.fulfill({contentType:'image/png',body:fs.readFileSync('slots-cabinet.png')});
   if(url.pathname==='/api/slots/state')return r.fulfill({json:state()});
   if(url.pathname==='/api/slots/spin'){
@@ -44,7 +45,8 @@ const fs=require('fs'),assert=require('node:assert/strict');
  await page.waitForFunction(()=>document.querySelector('#lever').classList.contains('pulling'));
  assert.equal(await page.locator('.reel.spinning').count(),3);
  assert.equal(await page.evaluate(()=>audio.state),'running');
- assert.equal(await page.evaluate(()=>spinSound),null);
+ await page.waitForFunction(()=>!reelAudio.paused&&reelAudio.currentTime>0);
+ assert.equal(await page.evaluate(()=>spinSound===reelAudio),true);
  await page.waitForTimeout(200);
  await page.screenshot({path:'/tmp/scm-slots-lever-motion.png'});
  assert.ok(await page.locator('.track').first().evaluate(e=>e.getAnimations().length)>0);
