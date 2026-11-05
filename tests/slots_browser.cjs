@@ -81,14 +81,20 @@ const fs=require('fs'),assert=require('node:assert/strict');
  await page.waitForFunction(()=>document.querySelector('.result-label')?.textContent==='СТАВКА ВЕРНУЛАСЬ');
  assert.match(await page.locator('.result-net').innerText(),/0 Е/);assert.equal(balance,24750);
  await page.waitForFunction(()=>!document.querySelector('#spin').disabled);
- // Hold through two cycles, release during the second. No third request may start.
+ // A long press latches auto mode; releasing must not stop it. A new tap does.
  await page.locator('#spin').scrollIntoViewIfNeeded();await page.locator('#spin').hover();
  await page.mouse.down();
+ for(let n=0;n<100&&spins<4;n++)await page.waitForTimeout(100);
+ assert.equal(spins,4);
+ await page.mouse.up();
+ assert.equal(await page.locator('#spin').innerText(),'ОСТАНОВИТЬ АВТО');
+ assert.equal(await page.locator('#spin').isEnabled(),true);
  for(let n=0;n<100&&spins<5;n++)await page.waitForTimeout(100);
  assert.equal(spins,5);
- await page.mouse.up();
+ await page.locator('#spin').click();
  await page.waitForTimeout(3500);
  assert.equal(spins,5);
+ assert.equal(await page.evaluate(()=>held),false);
  assert.match(await page.locator('.result-net').innerText(),/−500/);
  await page.locator('[data-panel="info"]').click();
  await page.locator('[data-panel="history"]').click();

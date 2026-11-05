@@ -59,11 +59,11 @@ button:not(.tool):not(:disabled):active{filter:brightness(1.1);transform:transla
 <div class="result" id="result" role="status" aria-live="polite">Выберите ставку и нажмите «Крутить»</div>
 <section class="wager" aria-label="Выбор ставки"><div class="bet-title">Е ЗА ЛИНИЮ <span id="lineCost">1 линия</span></div><div class="stakes" id="stakes"></div>
 <div class="custom"><div class="amount"><input id="bet" type="number" min="100" step="1" inputmode="numeric" aria-label="Своя ставка" value="100"><span>Е</span></div><div class="line-controls" role="group" aria-label="Количество линий"><button data-lines="1" class="selected" aria-pressed="true">1</button><button data-lines="2" aria-pressed="false">2</button><button data-lines="3" aria-pressed="false">3</button></div><button id="all">ВА-БАНК</button></div></section>
-<div class="spin-area"><button class="primary" id="spin" disabled>ЗАГРУЗКА…</button><button class="primary hidden" id="retry">Проверить вращение</button><p class="hold-hint" id="holdHint">Удерживайте «Крутить» для серии вращений</p></div>
+<div class="spin-area"><button class="primary" id="spin" disabled>ЗАГРУЗКА…</button><button class="primary hidden" id="retry">Проверить вращение</button><p class="hold-hint" id="holdHint">Зажмите «Крутить» — авто · нажмите ещё раз — стоп</p></div>
 <section class="card" id="recent"><h2>🏆 ПОСЛЕДНИЕ ВЫИГРЫШИ</h2><div id="wins"></div></section>
 <p class="foot">Игровые ебалы · без вывода денег</p>
 </main>
-<dialog class="panel" id="info"><button class="panel-close" data-close="info" aria-label="Закрыть">✕</button><h3>SCM Slots</h3><p class="note">Один тап — одно вращение. Удерживайте кнопку для серии по выбранной ставке; отпустите, чтобы остановить новые вращения. Текущее вращение всегда завершается.</p><p class="note">«Ва-банк» ставит весь выбранный баланс после подтверждения и не запускает серию. 1 линия — центральный ряд, 2 — верхний и центральный, 3 — все ряды. Общая ставка равна ставке за линию × числу линий. Каждая активная линия рассчитывается отдельно. SCM★ — эксклюзив ×5, три монеты SCM с короной — джекпот. С обычных выплат комиссия не снимается. Джекпот: 99% победителю, 1% остаётся в банке. Выплата включает ставку. Зелёный итог — чистая прибыль, отрицательный — потеря части или всей ставки.</p><button data-panel="history">Моя история</button></dialog>
+<dialog class="panel" id="info"><button class="panel-close" data-close="info" aria-label="Закрыть">✕</button><h3>SCM Slots</h3><p class="note">Один тап — одно вращение. Зажмите «Крутить» на мгновение, чтобы включить автокручение по выбранной ставке. После включения палец можно убрать. Для остановки нажмите «Остановить авто»: текущее вращение завершится, новые не начнутся. При закрытии игры, нехватке баланса или ошибке автокручение выключается.</p><p class="note">«Ва-банк» ставит весь выбранный баланс после подтверждения и не запускает серию. 1 линия — центральный ряд, 2 — верхний и центральный, 3 — все ряды. Общая ставка равна ставке за линию × числу линий. Каждая активная линия рассчитывается отдельно. SCM★ — эксклюзив ×5, три монеты SCM с короной — джекпот. С обычных выплат комиссия не снимается. Джекпот: 99% победителю, 1% остаётся в банке. Выплата включает ставку. Зелёный итог — чистая прибыль, отрицательный — потеря части или всей ставки.</p><button data-panel="history">Моя история</button></dialog>
 
 <dialog class="panel" id="history"><button class="panel-close" data-close="history" aria-label="Закрыть">✕</button><h3>История моих вращений</h3><div id="historybody"></div></dialog>
 
@@ -108,7 +108,7 @@ function cleanupReels(){for(const [el,x]of reelMotions){clearInterval(x.ramp);x.
 function resultGrid(result){return result.grid||[symbolOrder.slice(0,3),displaySymbols(result.symbols),symbolOrder.slice(1,4)]}
 function highlightLines(result){const used=result.line_results||[{row_index:1,won:result.won}];document.querySelectorAll('.payline').forEach(el=>{const row=used.find(x=>x.row_index===Number(el.dataset.row));el.classList.toggle('inactive',!row);el.classList.toggle('winning',!!row&&row.won>0);el.classList.toggle('losing',!!row&&row.won===0)})}
 let held=false,holdTimer=null,repeatTimer=null,suppressClick=false,holdStarted=false,holdPointer=null;
-function stopHold(){held=false;clearTimeout(holdTimer);clearTimeout(repeatTimer);$('spin').classList.remove('holding');$('holdHint').textContent='Удерживайте «Крутить» для серии вращений'}
+function stopHold(){held=false;holdStarted=false;clearTimeout(holdTimer);clearTimeout(repeatTimer);$('spin').classList.remove('holding');$('holdHint').textContent='Зажмите «Крутить» — авто · нажмите ещё раз — стоп';controls()}
 function nextHeldSpin(){if(!held||pending||!state)return;const n=totalBet();if(n>=state.balance||betValue()<Math.min(...state.config.stakes)){stopHold();return}repeatTimer=setTimeout(()=>{if(held)void run()},1100)}
 function showResult(r,updateWallet=true){
  const profit=r.net>0,partial=r.won>0&&r.net<0,even=r.net===0;
@@ -144,7 +144,7 @@ try{pending=JSON.parse(localStorage.getItem(pendingKey)||'null');if(!pending||!N
 function remember(value){pending=value;try{if(value)localStorage.setItem(pendingKey,JSON.stringify(value));else localStorage.removeItem(pendingKey)}catch(_){}}
 if(pending){selectedLines=pending.lines??1;paintLines()}
 function betValue(){return Number($('bet').value)}
-function controls(){const n=betValue();$('all').classList.toggle('selected',allIn);$('spin').disabled=busy||!!pending||!state||!Number.isSafeInteger(n)||n<Math.min(...state.config.stakes)||totalBet()>state.balance||totalBet()>1e12;$('spin').textContent=(busy?'ВРАЩЕНИЕ… · ':held?'СЕРИЯ · ':'КРУТИТЬ · ')+fmt(totalBet()||0)+' Е';$('lineCost').textContent=selectedLines+' '+(selectedLines===1?'линия':'линии');for(const el of document.querySelectorAll('#stakes button,[data-lines],#all,#bet'))el.disabled=busy||!!pending; $('retry').classList.toggle('hidden',!pending||busy);$('spin').classList.toggle('hidden',!!pending&&!busy);for(const b of document.querySelectorAll('#stakes button'))b.classList.toggle('selected',Number(b.dataset.bet)===n&&!allIn)}
+function controls(){const n=betValue();$('all').classList.toggle('selected',allIn);$('spin').disabled=!held&&(busy||!!pending||!state||!Number.isSafeInteger(n)||n<Math.min(...state.config.stakes)||totalBet()>state.balance||totalBet()>1e12);$('spin').setAttribute('aria-pressed',String(held&&holdStarted));$('spin').textContent=held&&holdStarted?'ОСТАНОВИТЬ АВТО':(busy?'ВРАЩЕНИЕ… · ':'КРУТИТЬ · ')+fmt(totalBet()||0)+' Е';$('lineCost').textContent=selectedLines+' '+(selectedLines===1?'линия':'линии');for(const el of document.querySelectorAll('#stakes button,[data-lines],#all,#bet'))el.disabled=busy||!!pending||held; $('retry').classList.toggle('hidden',!pending||busy);$('spin').classList.toggle('hidden',!!pending&&!busy);for(const b of document.querySelectorAll('#stakes button'))b.classList.toggle('selected',Number(b.dataset.bet)===n&&!allIn)}
 function choose(n,isAll=false){allIn=isAll;$('bet').value=n;controls()}
 $('bet').oninput=()=>{allIn=false;controls()};$('all').onclick=()=>choose(Math.floor(state.balance/selectedLines),true);
 document.querySelectorAll('[data-lines]').forEach(b=>b.onclick=()=>{selectedLines=Number(b.dataset.lines);allIn=false;paintLines();controls()});
@@ -172,14 +172,14 @@ finally{stopSpinSound();cleanupReels();busy=false;controls();nextHeldSpin()}}
 $('retry').onclick=run;
 
 function singleSpin(){if(busy||$('spin').disabled)return;if(allIn||totalBet()===state.balance){$('confirmText').textContent='Поставить '+fmt(totalBet())+' Е: '+selectedLines+' линии × '+fmt(betValue())+' Е. Остаток: '+fmt(state.balance-totalBet())+' Е?';$('confirm').showModal()}else void run()}
-function beginHold(){if(busy||$('spin').disabled)return;holdStarted=false;suppressClick=false;held=true;holdTimer=setTimeout(()=>{if(!held)return;holdStarted=true;suppressClick=true;if(allIn||totalBet()===state.balance){stopHold();singleSpin();return}$('spin').classList.add('holding');$('holdHint').textContent='Серия идёт · отпустите кнопку для остановки';void run()},650)}
-$('spin').onpointerdown=e=>{if(e.button!==0)return;holdPointer=e.pointerId;beginHold()};
-window.addEventListener('pointerup',e=>{if(e.pointerId===holdPointer){stopHold();holdPointer=null}});
+function beginHold(){if(busy||$('spin').disabled)return;holdStarted=false;suppressClick=false;held=true;holdTimer=setTimeout(()=>{if(!held)return;holdStarted=true;suppressClick=true;if(allIn||totalBet()===state.balance){stopHold();singleSpin();return}$('spin').classList.add('holding');$('holdHint').textContent='Автокручение включено · нажмите кнопку для остановки';void run()},650)}
+$('spin').onpointerdown=e=>{if(e.button!==0)return;if(held&&holdStarted){stopHold();suppressClick=true;return}holdPointer=e.pointerId;beginHold()};
+window.addEventListener('pointerup',e=>{if(e.pointerId===holdPointer){if(!holdStarted)stopHold();holdPointer=null}});
 window.addEventListener('pointercancel',()=>{stopHold();holdPointer=null;suppressClick=false});
 $('spin').addEventListener('contextmenu',e=>e.preventDefault());
-$('spin').onclick=()=>{if(suppressClick){suppressClick=false;return}stopHold();singleSpin()};
-$('spin').onkeydown=e=>{if(e.key===' '||e.key==='Enter'){e.preventDefault();if(!e.repeat)beginHold()}};
-$('spin').onkeyup=e=>{if(e.key===' '||e.key==='Enter'){e.preventDefault();const wasLong=holdStarted;stopHold();if(!wasLong)singleSpin();suppressClick=false}};
+$('spin').onclick=()=>{if(suppressClick){suppressClick=false;return}if(held&&holdStarted){stopHold();return}stopHold();singleSpin()};
+$('spin').onkeydown=e=>{if(e.key===' '||e.key==='Enter'){e.preventDefault();if(!e.repeat){if(held&&holdStarted){stopHold();suppressClick=true}else beginHold()}}};
+$('spin').onkeyup=e=>{if(e.key===' '||e.key==='Enter'){e.preventDefault();if(holdStarted){suppressClick=false;return}if(suppressClick){suppressClick=false;return}stopHold();singleSpin()}};
 window.addEventListener('blur',stopHold);
 $('cancel').onclick=()=>$('confirm').close();$('accept').onclick=()=>{$('confirm').close();run()};
 document.querySelectorAll('[data-panel]').forEach(b=>b.onclick=()=>{stopHold();document.querySelectorAll('dialog[open]').forEach(d=>d.close());$(b.dataset.panel).showModal()});document.querySelectorAll('[data-close]').forEach(b=>b.onclick=()=>$(b.dataset.close).close());
