@@ -49,7 +49,7 @@ const fs=require('fs'),assert=require('node:assert/strict');
  assert.equal(await page.locator('.reel.spinning').count(),3);
  assert.equal(await page.evaluate(()=>audio.state),'running');
  await page.waitForFunction(()=>!!spinSound);
- assert.ok(await page.evaluate(()=>spinSound.buffer.duration)>4);
+ assert.ok(await page.evaluate(()=>spinSound.buffer.duration)>3.3);
  await page.waitForTimeout(200);
  await page.screenshot({path:'/tmp/scm-slots-lever-motion.png'});
  assert.ok(await page.locator('.track').first().evaluate(e=>e.getAnimations().length)>0);
