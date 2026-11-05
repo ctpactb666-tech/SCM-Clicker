@@ -60,7 +60,7 @@ class Keyboards:
         )
 
     @staticmethod
-    def games_keyboard(is_admin_user: bool = False) -> ReplyKeyboardMarkup:
+    def games_keyboard(is_admin_user: bool = False, show_slots: bool = False) -> ReplyKeyboardMarkup:
         """Games list under the Telegram input field (not an unsigned WebApp).
 
         Launchers must stay authenticated INLINE WebApp buttons sent in response
@@ -78,6 +78,8 @@ class Keyboards:
                 show_roulette = False
         if show_roulette:
             keyboard.append([KeyboardButton(text="🎰 Рулетка")])
+        if show_slots:
+            keyboard.append([KeyboardButton(text="🎰 SCM Slots")])
         keyboard.append([KeyboardButton(text="🔙 Главное меню")])
         return ReplyKeyboardMarkup(
             keyboard=keyboard,

@@ -110,7 +110,7 @@ async def cancel_nickname_referral_code(callback: CallbackQuery):
 
 # Register additional games here when their public access gate is implemented.
 # No placeholder controls are shown for games that have not been installed.
-GAME_ACCESS_REGISTRY = (("roulette", "🎰 Рулетка"),)
+GAME_ACCESS_REGISTRY = (("roulette", "🎰 Рулетка"), ("slots", "🎰 SCM Slots"))
 
 
 def _games_access_keyboard(db):
@@ -118,8 +118,11 @@ def _games_access_keyboard(db):
     for game_key, label in GAME_ACCESS_REGISTRY:
         if game_key == "roulette":
             on = public_enabled(db)
+        elif game_key == "slots":
+            from slots import public_enabled as slots_enabled
+            on = slots_enabled(db)
         else:
-            continue  # Do not expose a new game without its actual settings gate.
+            continue
         rows.append([InlineKeyboardButton(
             text=f"{label} — {'🟢 ВКЛЮЧЕНА' if on else '🔴 ВЫКЛЮЧЕНА'}",
             callback_data=f"games:access:open:{game_key}",
@@ -155,6 +158,7 @@ def _games_access_message():
     )
 
 
+@router.message(F.chat.type == "private", F.text == "🎮 Мои игры")
 @router.message(F.chat.type == "private", F.text == "🎮 Наши игры")
 async def games_selection_menu(message: Message, state: FSMContext):
     """Open Telegram reply keyboard with all games; preserve signed Mini App launches.
@@ -173,6 +177,13 @@ async def games_selection_menu(message: Message, state: FSMContext):
     except Exception:
         show_roulette = False
 
+    try:
+        from slots import allowed as slots_allowed
+        with SessionLocal() as db:
+            show_slots = slots_allowed(db, message.from_user.id)
+    except Exception:
+        show_slots = False
+
     # Do not leave an old registration/admin FSM state active: otherwise
     # a game button could be interpreted as a nickname, amount, or receipt.
     await state.clear()
@@ -184,7 +195,7 @@ async def games_selection_menu(message: Message, state: FSMContext):
         "профиля. Со второго профиля играть нельзя. Сменить профиль: "
         "«👤 Профиль» → «Основной профиль».\n\n"
         "Для возврата нажмите «🔙 Главное меню».",
-        reply_markup=Keyboards.games_keyboard(is_admin_user=show_roulette),
+        reply_markup=Keyboards.games_keyboard(is_admin_user=show_roulette, show_slots=show_slots),
         parse_mode=None,
     )
     try:
@@ -431,3 +442,57 @@ async def roulette_pass_use(callback: CallbackQuery, state: FSMContext):
     await callback.answer("Пропуск использован")
 
 
+
+
+# SCM Slots uses an independent public gate and the same signed Telegram launcher.
+@router.message(F.chat.type == "private", F.text == "🎰 SCM Slots")
+async def slots_open(message: Message):
+    from slots import allowed as slots_allowed
+    with SessionLocal() as db:
+        if not slots_allowed(db, message.from_user.id):
+            await message.answer("SCM Slots пока доступен только администрации.")
+            return
+    base = _miniapp_url()
+    if not base:
+        await message.answer("Требуется HTTPS-адрес Mini App.")
+        return
+    parts = urlsplit(base)
+    url = parts.scheme + "://" + parts.netloc + "/slots"
+    await message.answer(
+        "🎰 SCM Slots\n\nОбщий джекпот, ставки в ебалах и история вращений. "
+        "Игра доступна только с основного профиля.",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
+            InlineKeyboardButton(text="🎰 Открыть SCM Slots", web_app=WebAppInfo(url=url))
+        ]]),
+    )
+
+
+def _slots_access_keyboard(enabled):
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(
+            text="🔴 Выключить для всех" if enabled else "🟢 Включить для всех",
+            callback_data="slots:public:" + ("off" if enabled else "on"))],
+        [InlineKeyboardButton(text="⬅️ Ко всем играм", callback_data="games:access:list")],
+    ])
+
+
+@router.callback_query(F.data == "games:access:open:slots")
+@router.callback_query(F.data.in_({"slots:public:on", "slots:public:off"}))
+async def slots_access(callback: CallbackQuery):
+    if not callback.from_user or callback.from_user.id not in ROOT_IDS:
+        await callback.answer("Только для суперадминистраторов", show_alert=True)
+        return
+    from slots import public_enabled as slots_enabled, set_public
+    if callback.data.startswith("slots:public:"):
+        set_public(callback.data.endswith(":on"))
+    with SessionLocal() as db:
+        enabled = slots_enabled(db)
+    await callback.message.edit_text(
+        "🎰 ДОСТУП К SCM SLOTS\n\n"
+        "Администраторам и суперадминистраторам доступен всегда.\n"
+        "Для остальных игроков: " + ("🟢 ВКЛЮЧЁН" if enabled else "🔴 ВЫКЛЮЧЕН")
+        + "\n\nСтавки и лимиты: откройте игру → 👑. "
+        "Кнопка появится у игроков при повторном открытии меню игр.",
+        reply_markup=_slots_access_keyboard(enabled),
+    )
+    await callback.answer("Доступ обновлён")

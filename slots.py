@@ -1,0 +1,223 @@
+"""SCM Slots: atomic shared-wallet debit, payout, pool and durable receipt."""
+import json
+import re
+import secrets
+from datetime import datetime
+from pathlib import Path
+from aiohttp import web
+from sqlalchemy import Column, Integer, BigInteger, String, Text, DateTime, UniqueConstraint
+from sqlalchemy.orm import declarative_base
+from sqlalchemy.exc import IntegrityError
+from models import SessionLocal, engine, Settings
+from roulette import is_super, is_admin, _principal, _wallet_read, registered_for_roulette
+from slots_math import PAYTABLE, TICKETS, outcome, payout, nominal_rtp
+
+Base = declarative_base()
+FLAG = "scm_slots_public_enabled"
+CONFIG = "scm_slots_config_v1"
+DEFAULT = {"stakes": [100, 500, 1000], "daily_limit": 200, "pool_percent": 10}
+
+
+class SlotsPool(Base):
+    __tablename__ = "scm_slots_pool"
+    id = Column(Integer, primary_key=True)
+    cents = Column(BigInteger, nullable=False, default=0)
+    spins = Column(BigInteger, nullable=False, default=0)
+
+
+class SlotsSpin(Base):
+    __tablename__ = "scm_slots_spins"
+    id = Column(Integer, primary_key=True)
+    user_id = Column(BigInteger, nullable=False, index=True)
+    request_key = Column(String(80), nullable=False)
+    stake = Column(BigInteger, nullable=False)
+    won = Column(BigInteger, nullable=False)
+    result = Column(Text, nullable=False)
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow, index=True)
+    __table_args__ = (UniqueConstraint("user_id", "request_key", name="uq_scm_slots_once"),)
+
+
+def init_slots():
+    Base.metadata.create_all(engine, checkfirst=True)
+    with SessionLocal() as db:
+        if db.get(SlotsPool, 1) is None:
+            db.add(SlotsPool(id=1, cents=0, spins=0))
+            try:
+                db.commit()
+            except IntegrityError:
+                db.rollback()
+
+
+def public_enabled(db):
+    return db.query(Settings.value).filter_by(key=FLAG).scalar() == "1"
+
+
+def allowed(db, uid):
+    return is_admin(db, uid) or public_enabled(db)
+
+
+def config(db):
+    raw = db.query(Settings.value).filter_by(key=CONFIG).scalar()
+    return {**DEFAULT, **(json.loads(raw) if raw else {})}
+
+
+def lock_pool(db):
+    # All mutations, including the feature gate, share this row lock.
+    if db.get_bind().dialect.name == "sqlite":
+        db.execute(__import__("sqlalchemy").text("BEGIN IMMEDIATE"))
+    return db.query(SlotsPool).filter_by(id=1).with_for_update().one()
+
+
+def set_public(enabled):
+    if type(enabled) is not bool:
+        raise ValueError("Expected boolean")
+    with SessionLocal() as db:
+        lock_pool(db)
+        row = db.query(Settings).filter_by(key=FLAG).first()
+        if row is None:
+            db.add(Settings(key=FLAG, value="1" if enabled else "0"))
+        else:
+            row.value = "1" if enabled else "0"
+        db.commit()
+
+
+def table():
+    return [{"id": r[0], "chance": r[1] / 10000, "multiplier": r[2] / 10000,
+             "title": r[3], "symbols": list(r[4])} for r in PAYTABLE]
+
+
+def receipt(row):
+    return {**json.loads(row.result), "id": row.id, "date": row.created_at.isoformat() + "Z"}
+
+
+def history(db, uid):
+    rows = db.query(SlotsSpin).filter_by(user_id=uid).order_by(SlotsSpin.id.desc()).limit(30).all()
+    return [receipt(r) for r in rows]
+
+
+async def state(req):
+    from clicker_api import j
+    uid = _principal(req)
+    with SessionLocal() as db:
+        if not allowed(db, uid):
+            return j({"error": "SCM Slots пока доступен только администрации"}, 403)
+        pool = db.get(SlotsPool, 1)
+        cfg = config(db)
+        today = datetime.utcnow().replace(hour=0, minute=0, second=0, microsecond=0)
+        count = db.query(SlotsSpin.id).filter(SlotsSpin.user_id == uid, SlotsSpin.created_at >= today).count()
+        recent = db.query(SlotsSpin).filter(SlotsSpin.won > SlotsSpin.stake).order_by(SlotsSpin.id.desc()).limit(8).all()
+        # No Telegram IDs or personal wallet values are published in a shared feed.
+        return j({"balance": _wallet_read(db, uid), "jackpot": pool.cents // 100,
+                  "enabled": public_enabled(db), "is_super": is_super(uid),
+                  "config": cfg, "paytable": table(), "rtp": nominal_rtp(cfg["pool_percent"]),
+                  "today": count, "history": history(db, uid),
+                  "recent": [{"won": r.won, "stake": r.stake, "title": json.loads(r.result)["title"]} for r in recent]})
+
+
+def play(uid, data):
+    """One transaction owns the wallet, shared jackpot and deduplication receipt."""
+    from clicker_api import core_delta, locked_transfer_balance
+    if not isinstance(data, dict):
+        raise ValueError("Некорректный запрос")
+    key, stake = data.get("request_key"), data.get("stake")
+    if not isinstance(key, str) or not re.fullmatch(r"[A-Za-z0-9_-]{16,80}", key):
+        raise ValueError("Некорректный ключ вращения")
+    if type(stake) is not int or not 1 <= stake <= 10**12:
+        raise ValueError("Укажите целую ставку от 1 до 1 000 000 000 000 Е")
+    with SessionLocal() as db:
+        # SQLite wallet helper must begin the writer transaction before any reads.
+        balance = locked_transfer_balance(db, uid)
+        pool = db.query(SlotsPool).filter_by(id=1).with_for_update().one()
+        prior = db.query(SlotsSpin).filter_by(user_id=uid, request_key=key).first()
+        if prior:
+            return {**receipt(prior), "balance": balance, "replayed": True}
+        if not allowed(db, uid):
+            raise PermissionError("SCM Slots пока доступен только администрации")
+        if not registered_for_roulette(db, uid):
+            raise PermissionError("Сначала зарегистрируйте игровой ник и тег в SCM Bot")
+        cfg = config(db)
+        today = datetime.utcnow().replace(hour=0, minute=0, second=0, microsecond=0)
+        count = db.query(SlotsSpin.id).filter(SlotsSpin.user_id == uid, SlotsSpin.created_at >= today).count()
+        if count >= cfg["daily_limit"]:
+            raise ValueError("Достигнут дневной лимит вращений (сутки по UTC)")
+        if balance < stake:
+            raise ValueError("Недостаточно ебалов")
+        row = outcome(secrets.randbelow(TICKETS))
+        # Pool stores hundredths of E: even a 1-E bet contributes exactly 10 cents.
+        pool.cents += stake * cfg["pool_percent"]
+        won = payout(stake, row, pool.cents)
+        if row[0] == "jackpot":
+            pool.cents -= won * 100
+        pool.spins += 1
+        core_delta(None, uid, -stake, giver=uid, reason="slots_debit", bot_db=db)
+        if won:
+            core_delta(None, uid, won, giver=uid, reason="slots_win", bot_db=db)
+        result = {"stake": stake, "won": won, "net": won - stake, "outcome": row[0],
+                  "title": row[3], "symbols": list(row[4]), "jackpot": pool.cents // 100,
+                  "balance": balance - stake + won}
+        spin = SlotsSpin(user_id=uid, request_key=key, stake=stake, won=won,
+                         result=json.dumps(result, ensure_ascii=False))
+        db.add(spin)
+        db.flush()
+        if _wallet_read(db, uid) != result["balance"]:
+            raise RuntimeError("Slots ledger mismatch; transaction rolled back")
+        # Copy values before commit; connection failure can safely retry same key.
+        answer = receipt(spin)
+        db.commit()
+        return answer
+
+
+async def spin(req):
+    from clicker_api import j
+    uid = _principal(req)
+    try:
+        return j(play(uid, await req.json()))
+    except PermissionError as exc:
+        return j({"error": str(exc)}, 403)
+    except (ValueError, TypeError) as exc:
+        return j({"error": str(exc)}, 400)
+
+
+async def admin_save(req):
+    from clicker_api import j
+    uid = _principal(req)
+    if not is_super(uid):
+        return j({"error": "Только для суперадминистраторов"}, 403)
+    d = await req.json()
+    if not isinstance(d, dict):
+        return j({"error": "Некорректные настройки"}, 400)
+    cfg = d.get("config")
+    if not isinstance(cfg, dict):
+        return j({"error": "Некорректные настройки"}, 400)
+    stakes = cfg.get("stakes")
+    if (not isinstance(stakes, list) or not 1 <= len(stakes) <= 6
+            or any(type(x) is not int or not 1 <= x <= 10**12 for x in stakes)
+            or type(cfg.get("daily_limit")) is not int or not 1 <= cfg["daily_limit"] <= 10000
+            or type(cfg.get("pool_percent")) is not int or not 1 <= cfg["pool_percent"] <= 15
+            or type(d.get("enabled")) is not bool):
+        return j({"error": "Ставки: 1–10¹² Е; лимит: 1–10 000; в джекпот: 1–15%"}, 400)
+    clean = {k: cfg[k] for k in DEFAULT}
+    with SessionLocal() as db:
+        lock_pool(db)
+        for key, value in ((CONFIG, json.dumps(clean)), (FLAG, "1" if d["enabled"] else "0")):
+            row = db.query(Settings).filter_by(key=key).first()
+            if row is None:
+                db.add(Settings(key=key, value=value))
+            else:
+                row.value = value
+        db.commit()
+    return j({"ok": True})
+
+
+def install_routes(app):
+    from clicker_api import _offload
+    init_slots()
+    for method, path, handler in (
+        ("get", "/api/slots/state", state), ("post", "/api/slots/spin", spin),
+        ("post", "/api/slots/admin", admin_save),
+    ):
+        getattr(app.router, "add_" + method)(path, _offload(handler))
+    async def page(req):
+        return web.FileResponse(Path(__file__).with_name("slots.html"),
+                                headers={"Cache-Control": "no-store"})
+    app.router.add_get("/slots", page)

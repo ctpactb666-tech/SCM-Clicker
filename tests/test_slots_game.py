@@ -1,0 +1,220 @@
+"""Isolated SQLite integration tests: real transactions, no production credentials."""
+import asyncio
+import importlib.util
+import json
+import os
+import sys
+import tempfile
+import types
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+from unittest.mock import patch
+from pathlib import Path
+from sqlalchemy import create_engine, Column, Integer, BigInteger, String, func, text
+from sqlalchemy.orm import declarative_base, sessionmaker
+from aiohttp import web
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from slots_math import PAYTABLE, TICKETS, outcome, nominal_rtp
+
+tmp = tempfile.TemporaryDirectory()
+engine = create_engine("sqlite:///" + tmp.name + "/slots.db", connect_args={"check_same_thread": False, "timeout": 15})
+Local = sessionmaker(bind=engine)
+Base = declarative_base()
+
+
+class Settings(Base):
+    __tablename__ = "settings"
+    id = Column(Integer, primary_key=True)
+    key = Column(String, unique=True)
+    value = Column(String)
+
+
+class Point(Base):
+    __tablename__ = "points"
+    id = Column(Integer, primary_key=True)
+    receiver_id = Column(BigInteger)
+    amount = Column(BigInteger)
+
+
+Base.metadata.create_all(engine)
+
+
+def wallet(db, uid):
+    return int(db.query(func.coalesce(func.sum(Point.amount), 0)).filter_by(receiver_id=uid).scalar())
+
+
+def lock_wallet(db, uid):
+    db.execute(text("BEGIN IMMEDIATE"))
+    return wallet(db, uid)
+
+
+def delta(_, uid, amount, **kwargs):
+    kwargs["bot_db"].add(Point(receiver_id=uid, amount=amount))
+
+
+models = types.ModuleType("models")
+models.SessionLocal, models.engine, models.Settings = Local, engine, Settings
+roulette = types.ModuleType("roulette")
+roulette.is_super = lambda uid: uid == 1
+roulette.is_admin = lambda db, uid: uid == 1
+roulette._principal = lambda req: req.uid
+roulette._wallet_read = wallet
+roulette.registered_for_roulette = lambda db, uid: True
+api = types.ModuleType("clicker_api")
+api.locked_transfer_balance, api.core_delta = lock_wallet, delta
+api.j = lambda d, status=200: web.json_response(d, status=status)
+api._offload = lambda h: h
+spec = importlib.util.spec_from_file_location("slots_test_module", ROOT / "slots.py")
+slots = importlib.util.module_from_spec(spec)
+with patch.dict(sys.modules, {"models": models, "roulette": roulette, "clicker_api": api}):
+    spec.loader.exec_module(slots)
+slots.init_slots()
+
+
+class SlotsTests(unittest.TestCase):
+    def setUp(self):
+        with Local() as db:
+            db.query(slots.SlotsSpin).delete()
+            db.query(slots.SlotsPool).delete()
+            db.query(Point).delete()
+            db.query(Settings).delete()
+            db.add(slots.SlotsPool(id=1, cents=0, spins=0))
+            db.add_all([Point(receiver_id=uid, amount=10000) for uid in (1, 2, 3)])
+            db.commit()
+
+    def play(self, uid=1, key="unique_request_0001", stake=100, ticket=0):
+        with patch.dict(sys.modules, {"clicker_api": api}), patch.object(slots.secrets, "randbelow", return_value=ticket):
+            return slots.play(uid, {"stake": stake, "request_key": key})
+
+    def test_exact_probability_boundaries(self):
+        cursor = 0
+        for row in PAYTABLE:
+            self.assertEqual(outcome(cursor)[0], row[0])
+            self.assertEqual(outcome(cursor + row[1] - 1)[0], row[0])
+            cursor += row[1]
+        self.assertEqual(cursor, TICKETS)
+        self.assertEqual(PAYTABLE[-1][1], 50)
+        self.assertAlmostEqual(nominal_rtp(), 90.5)
+
+    def test_independent_random_draw_not_twenty_thousand_counter(self):
+        with Local() as db:
+            db.get(slots.SlotsPool, 1).spins = 19999
+            db.commit()
+        result = self.play(ticket=0)
+        self.assertEqual(result["won"], 0)
+        self.assertEqual(result["jackpot"], 10)
+
+    def test_shared_wallet_and_pool(self):
+        r = self.play(stake=500)
+        self.assertEqual((r["balance"], r["jackpot"], r["won"]), (9500, 50, 0))
+
+    def test_partial_refund_is_not_profit(self):
+        r = self.play(ticket=239950, stake=101)
+        self.assertEqual((r["won"], r["net"], r["balance"]), (50, -51, 9949))
+
+    def test_replay_never_debits_twice(self):
+        a = self.play(stake=1000)
+        b = self.play(stake=1000, ticket=999999)
+        self.assertEqual(a["id"], b["id"])
+        self.assertTrue(b["replayed"])
+        with Local() as db:
+            self.assertEqual(db.query(slots.SlotsSpin).count(), 1)
+            self.assertEqual(wallet(db, 1), 9000)
+            self.assertEqual(db.get(slots.SlotsPool, 1).cents, 10000)
+
+    def test_jackpot_resets_only_paid_whole_e_and_preserves_fraction(self):
+        with Local() as db:
+            db.get(slots.SlotsPool, 1).cents = 12345
+            db.commit()
+        r = self.play(stake=1, ticket=999999)
+        self.assertEqual(r["won"], 123)
+        with Local() as db:
+            self.assertEqual(db.get(slots.SlotsPool, 1).cents, 55)
+            self.assertEqual(wallet(db, 1), 10122)
+
+    def test_no_balance_no_charge(self):
+        with self.assertRaises(ValueError):
+            self.play(stake=10001)
+        with Local() as db:
+            self.assertEqual(wallet(db, 1), 10000)
+            self.assertEqual(db.get(slots.SlotsPool, 1).cents, 0)
+
+    def test_gate_and_enable_disable(self):
+        with self.assertRaises(PermissionError):
+            self.play(uid=2)
+        slots.set_public(True)
+        self.play(uid=2)
+        slots.set_public(False)
+        # Existing receipt is readable without another debit even after closing.
+        self.assertTrue(self.play(uid=2)["replayed"])
+        with self.assertRaises(PermissionError):
+            self.play(uid=2, key="different_key_0002")
+
+    def test_daily_limit_and_replay(self):
+        with Local() as db:
+            db.add(Settings(key=slots.CONFIG, value=json.dumps({**slots.DEFAULT, "daily_limit": 1})))
+            db.commit()
+        self.play()
+        self.assertTrue(self.play()["replayed"])
+        with self.assertRaises(ValueError):
+            self.play(key="different_key_0002")
+
+    def test_invalid_stakes(self):
+        for stake in (True, 0, -1, 0.5, "100", 10**12+1):
+            with self.subTest(stake=stake), self.assertRaises(ValueError):
+                self.play(stake=stake)
+
+    def test_rollback_on_award_failure(self):
+        def failing(_, uid, amount, **kw):
+            if amount > 0:
+                raise RuntimeError("Injected failure")
+            delta(_, uid, amount, **kw)
+        with patch.object(api, "core_delta", failing):
+            with self.assertRaises(RuntimeError):
+                self.play(ticket=850000)
+        with Local() as db:
+            self.assertEqual(wallet(db, 1), 10000)
+            self.assertEqual(db.get(slots.SlotsPool, 1).cents, 0)
+            self.assertEqual(db.query(slots.SlotsSpin).count(), 0)
+
+    def test_concurrent_same_request(self):
+        with patch.dict(sys.modules, {"clicker_api": api}), patch.object(slots.secrets, "randbelow", return_value=0):
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                rows = list(pool.map(lambda _: slots.play(1, {"stake": 1000, "request_key": "concurrent_key_0001"}), range(2)))
+        self.assertEqual(rows[0]["id"], rows[1]["id"])
+        with Local() as db:
+            self.assertEqual(wallet(db, 1), 9000)
+            self.assertEqual(db.get(slots.SlotsPool, 1).spins, 1)
+
+    def test_all_in_cannot_overspend_concurrently(self):
+        def run(n):
+            try:
+                return slots.play(1, {"stake": 10000, "request_key": "different_key_" + str(n).zfill(4)})
+            except ValueError:
+                return None
+        with patch.dict(sys.modules, {"clicker_api": api}), patch.object(slots.secrets, "randbelow", return_value=0):
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                rows = list(pool.map(run, range(2)))
+        self.assertEqual(sum(r is not None for r in rows), 1)
+        with Local() as db:
+            self.assertEqual(wallet(db, 1), 0)
+
+    def test_admin_endpoint_requires_super(self):
+        class Request:
+            uid = 2
+        with patch.dict(sys.modules, {"clicker_api": api}):
+            response = asyncio.run(slots.admin_save(Request()))
+        self.assertEqual(response.status, 403)
+
+    def test_routes_install(self):
+        app = web.Application()
+        with patch.dict(sys.modules, {"clicker_api": api}):
+            slots.install_routes(app)
+        paths = {r.resource.canonical for r in app.router.routes()}
+        self.assertTrue({"/slots", "/api/slots/state", "/api/slots/spin", "/api/slots/admin"} <= paths)
+
+
+if __name__ == "__main__":
+    unittest.main()

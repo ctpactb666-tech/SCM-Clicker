@@ -3000,5 +3000,11 @@ def make_app():
         # Never prevent the production Clicker and SCM Bot from booting if
         # the optional roulette tables/routes fail to initialize.
         log.exception('ROULETTE_INIT_FAILED: optional feature disabled, Clicker remains available')
+    try:
+        from slots import install_routes as install_slots
+        install_slots(app)
+        log.info("SLOTS_INIT_OK: /slots and /api/slots installed")
+    except Exception:
+        log.exception("SLOTS_INIT_FAILED: other games remain available")
     return app
 

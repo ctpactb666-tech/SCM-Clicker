@@ -1,0 +1,40 @@
+name: SCM Slots checks
+on:
+  push:
+    branches: [main, scm-slots]
+    paths:
+      - 'slots*'
+      - 'roulette_bot.py'
+      - 'keyboards.py'
+      - 'clicker_api.py'
+      - 'tests/test_slots_game.py'
+      - '.github/workflows/slots-check.yml'
+  pull_request:
+    paths: ['slots*', 'tests/test_slots_game.py']
+permissions:
+  contents: read
+jobs:
+  slots:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: pip install sqlalchemy aiohttp
+      - name: Python syntax
+        run: python -m py_compile slots.py slots_math.py roulette_bot.py keyboards.py clicker_api.py tests/test_slots_game.py
+      - name: Transaction and probability tests
+        run: python -m unittest discover -s tests -p test_slots_game.py -v
+      - name: Browser script syntax
+        run: |
+          python - <<'PY'
+          import re
+          from pathlib import Path
+          source = Path('slots.html').read_text()
+          Path('/tmp/slots-check.js').write_text(re.findall(r'<script>([\s\S]*?)</script>', source)[-1])
+          PY
+          node --check /tmp/slots-check.js
