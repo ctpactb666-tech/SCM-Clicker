@@ -516,10 +516,12 @@ async function refreshPassiveState(){
 }
 function renderEnergyTimer(){
   const el=$('energyTimer');if(!el)return;
+  if(state?.banned){el.textContent='⛔ Аккаунт заблокирован';return}
   if(state&&state.energy>=state.max_energy){el.textContent='ГОТОВО';return}
   if(energySecondsLeft<=0){el.textContent='Пополнение…';return}
   const m=Math.floor(energySecondsLeft/60),s=energySecondsLeft%60;
   el.textContent=`+1 через ${String(m).padStart(2,'0')}:${String(s).padStart(2,'0')}`;
+  if(state?.auto_enabled&&state?.auto_per_sec>0)el.textContent+=' · расходуется автотапом';
 }
 setInterval(()=>{
   if(document.hidden||!state)return;
@@ -660,6 +662,7 @@ function invalidateCoinRect(){coinRectCache=null}
 window.addEventListener('resize',invalidateCoinRect,{passive:true});
 window.addEventListener('scroll',invalidateCoinRect,{passive:true});
 function tap(e){
+  if(state?.banned){toast('Аккаунт заблокирован в SCM Clicker. Обратитесь к администратору.');return}
   if(e&&e.type==='pointerdown'&&e.button!==0)return;
   if(tapEnergyLocked||Number(state?.energy||0)<=0)return;
   if(e&&e.clientX!==undefined&&e.clientY!==undefined){const r=currentCoinRect();const cx=r.left+r.width/2,cy=r.top+r.height/2,rr=Math.min(r.width,r.height)/2,dx=e.clientX-cx,dy=e.clientY-cy;if(dx*dx+dy*dy>rr*rr)return}
@@ -984,3 +987,4 @@ load();
 
 </script>
 </body></html>
+

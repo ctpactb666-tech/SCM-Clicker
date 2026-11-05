@@ -1039,7 +1039,7 @@ def payload(db,uid,user=None):
     auto_per_sec_display = (purchased_upgrade_effect(db,uid,'auto',auto_upgrade_row.level)
                             if auto_upgrade_row else max(0,int(a.auto_per_sec or 0)))
     return {
-      'user_id':uid,'name':a.display_name,'tag':a.game_tag,'username':a.username,
+      'user_id':uid,'name':a.display_name,'tag':a.game_tag,'username':a.username,'banned':bool(a.banned),
       'e':a.e_balance,'tap_fraction':round(float(a.tap_fraction or 0),2),'xp':a.xp,'level':a.level,'xp_next':a.level*5000,'energy':a.energy,'max_energy':a.max_energy,
       'click_power':1+purchased_upgrade_effect(db,uid,'click'),'auto_per_sec':auto_per_sec_display,'multiplier':click_multiplier,'multiplier_expires_at':a.multiplier_expires_at.isoformat() if a.multiplier_expires_at else None,'multiplier_seconds_left':max(0,int((a.multiplier_expires_at-datetime.utcnow()).total_seconds())) if a.multiplier_expires_at else 0,'auto_enabled':auto_enabled,
       'total_taps':int(total_taps),'rank':int(rank),
@@ -2390,7 +2390,13 @@ async def admin_user_set_banned(req):
         if not has_perm(db,uid,'users'):return j({'error':'Forbidden'},403)
         target=int(d.get('user_id'));banned=bool(d.get('banned'))
         if target in ROOT_ADMINS:return j({'error':'Супер-администратора нельзя забанить'},400)
-        a=account(db,target);a.banned=banned
+        a=account(db,target)
+        if bool(a.banned)!=banned:
+            if not a.banned:
+                regen(db,a)
+            # Never pay automatic income for the time spent blocked.
+            a.last_energy_at=datetime.utcnow();a.last_income_at=a.last_energy_at
+        a.banned=banned
         log_action(db,uid,'admin_user_ban' if banned else 'admin_user_unban',detail=str(target));db.commit()
         return j({'ok':True,'banned':banned})
     finally:db.close()
@@ -2995,3 +3001,4 @@ def make_app():
         # the optional roulette tables/routes fail to initialize.
         log.exception('ROULETTE_INIT_FAILED: optional feature disabled, Clicker remains available')
     return app
+
