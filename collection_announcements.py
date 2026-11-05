@@ -66,6 +66,8 @@ def _day_capacity(db):
         open=True, time=first_time, dealer_limit=limits["donat"],
         sponsor_limit=limits["ruby"], guest_limit=limits["guest"],
         ticket_limit=limits["tickets"],
+        guest_mode=db._primary_guest_mode(),
+        guest_cost=db._primary_guest_e_cost() if db._primary_guest_mode() in ("e", "legacy") else 0,
         dealer_free=_remaining(limits["donat"], len(dealers) + len(dealer_pending)),
         sponsor_free=_remaining(limits["ruby"], len(sponsors) + len(sponsor_pending)),
         guest_free=_remaining(limits["guest"], len(guests)),
@@ -90,6 +92,12 @@ def _evening_capacity(db):
         return dict(open=False, time=start_time, dealer_limit=0,
                     sponsor_limit=0, guest_limit=0, ticket_limit=0,
                     dealer_free=0, sponsor_free=0, guest_free=0, ticket_free=0)
+    try:
+        guest_settings = json.loads(slot.settings_json or "{}")
+    except (TypeError, ValueError):
+        guest_settings = {}
+    if not isinstance(guest_settings, dict):
+        guest_settings = {}
     snapshot = db.get_collection_two_capacity()
     start_time = db.get_collection_two_time()
     dealers = snapshot["donat"]
@@ -103,6 +111,8 @@ def _evening_capacity(db):
         dealer_free=dealers["free"], sponsor_free=sponsors["free"],
         guest_free=guests["free"], ticket_free=tickets["free"],
         time=start_time,
+        guest_mode=guest_settings.get("guest_admission_mode", "legacy"),
+        guest_cost=db.get_collection_two_e_guest_availability()["cost"],
     )
 
 
@@ -180,10 +190,17 @@ def _round_section(state, *, day):
             if "sponsor" in roles else "💎 Спонсоры: мест нет"
         )
     if state["guest_limit"] > 0:
-        lines.append(
-            f"🎲 Гости: свободно {state['guest_free']} {_place_word(state['guest_free'])}"
-            if "guest" in roles else "🎲 Гости: мест нет"
+        mode = state.get("guest_mode", "legacy")
+        guest_label = "🎲 Гости — рандомайзер" if mode == "random" else (
+            "🎖 Гости за ебалы" if mode == "e" else "🎲 Гости"
         )
+        lines.append(
+            f"{guest_label}: свободно {state['guest_free']} {_place_word(state['guest_free'])}"
+            if "guest" in roles else f"{guest_label}: мест нет"
+        )
+        if mode == "e":
+            cost = f"{int(state.get('guest_cost', 0)):,}".replace(",", " ")
+            lines.append(f"🪙 Стоимость входа: {cost} ебалов")
     return "\n".join(lines)
 
 
