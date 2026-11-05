@@ -5,7 +5,7 @@ const fs=require('fs'),assert=require('node:assert/strict');
  const page=await browser.newPage({viewport:{width:390,height:844},deviceScaleFactor:1});
  const errors=[];page.on('pageerror',e=>errors.push(String(e)));
  let balance=24500,spins=0,isSuper=true;const receipts=new Map(),history=[];
- const state=()=>({balance,jackpot:128750,enabled:false,is_super:isSuper,config:{stakes:[100,500,1000],daily_limit:200},today:spins,history,recent:[{won:1000,stake:500,title:'Выигрыш ×2',name:'AnnFilis'}],rtp:104.495,paytable:[{id:'half',symbols:['🍒','🍒','🍋'],chance:35,multiplier:.5},{id:'jackpot',symbols:['SCM','SCM','SCM'],chance:.005,multiplier:0}]});
+ const state=()=>({balance,jackpot:128750,enabled:false,is_super:isSuper,config:{stakes:[100,500,1000],daily_limit:0},today:spins,history,recent:[{won:1000,stake:500,title:'Выигрыш ×2',name:'AnnFilis'}],rtp:104.495,paytable:[{id:'half',symbols:['🍒','🍒','🍋'],chance:35,multiplier:.5},{id:'jackpot',symbols:['SCM','SCM','SCM'],chance:.005,multiplier:0}]});
  await page.addInitScript(()=>window.Telegram={WebApp:{initData:'signed-test',initDataUnsafe:{user:{id:1}},ready(){},expand(){}}});
  await page.route('https://telegram.org/**',r=>r.fulfill({body:''}));
  await page.route('https://slots.test/**',async r=>{
@@ -41,6 +41,22 @@ const fs=require('fs'),assert=require('node:assert/strict');
  assert.equal(balance,25000);
  await page.waitForFunction(()=>!document.querySelector('#spin').disabled);
  await page.screenshot({path:'/tmp/scm-slots-mobile.png',fullPage:true});
+ for(const size of [{width:320,height:568},{width:360,height:640},{width:390,height:700},{width:430,height:932},{width:768,height:1024}]){
+  await page.setViewportSize(size);await page.waitForTimeout(100);
+  const geometry=await page.evaluate(()=>({
+   scrollHeight:document.documentElement.scrollHeight,height:window.innerHeight,
+   scrollWidth:document.documentElement.scrollWidth,width:window.innerWidth,
+   buttons:['spin','all','half','bet'].map(id=>{const r=document.getElementById(id).getBoundingClientRect();return {id,top:r.top,bottom:r.bottom,left:r.left,right:r.right}}),
+   machine:document.getElementById('cabinet').getBoundingClientRect().toJSON()
+  }));
+  assert.ok(geometry.scrollHeight<=geometry.height+1,JSON.stringify(geometry));
+  assert.ok(geometry.scrollWidth<=geometry.width+1,JSON.stringify(geometry));
+  for(const b of geometry.buttons){assert.ok(b.top>=0&&b.bottom<=geometry.height&&b.left>=0&&b.right<=geometry.width,JSON.stringify({size,b}));}
+  assert.ok(geometry.machine.height>90,JSON.stringify({size,geometry}));
+  await page.screenshot({path:'/tmp/scm-slots-fit-'+size.width+'x'+size.height+'.png'});
+ }
+ await page.setViewportSize({width:390,height:844});
+
  await page.locator('#spin').click();
  await page.waitForFunction(()=>document.querySelector('.result-label')?.textContent==='ЧАСТИЧНЫЙ ВОЗВРАТ');
  assert.match(await page.locator('.result-amount').innerText(),/250/);
@@ -66,10 +82,7 @@ const fs=require('fs'),assert=require('node:assert/strict');
  assert.equal(await page.locator('#history').isVisible(),true);
  assert.match(await page.locator('#historybody').innerText(),/500/);
  await page.locator('[data-close="history"]').click();
- await page.locator('#adminTab').click();
- await page.locator('[data-panel="payouts"]').click();
- assert.match(await page.locator('#rtp').innerText(),/104,495/);
- await page.locator('[data-close="payouts"]').click();
+ assert.equal(await page.locator('#adminTab').count(),0);
  await page.locator('#spin').click();
  await page.waitForFunction(()=>document.querySelector('.result-label')?.textContent==='ДЖЕКПОТ SCM');
  assert.match(await page.locator('.result-amount').innerText(),/9.900 Е/);
@@ -82,10 +95,13 @@ const fs=require('fs'),assert=require('node:assert/strict');
  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth),true);
  isSuper=false;await page.reload();await page.waitForFunction(()=>document.querySelector('#balance').textContent.includes('Е'));
  await page.locator('[data-panel="info"]').click();
- assert.equal(await page.locator('#adminTab').isVisible(),false);
+ assert.equal(await page.locator('#adminTab').count(),0);
  assert.equal(await page.locator('#info [data-panel="payouts"]').count(),0);
- assert.equal(await page.locator('#payouts').isVisible(),false);
+ assert.equal(await page.locator('#payouts').count(),0);
+ spins=100001;await page.reload();await page.waitForFunction(()=>!document.querySelector('#spin').disabled);
+ assert.equal(await page.locator('#spin').isEnabled(),true);
  assert.deepEqual(errors,[]);
  await browser.close();
  console.log('Mobile visual/interaction checks passed: gold artwork, no bottom nav, concealed top odds, positive/partial/even payouts, wallet amounts, hold/release, all-in, history, mute, minimum stake, 320px layout.');
 })().catch(e=>{console.error(e);process.exit(1)});
+

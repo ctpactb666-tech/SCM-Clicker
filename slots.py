@@ -15,7 +15,7 @@ from slots_math import PAYTABLE, TICKETS, outcome, payout, nominal_rtp
 Base = declarative_base()
 FLAG = "scm_slots_public_enabled"
 CONFIG = "scm_slots_config_v1"
-DEFAULT = {"stakes": [100, 500, 1000], "daily_limit": 200}
+DEFAULT = {"stakes": [100, 500, 1000], "daily_limit": 0}
 
 
 class SlotsPool(Base):
@@ -58,7 +58,7 @@ def allowed(db, uid):
 
 def config(db):
     raw = db.query(Settings.value).filter_by(key=CONFIG).scalar()
-    return {**DEFAULT, **(json.loads(raw) if raw else {})}
+    return {**DEFAULT, **(json.loads(raw) if raw else {}), "daily_limit": 0}
 
 
 def lock_pool(db):
@@ -141,10 +141,6 @@ def play(uid, data):
         if not registered_for_roulette(db, uid):
             raise PermissionError("Сначала зарегистрируйте игровой ник и тег в SCM Bot")
         cfg = config(db)
-        today = datetime.utcnow().replace(hour=0, minute=0, second=0, microsecond=0)
-        count = db.query(SlotsSpin.id).filter(SlotsSpin.user_id == uid, SlotsSpin.created_at >= today).count()
-        if count >= cfg["daily_limit"]:
-            raise ValueError("Достигнут дневной лимит вращений (сутки по UTC)")
         if stake < min(cfg["stakes"]):
             raise ValueError("Минимальная ставка: " + str(min(cfg["stakes"])) + " Е")
         if balance < stake:
@@ -204,10 +200,9 @@ async def admin_save(req):
     stakes = cfg.get("stakes")
     if (not isinstance(stakes, list) or not 1 <= len(stakes) <= 6
             or any(type(x) is not int or not 1 <= x <= 10**12 for x in stakes)
-            or type(cfg.get("daily_limit")) is not int or not 1 <= cfg["daily_limit"] <= 10000
 ):
-        return j({"error": "Ставки: 1–10¹² Е; лимит: 1–10 000"}, 400)
-    clean = {k: cfg[k] for k in ("stakes", "daily_limit")}
+        return j({"error": "Ставки: 1–10¹² Е"}, 400)
+    clean = {"stakes": stakes, "daily_limit": 0}
     with SessionLocal() as db:
         lock_pool(db)
         # Public access is controlled exclusively through the SCM Bot panel.
@@ -238,3 +233,4 @@ def install_routes(app):
         return web.FileResponse(Path(__file__).with_name("slots-cabinet.png"),
                                 headers={"Cache-Control": "public, max-age=86400"})
     app.router.add_get("/slots-cabinet.png", frame)
+

@@ -198,14 +198,18 @@ class SlotsTests(unittest.TestCase):
         with self.assertRaises(PermissionError):
             self.play(uid=2, key="different_key_0002")
 
-    def test_daily_limit_and_replay(self):
+    def test_legacy_daily_limit_is_ignored_and_replay_stays_idempotent(self):
         with Local() as db:
             db.add(Settings(key=slots.CONFIG, value=json.dumps({**slots.DEFAULT, "daily_limit": 1})))
             db.commit()
-        self.play()
-        self.assertTrue(self.play()["replayed"])
-        with self.assertRaises(ValueError):
-            self.play(key="different_key_0002")
+        for i in range(205):
+            self.play(key="unlimited_key_"+str(i).zfill(5),ticket=589950)
+        replay=self.play(key="unlimited_key_00204")
+        self.assertTrue(replay['replayed'])
+        with Local() as db:
+            self.assertEqual(db.query(slots.SlotsSpin).count(),205)
+            self.assertEqual(wallet(db,1),10000)
+            self.assertEqual(slots.config(db)['daily_limit'],0)
 
     def test_invalid_stakes(self):
         for stake in (True, 0, 1, 99, -1, 0.5, "100", 10**12+1):
@@ -264,13 +268,13 @@ class SlotsTests(unittest.TestCase):
         self.assertEqual(response.status, 200)
         with Local() as db:
             self.assertFalse(slots.public_enabled(db))
-            self.assertEqual(slots.config(db)["daily_limit"], 100)
+            self.assertEqual(slots.config(db)["daily_limit"], 0)
 
     def test_regular_player_state_has_no_odds_or_rtp(self):
         slots.set_public(True)
         class Request:
             uid = 2
-        with patch.dict(sys.modules, {"clicker_api": api}):
+        with patch.dict(sys.modules, {"clicker_api": api, "models": models}):
             response = asyncio.run(slots.state(Request()))
         data = json.loads(response.text)
         self.assertEqual(data["paytable"], [])
@@ -288,3 +292,4 @@ class SlotsTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+

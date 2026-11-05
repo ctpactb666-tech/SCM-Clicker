@@ -64,6 +64,7 @@ jobs:
       - name: Mobile browser flow
         run: node tests/slots_browser.cjs
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: scm-slots-mobile
           path: /tmp/scm-slots-*.png
