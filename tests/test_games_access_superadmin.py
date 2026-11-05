@@ -1,5 +1,6 @@
 """Superadmin-only Telegram controls for SCM games."""
 from pathlib import Path
+import ast
 import unittest
 ROOT=Path(__file__).resolve().parent.parent
 
@@ -17,12 +18,19 @@ class GamesAccessMenuTests(unittest.TestCase):
 
     def test_game_controls_and_callback_have_root_guards(self):
         text=(ROOT/"roulette_bot.py").read_text(encoding="utf-8")
-        self.assertIn('GAME_ACCESS_REGISTRY = (("roulette", "🎰 Рулетка"),)',text)
+        registry_node=next(node for node in ast.parse(text).body
+                           if isinstance(node,ast.Assign)
+                           and any(isinstance(t,ast.Name) and t.id=="GAME_ACCESS_REGISTRY"
+                                   for t in node.targets))
+        registry=dict(ast.literal_eval(registry_node.value))
+        self.assertEqual(registry["roulette"],"🎰 Рулетка")
+        self.assertEqual(registry["slots"],"🎰 SCM Slots")
         self.assertIn('F.text == "🎮 Доступ к играм"',text)
         self.assertIn('F.data == "games:access:open:roulette"',text)
         self.assertIn('F.data == "games:access:list"',text)
         self.assertIn('F.data == "roulette:public:toggle"',text)
-        for fun in ("games_super_admin_menu","games_access_list","roulette_access_detail","roulette_toggle"):
+        for fun in ("games_super_admin_menu","games_access_list","roulette_access_detail","roulette_toggle",
+                    "slots_access","slots_superadmin_entry"):
             part=text.split("async def "+fun+"(",1)[1].split("\n\n@",1)[0]
             self.assertIn("not in ROOT_IDS:",part,fun)
         self.assertIn("enabled = toggle_public()",text)

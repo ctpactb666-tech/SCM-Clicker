@@ -37,7 +37,9 @@ class AnnouncementShortCircuitTests(unittest.TestCase):
 
     def test_open_evening_uses_live_capacity(self):
         db = MagicMock()
-        db.get_collection_slot.return_value = SimpleNamespace(status="open")
+        db.get_collection_slot.return_value = SimpleNamespace(
+            status="open", settings_json='{"start_time":"21:00"}'
+        )
         role = {"limit": 4, "free": 2}
         db.get_collection_two_capacity.return_value = {
             "status": "open", "donat": role, "ruby": role,
