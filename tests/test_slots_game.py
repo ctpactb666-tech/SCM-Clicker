@@ -211,6 +211,72 @@ class SlotsTests(unittest.TestCase):
             self.assertEqual(wallet(db,1),10000)
             self.assertEqual(slots.config(db)['daily_limit'],0)
 
+    def test_two_lines_charge_total_and_only_paid_rows_credit(self):
+        with patch.dict(sys.modules,{"clicker_api":api}),patch.object(slots.secrets,"randbelow",side_effect=[0,839950]):
+            r=slots.play(1,{"stake":100,"lines":2,"request_key":"two_line_request_0001"})
+        self.assertEqual((r['stake'],r['line_stake'],r['lines']),(200,100,2))
+        self.assertEqual((r['won'],r['net'],r['balance'],r['jackpot']),(200,0,10000,100))
+        self.assertEqual([l['row_index'] for l in r['line_results']],[1,0])
+        self.assertEqual(r['grid'][0],['🔔']*3)
+        self.assertEqual(r['grid'][2],['🔔','🍋','🍒'])
+        with Local() as db:
+            self.assertEqual(db.query(slots.SlotsSpin).one().stake,200)
+            self.assertEqual(wallet(db,1),10000)
+
+    def test_three_lines_sum_wins_and_keep_scm_exclusive_distinct(self):
+        with patch.dict(sys.modules,{"clicker_api":api}),patch.object(slots.secrets,"randbelow",side_effect=[239950,839950,989950]):
+            r=slots.play(1,{"stake":100,"lines":3,"request_key":"three_line_request_001"})
+        self.assertEqual((r['stake'],r['won'],r['net'],r['balance']),(300,750,450,10450))
+        self.assertEqual(r['grid'][2],['SCM★']*3)
+        self.assertEqual(PAYTABLE[-1][4],('SCM','SCM','SCM'))
+        self.assertFalse(any('7' in row[4] for row in PAYTABLE))
+
+    def test_jackpot_on_one_row_and_losses_on_another_share_one_pool(self):
+        with Local() as db:
+            db.get(slots.SlotsPool,1).cents=1000000;db.commit()
+        with patch.dict(sys.modules,{"clicker_api":api}),patch.object(slots.secrets,"randbelow",side_effect=[0,999999,839950]):
+            r=slots.play(1,{"stake":100,"lines":3,"request_key":"shared_pool_lines_001"})
+        self.assertEqual((r['stake'],r['won'],r['balance']),(300,10199,19899))
+        self.assertEqual((r['jackpot_gross'],r['jackpot'],r['jackpot_retained']),(10100,101,101))
+        self.assertEqual(r['grid'][0],['SCM']*3)
+        self.assertEqual(r['grid'][1],['🍋','🍒','🔔'])
+
+    def test_line_count_must_be_integer_one_to_three(self):
+        for lines in (True,False,0,4,-1,1.5,'2',None):
+            with self.subTest(lines=lines),patch.dict(sys.modules,{"clicker_api":api}),self.assertRaises(ValueError):
+                slots.play(1,{"stake":100,"lines":lines,"request_key":"invalid_line_count_001"})
+        with Local() as db:
+            self.assertEqual(wallet(db,1),10000)
+            self.assertEqual(db.query(slots.SlotsSpin).count(),0)
+
+    def test_multiline_insufficient_total_balance_never_charges(self):
+        with patch.dict(sys.modules,{"clicker_api":api}),self.assertRaises(ValueError):
+            slots.play(1,{"stake":5000,"lines":3,"request_key":"insufficient_lines_001"})
+        with Local() as db:
+            self.assertEqual(wallet(db,1),10000)
+            self.assertEqual(db.query(slots.SlotsSpin).count(),0)
+
+    def test_multiline_replay_is_one_receipt_and_one_debit(self):
+        with patch.dict(sys.modules,{"clicker_api":api}),patch.object(slots.secrets,"randbelow",return_value=0):
+            data={"stake":500,"lines":3,"request_key":"multiline_replay_0001"}
+            a=slots.play(1,data);b=slots.play(1,data)
+        self.assertEqual((a['id'],b['id']),(a['id'],a['id']))
+        self.assertTrue(b['replayed'])
+        self.assertEqual(b['balance'],8500)
+        self.assertEqual(len(b['line_results']),3)
+        with Local() as db:
+            self.assertEqual(db.query(slots.SlotsSpin).count(),1)
+            self.assertEqual(db.get(slots.SlotsPool,1).cents,150000)
+
+    def test_multiline_all_in_cannot_overdraw_under_concurrency(self):
+        def run(n):
+            try:return slots.play(1,{"stake":5000,"lines":2,"request_key":"multi_all_in_"+str(n).zfill(5)})
+            except ValueError:return None
+        with patch.dict(sys.modules,{"clicker_api":api}),patch.object(slots.secrets,"randbelow",return_value=0):
+            with ThreadPoolExecutor(max_workers=2) as pool:rows=list(pool.map(run,range(2)))
+        self.assertEqual(sum(r is not None for r in rows),1)
+        with Local() as db:self.assertEqual(wallet(db,1),0)
+
     def test_invalid_stakes(self):
         for stake in (True, 0, 1, 99, -1, 0.5, "100", 10**12+1):
             with self.subTest(stake=stake), self.assertRaises(ValueError):

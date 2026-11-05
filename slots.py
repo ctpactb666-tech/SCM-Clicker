@@ -129,6 +129,12 @@ def play(uid, data):
         raise ValueError("Некорректный ключ вращения")
     if type(stake) is not int or not 1 <= stake <= 10**12:
         raise ValueError("Укажите целую ставку от 1 до 1 000 000 000 000 Е")
+    lines = data.get("lines", 1)
+    if type(lines) is not int or lines not in (1, 2, 3):
+        raise ValueError("Выберите 1, 2 или 3 линии")
+    total_stake = stake * lines
+    if total_stake > 10**12:
+        raise ValueError("Общая ставка не должна превышать 1 000 000 000 000 Е")
     with SessionLocal() as db:
         # SQLite wallet helper must begin the writer transaction before any reads.
         balance = locked_transfer_balance(db, uid)
@@ -143,27 +149,40 @@ def play(uid, data):
         cfg = config(db)
         if stake < min(cfg["stakes"]):
             raise ValueError("Минимальная ставка: " + str(min(cfg["stakes"])) + " Е")
-        if balance < stake:
-            raise ValueError("Недостаточно ебалов")
-        row = outcome(secrets.randbelow(TICKETS))
-        # A fully lost stake goes entirely to the jackpot. Returned/winning
-        # stakes do not replenish it; awards still go to the player wallet.
-        if row[0] == "loss":
-            pool.cents += stake * 100
-        jackpot_gross = pool.cents // 100 if row[0] == "jackpot" else 0
-        won = payout(stake, row, pool.cents)
-        if row[0] == "jackpot":
-            pool.cents -= won * 100
+        if balance < total_stake:
+            raise ValueError("Недостаточно ебалов для выбранного числа линий")
+        active_rows = (1, 0, 2)[:lines]  # centre, then top, then bottom
+        drawn = [outcome(secrets.randbelow(TICKETS)) for _ in active_rows]
+        pool.cents += sum(stake * 100 for row in drawn if row[0] == "loss")
+        grid = [["🍋", "🍒", "🔔"], ["🍋", "🍒", "🔔"], ["🔔", "🍋", "🍒"]]
+        won = jackpot_gross = 0
+        line_results = []
+        for row_index, row in zip(active_rows, drawn):
+            gross = pool.cents // 100 if row[0] == "jackpot" else 0
+            line_won = payout(stake, row, pool.cents)
+            if row[0] == "jackpot":
+                if not jackpot_gross:
+                    jackpot_gross = gross
+                pool.cents -= line_won * 100
+            grid[row_index] = list(row[4])
+            won += line_won
+            line_results.append({"row_index": row_index, "outcome": row[0],
+                                 "symbols": list(row[4]), "stake": stake,
+                                 "won": line_won, "net": line_won - stake})
+        row = next((r for r in drawn if r[0] == "jackpot"), drawn[0])
         pool.spins += 1
-        core_delta(None, uid, -stake, giver=uid, reason="slots_debit", bot_db=db)
+        core_delta(None, uid, -total_stake, giver=uid, reason="slots_debit", bot_db=db)
         if won:
             core_delta(None, uid, won, giver=uid, reason="slots_win", bot_db=db)
-        result = {"stake": stake, "won": won, "net": won - stake, "outcome": row[0],
-                  "title": row[3], "symbols": list(row[4]), "jackpot": pool.cents // 100,
-                  "balance": balance - stake + won,
+        result = {"stake": total_stake, "line_stake": stake, "lines": lines,
+                  "line_results": line_results, "grid": grid,
+                  "won": won, "net": won - total_stake, "outcome": row[0],
+                  "title": row[3] if lines == 1 else "Результат по линиям",
+                  "symbols": grid[1], "jackpot": pool.cents // 100,
+                  "balance": balance - total_stake + won,
                   "jackpot_gross": jackpot_gross,
-                  "jackpot_retained": jackpot_gross - won if row[0] == "jackpot" else 0}
-        spin = SlotsSpin(user_id=uid, request_key=key, stake=stake, won=won,
+                  "jackpot_retained": pool.cents // 100 if row[0] == "jackpot" else 0}
+        spin = SlotsSpin(user_id=uid, request_key=key, stake=total_stake, won=won,
                          result=json.dumps(result, ensure_ascii=False))
         db.add(spin)
         db.flush()

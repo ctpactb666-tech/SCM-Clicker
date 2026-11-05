@@ -7,7 +7,7 @@ PAYTABLE = (
     ("even", 250000, 10000, "Возврат ставки", ("🍒", "🍒", "🍒")),
     ("double", 120000, 20000, "Выигрыш ×2", ("🔔", "🔔", "🔔")),
     ("triple", 30000, 30000, "Выигрыш ×3", ("💎", "💎", "💎")),
-    ("five", 10000, 50000, "Выигрыш ×5", ("7", "7", "7")),
+    ("five", 10000, 50000, "Выигрыш ×5", ("SCM★", "SCM★", "SCM★")),
     ("jackpot", 50, 0, "ДЖЕКПОТ SCM", ("SCM", "SCM", "SCM")),
 )
 assert sum(row[1] for row in PAYTABLE) == TICKETS
@@ -33,3 +33,4 @@ def nominal_rtp():
     """Gross payouts plus every fully lost stake eventually paid as jackpot."""
     lost_percent = next(r[1] for r in PAYTABLE if r[0] == "loss") / TICKETS * 100
     return sum(r[1] * r[2] for r in PAYTABLE) / TICKETS / 100 + lost_percent
+

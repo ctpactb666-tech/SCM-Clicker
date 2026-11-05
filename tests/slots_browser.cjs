@@ -15,10 +15,12 @@ const fs=require('fs'),assert=require('node:assert/strict');
   if(url.pathname==='/api/slots/state')return r.fulfill({json:state()});
   if(url.pathname==='/api/slots/spin'){
    const d=r.request().postDataJSON();if(receipts.has(d.request_key))return r.fulfill({json:receipts.get(d.request_key)});
+   const count=d.lines||1,charged=d.stake*count;
    const kind=['double','half','even','loss','loss','jackpot'][Math.min(spins,5)];
-   const factor={double:2,half:.5,even:1,loss:0,jackpot:0}[kind],won=kind==='jackpot'?9900:Math.floor(d.stake*factor);
-   spins++;balance=balance-d.stake+won;
-   const result={id:spins,date:new Date().toISOString(),stake:d.stake,won,net:won-d.stake,outcome:kind,title:kind,symbols:kind==='jackpot'?['SCM','SCM','SCM']:kind==='double'?['🔔','🔔','🔔']:['🍒','🍒','🍋'],balance,jackpot:128800,jackpot_gross:kind==='jackpot'?10000:0,jackpot_retained:kind==='jackpot'?100:0};
+   const factor={double:2,half:.5,even:1,loss:0,jackpot:0}[kind],won=kind==='jackpot'?9900:Math.floor(charged*factor);
+   spins++;balance=balance-charged+won;
+   const result={id:spins,date:new Date().toISOString(),stake:charged,line_stake:d.stake,lines:count,won,net:won-charged,outcome:kind,title:kind,symbols:kind==='jackpot'?['SCM','SCM','SCM']:kind==='double'?['🔔','🔔','🔔']:['🍒','🍒','🍋'],balance,jackpot:128800,jackpot_gross:kind==='jackpot'?10000:0,jackpot_retained:kind==='jackpot'?100:0};
+   const active=[1,0,2].slice(0,count);result.grid=[['🍋','🍒','🔔'],['🍋','🍒','🔔'],['🔔','🍋','🍒']];result.line_results=active.map(row_index=>{result.grid[row_index]=result.symbols;return {row_index,stake:d.stake,won:Math.floor(won/count),symbols:result.symbols}});
    receipts.set(d.request_key,result);history.unshift(result);return r.fulfill({json:result});
   }
   return r.fulfill({json:{ok:true}});
@@ -27,7 +29,11 @@ const fs=require('fs'),assert=require('node:assert/strict');
  await page.waitForFunction(()=>document.querySelector('#balance').textContent.includes('24'));
  assert.equal(await page.locator('nav').count(),0);
  assert.doesNotMatch(await page.locator('.pool').innerText(),/SCM|20|шанс/);
- assert.equal(await page.locator('.reel svg').count(),9);
+ assert.equal(await page.locator('.reel .symbol svg').count(),9);
+ assert.equal(await page.locator('#half').count(),0);
+ assert.equal(await page.locator('#sym-seven').count(),0);
+ assert.equal(await page.locator('#sym-exclusive').count(),1);
+ assert.equal(await page.locator('[data-lines]').count(),3);
  await page.locator('#all').click();
  assert.equal(await page.locator('#bet').inputValue(),'24500');
  await page.locator('#spin').click();
@@ -35,6 +41,13 @@ const fs=require('fs'),assert=require('node:assert/strict');
  await page.locator('#cancel').click();
  await page.locator('#stakes button').nth(1).click();
  await page.locator('#spin').click();
+ await page.waitForFunction(()=>document.querySelector('#lever').classList.contains('pulling'));
+ assert.equal(await page.locator('.reel.spinning').count(),3);
+ assert.equal(await page.evaluate(()=>audio.state),'running');
+ assert.ok(await page.evaluate(()=>!!spinSound));
+ await page.waitForTimeout(200);
+ await page.screenshot({path:'/tmp/scm-slots-lever-motion.png'});
+ assert.ok(await page.locator('.track').first().evaluate(e=>e.getAnimations().length)>0);
  await page.waitForFunction(()=>document.querySelector('.result-net')?.textContent.includes('Чистый выигрыш'));
  assert.match(await page.locator('.result-amount').innerText(),/1.000 Е/);
  assert.match(await page.locator('.result-net').innerText(),/\+500/);
@@ -46,7 +59,7 @@ const fs=require('fs'),assert=require('node:assert/strict');
   const geometry=await page.evaluate(()=>({
    scrollHeight:document.documentElement.scrollHeight,height:window.innerHeight,
    scrollWidth:document.documentElement.scrollWidth,width:window.innerWidth,
-   buttons:['spin','all','half','bet'].map(id=>{const r=document.getElementById(id).getBoundingClientRect();return {id,top:r.top,bottom:r.bottom,left:r.left,right:r.right}}),
+   buttons:['spin','all','bet'].map(id=>{const r=document.getElementById(id).getBoundingClientRect();return {id,top:r.top,bottom:r.bottom,left:r.left,right:r.right}}),
    machine:document.getElementById('cabinet').getBoundingClientRect().toJSON()
   }));
   assert.ok(geometry.scrollHeight<=geometry.height+1,JSON.stringify(geometry));
@@ -100,6 +113,22 @@ const fs=require('fs'),assert=require('node:assert/strict');
  assert.equal(await page.locator('#payouts').count(),0);
  spins=100001;await page.reload();await page.waitForFunction(()=>!document.querySelector('#spin').disabled);
  assert.equal(await page.locator('#spin').isEnabled(),true);
+ await page.locator('[data-lines="3"]').click();
+ await page.locator('#stakes button').first().click();
+ assert.match(await page.locator('#spin').innerText(),/300/);
+ const before=balance;
+ await page.locator('#spin').click();
+ await page.waitForFunction(()=>!document.querySelector('#spin').disabled);
+ assert.equal(history[0].stake,300);assert.equal(history[0].lines,3);
+ assert.equal(balance,before-300+9900);
+ assert.equal(await page.locator('.payline:not(.inactive)').count(),3);
+ await page.screenshot({path:'/tmp/scm-slots-three-lines.png',fullPage:true});
+ await page.locator('#all').click();
+ assert.equal(Number(await page.locator('#bet').inputValue()),Math.floor(balance/3));
+ await page.locator('#spin').click();
+ assert.equal(await page.locator('#confirm').isVisible(),true);
+ assert.match(await page.locator('#confirmText').innerText(),/3/);
+ await page.locator('#cancel').click();
  assert.deepEqual(errors,[]);
  await browser.close();
  console.log('Mobile visual/interaction checks passed: gold artwork, no bottom nav, concealed top odds, positive/partial/even payouts, wallet amounts, hold/release, all-in, history, mute, minimum stake, 320px layout.');
