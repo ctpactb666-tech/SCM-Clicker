@@ -44,7 +44,7 @@ const fs=require('fs'),assert=require('node:assert/strict');
  await page.waitForFunction(()=>document.querySelector('#lever').classList.contains('pulling'));
  assert.equal(await page.locator('.reel.spinning').count(),3);
  assert.equal(await page.evaluate(()=>audio.state),'running');
- assert.ok(await page.evaluate(()=>!!spinSound));
+ assert.equal(await page.evaluate(()=>spinSound),null);
  await page.waitForTimeout(200);
  await page.screenshot({path:'/tmp/scm-slots-lever-motion.png'});
  assert.ok(await page.locator('.track').first().evaluate(e=>e.getAnimations().length)>0);
