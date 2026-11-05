@@ -361,6 +361,7 @@ class Keyboards:
         if show_admin_management:
             keyboard.append([KeyboardButton(text="🛡 Блокировка")])
             keyboard.append([KeyboardButton(text="🎮 Доступ к играм")])
+            keyboard.append([KeyboardButton(text="🎰 Доступ к SCM Slots")])
             keyboard.append([KeyboardButton(text="➕ Добавить администратора")])
             keyboard.append([KeyboardButton(text="➖ Удалить админа")])
             keyboard.append([KeyboardButton(text="➕ Управление системой +")])

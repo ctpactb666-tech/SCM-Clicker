@@ -496,3 +496,19 @@ async def slots_access(callback: CallbackQuery):
         reply_markup=_slots_access_keyboard(enabled),
     )
     await callback.answer("Доступ обновлён")
+
+@router.message(F.chat.type == "private", F.text == "🎰 Доступ к SCM Slots")
+async def slots_superadmin_entry(message: Message, state: FSMContext):
+    if not message.from_user or message.from_user.id not in ROOT_IDS:
+        await message.answer("⛔ Только для суперадминистраторов.")
+        return
+    from slots import public_enabled as slots_enabled
+    await state.clear()
+    with SessionLocal() as db:
+        enabled = slots_enabled(db)
+    await message.answer(
+        "🎰 SCM SLOTS — ДОСТУП ПОЛЬЗОВАТЕЛЯМ\n\n"
+        "Текущий статус: " + ("🟢 ВКЛЮЧЁН" if enabled else "🔴 ВЫКЛЮЧЕН")
+        + "\nАдминистраторам и суперадминистраторам доступен всегда.",
+        reply_markup=_slots_access_keyboard(enabled),
+    )

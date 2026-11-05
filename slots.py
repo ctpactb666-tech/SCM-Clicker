@@ -15,7 +15,7 @@ from slots_math import PAYTABLE, TICKETS, outcome, payout, nominal_rtp
 Base = declarative_base()
 FLAG = "scm_slots_public_enabled"
 CONFIG = "scm_slots_config_v1"
-DEFAULT = {"stakes": [100, 500, 1000], "daily_limit": 200, "pool_percent": 10}
+DEFAULT = {"stakes": [100, 500, 1000], "daily_limit": 200}
 
 
 class SlotsPool(Base):
@@ -111,9 +111,10 @@ async def state(req):
         names = dict(db.query(NicknameRegistry.user_id, NicknameRegistry.game_nickname).filter(
             NicknameRegistry.user_id.in_(ids)).all()) if ids else {}
         # Only game nicknames are shown; Telegram IDs and private wallet values stay private.
+        cfg = {k: cfg[k] for k in ("stakes", "daily_limit")}
         return j({"balance": _wallet_read(db, uid), "jackpot": pool.cents // 100,
                   "enabled": public_enabled(db), "is_super": is_super(uid),
-                  "config": cfg, "paytable": table(), "rtp": nominal_rtp(cfg["pool_percent"]),
+                  "config": cfg, "paytable": table() if is_super(uid) else [], "rtp": nominal_rtp() if is_super(uid) else None, "jackpot_payout_percent": 99,
                   "today": count, "history": history(db, uid),
                   "recent": [{"won": r.won, "stake": r.stake, "name": str(names.get(r.user_id) or "Игрок"), "title": json.loads(r.result)["title"]} for r in recent]})
 
@@ -149,8 +150,11 @@ def play(uid, data):
         if balance < stake:
             raise ValueError("Недостаточно ебалов")
         row = outcome(secrets.randbelow(TICKETS))
-        # Pool stores hundredths of E: even a 1-E bet contributes exactly 10 cents.
-        pool.cents += stake * cfg["pool_percent"]
+        # A fully lost stake goes entirely to the jackpot. Returned/winning
+        # stakes do not replenish it; awards still go to the player wallet.
+        if row[0] == "loss":
+            pool.cents += stake * 100
+        jackpot_gross = pool.cents // 100 if row[0] == "jackpot" else 0
         won = payout(stake, row, pool.cents)
         if row[0] == "jackpot":
             pool.cents -= won * 100
@@ -160,7 +164,9 @@ def play(uid, data):
             core_delta(None, uid, won, giver=uid, reason="slots_win", bot_db=db)
         result = {"stake": stake, "won": won, "net": won - stake, "outcome": row[0],
                   "title": row[3], "symbols": list(row[4]), "jackpot": pool.cents // 100,
-                  "balance": balance - stake + won}
+                  "balance": balance - stake + won,
+                  "jackpot_gross": jackpot_gross,
+                  "jackpot_retained": jackpot_gross - won if row[0] == "jackpot" else 0}
         spin = SlotsSpin(user_id=uid, request_key=key, stake=stake, won=won,
                          result=json.dumps(result, ensure_ascii=False))
         db.add(spin)
@@ -199,13 +205,13 @@ async def admin_save(req):
     if (not isinstance(stakes, list) or not 1 <= len(stakes) <= 6
             or any(type(x) is not int or not 1 <= x <= 10**12 for x in stakes)
             or type(cfg.get("daily_limit")) is not int or not 1 <= cfg["daily_limit"] <= 10000
-            or type(cfg.get("pool_percent")) is not int or not 1 <= cfg["pool_percent"] <= 15
-            or type(d.get("enabled")) is not bool):
-        return j({"error": "Ставки: 1–10¹² Е; лимит: 1–10 000; в джекпот: 1–15%"}, 400)
-    clean = {k: cfg[k] for k in DEFAULT}
+):
+        return j({"error": "Ставки: 1–10¹² Е; лимит: 1–10 000"}, 400)
+    clean = {k: cfg[k] for k in ("stakes", "daily_limit")}
     with SessionLocal() as db:
         lock_pool(db)
-        for key, value in ((CONFIG, json.dumps(clean)), (FLAG, "1" if d["enabled"] else "0")):
+        # Public access is controlled exclusively through the SCM Bot panel.
+        for key, value in ((CONFIG, json.dumps(clean)),):
             row = db.query(Settings).filter_by(key=key).first()
             if row is None:
                 db.add(Settings(key=key, value=value))
@@ -227,3 +233,8 @@ def install_routes(app):
         return web.FileResponse(Path(__file__).with_name("slots.html"),
                                 headers={"Cache-Control": "no-store"})
     app.router.add_get("/slots", page)
+
+    async def frame(req):
+        return web.FileResponse(Path(__file__).with_name("slots-cabinet.png"),
+                                headers={"Cache-Control": "public, max-age=86400"})
+    app.router.add_get("/slots-cabinet.png", frame)

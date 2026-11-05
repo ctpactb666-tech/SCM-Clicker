@@ -25,9 +25,11 @@ def outcome(ticket):
 
 def payout(stake, row, pool_cents):
     if row[0] == "jackpot":
-        return pool_cents // 100
+        return (pool_cents // 100) * 99 // 100
     return stake * row[2] // 10000
 
 
-def nominal_rtp(contribution_percent=10):
-    return sum(r[1] * r[2] for r in PAYTABLE) / TICKETS / 100 + contribution_percent
+def nominal_rtp():
+    """Gross payouts plus every fully lost stake eventually paid as jackpot."""
+    lost_percent = next(r[1] for r in PAYTABLE if r[0] == "loss") / TICKETS * 100
+    return sum(r[1] * r[2] for r in PAYTABLE) / TICKETS / 100 + lost_percent

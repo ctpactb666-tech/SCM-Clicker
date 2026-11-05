@@ -96,7 +96,7 @@ class SlotsTests(unittest.TestCase):
             cursor += row[1]
         self.assertEqual(cursor, TICKETS)
         self.assertEqual(PAYTABLE[-1][1], 50)
-        self.assertAlmostEqual(nominal_rtp(), 90.5)
+        self.assertAlmostEqual(nominal_rtp(), 104.495)
 
     def test_independent_random_draw_not_twenty_thousand_counter(self):
         with Local() as db:
@@ -104,11 +104,11 @@ class SlotsTests(unittest.TestCase):
             db.commit()
         result = self.play(ticket=0)
         self.assertEqual(result["won"], 0)
-        self.assertEqual(result["jackpot"], 10)
+        self.assertEqual(result["jackpot"], 100)
 
     def test_shared_wallet_and_pool(self):
         r = self.play(stake=500)
-        self.assertEqual((r["balance"], r["jackpot"], r["won"]), (9500, 50, 0))
+        self.assertEqual((r["balance"], r["jackpot"], r["won"]), (9500, 500, 0))
 
     def test_partial_refund_is_not_profit(self):
         r = self.play(ticket=239950, stake=101)
@@ -122,17 +122,17 @@ class SlotsTests(unittest.TestCase):
         with Local() as db:
             self.assertEqual(db.query(slots.SlotsSpin).count(), 1)
             self.assertEqual(wallet(db, 1), 9000)
-            self.assertEqual(db.get(slots.SlotsPool, 1).cents, 10000)
+            self.assertEqual(db.get(slots.SlotsPool, 1).cents, 100000)
 
     def test_jackpot_resets_only_paid_whole_e_and_preserves_fraction(self):
         with Local() as db:
             db.get(slots.SlotsPool, 1).cents = 12345
             db.commit()
         r = self.play(stake=100, ticket=999999)
-        self.assertEqual(r["won"], 133)
+        self.assertEqual(r["won"], 121)
         with Local() as db:
-            self.assertEqual(db.get(slots.SlotsPool, 1).cents, 45)
-            self.assertEqual(wallet(db, 1), 10033)
+            self.assertEqual(db.get(slots.SlotsPool, 1).cents, 245)
+            self.assertEqual(wallet(db, 1), 10021)
 
     def test_every_paid_outcome_credits_authoritative_wallet(self):
         cursor = 0
@@ -150,6 +150,28 @@ class SlotsTests(unittest.TestCase):
                         self.assertEqual(wallet(db, 1), before - 100 + expected)
                         self.assertEqual(db.query(slots.SlotsSpin).filter_by(request_key=key).one().won, expected)
             cursor += row[1]
+
+    def test_only_full_losses_replenish_jackpot(self):
+        self.play(key="loss_deposit_0001", stake=100, ticket=0)
+        self.play(key="half_deposit_0001", stake=100, ticket=239950)
+        self.play(key="even_deposit_0001", stake=100, ticket=589950)
+        self.play(key="win_deposit_00001", stake=100, ticket=839950)
+        with Local() as db:
+            self.assertEqual(db.get(slots.SlotsPool, 1).cents, 10000)
+
+    def test_jackpot_retains_one_percent_and_regular_wins_have_no_fee(self):
+        with Local() as db:
+            db.get(slots.SlotsPool, 1).cents = 1000000
+            db.commit()
+        r = self.play(stake=100, ticket=999999)
+        self.assertEqual(r["jackpot_gross"], 10000)
+        self.assertEqual(r["won"], 9900)
+        self.assertEqual(r["jackpot_retained"], 100)
+        self.assertEqual(r["symbols"], ["SCM", "SCM", "SCM"])
+        with Local() as db:
+            self.assertEqual(db.get(slots.SlotsPool, 1).cents, 10000)
+        regular = self.play(key="regular_fee_00001", stake=100, ticket=839950)
+        self.assertEqual(regular["won"], 200)
 
     def test_no_balance_no_charge(self):
         with self.assertRaises(ValueError):
