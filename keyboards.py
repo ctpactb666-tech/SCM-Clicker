@@ -112,7 +112,7 @@ class Keyboards:
         if guest:
             rows.append([KeyboardButton(text="🎲 Гость — сбор №2")])
         if e_guest_cost:
-            rows.append([KeyboardButton(text=f"🎖 Гость за {e_guest_cost} Е — сбор №2")])
+            rows.append([KeyboardButton(text=f"🎖 Гость за ебалы · Вход: {e_guest_cost:,} Е — сбор №2".replace(",", " "))])
         rows.append([KeyboardButton(text="⬅️ Назад")])
         return ReplyKeyboardMarkup(
             keyboard=rows, resize_keyboard=True,
@@ -591,7 +591,7 @@ class Keyboards:
         if show_guest:
             keyboard.append([KeyboardButton(text="🎲 Хочу быть гостем")])
         if show_guest_no_queue:
-            keyboard.append([KeyboardButton(text=f"🎖 Гость за {guest_e_cost} Е" if guest_e_cost else "🎖 Гость без очереди")])
+            keyboard.append([KeyboardButton(text=f"🎖 Гость за ебалы · Стоимость входа: {guest_e_cost:,} Е".replace(",", " ") if guest_e_cost else "🎖 Гость без очереди")])
         keyboard.append([KeyboardButton(text="⬅️ Назад")])
         return ReplyKeyboardMarkup(
             keyboard=keyboard,
