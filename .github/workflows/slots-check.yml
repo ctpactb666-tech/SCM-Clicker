@@ -9,6 +9,8 @@ on:
       - 'clicker_api.py'
       - 'tests/test_slots_game.py'
       - 'tests/slots_browser.cjs'
+      - 'scripts/analyze_slots_math.py'
+      - 'docs/slots-math-v2.md'
       - '.github/workflows/slots-check.yml'
   pull_request:
     paths: ['slots*', 'tests/test_slots_game.py', 'tests/slots_browser.cjs']
@@ -32,6 +34,10 @@ jobs:
         run: python -m py_compile slots.py slots_math.py roulette_bot.py keyboards.py clicker_api.py tests/test_slots_game.py
       - name: Transaction and probability tests
         run: python -m unittest discover -s tests -p test_slots_game.py -v
+      - name: Exhaustive three-line reel audit
+        run: |
+          python scripts/analyze_slots_math.py
+          git diff --exit-code -- docs/slots-math-v2.md
       - name: Browser script syntax
         run: |
           python - <<'PY'

@@ -4,8 +4,17 @@ const fs=require('fs'),assert=require('node:assert/strict');
  const browser=await chromium.launch({headless:true});
  const page=await browser.newPage({viewport:{width:390,height:844},deviceScaleFactor:1});
  const errors=[];page.on('pageerror',e=>errors.push(String(e)));
- let balance=24500,spins=0,isSuper=true;const receipts=new Map(),history=[];
- const state=()=>({balance,jackpot:128750,enabled:false,is_super:isSuper,config:{stakes:[100,500,1000],daily_limit:0},today:spins,history,recent:[{won:1000,stake:500,title:'Выигрыш ×2',name:'AnnFilis'}],rtp:104.495,paytable:[{id:'half',symbols:['🍒','🍒','🍋'],chance:35,multiplier:.5},{id:'jackpot',symbols:['SCM','SCM','SCM'],chance:.005,multiplier:0}]});
+ let balance=24500,spins=0,isSuper=true,forceKind=null;const receipts=new Map(),history=[];
+ const payout_table=[
+  {id:'cherry_one',symbols:['🍒','не 🍒','любой'],multiplier:1},
+  {id:'cherry_two',symbols:['🍒','🍒','не 🍒'],multiplier:5},
+  {id:'cherry_three',symbols:['🍒','🍒','🍒'],multiplier:20},
+  {id:'lemon',symbols:['🍋','🍋','🍋'],multiplier:4},
+  {id:'bell',symbols:['🔔','🔔','🔔'],multiplier:10},
+  {id:'diamond',symbols:['💎','💎','💎'],multiplier:40},
+  {id:'exclusive',symbols:['SCM★','SCM★','SCM★'],multiplier:150},
+  {id:'jackpot',symbols:['SCM','SCM','SCM'],multiplier:0}];
+ const state=()=>({balance,jackpot:128750,enabled:false,is_super:isSuper,config:{stakes:[100,500,1000],daily_limit:0},today:spins,history,recent:[{won:2000,stake:500,title:'Три лимона ×4',name:'AnnFilis'}],math_version:'scm-reels-64-v2',jackpot_contribution_percent:4,rtp:isSuper?95.998291015625:null,payout_table,paytable:[]});
  await page.addInitScript(()=>window.Telegram={WebApp:{initData:'signed-test',initDataUnsafe:{user:{id:1}},ready(){},expand(){}}});
  await page.route('https://telegram.org/**',r=>r.fulfill({body:''}));
  await page.route('https://slots.test/**',async r=>{
@@ -19,10 +28,10 @@ const fs=require('fs'),assert=require('node:assert/strict');
    const d=r.request().postDataJSON();if(receipts.has(d.request_key))return r.fulfill({json:receipts.get(d.request_key)});
    if(spins===0)await new Promise(resolve=>setTimeout(resolve,900));
    const count=d.lines||1,charged=d.stake*count;
-   const kind=['double','half','even','loss','loss','jackpot'][Math.min(spins,5)];
-   const factor={double:2,half:.5,even:1,loss:0,jackpot:0}[kind],won=kind==='jackpot'?9900:Math.floor(charged*factor);
+   const kind=forceKind||['lemon','cherry_one','cherry_two','loss','loss','jackpot'][Math.min(spins,5)];
+   const factor={lemon:4,cherry_one:1,cherry_two:5,cherry_three:20,loss:0,jackpot:0}[kind],won=kind==='jackpot'?9900:Math.floor(charged*factor);
    spins++;balance=balance-charged+won;
-   const result={id:spins,date:new Date().toISOString(),stake:charged,line_stake:d.stake,lines:count,won,net:won-charged,outcome:kind,title:kind,symbols:kind==='jackpot'?['SCM','SCM','SCM']:kind==='double'?['🔔','🔔','🔔']:['🍒','🍒','🍋'],balance,jackpot:128800,jackpot_gross:kind==='jackpot'?10000:0,jackpot_retained:kind==='jackpot'?100:0};
+   const result={math_version:'scm-reels-64-v2',id:spins,date:new Date().toISOString(),stake:charged,line_stake:d.stake,lines:count,won,net:won-charged,outcome:kind,title:kind,symbols:({jackpot:['SCM','SCM','SCM'],lemon:['🍋','🍋','🍋'],cherry_one:['🍒','🍋','🍒'],cherry_two:['🍒','🍒','🍋'],cherry_three:['🍒','🍒','🍒'],loss:['🍋','🍒','🔔']})[kind],balance,jackpot:128800,jackpot_gross:kind==='jackpot'?10000:0,jackpot_retained:kind==='jackpot'?100:0};
    const active=[1,0,2].slice(0,count);result.grid=[['🍋','🍒','🔔'],['🍋','🍒','🔔'],['🔔','🍋','🍒']];result.line_results=active.map(row_index=>{result.grid[row_index]=result.symbols;return {row_index,stake:d.stake,won:Math.floor(won/count),symbols:result.symbols}});
    receipts.set(d.request_key,result);history.unshift(result);return r.fulfill({json:result});
   }
@@ -54,9 +63,9 @@ const fs=require('fs'),assert=require('node:assert/strict');
  await page.screenshot({path:'/tmp/scm-slots-lever-motion.png'});
  assert.ok(await page.locator('.track').first().evaluate(e=>e.getAnimations().length)>0);
  await page.waitForFunction(()=>document.querySelector('.result-net')?.textContent.includes('Чистый выигрыш'));
- assert.match(await page.locator('.result-amount').innerText(),/1.000 Е/);
- assert.match(await page.locator('.result-net').innerText(),/\+500/);
- assert.equal(balance,25000);
+ assert.match(await page.locator('.result-amount').innerText(),/2.000 Е/);
+ assert.match(await page.locator('.result-net').innerText(),/\+1.500/);
+ assert.equal(balance,26000);
  const sync=await page.evaluate(()=>({sounds:reelSoundEvents.filter(e=>e.offset>1),stops:reelStopEvents}));
  assert.deepEqual(sync.sounds.map(e=>e.offset),[1.66,2.22,2.83]);assert.equal(sync.stops.length,3);
  sync.stops.forEach((e,i)=>assert.ok(Math.abs(e.t-sync.sounds[i].t)<80,JSON.stringify(sync)));
@@ -79,15 +88,15 @@ const fs=require('fs'),assert=require('node:assert/strict');
  await page.setViewportSize({width:390,height:844});
 
  await page.locator('#spin').click();
- await page.waitForFunction(()=>document.querySelector('.result-label')?.textContent==='ЧАСТИЧНЫЙ ВОЗВРАТ');
- assert.match(await page.locator('.result-amount').innerText(),/250/);
- assert.match(await page.locator('.result-net').innerText(),/−250/);
- assert.equal(balance,24750);
+ await page.waitForFunction(()=>document.querySelector('.result-label')?.textContent==='СТАВКА ВЕРНУЛАСЬ');
+ assert.match(await page.locator('.result-amount').innerText(),/500/);
+ assert.match(await page.locator('.result-net').innerText(),/0 Е/);
+ assert.equal(balance,26000);
  assert.equal(await page.locator('#cabinet').evaluate(e=>e.classList.contains('win')),false);
  await page.waitForFunction(()=>!document.querySelector('#spin').disabled);
  await page.locator('#spin').click();
- await page.waitForFunction(()=>document.querySelector('.result-label')?.textContent==='СТАВКА ВЕРНУЛАСЬ');
- assert.match(await page.locator('.result-net').innerText(),/0 Е/);assert.equal(balance,24750);
+ await page.waitForFunction(()=>document.querySelector('.result-label')?.textContent==='ВЫ ВЫИГРАЛИ');
+ assert.match(await page.locator('.result-net').innerText(),/2.000/);assert.equal(balance,28000);
  await page.waitForFunction(()=>!document.querySelector('#spin').disabled);
  // A long press latches auto mode; releasing must not stop it. A new tap does.
  await page.locator('#spin').scrollIntoViewIfNeeded();await page.locator('#spin').hover();
@@ -128,8 +137,10 @@ const fs=require('fs'),assert=require('node:assert/strict');
  await page.locator('[data-panel="info"]').click();
  assert.equal(await page.locator('#adminTab').count(),0);
  assert.equal(await page.locator('#info [data-panel="payouts"]').count(),0);
+ assert.match(await page.locator('#payoutTable').innerText(),/×20/);
+ assert.match(await page.locator('#info').innerText(),/4% каждой ставки/);
  assert.equal(await page.locator('#payouts').count(),0);
- spins=100001;await page.reload();await page.waitForFunction(()=>!document.querySelector('#spin').disabled);
+ spins=100001;forceKind='cherry_three';await page.reload();await page.waitForFunction(()=>!document.querySelector('#spin').disabled);
  assert.equal(await page.locator('#spin').isEnabled(),true);
  await page.locator('[data-lines="3"]').click();
  await page.locator('#stakes button').first().click();
@@ -138,7 +149,9 @@ const fs=require('fs'),assert=require('node:assert/strict');
  await page.locator('#spin').click();
  await page.waitForFunction(()=>!document.querySelector('#spin').disabled);
  assert.equal(history[0].stake,300);assert.equal(history[0].lines,3);
- assert.equal(balance,before-300+9900);
+ assert.equal(balance,before-300+6000);
+ assert.match(await page.locator('.result-amount').innerText(),/6.000/);
+ assert.match(await page.locator('.result-net').innerText(),/5.700/);
  assert.equal(await page.locator('.payline:not(.inactive)').count(),3);
  await page.screenshot({path:'/tmp/scm-slots-three-lines.png',fullPage:true});
  await page.locator('#all').click();

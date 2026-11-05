@@ -10,7 +10,9 @@ from sqlalchemy.orm import declarative_base
 from sqlalchemy.exc import IntegrityError
 from models import SessionLocal, engine, Settings
 from roulette import is_super, is_admin, _principal, _wallet_read, registered_for_roulette
-from slots_math import PAYTABLE, TICKETS, outcome, payout, nominal_rtp
+from slots_math import (PAYTABLE, TICKETS, REEL_SIZE, MATH_VERSION,
+                        JACKPOT_CONTRIBUTION_PERCENT, draw_spin, evaluate_line,
+                        payout, nominal_rtp, base_rtp)
 
 Base = declarative_base()
 FLAG = "scm_slots_public_enabled"
@@ -82,7 +84,7 @@ def set_public(enabled):
 
 
 def table():
-    return [{"id": r[0], "chance": r[1] / 10000, "multiplier": r[2] / 10000,
+    return [{"id": r[0], "chance": r[1] / TICKETS * 100, "multiplier": r[2] / 10000,
              "title": r[3], "symbols": list(r[4])} for r in PAYTABLE]
 
 
@@ -114,7 +116,7 @@ async def state(req):
         cfg = {k: cfg[k] for k in ("stakes", "daily_limit")}
         return j({"balance": _wallet_read(db, uid), "jackpot": pool.cents // 100,
                   "enabled": public_enabled(db), "is_super": is_super(uid),
-                  "config": cfg, "payout_table": [{k: r[k] for k in ("id", "multiplier", "symbols")} for r in table()], "paytable": table() if is_super(uid) else [], "rtp": nominal_rtp() if is_super(uid) else None, "jackpot_payout_percent": 99,
+                  "config": cfg, "math_version": MATH_VERSION, "jackpot_contribution_percent": JACKPOT_CONTRIBUTION_PERCENT, "payout_table": [{k: r[k] for k in ("id", "multiplier", "symbols")} for r in table()], "paytable": table() if is_super(uid) else [], "rtp": nominal_rtp() if is_super(uid) else None, "jackpot_payout_percent": 99,
                   "today": count, "history": history(db, uid),
                   "recent": [{"won": r.won, "stake": r.stake, "name": str(names.get(r.user_id) or "Игрок"), "title": json.loads(r.result)["title"]} for r in recent]})
 
@@ -152,9 +154,13 @@ def play(uid, data):
         if balance < total_stake:
             raise ValueError("Недостаточно ебалов для выбранного числа линий")
         active_rows = (1, 0, 2)[:lines]  # centre, then top, then bottom
-        drawn = [outcome(secrets.randbelow(TICKETS)) for _ in active_rows]
-        pool.cents += sum(stake * 100 for row in drawn if row[0] == "loss")
-        grid = [["🍋", "🍒", "🔔"], ["🍋", "🍒", "🔔"], ["🔔", "🍋", "🍒"]]
+        stops = [secrets.randbelow(REEL_SIZE) for _ in range(3)]
+        grid = draw_spin(stops)
+        drawn = [evaluate_line(grid[index]) for index in active_rows]
+        # Four percent of every paid line, including winners, funds the pool.
+        # cents = whole E * percent, so sub-E contributions are retained exactly.
+        contribution_cents = total_stake * JACKPOT_CONTRIBUTION_PERCENT
+        pool.cents += contribution_cents
         won = jackpot_gross = 0
         line_results = []
         for row_index, row in zip(active_rows, drawn):
@@ -174,7 +180,8 @@ def play(uid, data):
         core_delta(None, uid, -total_stake, giver=uid, reason="slots_debit", bot_db=db)
         if won:
             core_delta(None, uid, won, giver=uid, reason="slots_win", bot_db=db)
-        result = {"stake": total_stake, "line_stake": stake, "lines": lines,
+        result = {"math_version": MATH_VERSION, "reel_stops": stops,
+                  "jackpot_contribution_cents": contribution_cents, "stake": total_stake, "line_stake": stake, "lines": lines,
                   "line_results": line_results, "grid": grid,
                   "won": won, "net": won - total_stake, "outcome": row[0],
                   "title": row[3] if lines == 1 else "Результат по линиям",
