@@ -140,6 +140,8 @@ def play(uid, data):
         count = db.query(SlotsSpin.id).filter(SlotsSpin.user_id == uid, SlotsSpin.created_at >= today).count()
         if count >= cfg["daily_limit"]:
             raise ValueError("Достигнут дневной лимит вращений (сутки по UTC)")
+        if stake < min(cfg["stakes"]):
+            raise ValueError("Минимальная ставка: " + str(min(cfg["stakes"])) + " Е")
         if balance < stake:
             raise ValueError("Недостаточно ебалов")
         row = outcome(secrets.randbelow(TICKETS))

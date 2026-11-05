@@ -1,0 +1,50 @@
+const {chromium}=require('playwright');
+const fs=require('fs'),assert=require('node:assert/strict');
+(async()=>{
+ const browser=await chromium.launch({headless:true});
+ const page=await browser.newPage({viewport:{width:390,height:844},deviceScaleFactor:1});
+ const errors=[];page.on('pageerror',e=>errors.push(String(e)));
+ let balance=24500,spins=0;
+ const history=[];
+ const state=()=>({balance,jackpot:128750,enabled:false,is_super:true,config:{stakes:[100,500,1000],daily_limit:200,pool_percent:10},today:spins,history,recent:[],rtp:90.5,paytable:[{id:'half',symbols:['🍒','🍒','🍋'],chance:35,multiplier:.5},{id:'jackpot',symbols:['SCM','SCM','SCM'],chance:.005,multiplier:0}]});
+ await page.addInitScript(()=>window.Telegram={WebApp:{initData:'signed-test',initDataUnsafe:{user:{id:1}},ready(){},expand(){}}});
+ await page.route('https://telegram.org/**',r=>r.fulfill({body:''}));
+ await page.route('https://slots.test/**',async r=>{
+  const url=new URL(r.request().url());
+  if(url.pathname==='/slots')return r.fulfill({contentType:'text/html',body:fs.readFileSync('slots.html','utf8')});
+  if(url.pathname==='/api/slots/state')return r.fulfill({json:state()});
+  if(url.pathname==='/api/slots/spin'){
+   const d=r.request().postDataJSON();spins++;balance-=d.stake;
+   const result={id:spins,date:new Date().toISOString(),stake:d.stake,won:0,net:-d.stake,outcome:'loss',title:'Без выплаты',symbols:['🍋','🍒','🔔'],balance,jackpot:128800};
+   history.unshift(result);return r.fulfill({json:result});
+  }
+  return r.fulfill({json:{ok:true}});
+ });
+ await page.goto('https://slots.test/slots');
+ await page.waitForFunction(()=>document.querySelector('#balance').textContent.includes('24'));
+ assert.equal(await page.locator('#spin').isEnabled(),true);
+ await page.locator('#all').click();
+ assert.equal(await page.locator('#bet').inputValue(),'24500');
+ await page.locator('#spin').click();
+ assert.equal(await page.locator('#confirm').isVisible(),true);
+ assert.equal(spins,0);
+ await page.locator('#cancel').click();
+ await page.locator('#stakes button').nth(1).click();
+ await page.locator('#spin').click();
+ await page.waitForFunction(()=>document.querySelector('#result').textContent.includes('Без выплаты'));
+ assert.equal(spins,1);assert.equal(balance,24000);
+ await page.locator('[data-tab="history"]').click();
+ assert.match(await page.locator('#historybody').innerText(),/500/);
+ await page.locator('[data-tab="payouts"]').click();
+ assert.match(await page.locator('#rtp').innerText(),/90,5/);
+ await page.locator('#sound').click();
+ assert.equal(await page.locator('#sound').innerText(),'🔇');
+ await page.locator('#bet').fill('1');
+ assert.equal(await page.locator('#spin').isDisabled(),true);
+ await page.locator('#bet').fill('500');
+ await page.locator('[data-tab="recent"]').click();
+ await page.screenshot({path:'/tmp/scm-slots-mobile.png',fullPage:true});
+ assert.deepEqual(errors,[]);
+ await browser.close();
+ console.log('Browser smoke passed: load, bets, all-in confirmation, spin, history, payout table, mute, minimum stake.');
+})().catch(e=>{console.error(e);process.exit(1)});

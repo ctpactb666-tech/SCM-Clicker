@@ -128,11 +128,11 @@ class SlotsTests(unittest.TestCase):
         with Local() as db:
             db.get(slots.SlotsPool, 1).cents = 12345
             db.commit()
-        r = self.play(stake=1, ticket=999999)
-        self.assertEqual(r["won"], 123)
+        r = self.play(stake=100, ticket=999999)
+        self.assertEqual(r["won"], 133)
         with Local() as db:
-            self.assertEqual(db.get(slots.SlotsPool, 1).cents, 55)
-            self.assertEqual(wallet(db, 1), 10122)
+            self.assertEqual(db.get(slots.SlotsPool, 1).cents, 45)
+            self.assertEqual(wallet(db, 1), 10033)
 
     def test_no_balance_no_charge(self):
         with self.assertRaises(ValueError):
@@ -162,7 +162,7 @@ class SlotsTests(unittest.TestCase):
             self.play(key="different_key_0002")
 
     def test_invalid_stakes(self):
-        for stake in (True, 0, -1, 0.5, "100", 10**12+1):
+        for stake in (True, 0, 1, 99, -1, 0.5, "100", 10**12+1):
             with self.subTest(stake=stake), self.assertRaises(ValueError):
                 self.play(stake=stake)
 
