@@ -265,6 +265,14 @@ async def main():
                     explanation='Кредитоспособность подтверждена')), timeout=25)
         except asyncio.TimeoutError:
             import faulthandler
+            from clicker_api import _USER_LOCKS, _BANK_WRITE_LOCK
+            print('BANK_LOCK_DIAGNOSTIC global=',_BANK_WRITE_LOCK.locked(),
+                  'user2=',_USER_LOCKS[2 % len(_USER_LOCKS)].locked(),
+                  'user4=',_USER_LOCKS[4 % len(_USER_LOCKS)].locked(),
+                  file=sys.stderr,flush=True)
+            for t in asyncio.all_tasks():
+                print('BANK_TASK', t.get_name(), t.get_coro(), file=sys.stderr)
+                t.print_stack(file=sys.stderr)
             faulthandler.dump_traceback(file=sys.stderr, all_threads=True)
             sys.stderr.flush()
             os._exit(92)
