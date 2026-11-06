@@ -84,6 +84,14 @@ const fs=require('fs'),assert=require('node:assert/strict');
  const ringAfter=await page.locator('.seat.mine .turn-ring .progress').evaluate(el=>Number(el.style.strokeDashoffset));
  assert.ok(ringAfter>=ringBefore,'Timer ring should decrease smoothly without rewinding');
  await page.locator('#raise').click();
+ await page.waitForTimeout(260); // The drawer's entrance animation must finish before geometry assertions.
+ // The higher end of the vertical control must mean a larger bet.
+ const rangeRect=await page.locator('#betRange').boundingBox();
+ await page.mouse.click(rangeRect.x+rangeRect.width/2,rangeRect.y+rangeRect.height*.12);
+ const topStake=Number(await page.locator('#betExact').inputValue());
+ await page.mouse.click(rangeRect.x+rangeRect.width/2,rangeRect.y+rangeRect.height*.88);
+ const bottomStake=Number(await page.locator('#betExact').inputValue());
+ assert.ok(topStake>bottomStake,JSON.stringify({topStake,bottomStake,rangeRect}));
  await page.locator('#betExact').fill('345');
  for(const size of [{width:320,height:568},{width:390,height:844},{width:430,height:932},{width:844,height:390},{width:932,height:430},{width:1024,height:768},{width:1672,height:941},{width:344,height:882},{width:882,height:344},{width:768,height:882},{width:882,height:768},{width:360,height:880}]){
   await page.setViewportSize(size);
