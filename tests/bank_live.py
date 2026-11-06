@@ -12,6 +12,7 @@ from urllib.parse import urlencode
 from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from aiohttp.test_utils import TestClient, TestServer
+from aiohttp import TCPConnector
 from sqlalchemy import select, func
 from models import Base, engine, SessionLocal, Settings, NicknameRegistry, Participant, PlusPoint, BankTotals, BankLedger
 from clicker_api import make_app, BOT_TOKEN, core_chat_id
@@ -59,7 +60,11 @@ async def main():
                              amount=100, reason='test_seed'))
         db.commit()
     application = make_app()
-    client = TestClient(TestServer(application)); await client.start_server()
+    # Independent HTTP connections match real Telegram Mini App clients.
+    # One shared keepalive client across overlapping reviewer decisions can
+    # strand a reused test socket after a concurrent 409 response.
+    client = TestClient(TestServer(application), connector=TCPConnector(force_close=True))
+    await client.start_server()
     async def read_response(response):
         status = response.status
         body = await response.json() if response.content_type == 'application/json' else {'error': await response.text()}
