@@ -109,12 +109,14 @@ def finish(room, now, showdown):
     h = room['hand']
     alive = survivors(h)
     awards = {i: 0 for i in h['players']}
+    refunds = {}
     ranks = {i: best_hand(h['hole'][str(i)] + h['board']) for i in alive} if showdown else {}
     # Return an unmatched top contribution before building side pots.
     contributions = h['total'][:]
     ordered = sorted(contributions, reverse=True)
     if ordered[0] > ordered[1]:
         i = contributions.index(ordered[0]); refund = ordered[0] - ordered[1]
+        refunds[i] = refund
         awards[i] += refund; contributions[i] -= refund
     previous, pots = 0, []
     for level in sorted({x for x in contributions if x > 0}):
@@ -129,10 +131,11 @@ def finish(room, now, showdown):
         pots.append({'amount': amount, 'winners': winners})
     assert sum(awards.values()) == sum(h['total'])
     for i, amount in awards.items(): room['seats'][i]['stack'] += amount
-    result = {'id': h['id'], 'at': now, 'board': h['board'][:], 'pot': sum(h['total']),
-        'showdown': showdown, 'awards': [{'seat': i, 'name': h['names'][str(i)], 'amount': amount,
+    result = {'id': h['id'], 'at': now, 'board': h['board'][:], 'pot': sum(contributions),
+        'showdown': showdown, 'awards': [{'seat': i, 'name': h['names'][str(i)], 'amount': amount - refunds.get(i, 0),
             'combination': NAMES[ranks[i][0]] if i in ranks else 'Без вскрытия'}
-            for i, amount in awards.items() if amount], 'pots': pots,
+            for i, amount in awards.items() if amount > refunds.get(i, 0)], 'pots': pots,
+        'refunds': [{'seat': i, 'amount': amount} for i, amount in refunds.items()],
         'revealed': {str(i): h['hole'][str(i)] for i in alive} if showdown else {},
         'participants': [room['seats'][i]['uid'] for i in h['players']]}
     room['last_result'] = result

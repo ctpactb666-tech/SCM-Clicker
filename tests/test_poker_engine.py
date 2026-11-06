@@ -106,6 +106,9 @@ class Betting(unittest.TestCase):
         self.assertIsNone(r['hand']); self.assertEqual(r['seats'][0]['stack'], 1050)
         self.assertEqual(r['seats'][1]['stack'], 950)
         self.assertEqual(r['last_result']['revealed'], {})
+        self.assertEqual(r['last_result']['pot'], 100)
+        self.assertEqual(r['last_result']['awards'][0]['amount'], 100)
+        self.assertEqual(r['last_result']['refunds'][0]['amount'], 450)
 
     def test_side_pots_and_split_odd_chip(self):
         r = room((0, 0, 0)); h = {'id': 1, 'players': [0, 1, 2], 'folded': [],
