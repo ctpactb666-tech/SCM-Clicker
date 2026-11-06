@@ -52,6 +52,11 @@ async def main():
             NicknameRegistry(user_id=12, game_nickname='Старый профиль', game_tag='-'),
             Participant(user_id=12, name='Имя SCM 12', game_nickname='Настоящий ник 12', game_tag='real12', external_member=False),
         ])
+        for extra in range(13, 73):
+            db.add(NicknameRegistry(user_id=extra, game_nickname='Клиент '+str(extra),
+                                    game_tag='reg'+str(extra)))
+            db.add(PlusPoint(chat_id=-1001234, giver_id=1, receiver_id=extra,
+                             amount=100, reason='test_seed'))
         db.commit()
     application = make_app()
     client = TestClient(TestServer(application)); await client.start_server()
@@ -69,6 +74,10 @@ async def main():
     async def operation(uid, action, **extra):
         return await post(uid, 'finance', {'action': action, 'request_key': 'finance_' + os.urandom(12).hex(), **extra})
     try:
+        page = await client.get('/bank')
+        assert page.status == 200
+        assert page.headers.get('X-SCM-Bank-UI') == bank.BANK_UI_REVISION
+        assert 'no-store' in page.headers.get('Cache-Control', '')
         assert (await client.get('/api/bank/state')).status == 401
         assert (await get(3))[0] == 403
         employee = (await get(2))[1]
@@ -90,6 +99,24 @@ async def main():
         assert placeholder_fallback['name']=='Настоящий ник 12' and placeholder_fallback['tag']=='real12'
         assert (await get(1,'clients?q=real8'))[1]['people'][0]['id']==8
         assert (await get(1,'clients?q=real12'))[1]['people'][0]['id']==12
+        assert (await get(1))[1]['ui_revision'] == bank.BANK_UI_REVISION
+        # A large directory must be paginated without a wallet/credit-score
+        # SQL round-trip for every client on remote PostgreSQL.
+        from sqlalchemy import event
+        calls = []
+        def count_statement(conn, cursor, statement, params, context, many):
+            calls.append(statement)
+        event.listen(engine, 'before_cursor_execute', count_statement)
+        try:
+            first_page = await get(1, 'clients')
+        finally:
+            event.remove(engine, 'before_cursor_execute', count_statement)
+        assert first_page[0] == 200 and len(first_page[1]['people']) == 30, first_page
+        assert len(calls) <= 45, len(calls)
+        second_page = await get(1, 'clients?after='+str(first_page[1]['next']))
+        assert second_page[0] == 200 and second_page[1]['people']
+        assert {p['id'] for p in second_page[1]['people']}.isdisjoint(
+            {p['id'] for p in first_page[1]['people']})
         staff_cards=await get(2,'clients')
         assert staff_cards[0]==200 and {p['id'] for p in staff_cards[1]['people']} >= {3,4,5,6}
         assert all('balance' not in p and 'credit_score' not in p for p in staff_cards[1]['people'])
