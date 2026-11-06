@@ -19,7 +19,7 @@ from config import config, SCM_ROOT_ADMINS
 from models import SessionLocal, engine, Settings, Participant, NicknameRegistry, SalariedAdmin, PlusPoint
 
 Base = declarative_base()
-BANK_UI_REVISION = 'emerald-20261106-r3'
+BANK_UI_REVISION = 'emerald-20261106-r4'
 FLAG = 'scm_bank_public_enabled'
 SALARY_TAX = 'scm_bank_salary_tax_bps'
 ROOT_IDS = frozenset(SCM_ROOT_ADMINS)
@@ -397,7 +397,9 @@ def principal(req):
     with SessionLocal() as db:
         staff = uid in staff_ids(db)
         from bank_finance import has_obligations
-        if not allowed(db, uid) and not has_obligations(db, uid):
+        # The staff set was already loaded above. Avoid a redundant DB read
+        # on every request, especially on network PostgreSQL.
+        if not staff and not public_enabled(db) and not has_obligations(db, uid):
             raise web.HTTPForbidden(text=encode({'error': 'SCM Банк пока закрыт для пользователей'}), content_type='application/json')
     (require_unblocked_game_account if staff else require_primary_game_profile)(uid)
     return uid
@@ -414,7 +416,8 @@ def summary(uid):
         result.update(view(db, uid, own_role))
         if own_role == 'customer':
             return result
-        payroll = db.query(SalariedAdmin).filter_by(chat_id=group_id(db), user_id=uid).order_by(SalariedAdmin.id).first()
+        main_chat = group_id(db)
+        payroll = db.query(SalariedAdmin).filter_by(chat_id=main_chat, user_id=uid).order_by(SalariedAdmin.id).first()
         result['payroll'] = {'monthly_salary': payroll.monthly_salary if payroll else 0,
                              'last_paid_at': payroll.last_paid_at.isoformat() if payroll and payroll.last_paid_at else None}
         from models import BankSalaryTaxRecord
@@ -436,16 +439,24 @@ def summary(uid):
         if own_role in ('director', 'manager'):
             result['version'] = roster_version(db)
         if own_role == 'director':
-            result.update({'public_enabled': public_enabled(db), 'version': roster_version(db), 'group_linked': bool(group_id(db))})
-            stored = {r.user_id: r for r in db.query(SalariedAdmin).filter_by(chat_id=group_id(db)).order_by(SalariedAdmin.id.desc()).all()}
+            result.update({'public_enabled': public_enabled(db), 'group_linked': bool(main_chat)})
+            stored = {r.user_id: r for r in db.query(SalariedAdmin).filter_by(chat_id=main_chat).order_by(SalariedAdmin.id.desc()).all()}
+            people = sorted(staff_ids(db))
+            names = label_many(db, people)
+            managers = manager_ids(db)
+            reviews = dict(db.query(BankAudit.actor_id, func.count(BankAudit.id)).filter(
+                BankAudit.actor_id.in_(people),
+                BankAudit.action.in_(('loan_approve', 'loan_reject'))).group_by(
+                BankAudit.actor_id).all()) if people else {}
             result['staff'] = []
-            for sid in sorted(staff_ids(db)):
+            for sid in people:
                 salary = stored.get(sid)
-                result['staff'].append({**label(db, sid), 'role': role(db, sid),
+                result['staff'].append({**names[sid],
+                    'role': 'director' if sid in ROOT_IDS else 'manager' if sid in managers else 'employee',
                     'protected': sid in set(config.ADMIN_IDS) | set(ROOT_IDS),
                     'monthly_salary': salary.monthly_salary if salary else 0,
                     'last_paid_at': salary.last_paid_at.isoformat() if salary and salary.last_paid_at else None,
-                    'reviewed': db.query(BankAudit.id).filter(BankAudit.actor_id == sid, BankAudit.action.in_(('loan_approve', 'loan_reject'))).count()})
+                    'reviewed': reviews.get(sid, 0)})
             first = datetime.utcnow().replace(day=1, hour=0, minute=0, second=0, microsecond=0)
             from clicker_api import core_chat_id
             paid = db.query(PlusPoint).filter(PlusPoint.chat_id == core_chat_id(db),
