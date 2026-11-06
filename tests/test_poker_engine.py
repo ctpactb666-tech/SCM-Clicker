@@ -190,6 +190,24 @@ class Betting(unittest.TestCase):
         self.assertFalse(g.deal(r, 1002))
         self.assertFalse(g.deal(r, 1100))
 
+    def test_ten_second_pause_allows_late_players_into_next_hand(self):
+        r = room();g.deal(r, 1000, deck(11))
+        g.act(r, 0, 'fold', None, 1001)
+        self.assertIsNone(r['hand'])
+        self.assertEqual(r['next_deal'], 1011)
+        r['seats'][5] = {'uid': 55, 'name': 'Новый игрок', 'stack': 1000, 'seen': 1005}
+        self.assertFalse(g.deal(r, 1010.999, deck(12)))
+        self.assertTrue(g.deal(r, 1011, deck(12)))
+        self.assertIn(5, r['hand']['players'])
+
+    def test_royal_flush_name_matches_comparison_rank(self):
+        royal = g.current_combination('As Ks Qs Js Ts 2d 3c'.split())
+        straight_flush = g.current_combination('9c 8c 7c 6c 5c 2d 3h'.split())
+        self.assertEqual(royal['name'], 'Роял-флеш')
+        self.assertEqual(straight_flush['name'], 'Стрит-флеш')
+        self.assertEqual(royal['rank'], straight_flush['rank'])
+        self.assertGreater(tuple(royal['score']), tuple(straight_flush['score']))
+
     def test_random_3000_hands_conserve_every_chip(self):
         rng = random.Random(38)
         for n in range(3000):
