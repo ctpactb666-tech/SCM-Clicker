@@ -4,6 +4,7 @@ from itertools import combinations
 import secrets
 
 MAX_SEATS = 9
+ROUND_BREAK_SECONDS = 10  # A visible joining window between completed hands.
 RANKS = '23456789TJQKA'
 SUITS = 'cdhs'
 NAMES = ['Старшая карта', 'Пара', 'Две пары', 'Сет', 'Стрит', 'Флеш', 'Фулл-хаус', 'Каре', 'Стрит-флеш']
@@ -144,7 +145,7 @@ def finish(room, now, showdown):
     room['last_result'] = result
     room['log'] = (room['log'] + [result])[-10:]
     room['hand'] = None
-    room['next_deal'] = now + 8
+    room['next_deal'] = now + ROUND_BREAK_SECONDS
     room['version'] += 1
 
 
