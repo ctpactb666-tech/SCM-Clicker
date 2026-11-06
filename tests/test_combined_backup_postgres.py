@@ -79,6 +79,16 @@ class CombinedBackupPostgreSQLIntegration(unittest.TestCase):
             Column("id",Integer, primary_key=True),
             Column("user_id",BigInteger),
             Column("monthly_salary",BigInteger))
+        cls.bank_credit_penalties = Table("scm_bank_credit_delinquency",cls.metadata,
+            Column("loan_id",Integer,primary_key=True),
+            Column("user_id",BigInteger),
+            Column("days_late",Integer),
+            Column("penalty",Integer))
+        cls.bank_recommendations = Table("scm_bank_loan_recommendations",cls.metadata,
+            Column("loan_id",Integer,primary_key=True),
+            Column("employee_id",BigInteger),
+            Column("recommendation",String),
+            Column("explanation",String))
         cls.metadata.create_all(cls.source)
         cls.metadata.create_all(cls.target)
         with cls.source.begin() as conn:
@@ -103,6 +113,13 @@ class CombinedBackupPostgreSQLIntegration(unittest.TestCase):
             conn.execute(insert(cls.bank_totals),[{"id":1,"cents":65000000}])
             conn.execute(insert(cls.bank_receipts),[{"plus_point_id":101,"user_id":3,"item":"Кликер · Сила клика · уровень 2"}])
             conn.execute(insert(cls.bank_salaries),[{"id":1,"user_id":22,"monthly_salary":25000}])
+            conn.execute(insert(cls.bank_credit_penalties),[
+                {"loan_id":9,"user_id":3,"days_late":4,"penalty":5}
+            ])
+            conn.execute(insert(cls.bank_recommendations),[
+                {"loan_id":11,"employee_id":22,"recommendation":"approve",
+                 "explanation":"Игрок уже погашал кредиты вовремя"}
+            ])
 
     @classmethod
     def tearDownClass(cls):
@@ -140,7 +157,8 @@ class CombinedBackupPostgreSQLIntegration(unittest.TestCase):
                 event.remove(self.source, "before_cursor_execute", concurrent_writer)
             self.assertEqual("postgresql", manifest["bot"]["dialect"])
             self.assertTrue({"scm_bank_contracts","scm_bank_client_access","scm_bank_audit",
-                "scm_bank_ledger","scm_bank_totals","scm_bank_purchase_details","salaried_admins"} <=
+                "scm_bank_ledger","scm_bank_totals","scm_bank_purchase_details",
+                "scm_bank_credit_delinquency","scm_bank_loan_recommendations","salaried_admins"} <=
                 {item["name"] for item in manifest["bot"]["tables"]})
             self.assertEqual(manifest, validate_combined_backup(archive_path))
             self.assertTrue(triggered, "The concurrent-writer hook never ran")
@@ -175,6 +193,8 @@ class CombinedBackupPostgreSQLIntegration(unittest.TestCase):
                 self.assertEqual(65000000, conn.execute(select(self.bank_totals.c.cents)).scalar())
                 self.assertEqual(1000000, conn.execute(select(self.bank_ledger.c.cents)).scalar())
                 self.assertEqual(25000, conn.execute(select(self.bank_salaries.c.monthly_salary)).scalar())
+                self.assertEqual(5, conn.execute(select(self.bank_credit_penalties.c.penalty)).scalar())
+                self.assertEqual("approve",conn.execute(select(self.bank_recommendations.c.recommendation)).scalar())
                 self.assertIn("уровень 2", conn.execute(select(self.bank_receipts.c.item)).scalar())
                 # The source IDs were restored explicitly. Next insert must
                 # use the following PostgreSQL sequence value, not collide.
