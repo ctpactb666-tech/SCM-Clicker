@@ -341,11 +341,75 @@ class SlotsTests(unittest.TestCase):
         self.assertTrue(all('chance' not in r for r in data['payout_table']))
         self.assertEqual(next(r for r in data['payout_table'] if r['id']=='cherry_three')['multiplier'],20)
 
+    def get_state(self,uid=1):
+        class Request:pass
+        req=Request();req.uid=uid
+        with patch.dict(sys.modules,{'clicker_api':api,'models':models}):return json.loads(asyncio.run(slots.state(req)).text)
+
+    def test_clear_recent_hides_shared_feed_preserves_wallet_pool_history_and_receipts(self):
+        first=self.play(key='recent_win_first_0001',kind='bell')
+        second=self.play(key='recent_win_second_001',kind='lemon')
+        before=self.get_state()
+        self.assertEqual(len(before['recent']),2)
+        self.assertTrue(before['can_clear_recent'])
+        slots.clear_recent_for(1)
+        after=self.get_state()
+        self.assertEqual(after['recent'],[])
+        self.assertEqual(after['balance'],before['balance'])
+        self.assertEqual(after['jackpot'],before['jackpot'])
+        self.assertEqual(after['history'],before['history'])
+        replay=self.play(key='recent_win_second_001',kind='jackpot')
+        self.assertTrue(replay['replayed']);self.assertEqual(replay['id'],second['id'])
+        self.assertEqual(self.get_state()['recent'],[])
+        fresh=self.play(key='recent_win_fresh_0001',kind='bell')
+        feed=self.get_state()['recent']
+        self.assertEqual(len(feed),1);self.assertEqual(feed[0]['won'],fresh['won'])
+        with Local() as db:self.assertEqual(db.query(slots.SlotsSpin).count(),3)
+
+    def test_ordinary_player_cannot_clear_even_if_public_game_is_open(self):
+        slots.set_public(True);self.play(kind='bell')
+        class Request:uid=2
+        with patch.dict(sys.modules,{'clicker_api':api}):r=asyncio.run(slots.clear_recent(Request()))
+        self.assertEqual(r.status,403)
+        self.assertFalse(self.get_state(2)['can_clear_recent'])
+        self.assertEqual(len(self.get_state()['recent']),1)
+        with Local() as db:self.assertIsNone(db.query(Settings).filter_by(key=slots.RECENT_CUTOFF).first())
+
+    def test_regular_admin_can_clear_without_super_permissions(self):
+        self.play(kind='bell')
+        with patch.object(slots,'is_admin',side_effect=lambda db,uid:uid in (1,2)):
+            self.assertTrue(self.get_state(2)['can_clear_recent'])
+            self.assertFalse(self.get_state(2)['is_super'])
+            slots.clear_recent_for(2)
+        self.assertEqual(self.get_state()['recent'],[])
+
+    def test_clear_empty_feed_is_idempotent(self):
+        slots.clear_recent_for(1);slots.clear_recent_for(1)
+        self.assertEqual(self.get_state()['recent'],[])
+        with Local() as db:
+            self.assertEqual(wallet(db,1),10000)
+            self.assertEqual(db.get(slots.SlotsPool,1).cents,0)
+            self.assertEqual(db.query(slots.SlotsSpin).count(),0)
+
+    def test_concurrent_clear_and_win_do_not_lose_money_or_delete_receipts(self):
+        self.play(key='recent_before_race_01',kind='bell')
+        grid=[LINE_SYMBOLS['loss'],LINE_SYMBOLS['bell'],LINE_SYMBOLS['loss']]
+        with patch.dict(sys.modules,{'clicker_api':api}),patch.object(slots,'draw_spin',return_value=grid):
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                clear=pool.submit(slots.clear_recent_for,1)
+                spin=pool.submit(slots.play,1,{'stake':100,'request_key':'recent_during_race_01'})
+                cutoff=clear.result();result=spin.result()
+        self.assertEqual(len(self.get_state()['recent']),int(result['id']>cutoff))
+        with Local() as db:
+            self.assertEqual(wallet(db,1),11800)
+            self.assertEqual(db.get(slots.SlotsPool,1).cents,800)
+            self.assertEqual(db.query(slots.SlotsSpin).count(),2)
+
     def test_routes_install_audio_and_game(self):
         app=web.Application()
         with patch.dict(sys.modules,{'clicker_api':api}):slots.install_routes(app)
         paths={r.resource.canonical for r in app.router.routes()}
-        self.assertTrue({'/slots','/api/slots/state','/api/slots/spin','/api/slots/admin','/slots-reel.mp3','/slots-jackpot.mp3'}<=paths)
+        self.assertTrue({'/slots','/api/slots/state','/api/slots/spin','/api/slots/admin','/slots-reel.mp3','/slots-jackpot.mp3','/api/slots/recent/clear'}<=paths)
 
 
 if __name__=='__main__':unittest.main()

@@ -4,7 +4,7 @@ const fs=require('fs'),assert=require('node:assert/strict');
  const browser=await chromium.launch({headless:true});
  const page=await browser.newPage({viewport:{width:390,height:844},deviceScaleFactor:1});
  const errors=[];page.on('pageerror',e=>errors.push(String(e)));
- let balance=24500,spins=0,isSuper=true,forceKind=null;const receipts=new Map(),history=[];
+ let balance=24500,spins=0,isSuper=true,isAdmin=true,forceKind=null,recentCleared=false,clearCalls=0;const receipts=new Map(),history=[];
  const payout_table=[
   {id:'cherry_one',symbols:['🍒','не 🍒','любой'],multiplier:1},
   {id:'cherry_two',symbols:['🍒','🍒','не 🍒'],multiplier:5},
@@ -14,7 +14,7 @@ const fs=require('fs'),assert=require('node:assert/strict');
   {id:'diamond',symbols:['💎','💎','💎'],multiplier:40},
   {id:'exclusive',symbols:['SCM★','SCM★','SCM★'],multiplier:150},
   {id:'jackpot',symbols:['SCM','SCM','SCM'],multiplier:0}];
- const state=()=>({balance,jackpot:128750,enabled:false,is_super:isSuper,config:{stakes:[100,500,1000],daily_limit:0},today:spins,history,recent:[{won:2000,stake:500,title:'Три лимона ×4',name:'AnnFilis'}],math_version:'scm-reels-64-v2',jackpot_contribution_percent:4,rtp:isSuper?95.998291015625:null,payout_table,paytable:[]});
+ const state=()=>({balance,jackpot:128750,enabled:false,is_super:isSuper,can_clear_recent:isAdmin,config:{stakes:[100,500,1000],daily_limit:0},today:spins,history,recent:recentCleared?[]:[{won:2000,stake:500,title:'Три лимона ×4',name:'AnnFilis'}],math_version:'scm-reels-64-v2',jackpot_contribution_percent:4,rtp:isSuper?95.998291015625:null,payout_table,paytable:[]});
  await page.addInitScript(()=>window.Telegram={WebApp:{initData:'signed-test',initDataUnsafe:{user:{id:1}},ready(){},expand(){}}});
  await page.route('https://telegram.org/**',r=>r.fulfill({body:''}));
  await page.route('https://slots.test/**',async r=>{
@@ -23,6 +23,7 @@ const fs=require('fs'),assert=require('node:assert/strict');
   if(url.pathname==='/slots-jackpot.mp3')return r.fulfill({contentType:'audio/mpeg',body:fs.readFileSync('slots-jackpot.mp3')});
   if(url.pathname==='/slots-reel.mp3')return r.fulfill({contentType:'audio/mpeg',body:fs.readFileSync('slots-reel.mp3')});
   if(url.pathname==='/slots-cabinet.png')return r.fulfill({contentType:'image/png',body:fs.readFileSync('slots-cabinet.png')});
+  if(url.pathname==='/api/slots/recent/clear'){if(!isAdmin)return r.fulfill({status:403,json:{error:'Только для администраторов'}});recentCleared=true;clearCalls++;return r.fulfill({json:{ok:true}})}
   if(url.pathname==='/api/slots/state')return r.fulfill({json:state()});
   if(url.pathname==='/api/slots/spin'){
    const d=r.request().postDataJSON();if(receipts.has(d.request_key))return r.fulfill({json:receipts.get(d.request_key)});
@@ -30,7 +31,7 @@ const fs=require('fs'),assert=require('node:assert/strict');
    const count=d.lines||1,charged=d.stake*count;
    const kind=forceKind||['lemon','cherry_one','cherry_two','loss','loss','jackpot'][Math.min(spins,5)];
    const factor={lemon:4,cherry_one:1,cherry_two:5,cherry_three:20,loss:0,jackpot:0}[kind],won=kind==='jackpot'?9900:Math.floor(charged*factor);
-   spins++;balance=balance-charged+won;
+   spins++;balance=balance-charged+won;if(won>charged)recentCleared=false;
    const result={math_version:'scm-reels-64-v2',id:spins,date:new Date().toISOString(),stake:charged,line_stake:d.stake,lines:count,won,net:won-charged,outcome:kind,title:kind,symbols:({jackpot:['SCM','SCM','SCM'],lemon:['🍋','🍋','🍋'],cherry_one:['🍒','🍋','🍒'],cherry_two:['🍒','🍒','🍋'],cherry_three:['🍒','🍒','🍒'],loss:['🍋','🍒','🔔']})[kind],balance,jackpot:128800,jackpot_gross:kind==='jackpot'?10000:0,jackpot_retained:kind==='jackpot'?100:0};
    const active=[1,0,2].slice(0,count);result.grid=[['🍋','🍒','🔔'],['🍋','🍒','🔔'],['🔔','🍋','🍒']];result.line_results=active.map(row_index=>{result.grid[row_index]=result.symbols;return {row_index,stake:d.stake,won:Math.floor(won/count),symbols:result.symbols}});
    receipts.set(d.request_key,result);history.unshift(result);return r.fulfill({json:result});
@@ -46,6 +47,7 @@ const fs=require('fs'),assert=require('node:assert/strict');
  assert.equal(await page.locator('#sym-seven').count(),0);
  assert.equal(await page.locator('#sym-exclusive').count(),1);
  assert.equal(await page.locator('[data-lines]').count(),3);
+ assert.equal(await page.locator('#clearRecent').isVisible(),true);
  await page.locator('#all').click();
  assert.equal(await page.locator('#bet').inputValue(),'24500');
  await page.locator('#spin').click();
@@ -106,6 +108,9 @@ const fs=require('fs'),assert=require('node:assert/strict');
  for(let n=0;n<100&&spins<4;n++)await page.waitForTimeout(100);
  assert.equal(spins,4);
  await page.mouse.up();
+ await page.locator('#pool').click();await page.locator('#result').click();
+ await page.evaluate(()=>{window.dispatchEvent(new PointerEvent('pointercancel',{pointerId:999}));window.dispatchEvent(new Event('blur'))});
+ assert.equal(await page.evaluate(()=>held),true);
  assert.equal(await page.locator('#spin').innerText(),'ОСТАНОВИТЬ АВТО');
  assert.equal(await page.locator('#spin').isEnabled(),true);
  for(let n=0;n<100&&spins<5;n++)await page.waitForTimeout(100);
@@ -135,9 +140,15 @@ const fs=require('fs'),assert=require('node:assert/strict');
  await page.locator('#bet').fill('1');assert.equal(await page.locator('#spin').isDisabled(),true);
  await page.setViewportSize({width:320,height:740});
  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth),true);
- isSuper=false;await page.reload();await page.waitForFunction(()=>document.querySelector('#balance').textContent.includes('Е'));
+ const keepBalance=balance,keepSpins=spins,keepHistory=history.length;
+ page.once('dialog',d=>d.accept());await page.locator('#clearRecent').click();
+ await page.waitForFunction(()=>state.recent.length===0);
+ assert.equal(clearCalls,1);assert.equal(await page.locator('#wins .recent-row').count(),0);
+ assert.equal(balance,keepBalance);assert.equal(spins,keepSpins);assert.equal(history.length,keepHistory);
+ isSuper=false;isAdmin=false;await page.reload();await page.waitForFunction(()=>document.querySelector('#balance').textContent.includes('Е'));
  await page.locator('[data-panel="info"]').click();
  assert.equal(await page.locator('#adminTab').count(),0);
+ assert.equal(await page.locator('#clearRecent').isVisible(),false);
  assert.equal(await page.locator('#info [data-panel="payouts"]').count(),0);
  assert.match(await page.locator('#payoutTable').innerText(),/×20/);
  assert.match(await page.locator('#info').innerText(),/4% каждой ставки/);

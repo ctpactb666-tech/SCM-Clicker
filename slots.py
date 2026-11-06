@@ -5,7 +5,7 @@ import secrets
 from datetime import datetime
 from pathlib import Path
 from aiohttp import web
-from sqlalchemy import Column, Integer, BigInteger, String, Text, DateTime, UniqueConstraint
+from sqlalchemy import Column, Integer, BigInteger, String, Text, DateTime, UniqueConstraint, func
 from sqlalchemy.orm import declarative_base
 from sqlalchemy.exc import IntegrityError
 from models import SessionLocal, engine, Settings
@@ -17,6 +17,7 @@ from slots_math import (PAYTABLE, TICKETS, REEL_SIZE, MATH_VERSION,
 Base = declarative_base()
 FLAG = "scm_slots_public_enabled"
 CONFIG = "scm_slots_config_v1"
+RECENT_CUTOFF = "scm_slots_recent_after_id"
 DEFAULT = {"stakes": [100, 500, 1000], "daily_limit": 0}
 
 
@@ -88,6 +89,36 @@ def table():
              "title": r[3], "symbols": list(r[4])} for r in PAYTABLE]
 
 
+def recent_cutoff(db):
+    raw=db.query(Settings.value).filter_by(key=RECENT_CUTOFF).scalar()
+    try:return max(0,int(raw or 0))
+    except (ValueError,TypeError):return 0
+
+
+def clear_recent_for(uid):
+    """Hide the shared recent feed without deleting audit/deduplication receipts."""
+    with SessionLocal() as db:
+        lock_pool(db)  # Serializes the cutoff with new committed spins.
+        if not (is_super(uid) or is_admin(db,uid)):
+            raise PermissionError("Только для администраторов")
+        cutoff=max(recent_cutoff(db),db.query(func.max(SlotsSpin.id)).scalar() or 0)
+        setting=db.query(Settings).filter_by(key=RECENT_CUTOFF).first()
+        if setting is None:db.add(Settings(key=RECENT_CUTOFF,value=str(cutoff)))
+        else:setting.value=str(cutoff)
+        db.commit()
+        return cutoff
+
+
+async def clear_recent(req):
+    from clicker_api import j
+    uid=_principal(req)
+    try:
+        clear_recent_for(uid)
+        return j({"ok":True})
+    except PermissionError as exc:
+        return j({"error":str(exc)},403)
+
+
 def receipt(row):
     return {**json.loads(row.result), "id": row.id, "date": row.created_at.isoformat() + "Z"}
 
@@ -107,7 +138,7 @@ async def state(req):
         cfg = config(db)
         today = datetime.utcnow().replace(hour=0, minute=0, second=0, microsecond=0)
         count = db.query(SlotsSpin.id).filter(SlotsSpin.user_id == uid, SlotsSpin.created_at >= today).count()
-        recent = db.query(SlotsSpin).filter(SlotsSpin.won > SlotsSpin.stake).order_by(SlotsSpin.id.desc()).limit(8).all()
+        recent = db.query(SlotsSpin).filter(SlotsSpin.won > SlotsSpin.stake, SlotsSpin.id > recent_cutoff(db)).order_by(SlotsSpin.id.desc()).limit(8).all()
         from models import NicknameRegistry
         ids = {r.user_id for r in recent}
         names = dict(db.query(NicknameRegistry.user_id, NicknameRegistry.game_nickname).filter(
@@ -116,6 +147,7 @@ async def state(req):
         cfg = {k: cfg[k] for k in ("stakes", "daily_limit")}
         return j({"balance": _wallet_read(db, uid), "jackpot": pool.cents // 100,
                   "enabled": public_enabled(db), "is_super": is_super(uid),
+                  "can_clear_recent": is_super(uid) or is_admin(db,uid),
                   "config": cfg, "math_version": MATH_VERSION, "jackpot_contribution_percent": JACKPOT_CONTRIBUTION_PERCENT, "payout_table": [{k: r[k] for k in ("id", "multiplier", "symbols")} for r in table()], "paytable": table() if is_super(uid) else [], "rtp": nominal_rtp() if is_super(uid) else None, "jackpot_payout_percent": 99,
                   "today": count, "history": history(db, uid),
                   "recent": [{"won": r.won, "stake": r.stake, "name": str(names.get(r.user_id) or "Игрок"), "title": json.loads(r.result)["title"]} for r in recent]})
@@ -248,6 +280,7 @@ def install_routes(app):
     for method, path, handler in (
         ("get", "/api/slots/state", state), ("post", "/api/slots/spin", spin),
         ("post", "/api/slots/admin", admin_save),
+        ("post", "/api/slots/recent/clear", clear_recent),
     ):
         getattr(app.router, "add_" + method)(path, _offload(handler))
     async def page(req):
