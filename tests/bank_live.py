@@ -218,11 +218,11 @@ async def main():
         adjust = {'action':'adjust','user_id':3,'amount':30,
                   'reason':'Подтверждённая сверка тестового счёта',
                   'request_key':'staff_balance_fix_000003'}
-        old_balance=(await get(3))[1]['balance']
+        old_balance=(await get(2, 'client?user_id=3'))[1]['balance']
         fixed=await post(2,'access',adjust)
         assert fixed[0] == 200 and fixed[1]['balance_after'] == old_balance+30, fixed
         assert (await post(2,'access',adjust))[1].get('replayed')
-        assert (await get(3))[1]['balance'] == old_balance+30
+        assert (await get(2, 'client?user_id=3'))[1]['balance'] == old_balance+30
         assert money() == baseline
         assert any(r['action']=='client_adjust' and r['actor']['id']==2 for r in (await get(1,'audit'))[1]['entries'])
         assert (await admin('dismiss', user_id=4))[0] == 200
