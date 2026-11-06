@@ -1,7 +1,6 @@
 """SCM Bank: separate Mini App, live bot personnel and director-only controls.
 
-No second staff directory or payroll is created. Financial product issuance and
-treasury postings are intentionally not enabled by this personnel rollout.
+No second staff directory or payroll is created. Loans, deposits, treasury, and payroll use the authoritative SCM wallet.
 """
 import asyncio
 import logging
@@ -112,12 +111,31 @@ def group_id(db):
 
 def label(db, uid):
     person = db.query(NicknameRegistry).filter_by(user_id=uid).first()
-    if not person:
-        person = db.query(Participant).filter_by(user_id=uid).first()
+    # An incomplete nickname entry must not mask a complete Party profile.
+    if not person or not (str(person.game_nickname or '').strip()
+                          and str(person.game_tag or '').strip()):
+        participant = db.query(Participant).filter_by(
+            user_id=uid, external_member=False).first()
+        if participant and str(participant.game_nickname or '').strip() and str(participant.game_tag or '').strip():
+            person = participant
     return {'id': uid,
             'name': str(getattr(person, 'game_nickname', None) or getattr(person, 'name', None) or f'ID {uid}'),
             'tag': str(getattr(person, 'game_tag', None) or ''),
             'username': str(getattr(person, 'username', None) or '')}
+
+
+def registered_client(db, uid):
+    """Only a complete SCM nick and game tag qualify for a virtual bank card."""
+    nick = db.query(NicknameRegistry.user_id).filter(
+        NicknameRegistry.user_id == uid,
+        func.length(func.trim(NicknameRegistry.game_nickname)) > 0,
+        func.length(func.trim(NicknameRegistry.game_tag)) > 0).first()
+    if nick:
+        return True
+    return db.query(Participant.user_id).filter(
+        Participant.user_id == uid, Participant.external_member.is_(False),
+        func.length(func.trim(Participant.game_nickname)) > 0,
+        func.length(func.trim(Participant.game_tag)) > 0).first() is not None
 
 
 def customer_target(db, uid):
@@ -125,9 +143,8 @@ def customer_target(db, uid):
     if type(uid) is not int or not 0 < uid < 2**63: raise ValueError('Укажите Telegram ID игрока')
     if uid in ROOT_IDS or uid in staff_ids(db):
         raise PermissionError('Служебные счета закрыты для сотрудников. Запросить их нельзя.')
-    if not (db.query(NicknameRegistry.user_id).filter_by(user_id=uid).first()
-            or db.query(Participant.user_id).filter_by(user_id=uid).first()):
-        raise ValueError('Игрок не найден. Выберите зарегистрированный профиль.')
+    if not registered_client(db, uid):
+        raise ValueError('Игрок не найден. Нужны игровой ник и тег SCM.')
     return uid
 
 
@@ -555,6 +572,9 @@ def access_mutate(uid, data):
             target = customer_target(db, target) if uid not in ROOT_IDS else target
             if type(target) is not int or not 0 < target < 2**63:
                 raise ValueError('Некорректный получатель')
+            # Staff corrections must not mint wallets for nonexistent players.
+            if target not in staff_ids(db) and not registered_client(db, target):
+                raise ValueError('Банковская карточка не найдена: нужен игровой ник и тег SCM.')
             if uid not in ROOT_IDS and not client_permission(db, uid, target, modify=True):
                 raise PermissionError('Нужен действующий доступ с правом исправления')
             if target in ROOT_IDS and uid not in ROOT_IDS:
@@ -638,14 +658,14 @@ async def clients(req):
         # UNION removes duplicate profiles without duplicating wallets.
         nicknames = select(NicknameRegistry.user_id).where(
             NicknameRegistry.game_nickname.isnot(None),
-            NicknameRegistry.game_nickname != '',
+            func.length(func.trim(NicknameRegistry.game_nickname)) > 0,
             NicknameRegistry.game_tag.isnot(None),
-            NicknameRegistry.game_tag != '')
+            func.length(func.trim(NicknameRegistry.game_tag)) > 0)
         participants = select(Participant.user_id).where(
             Participant.game_nickname.isnot(None),
-            Participant.game_nickname != '',
+            func.length(func.trim(Participant.game_nickname)) > 0,
             Participant.game_tag.isnot(None),
-            Participant.game_tag != '',
+            func.length(func.trim(Participant.game_tag)) > 0,
             Participant.external_member.is_(False))
         registered = union(nicknames, participants).subquery('registered_bank_users')
         condition = [registered.c.user_id > 0]
