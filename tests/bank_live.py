@@ -13,7 +13,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from aiohttp.test_utils import TestClient, TestServer
 from sqlalchemy import select, func
-from models import Base, engine, SessionLocal, Settings, NicknameRegistry, PlusPoint, BankTotals, BankLedger
+from models import Base, engine, SessionLocal, Settings, NicknameRegistry, Participant, PlusPoint, BankTotals, BankLedger
 from clicker_api import make_app, BOT_TOKEN, core_chat_id
 import bank
 import bank_finance as finance
@@ -40,6 +40,15 @@ async def main():
         for uid in (1, 2, 3, 4, 5, 6):
             db.add(NicknameRegistry(user_id=uid, game_nickname='Банк ' + str(uid), game_tag='tag' + str(uid)))
             db.add(PlusPoint(chat_id=-1001234, giver_id=1, receiver_id=uid, amount=10000, reason='test_seed'))
+        # Incomplete records, alternate valid registration, and a manually
+        # entered external member must not create false bank customers.
+        db.add_all([
+            NicknameRegistry(user_id=7, game_nickname='Без тега', game_tag=''),
+            NicknameRegistry(user_id=8, game_nickname='Старый профиль', game_tag=''),
+            Participant(user_id=8, name='Имя SCM', game_nickname='Правильный ник', game_tag='real8', external_member=False),
+            Participant(user_id=9, name='Внешний гость', game_nickname='Гость', game_tag='guest9', external_member=True),
+            NicknameRegistry(user_id=10, game_nickname='Пробелы', game_tag='   '),
+        ])
         db.commit()
     application = make_app()
     client = TestClient(TestServer(application)); await client.start_server()
@@ -70,6 +79,11 @@ async def main():
         assert {p['id'] for p in director_cards[1]['people']} >= {1,2,3,4,5,6}
         assert next(p for p in director_cards[1]['people'] if p['id']==3)['balance']==10000
         assert next(p for p in director_cards[1]['people'] if p['id']==3)['tag']=='tag3'
+        ids={p['id'] for p in director_cards[1]['people']}
+        assert 8 in ids and not ({7,9,10} & ids), ids
+        valid_fallback=next(p for p in director_cards[1]['people'] if p['id']==8)
+        assert valid_fallback['name']=='Правильный ник' and valid_fallback['tag']=='real8'
+        assert (await get(1,'clients?q=real8'))[1]['people'][0]['id']==8
         staff_cards=await get(2,'clients')
         assert staff_cards[0]==200 and {p['id'] for p in staff_cards[1]['people']} >= {3,4,5,6}
         assert all('balance' not in p and 'credit_score' not in p for p in staff_cards[1]['people'])
@@ -84,6 +98,17 @@ async def main():
         assert (await post(2, 'access', {'action':'request','user_id':1,'scope':'manage',
                         'reason':'Попытка доступа к главному счёту',
                         'request_key':'restricted_root_account_01'}))[0] == 403
+        for unregistered in (7,9,10,999):
+            # Neither a staff access request nor a director balance correction
+            # may create a bank account for an unregistered Telegram ID.
+            request=await post(2,'access', {'action':'request','user_id':unregistered,
+                'scope':'manage','reason':'Проверка регистрации клиента банка',
+                'request_key':f'unregistered_access_{unregistered:05}'})
+            assert request[0]==400, request
+            correction=await post(1,'access', {'action':'adjust','user_id':unregistered,
+                'amount':100,'reason':'Проверка защиты от фиктивного счёта',
+                'request_key':f'unregistered_credit_{unregistered:05}'})
+            assert correction[0]==400, correction
         assert (await post(2, 'admin', {'action': 'visibility'}))[0] == 403
         assert (await admin('capital', amount=1000000))[0] == 200
         assert (await admin('capital', amount=100, direction='withdraw'))[0] == 200
