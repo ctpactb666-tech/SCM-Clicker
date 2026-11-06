@@ -355,6 +355,52 @@ async def audit(req):
             'next': rows[29].id if len(rows) > 30 else None}, headers={'Cache-Control': 'no-store'})
 
 
+async def payroll(req):
+    """Let a director explicitly run the *existing* SCM Bot payroll scheduler.
+
+    Both interfaces use SalariedAdmin and PlusPoint(reason='salary'), so the
+    normal once-per-month guard and shared E wallet are not duplicated here.
+    """
+    uid = principal(req)
+    if uid not in ROOT_IDS: raise web.HTTPForbidden()
+    data = await req.json()
+    key = data.get('request_key') if isinstance(data, dict) else None
+    if not isinstance(key, str) or not re.fullmatch(r'[A-Za-z0-9_-]{16,80}', key):
+        return web.json_response({'error': 'Некорректный ключ операции'}, status=400)
+    with SessionLocal() as db:
+        if not group_id(db):
+            return web.json_response({'error': 'Сначала привяжите основную группу SCM Bot'}, status=400)
+        previous = db.query(BankAudit).filter_by(actor_id=uid, request_key=key).first()
+        if previous:
+            if previous.digest != hashlib.sha256(encode(data).encode()).hexdigest():
+                return web.json_response({'error': 'Ключ уже использован'}, status=409)
+            return web.json_response({'ok': True, 'replayed': True, **json.loads(previous.details)['after']})
+        cid = group_id(db)
+    from handlers import _pay_due_salaries, now_local
+    try:
+        paid = await asyncio.to_thread(_pay_due_salaries, cid, now_local())
+    except Exception:
+        logging.getLogger('scm.bank').exception('BANK_MANUAL_PAYROLL_FAILED')
+        return web.json_response({'error': 'Не удалось проверить зарплаты. Повторите запрос.'}, status=503)
+    details = {'paid': [{'user_id': int(person), 'amount': int(amount)} for person, amount in paid],
+               'count': len(paid), 'total': sum(int(amount) for _, amount in paid)}
+    with SessionLocal() as db:
+        try:
+            db.add(BankAudit(actor_id=uid, target_id=None, action='payroll_run', request_key=key,
+                digest=hashlib.sha256(encode(data).encode()).hexdigest(),
+                details=encode({'before': {}, 'after': details})))
+            db.commit()
+        except Exception:
+            db.rollback()
+            previous = db.query(BankAudit).filter_by(actor_id=uid, request_key=key).first()
+            if previous:
+                details = json.loads(previous.details)['after']
+            else:
+                logging.getLogger('scm.bank').exception('BANK_PAYROLL_AUDIT_FAILED')
+                return web.json_response({'error': 'Выплаты проверены, но журнал не записан. Проверьте историю и не повторяйте без сверки.'}, status=503)
+    return web.json_response({'ok': True, **details}, headers={'Cache-Control': 'no-store'})
+
+
 async def ledger(req):
     """Director-only paginated statement; private per-user history stays /wallet."""
     uid = principal(req)
@@ -422,5 +468,5 @@ def install_routes(app):
         try: await task
         except asyncio.CancelledError: pass
     app.cleanup_ctx.append(lifecycle)
-    for method, path, handler in [('get', 'state', state), ('get', 'wallet', wallet), ('get', 'ledger', ledger), ('get', 'people', people), ('get', 'audit', audit), ('post', 'admin', admin), ('post', 'finance', finance)]:
+    for method, path, handler in [('get', 'state', state), ('get', 'wallet', wallet), ('get', 'ledger', ledger), ('get', 'people', people), ('get', 'audit', audit), ('post', 'payroll', payroll), ('post', 'admin', admin), ('post', 'finance', finance)]:
         getattr(app.router, 'add_' + method)('/api/bank/' + path, _offload(handler))
