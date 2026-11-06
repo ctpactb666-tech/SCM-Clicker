@@ -288,7 +288,7 @@ async def main():
         from models import BankSalaryTaxRecord
         with SessionLocal() as db:
             receipt=db.query(BankSalaryTaxRecord).filter_by(user_id=4).one()
-            assert (receipt.gross,receipt.tax,receipt.net,receipt.tax_bps)==(25000,3250,21750)
+            assert (receipt.gross,receipt.tax,receipt.net,receipt.tax_bps)==(25000,3250,21750), {'gross':receipt.gross,'tax':receipt.tax,'net':receipt.net,'bps':receipt.tax_bps,'setting':db.query(Settings.value).filter_by(key='scm_bank_salary_tax_bps').scalar()}
             withholding=db.query(PlusPoint).filter_by(receiver_id=4,reason='salary_tax').one()
             assert withholding.amount==-3250 and withholding.id==receipt.tax_plus_id
             assert db.query(PlusPoint).filter_by(receiver_id=4,reason='salary').count()==1
