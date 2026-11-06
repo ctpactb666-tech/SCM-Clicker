@@ -48,7 +48,7 @@ const fs=require('fs'),assert=require('node:assert/strict');
  assert.equal(requests.at(-1).action,'loan_recommend_approve');
  assert.equal(requests.at(-1).contract_id,77);
  loanRecommended=true;role='director';
- await page.locator('#refresh').click();await page.locator('nav [data-tab=applications]').click();
+ await page.locator('#refresh').click();await page.locator('nav [data-tab=workspace]').click();await page.locator('#workspaceLinks [data-role-target=applications]').click();
  await page.locator('#applicationList button').filter({hasText:'Окончательно одобрить и выдать Е'}).click();
  assert.match(await page.locator('#confirmText').innerText(),/Зачислить 1/);
  await page.locator('#confirmAction').click();
