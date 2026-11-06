@@ -24,7 +24,7 @@ const fs=require('fs'),assert=require('node:assert/strict');
  assert.match(await page.locator('#balance').innerText(),/8.219 Е/);
  assert.equal(await page.locator('.machine').count(),4);
  assert.equal(await page.locator('.soon button:disabled').count(),3);
- for(const size of [{width:320,height:568},{width:390,height:844},{width:430,height:932},{width:768,height:1024}]){
+ for(const size of [{width:320,height:568},{width:390,height:844},{width:430,height:932},{width:768,height:1024},{width:1024,height:1460}]){
   await page.setViewportSize(size);
   const layout=await page.evaluate(()=>({width:innerWidth,scroll:document.documentElement.scrollWidth,buttons:[...document.querySelectorAll('.machine button,footer button')].map(b=>b.getBoundingClientRect().toJSON())}));
   assert.ok(layout.scroll<=layout.width,JSON.stringify(layout));
@@ -62,4 +62,5 @@ const fs=require('fs'),assert=require('node:assert/strict');
  assert.deepEqual(errors,[]);await browser.close();
  console.log('Casino: signed API, shared balance, history refresh, rules, locked machines, auth failure/retry, launch context and mobile layouts passed');
 })().catch(error=>{console.error(error);process.exit(1)});
+
 
