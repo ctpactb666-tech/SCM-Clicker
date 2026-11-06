@@ -8,7 +8,7 @@ import unittest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
-from models import PlusPoint
+from models import PlusPoint, BankTotals, BankLedger
 from clicker_api import locked_transfer_balance
 from unittest.mock import patch
 import clicker_api as api
@@ -22,6 +22,8 @@ class ClickerTransferLockTests(unittest.TestCase):
             "sqlite:///" + self.path,
             connect_args={"timeout": 10},
         )
+        BankTotals.create(self.engine)
+        BankLedger.create(self.engine)
         PlusPoint.__table__.create(self.engine)
         self.sessions = sessionmaker(bind=self.engine)
         with self.sessions() as db:

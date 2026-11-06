@@ -63,18 +63,30 @@ async def main():
         assert (await admin('hire', user_id=4))[0] == 200
         assert (await get(4))[1]['role'] == 'employee'
         from utils import is_admin
-        assert is_admin(4)
+        with SessionLocal() as _inspect_db:
+            assert is_admin(4), {'dynamic_staff_setting': _inspect_db.query(Settings.value).filter_by(key='dynamic_admin_ids').scalar(), 'bank_role': bank.role(_inspect_db, 4)}
         assert (await admin('dismiss', user_id=1))[0] == 400
         assert (await admin('salary', user_id=4, amount=25000))[0] == 200
         assert (await get(4))[1]['payroll']['monthly_salary'] == 25000
+        assert (await admin('manager', user_id=4, enabled=True))[0] == 200
+        assert (await get(4))[1]['role'] == 'manager'
+        assert (await post(4, 'admin', {'action': 'capital', 'amount': 500, 'version': 'invalid', 'request_key': 'manager_capital_0000001'}))[0] == 403
         assert (await admin('visibility', enabled=True))[0] == 200
         customer = (await get(3))[1]
         assert customer['role'] == 'customer' and 'staff' not in customer and 'budget' not in customer
         cfg = json.loads(json.dumps(finance.DEFAULT)); cfg.update(loans_enabled=True, deposits_enabled=True, loan_customer_bps=1000, loan_employee_bps=500, deposit_bps=100)
+        cfg['deposit_products'][0]['bps'] = 100
         cfg['games']['slots']['win']['bps'] = 1000
         cfg['games']['roulette']['win']['bps'] = 1000
         cfg['games']['poker']['win']['bps'] = 1000
         assert (await admin('finance_config', config=cfg))[0] == 200
+        cfg['deposit_products'].append({'id': 'flexible', 'name': 'Вклад на неделю', 'enabled': True,
+                                        'days': 7, 'bps': 250, 'minimum': 100, 'maximum': 5000})
+        manager_state = (await get(4))[1]
+        status, response = await post(4, 'admin', {'action': 'deposit_products', 'products': cfg['deposit_products'],
+                                                  'version': manager_state['version'], 'request_key': 'manager_offers_00000001'})
+        assert status == 200, response
+        cfg = (await get(1))[1]['terms']
         state = (await get(3))[1]
         loan_data = {'action': 'loan_apply', 'amount': 1000, 'terms_version': state['terms_version'], 'request_key': 'loan_apply_fixed_00001'}
         status, result = await post(3, 'finance', loan_data); assert status == 200, result
@@ -94,7 +106,16 @@ async def main():
         state = (await get(3))[1]
         status, result = await operation(3, 'deposit_open', amount=5000, terms_version=state['terms_version']); assert status == 200, result
         deposit_id = result['contract']['id']; assert result['contract']['interest'] == 50
+        status, second_result = await operation(3, 'deposit_open', amount=1000, product_id='flexible',
+                                                terms_version=(await get(3))[1]['terms_version'])
+        assert status == 200 and second_result['contract']['interest'] == 25, second_result
+        flexible_id = second_result['contract']['id']
+        assert second_result['contract']['terms']['days'] == 7
+        assert (await operation(3, 'deposit_open', amount=99, product_id='flexible',
+                                terms_version=(await get(3))[1]['terms_version']))[0] == 400
+        assert (await operation(3, 'deposit_close', contract_id=flexible_id))[1]['contract']['paid'] == 1000
         cfg['deposit_bps'] = 200
+        cfg['deposit_products'][0]['bps'] = 200
         assert (await admin('finance_config', config=cfg))[0] == 200
         assert (await get(3))[1]['contracts'][0]['interest'] == 50
         with SessionLocal() as db:

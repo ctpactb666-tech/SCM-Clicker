@@ -79,7 +79,7 @@ def is_admin(user_id: int) -> bool:
     dynamic_ids = _get_dynamic_admin_ids_cached()
     return user_id in dynamic_ids
 
-_dynamic_admin_ids_cache = {'ids': set(), 'fetched_at': 0.0}
+_dynamic_admin_ids_cache = {'ids': set(), 'fetched_at': float('-inf')}
 
 def _get_dynamic_admin_ids_cached() -> set:
     import time
@@ -97,7 +97,7 @@ def invalidate_dynamic_admin_cache():
     """Вызывать сразу после изменения dynamic_admin_ids (добавление/удаление
     администратора) - чтобы новый список подхватился немедленно, а не ждать
     до минуты."""
-    _dynamic_admin_ids_cache['fetched_at'] = 0.0
+    _dynamic_admin_ids_cache['fetched_at'] = float('-inf')
 
 
 def is_super_admin(user_id: int) -> bool:
