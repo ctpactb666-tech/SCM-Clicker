@@ -137,6 +137,7 @@ def finish(room, now, showdown):
             for i, amount in awards.items() if amount > refunds.get(i, 0)], 'pots': pots,
         'refunds': [{'seat': i, 'amount': amount} for i, amount in refunds.items()],
         'revealed': {str(i): h['hole'][str(i)] for i in alive} if showdown else {},
+        'player_seats': h['players'][:],
         'participants': [room['seats'][i]['uid'] for i in h['players']]}
     room['last_result'] = result
     room['log'] = (room['log'] + [result])[-10:]
@@ -234,3 +235,29 @@ def tick(room, now):
         i = h['turn']; at = h['deadline']
         act(room, i, 'check' if legal(room, i)['check'] else 'fold', None, at)
         if room['seats'][i]: room['seats'][i]['action'] += ' · таймер'
+
+
+def current_combination(cards):
+    """Best combination from this player's known cards, including preflop.
+
+    Presentation only: it uses the same evaluator as settlement, and never
+    considers another player's hole cards or undealt community cards.
+    """
+    if not 2 <= len(cards) <= 7 or len(cards) != len(set(cards)):
+        raise ValueError('Некорректный набор известных карт')
+    if any(len(c) != 2 or c[0] not in RANKS or c[1] not in SUITS for c in cards):
+        raise ValueError('Некорректная карта')
+    if len(cards) >= 5:
+        chosen = max(combinations(cards, 5), key=rank_five)
+        score = rank_five(chosen)
+    else:
+        groups = sorted(((n, RANKS.index(r) + 2) for r, n in Counter(c[0] for c in cards).items()), reverse=True)
+        if groups[0][0] == 4: score = (7, groups[0][1])
+        elif groups[0][0] == 3: score = (3, groups[0][1])
+        elif len([n for n, _ in groups if n == 2]) == 2: score = (2, *(r for n, r in groups if n == 2))
+        elif groups[0][0] == 2: score = (1, groups[0][1])
+        else: score = (0, max(r for _, r in groups))
+        chosen = cards
+    name = 'Роял-флеш' if score[:2] == (8, 14) else NAMES[score[0]]
+    return {'rank': score[0], 'score': list(score), 'name': name,
+            'cards': list(chosen), 'available': list(cards), 'complete': len(cards) >= 5}

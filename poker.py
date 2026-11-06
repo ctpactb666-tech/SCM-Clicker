@@ -166,6 +166,15 @@ def snapshot(row, state, uid, now):
             'folded': bool(playing and i in h['folded']), 'playing': playing,
             'leaving': p.get('leaving', False), 'action': p.get('action', ''),
             'allin': bool(playing and p['stack'] == 0 and i not in h['folded'])})
+    own_combination = None
+    if own is not None and h and str(own) in h['hole']:
+        own_combination = {**game.current_combination(h['hole'][str(own)] + h['board']), 'hand_id': h['id']}
+    elif own is not None and state['last_result']:
+        result = state['last_result']
+        owners = dict(zip(result.get('player_seats', []), result.get('participants', [])))
+        shown = result.get('revealed', {}).get(str(own))
+        if owners.get(own) == uid and shown:
+            own_combination = {**game.current_combination(shown + result['board']), 'hand_id': result['id']}
     return {'id': row.id, 'name': row.name, 'version': state['version'], 'small': state['small'],
         'big': state['big'], 'min_buy': row.min_buy, 'max_buy': row.max_buy, 'seats': seats,
         'own_seat': own, 'button': state['button'], 'turn_seconds': state['turn_seconds'],
@@ -174,6 +183,7 @@ def snapshot(row, state, uid, now):
                  'pot': sum(h['total']), 'turn': h['turn'], 'deadline': h['deadline'],
                  'small_seat': h['small_seat'], 'big_seat': h['big_seat']} if h else None,
         'legal': game.legal(state, own) if own is not None else None,
+        'own_combination': own_combination,
         'last_result': public_result(state['last_result']),
         'history': [public_result(x) for x in state['log'][-5:][::-1]]}
 

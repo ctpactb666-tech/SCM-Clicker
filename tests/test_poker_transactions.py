@@ -166,6 +166,14 @@ class Transactions(unittest.TestCase):
         ticket=join(2,0);run(2,ticket)
         with self.assertRaises(poker.Conflict):run(2,{**ticket,'seat':1})
 
+    def test_combination_hint_uses_only_owners_known_cards(self):
+        run(2,join(2,0));run(3,join(3,1))
+        own=run(2)['tables'][0];observer=run(4)['tables'][0]
+        hint=own['own_combination']
+        self.assertEqual(hint['available'],own['seats'][0]['cards']+own['hand']['board'])
+        self.assertIsNone(observer['own_combination'])
+        self.assertEqual(own['seats'][1]['cards'],[])
+
     def test_polling_never_takes_game_lock_and_keeps_presence(self):
         run(2,join(2,0))
         with patch.dict(sys.modules,STUBS), patch.object(poker,'lock',side_effect=AssertionError('poll locked game')):

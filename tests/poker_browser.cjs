@@ -3,11 +3,12 @@ const fs=require('fs'),assert=require('node:assert/strict');
 (async()=>{
  const browser=await chromium.launch({headless:true,executablePath:process.env.SCM_BROWSER_EXECUTABLE||undefined});
  const page=await browser.newPage({viewport:{width:932,height:430}}),errors=[];page.on('pageerror',e=>errors.push(String(e)));
- let balance=12000,own=null,fail=false,actions=[],version=1,pot=75,handId=1,full=false,boardCards=[];
+ let balance=2157569,inDeal=false,remaining=30,own=null,fail=false,actions=[],version=1,pot=75,handId=1,full=false,boardCards=[];
  function table(){return {id:1,name:'Первый стол',version,small:25,big:50,min_buy:1000,max_buy:5000,own_seat:own,button:0,turn_seconds:30,server_time:Date.now()/1000,next_deal:0,
-  seats:Array.from({length:9},(_,i)=>i===own?{seat:i,name:'Ivan',stack:975,self:true,cards:['As','Kh'],card_count:2,playing:true,folded:false,bet:25,action:'Малый блайнд'}:((i===1||full)?{seat:i,name:i===1?'Мария':'Игрок '+(i+1),stack:950,self:false,cards:[],card_count:2,playing:true,folded:false,bet:50,action:'Большой блайнд'}:null)),
-  hand:own!==null?{id:handId,stage:boardCards.length?'flop':'preflop',board:boardCards,pot,turn:own,deadline:Date.now()/1000+30,small_seat:0,big_seat:1}:null,
-  legal:own!==null?{call:25,check:false,can_raise:true,min_to:100,max_to:1000,round_bet:25}:null,last_result:null,history:[]}}
+  seats:Array.from({length:9},(_,i)=>i===own?{seat:i,name:'Иван Амен',stack:inDeal?975:1000,self:true,cards:inDeal?['As','Kh']:[],card_count:inDeal?2:0,playing:inDeal,folded:false,bet:25,action:'Малый блайнд'}:(((i===1&&inDeal)||full)?{seat:i,name:i===1?'Мария · длинное игровое имя SCM':'Игрок '+(i+1),stack:950,self:false,cards:[],card_count:2,playing:true,folded:false,bet:50,action:'Большой блайнд'}:null)),
+  hand:own!==null&&inDeal?{id:handId,stage:boardCards.length?'flop':'preflop',board:boardCards,pot,turn:own,deadline:Date.now()/1000+remaining,small_seat:0,big_seat:1}:null,
+  own_combination:own!==null&&inDeal?{hand_id:handId,rank:boardCards.length?1:0,name:boardCards.length?'Пара':'Старшая карта',score:boardCards.length?[1,13,14,7,2]:[0,14],cards:['As','Kh',...boardCards],available:['As','Kh',...boardCards],complete:boardCards.length>=3}:null,
+  legal:own!==null&&inDeal?{call:25,check:false,can_raise:true,min_to:100,max_to:1000,round_bet:25}:null,last_result:null,history:[]}}
  const state=()=>({balance,own_table:own!==null?1:null,is_super:true,tables:[table()]});
  await page.addInitScript(()=>window.Telegram={WebApp:{initData:'signed-poker-test',initDataUnsafe:{user:{id:21}},ready(){},expand(){},BackButton:{show(){},onClick(cb){this.handler=cb}},setHeaderColor(){},setBackgroundColor(){}}});
  await page.route('https://telegram.org/**',r=>r.fulfill({body:''}));
@@ -22,6 +23,7 @@ const fs=require('fs'),assert=require('node:assert/strict');
    const d=r.request().postDataJSON();actions.push(d);
    if(d.action==='join'){assert.equal(d.amount,1000);own=d.seat;balance-=d.amount;version++}
    if(d.action==='call'){pot=100;version++}
+   if(d.action==='raise'||d.action==='allin')version++;
    if(d.action==='leave'){own=null;balance+=975;version++}
    return r.fulfill({json:state()});
   }
@@ -36,17 +38,38 @@ const fs=require('fs'),assert=require('node:assert/strict');
  assert.equal(await page.locator('#buyin').inputValue(),'1000');
  await page.locator('#joinConfirm').click();
  await page.waitForFunction(()=>document.body.classList.contains('playing'));
+ assert.equal(await page.locator('#fold').isVisible(),false);
+ assert.equal(await page.locator('#raiseRange').isVisible(),false);
+ assert.equal(await page.locator('.seat.mine .name').innerText(),'Иван Амен');
+ await page.screenshot({path:'/tmp/scm-poker-waiting.png',fullPage:true});
+ inDeal=true;version++;await page.evaluate(()=>refresh());
+ await page.waitForFunction(()=>document.body.classList.contains('in-hand'));
  assert.equal(await page.locator('.seat.mine .hole .card').count(),2);
  assert.equal(await page.locator('.seat:not(.mine) .hole .card.back').count(),2);
- assert.match(await page.locator('#balance').innerText(),/11.000/);
+ assert.match(await page.locator('#balance').innerText(),/2.156.569/);
  assert.equal(await page.locator('#call').isEnabled(),true);
  await page.locator('#call').click();await page.waitForFunction(()=>document.getElementById('pot').textContent.includes('100'));
- await page.locator('#allin').click();assert.equal(await page.locator('#confirmPanel').isVisible(),true);
+ await page.locator('#allin').click();assert.equal(await page.locator('#betPanel').isVisible(),true);
+ await page.locator('#betRange').fill('1000');await page.locator('#betRange').dispatchEvent('input');
+ assert.match(await page.locator('#betValue').innerText(),/ВА-БАНК/);
+ assert.equal(actions.filter(a=>a.action==='allin').length,0);
+ await page.locator('#betRange').fill('345');await page.locator('#betRange').dispatchEvent('input');
+ assert.match(await page.locator('#betConfirm').innerText(),/345/);
+ await page.screenshot({path:'/tmp/scm-poker-bet-selector.png',fullPage:true});
+ await page.locator('#betConfirm').click();await page.waitForFunction(()=>!document.getElementById('betPanel').open);
+ assert.equal(actions.filter(a=>a.action==='raise').at(-1).amount,345);
+ await page.locator('#allin').click();version++;await page.evaluate(()=>refresh());
+ await page.waitForFunction(()=>document.getElementById('betConfirm').disabled);
+ await page.locator('#betPanel .close').click();
+ await page.locator('#allin').click();assert.equal(await page.locator('#betPanel').isVisible(),true);
  assert.equal(actions.filter(a=>a.action==='allin').length,0);
  await page.evaluate(async()=>{for(const url of ['/poker-theme/people.webp','/poker-theme/room.webp']){const image=new Image();image.src=url;await image.decode();if(!image.naturalWidth)throw new Error('Missing poker artwork')}});
- await page.locator('#confirmPanel .close').click();
+ await page.locator('#betPanel .close').click();
  full=true;boardCards=['7d','Kc','2d'];await page.evaluate(()=>refresh());
  await page.waitForFunction(()=>document.querySelectorAll('.seat:not(.empty)').length===9);
+ assert.equal(await page.locator('#openCombinations').evaluate(el=>el.classList.contains('combo-alert')),true);
+ remaining=4;await page.evaluate(()=>refresh());await page.waitForFunction(()=>!!document.querySelector('.seat.time-critical'));
+ remaining=30;await page.evaluate(()=>refresh());
  await page.locator('#raiseAmount').fill('1');await page.evaluate(()=>refresh());
  assert.equal(await page.locator('#raiseAmount').inputValue(),'1');
  await page.locator('#raiseAmount').fill('345');
@@ -62,10 +85,16 @@ const fs=require('fs'),assert=require('node:assert/strict');
   assert.equal(await page.locator('.seat.mine .hole .card').count(),2);
   assert.equal(actions.filter(a=>a.action==='join').length,1);
   assert.equal(await page.locator('#raiseAmount').inputValue(),'345');
+  const namesFit=await page.evaluate(()=>[...document.querySelectorAll('.nameplate')].every(plate=>{const p=plate.getBoundingClientRect();return [...plate.querySelectorAll('.name,.stack')].every(el=>{const r=el.getBoundingClientRect();return r.top>=p.top-1&&r.bottom<=p.bottom+1&&r.left>=p.left-1&&r.right<=p.right+1&&el.scrollWidth<=el.clientWidth+1})}));
+  assert.equal(namesFit,true,'Name and balance must remain inside each nameplate');
   await page.screenshot({path:'/tmp/scm-poker-'+size.width+'x'+size.height+'.png',fullPage:true});
  }
  await page.locator('#openCombinations').click();
  assert.equal(await page.locator('.comboRow').count(),9);
+ assert.match(await page.locator('#myCombinationTitle').innerText(),/Пара/);
+ assert.equal(await page.locator('#myCombinationCards .chosen').count(),5);
+ assert.equal(await page.locator('.currentCombo').getAttribute('data-rank'),'1');
+ assert.equal(await page.locator('#openCombinations').evaluate(el=>el.classList.contains('combo-alert')),false);
  await page.screenshot({path:'/tmp/scm-poker-combinations.png',fullPage:true});
  await page.locator('#combinationPanel .close').click();
  await page.locator('#menu').click();await page.locator('[data-open="rules"]').click();assert.match(await page.locator('#rules').innerText(),/Побочные банки/);

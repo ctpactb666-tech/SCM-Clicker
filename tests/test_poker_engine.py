@@ -44,6 +44,23 @@ class Ranking(unittest.TestCase):
             with self.assertRaises(ValueError): g.best_hand(cards.split())
 
 
+class CombinationHints(unittest.TestCase):
+    def test_preflop_pair_and_high_card(self):
+        self.assertEqual(g.current_combination(['As','Ah'])['rank'],1)
+        self.assertFalse(g.current_combination(['As','Ah'])['complete'])
+        self.assertEqual(g.current_combination(['As','Kh'])['name'],'Старшая карта')
+
+    def test_best_five_is_exactly_the_settlement_score(self):
+        cards='Ah Kh Qh Jh Th 2c 3d'.split(); hint=g.current_combination(cards)
+        self.assertEqual(hint['name'],'Роял-флеш');self.assertEqual(len(hint['cards']),5)
+        self.assertEqual(g.best_hand(hint['cards']),g.best_hand(cards))
+        self.assertEqual(hint['available'],cards)
+
+    def test_board_combination_and_partial_two_pairs(self):
+        self.assertEqual(g.current_combination('As Ad Ks Kd'.split())['rank'],2)
+        self.assertEqual(g.current_combination('2c 3d As Ks Qs Js Ts'.split())['rank'],8)
+
+
 class Betting(unittest.TestCase):
     def test_heads_up_button_is_small_and_acts_first(self):
         r = room(); g.deal(r, 1000, deck())
