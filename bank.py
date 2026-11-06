@@ -204,11 +204,29 @@ def mutate(actor, data):
         elif action == 'capital':
             from models import BankTotals, BankLedger
             from bank_ledger import post
+            from bank_finance import budget
             amount = data.get('amount')
+            direction = data.get('direction', 'deposit')  # Backward-compatible.
             if type(amount) is not int or not 1 <= amount <= 10**13:
                 raise ValueError('Сумма капитала: от 1 до 10 000 000 000 000 Е')
-            post(db.connection(), BankTotals, BankLedger, amount * 100, 'director_capital', 'capital:' + str(actor) + ':' + key, actor)
-            after = {'amount': amount}
+            if direction not in ('deposit', 'withdraw'):
+                raise ValueError('Неизвестное направление изменения казны')
+            # Serialize against other bank postings to avoid overspending reserve.
+            if db.get_bind().dialect.name == 'postgresql':
+                db.execute(select(BankTotals.c.id).where(BankTotals.c.id == 1).with_for_update()).first()
+            current = budget(db)
+            cents = amount * 100
+            if direction == 'withdraw' and current['available_cents'] < cents:
+                raise ValueError('Недостаточно свободных Е: резерв вкладов и джекпот защищены')
+            signed = cents if direction == 'deposit' else -cents
+            source = 'director_capital' if direction == 'deposit' else 'director_capital_withdraw'
+            post(db.connection(), BankTotals, BankLedger, signed, source,
+                 'capital:' + str(actor) + ':' + key, actor)
+            before = {'balance_cents': current['cents'],
+                      'available_cents': current['available_cents']}
+            after = {'amount': amount, 'direction': direction, 'signed_amount': signed // 100,
+                     'balance_after_cents': current['cents'] + signed,
+                     'available_after_cents': current['available_cents'] + signed}
             target = None
         elif action == 'visibility':
             enabled = data.get('enabled')
