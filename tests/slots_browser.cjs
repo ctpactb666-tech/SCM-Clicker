@@ -1,7 +1,7 @@
 const {chromium}=require('playwright');
 const fs=require('fs'),assert=require('node:assert/strict');
 (async()=>{
- const browser=await chromium.launch({headless:true});
+ const browser=await chromium.launch({headless:true,executablePath:process.env.SCM_BROWSER_EXECUTABLE||undefined});
  const page=await browser.newPage({viewport:{width:390,height:844},deviceScaleFactor:1});
  const errors=[];page.on('pageerror',e=>errors.push(String(e)));
  let balance=24500,spins=0,isSuper=true,isAdmin=true,forceKind=null,recentCleared=false,clearCalls=0;const receipts=new Map(),history=[];
