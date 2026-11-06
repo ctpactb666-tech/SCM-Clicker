@@ -716,14 +716,30 @@ async def payroll(req):
             return web.json_response({'ok': True, 'replayed': True, **json.loads(previous.details)['after']})
         cid = group_id(db)
     from handlers import _pay_due_salaries, now_local
+    started = datetime.utcnow()
     try:
         paid = await asyncio.to_thread(_pay_due_salaries, cid, now_local())
     except Exception:
         logging.getLogger('scm.bank').exception('BANK_MANUAL_PAYROLL_FAILED')
         return web.json_response({'error': 'Не удалось проверить зарплаты. Повторите запрос.'}, status=503)
-    details = {'paid': [{'user_id': int(person), 'amount': int(amount)} for person, amount in paid],
-               'count': len(paid), 'total': sum(int(amount) for _, amount in paid)}
     with SessionLocal() as db:
+        from models import BankSalaryTaxRecord
+        ids = [int(person) for person, _ in paid]
+        recent = db.query(BankSalaryTaxRecord).filter(
+            BankSalaryTaxRecord.user_id.in_(ids),
+            BankSalaryTaxRecord.created_at >= started - timedelta(seconds=2)).all() if ids else []
+        by_user = {r.user_id: r for r in recent}
+        payments = [
+            {'user_id': int(person), 'gross': int(amount),
+             'tax': by_user[person].tax if person in by_user else 0,
+             'net': by_user[person].net if person in by_user else int(amount)}
+            for person, amount in paid
+        ]
+        details = {'paid': payments,
+                   'count': len(payments),
+                   'gross': sum(r['gross'] for r in payments),
+                   'tax': sum(r['tax'] for r in payments),
+                   'total': sum(r['net'] for r in payments)}
         try:
             db.add(BankAudit(actor_id=uid, target_id=None, action='payroll_run', request_key=key,
                 digest=hashlib.sha256(encode(data).encode()).hexdigest(),
