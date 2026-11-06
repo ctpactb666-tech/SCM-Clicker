@@ -21,6 +21,7 @@ from models import SessionLocal, engine, Settings, Participant, NicknameRegistry
 
 Base = declarative_base()
 FLAG = 'scm_bank_public_enabled'
+SALARY_TAX = 'scm_bank_salary_tax_bps'
 ROOT_IDS = frozenset(SCM_ROOT_ADMINS)
 
 
@@ -71,6 +72,14 @@ def setting(db, key, default=''):
 
 def public_enabled(db):
     return setting(db, FLAG) == '1'
+
+
+def salary_tax_bps(db):
+    """Percentage in basis points; persisted globally across deployments."""
+    raw = setting(db, SALARY_TAX, '0')
+    if not raw.isdigit() or not 0 <= int(raw) <= 10000:
+        raise ValueError('Сохранена недопустимая ставка налога')
+    return int(raw)
 
 
 def dynamic_ids(db):
@@ -137,7 +146,7 @@ def client_permission(db, actor, target, modify=False):
 
 def roster_version(db):
     salaries = [(r.user_id, r.monthly_salary) for r in db.query(SalariedAdmin).filter_by(chat_id=group_id(db)).order_by(SalariedAdmin.user_id, SalariedAdmin.id)]
-    return hashlib.sha256(encode([sorted(staff_ids(db)), sorted(manager_ids(db)), public_enabled(db), group_id(db), salaries, setting(db, 'scm_bank_terms_v1')]).encode()).hexdigest()
+    return hashlib.sha256(encode([sorted(staff_ids(db)), sorted(manager_ids(db)), public_enabled(db), group_id(db), salaries, setting(db, 'scm_bank_terms_v1'), salary_tax_bps(db)]).encode()).hexdigest()
 
 
 def invalidate_roles():
@@ -169,7 +178,7 @@ def mutate(actor, data):
     if not isinstance(data, dict):
         raise ValueError('Некорректное действие')
     action, key = data.get('action'), data.get('request_key')
-    if action not in ('hire', 'dismiss', 'salary', 'visibility', 'finance_config', 'capital', 'manager', 'deposit_products') or not isinstance(key, str) or not re.fullmatch(r'[A-Za-z0-9_-]{16,80}', key):
+    if action not in ('hire', 'dismiss', 'salary', 'visibility', 'finance_config', 'capital', 'manager', 'deposit_products', 'salary_tax') or not isinstance(key, str) or not re.fullmatch(r'[A-Za-z0-9_-]{16,80}', key):
         raise ValueError('Некорректное действие или ключ запроса')
     digest = hashlib.sha256(encode(data).encode()).hexdigest()
     target = data.get('user_id')
@@ -202,6 +211,15 @@ def mutate(actor, data):
             row = db.query(Settings).filter_by(key=CONFIG).first()
             if row: row.value = encode(after)
             else: db.add(Settings(key=CONFIG, value=encode(after)))
+            target = None
+        elif action == 'salary_tax':
+            bps = data.get('bps')
+            if type(bps) is not int or not 0 <= bps <= 10000:
+                raise ValueError('Подоходный налог должен быть от 0 до 100%')
+            before, after = {'bps': salary_tax_bps(db)}, {'bps': bps}
+            row = db.query(Settings).filter_by(key=SALARY_TAX).first()
+            if row: row.value = str(bps)
+            else: db.add(Settings(key=SALARY_TAX, value=str(bps)))
             target = None
         elif action == 'capital':
             from models import BankTotals, BankLedger
@@ -335,8 +353,22 @@ def summary(uid):
         payroll = db.query(SalariedAdmin).filter_by(chat_id=group_id(db), user_id=uid).order_by(SalariedAdmin.id).first()
         result['payroll'] = {'monthly_salary': payroll.monthly_salary if payroll else 0,
                              'last_paid_at': payroll.last_paid_at.isoformat() if payroll and payroll.last_paid_at else None}
-        paid = db.query(PlusPoint).filter_by(chat_id=core_chat_id(db), receiver_id=uid, reason='salary').order_by(PlusPoint.id.desc()).limit(12).all()
-        result['salary_payments'] = [{'id': row.id, 'amount': row.amount, 'date': row.created_at.isoformat()} for row in paid]
+        from models import BankSalaryTaxRecord
+        tax_bps = salary_tax_bps(db)
+        result['payroll']['tax_bps'] = tax_bps
+        result['payroll']['estimated_tax'] = result['payroll']['monthly_salary'] * tax_bps // 10000
+        result['payroll']['estimated_net'] = result['payroll']['monthly_salary'] - result['payroll']['estimated_tax']
+        paid = db.query(PlusPoint).filter_by(chat_id=core_chat_id(db), receiver_id=uid,
+             reason='salary').order_by(PlusPoint.id.desc()).limit(12).all()
+        receipts = db.query(BankSalaryTaxRecord).filter(
+            BankSalaryTaxRecord.salary_plus_id.in_([r.id for r in paid])).all() if paid else []
+        payment_by_id = {r.salary_plus_id: r for r in receipts}
+        result['salary_payments'] = [{'id': row.id,
+            'amount': payment_by_id[row.id].net if row.id in payment_by_id else row.amount,
+            'gross': row.amount,
+            'tax': payment_by_id[row.id].tax if row.id in payment_by_id else 0,
+            'tax_bps': payment_by_id[row.id].tax_bps if row.id in payment_by_id else 0,
+            'date': row.created_at.isoformat()} for row in paid]
         if own_role in ('director', 'manager'):
             result['version'] = roster_version(db)
         if own_role == 'director':
@@ -355,9 +387,17 @@ def summary(uid):
             paid = db.query(PlusPoint).filter(PlusPoint.chat_id == core_chat_id(db),
                 PlusPoint.reason == 'salary', PlusPoint.created_at >= first).all()
             staff = {r['id'] for r in result['staff']}
+            monthly = db.query(BankSalaryTaxRecord).filter(
+                BankSalaryTaxRecord.created_at >= first).all()
             result['payroll_summary'] = {
                 'monthly_assigned': sum(r['monthly_salary'] for r in result['staff']),
-                'paid_this_month': sum(r.amount for r in paid if r.receiver_id in staff),
+                'estimated_tax_monthly': sum(r['monthly_salary'] * tax_bps // 10000
+                                             for r in result['staff']),
+                'tax_bps': tax_bps,
+                'paid_this_month': sum(r.net for r in monthly if r.user_id in staff)
+                   + sum(r.amount for r in paid if r.receiver_id in staff
+                      and r.id not in {rec.salary_plus_id for rec in monthly}),
+                'tax_withheld_this_month': sum(r.tax for r in monthly if r.user_id in staff),
                 'payments_this_month': sum(1 for r in paid if r.receiver_id in staff),
             }
         return result
