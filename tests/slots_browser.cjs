@@ -179,6 +179,7 @@ const fs=require('fs'),assert=require('node:assert/strict');
  assert.equal(await page.locator('#confirm').isVisible(),false);
  assert.equal(spins,spinsBeforeBack);
  assert.match(page.url(),/slots\?/);
+ await page.locator('[data-panel="info"]').click();
  await page.locator('[data-panel="history"]').click();
  await page.evaluate(()=>returnToCasino());
  assert.equal(await page.locator('#history').isVisible(),false);
