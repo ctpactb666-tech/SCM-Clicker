@@ -16,7 +16,7 @@ from sqlalchemy import create_engine, func
 from sqlalchemy.orm import sessionmaker
 
 import clicker_api as api
-from models import PlusPoint, ClickerPurchaseReceipt, BankTotals, BankLedger
+from models import PlusPoint, ClickerPurchaseReceipt, BankTotals, BankLedger, BankPurchaseDetail
 
 
 class ClickerFinancialGuardsTests(unittest.TestCase):
@@ -33,6 +33,7 @@ class ClickerFinancialGuardsTests(unittest.TestCase):
         BankLedger.create(self.engine)
         PlusPoint.__table__.create(self.engine)
         ClickerPurchaseReceipt.__table__.create(self.engine)
+        BankPurchaseDetail.__table__.create(self.engine)
         self.sessions = sessionmaker(bind=self.engine)
         with self.sessions() as session:
             session.add(PlusPoint(chat_id=100, giver_id=444, receiver_id=444,
