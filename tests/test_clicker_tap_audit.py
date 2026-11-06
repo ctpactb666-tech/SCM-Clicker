@@ -5,7 +5,7 @@ import unittest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from clicker_api import ClickerTap
-from models import PlusPoint
+from models import PlusPoint, BankTotals, BankLedger
 from audit_clicker_taps import audit_tap_earnings
 
 
@@ -20,6 +20,8 @@ class TapAuditTests(unittest.TestCase):
             engines.append(create_engine("sqlite:///" + path))
         self.local_engine, self.bot_engine = engines
         ClickerTap.__table__.create(self.local_engine)
+        BankTotals.create(self.bot_engine)
+        BankLedger.create(self.bot_engine)
         PlusPoint.__table__.create(self.bot_engine)
         self.local_sessions = sessionmaker(bind=self.local_engine)
         self.bot_sessions = sessionmaker(bind=self.bot_engine)
