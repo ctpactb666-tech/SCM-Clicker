@@ -463,7 +463,9 @@ async function load(){if(busy)return;try{
  message('SCM Банк · '+(app.role==='director'?'Кабинет директора':app.role==='manager'?'Кабинет руководителя':app.role==='employee'?'Рабочее место сотрудника':'Личный кабинет'));
  $('content').hidden=false;$('navigation').hidden=false;
  }catch(e){
-  // A slow remote PostgreSQL read must never blank a previously loaded bank.
+  // Keep the last display on a transient timeout, but immediately hide
+  // private data when Telegram identity or bank permission is revoked.
+  if(e.status===401||e.status===403){app=null}
   if(!app){$('content').hidden=true;$('navigation').hidden=true}
   message(e.message,true);
  }}
