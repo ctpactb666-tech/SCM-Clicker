@@ -48,6 +48,9 @@ async def main():
             Participant(user_id=8, name='Имя SCM', game_nickname='Правильный ник', game_tag='real8', external_member=False),
             Participant(user_id=9, name='Внешний гость', game_nickname='Гость', game_tag='guest9', external_member=True),
             NicknameRegistry(user_id=10, game_nickname='Пробелы', game_tag='   '),
+            NicknameRegistry(user_id=11, game_nickname='Заполнитель', game_tag='Не указан'),
+            NicknameRegistry(user_id=12, game_nickname='Старый профиль', game_tag='-'),
+            Participant(user_id=12, name='Имя SCM 12', game_nickname='Настоящий ник 12', game_tag='real12', external_member=False),
         ])
         db.commit()
     application = make_app()
@@ -80,10 +83,13 @@ async def main():
         assert next(p for p in director_cards[1]['people'] if p['id']==3)['balance']==10000
         assert next(p for p in director_cards[1]['people'] if p['id']==3)['tag']=='tag3'
         ids={p['id'] for p in director_cards[1]['people']}
-        assert 8 in ids and not ({7,9,10} & ids), ids
+        assert {8,12} <= ids and not ({7,9,10,11} & ids), ids
         valid_fallback=next(p for p in director_cards[1]['people'] if p['id']==8)
         assert valid_fallback['name']=='Правильный ник' and valid_fallback['tag']=='real8'
+        placeholder_fallback=next(p for p in director_cards[1]['people'] if p['id']==12)
+        assert placeholder_fallback['name']=='Настоящий ник 12' and placeholder_fallback['tag']=='real12'
         assert (await get(1,'clients?q=real8'))[1]['people'][0]['id']==8
+        assert (await get(1,'clients?q=real12'))[1]['people'][0]['id']==12
         staff_cards=await get(2,'clients')
         assert staff_cards[0]==200 and {p['id'] for p in staff_cards[1]['people']} >= {3,4,5,6}
         assert all('balance' not in p and 'credit_score' not in p for p in staff_cards[1]['people'])
@@ -98,7 +104,7 @@ async def main():
         assert (await post(2, 'access', {'action':'request','user_id':1,'scope':'manage',
                         'reason':'Попытка доступа к главному счёту',
                         'request_key':'restricted_root_account_01'}))[0] == 403
-        for unregistered in (7,9,10,999):
+        for unregistered in (7,9,10,11,999):
             # Neither a staff access request nor a director balance correction
             # may create a bank account for an unregistered Telegram ID.
             request=await post(2,'access', {'action':'request','user_id':unregistered,
