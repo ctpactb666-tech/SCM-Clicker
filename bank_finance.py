@@ -267,6 +267,9 @@ def operate(uid, data):
             if reviewer:
                 if own_role not in ('director', 'manager', 'employee') or row.user_id == uid:
                     raise PermissionError('Свою заявку одобрять нельзя. Её должен проверить другой сотрудник.')
+                from bank import client_permission
+                if own_role != 'director' and not client_permission(db, uid, row.user_id, modify=True):
+                    raise PermissionError('Требуется одобренный суперадмином доступ к работе с этим клиентом')
                 if row.kind != 'loan' or row.status != 'pending': raise Conflict('Заявка уже рассмотрена')
                 from account_access import access_reason
                 if action == 'loan_approve':
