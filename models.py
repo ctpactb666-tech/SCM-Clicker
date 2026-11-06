@@ -460,6 +460,25 @@ class ClickerTapCreditReceipt(Base):
     )
 
 
+class BankSalaryTaxRecord(Base):
+    """Immutable receipt for an actual payroll credit and income-tax withholding.
+
+    Gross and tax are posted to PlusPoint in the same database transaction.
+    The recipient wallet receives gross minus tax; bank treasury receives tax.
+    """
+    __tablename__ = 'scm_bank_salary_taxes'
+    id = Column(Integer, primary_key=True)
+    chat_id = Column(BigInteger, nullable=False, index=True)
+    user_id = Column(BigInteger, nullable=False, index=True)
+    gross = Column(BigInteger, nullable=False)
+    tax = Column(BigInteger, nullable=False)
+    net = Column(BigInteger, nullable=False)
+    tax_bps = Column(Integer, nullable=False)
+    salary_plus_id = Column(Integer, nullable=False, unique=True)
+    tax_plus_id = Column(Integer, nullable=True)
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+
+
 class BankPurchaseDetail(Base):
     """Immutable receipt metadata for an actual, committed E purchase.
 
