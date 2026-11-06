@@ -471,7 +471,7 @@ $('loanSummary').textContent=cfg.loans_enabled?percent(cfg['loan_'+tier+'_bps'])
 function confirm(title,text,path,body,amount){confirmation={path,body};$('confirmTitle').textContent=title;$('confirmText').textContent=text;$('confirmError').textContent='';$('confirmAmountWrap').hidden=amount===undefined;if(amount!==undefined)$('confirmAmount').value=amount;$('confirmAction').disabled=!!pending;openPanel('confirmPanel')}
 async function execute(request){if(busy)return;busy=true;$('confirmAction').disabled=true;savePending(request);try{const result=await api(request.path,request.body);savePending(null);closePanels();busy=false;await load();
 const body=request.body||{},action=body.action||'';
-if(request.path==='payroll'){receipt(result.count?'Зарплата начислена':'Проверка зарплат выполнена',result.count?fmt(result.total)+' Е · '+result.count+' сотрудникам':'Новых выплат не требуется. Повторного начисления не было.')}
+if(request.path==='payroll'){receipt(result.count?'Зарплата начислена':'Проверка зарплат выполнена',result.count?fmt(result.total)+' Е чистыми · удержан налог '+fmt(result.tax||0)+' Е · '+result.count+' сотрудникам':'Новых выплат не требуется. Повторного начисления не было.')}
 else if(action==='capital')receipt(body.direction==='withdraw'?'Казна уменьшена':'Казна пополнена',fmt(body.amount)+' Е · Казна после операции: '+fmt((result.details?.balance_after_cents??0)/100)+' Е');
 else if(action==='salary')receipt('Оклад сохранён',fmt(body.amount)+' Е в месяц · Настройка применена');
 else if(action==='salary_tax')receipt('Подоходный налог сохранён',(body.bps/100).toFixed(2)+'% · С будущих выплат, включая зарплаты директоров');
