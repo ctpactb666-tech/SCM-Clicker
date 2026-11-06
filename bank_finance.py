@@ -285,7 +285,7 @@ def operate(uid, data):
     from clicker_api import core_delta
     if not isinstance(data, dict): raise ValueError('Некорректный запрос')
     action, key = data.get('action'), data.get('request_key')
-    if action not in ('loan_apply', 'loan_cancel', 'loan_approve', 'loan_reject', 'loan_repay', 'deposit_open', 'deposit_close') or not isinstance(key, str) or not re.fullmatch(r'[A-Za-z0-9_-]{16,80}', key):
+    if action not in ('loan_apply', 'loan_cancel', 'loan_approve', 'loan_reject', 'loan_repay', 'loan_recommend_approve', 'loan_recommend_reject', 'deposit_open', 'deposit_close') or not isinstance(key, str) or not re.fullmatch(r'[A-Za-z0-9_-]{16,80}', key):
         raise ValueError('Некорректное действие или ключ запроса')
     digest = hashlib.sha256(encode(data).encode()).hexdigest()
     # Reviewer and borrower share the same admission lock, always BEFORE wallet
@@ -340,25 +340,47 @@ def operate(uid, data):
             if type(cid) is not int: raise ValueError('Не указан договор')
             row = db.get(Contract, cid)
             if not row: raise ValueError('Договор не найден')
-            reviewer = action in ('loan_approve', 'loan_reject')
+            reviewer = action in ('loan_approve', 'loan_reject', 'loan_recommend_approve', 'loan_recommend_reject')
             if reviewer:
                 if own_role not in ('director', 'manager', 'employee') or row.user_id == uid:
-                    raise PermissionError('Свою заявку одобрять нельзя. Её должен проверить другой сотрудник.')
-                from bank import client_permission
-                if own_role != 'director' and not client_permission(db, uid, row.user_id, modify=True):
-                    raise PermissionError('Требуется одобренный суперадмином доступ к работе с этим клиентом')
-                if row.kind != 'loan' or row.status != 'pending': raise Conflict('Заявка уже рассмотрена')
-                from account_access import access_reason
-                if action == 'loan_approve':
-                    reason = access_reason(db, row.user_id)
-                    if reason: raise ValueError(reason)
-                    if not cfg['loans_enabled']: raise ValueError('Выдача кредитов отключена')
-                    wallet_balance(db, row.user_id)
-                    if budget(db)['available_cents'] < row.principal * 100: raise ValueError('Недостаточно свободных средств банка')
-                    row.status, row.due_at = 'active', now + timedelta(days=json.loads(row.terms)['days'])
-                    core_delta(None, row.user_id, row.principal, giver=uid, reason='bank_loan', bot_db=db)
-                else: row.status = 'rejected'
-                row.reviewer = uid
+                    raise PermissionError('Собственную заявку на кредит рассматривать нельзя')
+                if row.kind != 'loan' or row.status != 'pending':
+                    raise Conflict('Заявка уже рассмотрена')
+                if action.startswith('loan_recommend_'):
+                    from bank import client_permission
+                    if own_role == 'director':
+                        raise PermissionError('Суперадминистратор принимает только окончательные решения')
+                    if not client_permission(db, uid, row.user_id, modify=True):
+                        raise PermissionError('Сначала получите разрешение суперадминистратора на работу с клиентом')
+                    explanation = data.get('explanation')
+                    if not isinstance(explanation, str) or not 8 <= len(explanation.strip()) <= 250:
+                        raise ValueError('Укажите причину рекомендации от 8 до 250 символов')
+                    if db.get(LoanRecommendation, row.id):
+                        raise Conflict('По кредиту уже отправлена рекомендация суперадминистратору')
+                    db.add(LoanRecommendation(loan_id=row.id, employee_id=uid,
+                         recommendation='approve' if action == 'loan_recommend_approve' else 'reject',
+                         explanation=explanation.strip()))
+                    # The contract remains pending and no E are issued.
+                else:
+                    if own_role != 'director':
+                        raise PermissionError('Только суперадмин может выдать или отклонить кредит')
+                    if action == 'loan_approve':
+                        recommendation = db.get(LoanRecommendation, row.id)
+                        if not recommendation or recommendation.recommendation != 'approve':
+                            raise ValueError('Необходимо предварительное одобрение сотрудника банка')
+                        from account_access import access_reason
+                        reason = access_reason(db, row.user_id)
+                        if reason: raise ValueError(reason)
+                        if not cfg['loans_enabled']: raise ValueError('Выдача кредитов отключена')
+                        wallet_balance(db, row.user_id)
+                        if budget(db)['available_cents'] < row.principal * 100:
+                            raise ValueError('Недостаточно свободных средств банка')
+                        row.status, row.due_at = 'active', now + timedelta(days=json.loads(row.terms)['days'])
+                        core_delta(None, row.user_id, row.principal, giver=uid,
+                                   reason='bank_loan', bot_db=db)
+                    else:
+                        row.status = 'rejected'
+                    row.reviewer = uid
             else:
                 if row.user_id != uid: raise PermissionError('Договор принадлежит другому пользователю')
                 if action == 'loan_cancel':
@@ -372,7 +394,12 @@ def operate(uid, data):
                     if wallet_balance(db, uid) < amount: raise ValueError('Недостаточно Е для погашения')
                     core_delta(None, uid, -amount, reason='bank_repay', bot_db=db)
                     row.paid += amount
-                    if row.paid == row.principal + row.interest: row.status = 'closed'
+                    if row.paid == row.principal + row.interest:
+                        days_late = overdue_days(row.due_at, now)
+                        if days_late and not db.get(CreditDelinquency, row.id):
+                            db.add(CreditDelinquency(loan_id=row.id, user_id=row.user_id,
+                                days_late=days_late, penalty=overdue_penalty(days_late)))
+                        row.status = 'closed'
                 elif action == 'deposit_close':
                     if row.kind != 'deposit' or row.status != 'active': raise Conflict('Вклад уже закрыт')
                     amount = row.principal + (row.interest if now >= row.due_at else 0)
