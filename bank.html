@@ -444,10 +444,31 @@ function button(text,fn,cl=''){const e=element('button',text,cl);e.onclick=fn;re
 function closePanels(){document.querySelectorAll('dialog[open]').forEach(d=>d.close())}
 function openPanel(id){closePanels();$(id).showModal()}
 document.querySelectorAll('dialog .close,dialog .cancel').forEach(b=>b.onclick=closePanels);
-async function api(path,data){const response=await fetch('/api/bank/'+path,{method:data?'POST':'GET',headers:{'Content-Type':'application/json','X-Telegram-Init-Data':tg?.initData||''},body:data?JSON.stringify(data):undefined,signal:AbortSignal.timeout(15000)});let body;try{body=await response.json()}catch(_){throw new Error('Сервер временно недоступен')}if(!response.ok){const error=new Error(body.error||'Действие недоступно');error.status=response.status;throw error}return body}
-async function load(){if(busy)return;try{app=await api('state');render();$('uiRevision').textContent='Интерфейс SCM: '+(app.ui_revision||'старая версия');message('SCM Банк · '+(app.role==='director'?'Кабинет директора':app.role==='manager'?'Кабинет руководителя':app.role==='employee'?'Рабочее место сотрудника':'Личный кабинет'));$('content').hidden=false;$('navigation').hidden=false}catch(e){app=null;$('content').hidden=true;$('navigation').hidden=true;message(e.message,true)}}
-function showTab(id){if(!app)return;const legal=tabs();if(!legal.some(t=>t[0]===id))id='home';activeTab=id;for(const section of document.querySelectorAll('#content>section'))section.hidden=section.id!==id;document.querySelectorAll('nav button').forEach(b=>{const subtab= !['home','products','workspace','help'].includes(id);b.classList.toggle('active',b.dataset.tab===(subtab?'workspace':id))});if(id==='journal'){void loadAudit(false);void loadLedger(false)}if(id==='clients'){void loadAccess();void loadClients(false)}if(id==='settings')fillSettings();if(id==='offers')renderOffers();window.scrollTo({top:0,behavior:'instant'})}
-function tabs(){const base=[['home','Главная','⌂'],['products','Договоры','▤']];if(app.role!=='customer')base.push(['workspace','Управление','♜'],['applications','Кредитные заявки','▣'],['clients','Счета игроков','♧']);if(app.role==='manager'||app.role==='director')base.push(['offers','Программы вкладов','◈']);if(app.role==='director')base.push(['staff','Персонал','♙'],['journal','Журнал','≡'],['settings','Настройки','⚙']);base.push(['help','Помощь','?']);return base}
+async function api(path,data){
+ let response,body;
+ try{
+  response=await fetch('/api/bank/'+path,{method:data?'POST':'GET',headers:{'Content-Type':'application/json','X-Telegram-Init-Data':tg?.initData||''},body:data?JSON.stringify(data):undefined,cache:'no-store',signal:AbortSignal.timeout(data?45000:30000)});
+  body=await response.json();
+ }catch(err){
+  const timeout=err?.name==='TimeoutError'||err?.name==='AbortError'||/signal timed out|timeout/i.test(String(err?.message||''));
+  const message=timeout?(data?'Банк не получил подтверждение за 45 секунд. Проверьте соединение и нажмите «Повторить незавершённую операцию». Повтор не спишет Е дважды.':'Банк отвечает слишком долго. Данные сохранены. Нажмите «Обновить», чтобы попробовать ещё раз.'):'Не удалось связаться с SCM Банком. Проверьте сеть и обновите страницу.';
+  const error=new Error(message);error.timeout=timeout;throw error;
+ }
+ if(!response.ok){const error=new Error(body?.error||'Действие недоступно');error.status=response.status;throw error}
+ return body
+}
+async function load(){if(busy)return;try{
+ const next=await api('state');app=next;render();
+ $('uiRevision').textContent='Интерфейс SCM: '+(app.ui_revision||'старая версия');
+ message('SCM Банк · '+(app.role==='director'?'Кабинет директора':app.role==='manager'?'Кабинет руководителя':app.role==='employee'?'Рабочее место сотрудника':'Личный кабинет'));
+ $('content').hidden=false;$('navigation').hidden=false;
+ }catch(e){
+  // A slow remote PostgreSQL read must never blank a previously loaded bank.
+  if(!app){$('content').hidden=true;$('navigation').hidden=true}
+  message(e.message,true);
+ }}
+function showTab(id){if(!app)return;const legal=tabs();if(!legal.some(t=>t[0]===id))id='home';activeTab=id;for(const section of document.querySelectorAll('#content>section'))section.hidden=section.id!==id;document.querySelectorAll('nav button').forEach(b=>{const subtab=!['home','products','workspace','help'].includes(id);b.classList.toggle('active',b.dataset.tab===(subtab?'workspace':id))});if(id==='journal'){void loadAudit(false);void loadLedger(false)}if(id==='clients'){void loadAccess();void loadClients(false)}if(['settings','loanSettings','offers'].includes(id))fillSettings();if(id==='offers')renderOffers();window.scrollTo({top:0,behavior:'instant'})}
+function tabs(){const base=[['home','Главная','⌂'],['products','Договоры','▤']];if(app.role!=='customer')base.push(['workspace','Управление','♜'],['applications','Кредитные заявки','▣'],['clients','Счета игроков','♧']);if(app.role==='manager'||app.role==='director')base.push(['offers','Условия вкладов','◈']);if(app.role==='director')base.push(['loanSettings','Условия кредитов','▤'],['staff','Персонал','♙'],['journal','Журнал','≡'],['settings','Общие настройки','⚙']);base.push(['help','Помощь','?']);return base}
 function navigationTabs(){return tabs().filter(t=>['home','products','workspace','help'].includes(t[0]))}
 function renderWorkspace(){const place=$('workspaceLinks');place.replaceChildren();for(const [id,title,icon] of tabs()){if(['home','products','workspace','help'].includes(id))continue;const entry=button('',()=>showTab(id));entry.className='workspace-link';entry.dataset.roleTarget=id;entry.append(element('span',icon,'workspace-symbol'),element('strong',title),element('small','Открыть раздел ›'));place.append(entry)}}
 document.querySelectorAll('[data-tab]').forEach(b=>b.onclick=()=>showTab(b.dataset.tab));
@@ -476,7 +497,8 @@ else if(action==='capital')receipt(body.direction==='withdraw'?'Казна ум�
 else if(action==='salary')receipt('Оклад сохранён',fmt(body.amount)+' Е в месяц · Настройка применена');
 else if(action==='salary_tax')receipt('Подоходный налог сохранён',(body.bps/100).toFixed(2)+'% · С будущих выплат, включая зарплаты директоров');
 else if(action==='deposit_products')receipt('Программы вкладов сохранены','Изменения применены к новым договорам. Действующие сохранены.');
-else if(action==='finance_config')receipt('Финансовые условия сохранены','Новые ставки, лимиты и комиссии применены.');
+else if(action==='finance_section')receipt(({loans:'Условия кредитов сохранены',deposits:'Доступность вкладов сохранена',games:'Комиссии игр сохранены'})[body.section]||'Условия банка сохранены','Настройки изменены только в выбранном разделе. Другие условия не затронуты.');
+ else if(action==='finance_config')receipt('Финансовые условия сохранены','Новые ставки, лимиты и комиссии применены.');
 else if(action==='credit_score'){receipt('Кредитный рейтинг сохранён',fmt(result.score)+'% · Причина записана в журнале');void openClient(body.user_id)}
 else if(action==='adjust')receipt('Баланс исправлен',(body.amount>0?'+':'')+fmt(body.amount)+' Е · Новый баланс: '+fmt(result.balance_after)+' Е');
 else if(action==='request')receipt('Запрос отправлен','Суперадминистратор примет решение по доступу.');
@@ -689,7 +711,7 @@ function drawOffers(products){
     $('offerEditor').append(c);
   }
 }
-function renderOffers(){if(app.role==='manager'||app.role==='director')drawOffers(depositProducts())}
+function renderOffers(){if(!app||app.role==='customer'||app.role==='employee')return;$('depositMaster').hidden=app.role!=='director';$('depositAvailability').textContent=app.terms.deposits_enabled?'Новые вклады разрешены. Действуют только включённые программы.':'Открытие новых вкладов временно выключено директором. Существующие продолжают работать.';drawOffers(depositProducts())}
 $('offerAdd').onclick=()=>{
   const products=readOffers();
   if(products.length>=12)return message('Доступно не больше 12 программ вкладов',true);
@@ -744,7 +766,27 @@ $('salaryTaxSave').onclick=()=>{
 };
 const configFields=['loan_days','loan_customer_bps','loan_employee_bps','loan_customer_max','loan_employee_max'];
 function fillSettings(){if(app.role!=='director')return;settingsVersion=app.version;const bps=app.payroll_summary?.tax_bps||0;$('salaryTaxPercent').value=(bps/100).toFixed(2);updateSalaryTaxPreview();for(const f of configFields)$(f).value=f.endsWith('_bps')?app.terms[f]/100:app.terms[f];for(const f of ['loans_enabled','deposits_enabled'])$(f).checked=app.terms[f];$('gameRules').replaceChildren();for(const [game,sources]of Object.entries(app.terms.games))for(const [source,r]of Object.entries(sources)){const box=element('div',undefined,'commission');box.append(element('h3',({slots:'SCM Slots',roulette:'Рулетка',poker:'SCM Poker'})[game]+' · '+(source==='jackpot'?'Джекпот':game==='poker'?'Чистый выигрыш':'Денежный выигрыш')));const g=element('div',undefined,'form-grid');for(const [key,title,value,max,step]of (source==='jackpot'?[['bps','Комиссия с любого джекпота, %',r.bps/100,100,.01]]:[['bps','Комиссия, %',r.bps/100,100,.01],['minimum','Применять от суммы, Е',r.minimum,1000000000000,1]])){const label=element('label',title,'field'),input=element('input');input.type='number';input.min=0;input.max=max;input.step=step;input.value=value;input.dataset.game=game;input.dataset.source=source;input.dataset.rule=key;label.append(input);g.append(label)}box.append(g);const note=element('p',undefined,'muted');const update=()=>{const b=Number(g.querySelector('[data-rule=bps]').value),minimum=source==='jackpot'?0:Number(g.querySelector('[data-rule=minimum]').value),example=Math.max(10000,minimum),fee=Math.floor(example*Math.round(b*100)/10000);note.textContent=(source==='jackpot'?'С любого джекпота: ':'Пример: ')+fmt(example)+' Е → банку '+fmt(fee)+' Е, игроку '+fmt(example-fee)+' Е. Округление комиссии вниз до целого Е.'};g.querySelectorAll('input').forEach(i=>i.oninput=update);update();box.append(note);$('gameRules').append(box)}}
-$('bankRules').onsubmit=e=>{e.preventDefault();const cfg=structuredClone(app.terms);for(const f of configFields)cfg[f]=f.endsWith('_bps')?Math.round(Number($(f).value)*100):Number($(f).value);for(const f of ['loans_enabled','deposits_enabled'])cfg[f]=$(f).checked;cfg.games.slots.jackpot.minimum=0;document.querySelectorAll('[data-rule]').forEach(i=>cfg.games[i.dataset.game][i.dataset.source][i.dataset.rule]=i.dataset.rule==='bps'?Math.round(Number(i.value)*100):Number(i.value));confirm('Сохранить условия банка?','Настройки применятся к новым договорам и следующим играм. Условия действующих кредитов, вкладов и начавшихся покерных раздач сохраняются.','admin',{action:'finance_config',config:cfg,version:settingsVersion})};
+$('loanRules').onsubmit=e=>{
+ e.preventDefault();if(!app||app.role!=='director')return;
+ const changes={};for(const field of configFields){
+  const raw=$(field).value.trim(),value=field.endsWith('_bps')?Math.round(Number(raw)*100):Number(raw);
+  if(!raw||!Number.isSafeInteger(value)){message('Проверьте числовые условия кредита',true);return}
+  changes[field]=value;
+ }
+ changes.loans_enabled=$('loans_enabled').checked;
+ confirm('Сохранить условия кредитов?','Будут изменены только проценты, сроки и лимиты новых кредитов. Вклады и игровые комиссии останутся прежними.','admin',{action:'finance_section',section:'loans',changes,version:app.version})
+};
+$('depositRules').onsubmit=e=>{
+ e.preventDefault();if(!app||app.role!=='director')return;
+ confirm('Изменить доступность вкладов?','Это влияет только на открытие новых вкладов. Процентные программы и действующие договоры не изменятся.','admin',{action:'finance_section',section:'deposits',changes:{deposits_enabled:$('deposits_enabled').checked},version:app.version})
+};
+$('gameRulesForm').onsubmit=e=>{
+ e.preventDefault();if(!app||app.role!=='director')return;
+ const games=structuredClone(app.terms.games);
+ document.querySelectorAll('[data-rule]').forEach(i=>games[i.dataset.game][i.dataset.source][i.dataset.rule]=i.dataset.rule==='bps'?Math.round(Number(i.value)*100):Number(i.value));
+ games.slots.jackpot.minimum=0;
+ confirm('Сохранить игровые комиссии?','Новые комиссии применятся к следующим играм. Условия кредитов и вкладов сохранятся без изменений.','admin',{action:'finance_section',section:'games',changes:{games},version:app.version})
+};
 const sourceNames={redeem_guest:'Оплата SCM Party · Сбор №1',redeem_guest2:'Оплата SCM Party · Сбор №2',clicker_upgrade:'Покупка улучшения кликера',tour_join:'Участие в туре',slots_debit:'Ставка SCM Slots',slots_win:'Выплата SCM Slots',slots_bank_fee:'Комиссия SCM Slots',roulette_debit:'Вращение рулетки',roulette_win:'Приз рулетки',roulette_bank_fee:'Комиссия рулетки',poker_fee:'Комиссия SCM Poker',director_capital:'Пополнение казны директором',director_capital_withdraw:'Уменьшение казны директором',bank_adjustment:'Исправление баланса игрока',salary_tax:'Подоходный налог на зарплату',bank_loan:'Выдача кредита',bank_repay:'Погашение кредита',bank_deposit:'Открытие вклада',bank_deposit_return:'Возврат вклада',salary:'Зарплата сотрудника',clicker_tap:'Заработок кликера',clicker_auto_credit:'Автодоход кликера'};
 function renderMoney(){
  // All accounting postings remain immutable in the treasury ledger, but
