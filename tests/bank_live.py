@@ -55,10 +55,24 @@ async def main():
     try:
         assert (await client.get('/api/bank/state')).status == 401
         assert (await get(3))[0] == 403
-        assert (await get(2))[1]['role'] == 'employee'
+        employee = (await get(2))[1]
+        assert employee['role'] == 'employee'
+        assert not ({'budget', 'analytics', 'ledger', 'loan_total', 'staff', 'payroll_summary', 'public_enabled'} & set(employee))
         assert (await get(1))[1]['role'] == 'director'
+        assert (await get(1))[1]['analytics']['deposits']['count'] == 0
+        assert (await get(2, 'ledger'))[0] == 403
+        assert (await get(2, 'audit'))[0] == 403
+        assert (await get(2, 'client?user_id=3'))[0] == 403
+        assert (await get(2, 'client?user_id=1'))[0] == 403
+        assert (await get(3, 'clients?q=Bank'))[0] == 403
+        assert (await post(2, 'access', {'action':'request','user_id':1,'scope':'manage',
+                        'reason':'Попытка доступа к главному счёту',
+                        'request_key':'restricted_root_account_01'}))[0] == 403
         assert (await post(2, 'admin', {'action': 'visibility'}))[0] == 403
         assert (await admin('capital', amount=1000000))[0] == 200
+        assert (await admin('capital', amount=100, direction='withdraw'))[0] == 200
+        assert (await admin('capital', amount=100, direction='deposit'))[0] == 200
+        assert (await admin('capital', amount=1000001, direction='withdraw'))[0] == 400
         baseline = money(); assert baseline == 100000000, baseline
         assert (await admin('hire', user_id=4))[0] == 200
         assert (await get(4))[1]['role'] == 'employee'
@@ -69,7 +83,10 @@ async def main():
         assert (await admin('salary', user_id=4, amount=25000))[0] == 200
         assert (await get(4))[1]['payroll']['monthly_salary'] == 25000
         assert (await admin('manager', user_id=4, enabled=True))[0] == 200
-        assert (await get(4))[1]['role'] == 'manager'
+        manager_state = (await get(4))[1]
+        assert manager_state['role'] == 'manager'
+        assert not ({'budget','analytics','ledger','loan_total','payroll_summary','staff'} & set(manager_state))
+        assert (await get(4, 'ledger'))[0] == 403
         assert (await post(4, 'admin', {'action': 'capital', 'amount': 500, 'version': 'invalid', 'request_key': 'manager_capital_0000001'}))[0] == 403
         assert (await admin('visibility', enabled=True))[0] == 200
         customer = (await get(3))[1]
@@ -77,9 +94,16 @@ async def main():
         cfg = json.loads(json.dumps(finance.DEFAULT)); cfg.update(loans_enabled=True, deposits_enabled=True, loan_customer_bps=1000, loan_employee_bps=500, deposit_bps=100)
         cfg['deposit_products'][0]['bps'] = 100
         cfg['games']['slots']['win']['bps'] = 1000
+        cfg['games']['slots']['jackpot']['bps'] = 1000
+        cfg['games']['slots']['jackpot']['minimum'] = 9999999  # legacy threshold ignored
         cfg['games']['roulette']['win']['bps'] = 1000
         cfg['games']['poker']['win']['bps'] = 1000
         assert (await admin('finance_config', config=cfg))[0] == 200
+        from bank_commission import rule, fee
+        with SessionLocal() as _db:
+            assert rule(_db, 'slots', 'jackpot', Settings)['minimum'] == 0
+            assert fee(_db, 'slots', 'jackpot', 101, Settings) == 10
+        assert (await get(1))[1]['terms']['games']['slots']['jackpot']['minimum'] == 0
         cfg['deposit_products'].append({'id': 'flexible', 'name': 'Вклад на неделю', 'enabled': True,
                                         'days': 7, 'bps': 250, 'minimum': 100, 'maximum': 5000})
         manager_state = (await get(4))[1]
@@ -87,6 +111,23 @@ async def main():
                                                   'version': manager_state['version'], 'request_key': 'manager_offers_00000001'})
         assert status == 200, response
         cfg = (await get(1))[1]['terms']
+        # Every credit application is private until an individual, time-limited
+        # grant is accepted by a superadmin. Managers never see treasury values.
+        assert (await get(2, 'client?user_id=3'))[0] == 403
+        assert not (await get(2))[1]['applications']
+        for worker in (2, 4):
+            reply = await post(worker, 'access', {'action':'request','user_id':3,
+                'scope':'manage','reason':'Проверка кредитной заявки №3',
+                'request_key':f'staff_client_req_{worker:04d}'})
+            assert reply[0] == 200, reply
+            access_id=reply[1]['access_id']
+            verdict=await post(1, 'access', {'action':'approve','access_id':access_id,
+                'minutes':60, 'request_key':f'director_client_grant_{worker:04d}'})
+            assert verdict[0] == 200, verdict
+            profile=await get(worker,'client?user_id=3')
+            assert profile[0] == 200 and profile[1]['can_adjust'], profile
+        assert (await get(2, 'client?user_id=1'))[0] == 403
+        assert (await get(2, 'clients?q=1'))[1]['people'] == []
         state = (await get(3))[1]
         loan_data = {'action': 'loan_apply', 'amount': 1000, 'terms_version': state['terms_version'], 'request_key': 'loan_apply_fixed_00001'}
         status, result = await post(3, 'finance', loan_data); assert status == 200, result
@@ -165,6 +206,21 @@ async def main():
         assert paid == [(4, 25000)], paid
         assert _pay_due_salaries(-1001234, now_local()) == []
         assert money() == baseline
+        statement=await get(1,'ledger')
+        assert statement[0] == 200 and statement[1]['entries']
+        assert (await get(2,'ledger'))[0] == 403
+        # Every staff balance correction changes the real wallet exactly once,
+        # is auditable, and conserves total E across customer/bank ledgers.
+        adjust = {'action':'adjust','user_id':3,'amount':30,
+                  'reason':'Подтверждённая сверка тестового счёта',
+                  'request_key':'staff_balance_fix_000003'}
+        old_balance=(await get(3))[1]['balance']
+        fixed=await post(2,'access',adjust)
+        assert fixed[0] == 200 and fixed[1]['balance_after'] == old_balance+30, fixed
+        assert (await post(2,'access',adjust))[1].get('replayed')
+        assert (await get(3))[1]['balance'] == old_balance+30
+        assert money() == baseline
+        assert any(r['action']=='client_adjust' and r['actor']['id']==2 for r in (await get(1,'audit'))[1]['entries'])
         assert (await admin('dismiss', user_id=4))[0] == 200
         assert not is_admin(4)
         assert (await get(4))[0] == 403
