@@ -254,21 +254,23 @@ async def main():
         assert (await operation(1, 'loan_approve', contract_id=cid))[0] == 400
         review_by_staff = (await get(2))[1]['applications']
         assert any(x['id'] == cid and x['credit_rating']['score'] == 100 for x in review_by_staff)
-        # Never let two employee decisions hang the banking API. On timeout,
-        # capture worker stack traces before exiting so CI diagnoses the
-        # contention rather than waiting for aiohttp's 300s default timeout.
-        try:
-            replies = await asyncio.wait_for(asyncio.gather(
-                operation(2, 'loan_recommend_approve', contract_id=cid,
-                    explanation='Своевременные платежи и 100% рейтинг'),
-                operation(4, 'loan_recommend_approve', contract_id=cid,
-                    explanation='Кредитоспособность подтверждена')), timeout=25)
-        except asyncio.TimeoutError:
+        # Await both concurrent requests without cancelling them on timeout.
+        # This allows stack inspection of live client *and server* coroutines.
+        review_tasks = [
+            asyncio.create_task(operation(2, 'loan_recommend_approve', contract_id=cid,
+                explanation='Своевременные платежи и 100% рейтинг'), name='review_by_2'),
+            asyncio.create_task(operation(4, 'loan_recommend_approve', contract_id=cid,
+                explanation='Кредитоспособность подтверждена'), name='review_by_4')
+        ]
+        done, waiting = await asyncio.wait(review_tasks, timeout=15)
+        if waiting:
             import faulthandler
             from clicker_api import _USER_LOCKS, _BANK_WRITE_LOCK
             print('BANK_LOCK_DIAGNOSTIC global=',_BANK_WRITE_LOCK.locked(),
                   'user2=',_USER_LOCKS[2 % len(_USER_LOCKS)].locked(),
                   'user4=',_USER_LOCKS[4 % len(_USER_LOCKS)].locked(),
+                  'http_connector=',client.session.connector._conns,
+                  'http_acquired=',len(client.session.connector._acquired),
                   file=sys.stderr,flush=True)
             for t in asyncio.all_tasks():
                 print('BANK_TASK', t.get_name(), t.get_coro(), file=sys.stderr)
@@ -276,6 +278,7 @@ async def main():
             faulthandler.dump_traceback(file=sys.stderr, all_threads=True)
             sys.stderr.flush()
             os._exit(92)
+        replies = [task.result() for task in review_tasks]
         assert sorted(r[0] for r in replies) == [200, 409], replies
         # Recommendation changes no customer balance or loan status.
         assert (await get(3))[1]['balance'] == 10000
