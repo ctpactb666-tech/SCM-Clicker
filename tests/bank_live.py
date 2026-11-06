@@ -305,9 +305,15 @@ async def main():
                           amount=19,reason='clicker_auto_credit')])
             db.commit()
         assert money() == baseline
-        personal_wallet=(await get(3,'wallet'))[1]['entries']
+        # A public bank disabled by a director stays closed to a customer
+        # without existing obligations, including the direct wallet route.
+        assert (await get(3,'wallet'))[0]==403
+        assert (await admin('visibility',enabled=True))[0]==200
+        personal_wallet_status, personal_wallet_result=await get(3,'wallet')
+        assert personal_wallet_status==200, personal_wallet_result
         assert all(x['source'] not in ('clicker_tap','clicker_auto_credit')
-                   for x in personal_wallet)
+                   for x in personal_wallet_result['entries'])
+        assert (await admin('visibility',enabled=False))[0]==200
         inspected=(await get(2,'client?user_id=3'))[1]['history']
         assert all(x['source'] not in ('clicker_tap','clicker_auto_credit')
                    for x in inspected)
