@@ -110,13 +110,13 @@ def group_id(db):
 
 
 def label(db, uid):
+    from account_access import complete_identity
     person = db.query(NicknameRegistry).filter_by(user_id=uid).first()
     # An incomplete nickname entry must not mask a complete Party profile.
-    if not person or not (str(person.game_nickname or '').strip()
-                          and str(person.game_tag or '').strip()):
+    if not person or not complete_identity(person.game_nickname, person.game_tag):
         participant = db.query(Participant).filter_by(
             user_id=uid, external_member=False).first()
-        if participant and str(participant.game_nickname or '').strip() and str(participant.game_tag or '').strip():
+        if participant and complete_identity(participant.game_nickname, participant.game_tag):
             person = participant
     return {'id': uid,
             'name': str(getattr(person, 'game_nickname', None) or getattr(person, 'name', None) or f'ID {uid}'),
@@ -126,16 +126,14 @@ def label(db, uid):
 
 def registered_client(db, uid):
     """Only a complete SCM nick and game tag qualify for a virtual bank card."""
-    nick = db.query(NicknameRegistry.user_id).filter(
-        NicknameRegistry.user_id == uid,
-        func.length(func.trim(NicknameRegistry.game_nickname)) > 0,
-        func.length(func.trim(NicknameRegistry.game_tag)) > 0).first()
-    if nick:
+    from account_access import complete_identity
+    nick = db.query(NicknameRegistry.game_nickname, NicknameRegistry.game_tag).filter(
+        NicknameRegistry.user_id == uid).first()
+    if nick and complete_identity(*nick):
         return True
-    return db.query(Participant.user_id).filter(
-        Participant.user_id == uid, Participant.external_member.is_(False),
-        func.length(func.trim(Participant.game_nickname)) > 0,
-        func.length(func.trim(Participant.game_tag)) > 0).first() is not None
+    participant = db.query(Participant.game_nickname, Participant.game_tag).filter(
+        Participant.user_id == uid, Participant.external_member.is_(False)).first()
+    return bool(participant and complete_identity(*participant))
 
 
 def customer_target(db, uid):
@@ -695,8 +693,22 @@ async def clients(req):
                   registered.c.user_id > (offset or 0))
                 .order_by(registered.c.user_id).limit(32)).scalars().all()
             if not rows: break
+            from account_access import complete_identity
+            # Batch validation mirrors the live SCM Bot registration policy,
+            # including placeholder tags such as "-" or "не указан".
+            qualified = {
+                r.user_id for r in db.query(NicknameRegistry).filter(
+                    NicknameRegistry.user_id.in_(rows)).all()
+                if complete_identity(r.game_nickname, r.game_tag)}
+            qualified.update(
+                r.user_id for r in db.query(Participant).filter(
+                    Participant.user_id.in_(rows),
+                    Participant.external_member.is_(False)).all()
+                if complete_identity(r.game_nickname, r.game_tag))
             for candidate in rows:
                 offset = int(candidate)
+                if candidate not in qualified:
+                    continue
                 if not authorized and candidate in staff_ids(db):
                     continue
                 person = label(db, candidate)
