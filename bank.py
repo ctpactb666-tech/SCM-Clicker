@@ -422,5 +422,5 @@ def install_routes(app):
         try: await task
         except asyncio.CancelledError: pass
     app.cleanup_ctx.append(lifecycle)
-    for method, path, handler in [('get', 'state', state), ('get', 'wallet', wallet), ('get', 'people', people), ('get', 'audit', audit), ('post', 'admin', admin), ('post', 'finance', finance)]:
+    for method, path, handler in [('get', 'state', state), ('get', 'wallet', wallet), ('get', 'ledger', ledger), ('get', 'people', people), ('get', 'audit', audit), ('post', 'admin', admin), ('post', 'finance', finance)]:
         getattr(app.router, 'add_' + method)('/api/bank/' + path, _offload(handler))
