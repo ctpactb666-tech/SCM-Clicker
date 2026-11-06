@@ -132,6 +132,8 @@ const fs=require('fs'),assert=require('node:assert/strict');
  assert.match(await page.locator('#pot').innerText(),/600/);
  await page.screenshot({path:'/tmp/scm-poker-between-rounds.png',fullPage:true});
  nextDealAt=Date.now()/1000-1;await page.evaluate(()=>refresh());await page.waitForFunction(()=>document.getElementById('intermission').hidden);
+ assert.match(await page.locator('#message').innerText(),/Собираем игроков/);
+ assert.doesNotMatch(await page.locator('#message').innerText(),/Раздача №1/,'Last result must not remain as stale status after the break');
  await page.locator('#menu').click();await page.locator('[data-open="rules"]').click();assert.match(await page.locator('#rules').innerText(),/Побочные банки/);
  await page.evaluate(()=>Telegram.WebApp.BackButton.handler());assert.equal(await page.locator('#rules').isVisible(),false);
  await page.locator('#back').click();assert.equal(await page.locator('#confirmPanel').isVisible(),true);

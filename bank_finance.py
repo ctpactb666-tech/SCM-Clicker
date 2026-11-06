@@ -69,6 +69,119 @@ class Contract(Base):
     due_at = Column(DateTime, nullable=True)
 
 
+class LoanRecommendation(Base):
+    """A bank employee recommends, the superadmin decides and pays."""
+    __tablename__ = 'scm_bank_loan_recommendations'
+    loan_id = Column(Integer, primary_key=True)
+    employee_id = Column(BigInteger, nullable=False)
+    recommendation = Column(String(12), nullable=False)
+    explanation = Column(String(250), nullable=False)
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+
+
+class CreditScoreReview(Base):
+    """Director's documented decision; later delinquency points still apply."""
+    __tablename__ = 'scm_bank_credit_reviews'
+    user_id = Column(BigInteger, primary_key=True)
+    score = Column(Integer, nullable=False)
+    penalty_at_review = Column(Integer, nullable=False)
+    actor_id = Column(BigInteger, nullable=False)
+    reason = Column(String(250), nullable=False)
+    updated_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+
+
+class CreditDelinquency(Base):
+    """Historical overdue repayment, counted only once per credit."""
+    __tablename__ = 'scm_bank_credit_delinquency'
+    loan_id = Column(Integer, primary_key=True)
+    user_id = Column(BigInteger, nullable=False, index=True)
+    days_late = Column(Integer, nullable=False)
+    penalty = Column(Integer, nullable=False)
+    recorded_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+
+
+def overdue_days(due_at, now):
+    if not due_at or now <= due_at:
+        return 0
+    return max(1, (int((now - due_at).total_seconds()) + 86399) // 86400)
+
+
+def overdue_penalty(days):
+    # Rating starts at 100%; late loans lower it, on-time repayments don't.
+    return 0 if days <= 0 else 5 if days <= 7 else 10 if days <= 30 else 20
+
+
+def _credit_rating_from_rows(uid, loans, incidents, review, now):
+    """Pure score calculation shared by personal and bulk application views."""
+    late_now = 0
+    penalty = sum(r.penalty for r in incidents.values())
+    loan_history = []
+    for loan in loans:
+        days = overdue_days(loan.due_at, now) if loan.status == 'active' else 0
+        if days:
+            late_now += 1
+            penalty += overdue_penalty(days)
+        incident = incidents.get(loan.id)
+        loan_history.append({
+            'contract_id': loan.id, 'status': loan.status, 'principal': loan.principal,
+            'remaining': max(0, loan.principal + loan.interest - loan.paid) if loan.status == 'active' else 0,
+            'due_at': loan.due_at.isoformat() + 'Z' if loan.due_at else None,
+            'overdue_days': days if days else incident.days_late if incident else 0,
+            'penalty': overdue_penalty(days) if days else incident.penalty if incident else 0})
+    # A reviewed score supersedes old penalties at the review date. Late
+    # payments *after* that review continue decreasing the rating.
+    if review:
+        score = max(0, min(100, review.score - max(0, penalty - review.penalty_at_review)))
+        review_info = {'score_at_review': review.score, 'reason': review.reason,
+                       'updated_at': review.updated_at.isoformat() + 'Z'}
+    else:
+        score = max(0, 100 - penalty)
+        review_info = None
+    return {'score': score, 'initial_score': 100, 'review': review_info,
+            'total_delinquency_penalty': penalty,
+            'history_count': len(loans),
+            'completed_total': sum(r.status == 'closed' for r in loans),
+            'completed_on_time': sum(r.status == 'closed' and r.id not in incidents for r in loans),
+            'late_repaid': len(incidents), 'active_overdue': late_now,
+            'rule': 'Просрочка 1–7 дней: −5%; 8–30 дней: −10%; 31+ дней: −20%.',
+            'loans': loan_history}
+
+
+
+def credit_rating(db, uid, now=None):
+    """Objective, reproducible score; no private activity tracking."""
+    now = now or datetime.utcnow()
+    loans = db.query(Contract).filter_by(user_id=uid, kind='loan').order_by(Contract.id.desc()).all()
+    incidents = {r.loan_id: r for r in db.query(CreditDelinquency).filter_by(user_id=uid).all()}
+    return _credit_rating_from_rows(uid, loans, incidents, db.get(CreditScoreReview, uid), now)
+
+
+def bulk_credit_ratings(db, user_ids, now=None):
+    """Bounded queries for up to 100 simultaneous applicants (not N+1)."""
+    user_ids = list(dict.fromkeys(user_ids))
+    if not user_ids:
+        return {}
+    from collections import defaultdict
+    loans = defaultdict(list)
+    for row in db.query(Contract).filter(Contract.kind == 'loan',
+            Contract.user_id.in_(user_ids)).order_by(Contract.id.desc()).all():
+        loans[row.user_id].append(row)
+    incidents = defaultdict(dict)
+    for row in db.query(CreditDelinquency).filter(
+            CreditDelinquency.user_id.in_(user_ids)).all():
+        incidents[row.user_id][row.loan_id] = row
+    reviews = {row.user_id: row for row in db.query(CreditScoreReview).filter(
+        CreditScoreReview.user_id.in_(user_ids)).all()}
+    timestamp = now or datetime.utcnow()
+    return {uid: _credit_rating_from_rows(uid, loans[uid], incidents[uid],
+                                         reviews.get(uid), timestamp) for uid in user_ids}
+
+def loan_review_details(db, loan_id):
+    r = db.get(LoanRecommendation, loan_id)
+    return {'employee_id': r.employee_id, 'recommendation': r.recommendation,
+            'explanation': r.explanation, 'created_at': r.created_at.isoformat() + 'Z'} if r else None
+
+
 class Request(Base):
     __tablename__ = 'scm_bank_finance_requests'
     id = Column(Integer, primary_key=True)
@@ -82,6 +195,8 @@ class Request(Base):
 def configuration(db):
     value = db.query(Settings.value).filter_by(key=CONFIG).scalar()
     cfg = json.loads(value) if value else json.loads(json.dumps(DEFAULT))
+    # A jackpot commission has no minimum, even on legacy stored settings.
+    cfg['games']['slots']['jackpot']['minimum'] = 0
     if 'deposit_products' not in cfg:
         # Existing director configuration was a single legacy offer.
         cfg['deposit_products'] = [{
@@ -111,13 +226,15 @@ def validate_config(value):
         for rule in games[game].values():
             if not isinstance(rule, dict) or set(rule) != {'bps', 'minimum'} or type(rule['bps']) is not int or not 0 <= rule['bps'] <= 10000 or type(rule['minimum']) is not int or not 0 <= rule['minimum'] <= 10**12:
                 raise ValueError('Комиссия: 0–100%, порог — целое число Е')
+    # The minimum is irrelevant to jackpots. Normalize legacy values safely.
+    value['games']['slots']['jackpot']['minimum'] = 0
     return value
 
 
 def fee(db, game, source, gross):
     # Unsupported gifts have no E value and are never silently converted.
     rule = configuration(db)['games'][game][source]
-    return int(gross) * rule['bps'] // 10000 if gross >= rule['minimum'] else 0
+    return int(gross) * rule['bps'] // 10000 if gross > 0 and (game, source) == ('slots', 'jackpot') else (int(gross) * rule['bps'] // 10000 if gross >= rule['minimum'] else 0)
 
 
 def budget(db):
@@ -131,6 +248,36 @@ def budget(db):
             'jackpot_reserve': reserve, 'available_cents': int(cents) - int(liability) * 100 - reserve}
 
 
+def bank_analytics(db, now=None):
+    """Seven-day bank cash-flow summary. Only directors receive this data.
+
+    Daily totals are signed ledger movements (not fabricated growth or revenue),
+    computed by SQL on both SQLite and PostgreSQL.
+    """
+    now = now or datetime.utcnow()
+    days = [(now.date() - timedelta(days=i)).isoformat() for i in range(6, -1, -1)]
+    day = func.date(BankLedger.c.created_at)
+    rows = db.execute(select(day, func.coalesce(func.sum(BankLedger.c.cents), 0))
+        .where(BankLedger.c.created_at >= datetime.combine(now.date() - timedelta(days=6), datetime.min.time()))
+        .group_by(day)).all()
+    daily = {str(d): int(amount) for d, amount in rows}
+    summary = db.query(Contract.kind, Contract.status,
+        func.count(Contract.id), func.coalesce(func.sum(Contract.principal), 0)).group_by(
+        Contract.kind, Contract.status).all()
+    grouped = {(kind, status): {'count': int(count), 'principal': int(total)}
+               for kind, status, count, total in summary}
+    pending = grouped.get(('loan', 'pending'), {'count': 0, 'principal': 0})
+    active_loans = grouped.get(('loan', 'active'), {'count': 0, 'principal': 0})
+    active_deposits = grouped.get(('deposit', 'active'), {'count': 0, 'principal': 0})
+    overdue = db.query(func.count(Contract.id)).filter(Contract.kind == 'loan',
+                Contract.status == 'active', Contract.due_at < now).scalar() or 0
+    return {
+        'flow_7d': [{'date': d, 'cents': daily.get(d, 0)} for d in days],
+        'deposits': active_deposits, 'loans': active_loans, 'applications': pending,
+        'overdue_loans': int(overdue)
+    }
+
+
 def serialize(row):
     return {'id': row.id, 'user_id': row.user_id, 'kind': row.kind, 'status': row.status,
             'principal': row.principal, 'interest': row.interest, 'paid': row.paid,
@@ -141,12 +288,57 @@ def serialize(row):
 
 def view(db, uid, own_role):
     cfg = configuration(db)
-    result = {'terms': cfg, 'terms_version': hashlib.sha256(__import__('bank').encode(cfg).encode()).hexdigest(), 'contracts': [serialize(row) for row in db.query(Contract).filter_by(user_id=uid).order_by(Contract.status.in_(('active', 'pending')).desc(), Contract.id.desc()).limit(50)]}
+    result = {'terms': cfg, 'terms_version': hashlib.sha256(__import__('bank').encode(cfg).encode()).hexdigest(), 'contracts': [serialize(row) for row in db.query(Contract).filter_by(user_id=uid).order_by(Contract.status.in_(('active', 'pending')).desc(), Contract.id.desc()).limit(50)], 'credit_rating': credit_rating(db, uid)}
     if own_role in ('director', 'manager', 'employee'):
-        from bank import label
-        result['applications'] = [{**serialize(row), 'person': label(db, row.user_id)} for row in db.query(Contract).filter_by(kind='loan', status='pending').order_by(Contract.id).limit(100)]
+        from bank import BankClientAccess, label_many, staff_ids
+        from models import NicknameRegistry, Participant
+        # The staff queue shares only applicant-supplied loan facts and the
+        # score summary. Full loan histories require a director-approved grant.
+        queue = db.query(Contract).filter_by(kind='loan', status='pending').order_by(
+            Contract.id).limit(100).all()
+        applicant_ids = list(dict.fromkeys(row.user_id for row in queue))
+        rating_by_id = bulk_credit_ratings(db, applicant_ids)
+        names = label_many(db, applicant_ids)
+        recommendations = {r.loan_id: r for r in db.query(LoanRecommendation).filter(
+            LoanRecommendation.loan_id.in_([row.id for row in queue])).all()} if queue else {}
+        permissions = {}
+        if own_role != 'director' and applicant_ids:
+            from datetime import datetime as _datetime
+            protected = staff_ids(db) | {uid}
+            grants = db.query(BankClientAccess).filter(
+                BankClientAccess.requester_id == uid,
+                BankClientAccess.customer_id.in_(applicant_ids),
+                BankClientAccess.status == 'approved',
+                BankClientAccess.expires_at > _datetime.utcnow()).all()
+            for grant in grants:
+                if grant.customer_id not in protected:
+                    existing = permissions.get(grant.customer_id, set())
+                    existing.add(grant.scope)
+                    permissions[grant.customer_id] = existing
+        result['applications'] = []
+        for row in queue:
+            details = rating_by_id[row.user_id]
+            scopes = permissions.get(row.user_id, set())
+            allowed_full = own_role == 'director' or bool(scopes)
+            review = recommendations.get(row.id)
+            entry = {**serialize(row), 'person': names[row.user_id],
+                     'has_access': allowed_full,
+                     'credit_rating': {key: details[key] for key in (
+                         'score','initial_score','history_count','completed_total',
+                         'completed_on_time','late_repaid','active_overdue','rule')},
+                     'recommendation': ({
+                         'employee_id': review.employee_id,
+                         'recommendation': review.recommendation,
+                         'explanation': review.explanation,
+                         'created_at': review.created_at.isoformat() + 'Z'
+                     } if review else None),
+                     'can_recommend': own_role != 'director' and 'manage' in scopes}
+            if allowed_full:
+                entry['credit_history'] = details['loans']
+            result['applications'].append(entry)
     if own_role == 'director':
         result['budget'] = budget(db)
+        result['analytics'] = bank_analytics(db)
         result['ledger'] = [dict(row._mapping, date=row.created_at.isoformat() + 'Z') for row in db.execute(select(BankLedger).order_by(BankLedger.c.id.desc()).limit(40))]
         for row in result['ledger']: row.pop('created_at', None)
         result['loan_total'] = int(db.query(func.coalesce(func.sum(Contract.principal + Contract.interest - Contract.paid), 0)).filter_by(kind='loan', status='active').scalar())
@@ -169,7 +361,7 @@ def operate(uid, data):
     from clicker_api import core_delta
     if not isinstance(data, dict): raise ValueError('Некорректный запрос')
     action, key = data.get('action'), data.get('request_key')
-    if action not in ('loan_apply', 'loan_cancel', 'loan_approve', 'loan_reject', 'loan_repay', 'deposit_open', 'deposit_close') or not isinstance(key, str) or not re.fullmatch(r'[A-Za-z0-9_-]{16,80}', key):
+    if action not in ('loan_apply', 'loan_cancel', 'loan_approve', 'loan_reject', 'loan_repay', 'loan_recommend_approve', 'loan_recommend_reject', 'deposit_open', 'deposit_close') or not isinstance(key, str) or not re.fullmatch(r'[A-Za-z0-9_-]{16,80}', key):
         raise ValueError('Некорректное действие или ключ запроса')
     digest = hashlib.sha256(encode(data).encode()).hexdigest()
     # Reviewer and borrower share the same admission lock, always BEFORE wallet
@@ -224,22 +416,47 @@ def operate(uid, data):
             if type(cid) is not int: raise ValueError('Не указан договор')
             row = db.get(Contract, cid)
             if not row: raise ValueError('Договор не найден')
-            reviewer = action in ('loan_approve', 'loan_reject')
+            reviewer = action in ('loan_approve', 'loan_reject', 'loan_recommend_approve', 'loan_recommend_reject')
             if reviewer:
                 if own_role not in ('director', 'manager', 'employee') or row.user_id == uid:
-                    raise PermissionError('Свою заявку одобрять нельзя. Её должен проверить другой сотрудник.')
-                if row.kind != 'loan' or row.status != 'pending': raise Conflict('Заявка уже рассмотрена')
-                from account_access import access_reason
-                if action == 'loan_approve':
-                    reason = access_reason(db, row.user_id)
-                    if reason: raise ValueError(reason)
-                    if not cfg['loans_enabled']: raise ValueError('Выдача кредитов отключена')
-                    wallet_balance(db, row.user_id)
-                    if budget(db)['available_cents'] < row.principal * 100: raise ValueError('Недостаточно свободных средств банка')
-                    row.status, row.due_at = 'active', now + timedelta(days=json.loads(row.terms)['days'])
-                    core_delta(None, row.user_id, row.principal, giver=uid, reason='bank_loan', bot_db=db)
-                else: row.status = 'rejected'
-                row.reviewer = uid
+                    raise PermissionError('Собственную заявку на кредит рассматривать нельзя')
+                if row.kind != 'loan' or row.status != 'pending':
+                    raise Conflict('Заявка уже рассмотрена')
+                if action.startswith('loan_recommend_'):
+                    from bank import client_permission
+                    if own_role == 'director':
+                        raise PermissionError('Суперадминистратор принимает только окончательные решения')
+                    if not client_permission(db, uid, row.user_id, modify=True):
+                        raise PermissionError('Сначала получите разрешение суперадминистратора на работу с клиентом')
+                    explanation = data.get('explanation')
+                    if not isinstance(explanation, str) or not 8 <= len(explanation.strip()) <= 250:
+                        raise ValueError('Укажите причину рекомендации от 8 до 250 символов')
+                    if db.get(LoanRecommendation, row.id):
+                        raise Conflict('По кредиту уже отправлена рекомендация суперадминистратору')
+                    db.add(LoanRecommendation(loan_id=row.id, employee_id=uid,
+                         recommendation='approve' if action == 'loan_recommend_approve' else 'reject',
+                         explanation=explanation.strip()))
+                    # The contract remains pending and no E are issued.
+                else:
+                    if own_role != 'director':
+                        raise PermissionError('Только суперадмин может выдать или отклонить кредит')
+                    if action == 'loan_approve':
+                        recommendation = db.get(LoanRecommendation, row.id)
+                        if not recommendation or recommendation.recommendation != 'approve':
+                            raise ValueError('Необходимо предварительное одобрение сотрудника банка')
+                        from account_access import access_reason
+                        reason = access_reason(db, row.user_id)
+                        if reason: raise ValueError(reason)
+                        if not cfg['loans_enabled']: raise ValueError('Выдача кредитов отключена')
+                        wallet_balance(db, row.user_id)
+                        if budget(db)['available_cents'] < row.principal * 100:
+                            raise ValueError('Недостаточно свободных средств банка')
+                        row.status, row.due_at = 'active', now + timedelta(days=json.loads(row.terms)['days'])
+                        core_delta(None, row.user_id, row.principal, giver=uid,
+                                   reason='bank_loan', bot_db=db)
+                    else:
+                        row.status = 'rejected'
+                    row.reviewer = uid
             else:
                 if row.user_id != uid: raise PermissionError('Договор принадлежит другому пользователю')
                 if action == 'loan_cancel':
@@ -253,7 +470,12 @@ def operate(uid, data):
                     if wallet_balance(db, uid) < amount: raise ValueError('Недостаточно Е для погашения')
                     core_delta(None, uid, -amount, reason='bank_repay', bot_db=db)
                     row.paid += amount
-                    if row.paid == row.principal + row.interest: row.status = 'closed'
+                    if row.paid == row.principal + row.interest:
+                        days_late = overdue_days(row.due_at, now)
+                        if days_late and not db.get(CreditDelinquency, row.id):
+                            db.add(CreditDelinquency(loan_id=row.id, user_id=row.user_id,
+                                days_late=days_late, penalty=overdue_penalty(days_late)))
+                        row.status = 'closed'
                 elif action == 'deposit_close':
                     if row.kind != 'deposit' or row.status != 'active': raise Conflict('Вклад уже закрыт')
                     amount = row.principal + (row.interest if now >= row.due_at else 0)

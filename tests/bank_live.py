@@ -13,7 +13,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from aiohttp.test_utils import TestClient, TestServer
 from sqlalchemy import select, func
-from models import Base, engine, SessionLocal, Settings, NicknameRegistry, PlusPoint, BankTotals, BankLedger
+from models import Base, engine, SessionLocal, Settings, NicknameRegistry, Participant, PlusPoint, BankTotals, BankLedger
 from clicker_api import make_app, BOT_TOKEN, core_chat_id
 import bank
 import bank_finance as finance
@@ -40,25 +40,113 @@ async def main():
         for uid in (1, 2, 3, 4, 5, 6):
             db.add(NicknameRegistry(user_id=uid, game_nickname='Банк ' + str(uid), game_tag='tag' + str(uid)))
             db.add(PlusPoint(chat_id=-1001234, giver_id=1, receiver_id=uid, amount=10000, reason='test_seed'))
+        # Incomplete records, alternate valid registration, and a manually
+        # entered external member must not create false bank customers.
+        db.add_all([
+            NicknameRegistry(user_id=7, game_nickname='Без тега', game_tag=''),
+            NicknameRegistry(user_id=8, game_nickname='Старый профиль', game_tag=''),
+            Participant(user_id=8, name='Имя SCM', game_nickname='Правильный ник', game_tag='real8', external_member=False),
+            Participant(user_id=9, name='Внешний гость', game_nickname='Гость', game_tag='guest9', external_member=True),
+            NicknameRegistry(user_id=10, game_nickname='Пробелы', game_tag='   '),
+            NicknameRegistry(user_id=11, game_nickname='Заполнитель', game_tag='Не указан'),
+            NicknameRegistry(user_id=12, game_nickname='Старый профиль', game_tag='-'),
+            Participant(user_id=12, name='Имя SCM 12', game_nickname='Настоящий ник 12', game_tag='real12', external_member=False),
+        ])
+        for extra in range(13, 73):
+            db.add(NicknameRegistry(user_id=extra, game_nickname='Клиент '+str(extra),
+                                    game_tag='reg'+str(extra)))
+            db.add(PlusPoint(chat_id=-1001234, giver_id=1, receiver_id=extra,
+                             amount=100, reason='test_seed'))
         db.commit()
     application = make_app()
     client = TestClient(TestServer(application)); await client.start_server()
+    async def read_response(response):
+        status = response.status
+        body = await response.json() if response.content_type == 'application/json' else {'error': await response.text()}
+        return status, body
     async def get(uid, path='state'):
-        r = await client.get('/api/bank/' + path, headers=signed(uid)); return r.status, await r.json()
+        return await read_response(await client.get('/api/bank/' + path, headers=signed(uid)))
     async def post(uid, path, data):
-        r = await client.post('/api/bank/' + path, headers=signed(uid), json=data); return r.status, await r.json()
+        return await read_response(await client.post('/api/bank/' + path, headers=signed(uid), json=data))
     async def admin(action, **extra):
         status, state = await get(1); assert status == 200, state
         return await post(1, 'admin', {'action': action, 'version': state['version'], 'request_key': 'admin_' + os.urandom(12).hex(), **extra})
     async def operation(uid, action, **extra):
         return await post(uid, 'finance', {'action': action, 'request_key': 'finance_' + os.urandom(12).hex(), **extra})
     try:
+        page = await client.get('/bank')
+        assert page.status == 200
+        assert page.headers.get('X-SCM-Bank-UI') == bank.BANK_UI_REVISION
+        assert 'no-store' in page.headers.get('Cache-Control', '')
         assert (await client.get('/api/bank/state')).status == 401
         assert (await get(3))[0] == 403
-        assert (await get(2))[1]['role'] == 'employee'
+        employee = (await get(2))[1]
+        assert employee['role'] == 'employee'
+        assert not ({'budget', 'analytics', 'ledger', 'loan_total', 'staff', 'payroll_summary', 'public_enabled'} & set(employee))
         assert (await get(1))[1]['role'] == 'director'
+        assert (await get(1))[1]['analytics']['deposits']['count'] == 0
+        assert (await get(2, 'ledger'))[0] == 403
+        director_cards=await get(1,'clients')
+        assert director_cards[0]==200 and director_cards[1]['auto_registered']
+        assert {p['id'] for p in director_cards[1]['people']} >= {1,2,3,4,5,6}
+        assert next(p for p in director_cards[1]['people'] if p['id']==3)['balance']==10000
+        assert next(p for p in director_cards[1]['people'] if p['id']==3)['tag']=='tag3'
+        ids={p['id'] for p in director_cards[1]['people']}
+        assert {8,12} <= ids and not ({7,9,10,11} & ids), ids
+        valid_fallback=next(p for p in director_cards[1]['people'] if p['id']==8)
+        assert valid_fallback['name']=='Правильный ник' and valid_fallback['tag']=='real8'
+        placeholder_fallback=next(p for p in director_cards[1]['people'] if p['id']==12)
+        assert placeholder_fallback['name']=='Настоящий ник 12' and placeholder_fallback['tag']=='real12'
+        assert (await get(1,'clients?q=real8'))[1]['people'][0]['id']==8
+        assert (await get(1,'clients?q=real12'))[1]['people'][0]['id']==12
+        assert (await get(1))[1]['ui_revision'] == bank.BANK_UI_REVISION
+        # A large directory must be paginated without a wallet/credit-score
+        # SQL round-trip for every client on remote PostgreSQL.
+        from sqlalchemy import event
+        calls = []
+        def count_statement(conn, cursor, statement, params, context, many):
+            calls.append(statement)
+        event.listen(engine, 'before_cursor_execute', count_statement)
+        try:
+            first_page = await get(1, 'clients')
+        finally:
+            event.remove(engine, 'before_cursor_execute', count_statement)
+        assert first_page[0] == 200 and len(first_page[1]['people']) == 30, first_page
+        assert len(calls) <= 45, len(calls)
+        second_page = await get(1, 'clients?after='+str(first_page[1]['next']))
+        assert second_page[0] == 200 and second_page[1]['people']
+        assert {p['id'] for p in second_page[1]['people']}.isdisjoint(
+            {p['id'] for p in first_page[1]['people']})
+        staff_cards=await get(2,'clients')
+        assert staff_cards[0]==200 and {p['id'] for p in staff_cards[1]['people']} >= {3,4,5,6}
+        assert all('balance' not in p and 'credit_score' not in p for p in staff_cards[1]['people'])
+        assert not ({1,2}&{p['id'] for p in staff_cards[1]['people']})
+        assert (await get(1,'clients?q=tag3'))[1]['people'][0]['id']==3
+        assert (await get(2,'clients?q=tag3'))[1]['people'][0]['id']==3
+        assert (await get(3,'clients'))[0] == 403
+        assert (await get(2, 'audit'))[0] == 403
+        assert (await get(2, 'client?user_id=3'))[0] == 403
+        assert (await get(2, 'client?user_id=1'))[0] == 403
+        assert (await get(3, 'clients?q=Bank'))[0] == 403
+        assert (await post(2, 'access', {'action':'request','user_id':1,'scope':'manage',
+                        'reason':'Попытка доступа к главному счёту',
+                        'request_key':'restricted_root_account_01'}))[0] == 403
+        for unregistered in (7,9,10,11,999):
+            # Neither a staff access request nor a director balance correction
+            # may create a bank account for an unregistered Telegram ID.
+            request=await post(2,'access', {'action':'request','user_id':unregistered,
+                'scope':'manage','reason':'Проверка регистрации клиента банка',
+                'request_key':f'unregistered_access_{unregistered:05}'})
+            assert request[0]==400, request
+            correction=await post(1,'access', {'action':'adjust','user_id':unregistered,
+                'amount':100,'reason':'Проверка защиты от фиктивного счёта',
+                'request_key':f'unregistered_credit_{unregistered:05}'})
+            assert correction[0]==400, correction
         assert (await post(2, 'admin', {'action': 'visibility'}))[0] == 403
         assert (await admin('capital', amount=1000000))[0] == 200
+        assert (await admin('capital', amount=100, direction='withdraw'))[0] == 200
+        assert (await admin('capital', amount=100, direction='deposit'))[0] == 200
+        assert (await admin('capital', amount=1000001, direction='withdraw'))[0] == 400
         baseline = money(); assert baseline == 100000000, baseline
         assert (await admin('hire', user_id=4))[0] == 200
         assert (await get(4))[1]['role'] == 'employee'
@@ -67,19 +155,34 @@ async def main():
             assert is_admin(4), {'dynamic_staff_setting': _inspect_db.query(Settings.value).filter_by(key='dynamic_admin_ids').scalar(), 'bank_role': bank.role(_inspect_db, 4)}
         assert (await admin('dismiss', user_id=1))[0] == 400
         assert (await admin('salary', user_id=4, amount=25000))[0] == 200
+        tax_setting=await admin('salary_tax', bps=1300)
+        assert tax_setting[0]==200 and tax_setting[1]['details']['bps']==1300
+        assert (await get(1))[1]['payroll_summary']['tax_bps']==1300
         assert (await get(4))[1]['payroll']['monthly_salary'] == 25000
         assert (await admin('manager', user_id=4, enabled=True))[0] == 200
-        assert (await get(4))[1]['role'] == 'manager'
+        manager_state = (await get(4))[1]
+        assert manager_state['role'] == 'manager'
+        assert not ({'budget','analytics','ledger','loan_total','payroll_summary','staff'} & set(manager_state))
+        assert (await get(4, 'ledger'))[0] == 403
         assert (await post(4, 'admin', {'action': 'capital', 'amount': 500, 'version': 'invalid', 'request_key': 'manager_capital_0000001'}))[0] == 403
         assert (await admin('visibility', enabled=True))[0] == 200
         customer = (await get(3))[1]
         assert customer['role'] == 'customer' and 'staff' not in customer and 'budget' not in customer
+        assert customer['credit_rating']['score'] == 100
+        assert customer['credit_rating']['initial_score'] == 100
         cfg = json.loads(json.dumps(finance.DEFAULT)); cfg.update(loans_enabled=True, deposits_enabled=True, loan_customer_bps=1000, loan_employee_bps=500, deposit_bps=100)
         cfg['deposit_products'][0]['bps'] = 100
         cfg['games']['slots']['win']['bps'] = 1000
+        cfg['games']['slots']['jackpot']['bps'] = 1000
+        cfg['games']['slots']['jackpot']['minimum'] = 9999999  # legacy threshold ignored
         cfg['games']['roulette']['win']['bps'] = 1000
         cfg['games']['poker']['win']['bps'] = 1000
         assert (await admin('finance_config', config=cfg))[0] == 200
+        from bank_commission import rule, fee
+        with SessionLocal() as _db:
+            assert rule(_db, 'slots', 'jackpot', Settings)['minimum'] == 0
+            assert fee(_db, 'slots', 'jackpot', 101, Settings) == 10
+        assert (await get(1))[1]['terms']['games']['slots']['jackpot']['minimum'] == 0
         cfg['deposit_products'].append({'id': 'flexible', 'name': 'Вклад на неделю', 'enabled': True,
                                         'days': 7, 'bps': 250, 'minimum': 100, 'maximum': 5000})
         manager_state = (await get(4))[1]
@@ -87,18 +190,93 @@ async def main():
                                                   'version': manager_state['version'], 'request_key': 'manager_offers_00000001'})
         assert status == 200, response
         cfg = (await get(1))[1]['terms']
+        # Every credit application is private until an individual, time-limited
+        # grant is accepted by a superadmin. Managers never see treasury values.
+        assert (await get(2, 'client?user_id=3'))[0] == 403
+        assert not (await get(2))[1]['applications']
+        for worker in (2, 4):
+            reply = await post(worker, 'access', {'action':'request','user_id':3,
+                'scope':'manage','reason':'Проверка кредитной заявки №3',
+                'request_key':f'staff_client_req_{worker:04d}'})
+            assert reply[0] == 200, reply
+            access_id=reply[1]['access_id']
+            verdict=await post(1, 'access', {'action':'approve','access_id':access_id,
+                'minutes':60, 'request_key':f'director_client_grant_{worker:04d}'})
+            assert verdict[0] == 200, verdict
+            profile=await get(worker,'client?user_id=3')
+            assert profile[0] == 200 and profile[1]['can_adjust'], profile
+        assert (await get(2, 'client?user_id=1'))[0] == 403
+        assert (await get(2, 'clients?q=1'))[1]['people'] == []
         state = (await get(3))[1]
         loan_data = {'action': 'loan_apply', 'amount': 1000, 'terms_version': state['terms_version'], 'request_key': 'loan_apply_fixed_00001'}
         status, result = await post(3, 'finance', loan_data); assert status == 200, result
         cid = result['contract']['id']; assert result['contract']['interest'] == 100
         assert (await post(3, 'finance', loan_data))[1]['contract']['id'] == cid
         assert (await operation(3, 'loan_approve', contract_id=cid))[0] == 403
-        replies = await asyncio.gather(operation(2, 'loan_approve', contract_id=cid), operation(4, 'loan_approve', contract_id=cid))
+        assert (await operation(2, 'loan_approve', contract_id=cid))[0] == 403
+        assert (await operation(1, 'loan_approve', contract_id=cid))[0] == 400
+        review_by_staff = (await get(2))[1]['applications']
+        assert any(x['id'] == cid and x['credit_rating']['score'] == 100 for x in review_by_staff)
+        replies = await asyncio.gather(
+            operation(2, 'loan_recommend_approve', contract_id=cid,
+                explanation='Своевременные платежи и 100% рейтинг'),
+            operation(4, 'loan_recommend_approve', contract_id=cid,
+                explanation='Кредитоспособность подтверждена'))
         assert sorted(r[0] for r in replies) == [200, 409], replies
+        # Recommendation changes no customer balance or loan status.
+        assert (await get(3))[1]['balance'] == 10000
+        assert (await get(3))[1]['contracts'][0]['status'] == 'pending'
+        boss_state=(await get(1))[1]
+        recommendation=next(x['recommendation'] for x in boss_state['applications'] if x['id']==cid)
+        assert recommendation['recommendation']=='approve'
+        result=await operation(1, 'loan_approve', contract_id=cid)
+        assert result[0] == 200 and result[1]['contract']['status']=='active', result
+        assert (await operation(1, 'loan_approve', contract_id=cid))[0] == 409
         assert (await operation(3, 'loan_repay', contract_id=cid, amount=300))[0] == 200
         assert (await operation(3, 'loan_repay', contract_id=cid, amount=801))[0] == 400
         assert (await operation(3, 'loan_repay', contract_id=cid, amount=800))[1]['contract']['status'] == 'closed'
+        assert (await get(3))[1]['credit_rating']['score'] == 100
+        assert (await get(3))[1]['credit_rating']['completed_on_time'] == 1
         assert money() == baseline
+        # A late loan reduces the score and its penalty survives repayment.
+        from clicker_api import core_delta
+        with SessionLocal() as db:
+            overdue=finance.Contract(user_id=5,kind='loan',status='active',
+                principal=100,interest=10,paid=0,terms=json.dumps({'bps':1000,'days':14}),
+                due_at=datetime.utcnow()-timedelta(days=3))
+            db.add(overdue)
+            core_delta(None,5,100,giver=1,reason='bank_loan',bot_db=db)
+            db.commit();overdue_id=overdue.id
+        penalty_before=(await get(5))[1]['credit_rating']
+        assert penalty_before['score']==95 and penalty_before['active_overdue']==1, penalty_before
+        assert (await operation(5,'loan_repay',contract_id=overdue_id,amount=110))[0]==200
+        penalty_after=(await get(5))[1]['credit_rating']
+        assert penalty_after['score']==95 and penalty_after['late_repaid']==1 and penalty_after['active_overdue']==0,penalty_after
+        finance.Base.metadata.create_all(engine, checkfirst=True)  # An upgrade cannot reset credit records.
+        assert (await get(5))[1]['credit_rating']['score']==95
+        # Directors may forgive an old late repayment with a written, auditable
+        # decision. Staff cannot. Future overdue penalties still count.
+        credit_update={'action':'credit_score','user_id':5,'score':100,
+            'reason':'Разобраны обстоятельства позднего платежа',
+            'request_key':'director_review_credit_0001'}
+        assert (await post(2,'access',credit_update))[0] == 403
+        fixed_rating=await post(1,'access',credit_update)
+        assert fixed_rating[0]==200 and fixed_rating[1]['score']==100, fixed_rating
+        assert (await post(1,'access',credit_update))[1].get('replayed')
+        assert (await get(5))[1]['credit_rating']['score']==100
+        assert (await get(5))[1]['credit_rating']['review']['reason']==credit_update['reason']
+        with SessionLocal() as db:
+            another=finance.Contract(user_id=5,kind='loan',status='active',
+                principal=100,interest=10,paid=0,terms=json.dumps({'bps':1000,'days':14}),
+                due_at=datetime.utcnow()-timedelta(days=3))
+            db.add(another)
+            core_delta(None,5,100,giver=1,reason='bank_loan',bot_db=db)
+            db.commit();next_loan_id=another.id
+        assert (await get(5))[1]['credit_rating']['score']==95
+        assert (await operation(5,'loan_repay',contract_id=next_loan_id,amount=110))[0]==200
+        assert (await get(5))[1]['credit_rating']['score']==95
+        assert any(r['action']=='credit_review' and r['actor']['id']==1 for r in (await get(1,'audit'))[1]['entries'])
+        assert money()==baseline
         state = (await get(2))[1]
         status, result = await operation(2, 'loan_apply', amount=1000, terms_version=state['terms_version']); assert status == 200, result
         assert result['contract']['interest'] == 50
@@ -165,6 +343,63 @@ async def main():
         assert paid == [(4, 25000)], paid
         assert _pay_due_salaries(-1001234, now_local()) == []
         assert money() == baseline
+        from models import BankSalaryTaxRecord
+        with SessionLocal() as db:
+            receipt=db.query(BankSalaryTaxRecord).filter_by(user_id=4).one()
+            assert (receipt.gross,receipt.tax,receipt.net,receipt.tax_bps)==(25000,3250,21750,1300), {'gross':receipt.gross,'tax':receipt.tax,'net':receipt.net,'bps':receipt.tax_bps,'setting':db.query(Settings.value).filter_by(key='scm_bank_salary_tax_bps').scalar()}
+            withholding=db.query(PlusPoint).filter_by(receiver_id=4,reason='salary_tax').one()
+            assert withholding.amount==-3250 and withholding.id==receipt.tax_plus_id
+            assert db.query(PlusPoint).filter_by(receiver_id=4,reason='salary').count()==1
+        payroll=(await get(4))[1]
+        assert payroll['salary_payments'][0]['amount']==21750
+        assert payroll['salary_payments'][0]['tax']==3250
+        assert payroll['payroll']['estimated_net']==21750
+        assert (await get(1))[1]['payroll_summary']['tax_withheld_this_month']==3250
+        with SessionLocal() as db:
+            db.add_all([
+                PlusPoint(chat_id=-1001234,giver_id=1,receiver_id=3,
+                          amount=17,reason='clicker_tap'),
+                PlusPoint(chat_id=-1001234,giver_id=1,receiver_id=3,
+                          amount=19,reason='clicker_auto_credit')])
+            db.commit()
+        assert money() == baseline
+        # A public bank disabled by a director stays closed to a customer
+        # without existing obligations, including the direct wallet route.
+        assert (await get(3,'wallet'))[0]==403
+        assert (await admin('visibility',enabled=True))[0]==200
+        personal_wallet_status, personal_wallet_result=await get(3,'wallet')
+        assert personal_wallet_status==200, personal_wallet_result
+        assert all(x['source'] not in ('clicker_tap','clicker_auto_credit')
+                   for x in personal_wallet_result['entries'])
+        assert (await admin('visibility',enabled=False))[0]==200
+        inspected=(await get(2,'client?user_id=3'))[1]['history']
+        assert all(x['source'] not in ('clicker_tap','clicker_auto_credit')
+                   for x in inspected)
+        statement=await get(1,'ledger')
+        assert statement[0] == 200 and statement[1]['entries']
+        assert all(x['source'] not in ('clicker_tap','clicker_auto_credit')
+                   for x in statement[1]['entries'])
+        personal=await get(1,'ledger?user_id=4')
+        assert personal[0]==200 and personal[1]['entries'] and all(
+          x['user_id']==4 for x in personal[1]['entries'])
+        assert any(x['source']=='salary_tax' and x['cents']==325000
+                   for x in personal[1]['entries'])
+        assert (await get(1,'ledger?user_id=3'))[0]==200
+        assert (await get(1,'ledger?source=clicker_auto_credit'))[0]==400
+        assert (await get(2,'ledger?user_id=3'))[0]==403
+        assert (await get(2,'ledger'))[0] == 403
+        # Every staff balance correction changes the real wallet exactly once,
+        # is auditable, and conserves total E across customer/bank ledgers.
+        adjust = {'action':'adjust','user_id':3,'amount':30,
+                  'reason':'Подтверждённая сверка тестового счёта',
+                  'request_key':'staff_balance_fix_000003'}
+        old_balance=(await get(2, 'client?user_id=3'))[1]['balance']
+        fixed=await post(2,'access',adjust)
+        assert fixed[0] == 200 and fixed[1]['balance_after'] == old_balance+30, fixed
+        assert (await post(2,'access',adjust))[1].get('replayed')
+        assert (await get(2, 'client?user_id=3'))[1]['balance'] == old_balance+30
+        assert money() == baseline
+        assert any(r['action']=='client_adjust' and r['actor']['id']==2 for r in (await get(1,'audit'))[1]['entries'])
         assert (await admin('dismiss', user_id=4))[0] == 200
         assert not is_admin(4)
         assert (await get(4))[0] == 403

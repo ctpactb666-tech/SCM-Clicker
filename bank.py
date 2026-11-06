@@ -1,7 +1,6 @@
 """SCM Bank: separate Mini App, live bot personnel and director-only controls.
 
-No second staff directory or payroll is created. Financial product issuance and
-treasury postings are intentionally not enabled by this personnel rollout.
+No second staff directory or payroll is created. Loans, deposits, treasury, and payroll use the authoritative SCM wallet.
 """
 import asyncio
 import logging
@@ -9,18 +8,20 @@ import hashlib
 import json
 import re
 import sys
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 from aiohttp import web
-from sqlalchemy import Column, Integer, BigInteger, String, Text, DateTime, UniqueConstraint, or_, func, text
+from sqlalchemy import Column, Integer, BigInteger, String, Text, DateTime, UniqueConstraint, or_, func, text, select, union
 from sqlalchemy.orm import declarative_base
 
 from config import config, SCM_ROOT_ADMINS
 from models import SessionLocal, engine, Settings, Participant, NicknameRegistry, SalariedAdmin, PlusPoint
 
 Base = declarative_base()
+BANK_UI_REVISION = 'emerald-20261106-r3'
 FLAG = 'scm_bank_public_enabled'
+SALARY_TAX = 'scm_bank_salary_tax_bps'
 ROOT_IDS = frozenset(SCM_ROOT_ADMINS)
 
 
@@ -35,6 +36,21 @@ class BankAudit(Base):
     details = Column(Text, nullable=False)
     created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
     __table_args__ = (UniqueConstraint('actor_id', 'request_key', name='uq_scm_bank_audit_request'),)
+
+
+class BankClientAccess(Base):
+    """Director-approved, time-limited access to an individual customer."""
+    __tablename__ = 'scm_bank_client_access'
+    id = Column(Integer, primary_key=True)
+    requester_id = Column(BigInteger, nullable=False, index=True)
+    customer_id = Column(BigInteger, nullable=False, index=True)
+    scope = Column(String(10), nullable=False)
+    status = Column(String(12), nullable=False, index=True)
+    reason = Column(String(250), nullable=False)
+    reviewer_id = Column(BigInteger, nullable=True)
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+    reviewed_at = Column(DateTime, nullable=True)
+    expires_at = Column(DateTime, nullable=True)
 
 
 def init_bank():
@@ -56,6 +72,14 @@ def setting(db, key, default=''):
 
 def public_enabled(db):
     return setting(db, FLAG) == '1'
+
+
+def salary_tax_bps(db):
+    """Percentage in basis points; persisted globally across deployments."""
+    raw = setting(db, SALARY_TAX, '0')
+    if not raw.isdigit() or not 0 <= int(raw) <= 10000:
+        raise ValueError('Сохранена недопустимая ставка налога')
+    return int(raw)
 
 
 def dynamic_ids(db):
@@ -87,16 +111,83 @@ def group_id(db):
 
 
 def label(db, uid):
+    from account_access import complete_identity
     person = db.query(NicknameRegistry).filter_by(user_id=uid).first()
-    if not person:
-        person = db.query(Participant).filter_by(user_id=uid).first()
-    return {'id': uid, 'name': str(getattr(person, 'game_nickname', None) or getattr(person, 'name', None) or f'ID {uid}'),
+    # An incomplete nickname entry must not mask a complete Party profile.
+    if not person or not complete_identity(person.game_nickname, person.game_tag):
+        participant = db.query(Participant).filter_by(
+            user_id=uid, external_member=False).first()
+        if participant and complete_identity(participant.game_nickname, participant.game_tag):
+            person = participant
+    return {'id': uid,
+            'name': str(getattr(person, 'game_nickname', None) or getattr(person, 'name', None) or f'ID {uid}'),
+            'tag': str(getattr(person, 'game_tag', None) or ''),
             'username': str(getattr(person, 'username', None) or '')}
+
+
+def label_many(db, user_ids):
+    """Fetch a page of public SCM nick/tag labels without N database trips."""
+    user_ids = list(dict.fromkeys(user_ids))
+    if not user_ids:
+        return {}
+    from account_access import complete_identity
+    nicknames = {r.user_id: r for r in db.query(NicknameRegistry).filter(
+        NicknameRegistry.user_id.in_(user_ids)).all()}
+    participants = {r.user_id: r for r in db.query(Participant).filter(
+        Participant.user_id.in_(user_ids),
+        Participant.external_member.is_(False)).all()}
+    result = {}
+    for user_id in user_ids:
+        person = nicknames.get(user_id)
+        alternate = participants.get(user_id)
+        if (not person or not complete_identity(person.game_nickname, person.game_tag)) and alternate and complete_identity(alternate.game_nickname, alternate.game_tag):
+            person = alternate
+        result[user_id] = {
+            'id': user_id,
+            'name': str(getattr(person, 'game_nickname', None) or getattr(person, 'name', None) or f'ID {user_id}'),
+            'tag': str(getattr(person, 'game_tag', None) or ''),
+            'username': str(getattr(person, 'username', None) or '')
+        }
+    return result
+
+def registered_client(db, uid):
+    """Only a complete SCM nick and game tag qualify for a virtual bank card."""
+    from account_access import complete_identity
+    nick = db.query(NicknameRegistry.game_nickname, NicknameRegistry.game_tag).filter(
+        NicknameRegistry.user_id == uid).first()
+    if nick and complete_identity(*nick):
+        return True
+    participant = db.query(Participant.game_nickname, Participant.game_tag).filter(
+        Participant.user_id == uid, Participant.external_member.is_(False)).first()
+    return bool(participant and complete_identity(*participant))
+
+
+def customer_target(db, uid):
+    """Staff can never inspect another staff member or a superadmin."""
+    if type(uid) is not int or not 0 < uid < 2**63: raise ValueError('Укажите Telegram ID игрока')
+    if uid in ROOT_IDS or uid in staff_ids(db):
+        raise PermissionError('Служебные счета закрыты для сотрудников. Запросить их нельзя.')
+    if not registered_client(db, uid):
+        raise ValueError('Игрок не найден. Нужны игровой ник и тег SCM.')
+    return uid
+
+
+def client_permission(db, actor, target, modify=False):
+    if actor in ROOT_IDS: return True
+    if actor not in staff_ids(db) or target == actor: return False
+    if target in ROOT_IDS or target in staff_ids(db): return False
+    query = db.query(BankClientAccess.id).filter(
+        BankClientAccess.requester_id == actor,
+        BankClientAccess.customer_id == target,
+        BankClientAccess.status == 'approved',
+        BankClientAccess.expires_at > datetime.utcnow())
+    if modify: query = query.filter(BankClientAccess.scope == 'manage')
+    return query.first() is not None
 
 
 def roster_version(db):
     salaries = [(r.user_id, r.monthly_salary) for r in db.query(SalariedAdmin).filter_by(chat_id=group_id(db)).order_by(SalariedAdmin.user_id, SalariedAdmin.id)]
-    return hashlib.sha256(encode([sorted(staff_ids(db)), sorted(manager_ids(db)), public_enabled(db), group_id(db), salaries, setting(db, 'scm_bank_terms_v1')]).encode()).hexdigest()
+    return hashlib.sha256(encode([sorted(staff_ids(db)), sorted(manager_ids(db)), public_enabled(db), group_id(db), salaries, setting(db, 'scm_bank_terms_v1'), salary_tax_bps(db)]).encode()).hexdigest()
 
 
 def invalidate_roles():
@@ -128,7 +219,7 @@ def mutate(actor, data):
     if not isinstance(data, dict):
         raise ValueError('Некорректное действие')
     action, key = data.get('action'), data.get('request_key')
-    if action not in ('hire', 'dismiss', 'salary', 'visibility', 'finance_config', 'capital', 'manager', 'deposit_products') or not isinstance(key, str) or not re.fullmatch(r'[A-Za-z0-9_-]{16,80}', key):
+    if action not in ('hire', 'dismiss', 'salary', 'visibility', 'finance_config', 'capital', 'manager', 'deposit_products', 'salary_tax') or not isinstance(key, str) or not re.fullmatch(r'[A-Za-z0-9_-]{16,80}', key):
         raise ValueError('Некорректное действие или ключ запроса')
     digest = hashlib.sha256(encode(data).encode()).hexdigest()
     target = data.get('user_id')
@@ -162,14 +253,41 @@ def mutate(actor, data):
             if row: row.value = encode(after)
             else: db.add(Settings(key=CONFIG, value=encode(after)))
             target = None
+        elif action == 'salary_tax':
+            bps = data.get('bps')
+            if type(bps) is not int or not 0 <= bps <= 10000:
+                raise ValueError('Подоходный налог должен быть от 0 до 100%')
+            before, after = {'bps': salary_tax_bps(db)}, {'bps': bps}
+            row = db.query(Settings).filter_by(key=SALARY_TAX).first()
+            if row: row.value = str(bps)
+            else: db.add(Settings(key=SALARY_TAX, value=str(bps)))
+            target = None
         elif action == 'capital':
             from models import BankTotals, BankLedger
             from bank_ledger import post
+            from bank_finance import budget
             amount = data.get('amount')
+            direction = data.get('direction', 'deposit')  # Backward-compatible.
             if type(amount) is not int or not 1 <= amount <= 10**13:
                 raise ValueError('Сумма капитала: от 1 до 10 000 000 000 000 Е')
-            post(db.connection(), BankTotals, BankLedger, amount * 100, 'director_capital', 'capital:' + str(actor) + ':' + key, actor)
-            after = {'amount': amount}
+            if direction not in ('deposit', 'withdraw'):
+                raise ValueError('Неизвестное направление изменения казны')
+            # Serialize against other bank postings to avoid overspending reserve.
+            if db.get_bind().dialect.name == 'postgresql':
+                db.execute(select(BankTotals.c.id).where(BankTotals.c.id == 1).with_for_update()).first()
+            current = budget(db)
+            cents = amount * 100
+            if direction == 'withdraw' and current['available_cents'] < cents:
+                raise ValueError('Недостаточно свободных Е: резерв вкладов и джекпот защищены')
+            signed = cents if direction == 'deposit' else -cents
+            source = 'director_capital' if direction == 'deposit' else 'director_capital_withdraw'
+            post(db.connection(), BankTotals, BankLedger, signed, source,
+                 'capital:' + str(actor) + ':' + key, actor)
+            before = {'balance_cents': current['cents'],
+                      'available_cents': current['available_cents']}
+            after = {'amount': amount, 'direction': direction, 'signed_amount': signed // 100,
+                     'balance_after_cents': current['cents'] + signed,
+                     'available_after_cents': current['available_cents'] + signed}
             target = None
         elif action == 'visibility':
             enabled = data.get('enabled')
@@ -244,7 +362,7 @@ def mutate(actor, data):
                          digest=digest, details=encode({'before': before, 'after': after})))
         db.commit()
     invalidate_roles()
-    return {'ok': True}
+    return {'ok': True, 'action': action, 'target_id': target, 'details': after}
 
 
 def principal(req):
@@ -268,7 +386,8 @@ def summary(uid):
     from clicker_api import core_chat_id
     with SessionLocal() as db:
         own_role = role(db, uid)
-        result = {'role': own_role, 'person': label(db, uid), 'balance': _wallet_read(db, uid)}
+        result = {'role': own_role, 'person': label(db, uid), 'balance': _wallet_read(db, uid),
+                  'ui_revision': BANK_UI_REVISION}
         from bank_finance import view
         result.update(view(db, uid, own_role))
         if own_role == 'customer':
@@ -276,8 +395,22 @@ def summary(uid):
         payroll = db.query(SalariedAdmin).filter_by(chat_id=group_id(db), user_id=uid).order_by(SalariedAdmin.id).first()
         result['payroll'] = {'monthly_salary': payroll.monthly_salary if payroll else 0,
                              'last_paid_at': payroll.last_paid_at.isoformat() if payroll and payroll.last_paid_at else None}
-        paid = db.query(PlusPoint).filter_by(chat_id=core_chat_id(db), receiver_id=uid, reason='salary').order_by(PlusPoint.id.desc()).limit(12).all()
-        result['salary_payments'] = [{'id': row.id, 'amount': row.amount, 'date': row.created_at.isoformat()} for row in paid]
+        from models import BankSalaryTaxRecord
+        tax_bps = salary_tax_bps(db)
+        result['payroll']['tax_bps'] = tax_bps
+        result['payroll']['estimated_tax'] = result['payroll']['monthly_salary'] * tax_bps // 10000
+        result['payroll']['estimated_net'] = result['payroll']['monthly_salary'] - result['payroll']['estimated_tax']
+        paid = db.query(PlusPoint).filter_by(chat_id=core_chat_id(db), receiver_id=uid,
+             reason='salary').order_by(PlusPoint.id.desc()).limit(12).all()
+        receipts = db.query(BankSalaryTaxRecord).filter(
+            BankSalaryTaxRecord.salary_plus_id.in_([r.id for r in paid])).all() if paid else []
+        payment_by_id = {r.salary_plus_id: r for r in receipts}
+        result['salary_payments'] = [{'id': row.id,
+            'amount': payment_by_id[row.id].net if row.id in payment_by_id else row.amount,
+            'gross': row.amount,
+            'tax': payment_by_id[row.id].tax if row.id in payment_by_id else 0,
+            'tax_bps': payment_by_id[row.id].tax_bps if row.id in payment_by_id else 0,
+            'date': row.created_at.isoformat()} for row in paid]
         if own_role in ('director', 'manager'):
             result['version'] = roster_version(db)
         if own_role == 'director':
@@ -291,6 +424,24 @@ def summary(uid):
                     'monthly_salary': salary.monthly_salary if salary else 0,
                     'last_paid_at': salary.last_paid_at.isoformat() if salary and salary.last_paid_at else None,
                     'reviewed': db.query(BankAudit.id).filter(BankAudit.actor_id == sid, BankAudit.action.in_(('loan_approve', 'loan_reject'))).count()})
+            first = datetime.utcnow().replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+            from clicker_api import core_chat_id
+            paid = db.query(PlusPoint).filter(PlusPoint.chat_id == core_chat_id(db),
+                PlusPoint.reason == 'salary', PlusPoint.created_at >= first).all()
+            staff = {r['id'] for r in result['staff']}
+            monthly = db.query(BankSalaryTaxRecord).filter(
+                BankSalaryTaxRecord.created_at >= first).all()
+            result['payroll_summary'] = {
+                'monthly_assigned': sum(r['monthly_salary'] for r in result['staff']),
+                'estimated_tax_monthly': sum(r['monthly_salary'] * tax_bps // 10000
+                                             for r in result['staff']),
+                'tax_bps': tax_bps,
+                'paid_this_month': sum(r.net for r in monthly if r.user_id in staff)
+                   + sum(r.amount for r in paid if r.receiver_id in staff
+                      and r.id not in {rec.salary_plus_id for rec in monthly}),
+                'tax_withheld_this_month': sum(r.tax for r in monthly if r.user_id in staff),
+                'payments_this_month': sum(1 for r in paid if r.receiver_id in staff),
+            }
         return result
 
 
@@ -345,13 +496,392 @@ async def audit(req):
             'next': rows[29].id if len(rows) > 30 else None}, headers={'Cache-Control': 'no-store'})
 
 
+def access_view(uid):
+    """Only aggregate approved own requests for staff, pending queue for roots."""
+    with SessionLocal() as db:
+        if uid not in staff_ids(db): raise PermissionError('Доступно только персоналу банка')
+        query = db.query(BankClientAccess)
+        if uid not in ROOT_IDS: query = query.filter(BankClientAccess.requester_id == uid)
+        rows = query.order_by(BankClientAccess.id.desc()).limit(120).all()
+        return {'requests': [{'id': r.id, 'requester_id': r.requester_id,
+             'requester': label(db, r.requester_id),
+             'customer_id': r.customer_id, 'customer': label(db, r.customer_id),
+             'scope': r.scope, 'reason': r.reason, 'status': r.status,
+             'expires_at': r.expires_at.isoformat()+'Z' if r.expires_at else None,
+             'created_at': r.created_at.isoformat()+'Z',
+             'reviewer_id': r.reviewer_id} for r in rows]}
+
+
+def access_mutate(uid, data):
+    from clicker_api import core_chat_id, core_delta
+    from bank_finance import wallet_balance
+    if not isinstance(data, dict): raise ValueError('Некорректный запрос')
+    action, key = data.get('action'), data.get('request_key')
+    if action not in ('request', 'approve', 'reject', 'revoke', 'adjust', 'credit_score') or not isinstance(key, str) or not re.fullmatch(r'[A-Za-z0-9_-]{16,80}', key):
+        raise ValueError('Неизвестное действие или ключ')
+    digest = hashlib.sha256(encode(data).encode()).hexdigest()
+    with SessionLocal() as db:
+        lock(db)
+        if uid not in staff_ids(db): raise PermissionError('Доступно только сотрудникам банка')
+        previous = db.query(BankAudit).filter_by(actor_id=uid, request_key=key).first()
+        if previous:
+            if previous.digest != digest: raise Conflict('Ключ использован для другого действия')
+            return {'ok': True, 'replayed': True, **json.loads(previous.details)['after']}
+        now = datetime.utcnow()
+        before, after, target = {}, {}, None
+        if action == 'request':
+            if uid in ROOT_IDS: raise ValueError('Суперадминистратор имеет доступ без заявки')
+            target = customer_target(db, data.get('user_id'))
+            if target == uid: raise ValueError('Собственный счёт уже доступен в кабинете')
+            scope, reason = data.get('scope'), data.get('reason')
+            if scope not in ('view', 'manage'): raise ValueError('Укажите тип доступа')
+            if not isinstance(reason, str) or not 8 <= len(reason.strip()) <= 250:
+                raise ValueError('Укажите причину запроса от 8 до 250 символов')
+            if db.query(BankClientAccess.id).filter(
+                BankClientAccess.requester_id == uid, BankClientAccess.customer_id == target,
+                BankClientAccess.status == 'pending').first():
+                raise Conflict('Запрос к этому игроку уже ожидает решения')
+            if client_permission(db, uid, target, modify=scope=='manage'):
+                raise Conflict('У вас уже есть действующее разрешение')
+            grant = BankClientAccess(requester_id=uid, customer_id=target, scope=scope,
+                     status='pending', reason=reason.strip())
+            db.add(grant); db.flush()
+            after = {'access_id': grant.id, 'customer_id': target, 'scope': scope, 'status': 'pending'}
+        elif action in ('approve', 'reject', 'revoke'):
+            if uid not in ROOT_IDS: raise PermissionError('Разрешения выдаёт только суперадминистратор')
+            access_id = data.get('access_id')
+            if type(access_id) is not int: raise ValueError('Не указан запрос')
+            grant = db.get(BankClientAccess, access_id)
+            if not grant: raise ValueError('Запрос не найден')
+            # Never permit accidental privilege escalation to another staff/root account.
+            if grant.customer_id in staff_ids(db):
+                raise PermissionError('Счёт персонала нельзя открыть по запросу')
+            if action in ('approve', 'reject') and grant.status != 'pending':
+                raise Conflict('Запрос уже рассмотрен')
+            if action == 'revoke' and grant.status != 'approved':
+                raise Conflict('Разрешение уже отозвано')
+            target = grant.customer_id
+            before = {'access_id': grant.id, 'status': grant.status}
+            grant.status = {'approve':'approved','reject':'rejected','revoke':'revoked'}[action]
+            grant.reviewer_id, grant.reviewed_at = uid, now
+            if action == 'approve':
+                minutes = data.get('minutes', 60)
+                if type(minutes) is not int or not 5 <= minutes <= 1440:
+                    raise ValueError('Доступ выдаётся на срок от 5 минут до 24 часов')
+                grant.expires_at = now + timedelta(minutes=minutes)
+            after = {'access_id': grant.id, 'customer_id': target, 'scope': grant.scope,
+                     'status': grant.status, 'expires_at': grant.expires_at.isoformat()+'Z' if grant.expires_at else None}
+        elif action == 'credit_score':
+            if uid not in ROOT_IDS:
+                raise PermissionError('Кредитный рейтинг может изменять только суперадмин')
+            from bank_finance import CreditScoreReview, credit_rating
+            target = customer_target(db, data.get('user_id'))
+            score = data.get('score')
+            reason = data.get('reason')
+            if type(score) is not int or not 0 <= score <= 100:
+                raise ValueError('Рейтинг: целое число от 0 до 100%')
+            if not isinstance(reason, str) or not 12 <= len(reason.strip()) <= 250:
+                raise ValueError('Обязательна причина изменения рейтинга от 12 до 250 символов')
+            rating = credit_rating(db, target)
+            before = {'score': rating['score'], 'penalty': rating['total_delinquency_penalty']}
+            review = db.get(CreditScoreReview, target)
+            if review is None:
+                review = CreditScoreReview(user_id=target)
+                db.add(review)
+            review.score, review.penalty_at_review = score, rating['total_delinquency_penalty']
+            review.actor_id, review.reason, review.updated_at = uid, reason.strip(), now
+            after = {'customer_id': target, 'score': score, 'previous_score': before['score'],
+                     'reason': reason.strip(), 'new_penalties_remain_active': True}
+        else:
+            target = data.get('user_id')
+            target = customer_target(db, target) if uid not in ROOT_IDS else target
+            if type(target) is not int or not 0 < target < 2**63:
+                raise ValueError('Некорректный получатель')
+            # Staff corrections must not mint wallets for nonexistent players.
+            if target not in staff_ids(db) and not registered_client(db, target):
+                raise ValueError('Банковская карточка не найдена: нужен игровой ник и тег SCM.')
+            if uid not in ROOT_IDS and not client_permission(db, uid, target, modify=True):
+                raise PermissionError('Нужен действующий доступ с правом исправления')
+            if target in ROOT_IDS and uid not in ROOT_IDS:
+                raise PermissionError('Счёт суперадминистратора защищён')
+            amount, reason = data.get('amount'), data.get('reason')
+            if type(amount) is not int or amount == 0 or abs(amount) > 10_000:
+                raise ValueError('Корректировка: от −10 000 до +10 000 Е, кроме нуля')
+            if not isinstance(reason, str) or not 12 <= len(reason.strip()) <= 250:
+                raise ValueError('Укажите причину исправления от 12 до 250 символов')
+            old = wallet_balance(db, target)
+            if old + amount < 0: raise ValueError('Нельзя списать больше имеющегося баланса')
+            core_delta(None, target, amount, giver=uid, reason='bank_adjustment', bot_db=db)
+            before = {'balance': old}
+            after = {'customer_id': target, 'amount': amount, 'balance_before': old,
+                     'balance_after': old + amount, 'reason': reason.strip()}
+        db.add(BankAudit(actor_id=uid, target_id=target,
+           action={'request':'access_request','approve':'access_approve',
+                   'reject':'access_reject','revoke':'access_revoke','adjust':'client_adjust',
+                    'credit_score':'credit_review'}[action],
+           request_key=key, digest=digest, details=encode({'before':before,'after':after})))
+        db.commit()
+        return {'ok': True, **after}
+
+
+async def access(req):
+    uid = principal(req)
+    if req.method == 'GET':
+        try: return web.json_response(access_view(uid), headers={'Cache-Control':'no-store'})
+        except PermissionError as exc: return web.json_response({'error':str(exc)}, status=403)
+    try: return web.json_response(access_mutate(uid, await req.json()), headers={'Cache-Control':'no-store'})
+    except PermissionError as exc: return web.json_response({'error':str(exc)}, status=403)
+    except Conflict as exc: return web.json_response({'error':str(exc)}, status=409)
+    except (ValueError, TypeError) as exc: return web.json_response({'error':str(exc)}, status=400)
+
+
+async def client_profile(req):
+    uid = principal(req)
+    raw = req.query.get('user_id', '')
+    if not raw.isdigit() or not 0 < int(raw) < 2**63:
+        raise web.HTTPBadRequest(text='Укажите ID игрока')
+    target = int(raw)
+    with SessionLocal() as db:
+        if uid not in staff_ids(db) or not client_permission(db, uid, target):
+            raise web.HTTPForbidden(text='Нет разрешения на просмотр этого счёта')
+        from bank_finance import Contract, serialize, wallet_balance, credit_rating
+        from clicker_api import core_chat_id
+        items = db.query(Contract).filter_by(user_id=target).order_by(Contract.id.desc()).limit(100).all()
+        history = db.query(PlusPoint).filter_by(chat_id=core_chat_id(db), receiver_id=target).filter(
+            PlusPoint.reason.notin_(('clicker_tap', 'clicker_auto_credit'))).order_by(
+            PlusPoint.id.desc()).limit(25).all()
+        return web.json_response({'person':label(db, target), 'balance':wallet_balance(db,target),
+             'credit_rating':credit_rating(db, target),
+             'contracts':[serialize(c) for c in items],
+             'history':[{'id':h.id,'source':h.reason,'amount':h.amount,
+                         'date':h.created_at.isoformat()+'Z'} for h in history],
+             'can_adjust': uid in ROOT_IDS or client_permission(db, uid, target, modify=True)},
+             headers={'Cache-Control':'no-store'})
+
+
+async def clients(req):
+    """Live virtual bank cards for all users registered with a game nick+tag.
+
+    No separate account balance is created: balances come from the same
+    authoritative E wallet used by SCM Bot, Clicker and the games.
+    Customer names/IDs are visible to staff, but balances and bank contracts
+    are returned ONLY to superadmins. Everyone else must request permission
+    to inspect a specific customer account.
+    """
+    uid = principal(req)
+    with SessionLocal() as db:
+        if uid not in staff_ids(db):
+            raise web.HTTPForbidden()
+        query = req.query.get('q', '').strip()[:80]
+        raw_after = req.query.get('after', '').strip()
+        if raw_after and (not raw_after.isdigit() or int(raw_after) <= 0
+                          or int(raw_after) >= 2**63):
+            raise web.HTTPBadRequest(text='Некорректный курсор')
+        after = int(raw_after) if raw_after else None
+        # The nickname registration topic is authoritative, but registered
+        # participant profiles also qualify if nickname and tag are recorded.
+        # UNION removes duplicate profiles without duplicating wallets.
+        nicknames = select(NicknameRegistry.user_id).where(
+            NicknameRegistry.game_nickname.isnot(None),
+            func.length(func.trim(NicknameRegistry.game_nickname)) > 0,
+            NicknameRegistry.game_tag.isnot(None),
+            func.length(func.trim(NicknameRegistry.game_tag)) > 0)
+        participants = select(Participant.user_id).where(
+            Participant.game_nickname.isnot(None),
+            func.length(func.trim(Participant.game_nickname)) > 0,
+            Participant.game_tag.isnot(None),
+            func.length(func.trim(Participant.game_tag)) > 0,
+            Participant.external_member.is_(False))
+        registered = union(nicknames, participants).subquery('registered_bank_users')
+        condition = [registered.c.user_id > 0]
+        if query:
+            if query.isdigit() and int(query) < 2**63:
+                condition.append(registered.c.user_id == int(query))
+            else:
+                term = query.lstrip('@').strip()
+                if len(term) < 2: return web.json_response({'people': [], 'next': None})
+                needle = '%' + term.replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_') + '%'
+                nickmatch = select(NicknameRegistry.user_id).where(or_(
+                    NicknameRegistry.game_nickname.ilike(needle, escape='\\'),
+                    NicknameRegistry.game_tag.ilike(needle, escape='\\')))
+                participantmatch = select(Participant.user_id).where(or_(
+                    Participant.game_nickname.ilike(needle, escape='\\'),
+                    Participant.game_tag.ilike(needle, escape='\\'),
+                    Participant.username.ilike(needle, escape='\\')))
+                matching = union(nickmatch, participantmatch).subquery('matching_bank_users')
+                condition.append(registered.c.user_id.in_(select(matching.c.user_id)))
+        authorized = uid in ROOT_IDS
+        people = []
+        offset = after
+        hidden_staff = staff_ids(db) if not authorized else set()
+        # Paginated, batched labels, wallet sums and credit scores: a large
+        # roster must not perform 100+ remote PostgreSQL round-trips.
+        from account_access import complete_identity
+        for _ in range(8):
+            rows = db.execute(select(registered.c.user_id).where(*condition,
+                  registered.c.user_id > (offset or 0))
+                .order_by(registered.c.user_id).limit(32)).scalars().all()
+            if not rows:
+                break
+            nickname_rows = db.query(NicknameRegistry).filter(
+                NicknameRegistry.user_id.in_(rows)).all()
+            participant_rows = db.query(Participant).filter(
+                Participant.user_id.in_(rows),
+                Participant.external_member.is_(False)).all()
+            qualified = {p.user_id for p in nickname_rows if complete_identity(p.game_nickname, p.game_tag)}
+            qualified.update(p.user_id for p in participant_rows if complete_identity(p.game_nickname, p.game_tag))
+            visible = [int(candidate) for candidate in rows
+                       if candidate in qualified and candidate not in hidden_staff]
+            labels = label_many(db, visible)
+            balances = {}
+            ratings = {}
+            if authorized and visible:
+                from clicker_api import core_chat_id
+                from bank_finance import bulk_credit_ratings
+                from models import PlusPoint
+                statement = select(PlusPoint.receiver_id, func.sum(PlusPoint.amount)).where(
+                    PlusPoint.receiver_id.in_(visible)).group_by(PlusPoint.receiver_id)
+                cid = core_chat_id(db)
+                if cid:
+                    statement = statement.where(PlusPoint.chat_id == cid)
+                balances = {int(uid): max(0, int(total or 0))
+                            for uid, total in db.execute(statement).all()}
+                ratings = bulk_credit_ratings(db, visible)
+            for candidate in rows:
+                offset = int(candidate)
+                if candidate not in labels:
+                    continue
+                card = {**labels[candidate], 'registered': True}
+                if authorized:
+                    card['balance'] = balances.get(candidate, 0)
+                    card['credit_score'] = ratings[candidate]['score']
+                people.append(card)
+                if len(people) >= 30:
+                    break
+            if len(people) >= 30 or len(rows) < 32:
+                break
+
+        next_cursor = offset if len(people) >= 30 else None
+        return web.json_response({'people': people, 'next': next_cursor,
+                                  'auto_registered': True},
+                                 headers={'Cache-Control': 'no-store'})
+
+async def payroll(req):
+    """Let a director explicitly run the *existing* SCM Bot payroll scheduler.
+
+    Both interfaces use SalariedAdmin and PlusPoint(reason='salary'), so the
+    normal once-per-month guard and shared E wallet are not duplicated here.
+    """
+    uid = principal(req)
+    if uid not in ROOT_IDS: raise web.HTTPForbidden()
+    data = await req.json()
+    key = data.get('request_key') if isinstance(data, dict) else None
+    if not isinstance(key, str) or not re.fullmatch(r'[A-Za-z0-9_-]{16,80}', key):
+        return web.json_response({'error': 'Некорректный ключ операции'}, status=400)
+    with SessionLocal() as db:
+        if not group_id(db):
+            return web.json_response({'error': 'Сначала привяжите основную группу SCM Bot'}, status=400)
+        previous = db.query(BankAudit).filter_by(actor_id=uid, request_key=key).first()
+        if previous:
+            if previous.digest != hashlib.sha256(encode(data).encode()).hexdigest():
+                return web.json_response({'error': 'Ключ уже использован'}, status=409)
+            return web.json_response({'ok': True, 'replayed': True, **json.loads(previous.details)['after']})
+        cid = group_id(db)
+    from handlers import _pay_due_salaries, now_local
+    started = datetime.utcnow()
+    try:
+        paid = await asyncio.to_thread(_pay_due_salaries, cid, now_local())
+    except Exception:
+        logging.getLogger('scm.bank').exception('BANK_MANUAL_PAYROLL_FAILED')
+        return web.json_response({'error': 'Не удалось проверить зарплаты. Повторите запрос.'}, status=503)
+    with SessionLocal() as db:
+        from models import BankSalaryTaxRecord
+        ids = [int(person) for person, _ in paid]
+        recent = db.query(BankSalaryTaxRecord).filter(
+            BankSalaryTaxRecord.user_id.in_(ids),
+            BankSalaryTaxRecord.created_at >= started - timedelta(seconds=2)).all() if ids else []
+        by_user = {r.user_id: r for r in recent}
+        payments = [
+            {'user_id': int(person), 'gross': int(amount),
+             'tax': by_user[person].tax if person in by_user else 0,
+             'net': by_user[person].net if person in by_user else int(amount)}
+            for person, amount in paid
+        ]
+        details = {'paid': payments,
+                   'count': len(payments),
+                   'gross': sum(r['gross'] for r in payments),
+                   'tax': sum(r['tax'] for r in payments),
+                   'total': sum(r['net'] for r in payments)}
+        try:
+            db.add(BankAudit(actor_id=uid, target_id=None, action='payroll_run', request_key=key,
+                digest=hashlib.sha256(encode(data).encode()).hexdigest(),
+                details=encode({'before': {}, 'after': details})))
+            db.commit()
+        except Exception:
+            db.rollback()
+            previous = db.query(BankAudit).filter_by(actor_id=uid, request_key=key).first()
+            if previous:
+                details = json.loads(previous.details)['after']
+            else:
+                logging.getLogger('scm.bank').exception('BANK_PAYROLL_AUDIT_FAILED')
+                return web.json_response({'error': 'Выплаты проверены, но журнал не записан. Проверьте историю и не повторяйте без сверки.'}, status=503)
+    return web.json_response({'ok': True, **details}, headers={'Cache-Control': 'no-store'})
+
+
+async def ledger(req):
+    """Director-only paginated statement; private per-user history stays /wallet."""
+    uid = principal(req)
+    if uid not in ROOT_IDS: raise web.HTTPForbidden()
+    raw = req.query.get('before', '')
+    if raw and (not raw.isdigit() or not 0 < int(raw) < 2**63):
+        raise web.HTTPBadRequest(text='Неверный идентификатор')
+    before = int(raw) if raw else None
+    source = req.query.get('source', '').strip()[:40]
+    if source and not re.fullmatch(r'[a-z][a-z0-9_]{0,39}', source):
+        raise web.HTTPBadRequest(text='Неверный источник')
+    raw_user_id = req.query.get('user_id', '').strip()
+    if raw_user_id and (not raw_user_id.isdigit() or not 0 < int(raw_user_id) < 2**63):
+        raise web.HTTPBadRequest(text='Неверный игрок')
+    selected_user = int(raw_user_id) if raw_user_id else None
+    if source in ('clicker_tap', 'clicker_auto_credit'):
+        raise web.HTTPBadRequest(text='Доход от кликов не относится к операциям банка')
+    with SessionLocal() as db:
+        from models import BankLedger
+        # BankLedger is an SQLAlchemy Table, so select directly.
+        stmt = select(BankLedger).where(BankLedger.c.source.notin_(
+            ('clicker_tap','clicker_auto_credit')))
+        if before: stmt = stmt.where(BankLedger.c.id < before)
+        if source: stmt = stmt.where(BankLedger.c.source == source)
+        if selected_user: stmt = stmt.where(BankLedger.c.user_id == selected_user)
+        rows = db.execute(stmt.order_by(BankLedger.c.id.desc()).limit(31)).all()
+        entries = [dict(r._mapping, date=r._mapping['created_at'].isoformat() + 'Z') for r in rows[:30]]
+        from models import BankPurchaseDetail
+        receipt_ids = {}
+        for entry in entries:
+            entry.pop('created_at', None)
+            entry['payer'] = label(db, entry['user_id']) if entry.get('user_id') else None
+            match = re.fullmatch(r'plus:([0-9]+):[a-z0-9]+', entry['event_key'])
+            if match: receipt_ids[int(match.group(1))] = entry
+        if receipt_ids:
+            details = db.query(BankPurchaseDetail).filter(
+                BankPurchaseDetail.plus_point_id.in_(list(receipt_ids))).all()
+            for item in details:
+                receipt_ids[item.plus_point_id]['item'] = item.item
+        return web.json_response({'entries': entries,
+            'next': rows[29]._mapping['id'] if len(rows) > 30 else None,
+            'user_id': selected_user,
+            'person': label(db, selected_user) if selected_user else None,
+            'excluded_auto_income': True}, headers={'Cache-Control': 'no-store'})
+
+
 async def wallet(req):
     from clicker_api import core_chat_id
     uid = principal(req)
     raw = req.query.get('before', '')
     before = int(raw) if raw.isdigit() and int(raw) < 2**63 else None
     with SessionLocal() as db:
-        query = db.query(PlusPoint).filter_by(receiver_id=uid, chat_id=core_chat_id(db))
+        query = db.query(PlusPoint).filter_by(receiver_id=uid, chat_id=core_chat_id(db)).filter(
+            PlusPoint.reason.notin_(('clicker_tap', 'clicker_auto_credit')))
         if before: query = query.filter(PlusPoint.id < before)
         rows = query.order_by(PlusPoint.id.desc()).limit(31).all()
         return web.json_response({'entries': [{'id': r.id, 'amount': r.amount, 'source': r.reason,
@@ -372,7 +902,9 @@ def install_routes(app):
     from clicker_api import _offload
     init_bank()
     async def page(req):
-        return web.FileResponse(Path(__file__).with_name('bank.html'), headers={'Cache-Control': 'no-store'})
+        return web.FileResponse(Path(__file__).with_name('bank.html'),
+            headers={'Cache-Control': 'no-store, max-age=0',
+                     'X-SCM-Bank-UI': BANK_UI_REVISION})
     app.router.add_get('/bank', page)
     async def lifecycle(application):
         async def worker():
@@ -388,5 +920,5 @@ def install_routes(app):
         try: await task
         except asyncio.CancelledError: pass
     app.cleanup_ctx.append(lifecycle)
-    for method, path, handler in [('get', 'state', state), ('get', 'wallet', wallet), ('get', 'people', people), ('get', 'audit', audit), ('post', 'admin', admin), ('post', 'finance', finance)]:
+    for method, path, handler in [('get', 'state', state), ('get', 'wallet', wallet), ('get', 'ledger', ledger), ('get', 'people', people), ('get', 'clients', clients), ('get', 'client', client_profile), ('get', 'access', access), ('post', 'access', access), ('get', 'audit', audit), ('post', 'payroll', payroll), ('post', 'admin', admin), ('post', 'finance', finance)]:
         getattr(app.router, 'add_' + method)('/api/bank/' + path, _offload(handler))

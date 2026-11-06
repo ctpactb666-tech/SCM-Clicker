@@ -5363,11 +5363,13 @@ class Database:
         self.db.commit()
 
     def pay_salary(self, chat_id: int, user_id: int, amount: int):
-        """Автоматическое ежемесячное начисление зарплатному админу - ОТДЕЛЬНЫЙ
-        reason ('salary'), не 'admin_grant', чтобы отличать в истории и при
-        желании фильтровать отдельно."""
+        """Credit gross salary to the shared ledger.
+
+        The ledger's central session listener atomically withholds the
+        configured salary tax for both scheduled and manual salary credits.
+        """
         entry = PlusPoint(chat_id=chat_id, giver_id=chat_id, receiver_id=user_id,
-                           amount=amount, reason='salary')
+                          amount=amount, reason='salary')
         self.db.add(entry)
         self.db.commit()
 

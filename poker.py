@@ -311,9 +311,12 @@ def read_state(uid, now=None):
                 from sqlalchemy.dialects.postgresql import insert
             else:
                 from sqlalchemy.dialects.sqlite import insert
+            # The Mini App polls every two seconds. Persist presence at
+            # most once per five seconds, reducing remote PostgreSQL writes
+            # without delaying any player past the 60-second deal TTL.
             stmt = insert(PokerPresence).values(user_id=uid, seen=now)
             db.execute(stmt.on_conflict_do_update(index_elements=[PokerPresence.user_id],
-                set_={'seen': now}, where=PokerPresence.seen < now))
+                set_={'seen': now}, where=PokerPresence.seen < now - 5))
         result = {'balance': _wallet_read(db, uid), 'own_table': own_table, 'is_super': is_super(uid),
                   'tables': [snapshot(row, states[row.id], uid, now) for row in rows]}
         db.commit()

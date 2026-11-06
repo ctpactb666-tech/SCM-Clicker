@@ -1348,9 +1348,16 @@ def _reserve_bot_purchase(db, user_id, request_key, kind, item_key, price, value
             item_key=str(item_key),price_e=price,value=value,
             target_level=target_level)
         bot.add(receipt)
-        core_delta(None,user_id,-price,giver=user_id,
-                   reason='clicker_upgrade' if kind=='upgrade' else 'tour_join',
-                   bot_db=bot)
+        from models import BankPurchaseDetail
+        charge = PlusPoint(chat_id=core_chat_id(bot), giver_id=user_id,
+                           receiver_id=user_id, amount=-price,
+                           reason='clicker_upgrade' if kind=='upgrade' else 'tour_join')
+        bot.add(charge)
+        bot.flush()
+        name = {'click':'Сила клика','energy':'Энергия','auto':'Автоклик','multiplier':'Множитель'}
+        item = (f'Кликер · {name.get(item_key, item_key)} · уровень {target_level}'
+                if kind == 'upgrade' else f'Кликер · участие в туре №{item_key}')
+        bot.add(BankPurchaseDetail(plus_point_id=charge.id, user_id=user_id, item=item))
         bot.commit()
         bot.refresh(receipt)
         bot.expunge(receipt)
