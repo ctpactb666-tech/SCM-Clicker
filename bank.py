@@ -433,7 +433,7 @@ def access_mutate(uid, data):
     from bank_finance import wallet_balance
     if not isinstance(data, dict): raise ValueError('Некорректный запрос')
     action, key = data.get('action'), data.get('request_key')
-    if action not in ('request', 'approve', 'reject', 'revoke', 'adjust') or not isinstance(key, str) or not re.fullmatch(r'[A-Za-z0-9_-]{16,80}', key):
+    if action not in ('request', 'approve', 'reject', 'revoke', 'adjust', 'credit_score') or not isinstance(key, str) or not re.fullmatch(r'[A-Za-z0-9_-]{16,80}', key):
         raise ValueError('Неизвестное действие или ключ')
     digest = hashlib.sha256(encode(data).encode()).hexdigest()
     with SessionLocal() as db:
@@ -487,6 +487,27 @@ def access_mutate(uid, data):
                 grant.expires_at = now + timedelta(minutes=minutes)
             after = {'access_id': grant.id, 'customer_id': target, 'scope': grant.scope,
                      'status': grant.status, 'expires_at': grant.expires_at.isoformat()+'Z' if grant.expires_at else None}
+        elif action == 'credit_score':
+            if uid not in ROOT_IDS:
+                raise PermissionError('Кредитный рейтинг может изменять только суперадмин')
+            from bank_finance import CreditScoreReview, credit_rating
+            target = customer_target(db, data.get('user_id'))
+            score = data.get('score')
+            reason = data.get('reason')
+            if type(score) is not int or not 0 <= score <= 100:
+                raise ValueError('Рейтинг: целое число от 0 до 100%')
+            if not isinstance(reason, str) or not 12 <= len(reason.strip()) <= 250:
+                raise ValueError('Обязательна причина изменения рейтинга от 12 до 250 символов')
+            rating = credit_rating(db, target)
+            before = {'score': rating['score'], 'penalty': rating['total_delinquency_penalty']}
+            review = db.get(CreditScoreReview, target)
+            if review is None:
+                review = CreditScoreReview(user_id=target)
+                db.add(review)
+            review.score, review.penalty_at_review = score, rating['total_delinquency_penalty']
+            review.actor_id, review.reason, review.updated_at = uid, reason.strip(), now
+            after = {'customer_id': target, 'score': score, 'previous_score': before['score'],
+                     'reason': reason.strip(), 'new_penalties_remain_active': True}
         else:
             target = data.get('user_id')
             target = customer_target(db, target) if uid not in ROOT_IDS else target
@@ -509,7 +530,8 @@ def access_mutate(uid, data):
                      'balance_after': old + amount, 'reason': reason.strip()}
         db.add(BankAudit(actor_id=uid, target_id=target,
            action={'request':'access_request','approve':'access_approve',
-                   'reject':'access_reject','revoke':'access_revoke','adjust':'client_adjust'}[action],
+                   'reject':'access_reject','revoke':'access_revoke','adjust':'client_adjust',
+                    'credit_score':'credit_review'}[action],
            request_key=key, digest=digest, details=encode({'before':before,'after':after})))
         db.commit()
         return {'ok': True, **after}
