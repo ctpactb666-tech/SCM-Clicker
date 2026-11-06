@@ -219,7 +219,7 @@ def mutate(actor, data):
     if not isinstance(data, dict):
         raise ValueError('Некорректное действие')
     action, key = data.get('action'), data.get('request_key')
-    if action not in ('hire', 'dismiss', 'salary', 'visibility', 'finance_config', 'capital', 'manager', 'deposit_products', 'salary_tax') or not isinstance(key, str) or not re.fullmatch(r'[A-Za-z0-9_-]{16,80}', key):
+    if action not in ('hire', 'dismiss', 'salary', 'visibility', 'finance_config', 'finance_section', 'capital', 'manager', 'deposit_products', 'salary_tax') or not isinstance(key, str) or not re.fullmatch(r'[A-Za-z0-9_-]{16,80}', key):
         raise ValueError('Некорректное действие или ключ запроса')
     digest = hashlib.sha256(encode(data).encode()).hexdigest()
     target = data.get('user_id')
@@ -246,12 +246,34 @@ def mutate(actor, data):
             else: db.add(Settings(key=CONFIG, value=encode(cfg)))
             target = None
         elif action == 'finance_config':
+            # Compatibility for existing SCM Bank builds. New interfaces use
+            # finance_section so saving loans cannot overwrite deposits/games.
             from bank_finance import validate_config, CONFIG, configuration
             before = configuration(db)
             after = validate_config(data.get('config'))
             row = db.query(Settings).filter_by(key=CONFIG).first()
             if row: row.value = encode(after)
             else: db.add(Settings(key=CONFIG, value=encode(after)))
+            target = None
+        elif action == 'finance_section':
+            from bank_finance import validate_config, CONFIG, configuration
+            section, changes = data.get('section'), data.get('changes')
+            fields = {
+                'loans': {'loans_enabled', 'loan_days', 'loan_customer_bps',
+                          'loan_employee_bps', 'loan_customer_max', 'loan_employee_max'},
+                'deposits': {'deposits_enabled'},
+                'games': {'games'},
+            }
+            if section not in fields or not isinstance(changes, dict) or set(changes) != fields[section]:
+                raise ValueError('Укажите все настройки выбранного раздела')
+            current = configuration(db)
+            before = {'section': section, 'values': {k: current[k] for k in fields[section]}}
+            candidate = {**current, **changes}
+            validate_config(candidate)
+            after = {'section': section, 'values': {k: candidate[k] for k in fields[section]}}
+            row = db.query(Settings).filter_by(key=CONFIG).first()
+            if row: row.value = encode(candidate)
+            else: db.add(Settings(key=CONFIG, value=encode(candidate)))
             target = None
         elif action == 'salary_tax':
             bps = data.get('bps')
