@@ -8,12 +8,14 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
 import clicker_api as api
-from models import PlusPoint
+from models import PlusPoint, BankTotals, BankLedger
 
 
 class ExternalBalanceWatermarkTests(unittest.TestCase):
     def setUp(self):
         self.engine = create_engine("sqlite:///:memory:")
+        BankTotals.create(self.engine)
+        BankLedger.create(self.engine)
         PlusPoint.__table__.create(self.engine)
         self.sessions = sessionmaker(bind=self.engine)
         self.fixed = datetime(2026, 10, 22, 12, 0, 0)
