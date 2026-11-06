@@ -304,6 +304,137 @@ function fillSettings(){if(app.role!=='director')return;settingsVersion=app.vers
 $('bankRules').onsubmit=e=>{e.preventDefault();const cfg=structuredClone(app.terms);for(const f of configFields)cfg[f]=f.endsWith('_bps')?Math.round(Number($(f).value)*100):Number($(f).value);for(const f of ['loans_enabled','deposits_enabled'])cfg[f]=$(f).checked;document.querySelectorAll('[data-rule]').forEach(i=>cfg.games[i.dataset.game][i.dataset.source][i.dataset.rule]=i.dataset.rule==='bps'?Math.round(Number(i.value)*100):Number(i.value));confirm('Сохранить условия банка?','Настройки применятся к новым договорам и следующим играм. Условия действующих кредитов, вкладов и начавшихся покерных раздач сохраняются.','admin',{action:'finance_config',config:cfg,version:settingsVersion})};
 const sourceNames={redeem_guest:'Оплата SCM Party · Сбор №1',redeem_guest2:'Оплата SCM Party · Сбор №2',clicker_upgrade:'Покупка улучшения кликера',tour_join:'Участие в туре',slots_debit:'Ставка SCM Slots',slots_win:'Выплата SCM Slots',slots_bank_fee:'Комиссия SCM Slots',roulette_debit:'Вращение рулетки',roulette_win:'Приз рулетки',roulette_bank_fee:'Комиссия рулетки',poker_fee:'Комиссия SCM Poker',director_capital:'Капитал от директора',bank_loan:'Выдача кредита',bank_repay:'Погашение кредита',bank_deposit:'Открытие вклада',bank_deposit_return:'Возврат вклада',salary:'Зарплата сотрудника',clicker_tap:'Заработок кликера',clicker_auto_credit:'Автодоход кликера'};
 function renderMoney(){$('moneyLog').replaceChildren();for(const r of app.ledger)$('moneyLog').append(row(sourceNames[r.source]||'Операция SCM',date(r.date)+(r.user_id?' · ID '+r.user_id:''),(r.cents>0?'+':'')+fmt(r.cents/100)+' Е',r.cents>0?'good':''));if(!app.ledger.length)$('moneyLog').append(element('p','Движений пока нет.','empty'))}
+
+async function loadLedger(more=false){
+ if(!app||app.role!=='director')return;
+ const q=new URLSearchParams(),source=$('ledgerSource').value;
+ if(more&&ledgerNext)q.set('before',String(ledgerNext));if(source)q.set('source',source);
+ try{
+  const data=await api('ledger'+(q.size?'?'+q.toString():''));
+  ledgerNext=data.next;ledgerEntries=more?ledgerEntries.concat(data.entries):data.entries;
+  $('moneyLog').replaceChildren();
+  for(const item of ledgerEntries){
+   const what=item.item||(sourceNames[item.source]||item.source),who=item.payer?item.payer.name:'';
+   $('moneyLog').append(row(what,date(item.date)+(who?' · '+who:'')+(item.user_id?' · ID '+item.user_id:''),(item.cents>=0?'+':'')+fmt(item.cents/100)+' Е',item.cents>=0?'good':'bad'));
+  }
+  if(!ledgerEntries.length)$('moneyLog').append(element('p','Операций по выбранному фильтру нет.','empty'));
+  $('moreLedger').hidden=!ledgerNext;
+ }catch(err){message('Журнал не загружен: '+err.message,true)}
+}
+$('moreLedger').onclick=()=>void loadLedger(true);
+$('ledgerSource').onchange=()=>void loadLedger(false);
+
+async function openClient(userId){
+ try{
+  const result=await api('client?user_id='+encodeURIComponent(userId));clientShown=userId;
+  $('clientDetails').hidden=false;
+  $('clientDetailName').textContent=result.person.name+' · ID '+result.person.id;
+  $('clientBalance').textContent=fmt(result.balance)+' Е';
+  $('clientContracts').replaceChildren();
+  for(const item of result.contracts){
+   $('clientContracts').append(row((item.kind==='loan'?'Кредит':item.terms.name||'Вклад')+' №'+item.id,
+    (statusNames[item.status]||item.status)+' · '+date(item.due_at),
+    fmt(item.principal)+' Е'));
+  }
+  if(!result.contracts.length)$('clientContracts').append(element('p','Действующих договоров нет.','empty'));
+  $('clientHistory').replaceChildren();
+  for(const item of result.history){
+   $('clientHistory').append(row(sourceNames[item.source]||item.source,date(item.date),
+    (item.amount>0?'+':'')+fmt(item.amount)+' Е',item.amount>0?'good':'bad'));
+  }
+  if(!result.history.length)$('clientHistory').append(element('p','Истории операций пока нет.','empty'));
+  $('clientAdjustArea').hidden=!result.can_adjust;
+  $('clientRequestCard').hidden=true;
+  $('clientDetails').scrollIntoView({block:'nearest',behavior:'smooth'});
+ }catch(err){
+  $('clientDetails').hidden=true;
+  message('Счёт недоступен: '+err.message,true);
+ }
+}
+function setSelectedClient(person){
+ clientSelected=person;
+ $('clientDetails').hidden=true;$('clientRequestCard').hidden=app.role==='director';
+ $('clientRequestTarget').textContent=person.name+' · Telegram ID '+person.id;
+ if(app.role==='director')void openClient(person.id);
+ else {
+  $('clientRequestReason').value='';
+  $('clientRequestCard').scrollIntoView({block:'nearest',behavior:'smooth'});
+ }
+}
+$('clientSearchButton').onclick=async()=>{
+ const term=$('clientSearchInput').value.trim();
+ $('clientSearchStatus').textContent='Поиск игрока…';$('clientSearchResults').replaceChildren();
+ $('clientDetails').hidden=true;$('clientRequestCard').hidden=true;
+ try{
+  const result=await api('clients?q='+encodeURIComponent(term));
+  for(const person of result.people){
+   const box=element('div',undefined,'row'),meta=element('div');
+   meta.append(element('strong',person.name),element('small','Telegram ID '+person.id));
+   box.append(meta,button(app.role==='director'?'Открыть счёт':'Выбрать',()=>setSelectedClient(person)));
+   $('clientSearchResults').append(box);
+  }
+  $('clientSearchStatus').textContent=result.people.length?'Найдено игроков: '+result.people.length:'Игрок не найден. Проверьте ник или ID.';
+ }catch(err){$('clientSearchStatus').textContent=err.message}
+};
+$('clientSearchInput').onkeydown=e=>{if(e.key==='Enter')$('clientSearchButton').click()};
+$('clientRequestSubmit').onclick=()=>{
+ if(!clientSelected)return;
+ const reason=$('clientRequestReason').value.trim();
+ if(reason.length<8)return message('Для запроса доступа укажите причину от 8 символов',true);
+ confirm('Отправить запрос суперадминистратору?',
+   'Игрок: '+clientSelected.name+' · ID '+clientSelected.id+'\nТип: '+($('clientAccessScope').value==='manage'?'Просмотр и исправление':'Только просмотр')+'\nПричина: '+reason+'\nДо решения суперадмина сведения об игроке будут скрыты.',
+   'access',{action:'request',user_id:clientSelected.id,scope:$('clientAccessScope').value,reason});
+};
+async function loadAccess(){
+ if(!app||app.role==='customer')return;
+ try{
+  const result=await api('access');const target=$('clientRequests');target.replaceChildren();
+  for(const request of result.requests){
+   const card=element('article',undefined,'card');
+   const statusMap={pending:'Ожидает решения',approved:'Разрешён',rejected:'Отказано',revoked:'Отозван'};
+   const active=request.status==='approved'&&request.expires_at&&Date.parse(request.expires_at)>Date.now();
+   card.append(element('h3',request.customer.name+' · ID '+request.customer_id),
+    element('p','Запросил: '+request.requester.name+' · '+(request.scope==='manage'?'Просмотр и исправление':'Только просмотр'),'muted'),
+    element('p','Причина: '+request.reason,'muted'),
+    element('span',statusMap[request.status]||request.status,'badge'));
+   if(request.expires_at)card.append(element('p','Истекает: '+new Date(request.expires_at).toLocaleString('ru-RU'),'muted'));
+   const actions=element('div',undefined,'actions');
+   if(app.role==='director'&&request.status==='pending'){
+    actions.append(button('Разрешить на 1 час',()=>confirm('Выдать разрешение?',
+      request.requester.name+' получит временный '+(request.scope==='manage'?'доступ к исправлению баланса':'просмотр')+
+      ' игрока '+request.customer.name+' на 60 минут. Все действия записываются в журнал.',
+      'access',{action:'approve',access_id:request.id,minutes:60}),'primary'));
+    actions.append(button('Отклонить',()=>confirm('Отклонить запрос?',
+      request.requester.name+' не получит доступ к '+request.customer.name,
+      'access',{action:'reject',access_id:request.id})));
+   }
+   if(app.role==='director'&&request.status==='approved'){
+    actions.append(button('Отозвать',()=>confirm('Отозвать разрешение?',
+      'Сотрудник '+request.requester.name+' потеряет доступ к счёту '+request.customer.name,
+      'access',{action:'revoke',access_id:request.id}),'danger'));
+   }
+   if(active&&(app.role==='director'||request.requester_id===app.person.id)){
+    actions.append(button('Открыть счёт',()=>void openClient(request.customer_id),'primary'));
+   }
+   if(actions.children.length)card.append(actions);
+   target.append(card);
+  }
+  if(!result.requests.length)target.append(element('p','Запросов пока нет.','empty'));
+ }catch(err){message('Запросы доступа не загружены: '+err.message,true)}
+}
+$('clientRequestsRefresh').onclick=()=>void loadAccess();
+$('clientAdjustConfirm').onclick=()=>{
+ if(!clientShown)return;
+ const amount=Number($('clientAdjustment').value),reason=$('clientAdjustmentReason').value.trim();
+ if(!Number.isSafeInteger(amount)||!amount||Math.abs(amount)>10000)
+  return message('Введите целую сумму от -10 000 до +10 000 Е, кроме нуля',true);
+ if(reason.length<12)return message('Укажите причину исправления от 12 символов',true);
+ const balance=$('clientBalance').textContent;
+ confirm('Исправить баланс игрока?',
+  'Игрок: '+$('clientDetailName').textContent+'\nСейчас: '+balance+'\nИзменение: '+(amount>0?'+':'')+fmt(amount)+' Е\nПричина: '+reason+'\nСуперадмины увидят операцию в журнале.',
+  'access',{action:'adjust',user_id:clientShown,amount,reason});
+};
+
 let walletNext=null;
 async function walletHistory(more=false){if(!more){$('walletEntries').replaceChildren();openPanel('walletHistory')}try{const result=await api('wallet'+(more&&walletNext?'?before='+walletNext:''));walletNext=result.next;for(const r of result.entries)$('walletEntries').append(row(sourceNames[r.source]||({group_plus:'Баллы SCM',admin_grant:'Начисление администратора',admin_deduct:'Списание администратора',admin_reset:'Обнуление баланса',poker_buyin:'Посадка за покерный стол',poker_cashout:'Выход из покера'})[r.source]||'Операция SCM',date(r.date),(r.amount>0?'+':'')+fmt(r.amount)+' Е',r.amount>0?'good':''));if(!more&&!result.entries.length)$('walletEntries').append(element('p','Операций пока нет.','empty'));$('moreWallet').hidden=!walletNext}catch(e){$('walletEntries').append(element('p',e.message,'bad'))}}
 $('walletHistoryOpen').onclick=()=>void walletHistory();$('moreWallet').onclick=()=>void walletHistory(true);
