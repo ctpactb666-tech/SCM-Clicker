@@ -79,6 +79,13 @@ async def main():
         assert page.headers.get('X-SCM-Bank-UI') == bank.BANK_UI_REVISION
         assert 'no-store' in page.headers.get('Cache-Control', '')
         assert (await client.get('/api/bank/state')).status == 401
+        # Reading a bank snapshot must work while this user's clicker write
+        # stripe is occupied. Bank POSTs must remain serialised by that stripe.
+        from clicker_api import _USER_LOCKS
+        held = _USER_LOCKS[1 % len(_USER_LOCKS)]
+        async with held:
+            status, _ = await asyncio.wait_for(get(1, 'wallet'), timeout=6)
+            assert status == 200, status
         assert (await get(3))[0] == 403
         employee = (await get(2))[1]
         assert employee['role'] == 'employee'
