@@ -43,10 +43,14 @@ async def main():
         db.commit()
     application = make_app()
     client = TestClient(TestServer(application)); await client.start_server()
+    async def read_response(response):
+        status = response.status
+        body = await response.json() if response.content_type == 'application/json' else {'error': await response.text()}
+        return status, body
     async def get(uid, path='state'):
-        r = await client.get('/api/bank/' + path, headers=signed(uid)); return r.status, await r.json()
+        return await read_response(await client.get('/api/bank/' + path, headers=signed(uid)))
     async def post(uid, path, data):
-        r = await client.post('/api/bank/' + path, headers=signed(uid), json=data); return r.status, await r.json()
+        return await read_response(await client.post('/api/bank/' + path, headers=signed(uid), json=data))
     async def admin(action, **extra):
         status, state = await get(1); assert status == 200, state
         return await post(1, 'admin', {'action': action, 'version': state['version'], 'request_key': 'admin_' + os.urandom(12).hex(), **extra})
