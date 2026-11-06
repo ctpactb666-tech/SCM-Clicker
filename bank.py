@@ -13,7 +13,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 from aiohttp import web
-from sqlalchemy import Column, Integer, BigInteger, String, Text, DateTime, UniqueConstraint, or_, func, text, select
+from sqlalchemy import Column, Integer, BigInteger, String, Text, DateTime, UniqueConstraint, or_, func, text, select, union
 from sqlalchemy.orm import declarative_base
 
 from config import config, SCM_ROOT_ADMINS
@@ -105,7 +105,9 @@ def label(db, uid):
     person = db.query(NicknameRegistry).filter_by(user_id=uid).first()
     if not person:
         person = db.query(Participant).filter_by(user_id=uid).first()
-    return {'id': uid, 'name': str(getattr(person, 'game_nickname', None) or getattr(person, 'name', None) or f'ID {uid}'),
+    return {'id': uid,
+            'name': str(getattr(person, 'game_nickname', None) or getattr(person, 'name', None) or f'ID {uid}'),
+            'tag': str(getattr(person, 'game_tag', None) or ''),
             'username': str(getattr(person, 'username', None) or '')}
 
 
@@ -572,24 +574,85 @@ async def client_profile(req):
 
 
 async def clients(req):
+    """Live virtual bank cards for all users registered with a game nick+tag.
+
+    No separate account balance is created: balances come from the same
+    authoritative E wallet used by SCM Bot, Clicker and the games.
+    Customer names/IDs are visible to staff, but balances and bank contracts
+    are returned ONLY to superadmins. Everyone else must request permission
+    to inspect a specific customer account.
+    """
     uid = principal(req)
     with SessionLocal() as db:
-        if uid not in staff_ids(db): raise web.HTTPForbidden()
-        query = req.query.get('q','').strip()[:80]
-        if len(query)<2: return web.json_response({'people':[]})
-        found = {}
-        for model in (NicknameRegistry, Participant):
-            clause = model.user_id == int(query) if query.isdigit() and int(query) < 2**63 else or_(
-                 model.game_nickname.icontains(query, autoescape=True),
-                 model.name.icontains(query, autoescape=True))
-            if model is Participant and query.startswith('@'):
-                clause = func.lower(Participant.username) == query[1:].lower()
-            for row in db.query(model).filter(model.user_id > 0, clause).limit(25):
-                if row.user_id in found: continue
-                if uid not in ROOT_IDS and row.user_id in staff_ids(db): continue
-                found[row.user_id] = {'id':row.user_id,'name':label(db,row.user_id)['name']}
-        return web.json_response({'people':list(found.values())[:30]}, headers={'Cache-Control':'no-store'})
+        if uid not in staff_ids(db):
+            raise web.HTTPForbidden()
+        query = req.query.get('q', '').strip()[:80]
+        raw_after = req.query.get('after', '').strip()
+        if raw_after and (not raw_after.isdigit() or int(raw_after) <= 0
+                          or int(raw_after) >= 2**63):
+            raise web.HTTPBadRequest(text='Некорректный курсор')
+        after = int(raw_after) if raw_after else None
+        # The nickname registration topic is authoritative, but registered
+        # participant profiles also qualify if nickname and tag are recorded.
+        # UNION removes duplicate profiles without duplicating wallets.
+        nicknames = select(NicknameRegistry.user_id).where(
+            NicknameRegistry.game_nickname.isnot(None),
+            NicknameRegistry.game_nickname != '',
+            NicknameRegistry.game_tag.isnot(None),
+            NicknameRegistry.game_tag != '')
+        participants = select(Participant.user_id).where(
+            Participant.game_nickname.isnot(None),
+            Participant.game_nickname != '',
+            Participant.game_tag.isnot(None),
+            Participant.game_tag != '',
+            Participant.external_member.is_(False))
+        registered = union(nicknames, participants).subquery('registered_bank_users')
+        condition = [registered.c.user_id > 0]
+        if query:
+            if query.isdigit() and int(query) < 2**63:
+                condition.append(registered.c.user_id == int(query))
+            else:
+                term = query.lstrip('@').strip()
+                if len(term) < 2: return web.json_response({'people': [], 'next': None})
+                needle = '%' + term.replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_') + '%'
+                nickmatch = select(NicknameRegistry.user_id).where(or_(
+                    NicknameRegistry.game_nickname.ilike(needle, escape='\\'),
+                    NicknameRegistry.game_tag.ilike(needle, escape='\\')))
+                participantmatch = select(Participant.user_id).where(or_(
+                    Participant.game_nickname.ilike(needle, escape='\\'),
+                    Participant.game_tag.ilike(needle, escape='\\'),
+                    Participant.username.ilike(needle, escape='\\')))
+                matching = union(nickmatch, participantmatch).subquery('matching_bank_users')
+                condition.append(registered.c.user_id.in_(select(matching.c.user_id)))
+        authorized = uid in ROOT_IDS
+        people = []
+        offset = after
+        # Search one batch at a time to preserve a safe, stable cursor while
+        # hiding staff/director identities from ordinary employees.
+        for _ in range(8):
+            rows = db.execute(select(registered.c.user_id).where(*condition,
+                  registered.c.user_id > (offset or 0))
+                .order_by(registered.c.user_id).limit(32)).scalars().all()
+            if not rows: break
+            for candidate in rows:
+                offset = int(candidate)
+                if not authorized and candidate in staff_ids(db):
+                    continue
+                person = label(db, candidate)
+                card = {**person, 'registered': True}
+                if authorized:
+                    from roulette import _wallet_read
+                    from bank_finance import credit_rating
+                    card['balance'] = _wallet_read(db, candidate)
+                    card['credit_score'] = credit_rating(db, candidate)['score']
+                people.append(card)
+                if len(people) >= 30: break
+            if len(people) >= 30 or len(rows) < 32: break
 
+        next_cursor = offset if len(people) >= 30 else None
+        return web.json_response({'people': people, 'next': next_cursor,
+                                  'auto_registered': True},
+                                 headers={'Cache-Control': 'no-store'})
 
 async def payroll(req):
     """Let a director explicitly run the *existing* SCM Bot payroll scheduler.
