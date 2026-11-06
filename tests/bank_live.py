@@ -254,11 +254,20 @@ async def main():
         assert (await operation(1, 'loan_approve', contract_id=cid))[0] == 400
         review_by_staff = (await get(2))[1]['applications']
         assert any(x['id'] == cid and x['credit_rating']['score'] == 100 for x in review_by_staff)
-        replies = await asyncio.gather(
-            operation(2, 'loan_recommend_approve', contract_id=cid,
-                explanation='Своевременные платежи и 100% рейтинг'),
-            operation(4, 'loan_recommend_approve', contract_id=cid,
-                explanation='Кредитоспособность подтверждена'))
+        # Never let two employee decisions hang the banking API. On timeout,
+        # capture worker stack traces before exiting so CI diagnoses the
+        # contention rather than waiting for aiohttp's 300s default timeout.
+        try:
+            replies = await asyncio.wait_for(asyncio.gather(
+                operation(2, 'loan_recommend_approve', contract_id=cid,
+                    explanation='Своевременные платежи и 100% рейтинг'),
+                operation(4, 'loan_recommend_approve', contract_id=cid,
+                    explanation='Кредитоспособность подтверждена')), timeout=25)
+        except asyncio.TimeoutError:
+            import faulthandler
+            faulthandler.dump_traceback(file=sys.stderr, all_threads=True)
+            sys.stderr.flush()
+            os._exit(92)
         assert sorted(r[0] for r in replies) == [200, 409], replies
         # Recommendation changes no customer balance or loan status.
         assert (await get(3))[1]['balance'] == 10000
