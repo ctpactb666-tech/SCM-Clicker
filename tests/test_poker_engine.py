@@ -131,6 +131,34 @@ class Betting(unittest.TestCase):
         self.assertIsNone(r['hand'])
         self.assertEqual(r['last_result']['awards'][0]['seat'], 2)
 
+    def test_allin_player_leaving_keeps_showdown_eligibility(self):
+        r = room((100,1000,1000));g.deal(r,1000,deck())
+        g.act(r,0,'allin',None,1001)
+        g.fold_leaver(r,0,1002)
+        self.assertNotIn(0,r['hand']['folded'])
+        self.assertEqual(r['hand']['turn'],1)
+        self.assertEqual(sum(p['stack'] for p in r['seats'] if p)+sum(r['hand']['total']),2100)
+
+    def test_departed_raiser_cannot_force_lone_opponent_to_call_dead_bet(self):
+        r=room((1000,1000,100));g.deal(r,1000,deck())
+        g.act(r,0,'raise',200,1001);g.act(r,1,'call',None,1002);g.act(r,2,'call',None,1003)
+        self.assertEqual(r['hand']['stage'],'flop')
+        g.act(r,1,'raise',100,1004);g.act(r,0,'raise',200,1005)
+        g.fold_leaver(r,0,1006)
+        self.assertIsNone(r['hand'])
+        self.assertEqual(sum(p['stack'] for p in r['seats'] if p),2100)
+        self.assertEqual(r['last_result']['pot'],700)
+        self.assertEqual(r['last_result']['refunds'],[{'seat':0,'amount':100}])
+
+    def test_last_non_allin_player_wins_abandoned_side_pot(self):
+        r=room((700,800,900));r['hand']={'id':1,'players':[0,1,2],
+            'folded':[0,1],'total':[300,200,100]+[0]*6,'board':[],
+            'names':{'0':'A','1':'B','2':'C'}}
+        g.finish(r,1000,False)
+        self.assertEqual([p['stack'] for p in r['seats'] if p],[800,800,1400])
+        self.assertEqual(r['last_result']['pot'],500)
+        self.assertEqual(r['last_result']['awards'],[{'seat':2,'name':'C','amount':500,'combination':'Без вскрытия'}])
+
     def test_timeout_check_when_free_and_no_auto_wager(self):
         r = room(); g.deal(r, 1000, deck());g.act(r, 0, 'call', None, 1001)
         g.tick(r, 1032)

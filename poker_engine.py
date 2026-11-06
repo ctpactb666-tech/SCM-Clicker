@@ -122,7 +122,7 @@ def finish(room, now, showdown):
     for level in sorted({x for x in contributions if x > 0}):
         contenders = [i for i in h['players'] if contributions[i] >= level]
         amount = (level - previous) * len(contenders); previous = level
-        eligible = [i for i in contenders if i in alive]
+        eligible = [i for i in contenders if i in alive] if showdown else alive
         if not eligible: raise RuntimeError('Poker pot has no eligible owner')
         winners = eligible if not showdown else [i for i in eligible if ranks[i] == max(ranks[j] for j in eligible)]
         share, remainder = divmod(amount, len(winners))
@@ -154,7 +154,8 @@ def advance(room, now):
         active = movable(room)
         h['pending'] = [i for i in h['pending'] if i in active]
         # A lone player with chips cannot bet against opponents who are all-in.
-        if len(active) <= 1 and (not active or h['bets'][active[0]] >= min(h['current'], h['bets'][active[0]] + room['seats'][active[0]]['stack'])):
+        opponent_target = max((h['bets'][j] for j in alive if not active or j != active[0]), default=0)
+        if len(active) <= 1 and (not active or h['bets'][active[0]] >= opponent_target):
             h['pending'] = []
         if h['pending']:
             h['turn'] = h['pending'][0]; h['deadline'] = now + room['turn_seconds']; return
@@ -214,6 +215,8 @@ def act(room, i, action, amount, now):
 def fold_leaver(room, i, now):
     h = room['hand']
     if not h or i not in h['players'] or i in h['folded']: return
+    # An all-in player remains eligible even after requesting cash-out.
+    if room['seats'][i]['stack'] == 0: return
     if h['turn'] == i: act(room, i, 'fold', None, now); return
     deadline = h['deadline']
     h['folded'].append(i); h['pending'] = [j for j in h['pending'] if j != i]
