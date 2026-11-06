@@ -305,6 +305,12 @@ async def main():
                           amount=19,reason='clicker_auto_credit')])
             db.commit()
         assert money() == baseline
+        personal_wallet=(await get(3,'wallet'))[1]['entries']
+        assert all(x['source'] not in ('clicker_tap','clicker_auto_credit')
+                   for x in personal_wallet)
+        inspected=(await get(2,'client?user_id=3'))[1]['history']
+        assert all(x['source'] not in ('clicker_tap','clicker_auto_credit')
+                   for x in inspected)
         statement=await get(1,'ledger')
         assert statement[0] == 200 and statement[1]['entries']
         assert all(x['source'] not in ('clicker_tap','clicker_auto_credit')
