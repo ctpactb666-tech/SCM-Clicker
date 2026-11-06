@@ -69,6 +69,72 @@ class Contract(Base):
     due_at = Column(DateTime, nullable=True)
 
 
+class LoanRecommendation(Base):
+    """A bank employee recommends, the superadmin decides and pays."""
+    __tablename__ = 'scm_bank_loan_recommendations'
+    loan_id = Column(Integer, primary_key=True)
+    employee_id = Column(BigInteger, nullable=False)
+    recommendation = Column(String(12), nullable=False)
+    explanation = Column(String(250), nullable=False)
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+
+
+class CreditDelinquency(Base):
+    """Historical overdue repayment, counted only once per credit."""
+    __tablename__ = 'scm_bank_credit_delinquency'
+    loan_id = Column(Integer, primary_key=True)
+    user_id = Column(BigInteger, nullable=False, index=True)
+    days_late = Column(Integer, nullable=False)
+    penalty = Column(Integer, nullable=False)
+    recorded_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+
+
+def overdue_days(due_at, now):
+    if not due_at or now <= due_at:
+        return 0
+    return max(1, (int((now - due_at).total_seconds()) + 86399) // 86400)
+
+
+def overdue_penalty(days):
+    # Rating starts at 100%; late loans lower it, on-time repayments don't.
+    return 0 if days <= 0 else 5 if days <= 7 else 10 if days <= 30 else 20
+
+
+def credit_rating(db, uid, now=None):
+    """Objective, reproducible score; no private activity tracking."""
+    now = now or datetime.utcnow()
+    loans = db.query(Contract).filter_by(user_id=uid, kind='loan').order_by(Contract.id.desc()).all()
+    incidents = {r.loan_id: r for r in db.query(CreditDelinquency).filter_by(user_id=uid).all()}
+    late_now = 0
+    penalty = sum(r.penalty for r in incidents.values())
+    loan_history = []
+    for loan in loans:
+        days = overdue_days(loan.due_at, now) if loan.status == 'active' else 0
+        if days:
+            late_now += 1
+            penalty += overdue_penalty(days)
+        incident = incidents.get(loan.id)
+        loan_history.append({
+            'contract_id': loan.id, 'status': loan.status, 'principal': loan.principal,
+            'remaining': max(0, loan.principal + loan.interest - loan.paid) if loan.status == 'active' else 0,
+            'due_at': loan.due_at.isoformat() + 'Z' if loan.due_at else None,
+            'overdue_days': days if days else incident.days_late if incident else 0,
+            'penalty': overdue_penalty(days) if days else incident.penalty if incident else 0})
+    return {'score': max(0, 100 - penalty), 'initial_score': 100,
+            'history_count': len(loans),
+            'completed_total': sum(r.status == 'closed' for r in loans),
+            'completed_on_time': sum(r.status == 'closed' and r.id not in incidents for r in loans),
+            'late_repaid': len(incidents), 'active_overdue': late_now,
+            'rule': 'Просрочка 1–7 дней: −5%; 8–30 дней: −10%; 31+ дней: −20%.',
+            'loans': loan_history}
+
+
+def loan_review_details(db, loan_id):
+    r = db.get(LoanRecommendation, loan_id)
+    return {'employee_id': r.employee_id, 'recommendation': r.recommendation,
+            'explanation': r.explanation, 'created_at': r.created_at.isoformat() + 'Z'} if r else None
+
+
 class Request(Base):
     __tablename__ = 'scm_bank_finance_requests'
     id = Column(Integer, primary_key=True)
@@ -175,14 +241,25 @@ def serialize(row):
 
 def view(db, uid, own_role):
     cfg = configuration(db)
-    result = {'terms': cfg, 'terms_version': hashlib.sha256(__import__('bank').encode(cfg).encode()).hexdigest(), 'contracts': [serialize(row) for row in db.query(Contract).filter_by(user_id=uid).order_by(Contract.status.in_(('active', 'pending')).desc(), Contract.id.desc()).limit(50)]}
+    result = {'terms': cfg, 'terms_version': hashlib.sha256(__import__('bank').encode(cfg).encode()).hexdigest(), 'contracts': [serialize(row) for row in db.query(Contract).filter_by(user_id=uid).order_by(Contract.status.in_(('active', 'pending')).desc(), Contract.id.desc()).limit(50)], 'credit_rating': credit_rating(db, uid)}
     if own_role in ('director', 'manager', 'employee'):
         from bank import label, client_permission
-        # Staff may only view a customer's banking application after a
-        # director-approved, unexpired customer-specific permission.
+        # Show only the applicant's name and application ID before a grant.
+        # Amounts, other contracts and rating stay hidden until approval.
         queue = db.query(Contract).filter_by(kind='loan', status='pending').order_by(Contract.id).limit(100)
-        result['applications'] = [{**serialize(row), 'person': label(db, row.user_id)} for row in queue
-            if row.user_id == uid or client_permission(db, uid, row.user_id)]
+        result['applications'] = []
+        for row in queue:
+            entry = {'id': row.id, 'user_id': row.user_id,
+                     'person': label(db, row.user_id), 'status': row.status,
+                     'has_access': False}
+            if own_role == 'director' or client_permission(db, uid, row.user_id):
+                entry.update(serialize(row))
+                entry['has_access'] = True
+                entry['credit_rating'] = credit_rating(db, row.user_id)
+                entry['recommendation'] = loan_review_details(db, row.id)
+                entry['can_recommend'] = own_role != 'director' and client_permission(
+                    db, uid, row.user_id, modify=True)
+            result['applications'].append(entry)
     if own_role == 'director':
         result['budget'] = budget(db)
         result['analytics'] = bank_analytics(db)
