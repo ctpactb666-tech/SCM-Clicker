@@ -19,6 +19,7 @@ from config import config, SCM_ROOT_ADMINS
 from models import SessionLocal, engine, Settings, Participant, NicknameRegistry, SalariedAdmin, PlusPoint
 
 Base = declarative_base()
+BANK_UI_REVISION = 'emerald-20261106-r3'
 FLAG = 'scm_bank_public_enabled'
 SALARY_TAX = 'scm_bank_salary_tax_bps'
 ROOT_IDS = frozenset(SCM_ROOT_ADMINS)
@@ -360,7 +361,8 @@ def summary(uid):
     from clicker_api import core_chat_id
     with SessionLocal() as db:
         own_role = role(db, uid)
-        result = {'role': own_role, 'person': label(db, uid), 'balance': _wallet_read(db, uid)}
+        result = {'role': own_role, 'person': label(db, uid), 'balance': _wallet_read(db, uid),
+                  'ui_revision': BANK_UI_REVISION}
         from bank_finance import view
         result.update(view(db, uid, own_role))
         if own_role == 'customer':
@@ -863,7 +865,9 @@ def install_routes(app):
     from clicker_api import _offload
     init_bank()
     async def page(req):
-        return web.FileResponse(Path(__file__).with_name('bank.html'), headers={'Cache-Control': 'no-store'})
+        return web.FileResponse(Path(__file__).with_name('bank.html'),
+            headers={'Cache-Control': 'no-store, max-age=0',
+                     'X-SCM-Bank-UI': BANK_UI_REVISION})
     app.router.add_get('/bank', page)
     async def lifecycle(application):
         async def worker():
