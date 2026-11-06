@@ -63,7 +63,8 @@ async def main():
         assert (await admin('hire', user_id=4))[0] == 200
         assert (await get(4))[1]['role'] == 'employee'
         from utils import is_admin
-        assert is_admin(4)
+        with SessionLocal() as _inspect_db:
+            assert is_admin(4), {'dynamic_staff_setting': _inspect_db.query(Settings.value).filter_by(key='dynamic_admin_ids').scalar(), 'bank_role': bank.role(_inspect_db, 4)}
         assert (await admin('dismiss', user_id=1))[0] == 400
         assert (await admin('salary', user_id=4, amount=25000))[0] == 200
         assert (await get(4))[1]['payroll']['monthly_salary'] == 25000
