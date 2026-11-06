@@ -290,23 +290,49 @@ def view(db, uid, own_role):
     cfg = configuration(db)
     result = {'terms': cfg, 'terms_version': hashlib.sha256(__import__('bank').encode(cfg).encode()).hexdigest(), 'contracts': [serialize(row) for row in db.query(Contract).filter_by(user_id=uid).order_by(Contract.status.in_(('active', 'pending')).desc(), Contract.id.desc()).limit(50)], 'credit_rating': credit_rating(db, uid)}
     if own_role in ('director', 'manager', 'employee'):
-        from bank import label, client_permission
-        # An applicant supplies loan facts for credit review. Only that loan's
-        # amount and risk summary are shared with bank staff; balances, deposits
-        # and full transaction history still need a director-approved grant.
-        queue = db.query(Contract).filter_by(kind='loan', status='pending').order_by(Contract.id).limit(100)
+        from bank import BankClientAccess, label_many, staff_ids
+        from models import NicknameRegistry, Participant
+        # The staff queue shares only applicant-supplied loan facts and the
+        # score summary. Full loan histories require a director-approved grant.
+        queue = db.query(Contract).filter_by(kind='loan', status='pending').order_by(
+            Contract.id).limit(100).all()
+        applicant_ids = list(dict.fromkeys(row.user_id for row in queue))
+        rating_by_id = bulk_credit_ratings(db, applicant_ids)
+        names = label_many(db, applicant_ids)
+        recommendations = {r.loan_id: r for r in db.query(LoanRecommendation).filter(
+            LoanRecommendation.loan_id.in_([row.id for row in queue])).all()} if queue else {}
+        permissions = {}
+        if own_role != 'director' and applicant_ids:
+            from datetime import datetime as _datetime
+            protected = staff_ids(db) | {uid}
+            grants = db.query(BankClientAccess).filter(
+                BankClientAccess.requester_id == uid,
+                BankClientAccess.customer_id.in_(applicant_ids),
+                BankClientAccess.status == 'approved',
+                BankClientAccess.expires_at > _datetime.utcnow()).all()
+            for grant in grants:
+                if grant.customer_id not in protected:
+                    existing = permissions.get(grant.customer_id, set())
+                    existing.add(grant.scope)
+                    permissions[grant.customer_id] = existing
         result['applications'] = []
         for row in queue:
-            details = credit_rating(db, row.user_id)
-            allowed_full = own_role == 'director' or client_permission(db, uid, row.user_id)
-            entry = {**serialize(row), 'person': label(db, row.user_id),
+            details = rating_by_id[row.user_id]
+            scopes = permissions.get(row.user_id, set())
+            allowed_full = own_role == 'director' or bool(scopes)
+            review = recommendations.get(row.id)
+            entry = {**serialize(row), 'person': names[row.user_id],
                      'has_access': allowed_full,
                      'credit_rating': {key: details[key] for key in (
                          'score','initial_score','history_count','completed_total',
                          'completed_on_time','late_repaid','active_overdue','rule')},
-                     'recommendation': loan_review_details(db, row.id),
-                     'can_recommend': own_role != 'director' and client_permission(
-                         db, uid, row.user_id, modify=True)}
+                     'recommendation': ({
+                         'employee_id': review.employee_id,
+                         'recommendation': review.recommendation,
+                         'explanation': review.explanation,
+                         'created_at': review.created_at.isoformat() + 'Z'
+                     } if review else None),
+                     'can_recommend': own_role != 'director' and 'manage' in scopes}
             if allowed_full:
                 entry['credit_history'] = details['loans']
             result['applications'].append(entry)
