@@ -179,7 +179,6 @@ $('visibilityPill').hidden=!director;$('visibilityPill').textContent=app.public_
 $('helpStaff').hidden=!staff;$('helpDirector').hidden=!director;
 $('analyticsCard').hidden=!director;$('payrollOverview').hidden=!director;
 renderFeaturedOffers();if(director){renderAnalytics();renderPayrollOverview()};updateCapitalPreview();$('roleTitle').textContent=director?'Директор · Суперадминистратор':app.role==='manager'?'Руководитель банка':staff?'Сотрудник · Администратор SCM Bot':'Личный кабинет';$('myName').textContent=app.person.name;$('myBalance').textContent=fmt(app.balance)+' Е';for(const id of ['treasuryCard','directorStats','staffShortcut'])$(id).hidden=!director;for(const id of ['payrollCard','staffHome','salaryHistoryCard'])$(id).hidden=!staff;
-const rating=app.credit_rating||{score:100,history_count:0,late_repaid:0,active_overdue:0,completed_on_time:0};
 $('myCreditRating').textContent=rating.score+'%';
 $('myRatingFill').style.height=rating.score+'%';
 $('myRatingDetails').textContent=rating.history_count===0?'Стартовый рейтинг 100% · кредитная история отсутствует':'Погашено вовремя: '+rating.completed_on_time+' · просрочек: '+(rating.late_repaid+rating.active_overdue)+' · правило: '+rating.rule;
@@ -310,46 +309,52 @@ function renderApplications(){
  for(const c of app.applications){
   const box=element('article',undefined,'card');
   box.append(element('h3',c.person.name+' · Заявка №'+c.id),
-             element('p','Telegram ID '+c.user_id+' · '+date(c.created_at),'muted'),
-             row('Запрошено','Ставка '+percent(c.terms.bps)+' за '+c.terms.days+' дней',fmt(c.principal)+' Е'),
-             row('К возврату','Основной долг + проценты',fmt(c.principal+c.interest)+' Е'),
-             creditSummaryCard(c));
+             element('p','Telegram ID '+c.user_id+(c.created_at?' · '+date(c.created_at):''),'muted'));
   const actions=element('div',undefined,'actions');
-  actions.append(button('Посмотреть кредитный рейтинг',()=>showLoanRating(c)));
-  if(c.recommendation){
-   box.append(element('p','Рекомендация: '+(c.recommendation.recommendation==='approve'?'ОДОБРИТЬ':'ОТКЛОНИТЬ')+
-      ' · Сотрудник ID '+c.recommendation.employee_id+' · '+c.recommendation.explanation,'muted'));
-  }
-  if(c.user_id===app.person.id){
-   box.append(element('p','Свою заявку рассматривать нельзя.','muted'));
-  }else if(app.role==='director'){
-   if(c.recommendation?.recommendation==='approve'){
-    actions.append(button('Окончательно одобрить и выдать Е',()=>confirm(
-      'Выдать кредит после рекомендации?',
-      'Игрок '+c.person.name+' · рейтинг '+(c.credit_rating?.score??100)+'%\n'+
-      'Зачислить '+fmt(c.principal)+' Е. К возврату '+fmt(c.principal+c.interest)+
-      ' Е.\\nОперация необратима после подтверждения и записывается в журнал.',
-      'finance',{action:'loan_approve',contract_id:c.id}),'primary'));
-   }else if(!c.recommendation){
-    box.append(element('p','Ожидается рекомендация сотрудника банка. Выдача Е заблокирована.','muted'));
-   }
-   actions.append(button('Окончательно отклонить',()=>confirm(
-      'Отказать в выдаче кредита?',c.person.name+' · заявка №'+c.id+
-      '\nЕ не будут начислены. Отказ увидит игрок.',
-      'finance',{action:'loan_reject',contract_id:c.id}),'danger'));
-  }else if(c.recommendation){
-   box.append(element('p','Ожидается окончательное решение суперадминистратора.','muted'));
-  }else if(c.can_recommend){
-   actions.append(button('Рекомендовать одобрение',()=>beginCreditDecision(c,'approve'),'primary'));
-   actions.append(button('Рекомендовать отказ',()=>beginCreditDecision(c,'reject'),'danger'));
+  // The unapproved queue contains ONLY name/id. Sensitive credit data is never
+  // rendered without a director approval for this specific customer.
+  if(!c.has_access){
+    box.append(element('p','Сумма, баланс и кредитная история скрыты. Для проверки понадобится разрешение суперадминистратора.','muted'));
+    if(c.user_id!==app.person.id)actions.append(button('Запросить доступ',()=>requestCreditClientAccess(c),'primary'));
+    else box.append(element('p','Свою заявку рассматривать запрещено.','muted'));
   }else{
-   box.append(element('p','Для работы с заявкой запросите разрешение суперадмина на управление клиентом.','muted'));
-   actions.append(button('Запросить доступ',()=>requestCreditClientAccess(c)));
+    box.append(row('Запрошено','Ставка '+percent(c.terms.bps)+' за '+c.terms.days+' дней',fmt(c.principal)+' Е'),
+               row('К возврату','Основной долг + проценты',fmt(c.principal+c.interest)+' Е'),
+               creditSummaryCard(c));
+    actions.append(button('Проверить кредитную историю',()=>showLoanRating(c)));
+    actions.append(button('Открыть счёт и платежи',()=>{showTab('clients');void openClient(c.user_id)}));
+    if(c.recommendation){
+      box.append(element('p','Рекомендация: '+(c.recommendation.recommendation==='approve'?'ОДОБРИТЬ':'ОТКЛОНИТЬ')+
+        ' · сотрудник ID '+c.recommendation.employee_id+' · '+c.recommendation.explanation,'muted'));
+    }
+    if(c.user_id===app.person.id){
+      box.append(element('p','Свою заявку рассматривать нельзя.','muted'));
+    }else if(app.role==='director'){
+      if(c.recommendation?.recommendation==='approve')
+       actions.append(button('Окончательно одобрить и выдать Е',()=>confirm(
+        'Выдать кредит после рекомендации?',
+        'Игрок '+c.person.name+' · рейтинг '+c.credit_rating.score+'%.\n'+
+        'Зачислить '+fmt(c.principal)+' Е. К возврату '+fmt(c.principal+c.interest)+
+        ' Е.\nПосле подтверждения Е будут начислены и действие войдёт в журнал.',
+        'finance',{action:'loan_approve',contract_id:c.id}),'primary'));
+      else box.append(element('p','Выдача заблокирована до положительной рекомендации сотрудника.','muted'));
+      actions.append(button('Окончательно отклонить',()=>confirm('Отказать в кредите?',
+        c.person.name+' · заявка №'+c.id+'\nКредит не будет выдан.',
+        'finance',{action:'loan_reject',contract_id:c.id}),'danger'));
+    }else if(c.recommendation)box.append(element('p','Ожидается окончательное решение суперадмина.','muted'));
+    else if(c.can_recommend){
+      actions.append(button('Рекомендовать одобрение',()=>beginCreditDecision(c,'approve'),'primary'));
+      actions.append(button('Рекомендовать отказ',()=>beginCreditDecision(c,'reject'),'danger'));
+    }else{
+      box.append(element('p','Для принятия решения необходим разрешённый суперадмином доступ на управление счётом.','muted'));
+      actions.append(button('Запросить права',()=>requestCreditClientAccess(c)));
+    }
   }
   box.append(actions);$('applicationList').append(box);
  }
  if(!app.applications.length)$('applicationList').append(element('p','Заявок на рассмотрении нет.','empty'));
 }
+
 function depositProducts(){
   const c=app.terms;
   return c.deposit_products||[{id:'standard',name:'Стандартный вклад',enabled:true,days:c.deposit_days,bps:c.deposit_bps,minimum:1,maximum:c.deposit_max}];
@@ -457,6 +462,17 @@ $('ledgerSource').onchange=()=>void loadLedger(false);
 async function openClient(userId){
  try{
   const result=await api('client?user_id='+encodeURIComponent(userId));clientShown=userId;
+  const rating=result.credit_rating||{score:100,history_count:0,loans:[]};
+  $('clientRating').textContent='Кредитный рейтинг: '+rating.score+'%';
+  $('clientRatingDetails').textContent=rating.history_count===0?'История кредитов отсутствует · стартовые 100%':
+    'Погашено вовремя: '+rating.completed_on_time+' · просрочено в прошлом: '+rating.late_repaid+
+    ' · просрочено сейчас: '+rating.active_overdue+' · '+rating.rule;
+  $('clientCreditHistory').replaceChildren();
+  for(const entry of rating.loans||[]){
+    $('clientCreditHistory').append(row('Кредит №'+entry.contract_id+' · '+(statusNames[entry.status]||entry.status),
+      entry.overdue_days?'Просрочка '+entry.overdue_days+' дн. · рейтинг −'+entry.penalty+'%':'Без просрочки',
+      fmt(entry.principal)+' Е'));
+  }
   $('clientDetails').hidden=false;
   $('clientDetailName').textContent=result.person.name+' · ID '+result.person.id;
   $('clientBalance').textContent=fmt(result.balance)+' Е';
