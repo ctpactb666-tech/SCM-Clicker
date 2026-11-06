@@ -16,7 +16,7 @@ from sqlalchemy import create_engine, func
 from sqlalchemy.orm import sessionmaker
 
 import clicker_api as api
-from models import PlusPoint, ClickerPurchaseReceipt
+from models import PlusPoint, ClickerPurchaseReceipt, BankTotals, BankLedger
 
 
 class ClickerFinancialGuardsTests(unittest.TestCase):
@@ -28,6 +28,9 @@ class ClickerFinancialGuardsTests(unittest.TestCase):
             connect_args={"timeout": 20, "check_same_thread": False},
         )
         self.addCleanup(self.engine.dispose)
+        # PlusPoint now atomically mirrors to the SCM Bank ledger.
+        BankTotals.create(self.engine)
+        BankLedger.create(self.engine)
         PlusPoint.__table__.create(self.engine)
         ClickerPurchaseReceipt.__table__.create(self.engine)
         self.sessions = sessionmaker(bind=self.engine)

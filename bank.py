@@ -66,8 +66,15 @@ def staff_ids(db):
     return set(config.ADMIN_IDS) | set(ROOT_IDS) | dynamic_ids(db)
 
 
+def manager_ids(db):
+    # Managers are promoted from existing SCM Bot staff, never a second staff directory.
+    return {int(x) for x in setting(db, 'scm_bank_manager_ids').split(',')
+            if x.strip().isdigit() and int(x) > 0} & staff_ids(db) - set(ROOT_IDS)
+
+
 def role(db, uid):
-    return 'director' if uid in ROOT_IDS else 'employee' if uid in staff_ids(db) else 'customer'
+    return ('director' if uid in ROOT_IDS else 'manager' if uid in manager_ids(db)
+            else 'employee' if uid in staff_ids(db) else 'customer')
 
 
 def allowed(db, uid):
@@ -89,7 +96,7 @@ def label(db, uid):
 
 def roster_version(db):
     salaries = [(r.user_id, r.monthly_salary) for r in db.query(SalariedAdmin).filter_by(chat_id=group_id(db)).order_by(SalariedAdmin.user_id, SalariedAdmin.id)]
-    return hashlib.sha256(encode([sorted(staff_ids(db)), public_enabled(db), group_id(db), salaries, setting(db, 'scm_bank_terms_v1')]).encode()).hexdigest()
+    return hashlib.sha256(encode([sorted(staff_ids(db)), sorted(manager_ids(db)), public_enabled(db), group_id(db), salaries, setting(db, 'scm_bank_terms_v1')]).encode()).hexdigest()
 
 
 def invalidate_roles():
@@ -116,17 +123,19 @@ class Conflict(ValueError):
 
 
 def mutate(actor, data):
-    if actor not in ROOT_IDS:
-        raise PermissionError('Управлять банком могут только директора — суперадминистраторы SCM.')
+    if actor not in ROOT_IDS and (not isinstance(data, dict) or data.get('action') != 'deposit_products'):
+        raise PermissionError('Это действие доступно только директору банка.')
     if not isinstance(data, dict):
         raise ValueError('Некорректное действие')
     action, key = data.get('action'), data.get('request_key')
-    if action not in ('hire', 'dismiss', 'salary', 'visibility', 'finance_config', 'capital') or not isinstance(key, str) or not re.fullmatch(r'[A-Za-z0-9_-]{16,80}', key):
+    if action not in ('hire', 'dismiss', 'salary', 'visibility', 'finance_config', 'capital', 'manager', 'deposit_products') or not isinstance(key, str) or not re.fullmatch(r'[A-Za-z0-9_-]{16,80}', key):
         raise ValueError('Некорректное действие или ключ запроса')
     digest = hashlib.sha256(encode(data).encode()).hexdigest()
     target = data.get('user_id')
     with SessionLocal() as db:
         lock(db)
+        if actor not in ROOT_IDS and not (action == 'deposit_products' and actor in manager_ids(db)):
+            raise PermissionError('Это действие доступно только директору банка.')
         previous = db.query(BankAudit).filter_by(actor_id=actor, request_key=key).first()
         if previous:
             if previous.digest != digest:
@@ -135,7 +144,17 @@ def mutate(actor, data):
         if data.get('version') != roster_version(db):
             raise Conflict('Состав персонала или настройки изменились. Обновите страницу и повторите действие.')
         before, after = {}, {}
-        if action == 'finance_config':
+        if action == 'deposit_products':
+            from bank_finance import validate_products, CONFIG, configuration
+            cfg = configuration(db)
+            before = {'products': cfg['deposit_products']}
+            after = {'products': validate_products(data.get('products'))}
+            cfg['deposit_products'] = after['products']
+            row = db.query(Settings).filter_by(key=CONFIG).first()
+            if row: row.value = encode(cfg)
+            else: db.add(Settings(key=CONFIG, value=encode(cfg)))
+            target = None
+        elif action == 'finance_config':
             from bank_finance import validate_config, CONFIG, configuration
             before = configuration(db)
             after = validate_config(data.get('config'))
@@ -167,7 +186,21 @@ def mutate(actor, data):
             ids = dynamic_ids(db)
             details = label(db, target)
             before = {**details, 'role': role(db, target)}
-            if action == 'hire':
+            if action == 'manager':
+                enabled = data.get('enabled')
+                if type(enabled) is not bool or target not in staff_ids(db) or target in ROOT_IDS:
+                    raise ValueError('Руководителя можно назначить только из действующих сотрудников')
+                managers = manager_ids(db)
+                if (target in managers) == enabled:
+                    raise Conflict('Роль руководителя уже имеет указанное значение')
+                if enabled: managers.add(target)
+                else: managers.discard(target)
+                manager_row = db.query(Settings).filter_by(key='scm_bank_manager_ids').first()
+                value = ','.join(str(mid) for mid in sorted(managers))
+                if manager_row: manager_row.value = value
+                else: db.add(Settings(key='scm_bank_manager_ids', value=value))
+                after = {**details, 'role': 'manager' if enabled else 'employee'}
+            elif action == 'hire':
                 if target in staff_ids(db):
                     raise Conflict('Этот пользователь уже работает в банке и администрации бота')
                 from account_access import access_reason
@@ -197,6 +230,10 @@ def mutate(actor, data):
                 else:
                     db.add(SalariedAdmin(chat_id=cid, user_id=target, monthly_salary=amount))
                 after = {**details, 'monthly_salary': amount}
+            if action == 'dismiss':
+                managers = manager_ids(db) - {target}
+                manager_row = db.query(Settings).filter_by(key='scm_bank_manager_ids').first()
+                if manager_row: manager_row.value = ','.join(str(mid) for mid in sorted(managers))
             if action in ('hire', 'dismiss'):
                 row = db.query(Settings).filter_by(key='dynamic_admin_ids').first()
                 value = ','.join(str(uid) for uid in sorted(ids))
@@ -241,6 +278,8 @@ def summary(uid):
                              'last_paid_at': payroll.last_paid_at.isoformat() if payroll and payroll.last_paid_at else None}
         paid = db.query(PlusPoint).filter_by(chat_id=core_chat_id(db), receiver_id=uid, reason='salary').order_by(PlusPoint.id.desc()).limit(12).all()
         result['salary_payments'] = [{'id': row.id, 'amount': row.amount, 'date': row.created_at.isoformat()} for row in paid]
+        if own_role in ('director', 'manager'):
+            result['version'] = roster_version(db)
         if own_role == 'director':
             result.update({'public_enabled': public_enabled(db), 'version': roster_version(db), 'group_linked': bool(group_id(db))})
             stored = {r.user_id: r for r in db.query(SalariedAdmin).filter_by(chat_id=group_id(db)).order_by(SalariedAdmin.id.desc()).all()}

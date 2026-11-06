@@ -3,12 +3,12 @@ const fs=require('fs'),assert=require('node:assert/strict');
 (async()=>{
  const browser=await chromium.launch({headless:true,executablePath:process.env.SCM_BROWSER_EXECUTABLE||undefined});
  const page=await browser.newPage({viewport:{width:932,height:430}}),errors=[];page.on('pageerror',e=>errors.push(String(e)));
- let balance=2157569,inDeal=false,remaining=30,own=null,fail=false,actions=[],version=1,pot=75,handId=1,full=false,boardCards=[];
- function table(){return {id:1,name:'Первый стол',version,small:25,big:50,min_buy:1000,max_buy:5000,own_seat:own,button:0,turn_seconds:30,server_time:Date.now()/1000,next_deal:0,
+ let balance=2157569,inDeal=false,remaining=30,own=null,fail=false,actions=[],version=1,pot=75,handId=1,full=false,boardCards=[],lastResult=null,nextDealAt=0;
+ function table(){return {id:1,name:'Первый стол',version,small:25,big:50,min_buy:1000,max_buy:5000,own_seat:own,button:0,turn_seconds:30,server_time:Date.now()/1000,next_deal:nextDealAt,
   seats:Array.from({length:9},(_,i)=>i===own?{seat:i,name:'Иван Амен',stack:inDeal?975:1000,self:true,cards:inDeal?['As','Kh']:[],card_count:inDeal?2:0,playing:inDeal,folded:false,bet:25,action:'Малый блайнд'}:(((i===1&&inDeal)||full)?{seat:i,name:i===1?'Мария · длинное игровое имя SCM':'Игрок '+(i+1),stack:950,self:false,cards:[],card_count:2,playing:true,folded:false,bet:50,action:'Большой блайнд'}:null)),
   hand:own!==null&&inDeal?{id:handId,stage:boardCards.length?'flop':'preflop',board:boardCards,pot,turn:own,deadline:Date.now()/1000+remaining,small_seat:0,big_seat:1}:null,
   own_combination:own!==null&&inDeal?{hand_id:handId,rank:boardCards.length?1:0,name:boardCards.length?'Пара':'Старшая карта',score:boardCards.length?[1,13,14,7,2]:[0,14],cards:['As','Kh',...boardCards],available:['As','Kh',...boardCards],complete:boardCards.length>=3}:null,
-  legal:own!==null&&inDeal?{call:25,check:false,can_raise:true,min_to:100,max_to:1000,round_bet:25}:null,last_result:null,history:[]}}
+  legal:own!==null&&inDeal?{call:25,check:false,can_raise:true,min_to:100,max_to:1000,round_bet:25}:null,last_result:lastResult,history:[]}}
  const state=()=>({balance,own_table:own!==null?1:null,is_super:true,tables:[table()]});
  await page.addInitScript(()=>window.Telegram={WebApp:{initData:'signed-poker-test',initDataUnsafe:{user:{id:21}},ready(){},expand(){},BackButton:{show(){},onClick(cb){this.handler=cb}},setHeaderColor(){},setBackgroundColor(){}}});
  await page.route('https://telegram.org/**',r=>r.fulfill({body:''}));
@@ -39,7 +39,7 @@ const fs=require('fs'),assert=require('node:assert/strict');
  await page.locator('#joinConfirm').click();
  await page.waitForFunction(()=>document.body.classList.contains('playing'));
  assert.equal(await page.locator('#fold').isVisible(),false);
- assert.equal(await page.locator('#raiseRange').isVisible(),false);
+ assert.equal(await page.locator('#raiseRange').count(),0,'The redundant inline slider must be removed');
  assert.equal(await page.locator('.seat.mine .name').innerText(),'Иван Амен');
  await page.screenshot({path:'/tmp/scm-poker-waiting.png',fullPage:true});
  inDeal=true;version++;await page.evaluate(()=>refresh());
@@ -50,13 +50,14 @@ const fs=require('fs'),assert=require('node:assert/strict');
  assert.equal(await page.locator('#call').isEnabled(),true);
  await page.locator('#call').click();await page.waitForFunction(()=>document.getElementById('pot').textContent.includes('100'));
  await page.locator('#allin').click();assert.equal(await page.locator('#betPanel').isVisible(),true);
- await page.locator('#betRange').fill('1000');await page.locator('#betRange').dispatchEvent('input');
+ await page.locator('#betMaxButton').click();
+ assert.equal(await page.locator('#betExact').inputValue(),'1000');
  assert.match(await page.locator('#betValue').innerText(),/ВА-БАНК/);
  assert.equal(actions.filter(a=>a.action==='allin').length,0);
- await page.locator('#betRange').fill('345');await page.locator('#betRange').dispatchEvent('input');
+ await page.locator('#betExact').fill('345');
  assert.match(await page.locator('#betConfirm').innerText(),/345/);
  await page.screenshot({path:'/tmp/scm-poker-bet-selector.png',fullPage:true});
- await page.locator('#betConfirm').click();await page.waitForFunction(()=>!document.getElementById('betPanel').open);
+ await page.locator('#betValue').click();await page.waitForFunction(()=>!document.getElementById('betPanel').open);
  assert.equal(actions.filter(a=>a.action==='raise').at(-1).amount,345);
  await page.locator('#allin').click();version++;await page.evaluate(()=>refresh());
  await page.waitForFunction(()=>document.getElementById('betConfirm').disabled);
@@ -65,14 +66,33 @@ const fs=require('fs'),assert=require('node:assert/strict');
  assert.equal(actions.filter(a=>a.action==='allin').length,0);
  await page.evaluate(async()=>{for(const url of ['/poker-theme/people.webp','/poker-theme/room.webp']){const image=new Image();image.src=url;await image.decode();if(!image.naturalWidth)throw new Error('Missing poker artwork')}});
  await page.locator('#betPanel .close').click();
+ await page.locator('#raise').click();assert.equal(await page.locator('#betPanel').isVisible(),true,'Raise uses the same amount drawer');
+ await page.locator('#betExact').fill('1');assert.equal(await page.locator('#betValue').isDisabled(),true,'Below-minimum stakes cannot be sent');
+ await page.locator('#betPanel .close').click();
+ await page.locator('#allin').click();await page.locator('#betMaxButton').click();await page.locator('#betValue').click();await page.waitForFunction(()=>!document.getElementById('betPanel').open);
+ assert.equal(actions.filter(a=>a.action==='allin').length,1,'Only a confirmed maximum stake triggers all-in');
  full=true;boardCards=['7d','Kc','2d'];await page.evaluate(()=>refresh());
  await page.waitForFunction(()=>document.querySelectorAll('.seat:not(.empty)').length===9);
  assert.equal(await page.locator('#openCombinations').evaluate(el=>el.classList.contains('combo-alert')),true);
  remaining=4;await page.evaluate(()=>refresh());await page.waitForFunction(()=>!!document.querySelector('.seat.time-critical'));
  remaining=30;await page.evaluate(()=>refresh());
- await page.locator('#raiseAmount').fill('1');await page.evaluate(()=>refresh());
- assert.equal(await page.locator('#raiseAmount').inputValue(),'1');
- await page.locator('#raiseAmount').fill('345');
+ const timer=page.locator('.seat.mine .turn-seconds');
+ await page.waitForFunction(()=>!!document.querySelector('.seat.mine .turn-ring .progress'));
+ assert.match(await timer.innerText(),/\d+ с/);
+ const ringBefore=await page.locator('.seat.mine .turn-ring .progress').evaluate(el=>Number(el.style.strokeDashoffset));
+ await page.waitForTimeout(120);
+ const ringAfter=await page.locator('.seat.mine .turn-ring .progress').evaluate(el=>Number(el.style.strokeDashoffset));
+ assert.ok(ringAfter>=ringBefore,'Timer ring should decrease smoothly without rewinding');
+ await page.locator('#raise').click();
+ await page.waitForTimeout(260); // The drawer's entrance animation must finish before geometry assertions.
+ // The higher end of the vertical control must mean a larger bet.
+ const rangeRect=await page.locator('#betRange').boundingBox();
+ await page.mouse.click(rangeRect.x+rangeRect.width/2,rangeRect.y+rangeRect.height*.12);
+ const topStake=Number(await page.locator('#betExact').inputValue());
+ await page.mouse.click(rangeRect.x+rangeRect.width/2,rangeRect.y+rangeRect.height*.88);
+ const bottomStake=Number(await page.locator('#betExact').inputValue());
+ assert.ok(topStake>bottomStake,JSON.stringify({topStake,bottomStake,rangeRect}));
+ await page.locator('#betExact').fill('345');
  for(const size of [{width:320,height:568},{width:390,height:844},{width:430,height:932},{width:844,height:390},{width:932,height:430},{width:1024,height:768},{width:1672,height:941},{width:344,height:882},{width:882,height:344},{width:768,height:882},{width:882,height:768},{width:360,height:880}]){
   await page.setViewportSize(size);
   await page.waitForFunction(expected=>document.body.classList.contains('portrait-rotated')===expected, size.height>size.width);
@@ -84,19 +104,34 @@ const fs=require('fs'),assert=require('node:assert/strict');
   for(const rect of box.buttons)assert.ok(rect.left>=0&&rect.right<=box.width&&rect.top>=0&&rect.bottom<=size.height,JSON.stringify({size,rect}));
   assert.equal(await page.locator('.seat.mine .hole .card').count(),2);
   assert.equal(actions.filter(a=>a.action==='join').length,1);
-  assert.equal(await page.locator('#raiseAmount').inputValue(),'345');
+  assert.equal(await page.locator('#betExact').inputValue(),'345');
+  const panel=await page.locator('#betPanel').boundingBox();
+  assert.ok(panel&&panel.x>=-1&&panel.y>=-1&&panel.x+panel.width<=size.width+1&&panel.y+panel.height<=size.height+1,JSON.stringify({size,panel}));
   const namesFit=await page.evaluate(()=>[...document.querySelectorAll('.nameplate')].every(plate=>{const p=plate.getBoundingClientRect();return [...plate.querySelectorAll('.name,.stack')].every(el=>{const r=el.getBoundingClientRect();return r.top>=p.top-1&&r.bottom<=p.bottom+1&&r.left>=p.left-1&&r.right<=p.right+1&&el.scrollWidth<=el.clientWidth+1})}));
   assert.equal(namesFit,true,'Name and balance must remain inside each nameplate');
   await page.screenshot({path:'/tmp/scm-poker-'+size.width+'x'+size.height+'.png',fullPage:true});
  }
+ await page.locator('#betPanel .close').click();
  await page.locator('#openCombinations').click();
- assert.equal(await page.locator('.comboRow').count(),9);
+ assert.equal(await page.locator('.comboRow').count(),10);
  assert.match(await page.locator('#myCombinationTitle').innerText(),/Пара/);
  assert.equal(await page.locator('#myCombinationCards .chosen').count(),5);
  assert.equal(await page.locator('.currentCombo').getAttribute('data-rank'),'1');
+ assert.match(await page.locator('#comboTag').innerText(),/Пара/);
+ assert.equal(await page.locator('.comboRow[data-royal="1"]').count(),1);
  assert.equal(await page.locator('#openCombinations').evaluate(el=>el.classList.contains('combo-alert')),false);
  await page.screenshot({path:'/tmp/scm-poker-combinations.png',fullPage:true});
  await page.locator('#combinationPanel .close').click();
+ inDeal=false;nextDealAt=Date.now()/1000+10;lastResult={id:1,pot:600,board:['7d','Kc','2d'],awards:[{name:'Иван Амен',amount:600,combination:'Пара'}],revealed:{}};version++;
+ await page.evaluate(()=>refresh());
+ await page.waitForFunction(()=>!document.getElementById('intermission').hidden);
+ assert.match(await page.locator('#nextRoundClock').innerText(),/\d+ с/);
+ assert.match(await page.locator('#intermission').innerText(),/До следующей раздачи/);
+ assert.match(await page.locator('#message').innerText(),/Раздача №1/);
+ assert.equal(await page.locator('#board .card:not(.placeholder)').count(),3,'Last deal board stays visible during the pause');
+ assert.match(await page.locator('#pot').innerText(),/600/);
+ await page.screenshot({path:'/tmp/scm-poker-between-rounds.png',fullPage:true});
+ nextDealAt=Date.now()/1000-1;await page.evaluate(()=>refresh());await page.waitForFunction(()=>document.getElementById('intermission').hidden);
  await page.locator('#menu').click();await page.locator('[data-open="rules"]').click();assert.match(await page.locator('#rules').innerText(),/Побочные банки/);
  await page.evaluate(()=>Telegram.WebApp.BackButton.handler());assert.equal(await page.locator('#rules').isVisible(),false);
  await page.locator('#back').click();assert.equal(await page.locator('#confirmPanel').isVisible(),true);
@@ -104,5 +139,5 @@ const fs=require('fs'),assert=require('node:assert/strict');
  assert.equal(actions.filter(a=>a.action==='leave').length,1);
  fail=true;await page.goto('https://poker.test/poker');await page.waitForFunction(()=>!document.getElementById('retry').hidden);
  assert.equal(await page.locator('#openJoin').isDisabled(),true);
- assert.deepEqual(errors,[]);await browser.close();console.log('Poker: nine seats, signed requests, buy-in, private cards, betting, all-in confirmation, mobile/landscape layout, rules/back, cash-out and auth rejection passed');
+ assert.deepEqual(errors,[]);await browser.close();console.log('Poker: nine seats, signed requests, buy-in, private cards, betting, top-tap stake confirmation, ten-second intermission, smooth turn timer, mobile/landscape layout, rules/back, cash-out and auth rejection passed');
 })().catch(e=>{console.error(e);process.exit(1)});

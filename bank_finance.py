@@ -19,6 +19,40 @@ DEFAULT = {'loans_enabled': False, 'loan_days': 14, 'loan_customer_bps': 0, 'loa
            'deposit_days': 30, 'deposit_bps': 0, 'deposit_max': 100000,
            'games': {game: {source: {'bps': 0, 'minimum': 0} for source in sources} for game, sources in GAME_SOURCES.items()}}
 
+# Default product keeps legacy installations operable after upgrading.  The
+# master deposits_enabled switch remains an emergency director-only gate.
+DEFAULT['deposit_products'] = [{
+    'id': 'standard', 'name': 'Стандартный вклад', 'enabled': True,
+    'days': DEFAULT['deposit_days'], 'bps': DEFAULT['deposit_bps'],
+    'minimum': 1, 'maximum': DEFAULT['deposit_max'],
+}]
+
+
+def validate_products(value):
+    if not isinstance(value, list) or len(value) > 12:
+        raise ValueError('Можно настроить не больше 12 программ вкладов')
+    seen = set()
+    for product in value:
+        if not isinstance(product, dict) or set(product) != {'id', 'name', 'enabled', 'days', 'bps', 'minimum', 'maximum'}:
+            raise ValueError('Некорректная программа вклада')
+        pid, name = product['id'], product['name']
+        if not isinstance(pid, str) or not re.fullmatch(r'[a-z][a-z0-9_-]{2,31}', pid) or pid in seen:
+            raise ValueError('ID программ должны быть уникальными')
+        seen.add(pid)
+        if (not isinstance(name, str) or name != name.strip() or not 1 <= len(name) <= 60
+                or any(ord(ch) < 32 or ord(ch) == 127 for ch in name)):
+            raise ValueError('Название вклада: от 1 до 60 символов')
+        if type(product['enabled']) is not bool:
+            raise ValueError('Неверный статус вклада')
+        if type(product['days']) is not int or not 1 <= product['days'] <= 365:
+            raise ValueError('Срок вклада: от 1 до 365 дней')
+        if type(product['bps']) is not int or not 0 <= product['bps'] <= 10000:
+            raise ValueError('Доходность вклада: от 0 до 100% за срок')
+        if (type(product['minimum']) is not int or type(product['maximum']) is not int
+                or not 1 <= product['minimum'] <= product['maximum'] <= 1_000_000_000):
+            raise ValueError('Минимальная и максимальная суммы вклада некорректны')
+    return value
+
 
 class Contract(Base):
     __tablename__ = 'scm_bank_contracts'
@@ -47,7 +81,15 @@ class Request(Base):
 
 def configuration(db):
     value = db.query(Settings.value).filter_by(key=CONFIG).scalar()
-    return json.loads(value) if value else json.loads(json.dumps(DEFAULT))
+    cfg = json.loads(value) if value else json.loads(json.dumps(DEFAULT))
+    if 'deposit_products' not in cfg:
+        # Existing director configuration was a single legacy offer.
+        cfg['deposit_products'] = [{
+            'id': 'standard', 'name': 'Стандартный вклад', 'enabled': True,
+            'days': cfg['deposit_days'], 'bps': cfg['deposit_bps'],
+            'minimum': 1, 'maximum': cfg['deposit_max'],
+        }]
+    return cfg
 
 
 def validate_config(value):
@@ -61,6 +103,7 @@ def validate_config(value):
         if type(value[key]) is not int or not 0 <= value[key] <= 10000: raise ValueError('Процент за весь срок: от 0 до 100%')
     for key in ('loan_customer_max', 'loan_employee_max', 'deposit_max'):
         if type(value[key]) is not int or not 1 <= value[key] <= 1_000_000_000: raise ValueError('Лимит: от 1 до 1 000 000 000 Е')
+    validate_products(value['deposit_products'])
     games = value['games']
     if not isinstance(games, dict) or set(games) != set(GAME_SOURCES): raise ValueError('Неизвестная игра')
     for game, sources in GAME_SOURCES.items():
@@ -99,7 +142,7 @@ def serialize(row):
 def view(db, uid, own_role):
     cfg = configuration(db)
     result = {'terms': cfg, 'terms_version': hashlib.sha256(__import__('bank').encode(cfg).encode()).hexdigest(), 'contracts': [serialize(row) for row in db.query(Contract).filter_by(user_id=uid).order_by(Contract.status.in_(('active', 'pending')).desc(), Contract.id.desc()).limit(50)]}
-    if own_role in ('director', 'employee'):
+    if own_role in ('director', 'manager', 'employee'):
         from bank import label
         result['applications'] = [{**serialize(row), 'person': label(db, row.user_id)} for row in db.query(Contract).filter_by(kind='loan', status='pending').order_by(Contract.id).limit(100)]
     if own_role == 'director':
@@ -159,16 +202,21 @@ def operate(uid, data):
                 db.add(row)
             else:
                 if not cfg['deposits_enabled']: raise ValueError('Новые вклады отключены')
-                if amount > cfg['deposit_max']: raise ValueError('Сумма превышает лимит вклада')
-                if db.query(Contract.id).filter_by(user_id=uid, kind='deposit', status='active').first():
-                    raise ValueError('Сначала закройте текущий вклад')
+                product_id = data.get('product_id', 'standard')
+                product = next((p for p in cfg['deposit_products'] if p['id'] == product_id and p['enabled']), None)
+                if not product: raise ValueError('Программа вклада отключена или не существует')
+                if not product['minimum'] <= amount <= product['maximum']:
+                    raise ValueError('Сумма за пределами лимитов выбранного вклада')
+                active_count = db.query(func.count(Contract.id)).filter_by(user_id=uid, kind='deposit', status='active').scalar()
+                if active_count >= 5: raise ValueError('Одновременно можно иметь до 5 вкладов')
                 balance = wallet_balance(db, uid)
                 if balance < amount: raise ValueError('Недостаточно Е для вклада')
-                interest = amount * cfg['deposit_bps'] // 10000
+                interest = amount * product['bps'] // 10000
                 if budget(db)['available_cents'] < interest * 100:
                     raise ValueError('Банку недостаточно свободного резерва для процентов по вкладу')
                 row = Contract(user_id=uid, kind='deposit', status='active', principal=amount, interest=interest, paid=0,
-                    terms=encode({'bps': cfg['deposit_bps'], 'days': cfg['deposit_days']}), due_at=now + timedelta(days=cfg['deposit_days']))
+                    terms=encode({'bps': product['bps'], 'days': product['days'], 'product_id': product['id'],
+                                  'name': product['name']}), due_at=now + timedelta(days=product['days']))
                 db.add(row)
                 core_delta(None, uid, -amount, reason='bank_deposit', bot_db=db)
         else:
@@ -178,7 +226,7 @@ def operate(uid, data):
             if not row: raise ValueError('Договор не найден')
             reviewer = action in ('loan_approve', 'loan_reject')
             if reviewer:
-                if own_role not in ('director', 'employee') or row.user_id == uid:
+                if own_role not in ('director', 'manager', 'employee') or row.user_id == uid:
                     raise PermissionError('Свою заявку одобрять нельзя. Её должен проверить другой сотрудник.')
                 if row.kind != 'loan' or row.status != 'pending': raise Conflict('Заявка уже рассмотрена')
                 from account_access import access_reason

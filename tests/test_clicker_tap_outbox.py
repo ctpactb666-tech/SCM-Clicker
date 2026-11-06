@@ -10,7 +10,7 @@ from unittest.mock import patch
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 import clicker_api as api
-from models import ClickerTapCreditReceipt, PlusPoint
+from models import ClickerTapCreditReceipt, PlusPoint, BankTotals, BankLedger
 
 
 class TapOutboxTests(unittest.TestCase):
@@ -26,6 +26,8 @@ class TapOutboxTests(unittest.TestCase):
         api.ClickerTapOutbox.__table__.create(self.local_engine)
         api.ClickerPurchaseReceipt.__table__.create(self.local_engine)
         ClickerTapCreditReceipt.__table__.create(self.bot_engine)
+        BankTotals.create(self.bot_engine)
+        BankLedger.create(self.bot_engine)
         PlusPoint.__table__.create(self.bot_engine)
         self.local_sessions = sessionmaker(bind=self.local_engine)
         self.bot_sessions = sessionmaker(bind=self.bot_engine)

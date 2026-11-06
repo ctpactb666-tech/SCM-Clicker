@@ -75,6 +75,8 @@ class RouletteOddsCouponTests(unittest.TestCase):
         query.filter.return_value = query
         query.count.return_value = 0
         query.scalar.return_value = 250
+        # No bank commission policy is configured in this isolated mocked DB.
+        query.filter_by.return_value.scalar.return_value = None
         with (patch("roulette.BotSession", return_value=db),
               patch("roulette._principal", return_value=1234),
               patch("roulette.allowed", return_value=True),
