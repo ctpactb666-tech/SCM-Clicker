@@ -95,6 +95,8 @@ async def main():
         assert (await admin('visibility', enabled=True))[0] == 200
         customer = (await get(3))[1]
         assert customer['role'] == 'customer' and 'staff' not in customer and 'budget' not in customer
+        assert customer['credit_rating']['score'] == 100
+        assert customer['credit_rating']['initial_score'] == 100
         cfg = json.loads(json.dumps(finance.DEFAULT)); cfg.update(loans_enabled=True, deposits_enabled=True, loan_customer_bps=1000, loan_employee_bps=500, deposit_bps=100)
         cfg['deposit_products'][0]['bps'] = 100
         cfg['games']['slots']['win']['bps'] = 1000
@@ -138,12 +140,48 @@ async def main():
         cid = result['contract']['id']; assert result['contract']['interest'] == 100
         assert (await post(3, 'finance', loan_data))[1]['contract']['id'] == cid
         assert (await operation(3, 'loan_approve', contract_id=cid))[0] == 403
-        replies = await asyncio.gather(operation(2, 'loan_approve', contract_id=cid), operation(4, 'loan_approve', contract_id=cid))
+        assert (await operation(2, 'loan_approve', contract_id=cid))[0] == 403
+        assert (await operation(1, 'loan_approve', contract_id=cid))[0] == 400
+        review_by_staff = (await get(2))[1]['applications']
+        assert any(x['id'] == cid and x['credit_rating']['score'] == 100 for x in review_by_staff)
+        replies = await asyncio.gather(
+            operation(2, 'loan_recommend_approve', contract_id=cid,
+                explanation='Своевременные платежи и 100% рейтинг'),
+            operation(4, 'loan_recommend_approve', contract_id=cid,
+                explanation='Кредитоспособность подтверждена'))
         assert sorted(r[0] for r in replies) == [200, 409], replies
+        # Recommendation changes no customer balance or loan status.
+        assert (await get(3))[1]['balance'] == 10000
+        assert (await get(3))[1]['contracts'][0]['status'] == 'pending'
+        boss_state=(await get(1))[1]
+        recommendation=next(x['recommendation'] for x in boss_state['applications'] if x['id']==cid)
+        assert recommendation['recommendation']=='approve'
+        result=await operation(1, 'loan_approve', contract_id=cid)
+        assert result[0] == 200 and result[1]['contract']['status']=='active', result
+        assert (await operation(1, 'loan_approve', contract_id=cid))[0] == 409
         assert (await operation(3, 'loan_repay', contract_id=cid, amount=300))[0] == 200
         assert (await operation(3, 'loan_repay', contract_id=cid, amount=801))[0] == 400
         assert (await operation(3, 'loan_repay', contract_id=cid, amount=800))[1]['contract']['status'] == 'closed'
+        assert (await get(3))[1]['credit_rating']['score'] == 100
+        assert (await get(3))[1]['credit_rating']['completed_on_time'] == 1
         assert money() == baseline
+        # A late loan reduces the score and its penalty survives repayment.
+        from clicker_api import core_delta
+        with SessionLocal() as db:
+            overdue=finance.Contract(user_id=5,kind='loan',status='active',
+                principal=100,interest=10,paid=0,terms=json.dumps({'bps':1000,'days':14}),
+                due_at=datetime.utcnow()-timedelta(days=3))
+            db.add(overdue)
+            core_delta(None,5,100,giver=1,reason='bank_loan',bot_db=db)
+            db.commit();overdue_id=overdue.id
+        penalty_before=(await get(5))[1]['credit_rating']
+        assert penalty_before['score']==95 and penalty_before['active_overdue']==1, penalty_before
+        assert (await operation(5,'loan_repay',contract_id=overdue_id,amount=110))[0]==200
+        penalty_after=(await get(5))[1]['credit_rating']
+        assert penalty_after['score']==95 and penalty_after['late_repaid']==1 and penalty_after['active_overdue']==0,penalty_after
+        finance.Base.metadata.create_all(engine, checkfirst=True)  # An upgrade cannot reset credit records.
+        assert (await get(5))[1]['credit_rating']['score']==95
+        assert money()==baseline
         state = (await get(2))[1]
         status, result = await operation(2, 'loan_apply', amount=1000, terms_version=state['terms_version']); assert status == 200, result
         assert result['contract']['interest'] == 50
