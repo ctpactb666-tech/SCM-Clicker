@@ -131,6 +131,36 @@ def budget(db):
             'jackpot_reserve': reserve, 'available_cents': int(cents) - int(liability) * 100 - reserve}
 
 
+def bank_analytics(db, now=None):
+    """Seven-day bank cash-flow summary. Only directors receive this data.
+
+    Daily totals are signed ledger movements (not fabricated growth or revenue),
+    computed by SQL on both SQLite and PostgreSQL.
+    """
+    now = now or datetime.utcnow()
+    days = [(now.date() - timedelta(days=i)).isoformat() for i in range(6, -1, -1)]
+    day = func.date(BankLedger.c.created_at)
+    rows = db.execute(select(day, func.coalesce(func.sum(BankLedger.c.cents), 0))
+        .where(BankLedger.c.created_at >= datetime.combine(now.date() - timedelta(days=6), datetime.min.time()))
+        .group_by(day)).all()
+    daily = {str(d): int(amount) for d, amount in rows}
+    summary = db.query(Contract.kind, Contract.status,
+        func.count(Contract.id), func.coalesce(func.sum(Contract.principal), 0)).group_by(
+        Contract.kind, Contract.status).all()
+    grouped = {(kind, status): {'count': int(count), 'principal': int(total)}
+               for kind, status, count, total in summary}
+    pending = grouped.get(('loan', 'pending'), {'count': 0, 'principal': 0})
+    active_loans = grouped.get(('loan', 'active'), {'count': 0, 'principal': 0})
+    active_deposits = grouped.get(('deposit', 'active'), {'count': 0, 'principal': 0})
+    overdue = db.query(func.count(Contract.id)).filter(Contract.kind == 'loan',
+                Contract.status == 'active', Contract.due_at < now).scalar() or 0
+    return {
+        'flow_7d': [{'date': d, 'cents': daily.get(d, 0)} for d in days],
+        'deposits': active_deposits, 'loans': active_loans, 'applications': pending,
+        'overdue_loans': int(overdue)
+    }
+
+
 def serialize(row):
     return {'id': row.id, 'user_id': row.user_id, 'kind': row.kind, 'status': row.status,
             'principal': row.principal, 'interest': row.interest, 'paid': row.paid,
@@ -147,6 +177,7 @@ def view(db, uid, own_role):
         result['applications'] = [{**serialize(row), 'person': label(db, row.user_id)} for row in db.query(Contract).filter_by(kind='loan', status='pending').order_by(Contract.id).limit(100)]
     if own_role == 'director':
         result['budget'] = budget(db)
+        result['analytics'] = bank_analytics(db)
         result['ledger'] = [dict(row._mapping, date=row.created_at.isoformat() + 'Z') for row in db.execute(select(BankLedger).order_by(BankLedger.c.id.desc()).limit(40))]
         for row in result['ledger']: row.pop('created_at', None)
         result['loan_total'] = int(db.query(func.coalesce(func.sum(Contract.principal + Contract.interest - Contract.paid), 0)).filter_by(kind='loan', status='active').scalar())
