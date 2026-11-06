@@ -96,9 +96,22 @@ footer{margin:26px 0 0;border-top:1px solid #ad915b38;padding:16px 7px;font-size
 #loanReviewPanel textarea{width:100%;min-height:106px;border:1px solid #9dbf9788;border-radius:10px;padding:10px;color:#f4f4eb;background:#09202e;font:14px system-ui;resize:vertical}
 .rating-badge{color:#79e6ac;padding:5px 12px;border:1px solid #63bb8e80;border-radius:99px;display:inline-block;font:750 15px Georgia}
 .rating-badge.warning{color:#e9c576;border-color:#d5ab6380}.rating-badge.bad{color:#ffa79c;border-color:#dd746f8a}
+
+.credit-rating-card{margin:13px 0 16px;background:linear-gradient(134deg,#12383d,#0b1c2b 75%);border:1px solid #86bca078}
+.credit-rating-card .section-head{margin-bottom:8px}.credit-rating-card .section-head h2{font-size:21px;margin:2px 0 0;color:#e8d69b}
+.credit-score{font:800 clamp(28px,7vw,45px) Georgia,serif;color:#86f0bb;text-shadow:0 0 18px #4dec9f3a}
+.credit-track{height:10px;background:#244851;border-radius:100px;overflow:hidden;box-shadow:inset 0 2px 5px #0007}
+.credit-track span{display:block;height:100%;background:linear-gradient(90deg,#c9b667,#67e2a8);border-radius:100px;transition:width .3s}
+.credit-summary{display:flex;flex-wrap:wrap;justify-content:space-between;gap:8px;color:#d0e6d8;margin-top:10px;font-size:12px}
+.credit-rating-card .muted{font-size:11px;margin:11px 0 0;line-height:1.5}
+.application-credit{border:1px solid #4e9b83a1;background:#0b282c;border-radius:13px;padding:12px;margin-top:11px}
+.application-credit b{font:700 25px Georgia;color:#91f0b8}
+.application-credit p{color:#b6d5c6;font-size:12px;margin:5px 0}
+#creditHistoryPanel{min-width:0}#loanCreditHistory .row{padding:10px 0}
+#creditDecisionPanel textarea{width:100%;min-height:95px;resize:vertical;border:1px solid #9ab6a6;border-radius:12px;color:#e9f5ef;background:#071a25;padding:10px}
 </style></head><body><header><div class="crest"><span class="crest-crown">♛</span><span>SCM</span></div><div class="brand-title"><h1>SCM БАНК</h1><p id="roleTitle">Единый банк экосистемы</p></div><span id="visibilityPill" class="visibility-pill" hidden>Закрытый доступ</span><button id="refresh" class="flat" aria-label="Обновить">↻</button></header><main><p id="status" role="status" aria-live="polite">Подключаемся к SCM Банку…</p><div id="operationReceipt" class="receipt" hidden role="status"><span class="receipt-mark">✓</span><div><strong id="receiptTitle">Операция подтверждена</strong><p id="receiptDetail"></p></div><button id="receiptClose" class="flat" aria-label="Скрыть уведомление">×</button></div><button id="retryPending" hidden>Повторить незавершённую операцию</button><div id="content" hidden>
 <section id="home"><div class="dashboard-welcome"><span class="live-dot"></span>SCM FINANCE <span id="helloRole">Личный кабинет</span></div><div class="grid" id="overviewGrid"><article class="card gold"><div class="hero-ornament" aria-hidden="true"><span>Е</span><span>Е</span><span>Е</span></div><p class="eyebrow">МОЙ ЕДИНЫЙ БАЛАНС</p><div class="big" id="myBalance">—</div><strong id="myName"></strong><p class="muted">Игровые Е · Синхронизация SCM Bot и Clicker</p><button id="walletHistoryOpen">История операций <span aria-hidden="true">›</span></button></article><article class="card" id="treasuryCard" hidden><p class="eyebrow">Казна банка</p><div class="big" id="treasury">—</div><div class="row"><small>Свободно с учётом резервов</small><b id="available"></b></div><p id="budgetWarning" class="muted"></p></article><article class="card" id="payrollCard" hidden><p class="eyebrow">Моя зарплата</p><div class="big" id="mySalary"></div><p class="muted" id="salaryDate"></p><span class="badge">Общий оклад с SCM Bot</span></article></div>
-<div class="quickbar"><button class="quick-action" data-tab="products"><span>◈</span><strong>Открыть вклад</strong><small>Программы</small></button><button class="quick-action" data-tab="products"><span>♧</span><strong>Кредит</strong><small>Подать заявку</small></button><button class="quick-action" id="walletQuick"><span>▤</span><strong>История</strong><small>Движение Е</small></button></div><div class="card" id="directorStats" hidden><div class="stats"><div class="stat"><b id="staffCount"></b><small>Сотрудников и директоров</small></div><div class="stat"><b id="loanTotal"></b><small>Долг по кредитам · Е</small></div><div class="stat"><b id="publicStatus"></b><small>Видимость пользователям</small></div></div></div>
+<article class="card credit-rating-card"><div class="section-head"><div><p class="eyebrow">МОЯ КРЕДИТНАЯ ИСТОРИЯ</p><h2>Кредитный рейтинг</h2></div><strong class="credit-score" id="myCreditScore">100%</strong></div><div class="credit-track"><span id="myCreditProgress" style="width:100%"></span></div><div class="credit-summary"><span id="myCreditOnTime">Без просрочек</span><span id="myCreditLate">Просрочек: 0</span></div><p id="creditExplanation" class="muted">Начальный рейтинг каждого игрока — 100%. Своевременные выплаты сохраняют высокий рейтинг.</p></article><div class="quickbar"><button class="quick-action" data-tab="products"><span>◈</span><strong>Открыть вклад</strong><small>Программы</small></button><button class="quick-action" data-tab="products"><span>♧</span><strong>Кредит</strong><small>Подать заявку</small></button><button class="quick-action" id="walletQuick"><span>▤</span><strong>История</strong><small>Движение Е</small></button></div><div class="card" id="directorStats" hidden><div class="stats"><div class="stat"><b id="staffCount"></b><small>Сотрудников и директоров</small></div><div class="stat"><b id="loanTotal"></b><small>Долг по кредитам · Е</small></div><div class="stat"><b id="publicStatus"></b><small>Видимость пользователям</small></div></div></div>
 <article class="card analytics-card" id="analyticsCard" hidden><div class="section-head"><h2>Обзор SCM Банка</h2><span class="badge">Последние 7 дней</span></div><div class="analytics-kpis"><div><small>Активные вклады</small><b id="analyticsDeposits">0</b></div><div><small>Выданные кредиты</small><b id="analyticsLoans">0</b></div><div><small>Заявок на рассмотрении</small><b id="analyticsPending">0</b></div></div><div id="analyticsChart" class="analytics-chart" role="img" aria-label="Движение средств банка за семь дней"></div><p class="muted">Фактическое чистое движение Е по журналу. Отрицательные значения — выплаты банка, положительные — поступления. График не является доходностью вкладов.</p></article><article class="card" id="payrollOverview" hidden><div class="section-head"><h2>Зарплаты персонала</h2><span class="badge">Единый учёт SCM Bot</span></div><div class="analytics-kpis"><div><small>Окладов назначено / месяц</small><b id="salaryBudget">—</b></div><div><small>Начислено в этом месяце</small><b id="salaryPaidMonth">—</b></div><div><small>Выплат в этом месяце</small><b id="salaryPaymentsCount">—</b></div></div><p class="muted">Зарплаты начисляются действующим администраторам по правилам SCM Bot. Оклад — это настройка будущих начислений, а не мгновенная выплата.</p><div class="actions"><button id="payrollRun" class="primary">Проверить и начислить положенные зарплаты</button><button data-tab="staff">Оклады сотрудников</button></div></article><section class="featured-offers" id="homeOffersSection"><div class="section-head"><h2>Программы вкладов</h2><button data-tab="products" class="flat">Все программы ›</button></div><div class="offer-grid" id="homeOffers"></div></section><div class="grid"><article class="card"><h2>Кредиты</h2><p class="muted" id="loanSummary"></p><button class="primary" data-tab="products">Условия и мои договоры</button></article><article class="card"><h2>Вклады</h2><p class="muted" id="depositSummary"></p><button data-tab="products">Вклады и доходность</button></article></div>
 <article class="card" id="staffHome" hidden><h2>Рабочее место</h2><div class="row"><div><strong>Кредитные заявки</strong><small>Проверка и одобрение сотрудниками банка</small></div><button data-tab="applications" id="applicationCount">Открыть</button></div><div class="row" id="staffShortcut" hidden><div><strong>Персонал банка</strong><small>Тот же состав, что в администрации SCM Bot</small></div><button data-tab="staff">Управлять</button></div></article>
 <article class="card" id="salaryHistoryCard" hidden><h2>Мои выплаты зарплаты</h2><div id="salaryHistory"></div></article></section>
@@ -132,7 +145,7 @@ footer{margin:26px 0 0;border-top:1px solid #ad915b38;padding:16px 7px;font-size
 <details><summary>Журнал и резервные копии</summary><p>В «Журнале» проверяйте выплаты, изменения Е, разрешения, проценты, вклады и кредиты. Полный ZIP-бэкап SCM Bot + Clicker хранит банковские таблицы вместе с основной базой. Перед обновлением сделайте полный бэкап.</p></details></article></section>
 <section id="journal" hidden><div class="section-head"><h2>Журнал банка</h2></div><article class="card"><h3>Движение Е</h3><p class="muted">Приход со знаком «+», выплата — «−». Учёт начинается с установки банка; прошлые списания не зачисляются повторно.</p><label class="field journal-filter">Показать операции <select id="ledgerSource"><option value="">Все источники</option></select></label><div id="moneyLog"></div><button id="moreLedger" hidden>Показать ещё операции</button></article><article class="card"><h3>Действия и договоры</h3><p class="muted">Для сохранения всей базы банка используйте полный ZIP «SCM Bot + Clicker» в суперадмин-панели бота.</p><div id="auditLog"></div><button id="moreAudit" hidden>Показать ещё</button></article></section>
 <footer><span class="footer-logo">♛ SCM</span> Е — игровая валюта SCM · Без вывода денег и обмена на реальные средства</footer></div></main><nav id="navigation" hidden></nav>
-<dialog id="walletHistory"><button class="close" aria-label="Закрыть">×</button><h2>Мои операции</h2><div id="walletEntries"></div><button id="moreWallet" hidden>Показать ещё</button></dialog><dialog id="confirmPanel"><button class="close" aria-label="Закрыть">×</button><h2 id="confirmTitle"></h2><p id="confirmText"></p><label class="field" id="confirmAmountWrap" hidden>Сумма, Е<input id="confirmAmount" type="number" min="1" step="1" inputmode="numeric"></label><p id="confirmError" role="alert"></p><div class="actions"><button class="primary" id="confirmAction">Подтвердить</button><button class="cancel">Отмена</button></div></dialog>
+<dialog id="creditDecisionPanel"><button class="close" aria-label="Закрыть">×</button><h2 id="creditDecisionTitle">Решение по заявке</h2><p id="creditDecisionInfo" class="muted"></p><label class="field">Причина рекомендации (от 8 символов)<textarea id="creditDecisionReason" rows="3" maxlength="250" placeholder="Опишите, почему рекомендуете одобрить или отказать"></textarea></label><p id="creditDecisionError" class="bad" role="alert"></p><button id="creditDecisionSend" class="primary">Подтвердить рекомендацию</button></dialog><dialog id="creditHistoryPanel"><button class="close" aria-label="Закрыть">×</button><h2>Кредитный рейтинг игрока</h2><strong id="loanCreditScore" class="credit-score">100%</strong><p id="loanCreditSummary" class="muted"></p><div id="loanCreditHistory"></div></dialog><dialog id="walletHistory"><button class="close" aria-label="Закрыть">×</button><h2>Мои операции</h2><div id="walletEntries"></div><button id="moreWallet" hidden>Показать ещё</button></dialog><dialog id="confirmPanel"><button class="close" aria-label="Закрыть">×</button><h2 id="confirmTitle"></h2><p id="confirmText"></p><label class="field" id="confirmAmountWrap" hidden>Сумма, Е<input id="confirmAmount" type="number" min="1" step="1" inputmode="numeric"></label><p id="confirmError" role="alert"></p><div class="actions"><button class="primary" id="confirmAction">Подтвердить</button><button class="cancel">Отмена</button></div></dialog>
 <dialog id="loanReviewPanel"><button class="close" aria-label="Закрыть">×</button><h2 id="loanReviewTitle">Рекомендация по кредиту</h2><p id="loanReviewDescription" class="muted"></p><label class="field">Причина решения<textarea id="loanReviewReason" rows="3" maxlength="250" placeholder="Оценка истории погашений и просрочек (от 8 символов)"></textarea></label><p id="loanReviewError" class="bad" role="alert"></p><div class="actions"><button class="primary" id="loanReviewContinue">Перейти к подтверждению</button><button class="cancel">Отмена</button></div></dialog><dialog id="hirePanel"><button class="close" aria-label="Закрыть">×</button><h2>Нанять сотрудника</h2><p class="muted">Найдите зарегистрированного пользователя по Telegram ID, игровому нику или @username. Назначение также даст ему права администратора SCM Bot.</p><label class="field">Найти пользователя<input id="peopleQuery" autocomplete="off" placeholder="ID, ник или @username"></label><button id="peopleSearch">Найти</button><p id="peopleStatus" class="muted" role="status"></p><div id="peopleList" class="list"></div></dialog>
 <script>
 'use strict';
@@ -157,6 +170,11 @@ function tabs(){const base=[['home','Главная','⌂'],['products','Дог�
 document.querySelectorAll('[data-tab]').forEach(b=>b.onclick=()=>showTab(b.dataset.tab));
 function render(){const director=app.role==='director',staff=app.role!=='customer',cfg=app.terms,tier=staff?'employee':'customer';
 $('helloRole').textContent=director?'Директор банка':app.role==='manager'?'Руководитель банка':staff?'Сотрудник':'Личный кабинет';
+const rating=app.credit_rating||{score:100,completed_on_time:0,late_repaid:0,active_overdue:0,rule:''};
+$('myCreditScore').textContent=rating.score+'%';$('myCreditProgress').style.width=rating.score+'%';
+$('myCreditOnTime').textContent='Погашено вовремя: '+fmt(rating.completed_on_time||0);
+$('myCreditLate').textContent='Просрочек: '+fmt((rating.late_repaid||0)+(rating.active_overdue||0));
+$('creditExplanation').textContent=rating.score===100?'У вас 100%. При погашении кредитов вовремя рейтинг не снижается.':(rating.rule||'Рейтинг снижен из-за просрочек. История сохраняется.');
 $('visibilityPill').hidden=!director;$('visibilityPill').textContent=app.public_enabled?'Публичный доступ':'Закрытый доступ';
 $('helpStaff').hidden=!staff;$('helpDirector').hidden=!director;
 $('analyticsCard').hidden=!director;$('payrollOverview').hidden=!director;
@@ -235,8 +253,103 @@ $('walletQuick').onclick=()=>void walletHistory();
 function renderStaff(){$('staffList').replaceChildren();for(const p of app.staff){const c=element('article',undefined,'card person'),left=element('div');left.append(element('h3',p.name),element('p','ID '+p.id+(p.username?' · @'+p.username:''),'muted'));c.append(left,element('span',p.role==='director'?'Директор':p.role==='manager'?'Руководитель':'Сотрудник','badge'));c.append(row('Оклад',p.last_paid_at?'Последняя выплата: '+date(p.last_paid_at):'Выплат ещё не было',fmt(p.monthly_salary)+' Е / мес.'));c.append(element('p','Рассмотрено кредитных заявок: '+p.reviewed,'muted'));const a=element('div',undefined,'actions');a.append(button('Настроить оклад',()=>directorAction('Оклад сотрудника',p.name+'\nНовый ежемесячный оклад в Е. Настройка общая с SCM Bot; разовой выплаты сейчас не будет.',{action:'salary',user_id:p.id},p.monthly_salary)));if(p.role!=='director')a.append(button(p.role==='manager'?'Снять руководство':'Назначить руководителем',()=>directorAction('Изменить полномочия?',p.name+'\nРуководитель сможет создавать, изменять и выключать программы вкладов, но не сможет выпускать капитал или назначать сотрудников.',{action:'manager',user_id:p.id,enabled:p.role!=='manager'})));if(!p.protected)a.append(button('Снять с должности',()=>directorAction('Снять с должности?',p.name+'\nБудут отозваны права сотрудника банка и администратора SCM Bot. Действующие личные кредиты и вклады сохранятся.',{action:'dismiss',user_id:p.id}),'danger'));c.append(a);if(p.protected)c.append(element('small','Роль задана на сервере; снять её здесь нельзя.','muted'));$('staffList').append(c)}}
 const statusNames={pending:'На рассмотрении',active:'Действует',closed:'Закрыт',cancelled:'Отменён',rejected:'Отказано'};
 function renderContracts(){$('contracts').replaceChildren();for(const c of app.contracts){const box=element('article',undefined,'card contract');box.append(element('h3',(c.kind==='loan'?'Кредит':(c.terms.name||'Вклад'))+' №'+c.id));const meta=element('div',undefined,'meta');meta.append(element('span',statusNames[c.status]||c.status,'badge'),element('span',percent(c.terms.bps)+' за '+c.terms.days+' дн.','badge'));box.append(meta,row('Сумма договора','Открыт: '+date(c.created_at),fmt(c.principal)+' Е'),row(c.kind==='loan'?'Проценты банка':c.status==='closed'?'Начисленный доход':'Доход по вкладу','Условия зафиксированы',fmt(c.kind==='deposit'&&c.status==='closed'?Math.max(0,c.paid-c.principal):c.interest)+' Е'));if(c.kind==='loan')box.append(row('Осталось вернуть',c.due_at?'Срок: '+date(c.due_at):'Срок начнётся после одобрения',fmt(c.remaining)+' Е',c.status==='active'&&Date.now()>Date.parse(c.due_at)?'bad':''));else box.append(row(c.status==='closed'?'Возвращено':'К возврату',c.due_at?'Дата: '+date(c.due_at):'',fmt(c.status==='closed'?c.paid:c.principal+c.interest)+' Е'));if(c.status==='active'&&c.kind==='loan')box.append(button('Погасить',()=>confirm('Погашение кредита №'+c.id,'Осталось: '+fmt(c.remaining)+' Е. Можно внести часть или погасить полностью.','finance',{action:'loan_repay',contract_id:c.id},c.remaining)));if(c.status==='pending')box.append(button('Отменить заявку',()=>confirm('Отменить заявку?', 'Кредит ещё не выдан, Е не списываются.','finance',{action:'loan_cancel',contract_id:c.id})));if(c.status==='active'&&c.kind==='deposit'){const mature=Date.now()>=Date.parse(c.due_at);box.append(button(mature?'Получить вклад':'Закрыть досрочно',()=>confirm('Закрыть вклад №'+c.id,mature?'На баланс вернётся '+fmt(c.principal+c.interest)+' Е.':'На баланс вернётся '+fmt(c.principal)+' Е. Проценты за незавершённый срок не начисляются.','finance',{action:'deposit_close',contract_id:c.id})))}$('contracts').append(box)}if(!app.contracts.length)$('contracts').append(element('p','У вас пока нет кредитов и вкладов.','empty'))}
-function renderApplications(){$('applicationList').replaceChildren();for(const c of app.applications){const box=element('article',undefined,'card');box.append(element('h3',c.person.name+' · №'+c.id),element('p','ID '+c.user_id+' · '+date(c.created_at),'muted'),row('Запрашивает',percent(c.terms.bps)+' на '+c.terms.days+' дней',fmt(c.principal)+' Е'),row('Вернуть банку','Сумма вместе с процентами',fmt(c.principal+c.interest)+' Е'));const a=element('div',undefined,'actions');for(const [action,title]of [['loan_approve','Одобрить'],['loan_reject','Отклонить']]){const b=button(title,()=>confirm(title+' заявку №'+c.id+'?',c.person.name+'\nК выдаче '+fmt(c.principal)+' Е, к возврату '+fmt(c.principal+c.interest)+' Е. Условия договора сохраняются.','finance',{action,contract_id:c.id}),action==='loan_approve'?'primary':'');b.disabled=c.user_id===app.person.id;a.append(b)}box.append(a);if(c.user_id===app.person.id)box.append(element('p','Вашу заявку должен рассмотреть другой сотрудник.','muted'));$('applicationList').append(box)}if(!app.applications.length)$('applicationList').append(element('p','Заявок на рассмотрении нет.','empty'))}
-
+let pendingCreditDecision=null;
+function creditSummaryCard(c){
+ const cr=c.credit_rating||{score:100,completed_on_time:0,late_repaid:0,active_overdue:0};
+ const box=element('div',undefined,'application-credit');
+ box.append(element('b','Рейтинг '+cr.score+'%'),
+    element('p','Начальный: 100% · Кредитов погашено вовремя: '+fmt(cr.completed_on_time||0)),
+    element('p','Просрочек в истории: '+fmt(cr.late_repaid||0)+' · Текущих просрочек: '+fmt(cr.active_overdue||0)));
+ return box;
+}
+function showLoanRating(c){
+ const cr=c.credit_rating||{score:100,loans:[],rule:''};
+ $('loanCreditScore').textContent=cr.score+'%';
+ $('loanCreditSummary').textContent=(cr.rule||'Изначально рейтинг 100%. Просрочки снижают его.')+
+    (c.has_access?' Доступ к подробной кредитной истории подтверждён.':' Для просмотра подробной истории потребуется разрешение суперадмина.');
+ $('loanCreditHistory').replaceChildren();
+ if(c.credit_history)for(const item of c.credit_history){
+   $('loanCreditHistory').append(row('Кредит №'+item.contract_id+' · '+(statusNames[item.status]||item.status),
+      'Просрочка '+item.overdue_days+' дн. · Снижение '+item.penalty+'%',
+      fmt(item.principal)+' Е'));
+ }
+ if(!c.credit_history)$('loanCreditHistory').append(element('p',
+   'В карточке заявки показаны оценка и история соблюдения сроков. Подробные суммы прошлых кредитов доступны после одобрения доступа к клиенту.','muted'));
+ openPanel('creditHistoryPanel');
+}
+function requestCreditClientAccess(c){
+ showTab('clients');
+ clientSelected=c.person;
+ $('clientRequestCard').hidden=false;
+ $('clientRequestTarget').textContent=c.person.name+' · Telegram ID '+c.user_id;
+ $('clientAccessScope').value='manage';
+ $('clientRequestReason').value='Проверка кредитной заявки №'+c.id;
+ $('clientRequestCard').scrollIntoView({block:'nearest'});
+}
+function beginCreditDecision(c,decision){
+ pendingCreditDecision={id:c.id,decision};
+ $('creditDecisionTitle').textContent=decision==='approve'?'Рекомендовать одобрение':'Рекомендовать отказ';
+ $('creditDecisionInfo').textContent='Заявка №'+c.id+' · '+c.person.name+' · '+fmt(c.principal)+' Е · рейтинг '+(c.credit_rating?.score??100)+'%. Решение передаётся суперадминистратору. Выдачи Е сейчас не будет.';
+ $('creditDecisionReason').value='';
+ $('creditDecisionError').textContent='';
+ openPanel('creditDecisionPanel');
+}
+$('creditDecisionSend').onclick=()=>{
+ if(!pendingCreditDecision)return;
+ const explanation=$('creditDecisionReason').value.trim();
+ if(explanation.length<8){$('creditDecisionError').textContent='Укажите причину не короче 8 символов';return}
+ const {id,decision}=pendingCreditDecision;
+ confirm('Передать рекомендацию суперадмину?',
+    'Заявка №'+id+'\n'+(decision==='approve'?'Рекомендуете одобрить':'Рекомендуете отклонить')+
+    '\nПричина: '+explanation+'\nКредит не будет выдан до окончательного решения суперадмина.',
+    'finance',{action:decision==='approve'?'loan_recommend_approve':'loan_recommend_reject',
+        contract_id:id,explanation});
+};
+function renderApplications(){
+ $('applicationList').replaceChildren();
+ for(const c of app.applications){
+  const box=element('article',undefined,'card');
+  box.append(element('h3',c.person.name+' · Заявка №'+c.id),
+             element('p','Telegram ID '+c.user_id+' · '+date(c.created_at),'muted'),
+             row('Запрошено','Ставка '+percent(c.terms.bps)+' за '+c.terms.days+' дней',fmt(c.principal)+' Е'),
+             row('К возврату','Основной долг + проценты',fmt(c.principal+c.interest)+' Е'),
+             creditSummaryCard(c));
+  const actions=element('div',undefined,'actions');
+  actions.append(button('Посмотреть кредитный рейтинг',()=>showLoanRating(c)));
+  if(c.recommendation){
+   box.append(element('p','Рекомендация: '+(c.recommendation.recommendation==='approve'?'ОДОБРИТЬ':'ОТКЛОНИТЬ')+
+      ' · Сотрудник ID '+c.recommendation.employee_id+' · '+c.recommendation.explanation,'muted'));
+  }
+  if(c.user_id===app.person.id){
+   box.append(element('p','Свою заявку рассматривать нельзя.','muted'));
+  }else if(app.role==='director'){
+   if(c.recommendation?.recommendation==='approve'){
+    actions.append(button('Окончательно одобрить и выдать Е',()=>confirm(
+      'Выдать кредит после рекомендации?',
+      'Игрок '+c.person.name+' · рейтинг '+(c.credit_rating?.score??100)+'%\n'+
+      'Зачислить '+fmt(c.principal)+' Е. К возврату '+fmt(c.principal+c.interest)+
+      ' Е.\\nОперация необратима после подтверждения и записывается в журнал.',
+      'finance',{action:'loan_approve',contract_id:c.id}),'primary'));
+   }else if(!c.recommendation){
+    box.append(element('p','Ожидается рекомендация сотрудника банка. Выдача Е заблокирована.','muted'));
+   }
+   actions.append(button('Окончательно отклонить',()=>confirm(
+      'Отказать в выдаче кредита?',c.person.name+' · заявка №'+c.id+
+      '\nЕ не будут начислены. Отказ увидит игрок.',
+      'finance',{action:'loan_reject',contract_id:c.id}),'danger'));
+  }else if(c.recommendation){
+   box.append(element('p','Ожидается окончательное решение суперадминистратора.','muted'));
+  }else if(c.can_recommend){
+   actions.append(button('Рекомендовать одобрение',()=>beginCreditDecision(c,'approve'),'primary'));
+   actions.append(button('Рекомендовать отказ',()=>beginCreditDecision(c,'reject'),'danger'));
+  }else{
+   box.append(element('p','Для работы с заявкой запросите разрешение суперадмина на управление клиентом.','muted'));
+   actions.append(button('Запросить доступ',()=>requestCreditClientAccess(c)));
+  }
+  box.append(actions);$('applicationList').append(box);
+ }
+ if(!app.applications.length)$('applicationList').append(element('p','Заявок на рассмотрении нет.','empty'));
+}
 function depositProducts(){
   const c=app.terms;
   return c.deposit_products||[{id:'standard',name:'Стандартный вклад',enabled:true,days:c.deposit_days,bps:c.deposit_bps,minimum:1,maximum:c.deposit_max}];
