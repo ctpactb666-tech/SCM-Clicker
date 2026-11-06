@@ -535,12 +535,13 @@ async def client_profile(req):
     with SessionLocal() as db:
         if uid not in staff_ids(db) or not client_permission(db, uid, target):
             raise web.HTTPForbidden(text='Нет разрешения на просмотр этого счёта')
-        from bank_finance import Contract, serialize, wallet_balance
+        from bank_finance import Contract, serialize, wallet_balance, credit_rating
         from clicker_api import core_chat_id
         items = db.query(Contract).filter_by(user_id=target).order_by(Contract.id.desc()).limit(100).all()
         history = db.query(PlusPoint).filter_by(chat_id=core_chat_id(db), receiver_id=target).order_by(
             PlusPoint.id.desc()).limit(25).all()
         return web.json_response({'person':label(db, target), 'balance':wallet_balance(db,target),
+             'credit_rating':credit_rating(db, target),
              'contracts':[serialize(c) for c in items],
              'history':[{'id':h.id,'source':h.reason,'amount':h.amount,
                          'date':h.created_at.isoformat()+'Z'} for h in history],
