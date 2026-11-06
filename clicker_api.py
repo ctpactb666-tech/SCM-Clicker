@@ -2809,6 +2809,11 @@ _DB_EXECUTOR = _ThreadPoolExecutor(max_workers=_configured_db_workers(), thread_
 # Stripe per-account locks bound to the main aiohttp event loop. Serialize
 # competing clicks, bonuses, upgrades and transfers within this worker process.
 _USER_LOCKS = [_asyncio.Lock() for _ in range(512)]
+# Bank ledger operations already require the same database-wide admission
+# lock. Acquire one lightweight async gate BEFORE entering worker threads to
+# prevent competing directors/employees from exhausting DB connections or
+# deadlocking the bank's shared write transaction on SQLite/PostgreSQL.
+_BANK_WRITE_LOCK = _asyncio.Lock()
 # Rate-limited slow-request diagnostics; successful rapid tap access logs remain off.
 _SLOW_HTTP_LAST_LOG = {}
 
@@ -2955,7 +2960,16 @@ def _offload(handler):
             # them behind a player's rapid Clicker taps/other money writes.
             # POST endpoints keep exactly the existing serialization and
             # independent DB transaction/wallet idempotency guards.
-            is_bank_read = req.method == 'GET' and req.path.startswith('/api/bank/')
+            is_bank = req.path.startswith('/api/bank/')
+            is_bank_read = is_bank and req.method == 'GET'
+            if is_bank and req.method == 'POST':
+                # Preserve original per-user serialisation as well as the
+                # database-side idempotency and ledger transaction locks.
+                async with _BANK_WRITE_LOCK:
+                    if uid:
+                        async with _USER_LOCKS[int(uid) % len(_USER_LOCKS)]:
+                            return await current_loop.run_in_executor(_DB_EXECUTOR, _run_in_own_loop)
+                    return await current_loop.run_in_executor(_DB_EXECUTOR, _run_in_own_loop)
             if uid and not is_bank_read:
                 async with _USER_LOCKS[int(uid) % len(_USER_LOCKS)]:
                     return await current_loop.run_in_executor(_DB_EXECUTOR, _run_in_own_loop)
