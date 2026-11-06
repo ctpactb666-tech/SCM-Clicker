@@ -111,11 +111,8 @@ def overdue_penalty(days):
     return 0 if days <= 0 else 5 if days <= 7 else 10 if days <= 30 else 20
 
 
-def credit_rating(db, uid, now=None):
-    """Objective, reproducible score; no private activity tracking."""
-    now = now or datetime.utcnow()
-    loans = db.query(Contract).filter_by(user_id=uid, kind='loan').order_by(Contract.id.desc()).all()
-    incidents = {r.loan_id: r for r in db.query(CreditDelinquency).filter_by(user_id=uid).all()}
+def _credit_rating_from_rows(uid, loans, incidents, review, now):
+    """Pure score calculation shared by personal and bulk application views."""
     late_now = 0
     penalty = sum(r.penalty for r in incidents.values())
     loan_history = []
@@ -131,7 +128,6 @@ def credit_rating(db, uid, now=None):
             'due_at': loan.due_at.isoformat() + 'Z' if loan.due_at else None,
             'overdue_days': days if days else incident.days_late if incident else 0,
             'penalty': overdue_penalty(days) if days else incident.penalty if incident else 0})
-    review = db.get(CreditScoreReview, uid)
     # A reviewed score supersedes old penalties at the review date. Late
     # payments *after* that review continue decreasing the rating.
     if review:
@@ -150,6 +146,35 @@ def credit_rating(db, uid, now=None):
             'rule': 'Просрочка 1–7 дней: −5%; 8–30 дней: −10%; 31+ дней: −20%.',
             'loans': loan_history}
 
+
+
+def credit_rating(db, uid, now=None):
+    """Objective, reproducible score; no private activity tracking."""
+    now = now or datetime.utcnow()
+    loans = db.query(Contract).filter_by(user_id=uid, kind='loan').order_by(Contract.id.desc()).all()
+    incidents = {r.loan_id: r for r in db.query(CreditDelinquency).filter_by(user_id=uid).all()}
+    return _credit_rating_from_rows(uid, loans, incidents, db.get(CreditScoreReview, uid), now)
+
+
+def bulk_credit_ratings(db, user_ids, now=None):
+    """Bounded queries for up to 100 simultaneous applicants (not N+1)."""
+    user_ids = list(dict.fromkeys(user_ids))
+    if not user_ids:
+        return {}
+    from collections import defaultdict
+    loans = defaultdict(list)
+    for row in db.query(Contract).filter(Contract.kind == 'loan',
+            Contract.user_id.in_(user_ids)).order_by(Contract.id.desc()).all():
+        loans[row.user_id].append(row)
+    incidents = defaultdict(dict)
+    for row in db.query(CreditDelinquency).filter(
+            CreditDelinquency.user_id.in_(user_ids)).all():
+        incidents[row.user_id][row.loan_id] = row
+    reviews = {row.user_id: row for row in db.query(CreditScoreReview).filter(
+        CreditScoreReview.user_id.in_(user_ids)).all()}
+    timestamp = now or datetime.utcnow()
+    return {uid: _credit_rating_from_rows(uid, loans[uid], incidents[uid],
+                                         reviews.get(uid), timestamp) for uid in user_ids}
 
 def loan_review_details(db, loan_id):
     r = db.get(LoanRecommendation, loan_id)
