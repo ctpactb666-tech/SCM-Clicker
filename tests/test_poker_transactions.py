@@ -166,6 +166,18 @@ class Transactions(unittest.TestCase):
         ticket=join(2,0);run(2,ticket)
         with self.assertRaises(poker.Conflict):run(2,{**ticket,'seat':1})
 
+    def test_polling_never_takes_game_lock_and_keeps_presence(self):
+        run(2,join(2,0))
+        with patch.dict(sys.modules,STUBS), patch.object(poker,'lock',side_effect=AssertionError('poll locked game')):
+            result=poker.read_state(2,now=1070)
+        self.assertEqual(result['own_table'],1)
+        run(3,now=1080)
+        with Session() as db:
+            saved=json.loads(db.get(poker.PokerTable,1).state)
+            self.assertEqual(saved['seats'][0]['uid'],2)
+            self.assertEqual(saved['seats'][0]['seen'],1070)
+        self.assertEqual(self.total(),140000)
+
     def test_schema_and_routes_include_poker(self):
         api._offload=lambda handler:handler
         with patch.dict(sys.modules,STUBS):

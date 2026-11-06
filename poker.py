@@ -7,7 +7,7 @@ import re
 import time
 from pathlib import Path
 from aiohttp import web
-from sqlalchemy import Column, Integer, BigInteger, String, Text, UniqueConstraint, text
+from sqlalchemy import Column, Integer, BigInteger, String, Text, Float, UniqueConstraint, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import declarative_base
 from models import SessionLocal, engine, NicknameRegistry
@@ -22,6 +22,12 @@ log = logging.getLogger('scm.poker')
 class PokerLock(Base):
     __tablename__ = 'scm_poker_lock'
     id = Column(Integer, primary_key=True)
+
+
+class PokerPresence(Base):
+    __tablename__ = 'scm_poker_presence'
+    user_id = Column(BigInteger, primary_key=True, autoincrement=False)
+    seen = Column(Float, nullable=False, index=True)
 
 
 class PokerTable(Base):
@@ -117,8 +123,11 @@ def cleanup(db, state, now):
 def advance_all(db, rows, now):
     states = {}
     public = public_enabled(db)
+    presence = dict(db.query(PokerPresence.user_id, PokerPresence.seen).filter(PokerPresence.seen >= now - 100).all())
     for row in rows:
         state = json.loads(row.state)
+        for player in state['seats']:
+            if player: player['seen'] = max(player['seen'], presence.get(player['uid'], 0))
         if not public:
             for player in state['seats']:
                 if player and not allowed(db, player['uid']): player['leaving'] = True
@@ -247,10 +256,37 @@ def tick_tables():
         db.commit()
 
 
+def read_state(uid, now=None):
+    """Polling never takes the global money/hand lock or writes table JSON.
+
+    Presence has its own per-user row, avoiding lost updates against a hand
+    transaction and preventing nine polling clients from serializing play.
+    """
+    now = time.time() if now is None else now
+    with SessionLocal() as db:
+        rows = db.query(PokerTable).order_by(PokerTable.id).all()
+        states = {row.id: json.loads(row.state) for row in rows}
+        own_table, _ = user_seat(states, uid)
+        if not allowed(db, uid) and own_table is None:
+            raise PermissionError('SCM Казино пока доступно только администрации')
+        if own_table is not None:
+            if db.get_bind().dialect.name == 'postgresql':
+                from sqlalchemy.dialects.postgresql import insert
+            else:
+                from sqlalchemy.dialects.sqlite import insert
+            stmt = insert(PokerPresence).values(user_id=uid, seen=now)
+            db.execute(stmt.on_conflict_do_update(index_elements=[PokerPresence.user_id],
+                set_={'seen': now}, where=PokerPresence.seen < now))
+        result = {'balance': _wallet_read(db, uid), 'own_table': own_table, 'is_super': is_super(uid),
+                  'tables': [snapshot(row, states[row.id], uid, now) for row in rows]}
+        db.commit()
+        return result
+
+
 async def state(req):
     from clicker_api import j
     uid = _principal(req)
-    try: return j(operate(uid))
+    try: return j(read_state(uid))
     except PermissionError as exc: return j({'error': str(exc)}, 403)
 
 
