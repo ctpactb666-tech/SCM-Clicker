@@ -5,7 +5,7 @@ const fs=require('fs'),assert=require('node:assert/strict');
  const page=await browser.newPage({viewport:{width:390,height:844}}),errors=[];
  page.on('pageerror',error=>errors.push(String(error)));
  let fail=false,balance=8219,stateCalls=0;
- await page.addInitScript(()=>window.Telegram={WebApp:{initData:'signed-casino-test',ready(){},expand(){},BackButton:{hide(){}}}});
+ await page.addInitScript(()=>window.Telegram={WebApp:{initData:'signed-casino-test',ready(){},expand(){},BackButton:{visible:false,hide(){this.visible=false},show(){this.visible=true},onClick(handler){this.handler=handler}}}});
  await page.route('https://telegram.org/**',r=>r.fulfill({body:''}));
  await page.route('https://casino.test/**',async route=>{
   const url=new URL(route.request().url());
@@ -34,18 +34,32 @@ const fs=require('fs'),assert=require('node:assert/strict');
  await page.setViewportSize({width:390,height:844});
  await page.locator('#rules').click();assert.equal(await page.locator('#rulesPanel').isVisible(),true);
  assert.match(await page.locator('#rulesPanel').innerText(),/99%/);
- await page.locator('#rulesPanel .close').click();
+ assert.equal(await page.evaluate(()=>Telegram.WebApp.BackButton.visible),true);
+ await page.evaluate(()=>Telegram.WebApp.BackButton.handler());
+ assert.equal(await page.locator('#rulesPanel').isVisible(),false);
+ assert.equal(await page.evaluate(()=>Telegram.WebApp.BackButton.visible),false);
  balance=8619;await page.locator('#history').click();
  await page.waitForFunction(()=>document.getElementById('balance').textContent.includes('619'));
  assert.match(await page.locator('#historyBody').innerText(),/выплата 400 Е/);
  assert.ok(stateCalls>=2);
- await page.locator('#historyPanel .close').click();
+ await page.keyboard.press('Escape');
+ await page.waitForFunction(()=>!Telegram.WebApp.BackButton.visible);
+ assert.equal(await page.locator('#historyPanel').isVisible(),false);
  await page.locator('#play').click();await page.waitForURL('**/slots?source=telegram#tgWebAppData=test');
  fail=true;await page.goto('https://casino.test/casino');
  await page.waitForFunction(()=>!document.getElementById('retry').hidden);
  assert.equal(await page.locator('#play').isDisabled(),true);
  assert.match(await page.locator('#status').innerText(),/основного профиля/);
  fail=false;await page.locator('#retry').click();await page.waitForFunction(()=>!document.getElementById('play').disabled);
+ balance=999999999999999;await page.locator('#history').click();
+ await page.waitForFunction(()=>document.querySelector('.wallet').classList.contains('large'));
+ await page.keyboard.press('Escape');
+ for(const width of [320,390]){
+  await page.setViewportSize({width,height:844});
+  const fits=await page.locator('#balance').evaluate(el=>{const r=el.getBoundingClientRect(),w=el.closest('.wallet').getBoundingClientRect();return r.left>=w.left&&r.right<=w.right&&document.documentElement.scrollWidth<=innerWidth});
+  assert.equal(fits,true);
+ }
  assert.deepEqual(errors,[]);await browser.close();
  console.log('Casino: signed API, shared balance, history refresh, rules, locked machines, auth failure/retry, launch context and mobile layouts passed');
 })().catch(error=>{console.error(error);process.exit(1)});
+

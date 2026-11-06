@@ -183,10 +183,11 @@ $('spin').onkeyup=e=>{if(e.key===' '||e.key==='Enter'){e.preventDefault();if(hol
 $('cancel').onclick=()=>$('confirm').close();$('accept').onclick=()=>{$('confirm').close();run()};
 document.querySelectorAll('[data-panel]').forEach(b=>b.onclick=()=>{if(held&&holdStarted)return;document.querySelectorAll('dialog[open]').forEach(d=>d.close());$(b.dataset.panel).showModal()});document.querySelectorAll('[data-close]').forEach(b=>b.onclick=()=>$(b.dataset.close).close());
 document.addEventListener('visibilitychange',()=>{if(document.hidden){stopHold();stopReelSounds();stopJackpotSound();audio?.suspend()}else if(!busy){refresh().catch(e=>{$('result').textContent=e.message})}});
-function returnToCasino(){stopHold();if(busy||pending){$('result').textContent='Дождитесь результата вращения';return}stopReelSounds();stopJackpotSound();location.assign('/casino'+location.search+location.hash)}
+function returnToCasino(){const panel=document.querySelector('dialog[open]');if(panel){panel.close();return}stopHold();if(busy||pending){$('result').textContent='Дождитесь результата вращения';return}stopReelSounds();stopJackpotSound();location.assign('/casino'+location.search+location.hash)}
 $('casinoBack').onclick=returnToCasino;
 try{tg?.BackButton?.show();tg?.BackButton?.onClick(returnToCasino)}catch(_){}
 refresh().then(()=>{if(pending)$('result').textContent='Есть незавершённый запрос. Проверьте его результат кнопкой ниже.'}).catch(e=>{$('result').textContent=e.message;$('result').className='result error';$('spin').textContent='Игра недоступна'});
 
 </script></body></html>
+
 

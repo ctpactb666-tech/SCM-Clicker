@@ -174,12 +174,21 @@ const fs=require('fs'),assert=require('node:assert/strict');
  await page.locator('#spin').click();
  assert.equal(await page.locator('#confirm').isVisible(),true);
  assert.match(await page.locator('#confirmText').innerText(),/3/);
- await page.locator('#cancel').click();
+ const spinsBeforeBack=spins;
+ await page.evaluate(()=>returnToCasino());
+ assert.equal(await page.locator('#confirm').isVisible(),false);
+ assert.equal(spins,spinsBeforeBack);
+ assert.match(page.url(),/slots\?/);
+ await page.locator('[data-panel="history"]').click();
+ await page.evaluate(()=>returnToCasino());
+ assert.equal(await page.locator('#history').isVisible(),false);
+ assert.match(page.url(),/slots\?/);
  await page.locator('#casinoBack').click();
  await page.waitForURL('**/casino?source=telegram#tgWebAppData=test');
  assert.deepEqual(errors,[]);
  await browser.close();
  console.log('Mobile visual/interaction checks passed: gold artwork, no bottom nav, concealed top odds, positive/partial/even payouts, wallet amounts, hold/release, all-in, history, mute, minimum stake, 320px layout.');
 })().catch(e=>{console.error(e);process.exit(1)});
+
 
 
