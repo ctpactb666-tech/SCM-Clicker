@@ -331,6 +331,12 @@ def install_routes(app):
     async def artwork(req):
         return web.FileResponse(Path(__file__).with_name('poker-card.svg'), headers={'Cache-Control': 'public, max-age=86400'})
     app.router.add_get('/poker-card.svg', artwork)
+    async def people(req):
+        return web.FileResponse(Path(__file__).with_name('poker-people-v2.webp'), headers={'Cache-Control': 'public, max-age=86400'})
+    async def room_art(req):
+        return web.FileResponse(Path(__file__).with_name('poker-room-v2.webp'), headers={'Cache-Control': 'public, max-age=86400'})
+    app.router.add_get('/poker-theme/people.webp', people)
+    app.router.add_get('/poker-theme/room.webp', room_art)
     async def worker():
         while True:
             try: await asyncio.to_thread(tick_tables)

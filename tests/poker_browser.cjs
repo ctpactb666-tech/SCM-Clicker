@@ -13,6 +13,8 @@ const fs=require('fs'),assert=require('node:assert/strict');
  await page.route('https://telegram.org/**',r=>r.fulfill({body:''}));
  await page.route('https://poker.test/**',async r=>{
   const u=new URL(r.request().url());if(u.pathname==='/poker')return r.fulfill({contentType:'text/html',body:fs.readFileSync('poker.html','utf8')});
+  if(u.pathname==='/poker-theme/people.webp')return r.fulfill({contentType:'image/webp',body:fs.readFileSync('poker-people-v2.webp')});
+  if(u.pathname==='/poker-theme/room.webp')return r.fulfill({contentType:'image/webp',body:fs.readFileSync('poker-room-v2.webp')});
   if(u.pathname==='/casino')return r.fulfill({contentType:'text/html',body:'<h1>SCM Казино</h1>'});
   assert.equal(r.request().headers()['x-telegram-init-data'],'signed-poker-test');
   if(u.pathname==='/api/poker/state')return fail?r.fulfill({status:403,json:{error:'Откройте SCM Bot'}}):r.fulfill({json:state()});
@@ -41,16 +43,25 @@ const fs=require('fs'),assert=require('node:assert/strict');
  await page.locator('#call').click();await page.waitForFunction(()=>document.getElementById('pot').textContent.includes('100'));
  await page.locator('#allin').click();assert.equal(await page.locator('#confirmPanel').isVisible(),true);
  assert.equal(actions.filter(a=>a.action==='allin').length,0);
+ await page.evaluate(async()=>{for(const url of ['/poker-theme/people.webp','/poker-theme/room.webp']){const image=new Image();image.src=url;await image.decode();if(!image.naturalWidth)throw new Error('Missing poker artwork')}});
  await page.locator('#confirmPanel .close').click();
  full=true;boardCards=['7d','Kc','2d'];await page.evaluate(()=>refresh());
  await page.waitForFunction(()=>document.querySelectorAll('.seat:not(.empty)').length===9);
- for(const size of [{width:320,height:568},{width:390,height:844},{width:430,height:932},{width:844,height:390},{width:932,height:430},{width:1024,height:768}]){
+ for(const size of [{width:320,height:568},{width:390,height:844},{width:430,height:932},{width:844,height:390},{width:932,height:430},{width:1024,height:768},{width:1672,height:941},{width:344,height:882},{width:882,height:344},{width:768,height:882},{width:882,height:768},{width:360,height:880}]){
   await page.setViewportSize(size);
-  const box=await page.evaluate(()=>({width:innerWidth,scroll:document.documentElement.scrollWidth,buttons:['fold','call','raise','back','menu'].map(id=>document.getElementById(id).getBoundingClientRect().toJSON())}));
+  const box=await page.evaluate(()=>({width:innerWidth,scroll:document.documentElement.scrollWidth,rotated:document.body.classList.contains('portrait-rotated'),scene:{width:document.getElementById('gameScene').offsetWidth,height:document.getElementById('gameScene').offsetHeight},buttons:['fold','call','raise','allin','back','menu','openCombinations'].map(id=>document.getElementById(id).getBoundingClientRect().toJSON())}));
+  assert.ok(box.scene.width/box.scene.height>=16/9-.01,JSON.stringify({size,box}));
+  assert.equal(box.rotated,size.height>size.width);
   assert.ok(box.scroll<=box.width,JSON.stringify({size,box}));
   for(const rect of box.buttons)assert.ok(rect.left>=0&&rect.right<=box.width&&rect.top>=0&&rect.bottom<=size.height,JSON.stringify({size,rect}));
+  assert.equal(await page.locator('.seat.mine .hole .card').count(),2);
+  assert.equal(actions.filter(a=>a.action==='join').length,1);
   await page.screenshot({path:'/tmp/scm-poker-'+size.width+'x'+size.height+'.png',fullPage:true});
  }
+ await page.locator('#openCombinations').click();
+ assert.equal(await page.locator('.comboRow').count(),9);
+ await page.screenshot({path:'/tmp/scm-poker-combinations.png',fullPage:true});
+ await page.locator('#combinationPanel .close').click();
  await page.locator('#menu').click();await page.locator('[data-open="rules"]').click();assert.match(await page.locator('#rules').innerText(),/Побочные банки/);
  await page.evaluate(()=>Telegram.WebApp.BackButton.handler());assert.equal(await page.locator('#rules').isVisible(),false);
  await page.locator('#back').click();assert.equal(await page.locator('#confirmPanel').isVisible(),true);
