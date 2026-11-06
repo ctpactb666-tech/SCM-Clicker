@@ -65,6 +65,18 @@ async def main():
         assert (await get(1))[1]['role'] == 'director'
         assert (await get(1))[1]['analytics']['deposits']['count'] == 0
         assert (await get(2, 'ledger'))[0] == 403
+        director_cards=await get(1,'clients')
+        assert director_cards[0]==200 and director_cards[1]['auto_registered']
+        assert {p['id'] for p in director_cards[1]['people']} >= {1,2,3,4,5,6}
+        assert next(p for p in director_cards[1]['people'] if p['id']==3)['balance']==10000
+        assert next(p for p in director_cards[1]['people'] if p['id']==3)['tag']=='tag3'
+        staff_cards=await get(2,'clients')
+        assert staff_cards[0]==200 and {p['id'] for p in staff_cards[1]['people']} >= {3,4,5,6}
+        assert all('balance' not in p and 'credit_score' not in p for p in staff_cards[1]['people'])
+        assert not ({1,2}&{p['id'] for p in staff_cards[1]['people']})
+        assert (await get(1,'clients?q=tag3'))[1]['people'][0]['id']==3
+        assert (await get(2,'clients?q=tag3'))[1]['people'][0]['id']==3
+        assert (await get(3,'clients'))[0] == 403
         assert (await get(2, 'audit'))[0] == 403
         assert (await get(2, 'client?user_id=3'))[0] == 403
         assert (await get(2, 'client?user_id=1'))[0] == 403
@@ -85,6 +97,9 @@ async def main():
             assert is_admin(4), {'dynamic_staff_setting': _inspect_db.query(Settings.value).filter_by(key='dynamic_admin_ids').scalar(), 'bank_role': bank.role(_inspect_db, 4)}
         assert (await admin('dismiss', user_id=1))[0] == 400
         assert (await admin('salary', user_id=4, amount=25000))[0] == 200
+        tax_setting=await admin('salary_tax', bps=1300)
+        assert tax_setting[0]==200 and tax_setting[1]['details']['bps']==1300
+        assert (await get(1))[1]['payroll_summary']['tax_bps']==1300
         assert (await get(4))[1]['payroll']['monthly_salary'] == 25000
         assert (await admin('manager', user_id=4, enabled=True))[0] == 200
         manager_state = (await get(4))[1]
@@ -270,8 +285,38 @@ async def main():
         assert paid == [(4, 25000)], paid
         assert _pay_due_salaries(-1001234, now_local()) == []
         assert money() == baseline
+        from models import BankSalaryTaxRecord
+        with SessionLocal() as db:
+            receipt=db.query(BankSalaryTaxRecord).filter_by(user_id=4).one()
+            assert (receipt.gross,receipt.tax,receipt.net,receipt.tax_bps)==(25000,3250,21750)
+            withholding=db.query(PlusPoint).filter_by(receiver_id=4,reason='salary_tax').one()
+            assert withholding.amount==-3250 and withholding.id==receipt.tax_plus_id
+            assert db.query(PlusPoint).filter_by(receiver_id=4,reason='salary').count()==1
+        payroll=(await get(4))[1]
+        assert payroll['salary_payments'][0]['amount']==21750
+        assert payroll['salary_payments'][0]['tax']==3250
+        assert payroll['payroll']['estimated_net']==21750
+        assert (await get(1))[1]['payroll_summary']['tax_withheld_this_month']==3250
+        with SessionLocal() as db:
+            db.add_all([
+                PlusPoint(chat_id=-1001234,giver_id=1,receiver_id=3,
+                          amount=17,reason='clicker_tap'),
+                PlusPoint(chat_id=-1001234,giver_id=1,receiver_id=3,
+                          amount=19,reason='clicker_auto_credit')])
+            db.commit()
+        assert money() == baseline
         statement=await get(1,'ledger')
         assert statement[0] == 200 and statement[1]['entries']
+        assert all(x['source'] not in ('clicker_tap','clicker_auto_credit')
+                   for x in statement[1]['entries'])
+        personal=await get(1,'ledger?user_id=4')
+        assert personal[0]==200 and personal[1]['entries'] and all(
+          x['user_id']==4 for x in personal[1]['entries'])
+        assert any(x['source']=='salary_tax' and x['cents']==325000
+                   for x in personal[1]['entries'])
+        assert (await get(1,'ledger?user_id=3'))[0]==200
+        assert (await get(1,'ledger?source=clicker_auto_credit'))[0]==400
+        assert (await get(2,'ledger?user_id=3'))[0]==403
         assert (await get(2,'ledger'))[0] == 403
         # Every staff balance correction changes the real wallet exactly once,
         # is auditable, and conserves total E across customer/bank ledgers.
