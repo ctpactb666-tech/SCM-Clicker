@@ -98,7 +98,7 @@ const fs=require('fs'),assert=require('node:assert/strict');
   assert.equal(actions.filter(a=>a.action==='join').length,1);
   assert.equal(await page.locator('#betExact').inputValue(),'345');
   const panel=await page.locator('#betPanel').boundingBox();
-  assert.ok(panel&&panel.left>=-1&&panel.top>=-1&&panel.x+panel.width<=size.width+1&&panel.y+panel.height<=size.height+1,JSON.stringify({size,panel}));
+  assert.ok(panel&&panel.x>=-1&&panel.y>=-1&&panel.x+panel.width<=size.width+1&&panel.y+panel.height<=size.height+1,JSON.stringify({size,panel}));
   const namesFit=await page.evaluate(()=>[...document.querySelectorAll('.nameplate')].every(plate=>{const p=plate.getBoundingClientRect();return [...plate.querySelectorAll('.name,.stack')].every(el=>{const r=el.getBoundingClientRect();return r.top>=p.top-1&&r.bottom<=p.bottom+1&&r.left>=p.left-1&&r.right<=p.right+1&&el.scrollWidth<=el.clientWidth+1})}));
   assert.equal(namesFit,true,'Name and balance must remain inside each nameplate');
   await page.screenshot({path:'/tmp/scm-poker-'+size.width+'x'+size.height+'.png',fullPage:true});
