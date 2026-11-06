@@ -288,6 +288,16 @@ def install_routes(app):
                                 headers={"Cache-Control": "no-store"})
     app.router.add_get("/slots", page)
 
+    async def casino(req):
+        return web.FileResponse(Path(__file__).with_name("casino.html"),
+                                headers={"Cache-Control": "no-store"})
+    app.router.add_get("/casino", casino)
+
+    async def casino_art(req):
+        return web.FileResponse(Path(__file__).with_name("casino-catalog.png"),
+                                headers={"Cache-Control": "public, max-age=86400"})
+    app.router.add_get("/casino-catalog.png", casino_art)
+
     async def frame(req):
         return web.FileResponse(Path(__file__).with_name("slots-cabinet.png"),
                                 headers={"Cache-Control": "public, max-age=86400"})
@@ -302,6 +312,7 @@ def install_routes(app):
         return web.FileResponse(Path(__file__).with_name("slots-jackpot.mp3"),
                                 headers={"Cache-Control": "public, max-age=86400"})
     app.router.add_get("/slots-jackpot.mp3", jackpot_audio)
+
 
 
 

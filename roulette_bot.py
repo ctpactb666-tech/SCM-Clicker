@@ -110,7 +110,7 @@ async def cancel_nickname_referral_code(callback: CallbackQuery):
 
 # Register additional games here when their public access gate is implemented.
 # No placeholder controls are shown for games that have not been installed.
-GAME_ACCESS_REGISTRY = (("roulette", "🎰 Рулетка"), ("slots", "🎰 SCM Slots"))
+GAME_ACCESS_REGISTRY = (("roulette", "🎰 Рулетка"), ("slots", "🎰 SCM Казино"))
 
 
 def _games_access_keyboard(db):
@@ -445,24 +445,24 @@ async def roulette_pass_use(callback: CallbackQuery, state: FSMContext):
 
 
 # SCM Slots uses an independent public gate and the same signed Telegram launcher.
-@router.message(F.chat.type == "private", F.text == "🎰 SCM Slots")
+@router.message(F.chat.type == "private", F.text.in_({"🎰 SCM Казино", "🎰 SCM Slots"}))
 async def slots_open(message: Message):
     from slots import allowed as slots_allowed
     with SessionLocal() as db:
         if not slots_allowed(db, message.from_user.id):
-            await message.answer("SCM Slots пока доступен только администрации.")
+            await message.answer("SCM Казино пока доступно только администрации.")
             return
     base = _miniapp_url()
     if not base:
         await message.answer("Требуется HTTPS-адрес Mini App.")
         return
     parts = urlsplit(base)
-    url = parts.scheme + "://" + parts.netloc + "/slots"
+    url = parts.scheme + "://" + parts.netloc + "/casino"
     await message.answer(
-        "🎰 SCM Slots\n\nОбщий джекпот, ставки в ебалах и история вращений. "
+        "🎰 SCM Казино\n\nВыберите аппарат в каталоге. Единый баланс SCM, общий джекпот и история вращений. "
         "Игра доступна только с основного профиля.",
         reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
-            InlineKeyboardButton(text="🎰 Открыть SCM Slots", web_app=WebAppInfo(url=url))
+            InlineKeyboardButton(text="🎰 Открыть SCM Казино", web_app=WebAppInfo(url=url))
         ]]),
     )
 
@@ -488,7 +488,7 @@ async def slots_access(callback: CallbackQuery):
     with SessionLocal() as db:
         enabled = slots_enabled(db)
     await callback.message.edit_text(
-        "🎰 ДОСТУП К SCM SLOTS\n\n"
+        "🎰 ДОСТУП К SCM КАЗИНО\n\n"
         "Администраторам и суперадминистраторам доступен всегда.\n"
         "Для остальных игроков: " + ("🟢 ВКЛЮЧЁН" if enabled else "🔴 ВЫКЛЮЧЕН")
         + "\n\nВращения без дневного лимита; ставка выбирается в игре. "
@@ -497,7 +497,7 @@ async def slots_access(callback: CallbackQuery):
     )
     await callback.answer("Доступ обновлён")
 
-@router.message(F.chat.type == "private", F.text == "🎰 Доступ к SCM Slots")
+@router.message(F.chat.type == "private", F.text.in_({"🎰 Доступ к SCM Казино", "🎰 Доступ к SCM Slots"}))
 async def slots_superadmin_entry(message: Message, state: FSMContext):
     if not message.from_user or message.from_user.id not in ROOT_IDS:
         await message.answer("⛔ Только для суперадминистраторов.")
@@ -507,8 +507,9 @@ async def slots_superadmin_entry(message: Message, state: FSMContext):
     with SessionLocal() as db:
         enabled = slots_enabled(db)
     await message.answer(
-        "🎰 SCM SLOTS — ДОСТУП ПОЛЬЗОВАТЕЛЯМ\n\n"
+        "🎰 SCM КАЗИНО — ДОСТУП ПОЛЬЗОВАТЕЛЯМ\n\n"
         "Текущий статус: " + ("🟢 ВКЛЮЧЁН" if enabled else "🔴 ВЫКЛЮЧЕН")
         + "\nАдминистраторам и суперадминистраторам доступен всегда.",
         reply_markup=_slots_access_keyboard(enabled),
     )
+

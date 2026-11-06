@@ -79,7 +79,7 @@ class Keyboards:
         if show_roulette:
             keyboard.append([KeyboardButton(text="🎰 Рулетка")])
         if show_slots:
-            keyboard.append([KeyboardButton(text="🎰 SCM Slots")])
+            keyboard.append([KeyboardButton(text="🎰 SCM Казино")])
         keyboard.append([KeyboardButton(text="🔙 Главное меню")])
         return ReplyKeyboardMarkup(
             keyboard=keyboard,
@@ -361,7 +361,7 @@ class Keyboards:
         if show_admin_management:
             keyboard.append([KeyboardButton(text="🛡 Блокировка")])
             keyboard.append([KeyboardButton(text="🎮 Доступ к играм")])
-            keyboard.append([KeyboardButton(text="🎰 Доступ к SCM Slots")])
+            keyboard.append([KeyboardButton(text="🎰 Доступ к SCM Казино")])
             keyboard.append([KeyboardButton(text="➕ Добавить администратора")])
             keyboard.append([KeyboardButton(text="➖ Удалить админа")])
             keyboard.append([KeyboardButton(text="➕ Управление системой +")])
@@ -790,4 +790,5 @@ class Keyboards:
         builder.row(InlineKeyboardButton(text=f"➡️ Далее ({len(selected)})", callback_data=f"plusadm_next_{action}"))
         builder.row(InlineKeyboardButton(text="🔙 Назад", callback_data="plusadm_cancel"))
         return builder.as_markup()
+
 

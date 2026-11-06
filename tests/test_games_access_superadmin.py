@@ -24,7 +24,7 @@ class GamesAccessMenuTests(unittest.TestCase):
                                    for t in node.targets))
         registry=dict(ast.literal_eval(registry_node.value))
         self.assertEqual(registry["roulette"],"🎰 Рулетка")
-        self.assertEqual(registry["slots"],"🎰 SCM Slots")
+        self.assertEqual(registry["slots"],"🎰 SCM Казино")
         self.assertIn('F.text == "🎮 Доступ к играм"',text)
         self.assertIn('F.data == "games:access:open:roulette"',text)
         self.assertIn('F.data == "games:access:list"',text)
@@ -46,3 +46,4 @@ class GamesAccessMenuTests(unittest.TestCase):
 
 if __name__=="__main__":
     unittest.main()
+

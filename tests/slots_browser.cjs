@@ -38,7 +38,7 @@ const fs=require('fs'),assert=require('node:assert/strict');
   }
   return r.fulfill({json:{ok:true}});
  });
- await page.goto('https://slots.test/slots');
+ await page.goto('https://slots.test/slots?source=telegram#tgWebAppData=test');
  await page.waitForFunction(()=>document.querySelector('#balance').textContent.includes('24'));
  assert.equal(await page.locator('nav').count(),0);
  assert.doesNotMatch(await page.locator('.pool').innerText(),/SCM|20|шанс/);
@@ -58,6 +58,7 @@ const fs=require('fs'),assert=require('node:assert/strict');
  await page.locator('#spin').click();
  await page.waitForFunction(()=>document.querySelector('#lever').classList.contains('pulling'));
  assert.equal(await page.locator('.reel.spinning').count(),3);
+ assert.equal(await page.locator('#casinoBack').isDisabled(),true);
  assert.equal(await page.evaluate(()=>audio.state),'running');
  await page.waitForFunction(()=>!!spinSound);
  assert.ok(await page.evaluate(()=>spinSound.buffer.duration)>3.3);
@@ -174,8 +175,11 @@ const fs=require('fs'),assert=require('node:assert/strict');
  assert.equal(await page.locator('#confirm').isVisible(),true);
  assert.match(await page.locator('#confirmText').innerText(),/3/);
  await page.locator('#cancel').click();
+ await page.locator('#casinoBack').click();
+ await page.waitForURL('**/casino?source=telegram#tgWebAppData=test');
  assert.deepEqual(errors,[]);
  await browser.close();
  console.log('Mobile visual/interaction checks passed: gold artwork, no bottom nav, concealed top odds, positive/partial/even payouts, wallet amounts, hold/release, all-in, history, mute, minimum stake, 320px layout.');
 })().catch(e=>{console.error(e);process.exit(1)});
+
 

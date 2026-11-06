@@ -4,6 +4,8 @@ on:
     branches: [main, scm-slots, scm-slots-visual]
     paths:
       - 'slots*'
+      - 'casino*'
+      - 'tests/casino_browser.cjs'
       - 'roulette_bot.py'
       - 'keyboards.py'
       - 'clicker_api.py'
@@ -13,7 +15,7 @@ on:
       - 'docs/slots-math-v2.md'
       - '.github/workflows/slots-check.yml'
   pull_request:
-    paths: ['slots*', 'tests/test_slots_game.py', 'tests/slots_browser.cjs']
+    paths: ['casino*', 'tests/casino_browser.cjs', 'slots*', 'tests/test_slots_game.py', 'tests/slots_browser.cjs']
 permissions:
   contents: read
 jobs:
@@ -40,7 +42,9 @@ jobs:
       - name: Python syntax
         run: python -m py_compile slots.py slots_math.py roulette_bot.py keyboards.py clicker_api.py tests/test_slots_game.py
       - name: Transaction and probability tests
-        run: python -m unittest discover -s tests -p test_slots_game.py -v
+        run: |
+          python -m unittest discover -s tests -p test_slots_game.py -v
+          BOT_TOKEN=123456789:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA ADMIN_IDS=1 SCM_ROOT_ADMINS=1 python -m unittest discover -s tests -p test_games_access_superadmin.py -v
       - name: Exhaustive three-line reel audit
         run: |
           python scripts/analyze_slots_math.py
@@ -68,17 +72,22 @@ jobs:
           from clicker_api import make_app
           app = make_app()
           paths = {r.resource.canonical for r in app.router.routes()}
-          assert {'/slots', '/api/slots/state', '/api/slots/spin', '/api/slots/admin'} <= paths
+          assert {'/casino', '/casino-catalog.png', '/slots', '/api/slots/state', '/api/slots/spin', '/api/slots/admin'} <= paths
           from keyboards import Keyboards
-          assert any(b.text == '🎰 SCM Slots' for row in Keyboards.games_keyboard(show_slots=True).keyboard for b in row)
+          assert any(b.text == '🎰 SCM Казино' for row in Keyboards.games_keyboard(show_slots=True).keyboard for b in row)
           import roulette_bot
-          assert ('slots', '🎰 SCM Slots') in roulette_bot.GAME_ACCESS_REGISTRY
+          assert ('slots', '🎰 SCM Казино') in roulette_bot.GAME_ACCESS_REGISTRY
           print('Production imports and slots integration OK')
           PY
       - name: Mobile browser flow
-        run: node tests/slots_browser.cjs
+        run: |
+          node tests/casino_browser.cjs
+          node tests/slots_browser.cjs
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: scm-slots-mobile
-          path: /tmp/scm-slots-*.png
+          path: |
+            /tmp/scm-slots-*.png
+            /tmp/scm-casino-*.png
+

@@ -409,7 +409,8 @@ class SlotsTests(unittest.TestCase):
         app=web.Application()
         with patch.dict(sys.modules,{'clicker_api':api}):slots.install_routes(app)
         paths={r.resource.canonical for r in app.router.routes()}
-        self.assertTrue({'/slots','/api/slots/state','/api/slots/spin','/api/slots/admin','/slots-reel.mp3','/slots-jackpot.mp3','/api/slots/recent/clear'}<=paths)
+        self.assertTrue({'/casino','/casino-catalog.png','/slots','/api/slots/state','/api/slots/spin','/api/slots/admin','/slots-reel.mp3','/slots-jackpot.mp3','/api/slots/recent/clear'}<=paths)
 
 
 if __name__=='__main__':unittest.main()
+
