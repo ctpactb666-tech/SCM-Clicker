@@ -9,7 +9,7 @@ from sqlalchemy.orm import sessionmaker
 
 import clicker_api as api
 import reconcile_tap_outbox as recon
-from models import ClickerTapCreditReceipt, PlusPoint
+from models import ClickerTapCreditReceipt, PlusPoint, BankTotals, BankLedger
 
 
 class TapReconciliationTests(unittest.TestCase):
@@ -24,6 +24,8 @@ class TapReconciliationTests(unittest.TestCase):
         self.local_engine, self.bot_engine = engines
         api.ClickerTapOutbox.__table__.create(self.local_engine)
         ClickerTapCreditReceipt.__table__.create(self.bot_engine)
+        BankTotals.create(self.bot_engine)
+        BankLedger.create(self.bot_engine)
         PlusPoint.__table__.create(self.bot_engine)
         self.local_sessions = sessionmaker(bind=self.local_engine)
         self.bot_sessions = sessionmaker(bind=self.bot_engine)
