@@ -49,6 +49,8 @@ const fs=require('fs'),assert=require('node:assert/strict');
  await page.waitForFunction(()=>document.querySelectorAll('.seat:not(.empty)').length===9);
  for(const size of [{width:320,height:568},{width:390,height:844},{width:430,height:932},{width:844,height:390},{width:932,height:430},{width:1024,height:768},{width:1672,height:941},{width:344,height:882},{width:882,height:344},{width:768,height:882},{width:882,height:768},{width:360,height:880}]){
   await page.setViewportSize(size);
+  await page.waitForFunction(expected=>document.body.classList.contains('portrait-rotated')===expected, size.height>size.width);
+  await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
   const box=await page.evaluate(()=>({width:innerWidth,scroll:document.documentElement.scrollWidth,rotated:document.body.classList.contains('portrait-rotated'),scene:{width:document.getElementById('gameScene').offsetWidth,height:document.getElementById('gameScene').offsetHeight},buttons:['fold','call','raise','allin','back','menu','openCombinations'].map(id=>document.getElementById(id).getBoundingClientRect().toJSON())}));
   assert.ok(box.scene.width/box.scene.height>=16/9-.01,JSON.stringify({size,box}));
   assert.equal(box.rotated,size.height>size.width);
