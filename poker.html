@@ -133,9 +133,9 @@ function render(){const t=current();if(!t)return;const bank=t.bank_rule||{bps:0,
  controls();renderLobby();renderHistory();updateCombination();fitSeatLabels();countdown();
  if(!connected)return;
  if(t.own_seat!==null&&t.seats[t.own_seat]?.leaving)message('Выход после завершения раздачи. Остаток фишек вернётся на баланс.');
- else if(!t.hand&&t.last_result){const wins=t.last_result.awards.map(w=>w.name+' +'+fmt(w.amount)+' Е · '+w.combination);message('Раздача №'+t.last_result.id+': '+wins.join('; '))}
+ else if(showingResult){const wins=t.last_result.awards.map(w=>w.name+' +'+fmt(w.amount)+' Е · '+w.combination);message('Раздача №'+t.last_result.id+': '+wins.join('; ')+' · Перерыв 10 секунд')}
  else if(t.hand)message(t.legal?'Ваш ход':'Ход: '+(t.seats[t.hand.turn]?.name||'игрок'));
- else message(t.seats.filter(Boolean).length<2?'Ждём второго игрока':'Следующая раздача скоро начнётся');
+ else message(t.seats.filter(Boolean).length<2?'Ждём второго игрока · можно занять свободное место':'Собираем игроков · следующая раздача скоро начнётся');
 }
 function fitActionLabels(){for(const id of ['call','raise','fold','allin']){const button=$(id);button.style.fontSize='';let size=parseFloat(getComputedStyle(button).fontSize);while(button.scrollWidth>button.clientWidth+1&&size>9){size-=.5;button.style.fontSize=size+'px'}}}
 function controls(){const t=current();$('openJoin').disabled=!connected||busy||!!pending||!t||t.seats.every(Boolean);document.querySelectorAll('.seat.empty button').forEach(b=>b.disabled=!connected||busy||!!pending||!!app?.own_table);const legal=t?.legal,enabled=!!legal&&connected&&!busy&&!pending;for(const id of ['fold','call'])$(id).disabled=!enabled;$('raise').disabled=!enabled||!legal.can_raise;$('allin').disabled=!enabled||(!legal.can_raise&&legal.max_to>legal.round_bet+legal.call);$('call').textContent=legal?.check?'ЧЕК':'УРАВНЯТЬ '+fmt(legal?.call||0)+' Е';$('raise').textContent='ПОВЫСИТЬ';$('retry').hidden=connected&&!pending;$('retry').textContent=pending?'Проверить действие':'Повторить подключение';$('joinConfirm').disabled=busy||!!pending||!connected;fitActionLabels();validateBetContext()}
