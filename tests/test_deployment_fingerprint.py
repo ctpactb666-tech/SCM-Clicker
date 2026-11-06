@@ -21,6 +21,14 @@ class DeploymentFingerprintTests(unittest.TestCase):
             self.assertEqual(first, deployment_source_fingerprint(root))
             (root / "database.py").write_text("new database code", encoding="utf-8")
             self.assertNotEqual(first, deployment_source_fingerprint(root))
+            # The former eight-file marker missed newly deployed Bank/Poker
+            # interfaces even when the user was looking at an old UI.
+            (root / "database.py").write_text("initial file", encoding="utf-8")
+            (root / "bank.html").write_text("emerald new interface", encoding="utf-8")
+            self.assertNotEqual(first, deployment_source_fingerprint(root))
+            (root / "bank.html").write_text("initial file", encoding="utf-8")
+            (root / "poker.html").write_text("ten-second table UI", encoding="utf-8")
+            self.assertNotEqual(first, deployment_source_fingerprint(root))
 
     def test_missing_critical_module_is_not_reported_as_current(self):
         with tempfile.TemporaryDirectory() as folder:
