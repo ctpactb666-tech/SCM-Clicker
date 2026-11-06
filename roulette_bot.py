@@ -110,7 +110,7 @@ async def cancel_nickname_referral_code(callback: CallbackQuery):
 
 # Register additional games here when their public access gate is implemented.
 # No placeholder controls are shown for games that have not been installed.
-GAME_ACCESS_REGISTRY = (("roulette", "🎰 Рулетка"), ("slots", "🎰 SCM Казино"))
+GAME_ACCESS_REGISTRY = (("roulette", "🎰 Рулетка"), ("slots", "🎰 SCM Казино"), ("bank", "🏦 SCM Банк"))
 
 
 def _games_access_keyboard(db):
@@ -121,6 +121,9 @@ def _games_access_keyboard(db):
         elif game_key == "slots":
             from slots import public_enabled as slots_enabled
             on = slots_enabled(db)
+        elif game_key == "bank":
+            from bank import public_enabled as bank_enabled
+            on = bank_enabled(db)
         else:
             continue
         rows.append([InlineKeyboardButton(
@@ -184,6 +187,13 @@ async def games_selection_menu(message: Message, state: FSMContext):
     except Exception:
         show_slots = False
 
+    try:
+        from bank import allowed as bank_allowed
+        with SessionLocal() as db:
+            show_bank = bank_allowed(db, message.from_user.id)
+    except Exception:
+        show_bank = False
+
     # Do not leave an old registration/admin FSM state active: otherwise
     # a game button could be interpreted as a nickname, amount, or receipt.
     await state.clear()
@@ -195,7 +205,7 @@ async def games_selection_menu(message: Message, state: FSMContext):
         "профиля. Со второго профиля играть нельзя. Сменить профиль: "
         "«👤 Профиль» → «Основной профиль».\n\n"
         "Для возврата нажмите «🔙 Главное меню».",
-        reply_markup=Keyboards.games_keyboard(is_admin_user=show_roulette, show_slots=show_slots),
+        reply_markup=Keyboards.games_keyboard(is_admin_user=show_roulette, show_slots=show_slots, show_bank=show_bank),
         parse_mode=None,
     )
     try:
@@ -513,3 +523,70 @@ async def slots_superadmin_entry(message: Message, state: FSMContext):
         reply_markup=_slots_access_keyboard(enabled),
     )
 
+
+
+
+# Bank is a separate app, never a game inside the casino catalogue.
+@router.message(F.chat.type == "private", F.text == "🏦 SCM Банк")
+async def bank_open(message: Message, state: FSMContext):
+    from bank import allowed as bank_allowed
+    with SessionLocal() as db:
+        if not bank_allowed(db, message.from_user.id):
+            await message.answer("SCM Банк пока закрыт для пользователей.")
+            return
+    base = _miniapp_url()
+    if not base:
+        await message.answer("Требуется HTTPS-адрес Mini App.")
+        return
+    await state.clear()
+    parts = urlsplit(base)
+    url = parts.scheme + "://" + parts.netloc + "/bank"
+    await message.answer("🏦 SCM Банк\n\nОтдельное приложение банка экосистемы SCM. Единый баланс Е, кредиты, вклады и рабочее место персонала.",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
+            InlineKeyboardButton(text="🏦 Открыть SCM Банк", web_app=WebAppInfo(url=url))]]))
+
+
+def _bank_access_keyboard(enabled):
+    return InlineKeyboardMarkup(inline_keyboard=[[
+        InlineKeyboardButton(text="🔴 Скрыть от пользователей" if enabled else "🟢 Показать пользователям",
+            callback_data="bank:public:" + ("off" if enabled else "on"))],
+        [InlineKeyboardButton(text="⬅️ Ко всем приложениям", callback_data="games:access:list")]])
+
+
+@router.callback_query(F.data == "games:access:open:bank")
+@router.callback_query(F.data.in_({"bank:public:on", "bank:public:off"}))
+async def bank_access(callback: CallbackQuery):
+    if not callback.from_user or callback.from_user.id not in ROOT_IDS:
+        await callback.answer("Только для суперадминистраторов", show_alert=True)
+        return
+    from bank import public_enabled as bank_enabled, mutate, roster_version
+    if callback.data.startswith("bank:public:"):
+        with SessionLocal() as db: version = roster_version(db)
+        import asyncio
+        try:
+            await asyncio.to_thread(mutate, callback.from_user.id, {'action': 'visibility',
+                'enabled': callback.data.endswith(':on'), 'version': version,
+                'request_key': 'bot_' + callback.id})
+        except ValueError:
+            await callback.answer("Настройки изменились. Откройте раздел заново.", show_alert=True)
+            return
+    with SessionLocal() as db: enabled = bank_enabled(db)
+    await callback.message.edit_text("🏦 SCM БАНК — ВИДИМОСТЬ ПОЛЬЗОВАТЕЛЯМ\n\n" +
+        ("🟢 Включён" if enabled else "🔴 Скрыт") +
+        "\n\nДиректорам и сотрудникам доступен всегда. Это отдельное приложение в «Наших играх». Настройки кредитов, вкладов, комиссий и персонала — внутри SCM Банка.",
+        reply_markup=_bank_access_keyboard(enabled))
+    await callback.answer("Настройки банка")
+
+
+@router.message(F.chat.type == "private", F.text == "🏦 Доступ к SCM Банку")
+async def bank_superadmin_entry(message: Message, state: FSMContext):
+    if not message.from_user or message.from_user.id not in ROOT_IDS:
+        await message.answer("⛔ Только для суперадминистраторов.")
+        return
+    from bank import public_enabled as bank_enabled
+    await state.clear()
+    with SessionLocal() as db: enabled = bank_enabled(db)
+    await message.answer("🏦 SCM БАНК — ВИДИМОСТЬ ПОЛЬЗОВАТЕЛЯМ\n\n" +
+        ("🟢 Включён" if enabled else "🔴 Скрыт") +
+        "\n\nДиректорам и сотрудникам доступен всегда. Кнопка пользователей обновится при следующем открытии «Наших игр».",
+        reply_markup=_bank_access_keyboard(enabled))

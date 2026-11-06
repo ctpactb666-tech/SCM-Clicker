@@ -3,6 +3,8 @@ on:
   push:
     branches: [main, scm-slots, scm-slots-visual]
     paths:
+      - 'bank*'
+      - 'models.py'
       - 'slots*'
       - 'casino*'
       - 'tests/casino_browser.cjs'
@@ -15,7 +17,7 @@ on:
       - 'docs/slots-math-v2.md'
       - '.github/workflows/slots-check.yml'
   pull_request:
-    paths: ['casino*', 'tests/casino_browser.cjs', 'slots*', 'tests/test_slots_game.py', 'tests/slots_browser.cjs']
+    paths: ['bank*', 'models.py', 'casino*', 'tests/casino_browser.cjs', 'slots*', 'tests/test_slots_game.py', 'tests/slots_browser.cjs']
 permissions:
   contents: read
 jobs:
@@ -90,4 +92,5 @@ jobs:
           path: |
             /tmp/scm-slots-*.png
             /tmp/scm-casino-*.png
+
 

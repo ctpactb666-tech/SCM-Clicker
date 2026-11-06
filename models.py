@@ -837,3 +837,8 @@ def init_db():
     print("✅ База данных SCM Party инициализирована")
 
 
+
+
+# Bank counter-entries share PlusPoint transactions and the standard backup schema.
+from bank_ledger import install as _install_bank_ledger
+BankTotals, BankLedger = _install_bank_ledger(PlusPoint, Base.metadata)

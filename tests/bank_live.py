@@ -1,0 +1,160 @@
+"""Isolated real SQLite/PostgreSQL bank integration: no production data."""
+import asyncio
+import hashlib
+import hmac
+import json
+import os
+from pathlib import Path
+import sys
+import time
+from datetime import datetime, timedelta
+from urllib.parse import urlencode
+from unittest.mock import patch
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from aiohttp.test_utils import TestClient, TestServer
+from sqlalchemy import select, func
+from models import Base, engine, SessionLocal, Settings, NicknameRegistry, PlusPoint, BankTotals, BankLedger
+from clicker_api import make_app, BOT_TOKEN, core_chat_id
+import bank
+import bank_finance as finance
+
+
+def signed(uid):
+    fields = {'auth_date': str(int(time.time())), 'user': json.dumps({'id': uid, 'first_name': 'Bank test'})}
+    secret = hmac.new(b'WebAppData', BOT_TOKEN.encode(), hashlib.sha256).digest()
+    fields['hash'] = hmac.new(secret, '\n'.join(k + '=' + fields[k] for k in sorted(fields)).encode(), hashlib.sha256).hexdigest()
+    return {'X-Telegram-Init-Data': urlencode(fields)}
+
+
+def money():
+    with SessionLocal() as db:
+        bank_total = db.execute(select(BankTotals.c.cents).where(BankTotals.c.id == 1)).scalar() or 0
+        people = db.query(func.coalesce(func.sum(PlusPoint.amount), 0)).scalar()
+        return bank_total + people * 100
+
+
+async def main():
+    Base.metadata.create_all(engine)
+    with SessionLocal() as db:
+        db.add_all([Settings(key='welcome_chat_id', value='-1001234'), Settings(key='dynamic_admin_ids', value='2')])
+        for uid in (1, 2, 3, 4, 5, 6):
+            db.add(NicknameRegistry(user_id=uid, game_nickname='Банк ' + str(uid), game_tag='tag' + str(uid)))
+            db.add(PlusPoint(chat_id=-1001234, giver_id=1, receiver_id=uid, amount=10000, reason='test_seed'))
+        db.commit()
+    application = make_app()
+    client = TestClient(TestServer(application)); await client.start_server()
+    async def get(uid, path='state'):
+        r = await client.get('/api/bank/' + path, headers=signed(uid)); return r.status, await r.json()
+    async def post(uid, path, data):
+        r = await client.post('/api/bank/' + path, headers=signed(uid), json=data); return r.status, await r.json()
+    async def admin(action, **extra):
+        status, state = await get(1); assert status == 200, state
+        return await post(1, 'admin', {'action': action, 'version': state['version'], 'request_key': 'admin_' + os.urandom(12).hex(), **extra})
+    async def operation(uid, action, **extra):
+        return await post(uid, 'finance', {'action': action, 'request_key': 'finance_' + os.urandom(12).hex(), **extra})
+    try:
+        assert (await client.get('/api/bank/state')).status == 401
+        assert (await get(3))[0] == 403
+        assert (await get(2))[1]['role'] == 'employee'
+        assert (await get(1))[1]['role'] == 'director'
+        assert (await post(2, 'admin', {'action': 'visibility'}))[0] == 403
+        assert (await admin('capital', amount=1000000))[0] == 200
+        baseline = money(); assert baseline == 100000000, baseline
+        assert (await admin('hire', user_id=4))[0] == 200
+        assert (await get(4))[1]['role'] == 'employee'
+        from utils import is_admin
+        assert is_admin(4)
+        assert (await admin('dismiss', user_id=1))[0] == 400
+        assert (await admin('salary', user_id=4, amount=25000))[0] == 200
+        assert (await get(4))[1]['payroll']['monthly_salary'] == 25000
+        assert (await admin('visibility', enabled=True))[0] == 200
+        customer = (await get(3))[1]
+        assert customer['role'] == 'customer' and 'staff' not in customer and 'budget' not in customer
+        cfg = json.loads(json.dumps(finance.DEFAULT)); cfg.update(loans_enabled=True, deposits_enabled=True, loan_customer_bps=1000, loan_employee_bps=500, deposit_bps=100)
+        cfg['games']['slots']['win']['bps'] = 1000
+        cfg['games']['roulette']['win']['bps'] = 1000
+        cfg['games']['poker']['win']['bps'] = 1000
+        assert (await admin('finance_config', config=cfg))[0] == 200
+        state = (await get(3))[1]
+        loan_data = {'action': 'loan_apply', 'amount': 1000, 'terms_version': state['terms_version'], 'request_key': 'loan_apply_fixed_00001'}
+        status, result = await post(3, 'finance', loan_data); assert status == 200, result
+        cid = result['contract']['id']; assert result['contract']['interest'] == 100
+        assert (await post(3, 'finance', loan_data))[1]['contract']['id'] == cid
+        assert (await operation(3, 'loan_approve', contract_id=cid))[0] == 403
+        replies = await asyncio.gather(operation(2, 'loan_approve', contract_id=cid), operation(4, 'loan_approve', contract_id=cid))
+        assert sorted(r[0] for r in replies) == [200, 409], replies
+        assert (await operation(3, 'loan_repay', contract_id=cid, amount=300))[0] == 200
+        assert (await operation(3, 'loan_repay', contract_id=cid, amount=801))[0] == 400
+        assert (await operation(3, 'loan_repay', contract_id=cid, amount=800))[1]['contract']['status'] == 'closed'
+        assert money() == baseline
+        state = (await get(2))[1]
+        status, result = await operation(2, 'loan_apply', amount=1000, terms_version=state['terms_version']); assert status == 200, result
+        assert result['contract']['interest'] == 50
+        assert (await operation(2, 'loan_approve', contract_id=result['contract']['id']))[0] == 403
+        state = (await get(3))[1]
+        status, result = await operation(3, 'deposit_open', amount=5000, terms_version=state['terms_version']); assert status == 200, result
+        deposit_id = result['contract']['id']; assert result['contract']['interest'] == 50
+        cfg['deposit_bps'] = 200
+        assert (await admin('finance_config', config=cfg))[0] == 200
+        assert (await get(3))[1]['contracts'][0]['interest'] == 50
+        with SessionLocal() as db:
+            db.get(finance.Contract, deposit_id).due_at = datetime.utcnow() - timedelta(seconds=1); db.commit()
+        finance.settle_deposits(); finance.settle_deposits()
+        assert (await get(3))[1]['contracts'][0]['status'] == 'closed'
+        assert money() == baseline
+        # Disabling public entry must never trap an existing deposit.
+        state = (await get(3))[1]
+        status, result = await operation(3, 'deposit_open', amount=1000, terms_version=state['terms_version']); assert status == 200, result
+        second_deposit = result['contract']['id']
+        assert (await admin('visibility', enabled=False))[0] == 200
+        assert (await get(3))[0] == 200
+        assert (await operation(3, 'deposit_close', contract_id=second_deposit))[1]['contract']['paid'] == 1000
+        assert (await get(3))[0] == 403
+        # Games: commissions are applied to deterministic monetary outcomes.
+        import slots
+        grid = [['🍋','🍒','🔔'], ['🔔','🔔','🔔'], ['🍋','🍒','🔔']]
+        with patch.object(slots, 'draw_spin', return_value=grid):
+            result = slots.play(1, {'request_key': 'bank_slot_fee_000001', 'stake': 100})
+            assert result['gross_won'] == 1000 and result['bank_fee'] == 100 and result['won'] == 900, result
+            replay = slots.play(1, {'request_key': 'bank_slot_fee_000001', 'stake': 100})
+            assert replay['replayed'] and replay['bank_fee'] == 100
+        assert money() == baseline
+        import roulette
+        prize = {'id': 'bank_test_money', 'title': '1000 Е', 'kind': 'e', 'amount': 1000}
+        with patch.object(roulette, 'choose_spin_prize', return_value=prize):
+            r = await client.post('/api/roulette/spin', headers=signed(1), json={'request_key': 'bank_roulette_fee_0001'})
+            result = await r.json(); assert r.status == 200 and result['won_e'] == 900, result
+        assert money() == baseline
+        # Poker fee is on profit, not returned stakes or escrow.
+        async def poker(uid, data):
+            r = await client.post('/api/poker/action', headers=signed(uid), json=data); return r.status, await r.json()
+        for uid, seat in ((1, 0), (2, 1)):
+            status, result = await poker(uid, {'action': 'join', 'table_id': 1, 'seat': seat, 'amount': 1000, 'request_key': f'bank_poker_join_{uid:06}'})
+            assert status == 200, result
+        table = result['tables'][0]
+        status, result = await poker(1, {'action': 'call', 'table_id': 1, 'hand_id': table['hand']['id'], 'version': table['version'], 'request_key': 'bank_poker_call_0001'})
+        table = result['tables'][0]
+        status, result = await poker(2, {'action': 'fold', 'table_id': 1, 'hand_id': table['hand']['id'], 'version': table['version'], 'request_key': 'bank_poker_fold_0001'})
+        assert status == 200 and result['tables'][0]['last_result']['bank_fee'] == 5, result
+        for uid in (1, 2):
+            assert (await poker(uid, {'action': 'leave', 'table_id': 1, 'request_key': f'bank_poker_leave_{uid:05}'}))[0] == 200
+        assert money() == baseline, (money(), baseline)
+        from handlers import _pay_due_salaries, now_local
+        paid = _pay_due_salaries(-1001234, now_local())
+        assert paid == [(4, 25000)], paid
+        assert _pay_due_salaries(-1001234, now_local()) == []
+        assert money() == baseline
+        assert (await admin('dismiss', user_id=4))[0] == 200
+        assert not is_admin(4)
+        assert (await get(4))[0] == 403
+        with SessionLocal() as db:
+            before = db.execute(select(BankTotals.c.cents)).scalar()
+            db.add(PlusPoint(chat_id=-1001234, giver_id=1, receiver_id=1, amount=-777, reason='clicker_upgrade')); db.flush(); db.rollback()
+            assert db.execute(select(BankTotals.c.cents)).scalar() == before
+            total = db.execute(select(func.sum(BankLedger.c.cents))).scalar()
+            assert total == before, (total, before)
+        print('BANK '+engine.dialect.name+': hidden access, live personnel, protected roots, common salary, role rates, one approval, fixed contracts, partial repayments, automatic maturity, hidden-bank withdrawal, slot/roulette/poker fees, exact conservation and rollback passed')
+    finally: await client.close()
+
+
+asyncio.run(main())

@@ -34,10 +34,16 @@ class Nick(Base):
     game_nickname = Column(String)
 
 
+class Settings(Base):
+    __tablename__ = 'settings'
+    key = Column(String, primary_key=True)
+    value = Column(String)
+
+
 def wallet(db, uid): return int(db.query(func.coalesce(func.sum(Point.amount), 0)).filter_by(receiver_id=uid).scalar())
 def delta(_, uid, amount, **kw): kw['bot_db'].add(Point(receiver_id=uid, amount=amount))
 
-models = types.ModuleType('models'); models.SessionLocal = Session; models.engine = engine; models.NicknameRegistry = Nick
+models = types.ModuleType('models'); models.SessionLocal = Session; models.engine = engine; models.NicknameRegistry = Nick; models.Settings = Settings
 roulette = types.ModuleType('roulette'); roulette._wallet_read = wallet; roulette._principal = lambda req: req.uid
 roulette.is_super = lambda uid: uid == 1; roulette.registered_for_roulette = lambda db, uid: True
 slots = types.ModuleType('slots'); slots.allowed = lambda db, uid: True; slots.public_enabled = lambda db: True

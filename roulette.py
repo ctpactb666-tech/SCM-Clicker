@@ -487,6 +487,8 @@ async def get_state(req):
         if not allowed(db, uid):
             return j({"error": "Рулетка пока доступна только администрации"}, 403)
         conf = current_config(db)
+        from bank_commission import rule
+        conf["bank_rule"] = rule(db, "roulette", "win", Settings)
         registered = registered_for_roulette(db, uid)
         allowance = db.get(RouletteAllowance, uid)
         today = db.query(RouletteSpin).filter(RouletteSpin.user_id == uid, RouletteSpin.created_at >= _date_start()).count()
@@ -531,6 +533,8 @@ async def spin(req):
                 db.rollback()
                 return j({"error": REGISTRATION_MESSAGE, "registration_required": True}, 403)
             conf = current_config(db)
+            from bank_commission import rule
+            conf["bank_rule"] = rule(db, "roulette", "win", Settings)
             today = db.query(RouletteSpin.id).filter(
                 RouletteSpin.user_id == uid, RouletteSpin.created_at >= _date_start()).count()
             if today >= conf["daily_spin_limit"]:
@@ -552,7 +556,14 @@ async def spin(req):
             elif price:
                 core_delta(None, uid, -price, giver=uid, reason="roulette_debit", bot_db=db)
             if prize["kind"] == "e":
+                from bank_commission import fee
+                gross_amount = prize['amount']
+                bank_fee = fee(db, 'roulette', 'win', gross_amount, Settings)
                 core_delta(None, uid, prize["amount"], giver=uid, reason="roulette_win", bot_db=db)
+                if bank_fee:
+                    core_delta(None, uid, -bank_fee, giver=uid, reason='roulette_bank_fee', bot_db=db)
+                prize = {**prize, 'gross_amount': gross_amount, 'bank_fee': bank_fee, 'amount': gross_amount - bank_fee,
+                         'title': prize['title'] + (f' · к зачислению {gross_amount-bank_fee} Е, комиссия {bank_fee} Е' if bank_fee else '')}
             if prize["kind"] == "free":
                 if allowance is None:
                     allowance = RouletteAllowance(user_id=uid, free_spins=0)
@@ -690,4 +701,5 @@ def install_routes(app):
         )
     app.router.add_get("/roulette-spin.mp3", sound_spin)
     app.router.add_get("/roulette-rare.mp3", sound_rare)
+
 

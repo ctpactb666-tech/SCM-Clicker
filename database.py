@@ -5321,6 +5321,7 @@ class Database:
 
     def import_plus_point(self, data: Dict):
         entry = PlusPoint(**{k: v for k, v in data.items() if hasattr(PlusPoint, k)})
+        entry._bank_skip = True  # Historical import is not a new bank payment.
         self.db.add(entry)
 
     def get_all_plus_totals(self, chat_id: int) -> Dict[int, int]:
@@ -6456,5 +6457,6 @@ class Database:
         self.db.delete(p)
         self.db.commit()
         return True
+
 
 

@@ -138,7 +138,9 @@ def finish(room, now, showdown):
         'refunds': [{'seat': i, 'amount': amount} for i, amount in refunds.items()],
         'revealed': {str(i): h['hole'][str(i)] for i in alive} if showdown else {},
         'player_seats': h['players'][:],
-        'participants': [room['seats'][i]['uid'] for i in h['players']]}
+        'participants': [room['seats'][i]['uid'] for i in h['players']],
+        'bank_rule': h.get('bank_rule', {'bps': 0, 'minimum': 0}),
+        'contributions': contributions}
     room['last_result'] = result
     room['log'] = (room['log'] + [result])[-10:]
     room['hand'] = None

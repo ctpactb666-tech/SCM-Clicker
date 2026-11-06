@@ -2,9 +2,9 @@ name: SCM Poker checks
 on:
   push:
     branches: [main]
-    paths: ['poker*', 'casino*', 'clicker_api.py', 'tests/*poker*', 'tests/casino_browser.cjs', '.github/workflows/poker-check.yml']
+    paths: ['bank*', 'models.py', 'poker*', 'casino*', 'clicker_api.py', 'tests/*poker*', 'tests/casino_browser.cjs', '.github/workflows/poker-check.yml']
   pull_request:
-    paths: ['poker*', 'casino*', 'clicker_api.py', 'tests/*poker*', '.github/workflows/poker-check.yml']
+    paths: ['bank*', 'models.py', 'poker*', 'casino*', 'clicker_api.py', 'tests/*poker*', '.github/workflows/poker-check.yml']
 permissions:
   contents: read
 concurrency:

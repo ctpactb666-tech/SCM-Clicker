@@ -10,7 +10,7 @@ from aiohttp import web
 from sqlalchemy import Column, Integer, BigInteger, String, Text, Float, UniqueConstraint, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import declarative_base
-from models import SessionLocal, engine, NicknameRegistry
+from models import SessionLocal, engine, NicknameRegistry, Settings
 from roulette import _principal, _wallet_read, is_super, registered_for_roulette
 from slots import allowed, public_enabled
 import poker_engine as game
@@ -103,6 +103,21 @@ def archive(db, row, state):
     archived = state.get('archived_seq', 0)
     for result in state['log']:
         if result['id'] > archived:
+            from bank_commission import calculate, poker_post
+            total_fee = 0
+            for award in result['awards']:
+                seat, gross = award['seat'], award['amount']
+                profit = max(0, gross - result.get('contributions', [0] * 9)[seat])
+                commission = calculate(result.get('bank_rule', {'bps': 0, 'minimum': 0}), profit)
+                if commission:
+                    player = state['seats'][seat]
+                    if player is None: raise RuntimeError('Poker winner identity lost before bank settlement')
+                    player['stack'] -= commission
+                    award.update({'gross_amount': gross, 'bank_fee': commission, 'amount': gross - commission})
+                    poker_post(db, commission, row.id, result['id'], seat, player['uid'])
+                    total_fee += commission
+            result['bank_fee'] = total_fee
+            if state.get('last_result', {}).get('id') == result['id']: state['last_result'] = result
             db.add(PokerHand(table_id=row.id, hand_id=result['id'], result=encode(result)))
             archived = result['id']
     state['archived_seq'] = archived
@@ -120,6 +135,14 @@ def cleanup(db, state, now):
         state['seats'][i] = None; state['version'] += 1
 
 
+def deal(db, state, now):
+    game.deal(state, now)
+    from bank_commission import rule
+    state['bank_rule'] = rule(db, 'poker', 'win', Settings)
+    if state['hand'] and 'bank_rule' not in state['hand']:
+        state['hand']['bank_rule'] = state['bank_rule']
+
+
 def advance_all(db, rows, now):
     states = {}
     public = public_enabled(db)
@@ -132,8 +155,9 @@ def advance_all(db, rows, now):
             for player in state['seats']:
                 if player and not allowed(db, player['uid']): player['leaving'] = True
         game.tick(state, now)
+        archive(db, row, state)
         cleanup(db, state, now)
-        game.deal(state, now)
+        deal(db, state, now)
         archive(db, row, state)
         row.state = encode(state)
         states[row.id] = state
@@ -184,6 +208,7 @@ def snapshot(row, state, uid, now):
                  'small_seat': h['small_seat'], 'big_seat': h['big_seat']} if h else None,
         'legal': game.legal(state, own) if own is not None else None,
         'own_combination': own_combination,
+        'bank_rule': h.get('bank_rule', {}) if h else state.get('bank_rule', {'bps': 0, 'minimum': 0}),
         'last_result': public_result(state['last_result']),
         'history': [public_result(x) for x in state['log'][-5:][::-1]]}
 
@@ -231,11 +256,12 @@ def operate(uid, data=None, now=None):
                                             'seen': now, 'action': '', 'leaving': False}
                     own_table, own_seat = table_id, seat
                     state['version'] += 1
-                    game.deal(state, now)
+                    deal(db, state, now)
                 elif action == 'leave':
                     if own_table != table_id: raise ValueError('Вы не сидите за этим столом')
                     state['seats'][own_seat]['leaving'] = True
                     game.fold_leaver(state, own_seat, now)
+                    archive(db, row, state)
                     cleanup(db, state, now)
                 elif action in ('fold', 'check', 'call', 'raise', 'allin'):
                     if own_table != table_id: raise ValueError('Вы не сидите за этим столом')
@@ -244,6 +270,7 @@ def operate(uid, data=None, now=None):
                         raise Conflict('Стол обновился. Проверьте текущий ход')
                     state['seats'][own_seat]['seen'] = now
                     game.act(state, own_seat, action, data.get('amount'), now)
+                    archive(db, row, state)
                     cleanup(db, state, now)
                 else: raise ValueError('Неизвестное действие')
                 archive(db, row, state)

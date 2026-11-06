@@ -1,0 +1,232 @@
+"""Fixed-term E loans/deposits and explicit game commission policies.
+
+Rates are basis points for the entire agreed term, never compound daily.
+Contracts freeze terms. All balances, repayments and bank postings are atomic.
+"""
+import hashlib
+import json
+import re
+from datetime import datetime, timedelta
+from sqlalchemy import text, Column, Integer, BigInteger, String, Text, DateTime, UniqueConstraint, select, func
+from sqlalchemy.orm import declarative_base
+from models import SessionLocal, Settings, PlusPoint, BankTotals, BankLedger
+
+Base = declarative_base()
+CONFIG = 'scm_bank_terms_v1'
+GAME_SOURCES = {'roulette': ('win',), 'slots': ('win', 'jackpot'), 'poker': ('win',)}
+DEFAULT = {'loans_enabled': False, 'loan_days': 14, 'loan_customer_bps': 0, 'loan_employee_bps': 0,
+           'loan_customer_max': 10000, 'loan_employee_max': 20000, 'deposits_enabled': False,
+           'deposit_days': 30, 'deposit_bps': 0, 'deposit_max': 100000,
+           'games': {game: {source: {'bps': 0, 'minimum': 0} for source in sources} for game, sources in GAME_SOURCES.items()}}
+
+
+class Contract(Base):
+    __tablename__ = 'scm_bank_contracts'
+    id = Column(Integer, primary_key=True)
+    user_id = Column(BigInteger, nullable=False, index=True)
+    kind = Column(String(12), nullable=False)
+    status = Column(String(16), nullable=False, index=True)
+    principal = Column(BigInteger, nullable=False)
+    interest = Column(BigInteger, nullable=False)
+    paid = Column(BigInteger, nullable=False, default=0)
+    terms = Column(Text, nullable=False)
+    reviewer = Column(BigInteger, nullable=True)
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+    due_at = Column(DateTime, nullable=True)
+
+
+class Request(Base):
+    __tablename__ = 'scm_bank_finance_requests'
+    id = Column(Integer, primary_key=True)
+    user_id = Column(BigInteger, nullable=False)
+    request_key = Column(String(80), nullable=False)
+    digest = Column(String(64), nullable=False)
+    response = Column(Text, nullable=False)
+    __table_args__ = (UniqueConstraint('user_id', 'request_key', name='uq_scm_bank_finance_request'),)
+
+
+def configuration(db):
+    value = db.query(Settings.value).filter_by(key=CONFIG).scalar()
+    return json.loads(value) if value else json.loads(json.dumps(DEFAULT))
+
+
+def validate_config(value):
+    if not isinstance(value, dict) or set(value) != set(DEFAULT):
+        raise ValueError('Нужны все настройки банка')
+    for key in ('loans_enabled', 'deposits_enabled'):
+        if type(value[key]) is not bool: raise ValueError('Некорректный переключатель')
+    for key in ('loan_days', 'deposit_days'):
+        if type(value[key]) is not int or not 1 <= value[key] <= 365: raise ValueError('Срок: от 1 до 365 дней')
+    for key in ('loan_customer_bps', 'loan_employee_bps', 'deposit_bps'):
+        if type(value[key]) is not int or not 0 <= value[key] <= 10000: raise ValueError('Процент за весь срок: от 0 до 100%')
+    for key in ('loan_customer_max', 'loan_employee_max', 'deposit_max'):
+        if type(value[key]) is not int or not 1 <= value[key] <= 1_000_000_000: raise ValueError('Лимит: от 1 до 1 000 000 000 Е')
+    games = value['games']
+    if not isinstance(games, dict) or set(games) != set(GAME_SOURCES): raise ValueError('Неизвестная игра')
+    for game, sources in GAME_SOURCES.items():
+        if not isinstance(games[game], dict) or set(games[game]) != set(sources): raise ValueError('Неизвестный источник комиссии')
+        for rule in games[game].values():
+            if not isinstance(rule, dict) or set(rule) != {'bps', 'minimum'} or type(rule['bps']) is not int or not 0 <= rule['bps'] <= 10000 or type(rule['minimum']) is not int or not 0 <= rule['minimum'] <= 10**12:
+                raise ValueError('Комиссия: 0–100%, порог — целое число Е')
+    return value
+
+
+def fee(db, game, source, gross):
+    # Unsupported gifts have no E value and are never silently converted.
+    rule = configuration(db)['games'][game][source]
+    return int(gross) * rule['bps'] // 10000 if gross >= rule['minimum'] else 0
+
+
+def budget(db):
+    cents = db.execute(select(BankTotals.c.cents).where(BankTotals.c.id == 1)).scalar() or 0
+    liability = db.query(func.coalesce(func.sum(Contract.principal + Contract.interest), 0)).filter_by(kind='deposit', status='active').scalar()
+    # The slot jackpot is earmarked inside the bank, never counted twice.
+    from slots import SlotsPool
+    pool = db.get(SlotsPool, 1)
+    reserve = int(pool.cents if pool else 0)
+    return {'cents': int(cents), 'deposit_reserve': int(liability) * 100,
+            'jackpot_reserve': reserve, 'available_cents': int(cents) - int(liability) * 100 - reserve}
+
+
+def serialize(row):
+    return {'id': row.id, 'user_id': row.user_id, 'kind': row.kind, 'status': row.status,
+            'principal': row.principal, 'interest': row.interest, 'paid': row.paid,
+            'remaining': max(0, row.principal + row.interest - row.paid) if row.status in ('active', 'pending') else 0,
+            'terms': json.loads(row.terms), 'reviewer': row.reviewer,
+            'created_at': row.created_at.isoformat() + 'Z', 'due_at': row.due_at.isoformat() + 'Z' if row.due_at else None}
+
+
+def view(db, uid, own_role):
+    cfg = configuration(db)
+    result = {'terms': cfg, 'terms_version': hashlib.sha256(__import__('bank').encode(cfg).encode()).hexdigest(), 'contracts': [serialize(row) for row in db.query(Contract).filter_by(user_id=uid).order_by(Contract.status.in_(('active', 'pending')).desc(), Contract.id.desc()).limit(50)]}
+    if own_role in ('director', 'employee'):
+        from bank import label
+        result['applications'] = [{**serialize(row), 'person': label(db, row.user_id)} for row in db.query(Contract).filter_by(kind='loan', status='pending').order_by(Contract.id).limit(100)]
+    if own_role == 'director':
+        result['budget'] = budget(db)
+        result['ledger'] = [dict(row._mapping, date=row.created_at.isoformat() + 'Z') for row in db.execute(select(BankLedger).order_by(BankLedger.c.id.desc()).limit(40))]
+        for row in result['ledger']: row.pop('created_at', None)
+        result['loan_total'] = int(db.query(func.coalesce(func.sum(Contract.principal + Contract.interest - Contract.paid), 0)).filter_by(kind='loan', status='active').scalar())
+    return result
+
+
+def wallet_balance(db, uid):
+    from roulette import _wallet_read
+    if db.get_bind().dialect.name == 'postgresql':
+        db.execute(text('SELECT pg_advisory_xact_lock(:uid)'), {'uid': uid})
+    return _wallet_read(db, uid)
+
+
+def has_obligations(db, uid):
+    return db.query(Contract.id).filter(Contract.user_id == uid, Contract.status.in_(('active', 'pending'))).first() is not None
+
+
+def operate(uid, data):
+    from bank import allowed, role, encode, Conflict, lock, label
+    from clicker_api import core_delta
+    if not isinstance(data, dict): raise ValueError('Некорректный запрос')
+    action, key = data.get('action'), data.get('request_key')
+    if action not in ('loan_apply', 'loan_cancel', 'loan_approve', 'loan_reject', 'loan_repay', 'deposit_open', 'deposit_close') or not isinstance(key, str) or not re.fullmatch(r'[A-Za-z0-9_-]{16,80}', key):
+        raise ValueError('Некорректное действие или ключ запроса')
+    digest = hashlib.sha256(encode(data).encode()).hexdigest()
+    # Reviewer and borrower share the same admission lock, always BEFORE wallet
+    # locks. Other games take wallet locks but never this admission lock.
+    with SessionLocal() as db:
+        lock(db)
+        if not allowed(db, uid) and action not in ('loan_repay', 'loan_cancel', 'deposit_close'):
+            raise PermissionError('Банк закрыт для пользователей')
+        previous = db.query(Request).filter_by(user_id=uid, request_key=key).first()
+        if previous:
+            if previous.digest != digest: raise Conflict('Ключ уже использован для другого действия')
+            return json.loads(previous.response)
+        own_role, cfg, now = role(db, uid), configuration(db), datetime.utcnow()
+        row = None
+        if action in ('loan_apply', 'deposit_open'):
+            amount = data.get('amount')
+            if type(amount) is not int or amount <= 0: raise ValueError('Введите целую сумму Е')
+            if data.get('terms_version') != hashlib.sha256(encode(cfg).encode()).hexdigest():
+                raise Conflict('Условия изменились. Проверьте их и подтвердите заново.')
+            if action == 'loan_apply':
+                if not cfg['loans_enabled']: raise ValueError('Выдача новых кредитов отключена')
+                tier = 'employee' if own_role != 'customer' else 'customer'
+                if amount > cfg['loan_' + tier + '_max']: raise ValueError('Сумма превышает лимит кредита')
+                if db.query(Contract.id).filter(Contract.user_id == uid, Contract.kind == 'loan', Contract.status.in_(('pending', 'active'))).first():
+                    raise ValueError('У вас уже есть заявка или непогашенный кредит')
+                bps, days = cfg['loan_' + tier + '_bps'], cfg['loan_days']
+                interest = (amount * bps + 9999) // 10000
+                row = Contract(user_id=uid, kind='loan', status='pending', principal=amount, interest=interest,
+                               paid=0, terms=encode({'bps': bps, 'days': days, 'tier': tier}))
+                db.add(row)
+            else:
+                if not cfg['deposits_enabled']: raise ValueError('Новые вклады отключены')
+                if amount > cfg['deposit_max']: raise ValueError('Сумма превышает лимит вклада')
+                if db.query(Contract.id).filter_by(user_id=uid, kind='deposit', status='active').first():
+                    raise ValueError('Сначала закройте текущий вклад')
+                balance = wallet_balance(db, uid)
+                if balance < amount: raise ValueError('Недостаточно Е для вклада')
+                interest = amount * cfg['deposit_bps'] // 10000
+                if budget(db)['available_cents'] < interest * 100:
+                    raise ValueError('Банку недостаточно свободного резерва для процентов по вкладу')
+                row = Contract(user_id=uid, kind='deposit', status='active', principal=amount, interest=interest, paid=0,
+                    terms=encode({'bps': cfg['deposit_bps'], 'days': cfg['deposit_days']}), due_at=now + timedelta(days=cfg['deposit_days']))
+                db.add(row)
+                core_delta(None, uid, -amount, reason='bank_deposit', bot_db=db)
+        else:
+            cid = data.get('contract_id')
+            if type(cid) is not int: raise ValueError('Не указан договор')
+            row = db.get(Contract, cid)
+            if not row: raise ValueError('Договор не найден')
+            reviewer = action in ('loan_approve', 'loan_reject')
+            if reviewer:
+                if own_role not in ('director', 'employee') or row.user_id == uid:
+                    raise PermissionError('Свою заявку одобрять нельзя. Её должен проверить другой сотрудник.')
+                if row.kind != 'loan' or row.status != 'pending': raise Conflict('Заявка уже рассмотрена')
+                from account_access import access_reason
+                if action == 'loan_approve':
+                    reason = access_reason(db, row.user_id)
+                    if reason: raise ValueError(reason)
+                    if not cfg['loans_enabled']: raise ValueError('Выдача кредитов отключена')
+                    wallet_balance(db, row.user_id)
+                    if budget(db)['available_cents'] < row.principal * 100: raise ValueError('Недостаточно свободных средств банка')
+                    row.status, row.due_at = 'active', now + timedelta(days=json.loads(row.terms)['days'])
+                    core_delta(None, row.user_id, row.principal, giver=uid, reason='bank_loan', bot_db=db)
+                else: row.status = 'rejected'
+                row.reviewer = uid
+            else:
+                if row.user_id != uid: raise PermissionError('Договор принадлежит другому пользователю')
+                if action == 'loan_cancel':
+                    if row.kind != 'loan' or row.status != 'pending': raise Conflict('Заявка уже рассмотрена')
+                    row.status = 'cancelled'
+                elif action == 'loan_repay':
+                    if row.kind != 'loan' or row.status != 'active': raise Conflict('Кредит уже закрыт')
+                    amount = data.get('amount')
+                    if type(amount) is not int or not 0 < amount <= row.principal + row.interest - row.paid:
+                        raise ValueError('Сумма больше остатка долга или некорректна')
+                    if wallet_balance(db, uid) < amount: raise ValueError('Недостаточно Е для погашения')
+                    core_delta(None, uid, -amount, reason='bank_repay', bot_db=db)
+                    row.paid += amount
+                    if row.paid == row.principal + row.interest: row.status = 'closed'
+                elif action == 'deposit_close':
+                    if row.kind != 'deposit' or row.status != 'active': raise Conflict('Вклад уже закрыт')
+                    amount = row.principal + (row.interest if now >= row.due_at else 0)
+                    wallet_balance(db, uid)
+                    core_delta(None, uid, amount, reason='bank_deposit_return', bot_db=db)
+                    row.paid, row.status = amount, 'closed'
+                else: raise ValueError('Действие не подходит к договору')
+        db.flush()
+        result = {'ok': True, 'contract': serialize(row)}
+        db.add(Request(user_id=uid, request_key=key, digest=digest, response=encode(result)))
+        from bank import BankAudit
+        db.add(BankAudit(actor_id=uid, target_id=row.user_id, action=action, request_key=key,
+            digest=digest, details=encode({'before': {}, 'after': {'name': label(db, row.user_id)['name'], 'contract_id': row.id, 'principal': row.principal, 'interest': row.interest, 'status': row.status}})))
+        db.commit()
+        return result
+
+
+def settle_deposits():
+    with SessionLocal() as db:
+        rows = [(r.id, r.user_id) for r in db.query(Contract).filter(Contract.kind == 'deposit', Contract.status == 'active', Contract.due_at <= datetime.utcnow()).limit(100)]
+    from bank import Conflict
+    for cid, uid in rows:
+        try: operate(uid, {'action': 'deposit_close', 'contract_id': cid, 'request_key': 'mature_deposit_' + str(cid).zfill(12)})
+        except Conflict: pass  # Another worker or the owner already closed it.

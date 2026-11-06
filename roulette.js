@@ -603,6 +603,7 @@ function render(){
  $('homeBalance').textContent=fmt(state.balance_e);
  $('spinCost').textContent=fmt(state.config.cost_e);
  $('rulesSpinCost').textContent=fmt(state.config.cost_e);
+ const bank=state.config.bank_rule||{bps:0,minimum:0};$('rouletteBankRule').textContent='Комиссия SCM Банка: '+fmt(bank.bps/100)+'% с денежного приза от '+fmt(bank.minimum)+' Е. Округление вниз до целого Е. Неденежные подарки и приз «бесплатное вращение» комиссией не облагаются.';
  $('rulesDailyLimit').textContent=fmt(state.config.daily_spin_limit);
  $('freeCount').textContent='🎟 '+fmt(state.free_spins)+' бесплатных';
  $('spinLimit').textContent=fmt(Math.max(0,state.config.daily_spin_limit-state.spins_today))+' вращений осталось';
@@ -1691,4 +1692,5 @@ bulbs();
  }
 })();
 })();
+
 

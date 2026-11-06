@@ -3012,6 +3012,12 @@ def make_app():
         log.info("POKER_INIT_OK: /poker and /api/poker installed")
     except Exception:
         log.exception("POKER_INIT_FAILED: other games remain available")
+    try:
+        from bank import install_routes as install_bank
+        install_bank(app)
+        log.info("BANK_INIT_OK: separate /bank and /api/bank installed")
+    except Exception:
+        log.exception("BANK_INIT_FAILED: SCM Bank unavailable")
     return app
 
 

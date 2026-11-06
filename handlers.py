@@ -3612,7 +3612,7 @@ class GroupActivityMiddleware(BaseMiddleware):
 # задеть обычный текст от человека (ник, тег, сумму, текст анонса и т.п.),
 # который тоже проходит через message-хендлеры.
 KNOWN_MENU_BUTTON_TEXTS = {
-    "🛡 Блокировка",
+    "🛡 Блокировка", "🏦 SCM Банк", "🏦 Доступ к SCM Банку",
     "🎮 SCM Clicker",
     "🎟 УЧАСТВОВАТЬ", "👤 Профиль", "📋 Список", "📊 Статистика", "🏆 Рейтинг",
     "🟢 Сбор №1", "🔵 Сбор №2", "🎟 Дилер — сбор №2",
@@ -13606,19 +13606,26 @@ async def process_salary_amount(message: Message, state: FSMContext):
     )
 
 def _pay_due_salaries(chat_id, now):
-    """Perform the existing salary credits in one worker, returning only IDs/amounts."""
+    """Credit salary and its period marker atomically, once across workers."""
+    from models import PlusPoint, SalariedAdmin, Settings
+    from config import SCM_ROOT_ADMINS
     with Database() as db:
-        salaried = db.get_all_salaried_admins(chat_id)
+        db._lock_primary_collection_capacity()
+        raw = db.db.query(Settings.value).filter_by(key='dynamic_admin_ids').scalar() or ''
+        ids = set(config.ADMIN_IDS) | set(SCM_ROOT_ADMINS) | {int(x) for x in raw.split(',') if x.strip().isdigit()}
         to_pay = []
-        for s in salaried:
-            if s.monthly_salary <= 0:
-                continue
-            if s.last_paid_at is None or (now - s.last_paid_at) >= timedelta(days=30):
-                to_pay.append((s.user_id, s.monthly_salary))
-        for user_id, salary in to_pay:
-            db.pay_salary(chat_id, user_id, salary)
-            db.mark_salary_paid(chat_id, user_id, now)
-    return to_pay
+        for uid in sorted(ids):
+            rows = db.db.query(SalariedAdmin).filter_by(chat_id=chat_id, user_id=uid).order_by(SalariedAdmin.id).all()
+            if not rows: continue
+            salary = rows[0].monthly_salary
+            last_paid = max((row.last_paid_at for row in rows if row.last_paid_at), default=None)
+            if salary <= 0 or (last_paid is not None and now - last_paid < timedelta(days=30)): continue
+            db._lock_plus_wallet(uid)
+            db.db.add(PlusPoint(chat_id=chat_id, giver_id=chat_id, receiver_id=uid, amount=salary, reason='salary'))
+            for row in rows: row.last_paid_at = now
+            to_pay.append((uid, salary))
+        db.db.commit()
+        return to_pay
 
 
 async def maybe_pay_salaries(bot):
@@ -14239,7 +14246,10 @@ async def process_add_admin_id(message: Message, state: FSMContext):
         return
 
     with Database() as db:
-        current = db.get_setting('dynamic_admin_ids', '')
+        # Serialize with the bank's personnel controls and bot revocations.
+        from models import Settings
+        db._lock_primary_collection_capacity()
+        current = db.db.query(Settings.value).filter_by(key='dynamic_admin_ids').scalar() or ''
         ids = {x.strip() for x in current.split(',') if x.strip()}
         already_added = str(new_admin_id) in ids
         ids.add(str(new_admin_id))
@@ -24547,4 +24557,5 @@ async def error_handler(event: ErrorEvent):
     # For a group message, log the exception but never post a public failure
     # announcement (particularly not in the participants/roster topics).
     return True
+
 

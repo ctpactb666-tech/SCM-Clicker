@@ -1,0 +1,78 @@
+name: SCM Bank checks
+on:
+  push:
+    branches: [main]
+    paths: ['bank*', 'models.py', 'handlers.py', 'keyboards.py', 'roulette*', 'slots*', 'poker*', 'clicker_api.py', 'tests/*bank*', '.github/workflows/bank-check.yml']
+  pull_request:
+    paths: ['bank*', 'models.py', 'handlers.py', 'keyboards.py', 'roulette*', 'slots*', 'poker*', 'clicker_api.py', 'tests/*bank*', '.github/workflows/bank-check.yml']
+permissions:
+  contents: read
+concurrency:
+  group: bank-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  sqlite-and-browser:
+    runs-on: ubuntu-latest
+    env:
+      BOT_TOKEN: '123456789:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA'
+      ADMIN_IDS: '1'
+      SCM_ROOT_ADMINS: '1'
+      DATABASE_URL: 'sqlite:////tmp/bank-bot.db'
+      CLICKER_DATABASE_URL: 'sqlite:////tmp/bank-clicker.db'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: pip install -r requirements.txt
+      - run: npm install --no-save playwright
+      - name: Select browser
+        run: |
+          scm_browser_path="$(command -v google-chrome || command -v google-chrome-stable || true)"
+          if [ -n "$scm_browser_path" ]; then
+            printf 'SCM_BROWSER_EXECUTABLE=%s\n' "$scm_browser_path" >> "$GITHUB_ENV"
+          else
+            npx playwright install --with-deps chromium
+          fi
+      - name: Bank syntax, real wallets, staff, contracts and commissions
+        run: |
+          python -m py_compile bank.py bank_finance.py bank_commission.py bank_ledger.py
+          python tests/bank_live.py
+      - name: Bank mobile, Fold and role interfaces
+        run: node tests/bank_browser.cjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: scm-bank-screenshots
+          path: /tmp/scm-bank-*.png
+  postgres:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: bank
+          POSTGRES_PASSWORD: bank_test
+          POSTGRES_DB: bank_test
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      BOT_TOKEN: '123456789:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA'
+      ADMIN_IDS: '1'
+      SCM_ROOT_ADMINS: '1'
+      DATABASE_URL: 'postgresql://bank:bank_test@127.0.0.1:5432/bank_test'
+      CLICKER_DATABASE_URL: 'sqlite:////tmp/bank-postgres-clicker.db'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install -r requirements.txt
+      - run: python tests/bank_live.py

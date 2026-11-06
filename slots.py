@@ -145,7 +145,8 @@ async def state(req):
             NicknameRegistry.user_id.in_(ids)).all()) if ids else {}
         # Only game nicknames are shown; Telegram IDs and private wallet values stay private.
         cfg = {k: cfg[k] for k in ("stakes", "daily_limit")}
-        return j({"balance": _wallet_read(db, uid), "jackpot": pool.cents // 100,
+        from bank_commission import rule
+        return j({"bank_rules": {source: rule(db, "slots", source, Settings) for source in ("win", "jackpot")}, "balance": _wallet_read(db, uid), "jackpot": pool.cents // 100,
                   "enabled": public_enabled(db), "is_super": is_super(uid),
                   "can_clear_recent": is_super(uid) or is_admin(db,uid),
                   "config": cfg, "math_version": MATH_VERSION, "jackpot_contribution_percent": JACKPOT_CONTRIBUTION_PERCENT, "payout_table": [{k: r[k] for k in ("id", "multiplier", "symbols")} for r in table()], "paytable": table() if is_super(uid) else [], "rtp": nominal_rtp() if is_super(uid) else None, "jackpot_payout_percent": 99,
@@ -193,7 +194,7 @@ def play(uid, data):
         # cents = whole E * percent, so sub-E contributions are retained exactly.
         contribution_cents = total_stake * JACKPOT_CONTRIBUTION_PERCENT
         pool.cents += contribution_cents
-        won = jackpot_gross = 0
+        won = jackpot_gross = bank_fee = gross_won = 0
         line_results = []
         for row_index, row in zip(active_rows, drawn):
             gross = pool.cents // 100 if row[0] == "jackpot" else 0
@@ -203,19 +204,26 @@ def play(uid, data):
                     jackpot_gross = gross
                 pool.cents -= line_won * 100
             grid[row_index] = list(row[4])
+            from bank_commission import fee
+            commission = fee(db, 'slots', 'jackpot' if row[0] == 'jackpot' else 'win', line_won, Settings)
+            gross_won += line_won
+            bank_fee += commission
+            line_won -= commission
             won += line_won
             line_results.append({"row_index": row_index, "outcome": row[0],
                                  "symbols": list(row[4]), "stake": stake,
-                                 "won": line_won, "net": line_won - stake})
+                                 "gross_won": line_won + commission, "bank_fee": commission, "won": line_won, "net": line_won - stake})
         row = next((r for r in drawn if r[0] == "jackpot"), drawn[0])
         pool.spins += 1
         core_delta(None, uid, -total_stake, giver=uid, reason="slots_debit", bot_db=db)
-        if won:
-            core_delta(None, uid, won, giver=uid, reason="slots_win", bot_db=db)
+        if gross_won:
+            core_delta(None, uid, gross_won, giver=uid, reason="slots_win", bot_db=db)
+        if bank_fee:
+            core_delta(None, uid, -bank_fee, giver=uid, reason="slots_bank_fee", bot_db=db)
         result = {"math_version": MATH_VERSION, "reel_stops": stops,
                   "jackpot_contribution_cents": contribution_cents, "stake": total_stake, "line_stake": stake, "lines": lines,
                   "line_results": line_results, "grid": grid,
-                  "won": won, "net": won - total_stake, "outcome": row[0],
+                  "gross_won": gross_won, "bank_fee": bank_fee, "won": won, "net": won - total_stake, "outcome": row[0],
                   "title": row[3] if lines == 1 else "Результат по линиям",
                   "symbols": grid[1], "jackpot": pool.cents // 100,
                   "balance": balance - total_stake + won,
@@ -312,6 +320,7 @@ def install_routes(app):
         return web.FileResponse(Path(__file__).with_name("slots-jackpot.mp3"),
                                 headers={"Cache-Control": "public, max-age=86400"})
     app.router.add_get("/slots-jackpot.mp3", jackpot_audio)
+
 
 
 
