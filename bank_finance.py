@@ -177,8 +177,12 @@ def view(db, uid, own_role):
     cfg = configuration(db)
     result = {'terms': cfg, 'terms_version': hashlib.sha256(__import__('bank').encode(cfg).encode()).hexdigest(), 'contracts': [serialize(row) for row in db.query(Contract).filter_by(user_id=uid).order_by(Contract.status.in_(('active', 'pending')).desc(), Contract.id.desc()).limit(50)]}
     if own_role in ('director', 'manager', 'employee'):
-        from bank import label
-        result['applications'] = [{**serialize(row), 'person': label(db, row.user_id)} for row in db.query(Contract).filter_by(kind='loan', status='pending').order_by(Contract.id).limit(100)]
+        from bank import label, client_permission
+        # Staff may only view a customer's banking application after a
+        # director-approved, unexpired customer-specific permission.
+        queue = db.query(Contract).filter_by(kind='loan', status='pending').order_by(Contract.id).limit(100)
+        result['applications'] = [{**serialize(row), 'person': label(db, row.user_id)} for row in queue
+            if row.user_id == uid or client_permission(db, uid, row.user_id)]
     if own_role == 'director':
         result['budget'] = budget(db)
         result['analytics'] = bank_analytics(db)
