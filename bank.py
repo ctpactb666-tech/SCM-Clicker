@@ -125,6 +125,31 @@ def label(db, uid):
             'username': str(getattr(person, 'username', None) or '')}
 
 
+def label_many(db, user_ids):
+    """Fetch a page of public SCM nick/tag labels without N database trips."""
+    user_ids = list(dict.fromkeys(user_ids))
+    if not user_ids:
+        return {}
+    from account_access import complete_identity
+    nicknames = {r.user_id: r for r in db.query(NicknameRegistry).filter(
+        NicknameRegistry.user_id.in_(user_ids)).all()}
+    participants = {r.user_id: r for r in db.query(Participant).filter(
+        Participant.user_id.in_(user_ids),
+        Participant.external_member.is_(False)).all()}
+    result = {}
+    for user_id in user_ids:
+        person = nicknames.get(user_id)
+        alternate = participants.get(user_id)
+        if (not person or not complete_identity(person.game_nickname, person.game_tag)) and alternate and complete_identity(alternate.game_nickname, alternate.game_tag):
+            person = alternate
+        result[user_id] = {
+            'id': user_id,
+            'name': str(getattr(person, 'game_nickname', None) or getattr(person, 'name', None) or f'ID {user_id}'),
+            'tag': str(getattr(person, 'game_tag', None) or ''),
+            'username': str(getattr(person, 'username', None) or '')
+        }
+    return result
+
 def registered_client(db, uid):
     """Only a complete SCM nick and game tag qualify for a virtual bank card."""
     from account_access import complete_identity
@@ -688,41 +713,53 @@ async def clients(req):
         authorized = uid in ROOT_IDS
         people = []
         offset = after
-        # Search one batch at a time to preserve a safe, stable cursor while
-        # hiding staff/director identities from ordinary employees.
+        hidden_staff = staff_ids(db) if not authorized else set()
+        # Paginated, batched labels, wallet sums and credit scores: a large
+        # roster must not perform 100+ remote PostgreSQL round-trips.
+        from account_access import complete_identity
         for _ in range(8):
             rows = db.execute(select(registered.c.user_id).where(*condition,
                   registered.c.user_id > (offset or 0))
                 .order_by(registered.c.user_id).limit(32)).scalars().all()
-            if not rows: break
-            from account_access import complete_identity
-            # Batch validation mirrors the live SCM Bot registration policy,
-            # including placeholder tags such as "-" or "не указан".
-            qualified = {
-                r.user_id for r in db.query(NicknameRegistry).filter(
-                    NicknameRegistry.user_id.in_(rows)).all()
-                if complete_identity(r.game_nickname, r.game_tag)}
-            qualified.update(
-                r.user_id for r in db.query(Participant).filter(
-                    Participant.user_id.in_(rows),
-                    Participant.external_member.is_(False)).all()
-                if complete_identity(r.game_nickname, r.game_tag))
+            if not rows:
+                break
+            nickname_rows = db.query(NicknameRegistry).filter(
+                NicknameRegistry.user_id.in_(rows)).all()
+            participant_rows = db.query(Participant).filter(
+                Participant.user_id.in_(rows),
+                Participant.external_member.is_(False)).all()
+            qualified = {p.user_id for p in nickname_rows if complete_identity(p.game_nickname, p.game_tag)}
+            qualified.update(p.user_id for p in participant_rows if complete_identity(p.game_nickname, p.game_tag))
+            visible = [int(candidate) for candidate in rows
+                       if candidate in qualified and candidate not in hidden_staff]
+            labels = label_many(db, visible)
+            balances = {}
+            ratings = {}
+            if authorized and visible:
+                from clicker_api import core_chat_id
+                from bank_finance import bulk_credit_ratings
+                from models import PlusPoint
+                statement = select(PlusPoint.receiver_id, func.sum(PlusPoint.amount)).where(
+                    PlusPoint.receiver_id.in_(visible)).group_by(PlusPoint.receiver_id)
+                cid = core_chat_id(db)
+                if cid:
+                    statement = statement.where(PlusPoint.chat_id == cid)
+                balances = {int(uid): max(0, int(total or 0))
+                            for uid, total in db.execute(statement).all()}
+                ratings = bulk_credit_ratings(db, visible)
             for candidate in rows:
                 offset = int(candidate)
-                if candidate not in qualified:
+                if candidate not in labels:
                     continue
-                if not authorized and candidate in staff_ids(db):
-                    continue
-                person = label(db, candidate)
-                card = {**person, 'registered': True}
+                card = {**labels[candidate], 'registered': True}
                 if authorized:
-                    from roulette import _wallet_read
-                    from bank_finance import credit_rating
-                    card['balance'] = _wallet_read(db, candidate)
-                    card['credit_score'] = credit_rating(db, candidate)['score']
+                    card['balance'] = balances.get(candidate, 0)
+                    card['credit_score'] = ratings[candidate]['score']
                 people.append(card)
-                if len(people) >= 30: break
-            if len(people) >= 30 or len(rows) < 32: break
+                if len(people) >= 30:
+                    break
+            if len(people) >= 30 or len(rows) < 32:
+                break
 
         next_cursor = offset if len(people) >= 30 else None
         return web.json_response({'people': people, 'next': next_cursor,
