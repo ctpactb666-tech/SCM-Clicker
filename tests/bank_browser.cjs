@@ -3,9 +3,17 @@ const fs=require('fs'),assert=require('node:assert/strict');
 (async()=>{
  const browser=await chromium.launch({headless:true,executablePath:process.env.SCM_BROWSER_EXECUTABLE||undefined});
  const page=await browser.newPage({viewport:{width:430,height:932}}),errors=[];page.on('pageerror',e=>errors.push(String(e)));
- let role='director',requests=[],failOnce=false;
+ let role='director',requests=[],failOnce=false,loanApplication=false,loanRecommended=false,showLateScore=false;
  const terms={loans_enabled:true,loan_days:14,loan_customer_bps:1000,loan_employee_bps:500,loan_customer_max:10000,loan_employee_max:20000,deposits_enabled:true,deposit_days:30,deposit_bps:300,deposit_max:100000,deposit_products:[{id:'standard',name:'Стандартный вклад',enabled:true,days:30,bps:300,minimum:1,maximum:100000}],games:{roulette:{win:{bps:100,minimum:0}},slots:{win:{bps:100,minimum:1000},jackpot:{bps:100,minimum:0}},poker:{win:{bps:100,minimum:0}}}};
- const state=()=>({role,person:{id:1,name:'Иван Амен'},balance:2156569,terms,terms_version:'terms_1',contracts:[],...(role==='customer'?{}:{payroll:{monthly_salary:24000,last_paid_at:null},salary_payments:[],applications:[]}),...(role==='manager'?{version:'version_1'}:{}),...(role==='director'?{version:'version_1',public_enabled:false,staff:[{id:1,name:'Иван Амен',role:'director',protected:true,monthly_salary:24000,reviewed:3},{id:2,name:'Мария · Длинное имя сотрудника',role:'employee',protected:false,monthly_salary:18000,reviewed:18}],group_linked:true,budget:{cents:1000000000000,available_cents:999000000000,deposit_reserve:600000000,jackpot_reserve:400000000},loan_total:1240000,ledger:[]}: {})});
+ const state=()=>({role,person:{id:1,name:'Иван Амен'},balance:2156569,terms,terms_version:'terms_1',contracts:[],
+ credit_rating:{score:showLateScore?95:100,initial_score:100,completed_on_time:0,late_repaid:showLateScore?1:0,active_overdue:0,rule:'Просрочка 1–7 дней: −5%.'},
+...(role==='customer'?{}:{payroll:{monthly_salary:24000,last_paid_at:null},salary_payments:[],applications:loanApplication?[{
+ id:77,user_id:3,person:{id:3,name:'Проверочный заёмщик'},
+ status:'pending',created_at:new Date().toISOString(),principal:1000,interest:100,terms:{bps:1000,days:14},
+ credit_rating:{score:95,initial_score:100,completed_on_time:1,late_repaid:1,active_overdue:0,rule:'Просрочка 1–7 дней: −5%.'},
+ has_access:true,can_recommend:role!=='director',
+ recommendation:loanRecommended?{recommendation:'approve',employee_id:2,explanation:'Платёжеспособность проверена'}:null
+ }]:[]}),...(role==='manager'?{version:'version_1'}:{}),...(role==='director'?{version:'version_1',public_enabled:false,staff:[{id:1,name:'Иван Амен',role:'director',protected:true,monthly_salary:24000,reviewed:3},{id:2,name:'Мария · Длинное имя сотрудника',role:'employee',protected:false,monthly_salary:18000,reviewed:18}],group_linked:true,budget:{cents:1000000000000,available_cents:999000000000,deposit_reserve:600000000,jackpot_reserve:400000000},loan_total:1240000,ledger:[]}: {})});
  await page.addInitScript(()=>window.Telegram={WebApp:{initData:'signed-bank-test',initDataUnsafe:{user:{id:1}},ready(){},expand(){},setHeaderColor(){},setBackgroundColor(){},BackButton:{show(){},onClick(){}}}});
  await page.route('https://telegram.org/**',r=>r.fulfill({body:''}));
  await page.route('https://bank.test/**',async r=>{const u=new URL(r.request().url());if(u.pathname==='/bank')return r.fulfill({contentType:'text/html',body:fs.readFileSync('bank.html','utf8')});assert.equal(r.request().headers()['x-telegram-init-data'],'signed-bank-test');if(u.pathname.endsWith('/state'))return r.fulfill({json:state()});if(u.pathname.endsWith('/audit'))return r.fulfill({json:{entries:[],next:null}});if(u.pathname.endsWith('/people'))return r.fulfill({json:{people:[{id:5,name:'Новый сотрудник',is_staff:false}]}});if(r.request().method()==='POST'){requests.push(r.request().postDataJSON());if(failOnce){failOnce=false;return r.abort('failed')}return r.fulfill({json:{ok:true}})}return r.fulfill({status:404})});
@@ -15,5 +23,29 @@ const fs=require('fs'),assert=require('node:assert/strict');
  await page.locator('nav [data-tab=settings]').click();await page.locator('#loan_customer_bps').fill('12.5');await page.locator('nav [data-tab=offers]').click();await page.locator('#offerEditor [data-field=bps]').fill('4.25');await page.locator('#offerSave').click();await page.locator('#confirmAction').click();await page.locator('#confirmPanel').waitFor({state:'hidden'});assert.equal(requests.at(-1).products[0].bps,425);await page.locator('nav [data-tab=settings]').click();await page.locator('#loan_customer_bps').fill('12.5');await page.locator('#saveRules').click();await page.locator('#confirmAction').click();await page.locator('#confirmPanel').waitFor({state:'hidden'});assert.equal(requests.at(-1).config.loan_customer_bps,1250);assert.equal(requests.at(-1).config.deposit_products[0].bps,300);
  await page.locator('nav [data-tab=products]').click();await page.locator('#loanAmount').fill('1000');assert.match(await page.locator('#loanPreview').innerText(),/50/);await page.locator('#depositAmount').fill('1000');assert.match(await page.locator('#depositPreview').innerText(),/30/);
  for(const nextRole of ['manager','employee','customer']){role=nextRole;await page.locator('#refresh').click();await page.waitForFunction(r=>document.getElementById('roleTitle').textContent.includes(r),role==='manager'?'Руководитель':role==='employee'?'Сотрудник':'Личный');assert.equal(await page.locator('nav [data-tab=staff]').count(),0);assert.equal(await page.locator('nav [data-tab=settings]').count(),0);assert.equal(await page.locator('nav [data-tab=journal]').count(),0);assert.equal(await page.locator('nav [data-tab=applications]').count(),role==='customer'?0:1);assert.equal(await page.locator('nav [data-tab=offers]').count(),role==='manager'?1:0);await page.locator('nav [data-tab=home]').click();await page.screenshot({path:`/tmp/scm-bank-${role}.png`,fullPage:true})}
+ assert.equal(await page.locator('#myCreditScore').innerText(),'100%','Every customer starts with 100%');
+ showLateScore=true;await page.locator('#refresh').click();await page.waitForFunction(()=>document.getElementById('myCreditScore').textContent==='95%');
+ assert.match(await page.locator('#creditExplanation').innerText(),/Просрочка/);
+ // The employee recommends, but cannot issue bank money: only directors see
+ // the final payout button, and no direct 'loan_approve' is posted from staff.
+ showLateScore=false;loanApplication=true;role='employee';
+ await page.locator('#refresh').click();await page.locator('nav [data-tab=applications]').click();
+ assert.match(await page.locator('#applicationList').innerText(),/Рейтинг 95%/);
+ assert.equal(await page.locator('#applicationList button').filter({hasText:'Окончательно одобрить'}).count(),0);
+ await page.locator('#applicationList button').filter({hasText:'Рекомендовать одобрение'}).click();
+ await page.locator('#creditDecisionReason').fill('Просрочки изучены, условия приемлемы');
+ await page.locator('#creditDecisionSend').click();
+ assert.match(await page.locator('#confirmText').innerText(),/Кредит не будет выдан/);
+ await page.locator('#confirmAction').click();
+ await page.locator('#confirmPanel').waitFor({state:'hidden'});
+ assert.equal(requests.at(-1).action,'loan_recommend_approve');
+ assert.equal(requests.at(-1).contract_id,77);
+ loanRecommended=true;role='director';
+ await page.locator('#refresh').click();await page.locator('nav [data-tab=applications]').click();
+ await page.locator('#applicationList button').filter({hasText:'Окончательно одобрить и выдать Е'}).click();
+ assert.match(await page.locator('#confirmText').innerText(),/Зачислить 1/);
+ await page.locator('#confirmAction').click();
+ await page.locator('#confirmPanel').waitFor({state:'hidden'});
+ assert.equal(requests.at(-1).action,'loan_approve');
  assert.deepEqual(errors,[]);await browser.close();console.log('Bank browser: mobile/Fold/desktop layout, role navigation, explicit hiring, unchanged retry key, percentage conversion, loan/deposit previews passed');
 })().catch(e=>{console.error(e);process.exit(1)});
