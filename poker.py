@@ -1,0 +1,310 @@
+"""Persistent multiplayer SCM Poker, using the SCM Bot wallet as buy-in escrow."""
+import asyncio
+import hashlib
+import json
+import logging
+import re
+import time
+from pathlib import Path
+from aiohttp import web
+from sqlalchemy import Column, Integer, BigInteger, String, Text, UniqueConstraint, text
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import declarative_base
+from models import SessionLocal, engine, NicknameRegistry
+from roulette import _principal, _wallet_read, is_super, registered_for_roulette
+from slots import allowed, public_enabled
+import poker_engine as game
+
+Base = declarative_base()
+log = logging.getLogger('scm.poker')
+
+
+class PokerLock(Base):
+    __tablename__ = 'scm_poker_lock'
+    id = Column(Integer, primary_key=True)
+
+
+class PokerTable(Base):
+    __tablename__ = 'scm_poker_tables'
+    id = Column(Integer, primary_key=True)
+    name = Column(String(80), nullable=False)
+    min_buy = Column(BigInteger, nullable=False)
+    max_buy = Column(BigInteger, nullable=False)
+    state = Column(Text, nullable=False)
+
+
+class PokerOperation(Base):
+    __tablename__ = 'scm_poker_operations'
+    id = Column(Integer, primary_key=True)
+    user_id = Column(BigInteger, nullable=False, index=True)
+    request_key = Column(String(80), nullable=False)
+    digest = Column(String(64), nullable=False)
+    __table_args__ = (UniqueConstraint('user_id', 'request_key', name='uq_scm_poker_operation'),)
+
+
+class PokerHand(Base):
+    __tablename__ = 'scm_poker_hands'
+    id = Column(Integer, primary_key=True)
+    table_id = Column(Integer, nullable=False, index=True)
+    hand_id = Column(Integer, nullable=False)
+    result = Column(Text, nullable=False)
+    __table_args__ = (UniqueConstraint('table_id', 'hand_id', name='uq_scm_poker_hand'),)
+
+
+def encode(value): return json.dumps(value, ensure_ascii=False, separators=(',', ':'))
+
+
+def init_poker():
+    Base.metadata.create_all(engine, checkfirst=True)
+    with SessionLocal() as db:
+        if not db.get(PokerLock, 1):
+            db.add(PokerLock(id=1))
+            try: db.commit()
+            except IntegrityError: db.rollback()
+        lock(db)
+        if not db.query(PokerTable.id).first():
+            for name, small, big in [('Первый стол', 25, 50), ('Классика', 100, 200), ('Высокий стол', 500, 1000)]:
+                db.add(PokerTable(name=name, min_buy=big * 20, max_buy=big * 100,
+                                  state=encode(game.fresh_room(small, big))))
+        db.commit()
+
+
+def lock(db):
+    # One short global poker transaction avoids table/wallet lock inversions.
+    if db.get_bind().dialect.name == 'sqlite': db.execute(text('BEGIN IMMEDIATE'))
+    db.query(PokerLock).filter_by(id=1).with_for_update().one()
+
+
+def wallet_lock(db, uid):
+    if db.get_bind().dialect.name == 'postgresql':
+        db.execute(text('SELECT pg_advisory_xact_lock(:uid)'), {'uid': uid})
+    # SQLite is already inside BEGIN IMMEDIATE; do not start a nested transaction.
+    return _wallet_read(db, uid)
+
+
+def credit(db, uid, amount, reason):
+    from clicker_api import core_delta
+    wallet_lock(db, uid)
+    # Existing PlusPoint.amount is a PostgreSQL INTEGER, not BIGINT.
+    # A long-running winning stack can exceed one signed 32-bit ledger entry.
+    while amount:
+        chunk = min(amount, 2_000_000_000) if amount > 0 else max(amount, -2_000_000_000)
+        core_delta(None, uid, chunk, giver=uid, reason=reason, bot_db=db)
+        amount -= chunk
+
+
+def archive(db, row, state):
+    archived = state.get('archived_seq', 0)
+    for result in state['log']:
+        if result['id'] > archived:
+            db.add(PokerHand(table_id=row.id, hand_id=result['id'], result=encode(result)))
+            archived = result['id']
+    state['archived_seq'] = archived
+
+
+def cleanup(db, state, now):
+    for i, player in enumerate(state['seats']):
+        if not player: continue
+        if now - player['seen'] >= 90:
+            player['leaving'] = True
+        if not player.get('leaving') and player['stack'] > 0: continue
+        h = state['hand']
+        if h and i in h['players']: continue  # keep the seat identity until settlement
+        if player['stack']: credit(db, player['uid'], player['stack'], 'poker_cashout')
+        state['seats'][i] = None; state['version'] += 1
+
+
+def advance_all(db, rows, now):
+    states = {}
+    public = public_enabled(db)
+    for row in rows:
+        state = json.loads(row.state)
+        if not public:
+            for player in state['seats']:
+                if player and not allowed(db, player['uid']): player['leaving'] = True
+        game.tick(state, now)
+        cleanup(db, state, now)
+        game.deal(state, now)
+        archive(db, row, state)
+        row.state = encode(state)
+        states[row.id] = state
+    return states
+
+
+def user_seat(states, uid):
+    for table_id, state in states.items():
+        i = game.seated(state, uid)
+        if i is not None: return table_id, i
+    return None, None
+
+
+def public_result(result):
+    return {k: v for k, v in result.items() if k != 'participants'} if result else None
+
+
+def snapshot(row, state, uid, now):
+    h = state['hand']; own = game.seated(state, uid)
+    seats = []
+    for i, p in enumerate(state['seats']):
+        if not p: seats.append(None); continue
+        playing = bool(h and i in h['players'])
+        cards = h['hole'].get(str(i), []) if h and own == i else []
+        if not h and state['last_result']:
+            cards = state['last_result']['revealed'].get(str(i), [])
+        seats.append({'seat': i, 'name': p['name'], 'stack': p['stack'], 'self': i == own,
+            'cards': cards, 'card_count': 2 if playing else len(cards),
+            'bet': h['bets'][i] if h else 0,
+            'folded': bool(playing and i in h['folded']), 'playing': playing,
+            'leaving': p.get('leaving', False), 'action': p.get('action', ''),
+            'allin': bool(playing and p['stack'] == 0 and i not in h['folded'])})
+    return {'id': row.id, 'name': row.name, 'version': state['version'], 'small': state['small'],
+        'big': state['big'], 'min_buy': row.min_buy, 'max_buy': row.max_buy, 'seats': seats,
+        'own_seat': own, 'button': state['button'], 'turn_seconds': state['turn_seconds'],
+        'server_time': now, 'next_deal': state['next_deal'],
+        'hand': {'id': h['id'], 'stage': h['stage'], 'board': h['board'],
+                 'pot': sum(h['total']), 'turn': h['turn'], 'deadline': h['deadline'],
+                 'small_seat': h['small_seat'], 'big_seat': h['big_seat']} if h else None,
+        'legal': game.legal(state, own) if own is not None else None,
+        'last_result': public_result(state['last_result']),
+        'history': [public_result(x) for x in state['log'][-5:][::-1]]}
+
+
+class Conflict(ValueError): pass
+
+
+def operate(uid, data=None, now=None):
+    now = time.time() if now is None else now
+    if data is not None and not isinstance(data, dict): raise ValueError('Некорректный запрос')
+    with SessionLocal() as db:
+        lock(db)
+        rows = db.query(PokerTable).order_by(PokerTable.id).all()
+        states = advance_all(db, rows, now)
+        own_table, own_seat = user_seat(states, uid)
+        if not allowed(db, uid) and own_table is None:
+            raise PermissionError('SCM Казино пока доступно только администрации')
+        if data is not None:
+            key = data.get('request_key')
+            if not isinstance(key, str) or not re.fullmatch(r'[A-Za-z0-9_-]{16,80}', key):
+                raise ValueError('Некорректный ключ операции')
+            digest = hashlib.sha256(encode(data).encode()).hexdigest()
+            prior = db.query(PokerOperation).filter_by(user_id=uid, request_key=key).first()
+            if prior and prior.digest != digest: raise Conflict('Ключ уже использован для другого действия')
+            if not prior:
+                action = data.get('action')
+                table_id = data.get('table_id')
+                if type(table_id) is not int: raise ValueError('Выберите стол')
+                row = next((r for r in rows if r.id == table_id), None)
+                if row is None: raise ValueError('Стол не найден')
+                state = states[table_id]
+                if action == 'join':
+                    if not allowed(db, uid): raise PermissionError('Доступ к казино выключен')
+                    if own_table is not None: raise ValueError('Сначала выйдите из текущего стола')
+                    if not registered_for_roulette(db, uid): raise PermissionError('Сначала зарегистрируйте ник и тег в SCM Bot')
+                    amount, seat = data.get('amount'), data.get('seat')
+                    if type(amount) is not int or not row.min_buy <= amount <= row.max_buy:
+                        raise ValueError(f'Вход за стол: от {row.min_buy} до {row.max_buy} Е')
+                    if type(seat) is not int or not 0 <= seat < 9 or state['seats'][seat]:
+                        raise Conflict('Место уже занято. Выберите другое')
+                    if wallet_lock(db, uid) < amount: raise ValueError('Недостаточно Е на общем балансе')
+                    credit(db, uid, -amount, 'poker_buyin')
+                    name = db.query(NicknameRegistry.game_nickname).filter_by(user_id=uid).scalar() or 'Игрок'
+                    state['seats'][seat] = {'uid': uid, 'name': str(name)[:40], 'stack': amount,
+                                            'seen': now, 'action': '', 'leaving': False}
+                    own_table, own_seat = table_id, seat
+                    state['version'] += 1
+                    game.deal(state, now)
+                elif action == 'leave':
+                    if own_table != table_id: raise ValueError('Вы не сидите за этим столом')
+                    state['seats'][own_seat]['leaving'] = True
+                    game.fold_leaver(state, own_seat, now)
+                    cleanup(db, state, now)
+                elif action in ('fold', 'check', 'call', 'raise', 'allin'):
+                    if own_table != table_id: raise ValueError('Вы не сидите за этим столом')
+                    h = state['hand']
+                    if not h or data.get('hand_id') != h['id'] or data.get('version') != state['version']:
+                        raise Conflict('Стол обновился. Проверьте текущий ход')
+                    state['seats'][own_seat]['seen'] = now
+                    game.act(state, own_seat, action, data.get('amount'), now)
+                    cleanup(db, state, now)
+                else: raise ValueError('Неизвестное действие')
+                archive(db, row, state)
+                row.state = encode(state)
+                db.add(PokerOperation(user_id=uid, request_key=key, digest=digest))
+        own_table, own_seat = user_seat(states, uid)
+        if own_table is not None:
+            states[own_table]['seats'][own_seat]['seen'] = now
+            next(r for r in rows if r.id == own_table).state = encode(states[own_table])
+        answer = {'balance': _wallet_read(db, uid), 'own_table': own_table, 'is_super': is_super(uid),
+            'tables': [snapshot(r, states[r.id], uid, now) for r in rows]}
+        db.commit()
+        return answer
+
+
+def tick_tables():
+    with SessionLocal() as db:
+        lock(db)
+        advance_all(db, db.query(PokerTable).all(), time.time())
+        db.commit()
+
+
+async def state(req):
+    from clicker_api import j
+    uid = _principal(req)
+    try: return j(operate(uid))
+    except PermissionError as exc: return j({'error': str(exc)}, 403)
+
+
+async def action(req):
+    from clicker_api import j
+    uid = _principal(req)
+    try: return j(operate(uid, await req.json()))
+    except PermissionError as exc: return j({'error': str(exc)}, 403)
+    except Conflict as exc: return j({'error': str(exc)}, 409)
+    except (ValueError, TypeError) as exc: return j({'error': str(exc)}, 400)
+
+
+async def admin(req):
+    from clicker_api import j
+    uid = _principal(req)
+    if not is_super(uid): return j({'error': 'Только для суперадминистратора'}, 403)
+    data = await req.json()
+    if not isinstance(data, dict): return j({'error': 'Некорректные настройки'}, 400)
+    small, big, seconds = data.get('small'), data.get('big'), data.get('turn_seconds', 30)
+    if (type(small) is not int or type(big) is not int or not 1 <= small <= big <= 1000000
+            or big != small * 2 or type(seconds) is not int or not 15 <= seconds <= 60):
+        return j({'error': 'Блайнды: 1–1 000 000 Е, большой = 2 × малый. Ход: 15–60 сек.'}, 400)
+    name = str(data.get('name') or 'SCM Poker').strip()[:40]
+    with SessionLocal() as db:
+        lock(db)
+        if db.query(PokerTable.id).count() >= 12: return j({'error': 'Доступно не более 12 столов'}, 400)
+        db.add(PokerTable(name=name, min_buy=big * 20, max_buy=big * 100,
+                          state=encode(game.fresh_room(small, big, seconds))))
+        db.commit()
+    return j({'ok': True})
+
+
+def install_routes(app):
+    from clicker_api import _offload
+    init_poker()
+    for method, path, handler in [('get', '/api/poker/state', state),
+                                  ('post', '/api/poker/action', action), ('post', '/api/poker/admin', admin)]:
+        getattr(app.router, 'add_' + method)(path, _offload(handler))
+    async def page(req):
+        return web.FileResponse(Path(__file__).with_name('poker.html'), headers={'Cache-Control': 'no-store'})
+    app.router.add_get('/poker', page)
+    async def artwork(req):
+        return web.FileResponse(Path(__file__).with_name('poker-card.svg'), headers={'Cache-Control': 'public, max-age=86400'})
+    app.router.add_get('/poker-card.svg', artwork)
+    async def worker():
+        while True:
+            try: await asyncio.to_thread(tick_tables)
+            except asyncio.CancelledError: raise
+            except Exception: log.exception('POKER_TICK_FAILED')
+            await asyncio.sleep(1)
+    async def lifecycle(application):
+        task = asyncio.create_task(worker())
+        yield
+        task.cancel()
+        try: await task
+        except asyncio.CancelledError: pass
+    app.cleanup_ctx.append(lifecycle)

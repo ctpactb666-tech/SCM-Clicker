@@ -1,0 +1,177 @@
+"""SQLite transaction/concurrency tests of the real persistent poker service."""
+import asyncio
+import importlib.util
+import json
+from pathlib import Path
+import sys
+import tempfile
+import types
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+from unittest.mock import patch
+from sqlalchemy import create_engine, Column, Integer, BigInteger, String, func
+from sqlalchemy.orm import declarative_base, sessionmaker
+from aiohttp import web
+import poker_engine as game
+
+BASE = Path(__file__).resolve().parents[1]
+TEMP = tempfile.TemporaryDirectory()
+engine = create_engine('sqlite:///' + TEMP.name + '/poker.db', connect_args={'check_same_thread': False, 'timeout': 20})
+Session = sessionmaker(bind=engine)
+Base = declarative_base()
+
+
+class Point(Base):
+    __tablename__ = 'points'
+    id = Column(Integer, primary_key=True)
+    receiver_id = Column(BigInteger)
+    amount = Column(BigInteger)
+
+
+class Nick(Base):
+    __tablename__ = 'nicknames'
+    user_id = Column(BigInteger, primary_key=True)
+    game_nickname = Column(String)
+
+
+def wallet(db, uid): return int(db.query(func.coalesce(func.sum(Point.amount), 0)).filter_by(receiver_id=uid).scalar())
+def delta(_, uid, amount, **kw): kw['bot_db'].add(Point(receiver_id=uid, amount=amount))
+
+models = types.ModuleType('models'); models.SessionLocal = Session; models.engine = engine; models.NicknameRegistry = Nick
+roulette = types.ModuleType('roulette'); roulette._wallet_read = wallet; roulette._principal = lambda req: req.uid
+roulette.is_super = lambda uid: uid == 1; roulette.registered_for_roulette = lambda db, uid: True
+slots = types.ModuleType('slots'); slots.allowed = lambda db, uid: True; slots.public_enabled = lambda db: True
+api = types.ModuleType('clicker_api'); api.core_delta = delta; api.j = lambda value, status=200: web.json_response(value, status=status)
+STUBS = {'models': models, 'roulette': roulette, 'slots': slots, 'clicker_api': api}
+spec = importlib.util.spec_from_file_location('_transaction_poker', BASE / 'poker.py')
+poker = importlib.util.module_from_spec(spec)
+with patch.dict(sys.modules, STUBS): spec.loader.exec_module(poker)
+
+
+def run(uid, data=None, now=1000):
+    with patch.dict(sys.modules, STUBS): return poker.operate(uid, data, now)
+
+
+def join(uid, seat, table=1, key=None, amount=1000):
+    return {'request_key': key or ('join_' + str(uid) + '_' + str(seat)).ljust(20, '_'), 'action': 'join', 'table_id': table, 'seat': seat, 'amount': amount}
+
+
+def action_for(result, uid, action, key='action_123456789012345', **extra):
+    t = next(t for t in result['tables'] if t['id'] == result['own_table'])
+    return {'action': action, 'table_id': t['id'], 'version': t['version'], 'hand_id': t['hand']['id'] if t['hand'] else None, 'request_key': key, **extra}
+
+
+class Transactions(unittest.TestCase):
+    def setUp(self):
+        Base.metadata.drop_all(engine); poker.Base.metadata.drop_all(engine)
+        Base.metadata.create_all(engine)
+        poker.init_poker()
+        with Session() as db:
+            for uid in range(1, 15):
+                db.add(Point(receiver_id=uid, amount=10000)); db.add(Nick(user_id=uid, game_nickname='Игрок ' + str(uid)))
+            db.commit()
+
+    def total(self):
+        with Session() as db:
+            points = db.query(func.sum(Point.amount)).scalar()
+            escrow = 0
+            for row in db.query(poker.PokerTable):
+                state = json.loads(row.state)
+                escrow += sum(p['stack'] for p in state['seats'] if p)
+                if state['hand']: escrow += sum(state['hand']['total'])
+            return points + escrow
+
+    def test_join_retry_and_cashout_exactly_once(self):
+        ticket = join(2, 0); a = run(2, ticket); self.assertEqual(a['balance'], 9000)
+        self.assertEqual(run(2, ticket)['balance'], 9000)
+        leave = {'action':'leave','table_id':1,'request_key':'leave_123456789012345'}
+        self.assertIsNone(run(2, leave)['own_table']); self.assertEqual(run(2, leave)['balance'],10000)
+        self.assertEqual(self.total(),140000)
+
+    def test_only_one_table_per_user_and_one_user_per_seat(self):
+        run(2, join(2, 0))
+        with self.assertRaises(ValueError): run(2, join(2, 0, table=2, amount=4000))
+        with self.assertRaises(poker.Conflict): run(3, join(3, 0))
+        self.assertEqual(self.total(), 140000)
+
+    def test_concurrent_join_cannot_take_same_seat(self):
+        # patch.dict is not used concurrently: module dependencies are held for the batch.
+        with patch.dict(sys.modules, STUBS):
+            def attempt(uid):
+                try: return poker.operate(uid, join(uid, 0),1000)['own_table']
+                except poker.Conflict: return None
+            with ThreadPoolExecutor(max_workers=2) as pool: values=list(pool.map(attempt,[2,3]))
+        self.assertEqual(values.count(1),1); self.assertEqual(self.total(),140000)
+
+    def test_concurrent_same_ticket_debits_once(self):
+        with patch.dict(sys.modules, STUBS):
+            def attempt(_):return poker.operate(2,join(2,0),1000)['balance']
+            with ThreadPoolExecutor(max_workers=3) as pool:self.assertEqual(list(pool.map(attempt,range(3))),[9000]*3)
+        self.assertEqual(self.total(),140000)
+
+    def test_failed_wallet_credit_rolls_back_entire_join(self):
+        def broken(_,uid,amount,**kw):
+            delta(_,uid,amount,**kw); raise RuntimeError('connection lost')
+        with patch.object(api,'core_delta',broken):
+            with self.assertRaises(RuntimeError):run(2,join(2,0))
+        result=run(2); self.assertIsNone(result['own_table']);self.assertEqual(result['balance'],10000)
+        self.assertEqual(self.total(),140000)
+
+    def test_two_players_actions_revision_duplicate_and_private_cards(self):
+        run(2,join(2,0)); b=run(3,join(3,1));a=run(2)
+        ta=a['tables'][0];tb=b['tables'][0]
+        self.assertEqual(len(ta['seats'][0]['cards']),2);self.assertEqual(ta['seats'][1]['cards'],[])
+        self.assertEqual(tb['seats'][0]['cards'],[]);self.assertEqual(len(tb['seats'][1]['cards']),2)
+        self.assertEqual(ta['hand']['turn'],0)
+        with self.assertRaises(ValueError):run(3,action_for(b,3,'fold'))
+        ticket=action_for(a,2,'call');after=run(2,ticket)
+        self.assertEqual(run(2,ticket)['tables'][0]['hand']['pot'],100)
+        with self.assertRaises(poker.Conflict):run(2,{**ticket,'request_key':'stale_123456789012345'})
+        text=json.dumps(after);self.assertNotIn('"deck"',text);self.assertNotIn('"hole"',text);self.assertNotIn('"uid"',text)
+        self.assertEqual(self.total(),140000)
+
+    def test_leave_midhand_folds_refunds_remainder_and_records_hand(self):
+        run(2,join(2,0));run(3,join(3,1))
+        result=run(2,{'action':'leave','table_id':1,'request_key':'leave_123456789012345'})
+        self.assertIsNone(result['own_table']);self.assertEqual(result['balance'],9975)
+        self.assertEqual(result['tables'][0]['last_result']['revealed'],{})
+        with Session() as db:self.assertEqual(db.query(poker.PokerHand).count(),1)
+        self.assertEqual(self.total(),140000)
+
+    def test_timeout_recovers_after_restart_and_idle_escrow_returns(self):
+        run(2,join(2,0));run(3,join(3,1))
+        result=run(2,now=1200)
+        self.assertIsNone(result['own_table']);self.assertEqual(result['balance'],9975)
+        self.assertFalse(any(result['tables'][0]['seats']))
+        self.assertEqual(self.total(),140000)
+        # Re-initialization must not recreate money or reset completed hands.
+        poker.init_poker();self.assertEqual(run(3,now=1201)['balance'],10025)
+        with Session() as db:self.assertEqual(db.query(poker.PokerHand).count(),1)
+
+    def test_join_midhand_waits_without_receiving_private_cards(self):
+        run(2,join(2,0));run(3,join(3,1));r=run(4,join(4,2))
+        self.assertFalse(r['tables'][0]['seats'][2]['playing']);self.assertEqual(r['tables'][0]['seats'][2]['cards'],[])
+
+    def test_gate_registration_and_invalid_amounts(self):
+        with patch.object(poker,'allowed',lambda db,uid:False):
+            with self.assertRaises(PermissionError):run(2)
+        with patch.object(poker,'registered_for_roulette',lambda db,uid:False):
+            with self.assertRaises(PermissionError):run(2,join(2,0))
+        for amount in [True,-1,0,1,1000.5,100000000000]:
+            with self.subTest(amount=amount):
+                with self.assertRaises(ValueError):run(2,join(2,0,amount=amount))
+        self.assertEqual(self.total(),140000)
+
+    def test_receipt_key_reuse_with_different_payload_is_rejected(self):
+        ticket=join(2,0);run(2,ticket)
+        with self.assertRaises(poker.Conflict):run(2,{**ticket,'seat':1})
+
+    def test_schema_and_routes_include_poker(self):
+        api._offload=lambda handler:handler
+        with patch.dict(sys.modules,STUBS):
+            app=web.Application();poker.install_routes(app)
+        paths={r.resource.canonical for r in app.router.routes()}
+        self.assertTrue({'/poker','/api/poker/state','/api/poker/action','/api/poker/admin'}<=paths)
+
+
+if __name__=='__main__':unittest.main()

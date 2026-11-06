@@ -57,6 +57,7 @@ dialog .close{float:right;min-width:44px;min-height:44px;padding:0 10px;margin:-
 .retry{display:block;margin:0 auto 12px}[hidden]{display:none!important}
 @media(max-width:360px){.wallet{width:93%;gap:7px;padding:5px 9px}.wallet-label{padding-left:7px}.machines{gap:8px}.machine{padding-left:10px;padding-right:10px}.machine h3{font-size:16px}.machine button{font-size:9px}.machine .play{font-size:16px}footer{width:90%}}
 @media(prefers-reduced-motion:reduce){button:active:not(:disabled){transform:none}}
+.machine.poker .art{background-image:url('/poker-card.svg?v=20261106');background-size:contain;background-position:center;mix-blend-mode:normal}
 </style>
 </head>
 <body><div class="drapes" aria-hidden="true"></div><main>
@@ -66,14 +67,14 @@ dialog .close{float:right;min-width:44px;min-height:44px;padding:0 10px;margin:-
 <p id="status" role="status" aria-live="polite">Загружаем ваш баланс…</p><button class="retry" id="retry" hidden>Повторить загрузку</button>
 <section class="machines" aria-label="Каталог аппаратов">
 <article class="machine"><div class="art" role="img" aria-label="Золотой игровой аппарат SCM"></div><h3>SCM SLOTS</h3><p>Золотой слот</p><button id="play" class="play" disabled>ИГРАТЬ</button></article>
-<article class="machine soon"><div class="art" role="img" aria-label="Алмазный аппарат в разработке"></div><h3>СКОРО</h3><button disabled>В РАЗРАБОТКЕ</button></article>
+<article class="machine poker"><div class="art" role="img" aria-label="Покерный стол SCM Poker"></div><h3>SCM POKER</h3><p>Техасский холдем</p><button id="pokerPlay" class="play" disabled>ИГРАТЬ</button></article>
 <article class="machine soon"><div class="art" role="img" aria-label="Фруктовый аппарат в разработке"></div><h3>СКОРО</h3><button disabled>В РАЗРАБОТКЕ</button></article>
 <article class="machine soon"><div class="art" role="img" aria-label="Звёздный аппарат в разработке"></div><h3>СКОРО</h3><button disabled>В РАЗРАБОТКЕ</button></article>
 </section>
 <footer><button id="rules">Правила</button><button id="history">История</button></footer>
 <p class="foot">Игровые Е <span>•</span> без вывода денег</p>
 </main>
-<dialog id="rulesPanel"><button class="close" aria-label="Закрыть правила">✕</button><h2>Правила SCM Казино</h2><p>Играть можно только с основного профиля. Во всех играх используется единый баланс SCM. Игровые Е нельзя вывести в деньги.</p><p>Выберите доступный аппарат и нажмите «Играть». Другие аппараты появятся после разработки. История показывает ваши реальные вращения SCM Slots.</p><p>SCM Slots: ставка задаётся за линию. Доступны 1, 2 или 3 линии; общая ставка равна ставке за линию × количеству линий. «Ва-банк» требует подтверждения. Можно потерять всю поставленную сумму.</p><p>В общий джекпот направляется 4% каждой ставки без дополнительного списания. Обычные выплаты без комиссии. При джекпоте 99% банка получает победитель, 1% остаётся в банке. Таблица выплат и подробные правила доступны в самом аппарате.</p></dialog>
+<dialog id="rulesPanel"><button class="close" aria-label="Закрыть правила">✕</button><h2>Правила SCM Казино</h2><p>Играть можно только с основного профиля. Во всех играх используется единый баланс SCM. Игровые Е нельзя вывести в деньги.</p><p>Выберите доступный аппарат и нажмите «Играть». SCM Poker — техасский холдем на 2–9 игроков с общим балансом SCM. Вход за стол переводится в фишки, остаток возвращается при выходе. История в каталоге показывает вращения SCM Slots; история покерных раздач находится в меню покера. Другие игры появятся после разработки.</p><p>SCM Slots: ставка задаётся за линию. Доступны 1, 2 или 3 линии; общая ставка равна ставке за линию × количеству линий. «Ва-банк» требует подтверждения. Можно потерять всю поставленную сумму.</p><p>В общий джекпот направляется 4% каждой ставки без дополнительного списания. Обычные выплаты без комиссии. При джекпоте 99% банка получает победитель, 1% остаётся в банке. Таблица выплат и подробные правила доступны в самом аппарате.</p></dialog>
 <dialog id="historyPanel"><button class="close" aria-label="Закрыть историю">✕</button><h2>Моя история</h2><div id="historyBody">Загружаем историю…</div></dialog>
 <script>
 'use strict';
@@ -81,13 +82,13 @@ const tg=window.Telegram?.WebApp,$=id=>document.getElementById(id),fmt=n=>Number
 tg?.ready();tg?.expand();try{tg?.BackButton?.hide()}catch(_){}
 let loading=false,available=false;
 async function refresh(){
- if(loading)return;loading=true;available=false;$('play').disabled=true;$('retry').hidden=true;
+ if(loading)return;loading=true;available=false;$('play').disabled=true;$('pokerPlay').disabled=true;$('retry').hidden=true;
  $('status').hidden=false;$('status').className='';$('status').textContent='Загружаем ваш баланс…';
  try{
   const response=await fetch('/api/slots/state',{headers:{'X-Telegram-Init-Data':tg?.initData||''},signal:AbortSignal.timeout(20000)});
   let data;try{data=await response.json()}catch(_){throw new Error('Сервер временно недоступен')}
   if(!response.ok)throw new Error(data.error||'Не удалось открыть казино');
-  $('balance').textContent=fmt(data.balance)+' Е';document.querySelector('.wallet').classList.toggle('large',fmt(data.balance).length>11);available=true;$('play').disabled=false;$('status').hidden=true;
+  $('balance').textContent=fmt(data.balance)+' Е';document.querySelector('.wallet').classList.toggle('large',fmt(data.balance).length>11);available=true;$('play').disabled=false;$('pokerPlay').disabled=false;$('status').hidden=true;
   $('historyBody').replaceChildren();
   if(!data.history?.length)$('historyBody').textContent='У вас пока нет вращений.';
   for(const item of data.history||[]){const row=document.createElement('div');row.className='history-row';const title=document.createElement('strong');title.textContent='SCM Slots · '+new Date(item.date).toLocaleString('ru-RU');const text=document.createElement('div');text.textContent='Ставка '+fmt(item.stake)+' Е · выплата '+fmt(item.won)+' Е · итог '+(item.net>0?'+':'')+fmt(item.net)+' Е';row.append(title,text);$('historyBody').append(row)}
@@ -95,6 +96,7 @@ async function refresh(){
  finally{loading=false}
 }
 $('play').onclick=()=>{if(available)location.assign('/slots'+location.search+location.hash)};
+$('pokerPlay').onclick=()=>{if(available)location.assign('/poker'+location.search+location.hash)};
 $('retry').onclick=refresh;
 function syncBackButton(){try{if(document.querySelector('dialog[open]'))tg?.BackButton?.show();else tg?.BackButton?.hide()}catch(_){}}
 function closePanel(){document.querySelector('dialog[open]')?.close();syncBackButton()}

@@ -3006,5 +3006,12 @@ def make_app():
         log.info("SLOTS_INIT_OK: /slots and /api/slots installed")
     except Exception:
         log.exception("SLOTS_INIT_FAILED: other games remain available")
+    try:
+        from poker import install_routes as install_poker
+        install_poker(app)
+        log.info("POKER_INIT_OK: /poker and /api/poker installed")
+    except Exception:
+        log.exception("POKER_INIT_FAILED: other games remain available")
     return app
+
 

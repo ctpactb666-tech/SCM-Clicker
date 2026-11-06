@@ -16,6 +16,8 @@ const fs=require('fs'),assert=require('node:assert/strict');
    if(fail)return route.fulfill({status:403,json:{error:'Игра доступна только с основного профиля'}});
    return route.fulfill({json:{balance,history:[{date:'2026-11-06T08:00:00Z',stake:100,won:400,net:300}]}});
   }
+  if(url.pathname==='/poker')return route.fulfill({contentType:'text/html',body:'<h1>SCM Poker</h1>'});
+  if(url.pathname==='/poker-card.svg')return route.fulfill({contentType:'image/svg+xml',body:fs.readFileSync('poker-card.svg','utf8')});
   if(url.pathname==='/slots')return route.fulfill({contentType:'text/html',body:'<h1>SCM Slots</h1>'});
   return route.fulfill({status:404,body:''});
  });
@@ -23,7 +25,7 @@ const fs=require('fs'),assert=require('node:assert/strict');
  await page.waitForFunction(()=>!document.getElementById('play').disabled);
  assert.match(await page.locator('#balance').innerText(),/8.219 Е/);
  assert.equal(await page.locator('.machine').count(),4);
- assert.equal(await page.locator('.soon button:disabled').count(),3);
+ assert.equal(await page.locator('.soon button:disabled').count(),2);
  for(const size of [{width:320,height:568},{width:390,height:844},{width:430,height:932},{width:768,height:1024},{width:1024,height:1460}]){
   await page.setViewportSize(size);
   const layout=await page.evaluate(()=>({width:innerWidth,scroll:document.documentElement.scrollWidth,buttons:[...document.querySelectorAll('.machine button,footer button')].map(b=>b.getBoundingClientRect().toJSON())}));
@@ -46,6 +48,9 @@ const fs=require('fs'),assert=require('node:assert/strict');
  await page.waitForFunction(()=>!Telegram.WebApp.BackButton.visible);
  assert.equal(await page.locator('#historyPanel').isVisible(),false);
  await page.locator('#play').click();await page.waitForURL('**/slots?source=telegram#tgWebAppData=test');
+ await page.goto('https://casino.test/casino?source=telegram#tgWebAppData=test');
+ await page.waitForFunction(()=>!document.getElementById('pokerPlay').disabled);
+ await page.locator('#pokerPlay').click();await page.waitForURL('**/poker?source=telegram#tgWebAppData=test');
  fail=true;await page.goto('https://casino.test/casino');
  await page.waitForFunction(()=>!document.getElementById('retry').hidden);
  assert.equal(await page.locator('#play').isDisabled(),true);

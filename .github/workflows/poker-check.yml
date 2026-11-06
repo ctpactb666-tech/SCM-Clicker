@@ -1,0 +1,85 @@
+name: SCM Poker checks
+on:
+  push:
+    branches: [main]
+    paths: ['poker*', 'casino*', 'clicker_api.py', 'tests/*poker*', 'tests/casino_browser.cjs', '.github/workflows/poker-check.yml']
+  pull_request:
+    paths: ['poker*', 'casino*', 'clicker_api.py', 'tests/*poker*', '.github/workflows/poker-check.yml']
+permissions:
+  contents: read
+concurrency:
+  group: poker-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  poker:
+    runs-on: ubuntu-latest
+    env:
+      BOT_TOKEN: '123456789:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA'
+      ADMIN_IDS: '1'
+      SCM_ROOT_ADMINS: '1'
+      DATABASE_URL: 'sqlite:////tmp/poker-bot.db'
+      CLICKER_DATABASE_URL: 'sqlite:////tmp/poker-clicker.db'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: pip install -r requirements.txt
+      - run: npm install --no-save playwright
+      - name: Select browser
+        run: |
+          scm_browser_path="$(command -v google-chrome || command -v google-chrome-stable || true)"
+          if [ -n "$scm_browser_path" ]; then
+            printf 'SCM_BROWSER_EXECUTABLE=%s\n' "$scm_browser_path" >> "$GITHUB_ENV"
+          else
+            npx playwright install --with-deps chromium
+          fi
+      - name: Engine, escrow and concurrency
+        run: |
+          python -m py_compile poker.py poker_engine.py
+          python -m unittest discover -s tests -p 'test_poker_*.py' -v
+      - name: Real wallet, signed identities and reconnect
+        run: python tests/poker_live.py
+      - name: Mobile and landscape interaction
+        run: |
+          node --check tests/poker_browser.cjs
+          node tests/poker_browser.cjs
+          node tests/casino_browser.cjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: scm-poker-screenshots
+          path: |
+            /tmp/scm-poker-*.png
+            /tmp/scm-casino-*.png
+  postgres:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: poker
+          POSTGRES_PASSWORD: poker_test
+          POSTGRES_DB: poker_test
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      BOT_TOKEN: '123456789:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA'
+      ADMIN_IDS: '1'
+      SCM_ROOT_ADMINS: '1'
+      DATABASE_URL: 'postgresql://poker:poker_test@127.0.0.1:5432/poker_test'
+      CLICKER_DATABASE_URL: 'sqlite:////tmp/poker-postgres-clicker.db'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install -r requirements.txt
+      - run: python tests/poker_live.py
