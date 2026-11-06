@@ -190,6 +190,36 @@ async def main():
                                                   'version': manager_state['version'], 'request_key': 'manager_offers_00000001'})
         assert status == 200, response
         cfg = (await get(1))[1]['terms']
+        # Separate policy endpoints must never overwrite another set of bank
+        # terms, even when a director and a deposit manager edit concurrently.
+        credit_keys = ('loans_enabled','loan_days','loan_customer_bps',
+                       'loan_employee_bps','loan_customer_max','loan_employee_max')
+        original_deposits = json.loads(json.dumps(cfg['deposit_products']))
+        original_games = json.loads(json.dumps(cfg['games']))
+        credit_changes = {k: cfg[k] for k in credit_keys}
+        credit_changes['loan_days'] = 21
+        assert (await admin('finance_section', section='loans', changes=credit_changes))[0] == 200
+        saved = (await get(1))[1]['terms']
+        assert saved['loan_days'] == 21
+        assert saved['deposit_products'] == original_deposits
+        assert saved['games'] == original_games
+        assert (await admin('finance_section', section='loans',
+                            changes={'loan_days': 5}))[0] == 400
+        assert (await post(4, 'admin', {
+            'action':'finance_section', 'section':'loans',
+            'changes': credit_changes, 'version': (await get(4))[1]['version'],
+            'request_key':'manager_must_not_change_credit_01'}))[0] == 403
+        assert (await admin('finance_section', section='deposits',
+                            changes={'deposits_enabled':False}))[0] == 200
+        assert (await get(1))[1]['terms']['deposit_products'] == original_deposits
+        assert (await admin('finance_section', section='deposits',
+                            changes={'deposits_enabled':True}))[0] == 200
+        assert (await admin('finance_section', section='games',
+                            changes={'games':original_games}))[0] == 200
+        updated = (await get(1))[1]['terms']
+        assert updated['loan_days'] == 21 and updated['deposit_products'] == original_deposits
+        assert updated['games'] == original_games
+        cfg = updated
         # Every credit application is private until an individual, time-limited
         # grant is accepted by a superadmin. Managers never see treasury values.
         assert (await get(2, 'client?user_id=3'))[0] == 403
