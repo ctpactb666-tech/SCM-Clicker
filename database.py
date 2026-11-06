@@ -5363,39 +5363,14 @@ class Database:
         self.db.commit()
 
     def pay_salary(self, chat_id: int, user_id: int, amount: int):
-        """Credit net E and retain an explicitly configured tax in SCM treasury.
+        """Credit gross salary to the shared ledger.
 
-        Salary and withholding are TWO signed wallet postings in one
-        transaction, so the shared E balance and bank ledger stay conserved.
-        Directors and other salaried admins use the same effective rate.
-        Tax defaults to 0 until a director configures it; historic payments
-        are not recomputed after changing the rate.
+        The ledger's central session listener atomically withholds the
+        configured salary tax for both scheduled and manual salary credits.
         """
-        from models import BankSalaryTaxRecord
-        gross = int(amount)
-        if gross <= 0:
-            return
-        setting_row = self.db.query(Settings.value).filter_by(
-            key='scm_bank_salary_tax_bps').scalar()
-        bps = int(setting_row) if setting_row and setting_row.isdigit() else 0
-        if not 0 <= bps <= 10000:
-            raise ValueError('Неверная ставка налога SCM Банка')
-        tax = gross * bps // 10000
-        salary = PlusPoint(chat_id=chat_id, giver_id=chat_id,
-                           receiver_id=user_id, amount=gross, reason='salary')
-        self.db.add(salary)
-        self.db.flush()
-        tax_point = None
-        if tax:
-            tax_point = PlusPoint(chat_id=chat_id, giver_id=chat_id,
-                                  receiver_id=user_id, amount=-tax,
-                                  reason='salary_tax')
-            self.db.add(tax_point)
-            self.db.flush()
-        self.db.add(BankSalaryTaxRecord(
-            chat_id=chat_id, user_id=user_id, gross=gross, tax=tax,
-            net=gross-tax, tax_bps=bps, salary_plus_id=salary.id,
-            tax_plus_id=tax_point.id if tax_point else None))
+        entry = PlusPoint(chat_id=chat_id, giver_id=chat_id, receiver_id=user_id,
+                          amount=amount, reason='salary')
+        self.db.add(entry)
         self.db.commit()
 
     def admin_direct_send_points(self, chat_id: int, giver_id: int, receiver_id: int, amount: int):
