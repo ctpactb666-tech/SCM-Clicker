@@ -602,7 +602,8 @@ async def client_profile(req):
         from bank_finance import Contract, serialize, wallet_balance, credit_rating
         from clicker_api import core_chat_id
         items = db.query(Contract).filter_by(user_id=target).order_by(Contract.id.desc()).limit(100).all()
-        history = db.query(PlusPoint).filter_by(chat_id=core_chat_id(db), receiver_id=target).order_by(
+        history = db.query(PlusPoint).filter_by(chat_id=core_chat_id(db), receiver_id=target).filter(
+            PlusPoint.reason.notin_(('clicker_tap', 'clicker_auto_credit'))).order_by(
             PlusPoint.id.desc()).limit(25).all()
         return web.json_response({'person':label(db, target), 'balance':wallet_balance(db,target),
              'credit_rating':credit_rating(db, target),
@@ -808,7 +809,8 @@ async def wallet(req):
     raw = req.query.get('before', '')
     before = int(raw) if raw.isdigit() and int(raw) < 2**63 else None
     with SessionLocal() as db:
-        query = db.query(PlusPoint).filter_by(receiver_id=uid, chat_id=core_chat_id(db))
+        query = db.query(PlusPoint).filter_by(receiver_id=uid, chat_id=core_chat_id(db)).filter(
+            PlusPoint.reason.notin_(('clicker_tap', 'clicker_auto_credit')))
         if before: query = query.filter(PlusPoint.id < before)
         rows = query.order_by(PlusPoint.id.desc()).limit(31).all()
         return web.json_response({'entries': [{'id': r.id, 'amount': r.amount, 'source': r.reason,
