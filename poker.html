@@ -144,7 +144,7 @@ function countdown(){
  const now=Date.now()+clockOffset,breakMs=!t.hand&&t.last_result?Math.max(0,t.next_deal*1000-now):0;
  const waiting=breakMs>0;
  $('intermission').hidden=!waiting;
- if(waiting){const sec=Math.ceil(breakMs/1000);$('nextRoundClock').textContent=sec+' с';const text='До следующей раздачи '+sec+' сек. · Можно занять свободное место';if($('message').textContent!==text)message(text)}
+ if(waiting){const sec=Math.ceil(breakMs/1000);$('nextRoundClock').textContent=sec+' с'}
  if(!t.hand)return;
  const milliseconds=Math.max(0,t.hand.deadline*1000-now),seconds=Math.ceil(milliseconds/1000),fraction=Math.min(1,milliseconds/(t.turn_seconds*1000));
  const color=seconds<=5?'#ff675d':seconds<=10?'#ffd36d':'#73f2b9';
