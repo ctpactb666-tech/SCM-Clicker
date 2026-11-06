@@ -12,6 +12,7 @@ from urllib.parse import urlencode
 from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from aiohttp.test_utils import TestClient, TestServer
+from aiohttp import TCPConnector
 from sqlalchemy import select, func
 from models import Base, engine, SessionLocal, Settings, NicknameRegistry, Participant, PlusPoint, BankTotals, BankLedger
 from clicker_api import make_app, BOT_TOKEN, core_chat_id
@@ -59,7 +60,11 @@ async def main():
                              amount=100, reason='test_seed'))
         db.commit()
     application = make_app()
-    client = TestClient(TestServer(application)); await client.start_server()
+    # Independent HTTP connections match real Telegram Mini App clients.
+    # One shared keepalive client across overlapping reviewer decisions can
+    # strand a reused test socket after a concurrent 409 response.
+    client = TestClient(TestServer(application), connector=TCPConnector(force_close=True))
+    await client.start_server()
     async def read_response(response):
         status = response.status
         body = await response.json() if response.content_type == 'application/json' else {'error': await response.text()}
@@ -79,6 +84,13 @@ async def main():
         assert page.headers.get('X-SCM-Bank-UI') == bank.BANK_UI_REVISION
         assert 'no-store' in page.headers.get('Cache-Control', '')
         assert (await client.get('/api/bank/state')).status == 401
+        # Reading a bank snapshot must work while this user's clicker write
+        # stripe is occupied. Bank POSTs must remain serialised by that stripe.
+        from clicker_api import _USER_LOCKS
+        held = _USER_LOCKS[1 % len(_USER_LOCKS)]
+        async with held:
+            status, _ = await asyncio.wait_for(get(1, 'wallet'), timeout=6)
+            assert status == 200, status
         assert (await get(3))[0] == 403
         employee = (await get(2))[1]
         assert employee['role'] == 'employee'
@@ -190,6 +202,36 @@ async def main():
                                                   'version': manager_state['version'], 'request_key': 'manager_offers_00000001'})
         assert status == 200, response
         cfg = (await get(1))[1]['terms']
+        # Separate policy endpoints must never overwrite another set of bank
+        # terms, even when a director and a deposit manager edit concurrently.
+        credit_keys = ('loans_enabled','loan_days','loan_customer_bps',
+                       'loan_employee_bps','loan_customer_max','loan_employee_max')
+        original_deposits = json.loads(json.dumps(cfg['deposit_products']))
+        original_games = json.loads(json.dumps(cfg['games']))
+        credit_changes = {k: cfg[k] for k in credit_keys}
+        credit_changes['loan_days'] = 21
+        assert (await admin('finance_section', section='loans', changes=credit_changes))[0] == 200
+        saved = (await get(1))[1]['terms']
+        assert saved['loan_days'] == 21
+        assert saved['deposit_products'] == original_deposits
+        assert saved['games'] == original_games
+        assert (await admin('finance_section', section='loans',
+                            changes={'loan_days': 5}))[0] == 400
+        assert (await post(4, 'admin', {
+            'action':'finance_section', 'section':'loans',
+            'changes': credit_changes, 'version': (await get(4))[1]['version'],
+            'request_key':'manager_must_not_change_credit_01'}))[0] == 403
+        assert (await admin('finance_section', section='deposits',
+                            changes={'deposits_enabled':False}))[0] == 200
+        assert (await get(1))[1]['terms']['deposit_products'] == original_deposits
+        assert (await admin('finance_section', section='deposits',
+                            changes={'deposits_enabled':True}))[0] == 200
+        assert (await admin('finance_section', section='games',
+                            changes={'games':original_games}))[0] == 200
+        updated = (await get(1))[1]['terms']
+        assert updated['loan_days'] == 21 and updated['deposit_products'] == original_deposits
+        assert updated['games'] == original_games
+        cfg = updated
         # Every credit application is private until an individual, time-limited
         # grant is accepted by a superadmin. Managers never see treasury values.
         assert (await get(2, 'client?user_id=3'))[0] == 403
@@ -217,11 +259,31 @@ async def main():
         assert (await operation(1, 'loan_approve', contract_id=cid))[0] == 400
         review_by_staff = (await get(2))[1]['applications']
         assert any(x['id'] == cid and x['credit_rating']['score'] == 100 for x in review_by_staff)
-        replies = await asyncio.gather(
-            operation(2, 'loan_recommend_approve', contract_id=cid,
-                explanation='Своевременные платежи и 100% рейтинг'),
-            operation(4, 'loan_recommend_approve', contract_id=cid,
-                explanation='Кредитоспособность подтверждена'))
+        # Await both concurrent requests without cancelling them on timeout.
+        # This allows stack inspection of live client *and server* coroutines.
+        review_tasks = [
+            asyncio.create_task(operation(2, 'loan_recommend_approve', contract_id=cid,
+                explanation='Своевременные платежи и 100% рейтинг'), name='review_by_2'),
+            asyncio.create_task(operation(4, 'loan_recommend_approve', contract_id=cid,
+                explanation='Кредитоспособность подтверждена'), name='review_by_4')
+        ]
+        done, waiting = await asyncio.wait(review_tasks, timeout=15)
+        if waiting:
+            import faulthandler
+            from clicker_api import _USER_LOCKS, _BANK_WRITE_LOCK
+            print('BANK_LOCK_DIAGNOSTIC global=',_BANK_WRITE_LOCK.locked(),
+                  'user2=',_USER_LOCKS[2 % len(_USER_LOCKS)].locked(),
+                  'user4=',_USER_LOCKS[4 % len(_USER_LOCKS)].locked(),
+                  'http_connector=',client.session.connector._conns,
+                  'http_acquired=',len(client.session.connector._acquired),
+                  file=sys.stderr,flush=True)
+            for t in asyncio.all_tasks():
+                print('BANK_TASK', t.get_name(), t.get_coro(), file=sys.stderr)
+                t.print_stack(file=sys.stderr)
+            faulthandler.dump_traceback(file=sys.stderr, all_threads=True)
+            sys.stderr.flush()
+            os._exit(92)
+        replies = [task.result() for task in review_tasks]
         assert sorted(r[0] for r in replies) == [200, 409], replies
         # Recommendation changes no customer balance or loan status.
         assert (await get(3))[1]['balance'] == 10000

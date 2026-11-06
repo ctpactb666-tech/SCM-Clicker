@@ -2809,6 +2809,11 @@ _DB_EXECUTOR = _ThreadPoolExecutor(max_workers=_configured_db_workers(), thread_
 # Stripe per-account locks bound to the main aiohttp event loop. Serialize
 # competing clicks, bonuses, upgrades and transfers within this worker process.
 _USER_LOCKS = [_asyncio.Lock() for _ in range(512)]
+# Bank ledger operations already require the same database-wide admission
+# lock. Acquire one lightweight async gate BEFORE entering worker threads to
+# prevent competing directors/employees from exhausting DB connections or
+# deadlocking the bank's shared write transaction on SQLite/PostgreSQL.
+_BANK_WRITE_LOCK = _asyncio.Lock()
 # Rate-limited slow-request diagnostics; successful rapid tap access logs remain off.
 _SLOW_HTTP_LAST_LOG = {}
 
@@ -2951,7 +2956,21 @@ def _offload(handler):
         signed_user = valid_init(req.headers.get("X-Telegram-Init-Data", ""))
         uid = signed_user["id"] if signed_user else _session_user(req)
         try:
-            if uid:
+            # Bank GET endpoints only read committed snapshots: do not queue
+            # them behind a player's rapid Clicker taps/other money writes.
+            # POST endpoints keep exactly the existing serialization and
+            # independent DB transaction/wallet idempotency guards.
+            is_bank = req.path.startswith('/api/bank/')
+            is_bank_read = is_bank and req.method == 'GET'
+            if is_bank and req.method == 'POST':
+                # Preserve original per-user serialisation as well as the
+                # database-side idempotency and ledger transaction locks.
+                async with _BANK_WRITE_LOCK:
+                    if uid:
+                        async with _USER_LOCKS[int(uid) % len(_USER_LOCKS)]:
+                            return await current_loop.run_in_executor(_DB_EXECUTOR, _run_in_own_loop)
+                    return await current_loop.run_in_executor(_DB_EXECUTOR, _run_in_own_loop)
+            if uid and not is_bank_read:
                 async with _USER_LOCKS[int(uid) % len(_USER_LOCKS)]:
                     return await current_loop.run_in_executor(_DB_EXECUTOR, _run_in_own_loop)
             return await current_loop.run_in_executor(_DB_EXECUTOR, _run_in_own_loop)
@@ -2960,14 +2979,16 @@ def _offload(handler):
             # separately, including worker-queue and per-user lock wait time.
             # Do not log user IDs, parameters, tokens or successful HTTP bodies.
             elapsed_ms = (current_loop.time()-started_at)*1000
-            if elapsed_ms >= 1000 and req.path in (
+            if elapsed_ms >= 1000 and (
+                req.path.startswith('/api/bank/') or req.path in (
                     '/api/click','/api/me','/api/upgrade',
-                    '/api/upgrades','/api/leaderboard'):
+                    '/api/upgrades','/api/leaderboard')):
                 now = current_loop.time()
                 if now-_SLOW_HTTP_LAST_LOG.get(req.path,-1e12)>=60:
                     _SLOW_HTTP_LAST_LOG[req.path]=now
-                    log.warning('SLOW_CLICKER_API path=%s duration_ms=%.0f',
-                                req.path,elapsed_ms)
+                    log.warning('%s path=%s duration_ms=%.0f',
+                                'SLOW_BANK_API' if req.path.startswith('/api/bank/')
+                                else 'SLOW_CLICKER_API', req.path, elapsed_ms)
     return _wrapped
 
 # Публичный псевдоним - тот же самый offload нужен и для вебхука Алисы
