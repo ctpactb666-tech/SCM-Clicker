@@ -181,6 +181,28 @@ async def main():
         assert penalty_after['score']==95 and penalty_after['late_repaid']==1 and penalty_after['active_overdue']==0,penalty_after
         finance.Base.metadata.create_all(engine, checkfirst=True)  # An upgrade cannot reset credit records.
         assert (await get(5))[1]['credit_rating']['score']==95
+        # Directors may forgive an old late repayment with a written, auditable
+        # decision. Staff cannot. Future overdue penalties still count.
+        credit_update={'action':'credit_score','user_id':5,'score':100,
+            'reason':'Разобраны обстоятельства позднего платежа',
+            'request_key':'director_review_credit_0001'}
+        assert (await post(2,'access',credit_update))[0] == 403
+        fixed_rating=await post(1,'access',credit_update)
+        assert fixed_rating[0]==200 and fixed_rating[1]['score']==100, fixed_rating
+        assert (await post(1,'access',credit_update))[1].get('replayed')
+        assert (await get(5))[1]['credit_rating']['score']==100
+        assert (await get(5))[1]['credit_rating']['review']['reason']==credit_update['reason']
+        with SessionLocal() as db:
+            another=finance.Contract(user_id=5,kind='loan',status='active',
+                principal=100,interest=10,paid=0,terms=json.dumps({'bps':1000,'days':14}),
+                due_at=datetime.utcnow()-timedelta(days=3))
+            db.add(another)
+            core_delta(None,5,100,giver=1,reason='bank_loan',bot_db=db)
+            db.commit();next_loan_id=another.id
+        assert (await get(5))[1]['credit_rating']['score']==95
+        assert (await operation(5,'loan_repay',contract_id=next_loan_id,amount=110))[0]==200
+        assert (await get(5))[1]['credit_rating']['score']==95
+        assert any(r['action']=='credit_review' and r['actor']['id']==1 for r in (await get(1,'audit'))[1]['entries'])
         assert money()==baseline
         state = (await get(2))[1]
         status, result = await operation(2, 'loan_apply', amount=1000, terms_version=state['terms_version']); assert status == 200, result
