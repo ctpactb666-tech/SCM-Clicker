@@ -711,12 +711,20 @@ async def ledger(req):
     source = req.query.get('source', '').strip()[:40]
     if source and not re.fullmatch(r'[a-z][a-z0-9_]{0,39}', source):
         raise web.HTTPBadRequest(text='Неверный источник')
+    raw_user_id = req.query.get('user_id', '').strip()
+    if raw_user_id and (not raw_user_id.isdigit() or not 0 < int(raw_user_id) < 2**63):
+        raise web.HTTPBadRequest(text='Неверный игрок')
+    selected_user = int(raw_user_id) if raw_user_id else None
+    if source in ('clicker_tap', 'clicker_auto_credit'):
+        raise web.HTTPBadRequest(text='Доход от кликов не относится к операциям банка')
     with SessionLocal() as db:
         from models import BankLedger
         # BankLedger is an SQLAlchemy Table, so select directly.
-        stmt = select(BankLedger)
+        stmt = select(BankLedger).where(BankLedger.c.source.notin_(
+            ('clicker_tap','clicker_auto_credit')))
         if before: stmt = stmt.where(BankLedger.c.id < before)
         if source: stmt = stmt.where(BankLedger.c.source == source)
+        if selected_user: stmt = stmt.where(BankLedger.c.user_id == selected_user)
         rows = db.execute(stmt.order_by(BankLedger.c.id.desc()).limit(31)).all()
         entries = [dict(r._mapping, date=r._mapping['created_at'].isoformat() + 'Z') for r in rows[:30]]
         from models import BankPurchaseDetail
@@ -732,7 +740,10 @@ async def ledger(req):
             for item in details:
                 receipt_ids[item.plus_point_id]['item'] = item.item
         return web.json_response({'entries': entries,
-            'next': rows[29]._mapping['id'] if len(rows) > 30 else None}, headers={'Cache-Control': 'no-store'})
+            'next': rows[29]._mapping['id'] if len(rows) > 30 else None,
+            'user_id': selected_user,
+            'person': label(db, selected_user) if selected_user else None,
+            'excluded_auto_income': True}, headers={'Cache-Control': 'no-store'})
 
 
 async def wallet(req):
