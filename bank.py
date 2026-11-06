@@ -244,7 +244,7 @@ def mutate(actor, data):
                          digest=digest, details=encode({'before': before, 'after': after})))
         db.commit()
     invalidate_roles()
-    return {'ok': True}
+    return {'ok': True, 'action': action, 'target_id': target, 'details': after}
 
 
 def principal(req):
@@ -291,6 +291,16 @@ def summary(uid):
                     'monthly_salary': salary.monthly_salary if salary else 0,
                     'last_paid_at': salary.last_paid_at.isoformat() if salary and salary.last_paid_at else None,
                     'reviewed': db.query(BankAudit.id).filter(BankAudit.actor_id == sid, BankAudit.action.in_(('loan_approve', 'loan_reject'))).count()})
+            first = datetime.utcnow().replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+            from clicker_api import core_chat_id
+            paid = db.query(PlusPoint).filter(PlusPoint.chat_id == core_chat_id(db),
+                PlusPoint.reason == 'salary', PlusPoint.created_at >= first).all()
+            staff = {r['id'] for r in result['staff']}
+            result['payroll_summary'] = {
+                'monthly_assigned': sum(r['monthly_salary'] for r in result['staff']),
+                'paid_this_month': sum(r.amount for r in paid if r.receiver_id in staff),
+                'payments_this_month': sum(1 for r in paid if r.receiver_id in staff),
+            }
         return result
 
 
@@ -343,6 +353,30 @@ async def audit(req):
         return web.json_response({'entries': [{'id': row.id, 'actor': label(db, row.actor_id), 'target_id': row.target_id,
             'action': row.action, 'details': json.loads(row.details), 'date': row.created_at.isoformat() + 'Z'} for row in rows[:30]],
             'next': rows[29].id if len(rows) > 30 else None}, headers={'Cache-Control': 'no-store'})
+
+
+async def ledger(req):
+    """Director-only paginated statement; private per-user history stays /wallet."""
+    uid = principal(req)
+    if uid not in ROOT_IDS: raise web.HTTPForbidden()
+    raw = req.query.get('before', '')
+    if raw and (not raw.isdigit() or not 0 < int(raw) < 2**63):
+        raise web.HTTPBadRequest(text='Неверный идентификатор')
+    before = int(raw) if raw else None
+    source = req.query.get('source', '').strip()[:40]
+    if source and not re.fullmatch(r'[a-z][a-z0-9_]{0,39}', source):
+        raise web.HTTPBadRequest(text='Неверный источник')
+    with SessionLocal() as db:
+        from models import BankLedger
+        # BankLedger is an SQLAlchemy Table, so select directly.
+        stmt = select(BankLedger)
+        if before: stmt = stmt.where(BankLedger.c.id < before)
+        if source: stmt = stmt.where(BankLedger.c.source == source)
+        rows = db.execute(stmt.order_by(BankLedger.c.id.desc()).limit(31)).all()
+        entries = [dict(r._mapping, date=r._mapping['created_at'].isoformat() + 'Z') for r in rows[:30]]
+        for entry in entries: entry.pop('created_at', None)
+        return web.json_response({'entries': entries,
+            'next': rows[29]._mapping['id'] if len(rows) > 30 else None}, headers={'Cache-Control': 'no-store'})
 
 
 async def wallet(req):
