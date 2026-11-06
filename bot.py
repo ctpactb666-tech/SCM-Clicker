@@ -328,7 +328,8 @@ class ImportantHTTPAccessLogger(AccessLogger):
 _DEPLOY_SOURCE_FILES = (
     "bot.py", "handlers.py", "database.py", "keyboards.py",
     "models.py", "collection_scheduler.py", "collection_announcements.py",
-    "clicker_api.py",
+    "clicker_api.py", "roulette_bot.py", "bank.py", "bank_finance.py",
+    "bank.html", "poker.py", "poker_engine.py", "poker.html",
 )
 
 
