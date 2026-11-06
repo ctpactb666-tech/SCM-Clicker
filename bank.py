@@ -276,6 +276,8 @@ def summary(uid):
                              'last_paid_at': payroll.last_paid_at.isoformat() if payroll and payroll.last_paid_at else None}
         paid = db.query(PlusPoint).filter_by(chat_id=core_chat_id(db), receiver_id=uid, reason='salary').order_by(PlusPoint.id.desc()).limit(12).all()
         result['salary_payments'] = [{'id': row.id, 'amount': row.amount, 'date': row.created_at.isoformat()} for row in paid]
+        if own_role in ('director', 'manager'):
+            result['version'] = roster_version(db)
         if own_role == 'director':
             result.update({'public_enabled': public_enabled(db), 'version': roster_version(db), 'group_linked': bool(group_id(db))})
             stored = {r.user_id: r for r in db.query(SalariedAdmin).filter_by(chat_id=group_id(db)).order_by(SalariedAdmin.id.desc()).all()}
