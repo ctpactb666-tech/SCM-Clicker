@@ -4,6 +4,7 @@ Only root superadmins can turn public access on/off.
 Admins can preview while the public gate is closed.
 """
 import os
+import asyncio
 from urllib.parse import urlsplit
 
 from aiogram import F, Router
@@ -530,17 +531,23 @@ async def slots_superadmin_entry(message: Message, state: FSMContext):
 @router.message(F.chat.type == "private", F.text == "🏦 SCM Банк")
 async def bank_open(message: Message, state: FSMContext):
     from bank import allowed as bank_allowed
-    with SessionLocal() as db:
-        if not bank_allowed(db, message.from_user.id):
-            await message.answer("SCM Банк пока закрыт для пользователей.")
-            return
+    from bank_finance import has_obligations
+    # PostgreSQL is remote on Bothost: never block aiogram's event loop
+    # while reading public access or existing customer obligations.
+    def can_enter():
+        with SessionLocal() as db:
+            return bank_allowed(db, message.from_user.id) or has_obligations(db, message.from_user.id)
+    if not await asyncio.to_thread(can_enter):
+        await message.answer("SCM Банк пока закрыт для пользователей.")
+        return
     base = _miniapp_url()
     if not base:
         await message.answer("Требуется HTTPS-адрес Mini App.")
         return
     await state.clear()
     parts = urlsplit(base)
-    url = parts.scheme + "://" + parts.netloc + "/bank"
+    from bank import BANK_UI_REVISION
+    url = parts.scheme + "://" + parts.netloc + "/bank?ui=" + BANK_UI_REVISION
     await message.answer("🏦 SCM Банк\n\nОтдельное приложение банка экосистемы SCM. Единый баланс Е, кредиты, вклады и рабочее место персонала.",
         reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
             InlineKeyboardButton(text="🏦 Открыть SCM Банк", web_app=WebAppInfo(url=url))]]))
@@ -561,8 +568,10 @@ async def bank_access(callback: CallbackQuery):
         return
     from bank import public_enabled as bank_enabled, mutate, roster_version
     if callback.data.startswith("bank:public:"):
-        with SessionLocal() as db: version = roster_version(db)
-        import asyncio
+        def get_version():
+            with SessionLocal() as db:
+                return roster_version(db)
+        version = await asyncio.to_thread(get_version)
         try:
             await asyncio.to_thread(mutate, callback.from_user.id, {'action': 'visibility',
                 'enabled': callback.data.endswith(':on'), 'version': version,
@@ -570,7 +579,10 @@ async def bank_access(callback: CallbackQuery):
         except ValueError:
             await callback.answer("Настройки изменились. Откройте раздел заново.", show_alert=True)
             return
-    with SessionLocal() as db: enabled = bank_enabled(db)
+    def get_enabled():
+        with SessionLocal() as db:
+            return bank_enabled(db)
+    enabled = await asyncio.to_thread(get_enabled)
     await callback.message.edit_text("🏦 SCM БАНК — ВИДИМОСТЬ ПОЛЬЗОВАТЕЛЯМ\n\n" +
         ("🟢 Включён" if enabled else "🔴 Скрыт") +
         "\n\nДиректорам и сотрудникам доступен всегда. Это отдельное приложение в «Наших играх». Настройки кредитов, вкладов, комиссий и персонала — внутри SCM Банка.",
@@ -585,7 +597,10 @@ async def bank_superadmin_entry(message: Message, state: FSMContext):
         return
     from bank import public_enabled as bank_enabled
     await state.clear()
-    with SessionLocal() as db: enabled = bank_enabled(db)
+    def get_enabled():
+        with SessionLocal() as db:
+            return bank_enabled(db)
+    enabled = await asyncio.to_thread(get_enabled)
     await message.answer("🏦 SCM БАНК — ВИДИМОСТЬ ПОЛЬЗОВАТЕЛЯМ\n\n" +
         ("🟢 Включён" if enabled else "🔴 Скрыт") +
         "\n\nДиректорам и сотрудникам доступен всегда. Кнопка пользователей обновится при следующем открытии «Наших игр».",
