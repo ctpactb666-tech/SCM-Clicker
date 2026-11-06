@@ -244,21 +244,24 @@ def view(db, uid, own_role):
     result = {'terms': cfg, 'terms_version': hashlib.sha256(__import__('bank').encode(cfg).encode()).hexdigest(), 'contracts': [serialize(row) for row in db.query(Contract).filter_by(user_id=uid).order_by(Contract.status.in_(('active', 'pending')).desc(), Contract.id.desc()).limit(50)], 'credit_rating': credit_rating(db, uid)}
     if own_role in ('director', 'manager', 'employee'):
         from bank import label, client_permission
-        # Show only the applicant's name and application ID before a grant.
-        # Amounts, other contracts and rating stay hidden until approval.
+        # An applicant supplies loan facts for credit review. Only that loan's
+        # amount and risk summary are shared with bank staff; balances, deposits
+        # and full transaction history still need a director-approved grant.
         queue = db.query(Contract).filter_by(kind='loan', status='pending').order_by(Contract.id).limit(100)
         result['applications'] = []
         for row in queue:
-            entry = {'id': row.id, 'user_id': row.user_id,
-                     'person': label(db, row.user_id), 'status': row.status,
-                     'has_access': False}
-            if own_role == 'director' or client_permission(db, uid, row.user_id):
-                entry.update(serialize(row))
-                entry['has_access'] = True
-                entry['credit_rating'] = credit_rating(db, row.user_id)
-                entry['recommendation'] = loan_review_details(db, row.id)
-                entry['can_recommend'] = own_role != 'director' and client_permission(
-                    db, uid, row.user_id, modify=True)
+            details = credit_rating(db, row.user_id)
+            allowed_full = own_role == 'director' or client_permission(db, uid, row.user_id)
+            entry = {**serialize(row), 'person': label(db, row.user_id),
+                     'has_access': allowed_full,
+                     'credit_rating': {key: details[key] for key in (
+                         'score','initial_score','history_count','completed_total',
+                         'completed_on_time','late_repaid','active_overdue','rule')},
+                     'recommendation': loan_review_details(db, row.id),
+                     'can_recommend': own_role != 'director' and client_permission(
+                         db, uid, row.user_id, modify=True)}
+            if allowed_full:
+                entry['credit_history'] = details['loans']
             result['applications'].append(entry)
     if own_role == 'director':
         result['budget'] = budget(db)
