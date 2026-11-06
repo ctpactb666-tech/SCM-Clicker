@@ -48,7 +48,7 @@ const fs=require('fs'),assert=require('node:assert/strict');
   await page.setViewportSize(size);
   const box=await page.evaluate(()=>({width:innerWidth,scroll:document.documentElement.scrollWidth,buttons:['fold','call','raise','back','menu'].map(id=>document.getElementById(id).getBoundingClientRect().toJSON())}));
   assert.ok(box.scroll<=box.width,JSON.stringify({size,box}));
-  for(const rect of box.buttons)assert.ok(rect.left>=0&&rect.right<=box.width,JSON.stringify({size,rect}));
+  for(const rect of box.buttons)assert.ok(rect.left>=0&&rect.right<=box.width&&rect.top>=0&&rect.bottom<=size.height,JSON.stringify({size,rect}));
   await page.screenshot({path:'/tmp/scm-poker-'+size.width+'x'+size.height+'.png',fullPage:true});
  }
  await page.locator('#menu').click();await page.locator('[data-open="rules"]').click();assert.match(await page.locator('#rules').innerText(),/Побочные банки/);
