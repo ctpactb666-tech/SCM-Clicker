@@ -47,6 +47,9 @@ const fs=require('fs'),assert=require('node:assert/strict');
  await page.locator('#confirmPanel .close').click();
  full=true;boardCards=['7d','Kc','2d'];await page.evaluate(()=>refresh());
  await page.waitForFunction(()=>document.querySelectorAll('.seat:not(.empty)').length===9);
+ await page.locator('#raiseAmount').fill('1');await page.evaluate(()=>refresh());
+ assert.equal(await page.locator('#raiseAmount').inputValue(),'1');
+ await page.locator('#raiseAmount').fill('345');
  for(const size of [{width:320,height:568},{width:390,height:844},{width:430,height:932},{width:844,height:390},{width:932,height:430},{width:1024,height:768},{width:1672,height:941},{width:344,height:882},{width:882,height:344},{width:768,height:882},{width:882,height:768},{width:360,height:880}]){
   await page.setViewportSize(size);
   await page.waitForFunction(expected=>document.body.classList.contains('portrait-rotated')===expected, size.height>size.width);
@@ -58,6 +61,7 @@ const fs=require('fs'),assert=require('node:assert/strict');
   for(const rect of box.buttons)assert.ok(rect.left>=0&&rect.right<=box.width&&rect.top>=0&&rect.bottom<=size.height,JSON.stringify({size,rect}));
   assert.equal(await page.locator('.seat.mine .hole .card').count(),2);
   assert.equal(actions.filter(a=>a.action==='join').length,1);
+  assert.equal(await page.locator('#raiseAmount').inputValue(),'345');
   await page.screenshot({path:'/tmp/scm-poker-'+size.width+'x'+size.height+'.png',fullPage:true});
  }
  await page.locator('#openCombinations').click();
