@@ -2960,14 +2960,16 @@ def _offload(handler):
             # separately, including worker-queue and per-user lock wait time.
             # Do not log user IDs, parameters, tokens or successful HTTP bodies.
             elapsed_ms = (current_loop.time()-started_at)*1000
-            if elapsed_ms >= 1000 and req.path in (
+            if elapsed_ms >= 1000 and (
+                req.path.startswith('/api/bank/') or req.path in (
                     '/api/click','/api/me','/api/upgrade',
-                    '/api/upgrades','/api/leaderboard'):
+                    '/api/upgrades','/api/leaderboard')):
                 now = current_loop.time()
                 if now-_SLOW_HTTP_LAST_LOG.get(req.path,-1e12)>=60:
                     _SLOW_HTTP_LAST_LOG[req.path]=now
-                    log.warning('SLOW_CLICKER_API path=%s duration_ms=%.0f',
-                                req.path,elapsed_ms)
+                    log.warning('%s path=%s duration_ms=%.0f',
+                                'SLOW_BANK_API' if req.path.startswith('/api/bank/')
+                                else 'SLOW_CLICKER_API', req.path, elapsed_ms)
     return _wrapped
 
 # Публичный псевдоним - тот же самый offload нужен и для вебхука Алисы
