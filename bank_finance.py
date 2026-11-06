@@ -79,6 +79,17 @@ class LoanRecommendation(Base):
     created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
 
 
+class CreditScoreReview(Base):
+    """Director's documented decision; later delinquency points still apply."""
+    __tablename__ = 'scm_bank_credit_reviews'
+    user_id = Column(BigInteger, primary_key=True)
+    score = Column(Integer, nullable=False)
+    penalty_at_review = Column(Integer, nullable=False)
+    actor_id = Column(BigInteger, nullable=False)
+    reason = Column(String(250), nullable=False)
+    updated_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+
+
 class CreditDelinquency(Base):
     """Historical overdue repayment, counted only once per credit."""
     __tablename__ = 'scm_bank_credit_delinquency'
@@ -120,7 +131,18 @@ def credit_rating(db, uid, now=None):
             'due_at': loan.due_at.isoformat() + 'Z' if loan.due_at else None,
             'overdue_days': days if days else incident.days_late if incident else 0,
             'penalty': overdue_penalty(days) if days else incident.penalty if incident else 0})
-    return {'score': max(0, 100 - penalty), 'initial_score': 100,
+    review = db.get(CreditScoreReview, uid)
+    # A reviewed score supersedes old penalties at the review date. Late
+    # payments *after* that review continue decreasing the rating.
+    if review:
+        score = max(0, min(100, review.score - max(0, penalty - review.penalty_at_review)))
+        review_info = {'score_at_review': review.score, 'reason': review.reason,
+                       'updated_at': review.updated_at.isoformat() + 'Z'}
+    else:
+        score = max(0, 100 - penalty)
+        review_info = None
+    return {'score': score, 'initial_score': 100, 'review': review_info,
+            'total_delinquency_penalty': penalty,
             'history_count': len(loans),
             'completed_total': sum(r.status == 'closed' for r in loans),
             'completed_on_time': sum(r.status == 'closed' and r.id not in incidents for r in loans),
