@@ -460,6 +460,19 @@ class ClickerTapCreditReceipt(Base):
     )
 
 
+class BankPurchaseDetail(Base):
+    """Immutable receipt metadata for an actual, committed E purchase.
+
+    Primary identity is the PlusPoint id.  It is created in the same DB
+    transaction as the charge, so the audit cannot outlive or predate payment.
+    """
+    __tablename__ = 'scm_bank_purchase_details'
+    plus_point_id = Column(Integer, primary_key=True)
+    user_id = Column(BigInteger, nullable=False, index=True)
+    item = Column(String(120), nullable=False)
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+
+
 class ClickerPurchaseReceipt(Base):
     """BOT-authoritative Clicker purchase, committed in the same transaction as E debit.
 
