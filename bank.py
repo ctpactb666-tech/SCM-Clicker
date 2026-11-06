@@ -123,6 +123,8 @@ class Conflict(ValueError):
 
 
 def mutate(actor, data):
+    if actor not in ROOT_IDS and (not isinstance(data, dict) or data.get('action') != 'deposit_products'):
+        raise PermissionError('Это действие доступно только директору банка.')
     if not isinstance(data, dict):
         raise ValueError('Некорректное действие')
     action, key = data.get('action'), data.get('request_key')
