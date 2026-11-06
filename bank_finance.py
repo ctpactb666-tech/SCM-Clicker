@@ -82,6 +82,8 @@ class Request(Base):
 def configuration(db):
     value = db.query(Settings.value).filter_by(key=CONFIG).scalar()
     cfg = json.loads(value) if value else json.loads(json.dumps(DEFAULT))
+    # A jackpot commission has no minimum, even on legacy stored settings.
+    cfg['games']['slots']['jackpot']['minimum'] = 0
     if 'deposit_products' not in cfg:
         # Existing director configuration was a single legacy offer.
         cfg['deposit_products'] = [{
@@ -111,13 +113,15 @@ def validate_config(value):
         for rule in games[game].values():
             if not isinstance(rule, dict) or set(rule) != {'bps', 'minimum'} or type(rule['bps']) is not int or not 0 <= rule['bps'] <= 10000 or type(rule['minimum']) is not int or not 0 <= rule['minimum'] <= 10**12:
                 raise ValueError('Комиссия: 0–100%, порог — целое число Е')
+    # The minimum is irrelevant to jackpots. Normalize legacy values safely.
+    value['games']['slots']['jackpot']['minimum'] = 0
     return value
 
 
 def fee(db, game, source, gross):
     # Unsupported gifts have no E value and are never silently converted.
     rule = configuration(db)['games'][game][source]
-    return int(gross) * rule['bps'] // 10000 if gross >= rule['minimum'] else 0
+    return int(gross) * rule['bps'] // 10000 if gross > 0 and (game, source) == ('slots', 'jackpot') else (int(gross) * rule['bps'] // 10000 if gross >= rule['minimum'] else 0)
 
 
 def budget(db):
