@@ -615,7 +615,18 @@ async def ledger(req):
         if source: stmt = stmt.where(BankLedger.c.source == source)
         rows = db.execute(stmt.order_by(BankLedger.c.id.desc()).limit(31)).all()
         entries = [dict(r._mapping, date=r._mapping['created_at'].isoformat() + 'Z') for r in rows[:30]]
-        for entry in entries: entry.pop('created_at', None)
+        from models import BankPurchaseDetail
+        receipt_ids = {}
+        for entry in entries:
+            entry.pop('created_at', None)
+            entry['payer'] = label(db, entry['user_id']) if entry.get('user_id') else None
+            match = re.fullmatch(r'plus:([0-9]+):[a-z0-9]+', entry['event_key'])
+            if match: receipt_ids[int(match.group(1))] = entry
+        if receipt_ids:
+            details = db.query(BankPurchaseDetail).filter(
+                BankPurchaseDetail.plus_point_id.in_(list(receipt_ids))).all()
+            for item in details:
+                receipt_ids[item.plus_point_id]['item'] = item.item
         return web.json_response({'entries': entries,
             'next': rows[29]._mapping['id'] if len(rows) > 30 else None}, headers={'Cache-Control': 'no-store'})
 
