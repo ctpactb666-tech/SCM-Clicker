@@ -150,7 +150,7 @@ class CombinedBackupPostgreSQLIntegration(unittest.TestCase):
                 exported_settings = [json.loads(line) for line in z.read(settings_member).splitlines()]
                 self.assertEqual("14:00", exported_settings[0]["value"])
             with self.source.connect() as conn:
-                self.assertEqual("21:00", conn.execute(select(self.settings.c.value)).scalar())
+                self.assertEqual("21:00", conn.execute(select(self.settings.c.value).where(self.settings.c.key=="party_time")).scalar())
 
             clicker_restored = root / "clicker_restored.sqlite3"
             restore_combined_backup_to_empty(self.target, archive_path, clicker_restored)
