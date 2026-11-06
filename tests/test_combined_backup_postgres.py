@@ -75,6 +75,15 @@ class CombinedBackupPostgreSQLIntegration(unittest.TestCase):
             Column("plus_point_id",Integer, primary_key=True),
             Column("user_id",BigInteger),
             Column("item",String))
+        cls.bank_tax_receipts = Table("scm_bank_salary_taxes",cls.metadata,
+            Column("id",Integer,primary_key=True),
+            Column("chat_id",BigInteger),
+            Column("user_id",BigInteger),
+            Column("gross",BigInteger),
+            Column("tax",BigInteger),
+            Column("net",BigInteger),
+            Column("tax_bps",Integer),
+            Column("salary_plus_id",Integer))
         cls.bank_salaries = Table("salaried_admins",cls.metadata,
             Column("id",Integer, primary_key=True),
             Column("user_id",BigInteger),
@@ -105,6 +114,7 @@ class CombinedBackupPostgreSQLIntegration(unittest.TestCase):
                 {"key":"party_time","value":"14:00"},
                 {"key":"scm_bank_public_enabled","value":"0"},
                 {"key":"scm_bank_manager_ids","value":"22"},
+                {"key":"scm_bank_salary_tax_bps","value":"1300"},
                 {"key":"scm_bank_terms_v1","value":json.dumps({"deposits_enabled":True,
                  "deposit_products":[{"id":"vip","name":"VIP-вклад","days":60,"bps":750,"minimum":100,"maximum":100000}],
                  "games":{"slots":{"jackpot":{"bps":100,"minimum":0}}}})}
@@ -119,6 +129,11 @@ class CombinedBackupPostgreSQLIntegration(unittest.TestCase):
             conn.execute(insert(cls.bank_totals),[{"id":1,"cents":65000000}])
             conn.execute(insert(cls.bank_receipts),[{"plus_point_id":101,"user_id":3,"item":"Кликер · Сила клика · уровень 2"}])
             conn.execute(insert(cls.bank_salaries),[{"id":1,"user_id":22,"monthly_salary":25000}])
+            conn.execute(insert(cls.bank_tax_receipts),[{
+                "id":3,"chat_id":-1001234,"user_id":22,
+                "gross":25000,"tax":3250,"net":21750,"tax_bps":1300,
+                "salary_plus_id":891
+            }])
             conn.execute(insert(cls.bank_credit_reviews),[
                 {"user_id":3,"score":100,"penalty_at_review":5,"actor_id":1,
                  "reason":"Суперадмин сохранил 100 процентов"}
@@ -168,7 +183,8 @@ class CombinedBackupPostgreSQLIntegration(unittest.TestCase):
             self.assertEqual("postgresql", manifest["bot"]["dialect"])
             self.assertTrue({"scm_bank_contracts","scm_bank_client_access","scm_bank_audit",
                 "scm_bank_ledger","scm_bank_totals","scm_bank_purchase_details",
-                "scm_bank_credit_delinquency","scm_bank_loan_recommendations","scm_bank_credit_reviews","salaried_admins"} <=
+                "scm_bank_credit_delinquency","scm_bank_loan_recommendations",
+                "scm_bank_credit_reviews","scm_bank_salary_taxes","salaried_admins"} <=
                 {item["name"] for item in manifest["bot"]["tables"]})
             self.assertEqual(manifest, validate_combined_backup(archive_path))
             self.assertTrue(triggered, "The concurrent-writer hook never ran")
@@ -203,6 +219,11 @@ class CombinedBackupPostgreSQLIntegration(unittest.TestCase):
                 self.assertEqual(65000000, conn.execute(select(self.bank_totals.c.cents)).scalar())
                 self.assertEqual(1000000, conn.execute(select(self.bank_ledger.c.cents)).scalar())
                 self.assertEqual(25000, conn.execute(select(self.bank_salaries.c.monthly_salary)).scalar())
+                self.assertEqual("1300",conn.execute(select(self.settings.c.value).where(
+                    self.settings.c.key=="scm_bank_salary_tax_bps")).scalar())
+                self.assertEqual((25000,3250,21750,1300),conn.execute(select(
+                    self.bank_tax_receipts.c.gross,self.bank_tax_receipts.c.tax,
+                    self.bank_tax_receipts.c.net,self.bank_tax_receipts.c.tax_bps)).one())
                 self.assertEqual(5, conn.execute(select(self.bank_credit_penalties.c.penalty)).scalar())
                 self.assertEqual(100, conn.execute(select(self.bank_credit_reviews.c.score)).scalar())
                 self.assertEqual(5, conn.execute(select(self.bank_credit_reviews.c.penalty_at_review)).scalar())
