@@ -243,8 +243,9 @@ body:not(.in-hand) .only-playing{display:none!important}body:not(.in-hand) .mess
 @media(max-height:580px) and (orientation:portrait){
  #lobby .lobby-subtitle,#lobby>.lobby-footnote{display:none}
  #lobby>.lobby-identity{margin-bottom:1px}
- #lobby #tableList .lobby-table-fact small{display:none}
- #lobby #tableList .lobby-table-fact{padding:5px 7px}
+ /* Keep labels visible even on 320px phones: amounts must never be ambiguous. */
+ #lobby #tableList .lobby-table-fact small{display:block;font-size:9px}
+ #lobby #tableList .lobby-table-fact{padding:3px 7px}
 }
 @media(orientation:landscape){
  #lobby{padding:8px max(13px,env(safe-area-inset-right,0px)) 7px max(13px,env(safe-area-inset-left,0px))}
