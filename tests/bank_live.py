@@ -182,13 +182,15 @@ async def main():
         assert customer['role'] == 'customer' and 'staff' not in customer and 'budget' not in customer
         assert customer['credit_rating']['score'] == 100
         assert customer['credit_rating']['initial_score'] == 100
-        # FX uses an internal SCM ledger (the external SCM bot is not yet
-        # connected). Every issue/redeem must preserve the E conservation law.
+        # Current SCM E Bank is E-only. Configuring the future exchange
+        # MUST NOT deduct E or mint an unusable local SCM balance while the
+        # separate SCM Bank and clearing service are disconnected.
         import bank_exchange as fx
         state_fx = customer['exchange']
         assert state_fx['rate_e'] == 10000 and not state_fx['enabled']
         assert state_fx['buy_fee_bps'] == 500 and state_fx['sell_fee_bps'] == 500
-        assert state_fx['balance_scm'] == '0' and not state_fx['external_connected']
+        assert not state_fx['trade_enabled'] and not state_fx['external_connected']
+        assert state_fx['balance_scm'] == '0' and not state_fx['legacy_redeemable']
         base_quote = {'side':'buy','scm':'0.5','rate_version':state_fx['rate_version'],
                       'request_key':'scm_fx_closed_000001'}
         assert (await post(3,'exchange',base_quote))[0] == 403
@@ -199,43 +201,56 @@ async def main():
         enabled_fx={**fx.DEFAULT,'enabled':True}
         assert (await admin('exchange_config',config=enabled_fx))[0] == 200
         state_fx=(await get(3))[1]['exchange']
-        assert state_fx['enabled']
+        assert not state_fx['enabled'] and state_fx['configured_enabled']
         req={**base_quote,'rate_version':state_fx['rate_version'],
-             'request_key':'scm_fx_buy_half_00001'}
-        status,trade=await post(3,'exchange',req)
-        assert status == 200 and trade['e_total'] == 5250 and trade['fee_e']==250,trade
-        assert (await get(3))[1]['exchange']['balance_scm']=='0.5'
-        assert (await get(3))[1]['balance']==4750
+             'request_key':'scm_fx_buy_must_fail_001'}
+        failed=await post(3,'exchange',req)
+        assert failed[0]==403 and ('подключ' in failed[1].get('error','').lower()),failed
+        assert (await get(3))[1]['balance']==10000
+        assert (await get(1))[1]['budget']['scm_reserve']==0
+        assert money()==baseline
+        # Legacy SCM issued by an older release is not deleted or silently
+        # moved. Customers can redeem it against E even while new purchases
+        # are blocked. Redemption is idempotent and the E ledger conserves.
+        with SessionLocal() as db:
+            db.add(fx.SCMBalance(user_id=3,micro=500_000))
+            db.commit()
+        legacy=(await get(3))[1]['exchange']
+        assert legacy['legacy_redeemable'] and legacy['balance_scm']=='0.5'
+        assert not legacy['external_connected']
         assert (await get(1))[1]['budget']['scm_reserve']==500000
-        assert money()==baseline, (money(),baseline)
-        status,replayed=await post(3,'exchange',req)
-        assert status==200 and replayed['replayed'] and replayed['trade_id']==trade['trade_id']
-        assert (await get(3))[1]['exchange']['balance_scm']=='0.5'
-        assert (await post(3,'exchange',{**req,'scm':'0.25'}))[0]==409
-        sell={**req,'side':'sell','request_key':'scm_fx_sell_half_0001'}
+        sell={'side':'sell','scm':'0.5','rate_version':legacy['rate_version'],
+              'request_key':'legacy_scm_sell_00001'}
         status,receipt=await post(3,'exchange',sell)
         assert status==200 and receipt['e_total']==4750 and receipt['fee_e']==250,receipt
-        assert (await get(3))[1]['balance']==9500
+        assert (await get(3))[1]['balance']==14750
+        assert (await get(3))[1]['exchange']['balance_scm']=='0'
         assert (await get(1))[1]['budget']['scm_reserve']==0
+        assert money()==baseline
+        replay=await post(3,'exchange',sell)
+        assert replay[0]==200 and replay[1]['replayed'] and replay[1]['trade_id']==receipt['trade_id']
+        assert (await post(3,'exchange',{**sell,'scm':'0.25'}))[0]==409
         assert money()==baseline
 
         changed={**enabled_fx,'rate_e':9000}
         assert (await admin('exchange_config',config=changed))[0]==200
         state_fx=(await get(3))[1]['exchange']
         assert [p['rate_e'] for p in state_fx['chart']][-2:]==[10000,9000]
-        assert (await post(3,'exchange',{**req,'rate_version':fx.version(enabled_fx),
+        assert (await post(3,'exchange',{**sell,'rate_version':fx.version(enabled_fx),
             'request_key':'scm_fx_stale_quote_01'}))[0]==409
-        cheaper={**req,'request_key':'scm_fx_buy_cheap_01','rate_version':state_fx['rate_version']}
-        assert (await post(3,'exchange',cheaper))[1]['e_total']==4725
-        assert (await get(3))[1]['exchange']['balance_scm']=='0.5'
-        # Directors may temporarily close the bank without confiscating
-        # an existing customer's SCM. Liquidation remains possible.
+        # The exchange can be disabled and the bank hidden without
+        # confiscating coins from the old internal implementation.
+        with SessionLocal() as db:
+            old=db.get(fx.SCMBalance,3)
+            old.micro=500_000
+            db.commit()
         disabled={**changed,'enabled':False}
         assert (await admin('exchange_config',config=disabled))[0]==200
         assert (await admin('visibility',enabled=False))[0]==200
         disabled_state=(await get(3))[1]
-        assert disabled_state['exchange']['balance_scm']=='0.5'
-        assert (await post(3,'exchange',{**cheaper,'request_key':'scm_fx_closed_buy_01',
+        assert disabled_state['exchange']['legacy_redeemable']
+        assert not disabled_state['exchange']['enabled']
+        assert (await post(3,'exchange',{**req,'request_key':'scm_fx_closed_buy_01',
             'rate_version':disabled_state['exchange']['rate_version']}))[0]==403
         status,receipt=await post(3,'exchange',{'side':'sell','scm':'0.5',
             'rate_version':disabled_state['exchange']['rate_version'],
@@ -248,7 +263,7 @@ async def main():
         assert (await admin('visibility',enabled=True))[0]==200
         final_fx=(await get(3))[1]['exchange']
         assert len(final_fx['chart'])>=4 and final_fx['balance_scm']=='0'
-        assert len(final_fx['trades'])==4
+        assert not final_fx['enabled'] and len(final_fx['trades'])==2
         cfg = json.loads(json.dumps(finance.DEFAULT)); cfg.update(loans_enabled=True, deposits_enabled=True, loan_customer_bps=1000, loan_employee_bps=500, deposit_bps=100)
         cfg['deposit_products'][0]['bps'] = 100
         cfg['games']['slots']['win']['bps'] = 1000
@@ -353,8 +368,9 @@ async def main():
         replies = [task.result() for task in review_tasks]
         assert sorted(r[0] for r in replies) == [200, 409], replies
         # Recommendation changes no customer balance or loan status.
-        # Two completed SCM exchange round-trips charged 500 + 450 E.
-        assert (await get(3))[1]['balance'] == 9050
+        # Historical internal SCM is redeemed twice (4750 + 4275 E);
+        # no new SCM is minted before the external SCM Bank is connected.
+        assert (await get(3))[1]['balance'] == 19025
         assert (await get(3))[1]['contracts'][0]['status'] == 'pending'
         boss_state=(await get(1))[1]
         recommendation=next(x['recommendation'] for x in boss_state['applications'] if x['id']==cid)

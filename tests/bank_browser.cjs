@@ -6,8 +6,9 @@ const fs=require('fs'),assert=require('node:assert/strict');
  let role='director',requests=[],failOnce=false,loanApplication=false,loanRecommended=false,showLateScore=false,employeeGrant=false;
  const terms={loans_enabled:true,loan_days:14,loan_customer_bps:1000,loan_employee_bps:500,loan_customer_max:10000,loan_employee_max:20000,deposits_enabled:true,deposit_days:30,deposit_bps:300,deposit_max:100000,deposit_products:[{id:'standard',name:'Стандартный вклад',enabled:true,days:30,bps:300,minimum:1,maximum:100000}],games:{roulette:{win:{bps:100,minimum:0}},slots:{win:{bps:100,minimum:1000},jackpot:{bps:100,minimum:0}},poker:{win:{bps:100,minimum:0}}}};
  const state=()=>({role,person:{id:1,name:'Иван Амен'},balance:2156569,terms,terms_version:'terms_1',contracts:[],
- exchange:{rate_e:10000,buy_fee_bps:500,sell_fee_bps:500,enabled:true,rate_version:'test-rate-v1',
-  balance_micro:1000000,balance_scm:'1',external_connected:false,
+ exchange:{rate_e:10000,buy_fee_bps:500,sell_fee_bps:500,enabled:false,configured_enabled:true,
+  trade_enabled:false,rate_version:'test-rate-v1',
+  balance_micro:1000000,balance_scm:'1',legacy_redeemable:true,external_connected:false,
   chart:[{id:1,date:'2026-11-06T00:00:00Z',rate_e:12000},{id:2,date:'2026-11-07T00:00:00Z',rate_e:10000}],
   trades:[],...(role==='director'?{config:{enabled:true,rate_e:10000,buy_fee_bps:500,sell_fee_bps:500},
   outstanding_scm:'1',reserve_e:10000}:{})},
@@ -47,6 +48,13 @@ const fs=require('fs'),assert=require('node:assert/strict');
  // The approved two-screen bank mockup is the actual live Mini App.
  assert.equal(await page.locator('#bankNotificationsOpen svg use').getAttribute('href'),'#bank-i-bell');
  assert.equal(await page.locator('#bankHeaderAvatar').isVisible(),true);
+ assert.equal(await page.locator('#refresh').isVisible(),false,'Refresh is inside menu instead of the masthead');
+ const headerRow=await page.locator('#bankHeader').evaluate(el=>{
+  const bell=el.querySelector('#bankNotificationsOpen').getBoundingClientRect(),avatar=el.querySelector('#bankHeaderAvatar').getBoundingClientRect();
+  return {bell:bell.toJSON(),avatar:avatar.toJSON()};
+ });
+ assert.ok(Math.abs((headerRow.bell.top+headerRow.bell.height/2)-(headerRow.avatar.top+headerRow.avatar.height/2))<=1,
+  'Notification icon and profile image must align: '+JSON.stringify(headerRow));
  assert.equal(await page.locator('#bankHeaderPhoto').isVisible(),true,'Real Telegram avatar appears in the header');
  assert.equal(await page.locator('#overviewGrid .card.gold').isVisible(),true);
  assert.equal(await page.locator('#myBalance').innerText().then(x=>x.includes('Е')),true);
@@ -82,16 +90,23 @@ const fs=require('fs'),assert=require('node:assert/strict');
  await page.locator('#homeExchange').click();
  await page.locator('#exchange').waitFor({state:'visible'});
  assert.match(await page.locator('#exchangeRate').innerText(),/10.?000 Е/);
- assert.equal(await page.locator('#exchangeCoinBalance').innerText(),'1 SCM');
+ assert.equal(await page.locator('#exchangeCoinBalance').count(),0,'SCM E Bank must never display a local SCM wallet');
+ assert.match(await page.locator('#exchangeEBalance').innerText(),/Е/);
+ assert.match(await page.locator('#exchange .exchange-destination').innerText(),/SCM Банк/);
+ assert.match(await page.locator('#exchangeState').innerText(),/не подключён/);
+ assert.equal(await page.locator('#legacyScmNotice').isVisible(),true,'Existing internal SCM is shown solely as a legacy refund notice');
+ assert.equal(await page.locator('#exchangeSubmit').isDisabled(),true,'No new SCM purchases before external bank settlement');
  assert.equal(await page.locator('#exchangeChart polyline').count(),1,'Manual exchange course history must have a chart');
  assert.match((await page.locator('#exchangeTotal').innerText()).replace(/\s/g,''),/10500Е/);
  await page.locator('#exchangeSell').click();
  assert.match((await page.locator('#exchangeTotal').innerText()).replace(/\s/g,''),/9500Е/);
+ assert.equal(await page.locator('#exchangeSubmit').isEnabled(),true,'Only pre-existing internal SCM can be redeemed before integration');
  await page.locator('#exchangeSubmit').click();
  assert.equal(await page.locator('#confirmPanel').isVisible(),true,'FX trade must require confirmation');
  await page.locator('#confirmPanel .close').click();
  assert.equal(await page.locator('#confirmPanel').isVisible(),false);
  await page.locator('#exchangeBuy').click();
+ assert.equal(await page.locator('#exchangeSubmit').isDisabled(),true);
  assert.equal(await page.locator('#exchangeAdmin').isVisible(),true,'Rate editor only visible to director');
  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),true,'SCM FX mobile layout overflow');
  await page.screenshot({path:'/tmp/scm-bank-exchange-chart.png',fullPage:true});
@@ -105,6 +120,10 @@ const fs=require('fs'),assert=require('node:assert/strict');
  assert.equal(await page.locator('#exchangeBuyFeeInput').inputValue(),'5.00');
  assert.equal(await page.locator('#exchangeSellFeeInput').inputValue(),'5.00');
  await page.locator('nav [data-tab=home]').click();
+ // A user still refreshes through the menu, although the top icon is hidden.
+ await page.locator('#bankMenuOpen').click();
+ assert.equal(await page.locator('#bankMenuDialog button').filter({hasText:'Обновить данные'}).count(),1);
+ await page.locator('#bankMenuDialog .close').click();
  await page.locator('#bankMenuOpen').click();assert.equal(await page.locator('#bankMenuDialog').isVisible(),true);
  await page.locator('#bankMenuDialog .close').click();assert.equal(await page.locator('#bankMenuDialog').isVisible(),false);
  await page.locator('#quickDeposit').click();assert.equal(await page.locator('#products').isVisible(),true);
@@ -180,7 +199,7 @@ const fs=require('fs'),assert=require('node:assert/strict');
  assert.equal(await page.locator('#loanContracts').isVisible(),true);
  assert.equal(await page.locator('#depositContracts').isVisible(),true);
  await page.locator('#loanAmount').fill('1000');assert.match(await page.locator('#loanPreview').innerText(),/50/);await page.locator('#depositAmount').fill('1000');assert.match(await page.locator('#depositPreview').innerText(),/30/);
- for(const nextRole of ['manager','employee','customer']){role=nextRole;await page.locator('#refresh').click();await page.waitForFunction(r=>document.getElementById('helloRole').textContent.includes(r),role==='manager'?'Руководитель':role==='employee'?'Сотрудник':'Личный');assert.equal(await page.locator('nav [data-tab=staff]').count(),0);assert.equal(await page.locator('nav [data-tab=settings]').count(),0);assert.equal(await page.locator('nav [data-tab=journal]').count(),0);assert.equal(await page.locator('nav [data-tab=applications]').count(),0);assert.equal(await page.locator('nav [data-tab=workspace]').count(),role==='customer'?0:1);if(role!=='customer'){await page.locator('nav [data-tab=workspace]').click();assert.equal(await page.locator('#workspaceLinks [data-role-target=staff]').count(),0);assert.equal(await page.locator('#workspaceLinks [data-role-target=settings]').count(),0);assert.equal(await page.locator('#workspaceLinks [data-role-target=journal]').count(),0);assert.equal(await page.locator('#workspaceLinks [data-role-target=applications]').count(),1);assert.equal(await page.locator('#workspaceLinks [data-role-target=offers]').count(),role==='manager'?1:0);}await page.locator('nav [data-tab=home]').click();await page.screenshot({path:`/tmp/scm-bank-${role}.png`,fullPage:true})}
+ for(const nextRole of ['manager','employee','customer']){role=nextRole;await page.evaluate(()=>document.getElementById('refresh').click());await page.waitForFunction(r=>document.getElementById('helloRole').textContent.includes(r),role==='manager'?'Руководитель':role==='employee'?'Сотрудник':'Личный');assert.equal(await page.locator('nav [data-tab=staff]').count(),0);assert.equal(await page.locator('nav [data-tab=settings]').count(),0);assert.equal(await page.locator('nav [data-tab=journal]').count(),0);assert.equal(await page.locator('nav [data-tab=applications]').count(),0);assert.equal(await page.locator('nav [data-tab=workspace]').count(),role==='customer'?0:1);if(role!=='customer'){await page.locator('nav [data-tab=workspace]').click();assert.equal(await page.locator('#workspaceLinks [data-role-target=staff]').count(),0);assert.equal(await page.locator('#workspaceLinks [data-role-target=settings]').count(),0);assert.equal(await page.locator('#workspaceLinks [data-role-target=journal]').count(),0);assert.equal(await page.locator('#workspaceLinks [data-role-target=applications]').count(),1);assert.equal(await page.locator('#workspaceLinks [data-role-target=offers]').count(),role==='manager'?1:0);}await page.locator('nav [data-tab=home]').click();await page.screenshot({path:`/tmp/scm-bank-${role}.png`,fullPage:true})}
  assert.equal(await page.locator('#myCreditScore').innerText(),'100%','Every customer starts with 100%');
  // The state read may time out on Bothost's remote PostgreSQL: retain the
  // working interface and show a readable error, never "signal timed out".
@@ -191,13 +210,13 @@ const fs=require('fs'),assert=require('node:assert/strict');
  });
  assert.equal(await page.locator('#content').isVisible(),true,'Timeout must not blank the bank dashboard');
  assert.match(await page.locator('#status').innerText(),/Банк отвечает слишком долго/);
- await page.locator('#refresh').click();await page.waitForFunction(()=>document.querySelector('#status').textContent.includes('SCM E Банк ·'));
- showLateScore=true;await page.locator('#refresh').click();await page.waitForFunction(()=>document.getElementById('myCreditScore').textContent==='95%');
+ await page.evaluate(()=>document.getElementById('refresh').click());await page.waitForFunction(()=>document.querySelector('#status').textContent.includes('SCM E Банк ·'));
+ showLateScore=true;await page.evaluate(()=>document.getElementById('refresh').click());await page.waitForFunction(()=>document.getElementById('myCreditScore').textContent==='95%');
  assert.match(await page.locator('#creditExplanation').innerText(),/Просрочка/);
  // The employee recommends, but cannot issue bank money: only directors see
  // the final payout button, and no direct 'loan_approve' is posted from staff.
  showLateScore=false;loanApplication=true;role='employee';
- await page.locator('#refresh').click();await page.locator('nav [data-tab=workspace]').click();await page.locator('#workspaceLinks [data-role-target=applications]').click();
+ await page.evaluate(()=>document.getElementById('refresh').click());await page.locator('nav [data-tab=workspace]').click();await page.locator('#workspaceLinks [data-role-target=applications]').click();
  assert.match(await page.locator('#applicationList').innerText(),/Рейтинг 95%/);
  assert.equal(await page.locator('#applicationList button').filter({hasText:'Окончательно одобрить'}).count(),0);
  await page.locator('#applicationList button').filter({hasText:'Рекомендовать одобрение'}).click();
@@ -209,7 +228,7 @@ const fs=require('fs'),assert=require('node:assert/strict');
  assert.equal(requests.at(-1).action,'loan_recommend_approve');
  assert.equal(requests.at(-1).contract_id,77);
  loanRecommended=true;role='director';
- await page.locator('#refresh').click();await page.locator('nav [data-tab=workspace]').click();await page.locator('#workspaceLinks [data-role-target=applications]').click();
+ await page.evaluate(()=>document.getElementById('refresh').click());await page.locator('nav [data-tab=workspace]').click();await page.locator('#workspaceLinks [data-role-target=applications]').click();
  await page.locator('#applicationList button').filter({hasText:'Окончательно одобрить и выдать Е'}).click();
  assert.match(await page.locator('#confirmText').innerText(),/Зачислить 1/);
  await page.locator('#confirmAction').click();

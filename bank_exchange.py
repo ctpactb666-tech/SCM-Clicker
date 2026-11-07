@@ -1,9 +1,11 @@
-"""Internal SCM coin custody and the E<->SCM exchange for SCM Bank.
+"""Legacy internal SCM custody and manual E<->SCM rate administration.
 
-SCM coin is an INTERNAL bank ledger asset until the second Bothost bot is
-integrated. Never call the other bot or claim to credit its independent wallet.
-The future SCM coin bot must call the authoritative bank ledger, not mint a
-duplicate balance. Currency is tracked in micro-SCM to avoid floats.
+SCM E Bank owns only the user's E wallet. The separate SCM Bank must own the
+live SCM wallet; it has NOT been connected yet. The historic internal SCM
+holdings are retained solely so customers can redeem coins bought before the
+integration contract changed. New purchases MUST fail closed until a verified
+cross-bank settlement service replaces this legacy trade path.
+Currency is tracked in micro-SCM to avoid floats.
 
 Financial invariants:
 * Each trade is protected by the bank-wide SQL transaction lock and request ID.
@@ -183,9 +185,12 @@ def snapshot(db, uid, director=False):
     recent = db.query(SCMTrade).filter(SCMTrade.user_id == uid).order_by(SCMTrade.id.desc()).limit(25).all()
     result = {
         'rate_e': cfg['rate_e'], 'buy_fee_bps': cfg['buy_fee_bps'], 'sell_fee_bps': cfg['sell_fee_bps'],
-        'enabled': cfg['enabled'], 'rate_version': version(cfg), 'balance_micro': coins,
-        'balance_scm': scm_text(coins), 'chart': chart(db),
-        'external_connected': False,
+        # `enabled` is actual exchange availability; it cannot be switched on
+        # by changing the director's rate settings without the second bank.
+        'enabled': False, 'configured_enabled': cfg['enabled'],
+        'rate_version': version(cfg), 'balance_micro': coins,
+        'balance_scm': scm_text(coins), 'legacy_redeemable': coins >= MIN_SCM_MICRO,
+        'chart': chart(db), 'external_connected': False, 'trade_enabled': False,
         'trades': [{
             'id': row.id, 'side': row.side, 'scm': scm_text(row.scm_micro),
             'base_e': row.base_e, 'fee_e': row.fee_e, 'e_total': abs(row.signed_e),
@@ -246,11 +251,12 @@ def trade(uid, payload):
         if not registered_client(db, uid) and role(db, uid) == 'customer':
             raise PermissionError('Для обмена зарегистрируйте ник и игровой тег')
         cfg = config(db)
-        if not cfg['enabled'] and side == 'buy':
-            # Switch off new issuance without trapping customers' SCM assets.
-            raise PermissionError('Покупка новых SCM сейчас выключена руководством банка')
-        if not allowed(db, uid) and side == 'buy':
-            raise PermissionError('Покупка SCM закрыта для пользователей')
+        if side == 'buy':
+            # No external SCM wallet and no settlement acknowledgement exist.
+            # Reject BEFORE touching E or minting legacy coins, even if an
+            # administrator has enabled future buying in the settings.
+            raise PermissionError(
+                'SCM Банк ещё не подключён. Покупка SCM недоступна, Е не списаны.')
         if payload['rate_version'] != version(cfg):
             raise Conflict('Курс или комиссия изменились. Обновите котировку.')
         q = quote(cfg, side, micro)

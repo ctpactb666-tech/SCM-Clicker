@@ -283,8 +283,69 @@ body:not(.in-hand) .only-playing{display:none!important}body:not(.in-hand) .mess
 @keyframes boardCardDeal{from{opacity:0;transform:translate(0,-24px) rotate(-5deg) scale(.89);filter:brightness(1.2)}to{opacity:1;transform:translate(0,0) rotate(0) scale(1);filter:none}}
 @media(prefers-reduced-motion:reduce){.board .card.board-new{animation:none}}
 #menuPanel #soundToggle{width:100%;text-align:left}
+
+/* SCM Poker: menu unfolds from its header button instead of opening as a tall modal. */
+#menuDismiss:not([hidden]){display:block;position:fixed;inset:0;z-index:95;background:transparent}
+#menuPanel{
+ position:fixed!important;left:var(--menu-left,auto)!important;top:var(--menu-top,52px)!important;
+ right:auto!important;bottom:auto!important;margin:0!important;transform:none!important;
+ width:min(314px,calc(100vw - 16px))!important;max-width:calc(100vw - 16px)!important;
+ max-height:calc(100dvh - 16px)!important;height:auto!important;padding:10px!important;
+ border:1.5px solid #e6c37b!important;border-radius:17px!important;
+ background:linear-gradient(142deg,#153d35,#071e2b 84%)!important;
+ box-shadow:0 12px 35px #000c,0 0 0 1px #d0af6966!important;
+ z-index:101!important;overflow:auto!important;overscroll-behavior:contain!important;
+ color:#f6dfb0!important;touch-action:auto!important
+}
+#menuPanel .menu-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px}
+#menuPanel .menu-head h2{margin:0!important;font:750 15px Georgia,serif!important;line-height:1.15;color:#f2d591}
+#menuPanel .menu-head .close{position:static!important;display:grid;place-items:center;
+ flex:0 0 27px;min-width:27px!important;width:27px!important;min-height:27px!important;height:27px!important;
+ font-size:18px!important;border-radius:9px!important;padding:0!important}
+#menuPanel .menu-list{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px!important}
+#menuPanel .menu-list button{width:100%;min-width:0!important;min-height:39px!important;
+ height:auto!important;text-align:center!important;display:flex;align-items:center;justify-content:center;
+ padding:6px 5px!important;font:650 11.5px/1.13 system-ui,sans-serif!important;
+ overflow-wrap:anywhere;border-radius:11px!important;letter-spacing:0!important}
+#menuPanel #soundToggle{grid-column:1/-1;text-align:center!important}
+/* Buy-in: amount, range and primary action all fit without vertical scrolling. */
+#joinPanel{width:min(430px,calc(100vw - 20px))!important;max-width:calc(100vw - 20px)!important;
+ height:max-content!important;padding:18px 16px 14px!important;max-height:calc(100dvh - 16px)!important;
+ overflow-y:auto!important;overflow-x:hidden!important;overscroll-behavior:contain!important;
+ border-radius:20px!important;transform:translate(-50%,-50%) rotate(0deg)!important}
+#joinPanel h2{font:750 clamp(18px,5.3vw,23px)/1.14 Georgia,serif!important;
+ color:#f3d48e!important;margin:0 38px 7px 0!important;min-height:0!important}
+#joinPanel>.close{top:11px!important;right:11px!important;min-width:30px!important;width:30px!important;
+ min-height:30px!important;height:30px!important;font-size:19px!important}
+#joinDescription{font-size:12px!important;line-height:1.25!important;color:#bcd3c5;margin:0 0 10px!important;
+ overflow-wrap:anywhere!important}
+#joinPanel .join-wallet{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:9px 12px;
+ border:1px solid #b9975f78;border-radius:12px;background:#0a352f;margin:0 0 11px}
+#joinPanel .join-wallet span{font-size:12px;color:#bad4ca}
+#joinPanel .join-wallet strong{font:800 clamp(15px,4.4vw,19px) Georgia,serif;color:#f7d896;white-space:nowrap}
+#joinPanel label[for=buyin]{font-size:12px!important;color:#f0d59e;margin:0 0 5px!important}
+#joinPanel .join-amount-controls{display:grid;grid-template-columns:minmax(0,1fr) 51px 51px;gap:6px;align-items:center}
+#joinPanel #buyin{min-width:0;width:100%;height:44px!important;min-height:44px!important;
+ font:750 19px system-ui,sans-serif!important;padding:7px 10px!important;
+ background:#031e26!important;border:1px solid #d8b376!important;border-radius:11px!important}
+#joinPanel #joinMin,#joinPanel #joinMax{min-width:0;min-height:44px;height:44px;padding:4px!important;
+ border-radius:11px!important;font:bold 11px system-ui,sans-serif}
+#joinPanel #buyRange{margin:7px 0 9px!important;font-size:11px!important;line-height:1.3!important;color:#c9dbcd}
+#joinPanel .join-warning{margin:2px 0 9px!important;padding:7px 9px!important;border:1px solid #a88e5c64;
+ border-radius:10px;background:#041e2c75;font-size:10.5px!important;line-height:1.32!important;color:#c3d1c7}
+#joinPanel #joinError{margin:0!important;font-size:11px!important;line-height:1.2;color:#ffb9a8}
+#joinPanel #joinError:empty{display:none}
+#joinPanel #joinConfirm{position:static!important;bottom:auto!important;z-index:2;
+ display:block;width:100%!important;min-height:45px!important;height:45px!important;
+ margin:0!important;border-radius:13px!important;
+ background:linear-gradient(140deg,#ffebae,#bc8630)!important;color:#23190d!important;font:800 14px system-ui,sans-serif!important}
+@media(max-height:460px){#joinPanel{padding:11px 14px 10px!important}
+ #joinPanel .join-wallet{padding:6px 10px;margin-bottom:7px}
+ #joinPanel .join-warning{padding:5px 8px;margin-bottom:5px!important}
+ #joinPanel #buyRange{margin:5px 0!important}
+ #joinPanel h2{font-size:18px!important;margin-bottom:3px!important}}
 </style></head><body><div id="safeAreaProbe" aria-hidden="true"></div><div id="gameScene">
-<header><button id="back" aria-label="Вернуться в казино">← В казино</button><h1>SCM POKER</h1><div id="wallet"><span class="wallet-icon" aria-hidden="true">◉</span><small>Баланс</small><strong id="balance">— Е</strong></div><button id="menu" aria-label="Меню покера">☰ МЕНЮ</button></header>
+<header><button id="back" aria-label="Вернуться в казино">← В казино</button><h1>SCM POKER</h1><div id="wallet"><span class="wallet-icon" aria-hidden="true">◉</span><small>Баланс</small><strong id="balance">— Е</strong></div><button id="menu" aria-label="Меню покера" aria-controls="menuPanel" aria-haspopup="true" aria-expanded="false">☰ МЕНЮ</button></header>
 <main><div class="toolbar"><span><strong id="tableName">SCM Poker</strong> · <span id="blinds">—</span></span><button id="tables">Столы · <span id="occupied">0/9</span></button></div>
 <section class="stage" aria-label="Покерный стол на девять мест"><div class="felt"><div class="watermark">SCM Poker<small>TEXAS HOLD’EM · 2–9 ИГРОКОВ</small></div></div>
 <div class="dealer" aria-label="Дилер"></div>
@@ -302,9 +363,9 @@ body:not(.in-hand) .only-playing{display:none!important}body:not(.in-hand) .mess
   <div id="tableList" class="table-list" aria-label="Список столов SCM Poker"></div>
   <p class="lobby-footnote">Входные Е переходят в фишки. Остаток возвращается на общий баланс при выходе.</p>
 </dialog>
-<dialog id="joinPanel"><button class="close" aria-label="Закрыть">×</button><h2>Сесть за стол</h2><p id="joinDescription"></p><label for="buyin">Сумма входа, Е</label><input id="buyin" type="number" step="1" inputmode="numeric"><p id="buyRange" class="note"></p><p class="join-warning">Сумма перейдёт с общего баланса в фишки за столом. При выходе оставшиеся фишки вернутся в Е. Выход во время раздачи означает пас, кроме уже объявленного ва-банка.</p><button class="primary" id="joinConfirm">Занять место</button><p id="joinError" class="note" role="alert"></p></dialog>
+<dialog id="joinPanel" aria-labelledby="joinTitle"><button class="close" aria-label="Закрыть">×</button><h2 id="joinTitle">Занять место за столом</h2><p id="joinDescription"></p><div class="join-wallet"><span>На вашем балансе</span><strong id="joinWalletValue">— Е</strong></div><label for="buyin">Сколько Е перевести в фишки?</label><div class="join-amount-controls"><input id="buyin" type="number" step="1" inputmode="numeric" autocomplete="off" aria-describedby="buyRange"><button type="button" id="joinMin">МИН</button><button type="button" id="joinMax">МАКС</button></div><p id="buyRange" class="note"></p><p class="join-warning">Е становятся фишками; остаток возвращается после выхода.</p><p id="joinError" class="note" role="alert" aria-live="polite"></p><button class="primary" id="joinConfirm">Занять место</button></dialog>
 <dialog id="betPanel"><button class="close" aria-label="Закрыть выбор ставки">×</button><h2>Выберите ставку</h2><button id="betValue" type="button" aria-label="Подтвердить выбранную сумму"></button><p class="bet-instruction">Нажмите на сумму выше, чтобы поставить</p><div class="bet-slider"><small>ВА-БАНК <strong id="betMaximum"></strong></small><input type="range" id="betRange" orient="vertical" aria-label="Ставка: перемещайте вверх для увеличения"><small>МИНИМУМ <strong id="betMinimum"></strong></small></div><div class="bet-quick"><button id="betMinButton" type="button">МИН</button><label class="bet-exact" for="betExact">Точная сумма, Е <input type="number" id="betExact" inputmode="numeric" min="1" step="1"></label><button id="betMaxButton" type="button">ВА-БАНК</button></div><p id="betDetails"></p><p id="betError" role="alert"></p><button id="betConfirm" class="primary">Подтвердить ставку</button></dialog>
-<dialog id="menuPanel"><button class="close" aria-label="Закрыть">×</button><h2>SCM Poker</h2><div class="menu-list"><button data-open="lobby">Выбрать стол</button><button data-open="rules">Правила и комбинации</button><button id="showHistory">История раздач</button><button id="soundToggle" type="button" aria-pressed="true">🔊 Звуки: включены</button><button id="adminEntry" hidden data-open="adminPanel">Создать стол</button><button id="standUp">Встать из-за стола</button><button id="toCasino">Вернуться в казино</button></div></dialog>
+<div id="menuDismiss" hidden aria-hidden="true"></div><dialog id="menuPanel" aria-labelledby="menuTitle"><div class="menu-head"><h2 id="menuTitle">Меню SCM Poker</h2><button class="close" aria-label="Закрыть меню">×</button></div><div class="menu-list"><button data-open="lobby">Выбрать стол</button><button data-open="rules">Правила и комбинации</button><button id="showHistory">История раздач</button><button id="soundToggle" type="button" aria-pressed="true">🔊 Звуки: включены</button><button id="adminEntry" hidden data-open="adminPanel">Создать стол</button><button id="standUp">Встать из-за стола</button><button id="toCasino">Вернуться в казино</button></div></dialog>
 <dialog id="rules"><button class="close" aria-label="Закрыть">×</button><h2>Правила холдема</h2><p>У каждого игрока две закрытые карты, у стола пять общих. Побеждает лучшая комбинация из любых пяти карт: двух ваших и пяти общих. Если все соперники сбросили карты, банк получает оставшийся игрок без вскрытия.</p><p>Малый и большой блайнды обязательны, позиция дилера меняется по кругу. Торговля идёт до флопа, после трёх карт флопа, после тёрна и после ривера. Можно сделать пас, чек, уравнять ставку, повысить или поставить всё.</p><p>Повышение задаётся как общая ставка на текущей улице: «до N Е». Минимальный размер повышения равен последнему полному повышению, а без повышений — большому блайнду. Неполный ва-банк не всегда открывает право повысить повторно.</p><p>Если фишек не хватает, игрок участвует только в банке, покрытом его ставкой. Побочные банки рассчитываются отдельно. При равных комбинациях банк делится; нечётная фишка идёт первому победителю слева от дилера. Непринятая часть ставки возвращается.</p><p id="pokerBankRule">Комиссия SCM E Банка — по условиям текущей раздачи.</p><p>Единый баланс SCM списывается при посадке и пополняется при выходе. За двумя столами одновременно сидеть нельзя. Новые игроки ждут следующую раздачу. Между раздачами 10 секунд — в этот момент можно занять место за столом. На ход — время, указанное у стола: по истечении автоматически выполняется чек, если доступен, иначе пас. После 90 секунд без связи место освобождается по завершении раздачи, остаток фишек возвращается даже при закрытом приложении.</p><ol class="combos"><li>Роял-флеш — 10, валет, дама, король, туз одной масти (самый старший стрит-флеш).</li><li>Стрит-флеш — пять последовательных карт одной масти.</li><li>Каре — четыре карты одного достоинства.</li><li>Фулл-хаус — тройка и пара.</li><li>Флеш — пять карт одной масти.</li><li>Стрит — пять карт подряд, туз также играет в A–2–3–4–5.</li><li>Сет — три карты одного достоинства.</li><li>Две пары.</li><li>Пара.</li><li>Старшая карта. Равенство решают следующие по старшинству карты.</li></ol></dialog>
 <dialog id="historyPanel"><button class="close" aria-label="Закрыть">×</button><h2>Последние раздачи стола</h2><div id="historyBody"></div></dialog>
 <dialog id="confirmPanel"><button class="close" aria-label="Закрыть">×</button><h2 id="confirmTitle"></h2><p id="confirmText"></p><button id="confirmAction" class="primary">Подтвердить</button></dialog>
@@ -508,9 +569,42 @@ function renderLobby(){
 }
 function renderHistory(){$('historyBody').replaceChildren();const history=current()?.history||[];if(!history.length)$('historyBody').textContent='Пока нет завершённых раздач.';for(const h of history){const row=document.createElement('div');row.className='history-row';row.textContent='№'+h.id+' · банк '+fmt(h.pot)+' Е · '+h.awards.map(w=>w.name+': '+fmt(w.amount)+' Е ('+w.combination+')').join('; ');$('historyBody').append(row)}}
 function syncBack(){try{tg?.BackButton?.show()}catch(_){}}
-function closePanels(){document.querySelectorAll('dialog[open]').forEach(d=>d.close());syncBack()}
+function closePanels(){document.querySelectorAll('dialog[open]').forEach(d=>d.close());$('menuDismiss').hidden=true;$('menu').setAttribute('aria-expanded','false');syncBack()}
 function openPanel(id){closePanels();$(id).showModal();syncBack()}
-function openJoin(index){if(!current()||app.own_table||busy||pending||!connected)return;const t=current();joinSeat=index??t.seats.findIndex(p=>!p);if(joinSeat<0)return;$('buyin').min=t.min_buy;$('buyin').max=t.max_buy;$('buyin').value=Math.min(t.max_buy,Math.max(t.min_buy,Math.min(app.balance,t.min_buy)));$('buyRange').textContent='От '+fmt(t.min_buy)+' до '+fmt(t.max_buy)+' Е · ваш баланс '+fmt(app.balance)+' Е';$('joinDescription').textContent=t.name+' · место '+(joinSeat+1)+' · блайнды '+fmt(t.small)+' / '+fmt(t.big)+' Е';$('joinError').textContent='';openPanel('joinPanel')}
+function positionPokerMenu(){
+ if(!$('menuPanel').open)return;
+ const button=$('menu').getBoundingClientRect(),panel=$('menuPanel'),box=panel.getBoundingClientRect();
+ const width=window.visualViewport?.width||innerWidth,height=window.visualViewport?.height||innerHeight;
+ const offsetLeft=window.visualViewport?.offsetLeft||0,offsetTop=window.visualViewport?.offsetTop||0;
+ const left=Math.max(offsetLeft+8,Math.min(button.right-box.width,offsetLeft+width-box.width-8));
+ const top=button.bottom+7+box.height<=offsetTop+height-8?button.bottom+7:
+   button.top-box.height-7>=offsetTop+8?button.top-box.height-7:
+   Math.max(offsetTop+8,offsetTop+height-box.height-8);
+ panel.style.setProperty('--menu-left',Math.round(left)+'px');
+ panel.style.setProperty('--menu-top',Math.round(top)+'px');
+}
+function togglePokerMenu(){
+ if($('menuPanel').open){closePanels();return;}
+ closePanels();$('menuDismiss').hidden=false;$('menuPanel').show();
+ $('menu').setAttribute('aria-expanded','true');positionPokerMenu();syncBack();
+}
+$('menuDismiss').onclick=closePanels;
+window.addEventListener('resize',positionPokerMenu,{passive:true});
+window.visualViewport?.addEventListener('resize',positionPokerMenu,{passive:true});
+function openJoin(index){
+ if(!current()||app.own_table||busy||pending||!connected)return;
+ const t=current();joinSeat=index??t.seats.findIndex(p=>!p);if(joinSeat<0)return;
+ const maximum=Math.min(t.max_buy,app.balance);
+ $('buyin').min=t.min_buy;$('buyin').max=maximum;
+ $('buyin').value=Math.max(0,Math.min(maximum,t.min_buy));
+ $('buyRange').textContent='Можно внести от '+fmt(t.min_buy)+' до '+fmt(maximum)+' Е';
+ $('joinWalletValue').textContent=fmt(app.balance)+' Е';
+ $('joinDescription').textContent=t.name+' · место '+(joinSeat+1)+' · блайнды '+fmt(t.small)+' / '+fmt(t.big)+' Е';
+ $('joinError').textContent=maximum<t.min_buy?'Недостаточно Е для входа. Минимум '+fmt(t.min_buy)+' Е.':'';
+ $('joinConfirm').disabled=maximum<t.min_buy;
+ $('joinMax').disabled=maximum<t.min_buy;
+ openPanel('joinPanel')
+}
 async function refresh(){if(polling||busy)return;polling=true;try{setApp(await api('state'));if(!started){started=true;if(!app.own_table)openPanel('lobby')}}catch(e){connected=false;message(e.message,true);controls()}finally{polling=false}}
 async function send(data){if(busy)return;busy=true;savePending(data);controls();message('Действие отправлено…');try{const result=await api('action',data);savePending(null);closePanels();setApp(result)}catch(e){if(e.status>=400&&e.status<500){savePending(null);if($('joinPanel').open)$('joinError').textContent=e.message;if($('betPanel').open)$('betError').textContent=e.message}else connected=false;message(e.message+(pending?' · Нажмите «Проверить действие».':''),true)}finally{busy=false;controls()}}
 function request(action,extra={}){if(busy||pending||!connected)return;const t=current();void send({action,table_id:t.id,request_key:crypto.randomUUID(),hand_id:t.hand?.id,version:t.version,...extra})}
@@ -519,8 +613,11 @@ function act(action){const t=current();if(!t?.legal)return;if(action==='raise'||
 function goCasino(){location.assign('/casino'+location.search+location.hash)}
 function leave(toCasino){if(!app?.own_table){if(toCasino)goCasino();return}if(pending||busy){message('Сначала проверьте результат последнего действия',true);return}confirmAction('Выйти из-за стола?',current()?.hand?(current().seats[current().own_seat]?.stack===0?'Вы уже поставили ва-банк. Раздача будет доиграна, ваша доля банка вернётся на общий баланс.':'Текущие карты будут сброшены. Оставшиеся фишки вернутся после завершения раздачи.'):'Оставшиеся фишки вернутся на общий баланс SCM.',()=>{exitAfter=toCasino;request('leave')})}
 function back(){if(document.querySelector('dialog[open]')){closePanels();return}leave(true)}
-$('openCombinations').onclick=()=>{acknowledgedCombination=combinationKey;$('openCombinations').classList.remove('combo-alert');updateCombination();openPanel('combinationPanel');const selected=$('combinationBody').querySelector('.currentCombo');if(selected)$('combinationBody').scrollTop=selected.offsetTop-$('combinationBody').offsetTop;};$('tables').onclick=()=>openPanel('lobby');$('menu').onclick=()=>openPanel('menuPanel');$('back').onclick=back;try{tg?.BackButton?.onClick(back);syncBack()}catch(_){}
-document.querySelectorAll('.close').forEach(b=>b.onclick=closePanels);document.querySelectorAll('[data-open]').forEach(b=>b.onclick=()=>openPanel(b.dataset.open));$('openJoin').onclick=()=>openJoin();$('joinConfirm').onclick=()=>{const n=Number($('buyin').value),t=current();if(!Number.isSafeInteger(n)||n<t.min_buy||n>t.max_buy||n>app.balance){$('joinError').textContent='Проверьте сумму входа и баланс';return}request('join',{seat:joinSeat,amount:n})};$('confirmAction').onclick=()=>{const callback=confirmation;closePanels();confirmation=null;callback?.()};$('showHistory').onclick=()=>{renderHistory();openPanel('historyPanel')};$('standUp').onclick=()=>leave(false);$('toCasino').onclick=()=>leave(true);$('fold').onclick=()=>act('fold');$('call').onclick=()=>act(current().legal.check?'check':'call');$('raise').onclick=()=>act('raise');$('allin').onclick=()=>act('allin');$('retry').onclick=()=>{if(pending)void send(pending);else void refresh()};
+$('openCombinations').onclick=()=>{acknowledgedCombination=combinationKey;$('openCombinations').classList.remove('combo-alert');updateCombination();openPanel('combinationPanel');const selected=$('combinationBody').querySelector('.currentCombo');if(selected)$('combinationBody').scrollTop=selected.offsetTop-$('combinationBody').offsetTop;};$('tables').onclick=()=>openPanel('lobby');$('menu').onclick=togglePokerMenu;$('back').onclick=back;try{tg?.BackButton?.onClick(back);syncBack()}catch(_){}
+document.querySelectorAll('.close').forEach(b=>b.onclick=closePanels);document.querySelectorAll('[data-open]').forEach(b=>b.onclick=()=>openPanel(b.dataset.open));$('openJoin').onclick=()=>openJoin();$('joinConfirm').onclick=()=>{const n=Number($('buyin').value),t=current();if(!Number.isSafeInteger(n)||n<t.min_buy||n>t.max_buy||n>app.balance){$('joinError').textContent='Проверьте сумму входа и баланс';return}request('join',{seat:joinSeat,amount:n})};$('confirmAction').onclick=()=>{const callback=confirmation;closePanels();confirmation=null;callback?.()};$('showHistory').onclick=()=>{renderHistory();openPanel('historyPanel')};
+$('joinMin').onclick=()=>{$('buyin').value=$('buyin').min};
+$('joinMax').onclick=()=>{$('buyin').value=$('buyin').max};
+$('standUp').onclick=()=>leave(false);$('toCasino').onclick=()=>leave(true);$('fold').onclick=()=>act('fold');$('call').onclick=()=>act(current().legal.check?'check':'call');$('raise').onclick=()=>act('raise');$('allin').onclick=()=>act('allin');$('retry').onclick=()=>{if(pending)void send(pending);else void refresh()};
 $('createTable').onclick=async()=>{if(busy)return;busy=true;try{await api('admin',{name:$('adminName').value,small:Number($('adminSmall').value),big:Number($('adminBig').value),turn_seconds:Number($('adminSeconds').value)});closePanels()}catch(e){$('adminError').textContent=e.message}finally{busy=false;void refresh()}};
 const examples=[['Роял-флеш','As Ks Qs Js Ts',8,true],['Стрит-флеш','9c 8c 7c 6c 5c',8,false],['Каре','7h 7d 7c 7s 3h',7],['Фулл-хаус','Jh Jd Js 5c 5h',6],['Флеш','Jc Tc 8c 4c 2c',5],['Стрит','5d 4c 3h 2s Ah',4],['Сет','8h 8d 8c 5s 3c',3],['Две пары','9h 9d 8c 8s 3c',2],['Пара','9h 9d 6c 4s 2c',1],['Старшая карта','Kh 9d 8c 5s 4d',0]];
 for(const [name,cards,rank,royal=false] of examples){const row=document.createElement('div');row.className='comboRow';row.dataset.rank=rank;row.dataset.royal=royal?'1':'0';row.dataset.exampleCards=cards;const hand=document.createElement('div');hand.className='comboCards';cards.split(' ').forEach(c=>hand.append(card(c)));const label=document.createElement('strong');label.textContent=name;row.append(hand,label);$('combinationBody').append(row)}
