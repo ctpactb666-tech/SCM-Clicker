@@ -536,6 +536,57 @@ nav button.active{background:linear-gradient(145deg,#e4b964,#9f6c2c)!important;b
 @media(max-width:390px){#bankHeader{padding-left:9px;padding-right:9px;grid-template-columns:38px minmax(0,1fr) 38px}#bankHeader .header-circle{width:37px;height:37px;min-width:37px;min-height:37px}#bankHeader #refresh{min-height:37px}#bankHeader .crest{width:120px}.profile-photo-ring{flex-basis:84px;width:84px;height:84px}.profile-hero{gap:12px;padding:15px 11px}.profile-hero-text h2{font-size:21px}.offer-tile{grid-template-columns:34px minmax(0,1fr) 67px;gap:4px 7px;padding:12px 10px}.offer-symbol{font-size:25px}.quick-action{min-height:100px;padding:8px 2px}#clientProfile .credit-review-director{padding:13px}}
 @media(max-height:500px) and (orientation:landscape){#bankHeader{min-height:106px}.profile-hero{max-width:650px}nav{position:sticky}main{padding-bottom:20px}}
 @media(prefers-reduced-motion:reduce){#clientProfile{animation:none}html{scroll-behavior:auto}}
+
+/* Premium player portraits and polished mini-app surfaces. */
+.client-avatar{position:relative;display:grid;place-items:center;flex:0 0 49px;width:49px;height:49px;
+ overflow:hidden;border:2px solid #eac67e;border-radius:50%;
+ background:radial-gradient(circle at 25% 10%,#41604c,#0a2030 80%);
+ color:#ffe8ae;font:800 16px Georgia,serif;text-shadow:0 2px 6px #0009;
+ box-shadow:0 0 0 3px #c3985b27,0 0 14px #e4b36a40}
+.client-avatar .avatar-initials{display:grid;place-items:center;position:absolute;inset:0}
+.client-avatar img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;object-position:center}
+.client-avatar img[hidden],.client-avatar .avatar-initials[hidden]{display:none!important}
+.bank-client-card{display:flex;align-items:center;gap:12px;min-height:77px;
+ background:linear-gradient(135deg,#11313a,#071e29 78%);border:1px solid #c8a36b88;
+ padding:11px;border-radius:16px;box-shadow:inset 0 1px #fbe2ad16,0 6px 17px #0006}
+.bank-client-card .client-card-info{gap:5px}
+.bank-client-card .client-card-info button.client-tag-open:first-child{font-size:15px;line-height:1.2}
+.bank-client-card .client-open{flex:0 0 auto;min-width:88px;max-width:105px;
+ background:linear-gradient(132deg,#f9d99b,#c7984d);color:#19312a;font-weight:750;
+ border:1px solid #fff2bb;border-radius:12px;min-height:40px;padding:8px 6px}
+.bank-client-card .client-card-balance{color:#65eba0}
+#clientSearchInput{min-height:46px;font-size:16px}
+#clientSearchButton{min-height:43px;border-radius:12px}
+#clients>article.card{background:linear-gradient(144deg,#122c36,#051822);border-color:#bba16e9c}
+#clients .bank-private-note{font-size:11px;line-height:1.5}
+#clientProfile .profile-photo-ring{border:3px solid #f7d998;box-shadow:0 0 0 5px #a9743129,0 0 34px #eeb9695e}
+#clientProfile .profile-access{border-color:#71e1ae;color:#91f6ba}
+#clientProfile .profile-summary-card{background:linear-gradient(137deg,#163238,#071d2a);box-shadow:inset 0 1px #ffe2aa18,0 7px 23px #0008}
+#clientProfile .credit-review-director{box-shadow:inset 0 1px #ffe9b21c,0 10px 25px #000a}
+#bankHeader{z-index:1}
+#bankHeader .brand-title h1{background:linear-gradient(165deg,#fff7cb,#e7bc61 70%,#b37a36);
+ -webkit-background-clip:text;background-clip:text;-webkit-text-fill-color:transparent}
+#bankHeader .visibility-pill{color:#bcebd5}
+#content>section[hidden]{display:none!important}
+#content .section-head h2{line-height:1.18}
+#offers .card,#loanSettings .card,#staff .card,#applications .card,#journal .card{
+ background:linear-gradient(155deg,#112b35,#061923 84%);
+ border:1px solid #b99a697a;box-shadow:inset 0 1px #ffffff11,0 7px 20px #0005}
+#offers .field input,#loanSettings .field input{min-height:46px;font-size:16px}
+#workspace .workspace-link{transition:transform .12s ease,border-color .12s ease}
+#workspace .workspace-link:active{transform:scale(.986)}
+#overviewGrid .card.gold:before{content:"";position:absolute;inset:0;pointer-events:none;
+ background:repeating-linear-gradient(135deg,transparent 0 60px,#fff3 60px 65px,transparent 68px 125px);
+ opacity:.22}
+nav button{min-width:0;white-space:normal}
+dialog{overscroll-behavior:contain}
+@media(max-width:390px){
+ .bank-client-card{gap:8px;padding:9px 8px}
+ .client-avatar{flex-basis:40px;width:40px;height:40px}
+ .bank-client-card .client-open{min-width:72px;max-width:84px;font-size:10px}
+ .bank-client-card .client-card-info button.client-tag-open:first-child{font-size:13px}
+}
+@media(prefers-reduced-motion:reduce){#workspace .workspace-link{transition:none}}
 </style></head><body><header id="bankHeader"><button id="bankMenuOpen" type="button" class="header-circle" aria-label="Открыть меню банка">☰</button><div class="brand-title"><div class="crest" aria-label="Эмблема SCM Банка"><svg viewBox="0 0 186 73" role="img" aria-label="SCM с короной и лавровыми ветвями" xmlns="http://www.w3.org/2000/svg"><defs><linearGradient id="goldCrown" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#fff4c8"/><stop offset=".46" stop-color="#d6a64d"/><stop offset="1" stop-color="#92621e"/></linearGradient></defs><path d="M67 33 65 15 79 23 92 4 105 23 120 15 117 33Z" stroke="#ffe6a3" stroke-width="1.3" fill="url(#goldCrown)"/><path d="M68 38h49v7H68Z" fill="url(#goldCrown)"/><path d="M15 55Q26 33 49 19M171 55Q160 33 137 19" stroke="#d8aa59" stroke-width="2.2" fill="none"/><path d="M18 50q-8-13-6-18 11 4 14 16m1-9q-9-13-5-19 12 7 12 17m1-9Q29 16 32 10q12 9 10 19M168 50q8-13 6-18-11 4-14 16m-1-9q9-13 5-19-12 7-12 17m-1-9q6-12 3-18-12 9-10 19" stroke="#e5b96c" fill="#b78d48"/><text x="93" y="68" text-anchor="middle" fill="#f6d58d" font-family="Georgia,serif" font-size="27" font-weight="800" stroke="#8f602a" stroke-width=".35">SCM</text></svg></div><h1>SCM БАНК</h1><p id="roleTitle">Финансы экосистемы</p></div><span id="visibilityPill" class="visibility-pill" hidden>Закрытый доступ</span><button id="refresh" class="header-circle" type="button" aria-label="Обновить данные SCM Банка">↻</button></header><main><p id="status" role="status" aria-live="polite">Подключаемся к SCM Банку…</p><div id="operationReceipt" class="receipt" hidden role="status"><span class="receipt-mark">✓</span><div><strong id="receiptTitle">Операция подтверждена</strong><p id="receiptDetail"></p></div><button id="receiptClose" class="flat" aria-label="Скрыть уведомление">×</button></div><button id="retryPending" hidden>Повторить незавершённую операцию</button><div id="content" hidden>
 <section id="home"><div class="dashboard-welcome"><span class="live-dot"></span>SCM FINANCE <span id="helloRole">Личный кабинет</span></div><div class="grid" id="overviewGrid"><article class="card gold"><div class="hero-ornament" aria-hidden="true"><span>Е</span><span>Е</span><span>Е</span></div><p class="eyebrow">МОЙ ЕДИНЫЙ БАЛАНС</p><div class="big" id="myBalance">—</div><strong id="myName"></strong><p class="muted">Игровые Е · Синхронизация SCM Bot и Clicker</p><button id="walletHistoryOpen">История операций <span aria-hidden="true">›</span></button></article></div>
 <article class="card credit-rating-card"><div class="section-head"><div><p class="eyebrow">МОЯ КРЕДИТНАЯ ИСТОРИЯ</p><h2>Кредитный рейтинг</h2></div><strong class="credit-score" id="myCreditScore">100%</strong></div><div class="credit-track"><span id="myCreditProgress" style="width:100%"></span></div><div class="credit-summary"><span id="myCreditOnTime">Без просрочек</span><span id="myCreditLate">Просрочек: 0</span></div><p id="creditExplanation" class="muted">Начальный рейтинг каждого игрока — 100%. Своевременные выплаты сохраняют высокий рейтинг.</p></article><div class="quickbar"><button class="quick-action" id="quickDeposit" type="button"><span aria-hidden="true">◈</span><strong>Открыть вклад</strong><small>Программы</small></button><button class="quick-action" id="quickLoan" type="button"><span aria-hidden="true">♧</span><strong>Кредит</strong><small>Подать заявку</small></button><button class="quick-action" id="walletQuick" type="button"><span aria-hidden="true">▤</span><strong>История</strong><small>Движение Е</small></button></div><section class="featured-offers" id="homeOffersSection"><div class="section-head"><h2>Программы вкладов</h2><button data-tab="products" class="flat">Все программы ›</button></div><div class="offer-grid" id="homeOffers"></div></section><section class="director-finance" id="directorFinance" hidden><div class="section-head"><h2>Панель директора</h2><span class="badge">Только суперадминистраторы</span></div><article class="card" id="treasuryCard" hidden><p class="eyebrow">Казна банка</p><div class="big" id="treasury">—</div><div class="row"><small>Свободно с учётом резервов</small><b id="available"></b></div><p id="budgetWarning" class="muted"></p></article><div class="card" id="directorStats" hidden><div class="stats"><div class="stat"><b id="staffCount"></b><small>Сотрудников и директоров</small></div><div class="stat"><b id="loanTotal"></b><small>Долг по кредитам · Е</small></div><div class="stat"><b id="publicStatus"></b><small>Видимость пользователям</small></div></div></div>
@@ -1167,7 +1218,21 @@ async function loadClients(more=false){
   const list=$('clientSearchResults');list.replaceChildren();
   for(const person of clientRows){
    const card=element('div',undefined,'bank-client-card');
-   const avatar=element('div',(person.name||'Е')[0].toUpperCase(),'client-avatar');
+   const avatar=element('div',undefined,'client-avatar');
+   const initials=element('span',(person.name||'Е').trim().split(/\s+/).slice(0,2).map(a=>a[0]).join('').toUpperCase()||'Е','avatar-initials');
+   avatar.append(initials);
+   const photo=document.createElement('img');
+   photo.alt='Фото профиля '+person.name;
+   photo.loading='lazy';
+   photo.decoding='async';
+   photo.referrerPolicy='no-referrer';
+   // An <img hidden> combined with loading=lazy may never download:
+   // keep a real viewport box, but reveal only after the photo is loaded.
+   photo.style.opacity='0';
+   photo.onload=()=>{if(!avatar.isConnected)return;initials.hidden=true;photo.style.opacity='1'};
+   photo.onerror=()=>{photo.remove();initials.hidden=false};
+   avatar.append(photo);
+   photo.src='/api/avatar/'+encodeURIComponent(person.id);
    const meta=element('div',undefined,'client-card-info');
    const name=button(person.name,()=>void setSelectedClient(person),'client-tag-open');
    name.setAttribute('aria-label','Открыть карточку игрока '+person.name);
