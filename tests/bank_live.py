@@ -182,6 +182,73 @@ async def main():
         assert customer['role'] == 'customer' and 'staff' not in customer and 'budget' not in customer
         assert customer['credit_rating']['score'] == 100
         assert customer['credit_rating']['initial_score'] == 100
+        # FX uses an internal SCM ledger (the external SCM bot is not yet
+        # connected). Every issue/redeem must preserve the E conservation law.
+        import bank_exchange as fx
+        state_fx = customer['exchange']
+        assert state_fx['rate_e'] == 10000 and not state_fx['enabled']
+        assert state_fx['buy_fee_bps'] == 500 and state_fx['sell_fee_bps'] == 500
+        assert state_fx['balance_scm'] == '0' and not state_fx['external_connected']
+        base_quote = {'side':'buy','scm':'0.5','rate_version':state_fx['rate_version'],
+                      'request_key':'scm_fx_closed_000001'}
+        assert (await post(3,'exchange',base_quote))[0] == 403
+        invalid_cfg={**fx.DEFAULT,'enabled':True,'buy_fee_bps':499}
+        assert (await admin('exchange_config',config=invalid_cfg))[0] == 400
+        assert (await post(4,'admin',{'action':'exchange_config','config':fx.DEFAULT,
+            'version':manager_state['version'],'request_key':'scm_fx_not_director_01'}))[0] == 403
+        enabled_fx={**fx.DEFAULT,'enabled':True}
+        assert (await admin('exchange_config',config=enabled_fx))[0] == 200
+        state_fx=(await get(3))[1]['exchange']
+        assert state_fx['enabled']
+        req={**base_quote,'rate_version':state_fx['rate_version'],
+             'request_key':'scm_fx_buy_half_00001'}
+        status,trade=await post(3,'exchange',req)
+        assert status == 200 and trade['e_total'] == 5250 and trade['fee_e']==250,trade
+        assert (await get(3))[1]['exchange']['balance_scm']=='0.5'
+        assert (await get(3))[1]['balance']==4750
+        assert (await get(1))[1]['budget']['scm_reserve']==500000
+        assert money()==baseline, (money(),baseline)
+        status,replayed=await post(3,'exchange',req)
+        assert status==200 and replayed['replayed'] and replayed['trade_id']==trade['trade_id']
+        assert (await get(3))[1]['exchange']['balance_scm']=='0.5'
+        assert (await post(3,'exchange',{**req,'scm':'0.25'}))[0]==409
+        sell={**req,'side':'sell','request_key':'scm_fx_sell_half_0001'}
+        status,receipt=await post(3,'exchange',sell)
+        assert status==200 and receipt['e_total']==4750 and receipt['fee_e']==250,receipt
+        assert (await get(3))[1]['balance']==9500
+        assert (await get(1))[1]['budget']['scm_reserve']==0
+        assert money()==baseline
+
+        changed={**enabled_fx,'rate_e':9000}
+        assert (await admin('exchange_config',config=changed))[0]==200
+        state_fx=(await get(3))[1]['exchange']
+        assert [p['rate_e'] for p in state_fx['chart']][-2:]==[10000,9000]
+        assert (await post(3,'exchange',{**req,'rate_version':fx.version(enabled_fx),
+            'request_key':'scm_fx_stale_quote_01'}))[0]==409
+        cheaper={**req,'request_key':'scm_fx_buy_cheap_01','rate_version':state_fx['rate_version']}
+        assert (await post(3,'exchange',cheaper))[1]['e_total']==4725
+        assert (await get(3))[1]['exchange']['balance_scm']=='0.5'
+        # Directors may temporarily close the bank without confiscating
+        # an existing customer's SCM. Liquidation remains possible.
+        disabled={**changed,'enabled':False}
+        assert (await admin('exchange_config',config=disabled))[0]==200
+        assert (await admin('visibility',enabled=False))[0]==200
+        disabled_state=(await get(3))[1]
+        assert disabled_state['exchange']['balance_scm']=='0.5'
+        assert (await post(3,'exchange',{**cheaper,'request_key':'scm_fx_closed_buy_01',
+            'rate_version':disabled_state['exchange']['rate_version']}))[0]==403
+        status,receipt=await post(3,'exchange',{'side':'sell','scm':'0.5',
+            'rate_version':disabled_state['exchange']['rate_version'],
+            'request_key':'scm_fx_closed_sell_01'})
+        assert status==200 and receipt['e_total']==4275,receipt
+        assert (await get(3))[0]==403  # no coins or active loan/deposit remain
+        assert (await get(1))[1]['budget']['scm_reserve']==0
+        assert money()==baseline
+        assert (await admin('exchange_config',config=enabled_fx))[0]==200
+        assert (await admin('visibility',enabled=True))[0]==200
+        final_fx=(await get(3))[1]['exchange']
+        assert len(final_fx['chart'])>=4 and final_fx['balance_scm']=='0'
+        assert len(final_fx['trades'])==4
         cfg = json.loads(json.dumps(finance.DEFAULT)); cfg.update(loans_enabled=True, deposits_enabled=True, loan_customer_bps=1000, loan_employee_bps=500, deposit_bps=100)
         cfg['deposit_products'][0]['bps'] = 100
         cfg['games']['slots']['win']['bps'] = 1000
