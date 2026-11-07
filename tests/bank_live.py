@@ -505,9 +505,22 @@ async def main():
         inspected=(await get(2,'client?user_id=3'))[1]['history']
         assert all(x['source'] not in ('clicker_tap','clicker_auto_credit')
                    for x in inspected)
-        statement=await get(1,'ledger')
+        # A full 30-entry statement should use bounded SQL, not two extra
+        # username/profile round-trips per row. This is especially important
+        # for Bothost's remote PostgreSQL where N+1 caused multi-second waits.
+        ledger_sql = []
+        def ledger_statement_counter(conn, cursor, statement, params, context, many):
+            ledger_sql.append(statement)
+        event.listen(engine, 'before_cursor_execute', ledger_statement_counter)
+        try:
+            statement=await get(1,'ledger')
+        finally:
+            event.remove(engine, 'before_cursor_execute', ledger_statement_counter)
         assert statement[0] == 200 and statement[1]['entries']
+        assert len(ledger_sql) <= 18, ('ledger SQL round-trips', len(ledger_sql))
         assert all(x['source'] not in ('clicker_tap','clicker_auto_credit')
+                   for x in statement[1]['entries'])
+        assert all(not x.get('user_id') or x['payer']['id']==x['user_id']
                    for x in statement[1]['entries'])
         personal=await get(1,'ledger?user_id=4')
         assert personal[0]==200 and personal[1]['entries'] and all(
