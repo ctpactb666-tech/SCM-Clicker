@@ -24,13 +24,13 @@ def fake_db():
 
 
 class CollectorRoundScopeTests(unittest.TestCase):
-    def test_admin_panel_only_adds_invite_when_current_round_is_ready(self):
+    def test_admin_panel_always_shows_one_manual_invite_action(self):
         keyboard = Keyboards.admin_root_keyboard()
         labels = [button.text for row in keyboard.keyboard for button in row]
         self.assertNotIn("🎮 Выбрать собирателя №1", labels)
         self.assertNotIn("🎮 Выбрать собирателя №2", labels)
         self.assertNotIn("🎮 Пригласить в игру", labels)
-        self.assertNotIn("🎮 Пригласить всех в игру", labels)
+        self.assertEqual(labels.count("🎮 Пригласить всех в игру"), 1)
         ready = Keyboards.admin_root_keyboard(show_ready_invite=True)
         ready_labels = [button.text for row in ready.keyboard for button in row]
         self.assertEqual(ready_labels.count("🎮 Пригласить всех в игру"), 1)
