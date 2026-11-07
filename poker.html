@@ -59,6 +59,103 @@ body:not(.in-hand) .only-playing{display:none!important}body:not(.in-hand) .mess
 @keyframes comboAlert{from{box-shadow:0 0 2px #d6bc65}to{box-shadow:0 0 14px #a6f5a6;border-color:#c1ffb1;color:#d5ffd2}}@keyframes timeAlert{from{filter:brightness(1)}to{filter:brightness(1.35)}}
 @media(prefers-reduced-motion:reduce){.combo-alert,.seat.time-critical .nameplate{animation:none!important}.turn-ring rect{transition:none}}
 
+
+/* The felt stays landscape, but the player-facing menu stays upright in any
+   Android/iOS Telegram WebView orientation. Never rotate navigation dialogs. */
+#lobby,#menuPanel,#joinPanel{
+  position:fixed;left:50%;top:50%;transform:translate(-50%,-50%) rotate(0deg)!important;
+  transform-origin:center;margin:0;width:min(440px,calc(100vw - 24px));
+  max-width:calc(100vw - 24px);
+  max-height:min(760px,calc(100dvh - 20px));height:auto;
+  overflow-y:auto;overflow-x:hidden;overscroll-behavior:contain;
+  padding:20px 16px 17px;border:1.5px solid #e8c47a;border-radius:24px;
+  background:radial-gradient(ellipse at 80% 0%,#2e564e66,transparent 42%),linear-gradient(147deg,#112b3c,#081724 67%,#04131b);
+  box-shadow:0 0 0 1px #f6dc9433,inset 0 1px #ffefbe58,0 24px 80px #000e;
+  color:#f8edcf;font-size:14px;text-align:left;
+  -webkit-overflow-scrolling:touch;touch-action:pan-y;
+}
+#lobby::backdrop,#menuPanel::backdrop,#joinPanel::backdrop{
+  background:rgba(0,9,17,.87);backdrop-filter:blur(9px);
+}
+#lobby .close,#menuPanel .close,#joinPanel .close{
+  top:15px;right:15px;border:1px solid #d0af6c9c;
+  min-width:43px;width:43px;min-height:43px;height:43px;border-radius:50%;
+  padding:0;display:grid;place-items:center;font:400 28px/1 system-ui,sans-serif;
+  color:#ffe5a8;background:linear-gradient(135deg,#244153,#081b2c);
+  box-shadow:inset 0 1px #fff3,0 2px 9px #0009;
+}
+.lobby-identity{display:flex;gap:10px;align-items:center;min-height:44px;padding-right:50px;margin-bottom:15px}
+.lobby-crest{display:grid;place-items:center;color:#f6d38c;font:34px Georgia,serif;
+ width:47px;height:47px;flex:0 0 47px;border-radius:13px;border:1px solid #dab76f75;
+ background:linear-gradient(130deg,#19423d,#0d202a);text-shadow:0 0 13px #ecbb608c}
+.lobby-identity>span:last-child{font:750 18px Georgia,serif;letter-spacing:.08em;color:#f9e1a5;line-height:1.2}
+.lobby-identity b{font:inherit;color:#ffe7af}
+.lobby-identity small{display:block;font:650 10px/1.7 system-ui,sans-serif;letter-spacing:.2em;color:#8fbea9}
+#lobby h2{font:750 clamp(23px,6vw,29px)/1.13 Georgia,serif;color:#ffe2a5;margin:0 48px 9px 0}
+#lobby .lobby-subtitle{color:#b8ccca;font-size:12px;line-height:1.5;margin:0 0 14px}
+.lobby-wallet{display:flex;justify-content:space-between;align-items:center;gap:8px;
+ padding:12px 13px;border:1px solid #bb9e6c70;border-radius:14px;
+ background:linear-gradient(125deg,#1b3139,#0e2230);margin-bottom:18px}
+.lobby-wallet span{font-size:12px;color:#c6d3cd}
+.lobby-wallet strong{font:800 clamp(16px,4.4vw,21px) Georgia,serif;color:#ffdda0;white-space:nowrap}
+.lobby-heading{display:flex;justify-content:space-between;align-items:center;gap:8px;margin:0 0 11px}
+.lobby-heading h3{font:750 18px Georgia,serif;color:#f7dda6;margin:0}
+.lobby-count{font-size:11px;color:#b2d8c5;background:#0c3c33;border:1px solid #58a48666;border-radius:90px;padding:5px 8px;white-space:nowrap}
+#tableList{display:grid;gap:11px}
+#tableList .table-choice{
+ display:flex;flex-direction:column;gap:12px;min-width:0;width:100%;min-height:147px;
+ padding:15px 14px;text-align:left;border:1.5px solid #b89e6ea6;border-radius:18px;
+ background:radial-gradient(ellipse at 12% 0%,#1e59504e,transparent 70%),linear-gradient(145deg,#173440,#081d2c 77%);
+ box-shadow:inset 0 1px #fff2,0 8px 19px #0008;
+ white-space:normal;text-shadow:none;transform:none;
+}
+#tableList .table-choice.chosen{border-color:#f0ce7d;box-shadow:0 0 0 1px #f0ce7d7a,0 0 15px #f0ce7d22,inset 0 1px #fff4}
+#tableList .table-choice.own-table{border-color:#51ce9d}
+#tableList .table-choice:disabled{opacity:.55;filter:saturate(.72);cursor:not-allowed}
+.lobby-table-head{display:flex;width:100%;align-items:center;gap:11px;min-width:0}
+.lobby-table-icon{display:grid;place-items:center;flex:0 0 41px;width:41px;height:41px;font:30px Georgia,serif;
+ color:#fbd893;text-shadow:0 0 10px #e9af5d9c;border-radius:12px;
+ background:radial-gradient(circle at 25% 20%,#4e4034,#132635 70%);border:1px solid #aa8d5f88}
+.lobby-table-title{flex:1;min-width:0}
+#tableList .lobby-table-title strong{display:block;color:#ffe3ad;font:750 18px/1.13 Georgia,serif;overflow-wrap:anywhere}
+#tableList .lobby-table-title small{display:block;font-size:11px;color:#b5caca;line-height:1.35;margin-top:5px;white-space:normal}
+.lobby-table-badge{align-self:flex-start;white-space:nowrap;max-width:110px;font:700 10px/1.2 system-ui,sans-serif;
+ padding:7px 8px;border-radius:30px;color:#a2f9c7;border:1px solid #479d7699;background:#073b32}
+.lobby-table-badge.is-full{color:#f1c88c;border-color:#bd904e;background:#40301c}
+.lobby-table-facts{display:grid;grid-template-columns:1fr 1.3fr;gap:8px;width:100%}
+.lobby-table-fact{display:flex;flex-direction:column;gap:3px;padding:9px 10px;background:#071b27c9;border:1px solid #a1855759;border-radius:11px;min-width:0}
+.lobby-table-fact small{color:#a7c1c1;font:500 10px/1.3 system-ui,sans-serif;white-space:normal}
+#tableList .lobby-table-fact strong{font:750 clamp(12px,3.5vw,15px) Georgia,serif;color:#f3deac;overflow-wrap:anywhere}
+.lobby-table-footer{display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%}
+.lobby-seats{color:#a7d1bb;font:600 11px/1.3 system-ui,sans-serif;min-width:0}
+.lobby-table-cta{display:inline-block;flex-shrink:0;background:linear-gradient(130deg,#ffe5a8,#b88b3e);
+ color:#172820;padding:9px 12px;border-radius:100px;font:800 11px/1.1 system-ui,sans-serif;
+ box-shadow:inset 0 1px #fff9,0 2px 7px #0006;text-shadow:none}
+.lobby-footnote{margin:14px 2px 0;font-size:11px!important;line-height:1.5;color:#adc1c1}
+#menuPanel h2,#joinPanel h2{font:750 24px Georgia,serif;margin:5px 48px 18px 0}
+#menuPanel .menu-list{gap:10px}
+#menuPanel .menu-list button{min-height:48px;font-size:14px;text-align:left;padding:12px 16px;border-radius:14px}
+#joinPanel label{font-size:13px}#joinPanel input{min-height:47px;border-radius:12px;padding:12px;font-size:17px}
+#joinPanel .primary{min-height:49px;border-radius:14px}
+@media(max-width:360px){
+ #lobby{padding:16px 11px 12px;border-radius:20px}
+ #tableList .table-choice{padding:12px 10px;gap:9px}
+ .lobby-table-head{gap:7px}
+ .lobby-table-icon{flex-basis:34px;width:34px;height:34px;font-size:23px}
+ #tableList .lobby-table-title strong{font-size:16px}
+ .lobby-table-badge{font-size:9px;padding:6px}
+ .lobby-table-cta{padding:8px;font-size:10px}
+}
+@media(max-height:500px) and (orientation:landscape){
+ #lobby,#menuPanel,#joinPanel{max-height:calc(100dvh - 10px);padding:11px 15px;border-radius:17px}
+ .lobby-identity{margin-bottom:4px;min-height:30px}
+ .lobby-crest{width:35px;height:35px;flex-basis:35px;font-size:24px}
+ #lobby h2{font-size:21px;margin-bottom:4px}
+ #lobby .lobby-subtitle{margin-bottom:7px}
+ .lobby-wallet{margin-bottom:9px;padding:7px 12px}
+ #tableList .table-choice{min-height:120px}
+}
+
 </style></head><body><div id="safeAreaProbe" aria-hidden="true"></div><div id="gameScene">
 <header><button id="back" aria-label="Вернуться в казино">← В казино</button><h1>SCM POKER</h1><div id="wallet"><span class="wallet-icon" aria-hidden="true">◉</span><small>Баланс</small><strong id="balance">— Е</strong></div><button id="menu" aria-label="Меню покера">☰ МЕНЮ</button></header>
 <main><div class="toolbar"><span><strong id="tableName">SCM Poker</strong> · <span id="blinds">—</span></span><button id="tables">Столы · <span id="occupied">0/9</span></button></div>
@@ -68,7 +165,16 @@ body:not(.in-hand) .only-playing{display:none!important}body:not(.in-hand) .mess
 <div id="message" class="message" role="status" aria-live="polite">Подключаемся к столам…</div><button id="retry" hidden>Повторить подключение</button>
 <div class="actions"><button id="openCombinations" class="combinationTrigger">КОМБИНАЦИИ</button><div id="waiting">Выберите стол и займите свободное место</div><button id="openJoin" disabled>Сесть за стол</button><div class="buttons only-playing"><button id="fold">ПАС</button><button id="call">ЧЕК</button><button id="raise">ПОВЫСИТЬ</button><button id="allin">ВА-БАНК</button></div><p class="hint">Игровые Е · без вывода денег · таймер хода <span id="timer">30</span> сек.</p></div></main><div class="rotateHint" id="rotateHint">↻ Поверните телефон для горизонтальной игры</div></div>
 <dialog id="combinationPanel"><button class="close" aria-label="Закрыть комбинации">×</button><h2>КОМБИНАЦИИ</h2><section id="myCombination"><strong id="myCombinationTitle">Ваша комбинация</strong><p class="combination-note" id="myCombinationNote"></p><div id="myCombinationCards"></div></section><div id="combinationBody"></div></dialog>
-<dialog id="lobby"><button class="close" aria-label="Закрыть">×</button><h2>Столы SCM Poker</h2><p class="note">От 2 до 9 живых игроков за столом. Раздача начинается, когда сядут двое.</p><div id="tableList" class="table-list"></div></dialog>
+<dialog id="lobby" aria-labelledby="lobbyTitle">
+  <div class="lobby-identity"><span class="lobby-crest" aria-hidden="true">♛</span><span>SCM <b>POKER</b><small>КЛУБНЫЕ СТОЛЫ</small></span></div>
+  <button class="close" aria-label="Закрыть меню столов">×</button>
+  <h2 id="lobbyTitle">Выберите свой стол</h2>
+  <p class="lobby-subtitle">Техасский холдем · От 2 до 9 игроков · Раздача начинается, когда за столом двое.</p>
+  <div class="lobby-wallet"><span>◉ &nbsp; Ваш баланс</span><strong id="lobbyBalance">— Е</strong></div>
+  <div class="lobby-heading"><h3>Доступные столы</h3><span id="lobbyCount" class="lobby-count">—</span></div>
+  <div id="tableList" class="table-list" aria-label="Список столов SCM Poker"></div>
+  <p class="lobby-footnote">Входные Е переходят в фишки. Остаток возвращается на общий баланс при выходе.</p>
+</dialog>
 <dialog id="joinPanel"><button class="close" aria-label="Закрыть">×</button><h2>Сесть за стол</h2><p id="joinDescription"></p><label for="buyin">Сумма входа, Е</label><input id="buyin" type="number" step="1" inputmode="numeric"><p id="buyRange" class="note"></p><p class="join-warning">Сумма перейдёт с общего баланса в фишки за столом. При выходе оставшиеся фишки вернутся в Е. Выход во время раздачи означает пас, кроме уже объявленного ва-банка.</p><button class="primary" id="joinConfirm">Занять место</button><p id="joinError" class="note" role="alert"></p></dialog>
 <dialog id="betPanel"><button class="close" aria-label="Закрыть выбор ставки">×</button><h2>Выберите ставку</h2><button id="betValue" type="button" aria-label="Подтвердить выбранную сумму"></button><p class="bet-instruction">Нажмите на сумму выше, чтобы поставить</p><div class="bet-slider"><small>ВА-БАНК <strong id="betMaximum"></strong></small><input type="range" id="betRange" orient="vertical" aria-label="Ставка: перемещайте вверх для увеличения"><small>МИНИМУМ <strong id="betMinimum"></strong></small></div><div class="bet-quick"><button id="betMinButton" type="button">МИН</button><label class="bet-exact" for="betExact">Точная сумма, Е <input type="number" id="betExact" inputmode="numeric" min="1" step="1"></label><button id="betMaxButton" type="button">ВА-БАНК</button></div><p id="betDetails"></p><p id="betError" role="alert"></p><button id="betConfirm" class="primary">Подтвердить ставку</button></dialog>
 <dialog id="menuPanel"><button class="close" aria-label="Закрыть">×</button><h2>SCM Poker</h2><div class="menu-list"><button data-open="lobby">Выбрать стол</button><button data-open="rules">Правила и комбинации</button><button id="showHistory">История раздач</button><button id="adminEntry" hidden data-open="adminPanel">Создать стол</button><button id="standUp">Встать из-за стола</button><button id="toCasino">Вернуться в казино</button></div></dialog>
@@ -151,7 +257,44 @@ function countdown(){
  document.querySelectorAll('.seat.turn').forEach(seat=>{seat.style.setProperty('--clock-color',color);const ring=seat.querySelector('.turn-ring .progress');if(ring)ring.style.strokeDashoffset=(100-fraction*100).toFixed(3);const badge=seat.querySelector('.turn-seconds');if(badge)badge.textContent=seconds+' с';seat.classList.toggle('time-critical',seconds<=5);seat.title='До конца хода '+seconds+' сек.'});
  if(t.legal&&!busy&&!pending&&connected){const text='Ваш ход · '+seconds+' сек.';if($('message').textContent!==text)message(text)}
 }
-function renderLobby(){const parent=$('tableList');parent.replaceChildren();for(const t of app.tables){const b=document.createElement('button');b.className='table-choice'+(t.id===selected?' chosen':'');const title=document.createElement('strong');title.textContent=t.name;const small=document.createElement('small');small.textContent=fmt(t.small)+' / '+fmt(t.big)+' Е · '+t.seats.filter(Boolean).length+'/9 игроков\nВход '+fmt(t.min_buy)+'–'+fmt(t.max_buy)+' Е';b.append(title,small);b.disabled=busy||!!pending||(!!app.own_table&&app.own_table!==t.id);b.onclick=()=>{selected=t.id;closePanels();render()};parent.append(b)}}
+function renderLobby(){
+ const parent=$('tableList');parent.replaceChildren();
+ $('lobbyBalance').textContent=fmt(app.balance)+' Е';
+ $('lobbyCount').textContent=app.tables.length+' '+(app.tables.length===1?'стол':'столов');
+ for(const t of app.tables){
+  const count=t.seats.filter(Boolean).length,free=9-count,own=app.own_table===t.id;
+  const locked=busy||!!pending||(!!app.own_table&&!own);
+  const b=document.createElement('button');b.type='button';
+  b.className='table-choice'+(t.id===selected?' chosen':'')+(own?' own-table':'');
+  b.disabled=locked;
+  const head=document.createElement('span');head.className='lobby-table-head';
+  const icon=document.createElement('span');icon.className='lobby-table-icon';icon.textContent=t.big>=1000?'♛':t.big>=200?'♠':'♣';
+  const title=document.createElement('span');title.className='lobby-table-title';
+  const name=document.createElement('strong');name.textContent=t.name;
+  const subtitle=document.createElement('small');subtitle.textContent=own?'Вы уже играете за этим столом':t.big>=1000?'Высокие ставки':t.big>=200?'Классический покер':'Для новых игроков';
+  title.append(name,subtitle);
+  const badge=document.createElement('span');badge.className='lobby-table-badge'+(free?'':' is-full');
+  badge.textContent=own?'Ваш стол':free?'● '+count+'/9 игроков':'● Мест нет';
+  head.append(icon,title,badge);
+  const facts=document.createElement('span');facts.className='lobby-table-facts';
+  for(const [label,value] of [['Блайнды',fmt(t.small)+' / '+fmt(t.big)+' Е'],['Вход',fmt(t.min_buy)+'–'+fmt(t.max_buy)+' Е']]){
+   const item=document.createElement('span');item.className='lobby-table-fact';
+   const key=document.createElement('small');key.textContent=label;
+   const amount=document.createElement('strong');amount.textContent=value;
+   item.append(key,amount);facts.append(item)
+  }
+  const footer=document.createElement('span');footer.className='lobby-table-footer';
+  const places=document.createElement('span');places.className='lobby-seats';
+  places.textContent=own?'Стол занят вами':free?'Свободных мест: '+free:'Все места заняты';
+  const cta=document.createElement('span');cta.className='lobby-table-cta';
+  cta.textContent=locked?'Недоступен':own?'Вернуться к столу':free?'Выбрать стол →':'Смотреть стол →';
+  footer.append(places,cta);
+  b.append(head,facts,footer);
+  b.setAttribute('aria-label',t.name+', блайнды '+fmt(t.small)+' / '+fmt(t.big)+' Е, игроков '+count+' из 9, вход от '+fmt(t.min_buy)+' до '+fmt(t.max_buy)+' Е. '+cta.textContent);
+  b.onclick=()=>{selected=t.id;closePanels();render()};
+  parent.append(b)
+ }
+}
 function renderHistory(){$('historyBody').replaceChildren();const history=current()?.history||[];if(!history.length)$('historyBody').textContent='Пока нет завершённых раздач.';for(const h of history){const row=document.createElement('div');row.className='history-row';row.textContent='№'+h.id+' · банк '+fmt(h.pot)+' Е · '+h.awards.map(w=>w.name+': '+fmt(w.amount)+' Е ('+w.combination+')').join('; ');$('historyBody').append(row)}}
 function syncBack(){try{tg?.BackButton?.show()}catch(_){}}
 function closePanels(){document.querySelectorAll('dialog[open]').forEach(d=>d.close());syncBack()}

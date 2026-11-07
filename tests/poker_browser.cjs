@@ -9,7 +9,13 @@ const fs=require('fs'),assert=require('node:assert/strict');
   hand:own!==null&&inDeal?{id:handId,stage:boardCards.length?'flop':'preflop',board:boardCards,pot,turn:own,deadline:Date.now()/1000+remaining,small_seat:0,big_seat:1}:null,
   own_combination:own!==null&&inDeal?{hand_id:handId,rank:boardCards.length?1:0,name:boardCards.length?'Пара':'Старшая карта',score:boardCards.length?[1,13,14,7,2]:[0,14],cards:['As','Kh',...boardCards],available:['As','Kh',...boardCards],complete:boardCards.length>=3}:null,
   legal:own!==null&&inDeal?{call:25,check:false,can_raise:true,min_to:100,max_to:1000,round_bet:25}:null,last_result:lastResult,history:[]}}
- const state=()=>({balance,own_table:own!==null?1:null,is_super:true,tables:[table()]});
+ const state=()=>{
+  const first=table(),empty=Array(9).fill(null);
+  return {balance,own_table:own!==null?1:null,is_super:true,tables:[
+    first,{...first,id:2,name:'Классика',small:100,big:200,min_buy:4000,max_buy:20000,own_seat:null,seats:empty,hand:null,legal:null},
+    {...first,id:3,name:'Высокий стол',small:500,big:1000,min_buy:20000,max_buy:100000,own_seat:null,seats:empty,hand:null,legal:null}
+  ]}
+};
  await page.addInitScript(()=>window.Telegram={WebApp:{initData:'signed-poker-test',initDataUnsafe:{user:{id:21}},ready(){},expand(){},BackButton:{show(){},onClick(cb){this.handler=cb}},setHeaderColor(){},setBackgroundColor(){}}});
  await page.route('https://telegram.org/**',r=>r.fulfill({body:''}));
  await page.route('https://poker.test/**',async r=>{
@@ -33,8 +39,35 @@ const fs=require('fs'),assert=require('node:assert/strict');
  await page.goto('https://poker.test/poker?source=telegram#tgWebAppData=test');
  await page.waitForFunction(()=>document.getElementById('lobby').open);
  assert.match(await page.locator('#lobby').innerText(),/2 до 9/);
- await page.locator('.table-choice').click();
+ assert.equal(await page.locator('.table-choice').count(),3,'All live poker tables must be shown');
+ for(const size of [{width:320,height:568},{width:360,height:740},{width:390,height:844},{width:430,height:932},{width:932,height:430}]){
+  await page.setViewportSize(size);
+  await page.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))));
+  const view=await page.locator('#lobby').evaluate(el=>{
+    const rect=el.getBoundingClientRect(),matrix=new DOMMatrix(getComputedStyle(el).transform);
+    return {rect:rect.toJSON(),matrix:{a:matrix.a,b:matrix.b,c:matrix.c,d:matrix.d},
+      screen:{w:innerWidth,h:innerHeight},scrollable:el.scrollHeight>el.clientHeight}
+  });
+  assert.ok(view.rect.left>=-1&&view.rect.right<=size.width+1&&view.rect.top>=-1&&view.rect.bottom<=size.height+1,
+    'Lobby extends beyond screen: '+JSON.stringify({size,view}));
+  assert.ok(Math.abs(view.matrix.a-1)<.01&&Math.abs(view.matrix.d-1)<.01&&Math.abs(view.matrix.b)<.01&&Math.abs(view.matrix.c)<.01,
+    'Lobby must remain upright, even while game table rotates: '+JSON.stringify({size,view}));
+  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),true,
+    'Lobby causes horizontal overflow at '+size.width+'px');
+  assert.match(await page.locator('.table-choice').first().innerText(),/Блайнды/);
+  assert.match(await page.locator('.table-choice').first().innerText(),/Свободных мест/);
+  assert.match(await page.locator('.table-choice').nth(1).innerText(),/Классика/);
+  assert.match(await page.locator('.table-choice').nth(2).innerText(),/Высокий стол/);
+  if(size.width===390)await page.screenshot({path:'/tmp/scm-poker-upright-lobby-mobile.png',fullPage:true});
+ }
+ await page.locator('.table-choice').first().click();
+ await page.setViewportSize({width:390,height:844});
  await page.locator('.seat[data-seat="0"] button').click();
+ assert.equal(await page.locator('#joinPanel').isVisible(),true);
+ const joinTransform=await page.locator('#joinPanel').evaluate(el=>new DOMMatrix(getComputedStyle(el).transform));
+ assert.ok(Math.abs(joinTransform.b)<.01&&Math.abs(joinTransform.c)<.01,'Buy-in form must remain upright on mobile');
+ await page.screenshot({path:'/tmp/scm-poker-upright-buyin-mobile.png',fullPage:true});
+ await page.setViewportSize({width:932,height:430});
  assert.equal(await page.locator('#buyin').inputValue(),'1000');
  await page.locator('#joinConfirm').click();
  await page.waitForFunction(()=>document.body.classList.contains('playing'));
@@ -141,5 +174,5 @@ const fs=require('fs'),assert=require('node:assert/strict');
  assert.equal(actions.filter(a=>a.action==='leave').length,1);
  fail=true;await page.goto('https://poker.test/poker');await page.waitForFunction(()=>!document.getElementById('retry').hidden);
  assert.equal(await page.locator('#openJoin').isDisabled(),true);
- assert.deepEqual(errors,[]);await browser.close();console.log('Poker: nine seats, signed requests, buy-in, private cards, betting, top-tap stake confirmation, ten-second intermission, smooth turn timer, mobile/landscape layout, rules/back, cash-out and auth rejection passed');
+ assert.deepEqual(errors,[]);await browser.close();console.log('Poker: upright responsive table lobby and buy-in, all live tables, nine seats, signed requests, private cards, betting, ten-second intermission, timer, landscape/portrait, rules, cash-out and auth checks passed');
 })().catch(e=>{console.error(e);process.exit(1)});
