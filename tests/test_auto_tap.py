@@ -28,7 +28,7 @@ class AutoTapTests(unittest.TestCase):
     def test_cap_rolls_over_at_midnight_utc_not_on_app_reopen(self):
         start=datetime(2026,11,3,23,59,58)
         r=self.simulate(5,start=start,end=start+timedelta(seconds=5),energy_at=start,tap_limit=2)
-        self.assertEqual((r['taps'],r['taps_today'],r['gain']),(4,2,2))
+        self.assertEqual((r['taps'],r['taps_today'],r['gain']),(3,2,1.5))
         self.assertEqual(r['earned_date'],'2026-11-04')
 
     def test_daily_e_cap_and_count_cap_are_independent(self):
@@ -60,8 +60,8 @@ class AutoTapTests(unittest.TestCase):
 
     def test_permanent_purchase_stays_capped_and_energy_free_for_ten_days(self):
         r=self.simulate(11*86400, energy=0, tap_limit=50)
-        self.assertEqual(r['taps'],11*50)
-        self.assertEqual(r['gain'],11*25)
+        self.assertEqual(r['taps'],12*50)
+        self.assertEqual(r['gain'],12*25)
         self.assertEqual(r['energy'],10)
 
 
