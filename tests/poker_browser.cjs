@@ -91,6 +91,7 @@ const fs=require('fs'),assert=require('node:assert/strict');
  assert.equal(joinPlacement.rotated,true,'Buy-in must be landscape-oriented on a portrait phone');
  for(const size of [{width:320,height:568},{width:360,height:740},{width:390,height:844},{width:430,height:932},{width:932,height:430}]){
   await page.setViewportSize(size);
+  await page.evaluate(()=>{fitScene();return new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done)))});
   const layout=await page.locator('#joinPanel').evaluate(el=>{
    const rect=el.getBoundingClientRect(),field=el.querySelector('#buyin').getBoundingClientRect(),
      confirm=el.querySelector('#joinConfirm').getBoundingClientRect();
