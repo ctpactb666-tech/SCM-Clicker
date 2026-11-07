@@ -940,7 +940,7 @@ main{padding-top:6px!important}
 <article class="card" id="payrollCard" hidden><p class="eyebrow">Моя зарплата</p><div class="big" id="mySalary"></div><p class="muted" id="salaryNetEstimate"></p><p class="muted" id="salaryDate"></p><span class="badge">Общий оклад с SCM Bot</span></article><article class="card" id="salaryHistoryCard" hidden><h2>Мои выплаты зарплаты</h2><div id="salaryHistory"></div></article></section>
 <section id="workspace" hidden><div class="workspace-title"><p class="eyebrow">SCM E БАНК · РУКОВОДСТВО</p><h2>Панель руководителя</h2><p class="muted">Казна, кредитные заявки, программы вкладов и операции банка — в одном кабинете.</p></div><div id="managementTabs" class="management-tabs"></div><div id="workspaceFinanceSlot"></div><div class="section-head"><h2>Управление банком</h2></div><div class="workspace-grid" id="workspaceLinks"></div></section>
 <section id="exchange" hidden aria-label="Обмен SCM и Е"><button class="workspace-back flat" data-tab="home" type="button">‹ Главная SCM E Банка</button>
-  <div class="exchange-heading"><p class="eyebrow">SCM E БАНК · ВНУТРЕННЯЯ ВАЛЮТА</p><h2>Обмен Е ↔ SCM</h2><p class="muted">Курс SCM устанавливает руководство банка. Это внутренняя игровая валюта, не реальные деньги и не биржевая котировка.</p></div>
+  <div class="exchange-heading"><p class="eyebrow">SCM E БАНК · ВНУТРЕННЯЯ ВАЛЮТА</p><h2>Обмен Е ↔ SCM</h2><p class="muted">SCM E Банк ведёт Е и внутренний учёт обменов. Курс устанавливает суперадминистратор. Отдельный SCM Банк будет вести операции в SCM после защищённого подключения. Обе валюты игровые, не реальные деньги.</p></div>
   <article class="card exchange-rate-card"><div class="eyebrow">ТЕКУЩИЙ КУРС</div><strong id="exchangeRate">1 SCM = 10 000 Е</strong><div id="exchangeMovement" class="exchange-movement">Курс установлен руководством банка</div>
    <div class="exchange-balances"><div><small>Ваши SCM</small><strong id="exchangeCoinBalance">0 SCM</strong></div><div><small>Ваши Е</small><strong id="exchangeEBalance">0 Е</strong></div></div>
    <span id="exchangeState" class="exchange-state">Обмен пока не включён</span>
@@ -955,7 +955,7 @@ main{padding-top:6px!important}
     <p class="muted exchange-hint">Минимум 0,001 SCM. Сумма рассчитывается по текущему установленному курсу.</p>
     <div class="exchange-quote"><div><span>Стоимость без комиссии</span><strong id="exchangeBase">—</strong></div><div><span>Комиссия банка</span><strong id="exchangeFee">—</strong></div><div class="total"><span id="exchangeTotalCaption">К оплате</span><strong id="exchangeTotal">—</strong></div></div>
     <p id="exchangeError" class="bad" aria-live="polite"></p><button id="exchangeSubmit" class="primary" type="button">Купить SCM</button>
-    <p class="muted">Сначала вы получите SCM на внутренний банковский счёт. Второй SCM-бот на Bothost пока не подключён — перевод валюты между ботами недоступен.</p>
+    <p class="muted">Сейчас обмен происходит внутри SCM E Банка. Отдельный SCM Банк с валютой SCM ещё не подключён. Пока связь не настроена, купленные SCM нельзя перевести в другое приложение.</p>
   </article>
   <article class="card exchange-history-card"><h3>Мои обмены</h3><div id="exchangeHistory"></div></article>
   <article class="card exchange-admin" id="exchangeAdmin" hidden><div class="section-head"><h2>Настройки обменника</h2><span class="badge">Суперадминистратор</span></div>
@@ -1294,7 +1294,7 @@ function updateExchangeQuote(){
 }
 function renderExchange(){
  const fx=app?.exchange;if(!fx)return;
- $('homeExchangeRate').textContent='1 SCM = '+fmt(fx.rate_e)+' Е · комиссия от 5%';
+ $('homeExchangeRate').textContent='1 SCM = '+fmt(fx.rate_e)+' Е · покупка '+(fx.buy_fee_bps/100).toFixed(2)+'% · продажа '+(fx.sell_fee_bps/100).toFixed(2)+'%';
  $('exchangeRate').textContent='1 SCM = '+fmt(fx.rate_e)+' Е';
  $('exchangeCoinBalance').textContent=fx.balance_scm+' SCM';
  $('fxAdminStatus').textContent='Текущий курс: 1 SCM = '+fmt(fx.rate_e)+' Е · покупка '+(fx.buy_fee_bps/100).toFixed(2)+'% · продажа '+(fx.sell_fee_bps/100).toFixed(2)+'%';
@@ -1337,7 +1337,7 @@ $('exchangeSubmit').onclick=()=>{
  if(exchangeSide==='buy'&&!fx.enabled)return message('Покупка SCM отключена',true);
  confirm(exchangeSide==='buy'?'Купить SCM?':'Продать SCM?',
   q.scm+' SCM по курсу '+fmt(fx.rate_e)+' Е за SCM.\nКомиссия банка: '+fmt(q.fee)+' Е.\n'+
-  (exchangeSide==='buy'?'Списать с вашего счёта ':'Зачислить на ваш счёт ')+fmt(q.total)+' Е.\nВторой SCM-бот ещё не подключён.',
+  (exchangeSide==='buy'?'Списать с вашего счёта ':'Зачислить на ваш счёт ')+fmt(q.total)+' Е.\nОтдельный SCM Банк ещё не подключён.',
   'exchange',{side:exchangeSide,scm:q.scm,rate_version:fx.rate_version});
 };
 $('exchangeRules').onsubmit=event=>{
