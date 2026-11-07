@@ -533,7 +533,10 @@ async def audit(req):
         query = db.query(BankAudit)
         if before: query = query.filter(BankAudit.id < before)
         rows = query.order_by(BankAudit.id.desc()).limit(31).all()
-        return web.json_response({'entries': [{'id': row.id, 'actor': label(db, row.actor_id), 'target_id': row.target_id,
+        # A statement can contain 30 actors; load their public labels in
+        # one batch rather than making 60 remote nickname/profile queries.
+        actors = label_many(db, [row.actor_id for row in rows[:30]])
+        return web.json_response({'entries': [{'id': row.id, 'actor': actors[row.actor_id], 'target_id': row.target_id,
             'action': row.action, 'details': json.loads(row.details), 'date': row.created_at.isoformat() + 'Z'} for row in rows[:30]],
             'next': rows[29].id if len(rows) > 30 else None}, headers={'Cache-Control': 'no-store'})
 
@@ -545,9 +548,13 @@ def access_view(uid):
         query = db.query(BankClientAccess)
         if uid not in ROOT_IDS: query = query.filter(BankClientAccess.requester_id == uid)
         rows = query.order_by(BankClientAccess.id.desc()).limit(120).all()
+        # A full approvals queue contains up to 120 rows; avoid 240
+        # round-trips by loading requesters and customers together.
+        names = label_many(db, [r.requester_id for r in rows] +
+                              [r.customer_id for r in rows])
         return {'requests': [{'id': r.id, 'requester_id': r.requester_id,
-             'requester': label(db, r.requester_id),
-             'customer_id': r.customer_id, 'customer': label(db, r.customer_id),
+             'requester': names[r.requester_id],
+             'customer_id': r.customer_id, 'customer': names[r.customer_id],
              'scope': r.scope, 'reason': r.reason, 'status': r.status,
              'expires_at': r.expires_at.isoformat()+'Z' if r.expires_at else None,
              'created_at': r.created_at.isoformat()+'Z',
@@ -897,11 +904,15 @@ async def ledger(req):
         if selected_user: stmt = stmt.where(BankLedger.c.user_id == selected_user)
         rows = db.execute(stmt.order_by(BankLedger.c.id.desc()).limit(31)).all()
         entries = [dict(r._mapping, date=r._mapping['created_at'].isoformat() + 'Z') for r in rows[:30]]
+        # Ledger reads are frequent in the director panel: replace N+1
+        # nickname/profile lookups with two bounded queries per page.
+        payers = label_many(db, [entry['user_id'] for entry in entries
+                                 if entry.get('user_id')])
         from models import BankPurchaseDetail
         receipt_ids = {}
         for entry in entries:
             entry.pop('created_at', None)
-            entry['payer'] = label(db, entry['user_id']) if entry.get('user_id') else None
+            entry['payer'] = payers.get(entry['user_id']) if entry.get('user_id') else None
             match = re.fullmatch(r'plus:([0-9]+):[a-z0-9]+', entry['event_key'])
             if match: receipt_ids[int(match.group(1))] = entry
         if receipt_ids:
