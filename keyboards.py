@@ -38,7 +38,7 @@ class Keyboards:
         # launcher right under Participate, but show it only for authorized
         # staff or registered users while public bank access is enabled.
         if show_bank:
-            keyboard.append([KeyboardButton(text="🏦 SCM Банк")])
+            keyboard.append([KeyboardButton(text="🏦 SCM E Банк")])
         if show_giveaway:
             keyboard.append([KeyboardButton(text="🎁 Розыгрыши")])
         # Existing game submenu and all its launchers remain unchanged.
@@ -370,7 +370,7 @@ class Keyboards:
             keyboard.append([KeyboardButton(text="🛡 Блокировка")])
             keyboard.append([KeyboardButton(text="🎮 Доступ к играм")])
             keyboard.append([KeyboardButton(text="🎰 Доступ к SCM Казино")])
-            keyboard.append([KeyboardButton(text="🏦 Доступ к SCM Банку")])
+            keyboard.append([KeyboardButton(text="🏦 Доступ к SCM E Банку")])
             keyboard.append([KeyboardButton(text="➕ Добавить администратора")])
             keyboard.append([KeyboardButton(text="➖ Удалить админа")])
             keyboard.append([KeyboardButton(text="➕ Управление системой +")])
