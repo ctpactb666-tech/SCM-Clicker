@@ -277,6 +277,12 @@ body:not(.in-hand) .only-playing{display:none!important}body:not(.in-hand) .mess
  #lobby #tableList .lobby-table-title strong{font-size:14px}
  #lobby #tableList .lobby-table-title small{font-size:9px;margin-top:0}
 }
+
+/* Cards appear one by one on each newly revealed street, not on every 2s poll. */
+.board .card.board-new{animation:boardCardDeal .33s cubic-bezier(.15,.7,.25,1) both;animation-delay:var(--deal-delay,0ms)}
+@keyframes boardCardDeal{from{opacity:0;transform:translate(0,-24px) rotate(-5deg) scale(.89);filter:brightness(1.2)}to{opacity:1;transform:translate(0,0) rotate(0) scale(1);filter:none}}
+@media(prefers-reduced-motion:reduce){.board .card.board-new{animation:none}}
+#menuPanel #soundToggle{width:100%;text-align:left}
 </style></head><body><div id="safeAreaProbe" aria-hidden="true"></div><div id="gameScene">
 <header><button id="back" aria-label="Вернуться в казино">← В казино</button><h1>SCM POKER</h1><div id="wallet"><span class="wallet-icon" aria-hidden="true">◉</span><small>Баланс</small><strong id="balance">— Е</strong></div><button id="menu" aria-label="Меню покера">☰ МЕНЮ</button></header>
 <main><div class="toolbar"><span><strong id="tableName">SCM Poker</strong> · <span id="blinds">—</span></span><button id="tables">Столы · <span id="occupied">0/9</span></button></div>
@@ -298,7 +304,7 @@ body:not(.in-hand) .only-playing{display:none!important}body:not(.in-hand) .mess
 </dialog>
 <dialog id="joinPanel"><button class="close" aria-label="Закрыть">×</button><h2>Сесть за стол</h2><p id="joinDescription"></p><label for="buyin">Сумма входа, Е</label><input id="buyin" type="number" step="1" inputmode="numeric"><p id="buyRange" class="note"></p><p class="join-warning">Сумма перейдёт с общего баланса в фишки за столом. При выходе оставшиеся фишки вернутся в Е. Выход во время раздачи означает пас, кроме уже объявленного ва-банка.</p><button class="primary" id="joinConfirm">Занять место</button><p id="joinError" class="note" role="alert"></p></dialog>
 <dialog id="betPanel"><button class="close" aria-label="Закрыть выбор ставки">×</button><h2>Выберите ставку</h2><button id="betValue" type="button" aria-label="Подтвердить выбранную сумму"></button><p class="bet-instruction">Нажмите на сумму выше, чтобы поставить</p><div class="bet-slider"><small>ВА-БАНК <strong id="betMaximum"></strong></small><input type="range" id="betRange" orient="vertical" aria-label="Ставка: перемещайте вверх для увеличения"><small>МИНИМУМ <strong id="betMinimum"></strong></small></div><div class="bet-quick"><button id="betMinButton" type="button">МИН</button><label class="bet-exact" for="betExact">Точная сумма, Е <input type="number" id="betExact" inputmode="numeric" min="1" step="1"></label><button id="betMaxButton" type="button">ВА-БАНК</button></div><p id="betDetails"></p><p id="betError" role="alert"></p><button id="betConfirm" class="primary">Подтвердить ставку</button></dialog>
-<dialog id="menuPanel"><button class="close" aria-label="Закрыть">×</button><h2>SCM Poker</h2><div class="menu-list"><button data-open="lobby">Выбрать стол</button><button data-open="rules">Правила и комбинации</button><button id="showHistory">История раздач</button><button id="adminEntry" hidden data-open="adminPanel">Создать стол</button><button id="standUp">Встать из-за стола</button><button id="toCasino">Вернуться в казино</button></div></dialog>
+<dialog id="menuPanel"><button class="close" aria-label="Закрыть">×</button><h2>SCM Poker</h2><div class="menu-list"><button data-open="lobby">Выбрать стол</button><button data-open="rules">Правила и комбинации</button><button id="showHistory">История раздач</button><button id="soundToggle" type="button" aria-pressed="true">🔊 Звуки: включены</button><button id="adminEntry" hidden data-open="adminPanel">Создать стол</button><button id="standUp">Встать из-за стола</button><button id="toCasino">Вернуться в казино</button></div></dialog>
 <dialog id="rules"><button class="close" aria-label="Закрыть">×</button><h2>Правила холдема</h2><p>У каждого игрока две закрытые карты, у стола пять общих. Побеждает лучшая комбинация из любых пяти карт: двух ваших и пяти общих. Если все соперники сбросили карты, банк получает оставшийся игрок без вскрытия.</p><p>Малый и большой блайнды обязательны, позиция дилера меняется по кругу. Торговля идёт до флопа, после трёх карт флопа, после тёрна и после ривера. Можно сделать пас, чек, уравнять ставку, повысить или поставить всё.</p><p>Повышение задаётся как общая ставка на текущей улице: «до N Е». Минимальный размер повышения равен последнему полному повышению, а без повышений — большому блайнду. Неполный ва-банк не всегда открывает право повысить повторно.</p><p>Если фишек не хватает, игрок участвует только в банке, покрытом его ставкой. Побочные банки рассчитываются отдельно. При равных комбинациях банк делится; нечётная фишка идёт первому победителю слева от дилера. Непринятая часть ставки возвращается.</p><p id="pokerBankRule">Комиссия SCM Банка — по условиям текущей раздачи.</p><p>Единый баланс SCM списывается при посадке и пополняется при выходе. За двумя столами одновременно сидеть нельзя. Новые игроки ждут следующую раздачу. Между раздачами 10 секунд — в этот момент можно занять место за столом. На ход — время, указанное у стола: по истечении автоматически выполняется чек, если доступен, иначе пас. После 90 секунд без связи место освобождается по завершении раздачи, остаток фишек возвращается даже при закрытом приложении.</p><ol class="combos"><li>Роял-флеш — 10, валет, дама, король, туз одной масти (самый старший стрит-флеш).</li><li>Стрит-флеш — пять последовательных карт одной масти.</li><li>Каре — четыре карты одного достоинства.</li><li>Фулл-хаус — тройка и пара.</li><li>Флеш — пять карт одной масти.</li><li>Стрит — пять карт подряд, туз также играет в A–2–3–4–5.</li><li>Сет — три карты одного достоинства.</li><li>Две пары.</li><li>Пара.</li><li>Старшая карта. Равенство решают следующие по старшинству карты.</li></ol></dialog>
 <dialog id="historyPanel"><button class="close" aria-label="Закрыть">×</button><h2>Последние раздачи стола</h2><div id="historyBody"></div></dialog>
 <dialog id="confirmPanel"><button class="close" aria-label="Закрыть">×</button><h2 id="confirmTitle"></h2><p id="confirmText"></p><button id="confirmAction" class="primary">Подтвердить</button></dialog>
@@ -308,6 +314,10 @@ body:not(.in-hand) .only-playing{display:none!important}body:not(.in-hand) .mess
 const $=id=>document.getElementById(id),tg=window.Telegram?.WebApp,fmt=n=>Number(n).toLocaleString('ru-RU');
 tg?.ready();tg?.expand();try{tg?.setHeaderColor('#071626');tg?.setBackgroundColor('#071626')}catch(_){}
 let lastCards='',combinationKey='',acknowledgedCombination='',lastOwnCombination=null,comboCardsKey='',betContext=null;
+let lastBoardPainting=null,previousSoundState=null;
+const pokerSoundPreferenceKey='scm_poker_sound_'+(tg?.initDataUnsafe?.user?.id||'unknown');
+let pokerSoundsEnabled=true;try{pokerSoundsEnabled=localStorage.getItem(pokerSoundPreferenceKey)!=='off'}catch(_){}
+let pokerAudioContext=null;
 let app=null,selected=null,connected=false,busy=false,polling=false,joinSeat=null,started=false,clockOffset=0,exitAfter=false,confirmation=null;
 let pending=null;const pendingKey='scm_poker_pending_'+(tg?.initDataUnsafe?.user?.id||'unknown');
 try{pending=JSON.parse(localStorage.getItem(pendingKey)||'null')}catch(_){}
@@ -344,9 +354,76 @@ function royalFace(rank,suit){
  return '<svg class="royal" viewBox="0 0 100 140" aria-hidden="true"><defs><pattern id="weave-'+rank+suit+'" width="12" height="12" patternUnits="userSpaceOnUse"><path d="M0 0L12 12M12 0L0 12" stroke="'+gold+'" stroke-width="1.4"/><circle cx="6" cy="6" r="1.7" fill="#f1df9a"/></pattern><g id="royal-'+rank+suit+'"><path d="M12 69L16 56L34 48L58 48L82 58L89 70Z" fill="'+ink+'" stroke="'+line+'" stroke-width="1.5"/><path d="M16 55L35 61L48 53L70 60L82 57L89 70H12Z" fill="url(#weave-'+rank+suit+')"/><path d="M31 49L39 61L48 55L59 61L69 49" fill="none" stroke="'+gold+'" stroke-width="4"/><path d="M33 23L31 42L35 50L44 54L58 47L65 35L62 24Z" fill="#f4ddb4" stroke="'+line+'" stroke-width="1.4"/><path d="M32 23L29 33L34 44L39 41L37 26M62 23L68 31L64 42L60 39L60 25" fill="'+ink+'" stroke="'+line+'"/><path d="M45 28L43 37L48 38M50 43L57 42M37 30L43 29M51 29L57 30" stroke="'+line+'" stroke-width="1.5" fill="none"/><path d="M38 32h3m11 0h3" stroke="'+line+'" stroke-width="2"/>'+beard+'<path d="'+crown+'" fill="'+gold+'" stroke="'+line+'" stroke-width="1.4"/><path d="M31 24H69M32 20H69" stroke="'+line+'"/><path d="M79 67L79 17L82 9L85 17L85 67Z" fill="#dce3d8" stroke="'+line+'" stroke-width="1.2"/><path d="M73 55H91M75 58H89M80 60V69" stroke="'+gold+'" stroke-width="3"/><path d="M13 69H89" stroke="'+line+'" stroke-width="2"/></g></defs><use href="#royal-'+rank+suit+'"/><use href="#royal-'+rank+suit+'" transform="rotate(180 50 70)"/></svg>'
 }
 
-function setApp(data){app=data;if(!selected||!app.tables.some(t=>t.id===selected))selected=app.own_table||app.tables[0]?.id;if(app.own_table)selected=app.own_table;const t=current();if(t)clockOffset=t.server_time*1000-Date.now();connected=true;render();if(exitAfter&&!app.own_table)goCasino()}
+// Original, lightweight card shuffling/dealing effects synthesized locally.
+// No external audio requests, no music, no sound until the user interacts.
+function unlockPokerAudio(){
+ if(!pokerSoundsEnabled)return null;
+ const AudioCtor=window.AudioContext||window.webkitAudioContext;
+ if(!AudioCtor)return null;
+ try{
+  if(!pokerAudioContext)pokerAudioContext=new AudioCtor();
+  if(pokerAudioContext.state==='suspended')void pokerAudioContext.resume().catch(()=>{});
+  return pokerAudioContext;
+ }catch(_){return null}
+}
+function playPokerCards(amount=2){
+ const ctx=unlockPokerAudio();if(!ctx)return;
+ const count=Math.max(1,Math.min(5,Math.trunc(amount)));
+ // Keep the nine-player opening deal recognisable without playing 18 loud hits.
+ for(let i=0;i<count;i++){
+  try{
+   const length=Math.ceil(ctx.sampleRate*.11),buffer=ctx.createBuffer(1,length,ctx.sampleRate),samples=buffer.getChannelData(0);
+   for(let j=0;j<length;j++)samples[j]=(Math.random()*2-1)*Math.pow(1-j/length,1.1);
+   const source=ctx.createBufferSource(),filter=ctx.createBiquadFilter(),volume=ctx.createGain(),at=ctx.currentTime+.015+i*.095;
+   source.buffer=buffer;
+   filter.type='bandpass';filter.frequency.value=1450;filter.Q.value=.52;
+   volume.gain.setValueAtTime(.0001,at);
+   volume.gain.exponentialRampToValueAtTime(.16,at+.007);
+   volume.gain.exponentialRampToValueAtTime(.0001,at+.102);
+   source.connect(filter);filter.connect(volume);volume.connect(ctx.destination);
+   source.start(at);source.stop(at+.11);source.onended=()=>{source.disconnect();filter.disconnect();volume.disconnect()};
+  }catch(_){return}
+ }
+}
+function syncPokerAudio(table){
+ if(!table)return;
+ const next={table:table.id,hand:table.hand?.id??null,board:table.hand?.board?.length||0};
+ if(previousSoundState&&previousSoundState.table===next.table){
+  if(next.hand!==null&&next.hand!==previousSoundState.hand)playPokerCards(4);
+  else if(next.hand!==null&&next.hand===previousSoundState.hand&&next.board>previousSoundState.board)
+   playPokerCards(next.board-previousSoundState.board);
+ }
+ previousSoundState=next;
+}
+function updatePokerSoundToggle(){
+ const toggle=$('soundToggle');
+ toggle.textContent=pokerSoundsEnabled?'🔊 Звуки: включены':'🔇 Звуки: выключены';
+ toggle.setAttribute('aria-pressed',String(pokerSoundsEnabled));
+}
+$('soundToggle').onclick=()=>{
+ pokerSoundsEnabled=!pokerSoundsEnabled;
+ try{localStorage.setItem(pokerSoundPreferenceKey,pokerSoundsEnabled?'on':'off')}catch(_){}
+ updatePokerSoundToggle();
+ if(pokerSoundsEnabled)unlockPokerAudio();
+ else if(pokerAudioContext?.state==='running')void pokerAudioContext.suspend().catch(()=>{});
+};
+updatePokerSoundToggle();
+document.addEventListener('pointerdown',()=>{if(pokerSoundsEnabled)unlockPokerAudio()}, {passive:true});
+function setApp(data){app=data;if(!selected||!app.tables.some(t=>t.id===selected))selected=app.own_table||app.tables[0]?.id;if(app.own_table)selected=app.own_table;const t=current();if(t){clockOffset=t.server_time*1000-Date.now();syncPokerAudio(t)}connected=true;render();if(exitAfter&&!app.own_table)goCasino()}
 function render(){const t=current();if(!t)return;const bank=t.bank_rule||{bps:0,minimum:0};$('pokerBankRule').textContent=bank.bps?'Комиссия SCM Банка: '+fmt(bank.bps/100)+'% с чистого выигрыша от '+fmt(bank.minimum)+' Е. Собственная ставка и возврат непринятой ставки не облагаются. Сумма округляется вниз до целого Е. Условия фиксируются в начале раздачи.':'Комиссия SCM Банка с этой раздачи — 0%.';const cardsKey=JSON.stringify([t.id,t.hand?.id,t.hand?.board,t.seats.map(p=>p?[p.cards,p.card_count,p.folded]:null)]);$('gameScene').classList.toggle('steady',cardsKey===lastCards);lastCards=cardsKey;$('balance').textContent=fmt(app.balance)+' Е';$('tableName').textContent=t.name;$('blinds').textContent=fmt(t.small)+' / '+fmt(t.big)+' Е';$('occupied').textContent=t.seats.filter(Boolean).length+'/9';$('timer').textContent=t.turn_seconds;const showingResult=!t.hand&&!!t.last_result&&t.next_deal*1000>Date.now()+clockOffset;$('pot').textContent=fmt(t.hand?.pot||(showingResult?t.last_result.pot:0))+' Е';$('adminEntry').hidden=!app.is_super;
- $('board').replaceChildren();const visibleBoard=t.hand?.board||(showingResult?t.last_result.board:[])||[];for(const c of visibleBoard)$('board').append(card(c));for(let n=visibleBoard.length;n<5;n++){const el=document.createElement('span');el.className='card placeholder';$('board').append(el)}
+ $('board').replaceChildren();const visibleBoard=t.hand?.board||(showingResult?t.last_result.board:[])||[];
+ const boardKey=t.id+':'+(t.hand?.id??'result:'+t.last_result?.id);
+ const alreadyVisible=lastBoardPainting?.key===boardKey?lastBoardPainting.count:0;
+ for(let i=0;i<visibleBoard.length;i++){
+  const el=card(visibleBoard[i]);
+  if(t.hand&&i>=alreadyVisible){
+   el.classList.add('board-new');
+   el.style.setProperty('--deal-delay',Math.min(i-alreadyVisible,4)*110+'ms');
+  }
+  $('board').append(el);
+ }
+ lastBoardPainting={key:boardKey,count:visibleBoard.length};
+ for(let n=visibleBoard.length;n<5;n++){const el=document.createElement('span');el.className='card placeholder';$('board').append(el)}
  $('seats').replaceChildren();$('bets').replaceChildren();for(let index=0;index<9;index++){const p=t.seats[index],rotated=(index-(t.own_seat??0)+9)%9,[x,y]=positions[rotated],seat=document.createElement('div');seat.className='seat';seat.classList.toggle('right',x>70);seat.dataset.position=rotated;seat.style.setProperty('--x',x+'%');seat.style.setProperty('--y',y+'%');seat.dataset.seat=index;
   if(!p){seat.classList.add('empty');seat.style.setProperty('--x',sitPositions[rotated][0]+'%');seat.style.setProperty('--y',sitPositions[rotated][1]+'%');const chair=document.createElement('div');chair.className='empty-chair';seat.append(chair);const button=document.createElement('button');button.textContent='+ Сесть';button.setAttribute('aria-label','Занять место '+(index+1));button.disabled=app.own_table!==null||!connected||busy||!!pending;button.onclick=()=>openJoin(index);seat.append(button);const label=document.createElement('div');label.className='name';label.textContent='Свободно';seat.append(label)}
   else{seat.classList.toggle('mine',p.self);seat.classList.toggle('folded',p.folded);seat.classList.toggle('turn',t.hand?.turn===index);const face=document.createElement('div');face.className='avatar';const sprite=index+1;face.style.setProperty('--sprite-x',(sprite%5)*25+'%');face.style.setProperty('--sprite-y',Math.floor(sprite/5)*100+'%');seat.append(face);const plate=document.createElement('div');plate.className='nameplate';seat.append(plate);if(t.hand?.turn===index){plate.insertAdjacentHTML('beforeend','<svg class="turn-ring" viewBox="0 0 100 40" preserveAspectRatio="none" aria-hidden="true"><rect class="track" x="1" y="1" width="98" height="38" rx="19" pathLength="100"/><rect class="progress" x="1" y="1" width="98" height="38" rx="19" pathLength="100"/></svg>');const badge=document.createElement('span');badge.className='turn-seconds';badge.textContent='⏱';badge.setAttribute('aria-label','Время на ход');plate.append(badge)}for(const [cl,value]of [['name',p.name],['stack',fmt(p.stack)+' Е'],['act',p.leaving?'Выходит':p.action]]){const el=document.createElement('div');el.className=cl;el.textContent=value;if(cl==='act')seat.append(el);else plate.append(el)}
