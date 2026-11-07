@@ -30,6 +30,19 @@ const fs=require('fs'),assert=require('node:assert/strict');
  for(const [width,height]of [[320,568],[344,882],[390,844],[430,932],[768,882],[882,768],[932,430],[1672,941]]){await page.setViewportSize({width,height});assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),true,`${width} overflow`);for(const tab of ['home','staff','products','settings','loanSettings','offers','journal']){if(['home','products'].includes(tab))await page.locator(`nav [data-tab=${tab}]`).click();else{await page.locator('nav [data-tab=workspace]').click();await page.locator(`#workspaceLinks [data-role-target=${tab}]`).click()}assert.equal(await page.locator('#'+tab).isVisible(),true);assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),true,`${width} ${tab} overflow`)}await page.locator('nav [data-tab=home]').click();await page.screenshot({path:`/tmp/scm-bank-${width}x${height}.png`,fullPage:true})}
  await page.locator('nav [data-tab=home]').click();
  assert.equal(await page.locator('#bankHeader .crest svg').isVisible(),true,'Premium SCM crest is visible');
+ assert.equal(await page.locator('.bank-icon-sprite symbol').count()>=20,true,'Bank has consistent SVG symbol set');
+ assert.equal(await page.locator('#quickDeposit svg.bank-icon use').getAttribute('href'),'#bank-i-deposit');
+ assert.equal(await page.locator('#quickLoan svg.bank-icon use').getAttribute('href'),'#bank-i-loan');
+ assert.equal(await page.locator('#walletQuick svg.bank-icon use').getAttribute('href'),'#bank-i-history');
+ assert.equal(await page.locator('#bankMenuOpen svg.bank-icon use').getAttribute('href'),'#bank-i-menu');
+ assert.equal(await page.locator('#bankHeader .hero-coin-art').count(),0);
+ assert.equal(await page.locator('#overviewGrid .hero-coin-art').count(),1);
+ await page.locator('nav [data-tab=home]').waitFor({state:'visible'});
+ assert.equal(await page.locator('nav [data-tab=home] svg.bank-icon use').getAttribute('href'),'#bank-i-house');
+ await page.locator('nav [data-tab=workspace] svg.bank-icon use').getAttribute('href'),'#bank-i-bank');
+ assert.equal(await page.locator('nav [data-tab=help] svg.bank-icon use').getAttribute('href'),'#bank-i-help');
+ assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),true,'SVG navigation must not overflow phone screen');
+
  await page.locator('#homeExchange').click();
  await page.locator('#exchange').waitFor({state:'visible'});
  assert.match(await page.locator('#exchangeRate').innerText(),/10.?000 Е/);
