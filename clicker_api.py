@@ -85,6 +85,7 @@ class ClickerAccount(Base):
     click_power=Column(Float, default=1)
     auto_per_sec=Column(Integer, default=0)
     auto_taps_total=Column(BigInteger, default=0)
+    auto_taps_today=Column(Integer, default=0)  # automatic tap COUNT, does not affect energy
     multiplier=Column(Integer, default=1)
     multiplier_expires_at=Column(DateTime, nullable=True)
     tap_fraction=Column(Float, default=0.0)  # дробный остаток тапов (например при tap_reward=0.1 E) - копится тут, в баланс уходит только целыми E, когда наберётся 1
@@ -268,7 +269,7 @@ _ensure_clicker_chat_columns()
 def ensure_columns():
     insp=inspect(engine)
     wanted={
-      'clicker_accounts': {'display_name':'TEXT','username':'TEXT','game_tag':'TEXT','tap_fraction':'REAL','banned':'INTEGER','multiplier_expires_at':'DATETIME','auto_taps_total':'BIGINT NOT NULL DEFAULT 0'},
+      'clicker_accounts': {'display_name':'TEXT','username':'TEXT','game_tag':'TEXT','tap_fraction':'REAL','banned':'INTEGER','multiplier_expires_at':'DATETIME','auto_taps_total':'BIGINT NOT NULL DEFAULT 0','auto_taps_today':'INTEGER NOT NULL DEFAULT 0'},
       'clicker_gift_purchases': {'recipient_id':'INTEGER','status':'TEXT','currency':'TEXT'},
       'clicker_gift_favorites': {},
       'clicker_gift_catalog': {'currency':'TEXT','preview_url':'TEXT','media_url':'TEXT'},
@@ -302,7 +303,7 @@ def ensure_performance_indexes():
             except Exception: log.exception('Could not create performance index: %s', stmt)
 ensure_performance_indexes()
 
-UPGRADES=[('click','Сила клика',2300,1,'+1 E за тап'),('energy','Энергия',3200,100,'+100 макс. энергии'),('auto','Автотап',4750,1,'+1 автоматический тап/сек навсегда; каждый тап тратит 1 энергию'),('multiplier','Множитель',6000,1,'+1 к множителю на 1 час')]
+UPGRADES=[('click','Сила клика',2300,1,'+1 E за тап'),('energy','Энергия',3200,100,'+100 макс. энергии'),('auto','Автотап',4750,1,'Купите один раз навсегда: 1 автотап/сек без расхода энергии'),('multiplier','Множитель',6000,1,'+1 к множителю на 1 час')]
 TASKS=[('tap_100','100 кликов','Сделайте 100 кликов','taps',100,100,'daily'),('earn_1000','1000 E кликами','Заработайте 1000 E кликами','tap_gain',1000,250,'daily')]
 
 def seed():
@@ -322,7 +323,9 @@ def seed():
             auto_cat.description='+1 E в минуту'
         if auto_cat:
             auto_cat.title='Автотап'
-            auto_cat.description='+1 автоматический тап/сек навсегда; каждый тап тратит 1 энергию'
+            auto_cat.value=1
+            auto_cat.value_decimal=None
+            auto_cat.description='Одна покупка навсегда: 1 автотап/сек без расхода энергии'
         for k,t,p,v,d in UPGRADES:
             existing_cat=db.query(ClickerUpgradeCatalog).filter_by(kind=k).first()
             if not existing_cat:
@@ -331,7 +334,7 @@ def seed():
                 existing_cat.description='+1 к множителю на 1 час'
         for k,t,d,kind,target,re,period in TASKS:
             if not db.query(ClickerTask).filter_by(title=t).first(): db.add(ClickerTask(title=t,description=d,kind=kind,target=target,reward_e=re,period=period))
-        defaults={'tap_reward':'1','max_energy':'1000','daily_bonus_base':'1','daily_bonus_cap':'3','auto_enabled':'true','energy_regen_seconds':'60','daily_e_cap_tap':'4','daily_e_cap_auto':'0','transfer_commission_percent':'30'}
+        defaults={'tap_reward':'1','max_energy':'1000','daily_bonus_base':'1','daily_bonus_cap':'3','auto_enabled':'true','energy_regen_seconds':'60','daily_e_cap_tap':'4','daily_e_cap_auto':'0','daily_auto_taps_limit':'1000','transfer_commission_percent':'30'}
         # То же самое правило для всех настроек ниже: create-if-missing,
         # НИКОГДА не перезаписываем то, что уже стоит в базе (даже если
         # значение по умолчанию в коде поменялось в новом обновлении) - раз
@@ -447,6 +450,10 @@ def purchased_upgrade_effect(db, user_id, kind, levels=None):
         levels=max(0,int(owned.level or 0)) if owned else 0
     if levels<=0:
         return 0.0 if kind=='click' else 0
+    if kind=='auto':
+        # The permanent auto-tapper is a yes/no entitlement. Legacy level-2+
+        # accounts keep the feature but it runs only one tap/second.
+        return 1
     catalog=db.query(ClickerUpgradeCatalog).filter_by(kind=kind).first()
     if catalog is None:
         return levels*configured_tap_reward(db) if kind=='click' else levels
@@ -889,10 +896,19 @@ def banned_error(a):
         return j({'error':'Ваш аккаунт заблокирован администратором в SCM Clicker'},403)
     return None
 
+def auto_daily_limit(db):
+    """Daily cap on count, not on E. Reset at midnight UTC for all players."""
+    try:
+        val=int(setting(db,'daily_auto_taps_limit',1000))
+    except (ValueError,TypeError):
+        val=1000
+    return max(1,min(100000,val))
+
+
 def auto_tap_rate(db,a):
+    # Grant once to all who already purchased, even at legacy multi-level.
     row=db.query(ClickerUpgrade).filter_by(user_id=a.user_id,kind='auto').first()
-    return max(0,int(purchased_upgrade_effect(db,a.user_id,'auto',row.level)
-                     if row and row.level else (a.auto_per_sec or 0)))
+    return int(bool((row and (row.level or 0)>0) or (a.auto_per_sec or 0)>0))
 
 
 def regen(db,a):
@@ -913,10 +929,12 @@ def regen(db,a):
             base_reward=effective_tap_reward(db,a,1),multiplier=max(1,int(a.multiplier or 1)),
             multiplier_until=a.multiplier_expires_at,boosts=periods,
             cap=daily_cap_setting(db,'daily_e_cap_auto',0),
-            earned_date=a.auto_earned_date,earned_today=a.auto_earned_today)
+            earned_date=a.auto_earned_date,earned_today=a.auto_earned_today,
+            tap_limit=auto_daily_limit(db),taps_today=a.auto_taps_today)
         a.energy=result['energy']; a.last_energy_at=result['energy_at']
         a.last_income_at=result['settled_at']
         a.auto_earned_date=result['earned_date']; a.auto_earned_today=result['earned_today']
+        a.auto_taps_today=result['taps_today']
         a.auto_taps_total=int(a.auto_taps_total or 0)+result['taps']
         gain=result['gain']
         if gain>0:
@@ -1036,12 +1054,18 @@ def payload(db,uid,user=None):
     # Тот же класс бага, что и с active_slot выше - убираем повторный
     # запрос той же самой строки.
     auto_upgrade_row = db.query(ClickerUpgrade).filter_by(user_id=uid,kind='auto').first()
-    auto_per_sec_display = (purchased_upgrade_effect(db,uid,'auto',auto_upgrade_row.level)
-                            if auto_upgrade_row else max(0,int(a.auto_per_sec or 0)))
+    auto_per_sec_display = int(bool(
+        (auto_upgrade_row and (auto_upgrade_row.level or 0)>0)
+        or (a.auto_per_sec or 0)>0))
+    auto_limit=auto_daily_limit(db)
+    auto_today=int(a.auto_taps_today or 0) if a.auto_earned_date==datetime.utcnow().date().isoformat() else 0
     return {
       'user_id':uid,'name':a.display_name,'tag':a.game_tag,'username':a.username,'banned':bool(a.banned),
       'e':a.e_balance,'tap_fraction':round(float(a.tap_fraction or 0),2),'xp':a.xp,'level':a.level,'xp_next':a.level*5000,'energy':a.energy,'max_energy':a.max_energy,
-      'click_power':1+purchased_upgrade_effect(db,uid,'click'),'auto_per_sec':auto_per_sec_display,'multiplier':click_multiplier,'multiplier_expires_at':a.multiplier_expires_at.isoformat() if a.multiplier_expires_at else None,'multiplier_seconds_left':max(0,int((a.multiplier_expires_at-datetime.utcnow()).total_seconds())) if a.multiplier_expires_at else 0,'auto_enabled':auto_enabled,
+      'click_power':1+purchased_upgrade_effect(db,uid,'click'),'auto_per_sec':auto_per_sec_display,
+       'auto_taps_today':auto_today,'daily_auto_taps_limit':auto_limit,
+       'auto_taps_remaining':max(0,auto_limit-auto_today),
+       'multiplier':click_multiplier,'multiplier_expires_at':a.multiplier_expires_at.isoformat() if a.multiplier_expires_at else None,'multiplier_seconds_left':max(0,int((a.multiplier_expires_at-datetime.utcnow()).total_seconds())) if a.multiplier_expires_at else 0,'auto_enabled':auto_enabled,
       'total_taps':int(total_taps),'rank':int(rank),
       'energy_regen_seconds':regen_interval,'energy_regen_progress':0 if a.energy<a.max_energy else regen_interval,
       **passive_timing(a,regen_interval),
