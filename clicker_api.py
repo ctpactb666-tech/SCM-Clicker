@@ -1305,6 +1305,8 @@ def _reserve_bot_purchase(db, user_id, request_key, kind, item_key, price, value
             not valid_effect or
             type(target_level) is not int or target_level<0):
         raise ValueError('Некорректная стоимость/эффект покупки')
+    if kind=='upgrade' and item_key=='auto' and target_level!=1:
+        raise ValueError('Автотап покупается только один раз')
     if kind=='upgrade' and item_key not in ('click','energy','auto','multiplier'):
         raise ValueError('Неподдерживаемое улучшение')
     bot=_bot_db()
@@ -1436,7 +1438,7 @@ def _apply_bot_purchase(db, user_id, receipt):
                     a.max_energy+=effect
                     a.energy=min(a.max_energy,a.energy+effect)
                 elif receipt.item_key=='auto':
-                    a.auto_per_sec+=effect
+                    a.auto_per_sec=1  # lifetime entitlement, no stacked speed levels
                 elif receipt.item_key=='multiplier':
                     now=datetime.utcnow()
                     if a.multiplier_expires_at and a.multiplier_expires_at>now:
@@ -1478,6 +1480,8 @@ def resolve_upgrade_level(db,c,level):
     """Цена/эффект для покупки уровня (level+1) улучшения c. Если админ
     настроил конкретный уровень в ClickerUpgradeLevel - берём его, иначе
     старая формула (совместимость с уже существующими прокачками)."""
+    if c.kind=='auto':
+        return int(c.base_price),1
     row=db.query(ClickerUpgradeLevel).filter_by(kind=c.kind,level=level+1).first()
     if row:return int(row.price),upgrade_effect(db,c.kind,row.value,row.value_decimal)
     return int(c.base_price*(level+1)),catalog_upgrade_effect(db,c)
@@ -1494,12 +1498,16 @@ async def upgrades(req):
         for c in db.query(ClickerUpgradeCatalog).filter_by(active=True).order_by(ClickerUpgradeCatalog.id):
             r=db.query(ClickerUpgrade).filter_by(user_id=uid,kind=c.kind).first()
             lvl=r.level if r else 0
+            if c.kind=='auto':
+                lvl=auto_tap_rate(db,a)
             price,value=resolve_upgrade_level(db,c,lvl)
             upcoming=(round(configured_tap_reward(db)+
                 purchased_upgrade_effect(db,uid,'click',lvl)+value,2)
                 if c.kind=='click' else None)
             out.append({'key':c.kind,'title':c.title,'description':c.description,
                         'level':lvl,'price':price,'value':value,
+                        'max_level':1 if c.kind=='auto' else None,
+                        'purchased':bool(lvl) if c.kind=='auto' else False,
                         'next_tap_reward_base':upcoming,
                         'inherits_base':click_catalog_inherits_base(c)})
         db.commit();return j({'upgrades':out})
@@ -1524,7 +1532,12 @@ async def upgrade(req):
         regen(db,a)
         r=db.query(ClickerUpgrade).filter_by(user_id=uid,kind=c.kind).first()
         level=int(r.level or 0) if r else 0
-        price,value=resolve_upgrade_level(db,c,level)
+        if c.kind=='auto':
+            if auto_tap_rate(db,a):
+                return j({'error':'Автотап уже куплен навсегда. Повторная покупка не нужна; Е не списаны.'},409)
+            price,value=int(c.base_price),1
+        else:
+            price,value=resolve_upgrade_level(db,c,level)
         try:
             receipt=_reserve_bot_purchase(
                 db,int(uid),request_key,'upgrade',c.kind,int(price),
@@ -2514,9 +2527,10 @@ async def admin_upgrade_save(req):
             return j({'error':'Нельзя менять тип улучшения'},400)
         x.title=str(d.get('title',''))[:120]
         x.base_price=price
-        x.value=value
-        x.value_decimal=decimal_value
-        x.description=str(d.get('description',''))[:255]
+        x.value=1 if kind=='auto' else value
+        x.value_decimal=None if kind=='auto' else decimal_value
+        x.description=('Одна покупка навсегда: 1 автотап/сек, энергия не расходуется'
+                       if kind=='auto' else str(d.get('description',''))[:255])
         x.active=bool(d.get('active',x.active if x.id else True))
         db.commit()
         return j({'ok':True})
@@ -2548,6 +2562,8 @@ async def admin_upgrade_level_save(req):
             value,decimal_value=validated_upgrade_setting(kind,d.get('value'))
         except (TypeError,ValueError,InvalidOperation):
             return j({'error':'Проверьте уровень, цену и эффект: клик до сотых Е, остальные целые'},400)
+        if kind=='auto':
+            return j({'error':'Для автотапа уровни отключены. Можно изменить только стоимость покупки.'},400)
         x=db.query(ClickerUpgradeLevel).filter_by(kind=kind,level=level).first()
         if x is None:
             x=ClickerUpgradeLevel(kind=kind,level=level)
@@ -2564,12 +2580,14 @@ async def admin_upgrade_level_delete(req):
     try:
         if not has_perm(db,uid,'settings'):return j({'error':'Forbidden'},403)
         x=db.query(ClickerUpgradeLevel).filter_by(id=int(d.get('id'))).first()
+        if x and x.kind=='auto':
+            return j({'error':'У автотапа нет редактируемых уровней'},400)
         if x:db.delete(x);db.commit()
         return j({'ok':True})
     finally:db.close()
 CLICKER_EDITABLE_SETTINGS={
     'tap_reward','max_energy','daily_bonus_base','daily_bonus_cap','auto_enabled',
-    'energy_regen_seconds','daily_e_cap_tap','daily_e_cap_auto','transfer_commission_percent'
+    'energy_regen_seconds','daily_e_cap_tap','daily_e_cap_auto','daily_auto_taps_limit','transfer_commission_percent'
 }
 
 async def admin_settings(req):
@@ -2614,6 +2632,13 @@ async def admin_settings_save(req):
                 if not 1<=m<=10000000:raise ValueError()
             except (ValueError,TypeError):
                 return j({'error':'Некорректный лимит энергии'},400)
+        if 'daily_auto_taps_limit' in values:
+            try:
+                cap=int(values['daily_auto_taps_limit'])
+                if str(cap)!=values['daily_auto_taps_limit'] or not 1<=cap<=100000:
+                    raise ValueError()
+            except (TypeError,ValueError):
+                return j({'error':'Дневной лимит автотапов: целое число от 1 до 100 000'},400)
         for k,v in values.items():
             row=db.query(ClickerSetting).filter_by(key=k).first()
             if not row:db.add(ClickerSetting(key=k,value=v))
