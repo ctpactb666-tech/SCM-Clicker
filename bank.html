@@ -511,6 +511,16 @@ nav button.active{background:linear-gradient(145deg,#e4b964,#9f6c2c)!important;b
 .client-avatar{background:linear-gradient(155deg,#ffe5aa,#a87c3c);color:#0b3030}
 .client-card-info strong{color:#f7e3b7}
 .client-open{border:1px solid #d8b370a8;border-radius:12px}
+.client-card-info .client-tag-open{min-height:0;min-width:0;box-shadow:none!important;border:0;padding:0;background:none;text-align:left;font:750 14px Georgia,serif;color:#f7e3b7;overflow-wrap:anywhere}
+.client-card-info .client-tag-open:hover{text-decoration:underline}
+.client-card-info .client-tag-open.client-tag{font:500 11px system-ui,sans-serif;color:#b5d4c6;margin-top:4px;display:block}
+.profile-summary-card{padding:16px 17px;margin:13px 0;background:linear-gradient(145deg,#192e33,#091e29);border:1px solid #c49d638c;border-radius:19px;box-shadow:0 7px 22px #0007}
+.profile-summary-card h3{font:750 19px Georgia,serif;margin:0 0 12px;color:#ffe0a0}
+.profile-summary-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 14px}
+.profile-summary-grid>div{min-width:0;display:flex;align-items:start;flex-direction:column;gap:3px;border-top:1px solid #cab17d2c;padding:10px 0}
+.profile-summary-grid span{font-size:10px;color:#b9c4c1}
+.profile-summary-grid strong{font-size:12px;color:#faf0d8;overflow-wrap:anywhere}
+.profile-summary-grid strong.good{color:#6af4b1}
 #clientDetails[hidden]{display:none!important}
 @media(min-width:700px){#overviewGrid{max-width:730px;margin-inline:auto}.credit-rating-card,.quickbar{max-width:730px;margin-inline:auto!important}.featured-offers{max-width:760px;margin-inline:auto!important}.workspace-grid{grid-template-columns:repeat(3,minmax(0,1fr))}}
 @media(max-width:390px){#bankHeader{padding-left:9px;padding-right:9px;grid-template-columns:38px minmax(0,1fr) 38px}#bankHeader .header-circle{width:37px;height:37px;min-width:37px;min-height:37px}#bankHeader #refresh{min-height:37px}#bankHeader .crest{width:120px}.profile-photo-ring{flex-basis:84px;width:84px;height:84px}.profile-hero{gap:12px;padding:15px 11px}.profile-hero-text h2{font-size:21px}.offer-tile{grid-template-columns:34px minmax(0,1fr) 67px;gap:4px 7px;padding:12px 10px}.offer-symbol{font-size:25px}.quick-action{min-height:100px;padding:8px 2px}#clientProfile .credit-review-director{padding:13px}}
@@ -530,7 +540,14 @@ nav button.active{background:linear-gradient(145deg,#e4b964,#9f6c2c)!important;b
 <p class="muted">Чужой счёт можно открыть только после разрешения суперадмина. Разрешение временное и может позволять только просмотр либо просмотр с исправлением баланса. Служебные счета защищены.</p>
 <article class="card"><label class="field">Игровой ник, @username или Telegram ID<input id="clientSearchInput" placeholder="Найти игрока" autocomplete="off"></label><button class="primary" id="clientSearchButton">Найти игрока</button><p id="clientSearchStatus" class="muted"></p><div id="clientSearchResults" class="list"></div><button id="moreClients" type="button" hidden>Показать ещё зарегистрированных игроков</button><p class="muted bank-private-note">Счета появляются автоматически после регистрации ника и тега в SCM Bot. Обычные игроки не видят этот список.</p></article>
 <article class="card" id="clientRequestCard" hidden><h3>Запросить разрешение</h3><p id="clientRequestTarget" class="muted"></p><label class="field">Что необходимо?<select id="clientAccessScope"><option value="view">Только просмотр</option><option value="manage">Просмотр и исправление игрового баланса</option></select></label><label class="field">Причина обращения<input id="clientRequestReason" maxlength="250" placeholder="Причина обращения — от 8 символов"></label><button class="primary" id="clientRequestSubmit">Отправить запрос суперадмину</button></article>
-<article class="card" id="clientDetails" hidden><div class="section-head"><h2 id="clientDetailName"></h2><span class="badge">Разрешённый доступ</span></div><div class="rating-report"><strong id="clientRating">Рейтинг: 100%</strong><p id="clientRatingDetails"></p><div id="clientCreditHistory"></div></div><div id="creditReviewDirector" class="credit-review-director" hidden><h3>Решение суперадмина по рейтингу</h3><p class="muted">После проверки обстоятельств можно оставить 100% или установить другой показатель. Решение и причина сохраняются в журнале. Следующие просрочки продолжат снижать установленный рейтинг.</p><label class="field">Итоговый рейтинг, %<input id="creditReviewScore" type="number" min="0" max="100" step="1" inputmode="numeric"></label><label class="field">Основание решения<textarea id="creditReviewReason" rows="2" maxlength="250" placeholder="Причина изменения от 12 символов"></textarea></label><button id="creditReviewSave" class="primary" type="button">Применить решение по рейтингу</button></div><p class="eyebrow">Баланс счёта</p><div class="big" id="clientBalance">—</div><h3>Кредиты и вклады</h3><div id="clientContracts"></div><h3>Последние операции</h3><div id="clientHistory"></div><div id="clientAdjustArea" hidden><h3>Исправить баланс</h3><p class="muted">Требуется разрешение на исправление. Любое изменение записывается в журнал суперадминов, включая исполнителя и причину.</p><label class="field">Начисление (+) или списание (−), Е<input id="clientAdjustment" type="number" step="1" min="-10000" max="10000" inputmode="numeric"></label><label class="field">Причина исправления<input id="clientAdjustmentReason" maxlength="250" placeholder="Не менее 12 символов"></label><button id="clientAdjustConfirm" class="primary">Подтвердить изменение баланса</button></div></article>
+<article class="card" id="clientDetails" hidden><div class="section-head"><h2 id="clientDetailName"></h2><span class="badge">Разрешённый доступ</span></div><div class="rating-report"><strong id="clientRating">Рейтинг: 100%</strong><p id="clientRatingDetails"></p><div id="clientCreditHistory"></div></div><article class="profile-summary-card"><h3>♟ Карточка игрока</h3><div class="profile-summary-grid">
+ <div><span>Игровой ID</span><strong id="profileSummaryId">—</strong></div>
+ <div><span>Статус доступа</span><strong class="good">Разрешён</strong></div>
+ <div><span>Игровой тег</span><strong id="profileSummaryTag">—</strong></div>
+ <div><span>Кредитный рейтинг</span><strong id="profileSummaryScore">100%</strong></div>
+ <div><span>Договоров</span><strong id="profileSummaryContracts">0</strong></div>
+ <div><span>Баланс счёта</span><strong id="profileSummaryBalance">—</strong></div>
+ </div></article><div id="creditReviewDirector" class="credit-review-director" hidden><h3>Решение суперадмина по рейтингу</h3><p class="muted">После проверки обстоятельств можно оставить 100% или установить другой показатель. Решение и причина сохраняются в журнале. Следующие просрочки продолжат снижать установленный рейтинг.</p><label class="field">Итоговый рейтинг, %<input id="creditReviewScore" type="number" min="0" max="100" step="1" inputmode="numeric"></label><label class="field">Основание решения<textarea id="creditReviewReason" rows="2" maxlength="250" placeholder="Причина изменения от 12 символов"></textarea></label><button id="creditReviewSave" class="primary" type="button">Применить решение по рейтингу</button></div><p class="eyebrow">Баланс счёта</p><div class="big" id="clientBalance">—</div><h3>Кредиты и вклады</h3><div id="clientContracts"></div><h3>Последние операции</h3><div id="clientHistory"></div><div id="clientAdjustArea" hidden><h3>Исправить баланс</h3><p class="muted">Требуется разрешение на исправление. Любое изменение записывается в журнал суперадминов, включая исполнителя и причину.</p><label class="field">Начисление (+) или списание (−), Е<input id="clientAdjustment" type="number" step="1" min="-10000" max="10000" inputmode="numeric"></label><label class="field">Причина исправления<input id="clientAdjustmentReason" maxlength="250" placeholder="Не менее 12 символов"></label><button id="clientAdjustConfirm" class="primary">Подтвердить изменение баланса</button></div></article>
 <article class="card"><div class="section-head"><h2>Запросы доступа</h2><button id="clientRequestsRefresh" class="flat">Обновить ↻</button></div><div id="clientRequests"></div></article></section>
 <section id="clientProfile" hidden aria-label="Отдельная карточка игрока">
  <button id="clientProfileBack" class="profile-back flat" type="button">‹ Назад к игрокам</button>
@@ -609,6 +626,7 @@ async function load(){if(busy)return;try{
  $('uiRevision').textContent='Интерфейс SCM: '+(app.ui_revision||'старая версия');
  message('SCM Банк · '+(app.role==='director'?'Кабинет директора':app.role==='manager'?'Кабинет руководителя':app.role==='employee'?'Рабочее место сотрудника':'Личный кабинет'));
  $('content').hidden=false;$('navigation').hidden=activeTab==='clientProfile';
+ if(activeTab==='clientProfile'&&clientShown)await openClient(clientShown,true);
  }catch(e){
   // Keep the last display on a transient timeout, but immediately hide
   // private data when Telegram identity or bank permission is revoked.
@@ -1064,6 +1082,11 @@ async function openClient(userId,refreshOnly=false){
   $('profileName').textContent=result.person.name;
   $('profileId').textContent='Telegram ID '+result.person.id;
   $('profileTag').textContent=(result.person.tag?'Игровой тег: '+result.person.tag:'')+(result.person.username?' · @'+result.person.username:'');
+  $('profileSummaryId').textContent=String(result.person.id);
+  $('profileSummaryTag').textContent=result.person.tag||'—';
+  $('profileSummaryScore').textContent=rating.score+'%';
+  $('profileSummaryContracts').textContent=fmt(result.contracts.length);
+  $('profileSummaryBalance').textContent=fmt(result.balance)+' Е';
   $('clientBalance').textContent=fmt(result.balance)+' Е';
   $('clientContracts').replaceChildren();
   for(const item of result.contracts){
