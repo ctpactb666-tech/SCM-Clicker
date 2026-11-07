@@ -369,13 +369,14 @@ class FractionalTapAndUpgradeResetTests(unittest.TestCase):
                     a=db.query(api.ClickerAccount).filter_by(user_id=4001).one()
                     api.regen(db,a)
                     db.commit()
-                    self.assertEqual(a.auto_taps_total,3)
-                    self.assertEqual(a.energy,0)
-                    self.assertEqual(a.e_balance,41)
+                    self.assertEqual(a.auto_taps_total,61)
+                    self.assertEqual(a.auto_taps_today,61)
+                    self.assertEqual(a.energy,2)
+                    self.assertEqual(a.e_balance,70)
                     self.assertEqual(a.tap_fraction,.5)
-                    self.assertEqual(api.game_earned(a),6.5)
+                    self.assertEqual(api.game_earned(a),35.5)
                     awards=db.query(api.ClickerTapOutbox).all()
-                    self.assertEqual([(x.amount,x.reason) for x in awards],[(1,'clicker_auto_credit')])
+                    self.assertEqual([(x.amount,x.reason) for x in awards],[(30,'clicker_auto_credit')])
 
     def test_auto_upgrade_uses_configured_tap_rate_not_level_count(self):
         with self.sessions() as db:
@@ -390,10 +391,12 @@ class FractionalTapAndUpgradeResetTests(unittest.TestCase):
         with self.sessions() as db:
             a=db.query(api.ClickerAccount).filter_by(user_id=4001).one()
             api.regen(db,a)
-            self.assertEqual(a.auto_earned_today,180)
+            self.assertEqual(a.auto_earned_today,60)
+            self.assertEqual(a.auto_per_sec,1)
+            self.assertEqual(a.energy,1000)
             events=db.query(api.ClickerTapOutbox).filter_by(
                 user_id=4001,reason='clicker_auto_credit').all()
-            self.assertEqual([e.amount for e in events],[180])
+            self.assertEqual([e.amount for e in events],[60])
 
     def test_reset_one_or_all_upgrades_preserves_balance_and_earning_history(self):
         with self.sessions() as db:
