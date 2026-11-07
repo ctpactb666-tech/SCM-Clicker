@@ -705,7 +705,12 @@ async function send(data){if(busy)return;busy=true;savePending(data);controls();
 function request(action,extra={}){if(busy||pending||!connected)return;const t=current();void send({action,table_id:t.id,request_key:crypto.randomUUID(),hand_id:t.hand?.id,version:t.version,...extra})}
 function confirmAction(title,text,callback){confirmation=callback;$('confirmTitle').textContent=title;$('confirmText').textContent=text;openPanel('confirmPanel')}
 function act(action){const t=current();if(!t?.legal)return;if(action==='raise'||action==='allin'){openBetPanel();return}request(action)}
-function goCasino(){location.assign('/casino'+location.search+location.hash)}
+let casinoRedirecting=false;
+function goCasino(){
+ if(casinoRedirecting)return;
+ casinoRedirecting=true;
+ location.assign('/casino'+location.search+location.hash);
+}
 function leave(toCasino){if(!app?.own_table){if(toCasino)goCasino();return}if(pending||busy){message('Сначала проверьте результат последнего действия',true);return}confirmAction('Выйти из-за стола?',current()?.hand?(current().seats[current().own_seat]?.stack===0?'Вы уже поставили ва-банк. Раздача будет доиграна, ваша доля банка вернётся на общий баланс.':'Текущие карты будут сброшены. Оставшиеся фишки вернутся после завершения раздачи.'):'Оставшиеся фишки вернутся на общий баланс SCM.',()=>{exitAfter=toCasino;request('leave')})}
 function back(){if(document.querySelector('dialog[open]')){closePanels();return}leave(true)}
 $('openCombinations').onclick=()=>{acknowledgedCombination=combinationKey;$('openCombinations').classList.remove('combo-alert');updateCombination();openPanel('combinationPanel');const selected=$('combinationBody').querySelector('.currentCombo');if(selected)$('combinationBody').scrollTop=selected.offsetTop-$('combinationBody').offsetTop;};$('tables').onclick=()=>openPanel('lobby');$('menu').onclick=togglePokerMenu;$('back').onclick=back;try{tg?.BackButton?.onClick(back);syncBack()}catch(_){}
