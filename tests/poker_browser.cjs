@@ -284,7 +284,10 @@ const fs=require('fs'),assert=require('node:assert/strict');
  await page.locator('#menu').click();await page.locator('[data-open="rules"]').click();assert.match(await page.locator('#rules').innerText(),/Побочные банки/);
  await page.evaluate(()=>Telegram.WebApp.BackButton.handler());assert.equal(await page.locator('#rules').isVisible(),false);
  await page.locator('#back').click();assert.equal(await page.locator('#confirmPanel').isVisible(),true);
- await page.locator('#confirmAction').click();await page.waitForURL('**/casino?source=telegram#tgWebAppData=test');
+ await Promise.all([
+  page.waitForURL('**/casino?source=telegram#tgWebAppData=test',{waitUntil:'commit'}),
+  page.locator('#confirmAction').click(),
+ ]);
  assert.equal(actions.filter(a=>a.action==='leave').length,1);
  fail=true;await page.goto('https://poker.test/poker');await page.waitForFunction(()=>!document.getElementById('retry').hidden);
  assert.equal(await page.locator('#openJoin').isDisabled(),true);
