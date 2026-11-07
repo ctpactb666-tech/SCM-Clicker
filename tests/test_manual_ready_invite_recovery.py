@@ -127,7 +127,9 @@ class ManualReadyTests(unittest.TestCase):
                 chat=SimpleNamespace(type="private"),
                 answer=AsyncMock(),
             )
-            ready = {"slot": 1, "token": "12345", "participants": 21}
+            ready = {"slot": 1, "token": "12345", "participants": 21,
+                     "collector_nick":"Organizer", "collector_tag":"T88",
+                     "filled":True}
             with (patch.object(handlers, "is_admin", return_value=True),
                   patch.object(handlers, "_run_bot_db",
                                new_callable=AsyncMock,
@@ -137,7 +139,7 @@ class ManualReadyTests(unittest.TestCase):
                 self.assertEqual(message.answer.await_count, 1)
                 kwargs = message.answer.await_args.kwargs
                 button = kwargs["reply_markup"].inline_keyboard[0][0]
-                self.assertEqual(button.callback_data, "ready_invite:1:12345")
+                self.assertEqual(button.callback_data, "manual_invite:1:12345")
                 published.assert_not_awaited()
         asyncio.run(scenario())
 
@@ -157,16 +159,20 @@ class ManualReadyTests(unittest.TestCase):
                 text = message.answer.await_args.args[0]
                 self.assertIn("Сбор №1:", text)
                 self.assertIn("Подтверждено спонсоров 13/14", text)
-                self.assertIn("Приглашения пока НЕ отправлялись", text)
+                self.assertIn("Пока некого приглашать", text)
         asyncio.run(scenario())
 
-    def test_admin_keyboard_only_shows_shortcut_when_ready(self):
+    def test_admin_keyboard_always_shows_manual_invite_in_any_mode(self):
         for ready in (False, True):
-            kb = Keyboards.admin_root_keyboard(
-                show_danger_zone=False, show_ready_invite=ready
-            )
-            labels = [button.text for row in kb.keyboard for button in row]
-            self.assertEqual("🎮 Пригласить всех в игру" in labels, ready)
+            for show_collection_start in (False, True):
+                kb = Keyboards.admin_root_keyboard(
+                    show_danger_zone=False, show_ready_invite=ready,
+                    show_collection_start=show_collection_start,
+                )
+                labels = [button.text for row in kb.keyboard for button in row]
+                self.assertEqual(labels.count("🎮 Пригласить всех в игру"), 1)
+                if show_collection_start:
+                    self.assertEqual(labels[3], "🎮 Пригласить всех в игру")
 
 
 if __name__ == "__main__":

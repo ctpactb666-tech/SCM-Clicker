@@ -146,15 +146,15 @@ class ReadyInviteRecoveryTests(unittest.TestCase):
             answer=AsyncMock(),
         )
         with patch.object(handlers, "Database", return_value=db), \
-             patch.object(handlers, "ready_invite_snapshot",
-                          side_effect=lambda db,slot: READY if slot == 1 else None), \
+             patch.object(handlers, "manual_invite_snapshot",
+                          side_effect=lambda db,slot: dict(READY,filled=True) if slot == 1 else None), \
              patch.object(handlers, "is_admin", return_value=True), \
              patch.object(handlers, "_run_bot_db", side_effect=direct_db):
             asyncio.run(handlers.cmd_invite_all(message, None))
         message.answer.assert_awaited_once()
         markup = message.answer.await_args.kwargs["reply_markup"]
         callbacks = [b.callback_data for row in markup.inline_keyboard for b in row]
-        self.assertEqual(callbacks, ["ready_invite:1:101"])
+        self.assertEqual(callbacks, ["manual_invite:1:101"])
 
     def test_invite1_reports_real_blocker_and_never_sends_invites(self):
         db = FakeDB()
@@ -165,7 +165,7 @@ class ReadyInviteRecoveryTests(unittest.TestCase):
             answer=AsyncMock(),
         )
         with patch.object(handlers, "Database", return_value=db), \
-             patch.object(handlers, "ready_invite_snapshot", return_value=None), \
+             patch.object(handlers, "manual_invite_snapshot", return_value=None), \
              patch.object(handlers, "ready_invite_blockers",
                           return_value=["Есть чеки на проверке: 1."]), \
              patch.object(handlers, "is_admin", return_value=True), \
@@ -175,13 +175,13 @@ class ReadyInviteRecoveryTests(unittest.TestCase):
         self.assertIn("Приглашения пока НЕ отправлялись", message.answer.await_args.args[0])
         self.assertNotIn("reply_markup", message.answer.await_args.kwargs)
 
-    def test_admin_root_reveals_recovery_shortcut_only_if_ready(self):
+    def test_admin_root_reveals_manual_shortcut_before_capacity_is_full(self):
         from keyboards import Keyboards
         with_ready = Keyboards.admin_root_keyboard(False, show_ready_invite=True)
         without = Keyboards.admin_root_keyboard(False, show_ready_invite=False)
         labels = lambda kb: [button.text for row in kb.keyboard for button in row]
         self.assertIn("🎮 Пригласить всех в игру", labels(with_ready))
-        self.assertNotIn("🎮 Пригласить всех в игру", labels(without))
+        self.assertEqual(labels(without).count("🎮 Пригласить всех в игру"), 1)
 
 
 if __name__ == "__main__":

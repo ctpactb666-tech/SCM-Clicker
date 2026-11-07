@@ -84,6 +84,51 @@ def ready_invite_snapshot(db, slot):
             "participants": count}
 
 
+
+def manual_invite_snapshot(db, slot):
+    """Return an OPEN round with confirmed recipients, regardless of limits.
+
+    Unlike ready_invite_snapshot this intentionally permits sending invites
+    before all spots fill. It does not admit unpaid players or bypass
+    saved-collector/round-token and duplicate-publication safeguards.
+    """
+    if slot not in (1, 2) or not db.is_collection_roster_open(slot):
+        return None
+    collector = configured_collector(db, slot)
+    token = collector_round_token(db, slot)
+    if not collector or not token:
+        return None
+    if db.get_setting(f"collection_ready_invite_claim_{slot}", "") == str(token):
+        return None
+    if slot == 1:
+        if db.get_setting("collection_1_game_invite_published_token", "") == str(token):
+            return None
+        is_test = db.get_setting("collection_test_mode", "0") == "1"
+        approved = [
+            p for p in db.get_current_collection_roster(1)
+            if p.role == ParticipantRole.GUEST or (
+                p.role in (ParticipantRole.DONAT, ParticipantRole.RUBY)
+                and (p.paid or (is_test and p.approved_at is not None)))
+        ]
+        count = len(approved)
+    else:
+        record = db.get_collection_slot(2)
+        if record is None or record.status != "open":
+            return None
+        try:
+            settings = json.loads(record.settings_json or "{}")
+        except (TypeError, ValueError):
+            return None
+        if not isinstance(settings, dict) or settings.get("game_invitation"):
+            return None
+        count = len(db.get_collection_two_invite_recipients(None))
+    if not count:
+        return None
+    return {"slot": slot, "token": str(token),
+            "collector_nick": collector["nick"], "collector_tag": collector["tag"],
+            "participants": count, "filled": ready_invite_snapshot(db, slot) is not None}
+
+
 def invite_readiness_problems(db, slot):
     """Explain why a full-looking public board has no invitation button.
 
