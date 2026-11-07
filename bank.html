@@ -388,13 +388,161 @@ footer{color:#b4b7a3}
 .ledger-selected{display:flex;justify-content:space-between;align-items:center;gap:9px;background:#125036;border:1px solid #bca05d87;border-radius:11px;padding:7px 12px;margin-bottom:12px}
 .ledger-selected span{color:#f5e4af;font-size:12px}
 .ledger-person-link{background:transparent;border:0;box-shadow:none;text-decoration:underline;font-weight:750;color:#ffe0a0;padding:3px 0;font-size:13px;min-height:25px;text-align:left}
-.tax-example{color:#cde9c4;background:#0a3728;border:1px solid #a889537b;border-radius:12px;padding:12px;font-size:12px}.tax-example strong{color:#f3d88a}#payrollTaxSettings button{width:100%}#salaryNetEstimate{margin-top:-3px;font-size:12px;color:#96e4b4}</style></head><body><header><div class="crest" aria-label="Эмблема SCM Банка"><svg viewBox="0 0 64 64" width="45" height="45" fill="none" aria-hidden="true"><path d="M5 22 32 7 59 22" stroke="#F8DA91" stroke-width="5" stroke-linejoin="round"/><path d="M11 23h42M10 52h44M6 59h52" stroke="#F8DA91" stroke-width="5" stroke-linecap="round"/><path d="M17 27v22M28 27v22M39 27v22M50 27v22" stroke="#F8DA91" stroke-width="5" stroke-linecap="round"/><path d="M7 60h50" stroke="#FFF2BA" stroke-width="2" stroke-linecap="round"/></svg></div><div class="brand-title"><h1>SCM БАНК</h1><p id="roleTitle">Единый банк экосистемы</p></div><span id="visibilityPill" class="visibility-pill" hidden>Закрытый доступ</span><button id="refresh" class="flat" aria-label="Обновить">↻</button></header><main><p id="status" role="status" aria-live="polite">Подключаемся к SCM Банку…</p><div id="operationReceipt" class="receipt" hidden role="status"><span class="receipt-mark">✓</span><div><strong id="receiptTitle">Операция подтверждена</strong><p id="receiptDetail"></p></div><button id="receiptClose" class="flat" aria-label="Скрыть уведомление">×</button></div><button id="retryPending" hidden>Повторить незавершённую операцию</button><div id="content" hidden>
+.tax-example{color:#cde9c4;background:#0a3728;border:1px solid #a889537b;border-radius:12px;padding:12px;font-size:12px}.tax-example strong{color:#f3d88a}#payrollTaxSettings button{width:100%}#salaryNetEstimate{margin-top:-3px;font-size:12px;color:#96e4b4}
+/* SCM Bank / 2026-11-07. Implemented premium midnight + champagne gold direction. */
+:root{--bg:#040e17;--panel:#081a24;--gold:#f4d591;--muted:#b4c7ca;--line:#bd975f80;--green:#6cf6af;--red:#ffa5a0}
+html{background:#030c15;scroll-behavior:smooth}
+body{background:radial-gradient(ellipse 85% 350px at 50% -130px,#204b4b68,transparent 80%),linear-gradient(165deg,#06131b 0%,#031116 46%,#030c13 100%);color:#f9f2e0;font-size:14px}
+body:before{opacity:.10;background:linear-gradient(120deg,transparent 28%,#e2ae5322 49%,transparent 61%);z-index:0}
+#bankHeader{position:relative;max-width:1040px;margin:auto;display:grid;grid-template-columns:45px minmax(0,1fr) 45px;align-items:start;justify-items:center;gap:7px;padding:calc(12px + env(safe-area-inset-top)) 16px 15px;background:linear-gradient(180deg,#030f18ed,#04151c88 75%,transparent);border-bottom:1px solid #e8bb7033;min-height:133px}
+#bankHeader .brand-title{grid-column:2;grid-row:1;text-align:center;align-self:start;min-width:0}
+#bankHeader .crest{display:block;width:134px;height:53px;margin:auto auto -4px;border:0;box-shadow:none;background:none;padding:0}
+#bankHeader .crest svg{width:100%;height:100%;filter:drop-shadow(0 3px 8px #daa64e57)}
+#bankHeader .brand-title h1{font:800 clamp(23px,6.3vw,33px)/1.05 Georgia,serif;letter-spacing:1.5px;color:#ffe5a6;text-shadow:0 0 14px #d6a3545a;white-space:nowrap}
+#bankHeader .brand-title p{margin:5px 0 0;font-size:11px;letter-spacing:.03em;color:#c8c0a7;white-space:normal}
+#bankHeader .header-circle{display:grid;place-items:center;width:40px;height:40px;min-height:40px;min-width:40px;align-self:start;margin-top:16px;border-radius:50%;background:linear-gradient(140deg,#0b202b,#04121b);border:1px solid #a78c5957;box-shadow:inset 0 1px #ffffff17;color:#e6c481;font-size:23px;font-weight:600;padding:0}
+#bankHeader #bankMenuOpen{grid-column:1;grid-row:1}#bankHeader #refresh{grid-column:3;grid-row:1;margin:16px 0 0;font-size:27px;max-width:none;border:1px solid #a78c5957;background:linear-gradient(140deg,#0b202b,#04121b);padding:0}
+#bankHeader .visibility-pill{right:9px;bottom:2px;font-size:9px;opacity:.72;padding:2px 6px;border:0;background:none}
+main{max-width:1040px;padding:15px 14px calc(105px + env(safe-area-inset-bottom))}
+#status:not(.error){font-size:11px;color:#9bb6ad;min-height:0;opacity:.7}
+.dashboard-welcome{font-size:10px;letter-spacing:.22em;color:#d9bd80}
+.dashboard-welcome #helloRole{font-size:11px;color:#c5d1c5}
+.card{background:linear-gradient(145deg,#102630,#071821 65%,#04131d);border:1px solid #a38b648c;border-radius:21px;box-shadow:inset 0 1px #ffffff0b,0 11px 27px #0009}
+h1,h2,h3{color:#f7dca5}h2{font-family:Georgia,serif}
+button:not(.flat){box-shadow:inset 0 1px #ffffff18,0 3px 10px #0005}
+button.primary{background:linear-gradient(140deg,#ffeab7,#e2b961 48%,#b98232 73%,#ffdc8e)!important;color:#11251d!important;border-color:#fbe0a0!important;box-shadow:inset 0 1px #fffbd1,0 4px 17px #e6ad5140!important}
+button:focus-visible,a:focus-visible{outline:2px solid #fff0b6;outline-offset:3px}
+input,textarea,select{background:linear-gradient(140deg,#091e24,#04141a);border:1px solid #ae997275;color:#fff8e9}
+.card.gold,#overviewGrid .card.gold{position:relative;overflow:hidden;border:2px solid #ffe8a5;border-radius:26px;min-height:222px;padding:22px 18px;background:radial-gradient(ellipse at 66% 5%,#fff7d9bf,transparent 57%),linear-gradient(131deg,#ab772b,#fee9a7 31%,#f4ce7d 51%,#b8873e 76%,#eec886);box-shadow:inset 0 0 0 2px #fff9,inset 0 8px 30px #fff5,0 0 29px #dfab5d52,0 15px 30px #0008}
+#overviewGrid .card.gold:after{content:"";position:absolute;inset:0;right:0;top:0;width:auto;height:auto;background:linear-gradient(118deg,transparent 17%,#fff9 21%,transparent 25%,transparent 54%,#fff6 63%,transparent 67%);transform:none;opacity:.55}
+#overviewGrid .card.gold>.eyebrow{position:relative;z-index:2;color:#4c341e!important;letter-spacing:.16em!important;font-size:12px;text-align:center}
+#overviewGrid .card.gold .big{font:800 clamp(28px,8.2vw,49px)/1.12 Georgia,serif!important;color:#24180f;letter-spacing:-.035em;text-shadow:0 1px #fff9;white-space:normal;overflow-wrap:normal}
+#overviewGrid .card.gold #myName{font-size:15px;color:#45311a;position:relative;z-index:2}
+#overviewGrid .card.gold .muted{color:#695238!important;font-size:11px!important;position:relative;z-index:2}
+#overviewGrid .card.gold .hero-ornament{top:31px;right:12px;z-index:1;opacity:.70}
+#overviewGrid .card.gold #walletHistoryOpen{position:relative;z-index:2;background:linear-gradient(100deg,#a57226,#dfab55 60%,#b17d31);color:#fff9e2;border:1px solid #fbe4b6;box-shadow:inset 0 1px #fffd,0 3px 15px #5e330f55;border-radius:99px;font-size:14px}
+.credit-rating-card{background:radial-gradient(ellipse at 75% -10%,#126a5888,transparent 70%),linear-gradient(130deg,#064b3d,#012c28 64%,#061d28)!important;border:1px solid #55b998a6;box-shadow:inset 0 0 22px #21d29412,0 7px 22px #000a;border-radius:22px;min-height:176px}
+.credit-rating-card h2{font:750 clamp(19px,5.4vw,26px)/1.03 Georgia,serif;color:#f8e3b4;max-width:245px}
+.credit-rating-card .credit-score{font:800 clamp(31px,8vw,47px) Georgia,serif;color:#72ffb3}
+.credit-rating-card .eyebrow{color:#b5d6c7}
+.credit-track{height:11px;border:1px solid #a4efb0a8;box-shadow:inset 0 2px 7px #0009;background:#084a39}
+.credit-track span{background:linear-gradient(90deg,#bcec81,#35ef9e);box-shadow:0 0 12px #4afaa890}
+.quickbar{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:9px;margin:14px 0 22px}
+.quick-action{min-height:108px;padding:13px 4px;border-radius:17px;background:linear-gradient(140deg,#123b39,#061c24 54%,#07151d);border:1px solid #dfb267ab;box-shadow:inset 0 1px #ffffff15,0 7px 16px #0009;gap:6px}
+.quick-action>span{font-size:30px;height:34px;line-height:1;color:#ffe1a0}
+.quick-action strong{color:#fff1d4;font-size:12px;line-height:1.25;overflow-wrap:normal}
+.quick-action small{font-size:10px;color:#a6c7bf}
+.featured-offers>.section-head{align-items:center;gap:10px;margin:6px 0 13px}
+.featured-offers .section-head h2{font:750 clamp(20px,5.6vw,27px)/1.05 Georgia,serif;color:#ffe1a6;overflow-wrap:normal;max-width:62%;margin:0}
+.featured-offers .section-head button{flex:0 0 auto;max-width:38%;font-size:11px;color:#eed398;white-space:normal;padding:6px;text-align:right}
+.offer-grid{grid-template-columns:1fr;gap:10px}
+.offer-tile{display:grid;grid-template-columns:43px minmax(0,1fr) 73px;grid-template-areas:"symbol copy rate" "symbol copy select";align-items:center;gap:3px 9px;min-height:102px;padding:14px 12px;border-radius:19px;border:1px solid #d7aa6299;background:radial-gradient(circle at 0% 100%,#a66a2640,transparent 29%),linear-gradient(136deg,#142831,#0b1b28 80%);box-shadow:inset 0 1px #ffe5a013,0 7px 19px #000a}
+.offer-symbol{grid-area:symbol;font:700 29px Georgia;color:#f1c975;text-shadow:0 0 10px #e6b86363}
+.offer-content{grid-area:copy;min-width:0}
+.offer-tile h3{font:750 clamp(15px,4.4vw,19px)/1.1 Georgia,serif;color:#f4e1b9;overflow-wrap:normal;word-break:normal;margin:0 0 6px}
+.offer-tile p{font-size:11px;line-height:1.45;color:#b7c7c5;overflow-wrap:break-word}
+.offer-rate{grid-area:rate;display:grid;place-items:center;border:0;background:none;padding:0;white-space:normal}
+.offer-rate strong{color:#67f3a8;font:800 25px Georgia,serif;line-height:1}
+.offer-rate small{font-size:9px;color:#d8c9a1}
+.offer-tile button.offer-open{grid-area:select;justify-self:center;font-size:13px;font-weight:750;min-height:32px;min-width:63px;border:1px solid #e6ba7377;border-radius:50px;background:linear-gradient(150deg,#ffdfa4,#b78937);color:#182722;padding:5px 8px;line-height:1.1}
+#directorFinance{margin:0 0 18px}#directorFinance .section-head{margin:10px 0}
+#workspaceFinanceSlot #directorFinance>.section-head{display:none}
+#workspaceFinanceSlot #treasuryCard{position:relative;overflow:hidden;background:radial-gradient(circle at 90% 10%,#dcb26138,transparent 42%),linear-gradient(138deg,#102b39,#071a26);border-color:#daaf6999;border-radius:22px;padding:18px}
+#workspaceFinanceSlot #treasuryCard .big{font:800 clamp(27px,7vw,42px) Georgia,serif;color:#fce1a0;text-shadow:0 0 14px #d8ac5455}
+#workspaceFinanceSlot #directorStats{background:transparent;border:0;box-shadow:none;padding:0;margin:12px 0}
+#workspaceFinanceSlot #directorStats .stats{gap:8px}
+#workspaceFinanceSlot #directorStats .stat{background:linear-gradient(150deg,#16303d,#081b24);border:1px solid #b6955b70;border-radius:14px;padding:12px 9px}
+#workspaceFinanceSlot #directorStats .stat b{color:#e9c782;font-size:clamp(13px,3vw,21px);overflow-wrap:anywhere}
+#workspaceFinanceSlot .analytics-card{padding:16px;border-radius:21px}
+#workspaceFinanceSlot .analytics-chart{background:linear-gradient(160deg,#071e29,#052a26);border-color:#47977d73}
+#workspaceFinanceSlot #payrollOverview{margin:14px 0}
+.workspace-title{text-align:center;margin:3px 0 17px}
+.workspace-title .eyebrow{letter-spacing:.19em;color:#e5c180;font-weight:800}
+.workspace-title h2{font:800 28px Georgia,serif;color:#ffe4a8;margin:7px 0}
+.workspace-title .muted{max-width:510px;margin:5px auto 0}
+.management-tabs{display:flex;gap:6px;overflow-x:auto;scrollbar-width:none;padding:0 0 6px;margin:0 0 14px;max-width:100%}
+.management-tabs::-webkit-scrollbar{display:none}
+.management-tabs button{font-size:11px;white-space:nowrap;flex:0 0 auto;min-height:39px;border-radius:12px;padding:7px 11px;border:1px solid #a2845661;background:#0b1b26;color:#e6d9bb}
+.management-tabs button.active{background:linear-gradient(135deg,#d6a656,#674620);border-color:#f4d691;color:#fff8e8}
+.workspace-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.workspace-link{min-height:107px;background:linear-gradient(140deg,#18313d,#071b25);border:1px solid #be9c6087;padding:14px;border-radius:15px}
+.workspace-link strong{color:#f9e2b2;line-height:1.3}
+.workspace-link small{font-size:11px;color:#b4c8c9}
+.workspace-symbol{color:#f6d78e}
+nav{background:linear-gradient(180deg,#062922f5,#031923fc);border:1px solid #bf985c98;border-bottom:none;border-radius:20px 20px 0 0;box-shadow:0 -9px 30px #000d;max-width:1040px;margin:auto;padding:8px max(8px,env(safe-area-inset-right)) calc(8px + env(safe-area-inset-bottom)) max(8px,env(safe-area-inset-left));gap:5px}
+nav button{min-height:64px;font-size:11px;line-height:1.2;color:#e3e4ce}
+nav button span{font:750 24px Georgia,serif;color:#eacb89}
+nav button.active{background:linear-gradient(145deg,#e4b964,#9f6c2c)!important;border:1px solid #ffe5a5!important;border-radius:18px;color:#fff9ea!important;box-shadow:inset 0 1px #fff8,0 4px 13px #0009}
+.bank-menu-links{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.bank-menu-links button{padding:13px 8px;min-height:57px}
+#clientProfile{max-width:760px;margin:0 auto;padding-bottom:36px;animation:profile-enter .16s ease-out}
+@keyframes profile-enter{from{opacity:.65;transform:translateY(6px)}to{opacity:1;transform:none}}
+#clientProfile .profile-back{display:inline-flex;align-items:center;color:#f6d38f;font-size:14px;padding:9px 4px;margin:1px 0 11px;min-height:35px}
+.profile-hero{display:flex;gap:17px;align-items:center;padding:18px 14px;margin-bottom:13px;border-radius:22px;background:radial-gradient(circle at 7% 0%,#65552b5c,transparent 42%),linear-gradient(138deg,#0e2630,#051923);border:1px solid #ca9c587f;box-shadow:inset 0 1px #fff1,0 9px 27px #0008}
+.profile-photo-ring{position:relative;flex:0 0 112px;width:112px;height:112px;border-radius:50%;border:3px solid #e9bc6f;box-shadow:0 0 0 5px #c58a3c24,0 0 27px #d7aa5860;overflow:hidden;background:radial-gradient(circle at 30% 20%,#4d785e,#0a2731 74%)}
+.profile-photo-ring img{display:block;width:100%;height:100%;object-fit:cover}
+.profile-photo-ring #profilePhotoFallback{position:absolute;inset:0;display:grid;place-items:center;font:bold 27px Georgia,serif;color:#f9e4a6;text-shadow:0 2px 8px #000}
+.profile-hero-text{min-width:0;flex:1}
+.profile-hero-text .eyebrow{color:#b6c9c3;font-size:10px;letter-spacing:1.2px}
+.profile-hero-text h2{font:750 clamp(21px,6vw,33px)/1.1 Georgia,serif;margin:6px 0;color:#ffe4a9;overflow-wrap:anywhere}
+.profile-id{color:#edce8c;font-size:12px;margin:5px 0}
+.profile-tag{color:#cbdcce;font-size:12px;margin:5px 0 9px;overflow-wrap:anywhere}
+.profile-access{display:inline-flex;align-items:center;padding:6px 10px;border:1px solid #3fb981b3;border-radius:99px;background:linear-gradient(120deg,#0c573e,#072a2e);color:#9dffc4;font-size:11px;font-weight:750}
+#clientProfile #clientDetails{background:transparent;border:0;box-shadow:none;padding:0;margin:0}
+#clientProfile #clientDetails>.section-head{display:none}
+#clientProfile #clientDetails>.eyebrow{margin:21px 0 7px;color:#b4c8c5;font-size:12px}
+#clientProfile #clientDetails>#clientBalance{color:#f8d895;text-shadow:0 0 16px #dba8543f;font-size:clamp(29px,8vw,43px);margin:6px 0 16px}
+#clientProfile #clientDetails>h3{font:750 20px Georgia,serif;margin:20px 0 12px;color:#f4d493}
+#clientProfile #clientDetails>.rating-report{padding:18px;border:1px solid #5dbe929a;border-radius:20px;background:radial-gradient(circle at 90% 5%,#216f5080,transparent 65%),linear-gradient(140deg,#063b34,#031f28);box-shadow:0 0 25px #178f6357,inset 0 1px #ffffff20;margin-bottom:15px}
+#clientProfile .rating-report>strong{display:block;font:800 clamp(22px,6vw,32px) Georgia,serif;color:#6dffad}
+#clientProfile .rating-report p{font-size:12px;color:#c0dbcb}
+#clientProfile .rating-report .row{gap:10px;flex-wrap:wrap}
+#clientProfile .credit-review-director{padding:17px;margin:15px 0 18px;background:linear-gradient(147deg,#152c35,#071d29);border:1px solid #d5ae6d90;border-radius:20px;box-shadow:0 8px 23px #0008}
+#clientProfile .credit-review-director h3{font:750 clamp(20px,5vw,25px) Georgia,serif;line-height:1.15;color:#ffe1a3}
+#clientProfile .credit-review-director .muted{font-size:12px;color:#c0c9c3}
+#clientProfile .credit-review-director input,#clientProfile .credit-review-director textarea{border:1px solid #b9a1717a;border-radius:11px;background:#061d26;color:#fff7e7}
+#clientProfile .credit-review-director textarea{min-height:97px;resize:vertical}
+#clientProfile .credit-review-director button{min-height:49px;border-radius:100px;font-size:13px}
+#clientProfile #clientContracts,#clientProfile #clientHistory{padding:12px 17px;border:1px solid #aa946871;border-radius:17px;background:linear-gradient(135deg,#112a34,#091c27)}
+#clientProfile #clientAdjustArea{border-radius:17px;padding:17px;margin-top:17px;border:1px solid #b68b5875;background:#0d242e}
+#clientProfile #clientAdjustArea .primary{width:100%;margin-top:8px}
+.bank-client-card{border:1px solid #bda05b60;border-radius:14px;background:linear-gradient(140deg,#112d35,#081f28);padding:12px;margin:0 0 9px}
+.bank-client-card+.bank-client-card{margin:0 0 9px}
+.client-avatar{background:linear-gradient(155deg,#ffe5aa,#a87c3c);color:#0b3030}
+.client-card-info strong{color:#f7e3b7}
+.client-open{border:1px solid #d8b370a8;border-radius:12px}
+.client-card-info .client-tag-open{min-height:0;min-width:0;box-shadow:none!important;border:0;padding:0;background:none;text-align:left;font:750 14px Georgia,serif;color:#f7e3b7;overflow-wrap:anywhere}
+.client-card-info .client-tag-open:hover{text-decoration:underline}
+.client-card-info .client-tag-open.client-tag{font:500 11px system-ui,sans-serif;color:#b5d4c6;margin-top:4px;display:block}
+.home-contracts{margin:15px 0;padding:16px 16px 13px;background:linear-gradient(142deg,#142b36,#081d26);border-color:#c29d648f}
+.home-contracts .section-head{margin:0 0 7px}
+.home-contracts .section-head h2{margin:0;font:750 23px Georgia,serif;color:#f8d79a}
+.home-contracts .section-head button{font-size:12px;padding:5px 6px;white-space:nowrap}
+.home-contract-row{display:flex;align-items:center;text-align:left;width:100%;gap:10px;min-height:63px;margin:7px 0 0;padding:9px 10px;border-radius:12px;background:linear-gradient(148deg,#1a3540,#0a1c26);border:1px solid #a08e6975}
+.home-contract-symbol{display:grid;place-items:center;width:41px;height:41px;border-radius:10px;background:linear-gradient(140deg,#086849,#06352a);border:1px solid #63d69b85;color:#a3ffcd;font-size:21px;flex-shrink:0}
+.home-contract-copy{display:flex;flex:1;min-width:0;flex-direction:column;gap:5px}
+.home-contract-copy strong{font:750 14px Georgia,serif;color:#fff0c8;overflow-wrap:anywhere}
+.home-contract-copy small{font-size:11px;color:#b7c9c4}
+.home-contract-amount{color:#76f1ab;font-size:13px;text-align:right;overflow-wrap:anywhere}
+.profile-summary-card{padding:16px 17px;margin:13px 0;background:linear-gradient(145deg,#192e33,#091e29);border:1px solid #c49d638c;border-radius:19px;box-shadow:0 7px 22px #0007}
+.profile-summary-card h3{font:750 19px Georgia,serif;margin:0 0 12px;color:#ffe0a0}
+.profile-summary-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 14px}
+.profile-summary-grid>div{min-width:0;display:flex;align-items:start;flex-direction:column;gap:3px;border-top:1px solid #cab17d2c;padding:10px 0}
+.profile-summary-grid span{font-size:10px;color:#b9c4c1}
+.profile-summary-grid strong{font-size:12px;color:#faf0d8;overflow-wrap:anywhere}
+.profile-summary-grid strong.good{color:#6af4b1}
+#clientDetails[hidden]{display:none!important}
+@media(min-width:700px){#overviewGrid{max-width:730px;margin-inline:auto}.credit-rating-card,.quickbar{max-width:730px;margin-inline:auto!important}.featured-offers{max-width:760px;margin-inline:auto!important}.workspace-grid{grid-template-columns:repeat(3,minmax(0,1fr))}}
+@media(max-width:390px){#bankHeader{padding-left:9px;padding-right:9px;grid-template-columns:38px minmax(0,1fr) 38px}#bankHeader .header-circle{width:37px;height:37px;min-width:37px;min-height:37px}#bankHeader #refresh{min-height:37px}#bankHeader .crest{width:120px}.profile-photo-ring{flex-basis:84px;width:84px;height:84px}.profile-hero{gap:12px;padding:15px 11px}.profile-hero-text h2{font-size:21px}.offer-tile{grid-template-columns:34px minmax(0,1fr) 67px;gap:4px 7px;padding:12px 10px}.offer-symbol{font-size:25px}.quick-action{min-height:100px;padding:8px 2px}#clientProfile .credit-review-director{padding:13px}}
+@media(max-height:500px) and (orientation:landscape){#bankHeader{min-height:106px}.profile-hero{max-width:650px}nav{position:sticky}main{padding-bottom:20px}}
+@media(prefers-reduced-motion:reduce){#clientProfile{animation:none}html{scroll-behavior:auto}}
+</style></head><body><header id="bankHeader"><button id="bankMenuOpen" type="button" class="header-circle" aria-label="Открыть меню банка">☰</button><div class="brand-title"><div class="crest" aria-label="Эмблема SCM Банка"><svg viewBox="0 0 186 73" role="img" aria-label="SCM с короной и лавровыми ветвями" xmlns="http://www.w3.org/2000/svg"><defs><linearGradient id="goldCrown" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#fff4c8"/><stop offset=".46" stop-color="#d6a64d"/><stop offset="1" stop-color="#92621e"/></linearGradient></defs><path d="M67 33 65 15 79 23 92 4 105 23 120 15 117 33Z" stroke="#ffe6a3" stroke-width="1.3" fill="url(#goldCrown)"/><path d="M68 38h49v7H68Z" fill="url(#goldCrown)"/><path d="M15 55Q26 33 49 19M171 55Q160 33 137 19" stroke="#d8aa59" stroke-width="2.2" fill="none"/><path d="M18 50q-8-13-6-18 11 4 14 16m1-9q-9-13-5-19 12 7 12 17m1-9Q29 16 32 10q12 9 10 19M168 50q8-13 6-18-11 4-14 16m-1-9q9-13 5-19-12 7-12 17m-1-9q6-12 3-18-12 9-10 19" stroke="#e5b96c" fill="#b78d48"/><text x="93" y="68" text-anchor="middle" fill="#f6d58d" font-family="Georgia,serif" font-size="27" font-weight="800" stroke="#8f602a" stroke-width=".35">SCM</text></svg></div><h1>SCM БАНК</h1><p id="roleTitle">Финансы экосистемы</p></div><span id="visibilityPill" class="visibility-pill" hidden>Закрытый доступ</span><button id="refresh" class="header-circle" type="button" aria-label="Обновить данные SCM Банка">↻</button></header><main><p id="status" role="status" aria-live="polite">Подключаемся к SCM Банку…</p><div id="operationReceipt" class="receipt" hidden role="status"><span class="receipt-mark">✓</span><div><strong id="receiptTitle">Операция подтверждена</strong><p id="receiptDetail"></p></div><button id="receiptClose" class="flat" aria-label="Скрыть уведомление">×</button></div><button id="retryPending" hidden>Повторить незавершённую операцию</button><div id="content" hidden>
 <section id="home"><div class="dashboard-welcome"><span class="live-dot"></span>SCM FINANCE <span id="helloRole">Личный кабинет</span></div><div class="grid" id="overviewGrid"><article class="card gold"><div class="hero-ornament" aria-hidden="true"><span>Е</span><span>Е</span><span>Е</span></div><p class="eyebrow">МОЙ ЕДИНЫЙ БАЛАНС</p><div class="big" id="myBalance">—</div><strong id="myName"></strong><p class="muted">Игровые Е · Синхронизация SCM Bot и Clicker</p><button id="walletHistoryOpen">История операций <span aria-hidden="true">›</span></button></article></div>
-<article class="card credit-rating-card"><div class="section-head"><div><p class="eyebrow">МОЯ КРЕДИТНАЯ ИСТОРИЯ</p><h2>Кредитный рейтинг</h2></div><strong class="credit-score" id="myCreditScore">100%</strong></div><div class="credit-track"><span id="myCreditProgress" style="width:100%"></span></div><div class="credit-summary"><span id="myCreditOnTime">Без просрочек</span><span id="myCreditLate">Просрочек: 0</span></div><p id="creditExplanation" class="muted">Начальный рейтинг каждого игрока — 100%. Своевременные выплаты сохраняют высокий рейтинг.</p></article><div class="quickbar"><button class="quick-action" data-tab="products"><span>◈</span><strong>Открыть вклад</strong><small>Программы</small></button><button class="quick-action" data-tab="products"><span>♧</span><strong>Кредит</strong><small>Подать заявку</small></button><button class="quick-action" id="walletQuick"><span>▤</span><strong>История</strong><small>Движение Е</small></button></div><section class="featured-offers" id="homeOffersSection"><div class="section-head"><h2>Программы вкладов</h2><button data-tab="products" class="flat">Все программы ›</button></div><div class="offer-grid" id="homeOffers"></div></section><section class="director-finance" id="directorFinance" hidden><div class="section-head"><h2>Панель директора</h2><span class="badge">Только суперадминистраторы</span></div><article class="card" id="treasuryCard" hidden><p class="eyebrow">Казна банка</p><div class="big" id="treasury">—</div><div class="row"><small>Свободно с учётом резервов</small><b id="available"></b></div><p id="budgetWarning" class="muted"></p></article><div class="card" id="directorStats" hidden><div class="stats"><div class="stat"><b id="staffCount"></b><small>Сотрудников и директоров</small></div><div class="stat"><b id="loanTotal"></b><small>Долг по кредитам · Е</small></div><div class="stat"><b id="publicStatus"></b><small>Видимость пользователям</small></div></div></div>
-<article class="card analytics-card" id="analyticsCard" hidden><div class="section-head"><h2>Обзор SCM Банка</h2><span class="badge">Последние 7 дней</span></div><div class="analytics-kpis"><div><small>Активные вклады</small><b id="analyticsDeposits">0</b></div><div><small>Выданные кредиты</small><b id="analyticsLoans">0</b></div><div><small>Заявок на рассмотрении</small><b id="analyticsPending">0</b></div></div><div id="analyticsChart" class="analytics-chart" role="img" aria-label="Движение средств банка за семь дней"></div><p class="muted">Фактическое чистое движение Е по журналу. Отрицательные значения — выплаты банка, положительные — поступления. График не является доходностью вкладов.</p></article><article class="card" id="payrollOverview" hidden><div class="section-head"><h2>Зарплаты персонала</h2><span class="badge">Единый учёт SCM Bot</span></div><div class="analytics-kpis"><div><small>Окладов назначено / месяц</small><b id="salaryBudget">—</b></div><div><small>Выплачено чистыми</small><b id="salaryPaidMonth">—</b></div><div><small>Налога удержано</small><b id="salaryTaxMonth">—</b></div></div><p class="muted">Выплат в этом месяце: <strong id="salaryPaymentsCount">—</strong></p><p class="muted">Зарплаты начисляются действующим администраторам по правилам SCM Bot. Оклад — это настройка будущих начислений, а не мгновенная выплата.</p><div class="actions"><button id="payrollRun" class="primary">Проверить и начислить положенные зарплаты</button><button data-tab="staff">Оклады сотрудников</button></div></article></section><div class="grid"><article class="card"><h2>Кредиты</h2><p class="muted" id="loanSummary"></p><button class="primary" data-tab="products">Условия и мои договоры</button></article><article class="card"><h2>Вклады</h2><p class="muted" id="depositSummary"></p><button data-tab="products">Вклады и доходность</button></article></div>
+<article class="card credit-rating-card"><div class="section-head"><div><p class="eyebrow">МОЯ КРЕДИТНАЯ ИСТОРИЯ</p><h2>Кредитный рейтинг</h2></div><strong class="credit-score" id="myCreditScore">100%</strong></div><div class="credit-track"><span id="myCreditProgress" style="width:100%"></span></div><div class="credit-summary"><span id="myCreditOnTime">Без просрочек</span><span id="myCreditLate">Просрочек: 0</span></div><p id="creditExplanation" class="muted">Начальный рейтинг каждого игрока — 100%. Своевременные выплаты сохраняют высокий рейтинг.</p></article><div class="quickbar"><button class="quick-action" id="quickDeposit" type="button"><span aria-hidden="true">◈</span><strong>Открыть вклад</strong><small>Программы</small></button><button class="quick-action" id="quickLoan" type="button"><span aria-hidden="true">♧</span><strong>Кредит</strong><small>Подать заявку</small></button><button class="quick-action" id="walletQuick" type="button"><span aria-hidden="true">▤</span><strong>История</strong><small>Движение Е</small></button></div><section class="featured-offers" id="homeOffersSection"><div class="section-head"><h2>Программы вкладов</h2><button data-tab="products" class="flat">Все программы ›</button></div><div class="offer-grid" id="homeOffers"></div></section><section class="director-finance" id="directorFinance" hidden><div class="section-head"><h2>Панель директора</h2><span class="badge">Только суперадминистраторы</span></div><article class="card" id="treasuryCard" hidden><p class="eyebrow">Казна банка</p><div class="big" id="treasury">—</div><div class="row"><small>Свободно с учётом резервов</small><b id="available"></b></div><p id="budgetWarning" class="muted"></p></article><div class="card" id="directorStats" hidden><div class="stats"><div class="stat"><b id="staffCount"></b><small>Сотрудников и директоров</small></div><div class="stat"><b id="loanTotal"></b><small>Долг по кредитам · Е</small></div><div class="stat"><b id="publicStatus"></b><small>Видимость пользователям</small></div></div></div>
+<article class="card analytics-card" id="analyticsCard" hidden><div class="section-head"><h2>Обзор SCM Банка</h2><span class="badge">Последние 7 дней</span></div><div class="analytics-kpis"><div><small>Активные вклады</small><b id="analyticsDeposits">0</b></div><div><small>Выданные кредиты</small><b id="analyticsLoans">0</b></div><div><small>Заявок на рассмотрении</small><b id="analyticsPending">0</b></div></div><div id="analyticsChart" class="analytics-chart" role="img" aria-label="Движение средств банка за семь дней"></div><p class="muted">Фактическое чистое движение Е по журналу. Отрицательные значения — выплаты банка, положительные — поступления. График не является доходностью вкладов.</p></article><article class="card" id="payrollOverview" hidden><div class="section-head"><h2>Зарплаты персонала</h2><span class="badge">Единый учёт SCM Bot</span></div><div class="analytics-kpis"><div><small>Окладов назначено / месяц</small><b id="salaryBudget">—</b></div><div><small>Выплачено чистыми</small><b id="salaryPaidMonth">—</b></div><div><small>Налога удержано</small><b id="salaryTaxMonth">—</b></div></div><p class="muted">Выплат в этом месяце: <strong id="salaryPaymentsCount">—</strong></p><p class="muted">Зарплаты начисляются действующим администраторам по правилам SCM Bot. Оклад — это настройка будущих начислений, а не мгновенная выплата.</p><div class="actions"><button id="payrollRun" class="primary">Проверить и начислить положенные зарплаты</button><button data-tab="staff">Оклады сотрудников</button></div></article></section><section class="card home-contracts"><div class="section-head"><h2>Мои договоры</h2><button data-tab="products" type="button" class="flat">Подробнее ›</button></div><div id="homeContracts"></div><p id="loanSummary" hidden></p><p id="depositSummary" hidden></p></section>
 <article class="card" id="staffHome" hidden><h2>Рабочее место</h2><div class="row"><div><strong>Кредитные заявки</strong><small>Проверка и одобрение сотрудниками банка</small></div><button data-tab="applications" id="applicationCount">Открыть</button></div><div class="row" id="staffShortcut" hidden><div><strong>Персонал банка</strong><small>Тот же состав, что в администрации SCM Bot</small></div><button data-tab="staff">Управлять</button></div></article>
 <article class="card" id="payrollCard" hidden><p class="eyebrow">Моя зарплата</p><div class="big" id="mySalary"></div><p class="muted" id="salaryNetEstimate"></p><p class="muted" id="salaryDate"></p><span class="badge">Общий оклад с SCM Bot</span></article><article class="card" id="salaryHistoryCard" hidden><h2>Мои выплаты зарплаты</h2><div id="salaryHistory"></div></article></section>
-<section id="workspace" hidden><div class="section-head"><h2>Управление SCM Банком</h2><span class="badge">Рабочее место</span></div><p class="muted">Выберите раздел. Права доступа к казне, счетам и настройкам проверяются банком.</p><div class="workspace-grid" id="workspaceLinks"></div></section>
+<section id="workspace" hidden><div class="workspace-title"><p class="eyebrow">SCM БАНК · РУКОВОДСТВО</p><h2>Панель руководителя</h2><p class="muted">Казна, кредитные заявки, программы вкладов и операции банка — в одном кабинете.</p></div><div id="managementTabs" class="management-tabs"></div><div id="workspaceFinanceSlot"></div><div class="section-head"><h2>Управление банком</h2></div><div class="workspace-grid" id="workspaceLinks"></div></section>
 <section id="products" hidden><div class="section-head"><h2>Финансовые услуги</h2></div><article class="card rating-card"><div><span class="eyebrow">КРЕДИТНЫЙ РЕЙТИНГ SCM</span><div class="rating-number" id="myCreditRating">100%</div><p class="muted" id="myRatingDetails">Стартовый рейтинг — 100%</p></div><div class="rating-indicator"><div id="myRatingFill"></div></div><p class="muted">Внутренний кредитный рейтинг начинается со 100%. За просрочку 1–7 дней — минус 5%, 8–30 дней — минус 10%, свыше 30 дней — минус 20%. Платежи в срок не снижают рейтинг.</p></article><div class="grid"><article class="card"><h3>Условия кредита</h3><p class="muted" id="loanTerms"></p><label class="field">Сумма, Е<input id="loanAmount" type="number" min="1" step="1" inputmode="numeric"></label><p class="muted" id="loanPreview"></p><button class="primary" id="applyLoan">Отправить заявку</button></article><article class="card"><h3>Условия вклада</h3><label class="field">Программа вклада<select id="depositProduct"></select></label><p class="muted" id="depositTerms"></p><label class="field">Сумма, Е<input id="depositAmount" type="number" min="1" step="1" inputmode="numeric"></label><p class="muted" id="depositPreview"></p><button class="primary" id="openDeposit">Открыть вклад</button></article></div><div id="contracts"><div class="section-head"><h2>Мои кредиты</h2></div><div id="loanContracts" class="list contracts-list"></div><div class="section-head"><h2>Мои вклады</h2></div><div id="depositContracts" class="list contracts-list"></div></div><p class="policy">Проценты фиксируются на весь срок договора. Сложных процентов и автоматических штрафов нет. При досрочном закрытии вклада возвращается только внесённая сумма. Выключение новых продуктов не меняет действующие договоры.</p></section>
 <section id="offers" hidden><button class="workspace-back flat" data-tab="workspace" type="button">‹ Все разделы управления</button><div class="section-head"><h2>Условия вкладов</h2><span class="badge">Руководитель банка</span></div><article class="card" id="depositMaster"><form id="depositRules"><h3>Доступность вкладов</h3><p class="muted">Только директор включает и выключает открытие новых вкладов. Действующие договоры продолжают работать без изменения.</p><label class="switch"><input type="checkbox" id="deposits_enabled">Разрешить открывать новые вклады</label><button class="primary" type="submit">Сохранить доступность вкладов</button></form></article><p class="muted" id="depositAvailability"></p><p class="muted">Создавайте до 12 предложений: название, процент за весь срок, количество дней, минимальную и максимальную сумму. Выключенный вклад нельзя открыть заново, но действующие договоры продолжаются на прежних условиях. Включение новых вкладов доступно директору выше; руководитель банка управляет программами ниже.</p><div id="offerEditor" class="list"></div><div class="actions"><button id="offerAdd">+ Добавить программу</button><button class="primary" id="offerSave">Сохранить программы</button></div></section>
 <section id="clients" hidden><button class="workspace-back flat" data-tab="workspace" type="button">‹ Все разделы управления</button>
@@ -402,8 +550,32 @@ footer{color:#b4b7a3}
 <p class="muted">Чужой счёт можно открыть только после разрешения суперадмина. Разрешение временное и может позволять только просмотр либо просмотр с исправлением баланса. Служебные счета защищены.</p>
 <article class="card"><label class="field">Игровой ник, @username или Telegram ID<input id="clientSearchInput" placeholder="Найти игрока" autocomplete="off"></label><button class="primary" id="clientSearchButton">Найти игрока</button><p id="clientSearchStatus" class="muted"></p><div id="clientSearchResults" class="list"></div><button id="moreClients" type="button" hidden>Показать ещё зарегистрированных игроков</button><p class="muted bank-private-note">Счета появляются автоматически после регистрации ника и тега в SCM Bot. Обычные игроки не видят этот список.</p></article>
 <article class="card" id="clientRequestCard" hidden><h3>Запросить разрешение</h3><p id="clientRequestTarget" class="muted"></p><label class="field">Что необходимо?<select id="clientAccessScope"><option value="view">Только просмотр</option><option value="manage">Просмотр и исправление игрового баланса</option></select></label><label class="field">Причина обращения<input id="clientRequestReason" maxlength="250" placeholder="Причина обращения — от 8 символов"></label><button class="primary" id="clientRequestSubmit">Отправить запрос суперадмину</button></article>
-<article class="card" id="clientDetails" hidden><div class="section-head"><h2 id="clientDetailName"></h2><span class="badge">Разрешённый доступ</span></div><div class="rating-report"><strong id="clientRating">Рейтинг: 100%</strong><p id="clientRatingDetails"></p><div id="clientCreditHistory"></div></div><div id="creditReviewDirector" class="credit-review-director" hidden><h3>Решение суперадмина по рейтингу</h3><p class="muted">После проверки обстоятельств можно оставить 100% или установить другой показатель. Решение и причина сохраняются в журнале. Следующие просрочки продолжат снижать установленный рейтинг.</p><label class="field">Итоговый рейтинг, %<input id="creditReviewScore" type="number" min="0" max="100" step="1" inputmode="numeric"></label><label class="field">Основание решения<textarea id="creditReviewReason" rows="2" maxlength="250" placeholder="Причина изменения от 12 символов"></textarea></label><button id="creditReviewSave" class="primary" type="button">Применить решение по рейтингу</button></div><p class="eyebrow">Баланс счёта</p><div class="big" id="clientBalance">—</div><h3>Кредиты и вклады</h3><div id="clientContracts"></div><h3>Последние операции</h3><div id="clientHistory"></div><div id="clientAdjustArea" hidden><h3>Исправить баланс</h3><p class="muted">Требуется разрешение на исправление. Любое изменение записывается в журнал суперадминов, включая исполнителя и причину.</p><label class="field">Начисление (+) или списание (−), Е<input id="clientAdjustment" type="number" step="1" min="-10000" max="10000" inputmode="numeric"></label><label class="field">Причина исправления<input id="clientAdjustmentReason" maxlength="250" placeholder="Не менее 12 символов"></label><button id="clientAdjustConfirm" class="primary">Подтвердить изменение баланса</button></div></article>
+<article class="card" id="clientDetails" hidden><div class="section-head"><h2 id="clientDetailName"></h2><span class="badge">Разрешённый доступ</span></div><div class="rating-report"><strong id="clientRating">Рейтинг: 100%</strong><p id="clientRatingDetails"></p><div id="clientCreditHistory"></div></div><article class="profile-summary-card"><h3>♟ Карточка игрока</h3><div class="profile-summary-grid">
+ <div><span>Игровой ID</span><strong id="profileSummaryId">—</strong></div>
+ <div><span>Статус доступа</span><strong class="good">Разрешён</strong></div>
+ <div><span>Игровой тег</span><strong id="profileSummaryTag">—</strong></div>
+ <div><span>Кредитный рейтинг</span><strong id="profileSummaryScore">100%</strong></div>
+ <div><span>Договоров</span><strong id="profileSummaryContracts">0</strong></div>
+ <div><span>Баланс счёта</span><strong id="profileSummaryBalance">—</strong></div>
+ </div></article><div id="creditReviewDirector" class="credit-review-director" hidden><h3>Решение суперадмина по рейтингу</h3><p class="muted">После проверки обстоятельств можно оставить 100% или установить другой показатель. Решение и причина сохраняются в журнале. Следующие просрочки продолжат снижать установленный рейтинг.</p><label class="field">Итоговый рейтинг, %<input id="creditReviewScore" type="number" min="0" max="100" step="1" inputmode="numeric"></label><label class="field">Основание решения<textarea id="creditReviewReason" rows="2" maxlength="250" placeholder="Причина изменения от 12 символов"></textarea></label><button id="creditReviewSave" class="primary" type="button">Применить решение по рейтингу</button></div><p class="eyebrow">Баланс счёта</p><div class="big" id="clientBalance">—</div><h3>Кредиты и вклады</h3><div id="clientContracts"></div><h3>Последние операции</h3><div id="clientHistory"></div><div id="clientAdjustArea" hidden><h3>Исправить баланс</h3><p class="muted">Требуется разрешение на исправление. Любое изменение записывается в журнал суперадминов, включая исполнителя и причину.</p><label class="field">Начисление (+) или списание (−), Е<input id="clientAdjustment" type="number" step="1" min="-10000" max="10000" inputmode="numeric"></label><label class="field">Причина исправления<input id="clientAdjustmentReason" maxlength="250" placeholder="Не менее 12 символов"></label><button id="clientAdjustConfirm" class="primary">Подтвердить изменение баланса</button></div></article>
 <article class="card"><div class="section-head"><h2>Запросы доступа</h2><button id="clientRequestsRefresh" class="flat">Обновить ↻</button></div><div id="clientRequests"></div></article></section>
+<section id="clientProfile" hidden aria-label="Отдельная карточка игрока">
+ <button id="clientProfileBack" class="profile-back flat" type="button">‹ Назад к игрокам</button>
+ <div class="profile-hero">
+  <div class="profile-photo-ring" id="profilePhotoRing">
+   <img id="profilePhoto" alt="Фото профиля игрока в Telegram" hidden>
+   <span id="profilePhotoFallback" aria-hidden="true">SCM</span>
+  </div>
+  <div class="profile-hero-text">
+   <p class="eyebrow">КАРТОЧКА ИГРОКА SCM</p>
+   <h2 id="profileName">Игрок</h2>
+   <p id="profileId" class="profile-id"></p>
+   <p id="profileTag" class="profile-tag"></p>
+   <span class="profile-access">✓ Разрешённый доступ</span>
+  </div>
+ </div>
+ <div id="clientProfileBody"></div>
+</section>
 <section id="applications" hidden><button class="workspace-back flat" data-tab="workspace" type="button">‹ Все разделы управления</button><div class="section-head"><h2>Заявки на кредит</h2></div><p class="muted">Два этапа: сотрудник проверяет кредитную историю и отправляет рекомендацию; суперадмин подтверждает выдачу или отказывает. Без финального подтверждения Е не начисляются. Свою заявку рассматривать нельзя.</p><div id="applicationList" class="list contracts-list"></div></section>
 <section id="staff" hidden><button class="workspace-back flat" data-tab="workspace" type="button">‹ Все разделы управления</button><div class="section-head"><h2>Персонал банка</h2><button class="primary" id="hireOpen">+ Нанять</button></div><p class="muted">Действующие администраторы SCM Bot автоматически работают в банке как сотрудники. Назначение и снятие здесь меняет права в боте.</p><div id="staffList" class="list staff-list"></div></section>
 <section id="loanSettings" hidden><button class="workspace-back flat" data-tab="workspace" type="button">‹ Все разделы управления</button><div class="section-head"><h2>Условия кредитов</h2><span class="badge">Только директор</span></div><form id="loanRules" class="card"><h3>Кредитная политика</h3><p class="muted">Включайте новые кредитные заявки, настраивайте срок, проценты и лимиты. Проценты указаны за полный срок договора. Ранее выданные кредиты сохраняют прежние условия.</p><label class="switch"><input type="checkbox" id="loans_enabled">Разрешить новые кредиты</label><div class="form-grid"><label class="field">Срок кредита, дней<input id="loan_days" type="number" min="1" max="365" step="1" required></label><label class="field">Пользователям, % за весь срок<input id="loan_customer_bps" type="number" min="0" max="100" step=".01" required></label><label class="field">Сотрудникам, % за весь срок<input id="loan_employee_bps" type="number" min="0" max="100" step=".01" required></label><label class="field">Максимальный кредит пользователю, Е<input id="loan_customer_max" type="number" min="1" max="1000000000" step="1" required></label><label class="field">Максимальный кредит сотруднику, Е<input id="loan_employee_max" type="number" min="1" max="1000000000" step="1" required></label></div><p class="muted">Заявка не выдаёт деньги автоматически: сотрудник рекомендует решение, директор подтверждает выдачу. Все решения заносятся в журнал.</p><button class="primary" type="submit">Сохранить условия кредитов</button></form></section><section id="settings" hidden><button class="workspace-back flat" data-tab="workspace" type="button">‹ Все разделы управления</button><div class="actions"><button type="button" data-tab="loanSettings">Условия кредитов</button><button type="button" data-tab="offers">Условия вкладов</button></div><div class="section-head"><h2>Общие настройки банка</h2><span class="badge">Только директор</span></div><article class="card"><h3>Видимость SCM Банка</h3><p class="muted">Скрывается кнопка в «Наших играх», а вход обычных пользователей закрывается на сервере. Персонал сохраняет доступ. Действующие договоры можно обслуживать по ранее открытой ссылке.</p><div class="row"><b id="visibilityLabel"></b><button id="toggleVisibility"></button></div></article><article class="card" id="treasuryControl"><h3>Управление казной банка</h3><p class="muted">Директор может пополнять или уменьшать казну. Уменьшение не затрагивает резервы вкладов и джекпота. Любая операция сохраняется в финансовом журнале.</p><div class="treasury-modes" role="group" aria-label="Действие с казной"><button id="capitalAddMode" class="active" type="button" aria-pressed="true">+ Пополнить</button><button id="capitalRemoveMode" type="button" aria-pressed="false">− Уменьшить</button></div><label class="field">Сумма изменения казны, Е<input id="capitalAmount" type="number" min="1" max="10000000000000" step="1" inputmode="numeric" placeholder="Введите целую сумму Е"></label><p id="capitalPreview" class="treasury-preview" aria-live="polite">Выберите сумму</p><button id="capitalSave" class="primary" type="button">Пополнить казну</button></article>
@@ -426,13 +598,15 @@ footer{color:#b4b7a3}
 <details><summary>Журнал и резервные копии</summary><p>В «Журнале» проверяйте выплаты, изменения Е, разрешения, проценты, вклады и кредиты. Полный ZIP-бэкап SCM Bot + Clicker хранит банковские таблицы вместе с основной базой. Перед обновлением сделайте полный бэкап.</p></details></article></section>
 <section id="journal" hidden><button class="workspace-back flat" data-tab="workspace" type="button">‹ Все разделы управления</button><div class="section-head"><h2>Журнал банка</h2></div><article class="card"><h3>Движение Е</h3><p class="muted">Приход со знаком «+», выплата — «−». Учёт начинается с установки банка; прошлые списания не зачисляются повторно.</p><label class="field journal-filter">Показать операции <select id="ledgerSource"><option value="">Все источники</option></select></label><div id="ledgerCustomerFilter" class="ledger-selected" hidden><span id="ledgerCustomerLabel"></span><button type="button" id="clearLedgerCustomer" class="flat">Показать всех ×</button></div><p class="muted">Нажмите на имя игрока, чтобы открыть только его банковские операции. Заработок от кликов и автокликера здесь не отображается.</p><div id="moneyLog"></div><button id="moreLedger" hidden>Показать ещё операции</button></article><article class="card"><h3>Действия и договоры</h3><p class="muted">Для сохранения всей базы банка используйте полный ZIP «SCM Bot + Clicker» в суперадмин-панели бота.</p><div id="auditLog"></div><button id="moreAudit" hidden>Показать ещё</button></article></section>
 <footer><span class="footer-logo">♛ SCM</span> Е — игровая валюта SCM · Без вывода денег и обмена на реальные средства <small id="uiRevision" aria-label="Версия интерфейса" style="display:block;margin-top:7px;color:#9fc4a8">Версия приложения: проверяем…</small></footer></div></main><nav id="navigation" hidden></nav>
-<dialog id="creditDecisionPanel"><button class="close" aria-label="Закрыть">×</button><h2 id="creditDecisionTitle">Решение по заявке</h2><p id="creditDecisionInfo" class="muted"></p><label class="field">Причина рекомендации (от 8 символов)<textarea id="creditDecisionReason" rows="3" maxlength="250" placeholder="Опишите, почему рекомендуете одобрить или отказать"></textarea></label><p id="creditDecisionError" class="bad" role="alert"></p><button id="creditDecisionSend" class="primary">Подтвердить рекомендацию</button></dialog><dialog id="creditHistoryPanel"><button class="close" aria-label="Закрыть">×</button><h2>Кредитный рейтинг игрока</h2><strong id="loanCreditScore" class="credit-score">100%</strong><p id="loanCreditSummary" class="muted"></p><div id="loanCreditHistory"></div></dialog><dialog id="walletHistory"><button class="close" aria-label="Закрыть">×</button><h2>Мои операции</h2><div id="walletEntries"></div><button id="moreWallet" hidden>Показать ещё</button></dialog><dialog id="confirmPanel"><button class="close" aria-label="Закрыть">×</button><h2 id="confirmTitle"></h2><p id="confirmText"></p><label class="field" id="confirmAmountWrap" hidden>Сумма, Е<input id="confirmAmount" type="number" min="1" step="1" inputmode="numeric"></label><p id="confirmError" role="alert"></p><div class="actions"><button class="primary" id="confirmAction">Подтвердить</button><button class="cancel">Отмена</button></div></dialog>
+<dialog id="bankMenuDialog"><button class="close" aria-label="Закрыть">×</button><h2>SCM Банк · разделы</h2><div id="bankMenuLinks" class="bank-menu-links"></div></dialog><dialog id="creditDecisionPanel"><button class="close" aria-label="Закрыть">×</button><h2 id="creditDecisionTitle">Решение по заявке</h2><p id="creditDecisionInfo" class="muted"></p><label class="field">Причина рекомендации (от 8 символов)<textarea id="creditDecisionReason" rows="3" maxlength="250" placeholder="Опишите, почему рекомендуете одобрить или отказать"></textarea></label><p id="creditDecisionError" class="bad" role="alert"></p><button id="creditDecisionSend" class="primary">Подтвердить рекомендацию</button></dialog><dialog id="creditHistoryPanel"><button class="close" aria-label="Закрыть">×</button><h2>Кредитный рейтинг игрока</h2><strong id="loanCreditScore" class="credit-score">100%</strong><p id="loanCreditSummary" class="muted"></p><div id="loanCreditHistory"></div></dialog><dialog id="walletHistory"><button class="close" aria-label="Закрыть">×</button><h2>Мои операции</h2><div id="walletEntries"></div><button id="moreWallet" hidden>Показать ещё</button></dialog><dialog id="confirmPanel"><button class="close" aria-label="Закрыть">×</button><h2 id="confirmTitle"></h2><p id="confirmText"></p><label class="field" id="confirmAmountWrap" hidden>Сумма, Е<input id="confirmAmount" type="number" min="1" step="1" inputmode="numeric"></label><p id="confirmError" role="alert"></p><div class="actions"><button class="primary" id="confirmAction">Подтвердить</button><button class="cancel">Отмена</button></div></dialog>
 <dialog id="loanReviewPanel"><button class="close" aria-label="Закрыть">×</button><h2 id="loanReviewTitle">Рекомендация по кредиту</h2><p id="loanReviewDescription" class="muted"></p><label class="field">Причина решения<textarea id="loanReviewReason" rows="3" maxlength="250" placeholder="Оценка истории погашений и просрочек (от 8 символов)"></textarea></label><p id="loanReviewError" class="bad" role="alert"></p><div class="actions"><button class="primary" id="loanReviewContinue">Перейти к подтверждению</button><button class="cancel">Отмена</button></div></dialog><dialog id="hirePanel"><button class="close" aria-label="Закрыть">×</button><h2>Нанять сотрудника</h2><p class="muted">Найдите зарегистрированного пользователя по Telegram ID, игровому нику или @username. Назначение также даст ему права администратора SCM Bot.</p><label class="field">Найти пользователя<input id="peopleQuery" autocomplete="off" placeholder="ID, ник или @username"></label><button id="peopleSearch">Найти</button><p id="peopleStatus" class="muted" role="status"></p><div id="peopleList" class="list"></div></dialog>
 <script>
 'use strict';
 const $=id=>document.getElementById(id),tg=window.Telegram?.WebApp,fmt=n=>Number(n).toLocaleString('ru-RU'),percent=bps=>(bps/100).toLocaleString('ru-RU')+'%',date=value=>value?new Date(value).toLocaleDateString('ru-RU'):'ещё не было';
 tg?.ready();tg?.expand();try{tg?.setHeaderColor('#081628');tg?.setBackgroundColor('#071321')}catch(_){}
 let app=null,activeTab='home',busy=false,pending=null,confirmation=null,auditNext=null,auditEntries=[],searchId=0,settingsVersion=null,clientSelected=null,clientShown=null,ledgerNext=null,ledgerEntries=[],ledgerUser=null,ledgerUserName='',clientNext=null,clientRows=[];
+let clientProfileOrigin='clients',profilePhotoRequest=0;
+$('clientProfileBody').append($('clientDetails')); // Card lives on its own screen, never inside the roster.
 const storageKey='scm_bank_request_'+(tg?.initDataUnsafe?.user?.id||'unknown');try{pending=JSON.parse(sessionStorage.getItem(storageKey)||'null')}catch(_){}
 function savePending(value){pending=value;try{if(value)sessionStorage.setItem(storageKey,JSON.stringify(value));else sessionStorage.removeItem(storageKey)}catch(_){}$('retryPending').hidden=!value}
 function message(text,error=false){$('status').textContent=text;$('status').className=error?'error':''}
@@ -461,7 +635,8 @@ async function load(){if(busy)return;try{
  const next=await api('state');app=next;render();
  $('uiRevision').textContent='Интерфейс SCM: '+(app.ui_revision||'старая версия');
  message('SCM Банк · '+(app.role==='director'?'Кабинет директора':app.role==='manager'?'Кабинет руководителя':app.role==='employee'?'Рабочее место сотрудника':'Личный кабинет'));
- $('content').hidden=false;$('navigation').hidden=false;
+ $('content').hidden=false;$('navigation').hidden=activeTab==='clientProfile';
+ if(activeTab==='clientProfile'&&clientShown)await openClient(clientShown,true);
  }catch(e){
   // Keep the last display on a transient timeout, but immediately hide
   // private data when Telegram identity or bank permission is revoked.
@@ -469,10 +644,49 @@ async function load(){if(busy)return;try{
   if(!app){$('content').hidden=true;$('navigation').hidden=true}
   message(e.message,true);
  }}
-function showTab(id){if(!app)return;const legal=tabs();if(!legal.some(t=>t[0]===id))id='home';activeTab=id;for(const section of document.querySelectorAll('#content>section'))section.hidden=section.id!==id;document.querySelectorAll('nav button').forEach(b=>{const subtab=!['home','products','workspace','help'].includes(id);b.classList.toggle('active',b.dataset.tab===(subtab?'workspace':id))});if(id==='journal'){void loadAudit(false);void loadLedger(false)}if(id==='clients'){void loadAccess();void loadClients(false)}if(['settings','loanSettings','offers'].includes(id))fillSettings();if(id==='offers')renderOffers();window.scrollTo({top:0,behavior:'instant'})}
+function showTab(id){if(!app)return;const legal=tabs();if(!legal.some(t=>t[0]===id)&&!(id==='clientProfile'&&app.role!=='customer'&&clientShown))id='home';
+ activeTab=id;$('roleTitle').textContent=id==='clientProfile'?'Профиль игрока':'Финансы экосистемы';
+ for(const section of document.querySelectorAll('#content>section'))section.hidden=section.id!==id;
+ $('navigation').hidden=id==='clientProfile';
+ document.querySelectorAll('nav button').forEach(b=>{const subtab=!['home','products','workspace','help'].includes(id);b.classList.toggle('active',b.dataset.tab===(subtab?'workspace':id))});
+ if(id==='journal'){void loadAudit(false);void loadLedger(false)}
+ if(id==='clients'){void loadAccess();void loadClients(false)}
+ if(['settings','loanSettings','offers'].includes(id))fillSettings();
+ if(id==='offers')renderOffers();
+ if(id==='workspace')renderManagementTabs();
+ window.scrollTo({top:0,behavior:'instant'})
+}
 function tabs(){const base=[['home','Главная','⌂'],['products','Договоры','▤']];if(app.role!=='customer')base.push(['workspace','Управление','♜'],['applications','Кредитные заявки','▣'],['clients','Счета игроков','♧']);if(app.role==='manager'||app.role==='director')base.push(['offers','Условия вкладов','◈']);if(app.role==='director')base.push(['loanSettings','Условия кредитов','▤'],['staff','Персонал','♙'],['journal','Журнал','≡'],['settings','Общие настройки','⚙']);base.push(['help','Помощь','?']);return base}
 function navigationTabs(){return tabs().filter(t=>['home','products','workspace','help'].includes(t[0]))}
-function renderWorkspace(){const place=$('workspaceLinks');place.replaceChildren();for(const [id,title,icon] of tabs()){if(['home','products','workspace','help'].includes(id))continue;const entry=button('',()=>showTab(id));entry.className='workspace-link';entry.dataset.roleTarget=id;entry.append(element('span',icon,'workspace-symbol'),element('strong',title),element('small','Открыть раздел ›'));place.append(entry)}}
+function renderManagementTabs(){
+ const wrap=$('managementTabs');wrap.replaceChildren();
+ if(!app||app.role==='customer')return;
+ const choices=[['workspace','Обзор'],['offers','Вклады'],[app.role==='director'?'loanSettings':'applications','Кредиты'],['clients','Игроки'],['staff','Персонал'],['settings','Настройки']];
+ const allowed=new Set(tabs().map(t=>t[0]));
+ for(const [id,name]of choices){if(!allowed.has(id))continue;
+  const control=button(name,()=>showTab(id));control.className=id===activeTab?'active':'';control.dataset.target=id;wrap.append(control);
+ }
+}
+function renderMenu(){
+ const wrap=$('bankMenuLinks');wrap.replaceChildren();
+ if(!app)return;
+ for(const [id,title,icon]of tabs()){
+  const control=button(icon+'  '+title,()=>{closePanels();showTab(id)});
+  control.dataset.target=id;wrap.append(control);
+ }
+}
+function renderWorkspace(){
+ const place=$('workspaceLinks');place.replaceChildren();
+ if(app.role==='director'&&$('directorFinance').parentNode!==$('workspaceFinanceSlot'))$('workspaceFinanceSlot').append($('directorFinance'));
+ $('workspaceFinanceSlot').hidden=app.role!=='director';
+ for(const [id,title,icon] of tabs()){
+  if(['home','products','workspace','help'].includes(id))continue;
+  const entry=button('',()=>showTab(id));entry.className='workspace-link';entry.dataset.roleTarget=id;
+  const subtitle=({offers:'Ставки, сроки и программы',loanSettings:'Проценты и лимиты',applications:'Проверка и одобрение',clients:'Карточки и счета',staff:'Оклады и права',journal:'История денег и действий',settings:'Налог, казна, комиссии'})[id]||'Открыть раздел';
+  entry.append(element('span',icon,'workspace-symbol'),element('strong',title),element('small',subtitle+' ›'));place.append(entry)
+ }
+ renderManagementTabs();renderMenu()
+}
 document.querySelectorAll('[data-tab]').forEach(b=>b.onclick=()=>showTab(b.dataset.tab));
 function render(){const director=app.role==='director',staff=app.role!=='customer',cfg=app.terms,tier=staff?'employee':'customer';
 $('helloRole').textContent=director?'Директор банка':app.role==='manager'?'Руководитель банка':staff?'Сотрудник':'Личный кабинет';
@@ -484,13 +698,13 @@ $('creditExplanation').textContent=rating.score===100?'У вас 100%. При п
 $('visibilityPill').hidden=!director;$('visibilityPill').textContent=app.public_enabled?'Публичный доступ':'Закрытый доступ';
 $('helpStaff').hidden=!staff;$('helpDirector').hidden=!director;
 $('analyticsCard').hidden=!director;$('payrollOverview').hidden=!director;
-renderFeaturedOffers();if(director){renderAnalytics();renderPayrollOverview()};updateCapitalPreview();$('roleTitle').textContent=director?'Директор · Суперадминистратор':app.role==='manager'?'Руководитель банка':staff?'Сотрудник · Администратор SCM Bot':'Личный кабинет';$('myName').textContent=app.person.name;$('myBalance').textContent=fmt(app.balance)+' Е';$('directorFinance').hidden=!director;for(const id of ['treasuryCard','directorStats','staffShortcut'])$(id).hidden=!director;for(const id of ['payrollCard','staffHome','salaryHistoryCard'])$(id).hidden=!staff;
+renderFeaturedOffers();if(director){renderAnalytics();renderPayrollOverview()};updateCapitalPreview();$('roleTitle').textContent=activeTab==='clientProfile'?'Профиль игрока':'Финансы экосистемы';$('myName').textContent=app.person.name;$('myBalance').textContent=fmt(app.balance)+' Е';$('directorFinance').hidden=!director;for(const id of ['treasuryCard','directorStats','staffShortcut'])$(id).hidden=!director;for(const id of ['payrollCard','staffHome','salaryHistoryCard'])$(id).hidden=!staff;
 $('myCreditRating').textContent=rating.score+'%';
 $('myRatingFill').style.height=rating.score+'%';
 $('myRatingDetails').textContent=rating.history_count===0?'Стартовый рейтинг 100% · кредитная история отсутствует':'Погашено вовремя: '+rating.completed_on_time+' · просрочек: '+(rating.late_repaid+rating.active_overdue)+' · правило: '+rating.rule;
 if(staff){$('mySalary').textContent=fmt(app.payroll.monthly_salary)+' Е / мес.';const net=app.payroll.estimated_net??app.payroll.monthly_salary,tax=app.payroll.estimated_tax??0;$('salaryNetEstimate').textContent='Чистыми: '+fmt(net)+' Е · налог '+fmt(tax)+' Е ('+((app.payroll.tax_bps||0)/100).toFixed(2)+'%)';$('salaryDate').textContent='Последняя выплата: '+date(app.payroll.last_paid_at);$('applicationCount').textContent='Открыть · '+app.applications.length;$('salaryHistory').replaceChildren();for(const p of app.salary_payments)$('salaryHistory').append(row('Зарплата',date(p.date)+' · начислено '+fmt(p.gross||p.amount)+' Е · налог '+fmt(p.tax||0)+' Е','+'+fmt(p.amount)+' Е','good'));if(!app.salary_payments.length)$('salaryHistory').append(element('p','Пока выплат не было.','empty'));renderApplications()}
 if(director){const b=app.budget;$('treasury').textContent=fmt(b.cents/100)+' Е';$('available').textContent=fmt(b.available_cents/100)+' Е';$('budgetWarning').textContent=b.available_cents<0?'Свободный резерв отрицательный. Пополните казну: новые кредиты и процентные вклады ограничены.':'Резерв вкладов: '+fmt(b.deposit_reserve/100)+' Е · Джекпот: '+fmt(b.jackpot_reserve/100)+' Е';$('budgetWarning').className=b.available_cents<0?'bad muted':'muted';$('staffCount').textContent=app.staff.length;$('loanTotal').textContent=fmt(app.loan_total);$('publicStatus').textContent=app.public_enabled?'Открыт':'Скрыт';$('visibilityLabel').textContent=app.public_enabled?'Виден пользователям':'Скрыт от пользователей';$('toggleVisibility').textContent=app.public_enabled?'Выключить':'Включить';renderStaff();renderMoney()}
-$('loanSummary').textContent=cfg.loans_enabled?percent(cfg['loan_'+tier+'_bps'])+' за '+cfg.loan_days+' дн. · до '+fmt(cfg['loan_'+tier+'_max'])+' Е':'Новые кредиты пока отключены директором.';$('loanTerms').textContent=$('loanSummary').textContent+' Выдача после проверки сотрудником.';refreshDepositPicker();$('applyLoan').disabled=!cfg.loans_enabled;renderContracts();preview();renderWorkspace();$('navigation').replaceChildren();for(const [id,title,icon]of navigationTabs()){const b=button('',()=>showTab(id));b.dataset.tab=id;b.append(element('span',icon),document.createTextNode(title));b.classList.toggle('active',id===activeTab||id==='workspace'&&!['home','products','workspace','help'].includes(activeTab));$('navigation').append(b)}if(!tabs().some(t=>t[0]===activeTab))activeTab='home';for(const s of document.querySelectorAll('#content>section'))s.hidden=s.id!==activeTab;if(['settings','loanSettings','offers'].includes(activeTab))fillSettings();if(activeTab==='offers')renderOffers();if(activeTab==='clients'){void loadAccess();void loadClients(false)}savePending(pending)}
+$('loanSummary').textContent=cfg.loans_enabled?percent(cfg['loan_'+tier+'_bps'])+' за '+cfg.loan_days+' дн. · до '+fmt(cfg['loan_'+tier+'_max'])+' Е':'Новые кредиты пока отключены директором.';$('loanTerms').textContent=$('loanSummary').textContent+' Выдача после проверки сотрудником.';refreshDepositPicker();$('applyLoan').disabled=!cfg.loans_enabled;renderContracts();renderHomeContracts();preview();renderWorkspace();$('navigation').replaceChildren();for(const [id,title,icon]of navigationTabs()){const b=button('',()=>showTab(id));b.dataset.tab=id;b.append(element('span',icon),document.createTextNode(title));b.classList.toggle('active',id===activeTab||id==='workspace'&&!['home','products','workspace','help'].includes(activeTab));$('navigation').append(b)}if(!tabs().some(t=>t[0]===activeTab)&&!(activeTab==='clientProfile'&&clientShown&&staff))activeTab='home';for(const s of document.querySelectorAll('#content>section'))s.hidden=s.id!==activeTab;$('navigation').hidden=activeTab==='clientProfile';if(['settings','loanSettings','offers'].includes(activeTab))fillSettings();if(activeTab==='offers')renderOffers();if(activeTab==='clients'){void loadAccess();void loadClients(false)}savePending(pending)}
 function confirm(title,text,path,body,amount){confirmation={path,body};$('confirmTitle').textContent=title;$('confirmText').textContent=text;$('confirmError').textContent='';$('confirmAmountWrap').hidden=amount===undefined;if(amount!==undefined)$('confirmAmount').value=amount;$('confirmAction').disabled=!!pending;openPanel('confirmPanel')}
 async function execute(request){if(busy)return;busy=true;$('confirmAction').disabled=true;savePending(request);try{const result=await api(request.path,request.body);savePending(null);closePanels();busy=false;await load();
 const body=request.body||{},action=body.action||'';
@@ -509,6 +723,22 @@ else receipt('Операция подтверждена','Изменение с�
 message('Сохранено: '+(action||'операция')+'.');}catch(e){if(e.status)savePending(null);message(e.message+(e.status?'':' Повторите операцию: повторного списания не будет.'),true);$('confirmError').textContent=e.message;if(e.status===409){closePanels();busy=false;await load();message('Данные изменились. Проверьте актуальные условия и повторите действие.',true)}}finally{busy=false;$('confirmAction').disabled=false}}
 $('confirmAction').onclick=()=>{if(!confirmation||pending)return;const body={...confirmation.body,request_key:crypto.randomUUID()};if(!$('confirmAmountWrap').hidden){const n=Number($('confirmAmount').value);if(!Number.isSafeInteger(n)||n<0){$('confirmError').textContent='Введите целую сумму Е';return}body.amount=n}void execute({path:confirmation.path,body})};$('retryPending').onclick=()=>{if(pending)void execute(pending)};
 function directorAction(title,text,body,amount){confirm(title,text,'admin',{...body,version:app.version},amount)}
+function renderHomeContracts(){
+ const node=$('homeContracts');node.replaceChildren();
+ const contracts=app.contracts.filter(c=>c.status==='active'||c.status==='pending');
+ for(const c of contracts.slice(0,3)){
+  const kind=c.kind==='loan'?'Кредит':(c.terms.name||'Вклад');
+  const remaining=c.kind==='loan'?c.remaining:c.principal+c.interest;
+  const note=c.status==='pending'?'Ожидает решения':c.due_at?'До '+date(c.due_at):'Активный договор';
+  const item=button('',()=>showTab('products'),'home-contract-row');
+  item.append(element('span',c.kind==='loan'?'◇':'▣','home-contract-symbol'));
+  const copy=element('span',undefined,'home-contract-copy');
+  copy.append(element('strong',kind+' №'+c.id),element('small',note));
+  item.append(copy,element('strong',fmt(remaining)+' Е','home-contract-amount'));
+  node.append(item);
+ }
+ if(!contracts.length)node.append(element('p','У вас пока нет открытых договоров. Выберите подходящий вклад или подайте заявку на кредит.','muted'));
+}
 function renderFeaturedOffers(){
  const all=depositProducts().filter(p=>p.enabled);const wrap=$('homeOffers');wrap.replaceChildren();
  $('homeOffersSection').hidden=false;
@@ -519,11 +749,11 @@ function renderFeaturedOffers(){
  }
  for(const p of all.slice(0,3)){
   const card=element('article',undefined,'offer-tile');
-  const mark=element('span','♜','offer-symbol'),text=element('div',undefined,'offer-content');
+  const mark=element('span',p.days<=7?'ϟ':'Е','offer-symbol'),text=element('div',undefined,'offer-content');
   text.append(element('h3',p.name),element('p','Вклад на '+p.days+' дней · от '+fmt(p.minimum)+' Е'));
   const rate=element('div',undefined,'offer-rate');
   rate.append(element('strong',percent(p.bps)),element('small','за '+p.days+' дн.'));
-  const select=button('›',()=>{
+  const select=button('Открыть',()=>{
     showTab('products');$('depositProduct').value=p.id;refreshDepositPicker();preview();
     $('depositAmount').focus();
   },'offer-open');
@@ -563,6 +793,10 @@ $('payrollRun').onclick=()=>{
  confirm('Проверить и начислить положенные зарплаты?','Будет вызвана общая система зарплат SCM Bot. Оклады не начисляются повторно, если уже выплачены за текущий период.\nНастроено окладов: '+fmt(v.monthly_assigned)+' Е / месяц.\nНа текущий месяц зачислено: '+fmt(v.paid_this_month)+' Е.','payroll',{});
 };
 $('walletQuick').onclick=()=>void walletHistory();
+$('quickDeposit').onclick=()=>{showTab('products');$('depositProduct').scrollIntoView({block:'center',behavior:'smooth'});$('depositAmount').focus({preventScroll:true})};
+$('quickLoan').onclick=()=>{showTab('products');$('loanAmount').scrollIntoView({block:'center',behavior:'smooth'});$('loanAmount').focus({preventScroll:true})};
+$('bankMenuOpen').onclick=()=>{if(!app)return;renderMenu();openPanel('bankMenuDialog')};
+$('clientProfileBack').onclick=()=>showTab(clientProfileOrigin==='clientProfile'?'clients':clientProfileOrigin);
 
 function renderStaff(){$('staffList').replaceChildren();for(const p of app.staff){const c=element('article',undefined,'card person'),left=element('div');left.append(element('h3',p.name),element('p','ID '+p.id+(p.username?' · @'+p.username:''),'muted'));c.append(left,element('span',p.role==='director'?'Директор':p.role==='manager'?'Руководитель':'Сотрудник','badge'));c.append(row('Оклад',p.last_paid_at?'Последняя выплата: '+date(p.last_paid_at):'Выплат ещё не было',fmt(p.monthly_salary)+' Е / мес.'));c.append(element('p','Рассмотрено кредитных заявок: '+p.reviewed,'muted'));const a=element('div',undefined,'actions');a.append(button('Настроить оклад',()=>directorAction('Оклад сотрудника',p.name+'\nНовый ежемесячный оклад в Е. Настройка общая с SCM Bot; разовой выплаты сейчас не будет.',{action:'salary',user_id:p.id},p.monthly_salary)));if(p.role!=='director')a.append(button(p.role==='manager'?'Снять руководство':'Назначить руководителем',()=>directorAction('Изменить полномочия?',p.name+'\nРуководитель сможет создавать, изменять и выключать программы вкладов, но не сможет выпускать капитал или назначать сотрудников.',{action:'manager',user_id:p.id,enabled:p.role!=='manager'})));if(!p.protected)a.append(button('Снять с должности',()=>directorAction('Снять с должности?',p.name+'\nБудут отозваны права сотрудника банка и администратора SCM Bot. Действующие личные кредиты и вклады сохранятся.',{action:'dismiss',user_id:p.id}),'danger'));c.append(a);if(p.protected)c.append(element('small','Роль задана на сервере; снять её здесь нельзя.','muted'));$('staffList').append(c)}}
 const statusNames={pending:'На рассмотрении',active:'Действует',closed:'Закрыт',cancelled:'Отменён',rejected:'Отказано'};
@@ -839,10 +1073,23 @@ async function loadLedger(more=false){
 $('moreLedger').onclick=()=>void loadLedger(true);
 $('ledgerSource').onchange=()=>void loadLedger(false);
 
-async function openClient(userId){
+function showProfilePhoto(userId,person){
+ const token=++profilePhotoRequest,avatar=$('profilePhoto'),fallback=$('profilePhotoFallback');
+ fallback.textContent=(person.name||'SCM').trim().split(/\s+/).slice(0,2).map(x=>x[0]).join('').toUpperCase()||'SCM';
+ fallback.hidden=false;avatar.hidden=true;
+ avatar.onload=()=>{if(token!==profilePhotoRequest)return;avatar.hidden=false;fallback.hidden=true};
+ avatar.onerror=()=>{if(token!==profilePhotoRequest)return;avatar.hidden=true;fallback.hidden=false};
+ // Reuse the existing server-side Telegram profile-photo cache. Missing or
+ // private photos display initials; no image URL, file_id or bot token leaks.
+ avatar.src='/api/avatar/'+encodeURIComponent(userId);
+}
+async function openClient(userId,refreshOnly=false){
+ if(!app||app.role==='customer')return false;
+ const origin=activeTab==='clientProfile'?clientProfileOrigin:activeTab;
  try{
-  const result=await api('client?user_id='+encodeURIComponent(userId));clientShown=userId;
+  const result=await api('client?user_id='+encodeURIComponent(userId));
   const rating=result.credit_rating||{score:100,history_count:0,loans:[]};
+  clientShown=userId;
   $('clientRating').textContent='Кредитный рейтинг: '+rating.score+'%';
   $('creditReviewDirector').hidden=app.role!=='director';
   if(app.role==='director'){$('creditReviewScore').value=rating.score;$('creditReviewReason').value='';}
@@ -858,6 +1105,14 @@ async function openClient(userId){
   }
   $('clientDetails').hidden=false;
   $('clientDetailName').textContent=result.person.name+' · ID '+result.person.id;
+  $('profileName').textContent=result.person.name;
+  $('profileId').textContent='Telegram ID '+result.person.id;
+  $('profileTag').textContent=(result.person.tag?'Игровой тег: '+result.person.tag:'')+(result.person.username?' · @'+result.person.username:'');
+  $('profileSummaryId').textContent=String(result.person.id);
+  $('profileSummaryTag').textContent=result.person.tag||'—';
+  $('profileSummaryScore').textContent=rating.score+'%';
+  $('profileSummaryContracts').textContent=fmt(result.contracts.length);
+  $('profileSummaryBalance').textContent=fmt(result.balance)+' Е';
   $('clientBalance').textContent=fmt(result.balance)+' Е';
   $('clientContracts').replaceChildren();
   for(const item of result.contracts){
@@ -874,20 +1129,28 @@ async function openClient(userId){
   if(!result.history.length)$('clientHistory').append(element('p','Истории операций пока нет.','empty'));
   $('clientAdjustArea').hidden=!result.can_adjust;
   $('clientRequestCard').hidden=true;
-  $('clientDetails').scrollIntoView({block:'nearest',behavior:'smooth'});
+  if(!refreshOnly)clientProfileOrigin=origin&&origin!=='clientProfile'?origin:'clients';
+  showProfilePhoto(userId,result.person);
+  showTab('clientProfile');
+  return true;
  }catch(err){
-  $('clientDetails').hidden=true;
-  message('Счёт недоступен: '+err.message,true);
+  $('clientDetails').hidden=true;clientShown=null;
+  ++profilePhotoRequest;$('profilePhoto').removeAttribute('src');
+  if(activeTab==='clientProfile')showTab(app.role==='customer'?'home':clientProfileOrigin);
+  message('Карточка игрока недоступна: '+err.message,true);
+  return false;
  }
 }
-function setSelectedClient(person){
+async function setSelectedClient(person){
  clientSelected=person;
- $('clientDetails').hidden=true;$('clientRequestCard').hidden=app.role==='director';
  $('clientRequestTarget').textContent=person.name+' · Telegram ID '+person.id;
- if(app.role==='director')void openClient(person.id);
- else {
+ $('clientRequestCard').hidden=true;
+ const loaded=await openClient(person.id);
+ if(!loaded&&app&&app.role!=='director'){
+  showTab('clients');
+  $('clientRequestCard').hidden=false;
   $('clientRequestReason').value='';
-  $('clientRequestCard').scrollIntoView({block:'nearest',behavior:'smooth'});
+  $('clientRequestCard').scrollIntoView({block:'center',behavior:'smooth'});
  }
 }
 async function loadClients(more=false){
@@ -906,14 +1169,17 @@ async function loadClients(more=false){
    const card=element('div',undefined,'bank-client-card');
    const avatar=element('div',(person.name||'Е')[0].toUpperCase(),'client-avatar');
    const meta=element('div',undefined,'client-card-info');
-   meta.append(element('strong',person.name),
-     element('small',(person.tag?'Тег '+person.tag+' · ':'')+'ID '+person.id));
+   const name=button(person.name,()=>void setSelectedClient(person),'client-tag-open');
+   name.setAttribute('aria-label','Открыть карточку игрока '+person.name);
+   const tag=button((person.tag?'Тег '+person.tag+' · ':'')+'ID '+person.id,()=>void setSelectedClient(person),'client-tag-open client-tag');
+   tag.setAttribute('aria-label','Открыть банковскую карточку по игровому тегу '+(person.tag||person.id));
+   meta.append(name,tag);
    if(app.role==='director'){
     meta.append(element('span','Баланс '+fmt(person.balance||0)+' Е · рейтинг '+person.credit_score+'%','client-card-balance'));
    }else{
     meta.append(element('span','Банковские данные закрыты до разрешения суперадмина','client-card-private'));
    }
-   card.append(avatar,meta,button(app.role==='director'?'Открыть карточку':'Запросить доступ',()=>setSelectedClient(person),'client-open'));
+   card.append(avatar,meta,button(app.role==='director'?'Открыть карточку':'Открыть / запросить',()=>void setSelectedClient(person),'client-open'));
    list.append(card);
   }
   $('moreClients').hidden=!clientNext;
@@ -1000,5 +1266,5 @@ const actionNames={salary_tax:'Изменение ставки подоходн�
 async function loadAudit(more){try{const result=await api('audit'+(more&&auditNext?'?before='+auditNext:''));auditEntries=more?[...auditEntries,...result.entries]:result.entries;auditNext=result.next;$('auditLog').replaceChildren();for(const r of auditEntries){const a=r.details.after;$('auditLog').append(row(actionNames[r.action]||r.action,date(r.date)+' · '+r.actor.name+(a.name?' · '+a.name:''),a.amount!==undefined?fmt(a.amount)+' Е':a.monthly_salary!==undefined?fmt(a.monthly_salary)+' Е':r.action==='visibility'?(a.enabled?'Открыт':'Скрыт'):a.contract_id?'№'+a.contract_id:''))}if(!auditEntries.length)$('auditLog').append(element('p','Действий пока нет.','empty'));$('moreAudit').hidden=!auditNext}catch(e){message(e.message,true)}}
 $('moreAudit').onclick=()=>void loadAudit(true);
 for(const [key,desc] of Object.entries(sourceNames)){const option=element('option',desc);option.value=key;$('ledgerSource').append(option)}
-$('refresh').onclick=()=>void load();document.addEventListener('visibilitychange',()=>{if(!document.hidden&&!document.querySelector('dialog[open]'))void load()});try{tg?.BackButton?.show();tg?.BackButton?.onClick(()=>{if(document.querySelector('dialog[open]'))closePanels();else if(activeTab!=='home')showTab('home');else tg.close()})}catch(_){}void load();
+$('refresh').onclick=()=>void load();document.addEventListener('visibilitychange',()=>{if(!document.hidden&&!document.querySelector('dialog[open]'))void load()});try{tg?.BackButton?.show();tg?.BackButton?.onClick(()=>{if(document.querySelector('dialog[open]'))closePanels();else if(activeTab==='clientProfile')showTab(clientProfileOrigin);else if(activeTab!=='home')showTab('home');else tg.close()})}catch(_){}void load();
 </script></body></html>

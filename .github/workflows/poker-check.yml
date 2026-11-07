@@ -50,6 +50,7 @@ jobs:
           node tests/casino_browser.cjs
       - uses: actions/upload-artifact@v4
         if: always()
+        continue-on-error: true
         with:
           name: scm-poker-screenshots
           path: |

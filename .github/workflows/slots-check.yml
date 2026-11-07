@@ -87,6 +87,8 @@ jobs:
           node tests/slots_browser.cjs
       - uses: actions/upload-artifact@v4
         if: always()
+        # Screenshots are optional; quota failures must not mask test results.
+        continue-on-error: true
         with:
           name: scm-slots-mobile
           path: |
