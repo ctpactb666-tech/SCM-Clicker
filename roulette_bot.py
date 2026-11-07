@@ -188,13 +188,8 @@ async def games_selection_menu(message: Message, state: FSMContext):
     except Exception:
         show_slots = False
 
-    try:
-        from bank import allowed as bank_allowed
-        with SessionLocal() as db:
-            show_bank = bank_allowed(db, message.from_user.id)
-    except Exception:
-        show_bank = False
-
+    # Bank moved out of the game catalog into the main SCM Bot menu.
+    # Do not query bank permissions when the user only opens games.
     # Do not leave an old registration/admin FSM state active: otherwise
     # a game button could be interpreted as a nickname, amount, or receipt.
     await state.clear()
@@ -206,7 +201,7 @@ async def games_selection_menu(message: Message, state: FSMContext):
         "профиля. Со второго профиля играть нельзя. Сменить профиль: "
         "«👤 Профиль» → «Основной профиль».\n\n"
         "Для возврата нажмите «🔙 Главное меню».",
-        reply_markup=Keyboards.games_keyboard(is_admin_user=show_roulette, show_slots=show_slots, show_bank=show_bank),
+        reply_markup=Keyboards.games_keyboard(is_admin_user=show_roulette, show_slots=show_slots),
         parse_mode=None,
     )
     try:
@@ -686,7 +681,7 @@ async def bank_access(callback: CallbackQuery):
     enabled = await asyncio.to_thread(get_enabled)
     await callback.message.edit_text("🏦 SCM БАНК — ВИДИМОСТЬ ПОЛЬЗОВАТЕЛЯМ\n\n" +
         ("🟢 Включён" if enabled else "🔴 Скрыт") +
-        "\n\nДиректорам и сотрудникам доступен всегда. Это отдельное приложение в «Наших играх». Настройки кредитов, вкладов, комиссий и персонала — внутри SCM Банка.",
+        "\n\nДиректорам и сотрудникам доступен всегда. Кнопка входа находится в главном меню под «🎟 УЧАСТВОВАТЬ». Настройки кредитов, вкладов, комиссий и персонала — внутри SCM Банка.",
         reply_markup=_bank_access_keyboard(enabled))
     await callback.answer("Настройки банка")
 
@@ -704,5 +699,5 @@ async def bank_superadmin_entry(message: Message, state: FSMContext):
     enabled = await asyncio.to_thread(get_enabled)
     await message.answer("🏦 SCM БАНК — ВИДИМОСТЬ ПОЛЬЗОВАТЕЛЯМ\n\n" +
         ("🟢 Включён" if enabled else "🔴 Скрыт") +
-        "\n\nДиректорам и сотрудникам доступен всегда. Кнопка пользователей обновится при следующем открытии «Наших игр».",
+        "\n\nДиректорам и сотрудникам доступен всегда. Кнопка пользователей появится в главном меню под «🎟 УЧАСТВОВАТЬ» при следующем открытии главного меню.",
         reply_markup=_bank_access_keyboard(enabled))
