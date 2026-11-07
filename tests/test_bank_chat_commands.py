@@ -89,7 +89,7 @@ class BankChatCommandTests(IsolatedAsyncioTestCase):
              self.capture_tasks():
             await bot.bank_chat_command(msg)
         button=msg.answer.await_args.kwargs['reply_markup'].inline_keyboard[0][0]
-        self.assertEqual(button.web_app.url,'https://scm.example/bank?ui='+bot.__import__('bank').BANK_UI_REVISION)
+        self.assertEqual(button.web_app.url,'https://scm.example/bank?ui='+__import__('bank').BANK_UI_REVISION)
 
     async def test_private_deep_link_owner_checked_again(self):
         msg=chat_message(uid=333,group=False,text='/start bank_777')
