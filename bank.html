@@ -578,6 +578,8 @@ nav button.active{background:linear-gradient(145deg,#e4b964,#9f6c2c)!important;b
 const $=id=>document.getElementById(id),tg=window.Telegram?.WebApp,fmt=n=>Number(n).toLocaleString('ru-RU'),percent=bps=>(bps/100).toLocaleString('ru-RU')+'%',date=value=>value?new Date(value).toLocaleDateString('ru-RU'):'ещё не было';
 tg?.ready();tg?.expand();try{tg?.setHeaderColor('#081628');tg?.setBackgroundColor('#071321')}catch(_){}
 let app=null,activeTab='home',busy=false,pending=null,confirmation=null,auditNext=null,auditEntries=[],searchId=0,settingsVersion=null,clientSelected=null,clientShown=null,ledgerNext=null,ledgerEntries=[],ledgerUser=null,ledgerUserName='',clientNext=null,clientRows=[];
+let clientProfileOrigin='clients',profilePhotoRequest=0;
+$('clientProfileBody').append($('clientDetails')); // Card lives on its own screen, never inside the roster.
 const storageKey='scm_bank_request_'+(tg?.initDataUnsafe?.user?.id||'unknown');try{pending=JSON.parse(sessionStorage.getItem(storageKey)||'null')}catch(_){}
 function savePending(value){pending=value;try{if(value)sessionStorage.setItem(storageKey,JSON.stringify(value));else sessionStorage.removeItem(storageKey)}catch(_){}$('retryPending').hidden=!value}
 function message(text,error=false){$('status').textContent=text;$('status').className=error?'error':''}
@@ -606,7 +608,7 @@ async function load(){if(busy)return;try{
  const next=await api('state');app=next;render();
  $('uiRevision').textContent='Интерфейс SCM: '+(app.ui_revision||'старая версия');
  message('SCM Банк · '+(app.role==='director'?'Кабинет директора':app.role==='manager'?'Кабинет руководителя':app.role==='employee'?'Рабочее место сотрудника':'Личный кабинет'));
- $('content').hidden=false;$('navigation').hidden=false;
+ $('content').hidden=false;$('navigation').hidden=activeTab==='clientProfile';
  }catch(e){
   // Keep the last display on a transient timeout, but immediately hide
   // private data when Telegram identity or bank permission is revoked.
@@ -614,10 +616,48 @@ async function load(){if(busy)return;try{
   if(!app){$('content').hidden=true;$('navigation').hidden=true}
   message(e.message,true);
  }}
-function showTab(id){if(!app)return;const legal=tabs();if(!legal.some(t=>t[0]===id))id='home';activeTab=id;for(const section of document.querySelectorAll('#content>section'))section.hidden=section.id!==id;document.querySelectorAll('nav button').forEach(b=>{const subtab=!['home','products','workspace','help'].includes(id);b.classList.toggle('active',b.dataset.tab===(subtab?'workspace':id))});if(id==='journal'){void loadAudit(false);void loadLedger(false)}if(id==='clients'){void loadAccess();void loadClients(false)}if(['settings','loanSettings','offers'].includes(id))fillSettings();if(id==='offers')renderOffers();window.scrollTo({top:0,behavior:'instant'})}
+function showTab(id){if(!app)return;const legal=tabs();if(!legal.some(t=>t[0]===id)&&!(id==='clientProfile'&&app.role!=='customer'&&clientShown))id='home';
+ activeTab=id;for(const section of document.querySelectorAll('#content>section'))section.hidden=section.id!==id;
+ $('navigation').hidden=id==='clientProfile';
+ document.querySelectorAll('nav button').forEach(b=>{const subtab=!['home','products','workspace','help'].includes(id);b.classList.toggle('active',b.dataset.tab===(subtab?'workspace':id))});
+ if(id==='journal'){void loadAudit(false);void loadLedger(false)}
+ if(id==='clients'){void loadAccess();void loadClients(false)}
+ if(['settings','loanSettings','offers'].includes(id))fillSettings();
+ if(id==='offers')renderOffers();
+ if(id==='workspace')renderManagementTabs();
+ window.scrollTo({top:0,behavior:'instant'})
+}
 function tabs(){const base=[['home','Главная','⌂'],['products','Договоры','▤']];if(app.role!=='customer')base.push(['workspace','Управление','♜'],['applications','Кредитные заявки','▣'],['clients','Счета игроков','♧']);if(app.role==='manager'||app.role==='director')base.push(['offers','Условия вкладов','◈']);if(app.role==='director')base.push(['loanSettings','Условия кредитов','▤'],['staff','Персонал','♙'],['journal','Журнал','≡'],['settings','Общие настройки','⚙']);base.push(['help','Помощь','?']);return base}
 function navigationTabs(){return tabs().filter(t=>['home','products','workspace','help'].includes(t[0]))}
-function renderWorkspace(){const place=$('workspaceLinks');place.replaceChildren();for(const [id,title,icon] of tabs()){if(['home','products','workspace','help'].includes(id))continue;const entry=button('',()=>showTab(id));entry.className='workspace-link';entry.dataset.roleTarget=id;entry.append(element('span',icon,'workspace-symbol'),element('strong',title),element('small','Открыть раздел ›'));place.append(entry)}}
+function renderManagementTabs(){
+ const wrap=$('managementTabs');wrap.replaceChildren();
+ if(!app||app.role==='customer')return;
+ const choices=[['workspace','Обзор'],['offers','Вклады'],[app.role==='director'?'loanSettings':'applications','Кредиты'],['clients','Игроки'],['staff','Персонал'],['settings','Настройки']];
+ const allowed=new Set(tabs().map(t=>t[0]));
+ for(const [id,name]of choices){if(!allowed.has(id))continue;
+  const control=button(name,()=>showTab(id));control.className=id===activeTab?'active':'';control.dataset.target=id;wrap.append(control);
+ }
+}
+function renderMenu(){
+ const wrap=$('bankMenuLinks');wrap.replaceChildren();
+ if(!app)return;
+ for(const [id,title,icon]of tabs()){
+  const control=button(icon+'  '+title,()=>{closePanels();showTab(id)});
+  control.dataset.target=id;wrap.append(control);
+ }
+}
+function renderWorkspace(){
+ const place=$('workspaceLinks');place.replaceChildren();
+ if(app.role==='director'&&$('directorFinance').parentNode!==$('workspaceFinanceSlot'))$('workspaceFinanceSlot').append($('directorFinance'));
+ $('workspaceFinanceSlot').hidden=app.role!=='director';
+ for(const [id,title,icon] of tabs()){
+  if(['home','products','workspace','help'].includes(id))continue;
+  const entry=button('',()=>showTab(id));entry.className='workspace-link';entry.dataset.roleTarget=id;
+  const subtitle=({offers:'Ставки, сроки и программы',loanSettings:'Проценты и лимиты',applications:'Проверка и одобрение',clients:'Карточки и счета',staff:'Оклады и права',journal:'История денег и действий',settings:'Налог, казна, комиссии'})[id]||'Открыть раздел';
+  entry.append(element('span',icon,'workspace-symbol'),element('strong',title),element('small',subtitle+' ›'));place.append(entry)
+ }
+ renderManagementTabs();renderMenu()
+}
 document.querySelectorAll('[data-tab]').forEach(b=>b.onclick=()=>showTab(b.dataset.tab));
 function render(){const director=app.role==='director',staff=app.role!=='customer',cfg=app.terms,tier=staff?'employee':'customer';
 $('helloRole').textContent=director?'Директор банка':app.role==='manager'?'Руководитель банка':staff?'Сотрудник':'Личный кабинет';
@@ -629,13 +669,13 @@ $('creditExplanation').textContent=rating.score===100?'У вас 100%. При п
 $('visibilityPill').hidden=!director;$('visibilityPill').textContent=app.public_enabled?'Публичный доступ':'Закрытый доступ';
 $('helpStaff').hidden=!staff;$('helpDirector').hidden=!director;
 $('analyticsCard').hidden=!director;$('payrollOverview').hidden=!director;
-renderFeaturedOffers();if(director){renderAnalytics();renderPayrollOverview()};updateCapitalPreview();$('roleTitle').textContent=director?'Директор · Суперадминистратор':app.role==='manager'?'Руководитель банка':staff?'Сотрудник · Администратор SCM Bot':'Личный кабинет';$('myName').textContent=app.person.name;$('myBalance').textContent=fmt(app.balance)+' Е';$('directorFinance').hidden=!director;for(const id of ['treasuryCard','directorStats','staffShortcut'])$(id).hidden=!director;for(const id of ['payrollCard','staffHome','salaryHistoryCard'])$(id).hidden=!staff;
+renderFeaturedOffers();if(director){renderAnalytics();renderPayrollOverview()};updateCapitalPreview();$('roleTitle').textContent=activeTab==='clientProfile'?'Профиль игрока':'Финансы экосистемы';$('myName').textContent=app.person.name;$('myBalance').textContent=fmt(app.balance)+' Е';$('directorFinance').hidden=!director;for(const id of ['treasuryCard','directorStats','staffShortcut'])$(id).hidden=!director;for(const id of ['payrollCard','staffHome','salaryHistoryCard'])$(id).hidden=!staff;
 $('myCreditRating').textContent=rating.score+'%';
 $('myRatingFill').style.height=rating.score+'%';
 $('myRatingDetails').textContent=rating.history_count===0?'Стартовый рейтинг 100% · кредитная история отсутствует':'Погашено вовремя: '+rating.completed_on_time+' · просрочек: '+(rating.late_repaid+rating.active_overdue)+' · правило: '+rating.rule;
 if(staff){$('mySalary').textContent=fmt(app.payroll.monthly_salary)+' Е / мес.';const net=app.payroll.estimated_net??app.payroll.monthly_salary,tax=app.payroll.estimated_tax??0;$('salaryNetEstimate').textContent='Чистыми: '+fmt(net)+' Е · налог '+fmt(tax)+' Е ('+((app.payroll.tax_bps||0)/100).toFixed(2)+'%)';$('salaryDate').textContent='Последняя выплата: '+date(app.payroll.last_paid_at);$('applicationCount').textContent='Открыть · '+app.applications.length;$('salaryHistory').replaceChildren();for(const p of app.salary_payments)$('salaryHistory').append(row('Зарплата',date(p.date)+' · начислено '+fmt(p.gross||p.amount)+' Е · налог '+fmt(p.tax||0)+' Е','+'+fmt(p.amount)+' Е','good'));if(!app.salary_payments.length)$('salaryHistory').append(element('p','Пока выплат не было.','empty'));renderApplications()}
 if(director){const b=app.budget;$('treasury').textContent=fmt(b.cents/100)+' Е';$('available').textContent=fmt(b.available_cents/100)+' Е';$('budgetWarning').textContent=b.available_cents<0?'Свободный резерв отрицательный. Пополните казну: новые кредиты и процентные вклады ограничены.':'Резерв вкладов: '+fmt(b.deposit_reserve/100)+' Е · Джекпот: '+fmt(b.jackpot_reserve/100)+' Е';$('budgetWarning').className=b.available_cents<0?'bad muted':'muted';$('staffCount').textContent=app.staff.length;$('loanTotal').textContent=fmt(app.loan_total);$('publicStatus').textContent=app.public_enabled?'Открыт':'Скрыт';$('visibilityLabel').textContent=app.public_enabled?'Виден пользователям':'Скрыт от пользователей';$('toggleVisibility').textContent=app.public_enabled?'Выключить':'Включить';renderStaff();renderMoney()}
-$('loanSummary').textContent=cfg.loans_enabled?percent(cfg['loan_'+tier+'_bps'])+' за '+cfg.loan_days+' дн. · до '+fmt(cfg['loan_'+tier+'_max'])+' Е':'Новые кредиты пока отключены директором.';$('loanTerms').textContent=$('loanSummary').textContent+' Выдача после проверки сотрудником.';refreshDepositPicker();$('applyLoan').disabled=!cfg.loans_enabled;renderContracts();preview();renderWorkspace();$('navigation').replaceChildren();for(const [id,title,icon]of navigationTabs()){const b=button('',()=>showTab(id));b.dataset.tab=id;b.append(element('span',icon),document.createTextNode(title));b.classList.toggle('active',id===activeTab||id==='workspace'&&!['home','products','workspace','help'].includes(activeTab));$('navigation').append(b)}if(!tabs().some(t=>t[0]===activeTab))activeTab='home';for(const s of document.querySelectorAll('#content>section'))s.hidden=s.id!==activeTab;if(['settings','loanSettings','offers'].includes(activeTab))fillSettings();if(activeTab==='offers')renderOffers();if(activeTab==='clients'){void loadAccess();void loadClients(false)}savePending(pending)}
+$('loanSummary').textContent=cfg.loans_enabled?percent(cfg['loan_'+tier+'_bps'])+' за '+cfg.loan_days+' дн. · до '+fmt(cfg['loan_'+tier+'_max'])+' Е':'Новые кредиты пока отключены директором.';$('loanTerms').textContent=$('loanSummary').textContent+' Выдача после проверки сотрудником.';refreshDepositPicker();$('applyLoan').disabled=!cfg.loans_enabled;renderContracts();preview();renderWorkspace();$('navigation').replaceChildren();for(const [id,title,icon]of navigationTabs()){const b=button('',()=>showTab(id));b.dataset.tab=id;b.append(element('span',icon),document.createTextNode(title));b.classList.toggle('active',id===activeTab||id==='workspace'&&!['home','products','workspace','help'].includes(activeTab));$('navigation').append(b)}if(!tabs().some(t=>t[0]===activeTab)&&!(activeTab==='clientProfile'&&clientShown&&staff))activeTab='home';for(const s of document.querySelectorAll('#content>section'))s.hidden=s.id!==activeTab;$('navigation').hidden=activeTab==='clientProfile';if(['settings','loanSettings','offers'].includes(activeTab))fillSettings();if(activeTab==='offers')renderOffers();if(activeTab==='clients'){void loadAccess();void loadClients(false)}savePending(pending)}
 function confirm(title,text,path,body,amount){confirmation={path,body};$('confirmTitle').textContent=title;$('confirmText').textContent=text;$('confirmError').textContent='';$('confirmAmountWrap').hidden=amount===undefined;if(amount!==undefined)$('confirmAmount').value=amount;$('confirmAction').disabled=!!pending;openPanel('confirmPanel')}
 async function execute(request){if(busy)return;busy=true;$('confirmAction').disabled=true;savePending(request);try{const result=await api(request.path,request.body);savePending(null);closePanels();busy=false;await load();
 const body=request.body||{},action=body.action||'';
@@ -664,11 +704,11 @@ function renderFeaturedOffers(){
  }
  for(const p of all.slice(0,3)){
   const card=element('article',undefined,'offer-tile');
-  const mark=element('span','♜','offer-symbol'),text=element('div',undefined,'offer-content');
+  const mark=element('span',p.days<=7?'ϟ':'Е','offer-symbol'),text=element('div',undefined,'offer-content');
   text.append(element('h3',p.name),element('p','Вклад на '+p.days+' дней · от '+fmt(p.minimum)+' Е'));
   const rate=element('div',undefined,'offer-rate');
   rate.append(element('strong',percent(p.bps)),element('small','за '+p.days+' дн.'));
-  const select=button('›',()=>{
+  const select=button('Открыть',()=>{
     showTab('products');$('depositProduct').value=p.id;refreshDepositPicker();preview();
     $('depositAmount').focus();
   },'offer-open');
@@ -708,6 +748,10 @@ $('payrollRun').onclick=()=>{
  confirm('Проверить и начислить положенные зарплаты?','Будет вызвана общая система зарплат SCM Bot. Оклады не начисляются повторно, если уже выплачены за текущий период.\nНастроено окладов: '+fmt(v.monthly_assigned)+' Е / месяц.\nНа текущий месяц зачислено: '+fmt(v.paid_this_month)+' Е.','payroll',{});
 };
 $('walletQuick').onclick=()=>void walletHistory();
+$('quickDeposit').onclick=()=>{showTab('products');$('depositProduct').scrollIntoView({block:'center',behavior:'smooth'});$('depositAmount').focus({preventScroll:true})};
+$('quickLoan').onclick=()=>{showTab('products');$('loanAmount').scrollIntoView({block:'center',behavior:'smooth'});$('loanAmount').focus({preventScroll:true})};
+$('bankMenuOpen').onclick=()=>{if(!app)return;renderMenu();openPanel('bankMenuDialog')};
+$('clientProfileBack').onclick=()=>showTab(clientProfileOrigin==='clientProfile'?'clients':clientProfileOrigin);
 
 function renderStaff(){$('staffList').replaceChildren();for(const p of app.staff){const c=element('article',undefined,'card person'),left=element('div');left.append(element('h3',p.name),element('p','ID '+p.id+(p.username?' · @'+p.username:''),'muted'));c.append(left,element('span',p.role==='director'?'Директор':p.role==='manager'?'Руководитель':'Сотрудник','badge'));c.append(row('Оклад',p.last_paid_at?'Последняя выплата: '+date(p.last_paid_at):'Выплат ещё не было',fmt(p.monthly_salary)+' Е / мес.'));c.append(element('p','Рассмотрено кредитных заявок: '+p.reviewed,'muted'));const a=element('div',undefined,'actions');a.append(button('Настроить оклад',()=>directorAction('Оклад сотрудника',p.name+'\nНовый ежемесячный оклад в Е. Настройка общая с SCM Bot; разовой выплаты сейчас не будет.',{action:'salary',user_id:p.id},p.monthly_salary)));if(p.role!=='director')a.append(button(p.role==='manager'?'Снять руководство':'Назначить руководителем',()=>directorAction('Изменить полномочия?',p.name+'\nРуководитель сможет создавать, изменять и выключать программы вкладов, но не сможет выпускать капитал или назначать сотрудников.',{action:'manager',user_id:p.id,enabled:p.role!=='manager'})));if(!p.protected)a.append(button('Снять с должности',()=>directorAction('Снять с должности?',p.name+'\nБудут отозваны права сотрудника банка и администратора SCM Bot. Действующие личные кредиты и вклады сохранятся.',{action:'dismiss',user_id:p.id}),'danger'));c.append(a);if(p.protected)c.append(element('small','Роль задана на сервере; снять её здесь нельзя.','muted'));$('staffList').append(c)}}
 const statusNames={pending:'На рассмотрении',active:'Действует',closed:'Закрыт',cancelled:'Отменён',rejected:'Отказано'};
@@ -1145,5 +1189,5 @@ const actionNames={salary_tax:'Изменение ставки подоходн�
 async function loadAudit(more){try{const result=await api('audit'+(more&&auditNext?'?before='+auditNext:''));auditEntries=more?[...auditEntries,...result.entries]:result.entries;auditNext=result.next;$('auditLog').replaceChildren();for(const r of auditEntries){const a=r.details.after;$('auditLog').append(row(actionNames[r.action]||r.action,date(r.date)+' · '+r.actor.name+(a.name?' · '+a.name:''),a.amount!==undefined?fmt(a.amount)+' Е':a.monthly_salary!==undefined?fmt(a.monthly_salary)+' Е':r.action==='visibility'?(a.enabled?'Открыт':'Скрыт'):a.contract_id?'№'+a.contract_id:''))}if(!auditEntries.length)$('auditLog').append(element('p','Действий пока нет.','empty'));$('moreAudit').hidden=!auditNext}catch(e){message(e.message,true)}}
 $('moreAudit').onclick=()=>void loadAudit(true);
 for(const [key,desc] of Object.entries(sourceNames)){const option=element('option',desc);option.value=key;$('ledgerSource').append(option)}
-$('refresh').onclick=()=>void load();document.addEventListener('visibilitychange',()=>{if(!document.hidden&&!document.querySelector('dialog[open]'))void load()});try{tg?.BackButton?.show();tg?.BackButton?.onClick(()=>{if(document.querySelector('dialog[open]'))closePanels();else if(activeTab!=='home')showTab('home');else tg.close()})}catch(_){}void load();
+$('refresh').onclick=()=>void load();document.addEventListener('visibilitychange',()=>{if(!document.hidden&&!document.querySelector('dialog[open]'))void load()});try{tg?.BackButton?.show();tg?.BackButton?.onClick(()=>{if(document.querySelector('dialog[open]'))closePanels();else if(activeTab==='clientProfile')showTab(clientProfileOrigin);else if(activeTab!=='home')showTab('home');else tg.close()})}catch(_){}void load();
 </script></body></html>
