@@ -569,9 +569,42 @@ function renderLobby(){
 }
 function renderHistory(){$('historyBody').replaceChildren();const history=current()?.history||[];if(!history.length)$('historyBody').textContent='Пока нет завершённых раздач.';for(const h of history){const row=document.createElement('div');row.className='history-row';row.textContent='№'+h.id+' · банк '+fmt(h.pot)+' Е · '+h.awards.map(w=>w.name+': '+fmt(w.amount)+' Е ('+w.combination+')').join('; ');$('historyBody').append(row)}}
 function syncBack(){try{tg?.BackButton?.show()}catch(_){}}
-function closePanels(){document.querySelectorAll('dialog[open]').forEach(d=>d.close());syncBack()}
+function closePanels(){document.querySelectorAll('dialog[open]').forEach(d=>d.close());$('menuDismiss').hidden=true;$('menu').setAttribute('aria-expanded','false');syncBack()}
 function openPanel(id){closePanels();$(id).showModal();syncBack()}
-function openJoin(index){if(!current()||app.own_table||busy||pending||!connected)return;const t=current();joinSeat=index??t.seats.findIndex(p=>!p);if(joinSeat<0)return;$('buyin').min=t.min_buy;$('buyin').max=t.max_buy;$('buyin').value=Math.min(t.max_buy,Math.max(t.min_buy,Math.min(app.balance,t.min_buy)));$('buyRange').textContent='От '+fmt(t.min_buy)+' до '+fmt(t.max_buy)+' Е · ваш баланс '+fmt(app.balance)+' Е';$('joinDescription').textContent=t.name+' · место '+(joinSeat+1)+' · блайнды '+fmt(t.small)+' / '+fmt(t.big)+' Е';$('joinError').textContent='';openPanel('joinPanel')}
+function positionPokerMenu(){
+ if(!$('menuPanel').open)return;
+ const button=$('menu').getBoundingClientRect(),panel=$('menuPanel'),box=panel.getBoundingClientRect();
+ const width=window.visualViewport?.width||innerWidth,height=window.visualViewport?.height||innerHeight;
+ const offsetLeft=window.visualViewport?.offsetLeft||0,offsetTop=window.visualViewport?.offsetTop||0;
+ const left=Math.max(offsetLeft+8,Math.min(button.right-box.width,offsetLeft+width-box.width-8));
+ const top=button.bottom+7+box.height<=offsetTop+height-8?button.bottom+7:
+   button.top-box.height-7>=offsetTop+8?button.top-box.height-7:
+   Math.max(offsetTop+8,offsetTop+height-box.height-8);
+ panel.style.setProperty('--menu-left',Math.round(left)+'px');
+ panel.style.setProperty('--menu-top',Math.round(top)+'px');
+}
+function togglePokerMenu(){
+ if($('menuPanel').open){closePanels();return;}
+ closePanels();$('menuDismiss').hidden=false;$('menuPanel').show();
+ $('menu').setAttribute('aria-expanded','true');positionPokerMenu();syncBack();
+}
+$('menuDismiss').onclick=closePanels;
+window.addEventListener('resize',positionPokerMenu,{passive:true});
+window.visualViewport?.addEventListener('resize',positionPokerMenu,{passive:true});
+function openJoin(index){
+ if(!current()||app.own_table||busy||pending||!connected)return;
+ const t=current();joinSeat=index??t.seats.findIndex(p=>!p);if(joinSeat<0)return;
+ const maximum=Math.min(t.max_buy,app.balance);
+ $('buyin').min=t.min_buy;$('buyin').max=maximum;
+ $('buyin').value=Math.max(0,Math.min(maximum,t.min_buy));
+ $('buyRange').textContent='Можно внести от '+fmt(t.min_buy)+' до '+fmt(maximum)+' Е';
+ $('joinWalletValue').textContent=fmt(app.balance)+' Е';
+ $('joinDescription').textContent=t.name+' · место '+(joinSeat+1)+' · блайнды '+fmt(t.small)+' / '+fmt(t.big)+' Е';
+ $('joinError').textContent=maximum<t.min_buy?'Недостаточно Е для входа. Минимум '+fmt(t.min_buy)+' Е.':'';
+ $('joinConfirm').disabled=maximum<t.min_buy;
+ $('joinMax').disabled=maximum<t.min_buy;
+ openPanel('joinPanel')
+}
 async function refresh(){if(polling||busy)return;polling=true;try{setApp(await api('state'));if(!started){started=true;if(!app.own_table)openPanel('lobby')}}catch(e){connected=false;message(e.message,true);controls()}finally{polling=false}}
 async function send(data){if(busy)return;busy=true;savePending(data);controls();message('Действие отправлено…');try{const result=await api('action',data);savePending(null);closePanels();setApp(result)}catch(e){if(e.status>=400&&e.status<500){savePending(null);if($('joinPanel').open)$('joinError').textContent=e.message;if($('betPanel').open)$('betError').textContent=e.message}else connected=false;message(e.message+(pending?' · Нажмите «Проверить действие».':''),true)}finally{busy=false;controls()}}
 function request(action,extra={}){if(busy||pending||!connected)return;const t=current();void send({action,table_id:t.id,request_key:crypto.randomUUID(),hand_id:t.hand?.id,version:t.version,...extra})}
@@ -580,8 +613,11 @@ function act(action){const t=current();if(!t?.legal)return;if(action==='raise'||
 function goCasino(){location.assign('/casino'+location.search+location.hash)}
 function leave(toCasino){if(!app?.own_table){if(toCasino)goCasino();return}if(pending||busy){message('Сначала проверьте результат последнего действия',true);return}confirmAction('Выйти из-за стола?',current()?.hand?(current().seats[current().own_seat]?.stack===0?'Вы уже поставили ва-банк. Раздача будет доиграна, ваша доля банка вернётся на общий баланс.':'Текущие карты будут сброшены. Оставшиеся фишки вернутся после завершения раздачи.'):'Оставшиеся фишки вернутся на общий баланс SCM.',()=>{exitAfter=toCasino;request('leave')})}
 function back(){if(document.querySelector('dialog[open]')){closePanels();return}leave(true)}
-$('openCombinations').onclick=()=>{acknowledgedCombination=combinationKey;$('openCombinations').classList.remove('combo-alert');updateCombination();openPanel('combinationPanel');const selected=$('combinationBody').querySelector('.currentCombo');if(selected)$('combinationBody').scrollTop=selected.offsetTop-$('combinationBody').offsetTop;};$('tables').onclick=()=>openPanel('lobby');$('menu').onclick=()=>openPanel('menuPanel');$('back').onclick=back;try{tg?.BackButton?.onClick(back);syncBack()}catch(_){}
-document.querySelectorAll('.close').forEach(b=>b.onclick=closePanels);document.querySelectorAll('[data-open]').forEach(b=>b.onclick=()=>openPanel(b.dataset.open));$('openJoin').onclick=()=>openJoin();$('joinConfirm').onclick=()=>{const n=Number($('buyin').value),t=current();if(!Number.isSafeInteger(n)||n<t.min_buy||n>t.max_buy||n>app.balance){$('joinError').textContent='Проверьте сумму входа и баланс';return}request('join',{seat:joinSeat,amount:n})};$('confirmAction').onclick=()=>{const callback=confirmation;closePanels();confirmation=null;callback?.()};$('showHistory').onclick=()=>{renderHistory();openPanel('historyPanel')};$('standUp').onclick=()=>leave(false);$('toCasino').onclick=()=>leave(true);$('fold').onclick=()=>act('fold');$('call').onclick=()=>act(current().legal.check?'check':'call');$('raise').onclick=()=>act('raise');$('allin').onclick=()=>act('allin');$('retry').onclick=()=>{if(pending)void send(pending);else void refresh()};
+$('openCombinations').onclick=()=>{acknowledgedCombination=combinationKey;$('openCombinations').classList.remove('combo-alert');updateCombination();openPanel('combinationPanel');const selected=$('combinationBody').querySelector('.currentCombo');if(selected)$('combinationBody').scrollTop=selected.offsetTop-$('combinationBody').offsetTop;};$('tables').onclick=()=>openPanel('lobby');$('menu').onclick=togglePokerMenu;$('back').onclick=back;try{tg?.BackButton?.onClick(back);syncBack()}catch(_){}
+document.querySelectorAll('.close').forEach(b=>b.onclick=closePanels);document.querySelectorAll('[data-open]').forEach(b=>b.onclick=()=>openPanel(b.dataset.open));$('openJoin').onclick=()=>openJoin();$('joinConfirm').onclick=()=>{const n=Number($('buyin').value),t=current();if(!Number.isSafeInteger(n)||n<t.min_buy||n>t.max_buy||n>app.balance){$('joinError').textContent='Проверьте сумму входа и баланс';return}request('join',{seat:joinSeat,amount:n})};$('confirmAction').onclick=()=>{const callback=confirmation;closePanels();confirmation=null;callback?.()};$('showHistory').onclick=()=>{renderHistory();openPanel('historyPanel')};
+$('joinMin').onclick=()=>{$('buyin').value=$('buyin').min};
+$('joinMax').onclick=()=>{$('buyin').value=$('buyin').max};
+$('standUp').onclick=()=>leave(false);$('toCasino').onclick=()=>leave(true);$('fold').onclick=()=>act('fold');$('call').onclick=()=>act(current().legal.check?'check':'call');$('raise').onclick=()=>act('raise');$('allin').onclick=()=>act('allin');$('retry').onclick=()=>{if(pending)void send(pending);else void refresh()};
 $('createTable').onclick=async()=>{if(busy)return;busy=true;try{await api('admin',{name:$('adminName').value,small:Number($('adminSmall').value),big:Number($('adminBig').value),turn_seconds:Number($('adminSeconds').value)});closePanels()}catch(e){$('adminError').textContent=e.message}finally{busy=false;void refresh()}};
 const examples=[['Роял-флеш','As Ks Qs Js Ts',8,true],['Стрит-флеш','9c 8c 7c 6c 5c',8,false],['Каре','7h 7d 7c 7s 3h',7],['Фулл-хаус','Jh Jd Js 5c 5h',6],['Флеш','Jc Tc 8c 4c 2c',5],['Стрит','5d 4c 3h 2s Ah',4],['Сет','8h 8d 8c 5s 3c',3],['Две пары','9h 9d 8c 8s 3c',2],['Пара','9h 9d 6c 4s 2c',1],['Старшая карта','Kh 9d 8c 5s 4d',0]];
 for(const [name,cards,rank,royal=false] of examples){const row=document.createElement('div');row.className='comboRow';row.dataset.rank=rank;row.dataset.royal=royal?'1':'0';row.dataset.exampleCards=cards;const hand=document.createElement('div');hand.className='comboCards';cards.split(' ').forEach(c=>hand.append(card(c)));const label=document.createElement('strong');label.textContent=name;row.append(hand,label);$('combinationBody').append(row)}
