@@ -188,13 +188,8 @@ async def games_selection_menu(message: Message, state: FSMContext):
     except Exception:
         show_slots = False
 
-    try:
-        from bank import allowed as bank_allowed
-        with SessionLocal() as db:
-            show_bank = bank_allowed(db, message.from_user.id)
-    except Exception:
-        show_bank = False
-
+    # Bank moved out of the game catalog into the main SCM Bot menu.
+    # Do not query bank permissions when the user only opens games.
     # Do not leave an old registration/admin FSM state active: otherwise
     # a game button could be interpreted as a nickname, amount, or receipt.
     await state.clear()
@@ -206,7 +201,7 @@ async def games_selection_menu(message: Message, state: FSMContext):
         "профиля. Со второго профиля играть нельзя. Сменить профиль: "
         "«👤 Профиль» → «Основной профиль».\n\n"
         "Для возврата нажмите «🔙 Главное меню».",
-        reply_markup=Keyboards.games_keyboard(is_admin_user=show_roulette, show_slots=show_slots, show_bank=show_bank),
+        reply_markup=Keyboards.games_keyboard(is_admin_user=show_roulette, show_slots=show_slots),
         parse_mode=None,
     )
     try:
@@ -527,6 +522,107 @@ async def slots_superadmin_entry(message: Message, state: FSMContext):
 
 
 
+# A group inline WebAppInfo button cannot launch signed Telegram initData:
+# Telegram only permits inline web_app buttons in private chats with the bot.
+# Therefore group /bank and /банк use a verified private deep link. In the
+# private bot chat we present the real signed WebAppInfo bank-launch button.
+def _bank_chat_enabled(user_id):
+    from bank import public_enabled as bank_enabled, registered_client, staff_ids
+    with SessionLocal() as db:
+        return (int(user_id) in staff_ids(db)
+                or (bank_enabled(db) and registered_client(db, int(user_id))))
+
+
+async def _bank_chat_cleanup(bot, chat_id, message_id, command_id=None):
+    """Public bank entry exists for exactly 10 seconds, when deletion is allowed."""
+    await asyncio.sleep(10)
+    for item in (message_id, command_id):
+        if not item:
+            continue
+        try:
+            await asyncio.wait_for(bot.delete_message(chat_id, item), timeout=5)
+        except Exception:
+            # In some groups the bot cannot delete other users' messages.
+            # Still remove our own bank launcher whenever Telegram permits.
+            pass
+
+
+@router.message(Command(commands=["bank", "банк"]))
+async def bank_chat_command(message: Message):
+    """Ephemeral bank launcher in SCM chats; staff only while public is disabled."""
+    if not message.from_user:
+        return
+    uid = message.from_user.id
+    try:
+        permitted = await asyncio.to_thread(_bank_chat_enabled, uid)
+    except Exception:
+        import logging
+        logging.getLogger(__name__).exception("SCM_BANK_CHAT_PERMISSION_FAILED")
+        if message.chat.type == "private":
+            await message.answer("🏦 Банк временно недоступен. Повторите команду позже.")
+        return
+    if not permitted:
+        # Group messages must not leak private account info or publish a
+        # public invitation while the SCM Bank public gate is disabled.
+        if message.chat.type == "private":
+            await message.answer("🏦 SCM Банк пока доступен только администраторам. "
+                                 "После открытия доступа зарегистрированные игроки смогут войти.")
+        return
+    if message.chat.type == "private":
+        # Real WebAppInfo is allowed here: signed Telegram initData is required
+        # by /api/bank/* to identify the current user and protect their E.
+        base = _miniapp_url()
+        if not base:
+            await message.answer("⚠️ Вход в SCM Банк временно недоступен.")
+            return
+        from bank import BANK_UI_REVISION
+        parts = urlsplit(base)
+        url = parts.scheme + "://" + parts.netloc + "/bank?ui=" + BANK_UI_REVISION
+        answer = await message.answer(
+            "🏦 Вход в ваш личный кабинет SCM Банка\n\n"
+            "Баланс Е, вклады, кредиты и история операций.",
+            reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
+                InlineKeyboardButton(text="🏦 Войти в SCM Банк",
+                                     web_app=WebAppInfo(url=url))]]))
+        asyncio.create_task(_bank_chat_cleanup(message.bot, message.chat.id, answer.message_id))
+        return
+    username = (os.getenv("BOT_USERNAME") or "").strip().lstrip("@")
+    if not username:
+        me = await message.bot.get_me()
+        username = str(me.username or "").strip().lstrip("@")
+    if not username or not username.replace("_", "").isalnum():
+        return
+    # Owner-bound deep link: other players cannot open this user's short-lived
+    # launcher. Even a copied link is checked again against current bank flags.
+    link = "https://t.me/" + username + "?start=bank_" + str(uid)
+    answer = await message.answer(
+        "🏦 Вход в ваш личный кабинет SCM Банка\n"
+        "Нажмите кнопку, чтобы открыть банк в личном чате с ботом.\n"
+        "⏳ Это сообщение исчезнет через 10 секунд.",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
+            InlineKeyboardButton(text="🏦 Войти в SCM Банк", url=link)]]),
+        parse_mode=None)
+    asyncio.create_task(_bank_chat_cleanup(message.bot, message.chat.id,
+                                           answer.message_id, message.message_id))
+
+
+@router.message(F.chat.type == "private",
+                F.text.regexp(r"^/start(?:@\w+)? bank_\d+$"))
+async def bank_chat_deep_link(message: Message):
+    """Owner-bound group launcher becomes a signed private Mini App button."""
+    if not message.from_user:
+        return
+    try:
+        bound_id = int((message.text or "").rsplit("bank_", 1)[1])
+    except (ValueError, IndexError):
+        return
+    if bound_id != message.from_user.id:
+        await message.answer("⛔ Это приглашение в банк предназначено другому игроку. "
+                             "Используйте свою команду /bank.")
+        return
+    await bank_chat_command(message)
+
+
 # Bank is a separate app, never a game inside the casino catalogue.
 @router.message(F.chat.type == "private", F.text == "🏦 SCM Банк")
 async def bank_open(message: Message, state: FSMContext):
@@ -585,7 +681,7 @@ async def bank_access(callback: CallbackQuery):
     enabled = await asyncio.to_thread(get_enabled)
     await callback.message.edit_text("🏦 SCM БАНК — ВИДИМОСТЬ ПОЛЬЗОВАТЕЛЯМ\n\n" +
         ("🟢 Включён" if enabled else "🔴 Скрыт") +
-        "\n\nДиректорам и сотрудникам доступен всегда. Это отдельное приложение в «Наших играх». Настройки кредитов, вкладов, комиссий и персонала — внутри SCM Банка.",
+        "\n\nДиректорам и сотрудникам доступен всегда. Кнопка входа находится в главном меню под «🎟 УЧАСТВОВАТЬ». Настройки кредитов, вкладов, комиссий и персонала — внутри SCM Банка.",
         reply_markup=_bank_access_keyboard(enabled))
     await callback.answer("Настройки банка")
 
@@ -603,5 +699,5 @@ async def bank_superadmin_entry(message: Message, state: FSMContext):
     enabled = await asyncio.to_thread(get_enabled)
     await message.answer("🏦 SCM БАНК — ВИДИМОСТЬ ПОЛЬЗОВАТЕЛЯМ\n\n" +
         ("🟢 Включён" if enabled else "🔴 Скрыт") +
-        "\n\nДиректорам и сотрудникам доступен всегда. Кнопка пользователей обновится при следующем открытии «Наших игр».",
+        "\n\nДиректорам и сотрудникам доступен всегда. Кнопка пользователей появится в главном меню под «🎟 УЧАСТВОВАТЬ» при следующем открытии главного меню.",
         reply_markup=_bank_access_keyboard(enabled))

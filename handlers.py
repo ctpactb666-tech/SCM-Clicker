@@ -14429,23 +14429,49 @@ def _main_menu_collections_open():
         return db.is_collection_roster_open(1) or db.is_collection_roster_open(2)
 
 
+def _main_menu_bank_visible(real_user_id: int) -> bool:
+    """Read bank access with a short-lived DB session in the background."""
+    from bank import staff_ids, public_enabled, registered_client
+    from models import SessionLocal
+    with SessionLocal() as db:
+        return (real_user_id in staff_ids(db)
+                or (public_enabled(db) and registered_client(db, real_user_id)))
+
+
 async def main_keyboard_for(real_user_id: int, is_admin_user: bool = None) -> ReplyKeyboardMarkup:
-    """Main menu reflects live collection and giveaway availability."""
+    """Main menu reflects live collection, giveaway and SCM Bank access."""
     if is_admin_user is None:
         is_admin_user = is_admin(real_user_id)
-    try:
-        show_giveaway = await can_use_giveaway(real_user_id)
-    except Exception:
-        logger.exception("Failed to load active giveaway for main menu")
-        show_giveaway = False
-    try:
-        show_join = await _run_bot_db(_main_menu_collections_open)
-    except Exception:
-        logger.exception("Failed to load open collections for main menu")
-        show_join = False
+    # Run independent database queries concurrently. A remote PostgreSQL
+    # read must never block the bot's event loop or stall a user's menu.
+    async def _giveaway():
+        try:
+            return await can_use_giveaway(real_user_id)
+        except Exception:
+            logger.exception("Failed to load active giveaway for main menu")
+            return False
+
+    async def _join():
+        try:
+            return await _run_bot_db(_main_menu_collections_open)
+        except Exception:
+            logger.exception("Failed to load open collections for main menu")
+            return False
+
+    async def _bank():
+        if is_admin_user:
+            return True
+        try:
+            return await _run_bot_db(_main_menu_bank_visible, real_user_id)
+        except Exception:
+            logger.exception("Failed to load SCM Bank permissions for main menu")
+            return False
+
+    show_giveaway, show_join, show_bank = await asyncio.gather(
+        _giveaway(), _join(), _bank())
     return Keyboards.main_keyboard(
         is_admin_user=is_admin_user, show_giveaway=show_giveaway,
-        show_join=show_join,
+        show_join=show_join, show_bank=show_bank,
     )
 
 

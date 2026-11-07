@@ -41,6 +41,8 @@ jobs:
         run: |
           python -m py_compile bank.py bank_finance.py bank_commission.py bank_ledger.py
           python tests/bank_live.py
+      - name: Telegram /bank and /банк commands, permission gate and 10s cleanup
+        run: python -m unittest discover -s tests -p 'test_bank_chat_commands.py' -v
       - name: Bank mobile, Fold and role interfaces
         run: node tests/bank_browser.cjs
       - uses: actions/upload-artifact@v4
