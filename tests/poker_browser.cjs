@@ -54,6 +54,24 @@ const fs=require('fs'),assert=require('node:assert/strict');
     'Lobby must remain upright, even while game table rotates: '+JSON.stringify({size,view}));
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),true,
     'Lobby causes horizontal overflow at '+size.width+'px');
+  const fullScreen=await page.locator('#lobby').evaluate(el=>{
+    const r=el.getBoundingClientRect(),choices=[...el.querySelectorAll('.table-choice')],listing=el.querySelector('#tableList'),viewport={width:innerWidth,height:innerHeight};
+    return {r:r.toJSON(),viewport,scrollY:el.scrollHeight-el.clientHeight,
+      tableScroll:listing.scrollHeight-listing.clientHeight,
+      visible:choices.map(c=>{
+        const box=c.getBoundingClientRect(),label=c.querySelector('.lobby-table-cta').getBoundingClientRect();
+        return {top:box.top,bottom:box.bottom,ctaTop:label.top,ctaBottom:label.bottom,name:c.querySelector('.lobby-table-title strong').textContent}
+      })}
+  });
+  assert.ok(Math.abs(fullScreen.r.left)<1&&Math.abs(fullScreen.r.top)<1&&
+    Math.abs(fullScreen.r.width-size.width)<1&&Math.abs(fullScreen.r.height-size.height)<1,
+    'Poker lobby must cover the entire Telegram webview: '+JSON.stringify({size,fullScreen}));
+  assert.ok(fullScreen.scrollY<=1&&fullScreen.tableScroll<=1,
+    'The default three poker tables must fit without scrolling: '+JSON.stringify({size,fullScreen}));
+  assert.equal(fullScreen.visible.length,3);
+  for(const table of fullScreen.visible)assert.ok(table.top>=0&&table.bottom<=size.height+1&&
+    table.ctaTop>=table.top&&table.ctaBottom<=table.bottom+1,
+    'Table choice/CTA clipped: '+JSON.stringify({size,table,fullScreen}));
   assert.match(await page.locator('.table-choice').first().innerText(),/Блайнды/);
   assert.match(await page.locator('.table-choice').first().innerText(),/Свободных мест/);
   assert.match(await page.locator('.table-choice').nth(1).innerText(),/Классика/);
@@ -174,5 +192,5 @@ const fs=require('fs'),assert=require('node:assert/strict');
  assert.equal(actions.filter(a=>a.action==='leave').length,1);
  fail=true;await page.goto('https://poker.test/poker');await page.waitForFunction(()=>!document.getElementById('retry').hidden);
  assert.equal(await page.locator('#openJoin').isDisabled(),true);
- assert.deepEqual(errors,[]);await browser.close();console.log('Poker: upright responsive table lobby and buy-in, all live tables, nine seats, signed requests, private cards, betting, ten-second intermission, timer, landscape/portrait, rules, cash-out and auth checks passed');
+ assert.deepEqual(errors,[]);await browser.close();console.log('Poker: full-screen no-scroll three-table selector (320-932px), live occupancy, upright buy-in, private cards, betting, ten-second intermission, timer, landscape/portrait, rules, cash-out and auth checks passed');
 })().catch(e=>{console.error(e);process.exit(1)});
