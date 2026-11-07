@@ -101,6 +101,34 @@ class BankChatCommandTests(IsolatedAsyncioTestCase):
             await bot.bank_chat_deep_link(msg2)
         self.assertIn('доступен только администраторам',msg2.answer.await_args.args[0])
 
+    def test_scm_bank_button_in_main_menu_not_games(self):
+        from keyboards import Keyboards
+        visible=Keyboards.main_keyboard(is_admin_user=True,show_join=True,show_bank=True)
+        rows=[[b.text for b in row] for row in visible.keyboard]
+        self.assertEqual(rows[:2],[['🎟 УЧАСТВОВАТЬ'],['🏦 SCM Банк']])
+        closed=Keyboards.main_keyboard(show_join=True,show_bank=False)
+        self.assertNotIn('🏦 SCM Банк',[b.text for row in closed.keyboard for b in row])
+        games=Keyboards.games_keyboard(is_admin_user=True,show_bank=True)
+        self.assertNotIn('🏦 SCM Банк',[b.text for row in games.keyboard for b in row])
+        no_party=Keyboards.main_keyboard(show_join=False,show_bank=True)
+        self.assertEqual(no_party.keyboard[0][0].text,'🏦 SCM Банк')
+
+    def test_main_menu_bank_uses_staff_or_public_registered_player(self):
+        from handlers import _main_menu_bank_visible
+        class Session:
+            def __enter__(self):return self
+            def __exit__(self,*args):pass
+        with patch('models.SessionLocal',return_value=Session()),\
+             patch('bank.staff_ids',return_value={1,2}),\
+             patch('bank.public_enabled',return_value=False) as enabled,\
+             patch('bank.registered_client',return_value=False) as registered:
+            self.assertTrue(_main_menu_bank_visible(1))
+            self.assertFalse(_main_menu_bank_visible(123))
+            enabled.return_value=True
+            self.assertFalse(_main_menu_bank_visible(123))
+            registered.return_value=True
+            self.assertTrue(_main_menu_bank_visible(123))
+
     async def test_cleanup_waits_ten_seconds_then_deletes_both_messages(self):
         api=SimpleNamespace(delete_message=AsyncMock())
         with patch.object(bot.asyncio,'sleep',new_callable=AsyncMock) as sleep:
