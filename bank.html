@@ -388,7 +388,135 @@ footer{color:#b4b7a3}
 .ledger-selected{display:flex;justify-content:space-between;align-items:center;gap:9px;background:#125036;border:1px solid #bca05d87;border-radius:11px;padding:7px 12px;margin-bottom:12px}
 .ledger-selected span{color:#f5e4af;font-size:12px}
 .ledger-person-link{background:transparent;border:0;box-shadow:none;text-decoration:underline;font-weight:750;color:#ffe0a0;padding:3px 0;font-size:13px;min-height:25px;text-align:left}
-.tax-example{color:#cde9c4;background:#0a3728;border:1px solid #a889537b;border-radius:12px;padding:12px;font-size:12px}.tax-example strong{color:#f3d88a}#payrollTaxSettings button{width:100%}#salaryNetEstimate{margin-top:-3px;font-size:12px;color:#96e4b4}</style></head><body><header id="bankHeader"><button id="bankMenuOpen" type="button" class="header-circle" aria-label="Открыть меню банка">☰</button><div class="brand-title"><div class="crest" aria-label="Эмблема SCM Банка"><svg viewBox="0 0 186 73" role="img" aria-label="SCM с короной и лавровыми ветвями" xmlns="http://www.w3.org/2000/svg"><defs><linearGradient id="goldCrown" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#fff4c8"/><stop offset=".46" stop-color="#d6a64d"/><stop offset="1" stop-color="#92621e"/></linearGradient></defs><path d="M67 33 65 15 79 23 92 4 105 23 120 15 117 33Z" stroke="#ffe6a3" stroke-width="1.3" fill="url(#goldCrown)"/><path d="M68 38h49v7H68Z" fill="url(#goldCrown)"/><path d="M15 55Q26 33 49 19M171 55Q160 33 137 19" stroke="#d8aa59" stroke-width="2.2" fill="none"/><path d="M18 50q-8-13-6-18 11 4 14 16m1-9q-9-13-5-19 12 7 12 17m1-9Q29 16 32 10q12 9 10 19M168 50q8-13 6-18-11 4-14 16m-1-9q9-13 5-19-12 7-12 17m-1-9q6-12 3-18-12 9-10 19" stroke="#e5b96c" fill="#b78d48"/><text x="93" y="68" text-anchor="middle" fill="#f6d58d" font-family="Georgia,serif" font-size="27" font-weight="800" stroke="#8f602a" stroke-width=".35">SCM</text></svg></div><h1>SCM БАНК</h1><p id="roleTitle">Финансы экосистемы</p></div><span id="visibilityPill" class="visibility-pill" hidden>Закрытый доступ</span><button id="refresh" class="header-circle" type="button" aria-label="Обновить данные SCM Банка">↻</button></header><main><p id="status" role="status" aria-live="polite">Подключаемся к SCM Банку…</p><div id="operationReceipt" class="receipt" hidden role="status"><span class="receipt-mark">✓</span><div><strong id="receiptTitle">Операция подтверждена</strong><p id="receiptDetail"></p></div><button id="receiptClose" class="flat" aria-label="Скрыть уведомление">×</button></div><button id="retryPending" hidden>Повторить незавершённую операцию</button><div id="content" hidden>
+.tax-example{color:#cde9c4;background:#0a3728;border:1px solid #a889537b;border-radius:12px;padding:12px;font-size:12px}.tax-example strong{color:#f3d88a}#payrollTaxSettings button{width:100%}#salaryNetEstimate{margin-top:-3px;font-size:12px;color:#96e4b4}
+/* SCM Bank / 2026-11-07. Implemented premium midnight + champagne gold direction. */
+:root{--bg:#040e17;--panel:#081a24;--gold:#f4d591;--muted:#b4c7ca;--line:#bd975f80;--green:#6cf6af;--red:#ffa5a0}
+html{background:#030c15;scroll-behavior:smooth}
+body{background:radial-gradient(ellipse 85% 350px at 50% -130px,#204b4b68,transparent 80%),linear-gradient(165deg,#06131b 0%,#031116 46%,#030c13 100%);color:#f9f2e0;font-size:14px}
+body:before{opacity:.10;background:linear-gradient(120deg,transparent 28%,#e2ae5322 49%,transparent 61%);z-index:0}
+#bankHeader{position:relative;max-width:1040px;margin:auto;display:grid;grid-template-columns:45px minmax(0,1fr) 45px;align-items:start;justify-items:center;gap:7px;padding:calc(12px + env(safe-area-inset-top)) 16px 15px;background:linear-gradient(180deg,#030f18ed,#04151c88 75%,transparent);border-bottom:1px solid #e8bb7033;min-height:133px}
+#bankHeader .brand-title{grid-column:2;grid-row:1;text-align:center;align-self:start;min-width:0}
+#bankHeader .crest{display:block;width:134px;height:53px;margin:auto auto -4px;border:0;box-shadow:none;background:none;padding:0}
+#bankHeader .crest svg{width:100%;height:100%;filter:drop-shadow(0 3px 8px #daa64e57)}
+#bankHeader .brand-title h1{font:800 clamp(23px,6.3vw,33px)/1.05 Georgia,serif;letter-spacing:1.5px;color:#ffe5a6;text-shadow:0 0 14px #d6a3545a;white-space:nowrap}
+#bankHeader .brand-title p{margin:5px 0 0;font-size:11px;letter-spacing:.03em;color:#c8c0a7;white-space:normal}
+#bankHeader .header-circle{display:grid;place-items:center;width:40px;height:40px;min-height:40px;min-width:40px;align-self:start;margin-top:16px;border-radius:50%;background:linear-gradient(140deg,#0b202b,#04121b);border:1px solid #a78c5957;box-shadow:inset 0 1px #ffffff17;color:#e6c481;font-size:23px;font-weight:600;padding:0}
+#bankHeader #bankMenuOpen{grid-column:1;grid-row:1}#bankHeader #refresh{grid-column:3;grid-row:1;margin:16px 0 0;font-size:27px;max-width:none;border:1px solid #a78c5957;background:linear-gradient(140deg,#0b202b,#04121b);padding:0}
+#bankHeader .visibility-pill{right:9px;bottom:2px;font-size:9px;opacity:.72;padding:2px 6px;border:0;background:none}
+main{max-width:1040px;padding:15px 14px calc(105px + env(safe-area-inset-bottom))}
+#status:not(.error){font-size:11px;color:#9bb6ad;min-height:0;opacity:.7}
+.dashboard-welcome{font-size:10px;letter-spacing:.22em;color:#d9bd80}
+.dashboard-welcome #helloRole{font-size:11px;color:#c5d1c5}
+.card{background:linear-gradient(145deg,#102630,#071821 65%,#04131d);border:1px solid #a38b648c;border-radius:21px;box-shadow:inset 0 1px #ffffff0b,0 11px 27px #0009}
+h1,h2,h3{color:#f7dca5}h2{font-family:Georgia,serif}
+button:not(.flat){box-shadow:inset 0 1px #ffffff18,0 3px 10px #0005}
+button.primary{background:linear-gradient(140deg,#ffeab7,#e2b961 48%,#b98232 73%,#ffdc8e)!important;color:#11251d!important;border-color:#fbe0a0!important;box-shadow:inset 0 1px #fffbd1,0 4px 17px #e6ad5140!important}
+button:focus-visible,a:focus-visible{outline:2px solid #fff0b6;outline-offset:3px}
+input,textarea,select{background:linear-gradient(140deg,#091e24,#04141a);border:1px solid #ae997275;color:#fff8e9}
+.card.gold,#overviewGrid .card.gold{position:relative;overflow:hidden;border:2px solid #ffe8a5;border-radius:26px;min-height:222px;padding:22px 18px;background:radial-gradient(ellipse at 66% 5%,#fff7d9bf,transparent 57%),linear-gradient(131deg,#ab772b,#fee9a7 31%,#f4ce7d 51%,#b8873e 76%,#eec886);box-shadow:inset 0 0 0 2px #fff9,inset 0 8px 30px #fff5,0 0 29px #dfab5d52,0 15px 30px #0008}
+#overviewGrid .card.gold:after{content:"";position:absolute;inset:0;right:0;top:0;width:auto;height:auto;background:linear-gradient(118deg,transparent 17%,#fff9 21%,transparent 25%,transparent 54%,#fff6 63%,transparent 67%);transform:none;opacity:.55}
+#overviewGrid .card.gold>.eyebrow{position:relative;z-index:2;color:#4c341e!important;letter-spacing:.16em!important;font-size:12px;text-align:center}
+#overviewGrid .card.gold .big{font:800 clamp(28px,8.2vw,49px)/1.12 Georgia,serif!important;color:#24180f;letter-spacing:-.035em;text-shadow:0 1px #fff9;white-space:normal;overflow-wrap:normal}
+#overviewGrid .card.gold #myName{font-size:15px;color:#45311a;position:relative;z-index:2}
+#overviewGrid .card.gold .muted{color:#695238!important;font-size:11px!important;position:relative;z-index:2}
+#overviewGrid .card.gold .hero-ornament{top:31px;right:12px;z-index:1;opacity:.70}
+#overviewGrid .card.gold #walletHistoryOpen{position:relative;z-index:2;background:linear-gradient(100deg,#a57226,#dfab55 60%,#b17d31);color:#fff9e2;border:1px solid #fbe4b6;box-shadow:inset 0 1px #fffd,0 3px 15px #5e330f55;border-radius:99px;font-size:14px}
+.credit-rating-card{background:radial-gradient(ellipse at 75% -10%,#126a5888,transparent 70%),linear-gradient(130deg,#064b3d,#012c28 64%,#061d28)!important;border:1px solid #55b998a6;box-shadow:inset 0 0 22px #21d29412,0 7px 22px #000a;border-radius:22px;min-height:176px}
+.credit-rating-card h2{font:750 clamp(19px,5.4vw,26px)/1.03 Georgia,serif;color:#f8e3b4;max-width:245px}
+.credit-rating-card .credit-score{font:800 clamp(31px,8vw,47px) Georgia,serif;color:#72ffb3}
+.credit-rating-card .eyebrow{color:#b5d6c7}
+.credit-track{height:11px;border:1px solid #a4efb0a8;box-shadow:inset 0 2px 7px #0009;background:#084a39}
+.credit-track span{background:linear-gradient(90deg,#bcec81,#35ef9e);box-shadow:0 0 12px #4afaa890}
+.quickbar{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:9px;margin:14px 0 22px}
+.quick-action{min-height:108px;padding:13px 4px;border-radius:17px;background:linear-gradient(140deg,#123b39,#061c24 54%,#07151d);border:1px solid #dfb267ab;box-shadow:inset 0 1px #ffffff15,0 7px 16px #0009;gap:6px}
+.quick-action>span{font-size:30px;height:34px;line-height:1;color:#ffe1a0}
+.quick-action strong{color:#fff1d4;font-size:12px;line-height:1.25;overflow-wrap:normal}
+.quick-action small{font-size:10px;color:#a6c7bf}
+.featured-offers>.section-head{align-items:center;gap:10px;margin:6px 0 13px}
+.featured-offers .section-head h2{font:750 clamp(20px,5.6vw,27px)/1.05 Georgia,serif;color:#ffe1a6;overflow-wrap:normal;max-width:62%;margin:0}
+.featured-offers .section-head button{flex:0 0 auto;max-width:38%;font-size:11px;color:#eed398;white-space:normal;padding:6px;text-align:right}
+.offer-grid{grid-template-columns:1fr;gap:10px}
+.offer-tile{display:grid;grid-template-columns:43px minmax(0,1fr) 73px;grid-template-areas:"symbol copy rate" "symbol copy select";align-items:center;gap:3px 9px;min-height:102px;padding:14px 12px;border-radius:19px;border:1px solid #d7aa6299;background:radial-gradient(circle at 0% 100%,#a66a2640,transparent 29%),linear-gradient(136deg,#142831,#0b1b28 80%);box-shadow:inset 0 1px #ffe5a013,0 7px 19px #000a}
+.offer-symbol{grid-area:symbol;font:700 29px Georgia;color:#f1c975;text-shadow:0 0 10px #e6b86363}
+.offer-content{grid-area:copy;min-width:0}
+.offer-tile h3{font:750 clamp(15px,4.4vw,19px)/1.1 Georgia,serif;color:#f4e1b9;overflow-wrap:normal;word-break:normal;margin:0 0 6px}
+.offer-tile p{font-size:11px;line-height:1.45;color:#b7c7c5;overflow-wrap:break-word}
+.offer-rate{grid-area:rate;display:grid;place-items:center;border:0;background:none;padding:0;white-space:normal}
+.offer-rate strong{color:#67f3a8;font:800 25px Georgia,serif;line-height:1}
+.offer-rate small{font-size:9px;color:#d8c9a1}
+.offer-tile button.offer-open{grid-area:select;justify-self:center;font-size:13px;font-weight:750;min-height:32px;min-width:63px;border:1px solid #e6ba7377;border-radius:50px;background:linear-gradient(150deg,#ffdfa4,#b78937);color:#182722;padding:5px 8px;line-height:1.1}
+#directorFinance{margin:0 0 18px}#directorFinance .section-head{margin:10px 0}
+#workspaceFinanceSlot #directorFinance>.section-head{display:none}
+#workspaceFinanceSlot #treasuryCard{position:relative;overflow:hidden;background:radial-gradient(circle at 90% 10%,#dcb26138,transparent 42%),linear-gradient(138deg,#102b39,#071a26);border-color:#daaf6999;border-radius:22px;padding:18px}
+#workspaceFinanceSlot #treasuryCard .big{font:800 clamp(27px,7vw,42px) Georgia,serif;color:#fce1a0;text-shadow:0 0 14px #d8ac5455}
+#workspaceFinanceSlot #directorStats{background:transparent;border:0;box-shadow:none;padding:0;margin:12px 0}
+#workspaceFinanceSlot #directorStats .stats{gap:8px}
+#workspaceFinanceSlot #directorStats .stat{background:linear-gradient(150deg,#16303d,#081b24);border:1px solid #b6955b70;border-radius:14px;padding:12px 9px}
+#workspaceFinanceSlot #directorStats .stat b{color:#e9c782;font-size:clamp(13px,3vw,21px);overflow-wrap:anywhere}
+#workspaceFinanceSlot .analytics-card{padding:16px;border-radius:21px}
+#workspaceFinanceSlot .analytics-chart{background:linear-gradient(160deg,#071e29,#052a26);border-color:#47977d73}
+#workspaceFinanceSlot #payrollOverview{margin:14px 0}
+.workspace-title{text-align:center;margin:3px 0 17px}
+.workspace-title .eyebrow{letter-spacing:.19em;color:#e5c180;font-weight:800}
+.workspace-title h2{font:800 28px Georgia,serif;color:#ffe4a8;margin:7px 0}
+.workspace-title .muted{max-width:510px;margin:5px auto 0}
+.management-tabs{display:flex;gap:6px;overflow-x:auto;scrollbar-width:none;padding:0 0 6px;margin:0 0 14px;max-width:100%}
+.management-tabs::-webkit-scrollbar{display:none}
+.management-tabs button{font-size:11px;white-space:nowrap;flex:0 0 auto;min-height:39px;border-radius:12px;padding:7px 11px;border:1px solid #a2845661;background:#0b1b26;color:#e6d9bb}
+.management-tabs button.active{background:linear-gradient(135deg,#d6a656,#674620);border-color:#f4d691;color:#fff8e8}
+.workspace-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.workspace-link{min-height:107px;background:linear-gradient(140deg,#18313d,#071b25);border:1px solid #be9c6087;padding:14px;border-radius:15px}
+.workspace-link strong{color:#f9e2b2;line-height:1.3}
+.workspace-link small{font-size:11px;color:#b4c8c9}
+.workspace-symbol{color:#f6d78e}
+nav{background:linear-gradient(180deg,#062922f5,#031923fc);border:1px solid #bf985c98;border-bottom:none;border-radius:20px 20px 0 0;box-shadow:0 -9px 30px #000d;max-width:1040px;margin:auto;padding:8px max(8px,env(safe-area-inset-right)) calc(8px + env(safe-area-inset-bottom)) max(8px,env(safe-area-inset-left));gap:5px}
+nav button{min-height:64px;font-size:11px;line-height:1.2;color:#e3e4ce}
+nav button span{font:750 24px Georgia,serif;color:#eacb89}
+nav button.active{background:linear-gradient(145deg,#e4b964,#9f6c2c)!important;border:1px solid #ffe5a5!important;border-radius:18px;color:#fff9ea!important;box-shadow:inset 0 1px #fff8,0 4px 13px #0009}
+.bank-menu-links{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.bank-menu-links button{padding:13px 8px;min-height:57px}
+#clientProfile{max-width:760px;margin:0 auto;padding-bottom:36px;animation:profile-enter .16s ease-out}
+@keyframes profile-enter{from{opacity:.65;transform:translateY(6px)}to{opacity:1;transform:none}}
+#clientProfile .profile-back{display:inline-flex;align-items:center;color:#f6d38f;font-size:14px;padding:9px 4px;margin:1px 0 11px;min-height:35px}
+.profile-hero{display:flex;gap:17px;align-items:center;padding:18px 14px;margin-bottom:13px;border-radius:22px;background:radial-gradient(circle at 7% 0%,#65552b5c,transparent 42%),linear-gradient(138deg,#0e2630,#051923);border:1px solid #ca9c587f;box-shadow:inset 0 1px #fff1,0 9px 27px #0008}
+.profile-photo-ring{position:relative;flex:0 0 112px;width:112px;height:112px;border-radius:50%;border:3px solid #e9bc6f;box-shadow:0 0 0 5px #c58a3c24,0 0 27px #d7aa5860;overflow:hidden;background:radial-gradient(circle at 30% 20%,#4d785e,#0a2731 74%)}
+.profile-photo-ring img{display:block;width:100%;height:100%;object-fit:cover}
+.profile-photo-ring #profilePhotoFallback{position:absolute;inset:0;display:grid;place-items:center;font:bold 27px Georgia,serif;color:#f9e4a6;text-shadow:0 2px 8px #000}
+.profile-hero-text{min-width:0;flex:1}
+.profile-hero-text .eyebrow{color:#b6c9c3;font-size:10px;letter-spacing:1.2px}
+.profile-hero-text h2{font:750 clamp(21px,6vw,33px)/1.1 Georgia,serif;margin:6px 0;color:#ffe4a9;overflow-wrap:anywhere}
+.profile-id{color:#edce8c;font-size:12px;margin:5px 0}
+.profile-tag{color:#cbdcce;font-size:12px;margin:5px 0 9px;overflow-wrap:anywhere}
+.profile-access{display:inline-flex;align-items:center;padding:6px 10px;border:1px solid #3fb981b3;border-radius:99px;background:linear-gradient(120deg,#0c573e,#072a2e);color:#9dffc4;font-size:11px;font-weight:750}
+#clientProfile #clientDetails{background:transparent;border:0;box-shadow:none;padding:0;margin:0}
+#clientProfile #clientDetails>.section-head{display:none}
+#clientProfile #clientDetails>.eyebrow{margin:21px 0 7px;color:#b4c8c5;font-size:12px}
+#clientProfile #clientDetails>#clientBalance{color:#f8d895;text-shadow:0 0 16px #dba8543f;font-size:clamp(29px,8vw,43px);margin:6px 0 16px}
+#clientProfile #clientDetails>h3{font:750 20px Georgia,serif;margin:20px 0 12px;color:#f4d493}
+#clientProfile #clientDetails>.rating-report{padding:18px;border:1px solid #5dbe929a;border-radius:20px;background:radial-gradient(circle at 90% 5%,#216f5080,transparent 65%),linear-gradient(140deg,#063b34,#031f28);box-shadow:0 0 25px #178f6357,inset 0 1px #ffffff20;margin-bottom:15px}
+#clientProfile .rating-report>strong{display:block;font:800 clamp(22px,6vw,32px) Georgia,serif;color:#6dffad}
+#clientProfile .rating-report p{font-size:12px;color:#c0dbcb}
+#clientProfile .rating-report .row{gap:10px;flex-wrap:wrap}
+#clientProfile .credit-review-director{padding:17px;margin:15px 0 18px;background:linear-gradient(147deg,#152c35,#071d29);border:1px solid #d5ae6d90;border-radius:20px;box-shadow:0 8px 23px #0008}
+#clientProfile .credit-review-director h3{font:750 clamp(20px,5vw,25px) Georgia,serif;line-height:1.15;color:#ffe1a3}
+#clientProfile .credit-review-director .muted{font-size:12px;color:#c0c9c3}
+#clientProfile .credit-review-director input,#clientProfile .credit-review-director textarea{border:1px solid #b9a1717a;border-radius:11px;background:#061d26;color:#fff7e7}
+#clientProfile .credit-review-director textarea{min-height:97px;resize:vertical}
+#clientProfile .credit-review-director button{min-height:49px;border-radius:100px;font-size:13px}
+#clientProfile #clientContracts,#clientProfile #clientHistory{padding:12px 17px;border:1px solid #aa946871;border-radius:17px;background:linear-gradient(135deg,#112a34,#091c27)}
+#clientProfile #clientAdjustArea{border-radius:17px;padding:17px;margin-top:17px;border:1px solid #b68b5875;background:#0d242e}
+#clientProfile #clientAdjustArea .primary{width:100%;margin-top:8px}
+.bank-client-card{border:1px solid #bda05b60;border-radius:14px;background:linear-gradient(140deg,#112d35,#081f28);padding:12px;margin:0 0 9px}
+.bank-client-card+.bank-client-card{margin:0 0 9px}
+.client-avatar{background:linear-gradient(155deg,#ffe5aa,#a87c3c);color:#0b3030}
+.client-card-info strong{color:#f7e3b7}
+.client-open{border:1px solid #d8b370a8;border-radius:12px}
+#clientDetails[hidden]{display:none!important}
+@media(min-width:700px){#overviewGrid{max-width:730px;margin-inline:auto}.credit-rating-card,.quickbar{max-width:730px;margin-inline:auto!important}.featured-offers{max-width:760px;margin-inline:auto!important}.workspace-grid{grid-template-columns:repeat(3,minmax(0,1fr))}}
+@media(max-width:390px){#bankHeader{padding-left:9px;padding-right:9px;grid-template-columns:38px minmax(0,1fr) 38px}#bankHeader .header-circle{width:37px;height:37px;min-width:37px;min-height:37px}#bankHeader #refresh{min-height:37px}#bankHeader .crest{width:120px}.profile-photo-ring{flex-basis:84px;width:84px;height:84px}.profile-hero{gap:12px;padding:15px 11px}.profile-hero-text h2{font-size:21px}.offer-tile{grid-template-columns:34px minmax(0,1fr) 67px;gap:4px 7px;padding:12px 10px}.offer-symbol{font-size:25px}.quick-action{min-height:100px;padding:8px 2px}#clientProfile .credit-review-director{padding:13px}}
+@media(max-height:500px) and (orientation:landscape){#bankHeader{min-height:106px}.profile-hero{max-width:650px}nav{position:sticky}main{padding-bottom:20px}}
+@media(prefers-reduced-motion:reduce){#clientProfile{animation:none}html{scroll-behavior:auto}}
+</style></head><body><header id="bankHeader"><button id="bankMenuOpen" type="button" class="header-circle" aria-label="Открыть меню банка">☰</button><div class="brand-title"><div class="crest" aria-label="Эмблема SCM Банка"><svg viewBox="0 0 186 73" role="img" aria-label="SCM с короной и лавровыми ветвями" xmlns="http://www.w3.org/2000/svg"><defs><linearGradient id="goldCrown" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#fff4c8"/><stop offset=".46" stop-color="#d6a64d"/><stop offset="1" stop-color="#92621e"/></linearGradient></defs><path d="M67 33 65 15 79 23 92 4 105 23 120 15 117 33Z" stroke="#ffe6a3" stroke-width="1.3" fill="url(#goldCrown)"/><path d="M68 38h49v7H68Z" fill="url(#goldCrown)"/><path d="M15 55Q26 33 49 19M171 55Q160 33 137 19" stroke="#d8aa59" stroke-width="2.2" fill="none"/><path d="M18 50q-8-13-6-18 11 4 14 16m1-9q-9-13-5-19 12 7 12 17m1-9Q29 16 32 10q12 9 10 19M168 50q8-13 6-18-11 4-14 16m-1-9q9-13 5-19-12 7-12 17m-1-9q6-12 3-18-12 9-10 19" stroke="#e5b96c" fill="#b78d48"/><text x="93" y="68" text-anchor="middle" fill="#f6d58d" font-family="Georgia,serif" font-size="27" font-weight="800" stroke="#8f602a" stroke-width=".35">SCM</text></svg></div><h1>SCM БАНК</h1><p id="roleTitle">Финансы экосистемы</p></div><span id="visibilityPill" class="visibility-pill" hidden>Закрытый доступ</span><button id="refresh" class="header-circle" type="button" aria-label="Обновить данные SCM Банка">↻</button></header><main><p id="status" role="status" aria-live="polite">Подключаемся к SCM Банку…</p><div id="operationReceipt" class="receipt" hidden role="status"><span class="receipt-mark">✓</span><div><strong id="receiptTitle">Операция подтверждена</strong><p id="receiptDetail"></p></div><button id="receiptClose" class="flat" aria-label="Скрыть уведомление">×</button></div><button id="retryPending" hidden>Повторить незавершённую операцию</button><div id="content" hidden>
 <section id="home"><div class="dashboard-welcome"><span class="live-dot"></span>SCM FINANCE <span id="helloRole">Личный кабинет</span></div><div class="grid" id="overviewGrid"><article class="card gold"><div class="hero-ornament" aria-hidden="true"><span>Е</span><span>Е</span><span>Е</span></div><p class="eyebrow">МОЙ ЕДИНЫЙ БАЛАНС</p><div class="big" id="myBalance">—</div><strong id="myName"></strong><p class="muted">Игровые Е · Синхронизация SCM Bot и Clicker</p><button id="walletHistoryOpen">История операций <span aria-hidden="true">›</span></button></article></div>
 <article class="card credit-rating-card"><div class="section-head"><div><p class="eyebrow">МОЯ КРЕДИТНАЯ ИСТОРИЯ</p><h2>Кредитный рейтинг</h2></div><strong class="credit-score" id="myCreditScore">100%</strong></div><div class="credit-track"><span id="myCreditProgress" style="width:100%"></span></div><div class="credit-summary"><span id="myCreditOnTime">Без просрочек</span><span id="myCreditLate">Просрочек: 0</span></div><p id="creditExplanation" class="muted">Начальный рейтинг каждого игрока — 100%. Своевременные выплаты сохраняют высокий рейтинг.</p></article><div class="quickbar"><button class="quick-action" id="quickDeposit" type="button"><span aria-hidden="true">◈</span><strong>Открыть вклад</strong><small>Программы</small></button><button class="quick-action" id="quickLoan" type="button"><span aria-hidden="true">♧</span><strong>Кредит</strong><small>Подать заявку</small></button><button class="quick-action" id="walletQuick" type="button"><span aria-hidden="true">▤</span><strong>История</strong><small>Движение Е</small></button></div><section class="featured-offers" id="homeOffersSection"><div class="section-head"><h2>Программы вкладов</h2><button data-tab="products" class="flat">Все программы ›</button></div><div class="offer-grid" id="homeOffers"></div></section><section class="director-finance" id="directorFinance" hidden><div class="section-head"><h2>Панель директора</h2><span class="badge">Только суперадминистраторы</span></div><article class="card" id="treasuryCard" hidden><p class="eyebrow">Казна банка</p><div class="big" id="treasury">—</div><div class="row"><small>Свободно с учётом резервов</small><b id="available"></b></div><p id="budgetWarning" class="muted"></p></article><div class="card" id="directorStats" hidden><div class="stats"><div class="stat"><b id="staffCount"></b><small>Сотрудников и директоров</small></div><div class="stat"><b id="loanTotal"></b><small>Долг по кредитам · Е</small></div><div class="stat"><b id="publicStatus"></b><small>Видимость пользователям</small></div></div></div>
 <article class="card analytics-card" id="analyticsCard" hidden><div class="section-head"><h2>Обзор SCM Банка</h2><span class="badge">Последние 7 дней</span></div><div class="analytics-kpis"><div><small>Активные вклады</small><b id="analyticsDeposits">0</b></div><div><small>Выданные кредиты</small><b id="analyticsLoans">0</b></div><div><small>Заявок на рассмотрении</small><b id="analyticsPending">0</b></div></div><div id="analyticsChart" class="analytics-chart" role="img" aria-label="Движение средств банка за семь дней"></div><p class="muted">Фактическое чистое движение Е по журналу. Отрицательные значения — выплаты банка, положительные — поступления. График не является доходностью вкладов.</p></article><article class="card" id="payrollOverview" hidden><div class="section-head"><h2>Зарплаты персонала</h2><span class="badge">Единый учёт SCM Bot</span></div><div class="analytics-kpis"><div><small>Окладов назначено / месяц</small><b id="salaryBudget">—</b></div><div><small>Выплачено чистыми</small><b id="salaryPaidMonth">—</b></div><div><small>Налога удержано</small><b id="salaryTaxMonth">—</b></div></div><p class="muted">Выплат в этом месяце: <strong id="salaryPaymentsCount">—</strong></p><p class="muted">Зарплаты начисляются действующим администраторам по правилам SCM Bot. Оклад — это настройка будущих начислений, а не мгновенная выплата.</p><div class="actions"><button id="payrollRun" class="primary">Проверить и начислить положенные зарплаты</button><button data-tab="staff">Оклады сотрудников</button></div></article></section><div class="grid"><article class="card"><h2>Кредиты</h2><p class="muted" id="loanSummary"></p><button class="primary" data-tab="products">Условия и мои договоры</button></article><article class="card"><h2>Вклады</h2><p class="muted" id="depositSummary"></p><button data-tab="products">Вклады и доходность</button></article></div>
