@@ -612,7 +612,7 @@ async def bank_chat_command(message: Message):
 
 
 @router.message(F.chat.type == "private",
-                F.text.regexp(r"^/start(?:@\\w+)? bank_\\d+$"))
+                F.text.regexp(r"^/start(?:@\w+)? bank_\d+$"))
 async def bank_chat_deep_link(message: Message):
     """Owner-bound group launcher becomes a signed private Mini App button."""
     if not message.from_user:
