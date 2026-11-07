@@ -164,16 +164,17 @@ class ClickerFinancialGuardsTests(unittest.TestCase):
                     db,444,'second_upgrade_request_01','upgrade','auto',7,1,1)
                 self.assertEqual(other,'stale_level')
                 self.assertTrue(api._apply_bot_purchase(db,444,first))
-                next_level=api._reserve_bot_purchase(
-                    db,444,'third_upgrade_request_001','upgrade','auto',2,1,2)
-                self.assertEqual(next_level.target_level,2)
-                self.assertTrue(api._apply_bot_purchase(db,444,next_level))
+                with self.assertRaisesRegex(ValueError, 'только один раз'):
+                    api._reserve_bot_purchase(
+                        db,444,'third_upgrade_request_001','upgrade','auto',2,1,2)
                 self.assertEqual(db.query(api.ClickerUpgrade).filter_by(
-                    user_id=444,kind='auto').first().level,2)
+                    user_id=444,kind='auto').first().level,1)
+                self.assertEqual(api.auto_tap_rate(db, db.query(
+                    api.ClickerAccount).filter_by(user_id=444).one()),1)
             with self.sessions() as bot:
-                self.assertEqual(bot.query(ClickerPurchaseReceipt).count(),2)
+                self.assertEqual(bot.query(ClickerPurchaseReceipt).count(),1)
                 self.assertEqual(bot.query(func.sum(PlusPoint.amount))
-                    .filter_by(receiver_id=444,chat_id=100).scalar(),1)
+                    .filter_by(receiver_id=444,chat_id=100).scalar(),3)
 
     def test_local_reward_claims_are_serialized_under_double_submit(self):
         """At most one task reward can be accepted for a user/period."""

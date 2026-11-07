@@ -85,6 +85,7 @@ class ClickerAccount(Base):
     click_power=Column(Float, default=1)
     auto_per_sec=Column(Integer, default=0)
     auto_taps_total=Column(BigInteger, default=0)
+    auto_taps_today=Column(Integer, default=0)  # automatic tap COUNT, does not affect energy
     multiplier=Column(Integer, default=1)
     multiplier_expires_at=Column(DateTime, nullable=True)
     tap_fraction=Column(Float, default=0.0)  # дробный остаток тапов (например при tap_reward=0.1 E) - копится тут, в баланс уходит только целыми E, когда наберётся 1
@@ -268,7 +269,7 @@ _ensure_clicker_chat_columns()
 def ensure_columns():
     insp=inspect(engine)
     wanted={
-      'clicker_accounts': {'display_name':'TEXT','username':'TEXT','game_tag':'TEXT','tap_fraction':'REAL','banned':'INTEGER','multiplier_expires_at':'DATETIME','auto_taps_total':'BIGINT NOT NULL DEFAULT 0'},
+      'clicker_accounts': {'display_name':'TEXT','username':'TEXT','game_tag':'TEXT','tap_fraction':'REAL','banned':'INTEGER','multiplier_expires_at':'DATETIME','auto_taps_total':'BIGINT NOT NULL DEFAULT 0','auto_taps_today':'INTEGER NOT NULL DEFAULT 0'},
       'clicker_gift_purchases': {'recipient_id':'INTEGER','status':'TEXT','currency':'TEXT'},
       'clicker_gift_favorites': {},
       'clicker_gift_catalog': {'currency':'TEXT','preview_url':'TEXT','media_url':'TEXT'},
@@ -302,7 +303,7 @@ def ensure_performance_indexes():
             except Exception: log.exception('Could not create performance index: %s', stmt)
 ensure_performance_indexes()
 
-UPGRADES=[('click','Сила клика',2300,1,'+1 E за тап'),('energy','Энергия',3200,100,'+100 макс. энергии'),('auto','Автотап',4750,1,'+1 автоматический тап/сек навсегда; каждый тап тратит 1 энергию'),('multiplier','Множитель',6000,1,'+1 к множителю на 1 час')]
+UPGRADES=[('click','Сила клика',2300,1,'+1 E за тап'),('energy','Энергия',3200,100,'+100 макс. энергии'),('auto','Автотап',4750,1,'Купите один раз навсегда: 1 автотап/сек без расхода энергии'),('multiplier','Множитель',6000,1,'+1 к множителю на 1 час')]
 TASKS=[('tap_100','100 кликов','Сделайте 100 кликов','taps',100,100,'daily'),('earn_1000','1000 E кликами','Заработайте 1000 E кликами','tap_gain',1000,250,'daily')]
 
 def seed():
@@ -322,7 +323,9 @@ def seed():
             auto_cat.description='+1 E в минуту'
         if auto_cat:
             auto_cat.title='Автотап'
-            auto_cat.description='+1 автоматический тап/сек навсегда; каждый тап тратит 1 энергию'
+            auto_cat.value=1
+            auto_cat.value_decimal=None
+            auto_cat.description='Одна покупка навсегда: 1 автотап/сек без расхода энергии'
         for k,t,p,v,d in UPGRADES:
             existing_cat=db.query(ClickerUpgradeCatalog).filter_by(kind=k).first()
             if not existing_cat:
@@ -331,7 +334,7 @@ def seed():
                 existing_cat.description='+1 к множителю на 1 час'
         for k,t,d,kind,target,re,period in TASKS:
             if not db.query(ClickerTask).filter_by(title=t).first(): db.add(ClickerTask(title=t,description=d,kind=kind,target=target,reward_e=re,period=period))
-        defaults={'tap_reward':'1','max_energy':'1000','daily_bonus_base':'1','daily_bonus_cap':'3','auto_enabled':'true','energy_regen_seconds':'60','daily_e_cap_tap':'4','daily_e_cap_auto':'0','transfer_commission_percent':'30'}
+        defaults={'tap_reward':'1','max_energy':'1000','daily_bonus_base':'1','daily_bonus_cap':'3','auto_enabled':'true','energy_regen_seconds':'60','daily_e_cap_tap':'4','daily_e_cap_auto':'0','daily_auto_taps_limit':'1000','transfer_commission_percent':'30'}
         # То же самое правило для всех настроек ниже: create-if-missing,
         # НИКОГДА не перезаписываем то, что уже стоит в базе (даже если
         # значение по умолчанию в коде поменялось в новом обновлении) - раз
@@ -447,6 +450,10 @@ def purchased_upgrade_effect(db, user_id, kind, levels=None):
         levels=max(0,int(owned.level or 0)) if owned else 0
     if levels<=0:
         return 0.0 if kind=='click' else 0
+    if kind=='auto':
+        # The permanent auto-tapper is a yes/no entitlement. Legacy level-2+
+        # accounts keep the feature but it runs only one tap/second.
+        return 1
     catalog=db.query(ClickerUpgradeCatalog).filter_by(kind=kind).first()
     if catalog is None:
         return levels*configured_tap_reward(db) if kind=='click' else levels
@@ -889,10 +896,19 @@ def banned_error(a):
         return j({'error':'Ваш аккаунт заблокирован администратором в SCM Clicker'},403)
     return None
 
+def auto_daily_limit(db):
+    """Daily cap on count, not on E. Reset at midnight UTC for all players."""
+    try:
+        val=int(setting(db,'daily_auto_taps_limit',1000))
+    except (ValueError,TypeError):
+        val=1000
+    return max(1,min(100000,val))
+
+
 def auto_tap_rate(db,a):
+    # Grant once to all who already purchased, even at legacy multi-level.
     row=db.query(ClickerUpgrade).filter_by(user_id=a.user_id,kind='auto').first()
-    return max(0,int(purchased_upgrade_effect(db,a.user_id,'auto',row.level)
-                     if row and row.level else (a.auto_per_sec or 0)))
+    return int(bool((row and (row.level or 0)>0) or (a.auto_per_sec or 0)>0))
 
 
 def regen(db,a):
@@ -913,10 +929,12 @@ def regen(db,a):
             base_reward=effective_tap_reward(db,a,1),multiplier=max(1,int(a.multiplier or 1)),
             multiplier_until=a.multiplier_expires_at,boosts=periods,
             cap=daily_cap_setting(db,'daily_e_cap_auto',0),
-            earned_date=a.auto_earned_date,earned_today=a.auto_earned_today)
+            earned_date=a.auto_earned_date,earned_today=a.auto_earned_today,
+            tap_limit=auto_daily_limit(db),taps_today=a.auto_taps_today)
         a.energy=result['energy']; a.last_energy_at=result['energy_at']
         a.last_income_at=result['settled_at']
         a.auto_earned_date=result['earned_date']; a.auto_earned_today=result['earned_today']
+        a.auto_taps_today=result['taps_today']
         a.auto_taps_total=int(a.auto_taps_total or 0)+result['taps']
         gain=result['gain']
         if gain>0:
@@ -1036,12 +1054,18 @@ def payload(db,uid,user=None):
     # Тот же класс бага, что и с active_slot выше - убираем повторный
     # запрос той же самой строки.
     auto_upgrade_row = db.query(ClickerUpgrade).filter_by(user_id=uid,kind='auto').first()
-    auto_per_sec_display = (purchased_upgrade_effect(db,uid,'auto',auto_upgrade_row.level)
-                            if auto_upgrade_row else max(0,int(a.auto_per_sec or 0)))
+    auto_per_sec_display = int(bool(
+        (auto_upgrade_row and (auto_upgrade_row.level or 0)>0)
+        or (a.auto_per_sec or 0)>0))
+    auto_limit=auto_daily_limit(db)
+    auto_today=int(a.auto_taps_today or 0) if a.auto_earned_date==datetime.utcnow().date().isoformat() else 0
     return {
       'user_id':uid,'name':a.display_name,'tag':a.game_tag,'username':a.username,'banned':bool(a.banned),
       'e':a.e_balance,'tap_fraction':round(float(a.tap_fraction or 0),2),'xp':a.xp,'level':a.level,'xp_next':a.level*5000,'energy':a.energy,'max_energy':a.max_energy,
-      'click_power':1+purchased_upgrade_effect(db,uid,'click'),'auto_per_sec':auto_per_sec_display,'multiplier':click_multiplier,'multiplier_expires_at':a.multiplier_expires_at.isoformat() if a.multiplier_expires_at else None,'multiplier_seconds_left':max(0,int((a.multiplier_expires_at-datetime.utcnow()).total_seconds())) if a.multiplier_expires_at else 0,'auto_enabled':auto_enabled,
+      'click_power':1+purchased_upgrade_effect(db,uid,'click'),'auto_per_sec':auto_per_sec_display,
+       'auto_taps_today':auto_today,'daily_auto_taps_limit':auto_limit,
+       'auto_taps_remaining':max(0,auto_limit-auto_today),
+       'multiplier':click_multiplier,'multiplier_expires_at':a.multiplier_expires_at.isoformat() if a.multiplier_expires_at else None,'multiplier_seconds_left':max(0,int((a.multiplier_expires_at-datetime.utcnow()).total_seconds())) if a.multiplier_expires_at else 0,'auto_enabled':auto_enabled,
       'total_taps':int(total_taps),'rank':int(rank),
       'energy_regen_seconds':regen_interval,'energy_regen_progress':0 if a.energy<a.max_energy else regen_interval,
       **passive_timing(a,regen_interval),
@@ -1281,6 +1305,8 @@ def _reserve_bot_purchase(db, user_id, request_key, kind, item_key, price, value
             not valid_effect or
             type(target_level) is not int or target_level<0):
         raise ValueError('Некорректная стоимость/эффект покупки')
+    if kind=='upgrade' and item_key=='auto' and target_level!=1:
+        raise ValueError('Автотап покупается только один раз')
     if kind=='upgrade' and item_key not in ('click','energy','auto','multiplier'):
         raise ValueError('Неподдерживаемое улучшение')
     bot=_bot_db()
@@ -1412,7 +1438,7 @@ def _apply_bot_purchase(db, user_id, receipt):
                     a.max_energy+=effect
                     a.energy=min(a.max_energy,a.energy+effect)
                 elif receipt.item_key=='auto':
-                    a.auto_per_sec+=effect
+                    a.auto_per_sec=1  # lifetime entitlement, no stacked speed levels
                 elif receipt.item_key=='multiplier':
                     now=datetime.utcnow()
                     if a.multiplier_expires_at and a.multiplier_expires_at>now:
@@ -1454,6 +1480,8 @@ def resolve_upgrade_level(db,c,level):
     """Цена/эффект для покупки уровня (level+1) улучшения c. Если админ
     настроил конкретный уровень в ClickerUpgradeLevel - берём его, иначе
     старая формула (совместимость с уже существующими прокачками)."""
+    if c.kind=='auto':
+        return int(c.base_price),1
     row=db.query(ClickerUpgradeLevel).filter_by(kind=c.kind,level=level+1).first()
     if row:return int(row.price),upgrade_effect(db,c.kind,row.value,row.value_decimal)
     return int(c.base_price*(level+1)),catalog_upgrade_effect(db,c)
@@ -1470,12 +1498,16 @@ async def upgrades(req):
         for c in db.query(ClickerUpgradeCatalog).filter_by(active=True).order_by(ClickerUpgradeCatalog.id):
             r=db.query(ClickerUpgrade).filter_by(user_id=uid,kind=c.kind).first()
             lvl=r.level if r else 0
+            if c.kind=='auto':
+                lvl=auto_tap_rate(db,a)
             price,value=resolve_upgrade_level(db,c,lvl)
             upcoming=(round(configured_tap_reward(db)+
                 purchased_upgrade_effect(db,uid,'click',lvl)+value,2)
                 if c.kind=='click' else None)
             out.append({'key':c.kind,'title':c.title,'description':c.description,
                         'level':lvl,'price':price,'value':value,
+                        'max_level':1 if c.kind=='auto' else None,
+                        'purchased':bool(lvl) if c.kind=='auto' else False,
                         'next_tap_reward_base':upcoming,
                         'inherits_base':click_catalog_inherits_base(c)})
         db.commit();return j({'upgrades':out})
@@ -1500,7 +1532,12 @@ async def upgrade(req):
         regen(db,a)
         r=db.query(ClickerUpgrade).filter_by(user_id=uid,kind=c.kind).first()
         level=int(r.level or 0) if r else 0
-        price,value=resolve_upgrade_level(db,c,level)
+        if c.kind=='auto':
+            if auto_tap_rate(db,a):
+                return j({'error':'Автотап уже куплен навсегда. Повторная покупка не нужна; Е не списаны.'},409)
+            price,value=int(c.base_price),1
+        else:
+            price,value=resolve_upgrade_level(db,c,level)
         try:
             receipt=_reserve_bot_purchase(
                 db,int(uid),request_key,'upgrade',c.kind,int(price),
@@ -2490,9 +2527,10 @@ async def admin_upgrade_save(req):
             return j({'error':'Нельзя менять тип улучшения'},400)
         x.title=str(d.get('title',''))[:120]
         x.base_price=price
-        x.value=value
-        x.value_decimal=decimal_value
-        x.description=str(d.get('description',''))[:255]
+        x.value=1 if kind=='auto' else value
+        x.value_decimal=None if kind=='auto' else decimal_value
+        x.description=('Одна покупка навсегда: 1 автотап/сек, энергия не расходуется'
+                       if kind=='auto' else str(d.get('description',''))[:255])
         x.active=bool(d.get('active',x.active if x.id else True))
         db.commit()
         return j({'ok':True})
@@ -2524,6 +2562,8 @@ async def admin_upgrade_level_save(req):
             value,decimal_value=validated_upgrade_setting(kind,d.get('value'))
         except (TypeError,ValueError,InvalidOperation):
             return j({'error':'Проверьте уровень, цену и эффект: клик до сотых Е, остальные целые'},400)
+        if kind=='auto':
+            return j({'error':'Для автотапа уровни отключены. Можно изменить только стоимость покупки.'},400)
         x=db.query(ClickerUpgradeLevel).filter_by(kind=kind,level=level).first()
         if x is None:
             x=ClickerUpgradeLevel(kind=kind,level=level)
@@ -2540,12 +2580,14 @@ async def admin_upgrade_level_delete(req):
     try:
         if not has_perm(db,uid,'settings'):return j({'error':'Forbidden'},403)
         x=db.query(ClickerUpgradeLevel).filter_by(id=int(d.get('id'))).first()
+        if x and x.kind=='auto':
+            return j({'error':'У автотапа нет редактируемых уровней'},400)
         if x:db.delete(x);db.commit()
         return j({'ok':True})
     finally:db.close()
 CLICKER_EDITABLE_SETTINGS={
     'tap_reward','max_energy','daily_bonus_base','daily_bonus_cap','auto_enabled',
-    'energy_regen_seconds','daily_e_cap_tap','daily_e_cap_auto','transfer_commission_percent'
+    'energy_regen_seconds','daily_e_cap_tap','daily_e_cap_auto','daily_auto_taps_limit','transfer_commission_percent'
 }
 
 async def admin_settings(req):
@@ -2590,6 +2632,13 @@ async def admin_settings_save(req):
                 if not 1<=m<=10000000:raise ValueError()
             except (ValueError,TypeError):
                 return j({'error':'Некорректный лимит энергии'},400)
+        if 'daily_auto_taps_limit' in values:
+            try:
+                cap=int(values['daily_auto_taps_limit'])
+                if str(cap)!=values['daily_auto_taps_limit'] or not 1<=cap<=100000:
+                    raise ValueError()
+            except (TypeError,ValueError):
+                return j({'error':'Дневной лимит автотапов: целое число от 1 до 100 000'},400)
         for k,v in values.items():
             row=db.query(ClickerSetting).filter_by(key=k).first()
             if not row:db.add(ClickerSetting(key=k,value=v))
