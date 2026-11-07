@@ -166,11 +166,12 @@ class Keyboards:
             [KeyboardButton(text="📋 Финальный список")],
             [KeyboardButton(text="✅ Завершить/закрыть сбор")],
         ]
-        if show_ready_invite:
-            # Visible only when a currently OPEN, fully confirmed round exists.
-            keyboard.insert(-1, [
-                KeyboardButton(text="🎮 Пригласить всех в игру")
-            ])
+        # Always keep the manual invitation entry in the admin panel for
+        # auto/manual/test modes. Eligibility and idempotency are checked when
+        # the administrator selects an OPEN round, not by a full-roster gate.
+        keyboard.insert(3 if show_collection_start else 0, [
+            KeyboardButton(text="🎮 Пригласить всех в игру")
+        ])
         if show_danger_zone:
             keyboard.append([KeyboardButton(text="👑 Супер админ панель")])
         keyboard.append([KeyboardButton(text="🔙 Главное меню")])
