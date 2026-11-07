@@ -48,6 +48,13 @@ const fs=require('fs'),assert=require('node:assert/strict');
  // The approved two-screen bank mockup is the actual live Mini App.
  assert.equal(await page.locator('#bankNotificationsOpen svg use').getAttribute('href'),'#bank-i-bell');
  assert.equal(await page.locator('#bankHeaderAvatar').isVisible(),true);
+ assert.equal(await page.locator('#refresh').isVisible(),false,'Refresh is inside menu instead of the masthead');
+ const headerRow=await page.locator('#bankHeader').evaluate(el=>{
+  const bell=el.querySelector('#bankNotificationsOpen').getBoundingClientRect(),avatar=el.querySelector('#bankHeaderAvatar').getBoundingClientRect();
+  return {bell:bell.toJSON(),avatar:avatar.toJSON()};
+ });
+ assert.ok(Math.abs((headerRow.bell.top+headerRow.bell.height/2)-(headerRow.avatar.top+headerRow.avatar.height/2))<=1,
+  'Notification icon and profile image must align: '+JSON.stringify(headerRow));
  assert.equal(await page.locator('#bankHeaderPhoto').isVisible(),true,'Real Telegram avatar appears in the header');
  assert.equal(await page.locator('#overviewGrid .card.gold').isVisible(),true);
  assert.equal(await page.locator('#myBalance').innerText().then(x=>x.includes('Е')),true);
