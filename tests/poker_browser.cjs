@@ -168,6 +168,12 @@ const fs=require('fs'),assert=require('node:assert/strict');
  await page.waitForTimeout(120);
  const ringAfter=await page.locator('.seat.mine .turn-ring .progress').evaluate(el=>Number(el.style.strokeDashoffset));
  assert.ok(ringAfter>=ringBefore,'Timer ring should decrease smoothly without rewinding');
+ await page.evaluate(()=>refresh());
+ const ringPolled=await page.locator('.seat.mine .turn-ring .progress').evaluate(el=>Number(el.style.strokeDashoffset));
+ assert.ok(ringPolled>=ringAfter-.001,'Polling the same revision must never rewind a turn timer');
+ version++;await page.evaluate(()=>refresh());
+ const ringNewTurn=await page.locator('.seat.mine .turn-ring .progress').evaluate(el=>Number(el.style.strokeDashoffset));
+ assert.ok(ringNewTurn<ringAfter-30,'A new server revision must re-arm the timer for the next turn');
  await page.locator('#raise').click();
  await page.waitForTimeout(260); // The drawer's entrance animation must finish before geometry assertions.
  // The higher end of the vertical control must mean a larger bet.

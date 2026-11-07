@@ -38,6 +38,8 @@ const fs=require('fs'),assert=require('node:assert/strict');
  assert.equal(await page.locator('#bankHeader .hero-coin-art').count(),0);
  assert.equal(await page.locator('#overviewGrid .hero-coin-art').count(),1);
  await page.locator('nav [data-tab=home]').waitFor({state:'visible'});
+ assert.equal(await page.title(),'SCM E Банк');
+ assert.match(await page.locator('#bankHeader .brand-title h1').innerText(),/SCM E БАНК/);
  assert.equal(await page.locator('nav [data-tab=home] svg.bank-icon use').getAttribute('href'),'#bank-i-house');
  assert.equal(await page.locator('nav [data-tab=workspace] svg.bank-icon use').getAttribute('href'),'#bank-i-bank');
  assert.equal(await page.locator('nav [data-tab=help] svg.bank-icon use').getAttribute('href'),'#bank-i-help');
@@ -60,6 +62,23 @@ const fs=require('fs'),assert=require('node:assert/strict');
  assert.equal(await page.locator('#products').isVisible(),true);
  await page.locator('nav [data-tab=home]').click();
 
+ // Closed deposit programs require a real full-width notice, not an
+ // accidentally squeezed four-column deposit offer card.
+ await page.evaluate(()=>{app.terms.deposits_enabled=false;render()});
+ assert.equal(await page.locator('#homeOffers .offer-closed').isVisible(),true);
+ assert.match(await page.locator('#homeOffers .offer-closed h3').innerText(),/Программы пока закрыты/);
+ for(const width of [320,344,390,430]){
+  await page.setViewportSize({width,height:780});
+  const box=await page.locator('#homeOffers .offer-closed').evaluate(el=>{
+   const outer=el.getBoundingClientRect(),heading=el.querySelector('h3').getBoundingClientRect(),body=el.querySelector('p').getBoundingClientRect();
+   return {outside:outer.toJSON(),heading:heading.toJSON(),body:body.toJSON(),scroll:el.scrollWidth,inside:el.clientWidth,viewport:innerWidth};
+  });
+  assert.ok(box.heading.left>=box.outside.left+13&&box.body.left>=box.outside.left+13,'Offer copy must have at least 13px inside padding');
+  assert.ok(box.heading.right<=box.outside.right-12&&box.body.right<=box.outside.right-12,'Offer copy must fit within card');
+  assert.ok(box.scroll<=box.inside+1,'Closed offer must not overflow horizontally at '+width);
+ }
+ await page.evaluate(()=>{app.terms.deposits_enabled=true;render()});
+ await page.setViewportSize({width:430,height:932});
  await page.locator('#homeExchange').click();
  await page.locator('#exchange').waitFor({state:'visible'});
  assert.match(await page.locator('#exchangeRate').innerText(),/10.?000 Е/);
@@ -76,6 +95,15 @@ const fs=require('fs'),assert=require('node:assert/strict');
  assert.equal(await page.locator('#exchangeAdmin').isVisible(),true,'Rate editor only visible to director');
  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),true,'SCM FX mobile layout overflow');
  await page.screenshot({path:'/tmp/scm-bank-exchange-chart.png',fullPage:true});
+ await page.locator('nav [data-tab=workspace]').click();
+ await page.locator('#managementTabs button[data-target=settings]').click();
+ assert.equal(await page.locator('#openFxAdminFromSettings').isVisible(),true,'Exchange settings must be in director settings');
+ assert.match(await page.locator('#fxAdminStatus').innerText(),/10.?000 Е/);
+ await page.locator('#openFxAdminFromSettings').click();
+ assert.equal(await page.locator('#exchangeAdmin').isVisible(),true,'Director shortcut opens actual working FX configuration');
+ assert.equal(await page.locator('#exchangeRateInput').inputValue(),'10000');
+ assert.equal(await page.locator('#exchangeBuyFeeInput').inputValue(),'5.00');
+ assert.equal(await page.locator('#exchangeSellFeeInput').inputValue(),'5.00');
  await page.locator('nav [data-tab=home]').click();
  await page.locator('#bankMenuOpen').click();assert.equal(await page.locator('#bankMenuDialog').isVisible(),true);
  await page.locator('#bankMenuDialog .close').click();assert.equal(await page.locator('#bankMenuDialog').isVisible(),false);
@@ -163,7 +191,7 @@ const fs=require('fs'),assert=require('node:assert/strict');
  });
  assert.equal(await page.locator('#content').isVisible(),true,'Timeout must not blank the bank dashboard');
  assert.match(await page.locator('#status').innerText(),/Банк отвечает слишком долго/);
- await page.locator('#refresh').click();await page.waitForFunction(()=>document.querySelector('#status').textContent.includes('SCM Банк ·'));
+ await page.locator('#refresh').click();await page.waitForFunction(()=>document.querySelector('#status').textContent.includes('SCM E Банк ·'));
  showLateScore=true;await page.locator('#refresh').click();await page.waitForFunction(()=>document.getElementById('myCreditScore').textContent==='95%');
  assert.match(await page.locator('#creditExplanation').innerText(),/Просрочка/);
  // The employee recommends, but cannot issue bank money: only directors see

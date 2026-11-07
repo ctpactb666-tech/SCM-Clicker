@@ -105,13 +105,13 @@ class BankChatCommandTests(IsolatedAsyncioTestCase):
         from keyboards import Keyboards
         visible=Keyboards.main_keyboard(is_admin_user=True,show_join=True,show_bank=True)
         rows=[[b.text for b in row] for row in visible.keyboard]
-        self.assertEqual(rows[:2],[['🎟 УЧАСТВОВАТЬ'],['🏦 SCM Банк']])
+        self.assertEqual(rows[:2],[['🎟 УЧАСТВОВАТЬ'],['🏦 SCM E Банк']])
         closed=Keyboards.main_keyboard(show_join=True,show_bank=False)
-        self.assertNotIn('🏦 SCM Банк',[b.text for row in closed.keyboard for b in row])
+        self.assertNotIn('🏦 SCM E Банк',[b.text for row in closed.keyboard for b in row])
         games=Keyboards.games_keyboard(is_admin_user=True,show_bank=True)
-        self.assertNotIn('🏦 SCM Банк',[b.text for row in games.keyboard for b in row])
+        self.assertNotIn('🏦 SCM E Банк',[b.text for row in games.keyboard for b in row])
         no_party=Keyboards.main_keyboard(show_join=False,show_bank=True)
-        self.assertEqual(no_party.keyboard[0][0].text,'🏦 SCM Банк')
+        self.assertEqual(no_party.keyboard[0][0].text,'🏦 SCM E Банк')
 
     def test_main_menu_bank_uses_staff_or_public_registered_player(self):
         from handlers import _main_menu_bank_visible
