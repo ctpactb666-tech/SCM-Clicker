@@ -432,9 +432,10 @@ function apply(s){
   const tapCapped=s.tap_available===0&&(s.tap_reward>0||s.click_power>0)&&s.daily_tap_cap>0;
   const tapCapEl=$('tapCapNote');
   if(tapCapEl){tapCapEl.style.display=tapCapped?'block':'none';tapCapEl.textContent=s.is_admin?'Дневной лимит E тапами исчерпан (обычные игроки этого пояснения не видят) - настраивается в Settings, 0 = без лимита':'Загляните завтра 🙂'}
-  if($('autoStripIcon'))$('autoStripIcon').title=fmt(s.auto_per_sec)+' автотапов/сек · навсегда · 1 энергия за тап';
-  if($('autoStatus'))$('autoStatus').textContent=s.auto_per_sec>0?(s.auto_enabled?(s.energy>0?'РАБОТАЕТ':'ЖДЁТ ЭНЕРГИЮ'):'ОТКЛЮЧЕНО'):'НЕ КУПЛЕНО';
-  autoPulseActive=!!(s.auto_enabled&&s.auto_per_sec>0&&s.energy>0);autoHasRate=(s.auto_per_sec>0);if(autoPulseActive)syncAutoCycle(s.auto_cycle_progress??0);
+  if($('autoStripIcon'))$('autoStripIcon').title='Один автотап/сек навсегда · 0 энергии · лимит '+fmt(s.daily_auto_taps_limit||1000)+' автотапов/сутки';
+  if($('autoStatus'))$('autoStatus').textContent=s.auto_per_sec>0?(s.auto_enabled?(s.auto_taps_remaining>0?'РАБОТАЕТ · '+fmt(s.auto_taps_remaining)+' осталось':'ЛИМИТ НА СЕГОДНЯ'):'ОТКЛЮЧЕНО'):'НЕ КУПЛЕНО';
+  autoPulseActive=!!(s.auto_enabled&&s.auto_per_sec>0&&s.auto_taps_remaining>0);
+  autoHasRate=(s.auto_per_sec>0);if(autoPulseActive)syncAutoCycle(s.auto_cycle_progress??0);
   if($('online'))$('online').textContent=fmt(s.online);
   const bp=s.bot_profile||{};
   
@@ -521,7 +522,7 @@ function renderEnergyTimer(){
   if(energySecondsLeft<=0){el.textContent='Пополнение…';return}
   const m=Math.floor(energySecondsLeft/60),s=energySecondsLeft%60;
   el.textContent=`+1 через ${String(m).padStart(2,'0')}:${String(s).padStart(2,'0')}`;
-  if(state?.auto_enabled&&state?.auto_per_sec>0)el.textContent+=' · расходуется автотапом';
+  // Energy is exclusively for manual taps: auto-tap never spends it.
 }
 setInterval(()=>{
   if(document.hidden||!state)return;
@@ -529,7 +530,7 @@ setInterval(()=>{
   renderEnergyTimer();
   if(state.energy<state.max_energy&&energySecondsLeft<=0)void refreshPassiveState();
 },500);
-// Автотап тратит энергию каждую секунду; сервер учитывает также время вне игры.
+// Автотап не расходует энергию. Сервер учитывает лимит и время вне игры.
 // Прогресс приходит с сервера: повторное открытие не сбрасывает цикл.
 let autoPulseActive=false,autoPulseMs=0,autoHasRate=false;
 let autoLastTickAt=0;
@@ -541,7 +542,7 @@ function syncAutoCycle(progressSeconds){
 setInterval(()=>{
   if(document.hidden||currentUserView!=='clicker')return;
   const el=$('autoTimer'),fill=$('autoFill');if(!el||!fill)return;
-  if(!autoPulseActive){el.textContent=autoHasRate?'Пауза':'нет прокачки';fill.style.width='0%';return}
+  if(!autoPulseActive){el.textContent=autoHasRate?'Лимит / пауза':'не куплено';fill.style.width='0%';return}
   const elapsed=Math.max(0,Date.now()-autoLastTickAt);
   if(autoPulseMs+elapsed>=1000)void refreshPassiveState();
   const cycleMs=Math.min(999,autoPulseMs+elapsed);
@@ -677,7 +678,7 @@ function tap(e){
 }
 async function claimBonus(){if(!state)return startupStatus('Сначала подключите профиль SCM Clicker.',false);try{const d=await api('/api/daily-bonus',{method:'POST',body:'{}'});await applyActionState(d&&d.state);toast('Бонус получен: +'+fmt(d.reward)+' E')}catch(e){toast(e.message)}}
 let upgradesViewRequest=0;
-async function loadUpgrades(){const request=++upgradesViewRequest;try{const d=await api('/api/upgrades');if(request!==upgradesViewRequest)return;$('upgradeBalance').textContent=fmt(state.e)+' E';const icons={click:'☝️',energy:'⚡',auto:'🤖',multiplier:'🟣'};const filter=document.querySelector('#upgradeTabs .active')?.dataset.filter||'all';const groupMap={click:['click'],auto:['auto'],boost:['energy','multiplier']};const upgrades=(filter==='all')?d.upgrades:d.upgrades.filter(x=>(groupMap[filter]||[]).includes(x.key));$('upgradeList').innerHTML=upgrades.map(x=>{const activeMult=x.key==='multiplier'&&Number(state.multiplier||1)>1&&Number(state.multiplier_seconds_left||0)>0;const multInfo=activeMult?` · активно ×${fmt(state.multiplier)}, осталось ${formatDuration(state.multiplier_seconds_left)}`:'';const levelText=x.key==='auto'?`Ур. ${x.level} · навсегда. Автотап нажимает за вас и зарабатывает Е, расходуя общую энергию: 1 энергия за тап, как при ручных нажатиях. Работает даже при закрытой игре, поэтому восстановленная энергия может сразу тратиться, а шкала — оставаться на нуле.`:x.key==='multiplier'?`Покупок: ${x.level} · 1 час за покупку${multInfo}`:`Ур. ${x.level}`;const nextEffect=x.key==='click'?`<div class="muted small">Следующий уровень: +${fmt(x.value)} E/тап · станет ${fmt(x.next_tap_reward_base)} E/тап без множителя</div>`:'';return `<div class="upgrade"><div class="upicon">${icons[x.key]||'🚀'}</div><div><b>${esc(x.title)}</b><div class="muted small">${esc(x.description)}</div><div class="muted small">${levelText}</div>${nextEffect}</div><button class="buy" ${state.e<x.price?'disabled':''} onclick="buyUpgrade('${esc(x.key)}')"><span class="e-icon">E</span> ${fmt(x.price)} E</button></div>`}).join('')||'<div class="empty">Улучшений в этой категории пока нет.</div>'}catch(e){toast(e.message)}}
+async function loadUpgrades(){const request=++upgradesViewRequest;try{const d=await api('/api/upgrades');if(request!==upgradesViewRequest)return;$('upgradeBalance').textContent=fmt(state.e)+' E';const icons={click:'☝️',energy:'⚡',auto:'🤖',multiplier:'🟣'};const filter=document.querySelector('#upgradeTabs .active')?.dataset.filter||'all';const groupMap={click:['click'],auto:['auto'],boost:['energy','multiplier']};const upgrades=(filter==='all')?d.upgrades:d.upgrades.filter(x=>(groupMap[filter]||[]).includes(x.key));$('upgradeList').innerHTML=upgrades.map(x=>{const activeMult=x.key==='multiplier'&&Number(state.multiplier||1)>1&&Number(state.multiplier_seconds_left||0)>0;const multInfo=activeMult?` · активно ×${fmt(state.multiplier)}, осталось ${formatDuration(state.multiplier_seconds_left)}`:'';const levelText=x.key==='auto'?`Одна покупка навсегда · 1 автотап/сек · энергия не расходуется · ${fmt(state.auto_taps_today||0)} из ${fmt(state.daily_auto_taps_limit||1000)} автотапов за сегодня.`:x.key==='multiplier'?`Покупок: ${x.level} · 1 час за покупку${multInfo}`:`Ур. ${x.level}`;const nextEffect=x.key==='click'?`<div class="muted small">Следующий уровень: +${fmt(x.value)} E/тап · станет ${fmt(x.next_tap_reward_base)} E/тап без множителя</div>`:'';return `<div class="upgrade"><div class="upicon">${icons[x.key]||'🚀'}</div><div><b>${esc(x.title)}</b><div class="muted small">${esc(x.description)}</div><div class="muted small">${levelText}</div>${nextEffect}</div><button class="buy" ${state.e<x.price?'disabled':''} onclick="buyUpgrade('${esc(x.key)}')"><span class="e-icon">E</span> ${fmt(x.price)} E</button></div>`}).join('')||'<div class="empty">Улучшений в этой категории пока нет.</div>'}catch(e){toast(e.message)}}
 function formatDuration(sec){sec=Math.max(0,Number(sec)||0);const h=Math.floor(sec/3600),m=Math.floor((sec%3600)/60),s=sec%60;return h?`${h} ч ${m} мин`:m?`${m} мин`:`${s} сек`}
 const pendingUpgradeRequests=new Map();
 function newClickerPurchaseKey(){
@@ -907,7 +908,8 @@ const SETTINGS_INFO={
   auto_enabled:{label:'Автотап включён',hint:'true/false — включает или приостанавливает купленный автотап у всех. Улучшение остаётся навсегда.'},
   energy_regen_seconds:{label:'Восстановление энергии, сек',hint:'Через сколько секунд восстанавливается 1 единица энергии.'},
   daily_e_cap_tap:{label:'Дневной лимит E тапами',hint:'Сколько E-баллов максимум можно заработать за день именно тапами по монетке (не считая автоматические тапы). 0 = без лимита.'},
-  daily_e_cap_auto:{label:'Дневной лимит E автотапами',hint:'Сколько Е можно заработать автотапами за сутки. Каждый автотап расходует 1 энергию и получает награду ручного тапа. 0 = без лимита.'},
+  daily_e_cap_auto:{label:'Дополнительный лимит дохода автотапа, Е',hint:'Необязательный лимит начисления Е за сутки. 0 = без лимита Е. Отдельно действует обязательный лимит количества автотапов.'},
+  daily_auto_taps_limit:{label:'Автотап: максимум на сутки, шт.',hint:'От 1 до 100 000 автотапов за день (UTC). По достижении лимита автотап останавливается до новых суток, обычную энергию не тратит. По умолчанию 1000.'},
   transfer_commission_percent:{label:'Комиссия перевода E, %',hint:'Комиссия при переводе E-баллов другому игроку (в процентах от суммы перевода).'}
 };
 const HIDDEN_SETTINGS_KEYS=new Set(['transfer_commission_percent']);
