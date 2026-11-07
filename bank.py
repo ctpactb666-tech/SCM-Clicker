@@ -398,7 +398,7 @@ def principal(req):
     from game_profile_access import require_unblocked_game_account, require_primary_game_profile
     user = valid_init(req.headers.get('X-Telegram-Init-Data', ''))
     if not user:
-        raise web.HTTPUnauthorized(text=encode({'error': 'Откройте SCM Банк через SCM Bot в Telegram'}), content_type='application/json')
+        raise web.HTTPUnauthorized(text=encode({'error': 'Откройте SCM E Банк через SCM Bot в Telegram'}), content_type='application/json')
     uid = int(user['id'])
     with SessionLocal() as db:
         staff = uid in staff_ids(db)
@@ -407,7 +407,7 @@ def principal(req):
         # on every request, especially on network PostgreSQL.
         from bank_exchange import has_coins
         if not staff and not public_enabled(db) and not has_obligations(db, uid) and not has_coins(db, uid):
-            raise web.HTTPForbidden(text=encode({'error': 'SCM Банк пока закрыт для пользователей'}), content_type='application/json')
+            raise web.HTTPForbidden(text=encode({'error': 'SCM E Банк пока закрыт для пользователей'}), content_type='application/json')
     (require_unblocked_game_account if staff else require_primary_game_profile)(uid)
     return uid
 
