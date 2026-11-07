@@ -344,6 +344,82 @@ body:not(.in-hand) .only-playing{display:none!important}body:not(.in-hand) .mess
  #joinPanel .join-warning{padding:5px 8px;margin-bottom:5px!important}
  #joinPanel #buyRange{margin:5px 0!important}
  #joinPanel h2{font-size:18px!important;margin-bottom:3px!important}}
+
+/* Orientation-consistent poker dialogs.
+   The gameScene is deliberately rotated in portrait Telegram WebView.  These
+   two panels MUST be its children (non-modal dialogs), so buttons, text and
+   form rotate together with the felt instead of staying upright at 90°. */
+#gameScene #menuDismiss:not([hidden]),#gameScene #joinDismiss:not([hidden]){
+ display:block!important;position:absolute!important;inset:0!important;
+ z-index:90!important;background:#020914b3;pointer-events:auto
+}
+#gameScene #menuDismiss:not([hidden]){background:#02091478}
+#gameScene #menuPanel{
+ position:absolute!important;left:var(--menu-left,10px)!important;top:var(--menu-top,55px)!important;
+ right:auto!important;bottom:auto!important;
+ width:min(500px,calc(var(--gw) - 16px))!important;
+ max-width:calc(var(--gw) - 16px)!important;
+ max-height:calc(var(--gh) - 42px)!important;height:max-content!important;
+ margin:0!important;transform:none!important;transform-origin:top left!important;
+ display:none;overflow-x:hidden!important;overflow-y:auto!important;
+ padding:11px 12px!important;z-index:102!important;border-radius:17px!important
+}
+#gameScene #menuPanel[open]{display:block!important}
+#gameScene #menuPanel .menu-list{grid-template-columns:repeat(2,minmax(0,1fr))!important;
+ gap:5px!important}
+#gameScene #menuPanel .menu-list button{min-height:35px!important;font-size:12px!important;
+ padding:5px 8px!important}
+#gameScene #menuPanel .menu-head{margin-bottom:5px!important}
+/* In landscape-table coordinates the buy-in sheet is a compact two-column
+   panel.  It fits even when the device itself is held portrait. */
+#gameScene #joinPanel{
+ position:absolute!important;left:50%!important;top:50%!important;right:auto!important;bottom:auto!important;
+ transform:translate(-50%,-50%)!important;transform-origin:center!important;
+ width:min(690px,calc(var(--gw) - 18px))!important;max-width:calc(var(--gw) - 18px)!important;
+ max-height:calc(var(--gh) - 12px)!important;height:max-content!important;
+ margin:0!important;padding:12px 16px 11px!important;z-index:105!important;
+ overflow-x:hidden!important;overflow-y:auto!important;border-radius:18px!important;
+ background:linear-gradient(135deg,#143a36,#081a2b)!important
+}
+#gameScene #joinPanel[open]{
+ display:grid!important;grid-template-columns:minmax(0,1fr) minmax(0,1.35fr);
+ grid-template-areas:"title title" "description description" "wallet label" "wallet amount" "range range" "warning submit" "error error";
+ gap:5px 13px;align-content:center;align-items:center
+}
+#gameScene #joinPanel #joinTitle{grid-area:title;font-size:clamp(18px,calc(var(--gh)*.07),24px)!important;
+ margin:0 32px 2px 0!important;min-height:0!important}
+#gameScene #joinPanel #joinDescription{grid-area:description;font-size:12px!important;
+ margin:0 0 2px!important;line-height:1.25!important}
+#gameScene #joinPanel .join-wallet{grid-area:wallet;align-self:stretch;
+ display:flex!important;flex-direction:column;align-items:flex-start;justify-content:center;
+ padding:6px 10px!important;margin:0!important;gap:3px!important}
+#gameScene #joinPanel .join-wallet span{font-size:11px!important}
+#gameScene #joinPanel .join-wallet strong{white-space:nowrap;font-size:clamp(15px,calc(var(--gh)*.054),20px)!important}
+#gameScene #joinPanel label[for=buyin]{grid-area:label;font-size:11px!important;
+ margin:0!important;align-self:end}
+#gameScene #joinPanel .join-amount-controls{grid-area:amount;gap:5px!important}
+#gameScene #joinPanel #buyin{height:39px!important;min-height:39px!important;
+ font-size:17px!important;padding:6px 8px!important}
+#gameScene #joinPanel #joinMin,#gameScene #joinPanel #joinMax{
+ height:39px!important;min-height:39px!important}
+#gameScene #joinPanel #buyRange{grid-area:range;margin:1px 0!important;
+ font-size:11px!important}
+#gameScene #joinPanel .join-warning{grid-area:warning;margin:0!important;
+ padding:7px 9px!important;font-size:10px!important;line-height:1.25!important}
+#gameScene #joinPanel #joinError{grid-area:error;font-size:10px!important;margin:0!important;
+ line-height:1.1!important}
+#gameScene #joinPanel #joinConfirm{grid-area:submit;margin:0!important;min-height:42px!important;
+ height:42px!important;position:static!important}
+#gameScene #joinPanel>.close{position:absolute!important;top:8px!important;right:8px!important}
+/* For very short landscape scenes keep the form compact while preserving the
+   full primary action and amount input above the safe area. */
+@media(max-width:380px){
+ #gameScene #joinPanel{padding:9px 12px!important}
+ #gameScene #joinPanel[open]{gap:3px 7px}
+ #gameScene #joinPanel .join-warning{font-size:9px!important}
+ #gameScene #joinPanel #joinTitle{font-size:17px!important}
+}
+
 </style></head><body><div id="safeAreaProbe" aria-hidden="true"></div><div id="gameScene">
 <header><button id="back" aria-label="Вернуться в казино">← В казино</button><h1>SCM POKER</h1><div id="wallet"><span class="wallet-icon" aria-hidden="true">◉</span><small>Баланс</small><strong id="balance">— Е</strong></div><button id="menu" aria-label="Меню покера" aria-controls="menuPanel" aria-haspopup="true" aria-expanded="false">☰ МЕНЮ</button></header>
 <main><div class="toolbar"><span><strong id="tableName">SCM Poker</strong> · <span id="blinds">—</span></span><button id="tables">Столы · <span id="occupied">0/9</span></button></div>
@@ -365,7 +441,7 @@ body:not(.in-hand) .only-playing{display:none!important}body:not(.in-hand) .mess
 </dialog>
 <dialog id="joinPanel" aria-labelledby="joinTitle"><button class="close" aria-label="Закрыть">×</button><h2 id="joinTitle">Занять место за столом</h2><p id="joinDescription"></p><div class="join-wallet"><span>На вашем балансе</span><strong id="joinWalletValue">— Е</strong></div><label for="buyin">Сколько Е перевести в фишки?</label><div class="join-amount-controls"><input id="buyin" type="number" step="1" inputmode="numeric" autocomplete="off" aria-describedby="buyRange"><button type="button" id="joinMin">МИН</button><button type="button" id="joinMax">МАКС</button></div><p id="buyRange" class="note"></p><p class="join-warning">Е становятся фишками; остаток возвращается после выхода.</p><p id="joinError" class="note" role="alert" aria-live="polite"></p><button class="primary" id="joinConfirm">Занять место</button></dialog>
 <dialog id="betPanel"><button class="close" aria-label="Закрыть выбор ставки">×</button><h2>Выберите ставку</h2><button id="betValue" type="button" aria-label="Подтвердить выбранную сумму"></button><p class="bet-instruction">Нажмите на сумму выше, чтобы поставить</p><div class="bet-slider"><small>ВА-БАНК <strong id="betMaximum"></strong></small><input type="range" id="betRange" orient="vertical" aria-label="Ставка: перемещайте вверх для увеличения"><small>МИНИМУМ <strong id="betMinimum"></strong></small></div><div class="bet-quick"><button id="betMinButton" type="button">МИН</button><label class="bet-exact" for="betExact">Точная сумма, Е <input type="number" id="betExact" inputmode="numeric" min="1" step="1"></label><button id="betMaxButton" type="button">ВА-БАНК</button></div><p id="betDetails"></p><p id="betError" role="alert"></p><button id="betConfirm" class="primary">Подтвердить ставку</button></dialog>
-<div id="menuDismiss" hidden aria-hidden="true"></div><dialog id="menuPanel" aria-labelledby="menuTitle"><div class="menu-head"><h2 id="menuTitle">Меню SCM Poker</h2><button class="close" aria-label="Закрыть меню">×</button></div><div class="menu-list"><button data-open="lobby">Выбрать стол</button><button data-open="rules">Правила и комбинации</button><button id="showHistory">История раздач</button><button id="soundToggle" type="button" aria-pressed="true">🔊 Звуки: включены</button><button id="adminEntry" hidden data-open="adminPanel">Создать стол</button><button id="standUp">Встать из-за стола</button><button id="toCasino">Вернуться в казино</button></div></dialog>
+<div id="menuDismiss" hidden aria-hidden="true"></div><div id="joinDismiss" hidden aria-hidden="true"></div><dialog id="menuPanel" aria-labelledby="menuTitle"><div class="menu-head"><h2 id="menuTitle">Меню SCM Poker</h2><button class="close" aria-label="Закрыть меню">×</button></div><div class="menu-list"><button data-open="lobby">Выбрать стол</button><button data-open="rules">Правила и комбинации</button><button id="showHistory">История раздач</button><button id="soundToggle" type="button" aria-pressed="true">🔊 Звуки: включены</button><button id="adminEntry" hidden data-open="adminPanel">Создать стол</button><button id="standUp">Встать из-за стола</button><button id="toCasino">Вернуться в казино</button></div></dialog>
 <dialog id="rules"><button class="close" aria-label="Закрыть">×</button><h2>Правила холдема</h2><p>У каждого игрока две закрытые карты, у стола пять общих. Побеждает лучшая комбинация из любых пяти карт: двух ваших и пяти общих. Если все соперники сбросили карты, банк получает оставшийся игрок без вскрытия.</p><p>Малый и большой блайнды обязательны, позиция дилера меняется по кругу. Торговля идёт до флопа, после трёх карт флопа, после тёрна и после ривера. Можно сделать пас, чек, уравнять ставку, повысить или поставить всё.</p><p>Повышение задаётся как общая ставка на текущей улице: «до N Е». Минимальный размер повышения равен последнему полному повышению, а без повышений — большому блайнду. Неполный ва-банк не всегда открывает право повысить повторно.</p><p>Если фишек не хватает, игрок участвует только в банке, покрытом его ставкой. Побочные банки рассчитываются отдельно. При равных комбинациях банк делится; нечётная фишка идёт первому победителю слева от дилера. Непринятая часть ставки возвращается.</p><p id="pokerBankRule">Комиссия SCM E Банка — по условиям текущей раздачи.</p><p>Единый баланс SCM списывается при посадке и пополняется при выходе. За двумя столами одновременно сидеть нельзя. Новые игроки ждут следующую раздачу. Между раздачами 10 секунд — в этот момент можно занять место за столом. На ход — время, указанное у стола: по истечении автоматически выполняется чек, если доступен, иначе пас. После 90 секунд без связи место освобождается по завершении раздачи, остаток фишек возвращается даже при закрытом приложении.</p><ol class="combos"><li>Роял-флеш — 10, валет, дама, король, туз одной масти (самый старший стрит-флеш).</li><li>Стрит-флеш — пять последовательных карт одной масти.</li><li>Каре — четыре карты одного достоинства.</li><li>Фулл-хаус — тройка и пара.</li><li>Флеш — пять карт одной масти.</li><li>Стрит — пять карт подряд, туз также играет в A–2–3–4–5.</li><li>Сет — три карты одного достоинства.</li><li>Две пары.</li><li>Пара.</li><li>Старшая карта. Равенство решают следующие по старшинству карты.</li></ol></dialog>
 <dialog id="historyPanel"><button class="close" aria-label="Закрыть">×</button><h2>Последние раздачи стола</h2><div id="historyBody"></div></dialog>
 <dialog id="confirmPanel"><button class="close" aria-label="Закрыть">×</button><h2 id="confirmTitle"></h2><p id="confirmText"></p><button id="confirmAction" class="primary">Подтвердить</button></dialog>
@@ -402,6 +478,7 @@ function fitScene(){
  const centerX=((viewport?.offsetLeft||0)+left+usableW/2)+'px',centerY=((viewport?.offsetTop||0)+top+usableH/2)+'px';scene.style.left=centerX;scene.style.top=centerY;document.documentElement.style.setProperty('--center-x',centerX);document.documentElement.style.setProperty('--center-y',centerY);
  document.body.classList.toggle('portrait-rotated',portrait);scene.classList.toggle('short',gh<400);scene.classList.toggle('compact',gw<760);
  $('rotateHint').hidden=!portrait;fitActionLabels();fitSeatLabels();
+ if($('menuPanel')?.open)positionPokerMenu();
 }
 fitScene();window.addEventListener('resize',fitScene);window.visualViewport?.addEventListener('resize',fitScene);window.addEventListener('orientationchange',fitScene);
 function current(){return app?.tables.find(t=>t.id===selected)||null}
@@ -569,26 +646,44 @@ function renderLobby(){
 }
 function renderHistory(){$('historyBody').replaceChildren();const history=current()?.history||[];if(!history.length)$('historyBody').textContent='Пока нет завершённых раздач.';for(const h of history){const row=document.createElement('div');row.className='history-row';row.textContent='№'+h.id+' · банк '+fmt(h.pot)+' Е · '+h.awards.map(w=>w.name+': '+fmt(w.amount)+' Е ('+w.combination+')').join('; ');$('historyBody').append(row)}}
 function syncBack(){try{tg?.BackButton?.show()}catch(_){}}
-function closePanels(){document.querySelectorAll('dialog[open]').forEach(d=>d.close());$('menuDismiss').hidden=true;$('menu').setAttribute('aria-expanded','false');syncBack()}
-function openPanel(id){closePanels();$(id).showModal();syncBack()}
+// Put game controls INSIDE the landscape-oriented scene instead of the
+// portrait top-level document.  Browser top-layer (showModal) would detach
+// these controls from the felt's transform, so keep them nonmodal with a
+// dismissing backdrop and the same scene coordinates as the table.
+for(const id of ['menuDismiss','joinDismiss','menuPanel','joinPanel'])
+ $('gameScene').appendChild($(id));
+function closePanels(){
+ document.querySelectorAll('dialog[open]').forEach(d=>d.close());
+ $('menuDismiss').hidden=true;$('joinDismiss').hidden=true;
+ $('menu').setAttribute('aria-expanded','false');syncBack()
+}
+function openPanel(id){
+ closePanels();
+ if(id==='joinPanel'){$('joinDismiss').hidden=false;$(id).show()}
+ else $(id).showModal();
+ syncBack()
+}
 function positionPokerMenu(){
  if(!$('menuPanel').open)return;
- const button=$('menu').getBoundingClientRect(),panel=$('menuPanel'),box=panel.getBoundingClientRect();
- const width=window.visualViewport?.width||innerWidth,height=window.visualViewport?.height||innerHeight;
- const offsetLeft=window.visualViewport?.offsetLeft||0,offsetTop=window.visualViewport?.offsetTop||0;
- const left=Math.max(offsetLeft+8,Math.min(button.right-box.width,offsetLeft+width-box.width-8));
- const top=button.bottom+7+box.height<=offsetTop+height-8?button.bottom+7:
-   button.top-box.height-7>=offsetTop+8?button.top-box.height-7:
-   Math.max(offsetTop+8,offsetTop+height-box.height-8);
+ const scene=$('gameScene'),button=$('menu'),panel=$('menuPanel');
+ // offsetLeft/Top here are unrotated scene coordinates.  Using viewport
+ // getBoundingClientRect() would anchor a portrait menu to a rotated button.
+ const sceneWidth=scene.clientWidth,sceneHeight=scene.clientHeight;
+ const panelWidth=panel.offsetWidth,panelHeight=panel.offsetHeight;
+ const left=Math.max(8,Math.min(button.offsetLeft+button.offsetWidth-panelWidth,
+   sceneWidth-panelWidth-8));
+ const below=button.offsetTop+button.offsetHeight+7;
+ const top=Math.max(8,Math.min(below,sceneHeight-panelHeight-8));
  panel.style.setProperty('--menu-left',Math.round(left)+'px');
  panel.style.setProperty('--menu-top',Math.round(top)+'px');
 }
 function togglePokerMenu(){
- if($('menuPanel').open){closePanels();return;}
+ if($('menuPanel').open){closePanels();return}
  closePanels();$('menuDismiss').hidden=false;$('menuPanel').show();
- $('menu').setAttribute('aria-expanded','true');positionPokerMenu();syncBack();
+ $('menu').setAttribute('aria-expanded','true');positionPokerMenu();syncBack()
 }
 $('menuDismiss').onclick=closePanels;
+$('joinDismiss').onclick=closePanels;
 window.addEventListener('resize',positionPokerMenu,{passive:true});
 window.visualViewport?.addEventListener('resize',positionPokerMenu,{passive:true});
 function openJoin(index){
@@ -610,7 +705,12 @@ async function send(data){if(busy)return;busy=true;savePending(data);controls();
 function request(action,extra={}){if(busy||pending||!connected)return;const t=current();void send({action,table_id:t.id,request_key:crypto.randomUUID(),hand_id:t.hand?.id,version:t.version,...extra})}
 function confirmAction(title,text,callback){confirmation=callback;$('confirmTitle').textContent=title;$('confirmText').textContent=text;openPanel('confirmPanel')}
 function act(action){const t=current();if(!t?.legal)return;if(action==='raise'||action==='allin'){openBetPanel();return}request(action)}
-function goCasino(){location.assign('/casino'+location.search+location.hash)}
+let casinoRedirecting=false;
+function goCasino(){
+ if(casinoRedirecting)return;
+ casinoRedirecting=true;
+ location.assign('/casino'+location.search+location.hash);
+}
 function leave(toCasino){if(!app?.own_table){if(toCasino)goCasino();return}if(pending||busy){message('Сначала проверьте результат последнего действия',true);return}confirmAction('Выйти из-за стола?',current()?.hand?(current().seats[current().own_seat]?.stack===0?'Вы уже поставили ва-банк. Раздача будет доиграна, ваша доля банка вернётся на общий баланс.':'Текущие карты будут сброшены. Оставшиеся фишки вернутся после завершения раздачи.'):'Оставшиеся фишки вернутся на общий баланс SCM.',()=>{exitAfter=toCasino;request('leave')})}
 function back(){if(document.querySelector('dialog[open]')){closePanels();return}leave(true)}
 $('openCombinations').onclick=()=>{acknowledgedCombination=combinationKey;$('openCombinations').classList.remove('combo-alert');updateCombination();openPanel('combinationPanel');const selected=$('combinationBody').querySelector('.currentCombo');if(selected)$('combinationBody').scrollTop=selected.offsetTop-$('combinationBody').offsetTop;};$('tables').onclick=()=>openPanel('lobby');$('menu').onclick=togglePokerMenu;$('back').onclick=back;try{tg?.BackButton?.onClick(back);syncBack()}catch(_){}
