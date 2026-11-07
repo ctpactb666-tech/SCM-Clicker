@@ -127,7 +127,9 @@ class ManualReadyTests(unittest.TestCase):
                 chat=SimpleNamespace(type="private"),
                 answer=AsyncMock(),
             )
-            ready = {"slot": 1, "token": "12345", "participants": 21}
+            ready = {"slot": 1, "token": "12345", "participants": 21,
+                     "collector_nick":"Organizer", "collector_tag":"T88",
+                     "filled":True}
             with (patch.object(handlers, "is_admin", return_value=True),
                   patch.object(handlers, "_run_bot_db",
                                new_callable=AsyncMock,
