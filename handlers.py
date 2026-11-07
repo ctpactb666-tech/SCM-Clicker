@@ -7701,8 +7701,7 @@ async def show_admin_panel(message: Message):
         return
     # Send SQL work to bounded workers rather than block the Telegram loop.
     text = await _run_bot_db(build_admin_panel_view)
-    ready_slots = await _run_bot_db(_get_ready_invite_slots)
-    sent = await send_message_with_background(message, text, parse_mode="Markdown", reply_markup=Keyboards.admin_root_keyboard(is_super_admin(real_user_id), show_collection_start=True, show_ready_invite=bool(ready_slots)))
+    sent = await send_message_with_background(message, text, parse_mode="Markdown", reply_markup=Keyboards.admin_root_keyboard(is_super_admin(real_user_id), show_collection_start=True, show_ready_invite=True))
     await clear_previous_tab_after(message, real_user_id, sent.message_id)
 
 @router.callback_query(F.data == "admin_warning_ack")
@@ -7804,8 +7803,7 @@ async def handle_admin_back_to_panel(message: Message):
     real_user_id = message.from_user.id
     # Send SQL work to bounded workers rather than block the Telegram loop.
     text = await _run_bot_db(build_admin_panel_view)
-    ready_slots = await _run_bot_db(_get_ready_invite_slots)
-    sent = await send_message_with_background(message, text, parse_mode="Markdown", reply_markup=Keyboards.admin_root_keyboard(is_super_admin(real_user_id), show_collection_start=True, show_ready_invite=bool(ready_slots)))
+    sent = await send_message_with_background(message, text, parse_mode="Markdown", reply_markup=Keyboards.admin_root_keyboard(is_super_admin(real_user_id), show_collection_start=True, show_ready_invite=True))
     await clear_previous_tab_after(message, real_user_id, sent.message_id)
 
 # ----- КОРЕНЬ АДМИНКИ: 9 ПУНКТОВ REPLY-КЛАВИАТУРЫ -----
@@ -9115,23 +9113,27 @@ async def handle_admin_publish_list_btn(message: Message, state: FSMContext):
     """Choose №1/№2 then publish the roster with the saved round collector."""
     if message.chat.type != "private" or not is_admin(message.from_user.id):
         return
-    await message.answer("Кнопка публикации убрана. Бот сам пришлёт «🎮 Пригласить всех в игру» "
-                         "после заполнения и проверки сбора.")
+    await message.answer("Используйте «🎮 Пригласить всех в игру» в админ-панели. "
+                         "Выберите открытый сбор — рассылку можно запустить вручную "
+                         "даже при незаполненных местах. Приглашаются только подтверждённые участники.")
 
 
 @router.message(F.text.in_({
     "🎮 Выбрать собирателя №1", "🎮 Выбрать собирателя №2",
-    "🎮 Пригласить в игру",
 }))
 async def handle_admin_invite_btn(message: Message, state: FSMContext):
-    """Retired collector buttons cannot overwrite the wizard's saved fields."""
+    """Legacy collector buttons cannot overwrite the setup collector."""
     if message.chat.type != "private" or not is_admin(message.from_user.id):
         return
     await message.answer(
-        "Отдельный выбор собирателя убран. Игровой ник и тег вводятся "
-        "в шагах авторежима или ручного сбора. "
-        "После заполнения сбора бот сам пришлёт кнопку «🎮 Пригласить всех в игру»."
+        "Собиратель сохраняется при настройке сбора. Для отправки приглашений "
+        "используйте «🎮 Пригласить всех в игру» даже при неполном наборе."
     )
+
+@router.message(F.text == "🎮 Пригласить в игру")
+async def handle_legacy_invite_btn(message: Message, state: FSMContext):
+    """Older admin keyboards remain a safe entry to manual invitation."""
+    await cmd_invite_all(message, state)
 
 
 @router.message(F.text == "✅ Завершить/закрыть сбор")
@@ -22179,7 +22181,7 @@ async def admin_test_group(callback: CallbackQuery):
     await callback.answer()
 
 # ===== АВТОМАТИЧЕСКОЕ ПРИГЛАШЕНИЕ В ИГРУ ПО ГОТОВНОСТИ СБОРА =====
-from collector_ready import ready_invite_snapshot, ready_invite_blockers
+from collector_ready import ready_invite_snapshot, ready_invite_blockers, manual_invite_snapshot
 
 _READY_ALERT_KEY = "collection_ready_invite_alert_{}"
 _ready_invite_locks = {1: asyncio.Lock(), 2: asyncio.Lock()}
@@ -22190,6 +22192,11 @@ _ready_invite_failed_dm_at = {}
 def _get_ready_invite_snapshot(slot):
     with Database() as db:
         return ready_invite_snapshot(db, slot)
+
+
+def _get_manual_invite_snapshot(slot):
+    with Database() as db:
+        return manual_invite_snapshot(db, slot)
 
 
 def _get_ready_invite_slots():
@@ -22225,8 +22232,12 @@ def _mark_ready_invite_alert(slot, token, admin_id, message_id=None):
                 db.set_setting(f"ready_invite_message_{slot}_{token}_{admin_id}", str(message_id))
 
 
-def _claim_ready_invite(slot, token):
-    """Persist acceptance under a DB lock before any Telegram side effect."""
+def _claim_ready_invite(slot, token, allow_underfilled=False):
+    """Persist acceptance before Telegram side effects.
+
+    Manual dispatch bypasses only seat-occupancy requirements; it retains
+    open-round, collector, confirmed-recipient and duplicate checks.
+    """
     from models import Settings
     with Database() as db:
         try:
@@ -22236,7 +22247,8 @@ def _claim_ready_invite(slot, token):
             if row is not None and row.value == str(token):
                 db.db.rollback()
                 return False
-            ready = ready_invite_snapshot(db, slot)
+            ready = (manual_invite_snapshot(db, slot) if allow_underfilled
+                     else ready_invite_snapshot(db, slot))
             if not ready or ready["token"] != str(token):
                 db.db.rollback()
                 return False
@@ -22338,22 +22350,25 @@ async def collector_ready_invite_watchdog(bot, interval=10):
         await asyncio.sleep(interval)
 
 
+@router.callback_query(F.data.startswith("manual_invite:"))
 @router.callback_query(F.data.startswith("ready_invite:"))
 async def ready_invite_one_tap(callback: CallbackQuery, state: FSMContext):
-    """Use the exact announced round; no collector picker or extra confirmation."""
+    """Confirm a selected open round through the same single-send outbox."""
     if not is_admin(callback.from_user.id) or callback.message.chat.type != "private":
         await callback.answer("⛔ Только для администратора в личном чате", show_alert=True)
         return
-    match = re.fullmatch(r"ready_invite:([12]):([0-9]{1,15})", callback.data or "")
+    is_manual = (callback.data or "").startswith("manual_invite:")
+    match = re.fullmatch(r"(?:ready|manual)_invite:([12]):([0-9A-Za-z_-]{1,56})", callback.data or "")
     if not match:
         await callback.answer("Некорректная кнопка", show_alert=True)
         return
     slot, token = int(match.group(1)), match.group(2)
     async with _ready_invite_locks[slot]:
-        ready = await _run_bot_db(_get_ready_invite_snapshot, slot)
+        ready = await _run_bot_db(
+            _get_manual_invite_snapshot if is_manual else _get_ready_invite_snapshot, slot)
         if not ready or ready["token"] != token:
             await callback.answer(
-                "Это сообщение уже устарело либо сбор ещё не заполнен.",
+                "Кнопка устарела, сбор закрыт, уже приглашён или нет подтверждённых участников.",
                 show_alert=True,
             )
             if getattr(callback.message, "message_id", None) and getattr(callback, "bot", None):
@@ -22370,7 +22385,9 @@ async def ready_invite_one_tap(callback: CallbackQuery, state: FSMContext):
         if str(data.get("invite_round_token")) != token:
             await callback.answer("Это старая кнопка от другого раунда.", show_alert=True)
             return
-        if not await _run_bot_db(_claim_ready_invite, slot, token):
+        claimed = (await _run_bot_db(_claim_ready_invite, slot, token, True)
+                   if is_manual else await _run_bot_db(_claim_ready_invite, slot, token))
+        if not claimed:
             await callback.answer("Другой администратор уже подтвердил приглашение.", show_alert=True)
             return
         await clear_ready_invite_messages(callback.bot, slot, token,
@@ -22636,10 +22653,9 @@ async def admin_invite(callback: CallbackQuery, state: FSMContext):
     data = await state.get_data()
     raw = callback.data or ""
     if raw == "admin_invite":
-        await callback.answer(
-            "Дождитесь кнопки «🎮 Пригласить всех в игру» от SCM Bot.",
-            show_alert=True,
-        )
+        await callback.answer()
+        await cmd_invite_all(callback.message.model_copy(update={
+            "from_user": callback.from_user}), state)
         return
     slot = int(raw.rsplit(":", 1)[1])
     if slot not in (1, 2):
@@ -22656,58 +22672,56 @@ async def admin_invite(callback: CallbackQuery, state: FSMContext):
 @router.message(Command("invite"))
 @router.message(F.text == "🎮 Пригласить всех в игру")
 async def cmd_invite_all(message: Message, state: FSMContext):
-    """Manual recovery for a ready live round, never an automatic publish."""
+    """Invite confirmed players even when an open round is underfilled."""
     if not is_admin(message.from_user.id):
-        await message.answer("⛔ Доступ запрещен")
+        await message.answer("⛔ Доступ запрещён")
         return
     if message.chat.type != "private":
-        await message.answer(
-            "Проверка приглашений доступна в личном чате с SCM Bot: /invite"
-        )
+        await message.answer("Откройте личный чат с SCM Bot и используйте /invite.")
         return
-    def _check_live_rounds():
+
+    def _open_invite_rounds():
         with Database() as db:
-            ready = [data for slot in (1, 2)
-                     if (data := ready_invite_snapshot(db, slot))]
-            # Only diagnose open rounds; a closed second round is unrelated
-            # to an already full first round.
+            choices = [x for slot in (1, 2)
+                       if (x := manual_invite_snapshot(db, slot))]
             blockers = {
                 slot: ready_invite_blockers(db, slot)
                 for slot in (1, 2)
                 if db.is_collection_roster_open(slot)
-                and not any(data["slot"] == slot for data in ready)
+                and not any(x["slot"] == slot for x in choices)
             }
-            return ready, blockers
-    ready_rounds, blockers = await _run_bot_db(_check_live_rounds)
-    if not ready_rounds:
-        details = "\n".join(
-            f"Сбор №{slot}: " + "; ".join(reasons)
-            for slot, reasons in blockers.items()
-        )
+            return choices, blockers
+
+    choices, blockers = await _run_bot_db(_open_invite_rounds)
+    if not choices:
+        reasons = "\n".join(
+            "Сбор №" + str(slot) + ": " + "; ".join(issues)
+            for slot, issues in blockers.items())
         await message.answer(
-            "⏳ Кнопка приглашения пока недоступна.\n"
-            + (details or "Нет открытых сборов.")
-            + "\n\nВажно: в табло занятые места могут включать чеки "
-              "на проверке, а кнопка выдаётся только после подтверждения. "
-              "При ручном добавлении участника с подтверждённой оплатой "
-              "он учитывается наравне с обычной записью. "
-              "Приглашения пока НЕ отправлялись.",
-            parse_mode=None,
-        )
+            "🎮 Пока некого приглашать.\n"
+            + (reasons or "Нет открытых сборов.")
+            + "\n\nДля ручной рассылки нужны открытый сбор, сохранённый "
+              "собиратель и хотя бы один подтверждённый участник. "
+              "Неподтверждённые заявки приглашений не получают.",
+            parse_mode=None)
         return
-    await message.answer(
-        "✅ Готовые сборы: " + ", ".join(
-            f"№{ready['slot']}" for ready in ready_rounds
-        ) + ".\nНажмите кнопку нужного сбора. "
-        "Приглашения отправляются только после нажатия.",
-        reply_markup=InlineKeyboardMarkup(inline_keyboard=[
-            [InlineKeyboardButton(
-                text=f"🎮 Пригласить всех — сбор №{ready['slot']}",
-                callback_data=f"ready_invite:{ready['slot']}:{ready['token']}",
-            )] for ready in ready_rounds
-        ]),
-        parse_mode=None,
-    )
+
+    lines = ["🎮 ПРИГЛАСИТЬ ВСЕХ В ИГРУ", "",
+             "Выберите сбор. Пригласить можно до заполнения всех мест.",
+             "Получатели — только подтверждённые участники этого сбора.",
+             "Операция одноразовая для текущего раунда; отправку нельзя отменить.", ""]
+    buttons = []
+    for item in choices:
+        ready = "Набор заполнен" if item["filled"] else "Неполный набор"
+        lines.append(f"Сбор №{item['slot']}: {item['participants']} участников · {ready}.")
+        lines.append(f"Собиратель: {item['collector_nick']} · {item['collector_tag']}")
+        buttons.append([InlineKeyboardButton(
+            text=f"🎮 Пригласить — сбор №{item['slot']}",
+            callback_data=f"manual_invite:{item['slot']}:{item['token']}")])
+    await message.answer("\n".join(lines),
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons),
+        parse_mode=None)
+
 
 @router.callback_query(F.data.startswith("invcol_page_"))
 async def invcol_page(callback: CallbackQuery, state: FSMContext):
