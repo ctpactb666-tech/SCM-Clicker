@@ -82,15 +82,22 @@ const fs=require('fs'),assert=require('node:assert/strict');
  await page.setViewportSize({width:390,height:844});
  await page.locator('.seat[data-seat="0"] button').click();
  assert.equal(await page.locator('#joinPanel').isVisible(),true);
- const joinTransform=await page.locator('#joinPanel').evaluate(el=>new DOMMatrix(getComputedStyle(el).transform));
- assert.ok(Math.abs(joinTransform.b)<.01&&Math.abs(joinTransform.c)<.01,'Buy-in form must remain upright on mobile');
+ const joinPlacement=await page.locator('#joinPanel').evaluate(el=>{
+  const scene=document.querySelector('#gameScene'),matrix=new DOMMatrix(getComputedStyle(scene).transform);
+  return {parent:el.parentElement.id,modal:el.matches(':modal'),rotated:Math.abs(matrix.b)>.9&&Math.abs(matrix.c)>.9};
+ });
+ assert.equal(joinPlacement.parent,'gameScene','Buy-in must inherit table rotation');
+ assert.equal(joinPlacement.modal,false,'Buy-in must not detach from the rotated scene');
+ assert.equal(joinPlacement.rotated,true,'Buy-in must be landscape-oriented on a portrait phone');
  for(const size of [{width:320,height:568},{width:360,height:740},{width:390,height:844},{width:430,height:932},{width:932,height:430}]){
   await page.setViewportSize(size);
   const layout=await page.locator('#joinPanel').evaluate(el=>{
    const rect=el.getBoundingClientRect(),field=el.querySelector('#buyin').getBoundingClientRect(),
      confirm=el.querySelector('#joinConfirm').getBoundingClientRect();
+   const m=new DOMMatrix(getComputedStyle(el.parentElement).transform);
    return {rect:rect.toJSON(),field:field.toJSON(),confirm:confirm.toJSON(),
-     extraScroll:el.scrollHeight-el.clientHeight,viewport:{width:innerWidth,height:innerHeight}};
+     rotated:Math.abs(m.b)>.9,extraScroll:el.scrollHeight-el.clientHeight,
+     viewport:{width:innerWidth,height:innerHeight}};
   });
   assert.ok(layout.rect.left>=-1&&layout.rect.right<=size.width+1&&
     layout.rect.top>=-1&&layout.rect.bottom<=size.height+1,
@@ -99,6 +106,8 @@ const fs=require('fs'),assert=require('node:assert/strict');
     layout.confirm.top>=layout.rect.top&&layout.confirm.bottom<=layout.rect.bottom,
     'Stake input and seat button must be fully visible together: '+JSON.stringify({size,layout}));
   assert.ok(layout.extraScroll<=1,'Buy-in form must fit without scrolling: '+JSON.stringify({size,layout}));
+  assert.equal(layout.rotated,size.height>size.width,
+    'Buy-in form orientation must match the poker table: '+JSON.stringify({size,layout}));
   assert.equal(await page.locator('#joinConfirm').isVisible(),true);
  }
  await page.setViewportSize({width:390,height:844});
@@ -106,7 +115,7 @@ const fs=require('fs'),assert=require('node:assert/strict');
  assert.equal(await page.locator('#buyin').inputValue(),'5000','Max must respect the table limit');
  await page.locator('#joinMin').click();
  assert.equal(await page.locator('#buyin').inputValue(),'1000','Min must respect the table minimum');
- await page.screenshot({path:'/tmp/scm-poker-upright-buyin-mobile.png',fullPage:true});
+ await page.screenshot({path:'/tmp/scm-poker-landscape-buyin-mobile.png',fullPage:true});
  await page.setViewportSize({width:932,height:430});
  assert.equal(await page.locator('#buyin').inputValue(),'1000');
  await page.locator('#joinConfirm').click();
@@ -120,14 +129,23 @@ const fs=require('fs'),assert=require('node:assert/strict');
  assert.equal(await page.locator('#menu').getAttribute('aria-expanded'),'true');
  assert.equal(await page.locator('#menuDismiss').isVisible(),true);
  assert.equal(await page.locator('#menuPanel').evaluate(el=>el.matches(':modal')),false,'Menu is a dropdown, not a modal dialog');
- const menuLayout=await page.locator('#menuPanel').evaluate(el=>{
-  const r=el.getBoundingClientRect(),btn=document.querySelector('#menu').getBoundingClientRect();
-  return {r:r.toJSON(),btn:btn.toJSON(),viewport:{w:innerWidth,h:innerHeight},scroll:el.scrollHeight-el.clientHeight};
- });
- assert.ok(menuLayout.r.top>=menuLayout.btn.bottom-1,'Poker dropdown should unfold below MENU');
- assert.ok(menuLayout.r.left>=0&&menuLayout.r.right<=932&&menuLayout.r.bottom<=430,
-   'Poker dropdown must fit landscape screen: '+JSON.stringify(menuLayout));
- assert.ok(menuLayout.scroll<=1,'Compact menu should show actions without scrolling');
+ assert.equal(await page.locator('#menuPanel').evaluate(el=>el.parentElement.id),'gameScene','Menu must inherit the table rotation');
+ for(const size of [{width:932,height:430},{width:390,height:844},{width:320,height:568},{width:360,height:740}]){
+  await page.setViewportSize(size);
+  await page.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))));
+  const m=await page.locator('#menuPanel').evaluate(el=>{
+   const r=el.getBoundingClientRect(),btn=document.querySelector('#menu'),scene=document.querySelector('#gameScene');
+   const mat=new DOMMatrix(getComputedStyle(scene).transform);
+   return {r:r.toJSON(),b:mat.b,c:mat.c,menuY:el.offsetTop,buttonY:btn.offsetTop+btn.offsetHeight,
+     viewport:{w:innerWidth,h:innerHeight},scroll:el.scrollHeight-el.clientHeight};
+  });
+  assert.equal(Math.abs(m.b)>.9,size.height>size.width,'Poker menu must follow the felt rotation: '+JSON.stringify({size,m}));
+  assert.ok(m.menuY>=m.buttonY-2,'Menu unfolds below button in landscape scene: '+JSON.stringify({size,m}));
+  assert.ok(m.r.left>=-1&&m.r.right<=size.width+1&&m.r.top>=-1&&m.r.bottom<=size.height+1,
+    'Menu must fit the complete screen: '+JSON.stringify({size,m}));
+  assert.ok(m.scroll<=1,'All menu actions fit without scrolling: '+JSON.stringify({size,m}));
+ }
+ await page.setViewportSize({width:932,height:430});
  assert.equal(await page.locator('#soundToggle').getAttribute('aria-pressed'),'true');
  await page.locator('#soundToggle').click();
  assert.equal(await page.locator('#soundToggle').getAttribute('aria-pressed'),'false');
