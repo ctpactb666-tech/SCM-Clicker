@@ -19,7 +19,7 @@ class Keyboards:
     # ===== ГЛАВНОЕ МЕНЮ (кнопки ПОД полем ввода текста) =====
     @staticmethod
     def main_keyboard(is_admin_user: bool = False, show_giveaway: bool = False,
-                      show_join: bool = True) -> ReplyKeyboardMarkup:
+                      show_join: bool = True, show_bank: bool = False) -> ReplyKeyboardMarkup:
         """
         Постоянное меню внизу экрана (Reply-клавиатура).
         Показывается после /start и остаётся под полем ввода.
@@ -34,6 +34,11 @@ class Keyboards:
         keyboard = []
         if show_join:
             keyboard.append([KeyboardButton(text="🎟 УЧАСТВОВАТЬ")])
+        # SCM Bank is a finance app, not a game. Keep its signed WebApp
+        # launcher right under Participate, but show it only for authorized
+        # staff or registered users while public bank access is enabled.
+        if show_bank:
+            keyboard.append([KeyboardButton(text="🏦 SCM Банк")])
         if show_giveaway:
             keyboard.append([KeyboardButton(text="🎁 Розыгрыши")])
         # Existing game submenu and all its launchers remain unchanged.
@@ -80,8 +85,8 @@ class Keyboards:
             keyboard.append([KeyboardButton(text="🎰 Рулетка")])
         if show_slots:
             keyboard.append([KeyboardButton(text="🎰 SCM Казино")])
-        if show_bank:
-            keyboard.append([KeyboardButton(text="🏦 SCM Банк")])
+        # SCM Bank lives on the MAIN keyboard directly under Participate.
+        # Ignore legacy show_bank argument from older game-menu callers.
         keyboard.append([KeyboardButton(text="🔙 Главное меню")])
         return ReplyKeyboardMarkup(
             keyboard=keyboard,
