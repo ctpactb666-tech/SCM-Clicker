@@ -246,8 +246,9 @@ def trade(uid, payload):
         if not registered_client(db, uid) and role(db, uid) == 'customer':
             raise PermissionError('Для обмена зарегистрируйте ник и игровой тег')
         cfg = config(db)
-        if not cfg['enabled']:
-            raise PermissionError('Обмен SCM сейчас выключен руководством банка')
+        if not cfg['enabled'] and side == 'buy':
+            # Switch off new issuance without trapping customers' SCM assets.
+            raise PermissionError('Покупка новых SCM сейчас выключена руководством банка')
         if not allowed(db, uid) and side == 'buy':
             raise PermissionError('Покупка SCM закрыта для пользователей')
         if payload['rate_version'] != version(cfg):
