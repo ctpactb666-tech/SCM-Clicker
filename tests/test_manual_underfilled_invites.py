@@ -23,9 +23,9 @@ class DB:
             "collection_ready_invite_claim_2":"",
         }
         self.people=[
-            SimpleNamespace(role=ParticipantRole.DONAT,paid=True,approved_at=None),
-            SimpleNamespace(role=ParticipantRole.DONAT,paid=False,approved_at=None),
-            SimpleNamespace(role=ParticipantRole.RUBY,paid=True,approved_at=None),
+            SimpleNamespace(role=ParticipantRole.DONAT,paid=True,approved_at=None,tickets=0),
+            SimpleNamespace(role=ParticipantRole.DONAT,paid=False,approved_at=None,tickets=0),
+            SimpleNamespace(role=ParticipantRole.RUBY,paid=True,approved_at=None,tickets=0),
         ]
         self.record=SimpleNamespace(status="open",settings_json='{}')
         self.two=[SimpleNamespace(user_id=303),SimpleNamespace(user_id=404)]
@@ -34,6 +34,11 @@ class DB:
     def get_setting(self,k,default=""):return self.values.get(k,default)
     def get_current_collection_roster(self,slot):return self.people if slot==1 else []
     def get_collection_slot(self,slot):return self.record
+    def get_collection_two_capacity(self):
+        return {'donat':{'limit':3,'confirmed':2,'unconfirmed':0},
+                'ruby':{'limit':1,'confirmed':0,'unconfirmed':0},
+                'tickets':{'limit':10,'confirmed':0,'pending_registrations':0,'pending_topups':0},
+                'guest':{'limit':0,'confirmed':0}}
     def get_collection_two_invite_recipients(self,exclude_id=None):return self.two
 
 class Tests(unittest.TestCase):
@@ -61,7 +66,7 @@ class Tests(unittest.TestCase):
         with a,b:
             self.db.people=[]
             self.assertIsNone(manual_invite_snapshot(self.db,1))
-            self.db.people=[SimpleNamespace(role=ParticipantRole.RUBY,paid=True,approved_at=None)]
+            self.db.people=[SimpleNamespace(role=ParticipantRole.RUBY,paid=True,approved_at=None,tickets=0)]
             self.db.values['collection_1_game_invite_published_token']='t-11'
             self.assertIsNone(manual_invite_snapshot(self.db,1))
             self.db.values['collection_1_game_invite_published_token']=''
@@ -76,8 +81,8 @@ class Tests(unittest.TestCase):
     def test_test_mode_uses_confirmed_even_if_unpaid(self):
         a,b=self.ctx()
         self.db.values['collection_test_mode']='1'
-        self.db.people=[SimpleNamespace(role=ParticipantRole.DONAT,paid=False,approved_at=1),
-                        SimpleNamespace(role=ParticipantRole.RUBY,paid=False,approved_at=None)]
+        self.db.people=[SimpleNamespace(role=ParticipantRole.DONAT,paid=False,approved_at=1,tickets=0),
+                        SimpleNamespace(role=ParticipantRole.RUBY,paid=False,approved_at=None,tickets=0)]
         with a,b:self.assertEqual(manual_invite_snapshot(self.db,1)['participants'],1)
     def test_stale_manual_callback_cannot_send(self):
         async def run():
