@@ -84,6 +84,28 @@ const fs=require('fs'),assert=require('node:assert/strict');
  assert.equal(await page.locator('#joinPanel').isVisible(),true);
  const joinTransform=await page.locator('#joinPanel').evaluate(el=>new DOMMatrix(getComputedStyle(el).transform));
  assert.ok(Math.abs(joinTransform.b)<.01&&Math.abs(joinTransform.c)<.01,'Buy-in form must remain upright on mobile');
+ for(const size of [{width:320,height:568},{width:360,height:740},{width:390,height:844},{width:430,height:932},{width:932,height:430}]){
+  await page.setViewportSize(size);
+  const layout=await page.locator('#joinPanel').evaluate(el=>{
+   const rect=el.getBoundingClientRect(),field=el.querySelector('#buyin').getBoundingClientRect(),
+     confirm=el.querySelector('#joinConfirm').getBoundingClientRect();
+   return {rect:rect.toJSON(),field:field.toJSON(),confirm:confirm.toJSON(),
+     extraScroll:el.scrollHeight-el.clientHeight,viewport:{width:innerWidth,height:innerHeight}};
+  });
+  assert.ok(layout.rect.left>=-1&&layout.rect.right<=size.width+1&&
+    layout.rect.top>=-1&&layout.rect.bottom<=size.height+1,
+    'Buy-in card extends past screen: '+JSON.stringify({size,layout}));
+  assert.ok(layout.field.top>=layout.rect.top&&layout.field.bottom<=layout.rect.bottom&&
+    layout.confirm.top>=layout.rect.top&&layout.confirm.bottom<=layout.rect.bottom,
+    'Stake input and seat button must be fully visible together: '+JSON.stringify({size,layout}));
+  assert.ok(layout.extraScroll<=1,'Buy-in form must fit without scrolling: '+JSON.stringify({size,layout}));
+  assert.equal(await page.locator('#joinConfirm').isVisible(),true);
+ }
+ await page.setViewportSize({width:390,height:844});
+ await page.locator('#joinMax').click();
+ assert.equal(await page.locator('#buyin').inputValue(),'5000','Max must respect the table limit');
+ await page.locator('#joinMin').click();
+ assert.equal(await page.locator('#buyin').inputValue(),'1000','Min must respect the table minimum');
  await page.screenshot({path:'/tmp/scm-poker-upright-buyin-mobile.png',fullPage:true});
  await page.setViewportSize({width:932,height:430});
  assert.equal(await page.locator('#buyin').inputValue(),'1000');
@@ -95,6 +117,17 @@ const fs=require('fs'),assert=require('node:assert/strict');
  await page.screenshot({path:'/tmp/scm-poker-waiting.png',fullPage:true});
  // Sound is enabled by default, user-controlled, and never plays while muted.
  await page.locator('#menu').click();
+ assert.equal(await page.locator('#menu').getAttribute('aria-expanded'),'true');
+ assert.equal(await page.locator('#menuDismiss').isVisible(),true);
+ assert.equal(await page.locator('#menuPanel').evaluate(el=>el.matches(':modal')),false,'Menu is a dropdown, not a modal dialog');
+ const menuLayout=await page.locator('#menuPanel').evaluate(el=>{
+  const r=el.getBoundingClientRect(),btn=document.querySelector('#menu').getBoundingClientRect();
+  return {r:r.toJSON(),btn:btn.toJSON(),viewport:{w:innerWidth,h:innerHeight},scroll:el.scrollHeight-el.clientHeight};
+ });
+ assert.ok(menuLayout.r.top>=menuLayout.btn.bottom-1,'Poker dropdown should unfold below MENU');
+ assert.ok(menuLayout.r.left>=0&&menuLayout.r.right<=932&&menuLayout.r.bottom<=430,
+   'Poker dropdown must fit landscape screen: '+JSON.stringify(menuLayout));
+ assert.ok(menuLayout.scroll<=1,'Compact menu should show actions without scrolling');
  assert.equal(await page.locator('#soundToggle').getAttribute('aria-pressed'),'true');
  await page.locator('#soundToggle').click();
  assert.equal(await page.locator('#soundToggle').getAttribute('aria-pressed'),'false');
@@ -102,6 +135,10 @@ const fs=require('fs'),assert=require('node:assert/strict');
  await page.locator('#soundToggle').click();
  assert.equal(await page.locator('#soundToggle').getAttribute('aria-pressed'),'true');
  await page.locator('#menuPanel .close').click();
+ assert.equal(await page.locator('#menu').getAttribute('aria-expanded'),'false');
+ await page.locator('#menu').click();
+ await page.locator('#menuDismiss').click({position:{x:5,y:5}});
+ assert.equal(await page.locator('#menuPanel').isVisible(),false,'Outside tap closes menu');
  await page.evaluate(()=>{
   window.__scmCardSoundStarts=0;
   const original=AudioBufferSourceNode.prototype.start;
