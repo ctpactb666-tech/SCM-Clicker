@@ -73,7 +73,7 @@ class EnergyBrowserTimerTests(unittest.TestCase):
     def test_timer_refreshes_unlocks_and_rejects_stale_read_after_a_tap(self):
         src=(Path(__file__).resolve().parents[1]/'index.html').read_text()
         apply=src[src.index('function apply(s){'):src.index('function setAvatarPhoto(')]
-        energy=src[src.index('let energySecondsLeft='):src.index('// Автотап тратит')]
+        energy=src[src.index('let energySecondsLeft='):src.index('// Автотап не расходует')]
         lock=src[src.index('let tapEnergyLocked='):src.index('function apply(s){')]
         harness=r'''
 const assert=require('node:assert/strict');
