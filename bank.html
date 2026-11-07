@@ -1226,8 +1226,10 @@ async function loadClients(more=false){
    photo.loading='lazy';
    photo.decoding='async';
    photo.referrerPolicy='no-referrer';
-   photo.hidden=true;
-   photo.onload=()=>{if(!avatar.isConnected)return;initials.hidden=true;photo.hidden=false};
+   // An <img hidden> combined with loading=lazy may never download:
+   // keep a real viewport box, but reveal only after the photo is loaded.
+   photo.style.opacity='0';
+   photo.onload=()=>{if(!avatar.isConnected)return;initials.hidden=true;photo.style.opacity='1'};
    photo.onerror=()=>{photo.remove();initials.hidden=false};
    avatar.append(photo);
    photo.src='/api/avatar/'+encodeURIComponent(person.id);
