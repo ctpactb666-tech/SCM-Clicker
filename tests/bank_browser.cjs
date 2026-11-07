@@ -120,6 +120,10 @@ const fs=require('fs'),assert=require('node:assert/strict');
  assert.equal(await page.locator('#exchangeBuyFeeInput').inputValue(),'5.00');
  assert.equal(await page.locator('#exchangeSellFeeInput').inputValue(),'5.00');
  await page.locator('nav [data-tab=home]').click();
+ // A user still refreshes through the menu, although the top icon is hidden.
+ await page.locator('#bankMenuOpen').click();
+ assert.equal(await page.locator('#bankMenuDialog button').filter({hasText:'Обновить данные'}).count(),1);
+ await page.locator('#bankMenuDialog .close').click();
  await page.locator('#bankMenuOpen').click();assert.equal(await page.locator('#bankMenuDialog').isVisible(),true);
  await page.locator('#bankMenuDialog .close').click();assert.equal(await page.locator('#bankMenuDialog').isVisible(),false);
  await page.locator('#quickDeposit').click();assert.equal(await page.locator('#products').isVisible(),true);
@@ -195,7 +199,7 @@ const fs=require('fs'),assert=require('node:assert/strict');
  assert.equal(await page.locator('#loanContracts').isVisible(),true);
  assert.equal(await page.locator('#depositContracts').isVisible(),true);
  await page.locator('#loanAmount').fill('1000');assert.match(await page.locator('#loanPreview').innerText(),/50/);await page.locator('#depositAmount').fill('1000');assert.match(await page.locator('#depositPreview').innerText(),/30/);
- for(const nextRole of ['manager','employee','customer']){role=nextRole;await page.locator('#refresh').click();await page.waitForFunction(r=>document.getElementById('helloRole').textContent.includes(r),role==='manager'?'Руководитель':role==='employee'?'Сотрудник':'Личный');assert.equal(await page.locator('nav [data-tab=staff]').count(),0);assert.equal(await page.locator('nav [data-tab=settings]').count(),0);assert.equal(await page.locator('nav [data-tab=journal]').count(),0);assert.equal(await page.locator('nav [data-tab=applications]').count(),0);assert.equal(await page.locator('nav [data-tab=workspace]').count(),role==='customer'?0:1);if(role!=='customer'){await page.locator('nav [data-tab=workspace]').click();assert.equal(await page.locator('#workspaceLinks [data-role-target=staff]').count(),0);assert.equal(await page.locator('#workspaceLinks [data-role-target=settings]').count(),0);assert.equal(await page.locator('#workspaceLinks [data-role-target=journal]').count(),0);assert.equal(await page.locator('#workspaceLinks [data-role-target=applications]').count(),1);assert.equal(await page.locator('#workspaceLinks [data-role-target=offers]').count(),role==='manager'?1:0);}await page.locator('nav [data-tab=home]').click();await page.screenshot({path:`/tmp/scm-bank-${role}.png`,fullPage:true})}
+ for(const nextRole of ['manager','employee','customer']){role=nextRole;await page.evaluate(()=>document.getElementById('refresh').click());await page.waitForFunction(r=>document.getElementById('helloRole').textContent.includes(r),role==='manager'?'Руководитель':role==='employee'?'Сотрудник':'Личный');assert.equal(await page.locator('nav [data-tab=staff]').count(),0);assert.equal(await page.locator('nav [data-tab=settings]').count(),0);assert.equal(await page.locator('nav [data-tab=journal]').count(),0);assert.equal(await page.locator('nav [data-tab=applications]').count(),0);assert.equal(await page.locator('nav [data-tab=workspace]').count(),role==='customer'?0:1);if(role!=='customer'){await page.locator('nav [data-tab=workspace]').click();assert.equal(await page.locator('#workspaceLinks [data-role-target=staff]').count(),0);assert.equal(await page.locator('#workspaceLinks [data-role-target=settings]').count(),0);assert.equal(await page.locator('#workspaceLinks [data-role-target=journal]').count(),0);assert.equal(await page.locator('#workspaceLinks [data-role-target=applications]').count(),1);assert.equal(await page.locator('#workspaceLinks [data-role-target=offers]').count(),role==='manager'?1:0);}await page.locator('nav [data-tab=home]').click();await page.screenshot({path:`/tmp/scm-bank-${role}.png`,fullPage:true})}
  assert.equal(await page.locator('#myCreditScore').innerText(),'100%','Every customer starts with 100%');
  // The state read may time out on Bothost's remote PostgreSQL: retain the
  // working interface and show a readable error, never "signal timed out".
@@ -206,13 +210,13 @@ const fs=require('fs'),assert=require('node:assert/strict');
  });
  assert.equal(await page.locator('#content').isVisible(),true,'Timeout must not blank the bank dashboard');
  assert.match(await page.locator('#status').innerText(),/Банк отвечает слишком долго/);
- await page.locator('#refresh').click();await page.waitForFunction(()=>document.querySelector('#status').textContent.includes('SCM E Банк ·'));
- showLateScore=true;await page.locator('#refresh').click();await page.waitForFunction(()=>document.getElementById('myCreditScore').textContent==='95%');
+ await page.evaluate(()=>document.getElementById('refresh').click());await page.waitForFunction(()=>document.querySelector('#status').textContent.includes('SCM E Банк ·'));
+ showLateScore=true;await page.evaluate(()=>document.getElementById('refresh').click());await page.waitForFunction(()=>document.getElementById('myCreditScore').textContent==='95%');
  assert.match(await page.locator('#creditExplanation').innerText(),/Просрочка/);
  // The employee recommends, but cannot issue bank money: only directors see
  // the final payout button, and no direct 'loan_approve' is posted from staff.
  showLateScore=false;loanApplication=true;role='employee';
- await page.locator('#refresh').click();await page.locator('nav [data-tab=workspace]').click();await page.locator('#workspaceLinks [data-role-target=applications]').click();
+ await page.evaluate(()=>document.getElementById('refresh').click());await page.locator('nav [data-tab=workspace]').click();await page.locator('#workspaceLinks [data-role-target=applications]').click();
  assert.match(await page.locator('#applicationList').innerText(),/Рейтинг 95%/);
  assert.equal(await page.locator('#applicationList button').filter({hasText:'Окончательно одобрить'}).count(),0);
  await page.locator('#applicationList button').filter({hasText:'Рекомендовать одобрение'}).click();
@@ -224,7 +228,7 @@ const fs=require('fs'),assert=require('node:assert/strict');
  assert.equal(requests.at(-1).action,'loan_recommend_approve');
  assert.equal(requests.at(-1).contract_id,77);
  loanRecommended=true;role='director';
- await page.locator('#refresh').click();await page.locator('nav [data-tab=workspace]').click();await page.locator('#workspaceLinks [data-role-target=applications]').click();
+ await page.evaluate(()=>document.getElementById('refresh').click());await page.locator('nav [data-tab=workspace]').click();await page.locator('#workspaceLinks [data-role-target=applications]').click();
  await page.locator('#applicationList button').filter({hasText:'Окончательно одобрить и выдать Е'}).click();
  assert.match(await page.locator('#confirmText').innerText(),/Зачислить 1/);
  await page.locator('#confirmAction').click();
