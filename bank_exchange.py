@@ -190,7 +190,7 @@ def snapshot(db, uid, director=False):
         'enabled': False, 'configured_enabled': cfg['enabled'],
         'rate_version': version(cfg), 'balance_micro': coins,
         'balance_scm': scm_text(coins), 'legacy_redeemable': coins >= MIN_SCM_MICRO,
-        'chart': chart(db), 'external_connected': False,
+        'chart': chart(db), 'external_connected': False, 'trade_enabled': False,
         'trades': [{
             'id': row.id, 'side': row.side, 'scm': scm_text(row.scm_micro),
             'base_e': row.base_e, 'fee_e': row.fee_e, 'e_total': abs(row.signed_e),
