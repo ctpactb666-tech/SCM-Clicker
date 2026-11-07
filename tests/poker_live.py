@@ -1,4 +1,4 @@
-"""Production aiohttp routes and wallet, two signed clients, SQLite or PostgreSQL.
+"""Production aiohttp routes and wallet, nine signed clients, SQLite or PostgreSQL.
 Runs in its own process/database so it cannot patch other regression modules.
 """
 import asyncio
@@ -30,7 +30,7 @@ async def main():
     application=make_app();set_public(True)
     with SessionLocal() as db:
         cid=core_chat_id(db)
-        for uid in (201,202,203):
+        for uid in range(201,210):
             db.add(NicknameRegistry(user_id=uid,game_nickname='SCM '+str(uid),game_tag='tag'+str(uid)))
             db.add(PlusPoint(chat_id=cid,giver_id=1,receiver_id=uid,amount=10000,reason='poker_test_seed'))
         db.commit()
@@ -79,7 +79,53 @@ async def main():
             assert _wallet_read(db,first)==10050,_wallet_read(db,first)
             assert _wallet_read(db,other)==9950,_wallet_read(db,other)
             assert sum(_wallet_read(db,uid) for uid in (201,202,203))==30000
-        print('Live '+engine.dialect.name+': signed identities, primary-only guard, concurrent seat/join, hidden cards, restart, duplicate action and shared-wallet cash-out passed')
+        # Nine distinct signed Telegram sessions, nine seats and nine concurrent
+        # API polls. Exercise the real aiohttp/SQLAlchemy/PostgreSQL stack,
+        # not just a fake browser or in-memory poker engine.
+        player_ids=list(range(201,210))
+        joining=await asyncio.wait_for(asyncio.gather(*(
+            post(uid,{'action':'join','table_id':2,'seat':index,'amount':4000,
+                      'request_key':'full_join_'+str(uid)+'_123456789'})
+            for index,uid in enumerate(player_ids))),timeout=35)
+        assert all(status==200 for status,_ in joining),joining
+        opening=(await get(201))['tables'][1]
+        assert sum(bool(seat) for seat in opening['seats'])==9
+        turn=opening['hand']['turn']
+        assert turn is not None
+        seat_owner=player_ids[turn]
+        own_turn=(await get(seat_owner))['tables'][1]
+        status,finished=await post(seat_owner,{'action':'fold','table_id':2,
+            'hand_id':own_turn['hand']['id'],'version':own_turn['version'],
+            'request_key':'full_fold_123456789'})
+        assert status==200,finished
+        assert finished['tables'][1]['hand'] is None
+        # Jump only the test fixture clock to immediately exercise the next
+        # deal, whose real production interval remains 10 full seconds.
+        from poker import PokerTable, tick_tables
+        with SessionLocal() as db:
+            entry=db.get(PokerTable,2);state=json.loads(entry.state)
+            assert state['next_deal']>time.time()
+            state['next_deal']=time.time()-1
+            entry.state=json.dumps(state);db.commit()
+        await asyncio.to_thread(tick_tables)
+        all_states=await asyncio.wait_for(asyncio.gather(*(get(uid) for uid in player_ids)),timeout=30)
+        for index,reply in enumerate(all_states):
+            table=reply['tables'][1]
+            assert reply['own_table']==2
+            assert table['hand'] and table['hand']['stage']=='preflop'
+            assert sum(seat['playing'] for seat in table['seats'])==9
+            assert len(table['seats'][index]['cards'])==2
+            for seat_index,seat in enumerate(table['seats']):
+                if seat_index!=index:
+                    assert not seat['cards'],(index,seat_index,seat['cards'])
+        with SessionLocal() as db:
+            state=json.loads(db.get(PokerTable,2).state)
+            cards=[card for cards in state['hand']['hole'].values() for card in cards]
+            assert len(cards)==18 and len(set(cards+state['hand']['deck']))==52
+            held=sum(p['stack'] for p in state['seats'] if p)+sum(state['hand']['total'])
+            balances=sum(_wallet_read(db,uid) for uid in player_ids)
+            assert balances+held==90000,(balances,held)
+        print('Live '+engine.dialect.name+': signed identities, primary-only guard, nine concurrent joins/polls, unique private cards, restart, duplicate action and wallet conservation passed')
     finally:await client.close()
 
 
