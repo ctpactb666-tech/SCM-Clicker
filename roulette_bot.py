@@ -111,7 +111,7 @@ async def cancel_nickname_referral_code(callback: CallbackQuery):
 
 # Register additional games here when their public access gate is implemented.
 # No placeholder controls are shown for games that have not been installed.
-GAME_ACCESS_REGISTRY = (("roulette", "🎰 Рулетка"), ("slots", "🎰 SCM Казино"), ("bank", "🏦 SCM Банк"))
+GAME_ACCESS_REGISTRY = (("roulette", "🎰 Рулетка"), ("slots", "🎰 SCM Казино"), ("bank", "🏦 SCM E Банк"))
 
 
 def _games_access_keyboard(db):
@@ -563,9 +563,9 @@ async def bank_chat_command(message: Message):
         return
     if not permitted:
         # Group messages must not leak private account info or publish a
-        # public invitation while the SCM Bank public gate is disabled.
+        # public invitation while the SCM E Bank public gate is disabled.
         if message.chat.type == "private":
-            await message.answer("🏦 SCM Банк пока доступен только администраторам. "
+            await message.answer("🏦 SCM E Банк пока доступен только администраторам. "
                                  "После открытия доступа зарегистрированные игроки смогут войти.")
         return
     if message.chat.type == "private":
@@ -573,16 +573,16 @@ async def bank_chat_command(message: Message):
         # by /api/bank/* to identify the current user and protect their E.
         base = _miniapp_url()
         if not base:
-            await message.answer("⚠️ Вход в SCM Банк временно недоступен.")
+            await message.answer("⚠️ Вход в SCM E Банк временно недоступен.")
             return
         from bank import BANK_UI_REVISION
         parts = urlsplit(base)
         url = parts.scheme + "://" + parts.netloc + "/bank?ui=" + BANK_UI_REVISION
         answer = await message.answer(
-            "🏦 Вход в ваш личный кабинет SCM Банка\n\n"
+            "🏦 Вход в ваш личный кабинет SCM E Банка\n\n"
             "Баланс Е, вклады, кредиты и история операций.",
             reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
-                InlineKeyboardButton(text="🏦 Войти в SCM Банк",
+                InlineKeyboardButton(text="🏦 Войти в SCM E Банк",
                                      web_app=WebAppInfo(url=url))]]))
         asyncio.create_task(_bank_chat_cleanup(message.bot, message.chat.id, answer.message_id))
         return
@@ -596,11 +596,11 @@ async def bank_chat_command(message: Message):
     # launcher. Even a copied link is checked again against current bank flags.
     link = "https://t.me/" + username + "?start=bank_" + str(uid)
     answer = await message.answer(
-        "🏦 Вход в ваш личный кабинет SCM Банка\n"
+        "🏦 Вход в ваш личный кабинет SCM E Банка\n"
         "Нажмите кнопку, чтобы открыть банк в личном чате с ботом.\n"
         "⏳ Это сообщение исчезнет через 10 секунд.",
         reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
-            InlineKeyboardButton(text="🏦 Войти в SCM Банк", url=link)]]),
+            InlineKeyboardButton(text="🏦 Войти в SCM E Банк", url=link)]]),
         parse_mode=None)
     asyncio.create_task(_bank_chat_cleanup(message.bot, message.chat.id,
                                            answer.message_id, message.message_id))
@@ -624,7 +624,7 @@ async def bank_chat_deep_link(message: Message):
 
 
 # Bank is a separate app, never a game inside the casino catalogue.
-@router.message(F.chat.type == "private", F.text == "🏦 SCM Банк")
+@router.message(F.chat.type == "private", F.text.in_({"🏦 SCM E Банк", "🏦 SCM Банк"}))
 async def bank_open(message: Message, state: FSMContext):
     from bank import allowed as bank_allowed
     from bank_finance import has_obligations
@@ -634,7 +634,7 @@ async def bank_open(message: Message, state: FSMContext):
         with SessionLocal() as db:
             return bank_allowed(db, message.from_user.id) or has_obligations(db, message.from_user.id)
     if not await asyncio.to_thread(can_enter):
-        await message.answer("SCM Банк пока закрыт для пользователей.")
+        await message.answer("SCM E Банк пока закрыт для пользователей.")
         return
     base = _miniapp_url()
     if not base:
@@ -644,9 +644,9 @@ async def bank_open(message: Message, state: FSMContext):
     parts = urlsplit(base)
     from bank import BANK_UI_REVISION
     url = parts.scheme + "://" + parts.netloc + "/bank?ui=" + BANK_UI_REVISION
-    await message.answer("🏦 SCM Банк\n\nОтдельное приложение банка экосистемы SCM. Единый баланс Е, кредиты, вклады и рабочее место персонала.",
+    await message.answer("🏦 SCM E Банк\n\nОтдельное приложение банка экосистемы SCM. Единый баланс Е, кредиты, вклады и рабочее место персонала.",
         reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
-            InlineKeyboardButton(text="🏦 Открыть SCM Банк", web_app=WebAppInfo(url=url))]]))
+            InlineKeyboardButton(text="🏦 Открыть SCM E Банк", web_app=WebAppInfo(url=url))]]))
 
 
 def _bank_access_keyboard(enabled):
@@ -679,14 +679,14 @@ async def bank_access(callback: CallbackQuery):
         with SessionLocal() as db:
             return bank_enabled(db)
     enabled = await asyncio.to_thread(get_enabled)
-    await callback.message.edit_text("🏦 SCM БАНК — ВИДИМОСТЬ ПОЛЬЗОВАТЕЛЯМ\n\n" +
+    await callback.message.edit_text("🏦 SCM E БАНК — ВИДИМОСТЬ ПОЛЬЗОВАТЕЛЯМ\n\n" +
         ("🟢 Включён" if enabled else "🔴 Скрыт") +
-        "\n\nДиректорам и сотрудникам доступен всегда. Кнопка входа находится в главном меню под «🎟 УЧАСТВОВАТЬ». Настройки кредитов, вкладов, комиссий и персонала — внутри SCM Банка.",
+        "\n\nДиректорам и сотрудникам доступен всегда. Кнопка входа находится в главном меню под «🎟 УЧАСТВОВАТЬ». Настройки кредитов, вкладов, комиссий и персонала — внутри SCM E Банка.",
         reply_markup=_bank_access_keyboard(enabled))
     await callback.answer("Настройки банка")
 
 
-@router.message(F.chat.type == "private", F.text == "🏦 Доступ к SCM Банку")
+@router.message(F.chat.type == "private", F.text.in_({"🏦 Доступ к SCM E Банку", "🏦 Доступ к SCM Банку"}))
 async def bank_superadmin_entry(message: Message, state: FSMContext):
     if not message.from_user or message.from_user.id not in ROOT_IDS:
         await message.answer("⛔ Только для суперадминистраторов.")
@@ -697,7 +697,7 @@ async def bank_superadmin_entry(message: Message, state: FSMContext):
         with SessionLocal() as db:
             return bank_enabled(db)
     enabled = await asyncio.to_thread(get_enabled)
-    await message.answer("🏦 SCM БАНК — ВИДИМОСТЬ ПОЛЬЗОВАТЕЛЯМ\n\n" +
+    await message.answer("🏦 SCM E БАНК — ВИДИМОСТЬ ПОЛЬЗОВАТЕЛЯМ\n\n" +
         ("🟢 Включён" if enabled else "🔴 Скрыт") +
         "\n\nДиректорам и сотрудникам доступен всегда. Кнопка пользователей появится в главном меню под «🎟 УЧАСТВОВАТЬ» при следующем открытии главного меню.",
         reply_markup=_bank_access_keyboard(enabled))
