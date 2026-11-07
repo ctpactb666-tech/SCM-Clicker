@@ -156,6 +156,126 @@ body:not(.in-hand) .only-playing{display:none!important}body:not(.in-hand) .mess
  #tableList .table-choice{min-height:120px}
 }
 
+
+/* Full-screen lobby: the Telegram webview itself is now the menu.
+   A standard three-table room fits without any scrolling on phone screens.
+   The poker felt remains landscape; the menu never rotates with the felt. */
+#lobby{
+ inset:0!important;left:0!important;top:0!important;right:0!important;bottom:0!important;
+ width:100vw!important;max-width:100vw!important;
+ height:100dvh!important;max-height:100dvh!important;min-height:0!important;
+ margin:0!important;transform:none!important;
+ border:0!important;border-radius:0!important;
+ padding:max(13px,env(safe-area-inset-top,0px)) max(14px,env(safe-area-inset-right,0px))
+         max(12px,env(safe-area-inset-bottom,0px)) max(14px,env(safe-area-inset-left,0px));
+ background:radial-gradient(ellipse 90% 48% at 50% 0%,#1c524658,transparent 87%),
+  radial-gradient(ellipse 80% 45% at 50% 100%,#142e4077,transparent 90%),
+  linear-gradient(163deg,#071c28,#07121d 68%,#030d16);
+ box-shadow:none!important;
+ overscroll-behavior:contain;overflow:hidden;
+ touch-action:auto;
+}
+#lobby[open]{display:flex;flex-direction:column;align-items:stretch}
+#lobby>.lobby-identity,
+#lobby>h2,#lobby>.lobby-subtitle,#lobby>.lobby-wallet,
+#lobby>.lobby-heading,#lobby>.lobby-footnote{width:100%;max-width:780px;flex:0 0 auto;margin-left:auto;margin-right:auto}
+#lobby>.lobby-identity{margin-top:2px;margin-bottom:6px;min-height:37px}
+#lobby>.lobby-identity .lobby-crest{width:40px;height:40px;flex-basis:40px;font-size:28px}
+#lobby h2{font-size:clamp(22px,5.9vw,30px);margin-top:1px;margin-bottom:5px}
+#lobby .lobby-subtitle{margin-top:0;margin-bottom:9px;line-height:1.35;font-size:11px}
+#lobby>.lobby-wallet{margin-bottom:11px;padding:9px 12px;min-height:44px}
+#lobby>.lobby-heading{margin:1px auto 9px}
+#lobby>.lobby-heading h3{font-size:clamp(16px,4.4vw,21px)}
+#lobby>.lobby-footnote{margin:9px auto 0;font-size:10px!important;line-height:1.35;text-align:center}
+#lobby>.close{right:max(14px,env(safe-area-inset-right,0px));top:max(14px,env(safe-area-inset-top,0px))}
+#lobby #tableList{
+ width:100%;max-width:780px;margin:0 auto;min-height:0;flex:1 1 auto;
+ display:grid;grid-template-columns:1fr;gap:9px;align-content:start;
+ overflow-y:auto;overflow-x:hidden;overscroll-behavior:contain;scrollbar-width:thin;
+ padding:2px 2px 3px;-webkit-overflow-scrolling:touch;
+}
+#lobby.fit-all #tableList{
+ grid-template-rows:repeat(var(--lobby-table-count,3),minmax(0,1fr));
+ align-content:stretch;overflow:hidden;
+}
+#lobby #tableList .table-choice{
+ min-height:0;gap:5px;padding:10px 13px;border-radius:17px;
+ justify-content:space-between;box-shadow:inset 0 1px #ffffff23,0 4px 14px #0006;
+}
+#lobby #tableList .lobby-table-head{gap:10px}
+#lobby #tableList .lobby-table-icon{width:35px;height:35px;flex-basis:35px;font-size:25px}
+#lobby #tableList .lobby-table-title strong{font-size:clamp(15px,4.3vw,18px)}
+#lobby #tableList .lobby-table-title small{font-size:10px;margin-top:3px}
+#lobby #tableList .lobby-table-badge{font-size:10px;padding:5px 7px}
+#lobby #tableList .lobby-table-facts{gap:7px}
+#lobby #tableList .lobby-table-fact{padding:5px 9px;gap:2px}
+#lobby #tableList .lobby-table-fact small{font-size:10px}
+#lobby #tableList .lobby-table-fact strong{font-size:clamp(11px,3.5vw,14px);line-height:1.13}
+#lobby #tableList .lobby-table-footer{gap:7px}
+#lobby #tableList .lobby-seats{font-size:11px}
+#lobby #tableList .lobby-table-cta{padding:7px 10px;font-size:11px}
+@media(max-height:680px) and (orientation:portrait){
+ #lobby{padding-top:max(9px,env(safe-area-inset-top,0px));padding-bottom:max(7px,env(safe-area-inset-bottom,0px))}
+ #lobby>.lobby-identity{margin-top:0;margin-bottom:3px;min-height:31px}
+ #lobby>.lobby-identity .lobby-crest{width:32px;height:32px;flex-basis:32px;font-size:22px}
+ #lobby>.lobby-identity>span:last-child{font-size:15px}
+ #lobby>.lobby-identity small{font-size:8px}
+ #lobby h2{font-size:20px;margin-top:0;margin-bottom:4px}
+ #lobby .lobby-subtitle{margin-bottom:5px;font-size:10px}
+ #lobby>.lobby-wallet{margin-bottom:6px;padding:6px 9px;min-height:37px}
+ #lobby>.lobby-heading{margin-bottom:5px}
+ #lobby>.lobby-heading h3{font-size:17px}
+ #lobby>.lobby-heading .lobby-count{font-size:10px;padding:3px 7px}
+ #lobby>.lobby-footnote{font-size:9px!important;line-height:1.2;margin-top:4px}
+ #lobby #tableList{gap:5px;padding:1px}
+ #lobby #tableList .table-choice{gap:3px;padding:6px 9px;border-radius:13px}
+ #lobby #tableList .lobby-table-head{gap:7px}
+ #lobby #tableList .lobby-table-icon{width:28px;height:28px;flex-basis:28px;font-size:20px}
+ #lobby #tableList .lobby-table-title strong{font-size:15px}
+ #lobby #tableList .lobby-table-title small{font-size:9px;margin-top:0}
+ #lobby #tableList .lobby-table-badge{font-size:9px;padding:4px 6px}
+ #lobby #tableList .lobby-table-fact{padding:3px 6px}
+ #lobby #tableList .lobby-table-fact small{font-size:9px}
+ #lobby #tableList .lobby-table-fact strong{font-size:11px}
+ #lobby #tableList .lobby-seats{font-size:10px}
+ #lobby #tableList .lobby-table-cta{font-size:10px;padding:6px 8px}
+}
+@media(max-height:580px) and (orientation:portrait){
+ #lobby .lobby-subtitle,#lobby>.lobby-footnote{display:none}
+ #lobby>.lobby-identity{margin-bottom:1px}
+ #lobby #tableList .lobby-table-fact small{display:none}
+ #lobby #tableList .lobby-table-fact{padding:5px 7px}
+}
+@media(orientation:landscape){
+ #lobby{padding:8px max(13px,env(safe-area-inset-right,0px)) 7px max(13px,env(safe-area-inset-left,0px))}
+ #lobby>.lobby-identity{margin:0 auto 2px;min-height:26px}
+ #lobby>.lobby-identity .lobby-crest{width:29px;height:29px;flex-basis:29px;font-size:20px}
+ #lobby>.lobby-identity>span:last-child{font-size:15px}
+ #lobby>.lobby-identity small{display:none}
+ #lobby h2{font-size:19px;margin:0 auto 3px}
+ #lobby .lobby-subtitle{display:none}
+ #lobby>.lobby-wallet{min-height:31px;margin-bottom:5px;padding:3px 9px}
+ #lobby>.lobby-heading{margin-bottom:5px}
+ #lobby>.lobby-footnote{margin-top:4px}
+ #lobby #tableList{max-width:1150px;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+ #lobby.fit-all #tableList{grid-template-rows:minmax(0,1fr)}
+ #lobby #tableList .table-choice{padding:9px;gap:6px;justify-content:space-between}
+ #lobby #tableList .lobby-table-head{flex-wrap:wrap;gap:6px}
+ #lobby #tableList .lobby-table-badge{margin-left:auto}
+ #lobby #tableList .lobby-table-facts{grid-template-columns:1fr;gap:4px}
+ #lobby #tableList .lobby-table-fact{flex-direction:row;align-items:center;justify-content:space-between;gap:3px;padding:4px 6px}
+ #lobby #tableList .lobby-table-fact strong{font-size:11px}
+ #lobby #tableList .lobby-table-cta{padding:5px 8px;font-size:10px}
+ #lobby #tableList .lobby-seats{font-size:10px}
+}
+@media(orientation:landscape) and (max-height:420px){
+ #lobby>.lobby-wallet{min-height:26px;padding:1px 9px}
+ #lobby>.lobby-heading{margin-bottom:3px}
+ #lobby #tableList .table-choice{padding:6px;gap:4px}
+ #lobby #tableList .lobby-table-icon{width:26px;height:26px;flex-basis:26px;font-size:17px}
+ #lobby #tableList .lobby-table-title strong{font-size:14px}
+ #lobby #tableList .lobby-table-title small{font-size:9px;margin-top:0}
+}
 </style></head><body><div id="safeAreaProbe" aria-hidden="true"></div><div id="gameScene">
 <header><button id="back" aria-label="Вернуться в казино">← В казино</button><h1>SCM POKER</h1><div id="wallet"><span class="wallet-icon" aria-hidden="true">◉</span><small>Баланс</small><strong id="balance">— Е</strong></div><button id="menu" aria-label="Меню покера">☰ МЕНЮ</button></header>
 <main><div class="toolbar"><span><strong id="tableName">SCM Poker</strong> · <span id="blinds">—</span></span><button id="tables">Столы · <span id="occupied">0/9</span></button></div>
@@ -260,7 +380,12 @@ function countdown(){
 function renderLobby(){
  const parent=$('tableList');parent.replaceChildren();
  $('lobbyBalance').textContent=fmt(app.balance)+' Е';
- $('lobbyCount').textContent=app.tables.length+' '+(app.tables.length===1?'стол':'столов');
+ const lobby=$('lobby'),count=app.tables.length;
+ lobby.dataset.count=String(count);
+ lobby.classList.toggle('fit-all',count===3);
+ lobby.style.setProperty('--lobby-table-count',String(count));
+ const form=count%10===1&&count%100!==11?'стол':(count%10>=2&&count%10<=4&&(count%100<12||count%100>14)?'стола':'столов');
+ $('lobbyCount').textContent=count+' '+form;
  for(const t of app.tables){
   const count=t.seats.filter(Boolean).length,free=9-count,own=app.own_table===t.id;
   const locked=busy||!!pending||(!!app.own_table&&!own);
