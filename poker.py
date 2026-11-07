@@ -136,11 +136,16 @@ def cleanup(db, state, now):
 
 
 def deal(db, state, now):
-    game.deal(state, now)
+    # The tick worker visits every table once per second. Looking up the bank
+    # commission on every idle tick needlessly hits remote PostgreSQL. Fetch
+    # the rule once per actual hand, then freeze it for settlement.
+    if not game.deal(state, now):
+        return False
     from bank_commission import rule
     state['bank_rule'] = rule(db, 'poker', 'win', Settings)
-    if state['hand'] and 'bank_rule' not in state['hand']:
+    if state['hand']:
         state['hand']['bank_rule'] = state['bank_rule']
+    return True
 
 
 def advance_all(db, rows, now):
@@ -286,11 +291,22 @@ def operate(uid, data=None, now=None):
         return answer
 
 
+_last_tick_slow_warning = 0.0
+
+
 def tick_tables():
+    global _last_tick_slow_warning
+    started = time.perf_counter()
     with SessionLocal() as db:
         lock(db)
         advance_all(db, db.query(PokerTable).all(), time.time())
         db.commit()
+    elapsed_ms = (time.perf_counter() - started) * 1000
+    # A slow DB tick explains delayed rounds; log at most once every 30 sec
+    # instead of flooding the Bothost console during temporary DB congestion.
+    if elapsed_ms >= 750 and time.monotonic() - _last_tick_slow_warning >= 30:
+        _last_tick_slow_warning = time.monotonic()
+        log.warning('SLOW_POKER_TICK duration_ms=%.0f', elapsed_ms)
 
 
 def read_state(uid, now=None):
