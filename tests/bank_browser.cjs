@@ -119,7 +119,7 @@ const fs=require('fs'),assert=require('node:assert/strict');
  await page.locator('#profilePhoto').waitFor({state:'visible'});
  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),true,'Player profile overflows horizontally');
  await page.screenshot({path:'/tmp/scm-bank-dedicated-player-profile.png',fullPage:true});
- await page.locator('#clientProfileBack').click();
+ await page.locator('#bankHeaderBack').click();
  assert.equal(await page.locator('#clients').isVisible(),true,'Back must restore roster');
  assert.equal(await page.locator('#navigation').isVisible(),true,'Back must restore dock');
  await page.locator('nav [data-tab=workspace]').click();await page.locator('#workspaceLinks [data-role-target=journal]').click();await page.locator('.ledger-person-link').first().click();assert.match(await page.locator('#ledgerCustomerLabel').innerText(),/Клиент тест/);await page.locator('#clearLedgerCustomer').click();assert.equal(await page.locator('#ledgerCustomerFilter').isVisible(),false);
