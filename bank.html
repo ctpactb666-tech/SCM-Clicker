@@ -617,7 +617,8 @@ async function load(){if(busy)return;try{
   message(e.message,true);
  }}
 function showTab(id){if(!app)return;const legal=tabs();if(!legal.some(t=>t[0]===id)&&!(id==='clientProfile'&&app.role!=='customer'&&clientShown))id='home';
- activeTab=id;for(const section of document.querySelectorAll('#content>section'))section.hidden=section.id!==id;
+ activeTab=id;$('roleTitle').textContent=id==='clientProfile'?'Профиль игрока':'Финансы экосистемы';
+ for(const section of document.querySelectorAll('#content>section'))section.hidden=section.id!==id;
  $('navigation').hidden=id==='clientProfile';
  document.querySelectorAll('nav button').forEach(b=>{const subtab=!['home','products','workspace','help'].includes(id);b.classList.toggle('active',b.dataset.tab===(subtab?'workspace':id))});
  if(id==='journal'){void loadAudit(false);void loadLedger(false)}
@@ -1028,10 +1029,23 @@ async function loadLedger(more=false){
 $('moreLedger').onclick=()=>void loadLedger(true);
 $('ledgerSource').onchange=()=>void loadLedger(false);
 
-async function openClient(userId){
+function showProfilePhoto(userId,person){
+ const token=++profilePhotoRequest,avatar=$('profilePhoto'),fallback=$('profilePhotoFallback');
+ fallback.textContent=(person.name||'SCM').trim().split(/\s+/).slice(0,2).map(x=>x[0]).join('').toUpperCase()||'SCM';
+ fallback.hidden=false;avatar.hidden=true;
+ avatar.onload=()=>{if(token!==profilePhotoRequest)return;avatar.hidden=false;fallback.hidden=true};
+ avatar.onerror=()=>{if(token!==profilePhotoRequest)return;avatar.hidden=true;fallback.hidden=false};
+ // Reuse the existing server-side Telegram profile-photo cache. Missing or
+ // private photos display initials; no image URL, file_id or bot token leaks.
+ avatar.src='/api/avatar/'+encodeURIComponent(userId);
+}
+async function openClient(userId,refreshOnly=false){
+ if(!app||app.role==='customer')return false;
+ const origin=activeTab==='clientProfile'?clientProfileOrigin:activeTab;
  try{
-  const result=await api('client?user_id='+encodeURIComponent(userId));clientShown=userId;
+  const result=await api('client?user_id='+encodeURIComponent(userId));
   const rating=result.credit_rating||{score:100,history_count:0,loans:[]};
+  clientShown=userId;
   $('clientRating').textContent='Кредитный рейтинг: '+rating.score+'%';
   $('creditReviewDirector').hidden=app.role!=='director';
   if(app.role==='director'){$('creditReviewScore').value=rating.score;$('creditReviewReason').value='';}
@@ -1047,6 +1061,9 @@ async function openClient(userId){
   }
   $('clientDetails').hidden=false;
   $('clientDetailName').textContent=result.person.name+' · ID '+result.person.id;
+  $('profileName').textContent=result.person.name;
+  $('profileId').textContent='Telegram ID '+result.person.id;
+  $('profileTag').textContent=(result.person.tag?'Игровой тег: '+result.person.tag:'')+(result.person.username?' · @'+result.person.username:'');
   $('clientBalance').textContent=fmt(result.balance)+' Е';
   $('clientContracts').replaceChildren();
   for(const item of result.contracts){
@@ -1063,20 +1080,28 @@ async function openClient(userId){
   if(!result.history.length)$('clientHistory').append(element('p','Истории операций пока нет.','empty'));
   $('clientAdjustArea').hidden=!result.can_adjust;
   $('clientRequestCard').hidden=true;
-  $('clientDetails').scrollIntoView({block:'nearest',behavior:'smooth'});
+  if(!refreshOnly)clientProfileOrigin=origin&&origin!=='clientProfile'?origin:'clients';
+  showProfilePhoto(userId,result.person);
+  showTab('clientProfile');
+  return true;
  }catch(err){
-  $('clientDetails').hidden=true;
-  message('Счёт недоступен: '+err.message,true);
+  $('clientDetails').hidden=true;clientShown=null;
+  ++profilePhotoRequest;$('profilePhoto').removeAttribute('src');
+  if(activeTab==='clientProfile')showTab(app.role==='customer'?'home':clientProfileOrigin);
+  message('Карточка игрока недоступна: '+err.message,true);
+  return false;
  }
 }
-function setSelectedClient(person){
+async function setSelectedClient(person){
  clientSelected=person;
- $('clientDetails').hidden=true;$('clientRequestCard').hidden=app.role==='director';
  $('clientRequestTarget').textContent=person.name+' · Telegram ID '+person.id;
- if(app.role==='director')void openClient(person.id);
- else {
+ $('clientRequestCard').hidden=true;
+ const loaded=await openClient(person.id);
+ if(!loaded&&app&&app.role!=='director'){
+  showTab('clients');
+  $('clientRequestCard').hidden=false;
   $('clientRequestReason').value='';
-  $('clientRequestCard').scrollIntoView({block:'nearest',behavior:'smooth'});
+  $('clientRequestCard').scrollIntoView({block:'center',behavior:'smooth'});
  }
 }
 async function loadClients(more=false){
@@ -1095,14 +1120,17 @@ async function loadClients(more=false){
    const card=element('div',undefined,'bank-client-card');
    const avatar=element('div',(person.name||'Е')[0].toUpperCase(),'client-avatar');
    const meta=element('div',undefined,'client-card-info');
-   meta.append(element('strong',person.name),
-     element('small',(person.tag?'Тег '+person.tag+' · ':'')+'ID '+person.id));
+   const name=button(person.name,()=>void setSelectedClient(person),'client-tag-open');
+   name.setAttribute('aria-label','Открыть карточку игрока '+person.name);
+   const tag=button((person.tag?'Тег '+person.tag+' · ':'')+'ID '+person.id,()=>void setSelectedClient(person),'client-tag-open client-tag');
+   tag.setAttribute('aria-label','Открыть банковскую карточку по игровому тегу '+(person.tag||person.id));
+   meta.append(name,tag);
    if(app.role==='director'){
     meta.append(element('span','Баланс '+fmt(person.balance||0)+' Е · рейтинг '+person.credit_score+'%','client-card-balance'));
    }else{
     meta.append(element('span','Банковские данные закрыты до разрешения суперадмина','client-card-private'));
    }
-   card.append(avatar,meta,button(app.role==='director'?'Открыть карточку':'Запросить доступ',()=>setSelectedClient(person),'client-open'));
+   card.append(avatar,meta,button(app.role==='director'?'Открыть карточку':'Открыть / запросить',()=>void setSelectedClient(person),'client-open'));
    list.append(card);
   }
   $('moreClients').hidden=!clientNext;
