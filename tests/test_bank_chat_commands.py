@@ -101,6 +101,24 @@ class BankChatCommandTests(IsolatedAsyncioTestCase):
             await bot.bank_chat_deep_link(msg2)
         self.assertIn('доступен только администраторам',msg2.answer.await_args.args[0])
 
+    async def test_new_e_bank_menu_button_reaches_signed_miniapp(self):
+        import inspect
+        source=open(inspect.getfile(bot),encoding='utf-8').read()
+        self.assertIn('F.text.in_({"🏦 SCM E Банк", "🏦 SCM Банк"})',source)
+        self.assertIn('F.text.in_({"🏦 Доступ к SCM E Банку", "🏦 Доступ к SCM Банку"})',source)
+        state=SimpleNamespace(clear=AsyncMock())
+        for label in ('🏦 SCM E Банк','🏦 SCM Банк'):
+            msg=chat_message(uid=1,group=False,text=label)
+            with patch.object(bot.asyncio,'to_thread',new_callable=AsyncMock,return_value=True),\
+                 patch.object(bot,'_miniapp_url',return_value='https://scm.example/roulette'):
+                await bot.bank_open(msg,state)
+            state.clear.assert_awaited()
+            kwargs=msg.answer.await_args.kwargs
+            button=kwargs['reply_markup'].inline_keyboard[0][0]
+            self.assertEqual(button.text,'🏦 Открыть SCM E Банк')
+            self.assertEqual(button.web_app.url,'https://scm.example/bank?ui='+__import__('bank').BANK_UI_REVISION)
+            self.assertIn('SCM E Банк',msg.answer.await_args.args[0])
+
     def test_scm_bank_button_in_main_menu_not_games(self):
         from keyboards import Keyboards
         visible=Keyboards.main_keyboard(is_admin_user=True,show_join=True,show_bank=True)
