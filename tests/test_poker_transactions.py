@@ -158,6 +158,50 @@ class Transactions(unittest.TestCase):
         run(2,join(2,0));run(3,join(3,1));r=run(4,join(4,2))
         self.assertFalse(r['tables'][0]['seats'][2]['playing']);self.assertEqual(r['tables'][0]['seats'][2]['cards'],[])
 
+    def test_nine_users_poll_concurrently_then_join_next_hand_without_losing_chips(self):
+        # Two people start the first deal; another seven join while it runs.
+        run(2, join(2, 0))
+        run(3, join(3, 1))
+        for uid in range(4, 11):
+            waiting = run(uid, join(uid, uid - 2))
+            self.assertFalse(waiting['tables'][0]['seats'][uid - 2]['playing'])
+        self.assertEqual(self.total(), 140000)
+        # Each player's state reads in its own request/thread and only their
+        # own hole cards may be visible. The nine polling clients do not take
+        # the shared hand/money lock and do not interrupt an active hand.
+        with patch.dict(sys.modules, STUBS):
+            with ThreadPoolExecutor(max_workers=9) as pool:
+                replies = list(pool.map(lambda uid: poker.read_state(uid, now=1002), range(2, 11)))
+        self.assertEqual(len(replies), 9)
+        for uid, reply in zip(range(2, 11), replies):
+            table = reply['tables'][0]
+            self.assertEqual(reply['own_table'], 1)
+            self.assertEqual(sum(bool(p) for p in table['seats']), 9)
+            for p in table['seats']:
+                if p and not p['self']:
+                    self.assertEqual(p['cards'], [])
+        # End the two-player opening hand and enforce the ten-second pause.
+        first = run(2, now=1003)
+        hand = first['tables'][0]['hand']
+        self.assertIsNotNone(hand)
+        turn_uid = 2 + hand['turn']
+        active = run(turn_uid, now=1003)
+        run(turn_uid, action_for(active, turn_uid, 'fold',
+            key='full_table_first_fold_1234'), now=1003)
+        between = run(2, now=1012.9)['tables'][0]
+        self.assertIsNone(between['hand'])
+        self.assertGreater(between['next_deal'], 1012.9)
+        after = run(2, now=1013.1)['tables'][0]
+        self.assertIsNotNone(after['hand'])
+        self.assertEqual(sum(p['playing'] for p in after['seats']), 9)
+        self.assertEqual(after['hand']['stage'], 'preflop')
+        with Session() as db:
+            private = json.loads(db.get(poker.PokerTable, 1).state)['hand']
+            dealt = [card for hand in private['hole'].values() for card in hand]
+            self.assertEqual(len(dealt), 18)
+            self.assertEqual(len(set(dealt + private['deck'])), 52)
+        self.assertEqual(self.total(), 140000)
+
     def test_gate_registration_and_invalid_amounts(self):
         with patch.object(poker,'allowed',lambda db,uid:False):
             with self.assertRaises(PermissionError):run(2)
