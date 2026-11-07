@@ -39,7 +39,7 @@ const fs=require('fs'),assert=require('node:assert/strict');
  assert.equal(await page.locator('#overviewGrid .hero-coin-art').count(),1);
  await page.locator('nav [data-tab=home]').waitFor({state:'visible'});
  assert.equal(await page.locator('nav [data-tab=home] svg.bank-icon use').getAttribute('href'),'#bank-i-house');
- await page.locator('nav [data-tab=workspace] svg.bank-icon use').getAttribute('href'),'#bank-i-bank');
+ assert.equal(await page.locator('nav [data-tab=workspace] svg.bank-icon use').getAttribute('href'),'#bank-i-bank');
  assert.equal(await page.locator('nav [data-tab=help] svg.bank-icon use').getAttribute('href'),'#bank-i-help');
  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),true,'SVG navigation must not overflow phone screen');
 
