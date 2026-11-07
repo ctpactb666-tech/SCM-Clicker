@@ -19,7 +19,7 @@ from config import config, SCM_ROOT_ADMINS
 from models import SessionLocal, engine, Settings, Participant, NicknameRegistry, SalariedAdmin, PlusPoint
 
 Base = declarative_base()
-BANK_UI_REVISION = 'luxury-20261107-r6'
+BANK_UI_REVISION = 'fx-20261107-r7'
 FLAG = 'scm_bank_public_enabled'
 SALARY_TAX = 'scm_bank_salary_tax_bps'
 ROOT_IDS = frozenset(SCM_ROOT_ADMINS)
@@ -59,6 +59,8 @@ def init_bank():
     BotBase.metadata.create_all(engine, checkfirst=True)
     Base.metadata.create_all(engine, checkfirst=True)
     FinanceBase.metadata.create_all(engine, checkfirst=True)
+    from bank_exchange import init_exchange
+    init_exchange(engine)
 
 
 def encode(value):
@@ -187,7 +189,7 @@ def client_permission(db, actor, target, modify=False):
 
 def roster_version(db):
     salaries = [(r.user_id, r.monthly_salary) for r in db.query(SalariedAdmin).filter_by(chat_id=group_id(db)).order_by(SalariedAdmin.user_id, SalariedAdmin.id)]
-    return hashlib.sha256(encode([sorted(staff_ids(db)), sorted(manager_ids(db)), public_enabled(db), group_id(db), salaries, setting(db, 'scm_bank_terms_v1'), salary_tax_bps(db)]).encode()).hexdigest()
+    return hashlib.sha256(encode([sorted(staff_ids(db)), sorted(manager_ids(db)), public_enabled(db), group_id(db), salaries, setting(db, 'scm_bank_terms_v1'), setting(db, 'scm_bank_fx_v1'), salary_tax_bps(db)]).encode()).hexdigest()
 
 
 def invalidate_roles():
@@ -219,7 +221,7 @@ def mutate(actor, data):
     if not isinstance(data, dict):
         raise ValueError('Некорректное действие')
     action, key = data.get('action'), data.get('request_key')
-    if action not in ('hire', 'dismiss', 'salary', 'visibility', 'finance_config', 'finance_section', 'capital', 'manager', 'deposit_products', 'salary_tax') or not isinstance(key, str) or not re.fullmatch(r'[A-Za-z0-9_-]{16,80}', key):
+    if action not in ('hire', 'dismiss', 'salary', 'visibility', 'finance_config', 'finance_section', 'capital', 'manager', 'deposit_products', 'salary_tax', 'exchange_config') or not isinstance(key, str) or not re.fullmatch(r'[A-Za-z0-9_-]{16,80}', key):
         raise ValueError('Некорректное действие или ключ запроса')
     digest = hashlib.sha256(encode(data).encode()).hexdigest()
     target = data.get('user_id')
@@ -274,6 +276,10 @@ def mutate(actor, data):
             row = db.query(Settings).filter_by(key=CONFIG).first()
             if row: row.value = encode(candidate)
             else: db.add(Settings(key=CONFIG, value=encode(candidate)))
+            target = None
+        elif action == 'exchange_config':
+            from bank_exchange import save_config as save_exchange
+            before, after = save_exchange(db, data.get('config'), actor)
             target = None
         elif action == 'salary_tax':
             bps = data.get('bps')
@@ -399,7 +405,8 @@ def principal(req):
         from bank_finance import has_obligations
         # The staff set was already loaded above. Avoid a redundant DB read
         # on every request, especially on network PostgreSQL.
-        if not staff and not public_enabled(db) and not has_obligations(db, uid):
+        from bank_exchange import has_coins
+        if not staff and not public_enabled(db) and not has_obligations(db, uid) and not has_coins(db, uid):
             raise web.HTTPForbidden(text=encode({'error': 'SCM Банк пока закрыт для пользователей'}), content_type='application/json')
     (require_unblocked_game_account if staff else require_primary_game_profile)(uid)
     return uid
@@ -414,6 +421,8 @@ def summary(uid):
                   'ui_revision': BANK_UI_REVISION}
         from bank_finance import view
         result.update(view(db, uid, own_role))
+        from bank_exchange import snapshot as exchange_snapshot
+        result['exchange'] = exchange_snapshot(db, uid, director=(own_role == 'director'))
         if own_role == 'customer':
             return result
         main_chat = group_id(db)
@@ -922,6 +931,20 @@ async def wallet(req):
             headers={'Cache-Control': 'no-store'})
 
 
+async def exchange(req):
+    from bank_exchange import trade
+    uid = principal(req)
+    try:
+        return web.json_response(trade(uid, await req.json()),
+            headers={'Cache-Control': 'no-store'})
+    except PermissionError as exc:
+        return web.json_response({'error': str(exc)}, status=403)
+    except Conflict as exc:
+        return web.json_response({'error': str(exc)}, status=409)
+    except (ValueError, TypeError) as exc:
+        return web.json_response({'error': str(exc)}, status=400)
+
+
 async def finance(req):
     from bank_finance import operate
     uid = principal(req)
@@ -953,5 +976,5 @@ def install_routes(app):
         try: await task
         except asyncio.CancelledError: pass
     app.cleanup_ctx.append(lifecycle)
-    for method, path, handler in [('get', 'state', state), ('get', 'wallet', wallet), ('get', 'ledger', ledger), ('get', 'people', people), ('get', 'clients', clients), ('get', 'client', client_profile), ('get', 'access', access), ('post', 'access', access), ('get', 'audit', audit), ('post', 'payroll', payroll), ('post', 'admin', admin), ('post', 'finance', finance)]:
+    for method, path, handler in [('get', 'state', state), ('get', 'wallet', wallet), ('get', 'ledger', ledger), ('get', 'people', people), ('get', 'clients', clients), ('get', 'client', client_profile), ('get', 'access', access), ('post', 'access', access), ('get', 'audit', audit), ('post', 'payroll', payroll), ('post', 'admin', admin), ('post', 'finance', finance), ('post', 'exchange', exchange)]:
         getattr(app.router, 'add_' + method)('/api/bank/' + path, _offload(handler))

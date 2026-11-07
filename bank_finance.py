@@ -244,8 +244,13 @@ def budget(db):
     from slots import SlotsPool
     pool = db.get(SlotsPool, 1)
     reserve = int(pool.cents if pool else 0)
+    # SCM coins outstanding are redeemable claims on the E treasury.
+    # Without this reserve another credit/deposit could spend their backing.
+    from bank_exchange import reserve_cents
+    scm_reserve = reserve_cents(db)
     return {'cents': int(cents), 'deposit_reserve': int(liability) * 100,
-            'jackpot_reserve': reserve, 'available_cents': int(cents) - int(liability) * 100 - reserve}
+            'jackpot_reserve': reserve, 'scm_reserve': scm_reserve,
+            'available_cents': int(cents) - int(liability) * 100 - reserve - scm_reserve}
 
 
 def bank_analytics(db, now=None):

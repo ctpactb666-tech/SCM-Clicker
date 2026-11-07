@@ -39,7 +39,8 @@ jobs:
           fi
       - name: Bank syntax, real wallets, staff, contracts and commissions
         run: |
-          python -m py_compile bank.py bank_finance.py bank_commission.py bank_ledger.py
+          python -m py_compile bank.py bank_finance.py bank_exchange.py bank_commission.py bank_ledger.py
+          python -m unittest discover -s tests -p 'test_bank_exchange.py' -v
           python tests/bank_live.py
       - name: Telegram /bank and /банк commands, permission gate and 10s cleanup
         run: python -m unittest discover -s tests -p 'test_bank_chat_commands.py' -v
@@ -79,4 +80,5 @@ jobs:
         with:
           python-version: '3.11'
       - run: pip install -r requirements.txt
+      - run: python -m unittest discover -s tests -p 'test_bank_exchange.py' -v
       - run: python tests/bank_live.py

@@ -6,6 +6,11 @@ const fs=require('fs'),assert=require('node:assert/strict');
  let role='director',requests=[],failOnce=false,loanApplication=false,loanRecommended=false,showLateScore=false,employeeGrant=false;
  const terms={loans_enabled:true,loan_days:14,loan_customer_bps:1000,loan_employee_bps:500,loan_customer_max:10000,loan_employee_max:20000,deposits_enabled:true,deposit_days:30,deposit_bps:300,deposit_max:100000,deposit_products:[{id:'standard',name:'Стандартный вклад',enabled:true,days:30,bps:300,minimum:1,maximum:100000}],games:{roulette:{win:{bps:100,minimum:0}},slots:{win:{bps:100,minimum:1000},jackpot:{bps:100,minimum:0}},poker:{win:{bps:100,minimum:0}}}};
  const state=()=>({role,person:{id:1,name:'Иван Амен'},balance:2156569,terms,terms_version:'terms_1',contracts:[],
+ exchange:{rate_e:10000,buy_fee_bps:500,sell_fee_bps:500,enabled:true,rate_version:'test-rate-v1',
+  balance_micro:1000000,balance_scm:'1',external_connected:false,
+  chart:[{id:1,date:'2026-11-06T00:00:00Z',rate_e:12000},{id:2,date:'2026-11-07T00:00:00Z',rate_e:10000}],
+  trades:[],...(role==='director'?{config:{enabled:true,rate_e:10000,buy_fee_bps:500,sell_fee_bps:500},
+  outstanding_scm:'1',reserve_e:10000}:{})},
  credit_rating:{score:showLateScore?95:100,initial_score:100,completed_on_time:0,late_repaid:showLateScore?1:0,active_overdue:0,rule:'Просрочка 1–7 дней: −5%.'},
 ...(role==='customer'?{}:{payroll:{monthly_salary:24000,last_paid_at:null,tax_bps:1300,estimated_tax:3120,estimated_net:20880},salary_payments:[],applications:loanApplication?[{
  id:77,user_id:3,person:{id:3,name:'Проверочный заёмщик'},
@@ -25,6 +30,23 @@ const fs=require('fs'),assert=require('node:assert/strict');
  for(const [width,height]of [[320,568],[344,882],[390,844],[430,932],[768,882],[882,768],[932,430],[1672,941]]){await page.setViewportSize({width,height});assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),true,`${width} overflow`);for(const tab of ['home','staff','products','settings','loanSettings','offers','journal']){if(['home','products'].includes(tab))await page.locator(`nav [data-tab=${tab}]`).click();else{await page.locator('nav [data-tab=workspace]').click();await page.locator(`#workspaceLinks [data-role-target=${tab}]`).click()}assert.equal(await page.locator('#'+tab).isVisible(),true);assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),true,`${width} ${tab} overflow`)}await page.locator('nav [data-tab=home]').click();await page.screenshot({path:`/tmp/scm-bank-${width}x${height}.png`,fullPage:true})}
  await page.locator('nav [data-tab=home]').click();
  assert.equal(await page.locator('#bankHeader .crest svg').isVisible(),true,'Premium SCM crest is visible');
+ await page.locator('#homeExchange').click();
+ await page.locator('#exchange').waitFor({state:'visible'});
+ assert.match(await page.locator('#exchangeRate').innerText(),/10.?000 Е/);
+ assert.equal(await page.locator('#exchangeCoinBalance').innerText(),'1 SCM');
+ assert.equal(await page.locator('#exchangeChart polyline').count(),1,'Manual exchange course history must have a chart');
+ assert.match((await page.locator('#exchangeTotal').innerText()).replace(/\s/g,''),/10500Е/);
+ await page.locator('#exchangeSell').click();
+ assert.match((await page.locator('#exchangeTotal').innerText()).replace(/\s/g,''),/9500Е/);
+ await page.locator('#exchangeSubmit').click();
+ assert.equal(await page.locator('#confirmPanel').isVisible(),true,'FX trade must require confirmation');
+ await page.locator('#confirmPanel .close').click();
+ assert.equal(await page.locator('#confirmPanel').isVisible(),false);
+ await page.locator('#exchangeBuy').click();
+ assert.equal(await page.locator('#exchangeAdmin').isVisible(),true,'Rate editor only visible to director');
+ assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),true,'SCM FX mobile layout overflow');
+ await page.screenshot({path:'/tmp/scm-bank-exchange-chart.png',fullPage:true});
+ await page.locator('nav [data-tab=home]').click();
  await page.locator('#bankMenuOpen').click();assert.equal(await page.locator('#bankMenuDialog').isVisible(),true);
  await page.locator('#bankMenuDialog .close').click();assert.equal(await page.locator('#bankMenuDialog').isVisible(),false);
  await page.locator('#quickDeposit').click();assert.equal(await page.locator('#products').isVisible(),true);

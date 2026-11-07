@@ -587,13 +587,90 @@ dialog{overscroll-behavior:contain}
  .bank-client-card .client-card-info button.client-tag-open:first-child{font-size:13px}
 }
 @media(prefers-reduced-motion:reduce){#workspace .workspace-link{transition:none}}
+
+/* Premium SCM FX: manual quote board, line chart, convertor, director controls */
+.scm-exchange-banner{display:flex;align-items:center;gap:11px;text-align:left;width:100%;max-width:760px;min-height:76px;margin:2px auto 20px;padding:12px 16px;border:1px solid #eac477b1;border-radius:19px;
+ color:#ffe5b1;background:radial-gradient(circle at 15% 0%,#20674866,transparent 52%),linear-gradient(130deg,#102c39,#081a27 74%);
+ box-shadow:inset 0 1px #ffefb92b,0 8px 18px #0008}
+.scm-exchange-banner .scm-exchange-icon{display:grid;place-items:center;flex:0 0 46px;width:46px;height:46px;font-size:30px;color:#f1cc83;background:#0b4036;border:1px solid #b6995b88;border-radius:14px}
+.scm-exchange-banner>span:nth-child(2){flex:1;min-width:0;display:grid;gap:6px}
+.scm-exchange-banner strong{font:750 18px Georgia,serif;letter-spacing:.02em}
+.scm-exchange-banner small{color:#b5cfbf;font-size:11px}
+.scm-exchange-arrow{font-size:28px;color:#eac47f}
+#exchange{max-width:780px;margin:auto}
+#exchange .exchange-heading{text-align:center;margin:10px 0 18px}
+#exchange .exchange-heading h2{font:800 clamp(27px,7vw,38px) Georgia,serif;color:#ffdf9b;margin:6px}
+#exchange .exchange-heading .eyebrow{color:#addeb9;letter-spacing:.18em}
+#exchange>.card{border:1px solid #c3a36f88;border-radius:22px;background:linear-gradient(148deg,#132c37,#061923 75%);margin:13px 0;padding:17px 16px;box-shadow:inset 0 1px #fff2,0 9px 25px #0009}
+#exchange .exchange-rate-card{background:radial-gradient(circle at 95% 0%,#e5b76733,transparent 44%),linear-gradient(145deg,#11362f,#051f2a);border-color:#e4b967a6}
+#exchange .exchange-rate-card>strong{display:block;color:#ffdfa0;font:850 clamp(24px,6.6vw,35px)/1.2 Georgia,serif;margin:9px 0 6px}
+#exchange .exchange-movement{font-size:12px;color:#86f3b5;margin:6px 0 16px}
+#exchange .exchange-balances{display:grid;grid-template-columns:1fr 1fr;gap:9px;margin:14px 0}
+#exchange .exchange-balances>div{background:#041e27a6;border:1px solid #7cad8670;border-radius:14px;padding:12px 10px;min-width:0}
+#exchange .exchange-balances small{display:block;color:#afc9bd;font-size:11px;margin-bottom:6px}
+#exchange .exchange-balances strong{font:750 clamp(16px,4vw,22px) Georgia,serif;color:#f6d48d;overflow-wrap:anywhere}
+#exchange .exchange-state{display:block;padding:7px 11px;border-radius:50px;border:1px solid #bb985e99;background:#29392a;color:#f3d499;font-size:11px;text-align:center}
+#exchange .exchange-state.on{border-color:#6edf9f;color:#a4ffd0;background:#104d39}
+#exchange .exchange-chart-card h3{font:750 22px Georgia,serif;margin:0}
+#exchange #exchangeChart{display:block;width:100%;height:auto;max-height:260px;border:1px solid #255b558e;background:linear-gradient(180deg,#0a2530,#082027 60%,#071925);border-radius:15px;padding:4px}
+#exchange .exchange-chart-footer{display:flex;justify-content:space-between;align-items:center;gap:5px;color:#b7c5b7;font-size:11px;margin:10px 2px}
+#exchange .exchange-chart-footer strong{color:#81f2b7}
+#exchange .exchange-convert-card .exchange-switcher{display:grid;grid-template-columns:repeat(2,1fr);gap:8px;margin:0 0 18px}
+#exchange .exchange-switcher button{font-size:14px;min-height:43px;background:#0b2930;border:1px solid #749d8b88;border-radius:12px;color:#f7e4c0}
+#exchange .exchange-switcher button.active{background:linear-gradient(145deg,#eac47c,#9b702e);border-color:#ffe7ad;color:#13271f;font-weight:800}
+#exchange .exchange-convert-card input{font-size:19px;min-height:52px;font-weight:800;border-radius:12px;color:#fff3d6}
+#exchange .exchange-quote{margin:15px 0;border:1px solid #a9966770;border-radius:14px;background:#041b2690;padding:6px 12px}
+#exchange .exchange-quote>div{display:flex;justify-content:space-between;gap:10px;padding:10px 0;border-bottom:1px solid #aa956448}
+#exchange .exchange-quote>div:last-child{border-bottom:0}
+#exchange .exchange-quote span{color:#b8cfcc;font-size:12px}
+#exchange .exchange-quote strong{color:#ffe2a6;font-size:14px}
+#exchange .exchange-quote .total strong{color:#7ff3b1;font-size:20px}
+#exchange #exchangeError{min-height:15px;font-size:12px}
+#exchange #exchangeSubmit{width:100%;min-height:52px;border-radius:50px;font-size:15px;font-weight:850}
+#exchange .exchange-history-card h3{font:750 20px Georgia,serif;color:#f4daa5;margin:2px 0 12px}
+#exchange .exchange-admin h2{font:750 22px Georgia,serif}
+#exchange .exchange-admin .field{margin:13px 0}
+#exchange .exchange-admin input:not([type=checkbox]){min-height:46px;font-size:16px}
+#exchange .exchange-admin .row{margin:9px 0}
+@media(max-width:390px){#exchange>.card{padding:14px 12px;border-radius:17px}#exchange .exchange-heading h2{font-size:26px}#exchange .exchange-quote{padding:4px 8px}#exchange .exchange-quote .total strong{font-size:18px}}
 </style></head><body><header id="bankHeader"><button id="bankMenuOpen" type="button" class="header-circle" aria-label="Открыть меню банка">☰</button><div class="brand-title"><div class="crest" aria-label="Эмблема SCM Банка"><svg viewBox="0 0 186 73" role="img" aria-label="SCM с короной и лавровыми ветвями" xmlns="http://www.w3.org/2000/svg"><defs><linearGradient id="goldCrown" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#fff4c8"/><stop offset=".46" stop-color="#d6a64d"/><stop offset="1" stop-color="#92621e"/></linearGradient></defs><path d="M67 33 65 15 79 23 92 4 105 23 120 15 117 33Z" stroke="#ffe6a3" stroke-width="1.3" fill="url(#goldCrown)"/><path d="M68 38h49v7H68Z" fill="url(#goldCrown)"/><path d="M15 55Q26 33 49 19M171 55Q160 33 137 19" stroke="#d8aa59" stroke-width="2.2" fill="none"/><path d="M18 50q-8-13-6-18 11 4 14 16m1-9q-9-13-5-19 12 7 12 17m1-9Q29 16 32 10q12 9 10 19M168 50q8-13 6-18-11 4-14 16m-1-9q9-13 5-19-12 7-12 17m-1-9q6-12 3-18-12 9-10 19" stroke="#e5b96c" fill="#b78d48"/><text x="93" y="68" text-anchor="middle" fill="#f6d58d" font-family="Georgia,serif" font-size="27" font-weight="800" stroke="#8f602a" stroke-width=".35">SCM</text></svg></div><h1>SCM БАНК</h1><p id="roleTitle">Финансы экосистемы</p></div><span id="visibilityPill" class="visibility-pill" hidden>Закрытый доступ</span><button id="refresh" class="header-circle" type="button" aria-label="Обновить данные SCM Банка">↻</button></header><main><p id="status" role="status" aria-live="polite">Подключаемся к SCM Банку…</p><div id="operationReceipt" class="receipt" hidden role="status"><span class="receipt-mark">✓</span><div><strong id="receiptTitle">Операция подтверждена</strong><p id="receiptDetail"></p></div><button id="receiptClose" class="flat" aria-label="Скрыть уведомление">×</button></div><button id="retryPending" hidden>Повторить незавершённую операцию</button><div id="content" hidden>
 <section id="home"><div class="dashboard-welcome"><span class="live-dot"></span>SCM FINANCE <span id="helloRole">Личный кабинет</span></div><div class="grid" id="overviewGrid"><article class="card gold"><div class="hero-ornament" aria-hidden="true"><span>Е</span><span>Е</span><span>Е</span></div><p class="eyebrow">МОЙ ЕДИНЫЙ БАЛАНС</p><div class="big" id="myBalance">—</div><strong id="myName"></strong><p class="muted">Игровые Е · Синхронизация SCM Bot и Clicker</p><button id="walletHistoryOpen">История операций <span aria-hidden="true">›</span></button></article></div>
-<article class="card credit-rating-card"><div class="section-head"><div><p class="eyebrow">МОЯ КРЕДИТНАЯ ИСТОРИЯ</p><h2>Кредитный рейтинг</h2></div><strong class="credit-score" id="myCreditScore">100%</strong></div><div class="credit-track"><span id="myCreditProgress" style="width:100%"></span></div><div class="credit-summary"><span id="myCreditOnTime">Без просрочек</span><span id="myCreditLate">Просрочек: 0</span></div><p id="creditExplanation" class="muted">Начальный рейтинг каждого игрока — 100%. Своевременные выплаты сохраняют высокий рейтинг.</p></article><div class="quickbar"><button class="quick-action" id="quickDeposit" type="button"><span aria-hidden="true">◈</span><strong>Открыть вклад</strong><small>Программы</small></button><button class="quick-action" id="quickLoan" type="button"><span aria-hidden="true">♧</span><strong>Кредит</strong><small>Подать заявку</small></button><button class="quick-action" id="walletQuick" type="button"><span aria-hidden="true">▤</span><strong>История</strong><small>Движение Е</small></button></div><section class="featured-offers" id="homeOffersSection"><div class="section-head"><h2>Программы вкладов</h2><button data-tab="products" class="flat">Все программы ›</button></div><div class="offer-grid" id="homeOffers"></div></section><section class="director-finance" id="directorFinance" hidden><div class="section-head"><h2>Панель директора</h2><span class="badge">Только суперадминистраторы</span></div><article class="card" id="treasuryCard" hidden><p class="eyebrow">Казна банка</p><div class="big" id="treasury">—</div><div class="row"><small>Свободно с учётом резервов</small><b id="available"></b></div><p id="budgetWarning" class="muted"></p></article><div class="card" id="directorStats" hidden><div class="stats"><div class="stat"><b id="staffCount"></b><small>Сотрудников и директоров</small></div><div class="stat"><b id="loanTotal"></b><small>Долг по кредитам · Е</small></div><div class="stat"><b id="publicStatus"></b><small>Видимость пользователям</small></div></div></div>
+<article class="card credit-rating-card"><div class="section-head"><div><p class="eyebrow">МОЯ КРЕДИТНАЯ ИСТОРИЯ</p><h2>Кредитный рейтинг</h2></div><strong class="credit-score" id="myCreditScore">100%</strong></div><div class="credit-track"><span id="myCreditProgress" style="width:100%"></span></div><div class="credit-summary"><span id="myCreditOnTime">Без просрочек</span><span id="myCreditLate">Просрочек: 0</span></div><p id="creditExplanation" class="muted">Начальный рейтинг каждого игрока — 100%. Своевременные выплаты сохраняют высокий рейтинг.</p></article><div class="quickbar"><button class="quick-action" id="quickDeposit" type="button"><span aria-hidden="true">◈</span><strong>Открыть вклад</strong><small>Программы</small></button><button class="quick-action" id="quickLoan" type="button"><span aria-hidden="true">♧</span><strong>Кредит</strong><small>Подать заявку</small></button><button class="quick-action" id="walletQuick" type="button"><span aria-hidden="true">▤</span><strong>История</strong><small>Движение Е</small></button></div><button type="button" id="homeExchange" class="scm-exchange-banner" data-tab="exchange"><span class="scm-exchange-icon">⇄</span><span><strong>Обмен Е ↔ SCM</strong><small id="homeExchangeRate">1 SCM = 10 000 Е · комиссия от 5%</small></span><span class="scm-exchange-arrow">›</span></button><section class="featured-offers" id="homeOffersSection"><div class="section-head"><h2>Программы вкладов</h2><button data-tab="products" class="flat">Все программы ›</button></div><div class="offer-grid" id="homeOffers"></div></section><section class="director-finance" id="directorFinance" hidden><div class="section-head"><h2>Панель директора</h2><span class="badge">Только суперадминистраторы</span></div><article class="card" id="treasuryCard" hidden><p class="eyebrow">Казна банка</p><div class="big" id="treasury">—</div><div class="row"><small>Свободно с учётом резервов</small><b id="available"></b></div><p id="budgetWarning" class="muted"></p></article><div class="card" id="directorStats" hidden><div class="stats"><div class="stat"><b id="staffCount"></b><small>Сотрудников и директоров</small></div><div class="stat"><b id="loanTotal"></b><small>Долг по кредитам · Е</small></div><div class="stat"><b id="publicStatus"></b><small>Видимость пользователям</small></div></div></div>
 <article class="card analytics-card" id="analyticsCard" hidden><div class="section-head"><h2>Обзор SCM Банка</h2><span class="badge">Последние 7 дней</span></div><div class="analytics-kpis"><div><small>Активные вклады</small><b id="analyticsDeposits">0</b></div><div><small>Выданные кредиты</small><b id="analyticsLoans">0</b></div><div><small>Заявок на рассмотрении</small><b id="analyticsPending">0</b></div></div><div id="analyticsChart" class="analytics-chart" role="img" aria-label="Движение средств банка за семь дней"></div><p class="muted">Фактическое чистое движение Е по журналу. Отрицательные значения — выплаты банка, положительные — поступления. График не является доходностью вкладов.</p></article><article class="card" id="payrollOverview" hidden><div class="section-head"><h2>Зарплаты персонала</h2><span class="badge">Единый учёт SCM Bot</span></div><div class="analytics-kpis"><div><small>Окладов назначено / месяц</small><b id="salaryBudget">—</b></div><div><small>Выплачено чистыми</small><b id="salaryPaidMonth">—</b></div><div><small>Налога удержано</small><b id="salaryTaxMonth">—</b></div></div><p class="muted">Выплат в этом месяце: <strong id="salaryPaymentsCount">—</strong></p><p class="muted">Зарплаты начисляются действующим администраторам по правилам SCM Bot. Оклад — это настройка будущих начислений, а не мгновенная выплата.</p><div class="actions"><button id="payrollRun" class="primary">Проверить и начислить положенные зарплаты</button><button data-tab="staff">Оклады сотрудников</button></div></article></section><section class="card home-contracts"><div class="section-head"><h2>Мои договоры</h2><button data-tab="products" type="button" class="flat">Подробнее ›</button></div><div id="homeContracts"></div><p id="loanSummary" hidden></p><p id="depositSummary" hidden></p></section>
 <article class="card" id="staffHome" hidden><h2>Рабочее место</h2><div class="row"><div><strong>Кредитные заявки</strong><small>Проверка и одобрение сотрудниками банка</small></div><button data-tab="applications" id="applicationCount">Открыть</button></div><div class="row" id="staffShortcut" hidden><div><strong>Персонал банка</strong><small>Тот же состав, что в администрации SCM Bot</small></div><button data-tab="staff">Управлять</button></div></article>
 <article class="card" id="payrollCard" hidden><p class="eyebrow">Моя зарплата</p><div class="big" id="mySalary"></div><p class="muted" id="salaryNetEstimate"></p><p class="muted" id="salaryDate"></p><span class="badge">Общий оклад с SCM Bot</span></article><article class="card" id="salaryHistoryCard" hidden><h2>Мои выплаты зарплаты</h2><div id="salaryHistory"></div></article></section>
 <section id="workspace" hidden><div class="workspace-title"><p class="eyebrow">SCM БАНК · РУКОВОДСТВО</p><h2>Панель руководителя</h2><p class="muted">Казна, кредитные заявки, программы вкладов и операции банка — в одном кабинете.</p></div><div id="managementTabs" class="management-tabs"></div><div id="workspaceFinanceSlot"></div><div class="section-head"><h2>Управление банком</h2></div><div class="workspace-grid" id="workspaceLinks"></div></section>
+<section id="exchange" hidden aria-label="Обмен SCM и Е"><button class="workspace-back flat" data-tab="home" type="button">‹ Главная SCM Банка</button>
+  <div class="exchange-heading"><p class="eyebrow">SCM БАНК · ВНУТРЕННЯЯ ВАЛЮТА</p><h2>Обмен Е ↔ SCM</h2><p class="muted">Курс SCM устанавливает руководство банка. Это внутренняя игровая валюта, не реальные деньги и не биржевая котировка.</p></div>
+  <article class="card exchange-rate-card"><div class="eyebrow">ТЕКУЩИЙ КУРС</div><strong id="exchangeRate">1 SCM = 10 000 Е</strong><div id="exchangeMovement" class="exchange-movement">Курс установлен руководством банка</div>
+   <div class="exchange-balances"><div><small>Ваши SCM</small><strong id="exchangeCoinBalance">0 SCM</strong></div><div><small>Ваши Е</small><strong id="exchangeEBalance">0 Е</strong></div></div>
+   <span id="exchangeState" class="exchange-state">Обмен пока не включён</span>
+  </article>
+  <article class="card exchange-chart-card"><div class="section-head"><h3>📈 История курса</h3><span class="badge">Е за 1 SCM</span></div>
+   <svg id="exchangeChart" viewBox="0 0 340 176" role="img" aria-label="График изменения установленного курса SCM" preserveAspectRatio="xMidYMid meet"></svg>
+   <div class="exchange-chart-footer"><span id="exchangeChartStart">Начало</span><strong id="exchangeChartChange">—</strong><span id="exchangeChartEnd">Сейчас</span></div>
+   <p class="muted">Если цена SCM в Е растёт, Е слабеет относительно SCM. Если снижается — Е укрепляется. График обновляется при изменении курса суперадминистратором.</p>
+  </article>
+  <article class="card exchange-convert-card"><div class="exchange-switcher"><button id="exchangeBuy" class="active" type="button">Купить SCM</button><button id="exchangeSell" type="button">Продать SCM</button></div>
+    <label class="field">Сколько SCM обменять?<input id="exchangeAmount" type="text" inputmode="decimal" autocomplete="off" value="1" placeholder="Например, 1.5"></label>
+    <p class="muted exchange-hint">Минимум 0,001 SCM. Сумма рассчитывается по текущему установленному курсу.</p>
+    <div class="exchange-quote"><div><span>Стоимость без комиссии</span><strong id="exchangeBase">—</strong></div><div><span>Комиссия банка</span><strong id="exchangeFee">—</strong></div><div class="total"><span id="exchangeTotalCaption">К оплате</span><strong id="exchangeTotal">—</strong></div></div>
+    <p id="exchangeError" class="bad" aria-live="polite"></p><button id="exchangeSubmit" class="primary" type="button">Купить SCM</button>
+    <p class="muted">Сначала вы получите SCM на внутренний банковский счёт. Второй SCM-бот на Bothost пока не подключён — перевод валюты между ботами недоступен.</p>
+  </article>
+  <article class="card exchange-history-card"><h3>Мои обмены</h3><div id="exchangeHistory"></div></article>
+  <article class="card exchange-admin" id="exchangeAdmin" hidden><div class="section-head"><h2>Настройки обменника</h2><span class="badge">Суперадминистратор</span></div>
+    <form id="exchangeRules"><label class="switch"><input type="checkbox" id="exchangeEnabled">Разрешить покупку новых SCM</label>
+     <label class="field">Стоимость 1 SCM, Е<input id="exchangeRateInput" type="number" min="1" max="1000000000" step="1" required></label>
+     <div class="form-grid"><label class="field">Комиссия покупки, %<input id="exchangeBuyFeeInput" type="number" min="5" max="99" step=".01" required></label>
+      <label class="field">Комиссия продажи, %<input id="exchangeSellFeeInput" type="number" min="5" max="99" step=".01" required></label></div>
+     <p class="muted">Комиссия не может быть меньше 5%. Изменение курса фиксируется в журнале и на графике. Все уже купленные SCM пересчитываются по новому курсу; их резерв Е учитывается в казне. Даже при выключенной покупке пользователь сможет продать ранее полученные SCM, если у банка достаточно резервов.</p>
+     <div class="row"><small>Выпущено SCM</small><strong id="exchangeOutstanding">0</strong></div>
+     <div class="row"><small>Резерв под SCM</small><strong id="exchangeReserve">0 Е</strong></div>
+     <button type="submit" class="primary">Сохранить курс и комиссию</button>
+    </form>
+  </article>
+</section>
 <section id="products" hidden><div class="section-head"><h2>Финансовые услуги</h2></div><article class="card rating-card"><div><span class="eyebrow">КРЕДИТНЫЙ РЕЙТИНГ SCM</span><div class="rating-number" id="myCreditRating">100%</div><p class="muted" id="myRatingDetails">Стартовый рейтинг — 100%</p></div><div class="rating-indicator"><div id="myRatingFill"></div></div><p class="muted">Внутренний кредитный рейтинг начинается со 100%. За просрочку 1–7 дней — минус 5%, 8–30 дней — минус 10%, свыше 30 дней — минус 20%. Платежи в срок не снижают рейтинг.</p></article><div class="grid"><article class="card"><h3>Условия кредита</h3><p class="muted" id="loanTerms"></p><label class="field">Сумма, Е<input id="loanAmount" type="number" min="1" step="1" inputmode="numeric"></label><p class="muted" id="loanPreview"></p><button class="primary" id="applyLoan">Отправить заявку</button></article><article class="card"><h3>Условия вклада</h3><label class="field">Программа вклада<select id="depositProduct"></select></label><p class="muted" id="depositTerms"></p><label class="field">Сумма, Е<input id="depositAmount" type="number" min="1" step="1" inputmode="numeric"></label><p class="muted" id="depositPreview"></p><button class="primary" id="openDeposit">Открыть вклад</button></article></div><div id="contracts"><div class="section-head"><h2>Мои кредиты</h2></div><div id="loanContracts" class="list contracts-list"></div><div class="section-head"><h2>Мои вклады</h2></div><div id="depositContracts" class="list contracts-list"></div></div><p class="policy">Проценты фиксируются на весь срок договора. Сложных процентов и автоматических штрафов нет. При досрочном закрытии вклада возвращается только внесённая сумма. Выключение новых продуктов не меняет действующие договоры.</p></section>
 <section id="offers" hidden><button class="workspace-back flat" data-tab="workspace" type="button">‹ Все разделы управления</button><div class="section-head"><h2>Условия вкладов</h2><span class="badge">Руководитель банка</span></div><article class="card" id="depositMaster"><form id="depositRules"><h3>Доступность вкладов</h3><p class="muted">Только директор включает и выключает открытие новых вкладов. Действующие договоры продолжают работать без изменения.</p><label class="switch"><input type="checkbox" id="deposits_enabled">Разрешить открывать новые вклады</label><button class="primary" type="submit">Сохранить доступность вкладов</button></form></article><p class="muted" id="depositAvailability"></p><p class="muted">Создавайте до 12 предложений: название, процент за весь срок, количество дней, минимальную и максимальную сумму. Выключенный вклад нельзя открыть заново, но действующие договоры продолжаются на прежних условиях. Включение новых вкладов доступно директору выше; руководитель банка управляет программами ниже.</p><div id="offerEditor" class="list"></div><div class="actions"><button id="offerAdd">+ Добавить программу</button><button class="primary" id="offerSave">Сохранить программы</button></div></section>
 <section id="clients" hidden><button class="workspace-back flat" data-tab="workspace" type="button">‹ Все разделы управления</button>
@@ -699,15 +776,16 @@ function showTab(id){if(!app)return;const legal=tabs();if(!legal.some(t=>t[0]===
  activeTab=id;$('roleTitle').textContent=id==='clientProfile'?'Профиль игрока':'Финансы экосистемы';
  for(const section of document.querySelectorAll('#content>section'))section.hidden=section.id!==id;
  $('navigation').hidden=id==='clientProfile';
- document.querySelectorAll('nav button').forEach(b=>{const subtab=!['home','products','workspace','help'].includes(id);b.classList.toggle('active',b.dataset.tab===(subtab?'workspace':id))});
+ document.querySelectorAll('nav button').forEach(b=>{const subtab=!['home','products','workspace','help','exchange'].includes(id);b.classList.toggle('active',b.dataset.tab===(id==='exchange'?'home':subtab?'workspace':id))});
  if(id==='journal'){void loadAudit(false);void loadLedger(false)}
  if(id==='clients'){void loadAccess();void loadClients(false)}
  if(['settings','loanSettings','offers'].includes(id))fillSettings();
  if(id==='offers')renderOffers();
+ if(id==='exchange')renderExchange();
  if(id==='workspace')renderManagementTabs();
  window.scrollTo({top:0,behavior:'instant'})
 }
-function tabs(){const base=[['home','Главная','⌂'],['products','Договоры','▤']];if(app.role!=='customer')base.push(['workspace','Управление','♜'],['applications','Кредитные заявки','▣'],['clients','Счета игроков','♧']);if(app.role==='manager'||app.role==='director')base.push(['offers','Условия вкладов','◈']);if(app.role==='director')base.push(['loanSettings','Условия кредитов','▤'],['staff','Персонал','♙'],['journal','Журнал','≡'],['settings','Общие настройки','⚙']);base.push(['help','Помощь','?']);return base}
+function tabs(){const base=[['home','Главная','⌂'],['products','Договоры','▤'],['exchange','Обмен Е ↔ SCM','⇄']];if(app.role!=='customer')base.push(['workspace','Управление','♜'],['applications','Кредитные заявки','▣'],['clients','Счета игроков','♧']);if(app.role==='manager'||app.role==='director')base.push(['offers','Условия вкладов','◈']);if(app.role==='director')base.push(['loanSettings','Условия кредитов','▤'],['staff','Персонал','♙'],['journal','Журнал','≡'],['settings','Общие настройки','⚙']);base.push(['help','Помощь','?']);return base}
 function navigationTabs(){return tabs().filter(t=>['home','products','workspace','help'].includes(t[0]))}
 function renderManagementTabs(){
  const wrap=$('managementTabs');wrap.replaceChildren();
@@ -733,7 +811,7 @@ function renderWorkspace(){
  for(const [id,title,icon] of tabs()){
   if(['home','products','workspace','help'].includes(id))continue;
   const entry=button('',()=>showTab(id));entry.className='workspace-link';entry.dataset.roleTarget=id;
-  const subtitle=({offers:'Ставки, сроки и программы',loanSettings:'Проценты и лимиты',applications:'Проверка и одобрение',clients:'Карточки и счета',staff:'Оклады и права',journal:'История денег и действий',settings:'Налог, казна, комиссии'})[id]||'Открыть раздел';
+  const subtitle=({offers:'Ставки, сроки и программы',loanSettings:'Проценты и лимиты',applications:'Проверка и одобрение',clients:'Карточки и счета',staff:'Оклады и права',journal:'История денег и действий',settings:'Налог, казна, комиссии',exchange:'Курс, комиссионные, баланс SCM и график'})[id]||'Открыть раздел';
   entry.append(element('span',icon,'workspace-symbol'),element('strong',title),element('small',subtitle+' ›'));place.append(entry)
  }
  renderManagementTabs();renderMenu()
@@ -755,7 +833,7 @@ $('myRatingFill').style.height=rating.score+'%';
 $('myRatingDetails').textContent=rating.history_count===0?'Стартовый рейтинг 100% · кредитная история отсутствует':'Погашено вовремя: '+rating.completed_on_time+' · просрочек: '+(rating.late_repaid+rating.active_overdue)+' · правило: '+rating.rule;
 if(staff){$('mySalary').textContent=fmt(app.payroll.monthly_salary)+' Е / мес.';const net=app.payroll.estimated_net??app.payroll.monthly_salary,tax=app.payroll.estimated_tax??0;$('salaryNetEstimate').textContent='Чистыми: '+fmt(net)+' Е · налог '+fmt(tax)+' Е ('+((app.payroll.tax_bps||0)/100).toFixed(2)+'%)';$('salaryDate').textContent='Последняя выплата: '+date(app.payroll.last_paid_at);$('applicationCount').textContent='Открыть · '+app.applications.length;$('salaryHistory').replaceChildren();for(const p of app.salary_payments)$('salaryHistory').append(row('Зарплата',date(p.date)+' · начислено '+fmt(p.gross||p.amount)+' Е · налог '+fmt(p.tax||0)+' Е','+'+fmt(p.amount)+' Е','good'));if(!app.salary_payments.length)$('salaryHistory').append(element('p','Пока выплат не было.','empty'));renderApplications()}
 if(director){const b=app.budget;$('treasury').textContent=fmt(b.cents/100)+' Е';$('available').textContent=fmt(b.available_cents/100)+' Е';$('budgetWarning').textContent=b.available_cents<0?'Свободный резерв отрицательный. Пополните казну: новые кредиты и процентные вклады ограничены.':'Резерв вкладов: '+fmt(b.deposit_reserve/100)+' Е · Джекпот: '+fmt(b.jackpot_reserve/100)+' Е';$('budgetWarning').className=b.available_cents<0?'bad muted':'muted';$('staffCount').textContent=app.staff.length;$('loanTotal').textContent=fmt(app.loan_total);$('publicStatus').textContent=app.public_enabled?'Открыт':'Скрыт';$('visibilityLabel').textContent=app.public_enabled?'Виден пользователям':'Скрыт от пользователей';$('toggleVisibility').textContent=app.public_enabled?'Выключить':'Включить';renderStaff();renderMoney()}
-$('loanSummary').textContent=cfg.loans_enabled?percent(cfg['loan_'+tier+'_bps'])+' за '+cfg.loan_days+' дн. · до '+fmt(cfg['loan_'+tier+'_max'])+' Е':'Новые кредиты пока отключены директором.';$('loanTerms').textContent=$('loanSummary').textContent+' Выдача после проверки сотрудником.';refreshDepositPicker();$('applyLoan').disabled=!cfg.loans_enabled;renderContracts();renderHomeContracts();preview();renderWorkspace();$('navigation').replaceChildren();for(const [id,title,icon]of navigationTabs()){const b=button('',()=>showTab(id));b.dataset.tab=id;b.append(element('span',icon),document.createTextNode(title));b.classList.toggle('active',id===activeTab||id==='workspace'&&!['home','products','workspace','help'].includes(activeTab));$('navigation').append(b)}if(!tabs().some(t=>t[0]===activeTab)&&!(activeTab==='clientProfile'&&clientShown&&staff))activeTab='home';for(const s of document.querySelectorAll('#content>section'))s.hidden=s.id!==activeTab;$('navigation').hidden=activeTab==='clientProfile';if(['settings','loanSettings','offers'].includes(activeTab))fillSettings();if(activeTab==='offers')renderOffers();if(activeTab==='clients'){void loadAccess();void loadClients(false)}savePending(pending)}
+$('loanSummary').textContent=cfg.loans_enabled?percent(cfg['loan_'+tier+'_bps'])+' за '+cfg.loan_days+' дн. · до '+fmt(cfg['loan_'+tier+'_max'])+' Е':'Новые кредиты пока отключены директором.';$('loanTerms').textContent=$('loanSummary').textContent+' Выдача после проверки сотрудником.';refreshDepositPicker();$('applyLoan').disabled=!cfg.loans_enabled;renderContracts();renderHomeContracts();renderExchange();preview();renderWorkspace();$('navigation').replaceChildren();for(const [id,title,icon]of navigationTabs()){const b=button('',()=>showTab(id));b.dataset.tab=id;b.append(element('span',icon),document.createTextNode(title));b.classList.toggle('active',id===activeTab||id==='workspace'&&!['home','products','workspace','help'].includes(activeTab));$('navigation').append(b)}if(!tabs().some(t=>t[0]===activeTab)&&!(activeTab==='clientProfile'&&clientShown&&staff))activeTab='home';for(const s of document.querySelectorAll('#content>section'))s.hidden=s.id!==activeTab;$('navigation').hidden=activeTab==='clientProfile';if(['settings','loanSettings','offers'].includes(activeTab))fillSettings();if(activeTab==='offers')renderOffers();if(activeTab==='clients'){void loadAccess();void loadClients(false)}savePending(pending)}
 function confirm(title,text,path,body,amount){confirmation={path,body};$('confirmTitle').textContent=title;$('confirmText').textContent=text;$('confirmError').textContent='';$('confirmAmountWrap').hidden=amount===undefined;if(amount!==undefined)$('confirmAmount').value=amount;$('confirmAction').disabled=!!pending;openPanel('confirmPanel')}
 async function execute(request){if(busy)return;busy=true;$('confirmAction').disabled=true;savePending(request);try{const result=await api(request.path,request.body);savePending(null);closePanels();busy=false;await load();
 const body=request.body||{},action=body.action||'';
@@ -763,6 +841,9 @@ if(request.path==='payroll'){receipt(result.count?'Зарплата начисл
 else if(action==='capital')receipt(body.direction==='withdraw'?'Казна уменьшена':'Казна пополнена',fmt(body.amount)+' Е · Казна после операции: '+fmt((result.details?.balance_after_cents??0)/100)+' Е');
 else if(action==='salary')receipt('Оклад сохранён',fmt(body.amount)+' Е в месяц · Настройка применена');
 else if(action==='salary_tax')receipt('Подоходный налог сохранён',(body.bps/100).toFixed(2)+'% · С будущих выплат, включая зарплаты директоров');
+else if(action==='exchange_config')receipt('Курс SCM обновлён','Настройки сохранены. История курса обновляется только при изменении.');
+else if(request.path==='exchange')receipt(body.side==='buy'?'SCM куплены':'SCM проданы',
+  result.scm+' SCM · '+fmt(result.e_total)+' Е · комиссия '+fmt(result.fee_e)+' Е · на счёте '+result.balance_scm+' SCM');
 else if(action==='deposit_products')receipt('Программы вкладов сохранены','Изменения применены к новым договорам. Действующие сохранены.');
 else if(action==='finance_section')receipt(({loans:'Условия кредитов сохранены',deposits:'Доступность вкладов сохранена',games:'Комиссии игр сохранены'})[body.section]||'Условия банка сохранены','Настройки изменены только в выбранном разделе. Другие условия не затронуты.');
  else if(action==='finance_config')receipt('Финансовые условия сохранены','Новые ставки, лимиты и комиссии применены.');
@@ -774,6 +855,120 @@ else receipt('Операция подтверждена','Изменение с�
 message('Сохранено: '+(action||'операция')+'.');}catch(e){if(e.status)savePending(null);message(e.message+(e.status?'':' Повторите операцию: повторного списания не будет.'),true);$('confirmError').textContent=e.message;if(e.status===409){closePanels();busy=false;await load();message('Данные изменились. Проверьте актуальные условия и повторите действие.',true)}}finally{busy=false;$('confirmAction').disabled=false}}
 $('confirmAction').onclick=()=>{if(!confirmation||pending)return;const body={...confirmation.body,request_key:crypto.randomUUID()};if(!$('confirmAmountWrap').hidden){const n=Number($('confirmAmount').value);if(!Number.isSafeInteger(n)||n<0){$('confirmError').textContent='Введите целую сумму Е';return}body.amount=n}void execute({path:confirmation.path,body})};$('retryPending').onclick=()=>{if(pending)void execute(pending)};
 function directorAction(title,text,body,amount){confirm(title,text,'admin',{...body,version:app.version},amount)}
+
+let exchangeSide='buy';
+function exchangeQuote(){
+ const fx=app?.exchange;if(!fx)return null;
+ const input=$('exchangeAmount').value.trim().replace(',','.');
+ if(!/^(?:0|[1-9][0-9]{0,8})(?:\.[0-9]{1,3})?$/.test(input))throw new Error('Введите количество SCM до 3 знаков после точки');
+ const [whole,frac='']=input.split('.');
+ const micro=BigInt(whole)*1000000n+BigInt(frac.padEnd(6,'0')||'0');
+ if(micro<1000n)throw new Error('Минимум 0,001 SCM');
+ const rate=BigInt(fx.rate_e),bps=BigInt(exchangeSide==='buy'?fx.buy_fee_bps:fx.sell_fee_bps);
+ const product=micro*rate;
+ const base=exchangeSide==='buy'?(product+999999n)/1000000n:product/1000000n;
+ const fee=(base*bps+9999n)/10000n;
+ const total=exchangeSide==='buy'?base+fee:base-fee;
+ if(total<=0n||total>2000000000n)throw new Error('Сумма после комиссии должна быть от 1 до 2 млрд Е');
+ return {micro,base:Number(base),fee:Number(fee),total:Number(total),scm:input};
+}
+function drawExchangeChart(){
+ const svg=$('exchangeChart');svg.replaceChildren();const history=app?.exchange?.chart||[];
+ const create=(tag,attrs)=>{const node=document.createElementNS('http://www.w3.org/2000/svg',tag);for(const [key,value]of Object.entries(attrs))node.setAttribute(key,String(value));svg.append(node);return node};
+ for(let i=0;i<4;i++)create('line',{x1:18,y1:28+i*40,x2:322,y2:28+i*40,stroke:'#b8ad7c',opacity:.14,'stroke-width':1});
+ const values=history.map(x=>Number(x.rate_e)).filter(Number.isFinite);
+ if(!values.length)return;
+ const lo=Math.min(...values),hi=Math.max(...values),space=Math.max(hi-lo,1),min=lo-space*.25,max=hi+space*.25;
+ const point=(v,i)=>[values.length===1?170:22+296*i/(values.length-1),142-104*(v-min)/(max-min)];
+ const coordinates=values.map((v,i)=>point(v,i));
+ const points=coordinates.map(([x,y])=>x.toFixed(2)+','+y.toFixed(2)).join(' ');
+ const path=create('polyline',{points,fill:'none',stroke:'#79efb1','stroke-width':3,'stroke-linecap':'round','stroke-linejoin':'round'});
+ for(let i=0;i<coordinates.length;i++){const [x,y]=coordinates[i];if(i===0||i===coordinates.length-1||i===coordinates.length-2)create('circle',{cx:x,cy:y,r:4.3,fill:'#ffe09a',stroke:'#10372c','stroke-width':1.3})}
+ const text=create('text',{x:16,y:16,fill:'#eacc8b','font-size':11,'font-weight':700});text.textContent=fmt(values[values.length-1])+' Е';
+ const first=history[0],last=history[history.length-1];
+ $('exchangeChartStart').textContent=new Date(first.date).toLocaleDateString('ru-RU');
+ $('exchangeChartEnd').textContent=new Date(last.date).toLocaleDateString('ru-RU');
+ $('exchangeChartChange').textContent=values.length===1?'Курс установлен':(last.rate_e>first.rate_e?'+':'')+fmt(last.rate_e-first.rate_e)+' Е';
+}
+function updateExchangeQuote(){
+ $('exchangeError').textContent='';
+ try{
+  const q=exchangeQuote(),fx=app.exchange;
+  $('exchangeBase').textContent=fmt(q.base)+' Е';
+  $('exchangeFee').textContent=fmt(q.fee)+' Е · '+((exchangeSide==='buy'?fx.buy_fee_bps:fx.sell_fee_bps)/100).toFixed(2)+'%';
+  $('exchangeTotal').textContent=fmt(q.total)+' Е';
+  $('exchangeTotalCaption').textContent=exchangeSide==='buy'?'Вы заплатите':'Вы получите';
+  const available=exchangeSide==='buy'?fx.enabled&&app.balance>=q.total:BigInt(fx.balance_micro)>=q.micro;
+  $('exchangeSubmit').disabled=!available;
+  $('exchangeSubmit').textContent=exchangeSide==='buy'?'Купить '+q.scm+' SCM':'Продать '+q.scm+' SCM';
+  if(!available)$('exchangeError').textContent=exchangeSide==='buy'?
+    (fx.enabled?'Недостаточно Е с учётом комиссии':'Покупка SCM сейчас выключена'):
+    'Недостаточно SCM на вашем счёте';
+ }catch(error){
+  $('exchangeBase').textContent=$('exchangeFee').textContent=$('exchangeTotal').textContent='—';
+  $('exchangeSubmit').disabled=true;$('exchangeError').textContent=error.message;
+ }
+}
+function renderExchange(){
+ const fx=app?.exchange;if(!fx)return;
+ $('homeExchangeRate').textContent='1 SCM = '+fmt(fx.rate_e)+' Е · комиссия от 5%';
+ $('exchangeRate').textContent='1 SCM = '+fmt(fx.rate_e)+' Е';
+ $('exchangeCoinBalance').textContent=fx.balance_scm+' SCM';
+ $('exchangeEBalance').textContent=fmt(app.balance)+' Е';
+ const values=fx.chart||[],previous=values.length>=2?values[values.length-2].rate_e:fx.rate_e;
+ $('exchangeMovement').textContent=fx.rate_e===previous?'Курс не изменился':
+  fx.rate_e>previous?'↘ Е ослаб относительно SCM на '+fmt(fx.rate_e-previous)+' Е':
+                      '↗ Е укрепился относительно SCM на '+fmt(previous-fx.rate_e)+' Е';
+ $('exchangeState').textContent=fx.enabled?'Покупка SCM доступна':'Покупка SCM отключена · продажа накопленных SCM разрешена';
+ $('exchangeState').classList.toggle('on',fx.enabled);
+ $('exchangeBuy').classList.toggle('active',exchangeSide==='buy');
+ $('exchangeSell').classList.toggle('active',exchangeSide==='sell');
+ const trades=$('exchangeHistory');trades.replaceChildren();
+ for(const rowItem of fx.trades||[]){
+  const isBuy=rowItem.side==='buy';
+  trades.append(row(isBuy?'Покупка '+rowItem.scm+' SCM':'Продажа '+rowItem.scm+' SCM',
+   date(rowItem.date)+' · курс '+fmt(rowItem.rate_e)+' Е · комиссия '+fmt(rowItem.fee_e)+' Е',
+   (isBuy?'−':'+')+fmt(rowItem.e_total)+' Е',isBuy?'bad':'good'));
+ }
+ if(!fx.trades?.length)trades.append(element('p','Обменов пока не было.','muted'));
+ const director=app.role==='director';$('exchangeAdmin').hidden=!director;
+ if(director&&fx.config){
+  $('exchangeEnabled').checked=fx.config.enabled;
+  $('exchangeRateInput').value=fx.config.rate_e;
+  $('exchangeBuyFeeInput').value=(fx.config.buy_fee_bps/100).toFixed(2);
+  $('exchangeSellFeeInput').value=(fx.config.sell_fee_bps/100).toFixed(2);
+  $('exchangeOutstanding').textContent=fx.outstanding_scm+' SCM';
+  $('exchangeReserve').textContent=fmt(fx.reserve_e)+' Е';
+ }
+ drawExchangeChart();updateExchangeQuote();
+}
+$('exchangeBuy').onclick=()=>{exchangeSide='buy';renderExchange()};
+$('exchangeSell').onclick=()=>{exchangeSide='sell';renderExchange()};
+$('exchangeAmount').oninput=()=>updateExchangeQuote();
+$('exchangeSubmit').onclick=()=>{
+ if(!app?.exchange)return;
+ let q;try{q=exchangeQuote()}catch(error){$('exchangeError').textContent=error.message;return}
+ const fx=app.exchange;
+ if(exchangeSide==='buy'&&!fx.enabled)return message('Покупка SCM отключена',true);
+ confirm(exchangeSide==='buy'?'Купить SCM?':'Продать SCM?',
+  q.scm+' SCM по курсу '+fmt(fx.rate_e)+' Е за SCM.\nКомиссия банка: '+fmt(q.fee)+' Е.\n'+
+  (exchangeSide==='buy'?'Списать с вашего счёта ':'Зачислить на ваш счёт ')+fmt(q.total)+' Е.\nВторой SCM-бот ещё не подключён.',
+  'exchange',{side:exchangeSide,scm:q.scm,rate_version:fx.rate_version});
+};
+$('exchangeRules').onsubmit=event=>{
+ event.preventDefault();if(!app||app.role!=='director')return;
+ const rate=Number($('exchangeRateInput').value),buy=Number($('exchangeBuyFeeInput').value),sell=Number($('exchangeSellFeeInput').value);
+ const bpsBuy=Math.round(buy*100),bpsSell=Math.round(sell*100);
+ if(!Number.isSafeInteger(rate)||rate<1||rate>1000000000||
+    ![bpsBuy,bpsSell].every(x=>Number.isSafeInteger(x)&&x>=500&&x<=9900)||
+    Math.abs(bpsBuy/100-buy)>1e-7||Math.abs(bpsSell/100-sell)>1e-7){
+    message('Курс: целое число Е. Комиссии: от 5 до 99% с точностью до 0,01%',true);return
+ }
+ const cfg={enabled:$('exchangeEnabled').checked,rate_e:rate,buy_fee_bps:bpsBuy,sell_fee_bps:bpsSell};
+ directorAction('Изменить курс SCM?','Новый курс применяется к будущим обменам и переоценивает резерв под ВСЕ выпущенные SCM. История курса сохранится.\nКурс: 1 SCM = '+fmt(rate)+' Е. Комиссии: покупка '+buy+'%, продажа '+sell+'%.',
+  {action:'exchange_config',config:cfg});
+};
+
 function renderHomeContracts(){
  const node=$('homeContracts');node.replaceChildren();
  const contracts=app.contracts.filter(c=>c.status==='active'||c.status==='pending');
@@ -1074,7 +1269,7 @@ $('gameRulesForm').onsubmit=e=>{
  games.slots.jackpot.minimum=0;
  confirm('Сохранить игровые комиссии?','Новые комиссии применятся к следующим играм. Условия кредитов и вкладов сохранятся без изменений.','admin',{action:'finance_section',section:'games',changes:{games},version:app.version})
 };
-const sourceNames={redeem_guest:'Оплата SCM Party · Сбор №1',redeem_guest2:'Оплата SCM Party · Сбор №2',clicker_upgrade:'Покупка улучшения кликера',tour_join:'Участие в туре',slots_debit:'Ставка SCM Slots',slots_win:'Выплата SCM Slots',slots_bank_fee:'Комиссия SCM Slots',roulette_debit:'Вращение рулетки',roulette_win:'Приз рулетки',roulette_bank_fee:'Комиссия рулетки',poker_fee:'Комиссия SCM Poker',director_capital:'Пополнение казны директором',director_capital_withdraw:'Уменьшение казны директором',bank_adjustment:'Исправление баланса игрока',salary_tax:'Подоходный налог на зарплату',bank_loan:'Выдача кредита',bank_repay:'Погашение кредита',bank_deposit:'Открытие вклада',bank_deposit_return:'Возврат вклада',salary:'Зарплата сотрудника',clicker_tap:'Заработок кликера',clicker_auto_credit:'Автодоход кликера'};
+const sourceNames={bank_exchange_buy:'Покупка SCM за Е',bank_exchange_sell:'Продажа SCM за Е',redeem_guest:'Оплата SCM Party · Сбор №1',redeem_guest2:'Оплата SCM Party · Сбор №2',clicker_upgrade:'Покупка улучшения кликера',tour_join:'Участие в туре',slots_debit:'Ставка SCM Slots',slots_win:'Выплата SCM Slots',slots_bank_fee:'Комиссия SCM Slots',roulette_debit:'Вращение рулетки',roulette_win:'Приз рулетки',roulette_bank_fee:'Комиссия рулетки',poker_fee:'Комиссия SCM Poker',director_capital:'Пополнение казны директором',director_capital_withdraw:'Уменьшение казны директором',bank_adjustment:'Исправление баланса игрока',salary_tax:'Подоходный налог на зарплату',bank_loan:'Выдача кредита',bank_repay:'Погашение кредита',bank_deposit:'Открытие вклада',bank_deposit_return:'Возврат вклада',salary:'Зарплата сотрудника',clicker_tap:'Заработок кликера',clicker_auto_credit:'Автодоход кликера'};
 function renderMoney(){
  // All accounting postings remain immutable in the treasury ledger, but
  // the commercial bank statement never treats earned clicks as purchases.
