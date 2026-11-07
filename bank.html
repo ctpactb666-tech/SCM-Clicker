@@ -776,15 +776,16 @@ function showTab(id){if(!app)return;const legal=tabs();if(!legal.some(t=>t[0]===
  activeTab=id;$('roleTitle').textContent=id==='clientProfile'?'Профиль игрока':'Финансы экосистемы';
  for(const section of document.querySelectorAll('#content>section'))section.hidden=section.id!==id;
  $('navigation').hidden=id==='clientProfile';
- document.querySelectorAll('nav button').forEach(b=>{const subtab=!['home','products','workspace','help'].includes(id);b.classList.toggle('active',b.dataset.tab===(subtab?'workspace':id))});
+ document.querySelectorAll('nav button').forEach(b=>{const subtab=!['home','products','workspace','help','exchange'].includes(id);b.classList.toggle('active',b.dataset.tab===(id==='exchange'?'home':subtab?'workspace':id))});
  if(id==='journal'){void loadAudit(false);void loadLedger(false)}
  if(id==='clients'){void loadAccess();void loadClients(false)}
  if(['settings','loanSettings','offers'].includes(id))fillSettings();
  if(id==='offers')renderOffers();
+ if(id==='exchange')renderExchange();
  if(id==='workspace')renderManagementTabs();
  window.scrollTo({top:0,behavior:'instant'})
 }
-function tabs(){const base=[['home','Главная','⌂'],['products','Договоры','▤']];if(app.role!=='customer')base.push(['workspace','Управление','♜'],['applications','Кредитные заявки','▣'],['clients','Счета игроков','♧']);if(app.role==='manager'||app.role==='director')base.push(['offers','Условия вкладов','◈']);if(app.role==='director')base.push(['loanSettings','Условия кредитов','▤'],['staff','Персонал','♙'],['journal','Журнал','≡'],['settings','Общие настройки','⚙']);base.push(['help','Помощь','?']);return base}
+function tabs(){const base=[['home','Главная','⌂'],['products','Договоры','▤'],['exchange','Обмен Е ↔ SCM','⇄']];if(app.role!=='customer')base.push(['workspace','Управление','♜'],['applications','Кредитные заявки','▣'],['clients','Счета игроков','♧']);if(app.role==='manager'||app.role==='director')base.push(['offers','Условия вкладов','◈']);if(app.role==='director')base.push(['loanSettings','Условия кредитов','▤'],['staff','Персонал','♙'],['journal','Журнал','≡'],['settings','Общие настройки','⚙']);base.push(['help','Помощь','?']);return base}
 function navigationTabs(){return tabs().filter(t=>['home','products','workspace','help'].includes(t[0]))}
 function renderManagementTabs(){
  const wrap=$('managementTabs');wrap.replaceChildren();
@@ -810,7 +811,7 @@ function renderWorkspace(){
  for(const [id,title,icon] of tabs()){
   if(['home','products','workspace','help'].includes(id))continue;
   const entry=button('',()=>showTab(id));entry.className='workspace-link';entry.dataset.roleTarget=id;
-  const subtitle=({offers:'Ставки, сроки и программы',loanSettings:'Проценты и лимиты',applications:'Проверка и одобрение',clients:'Карточки и счета',staff:'Оклады и права',journal:'История денег и действий',settings:'Налог, казна, комиссии'})[id]||'Открыть раздел';
+  const subtitle=({offers:'Ставки, сроки и программы',loanSettings:'Проценты и лимиты',applications:'Проверка и одобрение',clients:'Карточки и счета',staff:'Оклады и права',journal:'История денег и действий',settings:'Налог, казна, комиссии',exchange:'Курс, комиссионные, баланс SCM и график'})[id]||'Открыть раздел';
   entry.append(element('span',icon,'workspace-symbol'),element('strong',title),element('small',subtitle+' ›'));place.append(entry)
  }
  renderManagementTabs();renderMenu()
@@ -832,7 +833,7 @@ $('myRatingFill').style.height=rating.score+'%';
 $('myRatingDetails').textContent=rating.history_count===0?'Стартовый рейтинг 100% · кредитная история отсутствует':'Погашено вовремя: '+rating.completed_on_time+' · просрочек: '+(rating.late_repaid+rating.active_overdue)+' · правило: '+rating.rule;
 if(staff){$('mySalary').textContent=fmt(app.payroll.monthly_salary)+' Е / мес.';const net=app.payroll.estimated_net??app.payroll.monthly_salary,tax=app.payroll.estimated_tax??0;$('salaryNetEstimate').textContent='Чистыми: '+fmt(net)+' Е · налог '+fmt(tax)+' Е ('+((app.payroll.tax_bps||0)/100).toFixed(2)+'%)';$('salaryDate').textContent='Последняя выплата: '+date(app.payroll.last_paid_at);$('applicationCount').textContent='Открыть · '+app.applications.length;$('salaryHistory').replaceChildren();for(const p of app.salary_payments)$('salaryHistory').append(row('Зарплата',date(p.date)+' · начислено '+fmt(p.gross||p.amount)+' Е · налог '+fmt(p.tax||0)+' Е','+'+fmt(p.amount)+' Е','good'));if(!app.salary_payments.length)$('salaryHistory').append(element('p','Пока выплат не было.','empty'));renderApplications()}
 if(director){const b=app.budget;$('treasury').textContent=fmt(b.cents/100)+' Е';$('available').textContent=fmt(b.available_cents/100)+' Е';$('budgetWarning').textContent=b.available_cents<0?'Свободный резерв отрицательный. Пополните казну: новые кредиты и процентные вклады ограничены.':'Резерв вкладов: '+fmt(b.deposit_reserve/100)+' Е · Джекпот: '+fmt(b.jackpot_reserve/100)+' Е';$('budgetWarning').className=b.available_cents<0?'bad muted':'muted';$('staffCount').textContent=app.staff.length;$('loanTotal').textContent=fmt(app.loan_total);$('publicStatus').textContent=app.public_enabled?'Открыт':'Скрыт';$('visibilityLabel').textContent=app.public_enabled?'Виден пользователям':'Скрыт от пользователей';$('toggleVisibility').textContent=app.public_enabled?'Выключить':'Включить';renderStaff();renderMoney()}
-$('loanSummary').textContent=cfg.loans_enabled?percent(cfg['loan_'+tier+'_bps'])+' за '+cfg.loan_days+' дн. · до '+fmt(cfg['loan_'+tier+'_max'])+' Е':'Новые кредиты пока отключены директором.';$('loanTerms').textContent=$('loanSummary').textContent+' Выдача после проверки сотрудником.';refreshDepositPicker();$('applyLoan').disabled=!cfg.loans_enabled;renderContracts();renderHomeContracts();preview();renderWorkspace();$('navigation').replaceChildren();for(const [id,title,icon]of navigationTabs()){const b=button('',()=>showTab(id));b.dataset.tab=id;b.append(element('span',icon),document.createTextNode(title));b.classList.toggle('active',id===activeTab||id==='workspace'&&!['home','products','workspace','help'].includes(activeTab));$('navigation').append(b)}if(!tabs().some(t=>t[0]===activeTab)&&!(activeTab==='clientProfile'&&clientShown&&staff))activeTab='home';for(const s of document.querySelectorAll('#content>section'))s.hidden=s.id!==activeTab;$('navigation').hidden=activeTab==='clientProfile';if(['settings','loanSettings','offers'].includes(activeTab))fillSettings();if(activeTab==='offers')renderOffers();if(activeTab==='clients'){void loadAccess();void loadClients(false)}savePending(pending)}
+$('loanSummary').textContent=cfg.loans_enabled?percent(cfg['loan_'+tier+'_bps'])+' за '+cfg.loan_days+' дн. · до '+fmt(cfg['loan_'+tier+'_max'])+' Е':'Новые кредиты пока отключены директором.';$('loanTerms').textContent=$('loanSummary').textContent+' Выдача после проверки сотрудником.';refreshDepositPicker();$('applyLoan').disabled=!cfg.loans_enabled;renderContracts();renderHomeContracts();renderExchange();preview();renderWorkspace();$('navigation').replaceChildren();for(const [id,title,icon]of navigationTabs()){const b=button('',()=>showTab(id));b.dataset.tab=id;b.append(element('span',icon),document.createTextNode(title));b.classList.toggle('active',id===activeTab||id==='workspace'&&!['home','products','workspace','help'].includes(activeTab));$('navigation').append(b)}if(!tabs().some(t=>t[0]===activeTab)&&!(activeTab==='clientProfile'&&clientShown&&staff))activeTab='home';for(const s of document.querySelectorAll('#content>section'))s.hidden=s.id!==activeTab;$('navigation').hidden=activeTab==='clientProfile';if(['settings','loanSettings','offers'].includes(activeTab))fillSettings();if(activeTab==='offers')renderOffers();if(activeTab==='clients'){void loadAccess();void loadClients(false)}savePending(pending)}
 function confirm(title,text,path,body,amount){confirmation={path,body};$('confirmTitle').textContent=title;$('confirmText').textContent=text;$('confirmError').textContent='';$('confirmAmountWrap').hidden=amount===undefined;if(amount!==undefined)$('confirmAmount').value=amount;$('confirmAction').disabled=!!pending;openPanel('confirmPanel')}
 async function execute(request){if(busy)return;busy=true;$('confirmAction').disabled=true;savePending(request);try{const result=await api(request.path,request.body);savePending(null);closePanels();busy=false;await load();
 const body=request.body||{},action=body.action||'';
@@ -840,6 +841,9 @@ if(request.path==='payroll'){receipt(result.count?'Зарплата начисл
 else if(action==='capital')receipt(body.direction==='withdraw'?'Казна уменьшена':'Казна пополнена',fmt(body.amount)+' Е · Казна после операции: '+fmt((result.details?.balance_after_cents??0)/100)+' Е');
 else if(action==='salary')receipt('Оклад сохранён',fmt(body.amount)+' Е в месяц · Настройка применена');
 else if(action==='salary_tax')receipt('Подоходный налог сохранён',(body.bps/100).toFixed(2)+'% · С будущих выплат, включая зарплаты директоров');
+else if(action==='exchange_config')receipt('Курс SCM обновлён','Настройки сохранены. История курса обновляется только при изменении.');
+else if(request.path==='exchange')receipt(body.side==='buy'?'SCM куплены':'SCM проданы',
+  result.scm+' SCM · '+fmt(result.e_total)+' Е · комиссия '+fmt(result.fee_e)+' Е · на счёте '+result.balance_scm+' SCM');
 else if(action==='deposit_products')receipt('Программы вкладов сохранены','Изменения применены к новым договорам. Действующие сохранены.');
 else if(action==='finance_section')receipt(({loans:'Условия кредитов сохранены',deposits:'Доступность вкладов сохранена',games:'Комиссии игр сохранены'})[body.section]||'Условия банка сохранены','Настройки изменены только в выбранном разделе. Другие условия не затронуты.');
  else if(action==='finance_config')receipt('Финансовые условия сохранены','Новые ставки, лимиты и комиссии применены.');
@@ -851,6 +855,120 @@ else receipt('Операция подтверждена','Изменение с�
 message('Сохранено: '+(action||'операция')+'.');}catch(e){if(e.status)savePending(null);message(e.message+(e.status?'':' Повторите операцию: повторного списания не будет.'),true);$('confirmError').textContent=e.message;if(e.status===409){closePanels();busy=false;await load();message('Данные изменились. Проверьте актуальные условия и повторите действие.',true)}}finally{busy=false;$('confirmAction').disabled=false}}
 $('confirmAction').onclick=()=>{if(!confirmation||pending)return;const body={...confirmation.body,request_key:crypto.randomUUID()};if(!$('confirmAmountWrap').hidden){const n=Number($('confirmAmount').value);if(!Number.isSafeInteger(n)||n<0){$('confirmError').textContent='Введите целую сумму Е';return}body.amount=n}void execute({path:confirmation.path,body})};$('retryPending').onclick=()=>{if(pending)void execute(pending)};
 function directorAction(title,text,body,amount){confirm(title,text,'admin',{...body,version:app.version},amount)}
+
+let exchangeSide='buy';
+function exchangeQuote(){
+ const fx=app?.exchange;if(!fx)return null;
+ const input=$('exchangeAmount').value.trim().replace(',','.');
+ if(!/^(?:0|[1-9][0-9]{0,8})(?:\.[0-9]{1,3})?$/.test(input))throw new Error('Введите количество SCM до 3 знаков после точки');
+ const [whole,frac='']=input.split('.');
+ const micro=BigInt(whole)*1000000n+BigInt(frac.padEnd(6,'0')||'0');
+ if(micro<1000n)throw new Error('Минимум 0,001 SCM');
+ const rate=BigInt(fx.rate_e),bps=BigInt(exchangeSide==='buy'?fx.buy_fee_bps:fx.sell_fee_bps);
+ const product=micro*rate;
+ const base=exchangeSide==='buy'?(product+999999n)/1000000n:product/1000000n;
+ const fee=(base*bps+9999n)/10000n;
+ const total=exchangeSide==='buy'?base+fee:base-fee;
+ if(total<=0n||total>2000000000n)throw new Error('Сумма после комиссии должна быть от 1 до 2 млрд Е');
+ return {micro,base:Number(base),fee:Number(fee),total:Number(total),scm:input};
+}
+function drawExchangeChart(){
+ const svg=$('exchangeChart');svg.replaceChildren();const history=app?.exchange?.chart||[];
+ const create=(tag,attrs)=>{const node=document.createElementNS('http://www.w3.org/2000/svg',tag);for(const [key,value]of Object.entries(attrs))node.setAttribute(key,String(value));svg.append(node);return node};
+ for(let i=0;i<4;i++)create('line',{x1:18,y1:28+i*40,x2:322,y2:28+i*40,stroke:'#b8ad7c',opacity:.14,'stroke-width':1});
+ const values=history.map(x=>Number(x.rate_e)).filter(Number.isFinite);
+ if(!values.length)return;
+ const lo=Math.min(...values),hi=Math.max(...values),space=Math.max(hi-lo,1),min=lo-space*.25,max=hi+space*.25;
+ const point=(v,i)=>[values.length===1?170:22+296*i/(values.length-1),142-104*(v-min)/(max-min)];
+ const coordinates=values.map((v,i)=>point(v,i));
+ const points=coordinates.map(([x,y])=>x.toFixed(2)+','+y.toFixed(2)).join(' ');
+ const path=create('polyline',{points,fill:'none',stroke:'#79efb1','stroke-width':3,'stroke-linecap':'round','stroke-linejoin':'round'});
+ for(let i=0;i<coordinates.length;i++){const [x,y]=coordinates[i];if(i===0||i===coordinates.length-1||i===coordinates.length-2)create('circle',{cx:x,cy:y,r:4.3,fill:'#ffe09a',stroke:'#10372c','stroke-width':1.3})}
+ const text=create('text',{x:16,y:16,fill:'#eacc8b','font-size':11,'font-weight':700});text.textContent=fmt(values[values.length-1])+' Е';
+ const first=history[0],last=history[history.length-1];
+ $('exchangeChartStart').textContent=new Date(first.date).toLocaleDateString('ru-RU');
+ $('exchangeChartEnd').textContent=new Date(last.date).toLocaleDateString('ru-RU');
+ $('exchangeChartChange').textContent=values.length===1?'Курс установлен':(last.rate_e>first.rate_e?'+':'')+fmt(last.rate_e-first.rate_e)+' Е';
+}
+function updateExchangeQuote(){
+ $('exchangeError').textContent='';
+ try{
+  const q=exchangeQuote(),fx=app.exchange;
+  $('exchangeBase').textContent=fmt(q.base)+' Е';
+  $('exchangeFee').textContent=fmt(q.fee)+' Е · '+((exchangeSide==='buy'?fx.buy_fee_bps:fx.sell_fee_bps)/100).toFixed(2)+'%';
+  $('exchangeTotal').textContent=fmt(q.total)+' Е';
+  $('exchangeTotalCaption').textContent=exchangeSide==='buy'?'Вы заплатите':'Вы получите';
+  const available=exchangeSide==='buy'?fx.enabled&&app.balance>=q.total:BigInt(fx.balance_micro)>=q.micro;
+  $('exchangeSubmit').disabled=!available;
+  $('exchangeSubmit').textContent=exchangeSide==='buy'?'Купить '+q.scm+' SCM':'Продать '+q.scm+' SCM';
+  if(!available)$('exchangeError').textContent=exchangeSide==='buy'?
+    (fx.enabled?'Недостаточно Е с учётом комиссии':'Покупка SCM сейчас выключена'):
+    'Недостаточно SCM на вашем счёте';
+ }catch(error){
+  $('exchangeBase').textContent=$('exchangeFee').textContent=$('exchangeTotal').textContent='—';
+  $('exchangeSubmit').disabled=true;$('exchangeError').textContent=error.message;
+ }
+}
+function renderExchange(){
+ const fx=app?.exchange;if(!fx)return;
+ $('homeExchangeRate').textContent='1 SCM = '+fmt(fx.rate_e)+' Е · комиссия от 5%';
+ $('exchangeRate').textContent='1 SCM = '+fmt(fx.rate_e)+' Е';
+ $('exchangeCoinBalance').textContent=fx.balance_scm+' SCM';
+ $('exchangeEBalance').textContent=fmt(app.balance)+' Е';
+ const values=fx.chart||[],previous=values.length>=2?values[values.length-2].rate_e:fx.rate_e;
+ $('exchangeMovement').textContent=fx.rate_e===previous?'Курс не изменился':
+  fx.rate_e>previous?'↘ Е ослаб относительно SCM на '+fmt(fx.rate_e-previous)+' Е':
+                      '↗ Е укрепился относительно SCM на '+fmt(previous-fx.rate_e)+' Е';
+ $('exchangeState').textContent=fx.enabled?'Покупка SCM доступна':'Покупка SCM отключена · продажа накопленных SCM разрешена';
+ $('exchangeState').classList.toggle('on',fx.enabled);
+ $('exchangeBuy').classList.toggle('active',exchangeSide==='buy');
+ $('exchangeSell').classList.toggle('active',exchangeSide==='sell');
+ const trades=$('exchangeHistory');trades.replaceChildren();
+ for(const rowItem of fx.trades||[]){
+  const isBuy=rowItem.side==='buy';
+  trades.append(row(isBuy?'Покупка '+rowItem.scm+' SCM':'Продажа '+rowItem.scm+' SCM',
+   date(rowItem.date)+' · курс '+fmt(rowItem.rate_e)+' Е · комиссия '+fmt(rowItem.fee_e)+' Е',
+   (isBuy?'−':'+')+fmt(rowItem.e_total)+' Е',isBuy?'bad':'good'));
+ }
+ if(!fx.trades?.length)trades.append(element('p','Обменов пока не было.','muted'));
+ const director=app.role==='director';$('exchangeAdmin').hidden=!director;
+ if(director&&fx.config){
+  $('exchangeEnabled').checked=fx.config.enabled;
+  $('exchangeRateInput').value=fx.config.rate_e;
+  $('exchangeBuyFeeInput').value=(fx.config.buy_fee_bps/100).toFixed(2);
+  $('exchangeSellFeeInput').value=(fx.config.sell_fee_bps/100).toFixed(2);
+  $('exchangeOutstanding').textContent=fx.outstanding_scm+' SCM';
+  $('exchangeReserve').textContent=fmt(fx.reserve_e)+' Е';
+ }
+ drawExchangeChart();updateExchangeQuote();
+}
+$('exchangeBuy').onclick=()=>{exchangeSide='buy';renderExchange()};
+$('exchangeSell').onclick=()=>{exchangeSide='sell';renderExchange()};
+$('exchangeAmount').oninput=()=>updateExchangeQuote();
+$('exchangeSubmit').onclick=()=>{
+ if(!app?.exchange)return;
+ let q;try{q=exchangeQuote()}catch(error){$('exchangeError').textContent=error.message;return}
+ const fx=app.exchange;
+ if(exchangeSide==='buy'&&!fx.enabled)return message('Покупка SCM отключена',true);
+ confirm(exchangeSide==='buy'?'Купить SCM?':'Продать SCM?',
+  q.scm+' SCM по курсу '+fmt(fx.rate_e)+' Е за SCM.\nКомиссия банка: '+fmt(q.fee)+' Е.\n'+
+  (exchangeSide==='buy'?'Списать с вашего счёта ':'Зачислить на ваш счёт ')+fmt(q.total)+' Е.\nВторой SCM-бот ещё не подключён.',
+  'exchange',{side:exchangeSide,scm:q.scm,rate_version:fx.rate_version});
+};
+$('exchangeRules').onsubmit=event=>{
+ event.preventDefault();if(!app||app.role!=='director')return;
+ const rate=Number($('exchangeRateInput').value),buy=Number($('exchangeBuyFeeInput').value),sell=Number($('exchangeSellFeeInput').value);
+ const bpsBuy=Math.round(buy*100),bpsSell=Math.round(sell*100);
+ if(!Number.isSafeInteger(rate)||rate<1||rate>1000000000||
+    ![bpsBuy,bpsSell].every(x=>Number.isSafeInteger(x)&&x>=500&&x<=9900)||
+    Math.abs(bpsBuy/100-buy)>1e-7||Math.abs(bpsSell/100-sell)>1e-7){
+    message('Курс: целое число Е. Комиссии: от 5 до 99% с точностью до 0,01%',true);return
+ }
+ const cfg={enabled:$('exchangeEnabled').checked,rate_e:rate,buy_fee_bps:bpsBuy,sell_fee_bps:bpsSell};
+ directorAction('Изменить курс SCM?','Новый курс применяется к будущим обменам и переоценивает резерв под ВСЕ выпущенные SCM. История курса сохранится.\nКурс: 1 SCM = '+fmt(rate)+' Е. Комиссии: покупка '+buy+'%, продажа '+sell+'%.',
+  {action:'exchange_config',config:cfg});
+};
+
 function renderHomeContracts(){
  const node=$('homeContracts');node.replaceChildren();
  const contracts=app.contracts.filter(c=>c.status==='active'||c.status==='pending');
@@ -1151,7 +1269,7 @@ $('gameRulesForm').onsubmit=e=>{
  games.slots.jackpot.minimum=0;
  confirm('Сохранить игровые комиссии?','Новые комиссии применятся к следующим играм. Условия кредитов и вкладов сохранятся без изменений.','admin',{action:'finance_section',section:'games',changes:{games},version:app.version})
 };
-const sourceNames={redeem_guest:'Оплата SCM Party · Сбор №1',redeem_guest2:'Оплата SCM Party · Сбор №2',clicker_upgrade:'Покупка улучшения кликера',tour_join:'Участие в туре',slots_debit:'Ставка SCM Slots',slots_win:'Выплата SCM Slots',slots_bank_fee:'Комиссия SCM Slots',roulette_debit:'Вращение рулетки',roulette_win:'Приз рулетки',roulette_bank_fee:'Комиссия рулетки',poker_fee:'Комиссия SCM Poker',director_capital:'Пополнение казны директором',director_capital_withdraw:'Уменьшение казны директором',bank_adjustment:'Исправление баланса игрока',salary_tax:'Подоходный налог на зарплату',bank_loan:'Выдача кредита',bank_repay:'Погашение кредита',bank_deposit:'Открытие вклада',bank_deposit_return:'Возврат вклада',salary:'Зарплата сотрудника',clicker_tap:'Заработок кликера',clicker_auto_credit:'Автодоход кликера'};
+const sourceNames={bank_exchange_buy:'Покупка SCM за Е',bank_exchange_sell:'Продажа SCM за Е',redeem_guest:'Оплата SCM Party · Сбор №1',redeem_guest2:'Оплата SCM Party · Сбор №2',clicker_upgrade:'Покупка улучшения кликера',tour_join:'Участие в туре',slots_debit:'Ставка SCM Slots',slots_win:'Выплата SCM Slots',slots_bank_fee:'Комиссия SCM Slots',roulette_debit:'Вращение рулетки',roulette_win:'Приз рулетки',roulette_bank_fee:'Комиссия рулетки',poker_fee:'Комиссия SCM Poker',director_capital:'Пополнение казны директором',director_capital_withdraw:'Уменьшение казны директором',bank_adjustment:'Исправление баланса игрока',salary_tax:'Подоходный налог на зарплату',bank_loan:'Выдача кредита',bank_repay:'Погашение кредита',bank_deposit:'Открытие вклада',bank_deposit_return:'Возврат вклада',salary:'Зарплата сотрудника',clicker_tap:'Заработок кликера',clicker_auto_credit:'Автодоход кликера'};
 function renderMoney(){
  // All accounting postings remain immutable in the treasury ledger, but
  // the commercial bank statement never treats earned clicks as purchases.
