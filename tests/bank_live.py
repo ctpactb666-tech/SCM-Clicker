@@ -368,8 +368,9 @@ async def main():
         replies = [task.result() for task in review_tasks]
         assert sorted(r[0] for r in replies) == [200, 409], replies
         # Recommendation changes no customer balance or loan status.
-        # Two completed SCM exchange round-trips charged 500 + 450 E.
-        assert (await get(3))[1]['balance'] == 9050
+        # Historical internal SCM is redeemed twice (4750 + 4275 E);
+        # no new SCM is minted before the external SCM Bank is connected.
+        assert (await get(3))[1]['balance'] == 19025
         assert (await get(3))[1]['contracts'][0]['status'] == 'pending'
         boss_state=(await get(1))[1]
         recommendation=next(x['recommendation'] for x in boss_state['applications'] if x['id']==cid)
