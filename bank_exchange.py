@@ -257,6 +257,14 @@ def trade(uid, payload):
         if side == 'buy':
             if wallet_balance(db, uid) < q['e_total']:
                 raise ValueError('Недостаточно Е для покупки SCM с учётом комиссии')
+            # The entire new SCM liability must be backed by E, not by
+            # deposits/jackpots. The commission is bank income, not coins.
+            current = budget(db)
+            outstanding = int(db.query(func.coalesce(func.sum(SCMBalance.micro), 0)).scalar() or 0)
+            new_reserve = (((outstanding + micro) * cfg['rate_e'] + MICRO - 1) // MICRO) * 100
+            available_after = current['available_cents'] + q['e_total'] * 100 + current['scm_reserve'] - new_reserve
+            if available_after < 0:
+                raise ValueError('Казна банка не покрывает резерв SCM. Обмен временно ограничен.')
             if wallet is None:
                 wallet = SCMBalance(user_id=uid, micro=0)
                 db.add(wallet)
@@ -266,7 +274,6 @@ def trade(uid, payload):
             if not wallet or int(wallet.micro or 0) < micro:
                 raise ValueError('Недостаточно SCM для продажи')
             current = budget(db)
-            after_reserve = reserve_cents(db, cfg['rate_e']) - (((int(wallet.micro or 0) + 0) * 0))
             # Reserve is tied to aggregate supply, not to one wallet.
             outstanding = int(db.query(func.coalesce(func.sum(SCMBalance.micro), 0)).scalar() or 0)
             after_reserve = (((outstanding - micro) * cfg['rate_e'] + MICRO - 1) // MICRO) * 100
