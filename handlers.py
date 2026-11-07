@@ -22358,7 +22358,7 @@ async def ready_invite_one_tap(callback: CallbackQuery, state: FSMContext):
         await callback.answer("⛔ Только для администратора в личном чате", show_alert=True)
         return
     is_manual = (callback.data or "").startswith("manual_invite:")
-    match = re.fullmatch(r"(?:ready|manual)_invite:([12]):([0-9A-Za-z_-]{1,56})", callback.data or "")
+    match = re.fullmatch(r"(?:ready|manual)_invite:([12]):([0-9A-Za-z_-]{1,40})", callback.data or "")
     if not match:
         await callback.answer("Некорректная кнопка", show_alert=True)
         return
@@ -22700,7 +22700,7 @@ async def cmd_invite_all(message: Message, state: FSMContext):
         await message.answer(
             "🎮 Пока некого приглашать.\n"
             + (reasons or "Нет открытых сборов.")
-            + "\n\nДля ручной рассылки нужны открытый сбор, сохранённый "
+            + "\n\nПриглашения пока НЕ отправлялись. Для ручной рассылки нужны открытый сбор, сохранённый "
               "собиратель и хотя бы один подтверждённый участник. "
               "Неподтверждённые заявки приглашений не получают.",
             parse_mode=None)
@@ -22712,7 +22712,7 @@ async def cmd_invite_all(message: Message, state: FSMContext):
              "Операция одноразовая для текущего раунда; отправку нельзя отменить.", ""]
     buttons = []
     for item in choices:
-        ready = "Набор заполнен" if item["filled"] else "Неполный набор"
+        ready = "Набор заполнен" if item.get("filled") else "Неполный набор"
         lines.append(f"Сбор №{item['slot']}: {item['participants']} участников · {ready}.")
         lines.append(f"Собиратель: {item['collector_nick']} · {item['collector_tag']}")
         buttons.append([InlineKeyboardButton(
