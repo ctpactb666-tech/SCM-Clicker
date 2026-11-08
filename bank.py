@@ -19,7 +19,7 @@ from config import config, SCM_ROOT_ADMINS
 from models import SessionLocal, engine, Settings, Participant, NicknameRegistry, SalariedAdmin, PlusPoint
 
 Base = declarative_base()
-BANK_UI_REVISION = 'scm-e-bank-20261107-r11'
+BANK_UI_REVISION = 'scm-e-bank-20261108-r12-monthly-loans'
 FLAG = 'scm_bank_public_enabled'
 SALARY_TAX = 'scm_bank_salary_tax_bps'
 ROOT_IDS = frozenset(SCM_ROOT_ADMINS)
