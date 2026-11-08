@@ -207,9 +207,11 @@ def _apply_repayment(db, row, amount, now, actor, request_key, action):
 
 
 def overdue_days(due_at, now):
-    if not due_at or now <= due_at:
+    # Monthly instalments are due on a calendar day. A scheduler that runs
+    # seconds after approval's exact clock time must not mark a timely debit late.
+    if not due_at or now.date() <= due_at.date():
         return 0
-    return max(1, (int((now - due_at).total_seconds()) + 86399) // 86400)
+    return (now.date() - due_at.date()).days
 
 
 def overdue_penalty(days):
