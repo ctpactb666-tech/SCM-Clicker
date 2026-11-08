@@ -591,7 +591,7 @@ async def main():
             core_delta(None, 6, 6000, giver=1, reason='bank_loan', bot_db=db)
             db.commit(); monthly_id=contract.id
         assert money() == baseline
-        first_due=finance.advance_months(monthly_approved,1)+timedelta(hours=1)
+        first_due=finance.advance_months(monthly_approved,1)
         assert finance.settle_monthly_loans(now=first_due)==1
         with SessionLocal() as db:
             credit=db.get(finance.Contract,monthly_id)
@@ -600,7 +600,7 @@ async def main():
             assert finance.serialize(credit)['next_payment_amount']==monthly_plan[1]['amount']
             assert db.query(finance.CreditDelinquency).filter_by(loan_id=monthly_id).count()==0
         assert finance.settle_monthly_loans(now=first_due)==0
-        second_due=finance.advance_months(monthly_approved,2)+timedelta(hours=1)
+        second_due=finance.advance_months(monthly_approved,2)
         with patch.object(finance,'wallet_balance',return_value=0):
             assert finance.settle_monthly_loans(now=second_due)==0
         with SessionLocal() as db:
