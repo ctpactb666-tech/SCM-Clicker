@@ -389,12 +389,23 @@ def bank_analytics(db, now=None):
     pending = grouped.get(('loan', 'pending'), {'count': 0, 'principal': 0})
     active_loans = grouped.get(('loan', 'active'), {'count': 0, 'principal': 0})
     active_deposits = grouped.get(('deposit', 'active'), {'count': 0, 'principal': 0})
-    overdue = db.query(func.count(Contract.id)).filter(Contract.kind == 'loan',
-                Contract.status == 'active', Contract.due_at < now).scalar() or 0
+    overdue_rows = db.query(Contract).filter(
+        Contract.kind == 'loan', Contract.status == 'active').all()
+    overdue = sum(overdue_days(next_loan_due(loan)[0], now) > 0 for loan in overdue_rows)
+    # Not a profitability guarantee: these are agreed contractual percentages,
+    # with defaults/costs/commissions excluded. Director needs visibility into
+    # the obligation to pay depositor interest before choosing loan rates.
+    loan_interest = sum(int(loan.interest) for loan in overdue_rows)
+    deposit_interest = int(db.query(func.coalesce(func.sum(Contract.interest),0)).filter_by(
+        kind='deposit', status='active').scalar() or 0)
     return {
         'flow_7d': [{'date': d, 'cents': daily.get(d, 0)} for d in days],
         'deposits': active_deposits, 'loans': active_loans, 'applications': pending,
-        'overdue_loans': int(overdue)
+        'overdue_loans': int(overdue),
+        'interest_projection': {
+            'loans_gross': loan_interest, 'deposits_due': deposit_interest,
+            'contractual_difference': loan_interest - deposit_interest,
+            'note': 'Оценка договорных процентов без расходов, рисков невозврата и игровых комиссий'}
     }
 
 
