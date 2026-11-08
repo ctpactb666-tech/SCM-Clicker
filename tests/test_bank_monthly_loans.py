@@ -77,10 +77,18 @@ class BankMonthlyLoanTests(unittest.TestCase):
         self.assertEqual(amount_due_now(record,advance_months(approved,3)),0)
         self.assertIsNone(next_loan_due(record)[0])
 
-    def test_same_calendar_day_payment_is_not_overdue(self):
-        due=datetime(2026,12,8,10,0)
-        self.assertEqual(overdue_days(due,datetime(2026,12,8,23,59)),0)
-        self.assertEqual(overdue_days(due,datetime(2026,12,9,0,1)),1)
+    def test_same_bank_calendar_day_payment_is_not_overdue(self):
+        from config import config
+        old=config.BOT_TIMEZONE
+        config.BOT_TIMEZONE='Europe/Moscow'
+        try:
+            due=datetime(2026,12,8,10,0)
+            # 20:59 UTC -> 23:59 in Moscow, still due day.
+            self.assertEqual(overdue_days(due,datetime(2026,12,8,20,59)),0)
+            # 21:01 UTC -> 00:01 Moscow next day.
+            self.assertEqual(overdue_days(due,datetime(2026,12,8,21,1)),1)
+        finally:
+            config.BOT_TIMEZONE=old
 
 
 if __name__=="__main__":
