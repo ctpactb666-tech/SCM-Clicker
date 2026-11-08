@@ -1,8 +1,9 @@
 """Monthly SCM E Bank credit invariants; no production wallet or scheduler required."""
 import unittest
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 from types import SimpleNamespace
-from bank_finance import (monthly_annuity, advance_months, next_loan_due,
+from bank_finance import (monthly_annuity, advance_months, anchored_monthly_due, next_loan_due,
                           amount_due_now, serialize, overdue_days)
 from bank import encode
 
@@ -14,6 +15,20 @@ class BankMonthlyLoanTests(unittest.TestCase):
         self.assertEqual(advance_months(approved,2),datetime(2026,3,31,14,30))
         leap=datetime(2028,1,31,8)
         self.assertEqual(advance_months(leap,1),datetime(2028,2,29,8))
+
+    def test_bank_local_approval_date_is_same_on_next_month(self):
+        # 23:30 UTC on 7 Nov is already 8 Nov in the SCM Bot's Moscow zone.
+        from config import config
+        old=config.BOT_TIMEZONE
+        config.BOT_TIMEZONE='Europe/Moscow'
+        try:
+            approved=datetime(2026,11,7,23,30)
+            due=anchored_monthly_due(approved,1)
+            display=due.replace(tzinfo=timezone.utc).astimezone(ZoneInfo('Europe/Moscow'))
+            self.assertEqual(display.date().isoformat(),'2026-12-08')
+            self.assertEqual((display.hour,display.minute),(2,30))
+        finally:
+            config.BOT_TIMEZONE=old
 
     def test_one_million_credit_interest_reduces_with_principal(self):
         rows=monthly_annuity(1_000_000,1200,12)
