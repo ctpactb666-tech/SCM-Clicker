@@ -8,7 +8,8 @@ import json
 import re
 import calendar
 from decimal import Decimal, ROUND_HALF_UP, localcontext
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from sqlalchemy import text, Column, Integer, BigInteger, String, Text, DateTime, UniqueConstraint, select, func
 from sqlalchemy.orm import declarative_base
 from models import SessionLocal, Settings, PlusPoint, BankTotals, BankLedger
@@ -108,6 +109,21 @@ def advance_months(approved_at, months):
     year, month = divmod(approved_at.year * 12 + approved_at.month - 1 + months, 12)
     return approved_at.replace(year=year, month=month + 1,
                                day=min(approved_at.day, calendar.monthrange(year, month + 1)[1]))
+
+
+def anchored_monthly_due(approved_utc, months):
+    """Date of approval in SCM Bot's configured local calendar, saved in UTC.
+
+    This prevents a UTC midnight boundary from shifting the user's monthly
+    payment date compared with the date the bot displayed on approval.
+    """
+    from config import config
+    try:
+        zone = ZoneInfo(config.BOT_TIMEZONE)
+    except (ZoneInfoNotFoundError, ValueError, AttributeError):
+        zone = timezone.utc
+    local = approved_utc.replace(tzinfo=timezone.utc).astimezone(zone)
+    return advance_months(local, months).astimezone(timezone.utc).replace(tzinfo=None)
 
 
 def monthly_annuity(principal, annual_bps, months):
@@ -609,9 +625,9 @@ def operate(uid, data):
                         if terms.get('repayment_mode') == 'monthly_annuity':
                             terms['approved_at'] = now.isoformat() + 'Z'
                             for index, payment in enumerate(terms['schedule'], 1):
-                                payment['due_at'] = advance_months(now, index).isoformat() + 'Z'
+                                payment['due_at'] = anchored_monthly_due(now, index).isoformat() + 'Z'
                             row.terms = encode(terms)
-                            row.due_at = advance_months(now, terms['months'])
+                            row.due_at = anchored_monthly_due(now, terms['months'])
                         else:
                             row.due_at = now + timedelta(days=terms['days'])
                         row.status = 'active'
