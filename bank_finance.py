@@ -704,9 +704,15 @@ def settle_monthly_loans(now=None):
             amount = amount_due_now(row, now)
             if not amount:
                 continue
-            # Existing withdrawals cannot overdraw the shared SCM wallet.
-            if wallet_balance(db, row.user_id) < amount:
-                continue
+            # Never overdraw the shared wallet. If several months are due,
+            # collecting the oldest fully funded installment is still useful
+            # when the borrower cannot yet cover the entire overdue total.
+            available = wallet_balance(db, row.user_id)
+            if available < amount:
+                oldest_at, oldest_unpaid = next_loan_due(row)
+                if not oldest_at or oldest_at > now or available < oldest_unpaid:
+                    continue
+                amount = oldest_unpaid
             _apply_repayment(db, row, amount, now, row.user_id,
                 'monthly_loan_' + str(cid).zfill(12) + '_' + now.strftime('%Y%m%d%H%M%S'),
                 'loan_repay_auto')
