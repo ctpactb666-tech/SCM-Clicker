@@ -28,7 +28,20 @@ const fs=require('fs'),assert=require('node:assert/strict');
  if(u.pathname.endsWith('/ledger'))return r.fulfill({json:{entries:[{id:1,user_id:3,payer:{id:3,name:'Клиент тест'},source:'clicker_upgrade',item:'Кликер · Сила клика · уровень 2',cents:200000,date:new Date().toISOString()}],next:null}});
  if(u.pathname.endsWith('/client'))return role==='employee'&&!employeeGrant?r.fulfill({status:403,json:{error:'Нет разрешения на просмотр этого счёта'}}):r.fulfill({json:{person:{id:3,name:'Клиент тест',tag:'CTM',username:'client_ctm'},balance:5000,credit_rating:{score:100,history_count:0,loans:[]},contracts:[],history:[],can_adjust:role==='director'}});if(u.pathname.endsWith('/people'))return r.fulfill({json:{people:[{id:5,name:'Новый сотрудник',is_staff:false}]}});if(r.request().method()==='POST'){requests.push(r.request().postDataJSON());if(failOnce){failOnce=false;return r.abort('failed')}return r.fulfill({json:{ok:true}})}return r.fulfill({status:404})});
  await page.goto('https://bank.test/bank');await page.locator('#content').waitFor({state:'visible',timeout:8500}).catch(async e=>{throw new Error('SCM Bank did not boot: status='+await page.locator('#status').innerText()+'; browser errors='+JSON.stringify(errors)+'; '+e.message)});
- for(const [width,height]of [[320,568],[344,882],[390,844],[430,932],[768,882],[882,768],[932,430],[1672,941]]){await page.setViewportSize({width,height});assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),true,`${width} overflow`);for(const tab of ['home','staff','products','settings','loanSettings','offers','journal']){if(['home','products'].includes(tab))await page.locator(`nav [data-tab=${tab}]`).click();else{await page.locator('nav [data-tab=workspace]').click();await page.locator(`#workspaceLinks [data-role-target=${tab}]`).click()}assert.equal(await page.locator('#'+tab).isVisible(),true);assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),true,`${width} ${tab} overflow`)}await page.locator('nav [data-tab=home]').click();await page.screenshot({path:`/tmp/scm-bank-${width}x${height}.png`,fullPage:true})}
+ for(const [width,height]of [[320,568],[344,882],[390,844],[430,932],[768,882],[882,768],[932,430],[1672,941]]){await page.setViewportSize({width,height});
+ const masthead=await page.locator('#bankHeader').evaluate(el=>{
+   const rect=n=>el.querySelector(n).getBoundingClientRect();
+   return {height:el.getBoundingClientRect().height,
+    title:rect('.brand-title').toJSON(),
+    menu:rect('#bankMenuOpen').toJSON(),
+    bell:rect('#bankNotificationsOpen').toJSON(),
+    avatar:rect('#bankHeaderAvatar').toJSON()};
+ });
+ assert.ok(masthead.height<=115,`${width} compact header must not exceed 115px: ${masthead.height}`);
+ assert.ok(masthead.title.left>=masthead.menu.right-1,`${width} logo must not cover menu: ${JSON.stringify(masthead)}`);
+ assert.ok(masthead.title.right<=masthead.bell.left+1,`${width} logo must not cover notifications: ${JSON.stringify(masthead)}`);
+ assert.ok(masthead.bell.right<=masthead.avatar.left+1,`${width} notification and avatar must not overlap`);
+ assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),true,`${width} overflow`);for(const tab of ['home','staff','products','settings','loanSettings','offers','journal']){if(['home','products'].includes(tab))await page.locator(`nav [data-tab=${tab}]`).click();else{await page.locator('nav [data-tab=workspace]').click();await page.locator(`#workspaceLinks [data-role-target=${tab}]`).click()}assert.equal(await page.locator('#'+tab).isVisible(),true);assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),true,`${width} ${tab} overflow`)}await page.locator('nav [data-tab=home]').click();await page.screenshot({path:`/tmp/scm-bank-${width}x${height}.png`,fullPage:true})}
  await page.locator('nav [data-tab=home]').click();
  assert.equal(await page.locator('#referenceDirector').isVisible(),true,'Director sees the navy/gold treasury dashboard');
  assert.match((await page.locator('#referenceCapital').innerText()).replace(/\s/g,''),/10000000000Е/,'Treasury uses live signed budget');
@@ -38,7 +51,7 @@ const fs=require('fs'),assert=require('node:assert/strict');
  assert.equal(await page.locator('#referenceDirector [data-tab=staff]').count(),1,'Personnel action is wired');
  assert.equal(await page.locator('#referenceDirector [data-tab=settings]').count()>=1,true,'Director settings action is wired');
  assert.equal(await page.locator('#quickRepay').isVisible(),true,'Repay credit is a real quick action');
- assert.equal(await page.locator('#bankHeader .bank-brand-image').isVisible(),true,'Approved SCM E Bank logo is visible');assert.equal(await page.locator('#bankHeader .bank-brand-image').evaluate(img=>img.complete&&img.naturalWidth>0),true,'Approved SCM E Bank logo asset loaded');assert.equal(await page.locator('#bankHeader .crest').count(),0,'Old crest removed from bank masthead');
+ assert.equal(await page.locator('#bankHeader .bank-brand-emblem').isVisible(),true,'Compact transparent SCM emblem is visible');assert.equal(await page.locator('#bankHeader .bank-brand-wordmark').isVisible(),true,'Compact SCM e Bank title is visible');assert.equal(await page.locator('#bankHeader .bank-brand-image').count(),0,'Oversized white logo image removed');assert.equal(await page.locator('#bankHeader .crest').count(),0,'Old crest removed from bank masthead');
  assert.equal(await page.locator('.bank-icon-sprite symbol').count()>=20,true,'Bank has consistent SVG symbol set');
  assert.equal(await page.locator('#quickDeposit svg.bank-icon use').getAttribute('href'),'#bank-i-diamond');
  assert.equal(await page.locator('#quickLoan svg.bank-icon use').getAttribute('href'),'#bank-i-clover');
@@ -48,7 +61,7 @@ const fs=require('fs'),assert=require('node:assert/strict');
  assert.equal(await page.locator('#overviewGrid .hero-coin-art').count(),1);
  await page.locator('nav [data-tab=home]').waitFor({state:'visible'});
  assert.equal(await page.title(),'SCM E Банк');
- assert.match(await page.locator('#bankHeader .bank-brand-image').getAttribute('alt'),/SCM e БАНК/);
+ assert.match(await page.locator('#bankHeader .brand-title').getAttribute('aria-label'),/SCM e БАНК/);assert.match(await page.locator('#bankHeader .bank-brand-wordmark').innerText(),/SCM.*БАНК/s);
  assert.equal(await page.locator('nav [data-tab=home] svg.bank-icon use').getAttribute('href'),'#bank-i-house');
  assert.equal(await page.locator('nav [data-tab=workspace] svg.bank-icon use').getAttribute('href'),'#bank-i-bank');
  assert.equal(await page.locator('nav [data-tab=help] svg.bank-icon use').getAttribute('href'),'#bank-i-help');
