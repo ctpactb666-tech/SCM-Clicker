@@ -261,7 +261,7 @@ def mutate(actor, data):
             from bank_finance import validate_config, CONFIG, configuration
             section, changes = data.get('section'), data.get('changes')
             fields = {
-                'loans': {'loans_enabled', 'loan_days', 'loan_customer_bps',
+                'loans': {'loans_enabled', 'loan_days', 'loan_months', 'loan_customer_bps',
                           'loan_employee_bps', 'loan_customer_max', 'loan_employee_max'},
                 'deposits': {'deposits_enabled'},
                 'games': {'games'},
@@ -975,11 +975,14 @@ def install_routes(app):
     app.router.add_get('/bank', page)
     async def lifecycle(application):
         async def worker():
-            from bank_finance import settle_deposits
+            from bank_finance import settle_deposits, settle_monthly_loans
             while True:
                 try: await asyncio.to_thread(settle_deposits)
                 except asyncio.CancelledError: raise
                 except Exception: logging.getLogger('scm.bank').exception('BANK_DEPOSIT_SETTLEMENT_FAILED')
+                try: await asyncio.to_thread(settle_monthly_loans)
+                except asyncio.CancelledError: raise
+                except Exception: logging.getLogger('scm.bank').exception('BANK_LOAN_INSTALLMENT_FAILED')
                 await asyncio.sleep(60)
         task = asyncio.create_task(worker())
         yield
