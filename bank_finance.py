@@ -111,18 +111,17 @@ def advance_months(approved_at, months):
                                day=min(approved_at.day, calendar.monthrange(year, month + 1)[1]))
 
 
-def anchored_monthly_due(approved_utc, months):
-    """Date of approval in SCM Bot's configured local calendar, saved in UTC.
-
-    This prevents a UTC midnight boundary from shifting the user's monthly
-    payment date compared with the date the bot displayed on approval.
-    """
+def bank_timezone():
     from config import config
     try:
-        zone = ZoneInfo(config.BOT_TIMEZONE)
+        return ZoneInfo(config.BOT_TIMEZONE)
     except (ZoneInfoNotFoundError, ValueError, AttributeError):
-        zone = timezone.utc
-    local = approved_utc.replace(tzinfo=timezone.utc).astimezone(zone)
+        return timezone.utc
+
+
+def anchored_monthly_due(approved_utc, months):
+    """Preserve the bank's local approval day while storing exact UTC times."""
+    local = approved_utc.replace(tzinfo=timezone.utc).astimezone(bank_timezone())
     return advance_months(local, months).astimezone(timezone.utc).replace(tzinfo=None)
 
 
@@ -223,11 +222,15 @@ def _apply_repayment(db, row, amount, now, actor, request_key, action):
 
 
 def overdue_days(due_at, now):
-    # Monthly instalments are due on a calendar day. A scheduler that runs
-    # seconds after approval's exact clock time must not mark a timely debit late.
-    if not due_at or now.date() <= due_at.date():
+    # The user's displayed SCM Bot calendar decides a missed day, not UTC.
+    # A monthly debit processed seconds after its scheduled time is still
+    # considered timely until the next local calendar day begins.
+    if not due_at:
         return 0
-    return (now.date() - due_at.date()).days
+    zone = bank_timezone()
+    due_date = due_at.replace(tzinfo=timezone.utc).astimezone(zone).date()
+    today = now.replace(tzinfo=timezone.utc).astimezone(zone).date()
+    return max(0, (today - due_date).days)
 
 
 def overdue_penalty(days):
