@@ -77,6 +77,11 @@ class BankMonthlyLoanTests(unittest.TestCase):
         self.assertEqual(amount_due_now(record,advance_months(approved,3)),0)
         self.assertIsNone(next_loan_due(record)[0])
 
+    def test_progressive_monthly_delinquency(self):
+        from bank_finance import overdue_penalty
+        self.assertEqual([overdue_penalty(n) for n in (0,1,7,8,30,31)],
+                         [0,5,5,10,10,20])
+
     def test_same_bank_calendar_day_payment_is_not_overdue(self):
         from config import config
         old=config.BOT_TIMEZONE

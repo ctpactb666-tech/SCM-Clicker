@@ -192,9 +192,15 @@ def amount_due_now(row, now):
 def _record_late_payment(db, row, now):
     due, _ = next_loan_due(row)
     days = overdue_days(due, now)
-    if days and not db.get(CreditDelinquency, row.id):
-        db.add(CreditDelinquency(loan_id=row.id, user_id=row.user_id,
-            days_late=days, penalty=overdue_penalty(days)))
+    if days:
+        incident = db.get(CreditDelinquency, row.id)
+        if incident is None:
+            db.add(CreditDelinquency(loan_id=row.id, user_id=row.user_id,
+                days_late=days, penalty=overdue_penalty(days)))
+        elif days > incident.days_late:
+            # Preserve the worst delinquency even after full repayment.
+            incident.days_late = days
+            incident.penalty = max(incident.penalty, overdue_penalty(days))
     return days
 
 
@@ -713,9 +719,12 @@ def settle_monthly_loans(now=None):
                 if not oldest_at or oldest_at > now or available < oldest_unpaid:
                     continue
                 amount = oldest_unpaid
+            # Use the paid-through total rather than clock seconds for the
+            # event identity. Several overdue installments may be collected in
+            # the same scheduler second without an audit-key collision.
+            payment_key = 'monthly_loan_' + str(cid).zfill(12) + '_paid_' + str(row.paid + amount).zfill(12)
             _apply_repayment(db, row, amount, now, row.user_id,
-                'monthly_loan_' + str(cid).zfill(12) + '_' + now.strftime('%Y%m%d%H%M%S'),
-                'loan_repay_auto')
+                payment_key, 'loan_repay_auto')
             db.commit()
             settled += 1
     return settled

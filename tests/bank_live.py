@@ -608,6 +608,12 @@ async def main():
         assert finance.settle_monthly_loans(now=second_due)==1
         assert finance.settle_monthly_loans(now=second_due)==0
         with SessionLocal() as db:
+            from bank import BankAudit
+            auto_events=db.query(BankAudit).filter_by(target_id=6,action='loan_repay_auto').all()
+            ours=[x for x in auto_events if 'monthly_loan_'+str(monthly_id).zfill(12) in x.request_key]
+            assert len(ours)==2, [x.request_key for x in ours]
+            assert len({x.request_key for x in ours})==2
+            assert all('_paid_' in x.request_key for x in ours)
             credit=db.get(finance.Contract,monthly_id)
             assert credit.paid==monthly_plan[0]['amount']+monthly_plan[1]['amount']
             assert finance.serialize(credit)['next_payment_at'].startswith(
