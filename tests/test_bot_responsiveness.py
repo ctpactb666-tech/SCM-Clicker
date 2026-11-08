@@ -1,10 +1,7 @@
 """Performance regressions for SCM Telegram menus, group commands and media."""
 import asyncio
-import os
-import tempfile
 import time
 import unittest
-from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -13,49 +10,60 @@ import handlers
 
 
 class BotResponsivenessTests(unittest.TestCase):
-    def test_background_file_id_uses_process_cache_after_first_read(self):
-        with tempfile.TemporaryDirectory() as temp:
-            filename = Path(temp) / "background.png"
-            filename.write_bytes(b"test-data")
-            background._BACKGROUND_FILE_ID_CACHE.clear()
-            db = MagicMock()
-            db.get_setting.side_effect = lambda key, default="": {
-                "background_file_id": "cached-file-id",
-                "background_file_mtime": str(int(filename.stat().st_mtime)),
-            }.get(key, default)
-            cm = MagicMock()
-            cm.__enter__.return_value = db
-            with patch("database.Database", return_value=cm) as factory:
-                first = asyncio.run(background._get_cached_background(filename))
-                second = asyncio.run(background._get_cached_background(filename))
-            self.assertEqual((first, second), ("cached-file-id", "cached-file-id"))
-            factory.assert_called_once()
-            self.assertEqual(db.get_setting.call_count, 2)
-            background._BACKGROUND_FILE_ID_CACHE.clear()
+    def test_legacy_message_wrapper_sends_text_without_photo(self):
+        async def scenario():
+            message = SimpleNamespace(answer=AsyncMock(return_value="sent"), answer_photo=AsyncMock())
+            result = await background.send_message_with_background(
+                message, "SCM Party", parse_mode="HTML",
+            )
+            self.assertEqual(result, "sent")
+            message.answer.assert_awaited_once_with(
+                "SCM Party", parse_mode="HTML", reply_markup=None,
+            )
+            message.answer_photo.assert_not_awaited()
+        asyncio.run(scenario())
 
-    def test_changed_background_rechecks_persistent_cache(self):
-        with tempfile.TemporaryDirectory() as temp:
-            filename = Path(temp) / "background.png"
-            filename.write_bytes(b"old")
-            background._BACKGROUND_FILE_ID_CACHE.clear()
-            original_time = str(int(filename.stat().st_mtime))
-            db = MagicMock()
-            db.get_setting.side_effect = lambda key, default="": {
-                "background_file_id": "outdated-file-id",
-                "background_file_mtime": original_time,
-            }.get(key, default)
-            cm = MagicMock()
-            cm.__enter__.return_value = db
-            with patch("database.Database", return_value=cm) as factory:
-                self.assertEqual(
-                    asyncio.run(background._get_cached_background(filename)),
-                    "outdated-file-id",
-                )
-                later = filename.stat().st_mtime + 4
-                os.utime(filename, (later, later))
-                self.assertIsNone(asyncio.run(background._get_cached_background(filename)))
-            self.assertEqual(factory.call_count, 2)
-            background._BACKGROUND_FILE_ID_CACHE.clear()
+    def test_legacy_text_wrapper_recovers_broken_markdown(self):
+        async def scenario():
+            message = SimpleNamespace(answer=AsyncMock(side_effect=[
+                ValueError("Bad Request: can't parse entities"), "sent",
+            ]))
+            result = await background.send_message_with_background(
+                message, "*invalid", parse_mode="Markdown",
+            )
+            self.assertEqual(result, "sent")
+            self.assertEqual(message.answer.await_count, 2)
+            self.assertEqual(message.answer.await_args_list[-1].kwargs, {"reply_markup": None})
+        asyncio.run(scenario())
+
+    def test_legacy_callback_wrapper_edits_text_not_photo(self):
+        async def scenario():
+            message = SimpleNamespace(
+                photo=None, video=None, document=None, animation=None,
+                edit_text=AsyncMock(), edit_media=AsyncMock(),
+            )
+            callback = SimpleNamespace(message=message, answer=AsyncMock())
+            await background.send_callback_with_background(callback, "Экран SCM", parse_mode="HTML")
+            message.edit_text.assert_awaited_once_with(
+                "Экран SCM", parse_mode="HTML", reply_markup=None,
+            )
+            message.edit_media.assert_not_awaited()
+            callback.answer.assert_not_awaited()
+        asyncio.run(scenario())
+
+    def test_legacy_callback_wrapper_keeps_existing_media_caption(self):
+        async def scenario():
+            message = SimpleNamespace(
+                photo=[object()], video=None, document=None, animation=None,
+                edit_caption=AsyncMock(), edit_text=AsyncMock(),
+            )
+            callback = SimpleNamespace(message=message, answer=AsyncMock())
+            await background.send_callback_with_background(callback, "Подпись SCM")
+            message.edit_caption.assert_awaited_once_with(
+                caption="Подпись SCM", parse_mode=None, reply_markup=None,
+            )
+            message.edit_text.assert_not_awaited()
+        asyncio.run(scenario())
 
     def test_old_admin_tab_deletion_does_not_delay_new_tab(self):
         async def scenario():

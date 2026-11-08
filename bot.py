@@ -22,7 +22,6 @@ roulette_router = None
 from config import config
 from handlers import router, group_router, debug_router, game_reminder_watchdog, PartyTopicCleanMiddleware, GroupActivityMiddleware, DeleteMenuButtonPressMiddleware, BlockedUserMiddleware, nickname_commands_watchdog, collector_ready_invite_watchdog, update_collection_two_slots_message, update_party_slots_message, warm_activity_runtime_flags
 from models import init_db
-from background import ensure_background_exists
 from collection_scheduler import collection_two_auto_open_watchdog, collection_backup_watchdog
 from collection_announcements import recruitment_announcement_watchdog
 
@@ -458,8 +457,6 @@ async def main():
     # discover that the optional feature is disabled.
     await asyncio.to_thread(warm_activity_runtime_flags)
     logger.info("✅ База данных SCM Party инициализирована")
-
-    ensure_background_exists()
 
     # SCM Clicker Mini App + API: один процесс Bothost обслуживает и бота, и web API.
     web_app = make_app()

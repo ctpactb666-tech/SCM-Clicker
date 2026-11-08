@@ -117,10 +117,10 @@ class Config:
     WELCOME_MESSAGE = os.getenv('WELCOME_MESSAGE', 'Добро пожаловать на SCM Party! 🎉')
     WELCOME_GIF = os.getenv('WELCOME_GIF', 'https://media.giphy.com/media/3o7btPCcdNniyf0 ArS/giphy.gif')
 
-    # Фон для сообщений
-    PARTY_BACKGROUND = os.getenv('PARTY_BACKGROUND', 'data/fon_bot.png')
+    # Фоновое фото сообщений удалено. Совместимость для старых обработчиков:
+    # значение всегда False, даже если на хостинге осталась переменная.
+    USE_BACKGROUND = False
     WELCOME_VIDEO_PATH = os.getenv('WELCOME_VIDEO_PATH', 'data/welcome.mp4')
-    USE_BACKGROUND = os.getenv('USE_BACKGROUND', 'True').lower() == 'true'
 
     # Режим отладки
     DEBUG = os.getenv('DEBUG', 'False').lower() == 'true'
