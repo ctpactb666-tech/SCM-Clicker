@@ -1,11 +1,13 @@
 """Fixed-term E loans/deposits and explicit game commission policies.
 
-Rates are basis points for the entire agreed term, never compound daily.
-Contracts freeze terms. All balances, repayments and bank postings are atomic.
+New loans use a fixed annual rate and monthly amortization. Legacy loans retain
+original single-maturity terms. Frozen repayment plans and debits are atomic.
 """
 import hashlib
 import json
 import re
+import calendar
+from decimal import Decimal, ROUND_HALF_UP, localcontext
 from datetime import datetime, timedelta
 from sqlalchemy import text, Column, Integer, BigInteger, String, Text, DateTime, UniqueConstraint, select, func
 from sqlalchemy.orm import declarative_base
@@ -15,7 +17,7 @@ Base = declarative_base()
 CONFIG = 'scm_bank_terms_v1'
 GAME_SOURCES = {'roulette': ('win',), 'slots': ('win', 'jackpot'), 'poker': ('win',)}
 DEFAULT = {'loans_enabled': False, 'loan_days': 14, 'loan_customer_bps': 0, 'loan_employee_bps': 0,
-           'loan_customer_max': 10000, 'loan_employee_max': 20000, 'deposits_enabled': False,
+           'loan_customer_max': 10000, 'loan_employee_max': 20000, 'loan_months': 12, 'deposits_enabled': False,
            'deposit_days': 30, 'deposit_bps': 0, 'deposit_max': 100000,
            'games': {game: {source: {'bps': 0, 'minimum': 0} for source in sources} for game, sources in GAME_SOURCES.items()}}
 
@@ -100,6 +102,109 @@ class CreditDelinquency(Base):
     recorded_at = Column(DateTime, nullable=False, default=datetime.utcnow)
 
 
+
+def advance_months(approved_at, months):
+    """Preserve the original approval day (31st -> last day of short months)."""
+    year, month = divmod(approved_at.year * 12 + approved_at.month - 1 + months, 12)
+    return approved_at.replace(year=year, month=month + 1,
+                               day=min(approved_at.day, calendar.monthrange(year, month + 1)[1]))
+
+
+def monthly_annuity(principal, annual_bps, months):
+    """Whole-E deterministic payment plan. Sum(principal portions) == loan principal.
+
+    Interest is charged on remaining principal, monthly. Only the final
+    installment adjusts the fixed payment to clear rounding to whole E.
+    """
+    if type(principal) is not int or principal < 1 or principal > 1_000_000_000:
+        raise ValueError('Сумма кредита должна быть от 1 до 1 000 000 000 Е')
+    if type(months) is not int or not 1 <= months <= 60 or principal < months:
+        raise ValueError('Для ежемесячного графика сумма кредита не меньше числа платежей')
+    if type(annual_bps) is not int or not 0 <= annual_bps <= 10000:
+        raise ValueError('Неверная годовая процентная ставка')
+    with localcontext() as ctx:
+        ctx.prec = 40
+        rate = Decimal(annual_bps) / Decimal(120000)
+        if rate:
+            q = (1 + rate) ** months
+            fixed = int((Decimal(principal) * rate * q / (q - 1)).to_integral_value(rounding=ROUND_HALF_UP))
+        else:
+            fixed = (principal + months - 1) // months
+        remaining = principal
+        payments = []
+        for index in range(1, months + 1):
+            interest = int((Decimal(remaining) * rate).to_integral_value(rounding=ROUND_HALF_UP))
+            if index == months:
+                capital = remaining
+                amount = remaining + interest
+            else:
+                capital = min(remaining - (months - index), max(1, fixed - interest))
+                amount = capital + interest
+            remaining -= capital
+            payments.append({'number': index, 'amount': amount, 'principal': capital, 'interest': interest})
+        assert remaining == 0 and sum(p['principal'] for p in payments) == principal
+        return payments
+
+
+def _loan_schedule(row):
+    terms = json.loads(row.terms)
+    return terms.get('schedule') if isinstance(terms, dict) else None
+
+
+def next_loan_due(row):
+    """Date/amount of the earliest unsettled monthly installment; legacy due otherwise."""
+    schedule = _loan_schedule(row) if row.kind == 'loan' else None
+    if not schedule:
+        return row.due_at, max(0, row.principal + row.interest - row.paid)
+    cumulative = 0
+    for item in schedule:
+        cumulative += item['amount']
+        if row.paid < cumulative:
+            return datetime.fromisoformat(item['due_at'].removesuffix('Z')), cumulative - row.paid
+    return None, 0
+
+
+def amount_due_now(row, now):
+    schedule = _loan_schedule(row)
+    if not schedule or row.status != 'active':
+        return 0
+    total_due = sum(item['amount'] for item in schedule
+                    if datetime.fromisoformat(item['due_at'].removesuffix('Z')) <= now)
+    return max(0, min(row.principal + row.interest - row.paid, total_due - row.paid))
+
+
+def _record_late_payment(db, row, now):
+    due, _ = next_loan_due(row)
+    days = overdue_days(due, now)
+    if days and not db.get(CreditDelinquency, row.id):
+        db.add(CreditDelinquency(loan_id=row.id, user_id=row.user_id,
+            days_late=days, penalty=overdue_penalty(days)))
+    return days
+
+
+def _apply_repayment(db, row, amount, now, actor, request_key, action):
+    from clicker_api import core_delta
+    from bank import BankAudit, encode, label
+    _record_late_payment(db, row, now)
+    core_delta(None, row.user_id, -amount, reason='bank_repay', bot_db=db)
+    row.paid += amount
+    if row.paid >= row.principal + row.interest:
+        row.status = 'closed'
+    db.flush()
+    result = {'ok': True, 'contract': serialize(row)}
+    if request_key:
+        payload = {'action': action, 'contract_id': row.id, 'amount': amount, 'request_key': request_key}
+        db.add(Request(user_id=actor, request_key=request_key,
+            digest=hashlib.sha256(encode(payload).encode()).hexdigest(),
+            response=encode(result)))
+    db.add(BankAudit(actor_id=actor, target_id=row.user_id, action=action,
+        request_key=request_key, digest='', details=encode({'after': {
+            'name': label(db, row.user_id)['name'], 'contract_id': row.id,
+            'amount': amount, 'remaining': row.principal + row.interest - row.paid,
+            'status': row.status}})))
+    return result
+
+
 def overdue_days(due_at, now):
     if not due_at or now <= due_at:
         return 0
@@ -117,15 +222,17 @@ def _credit_rating_from_rows(uid, loans, incidents, review, now):
     penalty = sum(r.penalty for r in incidents.values())
     loan_history = []
     for loan in loans:
-        days = overdue_days(loan.due_at, now) if loan.status == 'active' else 0
+        days = overdue_days(next_loan_due(loan)[0], now) if loan.status == 'active' else 0
         if days:
             late_now += 1
-            penalty += overdue_penalty(days)
-        incident = incidents.get(loan.id)
+            incident = incidents.get(loan.id)
+            penalty += max(0, overdue_penalty(days) - (incident.penalty if incident else 0))
+        else:
+            incident = incidents.get(loan.id)
         loan_history.append({
             'contract_id': loan.id, 'status': loan.status, 'principal': loan.principal,
             'remaining': max(0, loan.principal + loan.interest - loan.paid) if loan.status == 'active' else 0,
-            'due_at': loan.due_at.isoformat() + 'Z' if loan.due_at else None,
+            'due_at': next_loan_due(loan)[0].isoformat() + 'Z' if next_loan_due(loan)[0] else None,
             'overdue_days': days if days else incident.days_late if incident else 0,
             'penalty': overdue_penalty(days) if days else incident.penalty if incident else 0})
     # A reviewed score supersedes old penalties at the review date. Late
@@ -195,6 +302,9 @@ class Request(Base):
 def configuration(db):
     value = db.query(Settings.value).filter_by(key=CONFIG).scalar()
     cfg = json.loads(value) if value else json.loads(json.dumps(DEFAULT))
+    # Older settings did not have monthly terms; freeze old contracts, but new
+    # loans use the monthly schedule after this upgrade.
+    cfg.setdefault('loan_months', DEFAULT['loan_months'])
     # A jackpot commission has no minimum, even on legacy stored settings.
     cfg['games']['slots']['jackpot']['minimum'] = 0
     if 'deposit_products' not in cfg:
@@ -212,6 +322,8 @@ def validate_config(value):
         raise ValueError('Нужны все настройки банка')
     for key in ('loans_enabled', 'deposits_enabled'):
         if type(value[key]) is not bool: raise ValueError('Некорректный переключатель')
+    if type(value['loan_months']) is not int or not 0 <= value['loan_months'] <= 60:
+        raise ValueError('Число ежемесячных платежей: от 1 до 60 (0 — только старые договоры)')
     for key in ('loan_days', 'deposit_days'):
         if type(value[key]) is not int or not 1 <= value[key] <= 365: raise ValueError('Срок: от 1 до 365 дней')
     for key in ('loan_customer_bps', 'loan_employee_bps', 'deposit_bps'):
@@ -284,11 +396,25 @@ def bank_analytics(db, now=None):
 
 
 def serialize(row):
-    return {'id': row.id, 'user_id': row.user_id, 'kind': row.kind, 'status': row.status,
-            'principal': row.principal, 'interest': row.interest, 'paid': row.paid,
-            'remaining': max(0, row.principal + row.interest - row.paid) if row.status in ('active', 'pending') else 0,
-            'terms': json.loads(row.terms), 'reviewer': row.reviewer,
-            'created_at': row.created_at.isoformat() + 'Z', 'due_at': row.due_at.isoformat() + 'Z' if row.due_at else None}
+    terms = json.loads(row.terms)
+    result = {'id': row.id, 'user_id': row.user_id, 'kind': row.kind, 'status': row.status,
+              'principal': row.principal, 'interest': row.interest, 'paid': row.paid,
+              'remaining': max(0, row.principal + row.interest - row.paid) if row.status in ('active', 'pending') else 0,
+              'terms': terms, 'reviewer': row.reviewer,
+              'created_at': row.created_at.isoformat() + 'Z',
+              'due_at': row.due_at.isoformat() + 'Z' if row.due_at else None}
+    if row.kind == 'loan' and terms.get('schedule'):
+        next_due, outstanding = next_loan_due(row)
+        result['next_payment_at'] = next_due.isoformat() + 'Z' if next_due else None
+        result['next_payment_amount'] = outstanding
+        paid_remaining = row.paid
+        result['repayment_schedule'] = []
+        for item in terms['schedule']:
+            credited = min(item['amount'], max(0, paid_remaining))
+            paid_remaining -= credited
+            result['repayment_schedule'].append({**item, 'paid': credited,
+                'remaining': item['amount'] - credited})
+    return result
 
 
 def view(db, uid, own_role):
@@ -392,10 +518,19 @@ def operate(uid, data):
                 if amount > cfg['loan_' + tier + '_max']: raise ValueError('Сумма превышает лимит кредита')
                 if db.query(Contract.id).filter(Contract.user_id == uid, Contract.kind == 'loan', Contract.status.in_(('pending', 'active'))).first():
                     raise ValueError('У вас уже есть заявка или непогашенный кредит')
-                bps, days = cfg['loan_' + tier + '_bps'], cfg['loan_days']
-                interest = (amount * bps + 9999) // 10000
-                row = Contract(user_id=uid, kind='loan', status='pending', principal=amount, interest=interest,
-                               paid=0, terms=encode({'bps': bps, 'days': days, 'tier': tier}))
+                bps, days, months = cfg['loan_' + tier + '_bps'], cfg['loan_days'], cfg['loan_months']
+                if months:
+                    plan = monthly_annuity(amount, bps, months)
+                    interest = sum(x['interest'] for x in plan)
+                    loan_terms = {'bps': bps, 'days': days, 'tier': tier, 'months': months,
+                                  'rate_type': 'annual_fixed', 'repayment_mode': 'monthly_annuity',
+                                  'schedule': plan, 'automatic_debit': True}
+                else:
+                    # Only explicit legacy plans; existing contracts never migrate.
+                    interest = (amount * bps + 9999) // 10000
+                    loan_terms = {'bps': bps, 'days': days, 'tier': tier}
+                row = Contract(user_id=uid, kind='loan', status='pending', principal=amount,
+                               interest=interest, paid=0, terms=encode(loan_terms))
                 db.add(row)
             else:
                 if not cfg['deposits_enabled']: raise ValueError('Новые вклады отключены')
@@ -456,7 +591,16 @@ def operate(uid, data):
                         wallet_balance(db, row.user_id)
                         if budget(db)['available_cents'] < row.principal * 100:
                             raise ValueError('Недостаточно свободных средств банка')
-                        row.status, row.due_at = 'active', now + timedelta(days=json.loads(row.terms)['days'])
+                        terms = json.loads(row.terms)
+                        if terms.get('repayment_mode') == 'monthly_annuity':
+                            terms['approved_at'] = now.isoformat() + 'Z'
+                            for index, payment in enumerate(terms['schedule'], 1):
+                                payment['due_at'] = advance_months(now, index).isoformat() + 'Z'
+                            row.terms = encode(terms)
+                            row.due_at = advance_months(now, terms['months'])
+                        else:
+                            row.due_at = now + timedelta(days=terms['days'])
+                        row.status = 'active'
                         core_delta(None, row.user_id, row.principal, giver=uid,
                                    reason='bank_loan', bot_db=db)
                     else:
@@ -473,13 +617,10 @@ def operate(uid, data):
                     if type(amount) is not int or not 0 < amount <= row.principal + row.interest - row.paid:
                         raise ValueError('Сумма больше остатка долга или некорректна')
                     if wallet_balance(db, uid) < amount: raise ValueError('Недостаточно Е для погашения')
+                    _record_late_payment(db, row, now)
                     core_delta(None, uid, -amount, reason='bank_repay', bot_db=db)
                     row.paid += amount
                     if row.paid == row.principal + row.interest:
-                        days_late = overdue_days(row.due_at, now)
-                        if days_late and not db.get(CreditDelinquency, row.id):
-                            db.add(CreditDelinquency(loan_id=row.id, user_id=row.user_id,
-                                days_late=days_late, penalty=overdue_penalty(days_late)))
                         row.status = 'closed'
                 elif action == 'deposit_close':
                     if row.kind != 'deposit' or row.status != 'active': raise Conflict('Вклад уже закрыт')
@@ -505,3 +646,37 @@ def settle_deposits():
     for cid, uid in rows:
         try: operate(uid, {'action': 'deposit_close', 'contract_id': cid, 'request_key': 'mature_deposit_' + str(cid).zfill(12)})
         except Conflict: pass  # Another worker or the owner already closed it.
+
+
+def settle_monthly_loans(now=None):
+    """Idempotent background debits on each month anniversary of loan approval.
+
+    Lock order matches all user actions (bank admission -> wallet). A shortage
+    leaves debt overdue but never creates negative E or charges a hidden fee.
+    Repeated scheduler ticks only collect still-unpaid, already-due amounts.
+    """
+    from bank import lock
+    now = now or datetime.utcnow()
+    with SessionLocal() as scan:
+        ids = [r[0] for r in scan.query(Contract.id).filter(
+            Contract.kind == 'loan', Contract.status == 'active',
+            Contract.terms.like('%"schedule"%')).order_by(Contract.id).all()]
+    settled = 0
+    for cid in ids:
+        with SessionLocal() as db:
+            lock(db)
+            row = db.get(Contract, cid)
+            if not row or row.kind != 'loan' or row.status != 'active':
+                continue
+            amount = amount_due_now(row, now)
+            if not amount:
+                continue
+            # Existing withdrawals cannot overdraw the shared SCM wallet.
+            if wallet_balance(db, row.user_id) < amount:
+                continue
+            _apply_repayment(db, row, amount, now, row.user_id,
+                'monthly_loan_' + str(cid).zfill(12) + '_' + now.strftime('%Y%m%d%H%M%S'),
+                'loan_repay_auto')
+            db.commit()
+            settled += 1
+    return settled
