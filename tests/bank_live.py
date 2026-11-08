@@ -266,6 +266,7 @@ async def main():
         assert not final_fx['enabled'] and len(final_fx['trades'])==2
         cfg = json.loads(json.dumps(finance.DEFAULT)); cfg.update(loans_enabled=True, deposits_enabled=True, loan_customer_bps=1000, loan_employee_bps=500, deposit_bps=100)
         cfg['deposit_products'][0]['bps'] = 100
+        cfg['loan_months'] = 0  # Preserve the original short-term contracts in existing legacy regression tests.
         cfg['games']['slots']['win']['bps'] = 1000
         cfg['games']['slots']['jackpot']['bps'] = 1000
         cfg['games']['slots']['jackpot']['minimum'] = 9999999  # legacy threshold ignored
@@ -286,7 +287,7 @@ async def main():
         cfg = (await get(1))[1]['terms']
         # Separate policy endpoints must never overwrite another set of bank
         # terms, even when a director and a deposit manager edit concurrently.
-        credit_keys = ('loans_enabled','loan_days','loan_customer_bps',
+        credit_keys = ('loans_enabled','loan_days','loan_months','loan_customer_bps',
                        'loan_employee_bps','loan_customer_max','loan_employee_max')
         original_deposits = json.loads(json.dumps(cfg['deposit_products']))
         original_games = json.loads(json.dumps(cfg['games']))
@@ -568,7 +569,51 @@ async def main():
             assert db.execute(select(BankTotals.c.cents)).scalar() == before
             total = db.execute(select(func.sum(BankLedger.c.cents))).scalar()
             assert total == before, (total, before)
-        print('BANK '+engine.dialect.name+': hidden access, live personnel, protected roots, common salary, role rates, one approval, fixed contracts, partial repayments, automatic maturity, hidden-bank withdrawal, slot/roulette/poker fees, exact conservation and rollback passed')
+        # A monthly credit freezes the installment plan, draws from the same
+        # SCM wallet, collects each due payment exactly once, and respects
+        # insufficient E without producing a negative wallet.
+        monthly_approved = datetime.utcnow()
+        monthly_plan = finance.monthly_annuity(6000, 1200, 6)
+        assert len(monthly_plan)==6
+        assert sum(item['principal'] for item in monthly_plan)==6000
+        assert sum(item['interest'] for item in monthly_plan)>0
+        for i, installment in enumerate(monthly_plan, 1):
+            installment['due_at'] = finance.advance_months(monthly_approved, i).isoformat()+'Z'
+        with SessionLocal() as db:
+            from clicker_api import core_delta
+            contract = finance.Contract(user_id=6, kind='loan', status='active',
+                principal=6000, interest=sum(p['interest'] for p in monthly_plan), paid=0,
+                terms=bank.encode({'bps':1200,'days':30,'months':6,
+                    'repayment_mode':'monthly_annuity','rate_type':'annual_fixed',
+                    'schedule':monthly_plan,'automatic_debit':True}),
+                due_at=finance.advance_months(monthly_approved, 6))
+            db.add(contract)
+            core_delta(None, 6, 6000, giver=1, reason='bank_loan', bot_db=db)
+            db.commit(); monthly_id=contract.id
+        assert money() == baseline
+        first_due=finance.advance_months(monthly_approved,1)+timedelta(hours=1)
+        assert finance.settle_monthly_loans(now=first_due)==1
+        with SessionLocal() as db:
+            credit=db.get(finance.Contract,monthly_id)
+            assert credit.paid==monthly_plan[0]['amount'], credit.paid
+            assert finance.amount_due_now(credit,first_due)==0
+            assert finance.serialize(credit)['next_payment_amount']==monthly_plan[1]['amount']
+            assert db.query(finance.CreditDelinquency).filter_by(loan_id=monthly_id).count()==0
+        assert finance.settle_monthly_loans(now=first_due)==0
+        second_due=finance.advance_months(monthly_approved,2)+timedelta(hours=1)
+        with patch.object(finance,'wallet_balance',return_value=0):
+            assert finance.settle_monthly_loans(now=second_due)==0
+        with SessionLocal() as db:
+            assert db.get(finance.Contract,monthly_id).paid==monthly_plan[0]['amount']
+        assert finance.settle_monthly_loans(now=second_due)==1
+        assert finance.settle_monthly_loans(now=second_due)==0
+        with SessionLocal() as db:
+            credit=db.get(finance.Contract,monthly_id)
+            assert credit.paid==monthly_plan[0]['amount']+monthly_plan[1]['amount']
+            assert finance.serialize(credit)['next_payment_at'].startswith(
+                finance.advance_months(monthly_approved,3).date().isoformat())
+        assert money() == baseline
+        print('BANK '+engine.dialect.name+': hidden access, live personnel, protected roots, common salary, role rates, one approval, fixed contracts, partial repayments, automatic maturity, monthly debits with idempotency, hidden-bank withdrawal, slot/roulette/poker fees, exact conservation and rollback passed')
     finally: await client.close()
 
 
