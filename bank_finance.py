@@ -160,7 +160,8 @@ def next_loan_due(row):
     for item in schedule:
         cumulative += item['amount']
         if row.paid < cumulative:
-            return datetime.fromisoformat(item['due_at'].removesuffix('Z')), cumulative - row.paid
+            due = item.get('due_at')
+            return (datetime.fromisoformat(due.removesuffix('Z')) if due else None), cumulative - row.paid
     return None, 0
 
 
