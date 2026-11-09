@@ -16,7 +16,7 @@ const fs=require('fs'),assert=require('node:assert/strict');
     {...first,id:3,name:'Высокий стол',small:500,big:1000,min_buy:20000,max_buy:100000,own_seat:null,seats:empty,hand:null,legal:null}
   ]}
 };
- await page.addInitScript(()=>window.Telegram={WebApp:{initData:'signed-poker-test',initDataUnsafe:{user:{id:21}},ready(){},expand(){},BackButton:{show(){},onClick(cb){this.handler=cb}},setHeaderColor(){},setBackgroundColor(){}}});
+ await page.addInitScript(()=>window.Telegram={WebApp:{initData:'signed-poker-test',initDataUnsafe:{user:{id:21}},ready(){},expand(){window.__pokerForcedExpand=true},BackButton:{show(){},onClick(cb){this.handler=cb}},setHeaderColor(){},setBackgroundColor(){}}});
  await page.route('https://telegram.org/**',r=>r.fulfill({body:''}));
  await page.route('https://poker.test/**',async r=>{
   const u=new URL(r.request().url());if(u.pathname==='/poker')return r.fulfill({contentType:'text/html',body:fs.readFileSync('poker.html','utf8')});
@@ -39,6 +39,8 @@ const fs=require('fs'),assert=require('node:assert/strict');
  await page.goto('https://poker.test/poker?source=telegram#tgWebAppData=test');
  await page.waitForFunction(()=>document.getElementById('lobby').open);
  assert.match(await page.locator('#lobby').innerText(),/2 до 9/);
+ assert.equal(await page.evaluate(()=>window.__pokerForcedExpand===true),false,'Poker must not force-expand the Telegram Mini App');
+ assert.equal(await page.locator('link[rel=preload][href*="people.webp"]').count(),0,'No character artwork should be preloaded');
  assert.equal(await page.locator('.table-choice').count(),3,'All live poker tables must be shown');
  for(const size of [{width:320,height:568},{width:360,height:740},{width:390,height:844},{width:430,height:932},{width:932,height:430}]){
   await page.setViewportSize(size);
@@ -124,6 +126,9 @@ const fs=require('fs'),assert=require('node:assert/strict');
  assert.equal(await page.locator('#fold').isVisible(),false);
  assert.equal(await page.locator('#raiseRange').count(),0,'The redundant inline slider must be removed');
  assert.equal(await page.locator('.seat.mine .name').innerText(),'Иван Амен');
+ assert.equal(await page.locator('.seat.mine .avatar').isVisible(),true,'2D chair marks player seat');
+ assert.equal(await page.locator('.seat.mine .avatar').evaluate(el=>getComputedStyle(el).backgroundImage.includes('people.webp')),false,'No people/character sprites');
+ assert.equal(await page.locator('#gameScene .dealer').isVisible(),false,'No decorative dealer character');
  await page.screenshot({path:'/tmp/scm-poker-waiting.png',fullPage:true});
  // Sound is enabled by default, user-controlled, and never plays while muted.
  await page.locator('#menu').click();

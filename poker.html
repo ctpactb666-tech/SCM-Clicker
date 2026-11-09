@@ -1,6 +1,6 @@
-<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>SCM Poker</title><link rel="preload" as="image" href="/poker-theme/people.webp"><link rel="preload" as="image" href="/poker-theme/room.webp"><script src="https://telegram.org/js/telegram-web-app.js"></script>
+<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>SCM Poker</title><link rel="preload" as="image" href="/poker-theme/room.webp"><script src="https://telegram.org/js/telegram-web-app.js"></script>
 <style>
-:root{color-scheme:dark;font:14px system-ui,sans-serif;color:#f5e3b9;background:#06101f;--gw:100vw;--gh:100dvh;--rotation:0deg;--people:url('/poker-theme/people.webp');--gold:#efcf86}
+:root{color-scheme:dark;font:14px system-ui,sans-serif;color:#f5e3b9;background:#06101f;--gw:100vw;--gh:100dvh;--rotation:0deg;--gold:#efcf86}
 *{box-sizing:border-box}html,body{margin:0;width:100%;height:100%;overflow:hidden;overscroll-behavior:none}body{position:fixed;inset:0;background:#06101f;-webkit-user-select:none;user-select:none}button,input{font:inherit}button{cursor:pointer;touch-action:manipulation;color:#f9e9c4;min-height:30px;padding:5px 12px;border:2px solid transparent;border-radius:13px;background:linear-gradient(#17334b,#060f1f) padding-box,linear-gradient(140deg,#fff0be,#bd8c3b 38%,#f7d783 68%,#765020) border-box;box-shadow:inset 0 1px #fff6,0 2px 4px #0008;text-shadow:0 1px 2px #000;-webkit-tap-highlight-color:transparent}button:disabled{cursor:default;filter:saturate(.5) brightness(.65);opacity:.68}button:active:not(:disabled){filter:brightness(1.15)}button:focus-visible,input:focus-visible{outline:2px solid #fff0b9;outline-offset:2px}[hidden]{display:none!important}
 #gameScene{position:absolute;left:50%;top:50%;width:var(--gw);height:var(--gh);overflow:hidden;transform:translate(-50%,-50%) rotate(var(--rotation));transform-origin:center;background:#092137 url('/poker-theme/room.webp') center/100% 100% no-repeat;isolation:isolate}
 header{position:absolute;inset:0 0 auto;height:7.5%;min-height:32px;z-index:20;display:flex;align-items:flex-start;justify-content:space-between;gap:10px;padding:clamp(3px,calc(var(--gh)*.009),9px) clamp(6px,calc(var(--gw)*.006),14px);background:linear-gradient(#020914aa,transparent);pointer-events:none}header>*{pointer-events:auto}header button{height:calc(var(--gh)*.052);min-height:30px;font:bold clamp(11px,calc(var(--gw)*.016),28px) Georgia,serif;border-radius:18px;white-space:nowrap;line-height:1;padding:3px clamp(8px,calc(var(--gw)*.012),23px)}#back{margin-right:auto}header h1{position:absolute;top:3%;left:50%;transform:translateX(-50%);margin:0;padding:0 2%;color:#f6d798;font:italic 600 min(calc(var(--gw)*.027),calc(var(--gh)*.049)) Georgia,serif;letter-spacing:.07em;white-space:nowrap;text-shadow:0 3px 3px #000,0 0 12px #deb66344;border-bottom:1px solid #ac833f}header h1:before,header h1:after{content:'❧';font-size:.8em;display:inline-block;margin:0 .4em;color:#d1aa60}header h1:after{transform:scaleX(-1)}#wallet{height:calc(var(--gh)*.052);min-height:30px;display:flex;align-items:center;gap:7px;border:2px solid transparent;border-radius:14px;padding:3px 12px;background:linear-gradient(#0a1d31,#030a14) padding-box,linear-gradient(140deg,#ffe9a6,#a97a2e,#f5d583) border-box;font:700 clamp(10px,calc(var(--gw)*.015),25px) Georgia;box-shadow:inset 0 1px #fff3;white-space:nowrap}#wallet small{font-size:1em;font-weight:400}#wallet strong{font-variant-numeric:tabular-nums}.wallet-icon{color:#e8bf63;text-shadow:0 2px #724a14}#menu{margin-left:0}
@@ -420,6 +420,30 @@ body:not(.in-hand) .only-playing{display:none!important}body:not(.in-hand) .mess
  #gameScene #joinPanel #joinTitle{font-size:17px!important}
 }
 
+
+/* Approved clean 2D poker felt: nine leather chairs, no illustrated people. */
+#gameScene .dealer{display:none!important}
+#gameScene .seat .avatar{
+  position:relative;display:block;width:71%;height:78%;aspect-ratio:auto;
+  margin:0 auto;background:radial-gradient(ellipse at 48% 18%,#2b5465 0%,#153344 47%,#041525 100%)!important;
+  background-image:none!important;
+  border:2px solid #d7ae66;border-radius:43% 43% 28% 28%;
+  box-shadow:inset 0 3px 7px #7db7c033,inset 0 -7px 10px #010912aa,0 4px 9px #000b;
+  mask-image:none!important;-webkit-mask-image:none!important;filter:none!important;
+}
+#gameScene .seat .avatar::before{
+  content:"";position:absolute;left:13%;right:13%;top:8%;height:46%;
+  border:1px solid #dcbf875c;border-radius:50% 50% 34% 34%;
+  background:linear-gradient(160deg,#3a6171,#143246 75%,#0b1e32);
+  box-shadow:inset 0 2px 5px #c8e0dd33;
+}
+#gameScene .seat .avatar::after{
+  content:"♠";position:absolute;left:0;right:0;bottom:13%;
+  text-align:center;color:#d0ac68;font:700 min(calc(var(--gw)*.018),calc(var(--gh)*.033))/1 Georgia,serif;
+  text-shadow:0 2px 3px #030711;
+}
+#gameScene .seat.mine .avatar{border-color:#f2d68c;box-shadow:0 0 10px #f5cd5555,inset 0 -7px 10px #010912aa}
+#gameScene .seat.folded .avatar{filter:saturate(.35) brightness(.65)!important}
 </style></head><body><div id="safeAreaProbe" aria-hidden="true"></div><div id="gameScene">
 <header><button id="back" aria-label="Вернуться в казино">← В казино</button><h1>SCM POKER</h1><div id="wallet"><span class="wallet-icon" aria-hidden="true">◉</span><small>Баланс</small><strong id="balance">— Е</strong></div><button id="menu" aria-label="Меню покера" aria-controls="menuPanel" aria-haspopup="true" aria-expanded="false">☰ МЕНЮ</button></header>
 <main><div class="toolbar"><span><strong id="tableName">SCM Poker</strong> · <span id="blinds">—</span></span><button id="tables">Столы · <span id="occupied">0/9</span></button></div>
@@ -449,7 +473,7 @@ body:not(.in-hand) .only-playing{display:none!important}body:not(.in-hand) .mess
 <script>
 'use strict';
 const $=id=>document.getElementById(id),tg=window.Telegram?.WebApp,fmt=n=>Number(n).toLocaleString('ru-RU');
-tg?.ready();tg?.expand();try{tg?.setHeaderColor('#071626');tg?.setBackgroundColor('#071626')}catch(_){}
+tg?.ready();try{tg?.setHeaderColor('#071626');tg?.setBackgroundColor('#071626')}catch(_){}
 let lastCards='',combinationKey='',acknowledgedCombination='',lastOwnCombination=null,comboCardsKey='',betContext=null;
 let lastBoardPainting=null,previousSoundState=null;
 const pokerSoundPreferenceKey='scm_poker_sound_'+(tg?.initDataUnsafe?.user?.id||'unknown');
@@ -565,7 +589,7 @@ function render(){const t=current();if(!t)return;const bank=t.bank_rule||{bps:0,
  for(let n=visibleBoard.length;n<5;n++){const el=document.createElement('span');el.className='card placeholder';$('board').append(el)}
  $('seats').replaceChildren();$('bets').replaceChildren();for(let index=0;index<9;index++){const p=t.seats[index],rotated=(index-(t.own_seat??0)+9)%9,[x,y]=positions[rotated],seat=document.createElement('div');seat.className='seat';seat.classList.toggle('right',x>70);seat.dataset.position=rotated;seat.style.setProperty('--x',x+'%');seat.style.setProperty('--y',y+'%');seat.dataset.seat=index;
   if(!p){seat.classList.add('empty');seat.style.setProperty('--x',sitPositions[rotated][0]+'%');seat.style.setProperty('--y',sitPositions[rotated][1]+'%');const chair=document.createElement('div');chair.className='empty-chair';seat.append(chair);const button=document.createElement('button');button.textContent='+ Сесть';button.setAttribute('aria-label','Занять место '+(index+1));button.disabled=app.own_table!==null||!connected||busy||!!pending;button.onclick=()=>openJoin(index);seat.append(button);const label=document.createElement('div');label.className='name';label.textContent='Свободно';seat.append(label)}
-  else{seat.classList.toggle('mine',p.self);seat.classList.toggle('folded',p.folded);seat.classList.toggle('turn',t.hand?.turn===index);const face=document.createElement('div');face.className='avatar';const sprite=index+1;face.style.setProperty('--sprite-x',(sprite%5)*25+'%');face.style.setProperty('--sprite-y',Math.floor(sprite/5)*100+'%');seat.append(face);const plate=document.createElement('div');plate.className='nameplate';seat.append(plate);if(t.hand?.turn===index){plate.insertAdjacentHTML('beforeend','<svg class="turn-ring" viewBox="0 0 100 40" preserveAspectRatio="none" aria-hidden="true"><rect class="track" x="1" y="1" width="98" height="38" rx="19" pathLength="100"/><rect class="progress" x="1" y="1" width="98" height="38" rx="19" pathLength="100"/></svg>');const badge=document.createElement('span');badge.className='turn-seconds';badge.textContent='⏱';badge.setAttribute('aria-label','Время на ход');plate.append(badge)}for(const [cl,value]of [['name',p.name],['stack',fmt(p.stack)+' Е'],['act',p.leaving?'Выходит':p.action]]){const el=document.createElement('div');el.className=cl;el.textContent=value;if(cl==='act')seat.append(el);else plate.append(el)}
+  else{seat.classList.toggle('mine',p.self);seat.classList.toggle('folded',p.folded);seat.classList.toggle('turn',t.hand?.turn===index);const face=document.createElement('div');face.className='avatar';face.setAttribute('aria-hidden','true');seat.append(face);const plate=document.createElement('div');plate.className='nameplate';seat.append(plate);if(t.hand?.turn===index){plate.insertAdjacentHTML('beforeend','<svg class="turn-ring" viewBox="0 0 100 40" preserveAspectRatio="none" aria-hidden="true"><rect class="track" x="1" y="1" width="98" height="38" rx="19" pathLength="100"/><rect class="progress" x="1" y="1" width="98" height="38" rx="19" pathLength="100"/></svg>');const badge=document.createElement('span');badge.className='turn-seconds';badge.textContent='⏱';badge.setAttribute('aria-label','Время на ход');plate.append(badge)}for(const [cl,value]of [['name',p.name],['stack',fmt(p.stack)+' Е'],['act',p.leaving?'Выходит':p.action]]){const el=document.createElement('div');el.className=cl;el.textContent=value;if(cl==='act')seat.append(el);else plate.append(el)}
    if(t.button===index){const chip=document.createElement('span');chip.className='dealer-chip';chip.textContent='D';chip.title='Позиция дилера';seat.append(chip)}
    if(p.cards.length||p.card_count){const hole=document.createElement('div');hole.className='hole';for(let c=0;c<(p.cards.length||p.card_count);c++)hole.append(card(p.cards[c]));seat.append(hole)}
    if(p.bet){const b=document.createElement('div');b.className='bet-chip';b.style.setProperty('--x',betPositions[rotated][0]+'%');b.style.setProperty('--y',betPositions[rotated][1]+'%');const chips=document.createElement('span');chips.className='chips';for(let n=0;n<3;n++){const chip=document.createElement('span');chip.className='chip';chips.append(chip)}b.append(chips,document.createTextNode(fmt(p.bet)+' Е'));$('bets').append(b)}

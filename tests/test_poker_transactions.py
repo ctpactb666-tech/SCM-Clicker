@@ -87,6 +87,15 @@ class Transactions(unittest.TestCase):
                 if state['hand']: escrow += sum(state['hand']['total'])
             return points + escrow
 
+    def test_idle_poker_worker_skips_lock_and_row_updates(self):
+        # Empty tables must not hold the global poker/wallet transaction
+        # every second; otherwise the bank API is unnecessarily delayed.
+        with patch.object(poker, 'lock', side_effect=AssertionError('idle lock')):
+            self.assertFalse(poker.tick_tables())
+        run(2,join(2,0))
+        self.assertTrue(poker.tick_tables())
+        self.assertEqual(self.total(), 140000)
+
     def test_join_retry_and_cashout_exactly_once(self):
         ticket = join(2, 0); a = run(2, ticket); self.assertEqual(a['balance'], 9000)
         self.assertEqual(run(2, ticket)['balance'], 9000)

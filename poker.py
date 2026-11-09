@@ -295,18 +295,30 @@ _last_tick_slow_warning = 0.0
 
 
 def tick_tables():
+    """Only enter the expensive hand/wallet lock when a seat is occupied.
+
+    With zero poker players, the Bothost worker must not write three table
+    rows every second. A joining player is handled immediately by operate()
+    and the next background pass will pick up the active hand.
+    """
     global _last_tick_slow_warning
     started = time.perf_counter()
+    with SessionLocal() as scan:
+        occupied = any(
+            any(json.loads(raw).get('seats', []))
+            for (raw,) in scan.query(PokerTable.state).all()
+        )
+    if not occupied:
+        return False
     with SessionLocal() as db:
         lock(db)
         advance_all(db, db.query(PokerTable).all(), time.time())
         db.commit()
     elapsed_ms = (time.perf_counter() - started) * 1000
-    # A slow DB tick explains delayed rounds; log at most once every 30 sec
-    # instead of flooding the Bothost console during temporary DB congestion.
     if elapsed_ms >= 750 and time.monotonic() - _last_tick_slow_warning >= 30:
         _last_tick_slow_warning = time.monotonic()
         log.warning('SLOW_POKER_TICK duration_ms=%.0f', elapsed_ms)
+    return True
 
 
 def read_state(uid, now=None):
@@ -394,11 +406,14 @@ def install_routes(app):
     app.router.add_get('/poker-theme/people.webp', people)
     app.router.add_get('/poker-theme/room.webp', room_art)
     async def worker():
+        active = True
         while True:
-            try: await asyncio.to_thread(tick_tables)
+            try: active = await asyncio.to_thread(tick_tables)
             except asyncio.CancelledError: raise
-            except Exception: log.exception('POKER_TICK_FAILED')
-            await asyncio.sleep(1)
+            except Exception:
+                active = True
+                log.exception('POKER_TICK_FAILED')
+            await asyncio.sleep(1 if active else 5)
     async def lifecycle(application):
         task = asyncio.create_task(worker())
         yield
