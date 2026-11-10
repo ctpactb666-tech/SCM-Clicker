@@ -524,7 +524,7 @@ async def slots_superadmin_entry(message: Message, state: FSMContext):
 
 # A group inline WebAppInfo button cannot launch signed Telegram initData:
 # Telegram only permits inline web_app buttons in private chats with the bot.
-# Therefore group /bank and /банк use a verified private deep link. In the
+# Therefore group /ebank and /ебанк use a verified private deep link. In the
 # private bot chat we present the real signed WebAppInfo bank-launch button.
 def _bank_chat_enabled(user_id):
     from bank import public_enabled as bank_enabled, registered_client, staff_ids
@@ -547,7 +547,8 @@ async def _bank_chat_cleanup(bot, chat_id, message_id, command_id=None):
             pass
 
 
-@router.message(Command(commands=["bank", "банк"]))
+@router.message(Command(commands=["ebank"]))
+@router.message(F.text.regexp(r"^/ебанк(?:@[A-Za-z0-9_]+)?$"))
 async def bank_chat_command(message: Message):
     """Ephemeral bank launcher in SCM chats; staff only while public is disabled."""
     if not message.from_user:
@@ -618,7 +619,7 @@ async def bank_chat_deep_link(message: Message):
         return
     if bound_id != message.from_user.id:
         await message.answer("⛔ Это приглашение в банк предназначено другому игроку. "
-                             "Используйте свою команду /bank.")
+                             "Используйте свою команду /ебанк или /ebank.")
         return
     await bank_chat_command(message)
 
