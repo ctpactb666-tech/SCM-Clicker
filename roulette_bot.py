@@ -4,6 +4,7 @@ Only root superadmins can turn public access on/off.
 Admins can preview while the public gate is closed.
 """
 import os
+from private_replies import private_reply, cleanup_reply
 import asyncio
 from urllib.parse import urlsplit
 
@@ -16,6 +17,72 @@ from models import SessionLocal
 from roulette import ROOT_IDS, allowed, public_enabled, toggle_public
 
 router = Router(name="scm_roulette")
+
+
+@router.message(F.chat.type == 'private', F.text == '🌆 SCM City')
+async def city_open(message: Message, state: FSMContext):
+    from city import allowed as city_allowed
+    with SessionLocal() as db:
+        if not city_allowed(db, message.from_user.id):
+            await message.answer('SCM City пока доступен только администрации.')
+            return
+    await state.clear()
+    base = _miniapp_url()
+    if not base:
+        await message.answer('Требуется HTTPS-адрес Mini App.')
+        return
+    parts = urlsplit(base)
+    url = parts.scheme + '://' + parts.netloc + '/city'
+    await message.answer(
+        '🌆 SCM City — закрытая альфа\n\n'
+        'Общий город, машины, квартиры и обустройство жилья. '
+        'Покупки за ебалы с общего баланса SCM. Играйте с основного профиля.\n\n'
+        'Управление: джойстик и кнопка действия. На компьютере — WASD и E.',
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
+            InlineKeyboardButton(text='🌆 Открыть SCM City', web_app=WebAppInfo(url=url))]]),
+    )
+
+
+def _city_access_keyboard(enabled):
+    return InlineKeyboardMarkup(inline_keyboard=[[
+        InlineKeyboardButton(text='🔴 Закрыть для пользователей' if enabled else '🟢 Открыть для пользователей',
+                             callback_data='city:public:' + ('off' if enabled else 'on'))],
+        [InlineKeyboardButton(text='⬅️ Ко всем играм', callback_data='games:access:list')]])
+
+
+def _city_access_text(enabled):
+    return ('🌆 SCM CITY — ДОСТУП\n\n'
+            'Администраторам и суперадминистраторам доступен всегда.\n'
+            'Остальным пользователям: ' + ('🟢 ОТКРЫТ' if enabled else '🔴 ЗАКРЫТ') +
+            '\n\nПо умолчанию игра закрыта. Настройка сохраняется после обновлений. '
+            'Кнопка появится при следующем открытии меню игр.')
+
+
+@router.message(F.chat.type == 'private', F.text == '🌆 Доступ к SCM City')
+async def city_superadmin_entry(message: Message, state: FSMContext):
+    if not message.from_user or message.from_user.id not in ROOT_IDS:
+        await message.answer('⛔ Только для суперадминистраторов.')
+        return
+    from city import public_enabled as city_enabled
+    await state.clear()
+    with SessionLocal() as db:
+        enabled = city_enabled(db)
+    await message.answer(_city_access_text(enabled), reply_markup=_city_access_keyboard(enabled))
+
+
+@router.callback_query(F.data == 'games:access:open:city')
+@router.callback_query(F.data.in_({'city:public:on', 'city:public:off'}))
+async def city_access(callback: CallbackQuery):
+    if not callback.from_user or callback.from_user.id not in ROOT_IDS:
+        await callback.answer('Только для суперадминистраторов', show_alert=True)
+        return
+    from city import public_enabled as city_enabled, set_public as city_set_public
+    if callback.data.startswith('city:public:'):
+        await asyncio.to_thread(city_set_public, callback.from_user.id, callback.data.endswith(':on'))
+    with SessionLocal() as db:
+        enabled = city_enabled(db)
+    await callback.message.edit_text(_city_access_text(enabled), reply_markup=_city_access_keyboard(enabled))
+    await callback.answer('Доступ обновлён')
 
 
 def _miniapp_url():
@@ -111,7 +178,7 @@ async def cancel_nickname_referral_code(callback: CallbackQuery):
 
 # Register additional games here when their public access gate is implemented.
 # No placeholder controls are shown for games that have not been installed.
-GAME_ACCESS_REGISTRY = (("roulette", "🎰 Рулетка"), ("slots", "🎰 SCM Казино"), ("bank", "🏦 SCM E Банк"))
+GAME_ACCESS_REGISTRY = (("roulette", "🎰 Рулетка"), ("slots", "🎰 SCM Казино"), ("bank", "🏦 SCM E Банк"), ("city", "🌆 SCM City"))
 
 
 def _games_access_keyboard(db):
@@ -125,6 +192,9 @@ def _games_access_keyboard(db):
         elif game_key == "bank":
             from bank import public_enabled as bank_enabled
             on = bank_enabled(db)
+        elif game_key == "city":
+            from city import public_enabled as city_enabled
+            on = city_enabled(db)
         else:
             continue
         rows.append([InlineKeyboardButton(
@@ -188,6 +258,13 @@ async def games_selection_menu(message: Message, state: FSMContext):
     except Exception:
         show_slots = False
 
+    try:
+        from city import allowed as city_allowed
+        with SessionLocal() as db:
+            show_city = city_allowed(db, message.from_user.id)
+    except Exception:
+        show_city = False
+
     # Bank moved out of the game catalog into the main SCM Bot menu.
     # Do not query bank permissions when the user only opens games.
     # Do not leave an old registration/admin FSM state active: otherwise
@@ -201,7 +278,7 @@ async def games_selection_menu(message: Message, state: FSMContext):
         "профиля. Со второго профиля играть нельзя. Сменить профиль: "
         "«👤 Профиль» → «Основной профиль».\n\n"
         "Для возврата нажмите «🔙 Главное меню».",
-        reply_markup=Keyboards.games_keyboard(is_admin_user=show_roulette, show_slots=show_slots),
+        reply_markup=Keyboards.games_keyboard(is_admin_user=show_roulette, show_slots=show_slots, show_city=show_city),
         parse_mode=None,
     )
     try:
@@ -596,15 +673,14 @@ async def bank_chat_command(message: Message):
     # Owner-bound deep link: other players cannot open this user's short-lived
     # launcher. Even a copied link is checked again against current bank flags.
     link = "https://t.me/" + username + "?start=bank_" + str(uid)
-    answer = await message.answer(
+    answer = await private_reply(message,
         "🏦 Вход в ваш личный кабинет SCM E Банка\n"
-        "Нажмите кнопку, чтобы открыть банк в личном чате с ботом.\n"
-        "⏳ Это сообщение исчезнет через 10 секунд.",
+        "Нажмите кнопку, чтобы открыть банк в личном чате с ботом.",
         reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
             InlineKeyboardButton(text="🏦 Войти в SCM E Банк", url=link)]]),
         parse_mode=None)
-    asyncio.create_task(_bank_chat_cleanup(message.bot, message.chat.id,
-                                           answer.message_id, message.message_id))
+    asyncio.create_task(cleanup_reply(message.bot, answer, 60))
+    asyncio.create_task(cleanup_reply(message.bot, message, 10))
 
 
 @router.message(F.chat.type == "private",
@@ -702,3 +778,4 @@ async def bank_superadmin_entry(message: Message, state: FSMContext):
         ("🟢 Включён" if enabled else "🔴 Скрыт") +
         "\n\nДиректорам и сотрудникам доступен всегда. Кнопка пользователей появится в главном меню под «🎟 УЧАСТВОВАТЬ» при следующем открытии главного меню.",
         reply_markup=_bank_access_keyboard(enabled))
+

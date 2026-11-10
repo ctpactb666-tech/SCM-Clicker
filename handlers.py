@@ -1,3 +1,4 @@
+from private_replies import private_reply, cleanup_reply
 from roster_pagination import split_roster_message
 from delivery_reports import record_delivery_failure, send_delivery_failure_report, load_report, render_report
 from collector_config import parse_collector_step, validate_collector, wizard_collector, configured_collector, collector_plain_lines, collector_round_token
@@ -2001,11 +2002,9 @@ async def check_my_party_registration(message: Message):
             response = "❌ Сейчас не удалось проверить запись. Повторите команду позже."
     if group:
         try:
-            sent = await message.reply(response, parse_mode="HTML")
-            asyncio.create_task(delete_message_after_delay(
-                message.bot, sent.chat.id, sent.message_id, 5))
-            asyncio.create_task(delete_message_after_delay(
-                message.bot, message.chat.id, message.message_id, 5))
+            sent = await private_reply(message, response, parse_mode="HTML")
+            asyncio.create_task(cleanup_reply(message.bot, sent, 30))
+            asyncio.create_task(cleanup_reply(message.bot, message, 5))
         except Exception:
             logger.exception("Не удалось ответить на /party в общем чате")
     else:
@@ -2680,39 +2679,15 @@ def get_plus_guest_slot_limit() -> int:
     return base + get_plus_guest_extra_slots()
 
 async def _reply_and_autodelete(message: Message, text: str, delay: float):
-    """Отправляет ответ на сообщение и сам удаляет его через delay секунд -
-    чтобы служебные реакции бота (лимит исчерпан, начислено и т.д.) не
-    засоряли чат навсегда. Не блокирует сам хендлер на время ожидания
-    (asyncio.create_task, а не await) - иначе бот "подвисал" бы на пару
-    секунд перед тем, как обработать следующее сообщение в группе."""
+    """Personal group result, with unchanged public nickname-topic behavior."""
     try:
-        sent = await message.reply(text)
-    except Exception as e:
-        logger.warning(f"Не удалось отправить авто-удаляемое сообщение: {e}")
-        return
-
-    async def _delete_later():
-        await asyncio.sleep(delay)
-        try:
-            await sent.delete()
-        except Exception:
-            pass
-
-    asyncio.create_task(_delete_later())
+        sent = await private_reply(message, text)
+        asyncio.create_task(cleanup_reply(message.bot, sent, delay))
+    except Exception as exc:
+        logger.warning("Personal reply unavailable: %s", type(exc).__name__)
 
 async def _delete_message_later(message: Message, delay: float):
-    """Удаляет САМО сообщение (не ответ бота, а исходное - например "Е" от
-    того, кто ставит балл) через delay секунд - тоже в фоне, не блокируя
-    хендлер. Отдельно от _reply_and_autodelete, потому что тут нечего
-    отправлять - сообщение уже существует, просто планируем его удаление."""
-    async def _delete():
-        await asyncio.sleep(delay)
-        try:
-            await message.delete()
-        except Exception:
-            pass
-
-    asyncio.create_task(_delete())
+    asyncio.create_task(cleanup_reply(message.bot, message, delay))
 
 async def _process_plus_gift(message: Message, target, chat_id: int):
     """Общее ядро начисления балла - вызывается ОБОИМИ триггерами (ответ
@@ -3612,6 +3587,7 @@ class GroupActivityMiddleware(BaseMiddleware):
 # задеть обычный текст от человека (ник, тег, сумму, текст анонса и т.п.),
 # который тоже проходит через message-хендлеры.
 KNOWN_MENU_BUTTON_TEXTS = {
+    "🌆 SCM City", "🌆 Доступ к SCM City",
     "🛡 Блокировка", "🏦 SCM E Банк", "🏦 Доступ к SCM E Банку",
     "🏦 SCM Банк", "🏦 Доступ к SCM Банку",  # Старые reply-кнопки до обновления
     "🎮 SCM Clicker",
@@ -24598,5 +24574,6 @@ async def error_handler(event: ErrorEvent):
     # For a group message, log the exception but never post a public failure
     # announcement (particularly not in the participants/roster topics).
     return True
+
 
 

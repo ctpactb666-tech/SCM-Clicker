@@ -93,7 +93,8 @@ class Transactions(unittest.TestCase):
         with patch.object(poker, 'lock', side_effect=AssertionError('idle lock')):
             self.assertFalse(poker.tick_tables())
         run(2,join(2,0))
-        self.assertTrue(poker.tick_tables())
+        with patch.dict(sys.modules, STUBS):
+            self.assertTrue(poker.tick_tables())
         self.assertEqual(self.total(), 140000)
 
     def test_join_retry_and_cashout_exactly_once(self):
@@ -254,3 +255,4 @@ class Transactions(unittest.TestCase):
 
 
 if __name__=='__main__':unittest.main()
+

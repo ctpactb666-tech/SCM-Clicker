@@ -115,18 +115,18 @@ class PartyRegistrationCommandTests(unittest.TestCase):
         with (patch.object(handlers, "check_rate_limit", return_value=True),
               patch.object(handlers, "get_required_chat_id", return_value=self.CHAT),
               patch.object(handlers, "get_welcome_chat_id", return_value=self.CHAT),
-              patch.object(handlers, "delete_message_after_delay", new_callable=AsyncMock) as deletion):
+              patch.object(handlers, "private_reply", new_callable=AsyncMock, return_value=sent) as reply,
+              patch.object(handlers, "cleanup_reply", new_callable=AsyncMock) as deletion):
             asyncio.run(handlers.check_my_party_registration(msg))
         self.assertEqual(deletion.call_count, 2)
-        self.assertEqual(
-            [call.args[-1] for call in deletion.call_args_list], [5, 5]
-        )
-        self.assertEqual(
-            [call.args[-2] for call in deletion.call_args_list], [999, 123]
-        )
-        msg.reply.assert_awaited_once()
-        self.assertIn("СБОР №1", msg.reply.await_args.args[0])
-        self.assertEqual(msg.reply.await_args.kwargs["parse_mode"], "HTML")
+        self.assertEqual([call.args[-1] for call in deletion.call_args_list], [30, 5])
+        self.assertIs(deletion.call_args_list[0].args[1], sent)
+        self.assertIs(deletion.call_args_list[1].args[1], msg)
+        reply.assert_awaited_once()
+        self.assertIs(reply.await_args.args[0], msg)
+        self.assertIn("СБОР №1", reply.await_args.args[1])
+        self.assertEqual(reply.await_args.kwargs["parse_mode"], "HTML")
+        msg.reply.assert_not_awaited()
         msg.answer.assert_not_awaited()
 
     def test_unknown_user_cannot_learn_other_users_role(self):
@@ -141,3 +141,4 @@ class PartyRegistrationCommandTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
