@@ -16,7 +16,7 @@ from roulette import is_admin, is_super, _wallet_read
 
 Base = declarative_base()
 FLAG = 'scm_city_public_enabled'
-VERSION = 'city-alpha-3'
+VERSION = 'city-alpha-4'
 WIDTH, HEIGHT = 5400, 4200
 SPAWN = [900, 1080]
 BUILDINGS = [
@@ -72,6 +72,8 @@ CATALOG = [
     {'id': 'rug', 'kind': 'furniture', 'name': 'Ковёр', 'price': 180, 'w': 3, 'h': 2, 'color': '#855879', 'rug': True},
 ]
 CATALOG.extend([
+    {'id': 'gt_r', 'kind': 'car', 'name': 'SCM GT-R', 'price': 60000, 'speed': 370, 'color': '#bb4d46'},
+    {'id': 'hyper', 'kind': 'car', 'name': 'SCM Hyperion', 'price': 120000, 'speed': 400, 'color': '#c3c9bd'},
     {'id': 'mens_street', 'kind': 'clothes', 'name': 'Мужской стрит-костюм', 'price': 250, 'gender': 'male', 'color': '#558fcd', 'style': 'pants'},
     {'id': 'mens_sport', 'kind': 'clothes', 'name': 'Мужской спортивный костюм', 'price': 450, 'gender': 'male', 'color': '#df9866', 'style': 'pants'},
     {'id': 'mens_suit', 'kind': 'clothes', 'name': 'Мужской деловой костюм', 'price': 900, 'gender': 'male', 'color': '#525f79', 'style': 'pants'},
@@ -371,7 +373,7 @@ def move(db, row, state, data, now):
     x, y, angle = data.get('x'), data.get('y'), data.get('angle', 0)
     if any(type(v) not in (int, float) or not math.isfinite(v) for v in (x, y, angle)):
         raise ValueError('Некорректные координаты')
-    dt = min(2.0, max(0, now-row.moved))
+    dt = min(5.0, max(0, now-row.moved))
     speed = ITEMS[row.driving]['speed'] if row.driving else 175
     if row.scene != 'city':
         owner, home, room, host = scene_home(db, row.scene)
@@ -392,13 +394,43 @@ def move(db, row, state, data, now):
             return True
     else:
         free = city_free
-    distance = math.hypot(x-row.x, y-row.y)
-    # Reject speed hacks and check the full segment, not just the destination.
-    if distance <= speed*dt + .01:
-        steps = max(1, math.ceil(distance / (8 if row.scene == 'city' else .15)))
-        if all(free(row.x+(x-row.x)*i/steps, row.y+(y-row.y)*i/steps) for i in range(1,steps+1)):
-            row.x, row.y, row.angle = x, y, angle % (2*math.pi)
+    trail = data.get('path', [])
+    if not isinstance(trail, list) or len(trail) > 64: raise ValueError('Некорректный маршрут')
+    points = []
+    for point in trail:
+        if not isinstance(point, list) or len(point) != 2 or any(type(v) not in (int,float) or not math.isfinite(v) for v in point):
+            raise ValueError('Некорректная точка маршрута')
+        points.append(tuple(point))
+    if not points or points[-1] != (x,y): points.append((x,y))
+    allowance = min(5.0, max(0, state.get('_move_credit', .25))+dt)
+    origin = (row.x,row.y);distance = 0;valid = True
+    for target in points:
+        length = math.hypot(target[0]-origin[0],target[1]-origin[1]);distance += length
+        if distance > speed*allowance+.01:
+            valid = False;break
+        steps = max(1,math.ceil(length/(8 if row.scene == 'city' else .15)))
+        if not all(free(origin[0]+(target[0]-origin[0])*i/steps,origin[1]+(target[1]-origin[1])*i/steps) for i in range(1,steps+1)):
+            valid = False;break
+        origin = target
+    if row.driving:
+        available = state.setdefault('fuel', {}).get(row.driving,100.0)
+        if distance > available*60+.01: valid = False
+    state['_move_credit'] = max(0, allowance-distance/speed) if valid else allowance
+    if valid:
+        row.x,row.y,row.angle = x,y,angle % (2*math.pi)
+        if row.driving: state['fuel'][row.driving] = max(0,round(available-distance/60,4))
     row.moved = now
+
+
+def price_for(db, item):
+    stored = db.query(Settings.value).filter_by(key='city_price_'+item).scalar()
+    default = 10 if item == 'fuel' else 100 if item == 'decoration' else ITEMS[item]['price']
+    return int(stored) if stored is not None else default
+
+
+def public_prices(db):
+    stored = {key.removeprefix('city_price_'): int(value) for key,value in db.query(Settings.key, Settings.value).filter(Settings.key.like('city_price_%')).all()}
+    return {key: stored.get(key, 10 if key == 'fuel' else 100 if key == 'decoration' else ITEMS[key]['price']) for key in [*ITEMS, 'fuel', 'decoration']}
 
 
 def spend(db, uid, price, item):
@@ -414,7 +446,7 @@ class Conflict(ValueError): pass
 def operate(uid, data=None, now=None):
     now = time.time() if now is None else now
     with SessionLocal() as db:
-        if isinstance(data, dict) and str(data.get('action', '')).startswith('boxing_') and db.get_bind().dialect.name == 'postgresql':
+        if isinstance(data, dict) and (str(data.get('action', '')).startswith('boxing_') or data.get('action') == 'set_price') and db.get_bind().dialect.name == 'postgresql':
             db.execute(text('SELECT pg_advisory_xact_lock(:arena)'), {'arena': -734903})
         lock_user(db, uid)
         require_access(db, uid)
@@ -445,6 +477,8 @@ def operate(uid, data=None, now=None):
                     if action == 'buy':
                         item = ITEMS.get(item_id)
                         if item is None: raise ValueError('Предмет не найден')
+                        item = {**item, 'price': price_for(db, item_id)}
+                        if data.get('expected_price', item['price']) != item['price']: raise Conflict('Цена изменилась. Проверьте новую стоимость и подтвердите покупку ещё раз')
                         if item['kind'] == 'home':
                             if item_id in state['homes']: raise ValueError('Квартира уже куплена')
                             state['homes'][item_id] = {'layout': [], 'open': False, 'wall': 0, 'floor': 0}
@@ -467,6 +501,27 @@ def operate(uid, data=None, now=None):
                             state['next_item'] += 1
                         amount = -item['price']
                         spend(db, uid, item['price'], item_id)
+                    elif action == 'set_price':
+                        if not is_super(uid): raise PermissionError('Только для суперадминистраторов')
+                        if item_id not in ITEMS and item_id not in ('fuel','decoration'): raise ValueError('Неизвестная цена')
+                        value = data.get('price')
+                        if type(value) is not int or not (1 if item_id == 'fuel' else 0) <= value <= 1000000000:
+                            raise ValueError('Введите целую цену от 0 до 1 000 000 000 Е (топливо — от 1 Е)')
+                        setting = db.query(Settings).filter_by(key='city_price_'+item_id).first()
+                        if setting is None: db.add(Settings(key='city_price_'+item_id,value=str(value)))
+                        else: setting.value = str(value)
+                    elif action == 'refuel':
+                        if row.scene != 'city' or not row.driving: raise ValueError('Сначала сядьте в свою машину')
+                        station = next(b for b in LANDMARKS if b['kind'] == 'fuel')
+                        if not near(row,[station['x']+station['w']/2,station['y']+station['h']+45],180):
+                            raise ValueError('Подъедьте к заправочным колонкам')
+                        current = state.setdefault('fuel', {}).get(row.driving,100.0)
+                        if current >= 99.999: raise ValueError('Бак уже полный')
+                        unit = price_for(db, 'fuel')
+                        if data.get('expected_price', unit) != unit: raise Conflict('Цена топлива изменилась. Подтвердите новую стоимость')
+                        amount = -math.ceil((100-current)*unit)
+                        if data.get('expected_amount',-amount) != -amount: raise Conflict('Стоимость заправки изменилась. Проверьте сумму и подтвердите снова')
+                        spend(db,uid,-amount,'fuel');state['fuel'][row.driving] = 100.0
                     elif action.startswith('boxing_'):
                         boxing_action(db, row, action, data, now)
                     elif action == 'avatar':
@@ -530,7 +585,9 @@ def operate(uid, data=None, now=None):
                             if type(wall) is not int or type(floor) is not int or wall not in range(4) or floor not in range(4):
                                 raise ValueError('Выберите отделку')
                             if (wall, floor) != (room['wall'], room['floor']):
-                                spend(db, uid, 100, 'decoration'); amount = -100
+                                cost = price_for(db, 'decoration')
+                                if data.get('expected_price',cost) != cost: raise Conflict('Цена отделки изменилась')
+                                spend(db, uid, cost, 'decoration'); amount = -cost
                                 room.update(wall=wall, floor=floor)
                     elif action == 'job_start':
                         if not near(row, DEPOT): raise ValueError('Подойдите к почте на юго-западе')
@@ -617,7 +674,8 @@ def snapshot(db, row, state, now):
             CityVehicle.x.between(row.x-650, row.x+650), CityVehicle.y.between(row.y-650, row.y+650)).limit(60).all()
         vehicles = [{'owner': v.owner_id, 'item': v.item, 'x': v.x, 'y': v.y, 'angle': v.angle}
                     for v, driving in parked if driving != v.item]
-    return {'boxing': bout_view(db, row.user_id, now), 'vehicles': vehicles, 'build': VERSION, 'self': {**person(row), 'scene': row.scene}, 'state': state,
+    prices = public_prices(db)
+    return {'superadmin': is_super(row.user_id), 'prices': prices, 'fuel': state.get('fuel',{}).get(row.driving,100.0) if row.driving else None, 'boxing': bout_view(db, row.user_id, now), 'vehicles': vehicles, 'build': VERSION, 'self': {**person(row), 'scene': row.scene}, 'state': state,
             'balance': _wallet_read(db, row.user_id), 'level': 1+state['xp']//100,
             'peers': [person(p) for p in peers], 'home': home_view}
 
@@ -661,7 +719,8 @@ async def catalog_api(req):
     uid = principal(req)
     with SessionLocal() as db:
         if not allowed(db, uid): return j({'error': 'SCM City пока закрыт'}, 403)
-    return j({'items': CATALOG, 'map': {'w': WIDTH, 'h': HEIGHT, 'buildings': BUILDINGS,
+        prices = public_prices(db)
+    return j({'items': [{**i,'price':prices[i['id']]} for i in CATALOG], 'prices': prices, 'map': {'w': WIDTH, 'h': HEIGHT, 'buildings': BUILDINGS,
                'depot': DEPOT, 'landmarks': LANDMARKS}, 'walls': WALLS, 'floors': FLOORS})
 
 

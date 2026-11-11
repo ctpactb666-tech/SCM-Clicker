@@ -344,6 +344,74 @@ class CityTests(unittest.TestCase):
         self.assertEqual(city.operate(2, now=210)['boxing']['status'], 'finished')
         self.assertIsNone(city.operate(2, self.request('boxing_leave'), 211)['boxing'])
 
+    def test_curved_movement_follows_route_and_tolerates_network_jitter(self):
+        self.position(1, 650, 550)
+        denied = city.operate(1, {'action':'move','x':900,'y':900},104)
+        self.assertEqual(denied['self']['x'],650)
+        curved = city.operate(1, {'action':'move','x':900,'y':900,'path':[[650,900],[900,900]]},105)
+        self.assertEqual((curved['self']['x'],curved['self']['y']),(900,900))
+        self.position(2,900,1080)
+        first = city.operate(2,{'action':'move','x':942.5,'y':1080},100.25)
+        second = city.operate(2,{'action':'move','x':985,'y':1080},100.4)
+        self.assertEqual(second['self']['x'],985)
+        cheat = city.operate(2,{'action':'move','x':1180,'y':1080},100.41)
+        self.assertEqual(cheat['self']['x'],985)
+        with self.assertRaises(ValueError):city.operate(2,{'action':'move','x':985,'y':1080,'path':[[float('nan'),1080]]},101)
+
+    def test_superadmin_prices_are_persistent_and_stale_price_does_not_charge(self):
+        with self.assertRaises(PermissionError):city.operate(2,self.request('set_price',item='sport',price=25),101)
+        city.operate(1,self.request('set_price',item='sport',price=1234),101)
+        city.init_city()
+        with self.assertRaises(city.Conflict):city.operate(2,self.request('buy',item='sport',expected_price=30000),102)
+        bought=city.operate(2,self.request('buy',item='sport',expected_price=1234),103)
+        self.assertEqual(bought['balance'],98766)
+        self.assertEqual(bought['prices']['sport'],1234)
+        self.assertFalse(bought['superadmin'])
+        for value in (True,-1,1.5,1000000001):
+            with self.assertRaises(ValueError):city.operate(1,self.request('set_price',item='sport',price=value),104)
+
+    def test_fuel_purchase_to_bank_exactly_once_and_failure_rolls_back(self):
+        self.buy('compact')
+        city.operate(1,self.request('drive',item='compact'),101)
+        moved=city.operate(1,{'action':'move','x':960,'y':1080,'angle':0},102)
+        self.assertAlmostEqual(moved['fuel'],99)
+        with self.assertRaises(ValueError):city.operate(1,self.request('refuel'),103)
+        station=next(b for b in city.LANDMARKS if b['kind']=='fuel')
+        self.position(1,station['x']+station['w']/2,station['y']+station['h']+45)
+        with self.session() as db:
+            row=db.get(city.CityPlayer,1);state=json.loads(row.state);state['fuel']={'compact':50};row.state=city.encode(state);db.commit()
+            before=db.execute(models.BankTotals.select()).one().cents
+        req=self.request('refuel',expected_price=10,expected_amount=500)
+        filled=city.operate(1,req,104);retry=city.operate(1,req,105)
+        self.assertEqual(filled['fuel'],100)
+        self.assertEqual(retry['balance'],96500)
+        with self.session() as db:
+            after=db.execute(models.BankTotals.select()).one().cents
+            rows=db.execute(models.BankLedger.select().where(models.BankLedger.c.source=='city_buy:fuel')).all()
+            self.assertEqual(after-before,50000)
+            self.assertEqual(len(rows),1);self.assertEqual(rows[0].user_id,1)
+            row=db.get(city.CityPlayer,1);state=json.loads(row.state);state['fuel']['compact']=0;row.state=city.encode(state)
+            db.add(models.PlusPoint(chat_id=-100,giver_id=1,receiver_id=1,amount=-96500,reason='test'));db.commit()
+        with self.assertRaises(ValueError):city.operate(1,self.request('refuel'),106)
+        result=city.operate(1,now=107)
+        self.assertEqual(result['fuel'],0)
+        self.assertEqual(result['balance'],0)
+        frozen=city.operate(1,{'action':'move','x':result['self']['x']+10,'y':result['self']['y']},108)
+        self.assertEqual(frozen['self']['x'],result['self']['x'])
+
+    def test_all_city_spending_credits_full_bank_amount(self):
+        with self.session() as db:before=db.execute(models.BankTotals.select()).one().cents
+        city.operate(1,self.request('avatar',gender='male'),100)
+        for item in ['studio','sofa','mens_street','compact']:self.buy(item)
+        city.operate(1,self.request('decorate',item='studio',wall=1,floor=1),101)
+        total=8000+450+250+3000+100
+        with self.session() as db:
+            after=db.execute(models.BankTotals.select()).one().cents
+            self.assertEqual(after-before,total*100)
+            city_rows=db.execute(models.BankLedger.select().where(models.BankLedger.c.source.like('city_buy:%'))).all()
+            self.assertEqual(sum(r.cents for r in city_rows),total*100)
+            self.assertTrue(all(r.user_id==1 for r in city_rows))
+
     def test_signed_identity_and_live_profile_gate(self):
         import time, hmac, hashlib, urllib.parse
         from types import SimpleNamespace
