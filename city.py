@@ -18,7 +18,7 @@ from roulette import is_admin, is_super, _wallet_read
 log=logging.getLogger('scm.city')
 Base = declarative_base()
 FLAG = 'scm_city_public_enabled'
-VERSION = 'city-alpha-14'
+VERSION = 'city-alpha-15'
 WIDTH, HEIGHT = 3000, 2700
 WALK_SPEED = 58.0
 FUEL_CAPACITY = 100.0
@@ -38,7 +38,7 @@ BUILDINGS = [
 # Preserve the original district and all existing home entrances.
 LANDMARKS = [
     {'x':100,'y':1390,'w':440,'h':160,'name':'ЛОФТЫ • ЛИПОВЫЙ ДВОР','color':'#8f8b7e','architecture':'terrace','kind':'housing','home':'loft'},
-    {'x':680,'y':1430,'w':440,'h':130,'name':'БОЛЬНИЦА • SCM','color':'#9aa89f','kind':'hospital','door':[900,1600]},
+    {'x':680,'y':1410,'w':440,'h':120,'name':'БОЛЬНИЦА • SCM','color':'#9aa89f','kind':'hospital','door':[900,1570]},
     {'x':1260,'y':2040,'w':1030,'h':300,'name':'SCM • ДЕПУТАТСКИЙ ЦЕНТР','color':'#a79d83','kind':'council'},
     {'x':100,'y':2040,'w':1020,'h':300,'name':'SCM CASINO','color':'#675369','kind':'casino'},
     {'x':680,'y':1660,'w':440,'h':270,'name':'ШТРАФСТОЯНКА • SCM','color':'#6b6250','kind':'impound'},
@@ -57,6 +57,12 @@ LANDMARKS = [
     {'x':100,'y':1660,'w':440,'h':270,'name':'ЦЕРКОВЬ • СВЯТОЙ НИКОЛАЙ','architecture':'church','color':'#b5a583','kind':'church'},
 ]
 BUILDINGS.extend(b for b in LANDMARKS if b not in BUILDINGS)
+
+# Forecourt geometry is shared by collision checks and the renderer.
+FUEL_PUMPS=[{'id':i+1,'x':2490+i*130,'y':1318,'service':[2490+i*130,1370]} for i in range(3)]
+FUEL_STATION=next(b for b in LANDMARKS if b['kind']=='fuel')
+FUEL_STATION.update(door=[2620,1380],pumps=FUEL_PUMPS,solids=[{'x':2440,'y':1156,'w':250,'h':54},*[{'x':p['x']-10,'y':1298,'w':20,'h':40} for p in FUEL_PUMPS]])
+
 
 CATALOG = [
     {'id': 'studio', 'kind': 'home', 'name': 'Студия на Липовой', 'price': 8000, 'w': 12, 'h': 9, 'slots': 2, 'door': [320, 390]},
@@ -132,18 +138,20 @@ CATALOG.extend([
 ITEMS = {item['id']: item for item in CATALOG}
 CAR_COLORS = ['#242c30','#e0dfd2','#aa4545','#497f9c','#53745c','#9b9e9c']
 SERVICE_PRICES = {'fuel':10, 'decoration':100, 'paint':200, 'repair':10}
-PARKING = [{'x':x,'y':y,'w':55,'h':100} for y in [1160,1310] for x in [730,805,880,955,1030]] + [{'x':x,'y':1576,'w':75,'h':38} for x in [720,1005]]
+PARKING = [{'x':x,'y':y,'w':55,'h':100} for y in [1160,1310] for x in [730,805,880,955,1030]] + [{'x':x,'y':1550,'w':88,'h':64,'venue':'hospital'} for x in [700,1010]]
 
+PARKING.extend({'x':x,'y':2418,'w':80,'h':72,'venue':venue} for venue,slots in [('casino',[310,430,750,870,990]),('council',[1310,1430,1550,1670])] for x in slots)
+PARKING.extend({'x':x,'y':894,'w':72,'h':38,'venue':venue} for venue,slots in [('furniture',[150,400]),('cinema',[730,1000])] for x in slots)
 
 def road_map():
     """Clip street corridors around plots; render and minimap share this geometry."""
     roads=[]
-    axes=[('h',465,65),('h',985,48),('h',1505,48),('h',1985,32),('h',2545,32)] + [('v',x,43) for x in [610,1190,1770,2350,2930]]
+    axes=[('h',465,65),('h',985,48),('h',1505,48),('h',1990,42),('h',2545,42)] + [('v',x,50) for x in [610,1190,1770,2350,2930]]
     for axis,center,half in axes:
         spans=[(0,WIDTH if axis=='h' else HEIGHT)]
         for b in BUILDINGS:
             cross,extent=(b['y'],b['h']) if axis=='h' else (b['x'],b['w'])
-            if center+half+12<cross or center-half-12>cross+extent:continue
+            if center+half+6<cross or center-half-6>cross+extent:continue
             start,end=(b['x']-18,b['x']+b['w']+18) if axis=='h' else (b['y']-18,b['y']+b['h']+18)
             next_spans=[]
             for a,z in spans:
@@ -154,7 +162,9 @@ def road_map():
         for a,z in spans:
             if z-a<125:continue
             roads.append({'x1':a if axis=='h' else center,'y1':center if axis=='h' else a,'x2':z if axis=='h' else center,'y2':center if axis=='h' else z,'half':half,'kind':'street'})
-    roads.append({'x1':680,'y1':1630,'x2':1190,'y2':1630,'half':16,'kind':'driveway'})
+    roads.append({'x1':680,'y1':1636,'x2':1190,'y2':1636,'half':20,'kind':'driveway'})
+    for a,z in [(300,1100),(1310,1790)]:roads.append({'x1':a,'y1':2500,'x2':z,'y2':2500,'half':18,'kind':'driveway'})
+    for x in [2490,2750]:roads.append({'x1':x,'y1':1410,'x2':x,'y2':1505,'half':26,'kind':'driveway'})
     return roads
 
 
@@ -530,7 +540,7 @@ def near(row, point, radius=100):
 def city_free(x, y):
     return (20 <= x <= WIDTH-20 and 20 <= y <= HEIGHT-20 and not any(
         b['x']-14 < x < b['x']+b['w']+14 and b['y']-14 < y < b['y']+b['h']+14
-        for b in BUILDINGS if b.get('kind')!='park'))
+        for b in [*[v for v in BUILDINGS if v.get('kind') not in ('park','fuel')],*FUEL_STATION['solids']]))
 
 
 def scene_home(db, scene):
@@ -1096,7 +1106,7 @@ def operate(uid, data=None, now=None):
                     elif action == 'refuel':
                         if row.scene != 'city' or not row.driving: raise ValueError('Сначала сядьте в свою машину')
                         station = next(b for b in LANDMARKS if b['kind'] == 'fuel')
-                        if not near(row,[station['x']+station['w']/2,station['y']+station['h']+45],180):
+                        if not any(near(row,p['service'],58) for p in FUEL_PUMPS):
                             raise ValueError('Подъедьте к заправочным колонкам')
                         current = state.setdefault('fuel', {}).get(row.driving,100.0)
                         if current >= 99.999: raise ValueError('Бак уже полный')

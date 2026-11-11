@@ -381,7 +381,7 @@ class CityTests(unittest.TestCase):
         self.assertAlmostEqual(moved['fuel'],100-1/12,places=5)
         with self.assertRaises(ValueError):city.operate(1,self.request('refuel'),103)
         station=next(b for b in city.LANDMARKS if b['kind']=='fuel')
-        self.position(1,station['x']+station['w']/2,station['y']+station['h']+45)
+        self.position(1,*station['pumps'][0]['service'])
         with self.session() as db:
             row=db.get(city.CityPlayer,1);state=json.loads(row.state);state['fuel']={'compact':50};row.state=city.encode(state);db.commit()
             before=db.execute(models.BankTotals.select()).one().cents
@@ -819,7 +819,7 @@ class CityTests(unittest.TestCase):
 
     def test_partial_litre_refuelling_amount_balance_and_retry(self):
         self.buy('compact');city.operate(1,self.request('drive',item='compact'),101)
-        station=next(b for b in city.LANDMARKS if b['kind']=='fuel');self.position(1,station['x']+station['w']/2,station['y']+station['h']+45)
+        station=next(b for b in city.LANDMARKS if b['kind']=='fuel');self.position(1,*station['pumps'][0]['service'])
         with self.session() as db:
             row=db.get(city.CityPlayer,1);state=json.loads(row.state);state['fuel']={'compact':40.0};row.state=city.encode(state);db.commit()
         for amount in (-1,0,61,float('nan'),True):
@@ -1103,6 +1103,36 @@ class CityTests(unittest.TestCase):
         for car in city.TRAFFIC:
             route=car['route'];angles=[math.atan2(route[(i+1)%len(route)][1]-p[1],route[(i+1)%len(route)][0]-p[0]) for i,p in enumerate(route)]
             for a,b in zip(angles,angles[1:]+angles[:1]):self.assertLess(abs(math.atan2(math.sin(b-a),math.cos(b-a))),.4)
+
+    def test_new_venue_parking_is_usable_and_outside_street_lanes(self):
+        for venue,count in [('casino',5),('council',4),('hospital',2),('furniture',2),('cinema',2)]:
+            bays=[b for b in city.PARKING if b.get('venue')==venue]
+            self.assertEqual(len(bays),count)
+            for bay in bays:
+                x,y=bay['x']+bay['w']/2,bay['y']+bay['h']/2
+                self.assertTrue(city.city_free(x,y),(venue,x,y))
+                self.assertTrue(city.legal_parking(x,y))
+                for road in city.ROADS:
+                    if road['kind']!='street':continue
+                    inside=(road['x1']-road['half']<x<road['x1']+road['half'] and road['y1']<y<road['y2']) if road['x1']==road['x2'] else (road['x1']<x<road['x2'] and road['y1']-road['half']<y<road['y1']+road['half'])
+                    self.assertFalse(inside,(venue,road))
+        self.assertTrue(all(r['half']>=42 for r in city.ROADS if r['kind']=='street'))
+        self.assertTrue(any(r['y1']==r['y2']==1990 and r['x1']<=1190 and r['x2']>=2350 for r in city.ROADS),'wide boulevard must remain connected under the park')
+
+    def test_all_three_pumps_accept_litres_only_in_the_service_bay(self):
+        self.buy('compact');city.operate(1,self.request('drive',item='compact'),101)
+        for i,pump in enumerate(city.FUEL_PUMPS):
+            self.position(1,pump['service'][0],1505,moved=101+i)
+            arrived=city.operate(1,{'action':'move','x':pump['service'][0],'y':pump['service'][1],'angle':-1.57,'path':[[pump['service'][0],1460],[pump['service'][0],1420],[*pump['service']]]},102+i)
+            self.assertEqual(arrived['self']['y'],pump['service'][1])
+            self.assertTrue(city.city_free(*pump['service']))
+            with self.session() as db:
+                row=db.get(city.CityPlayer,1);state=json.loads(row.state);state['fuel']={'compact':50};row.state=city.encode(state);db.commit()
+            result=city.operate(1,self.request('refuel',liters=5,expected_amount=50),102+i)
+            self.assertEqual(result['fuel'],55)
+        self.position(1,2620,1455)
+        with self.assertRaises(ValueError):city.operate(1,self.request('refuel',liters=5,expected_amount=50),110)
+        for solid in city.FUEL_STATION['solids']:self.assertFalse(city.city_free(solid['x']+solid['w']/2,solid['y']+solid['h']/2))
 
     def test_hospital_has_separate_parking_and_access_lane(self):
         hospital=next(b for b in city.LANDMARKS if b['kind']=='hospital')
