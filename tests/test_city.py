@@ -540,7 +540,8 @@ class CityTests(unittest.TestCase):
         import sqlite3
         from combined_backup import create_combined_backup, restore_combined_backup_to_empty
         self.buy('studio');self.buy('sofa');self.buy('compact')
-        with self.session() as db:city.set_condition(db,1,'compact',63);db.commit()
+        with self.session() as db:
+            city.set_condition(db,1,'compact',63);db.add(city.CityParking(owner_id=1,item='compact',deadline=802));db.commit()
         clicker=Path(self.temp.name)/'clicker.db'
         with sqlite3.connect(clicker) as conn:conn.execute('CREATE TABLE fixture (id INTEGER PRIMARY KEY)')
         archive=Path(self.temp.name)/'backup.zip'
@@ -558,6 +559,7 @@ class CityTests(unittest.TestCase):
                 self.assertEqual(city._wallet_read(db,1),88550)
                 self.assertEqual(db.query(city.CityVehicle).count(), 1)
                 self.assertEqual(city.condition_for(db,1,'compact'),63)
+                self.assertEqual(city.parking_record(db,1,'compact').deadline,802)
         finally:restored.dispose()
 
 
@@ -644,5 +646,75 @@ class CityTests(unittest.TestCase):
         self.assertEqual(r['self']['appearance']['outfit'],'mens_red_shorts')
         self.assertEqual(city.ITEMS['mens_red_shorts']['style'],'shorts')
         self.assertEqual(city.ITEMS['mens_red_shorts']['color'],'#c94843')
+
+
+
+    def test_legal_parking_stores_car_immediately_without_fine(self):
+        self.buy('compact');city.operate(1,self.request('drive',item='compact'),101)
+        self.position(1,905,1210)
+        r=city.operate(1,self.request('drive',item=''),102)
+        self.assertEqual(r['self']['driving'],'');self.assertIn('compact',r['state']['garaged'])
+        self.assertEqual(r['vehicles'],[]);self.assertEqual(r['balance'],97000)
+        self.assertEqual(r['parking_deadlines'],{});self.assertEqual(r['impounded'],[])
+
+    def test_illegal_parking_tows_at_ten_minutes_and_cannot_summon_or_hide(self):
+        self.buy('compact');city.operate(1,self.request('drive',item='compact'),101)
+        r=city.operate(1,self.request('drive',item='',confirm_fine=True),102)
+        self.assertEqual(r['balance'],96000);self.assertEqual(r['parking_deadlines']['compact'],702)
+        self.assertTrue(any(v['owner']==1 for v in city.operate(1,now=701.99)['vehicles']))
+        city.init_city()
+        r=city.operate(1,now=702);self.assertEqual(r['impounded'],['compact']);self.assertEqual(r['vehicles'],[])
+        with self.assertRaises(ValueError):city.operate(1,self.request('drive',item='compact'),703)
+        with self.assertRaises(ValueError):city.operate(1,self.request('store_car',item='compact'),703)
+        self.position(2,900,1080)
+        self.assertFalse(any(v['owner']==1 for v in city.operate(2,now=702)['vehicles']))
+
+    def test_release_impounded_car_requires_location_payment_and_is_idempotent(self):
+        self.buy('compact');city.operate(1,self.request('drive',item='compact'),101)
+        city.operate(1,self.request('drive',item='',confirm_fine=True),102)
+        with self.assertRaises(ValueError):city.operate(1,self.request('release_car',item='compact',expected_price=1500),703)
+        b=next(b for b in city.LANDMARKS if b['kind']=='impound');self.position(1,b['x']+b['w']/2,b['y']+b['h']+45)
+        with self.assertRaises(city.Conflict):city.operate(1,self.request('release_car',item='compact',expected_price=1),703)
+        req=self.request('release_car',item='compact',expected_price=1500)
+        r=city.operate(1,req,704);again=city.operate(1,req,705)
+        self.assertEqual(r['balance'],94500);self.assertEqual(again['balance'],94500)
+        self.assertEqual(r['self']['driving'],'compact');self.assertEqual(r['impounded'],[])
+        with self.session() as db:
+            self.assertEqual(db.query(models.PlusPoint).filter_by(reason='city_buy:impound_release').count(),1)
+            rows=db.execute(models.BankLedger.select().where(models.BankLedger.c.source.in_(['city_buy:parking_fine','city_buy:impound_release']))).all()
+            self.assertEqual(sum(v.cents for v in rows),250000);self.assertEqual(len(rows),2)
+        self.position(2,b['x']+b['w']/2,b['y']+b['h']+45)
+        with self.assertRaises(ValueError):city.operate(2,self.request('release_car',item='compact',expected_price=1500),706)
+
+    def test_getting_back_before_towing_cancels_old_deadline(self):
+        self.buy('compact');city.operate(1,self.request('drive',item='compact'),101)
+        city.operate(1,self.request('drive',item='',confirm_fine=True),102)
+        got=city.operate(1,self.request('drive',item='compact',nearby=True),200)
+        self.assertEqual(got['parking_deadlines'],{})
+        self.assertEqual(city.operate(1,now=800)['impounded'],[])
+        left=city.operate(1,self.request('drive',item='',confirm_fine=True),801)
+        self.assertEqual(left['parking_deadlines']['compact'],1401)
+
+    def test_retrying_acknowledged_motion_does_not_backtrack_or_consume_fuel_twice(self):
+        self.buy('compact');city.operate(1,self.request('drive',item='compact'),101)
+        stream='motion_session_test_123'
+        a={'action':'move','stream':stream,'seq':1,'x':950,'y':1080,'path':[[925,1080],[950,1080]]}
+        first=city.operate(1,a,102);retry=city.operate(1,a,103)
+        self.assertEqual(retry['self']['x'],950);self.assertEqual(retry['fuel'],first['fuel'])
+        b={**a,'seq':2,'x':1000,'path':[[975,1080],[1000,1080]]}
+        city.operate(1,b,104);late=city.operate(1,a,105)
+        self.assertEqual(late['self']['x'],1000);self.assertEqual(late['state']['_motion_ack']['seq'],2)
+
+    def test_curved_route_and_jitter_in_both_travel_modes(self):
+        for driving in (False,True):
+            uid=2 if driving else 1
+            if driving:self.buy('compact',uid);city.operate(uid,self.request('drive',item='compact'),101)
+            self.position(uid,650,550,moved=100)
+            # Preserve the actual corner points; a chord through the building is forbidden.
+            data={'action':'move','stream':'corner_session_123456','seq':1,'x':900,'y':900,'path':[[650,700],[650,900],[800,900],[900,900]]}
+            r=city.operate(uid,data,105)
+            self.assertEqual((r['self']['x'],r['self']['y']),(900,900));self.assertIsNone(r['state']['motion']['reason'])
+            duplicate=city.operate(uid,data,105.01);self.assertEqual(duplicate['self']['x'],900)
+
 
 if __name__=='__main__':unittest.main()
