@@ -136,6 +136,49 @@ class CityTests(unittest.TestCase):
         self.assertEqual(len(city.operate(1,now=101)['peers']),1)
         self.assertEqual(city.operate(1,now=111)['peers'],[])
 
+    def test_car_purchase_drive_turn_exit_and_reload(self):
+        bought = self.buy('compact')
+        self.assertEqual(bought['balance'], 97000)
+        driving = city.operate(1, self.request('drive', item='compact'), 101)
+        self.assertEqual(driving['self']['driving'], 'compact')
+        moved = city.operate(1, {'action': 'move', 'x': 960, 'y': 1080, 'angle': 0}, 102)
+        self.assertEqual(moved['self']['x'], 960)
+        turned = city.operate(1, {'action': 'move', 'x': 1000, 'y': 1120, 'angle': 0.785}, 103)
+        self.assertAlmostEqual(turned['self']['angle'], 0.785)
+        parked = city.operate(1, self.request('drive', item=''), 104)
+        self.assertEqual(parked['self']['driving'], '')
+        city.init_city()
+        restored = city.operate(1, now=105)
+        self.assertEqual(restored['state']['cars'], ['compact'])
+        self.assertEqual(restored['balance'], 97000)
+
+    def test_signed_action_api_purchase_and_insufficient_balance(self):
+        import asyncio, time, hmac, hashlib, urllib.parse
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock
+        import clicker_api
+        values = {'auth_date': str(int(time.time())), 'user': json.dumps({'id': 1, 'first_name': 'User'})}
+        secret = hmac.new(b'WebAppData', clicker_api.BOT_TOKEN.encode(), hashlib.sha256).digest()
+        values['hash'] = hmac.new(secret, '\n'.join(k+'='+v for k,v in sorted(values.items())).encode(), hashlib.sha256).hexdigest()
+        headers = {'X-Telegram-Init-Data': urllib.parse.urlencode(values)}
+        async def action(data):
+            req = SimpleNamespace(headers=headers, json=AsyncMock(return_value=data))
+            response = await city.action_api(req)
+            return response.status, json.loads(response.text)
+        with patch('game_profile_access.BotSessionLocal', self.session):
+            status, purchased = asyncio.run(action(self.request('buy', item='sport')))
+            self.assertEqual(status, 200)
+            self.assertEqual(purchased['balance'], 70000)
+            self.assertIn('sport', purchased['state']['cars'])
+            status, driving = asyncio.run(action(self.request('drive', item='sport')))
+            self.assertEqual(status, 200)
+            self.assertEqual(driving['self']['driving'], 'sport')
+            self.buy('loft')
+            status, rejected = asyncio.run(action(self.request('buy', item='penthouse')))
+            self.assertEqual(status, 400)
+            self.assertIn('Недостаточно', rejected['error'])
+            self.assertEqual(city.operate(1)['balance'], 45000)
+
     def test_cannot_drive_other_car(self):
         self.buy('sport',2)
         with self.assertRaises(PermissionError):city.operate(1,self.request('drive',item='sport'),101)

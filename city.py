@@ -15,7 +15,7 @@ from roulette import is_admin, is_super, _wallet_read
 
 Base = declarative_base()
 FLAG = 'scm_city_public_enabled'
-VERSION = 'city-alpha-1'
+VERSION = 'city-alpha-2'
 WIDTH, HEIGHT = 1800, 1400
 SPAWN = [900, 1080]
 BUILDINGS = [
@@ -227,7 +227,7 @@ def move(db, row, state, data, now):
     if any(type(v) not in (int, float) or not math.isfinite(v) for v in (x, y, angle)):
         raise ValueError('Некорректные координаты')
     dt = min(2.0, max(0, now-row.moved))
-    speed = ITEMS[row.driving]['speed'] if row.driving else 130
+    speed = ITEMS[row.driving]['speed'] if row.driving else 175
     if row.scene != 'city':
         owner, home, room, host = scene_home(db, row.scene)
         if owner != row.user_id and not room.get('open'):
