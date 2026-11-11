@@ -983,5 +983,51 @@ class CityTests(unittest.TestCase):
         released=city.operate(1,self.request('release_car',item=cars[-1],expected_price=1500),103)
         self.assertIn(cars[-1],released['state']['garaged']);self.assertNotIn(cars[-1],released['impounded']);self.assertEqual(released['self']['driving'],'')
 
+    def test_streets_never_cross_building_or_park_plots(self):
+        self.assertTrue(city.ROADS)
+        for r in city.ROADS:
+            if r['x1']==r['x2']:x,y,w,h=r['x1']-r['half'],r['y1'],r['half']*2,r['y2']-r['y1']
+            else:x,y,w,h=r['x1'],r['y1']-r['half'],r['x2']-r['x1'],r['half']*2
+            for b in city.BUILDINGS:
+                overlap=min(x+w,b['x']+b['w'])-max(x,b['x'])>0 and min(y+h,b['y']+b['h'])-max(y,b['y'])>0
+                self.assertFalse(overlap,(r,b['name']))
+
+    def test_npc_traffic_uses_right_lanes_and_smooth_turns(self):
+        import math
+        checked=0
+        for t in range(0,400):
+            for car in city.traffic_at(t*.5):
+                self.assertTrue(city.city_free(car['x'],car['y']))
+                if abs(math.sin(car['angle']))<.001 and 1300<car['x']<2200:
+                    center=465 if car['y']<700 else 985
+                    self.assertAlmostEqual((car['y']-center)*math.cos(car['angle']),24,places=3);checked+=1
+                if abs(math.cos(car['angle']))<.001 and 600<car['y']<850:
+                    center=min([610,1190,2350],key=lambda x:abs(x-car['x']))
+                    self.assertAlmostEqual((car['x']-center)*-math.sin(car['angle']),24,places=3);checked+=1
+        self.assertGreater(checked,100)
+        for car in city.TRAFFIC:
+            route=car['route'];angles=[math.atan2(route[(i+1)%len(route)][1]-p[1],route[(i+1)%len(route)][0]-p[0]) for i,p in enumerate(route)]
+            for a,b in zip(angles,angles[1:]+angles[:1]):self.assertLess(abs(math.atan2(math.sin(b-a),math.cos(b-a))),.4)
+
+    def test_hospital_has_separate_parking_and_access_lane(self):
+        hospital=next(b for b in city.LANDMARKS if b['kind']=='hospital')
+        bays=[b for b in city.PARKING if 1500<b['y']<1650]
+        self.assertEqual(len(bays),2)
+        drive=next(r for r in city.ROADS if r['kind']=='driveway')
+        self.assertGreater(drive['y1']-drive['half'],hospital['y']+hospital['h'])
+        self.assertTrue(city.city_free(*hospital['door']))
+        for bay in bays:
+            self.assertLessEqual(bay['y']+bay['h'],drive['y1']-drive['half'])
+            self.assertTrue(city.legal_parking(bay['x']+bay['w']/2,bay['y']+bay['h']/2))
+
+    def test_loft_entry_is_a_home_and_preserves_owned_inventory(self):
+        self.buy('loft');self.buy('chair')
+        self.position(1,*city.ITEMS['loft']['door'])
+        result=city.operate(1,self.request('enter',item='loft'),101)
+        self.assertEqual(result['home']['item'],'loft')
+        self.assertEqual(result['self']['scene'],'home:1:loft')
+        self.assertEqual(len(result['state']['furniture']),1)
+        self.assertEqual(city.operate(1,self.request('exit'),102)['self']['y'],city.ITEMS['loft']['door'][1])
+
 if __name__=='__main__':unittest.main()
 

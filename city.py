@@ -18,7 +18,7 @@ from roulette import is_admin, is_super, _wallet_read
 log=logging.getLogger('scm.city')
 Base = declarative_base()
 FLAG = 'scm_city_public_enabled'
-VERSION = 'city-alpha-11'
+VERSION = 'city-alpha-12'
 WIDTH, HEIGHT = 3000, 2700
 WALK_SPEED = 58.0
 FUEL_CAPACITY = 100.0
@@ -28,18 +28,18 @@ SPAWN = [1790, 1145]
 BUILDINGS = [
     {'x': 100, 'y': 100, 'w': 440, 'h': 260, 'name': 'SCM ESTATE • НЕДВИЖИМОСТЬ', 'kind':'realty', 'door':[500,390], 'architecture':'terrace', 'color': '#4a3852'},
     {'x': 680, 'y': 100, 'w': 440, 'h': 260, 'name': 'SCM MOTORS', 'architecture':'showroom', 'color': '#254654'},
-    {'x': 1260, 'y': 100, 'w': 430, 'h': 260, 'name': 'ЖИЛОЙ ДОМ • ПЕНТХАУСЫ', 'kind':'housing', 'home':'penthouse', 'architecture':'glass', 'color': '#51405c'},
+    {'x': 1260, 'y': 100, 'w': 430, 'h': 260, 'name': 'ПЕНТХАУСЫ • SKYLINE', 'kind':'housing', 'home':'penthouse', 'architecture':'glass', 'color': '#51405c'},
     {'x': 100, 'y': 570, 'w': 440, 'h': 300, 'name': 'МЕБЕЛЬ • HOME', 'architecture':'villa', 'color': '#494052'},
     {'x': 680, 'y': 570, 'w': 440, 'h': 300, 'name': 'КИНО • STARLIGHT', 'kind':'cinema', 'architecture':'cinema', 'color': '#4b3150'},
     {'x': 1260, 'y': 570, 'w': 430, 'h': 300, 'name': 'СЕРВИС • SCM MOTORS', 'kind':'repair', 'architecture':'warehouse', 'color': '#344254'},
     {'x': 100, 'y': 1100, 'w': 440, 'h': 210, 'name': 'ПОЧТА • РАБОТА', 'architecture':'heritage', 'color': '#3f4358'},
-    {'x': 1260, 'y': 1100, 'w': 1060, 'h': 870, 'name': 'ПАРК', 'color': '#294a45', 'kind':'park'},
+    {'x': 1260, 'y': 1100, 'w': 1030, 'h': 840, 'name': 'ПАРК', 'color': '#294a45', 'kind':'park'},
 ]
 # Preserve the original district and all existing home entrances.
 LANDMARKS = [
-    {'x':100,'y':1390,'w':440,'h':160,'name':'ЖИЛОЙ ДОМ • ЛОФТЫ','color':'#8f8b7e','architecture':'terrace','kind':'housing','home':'loft'},
-    {'x':680,'y':1430,'w':440,'h':170,'name':'БОЛЬНИЦА • SCM','color':'#9aa89f','kind':'hospital','door':[900,1635]},
-    {'x':1260,'y':2040,'w':1060,'h':300,'name':'SCM • ДЕПУТАТСКИЙ ЦЕНТР','color':'#a79d83','kind':'council'},
+    {'x':100,'y':1390,'w':440,'h':160,'name':'ЛОФТЫ • ЛИПОВЫЙ ДВОР','color':'#8f8b7e','architecture':'terrace','kind':'housing','home':'loft'},
+    {'x':680,'y':1430,'w':440,'h':130,'name':'БОЛЬНИЦА • SCM','color':'#9aa89f','kind':'hospital','door':[900,1600]},
+    {'x':1260,'y':2040,'w':1030,'h':300,'name':'SCM • ДЕПУТАТСКИЙ ЦЕНТР','color':'#a79d83','kind':'council'},
     {'x':100,'y':2040,'w':1020,'h':300,'name':'SCM CASINO','color':'#675369','kind':'casino'},
     {'x':680,'y':1660,'w':440,'h':270,'name':'ШТРАФСТОЯНКА • SCM','color':'#6b6250','kind':'impound'},
     {'x':1840,'y':2390,'w':430,'h':100,'name':'АПТЕКА • SCM HEALTH','color':'#798c79','kind':'pharmacy'},
@@ -132,7 +132,47 @@ CATALOG.extend([
 ITEMS = {item['id']: item for item in CATALOG}
 CAR_COLORS = ['#242c30','#e0dfd2','#aa4545','#497f9c','#53745c','#9b9e9c']
 SERVICE_PRICES = {'fuel':10, 'decoration':100, 'paint':200, 'repair':10}
-PARKING = [{'x':x,'y':y,'w':55,'h':100} for y in [1160,1310] for x in [730,805,880,955,1030]] + [{'x':x,'y':1950,'w':55,'h':65} for x in [730,805,880,955,1030]]
+PARKING = [{'x':x,'y':y,'w':55,'h':100} for y in [1160,1310] for x in [730,805,880,955,1030]] + [{'x':x,'y':1576,'w':75,'h':38} for x in [720,1005]]
+
+
+def road_map():
+    """Clip street corridors around plots; render and minimap share this geometry."""
+    roads=[]
+    axes=[('h',465,65),('h',985,48),('h',1505,48),('h',1985,32),('h',2545,32)] + [('v',x,43 if x!=610 else 55) for x in [610,1190,1770,2350,2930]]
+    for axis,center,half in axes:
+        spans=[(0,WIDTH if axis=='h' else HEIGHT)]
+        for b in BUILDINGS:
+            cross,extent=(b['y'],b['h']) if axis=='h' else (b['x'],b['w'])
+            if center+half+12<cross or center-half-12>cross+extent:continue
+            start,end=(b['x']-18,b['x']+b['w']+18) if axis=='h' else (b['y']-18,b['y']+b['h']+18)
+            next_spans=[]
+            for a,z in spans:
+                if end<=a or start>=z:next_spans.append((a,z));continue
+                if start>a:next_spans.append((a,start))
+                if end<z:next_spans.append((end,z))
+            spans=next_spans
+        for a,z in spans:
+            if z-a<125:continue
+            roads.append({'x1':a if axis=='h' else center,'y1':center if axis=='h' else a,'x2':z if axis=='h' else center,'y2':center if axis=='h' else z,'half':half,'kind':'street'})
+    roads.append({'x1':680,'y1':1630,'x2':1190,'y2':1630,'half':16,'kind':'driveway'})
+    return roads
+
+
+ROADS=road_map()
+
+
+def rounded_route(points,radius=24):
+    result=[]
+    for i,(x,y) in enumerate(points):
+        previous=points[(i-1)%len(points)];following=points[(i+1)%len(points)]
+        a=math.hypot(x-previous[0],y-previous[1]);b=math.hypot(following[0]-x,following[1]-y)
+        r=min(radius,a/3,b/3)
+        start=(x-(x-previous[0])/a*r,y-(y-previous[1])/a*r)
+        end=(x+(following[0]-x)/b*r,y+(following[1]-y)/b*r)
+        for step in range(7):
+            t=step/6
+            result.append([round((1-t)**2*start[0]+2*(1-t)*t*x+t*t*end[0],4),round((1-t)**2*start[1]+2*(1-t)*t*y+t*t*end[1],4)])
+    return result
 
 SCENERY_CARS = [
     {'owner':0,'item':'npc_1','model':'sedan','x':755,'y':1210,'angle':-math.pi/2,'color':'#6b7b92'},
@@ -140,8 +180,8 @@ SCENERY_CARS = [
 
 ]
 TRAFFIC = [
- {'owner':0,'item':'traffic_sport','model':'sport','color':'#9d6356','speed':32,'phase':0,'route':[[610,465],[2350,465],[2350,985],[610,985]]},
- {'owner':0,'item':'traffic_suv','model':'g_class','color':'#6e8175','speed':28,'phase':1250,'route':[[1190,985],[2350,985],[2350,465],[1190,465]]},
+ {'owner':0,'item':'traffic_sport','model':'sport','color':'#9d6356','speed':32,'phase':0,'route':rounded_route([[634,489],[2326,489],[2326,961],[634,961]])},
+ {'owner':0,'item':'traffic_suv','model':'g_class','color':'#6e8175','speed':28,'phase':1250,'route':rounded_route([[1166,1009],[2374,1009],[2374,441],[1166,441]])},
 ]
 
 
@@ -158,7 +198,7 @@ def traffic_at(now):
     return cars
 
 
-BENCHES = [{'id':i,'x':x,'y':y} for i,(x,y) in enumerate([(1315,1176),(1630,1176),(1315,1535),(1630,1535),(1790,1176),(1880,1535),(2240,1450),(1930,1870),(1390,1870),(1640,1870),(2250,1870),(1790,1940)])]
+BENCHES = [{'id':i,'x':x,'y':y} for i,(x,y) in enumerate([(1315,1176),(1630,1176),(1315,1535),(1630,1535),(1790,1176),(1880,1535),(2240,1450),(1930,1870),(1390,1870),(1640,1870),(2250,1870),(1790,1900)])]
 
 DEPOT = [320, 1040]
 DESTINATIONS = [[1470, 940], [320, 430], [1480, 430], [900, 520]]
