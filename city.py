@@ -18,7 +18,7 @@ from roulette import is_admin, is_super, _wallet_read
 log=logging.getLogger('scm.city')
 Base = declarative_base()
 FLAG = 'scm_city_public_enabled'
-VERSION = 'city-alpha-12'
+VERSION = 'city-alpha-13'
 WIDTH, HEIGHT = 3000, 2700
 WALK_SPEED = 58.0
 FUEL_CAPACITY = 100.0
@@ -138,7 +138,7 @@ PARKING = [{'x':x,'y':y,'w':55,'h':100} for y in [1160,1310] for x in [730,805,8
 def road_map():
     """Clip street corridors around plots; render and minimap share this geometry."""
     roads=[]
-    axes=[('h',465,65),('h',985,48),('h',1505,48),('h',1985,32),('h',2545,32)] + [('v',x,43 if x!=610 else 55) for x in [610,1190,1770,2350,2930]]
+    axes=[('h',465,65),('h',985,48),('h',1505,48),('h',1985,32),('h',2545,32)] + [('v',x,43) for x in [610,1190,1770,2350,2930]]
     for axis,center,half in axes:
         spans=[(0,WIDTH if axis=='h' else HEIGHT)]
         for b in BUILDINGS:
@@ -186,16 +186,8 @@ TRAFFIC = [
 
 
 def traffic_at(now):
-    cars=[]
-    for car in TRAFFIC:
-        route=car['route'];segments=[math.hypot(route[(i+1)%len(route)][0]-p[0],route[(i+1)%len(route)][1]-p[1]) for i,p in enumerate(route)]
-        offset=(now*car['speed']+car['phase'])%sum(segments)
-        for i,length in enumerate(segments):
-            if offset<=length:
-                a,b=route[i],route[(i+1)%len(route)];t=offset/length
-                cars.append({**car,'x':a[0]+(b[0]-a[0])*t,'y':a[1]+(b[1]-a[1])*t,'angle':math.atan2(b[1]-a[1],b[0]-a[0])});break
-            offset-=length
-    return cars
+    from city_world import motion
+    return [{**car,**motion(car,now)} for car in TRAFFIC]
 
 
 BENCHES = [{'id':i,'x':x,'y':y} for i,(x,y) in enumerate([(1315,1176),(1630,1176),(1315,1535),(1630,1535),(1790,1176),(1880,1535),(2240,1450),(1930,1870),(1390,1870),(1640,1870),(2250,1870),(1790,1900)])]
@@ -431,7 +423,15 @@ def vehicle_obstacles(db,row,now):
         result.append({'owner':v.owner_id,'item':v.item,'x':v.x,'y':v.y,'angle':v.angle})
     for p in db.query(CityPlayer).filter(CityPlayer.scene=='city',CityPlayer.driving!='',CityPlayer.seen>=now-10,CityPlayer.user_id!=row.user_id).limit(60).all():
         result.append({'owner':p.user_id,'item':p.driving,'x':p.x,'y':p.y,'angle':p.angle})
-    return result
+    destroyed={(v.owner,v.item):v for v in db.query(world.WorldVehicle).filter(world.WorldVehicle.hp==0,((world.WorldVehicle.owner==0)|(world.WorldVehicle.owner==row.user_id)|((world.WorldVehicle.x.between(row.x-900,row.x+900))&(world.WorldVehicle.y.between(row.y-900,row.y+900))))).all()}
+    visible=[]
+    for car in result:
+        wreck=destroyed.get((car['owner'],car['item']))
+        if wreck and (wreck.owner or wreck.respawn_at>now):
+            if wreck.wreck_until<=now:continue
+            car={**car,'x':wreck.x,'y':wreck.y,'angle':wreck.angle,'wreck':True}
+        visible.append(car)
+    return visible
 
 
 def overlaps_vehicle(x,y,v,radius):
@@ -640,6 +640,7 @@ def move(db, row, state, data, now):
     if not points or points[-1] != (x,y): points.append((x,y))
     planned_length=sum(math.hypot(b[0]-a[0],b[1]-a[1]) for a,b in zip([(row.x,row.y),*points],points))
     traffic_frames={}
+    dead_traffic={v.item for v in db.query(world.WorldVehicle).filter(world.WorldVehicle.owner==0,world.WorldVehicle.hp==0,world.WorldVehicle.respawn_at>now).all()} if row.scene=='city' else set()
     allowance=min(12.0,max(0,state.get('_move_credit',.6))+dt)
     obstacles=vehicle_obstacles(db,row,now) if row.scene=='city' else []
     budget=speed*allowance
@@ -655,17 +656,17 @@ def move(db, row, state, data, now):
             increment=math.hypot(point[0]-origin[0],point[1]-origin[1])
             if travelled+increment>budget+.01:reason='speed';break
             if not free(*point):reason='wall';break
-            hit=next((v for v in obstacles if not v['item'].startswith('traffic_') and overlaps_vehicle(*point,v,19 if row.driving else 7)),None)
+            hit=next((v for v in obstacles if (not v['item'].startswith('traffic_') or v.get('wreck')) and overlaps_vehicle(*point,v,19 if row.driving else 7)),None)
             if hit:reason='vehicle';break
             if row.scene=='city':
                 frame=round((now-dt+dt*min(1,(travelled+increment)/max(1,planned_length)))*10)/10
-                if frame not in traffic_frames:traffic_frames[frame]=traffic_at(frame)
+                if frame not in traffic_frames:traffic_frames[frame]=[v for v in traffic_at(frame) if v['item'] not in dead_traffic]
                 hit=next((v for v in traffic_frames[frame] if overlaps_vehicle(*point,v,19 if row.driving else 7)),None)
                 if hit:reason='vehicle';break
             origin=point;travelled+=increment;accepted.append((origin,travelled))
         if reason:break
     if row.scene=='city':
-        moving=traffic_at(now)
+        moving=[v for v in traffic_at(now) if v['item'] not in dead_traffic]
         while len(accepted)>1 and any(overlaps_vehicle(*origin,v,19 if row.driving else 7) for v in moving):
             accepted.pop();origin,travelled=accepted[-1];reason='vehicle'
     if row.driving and reason in ('vehicle','wall') and now-state.get('last_collision',0)>.8:
@@ -775,15 +776,15 @@ def combat_attack(db, row, state, data, now):
     if mode == 'fists': damage, reach, delay = 0, 58, .45
     elif mode in ('pistol','rifle') and mode in state.get('weapons',[]):
         item=ITEMS[mode];damage,reach,delay=item['damage'],item['range'],item['cooldown']
-        if state.get('ammo',{}).get(mode,0) <= 0: raise ValueError('Патроны закончились')
+        world.weapon_ready(state,mode,now)
     else: raise ValueError('Сначала выберите кулаки или своё оружие')
-    if now-state.get('last_attack',0) < delay: raise ValueError('Слишком рано для следующей атаки')
+    if now-state.get('last_attack',0)+1e-6 < delay: raise ValueError('Слишком рано для следующей атаки')
     length=math.hypot(victim.x-row.x,victim.y-row.y)
     if length > reach: raise ValueError('Цель слишком далеко')
     steps=max(1,math.ceil(length/6))
     if not all(city_free(row.x+(victim.x-row.x)*i/steps,row.y+(victim.y-row.y)*i/steps) for i in range(1,steps+1)):
         raise ValueError('Между вами препятствие')
-    if mode in ('pistol','rifle'): state['ammo'][mode]-=1
+    if mode in ('pistol','rifle'):world.consume_ammo(state,mode,now)
     if mode=='fists':
         total=other.get('_fist_remainder',0)+100
         damage=total//30;other['_fist_remainder']=total%30
@@ -809,6 +810,7 @@ def combat_attack(db, row, state, data, now):
             state['crime_fine_notice']={'amount':fine,'paid':paid,'debt':state['crime_debt'],'at':now}
         state['loot_notice']={'amount':loot,'from':victim.name,'at':now}
         other['robbed_notice']={'amount':loot,'by':row.name,'at':now}
+        world.crime(db,row,state,'murder',now)
         hospital=next(b for b in LANDMARKS if b['kind']=='hospital');victim.x,victim.y=hospital['door'];victim.scene='city';victim.driving='';victim.moved=now
     else: other['health']=hp
     victim.state=encode(other)
@@ -817,9 +819,14 @@ def combat_attack(db, row, state, data, now):
 def operate(uid, data=None, now=None):
     now = time.time() if now is None else now
     with SessionLocal() as db:
+        if isinstance(data,dict) and data.get('action') in ('attack','restore_vehicle') and db.get_bind().dialect.name=='postgresql':
+            db.execute(text('SELECT pg_advisory_xact_lock(:world)'),{'world':-734905})
         if isinstance(data, dict) and (str(data.get('action', '')).startswith('boxing_') or data.get('action') == 'set_price') and db.get_bind().dialect.name == 'postgresql':
             db.execute(text('SELECT pg_advisory_xact_lock(:arena)'), {'arena': -734903})
-        target = data.get('target') if isinstance(data,dict) else None
+        target = (data.get('target_owner') if data.get('target_kind')=='vehicle' else data.get('target')) if isinstance(data,dict) else None
+        if isinstance(data,dict) and data.get('target_kind')=='npc' and isinstance(data.get('npc'),str):
+            chase=re.fullmatch(r'chase_(\d+)_(\d+)',data['npc'])
+            if chase and 0<int(chase[1])<2**63:target=int(chase[1])
         movement_lock_ids=[]
         if isinstance(data,dict) and (data.get('action')=='move' or isinstance(data.get('position'),dict)) and db.get_bind().dialect.name=='postgresql':
             current=db.query(CityPlayer.x,CityPlayer.y,CityPlayer.driving).filter_by(user_id=uid).first()
@@ -838,6 +845,7 @@ def operate(uid, data=None, now=None):
         require_access(db, uid)
         row = player(db, uid, now)
         state = json.loads(row.state)
+        world.refresh_magazines(state,now)
         if not isinstance(data,dict) or data.get('action')!='move':
             for debt_key,reason in [('traffic_debt','traffic_fine_debt'),('crime_debt','murder_fine_debt')]:
                 if state.get(debt_key,0)>0:
@@ -881,6 +889,7 @@ def operate(uid, data=None, now=None):
                         if row.driving:
                             vehicle=garage[row.driving];vehicle.x,vehicle.y,vehicle.angle=row.x,row.y,row.angle
                             if row.driving not in state.setdefault('garaged',[]):state['garaged'].append(row.driving)
+                        state.pop('wanted',None);state.pop('police',None);state.pop('_police_at',None)
                         row.scene='city';row.driving='';row.x,row.y=SPAWN;row.moved=now
                         state.pop('interior',None);state.pop('pose',None);state.pop('_move_credit',None)
                     elif action == 'shop_enter':
@@ -916,13 +925,13 @@ def operate(uid, data=None, now=None):
                         elif item['kind'] == 'weapon':
                             if item_id in state.get('weapons',[]): raise ValueError('Оружие уже куплено')
                             state.setdefault('weapons',[]).append(item_id)
-                            state.setdefault('ammo',{})[item_id]=item['rounds']
+                            state.setdefault('ammo',{})[item_id]=item['rounds'];state.setdefault('magazines',{})[item_id]=world.MAGAZINES[item_id][0]
                         elif item['kind'] == 'ammo':
                             weapon=item['weapon']
                             if weapon not in state.get('weapons',[]): raise ValueError('Сначала купите это оружие')
                             previous=state.setdefault('ammo',{}).get(weapon,0)
                             if previous+item['rounds'] > 9999: raise ValueError('Боезапас полон')
-                            state['ammo'][weapon]=previous+item['rounds']
+                            state['ammo'][weapon]=previous+item['rounds'];world.refresh_magazines(state,now)
                         elif item['kind'] in ('medicine','food'):
                             pack=state.setdefault('consumables',{});previous=pack.get(item_id,0)
                             if previous>=99:raise ValueError('Не больше 99 предметов каждого вида')
@@ -1005,6 +1014,8 @@ def operate(uid, data=None, now=None):
                     elif action == 'store_car':
                         if item_id not in state['cars']:raise PermissionError('Машина вам не принадлежит')
                         held=parking_record(db,uid,item_id)
+                        wreck=db.get(world.WorldVehicle,(uid,item_id)) if item_id else None
+                        if wreck and wreck.hp==0:raise ValueError('Автомобиль уничтожен. Восстановите его в гараже')
                         if held and held.deadline<=now:raise ValueError('Заберите машину со штрафстоянки за 1500 Е')
                         if held:db.delete(held)
                         state.setdefault('garaged',[])
@@ -1019,12 +1030,17 @@ def operate(uid, data=None, now=None):
                         if not missing:raise ValueError('Ремонт не требуется')
                         if data.get('expected_amount',cost)!=cost:raise Conflict('Стоимость ремонта изменилась')
                         spend(db,uid,cost,'repair');amount=-cost;set_condition(db,uid,row.driving,100)
+                        ballistic=db.get(world.WorldVehicle,(uid,row.driving))
+                        if ballistic:ballistic.hp=300
                     elif action == 'combat_mode':
                         if item_id not in ('free','fists') and item_id not in state.get('weapons',[]):
                             raise PermissionError('Это оружие не куплено')
                         state['combat_mode']=item_id
+                        world.refresh_magazines(state,now)
                     elif action == 'attack':
-                        combat_attack(db,row,state,data,now)
+                        if data.get('target_kind') in ('air','npc','vehicle'):world.attack(db,row,state,data,now)
+                        else:combat_attack(db,row,state,data,now)
+                    elif action=='restore_vehicle':world.restore_vehicle(db,row,state,data,now)
                     elif action == 'paint':
                         if item_id not in state['cars']: raise PermissionError('Машина вам не принадлежит')
                         color=data.get('color')
@@ -1073,6 +1089,8 @@ def operate(uid, data=None, now=None):
                         if row.scene != 'city': raise ValueError('Сначала выйдите на улицу')
                         if item_id and item_id not in state['cars']: raise PermissionError('Машина вам не принадлежит')
                         held=parking_record(db,uid,item_id) if item_id else None
+                        wreck=db.get(world.WorldVehicle,(uid,item_id)) if item_id else None
+                        if wreck and wreck.hp==0:raise ValueError('Автомобиль уничтожен. Восстановите его в гараже')
                         if held and held.deadline<=now:raise ValueError('Машина на штрафстоянке. Получение — 1500 Е')
                         if row.driving and item_id!=row.driving and not legal_parking(row.x,row.y):
                             if not data.get('confirm_fine'):raise Conflict('Неправильная парковка: штраф 1000 Е. Припаркуйтесь или уберите машину в гараж')
@@ -1193,6 +1211,7 @@ def operate(uid, data=None, now=None):
                     state['version'] += 1
                     db.add(CityReceipt(user_id=uid, request_key=key, digest=digest, action=action,
                                        item=item_id, amount=amount, created=now))
+        world.tick(db,row,state,now)
         row.seen = now
         row.state = encode(state)
         db.flush()
@@ -1208,7 +1227,7 @@ def motion_snapshot(db,row,state,now):
                     'health':state.get('health',100),'life':state.get('life',0),'pose':state.get('pose'),'knocked_ms':max(0,round((state.get('knocked_until',0)-now)*1000)),
                     'condition':condition_for(db,row.user_id,row.driving) if row.driving else None},
             'fuel':state.get('fuel',{}).get(row.driving,100) if row.driving else None,
-            'motion':state.get('motion',{}),'ack':state.get('_motion_ack',{})}
+            'wanted':state.get('wanted',{}),'pickup_notice':state.get('pickup_notice'),'police_notice':state.get('police_notice'),'motion':state.get('motion',{}),'ack':state.get('_motion_ack',{})}
 
 
 def snapshot(db, row, state, now):
@@ -1259,7 +1278,7 @@ def snapshot(db, row, state, now):
         previews.append({'owner':row.user_id,'item':p.item,'x':depot['x']+45+i*76,'y':depot['y']+150,'angle':-math.pi/2,'color':state.get('car_colors',{}).get(p.item,ITEMS[p.item]['color'])})
     prices = public_prices(db)
     corpses=[{'x':v.x,'y':v.y,'appearance':json.loads(v.appearance),'remaining_ms':round((v.expires-now)*1000)} for v in db.query(CityDeath).filter(CityDeath.expires>now,CityDeath.x.between(row.x-700,row.x+700),CityDeath.y.between(row.y-700,row.y+700)).limit(30).all()] if row.scene=='city' and not state.get('interior') else []
-    return {'corpses':corpses,'impound_cars':previews,'traffic':traffic_at(now),'impounded':[p.item for p in own_parking if p.deadline<=now], 'parking_deadlines':{p.item:p.deadline for p in own_parking if p.deadline>now}, 'server_time':now, 'superadmin': is_super(row.user_id), 'prices': prices, 'fuel': state.get('fuel',{}).get(row.driving,100.0) if row.driving else None, 'boxing': bout_view(db, row.user_id, now), 'scenery_condition':{v['item']:conditions.get((0,v['item']),100) for v in [*SCENERY_CARS,*TRAFFIC]}, 'vehicles': vehicles, 'build': VERSION, 'self': {**person(row), 'scene': row.scene}, 'state': state,
+    return {'world':world.snapshot(db,row,state,now),'corpses':corpses,'impound_cars':previews,'traffic':traffic_at(now),'impounded':[p.item for p in own_parking if p.deadline<=now], 'parking_deadlines':{p.item:p.deadline for p in own_parking if p.deadline>now}, 'server_time':now, 'superadmin': is_super(row.user_id), 'prices': prices, 'fuel': state.get('fuel',{}).get(row.driving,100.0) if row.driving else None, 'boxing': bout_view(db, row.user_id, now), 'scenery_condition':{v['item']:conditions.get((0,v['item']),100) for v in [*SCENERY_CARS,*TRAFFIC]}, 'vehicles': vehicles, 'build': VERSION, 'self': {**person(row), 'scene': row.scene}, 'state': state,
             'balance': _wallet_read(db, row.user_id), 'level': 1+state['xp']//100,
             'peers': [person(p) for p in peers if not state.get('interior') and not json.loads(p.state).get('interior')], 'home': home_view}
 
@@ -1305,7 +1324,7 @@ async def catalog_api(req):
         if not allowed(db, uid): return j({'error': 'SCM City пока закрыт'}, 403)
         prices = public_prices(db)
     return j({'fuel':{'capacity':FUEL_CAPACITY,'per_second':FUEL_PER_SECOND,'empty_speed':EMPTY_CAR_SPEED}, 'items': [{**i,'price':prices[i['id']]} for i in CATALOG], 'prices': prices, 'map': {'w': WIDTH, 'h': HEIGHT, 'buildings': BUILDINGS,
-               'depot': DEPOT, 'landmarks': LANDMARKS, 'parking':PARKING, 'scenery_cars':SCENERY_CARS,'traffic':TRAFFIC,'walk_speed':55, 'benches':BENCHES}, 'walls': WALLS, 'floors': FLOORS, 'car_colors':CAR_COLORS})
+               'depot': DEPOT, 'landmarks': LANDMARKS, 'parking':PARKING, 'roads':ROADS,'signals':world.SIGNALS,'pedestrians':world.PEDESTRIANS, 'scenery_cars':SCENERY_CARS,'traffic':TRAFFIC,'walk_speed':55, 'benches':BENCHES}, 'walls': WALLS, 'floors': FLOORS, 'car_colors':CAR_COLORS})
 
 
 async def gangs_api(req):
@@ -1343,3 +1362,7 @@ def install_routes(app):
         return web.FileResponse(Path(__file__).with_name('city.js'), headers={'Cache-Control': 'no-cache'})
     app.router.add_get('/city', page)
     app.router.add_get('/city.js', script)
+
+
+import city_world as world
+if hasattr(world,'initialize'):world.initialize()

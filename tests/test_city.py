@@ -257,7 +257,7 @@ class CityTests(unittest.TestCase):
 
     def test_city_size_landmarks_and_banks_have_no_entry_action(self):
         self.assertEqual((city.WIDTH, city.HEIGHT), (3000, 2700))
-        self.assertLessEqual(len(city.BUILDINGS), 25)
+        self.assertLessEqual(len(city.BUILDINGS), 27)
         banks = [b for b in city.LANDMARKS if b['kind'] == 'bank']
         self.assertEqual({b['name'] for b in banks}, {'SCM БАНК', 'SCM Е-БАНК'})
         for b in banks:
@@ -436,10 +436,10 @@ class CityTests(unittest.TestCase):
         first=self.request('attack',target=2,damage=10000)
         city.operate(1,first,101);city.operate(1,first,101.1)
         self.assertEqual(city.operate(2,now=101.2)['self']['health'],90)
-        for i in range(1,9):city.operate(1,self.request('attack',target=2),101+i*.6)
-        self.assertEqual(city.operate(2,now=106)['self']['health'],10)
-        final=city.operate(1,self.request('attack',target=2),106.5)
-        victim=city.operate(2,now=106.6)
+        for i in range(1,9):city.operate(1,self.request('attack',target=2),101+i*.6+(2 if i>=7 else 0))
+        self.assertEqual(city.operate(2,now=108)['self']['health'],10)
+        final=city.operate(1,self.request('attack',target=2),108.5)
+        victim=city.operate(2,now=108.6)
         self.assertTrue(final['state']['combat_event']['defeated'])
         self.assertEqual(final['state']['ammo']['pistol'],20)
         self.assertEqual(victim['self']['health'],100)
@@ -521,7 +521,7 @@ class CityTests(unittest.TestCase):
             snapshot=city.operate(1,now=104+index)
             self.assertEqual(snapshot['state']['ammo'][weapon],0)
             if weapon=='pistol':self.assertEqual(snapshot['state']['ammo']['rifle'],90)
-        self.assertEqual(city.operate(2,now=106)['self']['health'],100)
+        self.assertEqual(city.operate(2,now=108)['self']['health'],100)
 
     def test_signed_identity_and_live_profile_gate(self):
         import time, hmac, hashlib, urllib.parse
@@ -1028,6 +1028,157 @@ class CityTests(unittest.TestCase):
         self.assertEqual(result['self']['scene'],'home:1:loft')
         self.assertEqual(len(result['state']['furniture']),1)
         self.assertEqual(city.operate(1,self.request('exit'),102)['self']['y'],city.ITEMS['loft']['door'][1])
+
+    def fire_weapon(self,weapon,kind='air',count=1,**target):
+        self.buy(weapon);city.operate(1,self.request('combat_mode',item=weapon),101)
+        now=102.;result=None
+        for _ in range(count):
+            current=city.operate(1,now=now)
+            now=max(now,current['state'].get('reload_until',{}).get(weapon,0)+.001)
+            result=city.operate(1,self.request('attack',target_kind=kind,**target),now)
+            now+=.56 if weapon=='pistol' else .21
+        return result,now
+
+    def test_real_catalog_contains_roads_signals_and_population(self):
+        import asyncio
+        with patch.object(city,'principal',return_value=1):response=asyncio.run(city.catalog_api(None))
+        catalog=json.loads(response.body)
+        self.assertEqual(catalog['map']['roads'],city.ROADS)
+        self.assertEqual(len(catalog['map']['signals']),8)
+        self.assertGreaterEqual(len(catalog['map']['pedestrians']),6)
+        self.assertIn('stops',catalog['map']['traffic'][0])
+
+    def test_pistol_seven_round_magazine_and_two_second_automatic_reload(self):
+        self.position(1,1000,2500);self.buy('pistol');city.operate(1,self.request('combat_mode',item='pistol'),100)
+        for i in range(7):result=city.operate(1,self.request('attack',target_kind='air',angle=3.14),101+i*.56)
+        end=101+6*.56;self.assertEqual(result['state']['magazines']['pistol'],0);self.assertEqual(result['state']['ammo']['pistol'],23)
+        self.assertAlmostEqual(result['state']['reload_until']['pistol'],end+2)
+        with self.assertRaisesRegex(ValueError,'перезарядка'):city.operate(1,self.request('attack',target_kind='air',angle=3.14),end+1.99)
+        result=city.operate(1,self.request('attack',target_kind='air',angle=3.14),end+2.01)
+        self.assertEqual(result['state']['magazines']['pistol'],6);self.assertEqual(result['state']['ammo']['pistol'],22)
+
+    def test_rifle_thirty_round_magazine_and_six_second_reload(self):
+        self.position(1,1000,2500);self.buy('rifle');city.operate(1,self.request('combat_mode',item='rifle'),100)
+        for i in range(30):result=city.operate(1,self.request('attack',target_kind='air',angle=3.14),101+i*.21)
+        end=101+29*.21;self.assertEqual(result['state']['magazines']['rifle'],0)
+        self.assertEqual(result['state']['ammo']['rifle'],60);self.assertAlmostEqual(result['state']['reload_until']['rifle'],end+6)
+        with self.assertRaisesRegex(ValueError,'перезарядка'):city.operate(1,self.request('attack',target_kind='air',angle=3.14),end+5.99)
+        result=city.operate(1,self.request('attack',target_kind='air',angle=3.14),end+6.01)
+        self.assertEqual(result['state']['magazines']['rifle'],29)
+
+    def test_shot_without_target_consumes_one_round_and_retry_is_safe(self):
+        self.position(1,1000,2500);self.buy('pistol');city.operate(1,self.request('combat_mode',item='pistol'),100)
+        req=self.request('attack',target_kind='air',angle=3.14)
+        a=city.operate(1,req,101);b=city.operate(1,req,102)
+        self.assertEqual(a['state']['ammo']['pistol'],29);self.assertEqual(b['state']['ammo']['pistol'],29)
+        self.assertEqual(a['state']['combat_event']['target_kind'],'air')
+        self.assertEqual(a['state']['combat_event']['damage'],0)
+
+    @patch.object(city.world,'crime')
+    def test_bot_car_requires_exactly_100_rifle_or_150_pistol_hits(self,_crime):
+        for weapon,count in [('rifle',100),('pistol',150)]:
+            item='npc_1' if weapon=='rifle' else 'npc_2';car=next(v for v in city.SCENERY_CARS if v['item']==item)
+            self.position(1,car['x']-60,car['y']);self.buy(weapon);self.buy(weapon+'_ammo');self.buy(weapon+'_ammo');self.buy(weapon+'_ammo');self.buy(weapon+'_ammo')
+            city.operate(1,self.request('combat_mode',item=weapon),101);now=300 if weapon=='pistol' else 102
+            for shot in range(count):
+                current=city.operate(1,now=now);now=max(now,current['state'].get('reload_until',{}).get(weapon,0)+.001)
+                req=self.request('attack',target_kind='vehicle',target_owner=0,item=item)
+                result=city.operate(1,req,now)
+                self.assertEqual(result['state']['combat_event']['defeated'],shot==count-1)
+                now+=.56 if weapon=='pistol' else .21
+            with self.session() as db:self.assertEqual(db.get(city.world.WorldVehicle,(0,item)).hp,0)
+            retry=city.operate(1,req,now);self.assertEqual(retry['state']['ammo'][weapon],result['state']['ammo'][weapon])
+            self.assertTrue(any(v['item']==item for v in result['world']['wrecks']))
+            self.assertFalse(any(v['item']==item for v in city.operate(1,now=now+11)['world']['wrecks']))
+
+    def test_fists_cannot_damage_a_vehicle(self):
+        city.operate(1,self.request('combat_mode',item='fists'),100)
+        self.position(1,715,1210)
+        with self.assertRaisesRegex(ValueError,'Кулаками'):city.operate(1,self.request('attack',target_kind='vehicle',target_owner=0,item='npc_1'),101)
+        with self.session() as db:self.assertIsNone(db.get(city.world.WorldVehicle,(0,'npc_1')))
+
+    def test_npc_death_body_ten_seconds_and_respawn_sixty(self):
+        self.buy('rifle');city.operate(1,self.request('combat_mode',item='rifle'),100)
+        for shot in range(5):
+            now=101+shot*.21
+            with self.session() as db:target=next(n for n in city.world.npc_view(db,now) if n['id']=='walker_1')
+            x,y=next((target['x']+dx,target['y']+dy) for dx,dy in [(0,-40),(0,40),(40,0),(-40,0)] if city.city_free(target['x']+dx,target['y']+dy) and city.world.clear_line((target['x']+dx,target['y']+dy),(target['x'],target['y'])))
+            self.position(1,x,y,moved=now)
+            result=city.operate(1,self.request('attack',target_kind='npc',npc='walker_1'),now)
+        dead=next(n for n in result['world']['npcs'] if n['id']=='walker_1');self.assertTrue(dead['dead'])
+        self.assertFalse(any(n['id']=='walker_1' for n in city.operate(1,now=now+11)['world']['npcs']))
+        respawn=next(n for n in city.operate(1,now=now+61)['world']['npcs'] if n['id']=='walker_1');self.assertFalse(respawn.get('dead',False));self.assertEqual(respawn['health'],100)
+
+    def test_money_drop_is_collected_once_and_cannot_be_claimed_remotely(self):
+        self.position(1,900,1080);self.position(2,900,1080)
+        with self.session() as db:db.add(city.world.WorldDrop(x=900,y=1080,amount=20,expires=500));db.commit()
+        a=city.operate(1,now=101);b=city.operate(2,now=101);again=city.operate(1,now=102)
+        self.assertEqual(a['balance'],100020);self.assertEqual(b['balance'],100000);self.assertEqual(again['balance'],100020)
+        with self.session() as db:self.assertEqual(db.query(models.PlusPoint).filter_by(reason='city_npc_pickup').count(),1)
+
+    def test_police_arrest_fine_1500_and_reconnect_clears_wanted(self):
+        self.position(1,900,1080);self.change_state(1,wanted={'level':1,'expires':500},police=[{'x':925,'y':1080,'angle':0,'last_shot':100}],_police_at=100)
+        a=city.operate(1,now=101);self.assertEqual(a['balance'],98500);self.assertNotIn('wanted',a['state'])
+        self.assertEqual(city.operate(1,now=102)['balance'],98500)
+        self.change_state(1,wanted={'level':5,'expires':1000},police=[])
+        self.assertNotIn('wanted',city.operate(1,self.request('arrive'),103)['state'])
+
+    def test_police_tenth_hit_respawns_at_hospital_without_looting(self):
+        self.position(1,900,1080);self.change_state(1,wanted={'level':2,'expires':500},police=[{'x':1050,'y':1080,'angle':3.14,'last_shot':100}],_police_at=100)
+        for i in range(9):result=city.operate(1,now=101+i*.6)
+        self.assertEqual(result['self']['health'],10)
+        result=city.operate(1,now=106.4);self.assertEqual(result['self']['health'],100);self.assertEqual(result['self']['life'],1)
+        self.assertEqual([result['self']['x'],result['self']['y']],next(b['door'] for b in city.LANDMARKS if b['kind']=='hospital'))
+        self.assertEqual(result['balance'],100000)
+
+    def test_hidden_wanted_expires_in_thirty_seconds_or_five_minutes(self):
+        self.position(1,900,925)
+        for level,duration in [(1,30),(5,300)]:
+            start=1000+level*500
+            self.change_state(1,wanted={'level':level,'expires':start+duration},police=[{'x':900,'y':390,'angle':0,'last_shot':start}],_world_at=0,_police_at=start)
+            before=city.operate(1,now=start+duration-.1);self.assertEqual(before['state']['wanted']['level'],level)
+            after=city.operate(1,now=start+duration+.3);self.assertNotIn('wanted',after['state'])
+
+    def test_traffic_stops_for_red_and_people_wait_for_crossing(self):
+        stopped=0;walk_wait=0
+        flow=city.TRAFFIC[0]
+        for t in range(30,300):
+            pose=city.world.motion(flow,t)
+            if pose['stopped']:
+                next_pose=city.world.motion(flow,t+.1)
+                if next_pose['stopped']:
+                    self.assertAlmostEqual(pose['x'],next_pose['x']);self.assertAlmostEqual(pose['y'],next_pose['y']);stopped+=1
+            person=city.world.motion(city.world.PEDESTRIANS[0],t)
+            if person['stopped']:walk_wait+=1
+        self.assertGreater(stopped,20);self.assertGreater(walk_wait,20)
+        self.assertTrue(city.world.green(25,'ped'));self.assertFalse(city.world.green(25,'ns'));self.assertFalse(city.world.green(25,'ew'))
+
+
+    def test_chase_police_are_visible_and_targetable_by_other_nearby_players(self):
+        self.position(1,900,1080);self.position(2,1110,1080)
+        self.change_state(1,wanted={'level':2,'expires':500},police=[{'x':1050,'y':1080,'angle':3.14,'last_shot':100}],_police_at=100)
+        self.buy('rifle',2);city.operate(2,self.request('combat_mode',item='rifle'),100)
+        view=city.operate(2,now=100.5)
+        self.assertTrue(any(p['id']=='chase_1_0' for p in view['world']['police']))
+        city.operate(2,self.request('attack',target_kind='npc',npc='chase_1_0'),101)
+        with self.session() as db:self.assertEqual(json.loads(db.get(city.CityPlayer,1).state)['police'][0]['hp'],240)
+
+    def test_two_players_cannot_duplicate_the_same_drop(self):
+        self.position(1,900,1080);self.position(2,900,1080)
+        with self.session() as db:db.add(city.world.WorldDrop(x=900,y=1080,amount=10,expires=500));db.commit()
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:results=list(pool.map(lambda uid:city.operate(uid,now=101),(1,2)))
+        self.assertEqual(sum(r['balance'] for r in results),200010)
+        with self.session() as db:self.assertEqual(db.query(models.PlusPoint).filter_by(reason='city_npc_pickup').count(),1)
+
+    def test_ammo_replenishment_starts_reload_without_a_failed_shot(self):
+        self.position(1,1000,2500);self.buy('pistol')
+        self.change_state(1,ammo={'pistol':0},magazines={'pistol':0},reload_until={})
+        result=city.operate(1,self.request('buy',item='pistol_ammo'),101)
+        self.assertEqual(result['state']['reload_until']['pistol'],103)
+        city.operate(1,self.request('combat_mode',item='pistol'),101.1)
+        with self.assertRaisesRegex(ValueError,'перезарядка'):city.operate(1,self.request('attack',target_kind='air',angle=3.14),102.9)
+        result=city.operate(1,self.request('attack',target_kind='air',angle=3.14),103.1)
+        self.assertEqual(result['state']['ammo']['pistol'],29)
 
 if __name__=='__main__':unittest.main()
 
