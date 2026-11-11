@@ -16,7 +16,7 @@ from roulette import is_admin, is_super, _wallet_read
 
 Base = declarative_base()
 FLAG = 'scm_city_public_enabled'
-VERSION = 'city-alpha-5'
+VERSION = 'city-alpha-6'
 WIDTH, HEIGHT = 5400, 4200
 SPAWN = [900, 1080]
 BUILDINGS = [
@@ -31,6 +31,7 @@ BUILDINGS = [
 ]
 # Preserve the original district and all existing home entrances.
 LANDMARKS = [
+    {'x': 3100, 'y': 620, 'w': 410, 'h': 270, 'name': 'ОРУЖИЕ • SCM ARMS', 'color': '#495452', 'kind': 'weapons'},
     {'x': 1930, 'y': 620, 'w': 430, 'h': 270, 'name': 'SCM БАНК', 'color': '#4a4969', 'kind': 'bank'},
     {'x': 1920, 'y': 140, 'w': 430, 'h': 250, 'name': 'SCM Е-БАНК', 'color': '#334e62', 'kind': 'bank'},
     {'x': 2510, 'y': 140, 'w': 400, 'h': 250, 'name': 'АЗС • NEON FUEL', 'color': '#355c62', 'kind': 'fuel'},
@@ -72,6 +73,11 @@ CATALOG = [
     {'id': 'rug', 'kind': 'furniture', 'name': 'Ковёр', 'price': 180, 'w': 3, 'h': 2, 'color': '#855879', 'rug': True},
 ]
 CATALOG.extend([
+    {'id':'g_class','kind':'car','name':'SCM G-Class · Гелик','price':45000,'speed':245,'color':'#3b4544'},
+    {'id':'pistol','kind':'weapon','name':'Пистолет','price':2500,'damage':10,'range':380,'cooldown':.55,'rounds':30},
+    {'id':'rifle','kind':'weapon','name':'Автомат','price':10000,'damage':20,'range':460,'cooldown':.2,'rounds':90},
+    {'id':'pistol_ammo','kind':'ammo','name':'Патроны для пистолета · 30','price':100,'weapon':'pistol','rounds':30},
+    {'id':'rifle_ammo','kind':'ammo','name':'Патроны для автомата · 90','price':250,'weapon':'rifle','rounds':90},
     {'id': 'gt_r', 'kind': 'car', 'name': 'SCM GT-R', 'price': 60000, 'speed': 370, 'color': '#bb4d46'},
     {'id': 'hyper', 'kind': 'car', 'name': 'SCM Hyperion', 'price': 120000, 'speed': 400, 'color': '#c3c9bd'},
     {'id': 'mens_street', 'kind': 'clothes', 'name': 'Мужской стрит-костюм', 'price': 250, 'gender': 'male', 'color': '#558fcd', 'style': 'pants'},
@@ -82,6 +88,8 @@ CATALOG.extend([
     {'id': 'womens_dress', 'kind': 'clothes', 'name': 'Вечернее платье', 'price': 900, 'gender': 'female', 'color': '#bd698c', 'style': 'skirt'},
 ])
 ITEMS = {item['id']: item for item in CATALOG}
+CAR_COLORS = ['#242c30','#e0dfd2','#aa4545','#497f9c','#53745c','#9b9e9c']
+SERVICE_PRICES = {'fuel':10, 'decoration':100, 'paint':200}
 DEPOT = [320, 1040]
 DESTINATIONS = [[1470, 940], [320, 430], [1480, 430], [900, 520]]
 WALLS = ['#54445b', '#38545a', '#625044', '#3c4260']
@@ -424,13 +432,13 @@ def move(db, row, state, data, now):
 
 def price_for(db, item):
     stored = db.query(Settings.value).filter_by(key='city_price_'+item).scalar()
-    default = 10 if item == 'fuel' else 100 if item == 'decoration' else ITEMS[item]['price']
+    default = SERVICE_PRICES[item] if item in SERVICE_PRICES else ITEMS[item]['price']
     return int(stored) if stored is not None else default
 
 
 def public_prices(db):
     stored = {key.removeprefix('city_price_'): int(value) for key,value in db.query(Settings.key, Settings.value).filter(Settings.key.like('city_price_%')).all()}
-    return {key: stored.get(key, 10 if key == 'fuel' else 100 if key == 'decoration' else ITEMS[key]['price']) for key in [*ITEMS, 'fuel', 'decoration']}
+    return {key: stored.get(key, SERVICE_PRICES[key] if key in SERVICE_PRICES else ITEMS[key]['price']) for key in [*ITEMS, *SERVICE_PRICES]}
 
 
 def spend(db, uid, price, item):
@@ -443,12 +451,54 @@ def spend(db, uid, price, item):
 class Conflict(ValueError): pass
 
 
+def combat_attack(db, row, state, data, now):
+    target = data.get('target')
+    if type(target) is not int or target <= 0 or target >= 2**63 or target == row.user_id:
+        raise ValueError('Выберите другого игрока')
+    victim = db.get(CityPlayer, target)
+    if victim is None or victim.seen < now-10: raise ValueError('Игрок уже не рядом')
+    if not allowed(db,target): raise ValueError('Игрок недоступен')
+    if row.scene != 'city' or victim.scene != 'city': raise ValueError('Бой доступен только на улице')
+    if row.driving or victim.driving: raise ValueError('Для боя выйдите из машины')
+    if any((view and view['status'] in ('waiting','active')) for view in (bout_view(db,row.user_id,now),bout_view(db,target,now))):
+        raise ValueError('Участники ринга недоступны для уличного боя')
+    other = json.loads(victim.state)
+    if max(state.get('protected_until',0),other.get('protected_until',0)) > now:
+        raise ValueError('После возрождения действует короткая защита')
+    mode = state.get('combat_mode','free')
+    if mode == 'fists': damage, reach, delay = 8, 58, .45
+    elif mode in ('pistol','rifle') and mode in state.get('weapons',[]):
+        item=ITEMS[mode];damage,reach,delay=item['damage'],item['range'],item['cooldown']
+        if state.get('ammo',{}).get(mode,0) <= 0: raise ValueError('Патроны закончились')
+    else: raise ValueError('Сначала выберите кулаки или своё оружие')
+    if now-state.get('last_attack',0) < delay: raise ValueError('Слишком рано для следующей атаки')
+    length=math.hypot(victim.x-row.x,victim.y-row.y)
+    if length > reach: raise ValueError('Цель слишком далеко')
+    steps=max(1,math.ceil(length/6))
+    if not all(city_free(row.x+(victim.x-row.x)*i/steps,row.y+(victim.y-row.y)*i/steps) for i in range(1,steps+1)):
+        raise ValueError('Между вами препятствие')
+    if mode in ('pistol','rifle'): state['ammo'][mode]-=1
+    hp=max(0,other.get('health',100)-damage);state['last_attack']=now
+    seq=state.get('attack_seq',0)+1;state['attack_seq']=seq
+    state['combat_event']={'seq':seq,'weapon':mode,'target':target,'damage':damage,'x':row.x,'y':row.y,'tx':victim.x,'ty':victim.y,'until':now+.7,'defeated':hp==0}
+    other['last_hit']={'by':row.user_id,'name':row.name,'until':now+.6}
+    if hp==0:
+        other.update(health=100,life=other.get('life',0)+1,protected_until=now+3,combat_mode='free')
+        victim.x,victim.y=SPAWN;victim.scene='city';victim.driving='';victim.moved=now
+    else: other['health']=hp
+    victim.state=encode(other)
+
+
 def operate(uid, data=None, now=None):
     now = time.time() if now is None else now
     with SessionLocal() as db:
         if isinstance(data, dict) and (str(data.get('action', '')).startswith('boxing_') or data.get('action') == 'set_price') and db.get_bind().dialect.name == 'postgresql':
             db.execute(text('SELECT pg_advisory_xact_lock(:arena)'), {'arena': -734903})
-        lock_user(db, uid)
+        target = data.get('target') if isinstance(data,dict) else None
+        if isinstance(data,dict) and data.get('action') == 'attack' and type(target) is int and 0 < target < 2**63 and db.get_bind().dialect.name == 'postgresql':
+            for participant in sorted({uid,target}):
+                db.execute(text('SELECT pg_advisory_xact_lock(:uid)'),{'uid':participant})
+        else: lock_user(db, uid)
         require_access(db, uid)
         row = player(db, uid, now)
         state = json.loads(row.state)
@@ -472,7 +522,7 @@ def operate(uid, data=None, now=None):
                 prior = db.query(CityReceipt).filter_by(user_id=uid, request_key=key).first()
                 if prior and prior.digest != digest: raise Conflict('Ключ уже использован')
                 if not prior:
-                    if action in ('enter','exit','drive','job_start','job_finish','say','wave','boxing_join','refuel') and 'position' in data:
+                    if action in ('enter','exit','drive','job_start','job_finish','say','wave','boxing_join','refuel','attack') and 'position' in data:
                         if not isinstance(data['position'],dict): raise ValueError('Некорректная позиция')
                         move(db,row,state,data['position'],now)
                     amount, item_id = 0, data.get('item', '')
@@ -490,9 +540,22 @@ def operate(uid, data=None, now=None):
                             slots = max([2]+[ITEMS[h]['slots'] for h in state['homes']])
                             if len(state['cars']) >= slots: raise ValueError('Нужна квартира с большим гаражом')
                             state['cars'].append(item_id)
+                            color=data.get('color',item['color'])
+                            if color not in CAR_COLORS and color != item['color']: raise ValueError('Выберите доступный цвет')
+                            state.setdefault('car_colors',{})[item_id]=color
                             px, py = (row.x, row.y) if row.scene == 'city' else SPAWN
                             garage[item_id] = CityVehicle(owner_id=uid, item=item_id, x=px+40 if city_free(px+40, py) else px, y=py, angle=row.angle)
                             db.add(garage[item_id])
+                        elif item['kind'] == 'weapon':
+                            if item_id in state.get('weapons',[]): raise ValueError('Оружие уже куплено')
+                            state.setdefault('weapons',[]).append(item_id)
+                            state.setdefault('ammo',{})[item_id]=item['rounds']
+                        elif item['kind'] == 'ammo':
+                            weapon=item['weapon']
+                            if weapon not in state.get('weapons',[]): raise ValueError('Сначала купите это оружие')
+                            previous=state.setdefault('ammo',{}).get(weapon,0)
+                            if previous+item['rounds'] > 9999: raise ValueError('Боезапас полон')
+                            state['ammo'][weapon]=previous+item['rounds']
                         elif item['kind'] == 'clothes':
                             if not state.get('gender'): raise ValueError('Сначала создайте персонажа')
                             if item['gender'] != state['gender']: raise ValueError('Этот наряд для другого персонажа')
@@ -504,9 +567,24 @@ def operate(uid, data=None, now=None):
                             state['next_item'] += 1
                         amount = -item['price']
                         spend(db, uid, item['price'], item_id)
+                    elif action == 'combat_mode':
+                        if item_id not in ('free','fists') and item_id not in state.get('weapons',[]):
+                            raise PermissionError('Это оружие не куплено')
+                        state['combat_mode']=item_id
+                    elif action == 'attack':
+                        combat_attack(db,row,state,data,now)
+                    elif action == 'paint':
+                        if item_id not in state['cars']: raise PermissionError('Машина вам не принадлежит')
+                        color=data.get('color')
+                        if color not in CAR_COLORS: raise ValueError('Выберите доступный цвет')
+                        cost=price_for(db,'paint')
+                        if data.get('expected_price',cost) != cost: raise Conflict('Цена перекраски изменилась')
+                        if state.get('car_colors',{}).get(item_id,ITEMS[item_id]['color']) != color:
+                            spend(db,uid,cost,'paint');amount=-cost
+                            state.setdefault('car_colors',{})[item_id]=color
                     elif action == 'set_price':
                         if not is_super(uid): raise PermissionError('Только для суперадминистраторов')
-                        if item_id not in ITEMS and item_id not in ('fuel','decoration'): raise ValueError('Неизвестная цена')
+                        if item_id not in ITEMS and item_id not in SERVICE_PRICES: raise ValueError('Неизвестная цена')
                         value = data.get('price')
                         if type(value) is not int or not (1 if item_id == 'fuel' else 0) <= value <= 1000000000:
                             raise ValueError('Введите целую цену от 0 до 1 000 000 000 Е (топливо — от 1 Е)')
@@ -655,6 +733,10 @@ def snapshot(db, row, state, now):
     def person(p):
         result = {'uid': p.user_id, 'name': p.name, 'x': p.x, 'y': p.y, 'angle': p.angle, 'driving': p.driving}
         outfit_state = state if p.user_id == row.user_id else json.loads(p.state)
+        result.update(health=outfit_state.get('health',100),life=outfit_state.get('life',0),combat_mode=outfit_state.get('combat_mode','free'),color=outfit_state.get('car_colors',{}).get(p.driving,ITEMS.get(p.driving,{}).get('color')))
+        event=outfit_state.get('combat_event',{})
+        if event.get('until',0)>now:
+            result['combat_event']={**event,'remaining_ms':round((event['until']-now)*1000)}
         result['appearance'] = {'gender': outfit_state.get('gender'), 'outfit': outfit_state.get('wearing', '')}
         nearby = math.hypot(p.x-row.x, p.y-row.y) <= (300 if row.scene == 'city' else 8)
         if nearby:
@@ -673,10 +755,10 @@ def snapshot(db, row, state, now):
         home_view = {'owner': owner, 'item': home, **room, 'furniture': host['furniture']}
     vehicles = []
     if row.scene == 'city':
-        parked = db.query(CityVehicle, CityPlayer.driving).join(CityPlayer, CityPlayer.user_id == CityVehicle.owner_id).filter(
+        parked = db.query(CityVehicle, CityPlayer.driving, CityPlayer.state).join(CityPlayer, CityPlayer.user_id == CityVehicle.owner_id).filter(
             CityVehicle.x.between(row.x-650, row.x+650), CityVehicle.y.between(row.y-650, row.y+650)).limit(60).all()
-        vehicles = [{'owner': v.owner_id, 'item': v.item, 'x': v.x, 'y': v.y, 'angle': v.angle}
-                    for v, driving in parked if driving != v.item]
+        vehicles = [{'owner': v.owner_id, 'item': v.item, 'x': v.x, 'y': v.y, 'angle': v.angle, 'color':json.loads(owner_state).get('car_colors',{}).get(v.item,ITEMS[v.item]['color'])}
+                    for v, driving, owner_state in parked if driving != v.item]
     prices = public_prices(db)
     return {'superadmin': is_super(row.user_id), 'prices': prices, 'fuel': state.get('fuel',{}).get(row.driving,100.0) if row.driving else None, 'boxing': bout_view(db, row.user_id, now), 'vehicles': vehicles, 'build': VERSION, 'self': {**person(row), 'scene': row.scene}, 'state': state,
             'balance': _wallet_read(db, row.user_id), 'level': 1+state['xp']//100,
@@ -724,7 +806,7 @@ async def catalog_api(req):
         if not allowed(db, uid): return j({'error': 'SCM City пока закрыт'}, 403)
         prices = public_prices(db)
     return j({'items': [{**i,'price':prices[i['id']]} for i in CATALOG], 'prices': prices, 'map': {'w': WIDTH, 'h': HEIGHT, 'buildings': BUILDINGS,
-               'depot': DEPOT, 'landmarks': LANDMARKS}, 'walls': WALLS, 'floors': FLOORS})
+               'depot': DEPOT, 'landmarks': LANDMARKS}, 'walls': WALLS, 'floors': FLOORS, 'car_colors':CAR_COLORS})
 
 
 async def directory_api(req):

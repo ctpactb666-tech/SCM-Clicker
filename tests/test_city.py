@@ -422,6 +422,88 @@ class CityTests(unittest.TestCase):
         self.assertEqual(city.operate(1,req,103)['self']['driving'],'compact')
         with self.session() as db:self.assertEqual(db.query(city.CityReceipt).count(),2)
 
+    def prepare_weapon(self, weapon):
+        self.buy(weapon)
+        self.position(1,900,1080);self.position(2,940,1080)
+        city.operate(1,self.request('combat_mode',item=weapon),100.5)
+
+    def test_pistol_exactly_ten_hits_and_attack_retry_does_not_duplicate(self):
+        self.prepare_weapon('pistol')
+        first=self.request('attack',target=2,damage=10000)
+        city.operate(1,first,101);city.operate(1,first,101.1)
+        self.assertEqual(city.operate(2,now=101.2)['self']['health'],90)
+        for i in range(1,9):city.operate(1,self.request('attack',target=2),101+i*.6)
+        self.assertEqual(city.operate(2,now=106)['self']['health'],10)
+        final=city.operate(1,self.request('attack',target=2),106.5)
+        victim=city.operate(2,now=106.6)
+        self.assertTrue(final['state']['combat_event']['defeated'])
+        self.assertEqual(final['state']['ammo']['pistol'],20)
+        self.assertEqual(victim['self']['health'],100)
+        self.assertEqual(victim['self']['life'],1)
+        self.assertEqual([victim['self']['x'],victim['self']['y']],city.SPAWN)
+        self.assertEqual(victim['balance'],100000)
+        with self.assertRaises(ValueError):city.operate(1,self.request('attack',target=2),107.2)
+
+    def test_rifle_five_hits_free_hands_and_fists(self):
+        self.prepare_weapon('rifle')
+        for i in range(4):city.operate(1,self.request('attack',target=2),101+i*.25)
+        self.assertEqual(city.operate(2,now=101.9)['self']['health'],20)
+        result=city.operate(1,self.request('attack',target=2),102)
+        self.assertTrue(result['state']['combat_event']['defeated'])
+        self.assertEqual(result['state']['ammo']['rifle'],85)
+        city.operate(1,self.request('combat_mode',item='free'),106)
+        with self.assertRaises(ValueError):city.operate(1,self.request('attack',target=2),106.1)
+        city.operate(1,self.request('combat_mode',item='fists'),107)
+        hit=city.operate(1,self.request('attack',target=2),107.5)
+        self.assertEqual(hit['state']['combat_event']['damage'],8)
+
+    def test_attack_range_wall_cooldown_ammo_and_boxing_guards(self):
+        self.prepare_weapon('pistol')
+        with self.assertRaises(PermissionError):city.operate(1,self.request('combat_mode',item='rifle'),101)
+        self.position(2,1350,1080)
+        with self.assertRaises(ValueError):city.operate(1,self.request('attack',target=2),101)
+        self.position(1,650,600);self.position(2,900,550)
+        with self.assertRaisesRegex(ValueError,'препятствие'):city.operate(1,self.request('attack',target=2),102)
+        self.position(1,900,1080);self.position(2,940,1080)
+        city.operate(1,self.request('attack',target=2),103)
+        with self.assertRaises(ValueError):city.operate(1,self.request('attack',target=2),103.1)
+        with self.session() as db:
+            row=db.get(city.CityPlayer,1);state=json.loads(row.state);state['ammo']['pistol']=0;row.state=city.encode(state);db.commit()
+        with self.assertRaisesRegex(ValueError,'Патроны'):city.operate(1,self.request('attack',target=2),104)
+        self.assertEqual(city.operate(2,now=104.1)['self']['health'],90)
+        self.join_boxers()
+        with self.assertRaises(ValueError):city.operate(1,self.request('attack',target=2),106)
+
+    def test_weapon_ammo_car_colour_and_paint_are_saved_and_credit_bank(self):
+        with self.session() as db:before=db.execute(models.BankTotals.select()).one().cents
+        bought=city.operate(1,self.request('buy',item='g_class',color='#e0dfd2'),100)
+        self.assertEqual(bought['vehicles'][0]['color'],'#e0dfd2')
+        self.buy('pistol');self.buy('pistol_ammo')
+        self.assertEqual(city.operate(1,now=101)['state']['ammo']['pistol'],60)
+        req=self.request('paint',item='g_class',color='#aa4545',expected_price=200)
+        city.operate(1,req,102);city.operate(1,req,103)
+        with self.assertRaises(ValueError):city.operate(1,self.request('paint',item='g_class',color='bad'),104)
+        city.init_city()
+        saved=city.operate(1,now=105)
+        self.assertEqual(saved['vehicles'][0]['color'],'#aa4545')
+        self.assertEqual(saved['state']['weapons'],['pistol'])
+        total=45000+2500+100+200
+        self.assertEqual(saved['balance'],100000-total)
+        with self.session() as db:self.assertEqual(db.execute(models.BankTotals.select()).one().cents-before,total*100)
+        city.operate(1,self.request('set_price',item='rifle',price=123),106)
+        self.assertEqual(self.buy('rifle')['prices']['rifle'],123)
+
+    def test_simultaneous_attacks_do_not_lose_health_changes(self):
+        city.set_public(1,True)
+        self.prepare_weapon('pistol')
+        self.buy('pistol',3);self.position(3,960,1080)
+        city.operate(3,self.request('combat_mode',item='pistol'),100.5)
+        requests={uid:self.request('attack',target=2) for uid in (1,3)}
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+            list(pool.map(lambda uid:city.operate(uid,requests[uid],101),(1,3)))
+        victim=city.operate(2,now=101.1)
+        self.assertEqual(victim['self']['health'],80)
+
     def test_signed_identity_and_live_profile_gate(self):
         import time, hmac, hashlib, urllib.parse
         from types import SimpleNamespace
