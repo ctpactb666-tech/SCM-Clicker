@@ -18,7 +18,7 @@ from roulette import is_admin, is_super, _wallet_read
 log=logging.getLogger('scm.city')
 Base = declarative_base()
 FLAG = 'scm_city_public_enabled'
-VERSION = 'city-alpha-9'
+VERSION = 'city-alpha-10'
 WIDTH, HEIGHT = 3000, 2200
 FUEL_CAPACITY = 100.0
 FUEL_PER_SECOND = 100.0 / (20 * 60)
@@ -467,11 +467,11 @@ def move(db, row, state, data, now):
     if any(type(v) not in (int, float) or not math.isfinite(v) for v in (x, y, angle)):
         raise ValueError('Некорректные координаты')
     if stream is not None:state['_motion_ack']={'stream':stream,'seq':seq}
-    dt = min(5.0, max(0, now-row.moved))
+    dt = min(12.0, max(0, now-row.moved))
     available=state.setdefault('fuel',{}).get(row.driving,FUEL_CAPACITY) if row.driving else None
     speed = (EMPTY_CAR_SPEED if available<=0 else ITEMS[row.driving]['speed']*(.2+.8*condition_for(db,row.user_id,row.driving)/100)) if row.driving else 175
     active=data.get('driving_seconds')
-    if active is not None and (type(active) not in (int,float) or not math.isfinite(active) or not 0<=active<=10):raise ValueError('Некорректное время движения')
+    if active is not None and (type(active) not in (int,float) or not math.isfinite(active) or not 0<=active<=12):raise ValueError('Некорректное время движения')
     if row.scene != 'city':
         owner, home, room, host = scene_home(db, row.scene)
         if owner != row.user_id and not room.get('open'):
@@ -492,17 +492,17 @@ def move(db, row, state, data, now):
     else:
         free = city_free
     trail = data.get('path', [])
-    if not isinstance(trail, list) or len(trail) > 128: raise ValueError('Некорректный маршрут')
+    if not isinstance(trail, list) or len(trail) > 512: raise ValueError('Некорректный маршрут')
     points = []
     for point in trail:
         if not isinstance(point, list) or len(point) != 2 or any(type(v) not in (int,float) or not math.isfinite(v) for v in point):
             raise ValueError('Некорректная точка маршрута')
         points.append(tuple(point))
     if not points or points[-1] != (x,y): points.append((x,y))
-    allowance=min(5.0,max(0,state.get('_move_credit',.6))+dt)
+    allowance=min(12.0,max(0,state.get('_move_credit',.6))+dt)
     obstacles=vehicle_obstacles(db,row,now) if row.scene=='city' else []
     budget=speed*allowance
-    fuel_clock=min(5.0,max(0,state.get('_fuel_time_credit',.6))+dt)
+    fuel_clock=min(12.0,max(0,state.get('_fuel_time_credit',.6))+dt)
     origin=(row.x,row.y);travelled=0;reason=None;hit=None
     if not trail and math.hypot(x-row.x,y-row.y)>budget+.01:
         state['_move_credit']=allowance;row.moved=now;state['motion']={'reason':'speed','partial':False};return
@@ -899,9 +899,19 @@ def operate(uid, data=None, now=None):
         row.seen = now
         row.state = encode(state)
         db.flush()
-        result = snapshot(db, row, state, now)
+        result = motion_snapshot(db,row,state,now) if data and data.get('action')=='move' and data.get('sync_only') is True else snapshot(db, row, state, now)
         db.commit()
         return result
+
+
+def motion_snapshot(db,row,state,now):
+    # Movement does not need prices, wallet totals, all homes or nearby inventory.
+    return {'motion_only':True,'build':VERSION,'server_time':now,
+            'self':{'uid':row.user_id,'name':row.name,'x':row.x,'y':row.y,'angle':row.angle,'scene':row.scene,'driving':row.driving,
+                    'health':state.get('health',100),'life':state.get('life',0),'pose':state.get('pose'),
+                    'condition':condition_for(db,row.user_id,row.driving) if row.driving else None},
+            'fuel':state.get('fuel',{}).get(row.driving,100) if row.driving else None,
+            'motion':state.get('motion',{}),'ack':state.get('_motion_ack',{})}
 
 
 def snapshot(db, row, state, now):

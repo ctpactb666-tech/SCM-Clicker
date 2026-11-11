@@ -756,4 +756,20 @@ class CityTests(unittest.TestCase):
         for bench in city.BENCHES:self.assertTrue(city.city_free(bench['x'],bench['y']+9))
         self.assertTrue(all(b['x']+b['w']<=city.WIDTH and b['y']+b['h']<=city.HEIGHT for b in city.BUILDINGS))
 
+
+
+    def test_light_movement_skips_wallet_prices_and_peer_snapshot(self):
+        self.position(1,900,1080)
+        with patch.object(city,'snapshot',side_effect=AssertionError('full snapshot forbidden')):
+            r=city.operate(1,{'action':'move','sync_only':True,'x':940,'y':1080,'path':[[920,1080],[940,1080]]},101)
+        self.assertTrue(r['motion_only']);self.assertEqual(r['self']['x'],940)
+        self.assertNotIn('balance',r);self.assertNotIn('prices',r);self.assertNotIn('peers',r)
+        self.assertEqual(city.operate(1,now=102)['self']['x'],940)
+
+    def test_long_latency_route_keeps_valid_travel_after_four_seconds(self):
+        self.position(1,900,1080)
+        # A 6-second response time must not invalidate lawful walking.
+        r=city.operate(1,{'action':'move','x':1850,'y':1080,'path':[[1200,1080],[1500,1080],[1850,1080]],'sync_only':True},106)
+        self.assertIsNone(r['motion']['reason']);self.assertEqual(r['self']['x'],1850)
+
 if __name__=='__main__':unittest.main()

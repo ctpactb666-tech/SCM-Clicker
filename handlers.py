@@ -1,3 +1,4 @@
+from bulk_delivery import remember_failure, clear_failure, skipped_delivery
 from private_replies import private_reply, cleanup_reply
 from roster_pagination import split_roster_message
 from delivery_reports import record_delivery_failure, send_delivery_failure_report, load_report, render_report
@@ -131,8 +132,11 @@ async def safe_send_message(bot, chat_id: int, text: str, *, delivery_failures=N
     Здесь: если Telegram просит подождать (RetryAfter) - ждём и пробуем ОДИН раз
     ещё, вместо того чтобы сразу терять сообщение. Возвращает True/False - дошло
     или нет (после повтора)."""
+    if skipped_delivery(delivery_failures, chat_id):
+        return False
     try:
         await bot.send_message(chat_id, text, **kwargs)
+        clear_failure(chat_id)
         return True
     except TelegramRetryAfter as e:
         try:
@@ -141,11 +145,13 @@ async def safe_send_message(bot, chat_id: int, text: str, *, delivery_failures=N
             return True
         except Exception as e2:
             record_delivery_failure(delivery_failures, chat_id, e2)
-            logger.warning(f"Не удалось отправить {chat_id} даже после повтора (RetryAfter): {e2}")
+            if remember_failure(chat_id,e2):logger.info("BULK_DELIVERY_UNAVAILABLE chat=%s reason=%s",chat_id,type(e2).__name__)
+            else:logger.warning(f"Не удалось отправить {chat_id} даже после повтора (RetryAfter): {e2}")
             return False
     except Exception as e:
         record_delivery_failure(delivery_failures, chat_id, e)
-        logger.warning(f"Не удалось отправить сообщение {chat_id}: {e}")
+        if remember_failure(chat_id,e):logger.info("BULK_DELIVERY_UNAVAILABLE chat=%s reason=%s",chat_id,type(e).__name__)
+        else:logger.warning(f"Не удалось отправить сообщение {chat_id}: {e}")
         return False
 
 def _is_markdown_parse_error(error: Exception) -> bool:
@@ -203,6 +209,8 @@ async def send_broadcast_message(bot, chat_id: int, text: str, photo: str = None
     одним сообщением с медиа и подписью. Если не умещается - медиа уходит
     без подписи (или с короткой), а полный текст - отдельным сообщением
     следом (уже с лимитом обычного текста, 4096)."""
+    if skipped_delivery(delivery_failures,chat_id):
+        return False
     try:
         caption = text if text and len(text) <= CAPTION_LIMIT else None
         followup_text = text if (text and len(text) > CAPTION_LIMIT) else None
@@ -237,7 +245,8 @@ async def send_broadcast_message(bot, chat_id: int, text: str, photo: str = None
         return True
     except Exception as e:
         record_delivery_failure(delivery_failures, chat_id, e)
-        logger.warning(f"Не удалось отправить рассылку {chat_id}: {e}")
+        if remember_failure(chat_id,e):logger.info("BULK_DELIVERY_UNAVAILABLE chat=%s reason=%s",chat_id,type(e).__name__)
+        else:logger.warning(f"Не удалось отправить рассылку {chat_id}: {e}")
         return False
 
 
@@ -2059,6 +2068,8 @@ class BlockedUserMiddleware(BaseMiddleware):
         user = getattr(event, 'from_user', None)
         if not user or user.is_bot:
             return await handler(event, data)
+        if isinstance(event,CallbackQuery) or (isinstance(event,Message) and event.chat.type=='private'):
+            clear_failure(user.id)
         # Group chatter is extremely frequent: check the ban only when a
         # message attempts a nickname registration. Private events and all
         # Telegram callback actions must always be checked.
