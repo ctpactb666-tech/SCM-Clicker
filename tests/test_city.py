@@ -183,6 +183,167 @@ class CityTests(unittest.TestCase):
         self.buy('sport',2)
         with self.assertRaises(PermissionError):city.operate(1,self.request('drive',item='sport'),101)
 
+    def test_parked_vehicle_exit_reenter_and_cannot_take_someone_elses(self):
+        self.buy('compact')
+        city.operate(1, self.request('drive', item='compact'), 101)
+        city.operate(1, {'action': 'move', 'x': 960, 'y': 1080, 'angle': 0}, 102)
+        parked = city.operate(1, self.request('drive', item=''), 103)
+        self.assertEqual(parked['self']['driving'], '')
+        vehicle = next(v for v in parked['vehicles'] if v['owner'] == 1)
+        self.assertEqual((vehicle['x'], vehicle['y']), (960, 1080))
+        self.assertNotEqual(parked['self']['x'], vehicle['x'])
+        city.init_city()
+        seated = city.operate(1, self.request('drive', item='compact', nearby=True), 104)
+        self.assertEqual(seated['self']['x'], 960)
+        self.assertEqual(seated['self']['driving'], 'compact')
+        self.assertEqual(seated['vehicles'], [])
+        with self.assertRaises(PermissionError):
+            city.operate(2, self.request('drive', item='compact', nearby=True), 104)
+        city.operate(1, self.request('drive', item=''), 105)
+        self.position(1, 1600, 1000)
+        with self.assertRaises(ValueError):
+            city.operate(1, self.request('drive', item='compact', nearby=True), 106)
+
+    def test_old_car_inventory_gets_parking_without_schema_changes(self):
+        city.operate(1, now=100)
+        with self.session() as db:
+            row = db.get(city.CityPlayer, 1)
+            state = json.loads(row.state);state['cars'] = ['compact']
+            row.state = city.encode(state);db.commit()
+        result = city.operate(1, now=101)
+        self.assertTrue(any(v['item'] == 'compact' for v in result['vehicles']))
+        self.assertEqual(result['balance'], 100000)
+
+    def test_local_speech_addressed_nearby_expires_and_does_not_spend(self):
+        self.position(1, 900, 1080);self.position(2, 940, 1080)
+        phrase = self.request('say', target=2, text='Привет, Макс!')
+        own = city.operate(1, phrase, 101)
+        self.assertEqual(own['balance'], 100000)
+        self.assertEqual(own['self']['speech']['text'], 'Привет, Макс!')
+        result = city.operate(2, now=102)
+        self.assertEqual(result['peers'][0]['speech']['to'], 'Игрок 2')
+        self.assertEqual(result['peers'][0]['speech']['remaining_ms'], 8000)
+        city.operate(1, phrase, 102)  # retry does not extend or duplicate speech
+        with self.session() as db:
+            row = db.get(city.CityPlayer, 1)
+            self.assertEqual(json.loads(row.state)['speech']['until'], 110)
+        city.operate(1, now=111)
+        result = city.operate(2, now=111)
+        self.assertNotIn('speech', result['peers'][0])
+
+    def test_local_speech_rate_limit_and_target_validation(self):
+        self.position(1, 900, 1080);self.position(2, 940, 1080)
+        city.operate(1, self.request('wave', target=2), 101)
+        with self.assertRaises(ValueError):city.operate(1, self.request('say', text='spam'), 102)
+        for target in (1, True, '2', 99):
+            with self.assertRaises(ValueError):city.operate(1, self.request('say', text='hey', target=target), 104)
+        for phrase in ('', 'x'*141, '\u202etext', 12):
+            with self.assertRaises(ValueError):city.operate(1, self.request('say', text=phrase), 104)
+        self.position(2, 1500, 1080)
+        with self.assertRaises(ValueError):city.operate(1, self.request('say', text='hey', target=2), 104)
+
+    def test_speech_not_visible_outside_nearby_range_or_in_other_scene(self):
+        self.position(1, 900, 1080);self.position(2, 1500, 1080)
+        city.operate(1, self.request('say', text='hello'), 101)
+        distant = city.operate(2, now=102)
+        self.assertNotIn('speech', distant['peers'][0])
+        self.buy('studio')
+        self.position(2, 6.5, 8, 'home:1:studio')
+        # Closed guest is removed from the room before receiving a world snapshot.
+        self.assertEqual(city.operate(2, now=103)['peers'], [])
+
+    def test_city_size_landmarks_and_banks_have_no_entry_action(self):
+        self.assertEqual((city.WIDTH, city.HEIGHT), (5400, 4200))
+        self.assertGreater(len(city.BUILDINGS), 50)
+        banks = [b for b in city.LANDMARKS if b['kind'] == 'bank']
+        self.assertEqual({b['name'] for b in banks}, {'SCM БАНК', 'SCM Е-БАНК'})
+        for b in banks:
+            self.position(1, b['x']+b['w']/2, b['y']+b['h']+45)
+            with self.assertRaises(ValueError):
+                city.operate(1, self.request('enter', item=b['name']), 101)
+
+    def test_avatar_clothing_purchase_equip_and_peer_appearance(self):
+        with self.assertRaises(ValueError):self.buy('womens_skirt')
+        city.operate(1, self.request('avatar', gender='female'), 100)
+        self.buy('womens_skirt')
+        dressed = city.operate(1, self.request('equip', item='womens_skirt'), 101)
+        self.assertEqual(dressed['balance'], 99750)
+        self.assertEqual(dressed['self']['appearance'], {'gender': 'female', 'outfit': 'womens_skirt'})
+        with self.assertRaises(ValueError):self.buy('mens_suit')
+        with self.assertRaises(PermissionError):city.operate(1, self.request('equip', item='womens_dress'), 102)
+        with self.assertRaises(ValueError):city.operate(1, self.request('avatar', gender='unknown'), 102)
+        with self.assertRaises(ValueError):city.operate(1, self.request('avatar', gender='male'), 102)
+        other = city.operate(2, now=102)
+        self.assertEqual(other['peers'][0]['appearance']['outfit'], 'womens_skirt')
+        city.init_city()
+        self.assertEqual(city.operate(1, now=103)['state']['wearing'], 'womens_skirt')
+
+    def join_boxers(self):
+        arena = next(b for b in city.LANDMARKS if b['kind'] == 'arena')
+        for uid in (1, 2):self.position(uid, arena['x']+arena['w']/2, arena['y']+arena['h']+45)
+        a = city.operate(1, self.request('boxing_join'), 101)
+        self.assertEqual(a['boxing']['status'], 'waiting')
+        b = city.operate(2, self.request('boxing_join'), 102)
+        self.assertEqual(b['boxing']['status'], 'active')
+        self.assertEqual([f['health'] for f in b['boxing']['fighters']], [100, 100])
+        return b
+
+    def test_boxing_two_players_health_guard_dodge_and_no_money(self):
+        self.join_boxers()
+        with self.assertRaises(ValueError):city.operate(1, self.request('boxing_jab'), 103)
+        jab = city.operate(1, self.request('boxing_jab', damage=1000), 106)
+        self.assertEqual(jab['boxing']['fighters'][1]['health'], 92)
+        with self.assertRaises(ValueError):city.operate(1, self.request('boxing_jab'), 106.1)
+        city.operate(2, self.request('boxing_guard'), 107)
+        blocked = city.operate(1, self.request('boxing_heavy'), 107.2)
+        self.assertEqual(blocked['boxing']['fighters'][1]['health'], 88)
+        city.operate(2, self.request('boxing_dodge'), 109)
+        dodged = city.operate(1, self.request('boxing_jab'), 109.1)
+        self.assertEqual(dodged['boxing']['fighters'][1]['health'], 88)
+        self.assertEqual(dodged['balance'], 100000)
+        other = city.operate(2, now=109.2)
+        self.assertEqual(other['boxing']['fighters'][1]['health'], 88)
+
+    def test_boxing_win_and_return_to_city(self):
+        self.join_boxers()
+        for i in range(6):result = city.operate(1, self.request('boxing_heavy'), 106+i*4)
+        self.assertEqual(result['boxing']['status'], 'finished')
+        self.assertEqual(result['boxing']['winner'], 1)
+        self.assertEqual(result['boxing']['fighters'][1]['health'], 0)
+        exited = city.operate(1, self.request('boxing_leave'), 132)
+        self.assertIsNone(exited['boxing'])
+        self.assertEqual(exited['self']['scene'], 'city')
+        self.assertEqual(exited['balance'], 100000)
+
+    def test_boxing_join_concurrency_creates_one_match_and_hit_retry_once(self):
+        arena = next(b for b in city.LANDMARKS if b['kind'] == 'arena')
+        for uid in (1, 2):self.position(uid, arena['x']+arena['w']/2, arena['y']+arena['h']+45)
+        reqs = {uid:self.request('boxing_join') for uid in (1,2)}
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+            list(pool.map(lambda uid:city.operate(uid, reqs[uid], 101), (1,2)))
+        with self.session() as db:
+            self.assertEqual(db.query(city.CityBoxing).count(), 1)
+            self.assertEqual(db.query(city.CityBoxing).one().status, 'active')
+        req = self.request('boxing_jab')
+        a = city.operate(1, req, 106);b = city.operate(1, req, 106.1)
+        hp_a = {f['uid']: f['health'] for f in a['boxing']['fighters']}
+        hp_b = {f['uid']: f['health'] for f in b['boxing']['fighters']}
+        self.assertEqual(hp_a, hp_b)
+        self.assertEqual(hp_b[2], 92)
+
+    def test_boxing_queue_expiry_leave_and_world_movement_blocked(self):
+        active = self.join_boxers()
+        row = active['self']
+        moved = city.operate(2, {'action': 'move', 'x': row['x']+20, 'y': row['y'], 'angle': 0}, 106)
+        self.assertEqual(moved['self']['x'], row['x'])
+        city.operate(1, self.request('boxing_leave'), 107)
+        self.assertEqual(city.operate(2, now=108)['boxing']['winner'], 2)
+        with self.assertRaises(ValueError):city.operate(1, self.request('boxing_jab'), 109)
+        timeout = city.operate(2, self.request('boxing_join'), 110)
+        self.assertEqual(timeout['boxing']['status'], 'waiting')
+        self.assertEqual(city.operate(2, now=210)['boxing']['status'], 'finished')
+        self.assertIsNone(city.operate(2, self.request('boxing_leave'), 211)['boxing'])
+
     def test_signed_identity_and_live_profile_gate(self):
         import time, hmac, hashlib, urllib.parse
         from types import SimpleNamespace
@@ -202,7 +363,7 @@ class CityTests(unittest.TestCase):
     def test_full_backup_restores_city_property_and_receipts(self):
         import sqlite3
         from combined_backup import create_combined_backup, restore_combined_backup_to_empty
-        self.buy('studio');self.buy('sofa')
+        self.buy('studio');self.buy('sofa');self.buy('compact')
         clicker=Path(self.temp.name)/'clicker.db'
         with sqlite3.connect(clicker) as conn:conn.execute('CREATE TABLE fixture (id INTEGER PRIMARY KEY)')
         archive=Path(self.temp.name)/'backup.zip'
@@ -216,8 +377,9 @@ class CityTests(unittest.TestCase):
                 row=db.get(city.CityPlayer,1)
                 self.assertIn('studio',json.loads(row.state)['homes'])
                 self.assertEqual(len(json.loads(row.state)['furniture']),1)
-                self.assertEqual(db.query(city.CityReceipt).count(),2)
-                self.assertEqual(city._wallet_read(db,1),91550)
+                self.assertEqual(db.query(city.CityReceipt).count(),3)
+                self.assertEqual(city._wallet_read(db,1),88550)
+                self.assertEqual(db.query(city.CityVehicle).count(), 1)
         finally:restored.dispose()
 
 

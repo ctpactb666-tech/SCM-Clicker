@@ -4,6 +4,7 @@ import json
 import math
 import re
 import time
+import unicodedata
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -15,8 +16,8 @@ from roulette import is_admin, is_super, _wallet_read
 
 Base = declarative_base()
 FLAG = 'scm_city_public_enabled'
-VERSION = 'city-alpha-2'
-WIDTH, HEIGHT = 1800, 1400
+VERSION = 'city-alpha-3'
+WIDTH, HEIGHT = 5400, 4200
 SPAWN = [900, 1080]
 BUILDINGS = [
     {'x': 100, 'y': 100, 'w': 440, 'h': 260, 'name': 'ЖИЛОЙ КВАРТАЛ', 'color': '#4a3852'},
@@ -28,6 +29,29 @@ BUILDINGS = [
     {'x': 100, 'y': 1100, 'w': 440, 'h': 210, 'name': 'ПОЧТА • РАБОТА', 'color': '#3f4358'},
     {'x': 1260, 'y': 1100, 'w': 430, 'h': 210, 'name': 'ПАРК', 'color': '#294a45'},
 ]
+# Preserve the original district and all existing home entrances.
+LANDMARKS = [
+    {'x': 1930, 'y': 620, 'w': 430, 'h': 270, 'name': 'SCM БАНК', 'color': '#4a4969', 'kind': 'bank'},
+    {'x': 1920, 'y': 140, 'w': 430, 'h': 250, 'name': 'SCM Е-БАНК', 'color': '#334e62', 'kind': 'bank'},
+    {'x': 2510, 'y': 140, 'w': 400, 'h': 250, 'name': 'АЗС • NEON FUEL', 'color': '#355c62', 'kind': 'fuel'},
+    {'x': 2510, 'y': 620, 'w': 400, 'h': 270, 'name': 'ОДЕЖДА • SCM STYLE', 'color': '#604463', 'kind': 'clothing'},
+    {'x': 3100, 'y': 140, 'w': 410, 'h': 250, 'name': 'БОКС • SCM ARENA', 'color': '#655240', 'kind': 'arena'},
+    {'x': 3670, 'y': 140, 'w': 420, 'h': 250, 'name': 'КИНО • STARLIGHT', 'color': '#5b365e', 'kind': 'cinema'},
+    {'x': 1930, 'y': 1650, 'w': 430, 'h': 300, 'name': 'ПАРК АТТРАКЦИОНОВ', 'color': '#3b5754', 'kind': 'fair'},
+    {'x': 3680, 'y': 1650, 'w': 420, 'h': 300, 'name': 'СТАДИОН SCM', 'color': '#385c47', 'kind': 'stadium'},
+    {'x': 4250, 'y': 2700, 'w': 420, 'h': 300, 'name': 'ЛАЗУРНАЯ НАБЕРЕЖНАЯ', 'color': '#315e69', 'kind': 'waterfront'},
+]
+BUILDINGS.extend(LANDMARKS)
+for district_y in range(0, 8):
+    for district_x in range(0, 9):
+        if district_x < 3 and district_y < 3: continue
+        x, y = 100+district_x*580, 100+district_y*520
+        if x+430 > WIDTH-40 or y+280 > HEIGHT-40: continue
+        if any(x < b['x']+b['w']+30 and x+430 > b['x']-30 and y < b['y']+b['h']+45 and y+280 > b['y']-30 for b in BUILDINGS): continue
+        BUILDINGS.append({'x': x, 'y': y, 'w': 420, 'h': 260,
+                          'name': ['КАФЕ • ЛИПА', 'МАГАЗИН • 24', 'ЖИЛОЙ КВАРТАЛ', 'МАСТЕРСКАЯ', 'ОТЕЛЬ SCM'][(district_x+district_y)%5],
+                          'color': ['#4e4159', '#345260', '#575064', '#3f5752'][(district_x*3+district_y)%4]})
+
 CATALOG = [
     {'id': 'studio', 'kind': 'home', 'name': 'Студия на Липовой', 'price': 8000, 'w': 12, 'h': 9, 'slots': 2, 'door': [320, 390]},
     {'id': 'loft', 'kind': 'home', 'name': 'Лофт в центре', 'price': 25000, 'w': 16, 'h': 11, 'slots': 4, 'door': [900, 390]},
@@ -47,6 +71,14 @@ CATALOG = [
     {'id': 'vase', 'kind': 'furniture', 'name': 'Ваза', 'price': 80, 'w': 1, 'h': 1, 'color': '#b3bdd9', 'small': True},
     {'id': 'rug', 'kind': 'furniture', 'name': 'Ковёр', 'price': 180, 'w': 3, 'h': 2, 'color': '#855879', 'rug': True},
 ]
+CATALOG.extend([
+    {'id': 'mens_street', 'kind': 'clothes', 'name': 'Мужской стрит-костюм', 'price': 250, 'gender': 'male', 'color': '#558fcd', 'style': 'pants'},
+    {'id': 'mens_sport', 'kind': 'clothes', 'name': 'Мужской спортивный костюм', 'price': 450, 'gender': 'male', 'color': '#df9866', 'style': 'pants'},
+    {'id': 'mens_suit', 'kind': 'clothes', 'name': 'Мужской деловой костюм', 'price': 900, 'gender': 'male', 'color': '#525f79', 'style': 'pants'},
+    {'id': 'womens_skirt', 'kind': 'clothes', 'name': 'Юбка и блузка', 'price': 250, 'gender': 'female', 'color': '#d285b1', 'style': 'skirt'},
+    {'id': 'womens_sport', 'kind': 'clothes', 'name': 'Женский спортивный костюм', 'price': 450, 'gender': 'female', 'color': '#9e8bd2', 'style': 'pants'},
+    {'id': 'womens_dress', 'kind': 'clothes', 'name': 'Вечернее платье', 'price': 900, 'gender': 'female', 'color': '#bd698c', 'style': 'skirt'},
+])
 ITEMS = {item['id']: item for item in CATALOG}
 DEPOT = [320, 1040]
 DESTINATIONS = [[1470, 940], [320, 430], [1480, 430], [900, 520]]
@@ -66,6 +98,119 @@ class CityPlayer(Base):
     state = Column(Text, nullable=False)
     seen = Column(Float, nullable=False, default=0, index=True)
     moved = Column(Float, nullable=False, default=0)
+
+
+class CityVehicle(Base):
+    __tablename__ = 'scm_city_vehicles'
+    id = Column(Integer, primary_key=True)
+    owner_id = Column(BigInteger, nullable=False, index=True)
+    item = Column(String(30), nullable=False)
+    x = Column(Float, nullable=False)
+    y = Column(Float, nullable=False)
+    angle = Column(Float, nullable=False, default=0)
+    __table_args__ = (UniqueConstraint('owner_id', 'item', name='uq_city_vehicle_owner_item'),)
+
+
+class CityBoxing(Base):
+    __tablename__ = 'scm_city_boxing'
+    id = Column(Integer, primary_key=True)
+    p1 = Column(BigInteger, nullable=False, index=True)
+    p2 = Column(BigInteger, nullable=True, index=True)
+    status = Column(String(16), nullable=False, index=True)
+    body = Column(Text, nullable=False)
+    updated = Column(Float, nullable=False)
+
+
+def latest_bout(db, uid):
+    return db.query(CityBoxing).filter((CityBoxing.p1 == uid) | (CityBoxing.p2 == uid)).order_by(CityBoxing.id.desc()).first()
+
+
+def bout_view(db, uid, now):
+    bout = latest_bout(db, uid)
+    if bout is None: return None
+    body = json.loads(bout.body)
+    if uid in body.get('dismissed', []): return None
+    status = bout.status
+    winner = body.get('winner')
+    if status == 'waiting' and now > body['expires']:
+        status = 'finished'
+    if status == 'active' and now > body['expires']:
+        status = 'finished'
+        hp = body['health'];winner = None if hp[0] == hp[1] else (bout.p1 if hp[0] > hp[1] else bout.p2)
+    fighters = []
+    for index, actor in enumerate([bout.p1, bout.p2]):
+        if actor is None: continue
+        p = db.get(CityPlayer, actor);state = json.loads(p.state)
+        fighters.append({'uid': actor, 'name': p.name, 'health': body['health'][index],
+                         'stamina': min(100, body['stamina'][index]+max(0, now-body['stamina_at'])*9),
+                         'guard': body['guard'][index] > now, 'dodge': body['dodge'][index] > now,
+                         'appearance': {'gender': state.get('gender'), 'outfit': state.get('wearing', '')}})
+    return {'id': bout.id, 'status': status, 'fighters': fighters, 'winner': winner,
+            'starts_ms': round((body['starts']-now)*1000), 'remaining_ms': max(0, round((body['expires']-now)*1000)),
+            'event': body.get('event'), 'server_ms': round(now*1000)}
+
+
+def boxing_action(db, row, action, data, now):
+    bout = latest_bout(db, row.user_id)
+    if bout is not None:
+        body = json.loads(bout.body)
+        if bout.status in ('waiting', 'active') and now > body['expires']:
+            bout.status = 'finished'
+            hp = body['health'];body['winner'] = None if hp[0] == hp[1] or bout.p2 is None else (bout.p1 if hp[0] > hp[1] else bout.p2)
+            bout.body = encode(body)
+    if action == 'boxing_join':
+        arena = next(b for b in LANDMARKS if b['kind'] == 'arena')
+        if not near(row, [arena['x']+arena['w']/2, arena['y']+arena['h']+45], 140):
+            raise ValueError('Подойдите ко входу в бокс-арену')
+        if row.driving: raise ValueError('Сначала выйдите из машины')
+        if bout is not None and bout.status in ('waiting', 'active'): return
+        waiting = db.query(CityBoxing).filter(CityBoxing.status == 'waiting', CityBoxing.p1 != row.user_id).order_by(CityBoxing.id).all()
+        for candidate in waiting:
+            body = json.loads(candidate.body)
+            if now > body['expires']:
+                candidate.status = 'finished';continue
+            host = db.get(CityPlayer, candidate.p1)
+            if host is None or host.seen < now-10:
+                candidate.status = 'finished';continue
+            candidate.p2 = row.user_id;candidate.status = 'active'
+            body.update(starts=now+3, expires=now+123, stamina_at=now)
+            candidate.body = encode(body);candidate.updated = now
+            return
+        body = {'health': [100, 100], 'stamina': [100, 100], 'stamina_at': now,
+                'last': [0, 0], 'guard': [0, 0], 'dodge': [0, 0], 'starts': now,
+                'expires': now+90, 'winner': None, 'dismissed': []}
+        db.add(CityBoxing(p1=row.user_id, status='waiting', body=encode(body), updated=now))
+        return
+    if bout is None: raise ValueError('Сначала войдите на бокс-арену')
+    body = json.loads(bout.body)
+    index = 0 if bout.p1 == row.user_id else 1
+    if action == 'boxing_leave':
+        if bout.status == 'active': body['winner'] = bout.p2 if index == 0 else bout.p1
+        bout.status = 'finished';body.setdefault('dismissed', []).append(row.user_id)
+    else:
+        if bout.status != 'active': raise ValueError('Дождитесь соперника или начните новый бой')
+        if now < body['starts']: raise ValueError('Бой начнётся после отсчёта')
+        costs = {'boxing_jab': (12, .45), 'boxing_heavy': (25, .9), 'boxing_guard': (9, .3), 'boxing_dodge': (18, .6)}
+        if action not in costs: raise ValueError('Неизвестное действие на ринге')
+        cost, delay = costs[action]
+        if now-body['last'][index] < delay: raise ValueError('Дайте бойцу восстановиться')
+        body['stamina'] = [min(100, v+max(0, now-body['stamina_at'])*9) for v in body['stamina']]
+        body['stamina_at'] = now
+        if body['stamina'][index] < cost: raise ValueError('Не хватает выносливости')
+        body['stamina'][index] -= cost;body['last'][index] = now
+        opponent = 1-index;damage = 0
+        if action == 'boxing_guard': body['guard'][index] = now+1.0
+        elif action == 'boxing_dodge': body['dodge'][index] = now+.65
+        else:
+            body['guard'][index] = 0
+            if body['dodge'][opponent] <= now:
+                damage = (8 if action == 'boxing_jab' else 17)
+                if body['guard'][opponent] > now: damage = max(1, damage//4)
+                body['health'][opponent] = max(0, body['health'][opponent]-damage)
+        body['event'] = {'actor': row.user_id, 'action': action, 'damage': damage, 'at_ms': round(now*1000)}
+        if body['health'][opponent] == 0:
+            bout.status = 'finished';body['winner'] = row.user_id
+    bout.body = encode(body);bout.updated = now
 
 
 class CityReceipt(Base):
@@ -269,15 +414,24 @@ class Conflict(ValueError): pass
 def operate(uid, data=None, now=None):
     now = time.time() if now is None else now
     with SessionLocal() as db:
+        if isinstance(data, dict) and str(data.get('action', '')).startswith('boxing_') and db.get_bind().dialect.name == 'postgresql':
+            db.execute(text('SELECT pg_advisory_xact_lock(:arena)'), {'arena': -734903})
         lock_user(db, uid)
         require_access(db, uid)
         row = player(db, uid, now)
         state = json.loads(row.state)
+        garage = {v.item: v for v in db.query(CityVehicle).filter_by(owner_id=uid).all()}
+        for car in state['cars']:
+            if car not in garage:
+                garage[car] = CityVehicle(owner_id=uid, item=car, x=SPAWN[0]+45, y=SPAWN[1], angle=0)
+                db.add(garage[car])
         if data is not None:
             if not isinstance(data, dict): raise ValueError('Некорректный запрос')
             action = data.get('action')
+            if not isinstance(action, str): raise ValueError('Некорректное действие')
             if action == 'move':
-                move(db, row, state, data, now)
+                bout = bout_view(db, uid, now)
+                if not bout or bout['status'] == 'finished': move(db, row, state, data, now)
             else:
                 key = data.get('request_key')
                 if not isinstance(key, str) or not re.fullmatch(r'[A-Za-z0-9_-]{16,80}', key):
@@ -299,15 +453,50 @@ def operate(uid, data=None, now=None):
                             slots = max([2]+[ITEMS[h]['slots'] for h in state['homes']])
                             if len(state['cars']) >= slots: raise ValueError('Нужна квартира с большим гаражом')
                             state['cars'].append(item_id)
+                            px, py = (row.x, row.y) if row.scene == 'city' else SPAWN
+                            garage[item_id] = CityVehicle(owner_id=uid, item=item_id, x=px+40 if city_free(px+40, py) else px, y=py, angle=row.angle)
+                            db.add(garage[item_id])
+                        elif item['kind'] == 'clothes':
+                            if not state.get('gender'): raise ValueError('Сначала создайте персонажа')
+                            if item['gender'] != state['gender']: raise ValueError('Этот наряд для другого персонажа')
+                            if item_id in state.get('clothes', []): raise ValueError('Одежда уже куплена')
+                            state.setdefault('clothes', []).append(item_id)
                         else:
                             if len(state['furniture']) >= 300: raise ValueError('Склад заполнен: 300 предметов')
                             state['furniture'].append({'id': state['next_item'], 'item': item_id})
                             state['next_item'] += 1
                         amount = -item['price']
                         spend(db, uid, item['price'], item_id)
+                    elif action.startswith('boxing_'):
+                        boxing_action(db, row, action, data, now)
+                    elif action == 'avatar':
+                        gender = data.get('gender')
+                        if gender not in ('male', 'female'): raise ValueError('Выберите мужского или женского персонажа')
+                        if state.get('gender') and state['gender'] != gender: raise ValueError('Персонаж уже создан')
+                        state['gender'] = gender
+                    elif action == 'equip':
+                        if item_id not in state.get('clothes', []): raise PermissionError('Сначала купите эту одежду')
+                        if ITEMS[item_id].get('gender') != state.get('gender'): raise ValueError('Наряд не подходит персонажу')
+                        state['wearing'] = item_id
                     elif action == 'drive':
                         if row.scene != 'city': raise ValueError('Сначала выйдите на улицу')
                         if item_id and item_id not in state['cars']: raise PermissionError('Машина вам не принадлежит')
+                        if row.driving:
+                            parked = garage[row.driving]
+                            parked.x, parked.y, parked.angle = row.x, row.y, row.angle
+                        if item_id:
+                            vehicle = garage[item_id]
+                            if data.get('nearby'):
+                                if math.hypot(row.x-vehicle.x, row.y-vehicle.y) > 90:
+                                    raise ValueError('Подойдите к своей машине')
+                                row.x, row.y, row.angle = vehicle.x, vehicle.y, vehicle.angle
+                            else:
+                                vehicle.x, vehicle.y, vehicle.angle = row.x, row.y, row.angle
+                        else:
+                            for dx, dy in [(40, 0), (-40, 0), (0, 40), (0, -40)]:
+                                if city_free(row.x+dx, row.y+dy):
+                                    row.x, row.y = row.x+dx, row.y+dy
+                                    break
                         row.driving = item_id
                         row.moved = now
                     elif action == 'enter':
@@ -361,6 +550,32 @@ def operate(uid, data=None, now=None):
                         core_delta(None, uid, amount, giver=uid, reason='city_delivery', bot_db=db)
                         state['daily']['earned'] += amount
                         state['xp'] += 25; state['job'] = None; state['last_job'] = now
+                    elif action in ('say', 'wave'):
+                        # Local speech is visible to nearby players, never sent to Telegram.
+                        target = data.get('target')
+                        addressed = None
+                        if target is not None:
+                            if type(target) is not int or target <= 0 or target == uid:
+                                raise ValueError('Выберите другого игрока')
+                            addressed = db.get(CityPlayer, target)
+                            reach = 180 if row.scene == 'city' else 5
+                            if (addressed is None or addressed.scene != row.scene or addressed.seen < now-10
+                                    or math.hypot(addressed.x-row.x, addressed.y-row.y) > reach):
+                                raise ValueError('Подойдите ближе к игроку')
+                        if now-state.get('last_social', 0) < 2:
+                            raise ValueError('Подождите 2 секунды перед следующим сообщением')
+                        if action == 'say':
+                            phrase = data.get('text')
+                            if not isinstance(phrase, str): raise ValueError('Введите сообщение')
+                            phrase = ' '.join(phrase.split())
+                            if not phrase or len(phrase) > 140 or any(unicodedata.category(c) in ('Cc', 'Cf') for c in phrase):
+                                raise ValueError('Сообщение: от 1 до 140 символов, без скрытых команд')
+                        else:
+                            phrase = 'Привет!' if addressed is None else 'Привет, '+addressed.name+'!'
+                            state['gesture'] = {'kind': 'wave', 'until': now+4}
+                        state['speech'] = {'text': phrase, 'to': addressed.name if addressed else '',
+                                           'until': now+9}
+                        state['last_social'] = now
                     elif action == 'job_cancel': state['job'] = None
                     else: raise ValueError('Неизвестное действие')
                     state['version'] += 1
@@ -378,12 +593,31 @@ def snapshot(db, row, state, now):
     peers = db.query(CityPlayer).filter(CityPlayer.seen >= now-10, CityPlayer.scene == row.scene,
                                         CityPlayer.user_id != row.user_id).limit(30).all()
     def person(p):
-        return {'uid': p.user_id, 'name': p.name, 'x': p.x, 'y': p.y, 'angle': p.angle, 'driving': p.driving}
+        result = {'uid': p.user_id, 'name': p.name, 'x': p.x, 'y': p.y, 'angle': p.angle, 'driving': p.driving}
+        outfit_state = state if p.user_id == row.user_id else json.loads(p.state)
+        result['appearance'] = {'gender': outfit_state.get('gender'), 'outfit': outfit_state.get('wearing', '')}
+        nearby = math.hypot(p.x-row.x, p.y-row.y) <= (300 if row.scene == 'city' else 8)
+        if nearby:
+            social = state if p.user_id == row.user_id else json.loads(p.state)
+            speech = social.get('speech', {})
+            if speech.get('until', 0) > now:
+                result['speech'] = {'text': speech['text'], 'to': speech.get('to', ''),
+                                    'remaining_ms': round((speech['until']-now)*1000)}
+            gesture = social.get('gesture', {})
+            if gesture.get('until', 0) > now:
+                result['gesture'] = {'kind': gesture['kind'], 'remaining_ms': round((gesture['until']-now)*1000)}
+        return result
     home_view = None
     if row.scene != 'city':
         owner, home, room, host = scene_home(db, row.scene)
         home_view = {'owner': owner, 'item': home, **room, 'furniture': host['furniture']}
-    return {'build': VERSION, 'self': {**person(row), 'scene': row.scene}, 'state': state,
+    vehicles = []
+    if row.scene == 'city':
+        parked = db.query(CityVehicle, CityPlayer.driving).join(CityPlayer, CityPlayer.user_id == CityVehicle.owner_id).filter(
+            CityVehicle.x.between(row.x-650, row.x+650), CityVehicle.y.between(row.y-650, row.y+650)).limit(60).all()
+        vehicles = [{'owner': v.owner_id, 'item': v.item, 'x': v.x, 'y': v.y, 'angle': v.angle}
+                    for v, driving in parked if driving != v.item]
+    return {'boxing': bout_view(db, row.user_id, now), 'vehicles': vehicles, 'build': VERSION, 'self': {**person(row), 'scene': row.scene}, 'state': state,
             'balance': _wallet_read(db, row.user_id), 'level': 1+state['xp']//100,
             'peers': [person(p) for p in peers], 'home': home_view}
 
@@ -428,7 +662,7 @@ async def catalog_api(req):
     with SessionLocal() as db:
         if not allowed(db, uid): return j({'error': 'SCM City пока закрыт'}, 403)
     return j({'items': CATALOG, 'map': {'w': WIDTH, 'h': HEIGHT, 'buildings': BUILDINGS,
-               'depot': DEPOT}, 'walls': WALLS, 'floors': FLOORS})
+               'depot': DEPOT, 'landmarks': LANDMARKS}, 'walls': WALLS, 'floors': FLOORS})
 
 
 async def directory_api(req):
