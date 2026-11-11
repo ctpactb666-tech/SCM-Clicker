@@ -7,6 +7,7 @@ can never accidentally inherit another user's recipient.
 import asyncio
 import logging
 from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError
+from aiogram.methods import SendMessage
 from aiogram.methods.base import TelegramMethod
 
 log = logging.getLogger(__name__)
@@ -75,9 +76,12 @@ async def private_reply(message, text, *, callback_query_id=None, **kwargs):
             # With unknown topic configuration, keep the answer private via DM.
             options.pop("reply_parameters", None)
             return await message.bot.send_message(user.id, text, **options)
-        sent = await message.bot.send_message(
-            message.chat.id, text, message_thread_id=message.message_thread_id,
-            ephemeral_message_parameters=params, **options)
+        # Bot.send_message in aiogram 3.2 has a fixed Python signature. Extra
+        # Bot API fields must go through a method model and Bot.__call__.
+        sent = await message.bot(SendMessage(
+            chat_id=message.chat.id, text=text,
+            message_thread_id=message.message_thread_id,
+            ephemeral_message_parameters=params, **options))
         # A server that ignores unknown parameters must never silently publish
         # a personal answer. Remove such a reply and use the private chat.
         if getattr(sent, 'ephemeral_message_id', None):
