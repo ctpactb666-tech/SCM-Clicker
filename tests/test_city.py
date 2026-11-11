@@ -46,6 +46,74 @@ class CityTests(unittest.TestCase):
         with self.session() as db:
             row=db.get(city.CityPlayer,uid);row.x=x;row.y=y;row.scene=scene;row.moved=moved;db.commit()
 
+    def test_council_entry_is_staff_only_and_exit_returns_to_door(self):
+        city.set_public(1,True)
+        for uid in (1,2,3):self.position(uid,*city.spaces.door())
+        with self.assertRaises(PermissionError):city.operate(3,self.request('council_enter'),101)
+        for uid in (1,2):
+            result=city.operate(uid,self.request('council_enter'),101)
+            self.assertEqual(result['self']['scene'],'council');self.assertEqual(result['space']['w'],24)
+            moved=city.operate(uid,{'action':'move','x':12,'y':12,'angle':0},102)
+            self.assertEqual(moved['self']['y'],12)
+            out=city.operate(uid,self.request('exit'),103)
+            self.assertEqual(out['self']['scene'],'city');self.assertEqual([out['self']['x'],out['self']['y']],city.spaces.door())
+
+    def test_revoked_admin_is_removed_from_council(self):
+        city.set_public(1,True);self.position(2,*city.spaces.door());city.operate(2,self.request('council_enter'),101)
+        with self.session() as db:db.query(models.Settings).filter_by(key='dynamic_admin_ids').one().value='';db.commit()
+        self.assertEqual(city.operate(2,now=102)['self']['scene'],'city')
+
+    def test_vending_location_energy_money_and_retry(self):
+        self.position(1,*city.spaces.door());city.operate(1,self.request('council_enter'),101)
+        with self.session() as db:
+            row=db.get(city.CityPlayer,1);row.x,row.y=3,4.7;state=json.loads(row.state);state['energy']=30;row.state=city.encode(state);db.commit()
+        request=self.request('vending_buy',machine='coffee',expected_price=80)
+        result=city.operate(1,request,102)
+        self.assertEqual(result['self']['energy'],50);self.assertEqual(result['balance'],99920)
+        again=city.operate(1,request,103);self.assertEqual(again['self']['energy'],50);self.assertEqual(again['balance'],99920)
+        with self.assertRaises(ValueError):city.operate(1,self.request('vending_buy',machine='snack',expected_price=20),104)
+        self.position(1,7,4.7,scene='council')
+        result=city.operate(1,self.request('vending_buy',machine='snack',expected_price=20),105)
+        self.assertEqual(result['state']['consumables']['chocolate_10'],1)
+        self.assertEqual(result['balance'],99900)
+
+    def test_bench_recovers_five_health_per_complete_minute_and_stops_on_movement(self):
+        self.position(1,1315,1180)
+        with self.session() as db:
+            row=db.get(city.CityPlayer,1);state=json.loads(row.state);state['health']=60;row.state=city.encode(state);db.commit()
+        request=self.request('sit',bench=0);city.operate(1,request,101)
+        self.assertEqual(city.operate(1,now=160.9)['self']['health'],60)
+        self.assertEqual(city.operate(1,now=161)['self']['health'],65)
+        self.assertEqual(city.operate(1,request,162)['self']['health'],65)
+        self.assertEqual(city.operate(1,now=221)['self']['health'],70)
+        city.operate(1,{'action':'move','x':1340,'y':1185,'angle':0},222)
+        self.assertEqual(city.operate(1,now=400)['self']['health'],70)
+
+    def test_sleep_is_anchored_to_bed_and_restores_only_ten_energy_per_minute(self):
+        self.buy('studio');self.buy('bed')
+        state=city.operate(1,now=101)['state'];bed=state['furniture'][0]['id']
+        city.operate(1,self.request('layout',item='studio',version=state['version'],layout=[{'id':bed,'x':2,'y':2,'rotation':0}]),102)
+        self.position(1,3,5.5,scene='home:1:studio')
+        with self.session() as db:
+            row=db.get(city.CityPlayer,1);state=json.loads(row.state);state['energy']=40;row.state=city.encode(state);db.commit()
+        req=self.request('furniture_rest',placed=bed);result=city.operate(1,req,104)
+        self.assertEqual(result['self']['pose'],'sleep');self.assertEqual([result['self']['x'],result['self']['y']],[3,3.5])
+        self.assertEqual(city.operate(1,now=164)['self']['energy'],50)
+        self.assertEqual(city.operate(1,req,165)['self']['energy'],50)
+        self.assertEqual(city.operate(1,now=224)['self']['energy'],60)
+        result=city.operate(1,{'action':'move','x':3,'y':5.7,'angle':0},225)
+        self.assertIsNone(result['self']['pose']);self.assertNotIn('rest',result['state'])
+        self.assertFalse(1.8<result['self']['x']<4.2 and 1.8<result['self']['y']<5.2)
+        self.assertEqual(city.operate(1,now=400)['self']['energy'],60)
+
+    def test_gang_badges_persist_and_only_superadmin_can_edit(self):
+        city.operate(1,self.request('gang_create',name='Львы SCM',fee=10,emblem='lion',color='#d7ae61'),101)
+        with self.session() as db:gid=db.query(city.CityGang.id).scalar();self.assertEqual(city.spaces.badges(db)[str(gid)]['emblem'],'lion')
+        with self.assertRaises(PermissionError):city.operate(2,self.request('gang_badge',gang=gid,emblem='wolf',color='#5e87ac'),102)
+        city.operate(1,self.request('gang_badge',gang=gid,emblem='wolf',color='#5e87ac'),103)
+        with self.session() as db:self.assertEqual(city.spaces.badges(db)[str(gid)],{'emblem':'wolf','color':'#5e87ac'})
+        with self.assertRaises(ValueError):city.operate(1,self.request('gang_badge',gang=gid,emblem='anything',color='#5e87ac'),104)
+
     def test_default_closed_and_superadmin_only_toggle(self):
         for uid in (1,2):self.assertEqual(city.operate(uid,now=100)['balance'],100000)
         with self.assertRaises(PermissionError):city.operate(3)
