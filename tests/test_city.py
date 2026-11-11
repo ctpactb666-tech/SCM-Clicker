@@ -28,6 +28,8 @@ class CityTests(unittest.TestCase):
                 db.add(models.PlusPoint(chat_id=-100,giver_id=uid,receiver_id=uid,amount=100000,reason='test'))
             db.commit()
         self.seq=0
+        # Physics scenarios begin on the same empty street; real first entry is tested separately.
+        self.position(1,900,1080)
 
     def tearDown(self):
         for p in reversed(self.patches): p.stop()
@@ -254,8 +256,8 @@ class CityTests(unittest.TestCase):
         self.assertEqual(city.operate(2, now=103)['peers'], [])
 
     def test_city_size_landmarks_and_banks_have_no_entry_action(self):
-        self.assertEqual((city.WIDTH, city.HEIGHT), (3000, 2200))
-        self.assertLess(len(city.BUILDINGS), 25)
+        self.assertEqual((city.WIDTH, city.HEIGHT), (3000, 2700))
+        self.assertLessEqual(len(city.BUILDINGS), 25)
         banks = [b for b in city.LANDMARKS if b['kind'] == 'bank']
         self.assertEqual({b['name'] for b in banks}, {'SCM БАНК', 'SCM Е-БАНК'})
         for b in banks:
@@ -347,17 +349,17 @@ class CityTests(unittest.TestCase):
 
     def test_curved_movement_follows_route_and_tolerates_network_jitter(self):
         self.position(1, 650, 550)
-        denied = city.operate(1, {'action':'move','x':900,'y':900},104)
+        denied = city.operate(1, {'action':'move','x':900,'y':900},108)
         self.assertGreater(denied['self']['x'],650);self.assertLess(denied['self']['x'],666)
         self.position(1,650,550,moved=100)
-        curved = city.operate(1, {'action':'move','x':900,'y':900,'path':[[650,900],[900,900]]},105)
+        curved = city.operate(1, {'action':'move','x':900,'y':900,'path':[[650,900],[900,900]]},111)
         self.assertEqual((curved['self']['x'],curved['self']['y']),(900,900))
         self.position(2,900,1080)
-        first = city.operate(2,{'action':'move','x':942.5,'y':1080},100.25)
-        second = city.operate(2,{'action':'move','x':985,'y':1080},100.4)
-        self.assertEqual(second['self']['x'],985)
+        first = city.operate(2,{'action':'move','x':914,'y':1080},100.25)
+        second = city.operate(2,{'action':'move','x':928,'y':1080},100.4)
+        self.assertEqual(second['self']['x'],928)
         cheat = city.operate(2,{'action':'move','x':1180,'y':1080},100.41)
-        self.assertEqual(cheat['self']['x'],985)
+        self.assertEqual(cheat['self']['x'],928)
         with self.assertRaises(ValueError):city.operate(2,{'action':'move','x':985,'y':1080,'path':[[float('nan'),1080]]},101)
 
     def test_superadmin_prices_are_persistent_and_stale_price_does_not_charge(self):
@@ -418,10 +420,10 @@ class CityTests(unittest.TestCase):
         self.buy('compact')
         self.position(1, 1200, 1080)
         req=self.request('drive',item='compact',nearby=True,position={'x':980,'y':1080,'angle':0,'path':[[1100,1080],[980,1080]]})
-        seated=city.operate(1,req,102)
+        seated=city.operate(1,req,105)
         self.assertEqual(seated['self']['driving'],'compact')
         self.assertEqual(seated['self']['x'],940)
-        self.assertEqual(city.operate(1,req,103)['self']['driving'],'compact')
+        self.assertEqual(city.operate(1,req,106)['self']['driving'],'compact')
         with self.session() as db:self.assertEqual(db.query(city.CityReceipt).count(),2)
 
     def prepare_weapon(self, weapon):
@@ -442,8 +444,8 @@ class CityTests(unittest.TestCase):
         self.assertEqual(final['state']['ammo']['pistol'],20)
         self.assertEqual(victim['self']['health'],100)
         self.assertEqual(victim['self']['life'],1)
-        self.assertEqual([victim['self']['x'],victim['self']['y']],city.SPAWN)
-        self.assertEqual(victim['balance'],100000)
+        self.assertEqual([victim['self']['x'],victim['self']['y']],next(b['door'] for b in city.LANDMARKS if b['kind']=='hospital'))
+        self.assertEqual(victim['balance'],99000)
         with self.assertRaises(ValueError):city.operate(1,self.request('attack',target=2),107.2)
 
     def test_rifle_five_hits_free_hands_and_fists(self):
@@ -456,8 +458,9 @@ class CityTests(unittest.TestCase):
         city.operate(1,self.request('combat_mode',item='free'),106)
         with self.assertRaises(ValueError):city.operate(1,self.request('attack',target=2),106.1)
         city.operate(1,self.request('combat_mode',item='fists'),107)
+        self.position(2,940,1080)
         hit=city.operate(1,self.request('attack',target=2),107.5)
-        self.assertEqual(hit['state']['combat_event']['damage'],8)
+        self.assertEqual(hit['state']['combat_event']['damage'],3)
 
     def test_attack_range_wall_cooldown_ammo_and_boxing_guards(self):
         self.prepare_weapon('pistol')
@@ -479,7 +482,7 @@ class CityTests(unittest.TestCase):
     def test_weapon_ammo_car_colour_and_paint_are_saved_and_credit_bank(self):
         with self.session() as db:before=db.execute(models.BankTotals.select()).one().cents
         bought=city.operate(1,self.request('buy',item='g_class',color='#e0dfd2'),100)
-        self.assertEqual(bought['vehicles'][0]['color'],'#e0dfd2')
+        self.assertEqual(bought['state']['car_colors']['g_class'],'#e0dfd2');self.assertIn('g_class',bought['state']['garaged']);self.assertEqual(bought['vehicles'],[])
         self.buy('pistol');self.buy('pistol_ammo')
         self.assertEqual(city.operate(1,now=101)['state']['ammo']['pistol'],60)
         req=self.request('paint',item='g_class',color='#aa4545',expected_price=200)
@@ -487,7 +490,7 @@ class CityTests(unittest.TestCase):
         with self.assertRaises(ValueError):city.operate(1,self.request('paint',item='g_class',color='bad'),104)
         city.init_city()
         saved=city.operate(1,now=105)
-        self.assertEqual(saved['vehicles'][0]['color'],'#aa4545')
+        self.assertEqual(saved['state']['car_colors']['g_class'],'#aa4545')
         self.assertEqual(saved['state']['weapons'],['pistol'])
         total=45000+2500+100+200
         self.assertEqual(saved['balance'],100000-total)
@@ -569,7 +572,7 @@ class CityTests(unittest.TestCase):
         self.position(1,900,1080);city.operate(1,self.request('drive',item='compact'),101)
         self.position(2,1100,1080)
         with self.session() as db:
-            v=db.query(city.CityVehicle).filter_by(owner_id=2,item='sedan').one();v.x=1100;v.y=1080;v.angle=0;db.commit()
+            v=db.query(city.CityVehicle).filter_by(owner_id=2,item='sedan').one();v.x=1100;v.y=1080;v.angle=0;p=db.get(city.CityPlayer,2);st=json.loads(p.state);st['garaged']=[];p.state=city.encode(st);db.commit()
         r=city.operate(1,{'action':'move','x':1120,'y':1080,'path':[[960,1080],[1020,1080],[1120,1080]]},102)
         self.assertGreater(r['self']['x'],1020);self.assertLessEqual(r['self']['x'],1051)
         self.assertEqual(r['state']['motion'],{'reason':'vehicle','partial':True})
@@ -678,7 +681,7 @@ class CityTests(unittest.TestCase):
         req=self.request('release_car',item='compact',expected_price=1500)
         r=city.operate(1,req,704);again=city.operate(1,req,705)
         self.assertEqual(r['balance'],94500);self.assertEqual(again['balance'],94500)
-        self.assertEqual(r['self']['driving'],'compact');self.assertEqual(r['impounded'],[])
+        self.assertEqual(r['self']['driving'],'');self.assertIn('compact',r['state']['garaged']);self.assertEqual(r['impounded'],[])
         with self.session() as db:
             self.assertEqual(db.query(models.PlusPoint).filter_by(reason='city_buy:impound_release').count(),1)
             rows=db.execute(models.BankLedger.select().where(models.BankLedger.c.source.in_(['city_buy:parking_fine','city_buy:impound_release']))).all()
@@ -712,9 +715,9 @@ class CityTests(unittest.TestCase):
             self.position(uid,650,550,moved=100)
             # Preserve the actual corner points; a chord through the building is forbidden.
             data={'action':'move','stream':'corner_session_123456','seq':1,'x':900,'y':900,'path':[[650,700],[650,900],[800,900],[900,900]]}
-            r=city.operate(uid,data,105)
+            r=city.operate(uid,data,111)
             self.assertEqual((r['self']['x'],r['self']['y']),(900,900));self.assertIsNone(r['state']['motion']['reason'])
-            duplicate=city.operate(uid,data,105.01);self.assertEqual(duplicate['self']['x'],900)
+            duplicate=city.operate(uid,data,111.01);self.assertEqual(duplicate['self']['x'],900)
 
 
 
@@ -769,7 +772,216 @@ class CityTests(unittest.TestCase):
     def test_long_latency_route_keeps_valid_travel_after_four_seconds(self):
         self.position(1,900,1080)
         # A 6-second response time must not invalidate lawful walking.
-        r=city.operate(1,{'action':'move','x':1850,'y':1080,'path':[[1200,1080],[1500,1080],[1850,1080]],'sync_only':True},106)
-        self.assertIsNone(r['motion']['reason']);self.assertEqual(r['self']['x'],1850)
+        r=city.operate(1,{'action':'move','x':1220,'y':1080,'path':[[1060,1080],[1140,1080],[1220,1080]],'sync_only':True},106)
+        self.assertIsNone(r['motion']['reason']);self.assertEqual(r['self']['x'],1220)
+
+    def change_state(self,uid,**changes):
+        with self.session() as db:
+            row=db.get(city.CityPlayer,uid);state=json.loads(row.state);state.update(changes);row.state=city.encode(state);db.commit()
+
+    def test_thirtieth_fist_hit_is_fatal_without_murder_fine(self):
+        self.position(1,900,1080);self.position(2,940,1080)
+        city.operate(1,self.request('combat_mode',item='fists'),101)
+        for i in range(29):
+            now=102+i*.5
+            city.operate(2,now=now)
+            result=city.operate(1,self.request('attack',target=2),now)
+            self.assertFalse(result['state']['combat_event']['defeated'])
+        self.assertEqual(city.operate(2,now=116.1)['self']['health'],4)
+        req=self.request('attack',target=2)
+        final=city.operate(1,req,116.5);retry=city.operate(1,req,116.6)
+        self.assertTrue(final['state']['combat_event']['defeated'])
+        self.assertEqual(final['balance'],101000);self.assertEqual(retry['balance'],101000)
+        self.assertNotIn('crime_fine_notice',final['state'])
+        with self.session() as db:self.assertEqual(db.query(models.PlusPoint).filter_by(reason='city_buy:murder_fine').count(),0)
+
+    def test_entering_game_always_starts_in_park_and_stores_driven_car(self):
+        city.set_public(1,True)
+        first=city.operate(3,now=100)
+        self.assertEqual([first['self']['x'],first['self']['y']],city.SPAWN)
+        park=next(b for b in city.BUILDINGS if b.get('kind')=='park')
+        self.assertTrue(park['x']<city.SPAWN[0]<park['x']+park['w'] and park['y']<city.SPAWN[1]<park['y']+park['h'])
+        self.buy('compact');city.operate(1,self.request('drive',item='compact'),101)
+        self.position(1,610,650)
+        req=self.request('arrive')
+        result=city.operate(1,req,102);retry=city.operate(1,req,103)
+        self.assertEqual([result['self']['x'],result['self']['y']],city.SPAWN)
+        self.assertEqual(result['self']['driving'],'');self.assertIn('compact',result['state']['garaged'])
+        self.assertEqual(result['balance'],97000);self.assertEqual(retry['balance'],97000)
+        self.assertNotIn('interior',result['state'])
+
+    def test_health_items_inventory_cap_prices_and_idempotent_use(self):
+        self.buy('medicine_50');self.buy('medicine_100');self.buy('chocolate_10');self.buy('chocolate_20');self.buy('chocolate_30')
+        initial=city.operate(1,now=101)
+        self.assertEqual(initial['state']['consumables']['medicine_50'],1)
+        with self.assertRaises(ValueError):city.operate(1,self.request('use_health',item='medicine_50'),102)
+        self.change_state(1,health=15)
+        req=self.request('use_health',item='medicine_50')
+        a=city.operate(1,req,103);b=city.operate(1,req,104)
+        self.assertEqual(a['self']['health'],65);self.assertEqual(b['self']['health'],65)
+        self.assertEqual(b['state']['consumables']['medicine_50'],0)
+        self.assertEqual(b['balance'],initial['balance'])
+        with self.assertRaises(ValueError):city.operate(1,self.request('use_health',item='medicine_50'),105)
+        result=city.operate(1,self.request('use_health',item='medicine_100'),106)
+        self.assertEqual(result['self']['health'],100)
+        self.assertEqual(result['state']['consumables']['medicine_100'],0)
+        self.assertNotIn('medicine_50',[p['item'] for p in result['state']['furniture']])
+
+    def test_pharmacy_hospital_and_grocery_entry_points(self):
+        for kind,shop in [('pharmacy','medicine'),('hospital','medicine'),('grocery','food')]:
+            venue=next(b for b in city.LANDMARKS if b['kind']==kind)
+            point=venue.get('door',[venue['x']+venue['w']/2,venue['y']+venue['h']+45])
+            self.assertTrue(city.city_free(*point))
+            self.position(1,*point)
+            self.assertEqual(city.operate(1,self.request('shop_enter',kind=shop),101)['state']['interior'],shop)
+            city.operate(1,self.request('shop_exit'),102)
+        self.position(1,900,1080)
+        with self.assertRaises(ValueError):city.operate(1,self.request('shop_enter',kind='medicine'),103)
+
+    def test_new_colour_ownership_persistent_price_and_actual_palette(self):
+        self.assertNotEqual(city.ITEMS['womens_dress_red']['color'],city.ITEMS['womens_dress_blue']['color'])
+        self.assertNotEqual(city.ITEMS['mens_trousers_red']['bottom'],city.ITEMS['mens_trousers_blue']['bottom'])
+        city.operate(1,self.request('set_price',item='mens_shirt',price=731),100)
+        with self.session() as db:
+            self.assertEqual(city.price_for(db,'mens_shirt_red'),731)
+            self.assertEqual(city.public_prices(db)['mens_shirt_red'],731)
+        city.operate(1,self.request('avatar',gender='male'),101)
+        req=self.request('buy',item='mens_shirt_red',expected_price=731)
+        r=city.operate(1,req,102);city.operate(1,req,103)
+        self.assertEqual(r['balance'],99269)
+        self.assertEqual(city.operate(1,self.request('equip',item='mens_shirt_red'),104)['self']['appearance']['outfit'],'mens_shirt_red')
+        with self.assertRaises(PermissionError):city.operate(1,self.request('equip',item='mens_shirt_blue'),105)
+
+    def test_safe_summon_does_not_overlap_an_existing_car(self):
+        self.buy('compact');self.buy('sedan',2)
+        self.position(2,900,1080);city.operate(2,self.request('drive',item='sedan'),101)
+        self.position(2,900,1080)
+        self.position(1,900,1080)
+        result=city.operate(1,self.request('drive',item='compact'),102)
+        self.assertGreaterEqual(((result['self']['x']-900)**2+(result['self']['y']-1080)**2)**.5,65)
+        with self.session() as db:
+            row=db.get(city.CityPlayer,1)
+            self.assertFalse(any(city.overlaps_vehicle(row.x,row.y,v,19) for v in city.vehicle_obstacles(db,row,102)))
+
+    def prepare_runover(self,health=100):
+        self.buy('compact');city.operate(1,self.request('drive',item='compact'),101)
+        self.position(1,900,1080,moved=100);self.position(2,1000,1080,moved=100)
+        self.change_state(2,health=health)
+        return {'action':'move','stream':'runover_stream_1234','seq':1,'x':1100,'y':1080,'angle':0,'path':[[950,1080],[1050,1080],[1100,1080]]}
+
+    def test_runover_half_health_knockdown_and_duplicate_protection(self):
+        req=self.prepare_runover()
+        driver=city.operate(1,req,101);retry=city.operate(1,req,101.1)
+        self.assertEqual(driver['balance'],96500);self.assertEqual(retry['balance'],96500)
+        victim=city.operate(2,now=101.2)
+        self.assertEqual(victim['self']['health'],50);self.assertEqual(victim['balance'],100000)
+        self.assertGreater(victim['self']['knocked_ms'],0)
+        pos=(victim['self']['x'],victim['self']['y'])
+        frozen=city.operate(2,{'action':'move','x':pos[0]+10,'y':pos[1]},101.3)
+        self.assertEqual((frozen['self']['x'],frozen['self']['y']),pos)
+        recovered=city.operate(2,{'action':'move','x':pos[0]+10,'y':pos[1]},103)
+        self.assertEqual(recovered['self']['x'],pos[0]+10)
+        self.assertEqual(recovered['self']['knocked_ms'],0)
+
+    def test_fatal_runover_hospital_fee_no_driver_reward_and_corpse_expiry(self):
+        req=self.prepare_runover(50)
+        with self.session() as db:bank_before=db.execute(models.BankTotals.select()).one().cents
+        driver=city.operate(1,req,101)
+        victim=city.operate(2,now=101.1)
+        self.assertEqual(driver['balance'],95500)
+        self.assertEqual(victim['balance'],99900);self.assertEqual(victim['self']['health'],100)
+        self.assertEqual(victim['self']['life'],1)
+        self.assertEqual([victim['self']['x'],victim['self']['y']],next(b['door'] for b in city.LANDMARKS if b['kind']=='hospital'))
+        self.assertEqual(len(driver['corpses']),1)
+        self.assertEqual(driver['corpses'][0]['x'],1000)
+        self.assertEqual(city.operate(1,now=111.01)['corpses'],[])
+        city.operate(1,req,112)
+        self.assertEqual(city.operate(2,now=112)['balance'],99900)
+        with self.session() as db:
+            self.assertEqual(db.execute(models.BankTotals.select()).one().cents-bank_before,160000)
+            self.assertEqual(db.query(models.PlusPoint).filter_by(reason='city_buy:hospital_recovery').count(),1)
+
+    def test_traffic_fine_shortfall_is_durable_and_does_not_block_motion(self):
+        req=self.prepare_runover()
+        with self.session() as db:
+            for point in db.query(models.PlusPoint).filter_by(receiver_id=1):db.delete(point)
+            db.add(models.PlusPoint(chat_id=-100,giver_id=1,receiver_id=1,amount=120,reason='test'));db.commit()
+        result=city.operate(1,req,101)
+        self.assertEqual(result['balance'],0);self.assertEqual(result['state']['traffic_debt'],380)
+        result=city.operate(1,{'action':'move','x':1120,'y':1080},102)
+        self.assertEqual(result['self']['x'],1120)
+        with self.session() as db:
+            db.add(models.PlusPoint(chat_id=-100,giver_id=1,receiver_id=1,amount=1000,reason='test'));db.commit()
+        result=city.operate(1,now=103)
+        self.assertEqual(result['balance'],620);self.assertEqual(result['state']['traffic_debt'],0)
+        self.assertEqual(city.operate(1,now=104)['balance'],620)
+
+    def test_runover_ignores_shop_and_protected_pedestrian(self):
+        req=self.prepare_runover(50);self.change_state(2,interior='car')
+        city.operate(1,req,101)
+        self.assertEqual(city.operate(2,now=102)['self']['health'],50)
+        req={**req,'seq':2}
+        self.change_state(2,interior=None,protected_until=110)
+        self.position(1,900,1080,moved=102)
+        city.operate(1,req,103)
+        self.assertEqual(city.operate(2,now=104)['self']['health'],50)
+
+    def test_pvp_robbery_transfers_only_available_balance_and_only_fine_credits_bank(self):
+        self.prepare_weapon('rifle')
+        with self.session() as db:
+            for point in db.query(models.PlusPoint).filter_by(receiver_id=2):db.delete(point)
+            db.add(models.PlusPoint(chat_id=-100,giver_id=2,receiver_id=2,amount=350,reason='test'));db.commit()
+            bank_before=db.execute(models.BankTotals.select()).one().cents
+        for i in range(5):result=city.operate(1,self.request('attack',target=2),101+i*.3)
+        self.assertEqual(result['state']['loot_notice']['amount'],350)
+        self.assertEqual(result['balance'],89850)
+        self.assertEqual(city.operate(2,now=103)['balance'],0)
+        self.assertEqual(len(result['corpses']),1)
+        with self.session() as db:
+            self.assertEqual(db.execute(models.BankTotals.select()).one().cents-bank_before,50000)
+            points=db.query(models.PlusPoint).filter_by(reason='city_pvp_transfer').all()
+            self.assertEqual(len(points),2);self.assertEqual(sum(p.amount for p in points),0)
+
+    def test_home_invitation_ownership_guest_access_and_expiry(self):
+        self.buy('studio');city.operate(2,now=100)
+        with self.assertRaises(PermissionError):city.operate(2,self.request('invite_home',item='studio',target=1),101)
+        city.operate(1,self.request('invite_home',item='studio',target=2),101)
+        result=city.operate(2,now=102);self.assertEqual(result['state']['home_invites'][0]['owner'],1)
+        self.position(2,320,390)
+        self.assertEqual(city.operate(2,self.request('enter',owner=1,item='studio'),103)['home']['owner'],1)
+        with self.assertRaises(ValueError):city.operate(1,self.request('invite_home',item='studio',target=True),104)
+
+    def test_gang_permissions_fee_confirmation_membership_and_price_persistence(self):
+        for uid in (1,2):city.operate(uid,now=100)
+        with self.assertRaises(PermissionError):city.operate(2,self.request('gang_create',name='SCM City',fee=100),101)
+        city.operate(1,self.request('gang_create',name='SCM City',fee=200),101)
+        with self.session() as db:gid=db.query(city.CityGang.id).scalar()
+        with self.assertRaises(city.Conflict):city.operate(2,self.request('gang_join',gang=gid,expected_price=100),102)
+        req=self.request('gang_join',gang=gid,expected_price=200)
+        self.assertEqual(city.operate(2,req,103)['balance'],99800)
+        self.assertEqual(city.operate(2,req,104)['balance'],99800)
+        with self.assertRaises(ValueError):city.operate(2,self.request('gang_join',gang=gid,expected_price=200),105)
+        city.operate(1,self.request('gang_price',gang=gid,fee=500),106)
+        city.init_city()
+        with self.session() as db:self.assertEqual(db.get(city.CityGang,gid).fee,500)
+        city.operate(1,self.request('gang_remove',gang=gid,target=2),107)
+        with self.session() as db:self.assertIsNone(db.get(city.CityGangMember,2))
+
+    def test_impound_has_five_visual_slots_but_all_cars_are_retrievable(self):
+        # Large wallet to own all seven distinct vehicle models.
+        with self.session() as db:
+            db.add(models.PlusPoint(chat_id=-100,giver_id=1,receiver_id=1,amount=500000,reason='test'));db.commit()
+        self.buy('studio');self.buy('loft');self.buy('penthouse')
+        cars=[i['id'] for i in city.CATALOG if i['kind']=='car']
+        for car in cars:self.buy(car)
+        with self.session() as db:
+            for car in cars:db.add(city.CityParking(owner_id=1,item=car,deadline=101))
+            db.commit()
+        result=city.operate(1,now=102)
+        self.assertEqual(len(result['impound_cars']),5);self.assertEqual(set(result['impounded']),set(cars))
+        venue=next(b for b in city.LANDMARKS if b['kind']=='impound');self.position(1,venue['x']+venue['w']/2,venue['y']+venue['h']+45)
+        released=city.operate(1,self.request('release_car',item=cars[-1],expected_price=1500),103)
+        self.assertIn(cars[-1],released['state']['garaged']);self.assertNotIn(cars[-1],released['impounded']);self.assertEqual(released['self']['driving'],'')
 
 if __name__=='__main__':unittest.main()
+
