@@ -3,14 +3,14 @@ const fs=require('fs'),vm=require('vm'),assert=require('assert/strict'),path=req
 const root=path.resolve(__dirname,'..');
 const values=JSON.parse(cp.execFileSync('python',['-c',`import ast,json
 from pathlib import Path
-out={}
+out={'math':__import__('math')}
 for n in ast.parse(Path('city.py').read_text()).body:
  if isinstance(n,ast.Assign):
   targets=[t.id for t in n.targets if isinstance(t,ast.Name)]
-  if any(t in ['CATALOG','BUILDINGS','WALLS','FLOORS','DEPOT','LANDMARKS'] for t in targets) or any(isinstance(t,ast.Tuple) for t in n.targets) and any(getattr(v,'id','')=='WIDTH' for t in n.targets if isinstance(t,ast.Tuple) for v in t.elts):exec(compile(ast.Module(body=[n],type_ignores=[]),'fixture','exec'),out)
+  if any(t in ['CATALOG','BUILDINGS','WALLS','FLOORS','DEPOT','LANDMARKS','PARKING','SCENERY_CARS','BENCHES'] for t in targets) or any(isinstance(t,ast.Tuple) for t in n.targets) and any(getattr(v,'id','')=='WIDTH' for t in n.targets if isinstance(t,ast.Tuple) for v in t.elts):exec(compile(ast.Module(body=[n],type_ignores=[]),'fixture','exec'),out)
  elif isinstance(n,ast.Expr) and isinstance(n.value,ast.Call) and isinstance(n.value.func,ast.Attribute) and getattr(n.value.func.value,'id','')in ('BUILDINGS','CATALOG'):exec(compile(ast.Module(body=[n],type_ignores=[]),'fixture','exec'),out)
  elif isinstance(n,ast.For) and getattr(n.target,'id','')=='district_y':exec(compile(ast.Module(body=[n],type_ignores=[]),'fixture','exec'),out)
-out={k:v for k,v in out.items() if not k.startswith('__') and k in ['CATALOG','BUILDINGS','WALLS','FLOORS','DEPOT','LANDMARKS','WIDTH','HEIGHT']}
+out={k:v for k,v in out.items() if not k.startswith('__') and k in ['CATALOG','BUILDINGS','WALLS','FLOORS','DEPOT','LANDMARKS','PARKING','SCENERY_CARS','BENCHES','WIDTH','HEIGHT']}
 print(json.dumps(out))`,],{cwd:root}));
 let createCanvas;try{({createCanvas}=require('@napi-rs/canvas'));}catch{({createCanvas}=require(require.resolve('@napi-rs/canvas',{paths:[process.env.CODEX_PRIMARY_RUNTIME_NODE_MODULES]})));}
 const now={value:1000},elements=new Map(),intervals=[],listeners={};
@@ -24,7 +24,7 @@ class Element{
 const $=id=>{if(!elements.has(id))elements.set(id,new Element());return elements.get(id);};
 $('confirm').style.display='none';$('game').width=900;$('game').height=450;$('mini').width=280;$('mini').height=220;
 const doc={getElementById:$,createElement:tag=>tag==='canvas'?createCanvas(300,150):new Element(tag),documentElement:new Element(),hidden:false,addEventListener:(n,f)=>listeners[n]=f};
-const catalog={items:values.CATALOG,map:{w:values.WIDTH,h:values.HEIGHT,buildings:values.BUILDINGS,depot:values.DEPOT,landmarks:values.LANDMARKS},walls:values.WALLS,floors:values.FLOORS};
+const catalog={items:values.CATALOG,map:{w:values.WIDTH,h:values.HEIGHT,buildings:values.BUILDINGS,depot:values.DEPOT,landmarks:values.LANDMARKS,parking:values.PARKING,scenery_cars:values.SCENERY_CARS,benches:values.BENCHES},walls:values.WALLS,floors:values.FLOORS};
 let server={self:{uid:1,name:'Ivan Amen',x:900,y:1080,angle:0,driving:'',scene:'city'},state:{homes:{},cars:[],furniture:[],next_item:1,xp:0,version:0},balance:100000,level:1,peers:[],home:null};
 let requests=[],delay=null,failMoves=false;
 const context={document:doc,console,performance:{now:()=>now.value},innerWidth:900,innerHeight:450,devicePixelRatio:1,Uint8Array,Math,Date,JSON,Number,Set,Map,Promise,AbortSignal,setTimeout,clearTimeout,
@@ -34,6 +34,8 @@ const context={document:doc,console,performance:{now:()=>now.value},innerWidth:9
   if(req?.action==='move')Object.assign(server.self,{x:req.x,y:req.y,angle:req.angle});
   if(req?.action==='buy'){const item=catalog.items.find(x=>x.id===req.item);if(server.balance<item.price)return{ok:false,status:400,json:async()=>({error:'Недостаточно ебалов'})};server.balance-=item.price;if(item.kind==='car'){server.state.cars.push(item.id);(server.state.car_colors||={})[item.id]=req.color||item.color;}if(item.kind==='weapon'){(server.state.weapons||=[]).push(item.id);(server.state.ammo||={})[item.id]=item.rounds;}if(item.kind==='ammo')(server.state.ammo||={})[item.weapon]=(server.state.ammo[item.weapon]||0)+item.rounds;if(item.kind==='home')server.state.homes[item.id]={layout:[],open:false,wall:0,floor:0};if(item.kind==='clothes')(server.state.clothes||=[]).push(item.id);if(item.kind==='furniture')server.state.furniture.push({id:server.state.next_item++,item:item.id});}
   if(req?.action==='drive'){server.self.driving=req.item;server.self.color=server.state.car_colors?.[req.item];}
+  if(req?.action==='shop_enter')server.state.interior=req.kind;
+  if(req?.action==='shop_exit')delete server.state.interior;
   if(req?.action==='avatar'){server.state.gender=req.gender;server.self.appearance={gender:req.gender,outfit:''};}
   if(req?.action==='paint'){server.state.car_colors[req.item]=req.color;server.self.color=req.color;}
   if(req?.action==='combat_mode'){server.state.combat_mode=req.item;server.self.combat_mode=req.item;}
@@ -44,7 +46,7 @@ const context={document:doc,console,performance:{now:()=>now.value},innerWidth:9
   const data=JSON.parse(JSON.stringify(url.endsWith('/catalog')?catalog:server));if(delay)await delay;
   return{ok:true,status:200,json:async()=>data};
  }};context.window=context;vm.createContext(context);
-let source=fs.readFileSync(path.join(root,'city.js'),'utf8');source=source.replace('requestAnimationFrame(render);connect();',`globalThis.testCity={connect,send,movement,render,shop,interact,resize,inventory,beginEdit,endEdit,accept,worldToScreen,vehicleMenu,compose,characterCreator,showSheet,closeSheet,get tileCount(){return cityTiles.size},clientPoint,physicalPoint,human,editPrice,combatMenu,combatAttack,wardrobe,unlockAudio,sound,engineSound,get local(){return local},get ready(){return ready},get acting(){return acting},get camera(){return camera},get screen(){return screen},get editing(){return editing},setInput(x,y){input={x,y}},setPending(p){pending=p},get snap(){return snap},get draft(){return draft},setSelected(id){selected=id}};`);
+let source=fs.readFileSync(path.join(root,'city.js'),'utf8');source=source.replace('requestAnimationFrame(render);connect();',`globalThis.testCity={connect,send,movement,render,shop,interact,resize,inventory,beginEdit,endEdit,accept,worldToScreen,vehicleMenu,compose,characterCreator,showSheet,closeSheet,target,enterShop,clearRoute,settingsMenu,get goal(){return goal},get volumes(){return volumes},get tileCount(){return cityTiles.size},clientPoint,physicalPoint,human,editPrice,combatMenu,combatAttack,wardrobe,unlockAudio,sound,engineSound,get local(){return local},get ready(){return ready},get acting(){return acting},get camera(){return camera},get screen(){return screen},get editing(){return editing},setInput(x,y){input={x,y}},setPending(p){pending=p},get snap(){return snap},get draft(){return draft},setSelected(id){selected=id}};`);
 vm.runInContext(source,context,{filename:'city.js'});
 const app=context.testCity;
 function frame(dt=16){now.value+=dt;app.render(now.value);}
@@ -59,7 +61,7 @@ function frame(dt=16){now.value+=dt;app.render(now.value);}
  failMoves=false;const driveStart=requests.length;const driveButton=findButton($('sheetBody'),'За руль');assert(driveButton);driveButton.onclick();await new Promise(r=>setImmediate(r));assert.equal(server.self.driving,'compact');assert.equal($('driveControls').hidden,false);const driveRequests=requests.slice(driveStart);assert.equal(driveRequests.length,1,'entering a car should be one request');assert(driveRequests[0].req.position);assert.equal($('actionProgress').hidden,true);
  const before={...app.local};$('gasButton').onpointerdown({preventDefault(){},pointerId:1});for(let i=0;i<35;i++)frame();assert(app.local.x>before.x+20,'gas moves car');
  $('steerRight').onpointerdown({preventDefault(){},pointerId:3});const angle=app.local.angle;for(let i=0;i<20;i++)frame();assert(app.local.angle>angle+.2,'joystick turns moving car');$('steerRight').onpointerup();$('gasButton').onpointerup();$('brakeButton').onpointerdown({preventDefault(){},pointerId:2});for(let i=0;i<30;i++)frame();assert.equal($('speed').textContent,'0 км/ч');$('brakeButton').onpointerup();
- assert(await app.send('drive',{item:''},true));assert($('driveControls').hidden);
+ assert(await app.send('drive',{item:'',confirm_fine:true},true));assert($('driveControls').hidden);
  // A failed purchase restores controls and allows subsequent actions.
  server.balance=0;app.snap.balance=0;assert.equal(await app.send('buy',{item:'sport'}),null);assert(!app.acting);server.balance=97000;assert(await app.send('buy',{item:'studio'}));
  for(const [w,h]of [[906,412],[412,906],[850,730],[730,850],[960,650]]){context.innerWidth=w;context.innerHeight=h;app.resize();frame();assert.equal(app.screen.w,Math.max(w,h));assert.equal(app.screen.h,Math.min(w,h));assert.equal($('rotateHint').hidden,true);const physical=app.physicalPoint(50,80),logical=app.clientPoint(physical.x,physical.y);assert.equal(logical.x,50);assert.equal(logical.y,80);}
@@ -92,7 +94,20 @@ function frame(dt=16){now.value+=dt;app.render(now.value);}
  assert(await app.send('combat_mode',{item:'rifle'}));now.value+=600;const shootStart=requests.filter(r=>r.req?.action==='attack').length;$('interact').onpointerdown({preventDefault(){},pointerId:71});await new Promise(r=>setImmediate(r));now.value+=250;intervals.find(f=>String(f).includes('combatHeld'))();await new Promise(r=>setImmediate(r));$('interact').onpointerup();assert(requests.filter(r=>r.req?.action==='attack').length>=shootStart+2,'hold fires repeated attacks');assert(await app.send('combat_mode',{item:'free'}));
  // Synthesized audio nodes can be constructed for hits, shots and an engine.
  let audioStarts=0;const parameter=()=>({value:0,setValueAtTime(){},exponentialRampToValueAtTime(){},setTargetAtTime(){}}),node=()=>({frequency:parameter(),gain:parameter(),connect(){},start(){audioStarts++},stop(){}});context.AudioContext=class{constructor(){this.state='running';this.currentTime=0;this.sampleRate=8000;this.destination={};}createGain(){return node()}createOscillator(){return node()}createBiquadFilter(){return node()}createBuffer(ch,len){return{getChannelData:()=>new Float32Array(len)}}createBufferSource(){return node()}};app.unlockAudio();for(const kind of ['fists','pistol','rifle'])app.sound(kind);app.engineSound(true,120);assert(audioStarts>=6);
+ // Route can be cancelled manually and disappears upon arrival, in both travel modes.
+ server.home=null;server.self.scene='city';server.self.x=900;server.self.y=1080;server.peers=[];app.accept(JSON.parse(JSON.stringify(server)),true);
+ app.target([1200,1080],'Пункт');assert(app.goal);assert.equal($('cancelRoute').hidden,false);$('cancelRoute').onclick();assert.equal(app.goal,null);
+ app.target([920,1080],'Прибытие');frame();assert.equal(app.goal,null);assert.equal($('cancelRoute').hidden,true);
+ // Entering a physical shop opens its interior; exiting restores street presence.
+ server.self.x=900;server.self.y=390;app.accept(JSON.parse(JSON.stringify(server)),true);await app.enterShop('car');assert.equal(app.snap.state.interior,'car');assert.equal($('closeSheet').textContent,'← В город');frame();await app.closeSheet();assert.equal(app.snap.state.interior,undefined);assert.equal($('sheet').style.display,'none');
+ // Settings have three separate controls, including zero engine volume.
+ app.settingsMenu();const sliders=$('sheetBody').children.flatMap(c=>c.children||[]).filter(e=>e.tagName==='input');assert.equal(sliders.length,3);sliders[0].value='0';sliders[0].oninput();assert.equal(app.volumes.engine,0);sliders[2].value='18';sliders[2].oninput();assert.equal(app.volumes.radio,.18);await app.closeSheet();
+ // Accepted movement prefix reconciles to contact, rather than retrying blocked trail.
+ const contact=JSON.parse(JSON.stringify(server));contact.self.x=940;contact.self.y=1080;contact.state.motion={partial:true,reason:'wall'};app.accept(contact,false,{x:990,y:1080});assert.equal(app.local.x,940);delete server.state.motion;
+ // Distinct building silhouettes render using the real Canvas implementation.
+ for(const b of catalog.map.buildings.filter(b=>b.architecture)){server.self.x=b.x+b.w/2;server.self.y=b.y+b.h+45;app.accept(JSON.parse(JSON.stringify(server)),true);frame();assert(app.tileCount<=20);}
+ if(process.env.CITY_DISTRICT_OUTPUT)fs.writeFileSync(process.env.CITY_DISTRICT_OUTPUT,$('game').bitmap.toBuffer('image/png'));
  // Editor can take an item off the floor and place it again without saving first.
  server.self.scene='home:1:studio';server.self.x=6.5;server.self.y=8;server.state.furniture=[{id:1,item:'sofa'}];server.state.homes.studio.layout=[{id:1,x:1,y:1,rotation:0}];server.home={owner:1,item:'studio',...server.state.homes.studio,furniture:server.state.furniture};await app.movement();app.beginEdit();app.setSelected(1);$('storeButton').onclick();app.inventory();assert($('sheetBody').children.some(c=>c.children?.some(b=>b.textContent==='Разместить')),'removed furniture returns to current inventory');app.endEdit();frame();
- console.log('SCM City client checks passed: motion during latency, prediction, legacy WebView purchase, driving/steering/brake, failed purchase recovery, 5 landscape/Fold viewports and rotated joystick, scrolling lists in three orientations, one-request car entry, price editor and category-only shops, nearby-player tap and addressed speech, expanded city landmarks, bounded tile cache, character creation, clothing/equip, full-body boxing and health UI, wardrobe preview, firearm/fist modes and held automatic fire, synthesized sounds/engine, furniture inventory, real Canvas render.');
+ console.log('SCM City client checks passed: arrival/cancel route, shop interior/exit, volume sliders, collision reconciliation, diverse buildings, motion during latency, prediction, legacy WebView purchase, driving/steering/brake, failed purchase recovery, 5 landscape/Fold viewports and rotated joystick, scrolling lists in three orientations, one-request car entry, price editor and category-only shops, nearby-player tap and addressed speech, expanded city landmarks, bounded tile cache, character creation, clothing/equip, full-body boxing and health UI, wardrobe preview, firearm/fist modes and held automatic fire, synthesized sounds/engine, furniture inventory, real Canvas render.');
 })().catch(e=>{console.error(e);process.exitCode=1;});

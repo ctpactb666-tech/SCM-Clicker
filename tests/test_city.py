@@ -118,7 +118,8 @@ class CityTests(unittest.TestCase):
         with self.assertRaises(ValueError):city.operate(1,{'action':'move','x':float('nan'),'y':900},102)
         self.position(1,610,700)
         r=city.operate(1,{'action':'move','x':750,'y':700},102)
-        self.assertEqual(r['self']['x'],610)
+        self.assertGreater(r['self']['x'],610);self.assertLessEqual(r['self']['x'],666)
+        self.assertEqual(r['state']['motion']['reason'],'wall')
 
     def test_delivery_reward_requires_location_time_and_once_only(self):
         self.position(1,*city.DEPOT)
@@ -145,12 +146,12 @@ class CityTests(unittest.TestCase):
         self.assertEqual(moved['self']['x'], 960)
         turned = city.operate(1, {'action': 'move', 'x': 1000, 'y': 1120, 'angle': 0.785}, 103)
         self.assertAlmostEqual(turned['self']['angle'], 0.785)
-        parked = city.operate(1, self.request('drive', item=''), 104)
+        parked = city.operate(1, self.request('drive', item='', confirm_fine=True), 104)
         self.assertEqual(parked['self']['driving'], '')
         city.init_city()
         restored = city.operate(1, now=105)
         self.assertEqual(restored['state']['cars'], ['compact'])
-        self.assertEqual(restored['balance'], 97000)
+        self.assertEqual(restored['balance'], 96000)
 
     def test_signed_action_api_purchase_and_insufficient_balance(self):
         import asyncio, time, hmac, hashlib, urllib.parse
@@ -187,7 +188,7 @@ class CityTests(unittest.TestCase):
         self.buy('compact')
         city.operate(1, self.request('drive', item='compact'), 101)
         city.operate(1, {'action': 'move', 'x': 960, 'y': 1080, 'angle': 0}, 102)
-        parked = city.operate(1, self.request('drive', item=''), 103)
+        parked = city.operate(1, self.request('drive', item='', confirm_fine=True), 103)
         self.assertEqual(parked['self']['driving'], '')
         vehicle = next(v for v in parked['vehicles'] if v['owner'] == 1)
         self.assertEqual((vehicle['x'], vehicle['y']), (960, 1080))
@@ -199,7 +200,7 @@ class CityTests(unittest.TestCase):
         self.assertEqual(seated['vehicles'], [])
         with self.assertRaises(PermissionError):
             city.operate(2, self.request('drive', item='compact', nearby=True), 104)
-        city.operate(1, self.request('drive', item=''), 105)
+        city.operate(1, self.request('drive', item='', confirm_fine=True), 105)
         self.position(1, 1600, 1000)
         with self.assertRaises(ValueError):
             city.operate(1, self.request('drive', item='compact', nearby=True), 106)
@@ -347,7 +348,8 @@ class CityTests(unittest.TestCase):
     def test_curved_movement_follows_route_and_tolerates_network_jitter(self):
         self.position(1, 650, 550)
         denied = city.operate(1, {'action':'move','x':900,'y':900},104)
-        self.assertEqual(denied['self']['x'],650)
+        self.assertGreater(denied['self']['x'],650);self.assertLess(denied['self']['x'],666)
+        self.position(1,650,550,moved=100)
         curved = city.operate(1, {'action':'move','x':900,'y':900,'path':[[650,900],[900,900]]},105)
         self.assertEqual((curved['self']['x'],curved['self']['y']),(900,900))
         self.position(2,900,1080)
@@ -538,6 +540,7 @@ class CityTests(unittest.TestCase):
         import sqlite3
         from combined_backup import create_combined_backup, restore_combined_backup_to_empty
         self.buy('studio');self.buy('sofa');self.buy('compact')
+        with self.session() as db:city.set_condition(db,1,'compact',63);db.commit()
         clicker=Path(self.temp.name)/'clicker.db'
         with sqlite3.connect(clicker) as conn:conn.execute('CREATE TABLE fixture (id INTEGER PRIMARY KEY)')
         archive=Path(self.temp.name)/'backup.zip'
@@ -554,7 +557,92 @@ class CityTests(unittest.TestCase):
                 self.assertEqual(db.query(city.CityReceipt).count(),3)
                 self.assertEqual(city._wallet_read(db,1),88550)
                 self.assertEqual(db.query(city.CityVehicle).count(), 1)
+                self.assertEqual(city.condition_for(db,1,'compact'),63)
         finally:restored.dispose()
 
+
+
+    def test_collision_stops_at_contact_damages_both_and_preserves_valid_path(self):
+        self.buy('compact');self.buy('sedan',uid=2)
+        self.position(1,900,1080);city.operate(1,self.request('drive',item='compact'),101)
+        self.position(2,1100,1080)
+        with self.session() as db:
+            v=db.query(city.CityVehicle).filter_by(owner_id=2,item='sedan').one();v.x=1100;v.y=1080;v.angle=0;db.commit()
+        r=city.operate(1,{'action':'move','x':1120,'y':1080,'path':[[960,1080],[1020,1080],[1120,1080]]},102)
+        self.assertGreater(r['self']['x'],1020);self.assertLessEqual(r['self']['x'],1051)
+        self.assertEqual(r['state']['motion'],{'reason':'vehicle','partial':True})
+        self.assertLess(r['self']['condition'],100)
+        self.assertLess(next(v for v in r['vehicles'] if v['owner']==2)['condition'],100)
+        self.assertLess(r['fuel'],100)
+
+    def test_repair_price_bank_and_idempotency(self):
+        self.buy('compact');city.operate(1,self.request('drive',item='compact'),101)
+        b=next(b for b in city.LANDMARKS if b['kind']=='repair')
+        self.position(1,b['x']+b['w']/2,b['y']+b['h']+45)
+        with self.session() as db:city.set_condition(db,1,'compact',60);db.commit()
+        with self.assertRaises(city.Conflict):city.operate(1,self.request('repair',expected_amount=1),102)
+        req=self.request('repair',expected_amount=400)
+        first=city.operate(1,req,103);again=city.operate(1,req,104)
+        self.assertEqual(first['balance'],96600);self.assertEqual(again['balance'],96600)
+        self.assertEqual(again['self']['condition'],100)
+        with self.session() as db:
+            spent=db.query(models.PlusPoint).filter(models.PlusPoint.reason=='city_buy:repair').all()
+            self.assertEqual(len(spent),1);self.assertEqual(spent[0].amount,-400)
+
+    def test_parking_fine_requires_confirmation_and_charges_only_once(self):
+        self.buy('compact');city.operate(1,self.request('drive',item='compact'),101)
+        with self.assertRaises(city.Conflict):city.operate(1,self.request('drive',item=''),102)
+        req=self.request('drive',item='',confirm_fine=True)
+        self.assertEqual(city.operate(1,req,103)['balance'],96000)
+        self.assertEqual(city.operate(1,req,104)['balance'],96000)
+
+    def test_designated_parking_and_garage_are_free_and_durable(self):
+        self.buy('compact');city.operate(1,self.request('drive',item='compact'),101)
+        self.position(1,905,1210)
+        parked=city.operate(1,self.request('drive',item=''),102)
+        self.assertEqual(parked['balance'],97000)
+        stored=city.operate(1,self.request('store_car',item='compact'),103)
+        self.assertEqual(stored['balance'],97000);self.assertEqual(stored['vehicles'],[])
+        city.init_city();self.assertIn('compact',city.operate(1,now=104)['state']['garaged'])
+        called=city.operate(1,self.request('drive',item='compact'),105)
+        self.assertNotIn('compact',called['state']['garaged'])
+
+    def test_shop_presence_is_shared_and_exits_at_the_same_door(self):
+        self.position(1,900,390);self.position(2,930,390)
+        inside=city.operate(1,self.request('shop_enter',kind='car'),101)
+        self.assertEqual(inside['state']['interior'],'car');self.assertEqual(inside['peers'],[])
+        self.assertEqual(city.operate(2,now=102)['peers'],[])
+        frozen=city.operate(1,{'action':'move','x':1000,'y':390},103)
+        self.assertEqual(frozen['self']['x'],900)
+        bought=city.operate(1,self.request('buy',item='compact'),104)
+        self.assertEqual(bought['balance'],97000);self.assertEqual(bought['state']['interior'],'car')
+        exited=city.operate(1,self.request('shop_exit'),105)
+        self.assertNotIn('interior',exited['state']);self.assertEqual(exited['self']['x'],900)
+        self.assertEqual(city.operate(2,now=106)['peers'][0]['uid'],1)
+        self.position(1,900,1080)
+        with self.assertRaises(ValueError):city.operate(1,self.request('shop_enter',kind='car'),107)
+
+    def test_indoor_players_cannot_be_shot_or_attack(self):
+        self.buy('pistol',uid=2);self.position(2,930,390)
+        city.operate(2,self.request('combat_mode',item='pistol'),101)
+        self.position(1,900,390);city.operate(1,self.request('shop_enter',kind='car'),102)
+        with self.assertRaises(ValueError):city.operate(2,self.request('attack',target=1),103)
+        with self.assertRaises(ValueError):city.operate(1,self.request('attack',target=2),103)
+
+    def test_park_walkable_and_bench_pose_clears_after_walking(self):
+        self.position(1,1315,1180)
+        seated=city.operate(1,self.request('sit',bench=0),101)
+        self.assertEqual(seated['self']['pose'],'sit')
+        moved=city.operate(1,{'action':'move','x':1340,'y':1185},102)
+        self.assertEqual(moved['self']['x'],1340);self.assertIsNone(moved['self']['pose'])
+
+    def test_clothes_purchase_does_not_equip_and_short_colour_persists(self):
+        city.operate(1,self.request('avatar',gender='male'),101)
+        bought=self.buy('mens_red_shorts')
+        self.assertNotEqual(bought['state'].get('wearing'),'mens_red_shorts')
+        r=city.operate(1,self.request('equip',item='mens_red_shorts'),102)
+        self.assertEqual(r['self']['appearance']['outfit'],'mens_red_shorts')
+        self.assertEqual(city.ITEMS['mens_red_shorts']['style'],'shorts')
+        self.assertEqual(city.ITEMS['mens_red_shorts']['color'],'#c94843')
 
 if __name__=='__main__':unittest.main()
