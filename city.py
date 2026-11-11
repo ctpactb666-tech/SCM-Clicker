@@ -16,7 +16,7 @@ from roulette import is_admin, is_super, _wallet_read
 
 Base = declarative_base()
 FLAG = 'scm_city_public_enabled'
-VERSION = 'city-alpha-4'
+VERSION = 'city-alpha-5'
 WIDTH, HEIGHT = 5400, 4200
 SPAWN = [900, 1080]
 BUILDINGS = [
@@ -472,6 +472,9 @@ def operate(uid, data=None, now=None):
                 prior = db.query(CityReceipt).filter_by(user_id=uid, request_key=key).first()
                 if prior and prior.digest != digest: raise Conflict('Ключ уже использован')
                 if not prior:
+                    if action in ('enter','exit','drive','job_start','job_finish','say','wave','boxing_join','refuel') and 'position' in data:
+                        if not isinstance(data['position'],dict): raise ValueError('Некорректная позиция')
+                        move(db,row,state,data['position'],now)
                     amount, item_id = 0, data.get('item', '')
                     if not isinstance(item_id, str) or len(item_id) > 40: raise ValueError('Некорректный предмет')
                     if action == 'buy':

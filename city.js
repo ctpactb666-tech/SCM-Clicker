@@ -9,8 +9,8 @@ const fmt=n=>Number(n).toLocaleString('ru-RU'), distance=(a,b)=>Math.hypot(a.x-b
 function toast(text){$('toast').textContent=text;$('toast').style.display='block';clearTimeout(toast.timer);toast.timer=setTimeout(()=>$('toast').style.display='none',4000);}
 function el(tag,cls,text){const n=document.createElement(tag);if(cls)n.className=cls;if(text!==undefined)n.textContent=text;return n;}
 function button(text,fn,cls=''){const b=el('button',cls,text);b.onclick=fn;return b;}
-function showSheet(title){stop();$('sheetTitle').textContent=title;$('sheetBody').replaceChildren();$('sheet').style.display='block';sheetOpen=true;return $('sheetBody');}
-function closeSheet(){$('sheet').style.display='none';sheetOpen=false;}
+function showSheet(title){stop();listGesture=null;scrollGeneration++;$('sheetBody').scrollTop=0;$('sheetTitle').textContent=title;$('sheetBody').replaceChildren();$('sheet').style.display='flex';sheetOpen=true;return $('sheetBody');}
+function closeSheet(){listGesture=null;scrollGeneration++;$('sheet').style.display='none';sheetOpen=false;}
 function stop(){input={x:0,y:0};keys={};pedals={gas:false,reverse:false,brake:false};driveSpeed=0;motion=0;steeringInput=0;joyId=null;for(const id of ['gasButton','reverseButton','brakeButton','steerLeft','steerRight'])$(id)?.classList.remove('pressed');$('stick').style.transform='';resting='';}
 function ask(title,text,fn,label='Купить'){stop();$('confirmTitle').textContent=title;$('confirmText').textContent=text;$('confirmBuy').textContent=label;$('confirm').style.display='flex';$('confirmBuy').onclick=async()=>{$('confirm').style.display='none';await fn();};}
 $('confirmCancel').onclick=()=>$('confirm').style.display='none';$('closeSheet').onclick=closeSheet;
@@ -27,8 +27,8 @@ function accept(value,force=false,sentPose=null){
  else if(sentPose){const dx=value.self.x-sentPose.x,dy=value.self.y-sentPose.y;if(Math.hypot(dx,dy)>.02){local.x+=dx;local.y+=dy;moveTrail=[];if(!free(local.x,local.y)){local.x=value.self.x;local.y=value.self.y;driveSpeed=0;}}}
  else if(Math.hypot(local.x-value.self.x,local.y-value.self.y)>tolerance)local={x:value.self.x,y:value.self.y,angle:value.self.angle};
  const tick=performance.now();if(sceneChanged)peerViews.clear();const online=new Set(value.peers.map(p=>p.uid));for(const id of peerViews.keys())if(!online.has(id))peerViews.delete(id);for(const p of value.peers){const old=peerViews.get(p.uid),from=old?peerPosition(old,tick):p,span=old?Math.min(1300,Math.max(250,tick-old.at)):250;peerViews.set(p.uid,{from,to:p,at:tick,duration:span,walking:old?Math.hypot(p.x-from.x,p.y-from.y)/span*1000:0});}
- const previousBout=snap?.boxing?.id; if(previousBout!==value.boxing?.id)stop();const wasDriving=snap?.self.driving; snap=value;if(value.prices){catalog.prices=value.prices;for(const item of catalog.items)if(value.prices[item.id]!==undefined)item.price=value.prices[item.id];} $('adminPriceButton').hidden=!value.superadmin;$('exitCarButton').hidden=!value.self.driving; $('fuelLabel').textContent=value.self.driving?'⛽ '+Math.floor(value.fuel??100)+'%':''; if(wasDriving!==value.self.driving)driveSpeed=0; $('driveControls').hidden=!value.self.driving||editing; $('joystick').classList.toggle('driving',!!value.self.driving);$('hud').classList.toggle('driving',!!value.self.driving);$('driveSteering').hidden=!value.self.driving||editing;socialClock=performance.now(); $('joystick').setAttribute('aria-label',value.self.driving?'Руль: влево и вправо, вверх — газ':'Джойстик движения'); syncAt=performance.now();$('balance').textContent=fmt(value.balance)+' Е';$('level').textContent='УРОВЕНЬ '+value.level+' · '+value.state.xp+' ОПЫТА';
- $('status').textContent='● Онлайн · рядом '+value.peers.length;$('status').style.color='#73e0c6';
+ const previousBout=snap?.boxing?.id; if(previousBout!==value.boxing?.id)stop();const wasDriving=snap?.self.driving; snap=value;if(value.prices){catalog.prices=value.prices;for(const item of catalog.items)if(value.prices[item.id]!==undefined)item.price=value.prices[item.id];} $('adminPriceButton').hidden=!value.superadmin;$('exitCarButton').hidden=!value.self.driving; $('fuelLabel').textContent=value.self.driving?'⛽ '+Math.floor(value.fuel??100)+'%':''; if(wasDriving!==value.self.driving)driveSpeed=0; $('driveControls').hidden=!value.self.driving||editing; $('joystick').classList.toggle('driving',!!value.self.driving);$('hud').classList.toggle('driving',!!value.self.driving);$('driveSteering').hidden=!value.self.driving||editing;socialClock=performance.now(); $('joystick').setAttribute('aria-label',value.self.driving?'Руль: влево и вправо, вверх — газ':'Джойстик движения'); syncAt=performance.now();$('balance').textContent=fmt(value.balance)+' Е';$('level').textContent='УР. '+value.level;
+ $('status').textContent='● '+value.peers.length+' рядом';$('status').style.color='#73e0c6';
  $('location').textContent=value.home?items[value.home.item].name.toUpperCase():'ЛИПОВЫЙ РАЙОН · SCM CITY';
  $('mini').style.display=value.home?'none':'block';$('interact').firstChild.textContent=value.home?'✋':value.self.driving?'⏏':'✋';$('interact').querySelector('small').textContent=value.self.driving?'ВЫЙТИ':'ДЕЙСТВИЕ';
  if(sceneChanged){stop();closeSheet();goal=null;}updateBoxing();
@@ -40,15 +40,15 @@ function requestKey(){
  return Date.now().toString(36)+Array.from(bytes,b=>b.toString(16).padStart(2,'0')).join('');
 }
 async function send(action,data={},force=false){
- if(acting||!ready)return null;acting=true;stop();busy=true;
+ if(acting||!ready)return null;acting=true;stop();busy=true;$('actionProgress').hidden=false;$('actionProgress').textContent=action==='drive'?(data.item?'Садимся за руль…':'Выходим из машины…'):'Выполняем…';
  try{
   await pending.catch(()=>{});
   const request={action,...data,request_key:requestKey()};
   // Purchases and furniture edits do not depend on a position update succeeding.
-  if(['enter','exit','drive','job_start','job_finish','say','wave','boxing_join','refuel'].includes(action)&&!editing)await movement();
+  if(['enter','exit','drive','job_start','job_finish','say','wave','boxing_join','refuel'].includes(action)&&!editing)request.position={x:local.x,y:local.y,angle:local.angle,path:moveTrail.splice(0,64)};
   let value;try{value=await api('action',request);}catch(e){if(e.status)throw e;value=await api('action',request);}
   accept(value,force);try{tg?.HapticFeedback?.impactOccurred('light');}catch{}return value;
- }catch(e){if(e.status===409&&['buy','refuel','decorate'].includes(action)){try{catalog=await api('catalog');items=Object.fromEntries(catalog.items.map(i=>[i.id,i]));}catch{}}toast(e.message);return null;}finally{busy=false;acting=false;}
+ }catch(e){if(e.status===409&&['buy','refuel','decorate'].includes(action)){try{catalog=await api('catalog');items=Object.fromEntries(catalog.items.map(i=>[i.id,i]));}catch{}}toast(e.message);return null;}finally{busy=false;acting=false;$('actionProgress').hidden=true;}
 }
 function characterCreator(){creating=true;stop();$('creator').hidden=false;}
 for(const gender of ['male','female'])$(gender+'Choice').onclick=async()=>{const value=await send('avatar',{gender});if(value){creating=false;$('creator').hidden=true;toast('Персонаж создан. Добро пожаловать в SCM City!');}};
@@ -158,6 +158,14 @@ function joystick(e){e.preventDefault();const r=joy.getBoundingClientRect(),poin
 joy.onpointerdown=e=>{if(joyId!==null)return;joyId=e.pointerId;joy.setPointerCapture(e.pointerId);joystick(e);};joy.onpointermove=e=>{if(e.pointerId===joyId)joystick(e);};joy.onpointerup=joy.onpointercancel=joy.onlostpointercapture=e=>{if(e.pointerId===joyId){joyId=null;input={x:0,y:0};$('stick').style.transform='';}};
 for(const [id,dir]of [['steerLeft',-1],['steerRight',1]]){const b=$(id);b.onpointerdown=e=>{e.preventDefault();b.setPointerCapture(e.pointerId);steeringInput=dir;b.classList.add('pressed');};b.onpointerup=b.onpointercancel=b.onlostpointercapture=()=>{if(steeringInput===dir)steeringInput=0;b.classList.remove('pressed');};}
 window.addEventListener('keydown',e=>{if(sheetOpen||creating)return;if(snap?.boxing){const action={j:'boxing_jab',k:'boxing_heavy',l:'boxing_guard',' ':'boxing_dodge'}[e.key.toLowerCase()];if(action&&!e.repeat){e.preventDefault();send(action);}return;}keys[e.key.toLowerCase()]=true;if(['ArrowUp','ArrowDown','ArrowLeft','ArrowRight',' '].includes(e.key))e.preventDefault();if(e.key.toLowerCase()==='e'&&!e.repeat)interact();});window.addEventListener('keyup',e=>{keys[e.key.toLowerCase()]=false;});window.addEventListener('blur',stop);document.addEventListener('visibilitychange',stop);
+let listGesture=null,scrollGeneration=0,suppressListClickUntil=0;
+const list=$('sheetBody');
+function setListScroll(top){const max=Math.max(0,list.scrollHeight-list.clientHeight);list.scrollTop=Math.max(0,Math.min(max,top));}
+list.addEventListener('pointerdown',e=>{if(e.target?.closest?.('input,textarea,select'))return;scrollGeneration++;const p=clientPoint(e.clientX,e.clientY);listGesture={id:e.pointerId,y:p.y,initialY:p.y,top:list.scrollTop,last:performance.now(),velocity:0,moved:false};});
+list.addEventListener('pointermove',e=>{const g=listGesture;if(!g||g.id!==e.pointerId)return;const p=clientPoint(e.clientX,e.clientY),now=performance.now();if(!g.moved&&Math.abs(p.y-g.initialY)<6)return;g.moved=true;try{list.setPointerCapture(e.pointerId);}catch{}e.preventDefault();const delta=g.y-p.y;g.velocity=delta/Math.max(8,now-g.last);setListScroll(list.scrollTop+delta);g.y=p.y;g.last=now;});
+function finishList(e){const g=listGesture;if(!g||g.id!==e.pointerId)return;listGesture=null;if(!g.moved)return;suppressListClickUntil=performance.now()+250;const generation=++scrollGeneration;let velocity=Math.max(-2.5,Math.min(2.5,g.velocity));let last=performance.now();function coast(now){if(generation!==scrollGeneration||!sheetOpen)return;const dt=Math.min(32,Math.max(1,now-last));last=now;const before=list.scrollTop;setListScroll(before+velocity*dt);velocity*=Math.pow(.91,dt/16);if(Math.abs(velocity)>.025&&list.scrollTop!==before)requestAnimationFrame(coast);}requestAnimationFrame(coast);}
+list.addEventListener('pointerup',finishList);list.addEventListener('pointercancel',()=>{listGesture=null;scrollGeneration++;});
+list.addEventListener('click',e=>{if(performance.now()<suppressListClickUntil){e.preventDefault();e.stopImmediatePropagation();}},true);
 // Render in landscape even when Android keeps the physical WebView in portrait.
 // Pointer coordinates use the inverse of exactly this viewport transform.
 function clientPoint(x,y){return rotatedView?{x:y,y:physicalWidth-x}:{x,y};}
@@ -172,7 +180,7 @@ function resize(){
  const view=$('viewport');view.style.width=w+'px';view.style.height=h+'px';view.style.transform=rotatedView?'translateX('+pw+'px) rotate(90deg)':'none';
  const edges={};for(const side of ['top','right','bottom','left'])edges[side]=Math.max(tg?.safeAreaInset?.[side]||0,tg?.contentSafeAreaInset?.[side]||0);
  const mapping=rotatedView?{top:'right',right:'bottom',bottom:'left',left:'top'}:{top:'top',right:'right',bottom:'bottom',left:'left'};
- for(const side of Object.keys(mapping))document.documentElement.style.setProperty('--tg-'+side,edges[mapping[side]]+'px');
+ for(const side of Object.keys(mapping)){let inset=edges[mapping[side]];if(tg?.initData){if(rotatedView&&side==='left')inset=Math.max(inset,132);else if(!rotatedView&&side==='top')inset=Math.max(inset,54);}document.documentElement.style.setProperty('--tg-'+side,inset+'px');}
  canvas.width=Math.round(w*dpr);canvas.height=Math.round(h*dpr);ctx.setTransform(dpr,0,0,dpr,0,0);ctx.imageSmoothingEnabled=true;
  $('rotateHint').hidden=true;
 }
@@ -387,7 +395,7 @@ canvas.onpointerdown=e=>{if(sheetOpen)return;if(!editing){tapStart={x:e.clientX,
 canvas.onpointermove=e=>{if(!drag||!editing)return;const pt=clientPoint(e.clientX,e.clientY),pos=screenToWorld(pt.x,pt.y),p=draft.find(p=>p.id===drag.id);if(p){p.x=Math.round(pos.x-drag.dx);p.y=Math.round(pos.y-drag.dy);}};canvas.onpointerup=e=>{drag=null;if(!editing&&tapStart&&tapStart.id===e.pointerId&&Math.hypot(e.clientX-tapStart.x,e.clientY-tapStart.y)<15){const pt=clientPoint(e.clientX,e.clientY),hit=snap.peers.map(p=>({p,s:worldToScreen(p.x,p.y)})).find(({s})=>Math.abs(s.x-pt.x)<32&&pt.y>s.y-72&&pt.y<s.y+15);if(hit)playerMenu(hit.p.uid);else if(!snap.home){const v=(snap.vehicles||[]).find(v=>{const s=worldToScreen(v.x,v.y);return Math.hypot(s.x-pt.x,s.y-pt.y)<35;});if(v)vehicleMenu(v);}}tapStart=null;};canvas.onpointercancel=()=>{drag=null;tapStart=null;};
 async function connect(){try{denied=false;$('spinner').hidden=false;$('retry').hidden=true;$('loadingMessage').textContent='Подключаемся к городу…';catalog=await api('catalog');items=Object.fromEntries(catalog.items.map(i=>[i.id,i]));accept(await api('state'),true);ready=true;cityTiles.clear();camera.x=local.x;camera.y=local.y;$('overlay').style.display='none';try{if(tg?.isVersionAtLeast?.('8.0'))tg.requestFullscreen();}catch{}if(!snap.state.gender)characterCreator();else toast('Джойстик слева — движение · ✋ справа — действие');}catch(e){$('loadingMessage').textContent=e.message;$('spinner').hidden=true;$('retry').hidden=false;}}
 $('retry').onclick=connect;
-setInterval(()=>{if(!ready||busy||acting||polling||document.hidden||editing||creating)return;const active=!!snap.boxing||motion>.1||Math.hypot(input.x,input.y)>.1;
+setInterval(()=>{if(!ready||busy||acting||polling||document.hidden||editing||creating||sheetOpen)return;const active=!!snap.boxing||motion>.1||Math.hypot(input.x,input.y)>.1;
  if(performance.now()-lastPoll<(active?250:1200))return;lastPoll=performance.now();polling=true;
  pending=movement().catch(e=>{$('status').textContent='● Связь потеряна';$('status').style.color='#ecb277';if(!denied)toast(e.message);}).finally(()=>polling=false);
 },100);

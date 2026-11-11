@@ -412,6 +412,16 @@ class CityTests(unittest.TestCase):
             self.assertEqual(sum(r.cents for r in city_rows),total*100)
             self.assertTrue(all(r.user_id==1 for r in city_rows))
 
+    def test_inline_position_and_car_entry_commit_once(self):
+        self.buy('compact')
+        self.position(1, 1200, 1080)
+        req=self.request('drive',item='compact',nearby=True,position={'x':980,'y':1080,'angle':0,'path':[[1100,1080],[980,1080]]})
+        seated=city.operate(1,req,102)
+        self.assertEqual(seated['self']['driving'],'compact')
+        self.assertEqual(seated['self']['x'],940)
+        self.assertEqual(city.operate(1,req,103)['self']['driving'],'compact')
+        with self.session() as db:self.assertEqual(db.query(city.CityReceipt).count(),2)
+
     def test_signed_identity_and_live_profile_gate(self):
         import time, hmac, hashlib, urllib.parse
         from types import SimpleNamespace
