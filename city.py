@@ -18,48 +18,38 @@ from roulette import is_admin, is_super, _wallet_read
 log=logging.getLogger('scm.city')
 Base = declarative_base()
 FLAG = 'scm_city_public_enabled'
-VERSION = 'city-alpha-8'
-WIDTH, HEIGHT = 5400, 4200
+VERSION = 'city-alpha-9'
+WIDTH, HEIGHT = 3000, 2200
+FUEL_CAPACITY = 100.0
+FUEL_PER_SECOND = 100.0 / (20 * 60)
+EMPTY_CAR_SPEED = 24.0
 SPAWN = [900, 1080]
 BUILDINGS = [
     {'x': 100, 'y': 100, 'w': 440, 'h': 260, 'name': 'ЖИЛОЙ КВАРТАЛ', 'architecture':'terrace', 'color': '#4a3852'},
     {'x': 680, 'y': 100, 'w': 440, 'h': 260, 'name': 'SCM MOTORS', 'architecture':'showroom', 'color': '#254654'},
     {'x': 1260, 'y': 100, 'w': 430, 'h': 260, 'name': 'ПЕНТХАУСЫ', 'architecture':'glass', 'color': '#51405c'},
     {'x': 100, 'y': 570, 'w': 440, 'h': 300, 'name': 'МЕБЕЛЬ • HOME', 'architecture':'villa', 'color': '#494052'},
-    {'x': 680, 'y': 570, 'w': 440, 'h': 300, 'name': 'КЛУБ SCM', 'architecture':'cinema', 'color': '#4b3150'},
-    {'x': 1260, 'y': 570, 'w': 430, 'h': 300, 'name': 'ГАРАЖИ', 'architecture':'warehouse', 'color': '#344254'},
+    {'x': 680, 'y': 570, 'w': 440, 'h': 300, 'name': 'КИНО • STARLIGHT', 'kind':'cinema', 'architecture':'cinema', 'color': '#4b3150'},
+    {'x': 1260, 'y': 570, 'w': 430, 'h': 300, 'name': 'СЕРВИС • SCM MOTORS', 'kind':'repair', 'architecture':'warehouse', 'color': '#344254'},
     {'x': 100, 'y': 1100, 'w': 440, 'h': 210, 'name': 'ПОЧТА • РАБОТА', 'architecture':'heritage', 'color': '#3f4358'},
-    {'x': 1260, 'y': 1100, 'w': 430, 'h': 210, 'name': 'ПАРК', 'color': '#294a45', 'kind':'park'},
+    {'x': 1260, 'y': 1100, 'w': 1060, 'h': 870, 'name': 'ПАРК', 'color': '#294a45', 'kind':'park'},
 ]
 # Preserve the original district and all existing home entrances.
 LANDMARKS = [
-    {'x':4250,'y':620,'w':420,'h':270,'name':'ШТРАФСТОЯНКА • SCM','color':'#6b6250','kind':'impound'},
-    {'x':3670,'y':620,'w':420,'h':270,'name':'СЕРВИС • SCM MOTORS','color':'#4b5b60','kind':'repair'},
-    {'x': 3100, 'y': 620, 'w': 410, 'h': 270, 'name': 'ОРУЖИЕ • SCM ARMS', 'color': '#495452', 'kind': 'weapons'},
-    {'x': 1930, 'y': 620, 'w': 430, 'h': 270, 'name': 'SCM БАНК', 'color': '#4a4969', 'kind': 'bank'},
-    {'x': 1920, 'y': 140, 'w': 430, 'h': 250, 'name': 'SCM Е-БАНК', 'color': '#334e62', 'kind': 'bank'},
-    {'x': 2510, 'y': 140, 'w': 400, 'h': 250, 'name': 'АЗС • NEON FUEL', 'color': '#355c62', 'kind': 'fuel'},
-    {'x': 2510, 'y': 620, 'w': 400, 'h': 270, 'name': 'ОДЕЖДА • SCM STYLE', 'color': '#604463', 'kind': 'clothing'},
-    {'x': 3100, 'y': 140, 'w': 410, 'h': 250, 'name': 'БОКС • SCM ARENA', 'color': '#655240', 'kind': 'arena'},
-    {'x': 3670, 'y': 140, 'w': 420, 'h': 250, 'name': 'КИНО • STARLIGHT', 'color': '#5b365e', 'kind': 'cinema', 'architecture':'cinema'},
-    {'x': 1930, 'y': 1650, 'w': 430, 'h': 300, 'name': 'ПАРК АТТРАКЦИОНОВ', 'color': '#3b5754', 'kind': 'fair'},
-    {'x': 3680, 'y': 1650, 'w': 420, 'h': 300, 'name': 'СТАДИОН SCM', 'color': '#385c47', 'kind': 'stadium'},
-    {'x': 4250, 'y': 2700, 'w': 420, 'h': 300, 'name': 'ЛАЗУРНАЯ НАБЕРЕЖНАЯ', 'color': '#315e69', 'kind': 'waterfront'},
+    {'x':680,'y':1660,'w':440,'h':270,'name':'ШТРАФСТОЯНКА • SCM','color':'#6b6250','kind':'impound'},
+    BUILDINGS[5], BUILDINGS[4],
+    {'x':2420,'y':620,'w':400,'h':270,'name':'ОРУЖИЕ • SCM ARMS','color':'#495452','kind':'weapons'},
+    {'x':1840,'y':100,'w':430,'h':260,'name':'SCM БАНК','color':'#4a4969','kind':'bank'},
+    {'x':2420,'y':100,'w':400,'h':260,'name':'SCM Е-БАНК','color':'#334e62','kind':'bank'},
+    {'x':2420,'y':1140,'w':400,'h':270,'name':'АЗС • NEON FUEL','color':'#355c62','kind':'fuel'},
+    {'x':1840,'y':620,'w':430,'h':270,'name':'ОДЕЖДА • SCM STYLE','color':'#604463','kind':'clothing'},
+    {'x':2420,'y':1660,'w':400,'h':270,'name':'БОКС • SCM ARENA','color':'#655240','kind':'arena'},
+    {'x':1400,'y':1270,'w':270,'h':210,'name':'КОЛЕСО ОБОЗРЕНИЯ','color':'#3b5754','kind':'fair'},
+    {'x':2020,'y':1200,'w':220,'h':160,'name':'СПОРТ В ПАРКЕ','color':'#385c47','kind':'stadium'},
+    {'x':2020,'y':1620,'w':220,'h':170,'name':'ПАРКОВЫЙ ПРУД','color':'#315e69','kind':'waterfront'},
+    {'x':100,'y':1660,'w':440,'h':270,'name':'ЦЕРКОВЬ • СВЯТОЙ НИКОЛАЙ','architecture':'church','color':'#b5a583','kind':'church'},
 ]
-BUILDINGS.extend(LANDMARKS)
-for district_y in range(0, 8):
-    for district_x in range(0, 9):
-        if district_x < 3 and district_y < 3: continue
-        x, y = 100+district_x*580, 100+district_y*520
-        if x+430 > WIDTH-40 or y+280 > HEIGHT-40: continue
-        if any(x < b['x']+b['w']+30 and x+430 > b['x']-30 and y < b['y']+b['h']+45 and y+280 > b['y']-30 for b in BUILDINGS): continue
-        if (district_x+district_y*2)%3==0:
-            BUILDINGS.append({'x':x,'y':y,'w':400,'h':250,'name':'ГОРОДСКОЙ СКВЕР','color':'#426349','kind':'park'})
-            continue
-        variant=(district_x*3+district_y)%6
-        BUILDINGS.append({'x': x+(25 if variant==1 else 0), 'y': y, 'w': [420,350,390,420,330,405][variant], 'h': [260,250,230,260,275,240][variant], 'architecture':['terrace','villa','glass','warehouse','church','courtyard'][variant],
-                          'name': ['ЛИПОВЫЕ ТАУНХАУСЫ','ВИЛЛА • САД','БИЗНЕС-ЦЕНТР SCM','МАСТЕРСКАЯ • ДЕПО','ЦЕРКОВЬ • СВЯТОЙ НИКОЛАЙ','ОТЕЛЬ • АТРИУМ'][variant],
-                          'color': ['#4e4159', '#345260', '#575064', '#3f5752'][(district_x*3+district_y)%4]})
+BUILDINGS.extend(b for b in LANDMARKS if b not in BUILDINGS)
 
 CATALOG = [
     {'id': 'studio', 'kind': 'home', 'name': 'Студия на Липовой', 'price': 8000, 'w': 12, 'h': 9, 'slots': 2, 'door': [320, 390]},
@@ -103,14 +93,15 @@ CATALOG.extend([
 ITEMS = {item['id']: item for item in CATALOG}
 CAR_COLORS = ['#242c30','#e0dfd2','#aa4545','#497f9c','#53745c','#9b9e9c']
 SERVICE_PRICES = {'fuel':10, 'decoration':100, 'paint':200, 'repair':10}
-PARKING = [{'x':x,'y':y,'w':55,'h':100} for y in [1160,1310] for x in [730,805,880,955,1030]] + [{'x':b['x']+20+i*65,'y':b['y']+b['h']-100,'w':55,'h':90} for b in BUILDINGS if b.get('kind')=='park' and b['name']!='ПАРК' for i in range(3)] + [{'x':x,'y':910,'w':55,'h':55} for x in [4320,4385,4450]]
+PARKING = [{'x':x,'y':y,'w':55,'h':100} for y in [1160,1310] for x in [730,805,880,955,1030]] + [{'x':x,'y':1950,'w':55,'h':65} for x in [730,805,880,955,1030]]
+
 SCENERY_CARS = [
     {'owner':0,'item':'npc_1','model':'sedan','x':755,'y':1210,'angle':-math.pi/2,'color':'#6b7b92'},
     {'owner':0,'item':'npc_2','model':'compact','x':980,'y':1210,'angle':-math.pi/2,'color':'#c1a26a'},
     {'owner':0,'item':'npc_3','model':'sedan','x':1210,'y':720,'angle':math.pi/2,'color':'#8f96b8'},
     {'owner':0,'item':'npc_4','model':'sedan','x':600,'y':220,'angle':-math.pi/2,'color':'#b27584'},
 ]
-BENCHES = [{'id':i,'x':x,'y':y} for i,(x,y) in enumerate([(1315,1176),(1630,1176),(1315,1288),(1630,1288)])]
+BENCHES = [{'id':i,'x':x,'y':y} for i,(x,y) in enumerate([(1315,1176),(1630,1176),(1315,1535),(1630,1535),(1790,1176),(1880,1535),(2240,1450),(1930,1870),(1390,1870),(1640,1870),(2250,1870),(1790,1940)])]
 
 DEPOT = [320, 1040]
 DESTINATIONS = [[1470, 940], [320, 430], [1480, 430], [900, 520]]
@@ -477,7 +468,10 @@ def move(db, row, state, data, now):
         raise ValueError('Некорректные координаты')
     if stream is not None:state['_motion_ack']={'stream':stream,'seq':seq}
     dt = min(5.0, max(0, now-row.moved))
-    speed = ITEMS[row.driving]['speed']*(.2+.8*condition_for(db,row.user_id,row.driving)/100) if row.driving else 175
+    available=state.setdefault('fuel',{}).get(row.driving,FUEL_CAPACITY) if row.driving else None
+    speed = (EMPTY_CAR_SPEED if available<=0 else ITEMS[row.driving]['speed']*(.2+.8*condition_for(db,row.user_id,row.driving)/100)) if row.driving else 175
+    active=data.get('driving_seconds')
+    if active is not None and (type(active) not in (int,float) or not math.isfinite(active) or not 0<=active<=10):raise ValueError('Некорректное время движения')
     if row.scene != 'city':
         owner, home, room, host = scene_home(db, row.scene)
         if owner != row.user_id and not room.get('open'):
@@ -508,8 +502,7 @@ def move(db, row, state, data, now):
     allowance=min(5.0,max(0,state.get('_move_credit',.6))+dt)
     obstacles=vehicle_obstacles(db,row,now) if row.scene=='city' else []
     budget=speed*allowance
-    available=state.setdefault('fuel',{}).get(row.driving,100.0) if row.driving else None
-    if row.driving:budget=min(budget,available*60)
+    fuel_clock=min(5.0,max(0,state.get('_fuel_time_credit',.6))+dt)
     origin=(row.x,row.y);travelled=0;reason=None;hit=None
     if not trail and math.hypot(x-row.x,y-row.y)>budget+.01:
         state['_move_credit']=allowance;row.moved=now;state['motion']={'reason':'speed','partial':False};return
@@ -519,7 +512,7 @@ def move(db, row, state, data, now):
         for i in range(1,steps+1):
             point=(start[0]+(target[0]-start[0])*i/steps,start[1]+(target[1]-start[1])*i/steps)
             increment=math.hypot(point[0]-origin[0],point[1]-origin[1])
-            if travelled+increment>budget+.01:reason='fuel' if row.driving and available*60<=budget else 'speed';break
+            if travelled+increment>budget+.01:reason='speed';break
             if not free(*point):reason='wall';break
             hit=next((v for v in obstacles if overlaps_vehicle(*point,v,19 if row.driving else 7)),None)
             if hit:reason='vehicle';break
@@ -539,7 +532,11 @@ def move(db, row, state, data, now):
     if reason and now-state.get('_last_motion_report',0)>15:
         log.warning('CITY_MOVE_CORRECTION uid=%s reason=%s accepted=%.1f remaining=%.1f dt=%.3f points=%s',row.user_id,reason,travelled,math.hypot(x-row.x,y-row.y),dt,len(points));state['_last_motion_report']=now
     state['motion']={'reason':reason,'partial':reason is not None}
-    if row.driving:state['fuel'][row.driving]=max(0,round(available-travelled/60,4))
+    if row.driving:
+        minimum=travelled/max(1,speed)
+        driving_time=0 if travelled<.001 else max(minimum,min(fuel_clock,dt if active is None else active))
+        state['_fuel_time_credit']=max(0,fuel_clock-driving_time)
+        state['fuel'][row.driving]=max(0,round(available-driving_time*FUEL_PER_SECOND,6))
     row.moved = now
 
 
@@ -616,11 +613,15 @@ def operate(uid, data=None, now=None):
         require_access(db, uid)
         row = player(db, uid, now)
         state = json.loads(row.state)
+        if row.scene=='city' and not city_free(row.x,row.y):
+            row.x,row.y=SPAWN;row.moved=now;state.pop('interior',None)
         garage = {v.item: v for v in db.query(CityVehicle).filter_by(owner_id=uid).all()}
         for car in state['cars']:
             if car not in garage:
                 garage[car] = CityVehicle(owner_id=uid, item=car, x=SPAWN[0]+45, y=SPAWN[1], angle=0)
                 db.add(garage[car])
+        for vehicle in garage.values():
+            if not city_free(vehicle.x,vehicle.y):vehicle.x,vehicle.y=SPAWN[0]+45,SPAWN[1]
         if data is not None:
             if not isinstance(data, dict): raise ValueError('Некорректный запрос')
             action = data.get('action')
@@ -758,9 +759,11 @@ def operate(uid, data=None, now=None):
                         if current >= 99.999: raise ValueError('Бак уже полный')
                         unit = price_for(db, 'fuel')
                         if data.get('expected_price', unit) != unit: raise Conflict('Цена топлива изменилась. Подтвердите новую стоимость')
-                        amount = -math.ceil((100-current)*unit)
+                        litres=data.get('liters',FUEL_CAPACITY-current)
+                        if type(litres) not in (int,float) or not math.isfinite(litres) or litres<=0 or litres>FUEL_CAPACITY-current+.000001:raise ValueError('Выберите количество литров в пределах свободного места в баке')
+                        amount = -math.ceil(litres*unit-1e-7)
                         if data.get('expected_amount',-amount) != -amount: raise Conflict('Стоимость заправки изменилась. Проверьте сумму и подтвердите снова')
-                        spend(db,uid,-amount,'fuel');state['fuel'][row.driving] = 100.0
+                        spend(db,uid,-amount,'fuel');state['fuel'][row.driving] = min(FUEL_CAPACITY,round(current+litres,6))
                     elif action.startswith('boxing_'):
                         boxing_action(db, row, action, data, now)
                     elif action == 'avatar':
@@ -988,7 +991,7 @@ async def catalog_api(req):
     with SessionLocal() as db:
         if not allowed(db, uid): return j({'error': 'SCM City пока закрыт'}, 403)
         prices = public_prices(db)
-    return j({'items': [{**i,'price':prices[i['id']]} for i in CATALOG], 'prices': prices, 'map': {'w': WIDTH, 'h': HEIGHT, 'buildings': BUILDINGS,
+    return j({'fuel':{'capacity':FUEL_CAPACITY,'per_second':FUEL_PER_SECOND,'empty_speed':EMPTY_CAR_SPEED}, 'items': [{**i,'price':prices[i['id']]} for i in CATALOG], 'prices': prices, 'map': {'w': WIDTH, 'h': HEIGHT, 'buildings': BUILDINGS,
                'depot': DEPOT, 'landmarks': LANDMARKS, 'parking':PARKING, 'scenery_cars':SCENERY_CARS, 'benches':BENCHES}, 'walls': WALLS, 'floors': FLOORS, 'car_colors':CAR_COLORS})
 
 

@@ -254,8 +254,8 @@ class CityTests(unittest.TestCase):
         self.assertEqual(city.operate(2, now=103)['peers'], [])
 
     def test_city_size_landmarks_and_banks_have_no_entry_action(self):
-        self.assertEqual((city.WIDTH, city.HEIGHT), (5400, 4200))
-        self.assertGreater(len(city.BUILDINGS), 50)
+        self.assertEqual((city.WIDTH, city.HEIGHT), (3000, 2200))
+        self.assertLess(len(city.BUILDINGS), 25)
         banks = [b for b in city.LANDMARKS if b['kind'] == 'bank']
         self.assertEqual({b['name'] for b in banks}, {'SCM БАНК', 'SCM Е-БАНК'})
         for b in banks:
@@ -376,7 +376,7 @@ class CityTests(unittest.TestCase):
         self.buy('compact')
         city.operate(1,self.request('drive',item='compact'),101)
         moved=city.operate(1,{'action':'move','x':960,'y':1080,'angle':0},102)
-        self.assertAlmostEqual(moved['fuel'],99)
+        self.assertAlmostEqual(moved['fuel'],100-1/12,places=5)
         with self.assertRaises(ValueError):city.operate(1,self.request('refuel'),103)
         station=next(b for b in city.LANDMARKS if b['kind']=='fuel')
         self.position(1,station['x']+station['w']/2,station['y']+station['h']+45)
@@ -399,7 +399,7 @@ class CityTests(unittest.TestCase):
         self.assertEqual(result['fuel'],0)
         self.assertEqual(result['balance'],0)
         frozen=city.operate(1,{'action':'move','x':result['self']['x']+10,'y':result['self']['y']},108)
-        self.assertEqual(frozen['self']['x'],result['self']['x'])
+        self.assertGreater(frozen['self']['x'],result['self']['x']);self.assertLessEqual(frozen['self']['x']-result['self']['x'],city.EMPTY_CAR_SPEED*1.6)
 
     def test_all_city_spending_credits_full_bank_amount(self):
         with self.session() as db:before=db.execute(models.BankTotals.select()).one().cents
@@ -716,5 +716,44 @@ class CityTests(unittest.TestCase):
             self.assertEqual((r['self']['x'],r['self']['y']),(900,900));self.assertIsNone(r['state']['motion']['reason'])
             duplicate=city.operate(uid,data,105.01);self.assertEqual(duplicate['self']['x'],900)
 
+
+
+
+    def test_partial_litre_refuelling_amount_balance_and_retry(self):
+        self.buy('compact');city.operate(1,self.request('drive',item='compact'),101)
+        station=next(b for b in city.LANDMARKS if b['kind']=='fuel');self.position(1,station['x']+station['w']/2,station['y']+station['h']+45)
+        with self.session() as db:
+            row=db.get(city.CityPlayer,1);state=json.loads(row.state);state['fuel']={'compact':40.0};row.state=city.encode(state);db.commit()
+        for amount in (-1,0,61,float('nan'),True):
+            with self.assertRaises(ValueError):city.operate(1,self.request('refuel',liters=amount),102)
+        req=self.request('refuel',liters=12.5,expected_price=10,expected_amount=125)
+        r=city.operate(1,req,103);retry=city.operate(1,req,104)
+        self.assertEqual(r['fuel'],52.5);self.assertEqual(retry['fuel'],52.5);self.assertEqual(r['balance'],96875);self.assertEqual(retry['balance'],96875)
+        with self.assertRaises(city.Conflict):city.operate(1,self.request('refuel',liters=10,expected_amount=1),105)
+        self.assertEqual(city.operate(1,now=106)['fuel'],52.5)
+
+    def test_hundred_litres_last_twenty_minutes_moving_and_idle_costs_nothing(self):
+        self.buy('compact');city.operate(1,self.request('drive',item='compact'),101)
+        for i in range(240):
+            r=city.operate(1,{'action':'move','x':950 if i%2==0 else 900,'y':1080,'driving_seconds':5},106+i*5)
+        self.assertAlmostEqual(r['fuel'],0,places=3)
+        before=r['self']['x'];r=city.operate(1,{'action':'move','x':before+10,'y':1080,'driving_seconds':1},1302)
+        self.assertEqual(r['self']['x'],before+10);self.assertEqual(r['fuel'],0)
+        # Verify a fresh tank remains unchanged for a long idle interval.
+        with self.session() as db:
+            row=db.get(city.CityPlayer,1);state=json.loads(row.state);state['fuel']['compact']=100;row.state=city.encode(state);db.commit()
+        r=city.operate(1,{'action':'move','x':r['self']['x'],'y':1080,'driving_seconds':0},1400)
+        self.assertEqual(r['fuel'],100)
+
+    def test_compact_world_preserves_homes_and_relocates_old_positions(self):
+        self.buy('studio');self.buy('compact');self.position(1,5100,4000)
+        r=city.operate(1,now=102)
+        self.assertIn('studio',r['state']['homes']);self.assertIn('compact',r['state']['cars'])
+        self.assertTrue(city.city_free(r['self']['x'],r['self']['y']))
+        park=next(b for b in city.BUILDINGS if b.get('kind')=='park')
+        self.assertGreater(park['w']*park['h'],800000)
+        self.assertGreaterEqual(len(city.BENCHES),12)
+        for bench in city.BENCHES:self.assertTrue(city.city_free(bench['x'],bench['y']+9))
+        self.assertTrue(all(b['x']+b['w']<=city.WIDTH and b['y']+b['h']<=city.HEIGHT for b in city.BUILDINGS))
 
 if __name__=='__main__':unittest.main()
