@@ -16,7 +16,7 @@ from roulette import is_admin, is_super, _wallet_read
 
 Base = declarative_base()
 FLAG = 'scm_city_public_enabled'
-VERSION = 'city-alpha-6'
+VERSION = 'city-alpha-6-1'
 WIDTH, HEIGHT = 5400, 4200
 SPAWN = [900, 1080]
 BUILDINGS = [

@@ -504,6 +504,20 @@ class CityTests(unittest.TestCase):
         victim=city.operate(2,now=101.1)
         self.assertEqual(victim['self']['health'],80)
 
+    def test_empty_ammo_blocks_each_weapon_without_borrowing_other_ammo(self):
+        self.buy('pistol');self.buy('rifle')
+        self.position(1,900,1080);self.position(2,940,1080)
+        for index,weapon in enumerate(('pistol','rifle')):
+            city.operate(1,self.request('combat_mode',item=weapon),101+index)
+            with self.session() as db:
+                row=db.get(city.CityPlayer,1);state=json.loads(row.state);state['ammo'][weapon]=0;row.state=city.encode(state);db.commit()
+            with self.assertRaisesRegex(ValueError,'Патроны'):
+                city.operate(1,self.request('attack',target=2),103+index)
+            snapshot=city.operate(1,now=104+index)
+            self.assertEqual(snapshot['state']['ammo'][weapon],0)
+            if weapon=='pistol':self.assertEqual(snapshot['state']['ammo']['rifle'],90)
+        self.assertEqual(city.operate(2,now=106)['self']['health'],100)
+
     def test_signed_identity_and_live_profile_gate(self):
         import time, hmac, hashlib, urllib.parse
         from types import SimpleNamespace
