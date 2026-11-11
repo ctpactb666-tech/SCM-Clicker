@@ -65,7 +65,7 @@ class Keyboards:
         )
 
     @staticmethod
-    def games_keyboard(is_admin_user: bool = False, show_slots: bool = False, show_bank: bool = False) -> ReplyKeyboardMarkup:
+    def games_keyboard(is_admin_user: bool = False, show_slots: bool = False, show_bank: bool = False, show_city: bool = False) -> ReplyKeyboardMarkup:
         """Games list under the Telegram input field (not an unsigned WebApp).
 
         Launchers must stay authenticated INLINE WebApp buttons sent in response
@@ -85,6 +85,8 @@ class Keyboards:
             keyboard.append([KeyboardButton(text="🎰 Рулетка")])
         if show_slots:
             keyboard.append([KeyboardButton(text="🎰 SCM Казино")])
+        if show_city:
+            keyboard.append([KeyboardButton(text="🌆 SCM City")])
         # SCM Bank lives on the MAIN keyboard directly under Participate.
         # Ignore legacy show_bank argument from older game-menu callers.
         keyboard.append([KeyboardButton(text="🔙 Главное меню")])
@@ -371,6 +373,7 @@ class Keyboards:
             keyboard.append([KeyboardButton(text="🎮 Доступ к играм")])
             keyboard.append([KeyboardButton(text="🎰 Доступ к SCM Казино")])
             keyboard.append([KeyboardButton(text="🏦 Доступ к SCM E Банку")])
+            keyboard.append([KeyboardButton(text="🌆 Доступ к SCM City")])
             keyboard.append([KeyboardButton(text="➕ Добавить администратора")])
             keyboard.append([KeyboardButton(text="➖ Удалить админа")])
             keyboard.append([KeyboardButton(text="➕ Управление системой +")])
@@ -799,6 +802,7 @@ class Keyboards:
         builder.row(InlineKeyboardButton(text=f"➡️ Далее ({len(selected)})", callback_data=f"plusadm_next_{action}"))
         builder.row(InlineKeyboardButton(text="🔙 Назад", callback_data="plusadm_cancel"))
         return builder.as_markup()
+
 
 
 
