@@ -83,18 +83,26 @@ def stops_for(entity):
 
 
 _geometry={};_timelines={}
-def motion(entity,now):
+def motion(entity,now,anchor=None):
     """Analytic travel/wait intervals, cached per day; no per-frame global DB writes."""
     key=entity.get('id',entity.get('item'));g=_geometry.get(key)
     if g is None:
         lengths,sums=geometry(entity);g=(lengths,sums,[s['distance'] for s in entity['stops']]);_geometry[key]=g
-    lengths,sums,stop_distances=g;total=sums[-1];day=math.floor(now/86400);elapsed=now-day*86400;cache_key=(key,day)
+    if anchor and now<anchor['at']:anchor=None
+    if anchor and now<anchor['until']:
+        return {k:anchor[k] for k in ('x','y','angle','progress')}|{'stopped':True,'walking':0,'crash_until':anchor['until']}
+    lengths,sums,stop_distances=g;total=sums[-1];day=math.floor(now/86400);elapsed=now-day*86400;cache_key=(key,day,anchor['until'] if anchor else None)
     schedule=_timelines.get(cache_key)
     if schedule is None:
-        schedule={'starts':[],'events':[],'time':0.,'progress':float(entity['phase'])%total};_timelines[cache_key]=schedule
-        if len(_timelines)>40:
-            for old in list(_timelines):
-                if old[1]!=day:_timelines.pop(old,None)
+        schedule={'starts':[],'events':[],'time':anchor['until']-day*86400 if anchor else 0.,'progress':anchor['progress'] if anchor else float(entity['phase'])%total};_timelines[cache_key]=schedule
+        if anchor:
+            current=next((s for s in entity['stops'] if abs(s['distance']-anchor['progress']%total)<.001),None)
+            wait=wait_green(anchor['until'],current['axis']) if current else 0
+            if wait:
+                start=schedule['time'];progress=schedule['progress']
+                schedule['starts'].append(start);schedule['events'].append((start,start+wait,progress,progress));schedule['time']+=wait
+            if current:schedule['progress']+=1e-4
+        while len(_timelines)>64:_timelines.pop(next(iter(_timelines)))
     while schedule['time']<=elapsed+.01:
         t=schedule['time'];progress=schedule['progress']
         if stop_distances:
@@ -111,6 +119,20 @@ def motion(entity,now):
     progress=p+(q-p)*min(1,max(0,(elapsed-a)/max(.000001,b-a)));distance=progress%total
     segment=min(len(lengths)-1,max(0,bisect.bisect_right(sums,distance)-1));start=entity['route'][segment];end=entity['route'][(segment+1)%len(lengths)];fraction=(distance-sums[segment])/max(.000001,lengths[segment])
     return {'x':start[0]+(end[0]-start[0])*fraction,'y':start[1]+(end[1]-start[1])*fraction,'angle':math.atan2(end[1]-start[1],end[0]-start[0]),'progress':distance,'stopped':p==q,'walking':0 if p==q else entity['speed']}
+
+
+def traffic_anchors(db):
+    return {r.id[4:]:json.loads(r.state) for r in db.query(WorldNpc).filter(WorldNpc.id.like('car:%')).all()}
+
+
+def pause_car(db,car,now):
+    if not car['item'].startswith('traffic_'):return
+    if db.get_bind().dialect.name=='postgresql':
+        from sqlalchemy.dialects.postgresql import insert
+    else:
+        from sqlalchemy.dialects.sqlite import insert
+    value=c.encode({**{k:car[k] for k in ('x','y','angle','progress')},'at':now,'until':now+1.2})
+    db.execute(insert(WorldNpc.__table__).values(id='car:'+car['item'],state=value).on_conflict_do_update(index_elements=['id'],set_={'state':value}))
 
 
 def initialize():
@@ -168,7 +190,7 @@ def restore_vehicle(db,row,state,data,now):
 def vehicle_target(db,owner,item,now):
     if owner!=0 and item not in c.ITEMS:raise ValueError('Неизвестный автомобиль')
     if owner==0:
-        car=next((v for v in [*c.SCENERY_CARS,*c.traffic_at(now)] if v['item']==item),None)
+        car=next((v for v in [*c.SCENERY_CARS,*c.traffic_at(now,db)] if v['item']==item),None)
     else:
         player=db.get(c.CityPlayer,owner);car=None
         if player:
@@ -194,7 +216,8 @@ def refresh_magazines(state,now):
         if mode not in MAGAZINES:continue
         capacity,delay=MAGAZINES[mode];ammo=state.get('ammo',{}).get(mode,0)
         if mode not in loaded:loaded[mode]=min(capacity,ammo)
-        if reloads.get(mode,0) and now>=reloads[mode]:loaded[mode]=min(capacity,ammo);reloads.pop(mode,None)
+        if reloads.get(mode,0) and now>=reloads[mode]:
+            state.setdefault('_weapon_ready_at',{})[mode]=reloads[mode];loaded[mode]=min(capacity,ammo);reloads.pop(mode,None)
         loaded[mode]=min(loaded[mode],ammo)
         if loaded[mode]==0 and ammo>0 and not reloads.get(mode):reloads[mode]=now+delay
 
@@ -208,6 +231,31 @@ def weapon_ready(state,mode,now):
 def consume_ammo(state,mode,now):
     weapon_ready(state,mode,now);state['ammo'][mode]-=1;state['magazines'][mode]-=1
     if state['magazines'][mode]==0 and state['ammo'][mode]>0:state['reload_until'][mode]=now+MAGAZINES[mode][1]
+
+
+def fire_batch(db,row,state,data,now):
+    """Catch up bounded, already pressed shots without exceeding server fire rate."""
+    shots=data.get('shots');mode=data.get('weapon')
+    if mode not in MAGAZINES or mode!=state.get('combat_mode'):raise ValueError('Оружие изменено')
+    if not isinstance(shots,list) or not 1<=len(shots)<=10 or any(not isinstance(v,dict) for v in shots):raise ValueError('Некорректная очередь выстрелов')
+    weapon_ready(state,mode,now);delay=c.ITEMS[mode]['cooldown']
+    earliest=max(state.get('last_attack',now-delay)+delay,state.get('_weapon_ready_at',{}).get(mode,0))
+    count=min(len(shots),state['magazines'][mode],max(0,math.floor((now-earliest+1e-6)/delay)+1))
+    accepted=0
+    for index in range(count):
+        shot=shots[index];at=now-(count-1-index)*delay
+        # Position and weapon come from the validated player, never from each shot.
+        previous=state.get('attack_seq',0)
+        try:
+            if shot.get('target_kind') in ('air','npc','vehicle'):attack(db,row,state,shot,at)
+            else:c.combat_attack(db,row,state,shot,at)
+        except ValueError:
+            # A target can leave or die earlier in this same burst. The remaining
+            # bullets still fly, with the same ammo/rate/protection checks.
+            if state.get('attack_seq',0)!=previous or shot.get('target_kind')=='air':raise
+            attack(db,row,state,{'target_kind':'air','angle':shot.get('angle',row.angle)},at)
+        accepted+=1
+    state['fire_result']={'key':data['request_key'],'accepted':accepted}
 
 
 def attack(db,row,state,data,now):
@@ -254,7 +302,7 @@ def attack(db,row,state,data,now):
         candidates=[]
         for n in npc_view(db,now):
             if not n.get('dead'):candidates.append(('npc',n,11))
-        cars=[*c.SCENERY_CARS,*c.traffic_at(now)]
+        cars=[*c.SCENERY_CARS,*c.traffic_at(now,db)]
         cars.extend({'owner':p.user_id,'item':p.driving,'x':p.x,'y':p.y,'angle':p.angle} for p in db.query(c.CityPlayer).filter(c.CityPlayer.driving!='',c.CityPlayer.scene=='city',c.CityPlayer.seen>=now-10).all())
         cars.extend({'owner':v.owner_id,'item':v.item,'x':v.x,'y':v.y,'angle':v.angle} for v,p in db.query(c.CityVehicle,c.CityPlayer).join(c.CityPlayer,c.CityPlayer.user_id==c.CityVehicle.owner_id).all() if p.driving!=v.item and v.item not in json.loads(p.state).get('garaged',[]))
         candidates.extend(('vehicle',v,25) for v in cars)

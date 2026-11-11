@@ -18,7 +18,7 @@ from roulette import is_admin, is_super, _wallet_read
 log=logging.getLogger('scm.city')
 Base = declarative_base()
 FLAG = 'scm_city_public_enabled'
-VERSION = 'city-alpha-13'
+VERSION = 'city-alpha-14'
 WIDTH, HEIGHT = 3000, 2700
 WALK_SPEED = 58.0
 FUEL_CAPACITY = 100.0
@@ -185,9 +185,10 @@ TRAFFIC = [
 ]
 
 
-def traffic_at(now):
-    from city_world import motion
-    return [{**car,**motion(car,now)} for car in TRAFFIC]
+def traffic_at(now,db=None,anchors=None):
+    from city_world import motion,traffic_anchors
+    if anchors is None:anchors=traffic_anchors(db) if db is not None else {}
+    return [{**car,**motion(car,now,anchors.get(car['item']))} for car in TRAFFIC]
 
 
 BENCHES = [{'id':i,'x':x,'y':y} for i,(x,y) in enumerate([(1315,1176),(1630,1176),(1315,1535),(1630,1535),(1790,1176),(1880,1535),(2240,1450),(1930,1870),(1390,1870),(1640,1870),(2250,1870),(1790,1900)])]
@@ -415,8 +416,8 @@ def legal_parking(x,y):
     return any(r['x']+5<=x<=r['x']+r['w']-5 and r['y']+5<=y<=r['y']+r['h']-5 for r in PARKING)
 
 
-def vehicle_obstacles(db,row,now):
-    result=[dict(v) for v in SCENERY_CARS]+traffic_at(now)
+def vehicle_obstacles(db,row,now,anchors=None):
+    result=[dict(v) for v in SCENERY_CARS]+traffic_at(now,db,anchors)
     for v,driving,owner_state in db.query(CityVehicle,CityPlayer.driving,CityPlayer.state).join(CityPlayer,CityPlayer.user_id==CityVehicle.owner_id).filter(not_impounded(db,now),CityVehicle.x.between(row.x-900,row.x+900),CityVehicle.y.between(row.y-900,row.y+900)).limit(80).all():
         if driving==v.item or v.item in json.loads(owner_state).get('garaged',[]): continue
         if v.owner_id==row.user_id and v.item==row.driving:continue
@@ -432,6 +433,12 @@ def vehicle_obstacles(db,row,now):
             car={**car,'x':wreck.x,'y':wreck.y,'angle':wreck.angle,'wreck':True}
         visible.append(car)
     return visible
+
+
+def collision_damage(speed):
+    """Quadratic impact energy: roughly 5/10/20 points at 25/35/50 km/h."""
+    if speed<=15:return 0
+    return max(1,min(30,round(20*(speed*.22/50)**2)))
 
 
 def overlaps_vehicle(x,y,v,radius):
@@ -640,12 +647,13 @@ def move(db, row, state, data, now):
     if not points or points[-1] != (x,y): points.append((x,y))
     planned_length=sum(math.hypot(b[0]-a[0],b[1]-a[1]) for a,b in zip([(row.x,row.y),*points],points))
     traffic_frames={}
+    anchors=world.traffic_anchors(db) if row.scene=='city' else {}
     dead_traffic={v.item for v in db.query(world.WorldVehicle).filter(world.WorldVehicle.owner==0,world.WorldVehicle.hp==0,world.WorldVehicle.respawn_at>now).all()} if row.scene=='city' else set()
     allowance=min(12.0,max(0,state.get('_move_credit',.6))+dt)
-    obstacles=vehicle_obstacles(db,row,now) if row.scene=='city' else []
+    obstacles=vehicle_obstacles(db,row,now,anchors) if row.scene=='city' else []
     budget=speed*allowance
     fuel_clock=min(12.0,max(0,state.get('_fuel_time_credit',.6))+dt)
-    origin=(row.x,row.y);travelled=0;reason=None;hit=None;accepted=[(origin,0)]
+    origin=(row.x,row.y);travelled=0;reason=None;hit=None;accepted=[(origin,0)];direction=(math.cos(angle),math.sin(angle))
     if not trail and math.hypot(x-row.x,y-row.y)>budget+.01:
         state['_move_credit']=allowance;row.moved=now;state['motion']={'reason':'speed','partial':False};return
     for target in points:
@@ -654,29 +662,43 @@ def move(db, row, state, data, now):
         for i in range(1,steps+1):
             point=(start[0]+(target[0]-start[0])*i/steps,start[1]+(target[1]-start[1])*i/steps)
             increment=math.hypot(point[0]-origin[0],point[1]-origin[1])
+            if increment>.001:direction=((point[0]-origin[0])/increment,(point[1]-origin[1])/increment)
             if travelled+increment>budget+.01:reason='speed';break
             if not free(*point):reason='wall';break
             hit=next((v for v in obstacles if (not v['item'].startswith('traffic_') or v.get('wreck')) and overlaps_vehicle(*point,v,19 if row.driving else 7)),None)
             if hit:reason='vehicle';break
             if row.scene=='city':
                 frame=round((now-dt+dt*min(1,(travelled+increment)/max(1,planned_length)))*10)/10
-                if frame not in traffic_frames:traffic_frames[frame]=[v for v in traffic_at(frame) if v['item'] not in dead_traffic]
+                if frame not in traffic_frames:traffic_frames[frame]=[v for v in traffic_at(frame,anchors=anchors) if v['item'] not in dead_traffic]
                 hit=next((v for v in traffic_frames[frame] if overlaps_vehicle(*point,v,19 if row.driving else 7)),None)
                 if hit:reason='vehicle';break
             origin=point;travelled+=increment;accepted.append((origin,travelled))
         if reason:break
     if row.scene=='city':
-        moving=[v for v in traffic_at(now) if v['item'] not in dead_traffic]
+        moving=[v for v in traffic_at(now,anchors=anchors) if v['item'] not in dead_traffic]
         while len(accepted)>1 and any(overlaps_vehicle(*origin,v,19 if row.driving else 7) for v in moving):
+            hit=next(v for v in moving if overlaps_vehicle(*origin,v,19 if row.driving else 7))
             accepted.pop();origin,travelled=accepted[-1];reason='vehicle'
-    if row.driving and reason in ('vehicle','wall') and now-state.get('last_collision',0)>.8:
-        velocity=min(ITEMS[row.driving]['speed'],math.hypot(x-row.x,y-row.y)/max(.1,dt))
-        if velocity>15:
-            damage=max(2,min(25,round(velocity/12)))
+    if row.driving and travelled>.5 and reason in ('vehicle','wall') and now-state.get('last_collision',0)>.8:
+        # Distance along the submitted path survives turns and network batching.
+        # A short active time is bounded by maximum physical speed and movement budget.
+        driving_time=max(.05,dt if active is None else active)
+        velocity=min(speed,planned_length/driving_time)
+        relative=velocity
+        if hit:
+            dx,dy=hit['x']-origin[0],hit['y']-origin[1];length=max(1,math.hypot(dx,dy))
+            other_speed=hit.get('walking',0) if not hit.get('stopped') else 0
+            relative=max(0,((direction[0]*velocity-math.cos(hit['angle'])*other_speed)*dx+(direction[1]*velocity-math.sin(hit['angle'])*other_speed)*dy)/length)
+        damage=collision_damage(relative)
+        if damage:
             damaged={(row.user_id,row.driving)}
             if hit:damaged.add((hit['owner'],hit['item']))
             for owner,item in sorted(damaged):hurt_car(db,owner,item,damage)
             state['last_collision']=now
+            state['collision_event']={'at':now,'damage':damage,'x':origin[0],'y':origin[1],'item':hit['item'] if hit else 'wall'}
+            if hit and hit['item'].startswith('traffic_'):
+                current=next(v for v in traffic_at(now,anchors=anchors) if v['item']==hit['item'])
+                world.pause_car(db,current,now)
     if row.driving and row.scene=='city' and travelled/max(.1,dt)>60:
         run_over(db,row,state,accepted,now)
     row.x,row.y,row.angle=origin[0],origin[1],angle%(2*math.pi)
@@ -819,7 +841,7 @@ def combat_attack(db, row, state, data, now):
 def operate(uid, data=None, now=None):
     now = time.time() if now is None else now
     with SessionLocal() as db:
-        if isinstance(data,dict) and data.get('action') in ('attack','restore_vehicle') and db.get_bind().dialect.name=='postgresql':
+        if isinstance(data,dict) and data.get('action') in ('attack','fire_batch','restore_vehicle') and db.get_bind().dialect.name=='postgresql':
             db.execute(text('SELECT pg_advisory_xact_lock(:world)'),{'world':-734905})
         if isinstance(data, dict) and (str(data.get('action', '')).startswith('boxing_') or data.get('action') == 'set_price') and db.get_bind().dialect.name == 'postgresql':
             db.execute(text('SELECT pg_advisory_xact_lock(:arena)'), {'arena': -734903})
@@ -827,6 +849,16 @@ def operate(uid, data=None, now=None):
         if isinstance(data,dict) and data.get('target_kind')=='npc' and isinstance(data.get('npc'),str):
             chase=re.fullmatch(r'chase_(\d+)_(\d+)',data['npc'])
             if chase and 0<int(chase[1])<2**63:target=int(chase[1])
+        batch_targets=set()
+        if isinstance(data,dict) and data.get('action')=='fire_batch':
+            shots=data.get('shots')
+            if not isinstance(shots,list) or not 1<=len(shots)<=10 or any(not isinstance(v,dict) for v in shots):raise ValueError('Некорректная очередь выстрелов')
+            for shot in shots:
+                actor=shot.get('target_owner') if shot.get('target_kind')=='vehicle' else shot.get('target')
+                if shot.get('target_kind')=='npc' and isinstance(shot.get('npc'),str):
+                    match=re.fullmatch(r'chase_(\d+)_(\d+)',shot['npc'])
+                    if match:actor=int(match[1])
+                if type(actor) is int and 0<actor<2**63:batch_targets.add(actor)
         movement_lock_ids=[]
         if isinstance(data,dict) and (data.get('action')=='move' or isinstance(data.get('position'),dict)) and db.get_bind().dialect.name=='postgresql':
             current=db.query(CityPlayer.x,CityPlayer.y,CityPlayer.driving).filter_by(user_id=uid).first()
@@ -834,8 +866,8 @@ def operate(uid, data=None, now=None):
                 # The maximum lawful 12-second driving radius bounds potential victims.
                 radius=ITEMS[current.driving]['speed']*12+60
                 movement_lock_ids=[actor for (actor,) in db.query(CityPlayer.user_id).filter(CityPlayer.scene=='city',CityPlayer.seen>=now-10,CityPlayer.x.between(current.x-radius,current.x+radius),CityPlayer.y.between(current.y-radius,current.y+radius)).all()]
-        if movement_lock_ids:
-            for participant in sorted({uid,*movement_lock_ids,*([target] if type(target) is int and 0<target<2**63 else [])}):
+        if (movement_lock_ids or batch_targets) and db.get_bind().dialect.name=='postgresql':
+            for participant in sorted({uid,*movement_lock_ids,*batch_targets,*([target] if type(target) is int and 0<target<2**63 else [])}):
                 db.execute(text('SELECT pg_advisory_xact_lock(:uid)'),{'uid':participant})
 
         elif isinstance(data,dict) and data.get('action') in ('attack','invite_home','gang_add','gang_remove') and type(target) is int and 0 < target < 2**63 and db.get_bind().dialect.name == 'postgresql':
@@ -879,7 +911,7 @@ def operate(uid, data=None, now=None):
                 prior = db.query(CityReceipt).filter_by(user_id=uid, request_key=key).first()
                 if prior and prior.digest != digest: raise Conflict('Ключ уже использован')
                 if not prior:
-                    if action in ('enter','exit','drive','job_start','job_finish','say','wave','boxing_join','refuel','attack','repair','sit','shop_enter','release_car') and 'position' in data:
+                    if action in ('enter','exit','drive','job_start','job_finish','say','wave','boxing_join','refuel','attack','fire_batch','repair','sit','shop_enter','release_car') and 'position' in data:
                         if not isinstance(data['position'],dict): raise ValueError('Некорректная позиция')
                         move(db,row,state,data['position'],now)
                     if action!='arrive' and state.get('knocked_until',0)>now:raise ValueError('Подождите, персонаж встаёт после падения')
@@ -1037,6 +1069,8 @@ def operate(uid, data=None, now=None):
                             raise PermissionError('Это оружие не куплено')
                         state['combat_mode']=item_id
                         world.refresh_magazines(state,now)
+                    elif action == 'fire_batch':
+                        world.fire_batch(db,row,state,data,now)
                     elif action == 'attack':
                         if data.get('target_kind') in ('air','npc','vehicle'):world.attack(db,row,state,data,now)
                         else:combat_attack(db,row,state,data,now)
@@ -1215,7 +1249,7 @@ def operate(uid, data=None, now=None):
         row.seen = now
         row.state = encode(state)
         db.flush()
-        result = motion_snapshot(db,row,state,now) if data and data.get('action')=='move' and data.get('sync_only') is True else snapshot(db, row, state, now)
+        result = motion_snapshot(db,row,state,now) if data and data.get('action')=='move' and data.get('sync_only') is True and state.get('last_collision')!=now else snapshot(db, row, state, now)
         db.commit()
         return result
 
@@ -1278,7 +1312,7 @@ def snapshot(db, row, state, now):
         previews.append({'owner':row.user_id,'item':p.item,'x':depot['x']+45+i*76,'y':depot['y']+150,'angle':-math.pi/2,'color':state.get('car_colors',{}).get(p.item,ITEMS[p.item]['color'])})
     prices = public_prices(db)
     corpses=[{'x':v.x,'y':v.y,'appearance':json.loads(v.appearance),'remaining_ms':round((v.expires-now)*1000)} for v in db.query(CityDeath).filter(CityDeath.expires>now,CityDeath.x.between(row.x-700,row.x+700),CityDeath.y.between(row.y-700,row.y+700)).limit(30).all()] if row.scene=='city' and not state.get('interior') else []
-    return {'world':world.snapshot(db,row,state,now),'corpses':corpses,'impound_cars':previews,'traffic':traffic_at(now),'impounded':[p.item for p in own_parking if p.deadline<=now], 'parking_deadlines':{p.item:p.deadline for p in own_parking if p.deadline>now}, 'server_time':now, 'superadmin': is_super(row.user_id), 'prices': prices, 'fuel': state.get('fuel',{}).get(row.driving,100.0) if row.driving else None, 'boxing': bout_view(db, row.user_id, now), 'scenery_condition':{v['item']:conditions.get((0,v['item']),100) for v in [*SCENERY_CARS,*TRAFFIC]}, 'vehicles': vehicles, 'build': VERSION, 'self': {**person(row), 'scene': row.scene}, 'state': state,
+    return {'world':world.snapshot(db,row,state,now),'corpses':corpses,'impound_cars':previews,'traffic':traffic_at(now,db),'impounded':[p.item for p in own_parking if p.deadline<=now], 'parking_deadlines':{p.item:p.deadline for p in own_parking if p.deadline>now}, 'server_time':now, 'superadmin': is_super(row.user_id), 'prices': prices, 'fuel': state.get('fuel',{}).get(row.driving,100.0) if row.driving else None, 'boxing': bout_view(db, row.user_id, now), 'scenery_condition':{v['item']:conditions.get((0,v['item']),100) for v in [*SCENERY_CARS,*TRAFFIC]}, 'vehicles': vehicles, 'build': VERSION, 'self': {**person(row), 'scene': row.scene}, 'state': state,
             'balance': _wallet_read(db, row.user_id), 'level': 1+state['xp']//100,
             'peers': [person(p) for p in peers if not state.get('interior') and not json.loads(p.state).get('interior')], 'home': home_view}
 

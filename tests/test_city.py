@@ -567,6 +567,101 @@ class CityTests(unittest.TestCase):
 
 
 
+    def test_impact_damage_scales_with_energy_and_never_exceeds_cap(self):
+        self.assertEqual(city.collision_damage(0),0)
+        self.assertEqual(city.collision_damage(15),0)
+        self.assertEqual(city.collision_damage(25/.22),5)
+        self.assertEqual(city.collision_damage(35/.22),10)
+        self.assertEqual(city.collision_damage(50/.22),20)
+        self.assertEqual(city.collision_damage(99999),30)
+
+    def test_traffic_crash_pause_is_shared_and_resumes_without_teleporting(self):
+        import math
+        entity=city.TRAFFIC[0];at=101
+        with self.session() as db:
+            pose=next(v for v in city.traffic_at(at,db) if v['item']==entity['item'])
+            city.world.pause_car(db,pose,at);db.commit()
+        with self.session() as db:
+            frozen=next(v for v in city.traffic_at(at+.8,db) if v['item']==entity['item'])
+            self.assertEqual((frozen['x'],frozen['y']),(pose['x'],pose['y']))
+            self.assertTrue(frozen['stopped'])
+            resumed=next(v for v in city.traffic_at(at+1.21,db) if v['item']==entity['item'])
+            self.assertLess(math.hypot(resumed['x']-pose['x'],resumed['y']-pose['y']),1)
+            for t in range(1,80):
+                later=next(v for v in city.traffic_at(at+1.2+t*.1,db) if v['item']==entity['item'])
+                self.assertTrue(city.city_free(later['x'],later['y']))
+
+    def test_crashed_traffic_at_stop_line_waits_for_current_green(self):
+        entity=city.TRAFFIC[0];stop=entity['stops'][0]
+        self.assertEqual(stop['axis'],'ew')
+        anchor={'at':100,'until':101.2,'progress':stop['distance'],'x':0,'y':0,'angle':0}
+        waiting=city.world.motion(entity,102,anchor)
+        self.assertTrue(waiting['stopped'])
+        self.assertAlmostEqual(waiting['progress'],stop['distance'])
+        self.assertTrue(city.world.motion(entity,119.9,anchor)['stopped'])
+        self.assertFalse(city.world.motion(entity,120.1,anchor)['stopped'])
+
+    def test_delayed_burst_rate_ammo_and_receipt_idempotency(self):
+        self.prepare_weapon('rifle')
+        city.operate(1,self.request('attack',target_kind='air',angle=3.14),101)
+        req=self.request('fire_batch',weapon='rifle',shots=[{'target_kind':'air','angle':3.14} for _ in range(5)])
+        result=city.operate(1,req,102)
+        self.assertEqual(result['state']['fire_result']['accepted'],5)
+        self.assertEqual(result['state']['ammo']['rifle'],84)
+        self.assertEqual(result['state']['magazines']['rifle'],24)
+        self.assertEqual(city.operate(1,req,102.1)['state']['ammo']['rifle'],84)
+        rapid=city.operate(1,self.request('fire_batch',weapon='rifle',shots=[{'target_kind':'air','angle':3.14}]*10),102.01)
+        self.assertEqual(rapid['state']['fire_result']['accepted'],0)
+        self.assertEqual(rapid['state']['ammo']['rifle'],84)
+
+    def test_burst_cannot_cross_magazine_reload_or_invent_past_reload_shots(self):
+        self.prepare_weapon('pistol')
+        first=city.operate(1,self.request('fire_batch',weapon='pistol',shots=[{'target_kind':'air','angle':3.14}]*10),101)
+        self.assertEqual(first['state']['fire_result']['accepted'],1)
+        exhausted=city.operate(1,self.request('fire_batch',weapon='pistol',shots=[{'target_kind':'air','angle':3.14}]*10),105)
+        self.assertEqual(exhausted['state']['fire_result']['accepted'],6)
+        self.assertEqual(exhausted['state']['reload_until']['pistol'],107)
+        with self.assertRaises(ValueError):city.operate(1,self.request('fire_batch',weapon='pistol',shots=[{'target_kind':'air','angle':3.14}]),106)
+        ready=city.operate(1,self.request('fire_batch',weapon='pistol',shots=[{'target_kind':'air','angle':3.14}]*10),107)
+        self.assertEqual(ready['state']['fire_result']['accepted'],1)
+        self.assertEqual(ready['state']['magazines']['pistol'],6)
+
+    def test_burst_keeps_firing_when_target_dies_without_duplicate_rewards(self):
+        self.prepare_weapon('rifle')
+        city.operate(1,self.request('attack',target=2),101)
+        result=city.operate(1,self.request('fire_batch',weapon='rifle',shots=[{'target':2,'angle':0}]*5),102)
+        self.assertEqual(result['state']['ammo']['rifle'],84)
+        with self.session() as db:
+            self.assertEqual(db.query(models.PlusPoint).filter_by(reason='city_pvp_transfer').count(),2)
+
+    def test_real_npc_collision_returns_shared_stop_and_damage_in_light_sync(self):
+        self.buy('compact');city.operate(1,self.request('drive',item='compact'),101)
+        self.position(1,900,1080,moved=101)
+        traffic={'owner':0,'item':'traffic_crash_test','model':'sedan','color':'#999','speed':28,'phase':344,'route':[[1100,1080],[1500,1080]],'stops':[]}
+        with patch.object(city,'TRAFFIC',[traffic]):
+            result=city.operate(1,{'action':'move','x':1130,'y':1080,'angle':0,'path':[[960,1080],[1020,1080],[1130,1080]],'driving_seconds':1,'sync_only':True},102)
+            self.assertFalse(result.get('motion_only',False))
+            self.assertLess(result['self']['condition'],100)
+            self.assertLess(result['scenery_condition']['traffic_crash_test'],100)
+            self.assertTrue(result['traffic'][0]['stopped'])
+            later=city.operate(1,now=102.8)
+            self.assertEqual(later['traffic'][0]['x'],result['traffic'][0]['x'])
+            # An unchanged position against the car does not repeatedly damage it.
+            before=later['self']['condition']
+            repeated=city.operate(1,{'action':'move','x':later['self']['x'],'y':later['self']['y'],'angle':0},103)
+            self.assertEqual(repeated['self']['condition'],before)
+
+    def test_reversing_into_parked_car_damages_both(self):
+        self.buy('compact');self.buy('sedan',uid=2)
+        city.operate(1,self.request('drive',item='compact'),101)
+        self.position(1,1250,1080,moved=101);self.position(2,1100,1080)
+        with self.session() as db:
+            vehicle=db.query(city.CityVehicle).filter_by(owner_id=2,item='sedan').one();vehicle.x=1100;vehicle.y=1080;vehicle.angle=0
+            row=db.get(city.CityPlayer,2);state=json.loads(row.state);state['garaged']=[];row.state=city.encode(state);db.commit()
+        result=city.operate(1,{'action':'move','x':1090,'y':1080,'angle':0,'path':[[1200,1080],[1150,1080],[1090,1080]],'driving_seconds':1},102)
+        self.assertLess(result['self']['condition'],100)
+        self.assertLess(next(v for v in result['vehicles'] if v['owner']==2)['condition'],100)
+
     def test_collision_stops_at_contact_damages_both_and_preserves_valid_path(self):
         self.buy('compact');self.buy('sedan',uid=2)
         self.position(1,900,1080);city.operate(1,self.request('drive',item='compact'),101)
