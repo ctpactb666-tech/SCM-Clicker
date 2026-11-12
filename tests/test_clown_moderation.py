@@ -208,3 +208,45 @@ class ClownModerationTests(unittest.IsolatedAsyncioTestCase):
             self.assertIsNone(await state.get_state())
             callback.data='amod:toggle';await rules.click(callback,state)
             self.assertFalse(rules.config()['enabled'])
+
+    async def test_mute_video_is_single_message_with_caption_and_reuses_file_id(self):
+        from types import SimpleNamespace
+        from aiogram.types import FSInputFile
+        filename=Path(self.temp.name)/'Muth.mp4';filename.write_bytes(b'video transport fixture')
+        self.bot.send_video=AsyncMock(return_value=SimpleNamespace(video=SimpleNamespace(file_id='telegram-video-reference')))
+        cm._video_ids.clear()
+        with patch.object(cm,'MUTE_VIDEO_PATH',filename):
+            await self.middleware.announce(self.bot,-100,3,'User <name>',30,thread_id=77)
+            sent=self.bot.send_video.await_args.kwargs
+            self.assertIsInstance(sent['video'],FSInputFile)
+            self.assertEqual(sent['video'].filename,'Muth.mp4')
+            self.assertIn('User &lt;name&gt;',sent['caption'])
+            self.assertIn('30 минут за неуважение к администрации',sent['caption'])
+            self.assertEqual(sent['message_thread_id'],77)
+            self.bot.send_message.assert_not_awaited()
+            await self.middleware.announce(self.bot,-100,4,'Other',30)
+            self.assertEqual(self.bot.send_video.await_args.kwargs['video'],'telegram-video-reference')
+            filename.write_bytes(b'new replacement asset')
+            await self.middleware.announce(self.bot,-100,5,'Other',30)
+            self.assertIsInstance(self.bot.send_video.await_args.kwargs['video'],FSInputFile)
+
+    async def test_missing_or_rejected_video_retains_text_notice(self):
+        from aiogram.exceptions import TelegramBadRequest
+        from aiogram.methods import SendVideo
+        filename=Path(self.temp.name)/'Muth.mp4'
+        self.bot.send_video=AsyncMock()
+        with patch.object(cm,'MUTE_VIDEO_PATH',filename):
+            await self.middleware.announce(self.bot,-100,3,'User',30)
+            self.bot.send_video.assert_not_awaited();self.bot.send_message.assert_awaited_once()
+            filename.write_bytes(b'fixture')
+            self.bot.send_video.side_effect=TelegramBadRequest(method=SendVideo(chat_id=-100,video='v'),message='invalid video')
+            await self.middleware.announce(self.bot,-100,3,'User',30)
+            self.assertEqual(self.bot.send_message.await_count,2)
+
+    async def test_uncertain_video_delivery_does_not_duplicate_notice(self):
+        from aiogram.exceptions import TelegramNetworkError
+        from aiogram.methods import SendVideo
+        filename=Path(self.temp.name)/'Muth.mp4';filename.write_bytes(b'fixture')
+        self.bot.send_video=AsyncMock(side_effect=TelegramNetworkError(method=SendVideo(chat_id=-100,video='v'),message='timeout'))
+        with patch.object(cm,'MUTE_VIDEO_PATH',filename):await self.middleware.announce(self.bot,-100,3,'User',30)
+        self.bot.send_message.assert_not_awaited()

@@ -12,8 +12,10 @@ import logging
 import time
 import weakref
 from collections import OrderedDict
+from pathlib import Path
 from aiogram import BaseMiddleware
-from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError, TelegramRetryAfter
+from aiogram.types import FSInputFile
+from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError, TelegramRetryAfter, TelegramNetworkError
 from models import SessionLocal, Settings
 from utils import is_super_admin
 import moderation_rules as rules
@@ -22,6 +24,8 @@ moderation_service = None
 
 log = logging.getLogger(__name__)
 DURATION = 30 * 60
+MUTE_VIDEO_PATH = Path(__file__).resolve().parent / "Muth.mp4"
+_video_ids = OrderedDict()
 _locks = weakref.WeakValueDictionary()
 
 
@@ -140,9 +144,28 @@ class ClownModerationMiddleware(BaseMiddleware):
     async def announce(self,bot,chat_id,uid,name,minutes,thread_id=None):
         label=html.escape(name or 'Пользователь')
         text=f'🔇 <a href="tg://user?id={uid}">{label}</a> замьючен на {minutes} минут за неуважение к администрации.'
+        topic={'message_thread_id':thread_id} if thread_id else {}
+        # One Telegram message: video above, moderation text in its caption.
+        # Reuse Telegram's file_id in this process; replacing the file invalidates
+        # the reference. Until the asset is installed, keep the working notice.
         try:
-            await bot.send_message(chat_id=chat_id,text=text,parse_mode='HTML',**({'message_thread_id':thread_id} if thread_id else {}))
-        except (TelegramBadRequest,TelegramForbiddenError,TelegramRetryAfter):
+            if MUTE_VIDEO_PATH.is_file():
+                stat=MUTE_VIDEO_PATH.stat();key=(bot.id,str(MUTE_VIDEO_PATH),stat.st_size,stat.st_mtime_ns)
+                reference=_video_ids.get(key) or FSInputFile(MUTE_VIDEO_PATH,filename='Muth.mp4')
+                sent=await bot.send_video(chat_id=chat_id,video=reference,caption=text,parse_mode='HTML',supports_streaming=True,**topic)
+                file_id=getattr(getattr(sent,'video',None),'file_id',None)
+                if isinstance(file_id,str) and file_id:_remember(_video_ids,key,file_id,8)
+                return
+        except TelegramNetworkError:
+            # Delivery can be uncertain after a timeout: do not duplicate it.
+            log.warning('SCM_MODERATION_VIDEO_DELIVERY_UNCERTAIN chat=%s uid=%s',chat_id,uid);return
+        except (TelegramBadRequest,OSError):
+            log.warning('SCM_MODERATION_VIDEO_FAILED chat=%s uid=%s; using text notice',chat_id,uid)
+        except (TelegramForbiddenError,TelegramRetryAfter):
+            log.warning('SCM_MODERATION_NOTICE_FAILED chat=%s uid=%s',chat_id,uid);return
+        try:
+            await bot.send_message(chat_id=chat_id,text=text,parse_mode='HTML',**topic)
+        except (TelegramBadRequest,TelegramForbiddenError,TelegramRetryAfter,TelegramNetworkError):
             log.warning('SCM_MODERATION_NOTICE_FAILED chat=%s uid=%s',chat_id,uid)
 
     async def purge(self,bot,chat_id,uid,settings):
