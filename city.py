@@ -18,7 +18,7 @@ from roulette import is_admin, is_super, _wallet_read
 log=logging.getLogger('scm.city')
 Base = declarative_base()
 FLAG = 'scm_city_public_enabled'
-VERSION = 'city-alpha-19'
+VERSION = 'city-alpha-20'
 WIDTH, HEIGHT = 3000, 2700
 WALK_SPEED = 58.0
 FUEL_CAPACITY = 100.0
@@ -267,11 +267,68 @@ def latest_bout(db, uid):
     return db.query(CityBoxing).filter((CityBoxing.p1 == uid) | (CityBoxing.p2 == uid)).order_by(CityBoxing.id.desc()).first()
 
 
+BOXING_COSTS = {'boxing_jab': (12, .45), 'boxing_heavy': (25, .9),
+                'boxing_guard': (9, .3), 'boxing_dodge': (18, .6)}
+
+
+def boxing_move(bout, body, index, action, now):
+    """Humans and the server-controlled opponent use identical combat rules."""
+    if action not in BOXING_COSTS: raise ValueError('Неизвестное действие на ринге')
+    cost, delay = BOXING_COSTS[action]
+    if now-body['last'][index] < delay: raise ValueError('Дайте бойцу восстановиться')
+    body['stamina'] = [min(100, v+max(0, now-body['stamina_at'])*9) for v in body['stamina']]
+    body['stamina_at'] = now
+    if body['stamina'][index] < cost: raise ValueError('Не хватает выносливости')
+    body['stamina'][index] -= cost;body['last'][index] = now
+    opponent = 1-index;damage = 0
+    if action == 'boxing_guard': body['guard'][index] = now+1.0
+    elif action == 'boxing_dodge': body['dodge'][index] = now+.65
+    else:
+        body['guard'][index] = 0
+        if body['dodge'][opponent] <= now:
+            damage = 8 if action == 'boxing_jab' else 17
+            if body['guard'][opponent] > now: damage = max(1, damage//4)
+            body['health'][opponent] = max(0, body['health'][opponent]-damage)
+    actor = bout.p1 if index == 0 else bout.p2
+    body['event'] = {'actor': actor, 'action': action, 'damage': damage, 'at_ms': round(now*1000)}
+    if body['health'][opponent] == 0:
+        bout.status = 'finished';body['winner'] = actor
+
+
+def advance_boxing_bot(bout, body, now):
+    if not body.get('bot') or bout.status != 'active':return
+    # Simulate scheduled decisions, not one attack per HTTP request. Slow clients
+    # and rapid polling get the same opponent. A whole round has <240 decisions.
+    cursor = body.get('bot_next',body['starts']+.65)
+    for _ in range(240):
+        if cursor > min(now,body['expires']) or bout.status != 'active':break
+        seq = body.get('bot_seq',0)
+        energy = min(100,body['stamina'][1]+max(0,cursor-body['stamina_at'])*9)
+        choice = (seq*7+bout.p1) % 11
+        action = None
+        if energy >= 30:
+            if body['dodge'][0]>cursor:action='boxing_guard'
+            elif body['guard'][0]>cursor:action='boxing_jab' if choice<7 else 'boxing_guard'
+            elif choice in (0,1):action='boxing_dodge'
+            elif choice in (2,3):action='boxing_guard'
+            elif energy>=40 and choice>=7:action='boxing_heavy'
+            else:action='boxing_jab'
+        elif energy >= 14 and choice<3:action='boxing_guard'
+        if action:
+            try:boxing_move(bout,body,1,action,cursor)
+            except ValueError:pass  # Recovery is a valid tactical choice.
+        body['bot_seq']=seq+1
+        cursor += .62 + (seq % 4)*.11
+    body['bot_next']=cursor
+    bout.body=encode(body);bout.updated=now
+
+
 def bout_view(db, uid, now):
     bout = latest_bout(db, uid)
     if bout is None: return None
     body = json.loads(bout.body)
     if uid in body.get('dismissed', []): return None
+    advance_boxing_bot(bout,body,now)
     status = bout.status
     winner = body.get('winner')
     if status == 'waiting' and now > body['expires']:
@@ -282,12 +339,19 @@ def bout_view(db, uid, now):
     fighters = []
     for index, actor in enumerate([bout.p1, bout.p2]):
         if actor is None: continue
-        p = db.get(CityPlayer, actor);state = json.loads(p.state)
-        fighters.append({'uid': actor, 'name': p.name, 'health': body['health'][index],
+        if actor == 0 and body.get('bot'):
+            state={'gender':body['bot']['gender']};name=body['bot']['name']
+        else:
+            p = db.get(CityPlayer, actor)
+            if p is None:continue
+            state=json.loads(p.state);name=p.name
+        fighters.append({'uid': actor, 'name': name, 'is_bot':actor==0,
+                         'health': body['health'][index],
                          'stamina': min(100, body['stamina'][index]+max(0, now-body['stamina_at'])*9),
                          'guard': body['guard'][index] > now, 'dodge': body['dodge'][index] > now,
                          'appearance': {'gender': state.get('gender'), 'outfit': state.get('wearing', '')}})
     return {'id': bout.id, 'status': status, 'fighters': fighters, 'winner': winner,
+            'mode':'bot' if body.get('bot') else 'player',
             'starts_ms': round((body['starts']-now)*1000), 'remaining_ms': max(0, round((body['expires']-now)*1000)),
             'event': body.get('event'), 'server_ms': round(now*1000)}
 
@@ -296,16 +360,32 @@ def boxing_action(db, row, action, data, now):
     bout = latest_bout(db, row.user_id)
     if bout is not None:
         body = json.loads(bout.body)
+        advance_boxing_bot(bout,body,now)
         if bout.status in ('waiting', 'active') and now > body['expires']:
             bout.status = 'finished'
             hp = body['health'];body['winner'] = None if hp[0] == hp[1] or bout.p2 is None else (bout.p1 if hp[0] > hp[1] else bout.p2)
             bout.body = encode(body)
     if action == 'boxing_join':
+        mode=data.get('mode','player')
+        if mode not in ('player','bot'):raise ValueError('Выберите бой с игроком или ботом')
         arena = next(b for b in LANDMARKS if b['kind'] == 'arena')
         if not near(row, [arena['x']+arena['w']/2, arena['y']+arena['h']+45], 140):
             raise ValueError('Подойдите ко входу в бокс-арену')
         if row.driving: raise ValueError('Сначала выйдите из машины')
-        if bout is not None and bout.status in ('waiting', 'active'): return
+        if bout is not None and bout.status=='active':return
+        if mode=='bot':
+            gender=data.get('bot_gender',json.loads(row.state).get('gender','male'))
+            if gender not in ('male','female'):raise ValueError('Выберите персонажа соперника')
+            body = {'health':[100,100],'stamina':[100,100],'stamina_at':now,
+                    'last':[0,0],'guard':[0,0],'dodge':[0,0],'starts':now+3,
+                    'expires':now+123,'winner':None,'dismissed':[],
+                    'bot':{'gender':gender,'name':'Вега · бот' if gender=='female' else 'Атлас · бот'},
+                    'bot_next':now+3.65,'bot_seq':0}
+            if bout is not None and bout.status=='waiting':
+                bout.p2=0;bout.status='active';bout.body=encode(body);bout.updated=now
+            else:db.add(CityBoxing(p1=row.user_id,p2=0,status='active',body=encode(body),updated=now))
+            return
+        if bout is not None and bout.status=='waiting':return
         waiting = db.query(CityBoxing).filter(CityBoxing.status == 'waiting', CityBoxing.p1 != row.user_id).order_by(CityBoxing.id).all()
         for candidate in waiting:
             body = json.loads(candidate.body)
@@ -332,26 +412,7 @@ def boxing_action(db, row, action, data, now):
     else:
         if bout.status != 'active': raise ValueError('Дождитесь соперника или начните новый бой')
         if now < body['starts']: raise ValueError('Бой начнётся после отсчёта')
-        costs = {'boxing_jab': (12, .45), 'boxing_heavy': (25, .9), 'boxing_guard': (9, .3), 'boxing_dodge': (18, .6)}
-        if action not in costs: raise ValueError('Неизвестное действие на ринге')
-        cost, delay = costs[action]
-        if now-body['last'][index] < delay: raise ValueError('Дайте бойцу восстановиться')
-        body['stamina'] = [min(100, v+max(0, now-body['stamina_at'])*9) for v in body['stamina']]
-        body['stamina_at'] = now
-        if body['stamina'][index] < cost: raise ValueError('Не хватает выносливости')
-        body['stamina'][index] -= cost;body['last'][index] = now
-        opponent = 1-index;damage = 0
-        if action == 'boxing_guard': body['guard'][index] = now+1.0
-        elif action == 'boxing_dodge': body['dodge'][index] = now+.65
-        else:
-            body['guard'][index] = 0
-            if body['dodge'][opponent] <= now:
-                damage = (8 if action == 'boxing_jab' else 17)
-                if body['guard'][opponent] > now: damage = max(1, damage//4)
-                body['health'][opponent] = max(0, body['health'][opponent]-damage)
-        body['event'] = {'actor': row.user_id, 'action': action, 'damage': damage, 'at_ms': round(now*1000)}
-        if body['health'][opponent] == 0:
-            bout.status = 'finished';body['winner'] = row.user_id
+        boxing_move(bout,body,index,action,now)
     bout.body = encode(body);bout.updated = now
 
 
@@ -1451,4 +1512,5 @@ def install_routes(app):
 import city_spaces as spaces
 import city_world as world
 if hasattr(world,'initialize'):world.initialize()
+
 

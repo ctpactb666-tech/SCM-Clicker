@@ -461,6 +461,74 @@ class CityTests(unittest.TestCase):
         self.assertEqual(city.operate(2, now=210)['boxing']['status'], 'finished')
         self.assertIsNone(city.operate(2, self.request('boxing_leave'), 211)['boxing'])
 
+    def start_bot(self, gender='female'):
+        arena=next(b for b in city.LANDMARKS if b['kind']=='arena')
+        self.position(1,arena['x']+arena['w']/2,arena['y']+arena['h']+45)
+        return city.operate(1,self.request('boxing_join',mode='bot',bot_gender=gender),101)
+
+    def test_boxing_bot_uses_female_avatar_real_nickname_and_no_wallet(self):
+        start=self.start_bot()
+        self.assertEqual(start['boxing']['mode'],'bot')
+        self.assertEqual(start['boxing']['fighters'][0]['name'],'Игрок 1')
+        bot=start['boxing']['fighters'][1]
+        self.assertEqual(bot['appearance']['gender'],'female')
+        self.assertEqual(bot['name'],'Вега · бот');self.assertTrue(bot['is_bot'])
+        self.assertEqual(bot['health'],100)
+        with self.assertRaises(ValueError):city.operate(1,self.request('boxing_jab'),102)
+        later=city.operate(1,now=112)
+        self.assertLess(later['boxing']['fighters'][0]['health'],100)
+        self.assertLess(later['boxing']['fighters'][1]['stamina'],100)
+        self.assertEqual(later['balance'],start['balance'])
+
+    def test_boxing_bot_can_win_and_player_can_leave(self):
+        self.start_bot('male')
+        end=city.operate(1,now=220)['boxing']
+        self.assertEqual(end['status'],'finished')
+        self.assertEqual(end['winner'],0)
+        self.assertEqual(end['fighters'][0]['health'],0)
+        self.assertIsNone(city.operate(1,self.request('boxing_leave'),221)['boxing'])
+
+    def test_boxing_bot_decisions_independent_of_polling_frequency(self):
+        self.start_bot()
+        with self.session() as db:
+            bout=city.latest_bout(db,1)
+            original=bout.body
+            city.advance_boxing_bot(bout,json.loads(original),115)
+            one=json.loads(bout.body)
+            bout.status='active';bout.body=original
+            for i in range(44):city.advance_boxing_bot(bout,json.loads(bout.body),104+i*.25)
+            many=json.loads(bout.body)
+            for key in ('health','stamina','last','bot_seq','bot_next'):
+                self.assertEqual(one[key],many[key],key)
+
+    def test_boxing_waiting_player_can_choose_bot_without_duplicate_bout(self):
+        arena=next(b for b in city.LANDMARKS if b['kind']=='arena')
+        self.position(1,arena['x']+arena['w']/2,arena['y']+arena['h']+45)
+        waiting=city.operate(1,self.request('boxing_join'),101)['boxing']
+        request=self.request('boxing_join',mode='bot',bot_gender='female')
+        first=city.operate(1,request,102)['boxing']
+        repeated=city.operate(1,request,103)['boxing']
+        self.assertEqual(first['id'],waiting['id']);self.assertEqual(repeated['id'],first['id'])
+        self.assertEqual(first['status'],'active')
+        with self.session() as db:self.assertEqual(db.query(city.CityBoxing).count(),1)
+
+    def test_boxing_bot_obeys_same_damage_energy_and_defense_rules(self):
+        self.start_bot()
+        with self.session() as db:
+            bout=city.latest_bout(db,1);body=json.loads(bout.body)
+            body['guard'][0]=106
+            city.boxing_move(bout,body,1,'boxing_heavy',105)
+            self.assertEqual(body['health'][0],96)
+            self.assertEqual(body['stamina'][1],75)
+            with self.assertRaises(ValueError):city.boxing_move(bout,body,1,'boxing_heavy',105.1)
+            body['dodge'][0]=108
+            city.boxing_move(bout,body,1,'boxing_jab',107)
+            self.assertEqual(body['health'][0],96)
+
+    def test_boxing_rejects_remote_entry_and_invalid_bot_choice(self):
+        with self.assertRaises(ValueError):city.operate(1,self.request('boxing_join',mode='bot'),101)
+        with self.assertRaises(ValueError):self.start_bot('unknown')
+
     def test_curved_movement_follows_route_and_tolerates_network_jitter(self):
         self.position(1, 650, 550)
         denied = city.operate(1, {'action':'move','x':900,'y':900},108)
@@ -1424,4 +1492,5 @@ class CityTests(unittest.TestCase):
         self.assertEqual(result['state']['ammo']['pistol'],29)
 
 if __name__=='__main__':unittest.main()
+
 
