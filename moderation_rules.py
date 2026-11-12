@@ -148,6 +148,7 @@ def keyboard(cfg,section='home'):
     rows=[]
     if section=='home':
         rows=[[InlineKeyboardButton(text='🟢 Включено' if cfg['enabled'] else '⚪ Выключено',callback_data='amod:toggle')],[InlineKeyboardButton(text=f"Смайлики · {len(cfg['emojis'])}",callback_data='amod:emojis'),InlineKeyboardButton(text=f"Слова · {len(cfg['words'])}",callback_data='amod:words')],[InlineKeyboardButton(text=f"Ограничение · {cfg['minutes']} мин",callback_data='amod:minutes')],[InlineKeyboardButton(text=f"Очистка прошлых · {cfg['history_minutes']} мин",callback_data='amod:history_minutes')],[InlineKeyboardButton(text=f"Проверить последние {cfg['history_minutes']} минут",callback_data='amod:scan')]]
+        rows.append([InlineKeyboardButton(text='🔊 Размьютить участника',callback_data='amod:unmute')])
     else:
         key='emojis' if section=='emojis' else 'words';kind='emoji' if key=='emojis' else 'word'
         rows=[[InlineKeyboardButton(text='➕ Добавить смайлик' if key=='emojis' else '➕ Добавить слово или фразу',callback_data='amod:add_'+kind)]]
@@ -181,6 +182,11 @@ async def click(callback,state:FSMContext):
         await callback.answer('Только для суперадминистратора',show_alert=True);return
     await callback.answer()
     action=callback.data.split(':',2)[1]
+    if action=='unmute':
+        await state.clear()
+        from clown_moderation import moderation_service
+        if moderation_service:await moderation_service.panel_mute_menu(callback.bot,callback.from_user.id)
+        return
     if action in ('home','emojis','words'):
         await render_panel(callback.message,state,action,edit=True);return
     if action in ('add_emoji','add_word','minutes','history_minutes'):
