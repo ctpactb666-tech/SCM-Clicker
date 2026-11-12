@@ -1,9 +1,9 @@
-"""Thirty-minute group message deletion for 🤡 aimed at SCM superadmins.
+"""Group moderation for configured reactions/words aimed at SCM administration.
 
 Intercept raw Update before aiogram 3.2 dispatch: this version preserves reaction
 updates as extra fields but cannot route their event type itself. No SDK upgrade
 or additional polling process is needed. Telegram supplies no target author in a
-reaction update, so remember superadmin message IDs as the bot receives them.
+reaction update, so remember administrator message IDs as the bot receives them.
 """
 import asyncio
 import html
@@ -19,7 +19,7 @@ from aiogram.methods import SendMessage
 from aiogram.methods.base import TelegramMethod
 from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError, TelegramRetryAfter, TelegramNetworkError
 from models import SessionLocal, Settings
-from utils import is_super_admin
+from utils import is_super_admin, is_admin
 import moderation_rules as rules
 
 moderation_service = None
@@ -61,6 +61,12 @@ class GetMemberPermissions(TelegramMethod[dict]):
 class GetChatPermissions(TelegramMethod[dict]):
     __returning__ = dict
     __api_method__ = 'getChat'
+    chat_id: int
+
+
+class GetGroupAdministrators(TelegramMethod[list[dict]]):
+    __returning__ = list[dict]
+    __api_method__ = 'getChatAdministrators'
     chat_id: int
 
 
@@ -150,6 +156,27 @@ class ClownModerationMiddleware(BaseMiddleware):
         self.groups_at = float('-inf')
         self.mutes = OrderedDict()
         self.targets = OrderedDict()
+        self.staff_cache = OrderedDict()
+
+    async def is_staff(self,chat_id,uid,bot,fresh=False):
+        if is_super_admin(uid) or await asyncio.to_thread(is_admin,uid):return True
+        cached=self.staff_cache.get(chat_id)
+        if fresh or cached is None or time.monotonic()-cached[0]>30:
+            try:
+                members=await bot(GetGroupAdministrators(chat_id=chat_id))
+                ids={member['user']['id'] for member in members}
+                cached=(time.monotonic(),ids)
+                _remember(self.staff_cache,chat_id,cached,128)
+            except (TelegramBadRequest,TelegramForbiddenError,TelegramRetryAfter,TelegramNetworkError):
+                log.warning('SCM_MODERATION_STAFF_CHECK_FAILED chat=%s',chat_id)
+                # Unknown roles authorize neither a punishment nor an unmute.
+                return None
+        return uid in cached[1]
+
+    async def clear_staff_mute(self,bot,chat_id,uid):
+        until=await self.deadline(chat_id,uid,time.time())
+        if until>time.time():
+            await self.unmute(bot,chat_id,uid,int(until),uid)
 
     async def configured_group(self, chat_id):
         if time.monotonic() - self.groups_at > 30:
@@ -213,6 +240,11 @@ class ClownModerationMiddleware(BaseMiddleware):
         return False
 
     async def enforce(self,bot,chat_id,uid,until,message_ids=()):
+        if await self.deadline(chat_id,uid,time.time())<=time.time():return
+        staff=await self.is_staff(chat_id,uid,bot)
+        if staff is not False:
+            if staff:await self.clear_staff_mute(bot,chat_id,uid)
+            return
         async with self.lock(chat_id,uid):
             # A queued update must not reapply a mute just lifted by a director.
             current=await self.deadline(chat_id,uid,time.time())
@@ -277,6 +309,8 @@ class ClownModerationMiddleware(BaseMiddleware):
                 await self.enforce(bot,chat_id,uid,until)
 
     async def unmute(self,bot,chat_id,uid,expected_until,admin_id):
+        if not await self.configured_group(chat_id) or await self.is_staff(chat_id,admin_id,bot,fresh=True) is not True:
+            return 'Снять мьют может только администратор бота или этой группы.'
         async with self.lock(chat_id,uid):
             until=await self.deadline(chat_id,uid,time.time())
             if until<=time.time():return 'Мьют уже закончился или был снят.'
@@ -378,12 +412,14 @@ class ClownModerationMiddleware(BaseMiddleware):
             else:raise ValueError
         except (ValueError,IndexError):
             await callback.answer('Кнопка устарела. Открой /мут заново.',show_alert=True);return
-        if callback.from_user.id!=owner or not is_super_admin(owner):
-            await callback.answer('Только для суперадминистратора, открывшего меню.',show_alert=True);return
+        if callback.from_user.id!=owner:
+            await callback.answer('Открой своё меню командой /мут.',show_alert=True);return
         message=callback.message
         if (not message or message.chat.id not in (chat_id,owner)
                 or not await self.configured_group(chat_id)):
             await callback.answer('Этот чат недоступен.',show_alert=True);return
+        if await self.is_staff(chat_id,owner,bot,fresh=True) is not True:
+            await callback.answer('Только для администратора бота или этой группы.',show_alert=True);return
         await callback.answer()
         thread=getattr(message,'message_thread_id',None) if message.chat.id==chat_id else None
         if action=='u':
@@ -428,6 +464,7 @@ class ClownModerationMiddleware(BaseMiddleware):
             log.warning('SCM_MODERATION_NOTICE_FAILED chat=%s uid=%s',chat_id,uid)
 
     async def purge(self,bot,chat_id,uid,settings):
+        if await self.is_staff(chat_id,uid,bot) is not False:return 0
         key=(chat_id,uid)
         if key in self.purging:return 0
         self.purging.add(key);deleted=[]
@@ -447,19 +484,19 @@ class ClownModerationMiddleware(BaseMiddleware):
         if lock is None:lock=asyncio.Lock();_locks[key]=lock
         return lock
 
-    async def addressed_author(self,message):
+    async def addressed_author(self,message,bot):
         reply=message.reply_to_message
         target=reply.from_user.id if reply and reply.from_user and not reply.sender_chat else None
-        if target and is_super_admin(target):
+        if target and await self.is_staff(message.chat.id,target,bot) is True:
             await self.remember_target(message.chat.id,reply.message_id,target);return target
         body=message.text or message.caption or ''
         for entity in message.entities or message.caption_entities or []:
-            if entity.type=='text_mention' and entity.user and is_super_admin(entity.user.id):return entity.user.id
+            if entity.type=='text_mention' and entity.user and await self.is_staff(message.chat.id,entity.user.id,bot) is True:return entity.user.id
             if entity.type=='mention':
                 # Telegram offsets count UTF-16 code units, including emoji.
                 username=body.encode('utf-16-le')[entity.offset*2:(entity.offset+entity.length)*2].decode('utf-16-le').lstrip('@').lower()
                 raw=await asyncio.to_thread(read_value,f'mod_root_name:{message.chat.id}:{username}')
-                if raw and is_super_admin(int(raw)):return int(raw)
+                if raw and await self.is_staff(message.chat.id,int(raw),bot) is True:return int(raw)
         return None
 
     async def scan(self,bot):
@@ -472,7 +509,9 @@ class ClownModerationMiddleware(BaseMiddleware):
                 if event['at']<now-settings['history_minutes']*60 or not await self.configured_group(event['chat_id']):continue
                 target=event['target_id']
                 if not target and event['kind']=='reaction':target=await self.target_author(event['chat_id'],event['message_id'])
-                if not target or target==event['user_id'] or not is_super_admin(target) or not rules.matches(event['body'],settings,event['kind']=='reaction'):continue
+                if not target or target==event['user_id'] or not rules.matches(event['body'],settings,event['kind']=='reaction'):continue
+                if await self.is_staff(event['chat_id'],event['user_id'],bot) is not False:continue
+                if await self.is_staff(event['chat_id'],target,bot) is not True:continue
                 key=(event['chat_id'],event['user_id'])
                 cases.setdefault(key,[]).append(event)
             users=deleted=0
@@ -500,7 +539,7 @@ class ClownModerationMiddleware(BaseMiddleware):
         if (command and (command.text or '').strip().split('@',1)[0].casefold()=='/мут'
                 and command.chat.type in ('group','supergroup')
                 and command.from_user and not command.sender_chat):
-            if is_super_admin(command.from_user.id) and await self.configured_group(command.chat.id):
+            if await self.configured_group(command.chat.id) and await self.is_staff(command.chat.id,command.from_user.id,data['bot'],fresh=True) is True:
                 if not getattr(command,'ephemeral_message_id',None):
                     await self.remove(data['bot'],command.chat.id,command.message_id)
                 await self.mute_menu(data['bot'],command.chat.id,command.from_user.id,
@@ -510,6 +549,10 @@ class ClownModerationMiddleware(BaseMiddleware):
         if reaction is not None:
             raw=reaction if isinstance(reaction,dict) else reaction.model_dump();chat_id=raw.get('chat',{}).get('id');actor=raw.get('user') or {};uid=actor.get('id')
             if not uid or actor.get('is_bot') or not chat_id or not await self.configured_group(chat_id):return None
+            staff=await self.is_staff(chat_id,uid,data['bot'])
+            if staff is not False:
+                if staff:await self.clear_staff_mute(data['bot'],chat_id,uid)
+                return None
             settings=await asyncio.to_thread(rules.config)
             until=await self.deadline(chat_id,uid,time.time())
             if settings['enabled'] and until>time.time() and raw.get('new_reaction'):
@@ -524,7 +567,7 @@ class ClownModerationMiddleware(BaseMiddleware):
             new=active=False
             async with self.lock(chat_id,uid):
                 record_id=await asyncio.to_thread(rules.record,chat_id,uid,raw['message_id'],'reaction',stamp,body,target,name)
-                if settings['enabled'] and target and target!=uid and is_super_admin(target) and rules.matches(body,settings,True):
+                if settings['enabled'] and target and target!=uid and await self.is_staff(chat_id,target,data['bot']) is True and rules.matches(body,settings,True):
                     active,new,until=await self.penalize(chat_id,uid,stamp,settings)
                     await asyncio.to_thread(rules.mark,[record_id],'handled')
             if active:
@@ -536,8 +579,19 @@ class ClownModerationMiddleware(BaseMiddleware):
         message=getattr(event,'message',None) or getattr(event,'edited_message',None)
         if not message or message.chat.type not in ('group','supergroup') or not message.from_user or message.from_user.is_bot or message.sender_chat or not await self.configured_group(message.chat.id):return await handler(event,data)
         chat_id,uid=message.chat.id,message.from_user.id;settings=await asyncio.to_thread(rules.config)
+        staff=await self.is_staff(chat_id,uid,data['bot'])
+        if staff is not False:
+            if staff:
+                await self.remember_target(chat_id,message.message_id,uid)
+                if message.from_user.username:await asyncio.to_thread(write_value,f'mod_root_name:{chat_id}:{message.from_user.username.lower()}',uid)
+                stamp=message.edit_date or message.date
+                stamp=stamp.timestamp() if hasattr(stamp,'timestamp') else float(stamp)
+                await asyncio.to_thread(rules.record,chat_id,uid,message.message_id,'message',stamp,
+                    message.text or message.caption or '',None,message.from_user.full_name,message.message_thread_id)
+                await self.clear_staff_mute(data['bot'],chat_id,uid)
+            return await handler(event,data)
         stamp=message.edit_date or message.date;stamp=stamp.timestamp() if hasattr(stamp,'timestamp') else float(stamp)
-        target=await self.addressed_author(message);body=message.text or message.caption or '';name=message.from_user.full_name
+        target=await self.addressed_author(message,data['bot']);body=message.text or message.caption or '';name=message.from_user.full_name
         active=new=False
         async with self.lock(chat_id,uid):
             record_id=await asyncio.to_thread(rules.record,chat_id,uid,message.message_id,'message',stamp,body,target,name,message.message_thread_id)
@@ -546,14 +600,11 @@ class ClownModerationMiddleware(BaseMiddleware):
             if settings['enabled'] and await self.deadline(chat_id,uid,time.time())>time.time():
                 if await self.remove(data['bot'],chat_id,message.message_id):await asyncio.to_thread(rules.mark,[record_id],'deleted')
                 return None
-            if settings['enabled'] and target and target!=uid and is_super_admin(target) and rules.matches(body,settings):
+            if settings['enabled'] and target and target!=uid and await self.is_staff(chat_id,target,data['bot']) is True and rules.matches(body,settings):
                 active,new,until=await self.penalize(chat_id,uid,stamp,settings)
                 if active:
                     await asyncio.to_thread(rules.mark,[record_id],'handled')
                     if await self.remove(data['bot'],chat_id,message.message_id):await asyncio.to_thread(rules.mark,[record_id],'deleted')
-            if is_super_admin(uid):
-                await self.remember_target(chat_id,message.message_id,uid)
-                if message.from_user.username:await asyncio.to_thread(write_value,f'mod_root_name:{chat_id}:{message.from_user.username.lower()}',uid)
         if active:
             await self.enforce(data['bot'],chat_id,uid,until)
             if new:await self.announce(data['bot'],chat_id,uid,name,settings['minutes'],message.message_thread_id)
