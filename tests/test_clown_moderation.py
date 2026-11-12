@@ -26,7 +26,7 @@ class ClownModerationTests(unittest.IsolatedAsyncioTestCase):
             db.add(models.Settings(key='welcome_chat_id', value='-100')); db.commit()
         self.now = 1000
         rules._cache=None
-        self.patches = [patch.object(cm,'SessionLocal',self.session), patch.object(rules.models,'SessionLocal',self.session), patch.object(cm,'is_super_admin',lambda uid:uid==1), patch.object(cm.time,'time',lambda:self.now)]
+        self.patches = [patch.object(cm,'MUTE_VIDEO_PATH',Path(self.temp.name)/'Muth.mp4'), patch.object(cm,'SessionLocal',self.session), patch.object(rules.models,'SessionLocal',self.session), patch.object(cm,'is_super_admin',lambda uid:uid==1), patch.object(cm.time,'time',lambda:self.now)]
         for p in self.patches:p.start()
         self.bot = Bot('123456789:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA')
         self.delete = AsyncMock(return_value=True)
