@@ -370,8 +370,6 @@ class Keyboards:
         ]
         if show_admin_management:
             keyboard.append([KeyboardButton(text="🛡 Блокировка")])
-            keyboard.append([KeyboardButton(text="🛡 Автомодерация")])
-            keyboard.append([KeyboardButton(text="🔊 Размьютить участника")])
             keyboard.append([KeyboardButton(text="🎮 Доступ к играм")])
             keyboard.append([KeyboardButton(text="➕ Добавить администратора")])
             keyboard.append([KeyboardButton(text="➖ Удалить админа")])
@@ -801,7 +799,3 @@ class Keyboards:
         builder.row(InlineKeyboardButton(text=f"➡️ Далее ({len(selected)})", callback_data=f"plusadm_next_{action}"))
         builder.row(InlineKeyboardButton(text="🔙 Назад", callback_data="plusadm_cancel"))
         return builder.as_markup()
-
-
-
-

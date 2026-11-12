@@ -329,7 +329,7 @@ _DEPLOY_SOURCE_FILES = (
     "models.py", "collection_scheduler.py", "collection_announcements.py",
     "clicker_api.py", "roulette_bot.py", "bank.py", "bank_finance.py",
     "bank.html", "poker.py", "poker_engine.py", "poker.html",
-    "clown_moderation.py", "moderation_rules.py", "assets/city/character-art.js", "city.py", "city_world.py", "city_spaces.py", "city.html", "city.js", "city_radio.py", "private_replies.py", "bulk_delivery.py",
+    "retired_features.py", "assets/city/character-art.js", "city.py", "city_world.py", "city_spaces.py", "city.html", "city.js", "city_radio.py", "private_replies.py", "bulk_delivery.py",
 )
 
 
@@ -504,9 +504,6 @@ async def main():
     dp = Dispatcher(storage=storage)
 
     dp.update.outer_middleware(UpdateTimingMiddleware())
-    from clown_moderation import ClownModerationMiddleware
-    moderation = ClownModerationMiddleware()
-    dp.update.outer_middleware(moderation)
     dp.update.outer_middleware(UpdateLoggingMiddleware())
     # Party-топик чистим первым: сообщения обычных пользователей удаляются
     # до активности/остальных групповых обработчиков.
@@ -529,9 +526,6 @@ async def main():
     # Collector replacement is a regular-admin workflow. Register its
     # specific callbacks/messages before the broad legacy SCM handlers.
     from collector_admin import router as collector_admin_router
-    from moderation_rules import router as moderation_router, init_storage as init_moderation_storage
-    await asyncio.to_thread(init_moderation_storage)
-    dp.include_router(moderation_router)
     dp.include_router(collector_admin_router)
     from security_cases import router as security_router
     dp.include_router(security_router)
@@ -595,8 +589,12 @@ async def main():
     logger.info("📌 Планировщик подсказки «Ники и теги» запущен (раз в 4 часа)")
 
     try:
-        await moderation.scan(bot)
-        await dp.start_polling(bot, allowed_updates=list(dict.fromkeys([*dp.resolve_used_update_types(), "message_reaction"])))
+        from retired_features import cleanup_retired_chat_penalties
+        try:
+            await cleanup_retired_chat_penalties(bot)
+        except Exception:
+            logger.exception("SCM_RETIRED_FEATURE_CLEANUP_FAILED; normal bot startup continues")
+        await dp.start_polling(bot, allowed_updates=dp.resolve_used_update_types())
     except KeyboardInterrupt:
         logger.info("⏹ SCM Party Bot остановлен")
     except Exception as e:
@@ -615,6 +613,7 @@ async def main():
 
 if __name__ == "__main__":
     asyncio.run(main())
+
 
 
 
