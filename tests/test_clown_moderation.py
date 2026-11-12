@@ -36,6 +36,12 @@ class ClownModerationTests(unittest.IsolatedAsyncioTestCase):
                 self.telegram_members[key] = {'status':'restricted',**method.permissions,'until_date':method.until_date}
             if isinstance(method,cm.GetMemberPermissions):
                 return self.telegram_members.get(key,{'status':'member'})
+            if isinstance(method,cm.GetChatPermissions):
+                return {'permissions':{'can_send_messages':True,'can_send_audios':True,
+                    'can_send_documents':True,'can_send_photos':True,'can_send_videos':True,
+                    'can_send_video_notes':True,'can_send_voice_notes':True,'can_send_polls':True,
+                    'can_send_other_messages':True,'can_add_web_page_previews':True,
+                    'can_react_to_messages':True,'can_invite_users':True}}
             if isinstance(method,SendMessage):
                 return Message.model_validate({
                     **self.message(0,uid=123456789,chat=method.chat_id),
@@ -407,6 +413,7 @@ class ClownModerationTests(unittest.IsolatedAsyncioTestCase):
     async def test_unmute_failure_keeps_timer_and_queued_enforcement_cannot_remute(self):
         from aiogram.exceptions import TelegramBadRequest
         await asyncio.to_thread(cm.write_value,cm.mute_key(-100,3),2800)
+        self.telegram_members[(-100,3)]={'status':'restricted','can_send_messages':False}
         original=self.bot.session.make_request.side_effect
         async def fail(bot,method,**kwargs):
             if isinstance(method,cm.RestrictReactions):
@@ -437,3 +444,41 @@ class ClownModerationTests(unittest.IsolatedAsyncioTestCase):
             method=menu,message='ephemeral not supported')
         await self.middleware.private_mute_reply(self.bot,-100,1,'private list')
         self.bot.send_message.assert_awaited_once_with(chat_id=1,text='private list',reply_markup=None,parse_mode=None)
+
+    async def test_unmute_application_only_timer_needs_no_telegram_restriction_write(self):
+        await asyncio.to_thread(cm.write_value,cm.mute_key(-100,3),2800)
+        result=await self.middleware.unmute(self.bot,-100,3,2800,1)
+        self.assertIn('✅',result)
+        self.assertFalse(any(isinstance(c.args[1],cm.RestrictReactions)
+            for c in self.bot.session.make_request.await_args_list))
+        self.assertEqual(await self.middleware.deadline(-100,3,self.now),0)
+
+    async def test_unmute_restores_group_defaults_without_granting_extra_powers(self):
+        await asyncio.to_thread(cm.write_value,cm.mute_key(-100,3),2800)
+        self.telegram_members[(-100,3)]={'status':'restricted','can_send_messages':False}
+        original=self.bot.session.make_request.side_effect
+        async def no_extra(bot,method,**kwargs):
+            if isinstance(method,cm.RestrictReactions):
+                for key in ('can_pin_messages','can_change_info','can_manage_topics','can_edit_tag'):
+                    self.assertIs(method.permissions[key],False)
+            return await original(bot,method,**kwargs)
+        self.bot.session.make_request.side_effect=no_extra
+        self.assertIn('✅',await self.middleware.unmute(self.bot,-100,3,2800,1))
+
+    async def test_unmute_ignored_by_server_keeps_timer_and_shows_actual_error(self):
+        from aiogram.exceptions import TelegramBadRequest
+        await asyncio.to_thread(cm.write_value,cm.mute_key(-100,3),2800)
+        self.telegram_members[(-100,3)]={'status':'restricted','can_send_messages':False}
+        original=self.bot.session.make_request.side_effect
+        async def ignore(bot,method,**kwargs):
+            if isinstance(method,cm.RestrictReactions):return True
+            return await original(bot,method,**kwargs)
+        self.bot.session.make_request.side_effect=ignore
+        self.assertNotIn('✅',await self.middleware.unmute(self.bot,-100,3,2800,1))
+        self.assertEqual(await self.middleware.deadline(-100,3,self.now),2800)
+        async def fail(bot,method,**kwargs):
+            if isinstance(method,cm.RestrictReactions):
+                raise TelegramBadRequest(method=method,message='CHAT_ADMIN_REQUIRED')
+            return await original(bot,method,**kwargs)
+        self.bot.session.make_request.side_effect=fail
+        self.assertIn('CHAT_ADMIN_REQUIRED',await self.middleware.unmute(self.bot,-100,3,2800,1))
