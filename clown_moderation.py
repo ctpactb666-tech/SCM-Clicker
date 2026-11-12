@@ -49,6 +49,30 @@ class RestrictReactions(TelegramMethod[bool]):
     use_independent_chat_permissions: bool = True
 
 
+class GetMemberPermissions(TelegramMethod[dict]):
+    # The deployed SDK's ChatMemberRestricted model predates reaction rights.
+    __returning__ = dict
+    __api_method__ = 'getChatMember'
+    chat_id: int
+    user_id: int
+
+
+def active_mutes(now):
+    result = []
+    with SessionLocal() as db:
+        rows = db.query(Settings.key, Settings.value).filter(
+            Settings.key.startswith('clown_mute:')).all()
+    for key, value in rows:
+        try:
+            _, chat, uid = key.split(':')
+            until = float(value)
+            if until > now:
+                result.append((int(chat), int(uid), until))
+        except (ValueError, TypeError):
+            log.warning('SCM_MODERATION_INVALID_TIMER key=%s', key)
+    return result
+
+
 def target_thread(chat_id, message_id):
     with SessionLocal() as db:
         return db.query(rules.RecentEvent.thread_id).filter_by(
@@ -196,6 +220,33 @@ class ClownModerationMiddleware(BaseMiddleware):
                 else:log.warning('SCM_MODERATION_ENFORCE_RATE_LIMIT method=%s chat=%s uid=%s retry=%s',method.__api_method__,chat_id,uid,exc.retry_after)
             except (TelegramBadRequest,TelegramForbiddenError,TelegramNetworkError) as exc:
                 log.warning('SCM_MODERATION_ENFORCE_FAILED method=%s chat=%s uid=%s error=%s',method.__api_method__,chat_id,uid,exc)
+        if any(isinstance(method, RestrictReactions) for method in calls):
+            await self.verify_restriction(bot, chat_id, uid, until)
+
+    async def verify_restriction(self, bot, chat_id, uid, until):
+        try:
+            member = await bot(GetMemberPermissions(chat_id=chat_id,user_id=uid))
+        except (TelegramBadRequest,TelegramForbiddenError,TelegramRetryAfter,TelegramNetworkError) as exc:
+            log.warning('SCM_MODERATION_VERIFY_FAILED chat=%s uid=%s error=%s',chat_id,uid,exc)
+            return False
+        if (isinstance(member, dict) and member.get('status') == 'restricted'
+                and member.get('can_react_to_messages') is False
+                and member.get('can_send_messages') is False
+                and abs(member.get('until_date', 0) - int(until)) <= 1):
+            log.info('SCM_MODERATION_RESTRICTION_VERIFIED chat=%s uid=%s until=%s',chat_id,uid,int(until))
+            return True
+        log.error('SCM_MODERATION_RESTRICTION_NOT_APPLIED chat=%s uid=%s status=%s can_react=%s expected_until=%s actual_until=%s',
+            chat_id,uid,member.get('status') if isinstance(member,dict) else 'unknown',
+            member.get('can_react_to_messages') if isinstance(member,dict) else 'unknown',
+            int(until),member.get('until_date') if isinstance(member,dict) else None)
+        return False
+
+    async def restore_mutes(self, bot):
+        # Handled violations no longer appear in the recent-event scan. Restore
+        # their Telegram restrictions too, including timers from older versions.
+        for chat_id, uid, until in await asyncio.to_thread(active_mutes,time.time()):
+            if await self.configured_group(chat_id):
+                await self.enforce(bot,chat_id,uid,until)
 
     async def announce(self,bot,chat_id,uid,name,minutes,thread_id=None):
         label=html.escape(name or 'Пользователь')
@@ -270,6 +321,7 @@ class ClownModerationMiddleware(BaseMiddleware):
         async with self.scan_lock:
             settings=await asyncio.to_thread(rules.config)
             if not settings['enabled']:return 0,0
+            await self.restore_mutes(bot)
             now=time.time();events=await asyncio.to_thread(rules.recent,now);cases={}
             for event in events:
                 if event['at']<now-settings['history_minutes']*60 or not await self.configured_group(event['chat_id']):continue
