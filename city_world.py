@@ -85,6 +85,13 @@ def stops_for(entity):
 _geometry={};_timelines={}
 def motion(entity,now,anchor=None):
     """Analytic travel/wait intervals, cached per day; no per-frame global DB writes."""
+    if entity.get('service_cycle'):
+        cycle=entity['service_cycle'];phase=now%cycle;start=now-phase+4
+        if phase<4 or phase>=entity.get('active_until',90):
+            return {'x':entity['route'][0][0],'y':entity['route'][0][1],'angle':math.pi/2,'progress':0,'walking':0,'active':False}
+        spawn={'x':entity['route'][0][0],'y':entity['route'][0][1],'angle':math.pi/2,'progress':0,'at':start,'until':start}
+        pose=motion({k:v for k,v in entity.items() if k!='service_cycle'},now,anchor if anchor and anchor['at']>=start else spawn)
+        return {**pose,'active':True}
     key=entity.get('id',entity.get('item'));g=_geometry.get(key)
     if g is None:
         lengths,sums=geometry(entity);g=(lengths,sums,[s['distance'] for s in entity['stops']]);_geometry[key]=g

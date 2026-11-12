@@ -77,8 +77,54 @@ class CityTests(unittest.TestCase):
         self.assertEqual(result['state']['consumables']['chocolate_10'],1)
         self.assertEqual(result['balance'],99900)
 
+    def test_park_benches_clear_paths_and_larger_pond(self):
+        pond=next(b for b in city.LANDMARKS if b['kind']=='waterfront')
+        self.assertGreaterEqual(pond['w']*pond['h'],60000)
+        # Main promenade, central paths, and NPC strolling tracks stay clear.
+        for bench in city.BENCHES:
+            self.assertGreater(abs(bench['x']-1775),45)
+            self.assertGreater(abs(bench['x']-2250),45)
+            self.assertGreater(abs(bench['y']-1520),35)
+            self.assertGreater(abs(bench['y']-1176),25)
+            self.assertTrue(city.city_free(bench['x'],bench['y']))
+            self.assertFalse(pond['x']-25<bench['x']<pond['x']+pond['w']+25 and pond['y']-20<bench['y']<pond['y']+pond['h']+20)
+
+    def test_impound_fence_and_entry_have_matching_collision_geometry(self):
+        p=city.IMPOUND
+        self.assertFalse(city.city_free(p['x']+3,p['y']+90))
+        self.assertFalse(city.city_free(p['x']+p['w']-3,p['y']+90))
+        self.assertTrue(city.city_free(900,p['y']+p['h']))
+        self.assertTrue(city.city_free(900,p['y']+p['h']+18))
+        self.assertTrue(any(r['kind']=='street' and r['x1']==610 and r['y1']<1800<r['y2'] and r['half']>=45 for r in city.ROADS))
+        self.assertEqual(len([b for b in city.PARKING if b.get('venue')=='impound']),2)
+
+    def test_every_pump_has_a_wide_continuous_drivable_approach(self):
+        for pump in city.FUEL_PUMPS:
+            self.assertTrue(any(r['kind']=='driveway' and r['x1']==pump['x'] and r['half']>=40 for r in city.ROADS))
+            for y in range(1365,1506,5):self.assertTrue(city.city_free(pump['x'],y),(pump['id'],y))
+
+    def test_service_car_emerges_only_once_per_five_minute_cycle(self):
+        definition=next(v for v in city.TRAFFIC if v.get('service_cycle'))
+        self.assertEqual(definition['service_cycle'],300)
+        self.assertFalse(city.world.motion(definition,302)['active'])
+        first=city.world.motion(definition,304)
+        later=city.world.motion(definition,310)
+        self.assertTrue(first['active']);self.assertTrue(later['active'])
+        self.assertGreater(later['y'],first['y'])
+        self.assertFalse(city.world.motion(definition,391)['active'])
+        self.assertFalse(any(v['item']==definition['item'] for v in city.traffic_at(391)))
+        again=city.world.motion(definition,604)
+        self.assertAlmostEqual(first['x'],again['x']);self.assertAlmostEqual(first['y'],again['y'])
+
+    def test_bench_action_can_stand_without_teleporting_or_extra_recovery(self):
+        b=city.BENCHES[0];self.position(1,b['x'],b['y'])
+        city.operate(1,self.request('sit',bench=b['id']),101)
+        stood=city.operate(1,self.request('stand'),102)
+        self.assertIsNone(stood['self']['pose']);self.assertNotIn('rest',stood['state'])
+        self.assertEqual(stood['self']['x'],b['x']);self.assertEqual(stood['self']['y'],b['y'])
+
     def test_bench_recovers_five_health_per_complete_minute_and_stops_on_movement(self):
-        self.position(1,1315,1180)
+        self.position(1,city.BENCHES[0]['x'],city.BENCHES[0]['y'])
         with self.session() as db:
             row=db.get(city.CityPlayer,1);state=json.loads(row.state);state['health']=60;row.state=city.encode(state);db.commit()
         request=self.request('sit',bench=0);city.operate(1,request,101)
@@ -798,7 +844,7 @@ class CityTests(unittest.TestCase):
         with self.assertRaises(ValueError):city.operate(1,self.request('attack',target=2),103)
 
     def test_park_walkable_and_bench_pose_clears_after_walking(self):
-        self.position(1,1315,1180)
+        self.position(1,city.BENCHES[0]['x'],city.BENCHES[0]['y'])
         seated=city.operate(1,self.request('sit',bench=0),101)
         self.assertEqual(seated['self']['pose'],'sit')
         moved=city.operate(1,{'action':'move','x':1340,'y':1185},102)
@@ -1153,7 +1199,11 @@ class CityTests(unittest.TestCase):
             else:x,y,w,h=r['x1'],r['y1']-r['half'],r['x2']-r['x1'],r['half']*2
             for b in city.BUILDINGS:
                 overlap=min(x+w,b['x']+b['w'])-max(x,b['x'])>0 and min(y+h,b['y']+b['h'])-max(y,b['y'])>0
-                self.assertFalse(overlap,(r,b['name']))
+                if b.get('kind')=='fuel' and r['kind']=='driveway':
+                    for solid in b['solids']:
+                        blocked=min(x+w,solid['x']+solid['w'])-max(x,solid['x'])>0 and min(y+h,solid['y']+solid['h'])-max(y,solid['y'])>0
+                        self.assertFalse(blocked,(r,solid))
+                else:self.assertFalse(overlap,(r,b['name']))
 
     def test_npc_traffic_uses_right_lanes_and_smooth_turns(self):
         import math
@@ -1169,8 +1219,8 @@ class CityTests(unittest.TestCase):
                     self.assertAlmostEqual((car['x']-center)*-math.sin(car['angle']),24,places=3);checked+=1
         self.assertGreater(checked,100)
         for car in city.TRAFFIC:
-            route=car['route'];angles=[math.atan2(route[(i+1)%len(route)][1]-p[1],route[(i+1)%len(route)][0]-p[0]) for i,p in enumerate(route)]
-            for a,b in zip(angles,angles[1:]+angles[:1]):self.assertLess(abs(math.atan2(math.sin(b-a),math.cos(b-a))),.4)
+            route=car['route'];angles=[math.atan2(route[(i+1)%len(route)][1]-p[1],route[(i+1)%len(route)][0]-p[0]) for i,p in enumerate(route[:-1] if car.get('service_cycle') else route)]
+            for a,b in zip(angles,angles[1:] if car.get('service_cycle') else angles[1:]+angles[:1]):self.assertLess(abs(math.atan2(math.sin(b-a),math.cos(b-a))),.4)
 
     def test_new_venue_parking_is_usable_and_outside_street_lanes(self):
         for venue,count in [('casino',5),('council',4),('hospital',2),('furniture',2),('cinema',2)]:

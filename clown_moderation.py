@@ -1,0 +1,253 @@
+"""Thirty-minute group message deletion for 🤡 aimed at SCM superadmins.
+
+Intercept raw Update before aiogram 3.2 dispatch: this version preserves reaction
+updates as extra fields but cannot route their event type itself. No SDK upgrade
+or additional polling process is needed. Telegram supplies no target author in a
+reaction update, so remember superadmin message IDs as the bot receives them.
+"""
+import asyncio
+import html
+import json
+import logging
+import time
+import weakref
+from collections import OrderedDict
+from aiogram import BaseMiddleware
+from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError, TelegramRetryAfter
+from models import SessionLocal, Settings
+from utils import is_super_admin
+import moderation_rules as rules
+
+moderation_service = None
+
+log = logging.getLogger(__name__)
+DURATION = 30 * 60
+_locks = weakref.WeakValueDictionary()
+
+
+def group_ids():
+    from config import config
+    result = {config.REQUIRED_CHAT_ID_INT} if config.REQUIRED_CHAT_ID_INT else set()
+    with SessionLocal() as db:
+        for (raw,) in db.query(Settings.value).filter(Settings.key.in_(('welcome_chat_id', 'required_chat_id', 'plus_points_chat_id'))):
+            if str(raw).strip().lstrip('-').isdigit():
+                result.add(int(raw))
+    return {v for v in result if v < 0}
+
+
+def read_value(key):
+    with SessionLocal() as db:
+        return db.query(Settings.value).filter_by(key=key).scalar()
+
+
+def write_value(key, value):
+    with SessionLocal() as db:
+        if db.get_bind().dialect.name == 'postgresql':
+            from sqlalchemy.dialects.postgresql import insert
+        else:
+            from sqlalchemy.dialects.sqlite import insert
+        statement = insert(Settings.__table__).values(key=key, value=str(value))
+        db.execute(statement.on_conflict_do_update(index_elements=['key'], set_={'value': statement.excluded.value}))
+        db.commit()
+
+
+def target_key(chat_id, message_id):
+    return f'clown_target:{chat_id}:{message_id}'
+
+
+def mute_key(chat_id, uid):
+    return f'clown_mute:{chat_id}:{uid}'
+
+
+def _remember(cache, key, value, maximum=8192):
+    cache.pop(key, None)
+    cache[key] = value
+    while len(cache) > maximum:
+        cache.popitem(last=False)
+
+
+class ClownModerationMiddleware(BaseMiddleware):
+    def __init__(self):
+        global moderation_service
+        moderation_service=self
+        self.scan_lock=asyncio.Lock()
+        self.purging=set()
+        self.cleanup_at=float("-inf")
+        self.groups = set()
+        self.groups_at = float('-inf')
+        self.mutes = OrderedDict()
+        self.targets = OrderedDict()
+
+    async def configured_group(self, chat_id):
+        if time.monotonic() - self.groups_at > 30:
+            self.groups = await asyncio.to_thread(group_ids)
+            self.groups_at = time.monotonic()
+        return chat_id in self.groups
+
+    async def remember_target(self, chat_id, message_id, uid):
+        key = target_key(chat_id, message_id)
+        if self.targets.get(key) != uid:
+            await asyncio.to_thread(write_value, key, uid)
+            _remember(self.targets, key, uid)
+
+    async def target_author(self, chat_id, message_id):
+        key = target_key(chat_id, message_id)
+        value = self.targets.get(key)
+        if value is None:
+            raw = await asyncio.to_thread(read_value, key)
+            value = int(raw) if raw and str(raw).isdigit() else 0
+            _remember(self.targets, key, value)
+        return value
+
+    async def deadline(self, chat_id, uid, now):
+        key = mute_key(chat_id, uid)
+        cached = self.mutes.get(key)
+        # Positive entries expire exactly at the stored deadline; negative hits
+        # are short-lived and bounded. All DB work runs outside the event loop.
+        if cached and (cached[0] > now or now - cached[1] < 2):
+            return cached[0]
+        raw = await asyncio.to_thread(read_value, key)
+        until = float(raw) if raw else 0
+        _remember(self.mutes, key, (until, now))
+        return until
+
+    async def penalize(self, chat_id, uid, occurred_at, settings):
+        now=time.time();previous=await self.deadline(chat_id,uid,now)
+        until=max(previous,occurred_at+settings['minutes']*60)
+        if until<=now:return False,False,until
+        await asyncio.to_thread(write_value,mute_key(chat_id,uid),until)
+        _remember(self.mutes,mute_key(chat_id,uid),(until,now))
+        log.info('SCM_AUTOMODERATION chat=%s uid=%s until=%s',chat_id,uid,int(until))
+        return True,previous<=now,until
+
+    async def remove(self,bot,chat_id,message_id):
+        try:
+            await bot.delete_message(chat_id=chat_id,message_id=message_id);return True
+        except TelegramRetryAfter as exc:
+            if exc.retry_after<=5:
+                await asyncio.sleep(exc.retry_after)
+                try:
+                    await bot.delete_message(chat_id=chat_id,message_id=message_id);return True
+                except (TelegramBadRequest,TelegramForbiddenError,TelegramRetryAfter):pass
+            log.warning('SCM_MODERATION_DELETE_RATE_LIMIT chat=%s retry=%s',chat_id,exc.retry_after)
+        except TelegramBadRequest as exc:
+            if 'message to delete not found' in str(exc).lower():return True
+            log.warning('SCM_MODERATION_DELETE_FAILED chat=%s message=%s reason=TelegramBadRequest',chat_id,message_id)
+        except TelegramForbiddenError:
+            log.warning('SCM_MODERATION_DELETE_FAILED chat=%s message=%s reason=TelegramForbiddenError',chat_id,message_id)
+        return False
+
+    async def announce(self,bot,chat_id,uid,name,minutes,thread_id=None):
+        label=html.escape(name or 'Пользователь')
+        text=f'🔇 <a href="tg://user?id={uid}">{label}</a> замьючен на {minutes} минут за неуважение к администрации.'
+        try:
+            await bot.send_message(chat_id=chat_id,text=text,parse_mode='HTML',**({'message_thread_id':thread_id} if thread_id else {}))
+        except (TelegramBadRequest,TelegramForbiddenError,TelegramRetryAfter):
+            log.warning('SCM_MODERATION_NOTICE_FAILED chat=%s uid=%s',chat_id,uid)
+
+    async def purge(self,bot,chat_id,uid,settings):
+        key=(chat_id,uid)
+        if key in self.purging:return 0
+        self.purging.add(key);deleted=[]
+        try:
+            entries=await asyncio.to_thread(rules.messages_for,chat_id,uid,time.time()-settings['history_minutes']*60)
+            for record_id,mid in entries:
+                if await self.remove(bot,chat_id,mid):deleted.append(record_id)
+            await asyncio.to_thread(rules.mark,deleted,'deleted')
+            return len(deleted)
+        finally:self.purging.discard(key)
+
+    @staticmethod
+    def lock(chat_id,uid):
+        key=(chat_id,uid);lock=_locks.get(key)
+        if lock is None:lock=asyncio.Lock();_locks[key]=lock
+        return lock
+
+    async def addressed_author(self,message):
+        reply=message.reply_to_message
+        target=reply.from_user.id if reply and reply.from_user and not reply.sender_chat else None
+        if target and is_super_admin(target):
+            await self.remember_target(message.chat.id,reply.message_id,target);return target
+        body=message.text or message.caption or ''
+        for entity in message.entities or message.caption_entities or []:
+            if entity.type=='text_mention' and entity.user and is_super_admin(entity.user.id):return entity.user.id
+            if entity.type=='mention':
+                # Telegram offsets count UTF-16 code units, including emoji.
+                username=body.encode('utf-16-le')[entity.offset*2:(entity.offset+entity.length)*2].decode('utf-16-le').lstrip('@').lower()
+                raw=await asyncio.to_thread(read_value,f'mod_root_name:{message.chat.id}:{username}')
+                if raw and is_super_admin(int(raw)):return int(raw)
+        return None
+
+    async def scan(self,bot):
+        async with self.scan_lock:
+            settings=await asyncio.to_thread(rules.config)
+            if not settings['enabled']:return 0,0
+            now=time.time();events=await asyncio.to_thread(rules.recent,now);cases={}
+            for event in events:
+                if event['at']<now-settings['history_minutes']*60 or not await self.configured_group(event['chat_id']):continue
+                target=event['target_id']
+                if not target and event['kind']=='reaction':target=await self.target_author(event['chat_id'],event['message_id'])
+                if not target or target==event['user_id'] or not is_super_admin(target) or not rules.matches(event['body'],settings,event['kind']=='reaction'):continue
+                key=(event['chat_id'],event['user_id'])
+                cases.setdefault(key,[]).append(event)
+            users=deleted=0
+            for (chat_id,uid),matches in cases.items():
+                latest=max(matches,key=lambda v:v['at'])
+                async with self.lock(chat_id,uid):
+                    active,new,_=await self.penalize(chat_id,uid,latest['at'],settings)
+                    await asyncio.to_thread(rules.mark,[v['id'] for v in matches],'handled')
+                if active:
+                    users+=1
+                    if new:await self.announce(bot,chat_id,uid,latest['display_name'],settings['minutes'],latest['thread_id'])
+                    deleted+=await self.purge(bot,chat_id,uid,settings)
+            return users,deleted
+
+    async def __call__(self,handler,event,data):
+        reaction=getattr(event,'message_reaction',None)
+        if reaction is not None:
+            raw=reaction if isinstance(reaction,dict) else reaction.model_dump();chat_id=raw.get('chat',{}).get('id');actor=raw.get('user') or {};uid=actor.get('id')
+            if not uid or actor.get('is_bot') or not chat_id or not await self.configured_group(chat_id):return None
+            old={r.get('emoji') for r in raw.get('old_reaction',[]) if r.get('type')=='emoji'}
+            added=[r['emoji'] for r in raw.get('new_reaction',[]) if r.get('type')=='emoji' and r.get('emoji') not in old]
+            if not added:return None
+            stamp=raw.get('date',0);stamp=stamp.timestamp() if hasattr(stamp,'timestamp') else float(stamp)
+            target=await self.target_author(chat_id,raw.get('message_id'));settings=await asyncio.to_thread(rules.config)
+            body=json.dumps(added,ensure_ascii=False);name=' '.join(v for v in [actor.get('first_name'),actor.get('last_name')] if v) or 'Пользователь'
+            new=active=False
+            async with self.lock(chat_id,uid):
+                record_id=await asyncio.to_thread(rules.record,chat_id,uid,raw['message_id'],'reaction',stamp,body,target,name)
+                if settings['enabled'] and target and target!=uid and is_super_admin(target) and rules.matches(body,settings,True):
+                    active,new,_=await self.penalize(chat_id,uid,stamp,settings)
+                    await asyncio.to_thread(rules.mark,[record_id],'handled')
+            if active:
+                if new:await self.announce(data['bot'],chat_id,uid,name,settings['minutes'])
+                await self.purge(data['bot'],chat_id,uid,settings)
+            return None
+        message=getattr(event,'message',None) or getattr(event,'edited_message',None)
+        if not message or message.chat.type not in ('group','supergroup') or not message.from_user or message.from_user.is_bot or message.sender_chat or not await self.configured_group(message.chat.id):return await handler(event,data)
+        chat_id,uid=message.chat.id,message.from_user.id;settings=await asyncio.to_thread(rules.config)
+        stamp=message.edit_date or message.date;stamp=stamp.timestamp() if hasattr(stamp,'timestamp') else float(stamp)
+        target=await self.addressed_author(message);body=message.text or message.caption or '';name=message.from_user.full_name
+        active=new=False
+        async with self.lock(chat_id,uid):
+            record_id=await asyncio.to_thread(rules.record,chat_id,uid,message.message_id,'message',stamp,body,target,name,message.message_thread_id)
+            if time.monotonic()-self.cleanup_at>60:
+                await asyncio.to_thread(rules.prune,time.time());self.cleanup_at=time.monotonic()
+            if settings['enabled'] and await self.deadline(chat_id,uid,time.time())>time.time():
+                if await self.remove(data['bot'],chat_id,message.message_id):await asyncio.to_thread(rules.mark,[record_id],'deleted')
+                return None
+            if settings['enabled'] and target and target!=uid and is_super_admin(target) and rules.matches(body,settings):
+                active,new,_=await self.penalize(chat_id,uid,stamp,settings)
+                if active:
+                    await asyncio.to_thread(rules.mark,[record_id],'handled')
+                    if await self.remove(data['bot'],chat_id,message.message_id):await asyncio.to_thread(rules.mark,[record_id],'deleted')
+            if is_super_admin(uid):
+                await self.remember_target(chat_id,message.message_id,uid)
+                if message.from_user.username:await asyncio.to_thread(write_value,f'mod_root_name:{chat_id}:{message.from_user.username.lower()}',uid)
+        if active:
+            if new:await self.announce(data['bot'],chat_id,uid,name,settings['minutes'],message.message_thread_id)
+            # Cleanup releases the user's lock so new messages can be deleted
+            # immediately while the historical IDs are being removed.
+            await self.purge(data['bot'],chat_id,uid,settings)
+            return None
+        return await handler(event,data)

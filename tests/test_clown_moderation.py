@@ -1,0 +1,210 @@
+"""Exercise raw reaction updates on the deployed aiogram 3.2 and durable timers."""
+import asyncio
+import tempfile
+import unittest
+from datetime import datetime, timezone
+from pathlib import Path
+from unittest.mock import AsyncMock, patch
+from aiogram import Bot, Dispatcher
+from aiogram.exceptions import TelegramForbiddenError
+from aiogram.methods import DeleteMessage
+from aiogram.types import Update
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+import models
+import clown_moderation as cm
+import moderation_rules as rules
+
+
+class ClownModerationTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.engine = create_engine('sqlite:///'+str(Path(self.temp.name)/'moderation.db'))
+        models.Base.metadata.create_all(self.engine)
+        self.session = sessionmaker(bind=self.engine)
+        with self.session() as db:
+            db.add(models.Settings(key='welcome_chat_id', value='-100')); db.commit()
+        self.now = 1000
+        rules._cache=None
+        self.patches = [patch.object(cm,'SessionLocal',self.session), patch.object(rules.models,'SessionLocal',self.session), patch.object(cm,'is_super_admin',lambda uid:uid==1), patch.object(cm.time,'time',lambda:self.now)]
+        for p in self.patches:p.start()
+        self.bot = Bot('123456789:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA')
+        self.delete = AsyncMock(return_value=True)
+        self.bot.delete_message = self.delete
+        self.bot.send_message = AsyncMock(return_value=True)
+        self.reached = []
+        self.seq = 0
+        self.restart()
+
+    def restart(self):
+        self.middleware = cm.ClownModerationMiddleware()
+        self.dp = Dispatcher()
+        self.dp.update.outer_middleware(self.middleware)
+        async def handler(message):self.reached.append(message.message_id)
+        self.dp.message.register(handler)
+        self.dp.edited_message.register(handler)
+
+    async def asyncTearDown(self):
+        await self.bot.session.close()
+        for p in reversed(self.patches):p.stop()
+        self.engine.dispose(); self.temp.cleanup()
+
+    def message(self, mid, uid=3, text='hello', reply=None, chat=-100, **extra):
+        value={'message_id':mid,'date':int(self.now),'chat':{'id':chat,'type':'private' if chat>0 else 'supergroup'},'from':{'id':uid,'is_bot':False,'first_name':'User'},**extra}
+        if text is not None:value['text']=text
+        if reply:value['reply_to_message']=self.message(reply,uid=1,chat=chat)
+        return value
+
+    async def emit(self, **payload):
+        self.seq+=1
+        return await self.dp.feed_update(self.bot,Update.model_validate({'update_id':self.seq,**payload}))
+
+    async def react(self, mid=10, uid=3, emoji='🤡', old=None, chat=-100, date=None):
+        await self.emit(message_reaction={'chat':{'id':chat,'type':'supergroup'},'message_id':mid,'user':{'id':uid,'is_bot':False,'first_name':'User'},'date':int(self.now if date is None else date),'old_reaction':old or [],'new_reaction':[{'type':'emoji','emoji':emoji}]})
+
+    async def test_reply_deletes_trigger_and_all_future_messages_for_exactly_thirty_minutes(self):
+        await self.emit(message=self.message(11,text='🤡',reply=10))
+        self.delete.assert_awaited_once_with(chat_id=-100,message_id=11)
+        self.assertNotIn(11,self.reached)
+        self.now=2799
+        await self.emit(message=self.message(12,text='/party'))
+        self.assertNotIn(12,self.reached)
+        self.assertEqual(await asyncio.to_thread(cm.read_value,cm.mute_key(-100,3)),'2800.0')
+        self.now=2800
+        await self.emit(message=self.message(13))
+        self.assertIn(13,self.reached)
+        self.assertEqual(self.delete.await_count,2)
+
+    async def test_reaction_supported_by_old_sdk_and_survives_process_restart(self):
+        await self.emit(message=self.message(10,uid=1))
+        self.restart()  # author lookup must survive losing every in-memory cache
+        await self.react()
+        self.restart()  # penalty also survives Bothost restart
+        self.now=1100
+        await self.emit(message=self.message(15))
+        self.assertNotIn(15,self.reached)
+        self.delete.assert_awaited_once_with(chat_id=-100,message_id=15)
+
+    async def test_unrelated_emoji_removal_private_other_group_and_unknown_author_do_not_penalize(self):
+        await self.emit(message=self.message(10,uid=1))
+        await self.react(emoji='👍')
+        await self.react(old=[{'type':'emoji','emoji':'🤡'}])
+        await self.react(mid=999)
+        await self.react(chat=-200)
+        await self.emit(message=self.message(16,text='🤡',reply=10,chat=5))
+        await self.emit(message=self.message(17,text='🤡',reply=10,chat=-200))
+        await self.emit(message=self.message(18,text='🤡'))
+        await self.emit(message=self.message(19))
+        self.delete.assert_not_awaited()
+        self.assertIn(19,self.reached)
+
+    async def test_media_caption_and_edited_reply_trigger_and_edited_messages_are_removed(self):
+        await self.emit(edited_message=self.message(20,text=None,caption='🤡',reply=10,edit_date=int(self.now)))
+        await self.emit(message=self.message(21,text=None,sticker={'file_id':'f','file_unique_id':'u','type':'regular','width':1,'height':1,'is_animated':False,'is_video':False}))
+        await self.emit(edited_message=self.message(22,text='edited'))
+        self.assertEqual(self.delete.await_count,3)
+        self.assertEqual(self.reached,[])
+
+    async def test_replayed_reaction_and_normal_messages_do_not_extend_timer(self):
+        await self.emit(message=self.message(10,uid=1))
+        await self.react(date=1000)
+        self.now=1500
+        await self.react(date=1000)
+        await self.emit(message=self.message(25))
+        self.assertEqual(await asyncio.to_thread(cm.read_value,cm.mute_key(-100,3)),'2800.0')
+        self.now=2801
+        await self.react(date=1000)
+        await self.emit(message=self.message(26))
+        self.assertIn(26,self.reached)
+
+    async def test_permission_failure_does_not_run_commands_or_crash_other_users(self):
+        self.delete.side_effect=TelegramForbiddenError(method=DeleteMessage(chat_id=-100,message_id=30),message='no rights')
+        await self.emit(message=self.message(30,text='🤡',reply=10))
+        await self.emit(message=self.message(31))
+        await self.emit(message=self.message(32,uid=4))
+        self.assertNotIn(31,self.reached)
+        self.assertIn(32,self.reached)
+
+    async def test_violation_clears_own_fifteen_minute_history_but_not_other_people(self):
+        self.now=90;await self.emit(message=self.message(40))
+        self.now=900;await self.emit(message=self.message(41))
+        await self.emit(message=self.message(42,uid=4))
+        self.now=1000;await self.emit(message=self.message(43,text='🤡',reply=10))
+        removed={v.kwargs['message_id'] for v in self.delete.await_args_list}
+        self.assertEqual(removed,{41,43})
+        self.bot.send_message.assert_awaited_once()
+        self.assertIn('30 минут',self.bot.send_message.await_args.kwargs['text'])
+        self.assertIn('неуважение к администрации',self.bot.send_message.await_args.kwargs['text'])
+        await self.emit(message=self.message(44))
+        self.assertEqual(self.bot.send_message.await_count,1)
+
+    async def test_new_emoji_word_config_and_switch_persist_and_apply_to_reactions(self):
+        await asyncio.to_thread(rules.save_config,'add_emoji','🤣')
+        await asyncio.to_thread(rules.save_config,'add_word','неуч')
+        await self.emit(message=self.message(10,uid=1))
+        await self.react(emoji='🤣')
+        await self.emit(message=self.message(50))
+        self.assertNotIn(50,self.reached)
+        await asyncio.to_thread(rules.save_config,'toggle')
+        await self.emit(message=self.message(51))
+        self.assertIn(51,self.reached,'disabled feature must stop deleting even during a previous penalty')
+        rules._cache=None;self.restart()
+        cfg=await asyncio.to_thread(rules.config)
+        self.assertFalse(cfg['enabled']);self.assertIn('🤣',cfg['emojis']);self.assertIn('неуч',cfg['words'])
+        await asyncio.to_thread(rules.save_config,'toggle')
+        await self.emit(message=self.message(52,text='Ты НЕУЧ!',reply=10,uid=4))
+        self.assertNotIn(52,self.reached)
+        await self.emit(message=self.message(53,text='неучтивый',reply=10,uid=5))
+        self.assertIn(53,self.reached,'whole words must not match a piece of a different word')
+        await self.emit(message=self.message(54,text='неуч',uid=6))
+        self.assertIn(54,self.reached,'unaddressed words are outside the requested rule')
+        await asyncio.to_thread(rules.save_config,'del_emoji',rules.item_token('🤣'))
+        await asyncio.to_thread(rules.save_config,'del_word',rules.item_token('неуч'))
+        self.assertNotIn('🤣',rules.config()['emojis']);self.assertEqual(rules.config()['words'],[])
+
+    async def test_manual_startup_scan_detects_new_word_in_available_history_once(self):
+        self.now=900
+        await self.emit(message=self.message(60,text='Невежда',reply=10))
+        self.now=1000
+        await self.emit(message=self.message(61,text='ordinary'))
+        await asyncio.to_thread(rules.save_config,'add_word','невежда')
+        self.restart()
+        users,deleted=await self.middleware.scan(self.bot)
+        self.assertEqual(users,1);self.assertEqual(deleted,2)
+        self.assertEqual(self.bot.send_message.await_count,1)
+        self.restart()
+        self.assertEqual(await self.middleware.scan(self.bot),(0,0))
+        self.assertEqual(self.bot.send_message.await_count,1)
+
+    async def test_explicit_mentions_use_telegram_utf16_offsets(self):
+        await self.emit(message=self.message(10,uid=1,**{'from':{'id':1,'first_name':'Root','is_bot':False,'username':'rootadmin'}}))
+        await asyncio.to_thread(rules.save_config,'add_word','неуч')
+        await self.emit(message=self.message(70,text='🤔 @rootadmin неуч',entities=[{'type':'mention','offset':3,'length':10}]))
+        self.assertNotIn(70,self.reached)
+        await self.emit(message=self.message(71,uid=4,text='Root неуч',entities=[{'type':'text_mention','offset':0,'length':4,'user':{'id':1,'first_name':'Root','is_bot':False}}]))
+        self.assertNotIn(71,self.reached)
+
+    async def test_superadmin_menu_and_input_enforce_authority(self):
+        from types import SimpleNamespace
+        from aiogram.fsm.context import FSMContext
+        from aiogram.fsm.storage.memory import MemoryStorage
+        from aiogram.fsm.storage.base import StorageKey
+        from keyboards import Keyboards
+        normal=Keyboards.admin_danger_zone_reply(False)
+        root=Keyboards.admin_danger_zone_reply(True)
+        self.assertNotIn('🛡 Автомодерация',[b.text for row in normal.keyboard for b in row])
+        self.assertIn('🛡 Автомодерация',[b.text for row in root.keyboard for b in row])
+        state=FSMContext(storage=MemoryStorage(),key=StorageKey(bot_id=self.bot.id,chat_id=1,user_id=1))
+        msg=SimpleNamespace(chat=SimpleNamespace(type='private'),answer=AsyncMock(),edit_text=AsyncMock(),bot=self.bot)
+        callback=SimpleNamespace(from_user=SimpleNamespace(id=3),message=msg,data='amod:toggle',answer=AsyncMock(),bot=self.bot)
+        with patch.object(rules,'is_super_admin',lambda uid:uid==1):
+            await rules.click(callback,state)
+            self.assertTrue(rules.config()['enabled']);callback.answer.assert_awaited_once_with('Только для суперадминистратора',show_alert=True)
+            callback.from_user.id=1;callback.data='amod:add_word'
+            await rules.click(callback,state)
+            msg.from_user=SimpleNamespace(id=1);msg.text='Провокатор'
+            await rules.input_rule(msg,state)
+            self.assertIn('Провокатор',rules.config()['words'])
+            self.assertIsNone(await state.get_state())
+            callback.data='amod:toggle';await rules.click(callback,state)
+            self.assertFalse(rules.config()['enabled'])

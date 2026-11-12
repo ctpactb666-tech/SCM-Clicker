@@ -18,7 +18,7 @@ from roulette import is_admin, is_super, _wallet_read
 log=logging.getLogger('scm.city')
 Base = declarative_base()
 FLAG = 'scm_city_public_enabled'
-VERSION = 'city-alpha-18'
+VERSION = 'city-alpha-19'
 WIDTH, HEIGHT = 3000, 2700
 WALK_SPEED = 58.0
 FUEL_CAPACITY = 100.0
@@ -41,7 +41,7 @@ LANDMARKS = [
     {'x':680,'y':1410,'w':440,'h':120,'name':'БОЛЬНИЦА • SCM','color':'#9aa89f','kind':'hospital','door':[900,1570]},
     {'x':1260,'y':2040,'w':1030,'h':300,'name':'SCM • ДЕПУТАТСКИЙ ЦЕНТР','color':'#a79d83','kind':'council'},
     {'x':100,'y':2040,'w':1020,'h':300,'name':'SCM CASINO','color':'#675369','kind':'casino'},
-    {'x':680,'y':1660,'w':440,'h':270,'name':'ШТРАФСТОЯНКА • SCM','color':'#6b6250','kind':'impound'},
+    {'x':680,'y':1685,'w':440,'h':220,'name':'ШТРАФСТОЯНКА • SCM','color':'#6b6250','kind':'impound'},
     {'x':1840,'y':2390,'w':430,'h':100,'name':'АПТЕКА • SCM HEALTH','color':'#798c79','kind':'pharmacy'},
     {'x':2420,'y':2040,'w':400,'h':260,'name':'ПРОДУКТЫ • SCM MARKET','color':'#8c7965','kind':'grocery'},
     BUILDINGS[5], BUILDINGS[4], BUILDINGS[0], BUILDINGS[2],
@@ -53,7 +53,7 @@ LANDMARKS = [
     {'x':2420,'y':1660,'w':400,'h':270,'name':'БОКС • SCM ARENA','color':'#655240','kind':'arena'},
     {'x':1400,'y':1270,'w':270,'h':210,'name':'КОЛЕСО ОБОЗРЕНИЯ','color':'#3b5754','kind':'fair'},
     {'x':2020,'y':1200,'w':220,'h':160,'name':'СПОРТ В ПАРКЕ','color':'#385c47','kind':'stadium'},
-    {'x':2020,'y':1620,'w':220,'h':170,'name':'ПАРКОВЫЙ ПРУД','color':'#315e69','kind':'waterfront'},
+    {'x':1925,'y':1600,'w':285,'h':230,'name':'ПАРКОВЫЙ ПРУД','color':'#315e69','kind':'waterfront'},
     {'x':100,'y':1660,'w':440,'h':270,'name':'ЦЕРКОВЬ • СВЯТОЙ НИКОЛАЙ','architecture':'church','color':'#b5a583','kind':'church'},
 ]
 BUILDINGS.extend(b for b in LANDMARKS if b not in BUILDINGS)
@@ -62,6 +62,9 @@ BUILDINGS.extend(b for b in LANDMARKS if b not in BUILDINGS)
 FUEL_PUMPS=[{'id':i+1,'x':2490+i*130,'y':1318,'service':[2490+i*130,1370]} for i in range(3)]
 FUEL_STATION=next(b for b in LANDMARKS if b['kind']=='fuel')
 FUEL_STATION.update(door=[2620,1380],pumps=FUEL_PUMPS,solids=[{'x':2440,'y':1156,'w':250,'h':54},*[{'x':p['x']-10,'y':1298,'w':20,'h':40} for p in FUEL_PUMPS]])
+
+IMPOUND=next(b for b in LANDMARKS if b['kind']=='impound')
+IMPOUND.update(door=[900,1945],solids=[{'x':680,'y':1685,'w':6,'h':220},{'x':1114,'y':1685,'w':6,'h':220},{'x':680,'y':1685,'w':440,'h':6},{'x':680,'y':1899,'w':150,'h':6},{'x':970,'y':1899,'w':150,'h':6},{'x':695,'y':1850,'w':70,'h':45}])
 
 
 CATALOG = [
@@ -142,6 +145,7 @@ SERVICE_PRICES = {'fuel':10, 'decoration':100, 'paint':200, 'repair':10,'coffee'
 PARKING = [{'x':x,'y':y,'w':55,'h':100} for y in [1160,1310] for x in [730,805,880,955,1030]] + [{'x':x,'y':1550,'w':88,'h':64,'venue':'hospital'} for x in [700,1010]]
 
 PARKING.extend({'x':x,'y':2418,'w':80,'h':72,'venue':venue} for venue,slots in [('casino',[310,430,750,870,990]),('council',[1310,1430,1550,1670])] for x in slots)
+PARKING.extend({'x':x,'y':1920,'w':70,'h':35,'venue':'impound'} for x in [710,1020])
 PARKING.extend({'x':x,'y':894,'w':72,'h':38,'venue':venue} for venue,slots in [('furniture',[150,400]),('cinema',[730,1000])] for x in slots)
 
 def road_map():
@@ -165,7 +169,8 @@ def road_map():
             roads.append({'x1':a if axis=='h' else center,'y1':center if axis=='h' else a,'x2':z if axis=='h' else center,'y2':center if axis=='h' else z,'half':half,'kind':'street'})
     roads.append({'x1':680,'y1':1636,'x2':1190,'y2':1636,'half':20,'kind':'driveway'})
     for a,z in [(300,1100),(1310,1790)]:roads.append({'x1':a,'y1':2500,'x2':z,'y2':2500,'half':18,'kind':'driveway'})
-    for x in [2490,2750]:roads.append({'x1':x,'y1':1410,'x2':x,'y2':1505,'half':26,'kind':'driveway'})
+    for x in [2490,2620,2750]:roads.append({'x1':x,'y1':1390,'x2':x,'y2':1505,'half':44,'kind':'driveway'})
+    for x in [1370,1570]:roads.append({'x1':x,'y1':870,'x2':x,'y2':985,'half':45,'kind':'driveway'})
     return roads
 
 
@@ -185,6 +190,17 @@ def rounded_route(points,radius=24):
             result.append([round((1-t)**2*start[0]+2*(1-t)*t*x+t*t*end[0],4),round((1-t)**2*start[1]+2*(1-t)*t*y+t*t*end[1],4)])
     return result
 
+def rounded_open_route(points,radius=24):
+    result=[list(points[0])]
+    for i in range(1,len(points)-1):
+        x,y=points[i];previous=points[i-1];following=points[i+1]
+        a=math.hypot(x-previous[0],y-previous[1]);b=math.hypot(following[0]-x,following[1]-y);r=min(radius,a/3,b/3)
+        start=(x-(x-previous[0])/a*r,y-(y-previous[1])/a*r);end=(x+(following[0]-x)/b*r,y+(following[1]-y)/b*r)
+        for step in range(7):
+            t=step/6;result.append([round((1-t)**2*start[0]+2*(1-t)*t*x+t*t*end[0],4),round((1-t)**2*start[1]+2*(1-t)*t*y+t*t*end[1],4)])
+    result.append(list(points[-1]));return result
+
+
 SCENERY_CARS = [
     {'owner':0,'item':'npc_1','model':'sedan','x':755,'y':1210,'angle':-math.pi/2,'color':'#6b7b92'},
     {'owner':0,'item':'npc_2','model':'compact','x':980,'y':1210,'angle':-math.pi/2,'color':'#c1a26a'},
@@ -193,16 +209,18 @@ SCENERY_CARS = [
 TRAFFIC = [
  {'owner':0,'item':'traffic_sport','model':'sport','color':'#9d6356','speed':32,'phase':0,'route':rounded_route([[634,489],[2326,489],[2326,961],[634,961]])},
  {'owner':0,'item':'traffic_suv','model':'g_class','color':'#6e8175','speed':28,'phase':1250,'route':rounded_route([[1166,1009],[2374,1009],[2374,441],[1166,441]])},
+ {'owner':0,'item':'traffic_service','model':'sedan','color':'#849799','speed':35,'phase':0,'service_cycle':300,'active_until':90,'route':rounded_open_route([[1370,884],[1370,961],[634,961],[634,489],[2326,489],[2326,961]])},
 ]
 
 
 def traffic_at(now,db=None,anchors=None):
     from city_world import motion,traffic_anchors
     if anchors is None:anchors=traffic_anchors(db) if db is not None else {}
-    return [{**car,**motion(car,now,anchors.get(car['item']))} for car in TRAFFIC]
+    result=[{**car,**motion(car,now,anchors.get(car['item']))} for car in TRAFFIC]
+    return [v for v in result if v.get('active',True)]
 
 
-BENCHES = [{'id':i,'x':x,'y':y} for i,(x,y) in enumerate([(1315,1176),(1630,1176),(1315,1535),(1630,1535),(1790,1176),(1880,1535),(2240,1450),(1930,1870),(1390,1870),(1640,1870),(2250,1870),(1790,1900)])]
+BENCHES = [{'id':i,'x':x,'y':y} for i,(x,y) in enumerate([(1370,1208),(1660,1208),(1370,1570),(1660,1570),(1885,1208),(1880,1570),(2190,1450),(1990,1860),(1410,1840),(1630,1840),(2170,1860),(1850,1840)])]
 
 DEPOT = [320, 1040]
 DESTINATIONS = [[1470, 940], [320, 430], [1480, 430], [900, 520]]
@@ -541,7 +559,7 @@ def near(row, point, radius=100):
 def city_free(x, y):
     return (20 <= x <= WIDTH-20 and 20 <= y <= HEIGHT-20 and not any(
         b['x']-14 < x < b['x']+b['w']+14 and b['y']-14 < y < b['y']+b['h']+14
-        for b in [*[v for v in BUILDINGS if v.get('kind') not in ('park','fuel')],*FUEL_STATION['solids']]))
+        for b in [*[v for v in BUILDINGS if v.get('kind') not in ('park','fuel','impound')],*FUEL_STATION['solids'],*IMPOUND['solids']]))
 
 
 def scene_home(db, scene):
@@ -1340,7 +1358,7 @@ def snapshot(db, row, state, now):
     depot=next(b for b in LANDMARKS if b['kind']=='impound')
     previews=[]
     for i,p in enumerate(sorted((p for p in own_parking if p.deadline<=now),key=lambda p:(p.deadline,p.item))[:5]):
-        previews.append({'owner':row.user_id,'item':p.item,'x':depot['x']+45+i*76,'y':depot['y']+150,'angle':-math.pi/2,'color':state.get('car_colors',{}).get(p.item,ITEMS[p.item]['color'])})
+        previews.append({'owner':row.user_id,'item':p.item,'x':depot['x']+45+i*76,'y':depot['y']+105,'angle':-math.pi/2,'color':state.get('car_colors',{}).get(p.item,ITEMS[p.item]['color'])})
     prices = public_prices(db)
     corpses=[{'x':v.x,'y':v.y,'appearance':json.loads(v.appearance),'remaining_ms':round((v.expires-now)*1000)} for v in db.query(CityDeath).filter(CityDeath.expires>now,CityDeath.x.between(row.x-700,row.x+700),CityDeath.y.between(row.y-700,row.y+700)).limit(30).all()] if row.scene=='city' and not state.get('interior') else []
     return {'staff':is_admin(db,row.user_id),'space':spaces.ROOM if row.scene=='council' else None,'world':world.snapshot(db,row,state,now),'corpses':corpses,'impound_cars':previews,'traffic':traffic_at(now,db),'impounded':[p.item for p in own_parking if p.deadline<=now], 'parking_deadlines':{p.item:p.deadline for p in own_parking if p.deadline>now}, 'server_time':now, 'superadmin': is_super(row.user_id), 'prices': prices, 'fuel': state.get('fuel',{}).get(row.driving,100.0) if row.driving else None, 'boxing': bout_view(db, row.user_id, now), 'scenery_condition':{v['item']:conditions.get((0,v['item']),100) for v in [*SCENERY_CARS,*TRAFFIC]}, 'vehicles': vehicles, 'build': VERSION, 'self': {**person(row), 'scene': row.scene}, 'state': state,

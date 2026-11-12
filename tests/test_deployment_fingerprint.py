@@ -15,6 +15,7 @@ class DeploymentFingerprintTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             for name in _DEPLOY_SOURCE_FILES:
+                (root / name).parent.mkdir(parents=True, exist_ok=True)
                 (root / name).write_text("initial file", encoding="utf-8")
             first = deployment_source_fingerprint(root)
             self.assertEqual(len(first), 20)
@@ -73,3 +74,4 @@ class BothostHTTPAccessLogTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
