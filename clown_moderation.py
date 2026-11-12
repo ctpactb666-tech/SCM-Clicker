@@ -15,6 +15,7 @@ from collections import OrderedDict
 from pathlib import Path
 from aiogram import BaseMiddleware
 from aiogram.types import FSInputFile
+from aiogram.methods.base import TelegramMethod
 from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError, TelegramRetryAfter, TelegramNetworkError
 from models import SessionLocal, Settings
 from utils import is_super_admin
@@ -27,6 +28,31 @@ DURATION = 30 * 60
 MUTE_VIDEO_PATH = Path(__file__).resolve().parent / "Muth.mp4"
 _video_ids = OrderedDict()
 _locks = weakref.WeakValueDictionary()
+
+
+class DeleteUserReaction(TelegramMethod[bool]):
+    __returning__ = bool
+    __api_method__ = 'deleteMessageReaction'
+    chat_id: int
+    message_id: int
+    user_id: int
+
+
+class RestrictReactions(TelegramMethod[bool]):
+    # Keep Bot API 10 permissions intact on the deployed aiogram 3.2.
+    __returning__ = bool
+    __api_method__ = 'restrictChatMember'
+    chat_id: int
+    user_id: int
+    permissions: dict
+    until_date: int
+    use_independent_chat_permissions: bool = True
+
+
+def target_thread(chat_id, message_id):
+    with SessionLocal() as db:
+        return db.query(rules.RecentEvent.thread_id).filter_by(
+            chat_id=chat_id, message_id=message_id, kind='message').scalar()
 
 
 def group_ids():
@@ -141,6 +167,36 @@ class ClownModerationMiddleware(BaseMiddleware):
             log.warning('SCM_MODERATION_DELETE_FAILED chat=%s message=%s reason=TelegramForbiddenError',chat_id,message_id)
         return False
 
+    async def enforce(self,bot,chat_id,uid,until,message_ids=()):
+        # A durable application timer alone cannot prevent Telegram reactions.
+        permissions={key:False for key in (
+            'can_send_messages','can_send_audios','can_send_documents',
+            'can_send_photos','can_send_videos','can_send_video_notes',
+            'can_send_voice_notes','can_send_polls','can_send_other_messages',
+            'can_add_web_page_previews','can_react_to_messages')}
+        # Telegram treats restrictions shorter than 30 seconds as permanent.
+        # Near expiry keep the existing timer and only remove new reactions.
+        calls=[]
+        if int(until)-time.time()>=30:
+            calls.append(RestrictReactions(chat_id=chat_id,user_id=uid,
+                permissions=permissions,until_date=int(until)))
+        calls.extend(DeleteUserReaction(chat_id=chat_id,user_id=uid,message_id=mid)
+                     for mid in set(message_ids))
+        for method in calls:
+            try:
+                await bot(method)
+            except TelegramRetryAfter as exc:
+                if exc.retry_after<=5:
+                    await asyncio.sleep(exc.retry_after)
+                    try:
+                        await bot(method)
+                        continue
+                    except (TelegramBadRequest,TelegramForbiddenError,TelegramRetryAfter,TelegramNetworkError) as retry_exc:
+                        log.warning('SCM_MODERATION_ENFORCE_FAILED method=%s chat=%s uid=%s error=%s',method.__api_method__,chat_id,uid,retry_exc)
+                else:log.warning('SCM_MODERATION_ENFORCE_RATE_LIMIT method=%s chat=%s uid=%s retry=%s',method.__api_method__,chat_id,uid,exc.retry_after)
+            except (TelegramBadRequest,TelegramForbiddenError,TelegramNetworkError) as exc:
+                log.warning('SCM_MODERATION_ENFORCE_FAILED method=%s chat=%s uid=%s error=%s',method.__api_method__,chat_id,uid,exc)
+
     async def announce(self,bot,chat_id,uid,name,minutes,thread_id=None):
         label=html.escape(name or 'Пользователь')
         text=f'🔇 <a href="tg://user?id={uid}">{label}</a> замьючен на {minutes} минут за неуважение к администрации.'
@@ -152,15 +208,24 @@ class ClownModerationMiddleware(BaseMiddleware):
             if MUTE_VIDEO_PATH.is_file():
                 stat=MUTE_VIDEO_PATH.stat();key=(bot.id,str(MUTE_VIDEO_PATH),stat.st_size,stat.st_mtime_ns)
                 reference=_video_ids.get(key) or FSInputFile(MUTE_VIDEO_PATH,filename='Muth.mp4')
-                sent=await bot.send_video(chat_id=chat_id,video=reference,caption=text,parse_mode='HTML',supports_streaming=True,**topic)
+                try:
+                    sent=await bot.send_video(chat_id=chat_id,video=reference,caption=text,parse_mode='HTML',supports_streaming=True,request_timeout=90,**topic)
+                except TelegramBadRequest as exc:
+                    reason=str(exc).lower()
+                    if topic and ('thread' in reason or 'topic' in reason):
+                        topic={}
+                    elif isinstance(reference,str):
+                        _video_ids.pop(key,None)
+                    else:raise
+                    sent=await bot.send_video(chat_id=chat_id,video=FSInputFile(MUTE_VIDEO_PATH,filename='Muth.mp4'),caption=text,parse_mode='HTML',supports_streaming=True,request_timeout=90,**topic)
                 file_id=getattr(getattr(sent,'video',None),'file_id',None)
                 if isinstance(file_id,str) and file_id:_remember(_video_ids,key,file_id,8)
                 return
         except TelegramNetworkError:
             # Delivery can be uncertain after a timeout: do not duplicate it.
             log.warning('SCM_MODERATION_VIDEO_DELIVERY_UNCERTAIN chat=%s uid=%s',chat_id,uid);return
-        except (TelegramBadRequest,OSError):
-            log.warning('SCM_MODERATION_VIDEO_FAILED chat=%s uid=%s; using text notice',chat_id,uid)
+        except (TelegramBadRequest,OSError) as exc:
+            log.warning('SCM_MODERATION_VIDEO_FAILED chat=%s uid=%s error=%s; using text notice',chat_id,uid,exc)
         except (TelegramForbiddenError,TelegramRetryAfter):
             log.warning('SCM_MODERATION_NOTICE_FAILED chat=%s uid=%s',chat_id,uid);return
         try:
@@ -217,11 +282,16 @@ class ClownModerationMiddleware(BaseMiddleware):
             for (chat_id,uid),matches in cases.items():
                 latest=max(matches,key=lambda v:v['at'])
                 async with self.lock(chat_id,uid):
-                    active,new,_=await self.penalize(chat_id,uid,latest['at'],settings)
+                    active,new,until=await self.penalize(chat_id,uid,latest['at'],settings)
                     await asyncio.to_thread(rules.mark,[v['id'] for v in matches],'handled')
                 if active:
                     users+=1
-                    if new:await self.announce(bot,chat_id,uid,latest['display_name'],settings['minutes'],latest['thread_id'])
+                    reactions=[v['message_id'] for v in matches if v['kind']=='reaction']
+                    await self.enforce(bot,chat_id,uid,until,reactions)
+                    thread=latest['thread_id']
+                    if thread is None and latest['kind']=='reaction':
+                        thread=await asyncio.to_thread(target_thread,chat_id,latest['message_id'])
+                    if new:await self.announce(bot,chat_id,uid,latest['display_name'],settings['minutes'],thread)
                     deleted+=await self.purge(bot,chat_id,uid,settings)
             return users,deleted
 
@@ -230,6 +300,11 @@ class ClownModerationMiddleware(BaseMiddleware):
         if reaction is not None:
             raw=reaction if isinstance(reaction,dict) else reaction.model_dump();chat_id=raw.get('chat',{}).get('id');actor=raw.get('user') or {};uid=actor.get('id')
             if not uid or actor.get('is_bot') or not chat_id or not await self.configured_group(chat_id):return None
+            settings=await asyncio.to_thread(rules.config)
+            until=await self.deadline(chat_id,uid,time.time())
+            if settings['enabled'] and until>time.time() and raw.get('new_reaction'):
+                await self.enforce(data['bot'],chat_id,uid,until,[raw['message_id']])
+                return None
             old={r.get('emoji') for r in raw.get('old_reaction',[]) if r.get('type')=='emoji'}
             added=[r['emoji'] for r in raw.get('new_reaction',[]) if r.get('type')=='emoji' and r.get('emoji') not in old]
             if not added:return None
@@ -240,10 +315,12 @@ class ClownModerationMiddleware(BaseMiddleware):
             async with self.lock(chat_id,uid):
                 record_id=await asyncio.to_thread(rules.record,chat_id,uid,raw['message_id'],'reaction',stamp,body,target,name)
                 if settings['enabled'] and target and target!=uid and is_super_admin(target) and rules.matches(body,settings,True):
-                    active,new,_=await self.penalize(chat_id,uid,stamp,settings)
+                    active,new,until=await self.penalize(chat_id,uid,stamp,settings)
                     await asyncio.to_thread(rules.mark,[record_id],'handled')
             if active:
-                if new:await self.announce(data['bot'],chat_id,uid,name,settings['minutes'])
+                await self.enforce(data['bot'],chat_id,uid,until,[raw['message_id']])
+                thread=await asyncio.to_thread(target_thread,chat_id,raw['message_id'])
+                if new:await self.announce(data['bot'],chat_id,uid,name,settings['minutes'],thread)
                 await self.purge(data['bot'],chat_id,uid,settings)
             return None
         message=getattr(event,'message',None) or getattr(event,'edited_message',None)
@@ -260,7 +337,7 @@ class ClownModerationMiddleware(BaseMiddleware):
                 if await self.remove(data['bot'],chat_id,message.message_id):await asyncio.to_thread(rules.mark,[record_id],'deleted')
                 return None
             if settings['enabled'] and target and target!=uid and is_super_admin(target) and rules.matches(body,settings):
-                active,new,_=await self.penalize(chat_id,uid,stamp,settings)
+                active,new,until=await self.penalize(chat_id,uid,stamp,settings)
                 if active:
                     await asyncio.to_thread(rules.mark,[record_id],'handled')
                     if await self.remove(data['bot'],chat_id,message.message_id):await asyncio.to_thread(rules.mark,[record_id],'deleted')
@@ -268,9 +345,11 @@ class ClownModerationMiddleware(BaseMiddleware):
                 await self.remember_target(chat_id,message.message_id,uid)
                 if message.from_user.username:await asyncio.to_thread(write_value,f'mod_root_name:{chat_id}:{message.from_user.username.lower()}',uid)
         if active:
+            await self.enforce(data['bot'],chat_id,uid,until)
             if new:await self.announce(data['bot'],chat_id,uid,name,settings['minutes'],message.message_thread_id)
             # Cleanup releases the user's lock so new messages can be deleted
             # immediately while the historical IDs are being removed.
             await self.purge(data['bot'],chat_id,uid,settings)
             return None
         return await handler(event,data)
+

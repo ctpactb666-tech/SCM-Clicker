@@ -29,6 +29,7 @@ class ClownModerationTests(unittest.IsolatedAsyncioTestCase):
         self.patches = [patch.object(cm,'MUTE_VIDEO_PATH',Path(self.temp.name)/'Muth.mp4'), patch.object(cm,'SessionLocal',self.session), patch.object(rules.models,'SessionLocal',self.session), patch.object(cm,'is_super_admin',lambda uid:uid==1), patch.object(cm.time,'time',lambda:self.now)]
         for p in self.patches:p.start()
         self.bot = Bot('123456789:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA')
+        self.bot.session.make_request = AsyncMock(return_value=True)
         self.delete = AsyncMock(return_value=True)
         self.bot.delete_message = self.delete
         self.bot.send_message = AsyncMock(return_value=True)
@@ -250,3 +251,48 @@ class ClownModerationTests(unittest.IsolatedAsyncioTestCase):
         self.bot.send_video=AsyncMock(side_effect=TelegramNetworkError(method=SendVideo(chat_id=-100,video='v'),message='timeout'))
         with patch.object(cm,'MUTE_VIDEO_PATH',filename):await self.middleware.announce(self.bot,-100,3,'User',30)
         self.bot.send_message.assert_not_awaited()
+
+    async def test_reaction_removed_and_telegram_reactions_disabled_until_deadline(self):
+        await self.emit(message=self.message(10,uid=1,message_thread_id=77))
+        await self.react()
+        calls=[call.args[1] for call in self.bot.session.make_request.await_args_list]
+        restriction=next(call for call in calls if isinstance(call,cm.RestrictReactions))
+        self.assertEqual(restriction.until_date,2800)
+        self.assertIs(restriction.permissions['can_react_to_messages'],False)
+        self.assertIs(restriction.model_dump()['permissions']['can_send_messages'],False)
+        removal=next(call for call in calls if isinstance(call,cm.DeleteUserReaction))
+        self.assertEqual((removal.chat_id,removal.message_id,removal.user_id),(-100,10,3))
+        self.assertEqual(self.bot.send_message.await_args.kwargs['message_thread_id'],77)
+        self.bot.session.make_request.reset_mock()
+        self.now=1100
+        await self.react(mid=99,emoji='👍')
+        calls=[call.args[1] for call in self.bot.session.make_request.await_args_list]
+        self.assertEqual(next(call for call in calls if isinstance(call,cm.DeleteUserReaction)).message_id,99)
+        self.assertEqual(next(call for call in calls if isinstance(call,cm.RestrictReactions)).until_date,2800)
+        self.bot.send_message.assert_awaited_once()
+
+    async def test_stale_video_id_reuploads_and_invalid_topic_retries(self):
+        from types import SimpleNamespace
+        from aiogram.exceptions import TelegramBadRequest
+        from aiogram.methods import SendVideo
+        filename=Path(self.temp.name)/'Muth.mp4';filename.write_bytes(b'fixture')
+        cm._video_ids.clear()
+        self.bot.send_video=AsyncMock(return_value=SimpleNamespace(video=SimpleNamespace(file_id='cached')))
+        await self.middleware.announce(self.bot,-100,3,'User',30)
+        self.bot.send_video.side_effect=[
+            TelegramBadRequest(method=SendVideo(chat_id=-100,video='cached'),message='wrong file identifier'),
+            SimpleNamespace(video=SimpleNamespace(file_id='fresh'))]
+        await self.middleware.announce(self.bot,-100,4,'User',30)
+        self.assertIsInstance(self.bot.send_video.await_args.kwargs['video'],cm.FSInputFile)
+        self.bot.send_video.side_effect=[
+            TelegramBadRequest(method=SendVideo(chat_id=-100,video='fresh'),message='message thread not found'),
+            SimpleNamespace(video=SimpleNamespace(file_id='fresh'))]
+        await self.middleware.announce(self.bot,-100,5,'User',30,77)
+        self.assertNotIn('message_thread_id',self.bot.send_video.await_args.kwargs)
+        self.bot.send_message.assert_not_awaited()
+
+    async def test_reaction_near_expiry_does_not_create_permanent_restriction(self):
+        await self.middleware.enforce(self.bot,-100,3,self.now+20,[10])
+        calls=[call.args[1] for call in self.bot.session.make_request.await_args_list]
+        self.assertEqual(len(calls),1)
+        self.assertIsInstance(calls[0],cm.DeleteUserReaction)
