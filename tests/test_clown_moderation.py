@@ -29,7 +29,15 @@ class ClownModerationTests(unittest.IsolatedAsyncioTestCase):
         self.patches = [patch.object(cm,'MUTE_VIDEO_PATH',Path(self.temp.name)/'Muth.mp4'), patch.object(cm,'SessionLocal',self.session), patch.object(rules.models,'SessionLocal',self.session), patch.object(cm,'is_super_admin',lambda uid:uid==1), patch.object(cm.time,'time',lambda:self.now)]
         for p in self.patches:p.start()
         self.bot = Bot('123456789:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA')
-        self.bot.session.make_request = AsyncMock(return_value=True)
+        self.telegram_members = {}
+        async def request(bot, method, **kwargs):
+            key = (getattr(method,'chat_id',None),getattr(method,'user_id',None))
+            if isinstance(method,cm.RestrictReactions):
+                self.telegram_members[key] = {'status':'restricted',**method.permissions,'until_date':method.until_date}
+            if isinstance(method,cm.GetMemberPermissions):
+                return self.telegram_members.get(key,{'status':'member'})
+            return True
+        self.bot.session.make_request = AsyncMock(side_effect=request)
         self.delete = AsyncMock(return_value=True)
         self.bot.delete_message = self.delete
         self.bot.send_message = AsyncMock(return_value=True)
@@ -296,3 +304,47 @@ class ClownModerationTests(unittest.IsolatedAsyncioTestCase):
         calls=[call.args[1] for call in self.bot.session.make_request.await_args_list]
         self.assertEqual(len(calls),1)
         self.assertIsInstance(calls[0],cm.DeleteUserReaction)
+
+    async def test_startup_restores_old_handled_mute_without_extending_or_announcing(self):
+        await self.emit(message=self.message(10,uid=1))
+        await self.react()
+        self.telegram_members.clear()  # simulate a timer from the old version
+        self.bot.session.make_request.reset_mock()
+        self.now=2000  # original violation is now outside the history window
+        self.restart()
+        self.assertEqual(await self.middleware.scan(self.bot),(0,0))
+        self.assertIs(self.telegram_members[(-100,3)]['can_react_to_messages'],False)
+        self.assertEqual(self.telegram_members[(-100,3)]['until_date'],2800)
+        self.bot.send_message.assert_awaited_once()
+        self.now=2800
+        self.bot.session.make_request.reset_mock()
+        await self.middleware.scan(self.bot)
+        self.bot.session.make_request.assert_not_awaited()
+
+    async def test_restore_skips_disabled_feature_other_groups_and_near_expiry(self):
+        for chat,uid,until in [(-100,3,2800),(-200,4,2800),(-100,5,1020)]:
+            await asyncio.to_thread(cm.write_value,cm.mute_key(chat,uid),until)
+        await asyncio.to_thread(rules.save_config,'toggle')
+        await self.middleware.scan(self.bot)
+        self.bot.session.make_request.assert_not_awaited()
+        await asyncio.to_thread(rules.save_config,'toggle')
+        await self.middleware.scan(self.bot)
+        self.assertEqual(set(self.telegram_members),{(-100,3)})
+
+    async def test_server_ignoring_reaction_permission_is_reported(self):
+        self.bot.session.make_request.side_effect=None
+        self.bot.session.make_request.return_value={
+            'status':'restricted','can_send_messages':False,
+            'can_react_to_messages':True,'until_date':2800}
+        with self.assertLogs(cm.log,level='ERROR') as logs:
+            self.assertFalse(await self.middleware.verify_restriction(self.bot,-100,3,2800))
+        self.assertIn('SCM_MODERATION_RESTRICTION_NOT_APPLIED',logs.output[0])
+
+    async def test_reaction_permission_reaches_http_form_on_old_sdk(self):
+        import json
+        method=cm.RestrictReactions(chat_id=-100,user_id=3,
+            permissions={'can_send_messages':False,'can_react_to_messages':False},until_date=2800)
+        form=self.bot.session.build_form_data(self.bot,method)
+        fields={header['name']:value for header,_,value in form._fields}
+        self.assertIs(json.loads(fields['permissions'])['can_react_to_messages'],False)
+        self.assertEqual(fields['use_independent_chat_permissions'],'true')
