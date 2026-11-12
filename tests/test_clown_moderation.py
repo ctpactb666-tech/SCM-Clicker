@@ -25,13 +25,18 @@ class ClownModerationTests(unittest.IsolatedAsyncioTestCase):
         with self.session() as db:
             db.add(models.Settings(key='welcome_chat_id', value='-100')); db.commit()
         self.now = 1000
+        self.bot_admins={1}
+        self.group_admins={}
         rules._cache=None
-        self.patches = [patch.object(cm,'MUTE_VIDEO_PATH',Path(self.temp.name)/'Muth.mp4'), patch.object(cm,'SessionLocal',self.session), patch.object(rules.models,'SessionLocal',self.session), patch.object(cm,'is_super_admin',lambda uid:uid==1), patch.object(cm.time,'time',lambda:self.now)]
+        self.patches = [patch.object(cm,'MUTE_VIDEO_PATH',Path(self.temp.name)/'Muth.mp4'), patch.object(cm,'SessionLocal',self.session), patch.object(rules.models,'SessionLocal',self.session), patch.object(cm,'is_admin',lambda uid:uid in self.bot_admins), patch.object(cm,'is_super_admin',lambda uid:uid==1), patch.object(cm.time,'time',lambda:self.now)]
         for p in self.patches:p.start()
         self.bot = Bot('123456789:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA')
         self.telegram_members = {}
         async def request(bot, method, **kwargs):
             key = (getattr(method,'chat_id',None),getattr(method,'user_id',None))
+            if isinstance(method,cm.GetGroupAdministrators):
+                return [{'status':'administrator','user':{'id':uid,'first_name':'Admin'}}
+                    for uid in self.group_admins.get(method.chat_id,set())]
             if isinstance(method,cm.RestrictReactions):
                 self.telegram_members[key] = {'status':'restricted',**method.permissions,'until_date':method.until_date}
             if isinstance(method,cm.GetMemberPermissions):
@@ -313,8 +318,9 @@ class ClownModerationTests(unittest.IsolatedAsyncioTestCase):
         await asyncio.to_thread(cm.write_value,cm.mute_key(-100,3),self.now+20)
         await self.middleware.enforce(self.bot,-100,3,self.now+20,[10])
         calls=[call.args[1] for call in self.bot.session.make_request.await_args_list]
-        self.assertEqual(len(calls),1)
-        self.assertIsInstance(calls[0],cm.DeleteUserReaction)
+        actions=[call for call in calls if not isinstance(call,cm.GetGroupAdministrators)]
+        self.assertEqual(len(actions),1)
+        self.assertIsInstance(actions[0],cm.DeleteUserReaction)
 
     async def test_startup_restores_old_handled_mute_without_extending_or_announcing(self):
         await self.emit(message=self.message(10,uid=1))
@@ -394,7 +400,8 @@ class ClownModerationTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_mute_menu_rejects_ordinary_user_and_another_admin_click(self):
         await self.emit(message=self.message(80,text='/мут'))
-        self.bot.session.make_request.assert_not_awaited()
+        self.assertTrue(all(isinstance(c.args[1],cm.GetGroupAdministrators)
+            for c in self.bot.session.make_request.await_args_list))
         await asyncio.to_thread(cm.write_value,cm.mute_key(-100,3),2800)
         await self.mute_click('aum:1:-100:u:3:2800',uid=4)
         self.assertEqual(await self.middleware.deadline(-100,3,self.now),2800)
@@ -482,3 +489,92 @@ class ClownModerationTests(unittest.IsolatedAsyncioTestCase):
             return await original(bot,method,**kwargs)
         self.bot.session.make_request.side_effect=fail
         self.assertIn('CHAT_ADMIN_REQUIRED',await self.middleware.unmute(self.bot,-100,3,2800,1))
+
+    async def test_all_admin_roles_can_exchange_configured_replies_and_reactions(self):
+        self.bot_admins.add(2)
+        self.group_admins[-100]={4,5}
+        await asyncio.to_thread(rules.save_config,'add_word','неуч')
+        for uid in (1,2,4,5):
+            await self.emit(message=self.message(100+uid,uid=uid))
+        for uid in (1,2,4,5):
+            for target in (1,2,4,5):
+                if target==uid:continue
+                await self.react(mid=100+target,uid=uid)
+                await self.emit(message=self.message(200+uid*10+target,uid=uid,text='неуч',
+                    reply_to_message=self.message(100+target,uid=target)))
+            self.assertEqual(await self.middleware.deadline(-100,uid,self.now),0)
+        self.delete.assert_not_awaited()
+        self.bot.send_message.assert_not_awaited()
+
+    async def test_ordinary_users_are_muted_for_targeting_bot_and_group_admins(self):
+        self.bot_admins.add(2)
+        self.group_admins[-100]={4}
+        await asyncio.to_thread(rules.save_config,'add_word','неуч')
+        for target,uid in ((2,6),(4,7)):
+            await self.emit(message=self.message(100+target,uid=target))
+            await self.react(mid=100+target,uid=uid)
+            self.assertGreater(await self.middleware.deadline(-100,uid,self.now),self.now)
+            await self.emit(message=self.message(200+target,uid=uid+10,text='неуч',
+                reply_to_message=self.message(100+target,uid=target)))
+            self.assertGreater(await self.middleware.deadline(-100,uid+10,self.now),self.now)
+
+    async def test_bot_and_group_admins_can_open_private_menu_and_unmute(self):
+        self.bot_admins.add(2)
+        self.group_admins[-100]={4}
+        for admin,uid in ((2,6),(4,7)):
+            await asyncio.to_thread(cm.write_value,cm.mute_key(-100,uid),2800)
+            self.bot.session.make_request.reset_mock()
+            await self.emit(message=self.message(100+admin,uid=admin,text='/мут'))
+            menus=[c.args[1] for c in self.bot.session.make_request.await_args_list
+                if isinstance(c.args[1],SendMessage)]
+            self.assertEqual(len(menus),1)
+            self.assertEqual(menus[0].model_extra['ephemeral_message_parameters']['receiver_user_id'],admin)
+            payload=next(row[0].callback_data for row in menus[0].reply_markup.inline_keyboard
+                if f':u:{uid}:' in row[0].callback_data)
+            await self.mute_click(payload,uid=admin)
+            self.assertEqual(await self.middleware.deadline(-100,uid,self.now),0)
+
+    async def test_revoked_or_other_group_admin_cannot_unmute(self):
+        self.group_admins[-100]={4}
+        self.group_admins[-200]={5}
+        await asyncio.to_thread(cm.write_value,cm.mute_key(-100,3),2800)
+        await self.emit(message=self.message(100,uid=4,text='/мут'))
+        self.group_admins[-100]=set()
+        await self.mute_click('aum:4:-100:u:3:2800',uid=4)
+        await self.mute_click('aum:5:-100:u:3:2800',uid=5)
+        result=await self.middleware.unmute(self.bot,-100,3,2800,4)
+        self.assertNotIn('✅',result)
+        self.assertEqual(await self.middleware.deadline(-100,3,self.now),2800)
+
+    async def test_old_admin_mute_is_cleared_and_never_reapplied_by_scan(self):
+        self.bot_admins.add(2)
+        self.group_admins[-100]={4}
+        for uid in (1,2,4):
+            await asyncio.to_thread(cm.write_value,cm.mute_key(-100,uid),2800)
+            await asyncio.to_thread(rules.record,-100,uid,100+uid,'message',1000,'🤡',1,'Admin')
+        self.restart()
+        await self.middleware.scan(self.bot)
+        for uid in (1,2,4):
+            self.assertEqual(await self.middleware.deadline(-100,uid,self.now),0)
+            await self.emit(message=self.message(200+uid,uid=uid,text='🤡',reply=10))
+            self.assertIn(200+uid,self.reached)
+        self.delete.assert_not_awaited()
+        calls=[c.args[1] for c in self.bot.session.make_request.await_args_list]
+        self.assertFalse(any(isinstance(c,cm.RestrictReactions) and c.until_date for c in calls))
+
+    async def test_unknown_group_roles_allow_neither_automatic_punishment_nor_unmute(self):
+        from aiogram.exceptions import TelegramNetworkError
+        original=self.bot.session.make_request.side_effect
+        async def unavailable(bot,method,**kwargs):
+            if isinstance(method,cm.GetGroupAdministrators):
+                raise TelegramNetworkError(method=method,message='timeout')
+            return await original(bot,method,**kwargs)
+        self.bot.session.make_request.side_effect=unavailable
+        await self.emit(message=self.message(10,uid=1))
+        await self.emit(message=self.message(11,text='🤡',reply=10))
+        await self.react()
+        await self.emit(message=self.message(12,text='/мут'))
+        self.assertEqual(await self.middleware.deadline(-100,3,self.now),0)
+        self.delete.assert_not_awaited()
+        self.assertFalse(any(isinstance(c.args[1],(cm.RestrictReactions,SendMessage))
+            for c in self.bot.session.make_request.await_args_list))
