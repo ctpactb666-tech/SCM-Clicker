@@ -33,15 +33,33 @@
   if(options.style==='skirt'){g.fillStyle=options.color;g.beginPath();g.moveTo(35,75);g.lineTo(61,75);g.lineTo(69,114);g.lineTo(27,114);g.closePath();g.fill();g.strokeStyle='#ffffff35';g.lineWidth=1;for(const x of [38,45,52,59]){g.beginPath();g.moveTo(x,80);g.lineTo(x-2,111);g.stroke();}}
   cache.set(key,c);while(cache.size>48)cache.delete(cache.keys().next().value);return c;
  }
- function draw(ctx,options){if(!ready)return false;const art=frame(options),walking=options.walking>.05&&!options.seated,step=walking?Math.sin(options.time/105)*1.65:0,bob=walking?Math.abs(Math.sin(options.time/105))*.35:0;
-  ctx.save();ctx.translate(0,options.seated?29:-bob);
-  const cut=83,scale=.375,top=-60;
-  ctx.save();if(options.hideArms){ctx.beginPath();ctx.rect(-18,top,36,12);ctx.moveTo(-8,top+12);ctx.lineTo(8,top+12);ctx.lineTo(6,top+32);ctx.lineTo(-6,top+32);ctx.closePath();ctx.clip();}
-  ctx.drawImage(art,0,0,96,cut, -18,top,36,cut*scale);ctx.restore();
-  if(options.seated){ctx.fillStyle=options.style==='shorts'?'#c9a584':options.bottom;for(const x of [-5,2]){ctx.beginPath();ctx.roundRect(x,-1,8,4,1.5);ctx.fill();ctx.beginPath();ctx.roundRect(x+3,1,3,8,1.3);ctx.fill();ctx.fillStyle='#d7d8cf';ctx.beginPath();ctx.roundRect(x+2,8,6,2.5,1);ctx.fill();ctx.fillStyle=options.bottom;}}
-  else for(let leg=0;leg<2;leg++)ctx.drawImage(art,leg*48,cut-3,48,160-cut+3,-18+leg*18,top+(cut-3)*scale+(leg?step:-step),18,(160-cut+3)*scale);
-  ctx.restore();return true;
+ // Advance from distance travelled, not wall time: network pauses and different
+ // walking speeds cannot make planted feet shuffle. Teleports reset the pose.
+ const strides=new Map();
+ function gait(o){if(o.phase!==undefined)return {phase:o.phase,amount:o.walking>.05?1:0};
+  if(o.motionKey===undefined)return {phase:0,amount:0};
+  const key=o.motionKey,old=strides.get(key),now=o.time||0;let phase=old?.phase||0,amount=old?.amount||0;
+  const dt=old?Math.min(.1,Math.max(0,(now-old.time)/1000)):0,d=old?Math.hypot(o.x-old.x,o.y-old.y):0;
+  if(d>40){phase=0;amount=0;}else if(o.walking>.05&&d>.001){phase+=d/7;amount=Math.min(1,amount+dt*10);}else amount=Math.max(0,amount-dt*8);
+  strides.delete(key);strides.set(key,{x:o.x,y:o.y,time:now,phase,amount});while(strides.size>128)strides.delete(strides.keys().next().value);return {phase,amount};
+ }
+ // Overlapping textured segments bend at the hip, knee and ankle. They retain
+ // the original clothes and shading rather than replacing limbs with flat bars.
+ function segment(ctx,art,sx,sy,sw,sh,x,y,angle){ctx.save();ctx.translate(x,y);ctx.rotate(angle);ctx.drawImage(art,sx,sy,sw,sh,-sw/2,-1,sw,sh+2);ctx.restore();}
+ function draw(ctx,options){if(!ready)return false;const art=frame(options),motion=gait(options),walking=!options.seated&&motion.amount>.001,phase=motion.phase,amount=options.seated?0:motion.amount,side=direction(options.angle||0)>=2,sign=Math.cos(options.angle||0)>0?1:-1;
+  const bob=Math.abs(Math.sin(phase))*1.1*amount;
+  ctx.save();ctx.scale(1.2,1);ctx.translate(0,options.seated?29:0);ctx.scale(.375,.375);ctx.translate(-48,-160-bob);
+  if(walking){for(const leg of [0,1]){const wave=Math.sin(phase+leg*Math.PI),lift=Math.max(0,Math.cos(phase+leg*Math.PI))*amount,hip=side?48:(leg?59.5:36.5),swing=wave*(side?.38:.13)*amount*(side?sign:1),bend=lift*.48*(side?-sign:1),sx=side?29:(leg?48:25),sw=side?38:23;
+    ctx.save();ctx.translate(hip,86);ctx.rotate(swing);if(side&&leg===0)ctx.globalAlpha=.72;
+    if(options.style==='skirt')segment(ctx,art,sx,114,sw,5,0,30,0);else segment(ctx,art,sx,84,sw,35,0,0,0);ctx.translate(0,33);ctx.rotate(bend);segment(ctx,art,sx,117,sw,27,0,0,0);ctx.translate(0,25);segment(ctx,art,sx,142,sw,16,0,0,-swing*.35-bend*.3);ctx.restore();
+   }}else if(!options.seated)ctx.drawImage(art,0,82,96,78,0,82,96,78);
+  ctx.save();if(options.hideArms||walking){ctx.beginPath();ctx.rect(0,0,96,32);ctx.moveTo(27,31);ctx.lineTo(69,31);ctx.lineTo(64,87);ctx.lineTo(32,87);ctx.closePath();if(options.style==='skirt')ctx.rect(27,84,42,31);ctx.clip();}const torsoEnd=options.style==='skirt'?114:87;ctx.drawImage(art,0,0,96,torsoEnd,0,0,96,torsoEnd);ctx.restore();
+  if(walking&&!options.hideArms){for(const arm of [0,1]){if(side&&arm===0)continue;const swing=-Math.sin(phase+arm*Math.PI)*.25*amount*(side?sign:1),shoulder=side?48:(arm?65:29),short=['tshirt','tank','dress'].includes(options.garment),upper=options.garment==='tank'?'#cda888':options.color;ctx.save();ctx.translate(shoulder,36);ctx.rotate(swing);ctx.lineCap='round';ctx.lineJoin='round';const limb=(x,y,xx,yy,color,width)=>{const shade=ctx.createLinearGradient(x-4,0,x+4,0);shade.addColorStop(0,color);shade.addColorStop(1,short?'#ac866b':'#263b4c');ctx.strokeStyle=shade;ctx.lineWidth=width;ctx.beginPath();ctx.moveTo(x,y);ctx.lineTo(xx,yy);ctx.stroke();};limb(0,0,side?1:arm?3:-3,25,upper,8);limb(side?1:arm?3:-3,25,side?3:arm?4:-4,44,short?'#d3ad8b':options.color,6.8);ctx.fillStyle='#d2ad8c';ctx.beginPath();ctx.ellipse(side?3:arm?4:-4,47,3.5,5,0,0,Math.PI*2);ctx.fill();ctx.restore();}}
+  ctx.restore();
+  if(options.seated){ctx.save();ctx.scale(1.2,1);ctx.translate(0,29);ctx.fillStyle=options.style==='shorts'?'#c9a584':options.bottom;for(const x of [-5,2]){ctx.beginPath();ctx.roundRect(x,-1,8,4,1.5);ctx.fill();ctx.beginPath();ctx.roundRect(x+3,1,3,8,1.3);ctx.fill();ctx.fillStyle='#d7d8cf';ctx.beginPath();ctx.roundRect(x+2,8,6,2.5,1);ctx.fill();ctx.fillStyle=options.bottom;}ctx.restore();}
+  return true;
  }
  function head(ctx,options,x,y,w,h){if(!ready)return false;const art=frames[(options.female?4:0)+direction(options.angle||Math.PI/2)];ctx.drawImage(art,24,0,48,31,x,y,w,h);return true;}
  window.SCMCharacterArt={load,draw,head,get error(){return lastError},get ready(){return ready},get cached(){return cache.size}};
 })();
+

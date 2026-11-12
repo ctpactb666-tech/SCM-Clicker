@@ -503,8 +503,8 @@ function updatePortrait(){if(!snap)return;const key=(snap.state.gender||'male')+
 function detailedHuman(p,own){const female=p.appearance?.gender==='female',outfit=items[p.appearance?.outfit],coat=outfit?.color||(female?'#985568':'#527da7'),bottom=outfit?.bottom||'#344451',garment=outfit?.garment==='shorts'?'tshirt':outfit?.garment||'suit',side=Math.abs(Math.cos(p.angle))>.72,width=side?12:15,step=p.walking>.05?Math.sin(performance.now()/105)*2:0,waving=p.gesture?.kind==='wave'&&p.gesture.remaining_ms>performance.now()-socialClock,seated=p.pose==='sit';
  ctx.save();ctx.translate(p.x,p.y);ctx.fillStyle='#111d2438';ctx.beginPath();ctx.ellipse(2,1,10,3.4,0,0,Math.PI*2);ctx.fill();if(own){ctx.strokeStyle='#9ac9bb55';ctx.lineWidth=.8;ctx.beginPath();ctx.ellipse(0,1,11,3.8,0,0,Math.PI*2);ctx.stroke();}
  const fallen=p.knocked_until_visual>performance.now();if(fallen){ctx.rotate(Math.PI/2);ctx.translate(-8,15);}
- const hideArms=!!p.combat_mode&&p.combat_mode!=='free'||p.walking>.05||waving;
- characterArt.draw(ctx,{female,angle:p.angle,color:coat,bottom,style:outfit?.style||'pants',garment,walking:p.walking,time:performance.now(),seated,hideArms});
+ const hideArms=!!p.combat_mode&&p.combat_mode!=='free'||waving;
+ characterArt.draw(ctx,{female,angle:p.angle,color:coat,bottom,style:outfit?.style||'pants',garment,walking:p.walking,time:performance.now(),motionKey:p.hideLabel?undefined:(p.id!==undefined?"npc:"+p.id:"player:"+p.uid),x:p.x,y:p.y,seated,hideArms});
  if(hideArms){ctx.save();ctx.translate(0,seated?18:-10);
   // Guarded fists and an actual articulated forearm extension, facing the target.
   const predicted=own&&p.combat_mode==='fists'&&attackVisual&&attackVisual.weapon==='fists'&&performance.now()-attackVisual.at<330?attackVisual:null,remote=!own&&p.combat_event?.weapon==='fists'&&p.combat_event.remaining_ms-(performance.now()-socialClock)>370?p.combat_event:null;
@@ -514,16 +514,25 @@ function detailedHuman(p,own){const female=p.appearance?.gender==='female',outfi
    else if(waving&&dir===1){ctx.save();ctx.translate(armX,-31);ctx.rotate(-.8+Math.sin(performance.now()/110)*.2);round(0,-13,4.5,17,2,'#c6a181');ctx.restore();}
    else{const sleeve=garment==='shirt'?16:garment==='tank'?2:12;round(armX-2,-32+phase*.6,3.2,sleeve,2,garment==='tank'?'#c6a181':coat);round(armX-1.8,-32+sleeve+phase*.6,2.8,18-sleeve,1.8,'#c6a181');}}
   if(['pistol','rifle'].includes(p.combat_mode)){
-   const a=p.angle||0,ux=Math.cos(a),uy=Math.sin(a)*.65,rifle=p.combat_mode==='rifle',grip={x:ux*18,y:-27+uy*18};
+   const a=p.angle||0,ux=Math.cos(a),uy=Math.sin(a)*.65,rifle=p.combat_mode==='rifle',grip={x:ux*(rifle?12:15),y:-29+uy*14};
    for(const side of rifle?[-1,1]:[1]){const hand=side===1?grip:{x:grip.x+ux*11,y:grip.y+uy*11},shoulder={x:side*(width/2),y:-30};ctx.lineCap='round';ctx.lineWidth=3.5;ctx.strokeStyle=coat;ctx.beginPath();ctx.moveTo(shoulder.x,shoulder.y);ctx.lineTo((shoulder.x+hand.x)/2,(shoulder.y+hand.y)/2+3);ctx.stroke();ctx.strokeStyle='#d4ad87';ctx.lineWidth=2.8;ctx.beginPath();ctx.moveTo((shoulder.x+hand.x)/2,(shoulder.y+hand.y)/2+3);ctx.lineTo(hand.x,hand.y);ctx.stroke();round(hand.x-2.5,hand.y-2.5,5,5,2,'#e0b995');}
    if(!rifle){round(-width/2-3,-31,4,12,2,coat);round(-width/2-2.5,-20,3.5,6,2,'#d4ad87');}
-   ctx.save();ctx.translate(grip.x,grip.y);ctx.rotate(Math.atan2(Math.sin(a)*.65,Math.cos(a)));if(rifle){round(-6,-4,31,7,2,'#293b43');rect(-3,-4,25,1,'#aebbb4');ctx.fillStyle='#80684f';ctx.beginPath();ctx.moveTo(-7,-3);ctx.lineTo(-17,-6);ctx.lineTo(-17,5);ctx.lineTo(-7,2);ctx.fill();round(12,-4,12,5,1,'#9d8059');rect(25,-2,10,3,'#7a9294');rect(30,-5,2,4,'#273b43');ctx.fillStyle='#22373e';ctx.beginPath();ctx.moveTo(6,2);ctx.lineTo(13,2);ctx.quadraticCurveTo(12,11,18,15);ctx.lineTo(12,17);ctx.quadraticCurveTo(7,10,6,2);ctx.fill();rect(9,6,3,1,'#718783');round(-1,2,5,10,1,'#4c4b3f');rect(1,-7,9,3,'#2b4249');}else{round(-5,-5,23,6,1.5,'#617782');rect(-4,-5,20,1,'#c0c9be');rect(15,-4,5,3,'#233942');ctx.fillStyle='#283b42';ctx.beginPath();ctx.moveTo(-3,0);ctx.lineTo(5,0);ctx.lineTo(1,11);ctx.lineTo(-5,10);ctx.closePath();ctx.fill();ctx.strokeStyle='#8e9d97';ctx.lineWidth=1;ctx.beginPath();ctx.moveTo(5,0);ctx.quadraticCurveTo(13,7,4,5);ctx.stroke();rect(14,-7,2,2,'#b6bba5');}ctx.restore();
+   ctx.save();ctx.translate(grip.x,grip.y);ctx.rotate(Math.atan2(Math.sin(a)*.65,Math.cos(a)));ctx.scale(rifle?.75:.6,rifle?.75:.6);if(rifle){round(-6,-4,31,7,2,'#293b43');rect(-3,-4,25,1,'#aebbb4');ctx.fillStyle='#80684f';ctx.beginPath();ctx.moveTo(-7,-3);ctx.lineTo(-17,-6);ctx.lineTo(-17,5);ctx.lineTo(-7,2);ctx.fill();round(12,-4,12,5,1,'#9d8059');rect(25,-2,10,3,'#7a9294');rect(30,-5,2,4,'#273b43');ctx.fillStyle='#22373e';ctx.beginPath();ctx.moveTo(6,2);ctx.lineTo(13,2);ctx.quadraticCurveTo(12,11,18,15);ctx.lineTo(12,17);ctx.quadraticCurveTo(7,10,6,2);ctx.fill();rect(9,6,3,1,'#718783');round(-1,2,5,10,1,'#4c4b3f');rect(1,-7,9,3,'#2b4249');}else{round(-5,-5,23,6,1.5,'#617782');rect(-4,-5,20,1,'#c0c9be');rect(15,-4,5,3,'#233942');ctx.fillStyle='#283b42';ctx.beginPath();ctx.moveTo(-3,0);ctx.lineTo(5,0);ctx.lineTo(1,11);ctx.lineTo(-5,10);ctx.closePath();ctx.fill();ctx.strokeStyle='#8e9d97';ctx.lineWidth=1;ctx.beginPath();ctx.moveTo(5,0);ctx.quadraticCurveTo(13,7,4,5);ctx.stroke();rect(14,-7,2,2,'#b6bba5');}ctx.restore();
   }
 
  ctx.restore();}ctx.restore();}
 function characterChoices(){if(!characterArt?.ready)return;for(const [id,gender]of [['maleChoice','male'],['femaleChoice','female']]){const button=$(id),old=button.querySelector('svg');if(!old?.replaceWith)continue;const preview=document.createElement('canvas');preview.width=160;preview.height=225;preview.className='character-choice-art';const live=ctx;ctx=preview.getContext('2d');try{ctx.translate(80,210);ctx.scale(3.2,3.2);human({uid:0,x:0,y:0,angle:Math.PI/2,walking:0,combat_mode:'free',appearance:{gender,outfit:''},hideLabel:true},false);}finally{ctx=live;}old.replaceWith(preview);}}
 
+// Render-only holstering; selected mode, ammo and firing controls stay intact.
+const weaponPoses=new Map();
+function visibleWeapon(p,own){const mode=p.combat_mode||'free';if(p.hideLabel)return true;const key=p.id!==undefined?'npc:'+p.id:'player:'+p.uid,now=performance.now(),previous=weaponPoses.get(key);let until=previous?.until||0,lastShot=previous?.lastShot;
+ if(!previous||previous.mode!==mode)until=now+10000;
+ const shot=own&&attackVisual?.weapon===mode?attackVisual.seq:p.combat_event?.weapon===mode?p.combat_event.seq:p.police&&p.flash_ms>now-socialClock?'flash:'+p.flash_ms:null;
+ if(shot!==null&&shot!==undefined&&shot!==lastShot){until=now+10000;lastShot=shot;}
+ weaponPoses.delete(key);weaponPoses.set(key,{mode,until,lastShot});while(weaponPoses.size>128)weaponPoses.delete(weaponPoses.keys().next().value);return !['pistol','rifle'].includes(mode)||now<until;
+}
 function human(p,own){
+ if(!visibleWeapon(p,own))p={...p,combat_mode:'free'};
  if(p.driving){car(p.x,p.y,p.angle,p.color||items[p.driving]?.color||'#8c93b1',own,p.braking,p.driving,p.condition??100);}
  else if(characterArt?.ready){detailedHuman(p,own);}
  else{
@@ -798,3 +807,4 @@ setInterval(()=>{if(!ready||busy||acting||polling||document.hidden||editing||cre
 characterArtwork.then(ok=>{if(ok){portraitKey='';if(snap)updatePortrait();if(creating)characterChoices();}});
 requestAnimationFrame(render);connect();
 })();
+

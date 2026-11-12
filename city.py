@@ -18,7 +18,7 @@ from roulette import is_admin, is_super, _wallet_read
 log=logging.getLogger('scm.city')
 Base = declarative_base()
 FLAG = 'scm_city_public_enabled'
-VERSION = 'city-alpha-17'
+VERSION = 'city-alpha-18'
 WIDTH, HEIGHT = 3000, 2700
 WALK_SPEED = 58.0
 FUEL_CAPACITY = 100.0
@@ -1433,3 +1433,4 @@ def install_routes(app):
 import city_spaces as spaces
 import city_world as world
 if hasattr(world,'initialize'):world.initialize()
+
