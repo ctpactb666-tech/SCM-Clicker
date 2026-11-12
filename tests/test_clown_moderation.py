@@ -7,8 +7,8 @@ from pathlib import Path
 from unittest.mock import AsyncMock, patch
 from aiogram import Bot, Dispatcher
 from aiogram.exceptions import TelegramForbiddenError
-from aiogram.methods import DeleteMessage
-from aiogram.types import Update
+from aiogram.methods import DeleteMessage, SendMessage
+from aiogram.types import Update, Message
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 import models
@@ -36,6 +36,10 @@ class ClownModerationTests(unittest.IsolatedAsyncioTestCase):
                 self.telegram_members[key] = {'status':'restricted',**method.permissions,'until_date':method.until_date}
             if isinstance(method,cm.GetMemberPermissions):
                 return self.telegram_members.get(key,{'status':'member'})
+            if isinstance(method,SendMessage):
+                return Message.model_validate({
+                    **self.message(0,uid=123456789,chat=method.chat_id),
+                    'ephemeral_message_id':90,'text':method.text})
             return True
         self.bot.session.make_request = AsyncMock(side_effect=request)
         self.delete = AsyncMock(return_value=True)
@@ -300,6 +304,7 @@ class ClownModerationTests(unittest.IsolatedAsyncioTestCase):
         self.bot.send_message.assert_not_awaited()
 
     async def test_reaction_near_expiry_does_not_create_permanent_restriction(self):
+        await asyncio.to_thread(cm.write_value,cm.mute_key(-100,3),self.now+20)
         await self.middleware.enforce(self.bot,-100,3,self.now+20,[10])
         calls=[call.args[1] for call in self.bot.session.make_request.await_args_list]
         self.assertEqual(len(calls),1)
@@ -348,3 +353,87 @@ class ClownModerationTests(unittest.IsolatedAsyncioTestCase):
         fields={header['name']:value for header,_,value in form._fields}
         self.assertIs(json.loads(fields['permissions'])['can_react_to_messages'],False)
         self.assertEqual(fields['use_independent_chat_permissions'],'true')
+
+    async def mute_click(self,data,uid=1,chat=-100):
+        await self.emit(callback_query={'id':'click','from':{'id':uid,'is_bot':False,'first_name':'Root'},
+            'chat_instance':'instance','data':data,'message':self.message(0,uid=123456789,chat=chat,
+                ephemeral_message_id=90)})
+
+    async def test_mute_command_private_menu_and_unmute_survive_restart_and_replay(self):
+        await self.emit(message=self.message(10,uid=1))
+        await self.react()
+        self.now=1100
+        self.bot.session.make_request.reset_mock()
+        await self.emit(message=self.message(80,uid=1,text='/мут',message_thread_id=77))
+        self.delete.assert_awaited_with(chat_id=-100,message_id=80)
+        calls=[c.args[1] for c in self.bot.session.make_request.await_args_list]
+        menu=next(c for c in calls if isinstance(c,SendMessage))
+        self.assertEqual(menu.model_extra['ephemeral_message_parameters'],{'receiver_user_id':1})
+        self.assertEqual(menu.message_thread_id,77)
+        payload=menu.reply_markup.inline_keyboard[0][0].callback_data
+        self.assertLessEqual(len(payload.encode()),64)
+        await self.mute_click(payload)
+        self.assertIs(self.telegram_members[(-100,3)]['can_react_to_messages'],True)
+        self.assertEqual(self.telegram_members[(-100,3)]['until_date'],0)
+        self.assertEqual(await asyncio.to_thread(cm.read_value,cm.mute_key(-100,3)),'0')
+        self.restart()
+        await self.emit(message=self.message(81))
+        self.assertIn(81,self.reached)
+        await self.react(date=1000)
+        await self.middleware.scan(self.bot)
+        self.assertEqual(await self.middleware.deadline(-100,3,self.now),0)
+        self.now=1102
+        await self.react(date=1102)
+        self.assertGreater(await self.middleware.deadline(-100,3,self.now),self.now)
+
+    async def test_mute_menu_rejects_ordinary_user_and_another_admin_click(self):
+        await self.emit(message=self.message(80,text='/мут'))
+        self.bot.session.make_request.assert_not_awaited()
+        await asyncio.to_thread(cm.write_value,cm.mute_key(-100,3),2800)
+        await self.mute_click('aum:1:-100:u:3:2800',uid=4)
+        self.assertEqual(await self.middleware.deadline(-100,3,self.now),2800)
+        self.assertFalse(self.telegram_members)
+        with patch.object(cm,'is_super_admin',lambda uid:uid in (1,2)):
+            await self.mute_click('aum:1:-100:u:3:2800',uid=2)
+        self.assertFalse(self.telegram_members)
+
+    async def test_stale_button_cannot_lift_a_new_mute_and_other_chat_is_rejected(self):
+        await asyncio.to_thread(cm.write_value,cm.mute_key(-100,3),2900)
+        await self.mute_click('aum:1:-100:u:3:2800')
+        await self.mute_click('aum:1:-200:u:3:2900')
+        self.assertFalse(self.telegram_members)
+        self.assertEqual(await self.middleware.deadline(-100,3,self.now),2900)
+
+    async def test_unmute_failure_keeps_timer_and_queued_enforcement_cannot_remute(self):
+        from aiogram.exceptions import TelegramBadRequest
+        await asyncio.to_thread(cm.write_value,cm.mute_key(-100,3),2800)
+        original=self.bot.session.make_request.side_effect
+        async def fail(bot,method,**kwargs):
+            if isinstance(method,cm.RestrictReactions):
+                raise TelegramBadRequest(method=method,message='not enough rights')
+            return await original(bot,method,**kwargs)
+        self.bot.session.make_request.side_effect=fail
+        result=await self.middleware.unmute(self.bot,-100,3,2800,1)
+        self.assertIn('Не удалось',result)
+        self.assertEqual(await self.middleware.deadline(-100,3,self.now),2800)
+        self.bot.session.make_request.side_effect=original
+        await self.middleware.unmute(self.bot,-100,3,2800,1)
+        self.bot.session.make_request.reset_mock()
+        await self.middleware.enforce(self.bot,-100,3,2800,[10])
+        self.bot.session.make_request.assert_not_awaited()
+
+    async def test_menu_pagination_and_failed_private_delivery_never_publish_fallback(self):
+        from aiogram.exceptions import TelegramBadRequest
+        for uid in range(3,13):
+            await asyncio.to_thread(cm.write_value,cm.mute_key(-100,uid),2800)
+        await self.middleware.mute_menu(self.bot,-100,1)
+        calls=[c.args[1] for c in self.bot.session.make_request.await_args_list]
+        menu=next(c for c in calls if isinstance(c,SendMessage))
+        self.assertEqual(len(menu.reply_markup.inline_keyboard),9)
+        await self.mute_click(menu.reply_markup.inline_keyboard[-1][0].callback_data)
+        calls=[c.args[1] for c in self.bot.session.make_request.await_args_list]
+        self.assertEqual(len([c for c in calls if isinstance(c,SendMessage)][-1].reply_markup.inline_keyboard),3)
+        self.bot.session.make_request.side_effect=TelegramBadRequest(
+            method=menu,message='ephemeral not supported')
+        await self.middleware.private_mute_reply(self.bot,-100,1,'private list')
+        self.bot.send_message.assert_awaited_once_with(chat_id=1,text='private list',reply_markup=None,parse_mode=None)
