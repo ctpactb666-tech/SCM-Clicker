@@ -14,7 +14,8 @@ import weakref
 from collections import OrderedDict
 from pathlib import Path
 from aiogram import BaseMiddleware
-from aiogram.types import FSInputFile
+from aiogram.types import FSInputFile, InlineKeyboardButton, InlineKeyboardMarkup
+from aiogram.methods import SendMessage
 from aiogram.methods.base import TelegramMethod
 from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError, TelegramRetryAfter, TelegramNetworkError
 from models import SessionLocal, Settings
@@ -113,6 +114,18 @@ def mute_key(chat_id, uid):
     return f'clown_mute:{chat_id}:{uid}'
 
 
+def release_timer(chat_id, uid, now):
+    with SessionLocal() as db:
+        for key,value in ((mute_key(chat_id,uid),'0'),
+                          (f'clown_pardon:{chat_id}:{uid}',str(now))):
+            row=db.query(Settings).filter_by(key=key).first()
+            if row:row.value=value
+            else:db.add(Settings(key=key,value=value))
+        db.query(rules.RecentEvent).filter_by(chat_id=chat_id,user_id=uid).filter(
+            rules.RecentEvent.at<=now).update({'handled':True},synchronize_session=False)
+        db.commit()
+
+
 def _remember(cache, key, value, maximum=8192):
     cache.pop(key, None)
     cache[key] = value
@@ -167,6 +180,8 @@ class ClownModerationMiddleware(BaseMiddleware):
 
     async def penalize(self, chat_id, uid, occurred_at, settings):
         now=time.time();previous=await self.deadline(chat_id,uid,now)
+        pardon=await asyncio.to_thread(read_value,f'clown_pardon:{chat_id}:{uid}')
+        if pardon and occurred_at<=float(pardon):return False,False,previous
         until=max(previous,occurred_at+settings['minutes']*60)
         if until<=now:return False,False,until
         await asyncio.to_thread(write_value,mute_key(chat_id,uid),until)
@@ -192,6 +207,13 @@ class ClownModerationMiddleware(BaseMiddleware):
         return False
 
     async def enforce(self,bot,chat_id,uid,until,message_ids=()):
+        async with self.lock(chat_id,uid):
+            # A queued update must not reapply a mute just lifted by a director.
+            current=await self.deadline(chat_id,uid,time.time())
+            if current<=time.time() or current!=until:return
+            await self._enforce(bot,chat_id,uid,until,message_ids)
+
+    async def _enforce(self,bot,chat_id,uid,until,message_ids=()):
         # A durable application timer alone cannot prevent Telegram reactions.
         permissions={key:False for key in (
             'can_send_messages','can_send_audios','can_send_documents',
@@ -248,6 +270,92 @@ class ClownModerationMiddleware(BaseMiddleware):
             if await self.configured_group(chat_id):
                 await self.enforce(bot,chat_id,uid,until)
 
+    async def unmute(self,bot,chat_id,uid,expected_until,admin_id):
+        async with self.lock(chat_id,uid):
+            until=await self.deadline(chat_id,uid,time.time())
+            if until<=time.time():return 'Мьют уже закончился или был снят.'
+            if int(until)!=expected_until:return 'Мьют изменился. Открой /мут заново.'
+            permissions={key:True for key in (
+                'can_send_messages','can_send_audios','can_send_documents',
+                'can_send_photos','can_send_videos','can_send_video_notes',
+                'can_send_voice_notes','can_send_polls','can_send_other_messages',
+                'can_add_web_page_previews','can_react_to_messages','can_edit_tag',
+                'can_change_info','can_invite_users','can_pin_messages','can_manage_topics')}
+            try:
+                await bot(RestrictReactions(chat_id=chat_id,user_id=uid,
+                    permissions=permissions,until_date=0))
+            except (TelegramBadRequest,TelegramForbiddenError,TelegramRetryAfter,TelegramNetworkError) as exc:
+                log.warning('SCM_MODERATION_UNMUTE_FAILED chat=%s uid=%s admin=%s error=%s',chat_id,uid,admin_id,exc)
+                return 'Не удалось снять ограничения Telegram. Проверь права бота и повтори.'
+            now=time.time()
+            await asyncio.to_thread(release_timer,chat_id,uid,now)
+            _remember(self.mutes,mute_key(chat_id,uid),(0,now))
+            log.info('SCM_MODERATION_UNMUTED chat=%s uid=%s admin=%s',chat_id,uid,admin_id)
+            return '✅ Мьют снят. Участник снова может писать и ставить реакции по правилам группы.'
+
+    async def private_mute_reply(self,bot,chat_id,owner,text,markup=None,thread_id=None,callback_id=None):
+        # Never publish the list as an ordinary group message.
+        try:
+            sent=await bot(SendMessage(chat_id=chat_id,text=text,parse_mode=None,
+                message_thread_id=thread_id,reply_markup=markup,
+                ephemeral_message_parameters={'receiver_user_id':owner,
+                    **({'callback_query_id':callback_id} if callback_id else {})}))
+            if getattr(sent,'ephemeral_message_id',None):return
+            if getattr(sent,'message_id',None):
+                await self.remove(bot,chat_id,sent.message_id)
+        except (TelegramBadRequest,TelegramForbiddenError,TelegramRetryAfter,TelegramNetworkError):
+            log.info('SCM_MUTE_PRIVATE_GROUP_REPLY_UNAVAILABLE chat=%s uid=%s',chat_id,owner)
+        try:
+            await bot.send_message(chat_id=owner,text=text,reply_markup=markup,parse_mode=None)
+        except (TelegramBadRequest,TelegramForbiddenError,TelegramRetryAfter,TelegramNetworkError):
+            log.warning('SCM_MUTE_PRIVATE_REPLY_UNAVAILABLE chat=%s uid=%s',chat_id,owner)
+
+    async def mute_menu(self,bot,chat_id,owner,page=0,thread_id=None,callback_id=None):
+        entries=[(uid,until) for chat,uid,until in await asyncio.to_thread(active_mutes,time.time()) if chat==chat_id]
+        entries.sort()
+        page=max(0,min(page,(len(entries)-1)//8)) if entries else 0
+        rows=[]
+        for uid,until in entries[page*8:page*8+8]:
+            name=f'ID {uid}'
+            try:
+                member=await bot(GetMemberPermissions(chat_id=chat_id,user_id=uid))
+                user=member.get('user',{})
+                name=' '.join(v for v in (user.get('first_name'),user.get('last_name')) if v) or name
+            except (TelegramBadRequest,TelegramForbiddenError,TelegramRetryAfter,TelegramNetworkError):pass
+            minutes=max(1,int((until-time.time()+59)//60))
+            rows.append([InlineKeyboardButton(text=f'🔊 {name[:40]} · {minutes} мин',
+                callback_data=f'aum:{owner}:{chat_id}:u:{uid}:{int(until)}')])
+        navigation=[]
+        if page:navigation.append(InlineKeyboardButton(text='‹ Назад',callback_data=f'aum:{owner}:{chat_id}:p:{page-1}'))
+        if (page+1)*8<len(entries):navigation.append(InlineKeyboardButton(text='Далее ›',callback_data=f'aum:{owner}:{chat_id}:p:{page+1}'))
+        if navigation:rows.append(navigation)
+        text='🔇 Кого размьютить?\nНажми на участника, чтобы снять мьют.' if entries else 'Действующих мьютов в этом чате нет.'
+        await self.private_mute_reply(bot,chat_id,owner,text,
+            InlineKeyboardMarkup(inline_keyboard=rows) if rows else None,thread_id,callback_id)
+
+    async def mute_callback(self,callback,bot):
+        parts=(callback.data or '').split(':')
+        try:
+            owner,chat_id=int(parts[1]),int(parts[2])
+            action=parts[3]
+            if action=='u' and len(parts)==6:uid,until=int(parts[4]),int(parts[5])
+            elif action=='p' and len(parts)==5:page=int(parts[4])
+            else:raise ValueError
+        except (ValueError,IndexError):
+            await callback.answer('Кнопка устарела. Открой /мут заново.',show_alert=True);return
+        if callback.from_user.id!=owner or not is_super_admin(owner):
+            await callback.answer('Только для суперадминистратора, открывшего меню.',show_alert=True);return
+        message=callback.message
+        if (not message or message.chat.id not in (chat_id,owner)
+                or not await self.configured_group(chat_id)):
+            await callback.answer('Этот чат недоступен.',show_alert=True);return
+        await callback.answer()
+        thread=getattr(message,'message_thread_id',None) if message.chat.id==chat_id else None
+        if action=='u':
+            result=await self.unmute(bot,chat_id,uid,until,owner)
+            await self.private_mute_reply(bot,chat_id,owner,result,thread_id=thread,callback_id=callback.id)
+        else:await self.mute_menu(bot,chat_id,owner,page,thread,callback.id)
+
     async def announce(self,bot,chat_id,uid,name,minutes,thread_id=None):
         label=html.escape(name or 'Пользователь')
         text=f'🔇 <a href="tg://user?id={uid}">{label}</a> замьючен на {minutes} минут за неуважение к администрации.'
@@ -291,7 +399,9 @@ class ClownModerationMiddleware(BaseMiddleware):
         try:
             entries=await asyncio.to_thread(rules.messages_for,chat_id,uid,time.time()-settings['history_minutes']*60)
             for record_id,mid in entries:
-                if await self.remove(bot,chat_id,mid):deleted.append(record_id)
+                async with self.lock(chat_id,uid):
+                    if await self.deadline(chat_id,uid,time.time())<=time.time():break
+                    if await self.remove(bot,chat_id,mid):deleted.append(record_id)
             await asyncio.to_thread(rules.mark,deleted,'deleted')
             return len(deleted)
         finally:self.purging.discard(key)
@@ -348,6 +458,19 @@ class ClownModerationMiddleware(BaseMiddleware):
             return users,deleted
 
     async def __call__(self,handler,event,data):
+        callback=getattr(event,'callback_query',None)
+        if callback and (callback.data or '').startswith('aum:'):
+            await self.mute_callback(callback,data['bot']);return None
+        command=getattr(event,'message',None)
+        if (command and (command.text or '').strip().split('@',1)[0].casefold()=='/мут'
+                and command.chat.type in ('group','supergroup')
+                and command.from_user and not command.sender_chat):
+            if is_super_admin(command.from_user.id) and await self.configured_group(command.chat.id):
+                if not getattr(command,'ephemeral_message_id',None):
+                    await self.remove(data['bot'],command.chat.id,command.message_id)
+                await self.mute_menu(data['bot'],command.chat.id,command.from_user.id,
+                    thread_id=command.message_thread_id)
+            return None
         reaction=getattr(event,'message_reaction',None)
         if reaction is not None:
             raw=reaction if isinstance(reaction,dict) else reaction.model_dump();chat_id=raw.get('chat',{}).get('id');actor=raw.get('user') or {};uid=actor.get('id')
