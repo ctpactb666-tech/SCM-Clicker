@@ -58,6 +58,12 @@ class GetMemberPermissions(TelegramMethod[dict]):
     user_id: int
 
 
+class GetChatPermissions(TelegramMethod[dict]):
+    __returning__ = dict
+    __api_method__ = 'getChat'
+    chat_id: int
+
+
 def active_mutes(now):
     result = []
     with SessionLocal() as db:
@@ -275,18 +281,47 @@ class ClownModerationMiddleware(BaseMiddleware):
             until=await self.deadline(chat_id,uid,time.time())
             if until<=time.time():return 'Мьют уже закончился или был снят.'
             if int(until)!=expected_until:return 'Мьют изменился. Открой /мут заново.'
-            permissions={key:True for key in (
-                'can_send_messages','can_send_audios','can_send_documents',
-                'can_send_photos','can_send_videos','can_send_video_notes',
-                'can_send_voice_notes','can_send_polls','can_send_other_messages',
-                'can_add_web_page_previews','can_react_to_messages','can_edit_tag',
-                'can_change_info','can_invite_users','can_pin_messages','can_manage_topics')}
             try:
-                await bot(RestrictReactions(chat_id=chat_id,user_id=uid,
-                    permissions=permissions,until_date=0))
-            except (TelegramBadRequest,TelegramForbiddenError,TelegramRetryAfter,TelegramNetworkError) as exc:
+                member=await bot(GetMemberPermissions(chat_id=chat_id,user_id=uid))
+                status=member.get('status')
+                if status in ('left','kicked'):
+                    return 'Участник вышел или заблокирован в группе. Размьют не возвращает его в чат.'
+                if status=='restricted':
+                    chat=await bot(GetChatPermissions(chat_id=chat_id))
+                    defaults=chat.get('permissions')
+                    if not isinstance(defaults,dict):
+                        return 'Telegram не вернул обычные права группы. Повтори /мут позже.'
+                    # Restore ordinary member rights, not extra powers to pin,
+                    # change chat info or manage topics that the bot may lack.
+                    keys=('can_send_messages','can_send_audios','can_send_documents',
+                        'can_send_photos','can_send_videos','can_send_video_notes',
+                        'can_send_voice_notes','can_send_polls','can_send_other_messages',
+                        'can_add_web_page_previews','can_react_to_messages','can_edit_tag',
+                        'can_change_info','can_invite_users','can_pin_messages','can_manage_topics')
+                    permissions={key:bool(defaults.get(key,False)) for key in keys}
+                    for key,fallback in (('can_react_to_messages','can_send_messages'),
+                                         ('can_edit_tag','can_pin_messages'),('can_manage_topics','can_pin_messages')):
+                        if key not in defaults:permissions[key]=permissions[fallback]
+                    await bot(RestrictReactions(chat_id=chat_id,user_id=uid,
+                        permissions=permissions,until_date=0))
+                    actual=await bot(GetMemberPermissions(chat_id=chat_id,user_id=uid))
+                    verified=actual.get('status') in ('member','administrator','creator')
+                    if actual.get('status')=='restricted':
+                        checked=[key for key in keys if key.startswith('can_send_') or key in
+                                 ('can_add_web_page_previews','can_react_to_messages')]
+                        verified=all(actual.get(key) is permissions[key] for key in checked)
+                    if not verified:
+                        return 'Telegram пока не подтвердил снятие мьюта. Нажми кнопку ещё раз.'
+                elif status not in ('member','administrator','creator'):
+                    return 'Не удалось определить ограничения участника. Повтори /мут позже.'
+                # Normal members/admins may still have an application-only mute.
+            except TelegramRetryAfter as exc:
+                return f'Telegram просит подождать {exc.retry_after} сек. Затем нажми кнопку ещё раз.'
+            except TelegramNetworkError:
+                return 'Нет подтверждения от Telegram. Нажми кнопку ещё раз — бот проверит состояние.'
+            except (TelegramBadRequest,TelegramForbiddenError) as exc:
                 log.warning('SCM_MODERATION_UNMUTE_FAILED chat=%s uid=%s admin=%s error=%s',chat_id,uid,admin_id,exc)
-                return 'Не удалось снять ограничения Telegram. Проверь права бота и повтори.'
+                return f'Не удалось снять ограничения. Ответ Telegram: {exc.message[:250]}'
             now=time.time()
             await asyncio.to_thread(release_timer,chat_id,uid,now)
             _remember(self.mutes,mute_key(chat_id,uid),(0,now))
