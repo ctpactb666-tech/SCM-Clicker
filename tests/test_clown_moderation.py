@@ -578,3 +578,77 @@ class ClownModerationTests(unittest.IsolatedAsyncioTestCase):
         self.delete.assert_not_awaited()
         self.assertFalse(any(isinstance(c.args[1],(cm.RestrictReactions,SendMessage))
             for c in self.bot.session.make_request.await_args_list))
+
+    async def test_standalone_emoji_in_main_chat_or_topic_never_creates_a_penalty(self):
+        self.bot_admins.add(2)
+        self.group_admins[-100]={4}
+        for uid in (1,2,3,4):
+            await self.emit(message=self.message(100+uid,uid=uid,text='🤡'))
+            await self.emit(message=self.message(200+uid,uid=uid,text='🤡',
+                message_thread_id=10,is_topic_message=True,reply=10))
+            self.assertIn(100+uid,self.reached)
+            self.assertIn(200+uid,self.reached)
+            self.assertEqual(await self.middleware.deadline(-100,uid,self.now),0)
+        await self.middleware.scan(self.bot)
+        self.delete.assert_not_awaited()
+        self.bot.send_message.assert_not_awaited()
+
+    async def test_real_addressed_reply_in_topic_still_mutes_ordinary_user(self):
+        await self.emit(message=self.message(100,text='🤡',reply=11,
+            message_thread_id=10,is_topic_message=True))
+        self.assertGreater(await self.middleware.deadline(-100,3,self.now),self.now)
+
+    async def test_penalty_creation_itself_rejects_every_admin_role(self):
+        self.bot_admins.add(2)
+        self.group_admins[-100]={4}
+        for uid in (1,2,4):
+            active,new,until=await self.middleware.penalize(-100,uid,self.now,rules.config(),self.bot)
+            self.assertFalse(active)
+            self.assertFalse(new)
+            self.assertEqual(await self.middleware.deadline(-100,uid,self.now),0)
+
+    async def test_superadmin_panel_button_unmutes_in_dm_without_group_messages(self):
+        from keyboards import Keyboards
+        text='🔊 Размьютить участника'
+        self.assertIn(text,[b.text for row in Keyboards.admin_danger_zone_reply(True).keyboard for b in row])
+        self.assertNotIn(text,[b.text for row in Keyboards.admin_danger_zone_reply(False).keyboard for b in row])
+        self.assertIn('amod:unmute',[b.callback_data for row in rules.keyboard(rules.config()).inline_keyboard for b in row])
+        await asyncio.to_thread(cm.write_value,cm.mute_key(-100,3),2800)
+        await self.emit(message=self.message(100,uid=1,text=text,chat=1))
+        menu=self.bot.send_message.await_args.kwargs
+        self.assertEqual(menu['chat_id'],1)
+        payload=menu['reply_markup'].inline_keyboard[0][0].callback_data
+        await self.mute_click(payload,uid=1,chat=1)
+        self.assertEqual(await self.middleware.deadline(-100,3,self.now),0)
+        self.assertEqual(self.bot.send_message.await_args.kwargs['chat_id'],1)
+        self.assertIn('✅',self.bot.send_message.await_args.kwargs['text'])
+        self.assertFalse(any(isinstance(c.args[1],SendMessage)
+            for c in self.bot.session.make_request.await_args_list))
+
+    async def test_private_panel_selector_scopes_groups_and_rejects_ordinary_user(self):
+        await asyncio.to_thread(cm.write_value,'required_chat_id',-200)
+        for chat in (-100,-200):
+            await asyncio.to_thread(cm.write_value,cm.mute_key(chat,3),2800)
+        await self.emit(message=self.message(100,uid=3,text='🔊 Размьютить участника',chat=3))
+        self.bot.send_message.assert_not_awaited()
+        await self.emit(message=self.message(101,uid=1,text='🔊 Размьютить участника',chat=1))
+        menu=self.bot.send_message.await_args.kwargs
+        self.assertEqual(len(menu['reply_markup'].inline_keyboard),2)
+        await self.mute_click('aum:1:-100:p:0',uid=1,chat=1)
+        menu=self.bot.send_message.await_args.kwargs
+        payload=menu['reply_markup'].inline_keyboard[0][0].callback_data
+        await self.mute_click(payload,uid=1,chat=1)
+        self.assertEqual(await self.middleware.deadline(-100,3,self.now),0)
+        self.assertEqual(await self.middleware.deadline(-200,3,self.now),2800)
+
+    async def test_automoderation_panel_unmute_button_uses_private_menu(self):
+        from types import SimpleNamespace
+        await asyncio.to_thread(cm.write_value,cm.mute_key(-100,3),2800)
+        state=SimpleNamespace(clear=AsyncMock())
+        callback=SimpleNamespace(from_user=SimpleNamespace(id=1),data='amod:unmute',
+            message=SimpleNamespace(chat=SimpleNamespace(type='private')),answer=AsyncMock(),bot=self.bot)
+        with patch.object(rules,'is_super_admin',lambda uid:uid==1):
+            await rules.click(callback,state)
+        state.clear.assert_awaited_once()
+        self.assertEqual(self.bot.send_message.await_args.kwargs['chat_id'],1)
+        self.assertIn('Кого размьютить',self.bot.send_message.await_args.kwargs['text'])
