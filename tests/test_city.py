@@ -1540,6 +1540,23 @@ class CityTests(unittest.TestCase):
         self.assertEqual(result['boxing']['reason'],'decision')
         with self.session() as db:self.assertEqual(city.latest_bout(db,1).status,'finished')
 
+    def test_gesture_body_punch_preserves_hand_and_damage(self):
+        active=self.join_boxers()
+        city.operate_boxing(1,self.request('boxing_step',bout_id=active['boxing']['id'],direction=1),105.5)
+        result=city.operate_boxing(1,self.request('boxing_body',bout_id=active['boxing']['id'],hand='right'),106)
+        self.assertEqual(result['boxing']['events'][-1]['hand'],'right')
+        result=city.operate_boxing(1,now=106.3)
+        impact=result['boxing']['events'][-1]
+        self.assertEqual(impact['action'],'boxing_body')
+        self.assertEqual(impact['hand'],'right')
+        self.assertEqual(result['boxing']['fighters'][1]['health'],90)
+
+    def test_gesture_rejects_invalid_hand(self):
+        active=self.join_boxers()
+        result=city.operate_boxing(1,self.request('boxing_jab',bout_id=active['boxing']['id'],hand='third'),106)
+        self.assertEqual(result['boxing']['fighters'][1]['health'],100)
+        self.assertIn('руку',result['rejected'])
+
 if __name__=='__main__':unittest.main()
 
 

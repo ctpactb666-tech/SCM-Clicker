@@ -18,7 +18,7 @@ from roulette import is_admin, is_super, _wallet_read
 log=logging.getLogger('scm.city')
 Base = declarative_base()
 FLAG = 'scm_city_public_enabled'
-VERSION = 'city-alpha-22'
+VERSION = 'city-alpha-23'
 WIDTH, HEIGHT = 3000, 2700
 WALK_SPEED = 58.0
 FUEL_CAPACITY = 100.0
@@ -269,7 +269,7 @@ def latest_bout(db, uid):
 
 BOXING_COSTS = {'boxing_jab': (12, .45), 'boxing_heavy': (25, .9),
                 'boxing_guard': (9, .3), 'boxing_dodge': (18, .6),
-                'boxing_hook': (16, .65), 'boxing_uppercut': (22, .8)}
+                'boxing_hook': (16, .65), 'boxing_uppercut': (22, .8), 'boxing_body': (16, .55)}
 
 
 def boxing_event(body, **event):
@@ -289,12 +289,12 @@ def boxing_resolve(bout, body, now):
             remaining.append(strike);continue
         if bout.status != 'active':continue
         i = strike['index'];other = 1-i;at = strike['at']
-        reach = {'boxing_jab':260,'boxing_heavy':225,'boxing_hook':240,'boxing_uppercut':210}[strike['action']]
+        reach = {'boxing_jab':260,'boxing_heavy':225,'boxing_hook':240,'boxing_uppercut':210,'boxing_body':235}[strike['action']]
         damage = 0;result = 'miss'
         if abs(positions[i]-positions[other]) <= reach:
             if body['dodge'][other] > at:result = 'dodge'
             else:
-                damage = {'boxing_jab':8,'boxing_heavy':17,'boxing_hook':11,'boxing_uppercut':16}[strike['action']]
+                damage = {'boxing_jab':8,'boxing_heavy':17,'boxing_hook':11,'boxing_uppercut':16,'boxing_body':10}[strike['action']]
                 result = 'block' if body['guard'][other] > at else 'hit'
                 if result == 'block':damage = max(1, damage//4)
                 body['health'][other] = max(0, body['health'][other]-damage)
@@ -304,15 +304,16 @@ def boxing_resolve(bout, body, now):
                 if result=='block':stats[other]['blocked']+=1
         actor = bout.p1 if i == 0 else bout.p2
         boxing_event(body, actor=actor, target=bout.p2 if i == 0 else bout.p1,
-                     action=strike['action'], damage=damage, result=result,
+                     action=strike['action'], hand=strike.get('hand','left'), damage=damage, result=result,
                      stage='impact', at_ms=round(at*1000))
         if body['health'][other] == 0:
             bout.status = 'finished';body['winner'] = actor;body['reason']='knockout'
     body['strikes'] = remaining
 
 
-def boxing_move(bout, body, index, action, now, direction=None):
+def boxing_move(bout, body, index, action, now, direction=None, hand='left'):
     """Humans and bots share movement, recovery, defence and contact rules."""
+    if hand not in ('left','right'):raise ValueError('Выберите левую или правую руку')
     boxing_resolve(bout, body, now)
     if bout.status != 'active':return
     positions = body.setdefault('positions', [380, 620])
@@ -349,9 +350,9 @@ def boxing_move(bout, body, index, action, now, direction=None):
     else:
         body['last'][index] = now;body['guard'][index] = 0;body['dodge'][index] = 0
         body.setdefault('stats',[{'thrown':0,'landed':0,'blocked':0,'damage':0} for _ in range(2)])[index]['thrown']+=1
-        body.setdefault('strikes', []).append({'index':index, 'action':action,
-                                              'at':now+({'boxing_jab':.16,'boxing_hook':.20,'boxing_uppercut':.24}.get(action,.28))})
-    boxing_event(body, actor=bout.p1 if index == 0 else bout.p2, action=action,
+        body.setdefault('strikes', []).append({'index':index, 'action':action,'hand':hand,
+                                              'at':now+({'boxing_jab':.16,'boxing_hook':.20,'boxing_uppercut':.24,'boxing_body':.20}.get(action,.28))})
+    boxing_event(body, actor=bout.p1 if index == 0 else bout.p2, action=action, hand=hand,
                  damage=0, stage='windup', at_ms=round(now*1000))
 
 
@@ -485,7 +486,7 @@ def boxing_action(db, row, action, data, now):
     else:
         if bout.status != 'active': raise ValueError('Дождитесь соперника или начните новый бой')
         if now < body['starts']: raise ValueError('Бой начнётся после отсчёта')
-        boxing_move(bout,body,index,action,now,data.get('direction'))
+        boxing_move(bout,body,index,action,now,data.get('direction'),data.get('hand','left'))
     bout.body = encode(body);bout.updated = now
 
 
