@@ -506,6 +506,7 @@ class CityTests(unittest.TestCase):
             one=json.loads(bout.body)
             bout.status='active';bout.body=original
             for i in range(44):city.advance_boxing_bot(bout,json.loads(bout.body),104+i*.25)
+            city.advance_boxing_bot(bout,json.loads(bout.body),115)
             many=json.loads(bout.body)
             for key in ('health','stamina','last','bot_seq','bot_next'):
                 self.assertEqual(one[key],many[key],key)
