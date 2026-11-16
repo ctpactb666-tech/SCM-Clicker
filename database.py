@@ -2080,6 +2080,7 @@ class Database:
             if (slot is None or slot.status != "open" or slot.mode == "test"
                     or topup is None or topup.status not in ("awaiting_receipt", "rejected")):
                 raise ValueError("Заявка недоступна для отправки чека")
+            self._ensure_collection_receipt_window(2, slot)
             if self._second_proof_deadline_passed(topup.created_at):
                 raise ValueError("Время на чек истекло: 5 минут. Докупка аннулирована.")
             if topup.status == "rejected" and topup.receipt_file_id == file_id:
@@ -2226,6 +2227,38 @@ class Database:
             self.db.rollback()
             raise
 
+    @staticmethod
+    def _receipt_cutoff_reached(posted_at, *, now=None):
+        """A due round stops accepting proofs even while admins review old ones."""
+        if not posted_at:return False
+        try:
+            posted = datetime.fromisoformat(posted_at)
+            if posted.tzinfo is None:raise ValueError('Missing timezone')
+        except (ValueError, TypeError):
+            raise ValueError("Не удалось проверить срок сбора. Обратитесь к администратору")
+        now = now or datetime.now(timezone.utc)
+        if now.tzinfo is None:raise ValueError("Требуется время с часовым поясом")
+        return now.astimezone(timezone.utc) >= posted.astimezone(timezone.utc)+timedelta(seconds=300)
+
+    def _ensure_collection_receipt_window(self, slot_number, slot=None):
+        # Call only inside the same collection lock as the eventual write.
+        # Read the current round directly, never the process-local settings cache.
+        if slot_number == 1:
+            token = self._primary_live_setting("collection_1_collector_round_token", "")
+            raw = self._primary_live_setting("collection_1_game_invitation", "{}")
+            try:batch = json.loads(raw)
+            except (ValueError, TypeError):raise ValueError("Не удалось проверить срок сбора №1")
+            if (not token or not isinstance(batch, dict) or batch.get('token') != token
+                    or self._primary_live_setting("collection_1_game_invite_published_token", "") != token):return
+            posted = batch.get('posted_at')
+        else:
+            settings = json.loads(slot.settings_json or '{}')
+            batch = settings.get('game_invitation')
+            if not isinstance(batch, dict) or not batch.get('group_message_id'):return
+            posted = batch.get('group_posted_at')
+        if not posted or self._receipt_cutoff_reached(posted):
+            raise ValueError(f"Сбор №{slot_number} завершён: срок отправки новых чеков истёк. Ранее отправленные чеки остаются на проверке")
+
     def submit_collection_receipt(self, slot_number: int, user_id: int, file_id: str, *, require_identity=False):
         """Store a receipt in the selected collection only; no auto-approval."""
         if slot_number not in (1, 2) or not self._valid_collection_profile_id(user_id):
@@ -2245,6 +2278,7 @@ class Database:
                 require_collection_identity(self.db, user_id)
             if slot is None or slot.status != "open":
                 raise ValueError("Сбор закрыт для отправки чеков")
+            self._ensure_collection_receipt_window(slot_number, slot)
             entry = (self.db.query(CollectionEntry)
                      .filter_by(collection_id=slot.id, user_id=user_id)
                      .with_for_update().first())
@@ -3532,6 +3566,7 @@ class Database:
                     and isinstance(participant.receipt_file_id, str)
                     and participant.receipt_file_id.strip()):
                 raise ValueError("Чек уже отправлен на проверку — дождитесь решения администратора")
+            self._ensure_collection_receipt_window(1)
             if require_deadline:
                 started = self._primary_live_setting(f"primary_payment_started:{user_id}", "")
                 try:
@@ -6459,6 +6494,7 @@ class Database:
         self.db.delete(p)
         self.db.commit()
         return True
+
 
 
 

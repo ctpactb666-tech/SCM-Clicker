@@ -12,7 +12,7 @@
   if(!atlas)return false;
   const row=(corner?2:0)+(female?1:0),column={idle:0,jab:1,guard:2,dodge:3}[pose]??0;
   const cellW=atlas.width/4,cellH=atlas.height/4,size=height/.92;
-  const lunge=pose==='jab'?Math.sin(progress*Math.PI)*(heavy?height*.13:height*.06):0;
+  const lunge=pose==='jab'?Math.sin(progress*Math.PI)*(heavy?height*.035:height*.015):0;
   const bob=pose==='idle'?Math.sin(time/210)*height*.006:0;
   ctx.save();ctx.translate(x+(corner?-lunge:lunge)+(hit?Math.sin(time/24)*3:0),base+bob);
   ctx.fillStyle='#02081366';ctx.beginPath();ctx.ellipse(0,0,height*.27,height*.035,0,0,Math.PI*2);ctx.fill();
@@ -22,3 +22,4 @@
  }
  window.SCMBoxingArt={load,drawArena,drawFighter,get ready(){return !!atlas;}};
 })();
+

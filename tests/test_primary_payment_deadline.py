@@ -18,6 +18,34 @@ class PrimaryPaymentDeadlineTests(unittest.TestCase):
                                            pending_ruby_amount=0, pending_total_price=10))
             return float(db._primary_live_setting(f"primary_payment_started:{uid}"))
 
+    def publish_expired_round(self, db):
+        import json
+        from datetime import datetime, timedelta, timezone
+        posted = (datetime.now(timezone.utc)-timedelta(minutes=7)).isoformat()
+        db.set_setting('collection_1_collector_round_token', 'cutoff-round')
+        db.set_setting('collection_1_game_invite_published_token', 'cutoff-round')
+        db.set_setting('collection_1_game_invitation', json.dumps({'token':'cutoff-round', 'posted_at':posted}))
+
+    def test_round_cutoff_blocks_ruby_proof_while_open_flag_remains_true(self):
+        with Database() as db:
+            self.new_participant(db, 7001)
+            db.update_participant(7001, dict(pending_role=ParticipantRole.RUBY,
+                                           pending_ruby_amount=1, pending_tickets=0, pending_total_price=0))
+            self.publish_expired_round(db)
+            with self.assertRaisesRegex(ValueError, 'завершён'):
+                db.set_pending_payment(7001, ParticipantRole.RUBY, 0, 1, 0, 'late-ruby')
+            self.assertNotEqual(db.get_participant(7001).receipt_status, 'pending')
+            self.assertEqual(db._primary_live_setting('collection_open'), '1')
+
+    def test_timely_proof_can_be_approved_after_round_cutoff(self):
+        self.begin()
+        with Database() as db:
+            db.set_pending_payment(7001, ParticipantRole.DONAT, 1, 0, 10, 'timely-round-proof')
+            self.publish_expired_round(db)
+            participant, reason = db.approve_payment(7001)
+            self.assertEqual(reason, 'OK')
+            self.assertTrue(participant.paid)
+
     def test_deadline_survives_session_restart_and_rejects_at_boundary(self):
         started = self.begin()
         with patch('database.time.time', return_value=started+300), Database() as db:
@@ -142,3 +170,4 @@ class PrimaryPaymentDeadlineTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+

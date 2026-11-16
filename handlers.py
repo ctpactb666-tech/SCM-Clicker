@@ -5477,27 +5477,28 @@ async def receipt_reject(callback: CallbackQuery):
     user_id = int(parts[2])
     token = parts[3]
 
-    with Database() as db:
-        participant = db.reject_payment(user_id, expected_token=token)
-        if participant is None:
-            outcome, finalized = primary_receipt_card_outcome(db, user_id, token)
-        else:
-            outcome, finalized = None, False
-            admin_messages_raw = participant.receipt_admin_messages
+    def reject_snapshot():
+        with Database() as db:
+            participant = db.reject_payment(user_id, expected_token=token)
+            if participant is None:
+                outcome, finalized = primary_receipt_card_outcome(db, user_id, token)
+                return False, outcome, finalized, None
+            return True, None, False, participant.receipt_admin_messages
 
-    if participant is None:
+    rejected, outcome, finalized, admin_messages_raw = await _run_bot_db(reject_snapshot)
+    if not rejected:
         if finalized:
             await dismiss_processed_primary_receipt_card(callback, outcome)
         else:
             await safe_callback_answer(callback, "❌ Чек на проверке, но отклонить не удалось", show_alert=True)
         return
 
+    await safe_callback_answer(callback, "❌ Отклонено")
     await update_all_admin_receipt_copies(
         callback.bot, admin_messages_raw, callback.message.caption,
         f"\n\n❌ *ОТКЛОНЕНО*\n👤 Отклонил: {admin_display_name(callback.from_user)}",
         clicked=(callback.message.chat.id, callback.message.message_id)
     )
-    await callback.answer("❌ Отклонено")
 
     try:
         await callback.bot.send_message(
