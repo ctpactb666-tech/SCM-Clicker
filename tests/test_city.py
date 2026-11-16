@@ -408,22 +408,29 @@ class CityTests(unittest.TestCase):
     def test_boxing_two_players_health_guard_dodge_and_no_money(self):
         self.join_boxers()
         with self.assertRaises(ValueError):city.operate(1, self.request('boxing_jab'), 103)
-        jab = city.operate(1, self.request('boxing_jab', damage=1000), 106)
+        city.operate(1, self.request('boxing_jab', damage=1000), 106)
+        jab = city.operate(1, now=106.17)
         self.assertEqual(jab['boxing']['fighters'][1]['health'], 92)
         with self.assertRaises(ValueError):city.operate(1, self.request('boxing_jab'), 106.1)
+        city.operate(1, self.request('boxing_step', direction=1), 106.8)
         city.operate(2, self.request('boxing_guard'), 107)
-        blocked = city.operate(1, self.request('boxing_heavy'), 107.2)
+        city.operate(1, self.request('boxing_heavy'), 107.2)
+        blocked = city.operate(1, now=107.5)
         self.assertEqual(blocked['boxing']['fighters'][1]['health'], 88)
         city.operate(2, self.request('boxing_dodge'), 109)
-        dodged = city.operate(1, self.request('boxing_jab'), 109.1)
+        city.operate(1, self.request('boxing_jab'), 109.1)
+        dodged = city.operate(1, now=109.3)
         self.assertEqual(dodged['boxing']['fighters'][1]['health'], 88)
         self.assertEqual(dodged['balance'], 100000)
-        other = city.operate(2, now=109.2)
+        other = city.operate(2, now=109.4)
         self.assertEqual(other['boxing']['fighters'][1]['health'], 88)
 
     def test_boxing_win_and_return_to_city(self):
         self.join_boxers()
-        for i in range(6):result = city.operate(1, self.request('boxing_heavy'), 106+i*4)
+        city.operate(1, self.request('boxing_step', direction=1), 105.5)
+        for i in range(6):
+            city.operate(1, self.request('boxing_heavy'), 106+i*4)
+            result = city.operate(1, now=106.3+i*4)
         self.assertEqual(result['boxing']['status'], 'finished')
         self.assertEqual(result['boxing']['winner'], 1)
         self.assertEqual(result['boxing']['fighters'][1]['health'], 0)
@@ -446,7 +453,9 @@ class CityTests(unittest.TestCase):
         hp_a = {f['uid']: f['health'] for f in a['boxing']['fighters']}
         hp_b = {f['uid']: f['health'] for f in b['boxing']['fighters']}
         self.assertEqual(hp_a, hp_b)
-        self.assertEqual(hp_b[2], 92)
+        self.assertEqual(hp_b[2], 100)
+        resolved = city.operate(1, now=106.2)
+        self.assertEqual({f['uid']:f['health'] for f in resolved['boxing']['fighters']}[2], 92)
 
     def test_boxing_queue_expiry_leave_and_world_movement_blocked(self):
         active = self.join_boxers()
@@ -516,13 +525,16 @@ class CityTests(unittest.TestCase):
         self.start_bot()
         with self.session() as db:
             bout=city.latest_bout(db,1);body=json.loads(bout.body)
+            body['positions']=[400,600]
             body['guard'][0]=106
             city.boxing_move(bout,body,1,'boxing_heavy',105)
+            city.boxing_resolve(bout,body,105.3)
             self.assertEqual(body['health'][0],96)
             self.assertEqual(body['stamina'][1],75)
             with self.assertRaises(ValueError):city.boxing_move(bout,body,1,'boxing_heavy',105.1)
             body['dodge'][0]=108
             city.boxing_move(bout,body,1,'boxing_jab',107)
+            city.boxing_resolve(bout,body,107.2)
             self.assertEqual(body['health'][0],96)
 
     def test_boxing_rejects_remote_entry_and_invalid_bot_choice(self):
@@ -1492,5 +1504,6 @@ class CityTests(unittest.TestCase):
         self.assertEqual(result['state']['ammo']['pistol'],29)
 
 if __name__=='__main__':unittest.main()
+
 
 
