@@ -18,7 +18,7 @@ from roulette import is_admin, is_super, _wallet_read
 log=logging.getLogger('scm.city')
 Base = declarative_base()
 FLAG = 'scm_city_public_enabled'
-VERSION = 'city-alpha-21'
+VERSION = 'city-alpha-22'
 WIDTH, HEIGHT = 3000, 2700
 WALK_SPEED = 58.0
 FUEL_CAPACITY = 100.0
@@ -268,7 +268,8 @@ def latest_bout(db, uid):
 
 
 BOXING_COSTS = {'boxing_jab': (12, .45), 'boxing_heavy': (25, .9),
-                'boxing_guard': (9, .3), 'boxing_dodge': (18, .6)}
+                'boxing_guard': (9, .3), 'boxing_dodge': (18, .6),
+                'boxing_hook': (16, .65), 'boxing_uppercut': (22, .8)}
 
 
 def boxing_event(body, **event):
@@ -288,21 +289,25 @@ def boxing_resolve(bout, body, now):
             remaining.append(strike);continue
         if bout.status != 'active':continue
         i = strike['index'];other = 1-i;at = strike['at']
-        reach = 260 if strike['action'] == 'boxing_jab' else 225
+        reach = {'boxing_jab':260,'boxing_heavy':225,'boxing_hook':240,'boxing_uppercut':210}[strike['action']]
         damage = 0;result = 'miss'
         if abs(positions[i]-positions[other]) <= reach:
             if body['dodge'][other] > at:result = 'dodge'
             else:
-                damage = 8 if strike['action'] == 'boxing_jab' else 17
+                damage = {'boxing_jab':8,'boxing_heavy':17,'boxing_hook':11,'boxing_uppercut':16}[strike['action']]
                 result = 'block' if body['guard'][other] > at else 'hit'
                 if result == 'block':damage = max(1, damage//4)
                 body['health'][other] = max(0, body['health'][other]-damage)
+                stats=body.setdefault('stats',[{'thrown':0,'landed':0,'blocked':0,'damage':0} for _ in range(2)])
+                stats[i]['damage']+=damage
+                if result=='hit':stats[i]['landed']+=1
+                if result=='block':stats[other]['blocked']+=1
         actor = bout.p1 if i == 0 else bout.p2
         boxing_event(body, actor=actor, target=bout.p2 if i == 0 else bout.p1,
                      action=strike['action'], damage=damage, result=result,
                      stage='impact', at_ms=round(at*1000))
         if body['health'][other] == 0:
-            bout.status = 'finished';body['winner'] = actor
+            bout.status = 'finished';body['winner'] = actor;body['reason']='knockout'
     body['strikes'] = remaining
 
 
@@ -343,8 +348,9 @@ def boxing_move(bout, body, index, action, now, direction=None):
         body['guard'][index] = 0;body['dodge'][index] = now+.42;defence[index] = now
     else:
         body['last'][index] = now;body['guard'][index] = 0;body['dodge'][index] = 0
+        body.setdefault('stats',[{'thrown':0,'landed':0,'blocked':0,'damage':0} for _ in range(2)])[index]['thrown']+=1
         body.setdefault('strikes', []).append({'index':index, 'action':action,
-                                              'at':now+(.16 if action == 'boxing_jab' else .28)})
+                                              'at':now+({'boxing_jab':.16,'boxing_hook':.20,'boxing_uppercut':.24}.get(action,.28))})
     boxing_event(body, actor=bout.p1 if index == 0 else bout.p2, action=action,
                  damage=0, stage='windup', at_ms=round(now*1000))
 
@@ -399,6 +405,8 @@ def bout_view(db, uid, now):
     if status == 'active' and now > body['expires']:
         status = 'finished'
         hp = body['health'];winner = None if hp[0] == hp[1] else (bout.p1 if hp[0] > hp[1] else bout.p2)
+    if status=='finished':
+        bout.status=status;body['winner']=winner;body.setdefault('reason','decision');bout.body=encode(body)
     fighters = []
     for index, actor in enumerate([bout.p1, bout.p2]):
         if actor is None: continue
@@ -410,11 +418,12 @@ def bout_view(db, uid, now):
             state=json.loads(p.state);name=p.name
         fighters.append({'uid': actor, 'name': name, 'is_bot':actor==0,
                          'health': body['health'][index], 'ring_x':body.get('positions',[380,620])[index],
+                         'stats':body.get('stats',[{'thrown':0,'landed':0,'blocked':0,'damage':0} for _ in range(2)])[index],
                          'stamina': min(100, body['stamina'][index]+max(0, now-body['stamina_at'])*9),
                          'guard': body['guard'][index] > now, 'dodge': body['dodge'][index] > now,
                          'appearance': {'gender': state.get('gender'), 'outfit': state.get('wearing', '')}})
     return {'id': bout.id, 'status': status, 'fighters': fighters, 'winner': winner,
-            'mode':'bot' if body.get('bot') else 'player',
+            'reason':body.get('reason'), 'mode':'bot' if body.get('bot') else 'player',
             'starts_ms': round((body['starts']-now)*1000), 'remaining_ms': max(0, round((body['expires']-now)*1000)),
             'events':body.get('events',[]), 'event': body.get('event'), 'server_ms': round(now*1000)}
 
@@ -470,7 +479,8 @@ def boxing_action(db, row, action, data, now):
     body = json.loads(bout.body)
     index = 0 if bout.p1 == row.user_id else 1
     if action == 'boxing_leave':
-        if bout.status == 'active': body['winner'] = bout.p2 if index == 0 else bout.p1
+        if bout.status == 'active':
+            body['winner'] = bout.p2 if index == 0 else bout.p1;body['reason']='retirement'
         bout.status = 'finished';body.setdefault('dismissed', []).append(row.user_id)
     else:
         if bout.status != 'active': raise ValueError('Дождитесь соперника или начните новый бой')
@@ -1499,6 +1509,54 @@ def directory(uid):
                 for home, room in json.loads(r.state)['homes'].items() if room.get('open')]
 
 
+def operate_boxing(uid, data=None, now=None):
+    now=time.time() if now is None else now
+    with SessionLocal() as db:
+        if db.get_bind().dialect.name=='postgresql':
+            db.execute(text('SELECT pg_advisory_xact_lock(:arena)'),{'arena':-734903})
+        lock_user(db,uid)
+        require_access(db,uid)
+        row=db.get(CityPlayer,uid)
+        if row is None:raise ValueError('Сначала войдите в город')
+        bout=latest_bout(db,uid)
+        if bout is None:return {'boxing':None}
+        rejected=None
+        if data is not None:
+            if not isinstance(data,dict):raise ValueError('Некорректная команда')
+            if type(data.get('bout_id')) is not int or data['bout_id']!=bout.id:raise Conflict('Бой уже сменился')
+            action=data.get('action')
+            if action not in (*BOXING_COSTS,'boxing_step','boxing_guard_release'):
+                raise ValueError('Некорректное действие на ринге')
+            key=data.get('request_key')
+            if not isinstance(key,str) or not re.fullmatch(r'[a-zA-Z0-9_-]{12,96}',key):raise ValueError('Некорректный номер команды')
+            sent=data.get('sent_ms',now*1000)
+            if type(sent) not in (int,float) or not math.isfinite(sent) or not -.8 <= sent/1000-now <= 1:
+                view=bout_view(db,uid,now);db.commit()
+                return {'boxing':view,'rejected':'Команда устарела'}
+            body=json.loads(bout.body)
+            if key not in body.get('commands',[]):
+                # Resolve on the server clock. Client health, damage and timestamps
+                # never determine contact or the match result.
+                try:boxing_action(db,row,action,data,now)
+                except ValueError as exc:rejected=str(exc)
+                body=json.loads(bout.body)
+                body['commands']=(body.get('commands',[])+[key])[-64:]
+                bout.body=encode(body)
+        view=bout_view(db,uid,now)
+        row.seen=now
+        db.commit()
+        return {'boxing':view,'rejected':rejected}
+
+
+async def boxing_api(req):
+    from clicker_api import j
+    uid=principal(req)
+    try:return j(operate_boxing(uid,await req.json() if req.method=='POST' else None))
+    except PermissionError as exc:return j({'error':str(exc)},403)
+    except Conflict as exc:return j({'error':str(exc)},409)
+    except (ValueError,TypeError) as exc:return j({'error':str(exc)},400)
+
+
 def principal(req):
     from clicker_api import valid_init
     user = valid_init(req.headers.get('X-Telegram-Init-Data', ''))
@@ -1562,6 +1620,7 @@ def install_routes(app):
     from city_radio import radio_api
     app.router.add_get('/api/city/radio',_offload(radio_api))
     for method, path, fn in [('get', 'state', state_api), ('post', 'action', action_api),
+                             ('get','boxing',boxing_api),('post','boxing',boxing_api),
                              ('get', 'catalog', catalog_api), ('get', 'directory', directory_api),('get','gangs',gangs_api)]:
         getattr(app.router, 'add_'+method)('/api/city/'+path, _offload(fn))
     async def page(req):

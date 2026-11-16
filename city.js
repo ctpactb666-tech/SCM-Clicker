@@ -12,7 +12,8 @@ let attackVisual=null,attackVisualSequence=0,worldSyncAt=0,lastMoveRtt=0;
 let clothingFilter='all';const clothingChoices={};
 let portraitKey='',lastMiniAt=0,minimapBase=null,activeDriving=0;const visualSprites=new Map();
 let impactEffect=null;let impactPoint=null,menuOpen=false,unackedMove=null,movementFlight=null,movementSequence=0,localFuel=100;const movementStream=requestKey();
-let boxingFlight=Promise.resolve(),boxingQueued=0,boxingNext=0,boxingGuard=false,boxingStep=0,boxingStepAt=0,boxingGuardAt=0,boxingEffects=[],boxingSeen=new Set(),boxingPos=new Map();
+let localTraining=null,boxingLastTick=0,boxingSaved=null,boxingPoll=false,boxingSyncError=false;
+let boxingQueued=0,boxingNext=0,boxingGuard=false,boxingStep=0,boxingStepAt=0,boxingGuardAt=0,boxingEffects=[],boxingSeen=new Set(),boxingPos=new Map();
 let boxingInsets={top:10,right:14,bottom:12,left:14};let boxingVisual=null,crowdNode=null,crowdGain=null,lastBoxSound=0;let attackPointer=null,fireQueue=[],fireFlight=null,localReload={};
 let combatBusy=false,combatHeld=false,combatTarget=null,nextAttack=0,lastCombatPointer=-9999,soundCtx=null,engineOsc=null,engineGain=null,soundOn=true;const heardEvents=new Map();
 let ready=false, busy=false, acting=false, pending=Promise.resolve(), last=0, sheetOpen=false, goal=null, shopTab='home', resting='', syncAt=0, input={x:0,y:0}, keys={}, drag=null, lastPoll=0, denied=false, polling=false;
@@ -22,15 +23,16 @@ function el(tag,cls,text){const n=document.createElement(tag);if(cls)n.className
 function button(text,fn,cls=''){const b=el('button',cls,text);b.onclick=fn;return b;}
 function showSheet(title){$('radioMenu').hidden=true;closeMenu();stop();listGesture=null;scrollGeneration++;$('sheetBody').scrollTop=0;$('sheetTitle').textContent=title;$('sheetBody').replaceChildren();$('sheet').style.display='flex';$('closeSheet').textContent=snap?.state.interior?'← В город':'✕ Закрыть';sheetOpen=true;return $('sheetBody');}
 async function closeSheet(){if(snap?.state.interior){const v=await send('shop_exit');if(!v)return;}$('closeSheet').textContent='✕ Закрыть';listGesture=null;scrollGeneration++;$('sheet').style.display='none';sheetOpen=false;}
-function stop(){boxingGuard=false;boxingStep=0;attackPointer=null;for(const release of heldReleases)release();combatHeld=false;if(engineGain&&soundCtx)engineGain.gain.setTargetAtTime(0,soundCtx.currentTime,.03);input={x:0,y:0};keys={};pedals={brake:false};driveSpeed=0;motion=0;steeringInput=0;joyId=null;joyOrigin=null;for(const id of ['brakeButton'])$(id)?.classList.remove('pressed');$('stick').style.transform='';resting='';}
+function stop(){if(localTraining)localTraining.input(0,'boxing_guard_release');boxingLastTick=performance.now();boxingGuard=false;boxingStep=0;attackPointer=null;for(const release of heldReleases)release();combatHeld=false;if(engineGain&&soundCtx)engineGain.gain.setTargetAtTime(0,soundCtx.currentTime,.03);input={x:0,y:0};keys={};pedals={brake:false};driveSpeed=0;motion=0;steeringInput=0;joyId=null;joyOrigin=null;for(const id of ['brakeButton'])$(id)?.classList.remove('pressed');$('stick').style.transform='';resting='';}
 function ask(title,text,fn,label='Купить'){stop();$('confirmTitle').textContent=title;$('confirmText').textContent=text;$('confirmBuy').textContent=label;$('confirm').style.display='flex';$('confirmBuy').onclick=async()=>{$('confirm').style.display='none';await fn();};}
 $('confirmCancel').onclick=()=>$('confirm').style.display='none';$('closeSheet').onclick=closeSheet;
 async function api(path,data){
- const res=await fetch('/api/city/'+path,{method:data?'POST':'GET',headers:{'X-Telegram-Init-Data':tg?.initData||'','Content-Type':'application/json'},body:data?JSON.stringify(data):undefined,signal:globalThis.AbortSignal?.timeout?.(12000)});
+ const res=await fetch('/api/city/'+path,{method:data?'POST':'GET',headers:{'X-Telegram-Init-Data':tg?.initData||'','Content-Type':'application/json'},body:data?JSON.stringify(data):undefined,signal:globalThis.AbortSignal?.timeout?.(path==='boxing'?2500:12000)});
  let value;try{value=await res.json();}catch{throw Error('Сервер недоступен. Повторите подключение.');}
  if(!res.ok){if(res.status===401||res.status===403){denied=true;ready=false;stop();$('overlay').style.display='grid';$('spinner').hidden=true;$('loadingMessage').textContent=value.error||'Доступ закрыт';$('retry').hidden=false;}const e=Error(value.error||'Ошибка сервера');e.status=res.status;throw e;}return value;
 }
 function accept(value,force=false,sentPose=null){
+ if(localTraining)value.boxing=localTraining.bout;
  worldSyncAt=performance.now();value.self.knocked_until_visual=performance.now()+(value.self.knocked_ms||0);for(const p of value.peers||[])p.knocked_until_visual=performance.now()+(p.knocked_ms||0);
  const revived=snap&&value.self.life!==snap.self.life;const sceneChanged=snap&&value.self.scene!==snap.self.scene;if(revived){force=true;combatTarget=null;combatHeld=false;toast(value.state.police_notice?.reason==='police_arrest'&&value.state.police_notice.at>value.server_time-5?'Полиция задержала вас. Штраф 1 500 Е.':value.state.hospital_notice?.cause==='runover'?'Вы у больницы. Лечение: '+value.state.hospital_notice.amount+' Е.':value.state.robbed_notice?'Вы у больницы. Украдено '+value.state.robbed_notice.amount+' Е.':'Вы у больницы. Покупки сохранены.');}
  const tolerance=value.self.scene==='city'?45:.5;
@@ -45,7 +47,7 @@ function accept(value,force=false,sentPose=null){
  const policeNotice=value.state.police_notice;if(policeNotice&&policeNotice.at>value.server_time-5&&policeNotice.at!==snap?.state.police_notice?.at)toast('Штраф: '+fmt(policeNotice.amount)+' Е');
  const loot=value.state.loot_notice;if(loot&&loot.at>value.server_time-10&&loot.at!==snap?.state.loot_notice?.at)toast('Получено '+loot.amount+' Е от '+loot.from+(value.state.crime_fine_notice?.at===loot.at?' · штраф за убийство 500 Е':''));
  const newInvite=(value.state.home_invites||[]).find(v=>v.until>value.server_time&&!(snap?.state.home_invites||[]).some(old=>old.owner===v.owner&&old.until===v.until));if(newInvite)toast(newInvite.name+' приглашает в гости · Квартиры → Приглашения');
- const previousBout=snap?.boxing?.id; if(previousBout!==value.boxing?.id)stop();const wasDriving=snap?.self.driving; snap=value;updatePortrait();$('viewport').classList.toggle('in-shop',!!value.state.interior);$('viewport').classList.toggle('driving-view',!!value.self.driving);updateCombat();if(value.prices){catalog.prices=value.prices;for(const item of catalog.items)if(value.prices[item.id]!==undefined)item.price=value.prices[item.id];} $('adminPriceButton').hidden=!value.superadmin;$('exitCarButton').hidden=!value.self.driving; $('fuelLabel').textContent=value.self.driving?'⛽ '+Math.floor(value.fuel??100)+' л · 🔧 '+(value.self.condition??100)+'%':''; if(wasDriving!==value.self.driving){for(const release of heldReleases)release();driveSpeed=0;driveThrottle=0;steeringInput=0;} $('driveControls').hidden=!value.self.driving||editing; $('joystick').classList.toggle('driving',!!value.self.driving);$('hud').classList.toggle('driving',!!value.self.driving);$('driveSteering').hidden=!value.self.driving||editing;socialClock=performance.now(); $('joystick').setAttribute('aria-label',value.self.driving?'Руль: влево и вправо, вверх — газ':'Джойстик движения'); syncAt=performance.now();localFuel=Math.max(0,(value.fuel??100)-activeDriving*(catalog.fuel?.per_second||1/12));$('balance').textContent=compactMoney(value.balance)+' Е';$('level').textContent='УР. '+value.level;
+ const previousBout=snap?.boxing?.id; if(previousBout!==value.boxing?.id){stop();boxingPos.clear();boxingSeen.clear();boxingEffects=[];boxingVisual=null;boxingNext=0;}const wasDriving=snap?.self.driving; snap=value;updatePortrait();$('viewport').classList.toggle('in-shop',!!value.state.interior);$('viewport').classList.toggle('driving-view',!!value.self.driving);updateCombat();if(value.prices){catalog.prices=value.prices;for(const item of catalog.items)if(value.prices[item.id]!==undefined)item.price=value.prices[item.id];} $('adminPriceButton').hidden=!value.superadmin;$('exitCarButton').hidden=!value.self.driving; $('fuelLabel').textContent=value.self.driving?'⛽ '+Math.floor(value.fuel??100)+' л · 🔧 '+(value.self.condition??100)+'%':''; if(wasDriving!==value.self.driving){for(const release of heldReleases)release();driveSpeed=0;driveThrottle=0;steeringInput=0;} $('driveControls').hidden=!value.self.driving||editing; $('joystick').classList.toggle('driving',!!value.self.driving);$('hud').classList.toggle('driving',!!value.self.driving);$('driveSteering').hidden=!value.self.driving||editing;socialClock=performance.now(); $('joystick').setAttribute('aria-label',value.self.driving?'Руль: влево и вправо, вверх — газ':'Джойстик движения'); syncAt=performance.now();localFuel=Math.max(0,(value.fuel??100)-activeDriving*(catalog.fuel?.per_second||1/12));$('balance').textContent=compactMoney(value.balance)+' Е';$('level').textContent='УР. '+value.level;
  updateWanted();$('status').textContent='● '+value.peers.length+' рядом';$('status').style.color='#d2b779';
  $('location').textContent=value.space?value.space.name:value.home?items[value.home.item].name.toUpperCase():'ЛИПОВЫЙ РАЙОН · SCM CITY';
  $('mini').style.display=value.home||value.space?'none':'block';paintActionIcon(value.self.driving?'service':value.self.combat_mode==='fists'?'fists':['pistol','rifle'].includes(value.self.combat_mode)?value.self.combat_mode:'hand');$('interact').querySelector('small').textContent=value.self.driving?'Сервис':value.self.combat_mode==='fists'?'Удар':['pistol','rifle'].includes(value.self.combat_mode)?'Огонь':'Действие';
@@ -103,12 +105,12 @@ for(const gender of ['male','female'])$(gender+'Choice').onclick=async()=>{const
 function updateBoxing(){const bout=snap.boxing;$('viewport').classList.toggle('boxing-view',!!bout);if(!bout)arenaAudio(false);$('boxingUI').hidden=!bout;$('hud').style.display=bout?'none':'block';if(!bout)return;
  const names=['boxP1','boxP2'];for(let i=0;i<2;i++){const f=bout.fighters[i];$(names[i]).textContent=f?f.name:'Ищем соперника…';$('hp'+i).style.width=(f?.health??100)+'%';$('energy'+i).style.width=(f?.stamina??100)+'%';$('hpText'+i).textContent=f?f.health+' / 100':'—';}
  $('boxingLeave').textContent=bout.status==='finished'?'Вернуться в город':'Выйти с ринга';
- $('boxingBot').hidden=bout.status!=='waiting';$('boxingRound').textContent=bout.mode==='bot'?'БОЙ С БОТОМ · РАУНД 1':'РАУНД 1';
- for(const id of ['jabButton','heavyButton','guardButton','dodgeButton'])$(id).disabled=bout.status!=='active'||bout.starts_ms>0;
+ $('boxingBot').hidden=bout.status!=='waiting';$('boxingRound').textContent=bout.local?'ТРЕНИРОВКА · 2 МИНУТЫ':bout.mode==='bot'?'БОЙ С БОТОМ · РАУНД 1':'РАУНД 1';
+ for(const id of ['jabButton','heavyButton','guardButton','dodgeButton'])$(id).disabled=bout.status!=='active'||bout.starts_ms>performance.now()-socialClock;
 }
 // Pointer capture permits movement and defence while another finger attacks.
-for(const [id,action]of [['jabButton','boxing_jab'],['heavyButton','boxing_heavy'],['dodgeButton','boxing_dodge']]){
- $(id).onpointerdown=e=>{e.preventDefault();unlockAudio();boxingMove(action);};
+for(const [id,action]of [['jabButton','boxing_jab'],['heavyButton','boxing_heavy'],['hookButton','boxing_hook'],['uppercutButton','boxing_uppercut'],['dodgeButton','boxing_dodge']]){
+ $(id).onpointerdown=e=>{e.preventDefault();unlockAudio();e.currentTarget.setPointerCapture(e.pointerId);$(id).classList.add('pressed');boxingMove(action);};for(const name of ['pointerup','pointercancel','lostpointercapture'])$(id).addEventListener(name,()=>$(id).classList.remove('pressed'));
 }
 function holdBoxing(id,start,end){const b=$(id);let pointer=null;
  b.onpointerdown=e=>{if(pointer!==null)return;e.preventDefault();pointer=e.pointerId;b.setPointerCapture(pointer);b.classList.add('pressed');start();};
@@ -119,20 +121,34 @@ function holdBoxing(id,start,end){const b=$(id);let pointer=null;
 holdBoxing('guardButton',()=>{boxingGuard=true;boxingGuardAt=performance.now();boxingMove('boxing_guard');},()=>{if(boxingGuard){boxingGuard=false;boxingMove('boxing_guard_release');}});
 holdBoxing('boxLeft',()=>{boxingStep=-1;boxingStepAt=0;},()=>{if(boxingStep===-1)boxingStep=0;});
 holdBoxing('boxRight',()=>{boxingStep=1;boxingStepAt=0;},()=>{if(boxingStep===1)boxingStep=0;});
-function boxingMove(action,data={}){
- const bout=snap.boxing,now=performance.now();if(!bout||bout.status!=='active'||bout.starts_ms>now-socialClock||boxingQueued>=3)return;
- const attack=['boxing_jab','boxing_heavy'].includes(action);
- if(attack&&now<boxingNext)return;
- if(attack){boxingNext=now+(action==='boxing_heavy'?900:450);boxingGuard=false;}
- if(action!=='boxing_step'&&action!=='boxing_guard_release')boxingVisual={action,actor:snap.self.uid,at:now};
- const boutId=bout.id,request={action,...data,request_key:requestKey()};boxingQueued++;
- boxingFlight=boxingFlight.catch(()=>{}).then(async()=>{
-  if(snap.boxing?.id!==boutId)return;
-  let value;try{value=await api('action',request);}catch(e){if(e.status)throw e;value=await api('action',request);}
-  if(snap.boxing?.id===boutId){accept(value);if(action!=='boxing_step')boxingVisual=null;}
- }).catch(e=>{boxingVisual=null;toast(e.message);}).finally(()=>boxingQueued--);
- return boxingFlight;
+function startTraining(gender='male'){
+ if(snap.boxing&&!snap.boxing.local&&snap.boxing.status!=='finished'){toast('Сначала выйдите из текущего боя');return;}
+ stop();localTraining=new window.SCMBoxingEngine.Training({uid:snap.self.uid,name:snap.self.name||'Ты',appearance:{gender:snap.state.gender}},gender);
+ boxingLastTick=performance.now();boxingSaved=null;boxingNext=0;boxingSeen.clear();boxingEffects=[];boxingPos.clear();snap.boxing=localTraining.bout;socialClock=performance.now();closeSheet();updateBoxing();unlockAudio();
 }
+function acceptRing(value){
+ if(localTraining||!snap.boxing||value.boxing?.id!==snap.boxing.id||value.boxing.server_ms<(snap.boxing.server_ms||0))return;
+ snap.boxing=value.boxing;socialClock=performance.now();boxingSyncError=false;updateBoxing();
+}
+function boxingMove(action,data={}){
+ const bout=snap.boxing,now=performance.now();if(!bout||bout.status!=='active'||bout.starts_ms>now-socialClock)return;
+ if(localTraining){const accepted=localTraining.input(0,action,data.direction);if(action==='boxing_guard_release'&&boxingVisual?.action==='boxing_guard')boxingVisual=null;if(accepted&&action!=='boxing_step'&&action!=='boxing_guard_release')boxingVisual={action,actor:snap.self.uid,at:now};return accepted;}
+ const attack=['boxing_jab','boxing_heavy','boxing_hook','boxing_uppercut'].includes(action);
+ if(attack&&now<boxingNext)return;
+ if(attack)boxingNext=now+({boxing_jab:450,boxing_heavy:900,boxing_hook:650,boxing_uppercut:800}[action]);
+ if(action!=='boxing_step'&&action!=='boxing_guard_release')boxingVisual={action,actor:snap.self.uid,at:now};
+ // Never queue old punches behind a slow request. The next touch is a new intent.
+ if(boxingQueued>=2)return;
+ boxingQueued++;const boutId=bout.id;
+ return api('boxing',{action,...data,bout_id:boutId,sent_ms:bout.server_ms+now-socialClock,request_key:requestKey()}).then(acceptRing).catch(e=>{boxingSyncError=true;if(e.status===401||e.status===403)toast(e.message);}).finally(()=>boxingQueued--);
+}
+async function pollRing(){if(boxingPoll||localTraining||!snap?.boxing)return;boxingPoll=true;
+ try{acceptRing(await api('boxing'));}catch{boxingSyncError=true;}finally{boxingPoll=false;}}
+let boxingGesture=null;
+$('boxingTouch').onpointerdown=e=>{e.preventDefault();boxingGesture={id:e.pointerId,p:clientPoint(e.clientX,e.clientY)};e.currentTarget.setPointerCapture(e.pointerId);};
+$('boxingTouch').onpointerup=e=>{if(!boxingGesture||boxingGesture.id!==e.pointerId)return;const p=clientPoint(e.clientX,e.clientY),dx=p.x-boxingGesture.p.x,dy=p.y-boxingGesture.p.y;boxingGesture=null;boxingMove(dy < -30?'boxing_uppercut':Math.abs(dx)>30?'boxing_hook':'boxing_jab');};
+$('boxingTouch').onpointercancel=()=>boxingGesture=null;
+$('boxingRematch').onclick=()=>{if(localTraining){const gender=localTraining.bout.fighters[1].appearance.gender;localTraining=null;snap.boxing=null;startTraining(gender);}else send('boxing_leave').then(v=>{if(v)boxingLobby();});};
 function boxingGeometry(f,index){const base=screen.h-Math.max(12,boxingInsets.bottom)-112,top=Math.max(10,boxingInsets.top)+78,height=Math.max(60,Math.min(screen.h*.59,base-top));
  const position=boxingPos.get(f.uid)??f.ring_x??(index===0?380:620);
  return {base,height,x:screen.w/2+(position-500)*height*.0021};
@@ -143,21 +159,21 @@ function boxingFrame(f,bout,now){const predicted=boxingVisual?.actor===f.uid&&no
  const age=predicted?now-event.at:effect?now-effect.received+(effect.stage==='impact'?(effect.action==='boxing_heavy'?280:160):0):9999;
  return {event,age,own:event?.actor===f.uid&&age<600,hit:boxingEffects.some(e=>e.target===f.uid&&e.damage>0&&now-e.received<260)};
 }
-$('boxingLeave').onclick=()=>send('boxing_leave');
-$('boxingBot').onclick=()=>send('boxing_join',{mode:'bot'});
-function detailedBoxer(f,index,bout,now){if(!f)return;const scale=Math.min(screen.w/640,screen.h/440),x=screen.w/2+(index===0?-65:65)*scale,base=screen.h*.76,elapsed=now-socialClock,predicted=boxingVisual?.actor===f.uid&&now-boxingVisual.at<650,event=predicted?boxingVisual:bout.event,age=predicted?now-boxingVisual.at:event?bout.server_ms+elapsed-event.at_ms:9999,punch=event?.actor===f.uid&&['boxing_jab','boxing_heavy'].includes(event.action)&&age<400?Math.sin(Math.max(0,age)/400*Math.PI):0,hit=event&&event.actor!==f.uid&&event.damage>0&&age<300,dodge=f.dodge||predicted&&event.action==='boxing_dodge',guard=f.guard||predicted&&event.action==='boxing_guard',outfit=items[f.appearance?.outfit],coat=outfit?.color||(index===0?'#547fa5':'#985568');ctx.save();ctx.translate(x+(hit?(index===0?-4:4):0),base);ctx.scale(scale*3.5*(index===0?1:-1),scale*3.5);ctx.translate(dodge?-4:0,0);ctx.fillStyle='#0003';ctx.beginPath();ctx.ellipse(0,0,10,3,0,0,Math.PI*2);ctx.fill();characterArt.draw(ctx,{female:f.appearance?.gender==='female',angle:0,color:coat,bottom:outfit?.bottom||'#344451',style:outfit?.style||'shorts',garment:outfit?.garment||'tank',walking:0,time:now,hideArms:true});
+$('boxingLeave').onclick=()=>{if(localTraining){stop();localTraining=null;snap.boxing=null;boxingVisual=null;updateBoxing();return;}send('boxing_leave');};
+$('boxingBot').onclick=async()=>{if(await send('boxing_leave'))startTraining();};
+function detailedBoxer(f,index,bout,now){if(!f)return;const scale=Math.min(screen.w/640,screen.h/440),x=screen.w/2+(index===0?-65:65)*scale,base=screen.h*.76,elapsed=now-socialClock,predicted=boxingVisual?.actor===f.uid&&now-boxingVisual.at<650,event=predicted?boxingVisual:bout.event,age=predicted?now-boxingVisual.at:event?bout.server_ms+elapsed-event.at_ms:9999,punch=event?.actor===f.uid&&['boxing_jab','boxing_heavy','boxing_hook','boxing_uppercut'].includes(event.action)&&age<400?Math.sin(Math.max(0,age)/400*Math.PI):0,hit=event&&event.actor!==f.uid&&event.damage>0&&age<300,dodge=f.dodge||predicted&&event.action==='boxing_dodge',guard=f.guard||predicted&&event.action==='boxing_guard',outfit=items[f.appearance?.outfit],coat=outfit?.color||(index===0?'#547fa5':'#985568');ctx.save();ctx.translate(x+(hit?(index===0?-4:4):0),base);ctx.scale(scale*3.5*(index===0?1:-1),scale*3.5);ctx.translate(dodge?-4:0,0);ctx.fillStyle='#0003';ctx.beginPath();ctx.ellipse(0,0,10,3,0,0,Math.PI*2);ctx.fill();characterArt.draw(ctx,{female:f.appearance?.gender==='female',angle:0,color:coat,bottom:outfit?.bottom||'#344451',style:outfit?.style||'shorts',garment:outfit?.garment||'tank',walking:0,time:now,hideArms:true});
  for(const side of [-1,1]){const shoulder=side*4,handX=(side===1?13+24*punch:9),handY=guard?-45:side===1?-37:-33;ctx.lineCap='round';ctx.lineJoin='round';ctx.lineWidth=3.5;ctx.strokeStyle='#d4af8c';ctx.beginPath();ctx.moveTo(shoulder,-43);ctx.lineTo(shoulder+8,-31);ctx.lineTo(handX,handY);ctx.stroke();ctx.lineWidth=4;ctx.strokeStyle=coat;ctx.beginPath();ctx.moveTo(shoulder,-43);ctx.lineTo(shoulder+4,-37);ctx.stroke();round(handX-3.5,handY-3.5,7,7,2.7,index===0?'#bc5b66':'#557ba9');rect(handX-2.3,handY-2.1,4,.6,'#f1e4ce88');round(handX-3,handY+2.5,5,1.7,.5,'#e0d3b9');}ctx.restore();}
 
 function boxer(f,index,bout,now){
  if(!f)return;
  if(boxingArt?.ready){
   const {event,age,own,hit}=boxingFrame(f,bout,now);
-  const pose=own&&['boxing_jab','boxing_heavy'].includes(event.action)?'jab':f.dodge||(own&&event.action==='boxing_dodge')?'dodge':f.guard||(own&&event.action==='boxing_guard')?'guard':'idle';
+  const pose=bout.status==='finished'?(bout.winner===f.uid?'victory':f.health===0?'down':'idle'):own&&['boxing_jab','boxing_heavy','boxing_hook','boxing_uppercut'].includes(event.action)?'jab':f.dodge||(own&&event.action==='boxing_dodge')?'dodge':f.guard||(own&&event.action==='boxing_guard')?'guard':'idle';
   const {base,height,x}=boxingGeometry(f,index);
-  boxingArt.drawFighter(ctx,{female:f.appearance?.gender==='female',corner:index,pose,x,base,height,time:now,hit,progress:Math.min(1,Math.max(0,age/(event?.action==='boxing_heavy'?600:430))),heavy:event?.action==='boxing_heavy'});
+  boxingArt.drawFighter(ctx,{female:f.appearance?.gender==='female',corner:index,pose,x,base,height,time:now,hit,progress:Math.min(1,Math.max(0,age/(event?.action==='boxing_heavy'?600:430))),heavy:event?.action!=='boxing_jab',move:event?.action});
   return;
  }
- if(characterArt?.ready){detailedBoxer(f,index,bout,now);return;}if(!f)return;const scale=Math.min(screen.w/640,screen.h/440),x=screen.w/2+(index===0?-65:65)*scale,base=screen.h*.76,elapsed=now-socialClock,predicted=boxingVisual?.actor===f.uid&&now-boxingVisual.at<650,event=predicted?{...boxingVisual,at_ms:bout.server_ms+elapsed-(now-boxingVisual.at)}:bout.event,eventAge=event?(bout.server_ms+elapsed-event.at_ms):9999,punch=event?.actor===f.uid&&['boxing_jab','boxing_heavy'].includes(event.action)&&eventAge<400?Math.sin(Math.max(0,eventAge)/400*Math.PI):0,hit=event&&event.actor!==f.uid&&event.damage>0&&eventAge<300,lean=f.dodge||predicted&&event.action==='boxing_dodge'?20:0;
+ if(characterArt?.ready){detailedBoxer(f,index,bout,now);return;}if(!f)return;const scale=Math.min(screen.w/640,screen.h/440),x=screen.w/2+(index===0?-65:65)*scale,base=screen.h*.76,elapsed=now-socialClock,predicted=boxingVisual?.actor===f.uid&&now-boxingVisual.at<650,event=predicted?{...boxingVisual,at_ms:bout.server_ms+elapsed-(now-boxingVisual.at)}:bout.event,eventAge=event?(bout.server_ms+elapsed-event.at_ms):9999,punch=event?.actor===f.uid&&['boxing_jab','boxing_heavy','boxing_hook','boxing_uppercut'].includes(event.action)&&eventAge<400?Math.sin(Math.max(0,eventAge)/400*Math.PI):0,hit=event&&event.actor!==f.uid&&event.damage>0&&eventAge<300,lean=f.dodge||predicted&&event.action==='boxing_dodge'?20:0;
  const outfit=items[f.appearance?.outfit],color=outfit?.color||(index===0?'#65c8c8':'#b786ce');ctx.save();ctx.translate(x+(hit?(index===0?-5:5):0),base);ctx.scale(scale*(index===0?1:-1),scale);ctx.fillStyle='#0006';ctx.beginPath();ctx.ellipse(0,3,39,12,0,0,Math.PI*2);ctx.fill();
  // Full-body side view with animated gloves and guarded stance.
  round(-28,-76,19,72,9,'#202e47');round(5,-76,20,72,9,'#293a55');round(-34,-9,31,12,5,'#e1e9e7');round(2,-9,31,12,5,'#e1e9e7');
@@ -166,11 +182,12 @@ function boxer(f,index,bout,now){
 }
 function arenaAudio(active){if(!active){if(crowdNode){try{crowdNode.stop();}catch{}crowdNode=null;crowdGain=null;}return;}if(!soundOn){arenaAudio(false);return;}if(!soundCtx||soundCtx.state!=='running')return;try{if(!crowdNode){const buffer=soundCtx.createBuffer(1,soundCtx.sampleRate*2,soundCtx.sampleRate),data=buffer.getChannelData(0);for(let i=0;i<data.length;i++){const clap=Math.pow(Math.max(0,Math.sin(i/soundCtx.sampleRate*23)),18);data[i]=(Math.random()*2-1)*(.13+clap*.55);}crowdNode=soundCtx.createBufferSource();crowdNode.buffer=buffer;crowdNode.loop=true;crowdGain=soundCtx.createGain();const filter=soundCtx.createBiquadFilter();filter.type='lowpass';filter.frequency.value=1500;crowdNode.connect(filter);filter.connect(crowdGain);crowdGain.connect(soundCtx.destination);crowdNode.start();}crowdGain.gain.setTargetAtTime(.055*volumes.effects,soundCtx.currentTime,.2);}catch{}}
 function renderBoxing(now){
+ if(localTraining){localTraining.tick(document.hidden?0:(now-boxingLastTick)/1000,{direction:boxingStep||(keys.arrowleft||keys.a?-1:keys.arrowright||keys.d?1:0),guard:boxingGuard});boxingLastTick=now;socialClock=now;updateBoxing();}
  const bout=snap.boxing,elapsed=now-socialClock;arenaAudio(true);
- for(const f of bout.fighters){const target=f.ring_x??(bout.fighters.indexOf(f)===0?380:620),previous=boxingPos.get(f.uid)??target;boxingPos.set(f.uid,previous+(target-previous)*.24);}
+ for(const f of bout.fighters){const target=bout.status==='finished'?(bout.fighters.indexOf(f)===0?300:740):f.ring_x??(bout.fighters.indexOf(f)===0?380:620),previous=boxingPos.get(f.uid)??target;boxingPos.set(f.uid,previous+(target-previous)*.24);}
  const direction=boxingStep||(keys.arrowleft||keys.a?-1:keys.arrowright||keys.d?1:0);
- if(direction&&now-boxingStepAt>180){boxingStepAt=now;boxingMove('boxing_step',{direction});}
- if(boxingGuard&&now-boxingGuardAt>720){boxingGuardAt=now;boxingMove('boxing_guard');}
+ if(!localTraining&&direction&&now-boxingStepAt>180){boxingStepAt=now;boxingMove('boxing_step',{direction});}
+ if(!localTraining&&boxingGuard&&now-boxingGuardAt>720){boxingGuardAt=now;boxingMove('boxing_guard');}
  boxingEffects=boxingEffects.filter(e=>now-e.received<1000);
  for(const e of bout.events||[]){const key=bout.id+':'+e.seq;if(boxingSeen.has(key))continue;boxingSeen.add(key);if(bout.server_ms-e.at_ms<1400){boxingEffects.push({...e,received:now});if(e.stage==='impact'&&e.damage>0){sound('fists');try{tg?.HapticFeedback?.impactOccurred(e.result==='block'?'light':'medium');}catch{}}}}
  while(boxingSeen.size>120)boxingSeen.delete(boxingSeen.values().next().value);
@@ -179,7 +196,7 @@ function renderBoxing(now){
   for(let i=0;i<4;i++){ctx.strokeStyle='#d9d4c9';ctx.lineWidth=2;ctx.beginPath();ctx.moveTo(0,screen.h*(.4+i*.065));ctx.lineTo(screen.w,screen.h*(.4+i*.065));ctx.stroke();}
  }
  ctx.save();ctx.translate(screen.w/2,screen.h*.84);ctx.scale(1,.42);label('SCM BOXING CLUB',0,0,'#bac6d45c',Math.min(42,screen.w*.038));ctx.restore();
- const attackIndex=bout.fighters.findIndex(f=>{const a=boxingFrame(f,bout,now);return a.own&&['boxing_jab','boxing_heavy'].includes(a.event?.action);});
+ const attackIndex=bout.fighters.findIndex(f=>{const a=boxingFrame(f,bout,now);return a.own&&['boxing_jab','boxing_heavy','boxing_hook','boxing_uppercut'].includes(a.event?.action);});
  for(const i of attackIndex===0?[1,0]:[0,1])boxer(bout.fighters[i],i,bout,now);
 
  for(const e of boxingEffects){if(e.stage!=='impact')continue;const age=now-e.received;if(age>650)continue;const index=bout.fighters.findIndex(f=>f.uid===e.target);if(index<0)continue;const g=boxingGeometry(bout.fighters[index],index),text=e.result==='hit'?'-'+e.damage:e.result==='block'?'БЛОК −'+e.damage:e.result==='dodge'?'УКЛОНЕНИЕ':'МИМО';ctx.save();ctx.globalAlpha=Math.max(0,1-age/650);label(text,g.x,g.base-g.height*.8-age*.035,e.result==='hit'?'#ffaca5':'#f7dba5',Math.max(13,g.height*.055));if(e.damage>0&&age<180){ctx.strokeStyle='#fff1cc';ctx.lineWidth=2;ctx.beginPath();ctx.arc(g.x+(index===0?1:-1)*g.height*.09,g.base-g.height*.77,6+age*.06,0,Math.PI*2);ctx.stroke();}ctx.restore();}
@@ -187,15 +204,21 @@ function renderBoxing(now){
  const countdown=Math.max(0,Math.ceil((bout.starts_ms-elapsed)/1000));
  const winner=bout.winner==null?null:bout.fighters.find(f=>f.uid===bout.winner);
  $('boxingStatus').textContent=bout.status==='waiting'?'ОЖИДАЕМ ИГРОКА':bout.status==='finished'?(winner?winner.name+' — победа!':'Ничья · бой завершён'):countdown?'БОЙ ЧЕРЕЗ '+countdown:Math.floor(remaining/60)+':'+String(remaining%60).padStart(2,'0');
+ $('boxingConnection').textContent=bout.local?'На устройстве · без ожидания сети':boxingSyncError?'Восстанавливаем связь…':boxingQueued?'Синхронизация…':'Онлайн';
+ const finished=bout.status==='finished';$('boxingResult').hidden=!finished;document.querySelector('#boxingUI .boxing-buttons').hidden=finished;
+ if(finished){$('boxingResultTitle').textContent=winner?'Победитель — '+winner.name:'Ничья';$('boxingResultReason').textContent=bout.reason==='knockout'?'НОКАУТ':bout.reason==='retirement'?'СОПЕРНИК ЗАВЕРШИЛ БОЙ':'РЕШЕНИЕ ПО ИТОГАМ БОЯ';
+ $('boxingResultStats').textContent=bout.fighters.map(f=>f.name+': '+f.health+' HP'+(f.stats?' · попадания '+f.stats.landed+'/'+f.stats.thrown+' · блоки '+f.stats.blocked:'')).join(' | ');
+ if(bout.local&&boxingSaved!==bout.id){boxingSaved=bout.id;try{const history=JSON.parse(localStorage.getItem('scmBoxingHistory')||'[]');history.unshift({at:Date.now(),winner:winner?.name||'Ничья',reason:bout.reason,fighters:bout.fighters.map(f=>({name:f.name,health:f.health,stats:f.stats}))});localStorage.setItem('scmBoxingHistory',JSON.stringify(history.slice(0,10)));}catch{}}
+ }
  for(const id of ['boxLeft','boxRight'])$(id).disabled=bout.status!=='active'||countdown>0;
- for(const [id,cost]of [['jabButton',12],['heavyButton',25],['guardButton',9],['dodgeButton',18]])$(id).disabled=bout.status!=='active'||countdown>0||(bout.fighters.find(f=>f.uid===snap.self.uid)?.stamina??0)<cost;
+ for(const [id,cost]of [['jabButton',localTraining?8:12],['heavyButton',localTraining?20:25],['hookButton',16],['uppercutButton',22],['guardButton',localTraining?2:9],['dodgeButton',localTraining?14:18]])$(id).disabled=bout.status!=='active'||countdown>0||(bout.fighters.find(f=>f.uid===snap.self.uid)?.stamina??0)<cost;
 }
 function boxingLobby(){
  const root=showSheet('SCM Boxing Club');
  root.append(el('p','note','Один бой — 2 минуты. Выбери соперника. Без ставок и потери ебалов. Твой боец соответствует персонажу в профиле.'));
  root.append(button('Найти игрока',async()=>{if(await send('boxing_join',{mode:'player'}))closeSheet();},'primary'));
- const bots=el('div','card');bots.append(el('h3','','Бой с ботом · сильный соперник'),el('p','','Атлас и Вега атакуют, блокируют и уклоняются. Энергия и урон — по тем же правилам, что у тебя.'));
- for(const [gender,name]of [['male','Атлас'],['female','Вега']])bots.append(button('Бот '+name+' · начать бой',async()=>{if(await send('boxing_join',{mode:'bot',bot_gender:gender}))closeSheet();}));root.append(bots);
+ const bots=el('div','card');bots.append(el('h3','','Бой с ботом · сильный соперник'),el('p','','Атлас и Вега атакуют, блокируют и уклоняются. Управление: шаги и защита слева, удары справа. Касание ринга — джеб, свайп вбок — хук, вверх — апперкот. Удерживай блок для защиты.'));
+ for(const [gender,name]of [['male','Атлас'],['female','Вега']])bots.append(button('Бот '+name+' · начать бой',()=>startTraining(gender)));root.append(bots);
 }
 
 function armoryArt(item){
@@ -329,7 +352,7 @@ $('brakeButton').onclick=e=>{if(e?.detail===0){releaseDriveThrottle();driveSpeed
 function joystick(e){e.preventDefault();const r=joy.getBoundingClientRect(),point=clientPoint(e.clientX,e.clientY),center=joyOrigin?.center||clientPoint(r.left+r.width/2,r.top+r.height/2),radius=joyOrigin?.radius||((rotatedView?r.height:r.width)/2),dx=point.x-center.x,dy=point.y-center.y,d=Math.hypot(dx,dy),travel=Math.max(10,radius-24),factor=Math.min(1,travel/Math.max(d,1));input={x:dx/Math.max(travel,d),y:dy/Math.max(travel,d)};$('stick').style.left=(radius-22)+'px';$('stick').style.top=(radius-22)+'px';$('stick').style.transform=`translate(${dx*factor}px,${dy*factor}px)`;}
 joy.onpointerdown=e=>{if(joyId!==null)return;joyId=e.pointerId;const r=joy.getBoundingClientRect();joyOrigin={center:clientPoint(r.left+r.width/2,r.top+r.height/2),radius:(rotatedView?r.height:r.width)/2};try{joy.setPointerCapture(e.pointerId);}catch{}joystick(e);};joy.onpointermove=e=>{if(e.pointerId===joyId)joystick(e);};joy.onpointerup=joy.onpointercancel=joy.onlostpointercapture=e=>{if(e.pointerId===joyId){joyId=null;joyOrigin=null;input={x:0,y:0};$('stick').style.transform='';}};
 
-window.addEventListener('keydown',e=>{unlockAudio();if(e.key==='Escape'){if(sheetOpen)closeSheet();else closeMenu();return;}if(sheetOpen||menuOpen||creating)return;if(e.key===' '&&!e.repeat&&!snap?.boxing&&!snap?.self.driving&&(snap?.self.combat_mode||'free')!=='free'){e.preventDefault();keys[' ']=true;combatHeld=snap?.self.combat_mode==='rifle';combatAttack();return;}if(snap?.boxing){keys[e.key.toLowerCase()]=true;const action={j:'boxing_jab',k:'boxing_heavy',l:'boxing_guard',' ':'boxing_dodge'}[e.key.toLowerCase()];if(action&&!e.repeat){e.preventDefault();boxingMove(action);}return;}keys[e.key.toLowerCase()]=true;if(['ArrowUp','ArrowDown','ArrowLeft','ArrowRight',' '].includes(e.key))e.preventDefault();if(e.key.toLowerCase()==='e'&&!e.repeat)interact();});window.addEventListener('keyup',e=>{if(e.key===' ')combatHeld=false;keys[e.key.toLowerCase()]=false;});window.addEventListener('blur',stop);document.addEventListener('visibilitychange',stop);
+window.addEventListener('keydown',e=>{unlockAudio();if(e.key==='Escape'){if(sheetOpen)closeSheet();else closeMenu();return;}if(sheetOpen||menuOpen||creating)return;if(e.key===' '&&!e.repeat&&!snap?.boxing&&!snap?.self.driving&&(snap?.self.combat_mode||'free')!=='free'){e.preventDefault();keys[' ']=true;combatHeld=snap?.self.combat_mode==='rifle';combatAttack();return;}if(snap?.boxing){keys[e.key.toLowerCase()]=true;const action={j:'boxing_jab',k:'boxing_heavy',l:'boxing_guard',u:'boxing_hook',i:'boxing_uppercut',' ':'boxing_dodge'}[e.key.toLowerCase()];if(action&&!e.repeat){e.preventDefault();if(action==='boxing_guard')boxingGuard=true;boxingMove(action);}return;}keys[e.key.toLowerCase()]=true;if(['ArrowUp','ArrowDown','ArrowLeft','ArrowRight',' '].includes(e.key))e.preventDefault();if(e.key.toLowerCase()==='e'&&!e.repeat)interact();});window.addEventListener('keyup',e=>{if(e.key.toLowerCase()==='l'&&boxingGuard){boxingGuard=false;boxingMove('boxing_guard_release');}if(e.key===' ')combatHeld=false;keys[e.key.toLowerCase()]=false;});window.addEventListener('blur',stop);document.addEventListener('visibilitychange',stop);
 let listGesture=null,scrollGeneration=0,suppressListClickUntil=0;
 function installScrolling(list,active){
 function setListScroll(top){const max=Math.max(0,list.scrollHeight-list.clientHeight);list.scrollTop=Math.max(0,Math.min(max,top));}
@@ -894,7 +917,7 @@ $('radioStation').onclick=radioPopover;
 function settingsMenu(){const root=showSheet('Настройки · звук');for(const [key,title]of [['engine','Двигатель автомобилей'],['effects','Удары, выстрелы и эффекты'],['radio','Радио Рекорд']]){const c=el('div','card'),value=el('span','',Math.round(volumes[key]*100)+'%'),input=el('input','volume-slider');input.type='range';input.min='0';input.max='100';input.value=String(Math.round(volumes[key]*100));input.setAttribute('aria-label',title);input.oninput=()=>{volumes[key]=Number(input.value)/100;value.textContent=input.value+'%';radioAudio.volume=volumes.radio;saveVolumes();};c.append(el('h3','',title),value,input);root.append(c);}root.append(button('Рядом · общение',nearbyMenu),button('Магазины города',shopsMenu),button('Группировки · SCM Центр',gangMenu),button('Приглашения в гости',homeInvites),button('Полный экран',fullLandscape),button('Помощь',help));if(snap.superadmin)root.append(button('Цены суперадминистратора',adminPrices));root.append(button('Проверить звук эффектов',()=>{unlockAudio();sound('fists');}),button('Выбрать радиостанцию',()=>$('radioStation').onclick()),button('Выключить радио',radioStop));}
 $('settingsButton').onclick=settingsMenu;radioDisplay();
 $('retry').onclick=connect;
-setInterval(()=>{if(!ready||busy||acting||polling||document.hidden||editing||creating||sheetOpen||combatBusy)return;const active=!!snap.boxing||(snap.self.combat_mode||'free')!=='free'||snap.peers.some(p=>(p.combat_mode||'free')!=='free')||motion>.1||Math.hypot(input.x,input.y)>.1;
+setInterval(()=>{if(!ready||busy||acting||polling||document.hidden||editing||creating||sheetOpen||combatBusy)return;if(snap.boxing){if(!localTraining&&performance.now()-lastPoll>250){lastPoll=performance.now();pollRing();}return;}const active=(snap.self.combat_mode||'free')!=='free'||snap.peers.some(p=>(p.combat_mode||'free')!=='free')||motion>.1||Math.hypot(input.x,input.y)>.1;
  if(performance.now()-lastPoll<(active?250:1200))return;lastPoll=performance.now();polling=true;
  pending=movement().catch(e=>{$('status').textContent='● Связь потеряна';$('status').style.color='#ecb277';if(!denied)toast(e.message);}).finally(()=>polling=false);
 },100);

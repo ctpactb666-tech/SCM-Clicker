@@ -1504,6 +1504,42 @@ class CityTests(unittest.TestCase):
         result=city.operate(1,self.request('attack',target_kind='air',angle=3.14),103.1)
         self.assertEqual(result['state']['ammo']['pistol'],29)
 
+    def test_lightweight_ring_bypasses_world_and_wallet(self):
+        active=self.join_boxers()
+        with patch.object(city.world,'snapshot',side_effect=AssertionError('world simulation')), patch.object(city,'_wallet_read',side_effect=AssertionError('wallet read')):
+            result=city.operate_boxing(1,now=106)
+        self.assertEqual(result['boxing']['id'],active['boxing']['id'])
+        self.assertNotIn('world',result)
+
+    def test_lightweight_ring_command_retry_is_idempotent(self):
+        active=self.join_boxers()
+        request=self.request('boxing_jab',bout_id=active['boxing']['id'],sent_ms=106000)
+        city.operate_boxing(1,request,106)
+        city.operate_boxing(1,request,106.1)
+        result=city.operate_boxing(1,now=106.2)
+        self.assertEqual(result['boxing']['fighters'][1]['health'],92)
+        self.assertEqual(result['boxing']['fighters'][0]['stats']['thrown'],1)
+
+    def test_lightweight_ring_drops_stale_punch(self):
+        active=self.join_boxers()
+        request=self.request('boxing_jab',bout_id=active['boxing']['id'],sent_ms=106000)
+        result=city.operate_boxing(1,request,108)
+        self.assertEqual(result['rejected'],'Команда устарела')
+        self.assertEqual(result['boxing']['fighters'][1]['health'],100)
+
+    def test_lightweight_ring_rejects_other_bout_and_world_actions(self):
+        active=self.join_boxers()
+        with self.assertRaises(city.Conflict):city.operate_boxing(1,self.request('boxing_jab',bout_id=9999),106)
+        with self.assertRaises(ValueError):city.operate_boxing(1,self.request('buy',bout_id=active['boxing']['id'],item='pistol'),106)
+        with self.assertRaises(ValueError):city.operate_boxing(1,{'action':'boxing_jab','bout_id':active['boxing']['id'],'request_key':'bad'},106)
+
+    def test_lightweight_ring_finished_result_persists(self):
+        self.join_boxers()
+        result=city.operate_boxing(1,now=300)
+        self.assertEqual(result['boxing']['status'],'finished')
+        self.assertEqual(result['boxing']['reason'],'decision')
+        with self.session() as db:self.assertEqual(city.latest_bout(db,1).status,'finished')
+
 if __name__=='__main__':unittest.main()
 
 
