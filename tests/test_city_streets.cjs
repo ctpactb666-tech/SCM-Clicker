@@ -1,0 +1,4 @@
+const assert=require('node:assert/strict'),street=require('../assets/city/street-art.js');
+const roads=[{x1:0,y1:100,x2:500,y2:100,half:40,kind:'street'},{x1:200,y1:0,x2:200,y2:400,half:30,kind:'street'},{x1:350,y1:0,x2:350,y2:100,half:20,kind:'driveway'}],map={roads,parking:[{id:'a',x:20,y:20,w:55,h:90},{id:'b',x:85,y:20,w:55,h:90}]};
+const layout=street.layout(map);assert.equal(layout.junctions.length,1);assert.equal(street.layout(map),layout);for(const edge of street.edgeRuns(roads[0],-1,roads)){assert(!street.inside(edge,200,59));assert(!street.inside(edge,350,59));}
+let status=street.bayStatus(map,[{owner:2,item:'sedan',x:45,y:65,angle:Math.PI/2}],{uid:1,driving:''});assert(status[0].occupied);assert(!status[1].occupied);status=street.bayStatus(map,[{owner:1,item:'sedan',x:45,y:65,angle:Math.PI/2}],{uid:1,driving:'sedan'});assert(!status[0].occupied);console.log('OK street junctions, curb cuts, shared layout and parking occupancy');

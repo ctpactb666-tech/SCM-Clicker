@@ -59,7 +59,7 @@ dialog .close{float:right;min-width:44px;min-height:44px;padding:0 10px;margin:-
 @media(prefers-reduced-motion:reduce){button:active:not(:disabled){transform:none}}
 .machine.poker .art{background-image:url('/poker-card.svg?v=20261106');background-size:contain;background-position:center;mix-blend-mode:normal}
 </style>
-</head>
+<script src="/assets/city/portal.js?v=city-alpha-26"></script></head>
 <body><div class="drapes" aria-hidden="true"></div><main>
 <div class="crown" aria-hidden="true"></div><h1>SCM КАЗИНО</h1>
 <section class="wallet" aria-label="Единый баланс SCM"><div class="coin" aria-hidden="true"></div><div class="wallet-label"><strong>Ваш баланс</strong><small>Единый счёт SCM</small></div><strong id="balance">— Е</strong></section>
@@ -98,8 +98,8 @@ async function refresh(){
 $('play').onclick=()=>{if(available)location.assign('/slots'+location.search+location.hash)};
 $('pokerPlay').onclick=()=>{if(available)location.assign('/poker'+location.search+location.hash)};
 $('retry').onclick=refresh;
-function syncBackButton(){try{if(document.querySelector('dialog[open]'))tg?.BackButton?.show();else tg?.BackButton?.hide()}catch(_){}}
-function closePanel(){document.querySelector('dialog[open]')?.close();syncBackButton()}
+function syncBackButton(){try{if(document.querySelector('dialog[open]'))tg?.BackButton?.show();else if(window.SCMCityPortal?.fromCity)tg?.BackButton?.show();else tg?.BackButton?.hide()}catch(_){}}
+function closePanel(){const d=document.querySelector('dialog[open]');if(d)d.close();else if(window.SCMCityPortal?.fromCity){window.SCMCityPortal.back();return;}syncBackButton()}
 function openPanel(id){document.querySelectorAll('dialog[open]').forEach(panel=>panel.close());$(id).showModal();syncBackButton()}
 try{tg?.BackButton?.onClick(closePanel)}catch(_){}
 document.querySelectorAll('dialog').forEach(panel=>panel.addEventListener('close',syncBackButton));
@@ -108,7 +108,7 @@ $('history').onclick=()=>{$('historyBody').textContent='Загружаем ис�
 document.querySelectorAll('dialog .close').forEach(button=>button.onclick=()=>button.closest('dialog').close());
 document.addEventListener('visibilitychange',()=>{if(!document.hidden)void refresh()});
 window.addEventListener('pageshow',event=>{if(event.persisted)void refresh()});
-void refresh();
+window.SCMCityPortal?.button(closePanel);syncBackButton();void refresh();
 </script></body></html>
 
 

@@ -18,7 +18,7 @@ from roulette import is_admin, is_super, _wallet_read
 log=logging.getLogger('scm.city')
 Base = declarative_base()
 FLAG = 'scm_city_public_enabled'
-VERSION = 'city-alpha-25'
+VERSION = 'city-alpha-26'
 WIDTH, HEIGHT = 3000, 2700
 WALK_SPEED = 58.0
 FUEL_CAPACITY = 100.0
@@ -145,10 +145,10 @@ CATALOG.extend([
 ITEMS = {item['id']: item for item in CATALOG}
 CAR_COLORS = ['#242c30','#e0dfd2','#aa4545','#497f9c','#53745c','#9b9e9c']
 SERVICE_PRICES = {'fuel':10, 'decoration':100, 'paint':200, 'repair':10,'coffee':80}
-PARKING = [{'x':x,'y':y,'w':55,'h':100} for y in [1160,1310] for x in [730,805,880,955,1030]] + [{'x':x,'y':1550,'w':88,'h':64,'venue':'hospital'} for x in [700,1010]]
+PARKING = [{'x':x,'y':y,'w':55,'h':90,'venue':'central'} for y in [1160,1300] for x in [730,805,880,955,1030]] + [{'x':x,'y':1550,'w':88,'h':64,'venue':'hospital'} for x in [700,1010]]
 
-PARKING.extend({'x':x,'y':2418,'w':80,'h':72,'venue':venue} for venue,slots in [('casino',[310,430,750,870,990]),('council',[1310,1430,1550,1670])] for x in slots)
-PARKING.extend({'x':x,'y':1920,'w':70,'h':35,'venue':'impound'} for x in [710,1020])
+PARKING.extend({'x':x,'y':2418,'w':80,'h':64,'venue':venue} for venue,slots in [('casino',[310,430,750,870,990]),('council',[1310,1430,1550,1670])] for x in slots)
+PARKING.extend({'x':x,'y':1838,'w':80,'h':42,'venue':'impound'} for x in [800,1000])
 PARKING.extend({'x':x,'y':894,'w':72,'h':38,'venue':venue} for venue,slots in [('furniture',[150,400]),('cinema',[730,1000])] for x in slots)
 
 def road_map():
@@ -178,6 +178,57 @@ def road_map():
 
 
 ROADS=road_map()
+
+# Bay outlines, access aisles and legal parking all share these coordinates.
+PARKING_AREAS=[]
+def rebuild_parking_layout():
+    global PARKING_AREAS
+    PARKING_AREAS=[];ROADS[:]=road_map()
+    for index,bay in enumerate([b for b in PARKING if not b.get('venue')]):
+        bay.update(x=2836,y=2110+index*80,w=40,h=70,venue='police')
+    for venue,title in [('central','ЦЕНТРАЛЬНЫЙ ПАРКИНГ'),('hospital','БОЛЬНИЦА'),('casino','SCM CASINO'),('council','ДЕПУТАТСКИЙ ЦЕНТР'),('furniture','МЕБЕЛЬ'),('cinema','КИНОТЕАТР'),('impound','ШТРАФСТОЯНКА'),('police','ПОЛИЦИЯ')]:
+        bays=[b for b in PARKING if b.get('venue')==venue]
+        x=min(b['x'] for b in bays);y=min(b['y'] for b in bays)
+        area={'id':venue,'title':title,'x':x-8,'y':y-6,'w':max(b['x']+b['w'] for b in bays)-x+16,'h':max(b['y']+b['h'] for b in bays)-y+12,'bays':[],'access':[]}
+        for number,bay in enumerate(bays,1):
+            bay.update(id=f'{venue}-{number}',number=number,angle=math.pi/2 if venue in ('central','police') else 0,open_side='south' if venue=='central' and bay['y']==1160 else 'north' if venue=='central' else 'east' if venue=='police' else 'south')
+            area['bays'].append(bay['id'])
+        def lane(a,b,half=22):
+            if a==b:return
+            road={'x1':a[0],'y1':a[1],'x2':b[0],'y2':b[1],'half':half,'kind':'driveway','parking':venue}
+            area['access'].append(road);ROADS.append(road)
+        if venue=='central':
+            lane([710,1275],[1190,1275],25)
+        elif venue=='impound':
+            lane([840,1859],[1040,1859],22);lane([900,1859],[900,1990],25)
+        elif venue=='police':
+            for bay in bays:lane([bay['x']+bay['w']/2,bay['y']+bay['h']/2],[2930,bay['y']+bay['h']/2],18)
+        else:
+            axis=1636 if venue=='hospital' else 2500 if venue in ('casino','council') else 985
+            for bay in bays:
+                cx=bay['x']+bay['w']/2;lane([cx,bay['y']+bay['h']/2],[cx,axis],18)
+        PARKING_AREAS.append(area)
+
+def entrance_paths():
+    points=[b.get('door',[b['x']+b['w']/2,b['y']+b['h']+30]) for b in BUILDINGS if b.get('kind') not in ('park','waterfront','fair','stadium','fuel','impound')]
+    points.extend(i['door'] for i in CATALOG if i['kind']=='home')
+    paths=[]
+    for x,y in points:
+        candidates=[]
+        for r in ROADS:
+            if r['x1']==r['x2'] and min(r['y1'],r['y2'])<=y<=max(r['y1'],r['y2']):
+                target=[r['x1']+math.copysign(r['half']+4,x-r['x1']),y]
+            elif r['y1']==r['y2'] and min(r['x1'],r['x2'])<=x<=max(r['x1'],r['x2']):
+                target=[x,r['y1']+math.copysign(r['half']+4,y-r['y1'])]
+            else:continue
+            distance=math.hypot(target[0]-x,target[1]-y)
+            if 5<distance<100 and all(city_free(x+(target[0]-x)*t/10,y+(target[1]-y)*t/10) for t in range(11)):
+                candidates.append((distance,target))
+        if candidates:
+            target=min(candidates,key=lambda v:v[0])[1]
+            if not any(p['from']==[x,y] for p in paths):paths.append({'from':[x,y],'to':target,'width':22})
+    return paths
+
 
 
 def rounded_route(points,radius=24):
@@ -790,7 +841,9 @@ def move(db, row, state, data, now):
     speed = (EMPTY_CAR_SPEED if available<=0 else ITEMS[row.driving]['speed']*(.2+.8*condition_for(db,row.user_id,row.driving)/100)) if row.driving else WALK_SPEED
     active=data.get('driving_seconds')
     if active is not None and (type(active) not in (int,float) or not math.isfinite(active) or not 0<=active<=12):raise ValueError('Некорректное время движения')
-    if row.scene == 'council':
+    if venues.room(row.scene):
+        speed=3.5;free=lambda a,b:venues.free(row.scene,a,b)
+    elif row.scene == 'council':
         speed=3.5;free=spaces.free
     elif row.scene != 'city':
         owner, home, room, host = scene_home(db, row.scene)
@@ -1089,7 +1142,7 @@ def operate(uid, data=None, now=None):
                 prior = db.query(CityReceipt).filter_by(user_id=uid, request_key=key).first()
                 if prior and prior.digest != digest: raise Conflict('Ключ уже использован')
                 if not prior:
-                    if action in ('enter','exit','drive','job_start','job_finish','say','wave','boxing_join','refuel','attack','fire_batch','repair','sit','council_enter','vending_buy','furniture_rest','shop_enter','release_car') and 'position' in data:
+                    if action in ('enter','exit','drive','job_start','job_finish','say','wave','boxing_join','refuel','attack','fire_batch','repair','sit','council_enter','vending_buy','furniture_rest','shop_enter','release_car','venue_enter','venue_app') and 'position' in data:
                         if not isinstance(data['position'],dict): raise ValueError('Некорректная позиция')
                         move(db,row,state,data['position'],now)
                     if action!='arrive' and state.get('knocked_until',0)>now:raise ValueError('Подождите, персонаж встаёт после падения')
@@ -1099,6 +1152,12 @@ def operate(uid, data=None, now=None):
                     if not isinstance(item_id, str) or len(item_id) > 40: raise ValueError('Некорректный предмет')
                     if action in ('council_enter','vending_buy','furniture_rest','stand','gang_badge'):
                         spaces.action(db,row,state,data,now)
+                    elif action=='resume':
+                        row.moved=now;state.pop('_move_credit',None)
+                    elif action=='venue_enter':
+                        venues.enter(row,state,item_id,LANDMARKS,now)
+                    elif action=='venue_app':
+                        venues.launch(row,state,item_id,now)
                     elif action=='arrive':
                         if row.driving:
                             vehicle=garage[row.driving];vehicle.x,vehicle.y,vehicle.angle=row.x,row.y,row.angle
@@ -1358,7 +1417,8 @@ def operate(uid, data=None, now=None):
                         row.moved = now
                     elif action == 'exit':
                         if row.scene == 'city': raise ValueError('Вы уже на улице')
-                        if row.scene=='council':spaces.leave(row,state,now)
+                        if venues.room(row.scene):venues.leave(row,state,now,city_free,SPAWN)
+                        elif row.scene=='council':spaces.leave(row,state,now)
                         else:
                             _, home, _, _ = scene_home(db, row.scene)
                             row.scene = 'city'; row.x, row.y = ITEMS[home]['door']; row.moved = now
@@ -1500,7 +1560,7 @@ def snapshot(db, row, state, now):
         previews.append({'owner':row.user_id,'item':p.item,'x':depot['x']+45+i*76,'y':depot['y']+105,'angle':-math.pi/2,'color':state.get('car_colors',{}).get(p.item,ITEMS[p.item]['color'])})
     prices = public_prices(db)
     corpses=[{'x':v.x,'y':v.y,'appearance':json.loads(v.appearance),'remaining_ms':round((v.expires-now)*1000)} for v in db.query(CityDeath).filter(CityDeath.expires>now,CityDeath.x.between(row.x-700,row.x+700),CityDeath.y.between(row.y-700,row.y+700)).limit(30).all()] if row.scene=='city' and not state.get('interior') else []
-    return {'staff':is_admin(db,row.user_id),'space':spaces.ROOM if row.scene=='council' else None,'world':world.snapshot(db,row,state,now),'corpses':corpses,'impound_cars':previews,'traffic':traffic_at(now,db),'impounded':[p.item for p in own_parking if p.deadline<=now], 'parking_deadlines':{p.item:p.deadline for p in own_parking if p.deadline>now}, 'server_time':now, 'superadmin': is_super(row.user_id), 'prices': prices, 'fuel': state.get('fuel',{}).get(row.driving,100.0) if row.driving else None, 'boxing': bout_view(db, row.user_id, now), 'scenery_condition':{v['item']:conditions.get((0,v['item']),100) for v in [*SCENERY_CARS,*TRAFFIC]}, 'vehicles': vehicles, 'build': VERSION, 'self': {**person(row), 'scene': row.scene}, 'state': state,
+    return {'staff':is_admin(db,row.user_id),'space':venues.room(row.scene) or (spaces.ROOM if row.scene=='council' else None),'world':world.snapshot(db,row,state,now),'corpses':corpses,'impound_cars':previews,'traffic':traffic_at(now,db),'impounded':[p.item for p in own_parking if p.deadline<=now], 'parking_deadlines':{p.item:p.deadline for p in own_parking if p.deadline>now}, 'server_time':now, 'superadmin': is_super(row.user_id), 'prices': prices, 'fuel': state.get('fuel',{}).get(row.driving,100.0) if row.driving else None, 'boxing': bout_view(db, row.user_id, now), 'scenery_condition':{v['item']:conditions.get((0,v['item']),100) for v in [*SCENERY_CARS,*TRAFFIC]}, 'vehicles': vehicles, 'build': VERSION, 'self': {**person(row), 'scene': row.scene}, 'state': state,
             'balance': _wallet_read(db, row.user_id), 'level': 1+state['xp']//100,
             'peers': [person(p) for p in peers if not state.get('interior') and not json.loads(p.state).get('interior')], 'home': home_view}
 
@@ -1594,7 +1654,7 @@ async def catalog_api(req):
         if not allowed(db, uid): return j({'error': 'SCM City пока закрыт'}, 403)
         prices = public_prices(db)
     return j({'fuel':{'capacity':FUEL_CAPACITY,'per_second':FUEL_PER_SECOND,'empty_speed':EMPTY_CAR_SPEED}, 'items': [{**i,'price':prices[i['id']]} for i in CATALOG], 'prices': prices, 'map': {'w': WIDTH, 'h': HEIGHT, 'buildings': BUILDINGS,
-               'depot': DEPOT, 'landmarks': LANDMARKS, 'parking':PARKING, 'roads':ROADS,'signals':world.SIGNALS,'pedestrians':world.PEDESTRIANS, 'scenery_cars':SCENERY_CARS,'traffic':TRAFFIC,'walk_speed':55, 'benches':BENCHES}, 'walls': WALLS, 'floors': FLOORS, 'car_colors':CAR_COLORS})
+               'depot': DEPOT, 'landmarks': LANDMARKS, 'parking':PARKING, 'parking_areas':PARKING_AREAS,'walkways':entrance_paths(), 'roads':ROADS,'signals':world.SIGNALS,'pedestrians':world.PEDESTRIANS, 'scenery_cars':SCENERY_CARS,'traffic':TRAFFIC,'walk_speed':55, 'benches':BENCHES}, 'walls': WALLS, 'floors': FLOORS, 'car_colors':CAR_COLORS})
 
 
 async def gangs_api(req):
@@ -1636,9 +1696,11 @@ def install_routes(app):
     app.router.add_get('/city.js', script)
 
 
+import city_venues as venues
 import city_spaces as spaces
 import city_world as world
 if hasattr(world,'initialize'):world.initialize()
+rebuild_parking_layout()
 
 
 
