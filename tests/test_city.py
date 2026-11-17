@@ -1557,6 +1557,17 @@ class CityTests(unittest.TestCase):
         self.assertEqual(result['boxing']['fighters'][1]['health'],100)
         self.assertIn('руку',result['rejected'])
 
+    def test_city_pond_bridge_is_passable_but_water_remains_blocked(self):
+        pond=city.POND;bridge=pond['bridge'];cy=bridge['y']+bridge['h']/2
+        for x in range(int(bridge['x']),int(bridge['x']+bridge['w'])+1,12):
+            self.assertTrue(city.city_free(x,cy),(x,cy))
+        self.assertFalse(city.city_free(pond['x']+pond['w']/2,cy-30))
+        self.assertFalse(city.city_free(pond['x']+pond['w']/2,cy+30))
+        self.assertTrue(city.city_free(pond['x']+pond['w']/2,bridge['y']+7))
+        self.assertFalse(city.city_free(pond['x']+pond['w']/2,bridge['y']+6.9))
+
+
+
 if __name__=='__main__':unittest.main()
 
 

@@ -18,7 +18,7 @@ from roulette import is_admin, is_super, _wallet_read
 log=logging.getLogger('scm.city')
 Base = declarative_base()
 FLAG = 'scm_city_public_enabled'
-VERSION = 'city-alpha-23'
+VERSION = 'city-alpha-24'
 WIDTH, HEIGHT = 3000, 2700
 WALK_SPEED = 58.0
 FUEL_CAPACITY = 100.0
@@ -57,6 +57,9 @@ LANDMARKS = [
     {'x':100,'y':1660,'w':440,'h':270,'name':'ЦЕРКОВЬ • СВЯТОЙ НИКОЛАЙ','architecture':'church','color':'#b5a583','kind':'church'},
 ]
 BUILDINGS.extend(b for b in LANDMARKS if b not in BUILDINGS)
+
+POND=next(b for b in LANDMARKS if b['kind']=='waterfront')
+POND['bridge']={'x':POND['x']-16,'y':POND['y']+POND['h']/2-24,'w':POND['w']+32,'h':48}
 
 # Forecourt geometry is shared by collision checks and the renderer.
 FUEL_PUMPS=[{'id':i+1,'x':2490+i*130,'y':1318,'service':[2490+i*130,1370]} for i in range(3)]
@@ -694,7 +697,8 @@ def near(row, point, radius=100):
 def city_free(x, y):
     return (20 <= x <= WIDTH-20 and 20 <= y <= HEIGHT-20 and not any(
         b['x']-14 < x < b['x']+b['w']+14 and b['y']-14 < y < b['y']+b['h']+14
-        for b in [*[v for v in BUILDINGS if v.get('kind') not in ('park','fuel','impound')],*FUEL_STATION['solids'],*IMPOUND['solids']]))
+        for b in [*[v for v in BUILDINGS if v.get('kind') not in ('park','fuel','impound')],*FUEL_STATION['solids'],*IMPOUND['solids']]
+        if not (b.get('kind')=='waterfront' and POND['bridge']['y']+7 <= y <= POND['bridge']['y']+POND['bridge']['h']-7)))
 
 
 def scene_home(db, scene):

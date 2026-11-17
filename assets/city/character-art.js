@@ -11,7 +11,7 @@
    const frame=surface(96,160),g=frame.getContext('2d'),scale=154/(y1-y0+1),width=(x1-x0+1)*scale;g.drawImage(source,x0,y0,x1-x0+1,y1-y0+1,(96-width)/2,3,width,154);frames.push(frame);
   }ready=true;cache.clear();
  }
- function load(){if(flight)return flight;if(typeof Image==='undefined')return Promise.resolve(false);flight=new Promise(resolve=>{const img=new Image();img.onload=()=>{try{prepare(img);resolve(true);}catch(e){lastError=String(e);console.warn('Character artwork:',e);resolve(false);}};img.onerror=()=>resolve(false);img.src='/assets/city/characters-v17.png';});return flight;}
+ function load(){if(flight)return flight;if(typeof Image==='undefined')return Promise.resolve(false);flight=new Promise(resolve=>{const img=new Image();img.onload=()=>{try{prepare(img);resolve(true);}catch(e){lastError=String(e);console.warn('Character artwork:',e);resolve(false);}};img.onerror=()=>resolve(false);img.src='/assets/city/characters-v24.webp';});return flight;}
  function direction(angle){return Math.abs(Math.cos(angle))>.72?(Math.cos(angle)>0?2:3):Math.sin(angle)<0?1:0;}
  function frame(options){const index=(options.female?4:0)+direction(options.angle||0),key=[index,options.color,options.bottom,options.style,options.garment].join(':');if(cache.has(key)){const value=cache.get(key);cache.delete(key);cache.set(key,value);return value;}
   const base=frames[index],c=surface(96,160),g=c.getContext('2d');g.drawImage(base,0,0);
