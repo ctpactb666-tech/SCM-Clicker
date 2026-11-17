@@ -424,6 +424,119 @@ class PaidGuestBothCollectionsTests(unittest.TestCase):
         self.assertEqual(self.balance(115),14000)
 
 
+    def test_cancel_refunds_exact_original_payments_in_both_rounds_once(self):
+        self.participant(701)
+        self.fund(701, 30000)
+        with Database() as db:
+            db.redeem_primary_guest_slot(701, 701, self.CHAT, 8000, 2)
+            db.redeem_collection_two_e_guest(701, 8000)
+            db.set_setting("guest_e_cost", "12000")
+            db.set_setting("plus_points_chat_id", "-100777")
+            db.close_primary_round(refund_cancelled=True)
+        self.assertEqual(self.balance(701), 22000)
+        with Database() as db:
+            db.close_primary_round(refund_cancelled=True)
+            db.change_collection_status(2, "closed")
+        self.assertEqual(self.balance(701), 30000)
+        with Database() as db:
+            with self.assertRaises(ValueError):
+                db.change_collection_status(2, "closed")
+            self.assertEqual(db.paid_guest_wait_message(701), "")
+            self.assertEqual(db.db.query(PlusPoint).filter(
+                PlusPoint.reason.like("e_refund:%")).count(), 2)
+
+    def test_completed_rounds_never_refund_even_after_cancel_retry(self):
+        self.participant(702)
+        self.fund(702, 24000)
+        with Database() as db:
+            db.redeem_primary_guest_slot(702, 702, self.CHAT, 8000, 2)
+            db.redeem_collection_two_e_guest(702, 8000)
+            db.credit_completed_primary_round()
+            db.close_primary_round()
+            db.close_primary_round(refund_cancelled=True)
+            db.change_collection_status(2, "finished")
+            db.change_collection_status(2, "draft")
+            db.change_collection_status(2, "closed")
+        self.assertEqual(self.balance(702), 8000)
+
+    def test_cancel_refund_rolls_back_with_failed_close(self):
+        self.participant(703)
+        self.fund(703, 8000)
+        with Database() as db:
+            db.redeem_primary_guest_slot(703, 703, self.CHAT, 8000, 2)
+        with Database() as db:
+            with patch.object(db, "_stage_primary_round_close", side_effect=RuntimeError("failure")):
+                with self.assertRaises(RuntimeError):
+                    db.close_primary_round(refund_cancelled=True)
+        self.assertEqual(self.balance(703), 0)
+        with Database() as db:
+            self.assertTrue(db.get_participant(703).guest_via_plus)
+            db.close_primary_round(refund_cancelled=True)
+        self.assertEqual(self.balance(703), 8000)
+
+    def test_legacy_live_payment_refunds_without_payment_link(self):
+        self.participant(704)
+        self.fund(704, 8000)
+        with Database() as db:
+            db.redeem_primary_guest_slot(704, 704, self.CHAT, 8000, 2)
+            db._clear_guest_payment_links(1)
+            db.db.commit()
+            db.close_primary_round(refund_cancelled=True)
+        self.assertEqual(self.balance(704), 8000)
+
+    def test_free_pass_cancel_does_not_credit_old_payment(self):
+        from roulette_features import apply_guest_pass
+        uid = 705
+        self.participant(uid)
+        self.fund(uid, 16000)
+        with Database() as db:
+            db.redeem_primary_guest_slot(uid, uid, self.CHAT, 8000, 2)
+            db.credit_completed_primary_round()
+            db.close_primary_round()
+            db.open_primary_round()
+        pass_id = self._pass(uid)
+        apply_guest_pass(uid, pass_id, 1, expected_profile_id=uid)
+        with Database() as db:
+            db.close_primary_round(refund_cancelled=True)
+        self.assertEqual(self.balance(uid), 8000)
+        pass_id = self._pass(uid + 1)
+        self.participant(uid + 1)
+        apply_guest_pass(uid + 1, pass_id, 2, expected_profile_id=uid + 1)
+        with Database() as db:
+            db.change_collection_status(2, "closed")
+        self.assertEqual(self.balance(uid + 1), 0)
+
+    def test_cancel_refund_reverses_bank_income_and_secondary_rollback(self):
+        from models import BankTotals
+        self.fund(707, 8000)
+        with Database() as db:
+            before = db.db.execute(BankTotals.select()).first().cents
+            db.db.rollback()
+            db.redeem_collection_two_e_guest(707, 8000)
+        with Database() as db:
+            with patch.object(db, "_archive_clear_collection_two", side_effect=RuntimeError("failure")):
+                with self.assertRaises(RuntimeError):
+                    db.change_collection_status(2, "closed")
+        self.assertEqual(self.balance(707), 0)
+        with Database() as db:
+            db.change_collection_status(2, "closed")
+            after = db.db.execute(BankTotals.select()).first().cents
+            self.assertEqual(after, before)
+        self.assertEqual(self.balance(707), 8000)
+
+    def test_concurrent_primary_cancel_refunds_only_once(self):
+        self.participant(706)
+        self.fund(706, 8000)
+        with Database() as db:
+            db.redeem_primary_guest_slot(706, 706, self.CHAT, 8000, 2)
+        def close(_):
+            with Database() as db:
+                db.close_primary_round(refund_cancelled=True)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            list(pool.map(close, range(2)))
+        self.assertEqual(self.balance(706), 8000)
+
+
 if __name__=="__main__":
     unittest.main()
 
