@@ -25,7 +25,7 @@ def enter(row,state,kind,buildings,now):
  door=b.get('door',[b['x']+b['w']/2,b['y']+b['h']+45])
  if math.hypot(row.x-door[0],row.y-door[1])>=145:raise ValueError('Подойдите ближе ко входу')
  state['venue_return']=[row.x,row.y,row.angle];state.pop('_move_credit',None);state.pop('rest',None);state.pop('pose',None);state['combat_mode']='free'
- row.scene=f'venue:{kind}';row.x,row.y=ROOMS[kind]['exit'];row.y-=1;row.moved=now
+ row.angle=-math.pi/2;row.scene=f'venue:{kind}';row.x,row.y=ROOMS[kind]['exit'];row.y-=1;row.moved=now
 
 def leave(row,state,now,is_free,spawn):
  r=room(row.scene)

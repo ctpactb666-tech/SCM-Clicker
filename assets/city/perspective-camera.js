@@ -1,0 +1,10 @@
+(function(root){'use strict';const clamp=(n,a,b)=>Math.max(a,Math.min(b,n));
+function cameraFor(player,view,mode,solids=[]){const yaw=view.yaw??player.angle??0,driving=!!player.driving,eye=driving?32:player.pose==='sit'?38:52;let distance=mode==='third'?(driving?180:125)/Math.max(.65,view.zoom||1):0,pitch=mode==='third'?clamp(.28+(view.pitch||0),.08,.9):clamp(view.pitch||0,-.65,.65),z=mode==='third'?eye+distance*Math.sin(pitch):eye;
+ const cx=Math.cos(yaw),cy=Math.sin(yaw);if(distance){for(let t=10;t<=distance;t+=5){const x=player.x-cx*t,y=player.y-cy*t;if(solids.some(b=>x>b.x-7&&x<b.x+b.w+7&&y>b.y-7&&y<b.y+b.h+7)){distance=Math.max(8,t-10);z=eye+distance*Math.sin(pitch);break;}}}
+ return{x:player.x-cx*distance,y:player.y-cy*distance,z,yaw,pitch,near:3,far:1800,fov:clamp(Math.PI*.34/(mode==='first'?Math.sqrt(view.zoom||1):1),Math.PI*.25,Math.PI*.45)};}
+function viewPoint(p,camera){const x=p.x-camera.x,y=p.y-camera.y,z=(p.z||0)-camera.z,c=Math.cos(camera.yaw),s=Math.sin(camera.yaw),forward=x*c+y*s;return{right:-x*s+y*c,up:forward*Math.sin(camera.pitch)+z*Math.cos(camera.pitch),depth:forward*Math.cos(camera.pitch)-z*Math.sin(camera.pitch)};}
+function clipPoint(p,camera,w,h){const v=viewPoint(p,camera),f=h/(2*Math.tan(camera.fov/2)),near=camera.near,far=camera.far;return{x:v.right*f/(w/2),y:v.up*f/(h/2),z:(far+near)/(far-near)*v.depth-2*far*near/(far-near),w:v.depth};}
+function screenPoint(p,camera,w,h){const v=clipPoint(p,camera,w,h);if(v.w<camera.near)return null;return{x:(v.x/v.w+1)*w/2,y:(1-v.y/v.w)*h/2,depth:v.w};}
+function rayAt(x,y,camera,w,h){const f=h/(2*Math.tan(camera.fov/2)),right=(x-w/2)/f,up=-(y-h/2)/f,forward=Math.cos(camera.pitch)+up*Math.sin(camera.pitch),z=-Math.sin(camera.pitch)+up*Math.cos(camera.pitch),c=Math.cos(camera.yaw),s=Math.sin(camera.yaw);return{x:forward*c-right*s,y:forward*s+right*c,z};}
+root.SCMPerspectiveCamera={cameraFor,viewPoint,clipPoint,screenPoint,rayAt};if(typeof module!=='undefined')module.exports=root.SCMPerspectiveCamera;
+})(typeof window!=='undefined'?window:globalThis);
