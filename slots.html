@@ -88,6 +88,7 @@ fitViewport();
 
 const fmt=n=>Number(n).toLocaleString('ru-RU'),reels=[...document.querySelectorAll('.reel')];
 let state=null,busy=false,allIn=false,audio=null,muted=false;
+let spinRevision=0,stateRequest=0;
 
 const symbolIds={'🍒':'cherry','🍋':'lemon','🔔':'bell','💎':'diamond','7':'exclusive','SCM★':'exclusive','SCM':'scm'};
 const symbolOrder=['🍋','🍒','🔔','💎','SCM★'];
@@ -154,10 +155,10 @@ controls()}
 let clearingRecent=false;
 $('clearRecent').onclick=async()=>{if(clearingRecent||busy||held||!state?.can_clear_recent)return;if(!confirm('Очистить общую ленту последних выигрышей? Балансы и личная история сохранятся.'))return;clearingRecent=true;controls();try{await api('recent/clear',{});await refresh()}catch(e){$('wins').replaceChildren();const p=document.createElement('p');p.id='clearRecentStatus';p.className='error';p.textContent=e.message;$('wins').append(p)}finally{clearingRecent=false;controls()}};
 let initialResultShown=false;
-async function refresh(){state=await api('state');render();if(!initialResultShown){initialResultShown=true;if(state.history?.length){showResult(state.history[0],false);paintGrid(resultGrid(state.history[0]));highlightLines(state.history[0])}}}
+async function refresh(){const revision=spinRevision,request=++stateRequest;const fresh=await api('state');if(busy||revision!==spinRevision||request!==stateRequest)return;state=fresh;render();if(!initialResultShown){initialResultShown=true;if(state.history?.length){showResult(state.history[0],false);paintGrid(resultGrid(state.history[0]));highlightLines(state.history[0])}}}
 function fireworks(){const layer=document.createElement('div');layer.className='confetti';document.body.append(layer);for(let i=0;i<35;i++){const e=document.createElement('span');e.className='spark';e.textContent=i%2?'✦':'Е';e.style.left=Math.random()*100+'%';e.style.animationDelay=Math.random()*.6+'s';layer.append(e)}setTimeout(()=>layer.remove(),3500)}
 const delay=ms=>new Promise(r=>setTimeout(r,ms));
-async function run(){if(busy)return;initAudio();busy=true;const began=performance.now();triggerLever();$('cabinet').classList.remove('win','loss','jackpot');document.querySelectorAll('.payline').forEach(x=>x.classList.remove('winning','losing'));$('result').textContent='Барабаны вращаются…';$('result').className='result';controls();
+async function run(){if(busy)return;initAudio();busy=true;spinRevision++;let completed=false;const began=performance.now();triggerLever();$('cabinet').classList.remove('win','loss','jackpot');document.querySelectorAll('.payline').forEach(x=>x.classList.remove('winning','losing'));$('result').textContent='Барабаны вращаются…';$('result').className='result';controls();
 let ticket=pending;if(!ticket){ticket={stake:betValue(),lines:selectedLines,request_key:crypto.randomUUID()};remember(ticket)}
 const animated=!window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 if(animated)startReels();startSpinSound();
@@ -165,9 +166,12 @@ try{const result=await api('spin',ticket);const grid=resultGrid(result);
 if(animated){await delay(Math.max(0,650-(performance.now()-began)));await Promise.all(reels.map((el,i)=>landReel(el,grid.map(row=>row[i]),i)));await delay(430)}else paintGrid(grid);
 stopSpinSound();remember(null);allIn=false;showResult(result);highlightLines(result);
 if(result.net>0||result.outcome==='jackpot'){$('cabinet').classList.add('win');if(result.outcome==='jackpot')$('cabinet').classList.add('jackpot');melody(result.outcome==='jackpot');if(result.outcome==='jackpot')fireworks();try{tg?.HapticFeedback?.notificationOccurred('success')}catch(_){}}else if(result.won>0){tone(392,.25,'sine',.055)}else{$('cabinet').classList.add('loss');tone(110,.22,'triangle',.035)}
-try{await refresh()}catch(_){state.balance=result.balance;state.jackpot=result.jackpot;state.today++;render()}
+// The committed spin receipt is authoritative; history must never hold the spin lock.
+state.balance=result.balance;state.jackpot=result.jackpot;
+if(!state.history.some(x=>x.id===result.id)){state.history.unshift(result);state.history=state.history.slice(0,30);if(!result.replayed)state.today++}
+render();completed=true;
 }catch(e){stopHold();if(e.status>=400&&e.status<500)remember(null);$('result').textContent=e.message+(pending?' · Ставку не повторяйте: нажмите «Проверить вращение».':'');$('result').className='result error'}
-finally{stopSpinSound();cleanupReels();busy=false;controls();nextHeldSpin()}}
+finally{stopSpinSound();cleanupReels();busy=false;controls();nextHeldSpin();if(completed)void refresh().catch(()=>{})}}
 $('retry').onclick=run;
 
 function singleSpin(){if(busy||$('spin').disabled)return;if(allIn||totalBet()===state.balance){$('confirmText').textContent='Поставить '+fmt(totalBet())+' Е: '+selectedLines+' линии × '+fmt(betValue())+' Е. Остаток: '+fmt(state.balance-totalBet())+' Е?';$('confirm').showModal()}else void run()}
