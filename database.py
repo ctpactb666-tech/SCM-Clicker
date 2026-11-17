@@ -1049,6 +1049,9 @@ class Database:
                     label=f"перед {new_status} {datetime.now():%Y-%m-%d %H:%M:%S}",
                     _commit=False,
                 )
+                if new_status == "closed" and slot.status == "open":
+                    self._refund_cancelled_guest_payments(2)
+                self._clear_guest_payment_links(2)
                 self._archive_clear_collection_two(slot, new_status if new_status != "draft" else slot.status)
             if slot_number == 2 and new_status in ("closed", "finished", "draft"):
                 from models import CollectionTopup
@@ -1068,6 +1071,7 @@ class Database:
     def _archive_clear_collection_two(self, slot, outcome):
         """Caller holds the collection lock and saved its full backup."""
         from models import CollectionEntry, CollectionEntryArchive
+        self._clear_guest_payment_links(2)
         entries = self.db.query(CollectionEntry).filter_by(collection_id=slot.id).all()
         fields = ("collection_id", "user_id", "display_name", "username",
                   "game_nickname", "game_tag", "role", "tickets", "ruby_amount",
@@ -1130,6 +1134,7 @@ class Database:
     def _stage_primary_round_close(self):
         """Caller holds the primary admission lock; commit is owned by caller."""
         self.create_backup("Перед очисткой текущего состава сбора №1", _commit=False)
+        self._clear_guest_payment_links(1)
         self.db.query(Participant).update({
             "role": ParticipantRole.PENDING, "tickets": 0, "ruby_amount": 0,
             "total_price": 0, "paid": False, "is_guest": False, "guest_via_plus": False,
@@ -1153,7 +1158,7 @@ class Database:
         for key in ("collection_open", "plus_guest_extra_slots"):
             Database._settings_cache.pop(key, None)
 
-    def close_primary_round(self, *, only_if_closed=False):
+    def close_primary_round(self, *, only_if_closed=False, refund_cancelled=False):
         """Snapshot and clear all round-specific fields atomically; keep profiles/balances."""
         try:
             self._lock_primary_collection_capacity()
@@ -1170,6 +1175,8 @@ class Database:
             if only_if_closed and not count:
                 self.db.rollback()
                 return 0
+            if refund_cancelled and self._primary_live_setting("rating_primary_round_counted", "0") != "1":
+                self._refund_cancelled_guest_payments(1)
             self._stage_primary_round_close()
             self.db.commit()
             self.db.expire_all()
@@ -2337,6 +2344,79 @@ class Database:
             self.db.rollback()
             raise
 
+    def _remember_guest_payment(self, slot_number, profile_id, payment):
+        """Link the exact debit to this live admission without a schema migration."""
+        self.db.add(payment)
+        self.db.flush()
+        key = f"guest_e_payment:{slot_number}:{profile_id}"
+        row = self.db.query(Settings).filter_by(key=key).first()
+        if row is None:
+            self.db.add(Settings(key=key, value=str(payment.id)))
+        else:
+            row.value = str(payment.id)
+
+    def _clear_guest_payment_links(self, slot_number):
+        self.db.query(Settings).filter(
+            Settings.key.like(f"guest_e_payment:{slot_number}:%")
+        ).delete(synchronize_session=False)
+
+    def _refund_cancelled_guest_payments(self, slot_number):
+        """Caller holds the round lock; refund, archive and close commit together.
+
+        Refund the original debit into its original wallet, independent of the
+        current tariff/chat settings. The debit-specific reason prevents repeats.
+        For admissions made before payment links existed, only a live E-paid
+        guest may select the latest matching debit from that collection.
+        """
+        if slot_number == 1:
+            profiles = [p.user_id for p in self.get_all_participants()
+                        if p.role == ParticipantRole.GUEST and p.guest_via_plus]
+        else:
+            profiles = [e.user_id for e in self.get_collection_entries(2)
+                        if e.role == "guest" and e.receipt_status == "redeemed_e"]
+        reason = "redeem_guest" if slot_number == 1 else "redeem_guest2"
+        refunded = 0
+        selected_payments = set()
+        for profile_id in sorted(profiles, key=lambda uid: (abs(uid), uid)):
+            self._lock_plus_wallet(abs(profile_id))
+            link = self.db.query(Settings).filter_by(
+                key=f"guest_e_payment:{slot_number}:{profile_id}").first()
+            if link is not None and link.value == "0":
+                continue
+            query = self.db.query(PlusPoint).filter(
+                PlusPoint.receiver_id == abs(profile_id),
+                PlusPoint.reason == reason, PlusPoint.amount < 0)
+            if selected_payments:
+                query = query.filter(~PlusPoint.id.in_(selected_payments))
+            if link is not None:
+                query = query.filter(PlusPoint.id == int(link.value))
+            payment = query.order_by(PlusPoint.id.desc()).first()
+            if link is None:
+                # Legacy free passes shared the paid-guest flags. Refuse an
+                # ambiguous historical debit rather than minting E.
+                from sqlalchemy import inspect, text
+                if inspect(self.db.connection()).has_table("scm_roulette_inventory"):
+                    last_pass = self.db.execute(text(
+                        "SELECT MAX(activated_at) FROM scm_roulette_inventory "
+                        "WHERE user_id=:uid AND kind='pass' AND status='used'"
+                    ), {"uid": abs(profile_id)}).scalar()
+                    if last_pass is not None and (payment is None or
+                            str(last_pass) >= str(payment.created_at)):
+                        raise ValueError("Старый гость с пропуском: источник оплаты неоднозначен. Обратитесь к суперадминистратору до закрытия сбора.")
+            if payment is None:
+                raise ValueError("Не найдено списание Е за гостя. Закрытие отменено; обратитесь к суперадминистратору.")
+            selected_payments.add(payment.id)
+            refund_reason = f"e_refund:{payment.id}"
+            if self.db.query(PlusPoint.id).filter_by(reason=refund_reason).first():
+                continue
+            self.db.add(PlusPoint(
+                chat_id=payment.chat_id, giver_id=payment.giver_id,
+                receiver_id=payment.receiver_id, amount=-payment.amount,
+                reason=refund_reason))
+            self.db.flush()
+            refunded += -payment.amount
+        return refunded
+
     def _lock_plus_wallet(self, user_id: int):
         """Use the exact per-user PostgreSQL advisory lock shared with Clicker E spending.
 
@@ -2353,10 +2433,17 @@ class Database:
         Reading under _lock_plus_wallet makes the check atomic with the debit.
         """
         now = now or datetime.now()
+        from sqlalchemy import cast, String
+        from sqlalchemy.orm import aliased
+        refund = aliased(PlusPoint)
+        refunded = self.db.query(refund.id).filter(
+            refund.reason == "e_refund:" + cast(PlusPoint.id, String)
+        ).exists()
         recent = self.db.query(PlusPoint.created_at).filter(
             PlusPoint.receiver_id == abs(real_user_id),
             PlusPoint.amount < 0,
             PlusPoint.reason.in_(("redeem_guest", "redeem_guest2")),
+            ~refunded,
             PlusPoint.created_at > now - timedelta(days=7),
         ).order_by(PlusPoint.created_at.desc(), PlusPoint.id.desc()).limit(2).all()
         if len(recent) < 2:
@@ -2479,7 +2566,7 @@ class Database:
                 role="guest", is_guest=True, tickets=0, ruby_amount=0, total_price=0,
                 receipt_status="redeemed_e", approved_at=datetime.now(),
             ))
-            self.db.add(PlusPoint(chat_id=chat_id, giver_id=wallet_user_id,
+            self._remember_guest_payment(2, user_id, PlusPoint(chat_id=chat_id, giver_id=wallet_user_id,
                                   receiver_id=wallet_user_id, amount=-expected_cost,
                                   reason="redeem_guest2"))
             self.db.commit()
@@ -3423,7 +3510,7 @@ class Database:
                 raise ValueError("Гостевые места закончились — баллы не списаны")
             if sum(bool(p.guest_via_plus) for p in approved_guests) >= plus_slot_cap:
                 raise ValueError("Места за Е-баллы уже заняты — баллы не списаны")
-            self.db.add(PlusPoint(
+            self._remember_guest_payment(1, user_id, PlusPoint(
                 chat_id=chat_id, giver_id=real_user_id, receiver_id=real_user_id,
                 amount=-cost, reason="redeem_guest",
             ))
