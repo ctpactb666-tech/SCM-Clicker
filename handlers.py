@@ -8012,7 +8012,7 @@ async def handle_collection_slot_choice(callback: CallbackQuery, state: FSMConte
             await callback.message.answer(
                 ("🎯 Завершить сбор №2? Будет опубликован финальный список подтверждённых участников."
                  if action == "complete" else
-                 "⏸ Закрыть сбор №2? Приём заявок остановится. Возможные возвраты выполняются вручную."),
+                 "⏸ Отменить несостоявшийся сбор №2? Ебалы за гостевые места вернутся автоматически. Возвраты прочих оплат выполняются вручную."),
                 reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
                     InlineKeyboardButton(text="✅ Подтвердить", callback_data=f"scm2_confirm:{target}"),
                     InlineKeyboardButton(text="❌ Отмена", callback_data="collection_two_status_menu"),
@@ -10956,7 +10956,9 @@ async def _apply_collection_two_status(callback: CallbackQuery, status: str):
         await callback.message.edit_reply_markup(reply_markup=None)
     except Exception:
         logger.warning("Не удалось убрать старые кнопки статуса второго сбора")
-    await callback.message.answer(f"✅ Статус сбора №2 изменён: {status}. Сбор №1 не затронут.")
+    await callback.message.answer(
+        f"✅ Статус сбора №2 изменён: {status}. Сбор №1 не затронут."
+        + (" Ебалы за гостевые места возвращены на счета." if status == "closed" else ""))
     announcements = {
         "open": "🔵 Сбор №2 открыт! Нажмите «🎟 УЧАСТВОВАТЬ» в личном чате с ботом и выберите сбор №2.",
         "closed": "⏸ Сбор №2 закрыт администратором. Приём заявок и чеков остановлен.",
@@ -17928,7 +17930,7 @@ async def process_close_captcha(message: Message, state: FSMContext):
         "*СБОР НЕ СОСТОЯЛСЯ ИЛИ ВСЁ-ТАКИ НЕТ?*\n\n"
         "Все участники (донатеры/спонсоры/гости) тихо сбросятся в «⏳ Ожидают "
         "выбора роли» без уведомлений, статистика обнулится. Деньги оплатившим "
-        "донатерам и спонсорам вернуть нужно будет самостоятельно вручную - "
+        "донатерам и спонсорам вернуть нужно будет самостоятельно вручную. Ебалы за гостевые места вернутся автоматически - "
         "перед сбросом автоматически сделается бэкап со всеми данными на "
         "случай, если понадобится посмотреть, кому сколько возвращать.",
         reply_markup=InlineKeyboardMarkup(inline_keyboard=[
@@ -17973,7 +17975,11 @@ async def admin_close_collection_really(callback: CallbackQuery, state: FSMConte
             for p in participants if p.role in (ParticipantRole.DONAT, ParticipantRole.RUBY, ParticipantRole.GUEST)
         ]
 
-        db.close_primary_round()
+        try:
+            db.close_primary_round(refund_cancelled=True)
+        except ValueError as exc:
+            await callback.message.answer(f"❌ Сбор не закрыт: {exc}", parse_mode=None)
+            return
 
         db.reset_stats()
 
