@@ -40,7 +40,7 @@ button:not(.tool):not(:disabled):active{filter:brightness(1.1);transform:transla
 
 .result.result-simple{grid-template-columns:minmax(0,1fr) auto;align-content:center;gap:10px;padding:8px 14px}.result-simple .result-label{font-size:13px;letter-spacing:1.2px}.result-simple .result-amount{grid-row:auto;grid-column:auto;font-size:clamp(26px,7vw,36px)}
 #recent h2{margin-bottom:1px;display:flex;align-items:center;justify-content:space-between;gap:5px;min-height:15px}#recent h2 span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}#clearRecent{flex:none;font:600 9px system-ui;letter-spacing:0;line-height:13px;padding:0 6px;min-height:15px;border-radius:5px;color:#efd49b;border-color:#a9874d;background:#211d18}#clearRecentStatus{font-size:10px}
-#historybody .note{white-space:pre-line} #casinoBack{flex:none;width:28px;height:36px;padding:0;font-size:28px;border-color:#9a7b45}header{gap:6px}@media(max-width:370px){header h1{font-size:18px}.wallet{min-width:85px;padding:5px 8px}} </style></head><body>
+#historybody .note{white-space:pre-line} #casinoBack{flex:none;width:28px;height:36px;padding:0;font-size:28px;border-color:#9a7b45}header{gap:6px}@media(max-width:370px){header h1{font-size:18px}.wallet{min-width:85px;padding:5px 8px}} </style><script src="/assets/city/portal.js?v=city-alpha-26"></script></head><body>
 <svg xmlns="http://www.w3.org/2000/svg" width="0" height="0" aria-hidden="true" style="position:absolute"><defs>
 <linearGradient id="red" x2=".7" y2="1"><stop stop-color="#ff9481"/><stop offset=".3" stop-color="#ee2536"/><stop offset="1" stop-color="#7a0016"/></linearGradient>
 <linearGradient id="green" x2=".6" y2="1"><stop stop-color="#bbf36a"/><stop offset=".5" stop-color="#49921c"/><stop offset="1" stop-color="#143b09"/></linearGradient>
@@ -187,8 +187,8 @@ $('spin').onkeyup=e=>{if(e.key===' '||e.key==='Enter'){e.preventDefault();if(hol
 $('cancel').onclick=()=>$('confirm').close();$('accept').onclick=()=>{$('confirm').close();run()};
 document.querySelectorAll('[data-panel]').forEach(b=>b.onclick=()=>{if(held&&holdStarted)return;document.querySelectorAll('dialog[open]').forEach(d=>d.close());$(b.dataset.panel).showModal()});document.querySelectorAll('[data-close]').forEach(b=>b.onclick=()=>$(b.dataset.close).close());
 document.addEventListener('visibilitychange',()=>{if(document.hidden){stopHold();stopReelSounds();stopJackpotSound();audio?.suspend()}else if(!busy){refresh().catch(e=>{$('result').textContent=e.message})}});
-function returnToCasino(){const panel=document.querySelector('dialog[open]');if(panel){panel.close();return}stopHold();if(busy||pending){$('result').textContent='Дождитесь результата вращения';return}stopReelSounds();stopJackpotSound();location.assign('/casino'+location.search+location.hash)}
-$('casinoBack').onclick=returnToCasino;
+function returnToCasino(){const panel=document.querySelector('dialog[open]');if(panel){panel.close();return}stopHold();if(busy||pending){$('result').textContent='Дождитесь результата вращения';return}stopReelSounds();stopJackpotSound();if(window.SCMCityPortal?.fromCity)window.SCMCityPortal.back();else location.assign('/casino'+location.search+location.hash)}
+$('casinoBack').onclick=returnToCasino;if(window.SCMCityPortal?.fromCity)$('casinoBack').setAttribute('aria-label','Вернуться к игровому аппарату');
 try{tg?.BackButton?.show();tg?.BackButton?.onClick(returnToCasino)}catch(_){}
 refresh().then(()=>{if(pending)$('result').textContent='Есть незавершённый запрос. Проверьте его результат кнопкой ниже.'}).catch(e=>{$('result').textContent=e.message;$('result').className='result error';$('spin').textContent='Игра недоступна'});
 

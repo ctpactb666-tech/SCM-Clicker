@@ -1280,7 +1280,7 @@ class CityTests(unittest.TestCase):
             else:x,y,w,h=r['x1'],r['y1']-r['half'],r['x2']-r['x1'],r['half']*2
             for b in city.BUILDINGS:
                 overlap=min(x+w,b['x']+b['w'])-max(x,b['x'])>0 and min(y+h,b['y']+b['h'])-max(y,b['y'])>0
-                if b.get('kind')=='fuel' and r['kind']=='driveway':
+                if r['kind']=='driveway' and (b.get('kind')=='fuel' or b.get('kind')=='impound' and r.get('parking')=='impound'):
                     for solid in b['solids']:
                         blocked=min(x+w,solid['x']+solid['w'])-max(x,solid['x'])>0 and min(y+h,solid['y']+solid['h'])-max(y,solid['y'])>0
                         self.assertFalse(blocked,(r,solid))
@@ -1566,6 +1566,57 @@ class CityTests(unittest.TestCase):
         self.assertTrue(city.city_free(pond['x']+pond['w']/2,bridge['y']+7))
         self.assertFalse(city.city_free(pond['x']+pond['w']/2,bridge['y']+6.9))
 
+
+
+    def test_all_parking_bays_and_access_corridors_clear_solids(self):
+        ids=set()
+        for bay in city.PARKING:
+            self.assertNotIn(bay['id'],ids);ids.add(bay['id'])
+            for x in [bay['x']+1,bay['x']+bay['w']/2,bay['x']+bay['w']-1]:
+                for y in [bay['y']+1,bay['y']+bay['h']/2,bay['y']+bay['h']-1]:self.assertTrue(city.city_free(x,y),(bay['id'],x,y))
+        for area in city.PARKING_AREAS:
+            self.assertTrue(area['access']);self.assertTrue(set(area['bays'])<=ids)
+            for road in area['access']:
+                for i in range(21):
+                    x=road['x1']+(road['x2']-road['x1'])*i/20;y=road['y1']+(road['y2']-road['y1'])*i/20
+                    for d in [-18,0,18]:self.assertTrue(city.city_free(x+(d if road['x1']==road['x2'] else 0),y+(d if road['y1']==road['y2'] else 0)),(area['id'],x,y,d))
+
+    def test_venue_entry_requires_nearby_player_on_foot(self):
+        for item in ['casino','ebank','unknown']:
+            with self.assertRaises(ValueError):city.operate(1,self.request('venue_enter',item=item),101)
+        self.buy('compact');self.position(1,2620,405)
+        city.operate(1,self.request('drive',item='compact'),101)
+        with self.assertRaises(ValueError):city.operate(1,self.request('venue_enter',item='ebank'),102)
+
+    def test_atm_slots_and_poker_launch_resume_and_return_to_street(self):
+        for item,point in [('ebank',[2620,405]),('casino',[610,2385])]:
+            self.position(1,*point)
+            enter=self.request('venue_enter',item=item)
+            result=city.operate(1,enter,101)
+            self.assertEqual(result['space']['venue'],item)
+            self.assertEqual(len(result['space']['machines']),3 if item=='ebank' else 5)
+            replay=city.operate(1,enter,102);self.assertEqual(replay['self']['scene'],'venue:'+item)
+            with self.assertRaises(ValueError):city.operate(1,self.request('venue_app',item=result['space']['machines'][0]['id']),103)
+            for machine in result['space']['machines']:
+                self.position(1,machine['x'],machine['y'],scene='venue:'+item)
+                launched=city.operate(1,self.request('venue_app',item=machine['id']),104)
+                self.assertEqual(launched['state']['_venue_app']['path'],machine['path'])
+                resumed=city.operate(1,self.request('resume'),105)
+                self.assertEqual(resumed['self']['scene'],'venue:'+item)
+                self.assertEqual([resumed['self']['x'],resumed['self']['y']],[machine['x'],machine['y']])
+                self.assertEqual(resumed['balance'],100000)
+            self.position(1,*result['space']['exit'],scene='venue:'+item)
+            out=city.operate(1,self.request('exit'),106)
+            self.assertEqual(out['self']['scene'],'city');self.assertEqual([out['self']['x'],out['self']['y']],point)
+
+    def test_venue_movement_uses_room_walls_and_fixtures(self):
+        self.position(1,2620,405);city.operate(1,self.request('venue_enter',item='ebank'),101)
+        self.position(1,12,6,scene='venue:ebank',moved=101)
+        moved=city.operate(1,{'action':'move','x':12,'y':3,'angle':0},102)
+        self.assertGreater(moved['self']['y'],4)
+        self.assertTrue(city.venues.free('venue:ebank',moved['self']['x'],moved['self']['y']))
+        self.assertFalse(city.venues.free('venue:ebank',0,0))
+        with self.assertRaises(ValueError):city.operate(1,self.request('exit'),103)
 
 
 if __name__=='__main__':unittest.main()

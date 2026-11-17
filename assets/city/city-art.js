@@ -41,7 +41,11 @@ function buildingSurface(b,kind,asset,geometry,night){
   for(const u of [.22,.72]){const q=project(w*u,-b.h*.55),xx=q.x,yy=q.y-height;polygon(ctx,[{x:xx,y:yy},{x:xx+30,y:yy},{x:xx+37,y:yy-18},{x:xx+7,y:yy-18}],'#969e96','#c0c3b1');polygon(ctx,[{x:xx,y:yy},{x:xx+30,y:yy},{x:xx+30,y:yy+10},{x:xx,y:yy+10}],'#525f62');for(let j=4;j<27;j+=5){ctx.fillStyle='#34464b';ctx.fillRect(xx+j,yy+2,2,6);}}
   // Use just the original front artwork. Its baked side and roof must not move the base.
   const facadeTop=facadeTops[kind]||.34;ctx.fillStyle=night>.65?'#5b6260':'#c1b69b';ctx.fillRect(0,-height,w,height);
-  ctx.drawImage(asset,asset.width*.065,asset.height*facadeTop,asset.width*.755,asset.height*(.975-facadeTop),0,-height,w,height);
+  if(w<=650){ctx.drawImage(asset,asset.width*.065,asset.height*facadeTop,asset.width*.755,asset.height*(.975-facadeTop),0,-height,w,height);}else{
+   const centerWidth=380,left=(w-centerWidth)/2;ctx.drawImage(asset,asset.width*.065,asset.height*facadeTop,asset.width*.755,asset.height*(.975-facadeTop),left,-height,centerWidth,height);
+   for(const [start,end]of [[0,left],[left+centerWidth,w]]){ctx.fillStyle=night>.65?'#354a50':'#626a66';ctx.fillRect(start,-height,end-start,height*.24);for(let x=start;x<end-5;x+=105){const ww=Math.min(96,end-x-5);ctx.drawImage(asset,asset.width*.09,asset.height*(facadeTop+.19),asset.width*.22,asset.height*(.96-facadeTop-.19),x+4,-height*.76,ww,height*.73);ctx.fillStyle='#c5bd9c';ctx.fillRect(x,-height*.76,4,height*.76);}}
+  }
+
   if(Math.abs(doorOffset-w/2)>60&&doorOffset>28&&doorOffset<w-28){ctx.fillStyle='#354a4e';ctx.fillRect(doorOffset-20,-65,40,65);ctx.fillStyle=night>.25?'#ba9d65':'#829e99';ctx.fillRect(doorOffset-16,-61,32,57);ctx.fillStyle='#dfce99';ctx.fillRect(doorOffset+9,-30,3,6);}
   ctx.fillStyle=night>.65?'#53605e':'#9c9a88';ctx.fillRect(0,-5,w,5);ctx.strokeStyle='#e4d7b966';ctx.lineWidth=2;ctx.strokeRect(0,-height,w,height);
 
@@ -63,7 +67,8 @@ function decorationFits(map,type,x,y,s=1){const radius=decorRadius(type)*s;
  const intersects=b=>x+radius>b.x&&x-radius<b.x+b.w&&y+radius>b.y&&y-radius<b.y+b.h;
  if(x-radius<0||y-radius<0||x+radius>map.w||y+radius>map.h)return false;
  if((map.roads||[]).some(r=>intersects(roadBounds(r,5))))return false;
- if((map.parking||[]).some(intersects))return false;
+ if((map.parking||[]).some(intersects)||(map.parking_areas||[]).some(intersects))return false;
+ if((map.walkways||[]).some(p=>intersects({x:Math.min(p.from[0],p.to[0])-p.width/2,y:Math.min(p.from[1],p.to[1])-p.width/2,w:Math.abs(p.from[0]-p.to[0])+p.width,h:Math.abs(p.from[1]-p.to[1])+p.width})))return false;
  if((map.buildings||[]).some(b=>b.kind!=='park'&&intersects(b)))return false;
  return true;
 }
@@ -73,6 +78,7 @@ function decorations(map,onRoad){const out=[],seen=new Set(),add=(type,x,y,s=1,v
  seen.add(key);out.push({type,x,y,s,variant});};
  // Reserve functional seats first, so trees never swallow a place where players can sit.
  for(const bench of map.benches||[]){add('bench',bench.x,bench.y);add('lamp',bench.x+48,bench.y+4);}
+ for(const r of map.roads||[]){if(r.kind!=='street')continue;const horizontal=r.y1===r.y2,length=Math.hypot(r.x2-r.x1,r.y2-r.y1);for(let d=150;d<length-100;d+=260)for(const sign of [-1,1])add('lamp',horizontal?r.x1+d:r.x1+sign*(r.half+12),horizontal?r.y1+sign*(r.half+12):r.y1+d,.85);}
  for(const b of map.buildings||[])if(b.kind==='park'){
   const pathClear=(x,y)=>Math.abs(x-(b.x+b.w/2))>42&&Math.abs(y-(b.y+b.h/2))>42;
   for(let x=b.x+86;x<b.x+b.w-60;x+=145)for(const y of [b.y+100,b.y+b.h-95])if(pathClear(x,y))add('tree',x,y,1.1,Math.floor(x/145)%4);
@@ -89,7 +95,8 @@ function material(kind,night=0){const bucket=night>.65?2:night>.25?1:0,key=kind+
 function park(ctx,b,night){ctx.fillStyle=night>.65?'#263e35':'#7b9566';ctx.beginPath();ctx.roundRect(b.x,b.y,b.w,b.h,22);ctx.fill();const g=ctx.createLinearGradient(b.x,b.y,b.x+b.w,b.y+b.h);g.addColorStop(0,night>.65?'#344d38':'#9aad76');g.addColorStop(1,night>.65?'#1e3c32':'#658653');ctx.fillStyle=g;ctx.fillRect(b.x+14,b.y+14,b.w-28,b.h-28);ctx.save();ctx.globalAlpha=.45;ctx.fillStyle=material('grass',night);ctx.fillRect(b.x+14,b.y+14,b.w-28,b.h-28);ctx.restore();const path=()=>{ctx.beginPath();ctx.roundRect(b.x+40,b.y+40,b.w-80,b.h-80,26);ctx.moveTo(b.x+b.w/2,b.y);ctx.lineTo(b.x+b.w/2,b.y+b.h);ctx.moveTo(b.x,b.y+b.h/2);ctx.lineTo(b.x+b.w,b.y+b.h/2);};path();ctx.lineWidth=36;ctx.strokeStyle='#657456';ctx.stroke();path();ctx.lineWidth=28;ctx.strokeStyle=night>.65?'#78806d':'#c7bea2';ctx.stroke();for(let i=0;i<700;i++){const x=b.x+20+i*137%(b.w-40),y=b.y+20+i*251%(b.h-40);ctx.fillStyle=i%3?'#36583b1c':'#d8dfb42e';ctx.fillRect(x,y,2,1);}}
 function pond(ctx,b,time,night){const {x,y,w,h}=b,bridge=b.bridge||{x:x-16,y:y+h/2-24,w:w+32,h:48};ctx.fillStyle='#b6b39a';ctx.beginPath();ctx.roundRect(x-7,y-7,w+14,h+14,32);ctx.fill();const g=ctx.createLinearGradient(x,y,x+w,y+h);g.addColorStop(0,night>.65?'#294e60':'#79b0ac');g.addColorStop(.45,night>.65?'#285568':'#4f959b');g.addColorStop(1,night>.65?'#1c394b':'#2d6a7d');ctx.fillStyle=g;ctx.beginPath();ctx.roundRect(x+5,y+5,w-10,h-10,28);ctx.fill();ctx.save();ctx.clip();for(let i=0;i<14;i++){ctx.strokeStyle=i%2?'#dce7c93a':'#123d591d';ctx.lineWidth=1.2;ctx.beginPath();ctx.ellipse(x+w*(.15+(i*.071)% .7),y+14+(i*27+time*3)% (h-28),15+i%4*7,2,0,0,Math.PI*2);ctx.stroke();}ctx.restore();
  ctx.fillStyle='#6d513a';ctx.fillRect(bridge.x,bridge.y,bridge.w,bridge.h);for(let xx=bridge.x+2;xx<bridge.x+bridge.w;xx+=9){ctx.fillStyle=Math.floor(xx/9)%2?'#c09c6c':'#ae8a5e';ctx.fillRect(xx,bridge.y+2,7,bridge.h-4);}for(const yy of [bridge.y,bridge.y+bridge.h]){ctx.strokeStyle='#6e533b';ctx.lineWidth=3;ctx.beginPath();ctx.moveTo(bridge.x,yy-11);ctx.quadraticCurveTo(bridge.x+bridge.w/2,yy-23,bridge.x+bridge.w,yy-11);ctx.stroke();for(let xx=bridge.x;xx<=bridge.x+bridge.w;xx+=35){ctx.fillStyle='#75593d';ctx.fillRect(xx,yy-14,3,17);}}}
-function drawCar(ctx,{x,y,angle,color='#667985',model='sedan',braking=false,night=0,condition=100,now=0}){const suv=model==='g_class',sport=['sport','gt_r','hyper'].includes(model),L=suv?64:sport?68:62,W=suv?35:32,H=suv?15:10,c=Math.cos(angle),s=Math.sin(angle),point=(f,r,z=0)=>{const p=project(c*f-s*r,s*f+c*r);return{x:p.x,y:p.y-z};};
+function drawCar(ctx,options){if(root.SCMVehicleArt)return root.SCMVehicleArt.draw(ctx,options,root.SCMCityArt);return legacyCar(ctx,options);}
+function legacyCar(ctx,{x,y,angle,color='#667985',model='sedan',braking=false,night=0,condition=100,now=0}){const suv=model==='g_class',sport=['sport','gt_r','hyper'].includes(model),L=suv?64:sport?68:62,W=suv?35:32,H=suv?15:10,c=Math.cos(angle),s=Math.sin(angle),point=(f,r,z=0)=>{const p=project(c*f-s*r,s*f+c*r);return{x:p.x,y:p.y-z};};
  billboard(ctx,x,y,()=>{const hull=[point(L/2,-W/2),point(L/2,W/2),point(-L/2,W/2),point(-L/2,-W/2)],top=hull.map(p=>({x:p.x,y:p.y-H}));polygon(ctx,hull.map(p=>({x:p.x+6,y:p.y+6})),'#10202b55');
   for(const f of [-L*.3,L*.3])for(const r of [-W*.51,W*.51]){const p=point(f,r,3);ctx.fillStyle='#111e25';ctx.beginPath();ctx.ellipse(p.x,p.y,5,6,0,0,Math.PI*2);ctx.fill();ctx.fillStyle='#9fa6a4';ctx.beginPath();ctx.ellipse(p.x,p.y,2,3,0,0,Math.PI*2);ctx.fill();}
   const shade=ctx.createLinearGradient(-30,-30,35,20);shade.addColorStop(0,color);shade.addColorStop(1,'#263c46');for(let i=0;i<4;i++){const j=(i+1)%4;if(hull[i].y+hull[j].y>0)polygon(ctx,[hull[i],hull[j],top[j],top[i]],shade,'#172b3766');}polygon(ctx,top,color,'#172b3777');

@@ -444,7 +444,7 @@ body:not(.in-hand) .only-playing{display:none!important}body:not(.in-hand) .mess
 }
 #gameScene .seat.mine .avatar{border-color:#f2d68c;box-shadow:0 0 10px #f5cd5555,inset 0 -7px 10px #010912aa}
 #gameScene .seat.folded .avatar{filter:saturate(.35) brightness(.65)!important}
-</style></head><body><div id="safeAreaProbe" aria-hidden="true"></div><div id="gameScene">
+</style><script src="/assets/city/portal.js?v=city-alpha-26"></script></head><body><div id="safeAreaProbe" aria-hidden="true"></div><div id="gameScene">
 <header><button id="back" aria-label="Вернуться в казино">← В казино</button><h1>SCM POKER</h1><div id="wallet"><span class="wallet-icon" aria-hidden="true">◉</span><small>Баланс</small><strong id="balance">— Е</strong></div><button id="menu" aria-label="Меню покера" aria-controls="menuPanel" aria-haspopup="true" aria-expanded="false">☰ МЕНЮ</button></header>
 <main><div class="toolbar"><span><strong id="tableName">SCM Poker</strong> · <span id="blinds">—</span></span><button id="tables">Столы · <span id="occupied">0/9</span></button></div>
 <section class="stage" aria-label="Покерный стол на девять мест"><div class="felt"><div class="watermark">SCM Poker<small>TEXAS HOLD’EM · 2–9 ИГРОКОВ</small></div></div>
@@ -733,7 +733,7 @@ let casinoRedirecting=false;
 function goCasino(){
  if(casinoRedirecting)return;
  casinoRedirecting=true;
- location.assign('/casino'+location.search+location.hash);
+ if(window.SCMCityPortal?.fromCity)window.SCMCityPortal.back();else location.assign('/casino'+location.search+location.hash);
 }
 function leave(toCasino){if(!app?.own_table){if(toCasino)goCasino();return}if(pending||busy){message('Сначала проверьте результат последнего действия',true);return}confirmAction('Выйти из-за стола?',current()?.hand?(current().seats[current().own_seat]?.stack===0?'Вы уже поставили ва-банк. Раздача будет доиграна, ваша доля банка вернётся на общий баланс.':'Текущие карты будут сброшены. Оставшиеся фишки вернутся после завершения раздачи.'):'Оставшиеся фишки вернутся на общий баланс SCM.',()=>{exitAfter=toCasino;request('leave')})}
 function back(){if(document.querySelector('dialog[open]')){closePanels();return}leave(true)}
