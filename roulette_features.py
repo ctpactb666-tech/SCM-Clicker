@@ -1187,6 +1187,12 @@ def apply_guest_pass(telegram_user_id, pass_id, slot_number, *,
                     approved_at=datetime.now(),
                 ))
             # No E credit or debit: the prize directly exempts E admission.
+            key = f"guest_e_payment:{slot_number}:{profile_id}"
+            payment_link = db.db.query(Settings).filter_by(key=key).first()
+            if payment_link is None:
+                db.db.add(Settings(key=key, value="0"))
+            else:
+                payment_link.value = "0"
             pass_item.status = "used"
             pass_item.activated_at = datetime.utcnow()
             db.db.commit()
