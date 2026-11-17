@@ -720,10 +720,18 @@ function paintRoads(bounds){
  for(const r of roads){const b=box(r,16);rect(b.x,b.y,b.w,b.h,night>.3?'#77827d':'#b3b1a2');}
  for(const r of roads){const b=box(r);rect(b.x,b.y,b.w,b.h,r.kind==='driveway'?(night>.3?'#424e50':'#7a8581'):(night>.3?'#263339':'#4d5b60'));if(cityDrawing&&cityArt&&r.kind==='street'){ctx.fillStyle=cityArt.material('asphalt',night);ctx.fillRect(b.x,b.y,b.w,b.h);}}
  for(const r of roads){const b=box(r),horizontal=r.y1===r.y2,lo=horizontal?r.x1:r.y1,hi=horizontal?r.x2:r.y2;ctx.lineWidth=1;
-  for(let i=0;i<90;i++){const x=Math.max(bounds.x,b.x)+((i*157)%512),y=Math.max(bounds.y,b.y)+((i*83)%512);if(x<b.x+b.w&&y<b.y+b.h&&x<bounds.x+bounds.w&&y<bounds.y+bounds.h)rect(x,y,1.5,1,'#e2e0c319');}
+  for(let i=0;i<(cityDrawing&&cityArt?0:90);i++){const x=Math.max(bounds.x,b.x)+((i*157)%512),y=Math.max(bounds.y,b.y)+((i*83)%512);if(x<b.x+b.w&&y<b.y+b.h&&x<bounds.x+bounds.w&&y<bounds.y+bounds.h)rect(x,y,1.5,1,'#e2e0c319');}
   if(r.kind!=='street')continue;
   const crossing=t=>roads.some(o=>(o.x1===o.x2)!==(r.x1===r.x2)&&(horizontal?Math.abs(t-o.x1)<o.half+8&&r.y1>=o.y1-5&&r.y1<=o.y2+5:Math.abs(t-o.y1)<o.half+8&&r.x1>=o.x1-5&&r.x1<=o.x2+5));
   for(let t=Math.ceil(Math.max(lo,horizontal?bounds.x:bounds.y)/64)*64;t<Math.min(hi,horizontal?bounds.x+bounds.w:bounds.y+bounds.h)-30;t+=64)if(!crossing(t)&&!crossing(t+30)){if(horizontal)rect(t,r.y1-1,30,2,'#e4dfc696');else rect(r.x1-1,t,2,30,'#e4dfc696');}
+ }
+ // Curb edges follow each street corridor and stop at junctions.
+ if(cityDrawing&&cityArt)for(const r of roads){if(r.kind!=='street')continue;const horizontal=r.y1===r.y2,lo=horizontal?Math.min(r.x1,r.x2):Math.min(r.y1,r.y2),hi=horizontal?Math.max(r.x1,r.x2):Math.max(r.y1,r.y2);
+  const start=Math.max(lo,horizontal?bounds.x:bounds.y),end=Math.min(hi,horizontal?bounds.x+bounds.w:bounds.y+bounds.h);
+  for(let t=start;t<end;t+=8){const length=Math.min(8,end-t);for(const sign of [-1,1]){const x=horizontal?t:r.x1+sign*(r.half+1),y=horizontal?r.y1+sign*(r.half+1):t;
+   if(roads.some(o=>o!==r&&(()=>{const b=cityArt.roadBounds(o,2);return x>=b.x&&x<=b.x+b.w&&y>=b.y&&y<=b.y+b.h;})()))continue;
+   if(horizontal){rect(t,y,length,2,night>.65?'#89948a':'#e1dcc7');rect(t,y+2,length,1,'#35474866');}else{rect(x,t,2,length,night>.65?'#89948a':'#e1dcc7');rect(x+2,t,1,length,'#35474866');}
+  }}
  }
  // Forecourt foot crossing leads directly to the hospital entrance, away from the bays.
  for(let i=0;i<6;i++)rect(885+i*6,1616,3,28,'#dfe1ca99');
