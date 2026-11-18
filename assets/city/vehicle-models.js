@@ -59,7 +59,59 @@ const roadParts=new Set(['shadow','tire','tire-sidewall','brake-disc','rim','whe
 
 function material(kind,model,speed=0,rpm=0,gear='P',redline=6500){if(typeof document==='undefined')return null;const key=kind+':'+model+':'+Math.round(speed)+':'+rpm+':'+gear+':'+redline;if(textures.has(key))return textures.get(key);const c=document.createElement('canvas');c.width=kind==='police'?1024:512;c.height=kind==='police'?128:256;const g=c.getContext('2d');g.fillStyle=kind==='police'?'#114c86':kind==='plate'?'#e7e8de':'#101f25';g.fillRect(0,0,c.width,c.height);g.textAlign='center';g.textBaseline='middle';if(kind==='police'||kind==='plate'){g.font='bold '+(kind==='police'?106:116)+'px sans-serif';g.fillStyle=kind==='police'?'#fffef3':'#20313c';g.fillText(kind==='police'?'ПОЛИЦИЯ':'SCM · CITY',c.width/2,c.height/2);}else if(kind==='nav'){g.strokeStyle='#36515a';g.lineWidth=5;for(let x=10;x<512;x+=75){g.beginPath();g.moveTo(x,0);g.lineTo(x,256);g.stroke();}for(let y=0;y<256;y+=60){g.beginPath();g.moveTo(0,y);g.lineTo(512,y);g.stroke();}g.fillStyle='#91c5bb';g.beginPath();g.moveTo(256,112);g.lineTo(242,147);g.lineTo(270,147);g.fill();g.font='bold 25px sans-serif';g.fillText('SCM MOTORS',256,25);}else{for(const x of [120,392]){g.strokeStyle='#9aaeb0';g.lineWidth=5;g.beginPath();g.arc(x,124,96,.7,Math.PI*2+.4);g.stroke();for(let i=0;i<10;i++){const a=2.45+i*.47;g.beginPath();g.moveTo(x+Math.cos(a)*78,124+Math.sin(a)*78);g.lineTo(x+Math.cos(a)*91,124+Math.sin(a)*91);g.stroke();}const a=2.45+Math.min(1,x===120?Math.abs(speed)/110:rpm/redline)*4.2;g.strokeStyle='#d99966';g.lineWidth=6;g.beginPath();g.moveTo(x,124);g.lineTo(x+Math.cos(a)*76,124+Math.sin(a)*76);g.stroke();}g.fillStyle='#e9f2e4';g.font='bold 52px sans-serif';g.fillText(String(Math.round(Math.abs(speed))),256,116);g.font='22px sans-serif';g.fillText('КМ/Ч',256,153);g.fillStyle='#80bb9c';g.fillText(gear+' · '+rpm+' ОБ/МИН',256,205);}textures.set(key,c);while(textures.size>36)textures.delete(textures.keys().next().value);return c;}
 function imageFace(b,points,image,name){b.face(points,'#ffffff',name,image);b.faces.at(-1).color=[1,1,1,1];}
-function create(o,M){const m=M.vehicleSpecs[o.model]||M.vehicleSpecs.sedan,p=profiles[o.model]||profiles.sedan,b=M.builder(),{L,W,H,roof}=m,paint=o.model==='police'?'#e0e5e2':o.color||'#49606a',black='#17232a',chrome='#a5b4b8',glass='#253d48',suv=o.model==='g_class',motion=o._motion||M.track('car:'+(o.key??o.owner+':'+o.item),o,o.time||0),detail=o.detail!==false,r=p.tire,cf=m.front,cr=m.rear,door=Math.max(0,Math.min(1,o.door||0))*1.2;
+const trims={
+ compact:{spokes:4,blade:1.8,tail:3.9,vent:.19,wing:0,accent:'#b8c1c5'},
+ sedan:{spokes:7,blade:2.6,tail:6.4,vent:.24,wing:0,accent:'#c0c3bd'},
+ sport:{spokes:5,blade:.9,tail:7.2,vent:.37,wing:1.8,accent:'#79919b'},
+ g_class:{spokes:6,blade:0,tail:3.1,vent:.17,wing:0,accent:'#afbdbd'},
+ gt_r:{spokes:6,blade:1.3,tail:0,vent:.28,wing:3.7,accent:'#737f91'},
+ hyper:{spokes:8,blade:.7,tail:8.2,vent:.42,wing:1.1,accent:'#74a6af'},
+ police:{spokes:5,blade:2.1,tail:6.4,vent:.26,wing:0,accent:'#8aacc1'}
+};
+function bodyTrim(b,o,m,trim,belt,point){
+ const {L,W,H}=m,front=L*.501,rear=-L*.503,suv=o.model==='g_class';
+ const frontHeight=belt(L*.49),rearHeight=belt(-L*.49);
+ const tail=o.braking?'#ff8c73':'#bb3744';
+ const head=o.night>.35?'#fff5d8':'#d3ebf5';
+ for(const side of [-1,1]){
+  const y=side*W*.33;
+  if(suv){
+   b.tube(point(-L*.28,side*W*.34,m.roof+.25),point(L*.12,side*W*.34,m.roof+.25),.24,.24,trim.accent,6,'utility-roof-rail');
+  }
+  if(o.model==='police'){
+   const yy=side*(W*.496+.73);
+   b.face([point(-L*.36,yy,6.9),point(L*.32,yy,6.9),point(L*.32,yy,7.55),point(-L*.36,yy,7.55)],'#245e97','police-livery');
+  }
+  if(!suv){
+   const edge=y-side*trim.blade;
+   b.tube(point(front,y+side*2.4,frontHeight-.45),point(front+.35,edge,frontHeight-1.1),.21,.16,head,6,'daylight-strip');
+   b.box(front+.2,side*W*.31-2.15,3.3,.38,4.3,.9,'#131d24','bumper-intake');
+  }
+  if(trim.tail){
+   const edge=side*(W*.43-trim.tail);
+   b.tube(point(rear,side*W*.43,rearHeight-1.1),point(rear-.3,edge,rearHeight-1.45),.31,.26,tail,6,'rear-led-strip');
+  }
+  if(trim.vent>=.28){
+   const start=-L*.21,width=L*.14,yy=side*W*.51;
+   b.face([point(start,yy,H*.56),point(start+width,yy,H*.67),point(start+width,yy,H*.35),point(start,yy,H*.27)],'#1b282e','side-intake');
+   b.tube(point(start,yy,H*.56),point(start+width,yy,H*.67),.10,.10,trim.accent,5,'intake-edge');
+  }
+  if(o.detail!==false&&(trim.wing||suv)){
+   b.tube(point(rear+.2,side*W*.28,3.2),point(rear-1.15,side*W*.28,3.2),.6,.64,trim.accent,9,'exhaust-tip');
+   b.tube(point(rear-1.16,side*W*.28,3.2),point(rear-1.23,side*W*.28,3.2),.45,.45,'#10181d',9,'exhaust-opening');
+  }
+ }
+ if(trim.vent>=.28){
+  b.box(rear-.18,-W*.31,2.55,1.65,W*.62,.46,'#202c34','rear-diffuser');
+  for(const offset of [-.22,-.11,.11,.22])b.box(rear-1,W*offset,2.52,1.7,.23,.94,'#293841','diffuser-fin');
+ }
+ if(trim.wing){
+  const height=H+trim.wing;
+  for(const side of [-1,1])b.tube(point(-L*.40,side*W*.29,H-.8),point(-L*.44,side*W*.29,height),.30,.22,'#1f2b33',6,'wing-support');
+  b.box(-L*.47,-W*.43,height,trim.wing+2,W*.86,.53,trim.accent,'spoiler');
+ }
+}
+function create(o,M){const m=M.vehicleSpecs[o.model]||M.vehicleSpecs.sedan,p=profiles[o.model]||profiles.sedan,b=M.builder(),{L,W,H,roof}=m,trim=trims[o.model]||trims.sedan,paint=o.model==='police'?'#e0e5e2':o.color||'#49606a',black='#17232a',chrome='#a5b4b8',glass='#253d48',suv=o.model==='g_class',motion=o._motion||M.track('car:'+(o.key??o.owner+':'+o.item),o,o.time||0),detail=o.detail!==false,r=p.tire,cf=m.front,cr=m.rear,door=Math.max(0,Math.min(1,o.door||0))*1.2;
  if(o.cockpit)return cockpit(o,M,m,p,motion);
  b.face(Array.from({length:20},(_,i)=>({x:Math.cos(i*Math.PI/10)*L*.51,y:Math.sin(i*Math.PI/10)*W*.55,z:.18})),[.04,.065,.08,.24],'shadow');
  // Rounded body cross-sections with actual wheel-arch openings.
@@ -140,7 +192,7 @@ function create(o,M){const m=M.vehicleSpecs[o.model]||M.vehicleSpecs.sedan,p=pro
  }))});
  // Four tyre assemblies: the front axles steer, every spoke rotates with travel.
  for(const axle of p.axles)for(const side of [-1,1]){const steer=axle>0?motion.steering:0,y=side*(W*.481-1.04),lift=o.suspension?.wheels[(axle>0?2:0)+(side>0?1:0)]??0,w=(a,l,rad=r)=>({x:axle+Math.cos(a)*rad*Math.cos(steer)-l*Math.sin(steer),y:y+Math.cos(a)*rad*Math.sin(steer)+l*Math.cos(steer),z:r+lift+Math.sin(a)*rad}),segments=detail?28:12;
- for(let i=0;i<segments;i++){const a=i*Math.PI*2/segments,c=(i+1)*Math.PI*2/segments;b.face([w(a,-1.7),w(c,-1.7),w(c,1.7),w(a,1.7)],'#1b2329','tire');}for(const face of [side]){const l=face*1.72;b.face(Array.from({length:segments},(_,i)=>w(i*Math.PI*2/segments,l)),black,'tire-sidewall');b.face(Array.from({length:segments},(_,i)=>w(i*Math.PI*2/segments,l+face*.02,r*.72)),'#35434a','brake-disc');for(let i=0;i<segments;i++){const a=i*Math.PI*2/segments,c=(i+1)*Math.PI*2/segments;b.face([w(a,l+face*.08,r*.66),w(c,l+face*.08,r*.66),w(c,l+face*.08,r*.77),w(a,l+face*.08,r*.77)],chrome,'rim');}for(let i=0;i<5;i++){const a=motion.roll+i*Math.PI*2/5;b.tube(w(a,l+face*.14,r*.13),w(a+.12,l+face*.14,r*.68),.36,.48,chrome,5,'wheel-spoke');}b.tube(w(0,l+face*.15,0),w(0,l+face*.3,0),r*.18,r*.18,chrome,10,'wheel-hub');if(detail)b.box(axle-1.6,y+side*1.25,r*.58+lift,1,.45,r*.65,'#8f4243','caliper');}}
+ for(let i=0;i<segments;i++){const a=i*Math.PI*2/segments,c=(i+1)*Math.PI*2/segments;b.face([w(a,-1.7),w(c,-1.7),w(c,1.7),w(a,1.7)],'#1b2329','tire');}for(const face of [side]){const l=face*1.72;b.face(Array.from({length:segments},(_,i)=>w(i*Math.PI*2/segments,l)),black,'tire-sidewall');b.face(Array.from({length:segments},(_,i)=>w(i*Math.PI*2/segments,l+face*.02,r*.72)),'#35434a','brake-disc');for(let i=0;i<segments;i++){const a=i*Math.PI*2/segments,c=(i+1)*Math.PI*2/segments;b.face([w(a,l+face*.08,r*.66),w(c,l+face*.08,r*.66),w(c,l+face*.08,r*.77),w(a,l+face*.08,r*.77)],chrome,'rim');}for(let i=0;i<trim.spokes;i++){const a=motion.roll+i*Math.PI*2/trim.spokes;b.tube(w(a,l+face*.14,r*.13),w(a+.12,l+face*.14,r*.68),.36,.48,chrome,5,'wheel-spoke');}b.tube(w(0,l+face*.15,0),w(0,l+face*.3,0),r*.18,r*.18,chrome,10,'wheel-hub');if(detail)b.box(axle-1.6,y+side*1.25,r*.58+lift,1,.45,r*.65,'#8f4243','caliper');}}
  for(const side of [-1,1]){b.box(cf-3,side*W*.51,H+3,2,1.4,.6,black,'mirror-stem');b.sphere(cf-2,side*W*.58,H+3.5,2,1.3,1.5,paint,10,6,'mirror-housing');b.box(-L*.492,side*W*.31-2.4,belt(-L*.49)-2,.8,4.8,1.5,o.braking?'#ff8877':'#a53943','tail-lamp');if(suv){const x=L*.489,z=belt(L*.49)-2.9,yy=side*W*.33;b.tube(point(x,yy,z),point(x+.6,yy,z),2.3,2.3,'#26363e',20,'headlamp-housing');for(let i=0;i<20;i++){const a=i*Math.PI/10,c=(i+1)*Math.PI/10;b.tube(point(x+.7,yy+Math.cos(a)*1.8,z+Math.sin(a)*1.8),point(x+.7,yy+Math.cos(c)*1.8,z+Math.sin(c)*1.8),.15,.15,o.night>.35?'#fff5d4':'#d7e7e7',5,'led-ring');}}else{b.box(L*.487,side*W*.33-2.8,belt(L*.49)-1.8,1.05,5.6,1.35,o.night>.35?'#fff2c7':'#c5dce4','headlamp');if(detail)for(let n=0;n<3;n++)b.sphere(L*.502,side*W*.33-1.8+n*1.6,belt(L*.49)-1.12,.25,.65,.5,'#bcd5d9',6,4,'lamp-lens');}}
  const front=L*.491,back=-L*.492,grille=W*p.grille,grilleTop=belt(front)-.7;
  b.box(front,-grille,4.1,.55,2*grille,Math.max(1,grilleTop-4.1),black,'grille');
@@ -158,7 +210,7 @@ function create(o,M){const m=M.vehicleSpecs[o.model]||M.vehicleSpecs.sedan,p=pro
  b.box(front,-W*.39,p.bumper,.85,W*.78,1.04,'#344049','bumper');
  b.box(back-.6,-W*.41,p.bumper,.86,W*.82,1.23,'#344049','rear-bumper');
  for(const end of [-1,1]){const x=end*L*.513,y=end*3.9;imageFace(b,[point(x,y,3.95),point(x,-y,3.95),point(x,-y,5.55),point(x,y,5.55)],material('plate',o.model),'license-plate');}
- if(suv){b.tube(point(-L*.51,0,17),point(-L*.57,0,17),6,6,black,24,'spare-tire');b.tube(point(-L*.57,0,17),point(-L*.59,0,17),4.7,4.7,paint,24,'spare-cover');}if(['sport','gt_r','hyper'].includes(o.model)){for(const y of [-W*.3,W*.3])b.box(-L*.38,y,H,1,1,3.5,black,'wing-support');b.box(-L*.45,-W*.42,H+3.5,5,W*.84,.65,paint,'spoiler');}
+ if(suv){b.tube(point(-L*.51,0,17),point(-L*.57,0,17),6,6,black,24,'spare-tire');b.tube(point(-L*.57,0,17),point(-L*.59,0,17),4.7,4.7,paint,24,'spare-cover');}bodyTrim(b,o,m,trim,belt,point);
  if(o.model==='police'){for(const side of [-1,1]){const yy=side*(W*.496+.68);imageFace(b,[point(-L*.24,yy,7),point(L*.20,yy,7),point(L*.20,yy,11),point(-L*.24,yy,11)],material('police','police'),'police-lettering');if(side<0)for(const p of b.faces.at(-1).points)p.u=1-p.u;}const flash=Math.floor((o.time||0)/135)%4;for(const side of [-1,1]){b.box(-3,side<0?-W*.24:0,roof+1,4,W*.24,1.2,black,'lightbar-base');for(let i=0;i<4;i++)b.box(-2.8,side<0?-W*.23+i*1.7:.3+i*1.7,roof+2,3.4,1.45,1.1,side<0?(flash<2?'#ff5366':'#8c2438'):(flash>=2?'#65bbff':'#254b78'),'lightbar');}}
  // Coherent highlights and damage stay attached to each physical panel.
  const rgb=/^#[0-9a-f]{6}$/i.test(paint)?[1,3,5].map(i=>parseInt(paint.slice(i,i+2),16)/255):[.3,.4,.45];for(const f of b.faces){if(['body','hood','roof','driver-door','spare-cover'].includes(f.name)){for(const q of f.points){const n=q.normal||{x:0,y:0,z:1};const reflection=Math.max(0,n.z*.76-n.y*.34+n.x*.24);const k=.51+.34*Math.min(1,q.z/Math.max(1,H))+.19*reflection;q.tint=rgb.map((c,i)=>Math.min(1,c*k+reflection*[.13,.17,.20][i])).concat(1);}}if(['windshield','rear-window','side-window','driver-glass'].includes(f.name))for(const q of f.points){const k=Math.max(0,Math.min(1,(q.z-H)/(roof-H)));const reflection=Math.exp(-((k-.7)**2)/.044);q.tint=[.08+k*.12+reflection*.07,.15+k*.19+reflection*.10,.20+k*.24+reflection*.12,1];}}
@@ -172,6 +224,14 @@ function cockpit(o,M,m,p,motion){const b=M.builder(),{L,W,H,roof}=m,cf=m.front,c
  // Clear side and front apertures: glass is not an opaque coloured quad.
  for(const yy of [-W*.23,W*.23]){b.box(cf-23,yy-3.3,5,11,6.6,2,trim,'seat-base');b.box(cf-23,yy-3.3,7,2,6.6,11,trim,'seat-back');b.sphere(cf-21.8,yy,19.35,1,2.2,1.55,trim,12,6,'headrest');b.sphere(cf-17.5,yy,6.85,5.1,3.07,.63,trim,12,6,'seat-cushion');}
  for(let i=0;i<8;i++){const y=-W*.46+i*W*.92/8,yy=y+W*.92/8,z=yy=>dash-.5*Math.pow(yy/(W*.46),2);b.face([point(cf-7,y,z(y)),point(cf+1,y,z(y)-1),point(cf+1,yy,z(yy)-1),point(cf-7,yy,z(yy))],trim,'dashboard');b.face([point(cf-7,y,H-1),point(cf-7,yy,H-1),point(cf-7,yy,z(yy)),point(cf-7,y,z(y))],trim,'dashboard-front');}
+ const cabinTrim=trims[o.model]||trims.sedan;
+ for(const side of [-1,1]){
+  const y=side*W*.44;
+  b.tube(point(cr+1,y,H-1.25),point(cf-4,y,H-1.25),.13,.13,cabinTrim.accent,6,'door-inlay');
+  b.box(cf-14,y-.23,H-2.4,2.8,.46,.36,'#1f2a30','window-controls');
+  for(let i=0;i<3;i++)b.box(cf-13.75+i*.73,y-.14,H-2.03,.48,.28,.08,'#6e858f','window-switch');
+ }
+ b.box(cf-11,-1.65,8.25,2.1,3.3,.25,'#4e5b61','console-inlay');
  const accent=suv?'#a6a6a1':o.model==='hyper'?'#617e84':'#626c72';
  b.tube(point(cf-7.23,-W*.44,dash-.73),point(cf-7.23,W*.44,dash-.73),.095,.095,accent,6,'dashboard-trim');
  const clusterW=W*.24,clusterY=-W*.23,screenX=cf-7.18;imageFace(b,[point(screenX,clusterY-clusterW/2,dash-.6),point(screenX,clusterY+clusterW/2,dash-.6),point(screenX,clusterY+clusterW/2,dash+2.8),point(screenX,clusterY-clusterW/2,dash+2.8)],material('cluster',o.model,o.clusterSpeed??(o.speed||0)*.22,o.rpm??0,o.gear??(o.speed<0?'R':o.speed?'D':'P'),o.redline??6500),'instrument-cluster');const navW=W*(suv?.20:.17),navY=-1.4,navBottom=dash-.75,navTop=suv?dash+2.8:dash+1.8;imageFace(b,[point(screenX,navY,navBottom),point(screenX,navY+navW,navBottom),point(screenX,navY+navW,navTop),point(screenX,navY,navTop)],material('nav',o.model),'center-display');
