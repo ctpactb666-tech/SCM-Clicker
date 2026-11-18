@@ -1539,9 +1539,35 @@ class CityTests(unittest.TestCase):
             city.world.update_traffic_queues(db,start+1.9,[blocker])
             held=city.traffic_at(start+3.4,db)[0]
             self.assertEqual(held['x'],standing['x'])
-            resumed=city.traffic_at(start+4,db)[0]
+            resumed=city.traffic_at(start+4.8,db)[0]
             self.assertGreater(resumed['x'],held['x'])
             self.assertLess(resumed['x']-held['x'],1)
+
+
+    def test_traffic_queue_propagates_to_followers_but_not_opposing_lane(self):
+        route=[[0,0],[1000,0],[1000,100],[0,100]]
+        spec={'route':route,'speed':40,'stops':[]}
+        lead={**spec,'item':'traffic_queue_lead','phase':100}
+        follower={**spec,'item':'traffic_queue_follower','phase':0}
+        opposite={**spec,'item':'traffic_queue_opposite','phase':54,
+                  'route':[[1000,15],[0,15],[0,-100],[1000,-100]]}
+        start=10.
+        with patch.object(city,'TRAFFIC',[follower,opposite,lead]),self.session() as db:
+            city.world.update_traffic_queues(db,start,[{'x':616,'y':0}])
+            queued=city.world.traffic_anchors(db)
+            self.assertEqual(set(queued),{lead['item'],follower['item']})
+            cars={v['item']:v for v in city.traffic_at(start+1.5,db)}
+            self.assertTrue(cars[lead['item']]['stopped'])
+            self.assertTrue(cars[follower['item']]['stopped'])
+            self.assertGreaterEqual(cars[lead['item']]['x']-cars[follower['item']]['x'],72)
+            self.assertFalse(cars[opposite['item']]['stopped'])
+            city.world.update_traffic_queues(db,start+2,[])
+            released={v['item']:v for v in city.traffic_at(start+4.1,db)}
+            self.assertGreater(released[lead['item']]['walking'],0)
+            self.assertTrue(released[follower['item']]['stopped'])
+            follow=next(v for v in city.traffic_at(start+4.9,db) if v['item']==follower['item'])
+            self.assertGreater(follow['walking'],0)
+            self.assertLess(follow['x']-cars[follower['item']]['x'],1)
 
 
     def test_traffic_brakes_before_red_and_accelerates_after_green(self):

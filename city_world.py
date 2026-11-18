@@ -221,7 +221,7 @@ def write_traffic_anchor(db, item, anchor, *, previous=None, preserve_concurrent
     else:
         condition=table.c.state==c.encode(previous) if preserve_concurrent else None
         statement=statement.on_conflict_do_update(index_elements=['id'],set_={'state':value},where=condition)
-    db.execute(statement)
+    return db.execute(statement).rowcount == 1
 
 
 def pause_car(db,car,now):
@@ -229,10 +229,13 @@ def pause_car(db,car,now):
     write_traffic_anchor(db,car['item'],{**{k:car[k] for k in ('x','y','angle','progress')},'at':now,'until':now+1.2})
 
 
-def blocking_distance(pose, obstacles, limit):
+def blocking_distance(pose, obstacles, limit, item=None):
     cx, cy = math.cos(pose['angle']), math.sin(pose['angle'])
     nearest = None
     for obstacle in obstacles:
+        lead = obstacle.get('traffic_lead')
+        if lead and (lead == item or math.cos(obstacle['angle']-pose['angle']) < .8):
+            continue
         dx, dy = obstacle['x']-pose['x'], obstacle['y']-pose['y']
         along = dx*cx + dy*cy
         side = abs(dy*cx - dx*cy)
@@ -241,48 +244,81 @@ def blocking_distance(pose, obstacles, limit):
     return nearest
 
 
-def update_traffic_queues(db, now, obstacles):
-    if not obstacles:
-        return
+def queue_stop(entity, pose, ahead, now):
+    speed=pose['walking']
+    lengths,sums=geometry(entity)
+    # Keep the vehicle on its route and stop short of the blocker.
+    distance=min(speed**2/(2*TRAFFIC_DECELERATION),max(0.,ahead-72.))
+    position=route_pose(entity['route'],lengths,sums,pose['progress']+distance)
+    dx,dy=position['x']-pose['x'],position['y']-pose['y']
+    if distance and dx*math.cos(pose['angle'])+dy*math.sin(pose['angle'])<distance*.8:
+        return None
+    duration=2*distance/speed if speed else 0.
+    return {**position,'queue_progress':pose['progress'],'queue_speed':speed,
+            'queue_duration':duration,'at':now,'until':now+duration+2.8}
+
+
+def update_traffic_queues(db, now, obstacles, hidden_items=()):
     if db.get_bind().dialect.name=='postgresql' and not db.execute(
         c.text('SELECT pg_try_advisory_xact_lock(:traffic)'),
         {'traffic':-734906},
     ).scalar():
-        return
+        return traffic_anchors(db)
 
-    anchors = traffic_anchors(db)
+    anchors=traffic_anchors(db)
+    blockers=list(obstacles)
+    pending=[]
+    active_queues=[]
     for entity in c.TRAFFIC:
         item=entity['item']
+        if item in hidden_items:
+            continue
         anchor=anchors.get(item)
         if anchor and now < anchor['at']:
             continue
-        if anchor and now < anchor['until']:
-            if 'queue_speed' not in anchor or anchor['until']-now > 1.45:
-                continue
-            if blocking_distance(anchor,obstacles,100) is not None:
-                write_traffic_anchor(db,item,{**anchor,'until':now+2.0},
-                                     previous=anchor,preserve_concurrent=True)
-            continue
-
         pose=motion(entity,now,anchor)
         if not pose.get('active',True):
             continue
-        speed=pose['walking']
-        ahead=blocking_distance(pose,obstacles,128+speed*.6)
-        if ahead is None or (speed<=.001 and ahead>100):
+        if anchor and now < anchor['until']:
+            if 'queue_speed' in anchor:
+                blockers.append({**anchor,'traffic_lead':item})
+                active_queues.append((item,anchor))
+            elif pose['stopped']:
+                blockers.append({**pose,'traffic_lead':item})
             continue
-        lengths,sums=geometry(entity)
-        # Keep the vehicle on its route and stop short of the blocker.
-        distance=min(speed**2/(2*TRAFFIC_DECELERATION),max(0.,ahead-72.))
-        position=route_pose(entity['route'],lengths,sums,pose['progress']+distance)
-        dx,dy=position['x']-pose['x'],position['y']-pose['y']
-        if distance and dx*math.cos(pose['angle'])+dy*math.sin(pose['angle'])<distance*.8:
-            continue
-        duration=2*distance/speed if speed else 0.
-        write_traffic_anchor(db,item,{**position,'queue_progress':pose['progress'],
-                                     'queue_speed':speed,'queue_duration':duration,
-                                     'at':now,'until':now+duration+2.0},
-                             previous=anchor,preserve_concurrent=True)
+        if pose['stopped']:
+            blockers.append({**pose,'traffic_lead':item})
+        pending.append((entity,pose,anchor))
+
+    # Propagate a new stop backwards through the line, independent of route order.
+    while pending and blockers:
+        remaining=[]
+        added=False
+        for entity,pose,previous in pending:
+            item=entity['item']
+            speed=pose['walking']
+            ahead=blocking_distance(pose,blockers,128+speed*.6,item)
+            if ahead is None:
+                remaining.append((entity,pose,previous))
+                continue
+            if speed<=.001 and ahead>100:
+                continue
+            stop=queue_stop(entity,pose,ahead,now)
+            if stop and write_traffic_anchor(db,item,stop,previous=previous,preserve_concurrent=True):
+                blockers.append({**stop,'traffic_lead':item})
+                anchors[item]=stop
+                added=True
+        if not added:
+            break
+        pending=remaining
+
+    for item,anchor in active_queues:
+        # A real blocker must still be ahead when the wait is renewed.
+        if anchor['until']-now<=2.25 and blocking_distance(anchor,blockers,100,item) is not None:
+            hold={**anchor,'until':now+2.8}
+            if write_traffic_anchor(db,item,hold,previous=anchor,preserve_concurrent=True):
+                anchors[item]=hold
+    return anchors
 
 
 def initialize():

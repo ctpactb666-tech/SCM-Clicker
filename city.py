@@ -18,7 +18,7 @@ from roulette import is_admin, is_super, _wallet_read
 log=logging.getLogger('scm.city')
 Base = declarative_base()
 FLAG = 'scm_city_public_enabled'
-VERSION = 'city-alpha-35'
+VERSION = 'city-alpha-36'
 import city_workshop as workshop
 import sys
 WIDTH, HEIGHT = 3000, 2700
@@ -1565,8 +1565,13 @@ def snapshot(db, row, state, now):
         vehicles = [{'owner': v.owner_id, 'item': v.item, 'x': v.x, 'y': v.y, 'angle': v.angle, 'color':json.loads(owner_state).get('car_colors',{}).get(v.item,ITEMS[v.item]['color'])}
                     for v, driving, owner_state in parked if driving != v.item and v.item not in json.loads(owner_state).get('garaged',[])]
         for v in vehicles:v['condition']=conditions.get((v['owner'],v['item']),100)
+    world_view=world.snapshot(db,row,state,now)
+    anchors=None
     if row.scene=='city':
-        world.update_traffic_queues(db,now,vehicles)
+        hidden={(car['owner'],car['item']) for car in world_view['hidden_cars']}
+        obstacles=[car for car in vehicles if (car['owner'],car['item']) not in hidden]
+        obstacles.extend(world_view['wrecks'])
+        anchors=world.update_traffic_queues(db,now,obstacles,{item for owner,item in hidden if owner==0})
     own_parking=db.query(CityParking).filter_by(owner_id=row.user_id).all()
     depot=next(b for b in LANDMARKS if b['kind']=='impound')
     previews=[]
@@ -1574,7 +1579,7 @@ def snapshot(db, row, state, now):
         previews.append({'owner':row.user_id,'item':p.item,'x':depot['x']+45+i*76,'y':depot['y']+105,'angle':-math.pi/2,'color':state.get('car_colors',{}).get(p.item,ITEMS[p.item]['color'])})
     prices = public_prices(db)
     corpses=[{'x':v.x,'y':v.y,'appearance':json.loads(v.appearance),'remaining_ms':round((v.expires-now)*1000)} for v in db.query(CityDeath).filter(CityDeath.expires>now,CityDeath.x.between(row.x-700,row.x+700),CityDeath.y.between(row.y-700,row.y+700)).limit(30).all()] if row.scene=='city' and not state.get('interior') else []
-    return {'staff':is_admin(db,row.user_id),'space':venues.room(row.scene) or (spaces.ROOM if row.scene=='council' else None),'world':world.snapshot(db,row,state,now),'corpses':corpses,'impound_cars':previews,'traffic':traffic_at(now,db,preview=True),'impounded':[p.item for p in own_parking if p.deadline<=now], 'parking_deadlines':{p.item:p.deadline for p in own_parking if p.deadline>now}, 'server_time':now, 'superadmin': is_super(row.user_id), 'prices': prices, 'fuel': state.get('fuel',{}).get(row.driving,100.0) if row.driving else None, 'boxing': bout_view(db, row.user_id, now), 'scenery_condition':{v['item']:conditions.get((0,v['item']),100) for v in [*SCENERY_CARS,*TRAFFIC]}, 'vehicles': vehicles, 'build': VERSION, 'self': {**person(row), 'scene': row.scene}, 'state': state,
+    return {'staff':is_admin(db,row.user_id),'space':venues.room(row.scene) or (spaces.ROOM if row.scene=='council' else None),'world':world_view,'corpses':corpses,'impound_cars':previews,'traffic':traffic_at(now,db,anchors,preview=True),'impounded':[p.item for p in own_parking if p.deadline<=now], 'parking_deadlines':{p.item:p.deadline for p in own_parking if p.deadline>now}, 'server_time':now, 'superadmin': is_super(row.user_id), 'prices': prices, 'fuel': state.get('fuel',{}).get(row.driving,100.0) if row.driving else None, 'boxing': bout_view(db, row.user_id, now), 'scenery_condition':{v['item']:conditions.get((0,v['item']),100) for v in [*SCENERY_CARS,*TRAFFIC]}, 'vehicles': vehicles, 'build': VERSION, 'self': {**person(row), 'scene': row.scene}, 'state': state,
             'balance': _wallet_read(db, row.user_id), 'level': 1+state['xp']//100,
             'peers': [person(p) for p in peers if not state.get('interior') and not json.loads(p.state).get('interior')], 'home': home_view}
 
