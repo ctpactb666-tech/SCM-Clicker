@@ -9,3 +9,7 @@ aiohttp==3.9.5
 # Драйвер PostgreSQL - нужен, только если DATABASE_URL начинается с postgresql://
 # (для SQLite он не требуется, но лишним не мешает - можно оставить всегда)
 psycopg2-binary==2.9.9
+
+# Private PDF evidence packets and authenticated ZIP exports
+reportlab==4.2.5
+pypdf==5.4.0
