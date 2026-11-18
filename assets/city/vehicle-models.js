@@ -120,7 +120,17 @@ const bodyShapes={
  hyper:{crown:.94,hips:1.65,glass:2.15,roof:1.12,lamp:3.4,sweep:1.3},
  police:{crown:1.12,hips:.44,glass:1.3,roof:.65,lamp:3.1,sweep:.46}
 };
-function create(o,M){const m=M.vehicleSpecs[o.model]||M.vehicleSpecs.sedan,p=profiles[o.model]||profiles.sedan,b=M.builder(),{L,W,H,roof}=m,trim=trims[o.model]||trims.sedan,shape=bodyShapes[o.model]||bodyShapes.sedan,paint=o.model==='police'?'#e0e5e2':o.color||'#49606a',black='#17232a',chrome='#a5b4b8',glass='#253d48',suv=o.model==='g_class',motion=o._motion||M.track('car:'+(o.key??o.owner+':'+o.item),o,o.time||0),detail=o.detail!==false,r=p.tire,cf=m.front,cr=m.rear,door=Math.max(0,Math.min(1,o.door||0))*1.2;
+// Silhouette dimensions are model-specific. The chassis retains its original axle positions.
+const coachwork={
+ compact:{roof:20.4,front:14,rear:-20,roofFront:3,roofRear:-16,shoulder:.7},
+ sedan:{roof:19.7,front:16,rear:-21,roofFront:4,roofRear:-12,shoulder:1.05},
+ sport:{roof:17.4,front:12,rear:-22,roofFront:1,roofRear:-9,shoulder:1.5},
+ g_class:{roof:30.0,front:17,rear:-29,roofFront:13,roofRear:-24,shoulder:.3},
+ gt_r:{roof:18.9,front:13,rear:-22,roofFront:2,roofRear:-11,shoulder:1.4},
+ hyper:{roof:15.7,front:15,rear:-23,roofFront:0,roofRear:-8,shoulder:1.7},
+ police:{roof:19.7,front:16,rear:-21,roofFront:4,roofRear:-12,shoulder:1.05}
+};
+function create(o,M){const m=M.vehicleSpecs[o.model]||M.vehicleSpecs.sedan,p=profiles[o.model]||profiles.sedan,b=M.builder(),{L,W,H}=m,body=coachwork[o.model]||coachwork.sedan,roof=body.roof,trim=trims[o.model]||trims.sedan,shape=bodyShapes[o.model]||bodyShapes.sedan,paint=o.model==='police'?'#e0e5e2':o.color||'#49606a',black='#17232a',chrome='#a5b4b8',glass='#253d48',suv=o.model==='g_class',motion=o._motion||M.track('car:'+(o.key??o.owner+':'+o.item),o,o.time||0),detail=o.detail!==false,r=p.tire,cf=body.front,cr=body.rear,door=Math.max(0,Math.min(1,o.door||0))*1.2;
  if(o.cockpit)return cockpit(o,M,m,p,motion);
  b.face(Array.from({length:20},(_,i)=>({x:Math.cos(i*Math.PI/10)*L*.51,y:Math.sin(i*Math.PI/10)*W*.55,z:.18})),[.04,.065,.08,.24],'shadow');
  // Rounded body cross-sections with actual wheel-arch openings.
@@ -146,7 +156,7 @@ function create(o,M){const m=M.vehicleSpecs[o.model]||M.vehicleSpecs.sedan,p=pro
   const top=belt(x),bottom=Math.min(top-.12,arch(x));
   const z=bottom+(top-bottom)*t;
   const shoulder=Math.sin(Math.PI*t);
-  const y=side*(width(x)-1.05*(1-t)**4+.64*shoulder+shape.hips*Math.exp(-((x-p.axles[0])**2)/95)*shoulder-.58*t**9);
+  const y=side*(width(x)-1.05*(1-t)**4+body.shoulder*shoulder+shape.hips*Math.exp(-((x-p.axles[0])**2)/95)*shoulder-.58*t**9);
   return {x,y,z,normal:{x:x/L,y:side,z:1.4*t-.45}};
  };
  const leaf=M.builder();
@@ -185,7 +195,7 @@ function create(o,M){const m=M.vehicleSpecs[o.model]||M.vehicleSpecs.sedan,p=pro
    b.face([surface(x,t),surface(next,t),surface(next,u),surface(x,u)],paint,'hood');
   }
  }
- const fw=suv?W*.42:W*(o.model==='hyper'?.325:o.model==='compact'?.365:.345),rf=p.roofFront,rr=p.roofRear;
+ const fw=suv?W*.42:W*(o.model==='hyper'?.325:o.model==='compact'?.365:.345),rf=body.roofFront,rr=body.roofRear;
  // Bridge the sculpted upper shoulder to the glass line, including on the moving door.
  for(const side of [-1,1])for(let i=0;i<xs.length-1;i++){
   const x=xs[i],next=xs[i+1];
@@ -199,10 +209,12 @@ function create(o,M){const m=M.vehicleSpecs[o.model]||M.vehicleSpecs.sedan,p=pro
   b.face([left,right,point(x,W*.43,H+.51),point(x,-W*.43,H+.51)],paint,'hood');
  }
  const roofHeight=t=>roof+shape.roof*(1-t*t);
+ const roofEdge=x=>fw*(1-(suv?.02:.12)*(x<-5?(-5-x)/(-5-rr):(x+5)/(rf+5)));
+ const cornerWidth=roofEdge(rf);
  for(const [base,top,direction,name] of [[cf,rf,1,'windshield'],[cr,rr,-1,'rear-window']]){
   const glassPoint=(t,v)=>{
    const curve=(1-t*t)*shape.glass;
-   return point(base+(top-base)*v+direction*curve*(1-v),t*(W*.43+(fw-W*.43)*v),
+   return point(base+(top-base)*v+direction*curve*(1-v),t*(W*.43+(cornerWidth-W*.43)*v),
     H+.5+(roofHeight(t)-H-.62)*v+curve*.25*(1-v));
   };
   const strips=detail?8:4;
@@ -215,10 +227,19 @@ function create(o,M){const m=M.vehicleSpecs[o.model]||M.vehicleSpecs.sedan,p=pro
    }
   }
  }
- for(const side of [-1,1]){const bottom=[cr,-5,cf],upper=[rr,-5,rf];for(let i=0;i<2;i++){if(side<0&&i===1)continue;b.face([point(bottom[i],side*W*.43,H+.5),point(bottom[i+1],side*W*.43,H+.5),point(upper[i+1],side*fw,roof-.12),point(upper[i],side*fw,roof-.12)],glass,'side-window');}for(const [x,tx]of [[cr,rr],[-5,-5],[cf,rf]])b.tube(point(x,side*W*.435,H),point(tx,side*fw,roof),.34,.28,suv?paint:'#22313a',8,'window-pillar');b.tube(point(rr,side*fw,roof),point(rf,side*fw,roof),.25,.25,suv?paint:'#2b3941',8,'roof-rail');for(const x of [-12,4])b.box(x,side*(W*.49+.25),H-1,3.4,.6,.55,chrome,'door-handle');b.tube(point(-L*.4,side*W*.485,4),point(L*.4,side*W*.485,4),.45,.45,suv?chrome:black,6,'sill');}
- const roofRows=detail?6:2;for(let i=0;i<roofRows;i++){const a=-fw+2*fw*i/roofRows,z=-fw+2*fw*(i+1)/roofRows,h=y=>roofHeight(y/fw);b.face([point(rr,a,h(a)),point(rf,a,h(a)),point(rf,z,h(z)),point(rr,z,h(z))],paint,'roof');}
+ for(const side of [-1,1]){const bottom=[cr,-5,cf],upper=[rr,-5,rf];for(let i=0;i<2;i++){if(side<0&&i===1)continue;b.face([point(bottom[i],side*W*.43,H+.5),point(bottom[i+1],side*W*.43,H+.5),point(upper[i+1],side*roofEdge(upper[i+1]),roof-.12),point(upper[i],side*roofEdge(upper[i]),roof-.12)],glass,'side-window');}for(const [x,tx]of [[cr,rr],[-5,-5],[cf,rf]])b.tube(point(x,side*W*.435,H),point(tx,side*roofEdge(tx),roof),.34,.28,suv?paint:'#22313a',8,'window-pillar');for(const x of [-12,4])b.box(x,side*(W*.49+.25),H-1,3.4,.6,.55,chrome,'door-handle');b.tube(point(-L*.4,side*W*.485,4),point(L*.4,side*W*.485,4),.45,.45,suv?chrome:black,6,'sill');}
+ const roofRows=detail?8:4,roofColumns=detail?6:3;
+ const roofPoint=(x,t)=>({...point(x,t*roofEdge(x),roofHeight(t)),normal:{x:0,y:t*.5,z:1}});
+ for(const [start,end] of [[rr,-5],[-5,rf]])for(let column=0;column<roofColumns/2;column++){
+  const count=Math.ceil(roofColumns/2);
+  const x=start+(end-start)*column/count,next=start+(end-start)*(column+1)/count;
+  for(let row=0;row<roofRows;row++){
+   const t=2*row/roofRows-1,u=2*(row+1)/roofRows-1;
+   b.face([roofPoint(x,t),roofPoint(next,t),roofPoint(next,u),roofPoint(x,u)],paint,'roof');
+  }
+ }
  // Independently hinged driver's front door.
- leaf.face([point(-5,-W*.43,H+.5),point(cf,-W*.43,H+.5),point(rf,-fw,roof-.12),point(-5,-fw,roof-.12)],glass,'driver-glass');
+ leaf.face([point(-5,-W*.43,H+.5),point(cf,-W*.43,H+.5),point(rf,-roofEdge(rf),roof-.12),point(-5,-roofEdge(-5),roof-.12)],glass,'driver-glass');
  // The belt mouldings follow the side of the body and the opening driver's door.
  for(const side of [-1,1]){
   for(const [start,end] of [[cr,-5],[-5,cf]]){
@@ -285,7 +306,7 @@ function create(o,M){const m=M.vehicleSpecs[o.model]||M.vehicleSpecs.sedan,p=pro
  b.box(front,-W*.39,p.bumper,.85,W*.78,1.04,'#344049','bumper');
  b.box(back-.6,-W*.41,p.bumper,.86,W*.82,1.23,'#344049','rear-bumper');
  for(const end of [-1,1]){const x=end*L*.513,y=end*3.9;imageFace(b,[point(x,y,3.95),point(x,-y,3.95),point(x,-y,5.55),point(x,y,5.55)],material('plate',o.model),'license-plate');}
- if(suv){b.tube(point(-L*.51,0,17),point(-L*.57,0,17),6,6,black,24,'spare-tire');b.tube(point(-L*.57,0,17),point(-L*.59,0,17),4.7,4.7,paint,24,'spare-cover');}bodyTrim(b,o,m,trim,belt,point);
+ if(suv){b.tube(point(-L*.51,0,17),point(-L*.57,0,17),6,6,black,24,'spare-tire');b.tube(point(-L*.57,0,17),point(-L*.59,0,17),4.7,4.7,paint,24,'spare-cover');}bodyTrim(b,o,{...m,roof},trim,belt,point);
  if(o.model==='police'){for(const side of [-1,1]){const yy=side*(W*.496+.68);imageFace(b,[point(-L*.24,yy,7),point(L*.20,yy,7),point(L*.20,yy,11),point(-L*.24,yy,11)],material('police','police'),'police-lettering');if(side<0)for(const p of b.faces.at(-1).points)p.u=1-p.u;}const flash=Math.floor((o.time||0)/135)%4;for(const side of [-1,1]){b.box(-3,side<0?-W*.24:0,roof+1,4,W*.24,1.2,black,'lightbar-base');for(let i=0;i<4;i++)b.box(-2.8,side<0?-W*.23+i*1.7:.3+i*1.7,roof+2,3.4,1.45,1.1,side<0?(flash<2?'#ff5366':'#8c2438'):(flash>=2?'#65bbff':'#254b78'),'lightbar');}}
  // Coherent highlights and damage stay attached to each physical panel.
  const rgb=/^#[0-9a-f]{6}$/i.test(paint)?[1,3,5].map(i=>parseInt(paint.slice(i,i+2),16)/255):[.3,.4,.45];for(const f of b.faces){if(['body','hood','roof','driver-door','spare-cover','arch-lip'].includes(f.name)){for(const q of f.points){const n=q.normal||{x:0,y:0,z:1};const reflection=Math.max(0,n.z*.76-n.y*.34+n.x*.24);const height=Math.min(1,q.z/Math.max(1,H));const glint=reflection**3;const k=.48+.38*height+.2*reflection;q.tint=rgb.map((c,i)=>Math.min(1,c*k+reflection*[.10,.14,.19][i]+glint*.12)).concat(1);}}if(['windshield','rear-window','side-window','driver-glass'].includes(f.name))for(const q of f.points){const k=Math.max(0,Math.min(1,(q.z-H)/(roof-H)));const reflection=Math.exp(-((k-.7)**2)/.044);q.tint=[.08+k*.12+reflection*.07,.15+k*.19+reflection*.10,.20+k*.24+reflection*.12,1];}}
