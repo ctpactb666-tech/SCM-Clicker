@@ -1715,6 +1715,27 @@ class CityTests(unittest.TestCase):
             self.assertEqual(left['self']['scene'],'city')
             self.assertEqual([left['self']['x'],left['self']['y']],point)
 
+    def test_camera_shot_reports_real_ground_contact_without_damage(self):
+        self.prepare_weapon('pistol');self.position(2,1000,2500)
+        with patch.object(city.world,'npc_view',return_value=[]):
+            result=city.operate(1,self.request('attack',target_kind='air',aim={'yaw':0,'pitch':.5}),101)
+        event=result['state']['combat_event']
+        self.assertEqual(event['damage'],0);self.assertEqual(event['surface'],'ground')
+        self.assertAlmostEqual(event['tz'],0,places=6)
+        self.assertEqual(event['normal'],[0,0,1])
+        self.assertEqual(city.operate(2,now=101.1)['self']['health'],100)
+
+    def test_ballistic_surface_selects_nearest_wall_roof_or_ground(self):
+        import city_ballistics as b
+        boxes=[{'kind':'housing','x':20,'y':-10,'w':10,'h':20}]
+        wall=b.surface((0,0,27),(1,0,0),boxes,100)
+        self.assertEqual(wall,(20,'wall',(-1,0,0)))
+        roof=b.surface((25,0,400),(0,0,-1),boxes,500)
+        self.assertEqual(roof,(165,'wall',(0,0,1)))
+        self.assertEqual(b.surface((0,0,27),(0,0,-1),[],100),(27,'ground',(0,0,1)))
+        self.assertIsNone(b.surface((0,0,27),(0,0,1),[],100))
+        self.assertIsNone(b.surface((0,30,27),(1,0,0),boxes,100))
+
     def test_vehicle_exit_prefers_the_driver_side(self):
         self.buy('compact');city.operate(1,self.request('drive',item='compact'),101);self.position(1,1000,2500)
         before=city.operate(1,now=102)['self'];left=city.operate(1,self.request('drive',item='',confirm_fine=True),103)['self']
