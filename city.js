@@ -1076,7 +1076,8 @@ function render(now){requestAnimationFrame(render);const dt=Math.min(.04,(now-(l
    const speedKmh=Math.abs(driveSpeed)*.22;
    drivingPose.steering+=(steering-drivingPose.steering)*(1-Math.exp(-dt/.085));
    const steerLimit=.12+.42/(1+(speedKmh/31)**1.5);
-   const wheelbase=(items[snap.self.driving].model||snap.self.driving)==='g_class'?47:41;
+   const axles=window.SCMVehicleModels.profiles[items[snap.self.driving].model||snap.self.driving]?.axles;
+   const wheelbase=axles?axles[1]-axles[0]:41;
    const turnRate=driveSpeed*Math.tan(drivingPose.steering*steerLimit)/wheelbase;
    local.angle+=turnRate*dt;
    const leanBlend=1-Math.exp(-dt/.14);
