@@ -16,5 +16,14 @@ console.log('OK 28 vehicle poses, steering/spin, hinged doors, distinct cockpits
 const images=[{view:0},{view:1},{view:2},{view:3}];globalThis.SCMCharacterArt={ready:true,texture:(_,v)=>images[v]};
 const textured=M.human({...p,angle:0,key:'textured',_motion:{phase:0,amount:0}}),heads=textured.filter(f=>f.name==='head'),avg=f=>f.points.reduce((s,p)=>s+p.x,0)/f.points.length;
 assert(heads.some(f=>avg(f)>1.7&&f.photoView===0));assert(heads.some(f=>avg(f)<-1.7&&f.photoView===1));
-const stride=M.human({...p,angle:0,key:'textured-stride',_motion:{phase:Math.PI/2,amount:1}});assert(stride.filter(f=>f.name==='shin').every(f=>f.image&&f.points.every(p=>p.rest&&Number.isFinite(p.u)&&Number.isFinite(p.v))));
-console.log('OK front/back photo materials and rest-pose UVs stay on moving limbs');
+const stride=M.human({...p,angle:0,key:'textured-stride',_motion:{phase:Math.PI/2,amount:1}});assert(stride.filter(f=>f.name==='shin').every(f=>!f.image&&f.points.every(p=>Number.isFinite(p.u)&&Number.isFinite(p.v))));
+console.log('OK directional face materials and clean skin/clothing on moving limbs');
+const named = (mesh, name) => mesh.filter(face => face.name === name);
+const shortSleeves = M.human({...p,garment:'tshirt'});
+const longSleeves = M.human({...p,garment:'shirt'});
+const lowestSleeve = mesh => Math.min(...named(mesh,'sleeve').flatMap(face => face.points.map(point => point.z)));
+assert(lowestSleeve(longSleeves)<lowestSleeve(shortSleeves));
+assert(named(textured,'neck').every(face => !face.image),'the character atlas must not spill onto the neck');
+assert(named(textured,'shoulder').length>0 && named(textured,'elbow').length>0);
+const indoorOverview = M.human({...p,detail:false});
+assert(indoorOverview.every(face => !face.image),'room overview should render clean material colours');
