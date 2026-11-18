@@ -130,7 +130,13 @@ function create(o,M){const m=M.vehicleSpecs[o.model]||M.vehicleSpecs.sedan,p=pro
  ].filter(x=>Math.abs(x)<=L*.49).sort((a,b)=>a-b);
  const point=(x,y,z)=>({x,y,z});
  const width=x=>W*.496-p.rake*Math.pow(Math.abs(x)/(L*.49),8);
- const belt=x=>H-(x>0?p.nose:p.tail)*Math.pow(Math.abs(x)/(L*.49),3);
+ const belt=x=>{
+  const baseline=H-(x>0?p.nose:p.tail)*Math.pow(Math.abs(x)/(L*.49),3);
+  if(suv)return baseline;
+  const distance=Math.min(...p.axles.map(axle=>Math.abs(x-axle)));
+  const shoulder=Math.max(0,1-(distance/(r+3))**2)**2;
+  return baseline+shoulder*Math.max(0,2*r+1.15-baseline);
+ };
  const bonnetHeight=(x,t)=>belt(x)+(1-t*t)*shape.crown;
  const arch=x=>Math.max(3.7,...p.axles.map(axle=>{
   const d=Math.abs(x-axle);
@@ -154,8 +160,13 @@ function create(o,M){const m=M.vehicleSpecs[o.model]||M.vehicleSpecs.sedan,p=pro
    target.face([panel(x,side,t),panel(next,side,t),panel(next,side,u),panel(x,side,u)],paint,name);
   }
   const low=panel(x,side,0),high=panel(next,side,0);
-  if(low.z>4&&high.z>4)b.face([low,high,{...high,y:high.y-side*.9},{...low,y:low.y-side*.9}],black,'wheel-well');
+  if(low.z>4||high.z>4){
+   const lip=q=>({...q,y:q.y-side*.62,z:q.z-.12});
+   b.face([low,high,lip(high),lip(low)],paint,'arch-lip');
+   b.face([lip(low),lip(high),{...high,y:high.y-side*3.9},{...low,y:low.y-side*3.9}],black,'wheel-well');
+  }
  }
+ b.box(-L*.445,-W*.32,2.65,L*.89,W*.64,1.13,black,'undertray');
  for(const end of [-1,1]){
   const x=end*L*.49,half=width(x)-.58;
   for(let i=0;i<10;i++){
@@ -197,7 +208,11 @@ function create(o,M){const m=M.vehicleSpecs[o.model]||M.vehicleSpecs.sedan,p=pro
   const strips=detail?8:4;
   for(let i=0;i<strips;i++){
    const a=-1+2*i/strips,c=a+2/strips;
-   b.face([glassPoint(a,0),glassPoint(c,0),glassPoint(c,1),glassPoint(a,1)],glass,name);
+   const rows=detail?[0,.32,.58,.78,1]:[0,.56,1];
+   for(let row=1;row<rows.length;row++){
+    const lo=rows[row-1],hi=rows[row];
+    b.face([glassPoint(a,lo),glassPoint(c,lo),glassPoint(c,hi),glassPoint(a,hi)],glass,name);
+   }
   }
  }
  for(const side of [-1,1]){const bottom=[cr,-5,cf],upper=[rr,-5,rf];for(let i=0;i<2;i++){if(side<0&&i===1)continue;b.face([point(bottom[i],side*W*.43,H+.5),point(bottom[i+1],side*W*.43,H+.5),point(upper[i+1],side*fw,roof-.12),point(upper[i],side*fw,roof-.12)],glass,'side-window');}for(const [x,tx]of [[cr,rr],[-5,-5],[cf,rf]])b.tube(point(x,side*W*.435,H),point(tx,side*fw,roof),.34,.28,suv?paint:'#22313a',8,'window-pillar');b.tube(point(rr,side*fw,roof),point(rf,side*fw,roof),.25,.25,suv?paint:'#2b3941',8,'roof-rail');for(const x of [-12,4])b.box(x,side*(W*.49+.25),H-1,3.4,.6,.55,chrome,'door-handle');b.tube(point(-L*.4,side*W*.485,4),point(L*.4,side*W*.485,4),.45,.45,suv?chrome:black,6,'sill');}
@@ -273,7 +288,7 @@ function create(o,M){const m=M.vehicleSpecs[o.model]||M.vehicleSpecs.sedan,p=pro
  if(suv){b.tube(point(-L*.51,0,17),point(-L*.57,0,17),6,6,black,24,'spare-tire');b.tube(point(-L*.57,0,17),point(-L*.59,0,17),4.7,4.7,paint,24,'spare-cover');}bodyTrim(b,o,m,trim,belt,point);
  if(o.model==='police'){for(const side of [-1,1]){const yy=side*(W*.496+.68);imageFace(b,[point(-L*.24,yy,7),point(L*.20,yy,7),point(L*.20,yy,11),point(-L*.24,yy,11)],material('police','police'),'police-lettering');if(side<0)for(const p of b.faces.at(-1).points)p.u=1-p.u;}const flash=Math.floor((o.time||0)/135)%4;for(const side of [-1,1]){b.box(-3,side<0?-W*.24:0,roof+1,4,W*.24,1.2,black,'lightbar-base');for(let i=0;i<4;i++)b.box(-2.8,side<0?-W*.23+i*1.7:.3+i*1.7,roof+2,3.4,1.45,1.1,side<0?(flash<2?'#ff5366':'#8c2438'):(flash>=2?'#65bbff':'#254b78'),'lightbar');}}
  // Coherent highlights and damage stay attached to each physical panel.
- const rgb=/^#[0-9a-f]{6}$/i.test(paint)?[1,3,5].map(i=>parseInt(paint.slice(i,i+2),16)/255):[.3,.4,.45];for(const f of b.faces){if(['body','hood','roof','driver-door','spare-cover'].includes(f.name)){for(const q of f.points){const n=q.normal||{x:0,y:0,z:1};const reflection=Math.max(0,n.z*.76-n.y*.34+n.x*.24);const height=Math.min(1,q.z/Math.max(1,H));const glint=reflection**3;const k=.48+.38*height+.2*reflection;q.tint=rgb.map((c,i)=>Math.min(1,c*k+reflection*[.10,.14,.19][i]+glint*.12)).concat(1);}}if(['windshield','rear-window','side-window','driver-glass'].includes(f.name))for(const q of f.points){const k=Math.max(0,Math.min(1,(q.z-H)/(roof-H)));const reflection=Math.exp(-((k-.7)**2)/.044);q.tint=[.08+k*.12+reflection*.07,.15+k*.19+reflection*.10,.20+k*.24+reflection*.12,1];}}
+ const rgb=/^#[0-9a-f]{6}$/i.test(paint)?[1,3,5].map(i=>parseInt(paint.slice(i,i+2),16)/255):[.3,.4,.45];for(const f of b.faces){if(['body','hood','roof','driver-door','spare-cover','arch-lip'].includes(f.name)){for(const q of f.points){const n=q.normal||{x:0,y:0,z:1};const reflection=Math.max(0,n.z*.76-n.y*.34+n.x*.24);const height=Math.min(1,q.z/Math.max(1,H));const glint=reflection**3;const k=.48+.38*height+.2*reflection;q.tint=rgb.map((c,i)=>Math.min(1,c*k+reflection*[.10,.14,.19][i]+glint*.12)).concat(1);}}if(['windshield','rear-window','side-window','driver-glass'].includes(f.name))for(const q of f.points){const k=Math.max(0,Math.min(1,(q.z-H)/(roof-H)));const reflection=Math.exp(-((k-.7)**2)/.044);q.tint=[.08+k*.12+reflection*.07,.15+k*.19+reflection*.10,.20+k*.24+reflection*.12,1];}}
  const condition=o.condition??100;if(condition<90){for(const side of [-1,1])for(let i=0;i<Math.min(8,Math.ceil((100-condition)/12));i++){const x=-L*.2+i*2,z=H-2-i*.6;b.tube(point(x,side*W*.493,z),point(x+5,side*W*.493,z-1.5),.09,.06,'#57636b',4,'damage-scratch');}if(condition<40)b.sphere(L*.32,0,H+2,2,2,1,'#363d40',8,4,'bonnet-dent');}
  const pose=o.suspension||((o.bodyPitch||o.bodyRoll)?{body:0,pitch:o.bodyPitch||0,roll:o.bodyRoll||0}:null);
  applySuspension(b.faces,pose);
