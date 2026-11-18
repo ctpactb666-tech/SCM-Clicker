@@ -623,11 +623,32 @@ def archive(uid, args):
     years = int(args.get("years", "1"))
     if years not in (1, 2, 3):
         raise ValueError("Архив доступен за 1, 2 или 3 года")
-    since = now() - years * 366 * 86400
+    today = datetime.now(timezone.utc)
+    try:
+        anniversary = today.replace(year=today.year - years)
+    except ValueError:
+        anniversary = today.replace(year=today.year - years, day=28)
+    since = int(anniversary.timestamp())
+    until = now() + 86400
+    if args.get("from"):
+        try:
+            start = datetime.strptime(args["from"], "%Y-%m-%d").replace(tzinfo=timezone.utc)
+        except ValueError as exc:
+            raise ValueError("Дата начала: формат ГГГГ-ММ-ДД") from exc
+        since = max(since, int(start.timestamp()))
+    if args.get("to"):
+        try:
+            end = datetime.strptime(args["to"], "%Y-%m-%d").replace(tzinfo=timezone.utc)
+        except ValueError as exc:
+            raise ValueError("Дата окончания: формат ГГГГ-ММ-ДД") from exc
+        until = min(until, int(end.timestamp()) + 86400)
+    if since >= until:
+        raise ValueError("Период архива пуст или недопустим")
     collection_id = int(args.get("collection_id") or 0)
     user_id = int(args.get("user_id") or 0)
     with SessionLocal() as db:
-        q = db.query(Contribution).filter(Contribution.created_at >= since)
+        q = db.query(Contribution).filter(Contribution.created_at >= since,
+                                          Contribution.created_at < until)
         if collection_id:
             q = q.filter_by(collection_id=collection_id)
         if user_id:
@@ -656,7 +677,8 @@ def archive(uid, args):
             audit_rows = db.query(Audit).filter(Audit.collection_id.in_(collection_ids or [-1])).limit(10000).all()
             z.writestr("manifest.json", json.dumps({
                 "generated_at_utc": datetime.now(timezone.utc).isoformat(),
-                "years": years, "collections": [collection_data(r) for r in coll],
+                "years": years, "from_utc": since, "to_utc_exclusive": until,
+                "collections": [collection_data(r) for r in coll],
                 "contributions": manifest,
                 "audit": [dict(collection_id=a.collection_id, contribution_id=a.contribution_id,
                                actor_id=a.actor_id, action=a.action, details=json.loads(a.details),
