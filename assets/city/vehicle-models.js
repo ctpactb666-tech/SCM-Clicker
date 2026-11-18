@@ -174,7 +174,7 @@ function create(o,M){const m=M.vehicleSpecs[o.model]||M.vehicleSpecs.sedan,p=pro
    b.face([surface(x,t),surface(next,t),surface(next,u),surface(x,u)],paint,'hood');
   }
  }
- const fw=suv?W*.42:W*.36,rf=p.roofFront,rr=p.roofRear;
+ const fw=suv?W*.42:W*(o.model==='hyper'?.325:o.model==='compact'?.365:.345),rf=p.roofFront,rr=p.roofRear;
  // Bridge the sculpted upper shoulder to the glass line, including on the moving door.
  for(const side of [-1,1])for(let i=0;i<xs.length-1;i++){
   const x=xs[i],next=xs[i+1];
@@ -200,10 +200,20 @@ function create(o,M){const m=M.vehicleSpecs[o.model]||M.vehicleSpecs.sedan,p=pro
    b.face([glassPoint(a,0),glassPoint(c,0),glassPoint(c,1),glassPoint(a,1)],glass,name);
   }
  }
- for(const side of [-1,1]){const bottom=[cr,-5,cf],upper=[rr,-5,rf];for(let i=0;i<2;i++){if(side<0&&i===1)continue;b.face([point(bottom[i],side*W*.43,H+.5),point(bottom[i+1],side*W*.43,H+.5),point(upper[i+1],side*fw,roof-.12),point(upper[i],side*fw,roof-.12)],glass,'side-window');}for(const [x,tx]of [[cr,rr],[-5,-5],[cf,rf]])b.tube(point(x,side*W*.435,H),point(tx,side*fw,roof),.45,.42,paint,8,'window-pillar');b.tube(point(rr,side*fw,roof),point(rf,side*fw,roof),.45,.45,paint,8,'roof-rail');for(const x of [-12,4])b.box(x,side*(W*.49+.25),H-1,3.4,.6,.55,chrome,'door-handle');b.tube(point(-L*.4,side*W*.485,4),point(L*.4,side*W*.485,4),.45,.45,suv?chrome:black,6,'sill');}
+ for(const side of [-1,1]){const bottom=[cr,-5,cf],upper=[rr,-5,rf];for(let i=0;i<2;i++){if(side<0&&i===1)continue;b.face([point(bottom[i],side*W*.43,H+.5),point(bottom[i+1],side*W*.43,H+.5),point(upper[i+1],side*fw,roof-.12),point(upper[i],side*fw,roof-.12)],glass,'side-window');}for(const [x,tx]of [[cr,rr],[-5,-5],[cf,rf]])b.tube(point(x,side*W*.435,H),point(tx,side*fw,roof),.34,.28,suv?paint:'#22313a',8,'window-pillar');b.tube(point(rr,side*fw,roof),point(rf,side*fw,roof),.25,.25,suv?paint:'#2b3941',8,'roof-rail');for(const x of [-12,4])b.box(x,side*(W*.49+.25),H-1,3.4,.6,.55,chrome,'door-handle');b.tube(point(-L*.4,side*W*.485,4),point(L*.4,side*W*.485,4),.45,.45,suv?chrome:black,6,'sill');}
  const roofRows=detail?6:2;for(let i=0;i<roofRows;i++){const a=-fw+2*fw*i/roofRows,z=-fw+2*fw*(i+1)/roofRows,h=y=>roofHeight(y/fw);b.face([point(rr,a,h(a)),point(rf,a,h(a)),point(rf,z,h(z)),point(rr,z,h(z))],paint,'roof');}
  // Independently hinged driver's front door.
  leaf.face([point(-5,-W*.43,H+.5),point(cf,-W*.43,H+.5),point(rf,-fw,roof-.12),point(-5,-fw,roof-.12)],glass,'driver-glass');
+ // The belt mouldings follow the side of the body and the opening driver's door.
+ for(const side of [-1,1]){
+  for(const [start,end] of [[cr,-5],[-5,cf]]){
+   const target=side<0&&start===-5?leaf:b;
+   target.tube(point(start,side*W*.434,H+.42),point(end,side*W*.434,H+.42),
+    .13,.13,suv?'#667178':trim.accent,6,'window-belt');
+  }
+  const yy=side*(W*.496+.17);
+  b.tube(point(-L*.34,yy,5.25),point(L*.30,yy,5.5),.11,.11,'#303c46',6,'rocker-trim');
+ }
  const hinge={x:cf,y:-W*.49};
  leaf.box(-2,-W*.515,H-1,3.5,.65,.5,chrome,'driver-handle');
  for(const face of leaf.faces)b.faces.push({...face,points:face.points.map(q=>({
@@ -227,6 +237,23 @@ function create(o,M){const m=M.vehicleSpecs[o.model]||M.vehicleSpecs.sedan,p=pro
   }
  }}
 
+ if(suv&&detail){
+  for(const axle of p.axles)for(const side of [-1,1]){
+   for(let i=0;i<12;i++){
+    const a=i*Math.PI/12,c=(i+1)*Math.PI/12;
+    const lip=(angle,radius)=>point(axle+Math.cos(angle)*radius,side*(W*.50+.15),r+Math.sin(angle)*radius);
+    b.face([lip(a,r+.75),lip(c,r+.75),lip(c,r+1.32),lip(a,r+1.32)],'#303a40','fender-flare');
+   }
+  }
+ }
+ const bumperDepth=suv?1.15:.76;
+ for(const end of [-1,1]){
+  for(let i=0;i<8;i++){
+   const t=i/4-1,u=t+.25;
+   const edge=(v,upper)=>point(end*(L*.497+bumperDepth*(1-v*v)),v*(W*.46-p.rake*.52),p.bumper+(upper?.95:.24*(1-v*v)));
+   b.face([edge(t,false),edge(u,false),edge(u,true),edge(t,true)],suv?'#788487':'#28343c','bumper-lip');
+  }
+ }
  const front=L*.491,back=-L*.492,grille=W*p.grille,grilleTop=belt(front)-.7;
  b.box(front,-grille,4.1,.55,2*grille,Math.max(1,grilleTop-4.1),black,'grille');
  if(suv){for(let y=-grille+.7;y<grille;y+=1.65)b.box(front+.55,y,4.3,.31,.31,grilleTop-4.3,chrome,'grille-fin');}
@@ -246,7 +273,7 @@ function create(o,M){const m=M.vehicleSpecs[o.model]||M.vehicleSpecs.sedan,p=pro
  if(suv){b.tube(point(-L*.51,0,17),point(-L*.57,0,17),6,6,black,24,'spare-tire');b.tube(point(-L*.57,0,17),point(-L*.59,0,17),4.7,4.7,paint,24,'spare-cover');}bodyTrim(b,o,m,trim,belt,point);
  if(o.model==='police'){for(const side of [-1,1]){const yy=side*(W*.496+.68);imageFace(b,[point(-L*.24,yy,7),point(L*.20,yy,7),point(L*.20,yy,11),point(-L*.24,yy,11)],material('police','police'),'police-lettering');if(side<0)for(const p of b.faces.at(-1).points)p.u=1-p.u;}const flash=Math.floor((o.time||0)/135)%4;for(const side of [-1,1]){b.box(-3,side<0?-W*.24:0,roof+1,4,W*.24,1.2,black,'lightbar-base');for(let i=0;i<4;i++)b.box(-2.8,side<0?-W*.23+i*1.7:.3+i*1.7,roof+2,3.4,1.45,1.1,side<0?(flash<2?'#ff5366':'#8c2438'):(flash>=2?'#65bbff':'#254b78'),'lightbar');}}
  // Coherent highlights and damage stay attached to each physical panel.
- const rgb=/^#[0-9a-f]{6}$/i.test(paint)?[1,3,5].map(i=>parseInt(paint.slice(i,i+2),16)/255):[.3,.4,.45];for(const f of b.faces){if(['body','hood','roof','driver-door','spare-cover'].includes(f.name)){for(const q of f.points){const n=q.normal||{x:0,y:0,z:1};const reflection=Math.max(0,n.z*.76-n.y*.34+n.x*.24);const k=.51+.34*Math.min(1,q.z/Math.max(1,H))+.19*reflection;q.tint=rgb.map((c,i)=>Math.min(1,c*k+reflection*[.13,.17,.20][i])).concat(1);}}if(['windshield','rear-window','side-window','driver-glass'].includes(f.name))for(const q of f.points){const k=Math.max(0,Math.min(1,(q.z-H)/(roof-H)));const reflection=Math.exp(-((k-.7)**2)/.044);q.tint=[.08+k*.12+reflection*.07,.15+k*.19+reflection*.10,.20+k*.24+reflection*.12,1];}}
+ const rgb=/^#[0-9a-f]{6}$/i.test(paint)?[1,3,5].map(i=>parseInt(paint.slice(i,i+2),16)/255):[.3,.4,.45];for(const f of b.faces){if(['body','hood','roof','driver-door','spare-cover'].includes(f.name)){for(const q of f.points){const n=q.normal||{x:0,y:0,z:1};const reflection=Math.max(0,n.z*.76-n.y*.34+n.x*.24);const height=Math.min(1,q.z/Math.max(1,H));const glint=reflection**3;const k=.48+.38*height+.2*reflection;q.tint=rgb.map((c,i)=>Math.min(1,c*k+reflection*[.10,.14,.19][i]+glint*.12)).concat(1);}}if(['windshield','rear-window','side-window','driver-glass'].includes(f.name))for(const q of f.points){const k=Math.max(0,Math.min(1,(q.z-H)/(roof-H)));const reflection=Math.exp(-((k-.7)**2)/.044);q.tint=[.08+k*.12+reflection*.07,.15+k*.19+reflection*.10,.20+k*.24+reflection*.12,1];}}
  const condition=o.condition??100;if(condition<90){for(const side of [-1,1])for(let i=0;i<Math.min(8,Math.ceil((100-condition)/12));i++){const x=-L*.2+i*2,z=H-2-i*.6;b.tube(point(x,side*W*.493,z),point(x+5,side*W*.493,z-1.5),.09,.06,'#57636b',4,'damage-scratch');}if(condition<40)b.sphere(L*.32,0,H+2,2,2,1,'#363d40',8,4,'bonnet-dent');}
  const pose=o.suspension||((o.bodyPitch||o.bodyRoll)?{body:0,pitch:o.bodyPitch||0,roll:o.bodyRoll||0}:null);
  applySuspension(b.faces,pose);
