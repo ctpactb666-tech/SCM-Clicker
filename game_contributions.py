@@ -420,8 +420,8 @@ def persist_evidence(uid, kind, contribution_id, collection_id, blob, filename, 
                 raise ValueError("Чек этой заявки уже проверяется или принят")
             # Disabling new pledges must not prevent an existing payer from
             # submitting proof for a transfer already initiated.
-            if collection.status not in ("open", "purchased"):
-                raise ValueError("Приём платежей закрыт")
+            if collection.status not in ("open", "purchased", "closed"):
+                raise ValueError("Некорректное состояние сбора")
         elif kind == "purchase":
             require_director(uid)
             if collection.status not in ("open", "purchased"):
