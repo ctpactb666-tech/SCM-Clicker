@@ -18,7 +18,7 @@ from roulette import is_admin, is_super, _wallet_read
 log=logging.getLogger('scm.city')
 Base = declarative_base()
 FLAG = 'scm_city_public_enabled'
-VERSION = 'city-alpha-34'
+VERSION = 'city-alpha-35'
 import city_workshop as workshop
 import sys
 WIDTH, HEIGHT = 3000, 2700
@@ -1565,6 +1565,8 @@ def snapshot(db, row, state, now):
         vehicles = [{'owner': v.owner_id, 'item': v.item, 'x': v.x, 'y': v.y, 'angle': v.angle, 'color':json.loads(owner_state).get('car_colors',{}).get(v.item,ITEMS[v.item]['color'])}
                     for v, driving, owner_state in parked if driving != v.item and v.item not in json.loads(owner_state).get('garaged',[])]
         for v in vehicles:v['condition']=conditions.get((v['owner'],v['item']),100)
+    if row.scene=='city':
+        world.update_traffic_queues(db,now,vehicles)
     own_parking=db.query(CityParking).filter_by(owner_id=row.user_id).all()
     depot=next(b for b in LANDMARKS if b['kind']=='impound')
     previews=[]

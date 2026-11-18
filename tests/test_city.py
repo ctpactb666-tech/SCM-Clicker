@@ -1519,6 +1519,31 @@ class CityTests(unittest.TestCase):
             before=city.operate(1,now=start+duration-.1);self.assertEqual(before['state']['wanted']['level'],level)
             after=city.operate(1,now=start+duration+.3);self.assertNotIn('wanted',after['state'])
 
+    def test_traffic_yields_to_blocked_lane_and_resumes_from_same_position(self):
+        entity={'item':'traffic_queue_test','route':[[0,0],[1000,0],[1000,100],[0,100]],
+                'speed':40,'phase':0,'stops':[]}
+        start=10.0
+        with patch.object(city,'TRAFFIC',[entity]),self.session() as db:
+            initial=city.traffic_at(start,db)[0]
+            blocker={'x':initial['x']+115,'y':0}
+            city.world.update_traffic_queues(db,start,[{**blocker,'y':42}])
+            self.assertEqual(city.world.traffic_anchors(db),{})
+            city.world.update_traffic_queues(db,start,[blocker])
+            braking=city.traffic_at(start+.35,db)[0]
+            self.assertGreater(braking['x'],initial['x'])
+            self.assertLess(braking['walking'],initial['walking'])
+            self.assertTrue(braking['braking'])
+            standing=city.traffic_at(start+1.4,db)[0]
+            self.assertTrue(standing['stopped'])
+            self.assertGreaterEqual(blocker['x']-standing['x'],72)
+            city.world.update_traffic_queues(db,start+1.9,[blocker])
+            held=city.traffic_at(start+3.4,db)[0]
+            self.assertEqual(held['x'],standing['x'])
+            resumed=city.traffic_at(start+4,db)[0]
+            self.assertGreater(resumed['x'],held['x'])
+            self.assertLess(resumed['x']-held['x'],1)
+
+
     def test_traffic_brakes_before_red_and_accelerates_after_green(self):
         entity=city.TRAFFIC[0]
         motion=lambda t:city.world.motion(entity,t)

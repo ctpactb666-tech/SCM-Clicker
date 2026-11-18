@@ -108,6 +108,16 @@ def append_motion(schedule, start, duration, progress, speed=0., acceleration=0.
     schedule['events'].append((start, start + duration, progress, speed, acceleration))
 
 
+def route_pose(route, lengths, sums, progress):
+    distance = progress % sums[-1]
+    index = min(len(lengths)-1, max(0, bisect.bisect_right(sums, distance)-1))
+    start, end = route[index], route[(index+1)%len(route)]
+    dx, dy = end[0]-start[0], end[1]-start[1]
+    fraction = (distance-sums[index])/max(.000001,lengths[index])
+    return {'x':start[0]+dx*fraction,'y':start[1]+dy*fraction,
+            'angle':math.atan2(dy,dx),'progress':distance}
+
+
 _geometry={};_timelines={}
 def motion(entity,now,anchor=None):
     """Analytic travel/wait intervals, cached per day; no per-frame global DB writes."""
@@ -122,6 +132,15 @@ def motion(entity,now,anchor=None):
     if g is None:
         lengths,sums=geometry(entity);g=(lengths,sums,[s['distance'] for s in entity['stops']]);_geometry[key]=g
     if anchor and now<anchor['at']:anchor=None
+    if anchor and now<anchor['until'] and 'queue_speed' in anchor:
+        speed = anchor['queue_speed']
+        duration = anchor['queue_duration']
+        delta = min(duration, now-anchor['at'])
+        fraction = delta/duration if duration else 1.
+        travelled = speed*delta*(1-fraction/2)
+        walking = speed*(1-fraction)
+        pose = route_pose(entity['route'], *g[:2], anchor['queue_progress']+travelled)
+        return {**pose,'stopped':walking<=.001,'walking':walking,'braking':True}
     if anchor and now<anchor['until']:
         return {k:anchor[k] for k in ('x','y','angle','progress')}|{'stopped':True,'walking':0,'braking':True,'crash_until':anchor['until']}
     lengths,sums,stop_distances=g;total=sums[-1];day=math.floor(now/86400);elapsed=now-day*86400;cache_key=(key,day,anchor['until'] if anchor else None)
@@ -165,11 +184,10 @@ def motion(entity,now,anchor=None):
     start,end,origin,speed,acceleration=schedule['events'][index]
     delta=min(end-start,max(0.,elapsed-start))
     progress=origin+speed*delta+.5*acceleration*delta**2
-    distance=progress%total
     walking=max(0.,speed+acceleration*delta)
     stopped=speed==0 and acceleration==0
-    segment=min(len(lengths)-1,max(0,bisect.bisect_right(sums,distance)-1));start=entity['route'][segment];end=entity['route'][(segment+1)%len(lengths)];fraction=(distance-sums[segment])/max(.000001,lengths[segment])
-    return {'x':start[0]+(end[0]-start[0])*fraction,'y':start[1]+(end[1]-start[1])*fraction,'angle':math.atan2(end[1]-start[1],end[0]-start[0]),'progress':distance,'stopped':stopped,'walking':walking,'braking':acceleration<0 or stopped}
+    return {**route_pose(entity['route'],lengths,sums,progress),
+            'stopped':stopped,'walking':walking,'braking':acceleration<0 or stopped}
 
 
 TRAFFIC_PREVIEW_STEP = .25
@@ -190,14 +208,81 @@ def traffic_anchors(db):
     return {r.id[4:]:json.loads(r.state) for r in db.query(WorldNpc).filter(WorldNpc.id.like('car:%')).all()}
 
 
-def pause_car(db,car,now):
-    if not car['item'].startswith('traffic_'):return
+def write_traffic_anchor(db, item, anchor, *, previous=None, preserve_concurrent=False):
     if db.get_bind().dialect.name=='postgresql':
         from sqlalchemy.dialects.postgresql import insert
     else:
         from sqlalchemy.dialects.sqlite import insert
-    value=c.encode({**{k:car[k] for k in ('x','y','angle','progress')},'at':now,'until':now+1.2})
-    db.execute(insert(WorldNpc.__table__).values(id='car:'+car['item'],state=value).on_conflict_do_update(index_elements=['id'],set_={'state':value}))
+    value=c.encode(anchor)
+    table=WorldNpc.__table__
+    statement=insert(table).values(id='car:'+item,state=value)
+    if preserve_concurrent and previous is None:
+        statement=statement.on_conflict_do_nothing(index_elements=['id'])
+    else:
+        condition=table.c.state==c.encode(previous) if preserve_concurrent else None
+        statement=statement.on_conflict_do_update(index_elements=['id'],set_={'state':value},where=condition)
+    db.execute(statement)
+
+
+def pause_car(db,car,now):
+    if not car['item'].startswith('traffic_'):return
+    write_traffic_anchor(db,car['item'],{**{k:car[k] for k in ('x','y','angle','progress')},'at':now,'until':now+1.2})
+
+
+def blocking_distance(pose, obstacles, limit):
+    cx, cy = math.cos(pose['angle']), math.sin(pose['angle'])
+    nearest = None
+    for obstacle in obstacles:
+        dx, dy = obstacle['x']-pose['x'], obstacle['y']-pose['y']
+        along = dx*cx + dy*cy
+        side = abs(dy*cx - dx*cy)
+        if 0 < along <= limit and side < 27 and (nearest is None or along < nearest):
+            nearest = along
+    return nearest
+
+
+def update_traffic_queues(db, now, obstacles):
+    if not obstacles:
+        return
+    if db.get_bind().dialect.name=='postgresql' and not db.execute(
+        c.text('SELECT pg_try_advisory_xact_lock(:traffic)'),
+        {'traffic':-734906},
+    ).scalar():
+        return
+
+    anchors = traffic_anchors(db)
+    for entity in c.TRAFFIC:
+        item=entity['item']
+        anchor=anchors.get(item)
+        if anchor and now < anchor['at']:
+            continue
+        if anchor and now < anchor['until']:
+            if 'queue_speed' not in anchor or anchor['until']-now > 1.45:
+                continue
+            if blocking_distance(anchor,obstacles,100) is not None:
+                write_traffic_anchor(db,item,{**anchor,'until':now+2.0},
+                                     previous=anchor,preserve_concurrent=True)
+            continue
+
+        pose=motion(entity,now,anchor)
+        if not pose.get('active',True):
+            continue
+        speed=pose['walking']
+        ahead=blocking_distance(pose,obstacles,128+speed*.6)
+        if ahead is None or (speed<=.001 and ahead>100):
+            continue
+        lengths,sums=geometry(entity)
+        # Keep the vehicle on its route and stop short of the blocker.
+        distance=min(speed**2/(2*TRAFFIC_DECELERATION),max(0.,ahead-72.))
+        position=route_pose(entity['route'],lengths,sums,pose['progress']+distance)
+        dx,dy=position['x']-pose['x'],position['y']-pose['y']
+        if distance and dx*math.cos(pose['angle'])+dy*math.sin(pose['angle'])<distance*.8:
+            continue
+        duration=2*distance/speed if speed else 0.
+        write_traffic_anchor(db,item,{**position,'queue_progress':pose['progress'],
+                                     'queue_speed':speed,'queue_duration':duration,
+                                     'at':now,'until':now+duration+2.0},
+                             previous=anchor,preserve_concurrent=True)
 
 
 def initialize():
