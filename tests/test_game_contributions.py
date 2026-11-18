@@ -129,7 +129,8 @@ class ContributionTests(unittest.TestCase):
         self.document(pledge)
         money.command(2, {"action": "review", "contribution_id": pledge, "approved": True,
                           "bank_verified": True, "bank_operation": "BANK-0001"})
-        self.document(0, "purchase", 1)
+        self.document(0, "purchase", 1, {"amount_minor": "100000",
+                        "bank_operation": "BUY-PACKAGE-001", "bank_verified": "true"})
         pdf = money.packet(3, pledge)
         self.assertTrue(pdf.startswith(b"%PDF-"))
         z = money.archive(1, {"years": "2", "collection_id": str(self.collection)})
