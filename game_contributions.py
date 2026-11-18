@@ -107,6 +107,7 @@ class Audit(Base):
 
 def init():
     DOC_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
+    DOC_DIR.chmod(0o700)
     Base.metadata.create_all(engine, checkfirst=True)
 
 
@@ -347,6 +348,23 @@ def mime_of(blob):
 
 def persist_evidence(uid, kind, contribution_id, collection_id, blob, filename, extra):
     mime, extension = mime_of(blob)
+    if mime == "application/pdf":
+        from pypdf import PdfReader
+        try:
+            pdf = PdfReader(io.BytesIO(blob), strict=True)
+            if pdf.is_encrypted or len(pdf.pages) > 25 or len(pdf.pages) == 0:
+                raise ValueError("Чек PDF должен содержать 1–25 открытых страниц")
+        except ValueError:
+            raise
+        except Exception as exc:
+            raise ValueError("Повреждённый или неподдерживаемый PDF") from exc
+    else:
+        from PIL import Image, UnidentifiedImageError
+        try:
+            with Image.open(io.BytesIO(blob)) as picture:
+                picture.verify()
+        except (UnidentifiedImageError, OSError) as exc:
+            raise ValueError("Файл изображения повреждён") from exc
     safe_name = re.sub(r"[^a-zA-Z0-9._ -]", "_", filename or "document")[:180]
     with SessionLocal() as db:
         lock(db)
@@ -360,7 +378,7 @@ def persist_evidence(uid, kind, contribution_id, collection_id, blob, filename, 
                 raise PermissionError("Нет доступа к заявке")
             if pledge.status not in ("awaiting_receipt", "rejected"):
                 raise ValueError("Чек этой заявки уже проверяется или принят")
-            if collection.status != "open":
+            if collection.status != "open" or not enabled(db):
                 raise ValueError("Приём платежей закрыт")
         elif kind == "purchase":
             require_director(uid)
@@ -558,13 +576,13 @@ def pdf_packet(db, contribution):
         y -= 25
         if evidence.mime.startswith("image/"):
             path = DOC_DIR / evidence.storage_name
-            with ImageReader(str(path)) as picture:
-                pw, ph = picture.getSize()
-                scale = min(510 / pw, min(570, y - 45) / ph)
-                if scale > 0:
-                    canvas.drawImage(str(path), 40, y - ph * scale,
-                                     width=pw * scale, height=ph * scale, preserveAspectRatio=True)
-                    y -= ph * scale + 20
+            picture = ImageReader(str(path))
+            pw, ph = picture.getSize()
+            scale = min(510 / pw, min(570, y - 45) / ph)
+            if scale > 0:
+                canvas.drawImage(picture, 40, y - ph * scale,
+                                 width=pw * scale, height=ph * scale, preserveAspectRatio=True)
+                y -= ph * scale + 20
     canvas.save()
     buf.seek(0)
     writer = PdfWriter()
@@ -616,6 +634,11 @@ def archive(uid, args):
                 if buf.tell() > 100 * 1024 * 1024:
                     raise ValueError("Слишком большой архив: уточните фильтры")
             collection_ids = sorted({r.collection_id for r in rows})
+            for document in db.query(Evidence).filter(Evidence.collection_id.in_(collection_ids or [-1]),
+                                                      Evidence.kind == "purchase").all():
+                path = DOC_DIR / document.storage_name
+                if path.is_file():
+                    z.write(path, f"purchases/{document.collection_id}/{document.id}-{document.storage_name}")
             coll = db.query(Collection).filter(Collection.id.in_(collection_ids or [-1])).all()
             audit_rows = db.query(Audit).filter(Audit.collection_id.in_(collection_ids or [-1])).limit(10000).all()
             z.writestr("manifest.json", json.dumps({
@@ -695,8 +718,10 @@ async def archive_api(req):
 def install_routes(app):
     from clicker_api import _offload
     init()
-    app.router.add_get("/contributions", lambda req: web.FileResponse(
-        Path(__file__).with_name("contributions.html"), headers={"Cache-Control": "no-store"}))
+    async def page(req):
+        return web.FileResponse(Path(__file__).with_name("contributions.html"),
+                                headers={"Cache-Control": "no-store"})
+    app.router.add_get("/contributions", page)
     app.router.add_get("/api/contributions/state", _offload(state_api))
     app.router.add_post("/api/contributions/action", _offload(action_api))
     # Multipart stream belongs to aiohttp's main event loop; do not offload parser.
