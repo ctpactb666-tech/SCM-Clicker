@@ -211,7 +211,12 @@ def pledge_data(row, db, reveal=False):
                             created_at=e.created_at)
                        for e in db.query(Evidence).filter_by(contribution_id=row.id)
                        .order_by(Evidence.id).all()]
-    out["refunded_minor"] = sum(x.amount_minor for x in db.query(Refund).filter_by(contribution_id=row.id))
+    refunds = db.query(Refund).filter_by(contribution_id=row.id).order_by(Refund.id).all()
+    out["refunded_minor"] = sum(x.amount_minor for x in refunds)
+    out["refunds"] = [dict(id=x.id, amount_minor=x.amount_minor,
+                            bank_operation=x.bank_operation if reveal else None,
+                            evidence_id=x.evidence_id, created_at=x.created_at)
+                      for x in refunds]
     return out
 
 
@@ -593,7 +598,7 @@ def pdf_packet(db, contribution):
         f"Продавец: {collection.seller}",
         f"Получатель: {collection.recipient}",
         f"Игрок Telegram ID: {contribution.user_id}",
-        f"Взнос в минорных единицах: {contribution.amount_minor} {collection.currency}",
+        f"Взнос: {contribution.amount_minor // 100}.{contribution.amount_minor % 100:02d} {collection.currency}",
         f"Статус: {contribution.status}; ID заявки: {contribution.id}",
         f"Согласие: {contribution.accepted_terms_hash}",
         f"Согласие UTC: {datetime.fromtimestamp(contribution.accepted_terms_at, timezone.utc).isoformat()}",
@@ -601,13 +606,22 @@ def pdf_packet(db, contribution):
         f"Операция банка: {contribution.bank_operation or 'не проверена'}",
         "Условия согласия на момент заявки:",
     ]
-    y = 808
-    for line in lines:
-        canvas.drawString(40, y, line[:84])
-        y -= 23
     import textwrap
-    for paragraph in collection.terms.splitlines():
-        for line in textwrap.wrap(paragraph, 88) or [""]:
+    y = 808
+    for paragraph in lines + collection.terms.splitlines():
+        for line in textwrap.wrap(paragraph, 67) or [""]:
+            if y < 60:
+                canvas.showPage()
+                canvas.setFont(font, 12)
+                y = 808
+            canvas.drawString(40, y, line)
+            y -= 20
+    for refund in db.query(Refund).filter_by(contribution_id=contribution.id).all():
+        for line in [
+            f"Возврат №{refund.id}: {refund.amount_minor // 100}.{refund.amount_minor % 100:02d} {collection.currency}",
+            f"Банковская операция возврата: {refund.bank_operation}",
+            f"Дата возврата UTC: {datetime.fromtimestamp(refund.created_at, timezone.utc).isoformat()}",
+        ]:
             if y < 60:
                 canvas.showPage()
                 canvas.setFont(font, 12)
@@ -619,7 +633,10 @@ def pdf_packet(db, contribution):
         canvas.showPage()
         canvas.setFont(font, 12)
         y = 808
-        canvas.drawString(40, y, f"Приложение {evidence.id}: {evidence.kind}; SHA256 {evidence.sha256}")
+        canvas.drawString(40, y, f"Приложение №{evidence.id} · {evidence.kind}")
+        canvas.setFont(font, 8)
+        canvas.drawString(40, y-25, f"SHA-256: {evidence.sha256}")
+        canvas.setFont(font, 12)
         if evidence.mime.startswith("image/"):
             path = DOC_DIR / evidence.storage_name
             picture = ImageReader(str(path))
