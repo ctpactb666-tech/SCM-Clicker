@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#081827">
+<title>SCM · Взносы в игру</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<style>
+:root{font-family:system-ui,-apple-system,sans-serif;color-scheme:dark;--bg:#071522;--panel:#10293a;--line:#b9a27364;--gold:#efd496;--muted:#acc6d0;--good:#8de8bd;--bad:#ffaaa3}
+*{box-sizing:border-box}body{margin:0;background:radial-gradient(ellipse 110% 450px at 50% 0,#194e596c,transparent),var(--bg);color:#f0f5f4;min-height:100dvh}
+header{position:sticky;top:0;z-index:2;background:#081827ef;backdrop-filter:blur(14px);padding:16px max(15px,env(safe-area-inset-right)) 14px max(15px,env(safe-area-inset-left));border-bottom:1px solid var(--line);display:flex;align-items:center;justify-content:space-between;gap:12px}
+header h1{font:700 22px Georgia,serif;color:var(--gold);margin:0}header small{color:var(--muted)}
+main{max-width:880px;margin:auto;padding:18px max(14px,env(safe-area-inset-right)) 90px max(14px,env(safe-area-inset-left))}
+h2{font-size:21px;color:var(--gold);margin:0 0 15px}h3{font-size:16px;color:#fff0cd;margin:0 0 10px}p{line-height:1.55}label{display:block;font-size:13px;color:var(--muted);margin:10px 0 5px}
+input,textarea,select,button{font:inherit}input,textarea,select{width:100%;background:#071723;color:#fff;border:1px solid #789ca087;border-radius:11px;padding:11px;min-height:44px}textarea{min-height:130px;resize:vertical}input[type=file]{font-size:12px}input[type=checkbox]{min-width:20px;width:20px;min-height:20px;accent-color:#e0c581}
+button{background:#183b49;color:var(--gold);border:1px solid #b1a06c88;padding:10px 14px;border-radius:12px;min-height:44px;cursor:pointer;font-weight:650}
+button.primary{background:linear-gradient(115deg,#ffe8ad,#cda35c);color:#16242c;border:0}button.danger{color:var(--bad);border-color:#d27b707c}
+button:disabled{opacity:.5;cursor:default}.actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}.actions button{flex:1}
+.card{background:linear-gradient(140deg,#153847,#081a2b);border:1px solid var(--line);border-radius:18px;padding:18px;margin:0 0 14px;box-shadow:0 8px 25px #0003}
+.meta{font-size:12px;color:var(--muted);line-height:1.6}.tag{display:inline-block;border:1px solid #ac976b80;border-radius:999px;padding:3px 9px;font-size:12px;color:var(--gold)}
+.good{color:var(--good)}.bad{color:var(--bad)}.muted{color:var(--muted)}.note{padding:12px;border:1px solid #789b8d80;border-radius:12px;background:#0b2831;font-size:12px;line-height:1.65;color:#c8dbdc}
+pre.terms{white-space:pre-wrap;overflow-wrap:anywhere;font:12px/1.7 system-ui;color:#e7e8d4;background:#071622;border:1px solid #6e8f8a88;border-radius:10px;padding:14px;max-height:270px;overflow:auto}
+.consent{display:flex;align-items:flex-start;gap:9px;margin:14px 0}.consent span{font-size:13px;line-height:1.55}
+.small{font-size:12px}#alert{margin:12px 0;min-height:20px;font-size:13px}#alert.error{color:var(--bad)}#alert.ok{color:var(--good)}
+nav{display:flex;gap:7px;overflow:auto;padding:7px 0 14px}nav button{white-space:nowrap;min-height:37px;font-size:12px;padding:7px 11px}nav button.active{background:#cfad6a;color:#121e22}
+section[hidden]{display:none}form{margin:0}.grid{display:grid;grid-template-columns:1fr 1fr;gap:10px}.grid>*{min-width:0}@media(max-width:560px){.grid{grid-template-columns:1fr}.card{padding:14px}header h1{font-size:19px}}
+</style>
+</head>
+<body>
+<header><div><h1>SCM · Взносы в игру</h1><small>Учёт реальных переводов · отдельный от игровых Е</small></div><button id="refresh">Обновить</button></header>
+<main>
+<div class="note">Чек о переводе — это заявка на проверку. Только подтверждение платежа по банковской выписке позволяет учитывать взнос как полученный. Переводы не пополняют игровой баланс.</div>
+<div id="alert" role="status"></div>
+<nav id="tabs"><button data-tab="mine" class="active">Мои взносы</button><button data-tab="collections">Сборы</button><button data-tab="review" hidden>Проверка чеков</button><button data-tab="manage" hidden>Панель суперадмина</button></nav>
+<section id="mine"></section>
+<section id="collections" hidden></section>
+<section id="review" hidden></section>
+<section id="manage" hidden></section>
+</main>
+<script>
+'use strict';
+const tg=window.Telegram?.WebApp;tg?.ready();tg?.expand();
+const $=id=>document.getElementById(id);
+let state=null,active='mine';
+const fmt=n=> (Number(n)/100).toLocaleString('ru-RU',{minimumFractionDigits:2,maximumFractionDigits:2});
+const date=n=>n?new Date(n*1000).toLocaleString('ru-RU'):'—';
+const statuses={awaiting_receipt:'Ожидает чек',pending:'Ожидает проверки',approved:'Подтверждено',rejected:'Отклонено',open:'Сбор открыт',purchased:'Пакет куплен',closed:'Сбор закрыт'};
+const status=s=>statuses[s]||s;
+function node(tag,text,cls){const e=document.createElement(tag);if(text!==undefined)e.textContent=text;if(cls)e.className=cls;return e;}
+function add(parent,tag,text,cls){const e=node(tag,text,cls);parent.append(e);return e;}
+function b(parent,text,cb,cls=''){const el=add(parent,'button',text,cls);el.addEventListener('click',cb);return el;}
+function field(parent,label,type='text',value=''){const wrapper=add(parent,'div');add(wrapper,'label',label);const e=add(wrapper,type==='textarea'?'textarea':'input');if(type!=='textarea')e.type=type;e.value=value;return e;}
+function consent(parent,label){const e=add(parent,'label',undefined,'consent');const input=add(e,'input');input.type='checkbox';add(e,'span',label);return input;}
+function money(value){const str=String(value||'').trim().replace(',','.');const m=/^(\d{1,11})(?:\.(\d{1,2}))?$/.exec(str);if(!m)throw Error('Укажите сумму с двумя знаками после запятой');const n=Number(m[1])*100+Number((m[2]||'').padEnd(2,'0'));if(!Number.isSafeInteger(n)||n<=0)throw Error('Недопустимая сумма');return n;}
+function show(message,isError=false){$('alert').textContent=message;$('alert').className=isError?'error':'ok';}
+async function api(path,body){const r=await fetch('/api/contributions/'+path,{method:body?'POST':'GET',headers:{'X-Telegram-Init-Data':tg?.initData||'','Content-Type':'application/json'},body:body?JSON.stringify(body):undefined});let v;try{v=await r.json()}catch{throw Error('Сервер не отвечает')}if(!r.ok)throw Error(v.error||'Ошибка доступа');return v}
+async function send(data){try{await api('action',data);show('Изменение сохранено');await reload()}catch(e){show(e.message,true)}}
+async function upload(file,fields){if(!file)throw Error('Выберите банковский чек или документ');const form=new FormData();for(const [key,value]of Object.entries(fields))form.append(key,String(value));form.append('file',file);const r=await fetch('/api/contributions/upload',{method:'POST',headers:{'X-Telegram-Init-Data':tg?.initData||''},body:form});const v=await r.json();if(!r.ok)throw Error(v.error||'Ошибка загрузки');show('Документ прикреплён');await reload()}
+async function download(path,name){try{const r=await fetch('/api/contributions/'+path,{headers:{'X-Telegram-Init-Data':tg?.initData||''}});if(!r.ok){const v=await r.json();throw Error(v.error||'Ошибка скачивания')}const obj=URL.createObjectURL(await r.blob()),a=document.createElement('a');a.href=obj;a.download=name;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(obj),120000)}catch(e){show(e.message,true)}}
+const collections=()=>new Map((state?.collections||[]).map(c=>[c.id,c]));
+function card(parent,title){const el=add(parent,'article',undefined,'card');add(el,'h3',title);return el}
+function meta(parent,text){add(parent,'p',text,'meta')}
+function uploadBox(parent,kind,ids,extra){const inp=field(parent,'Документ JPG, PNG или PDF (до 8 МБ)','file');inp.accept='.jpg,.jpeg,.png,.pdf';b(parent,kind==='receipt'?'Отправить чек на проверку':kind==='purchase'?'Сохранить подтверждение покупки':'Сохранить подтверждение возврата',async()=>{try{const args={kind,...ids,...(typeof extra==='function'?extra():{})};await upload(inp.files?.[0],args)}catch(e){show(e.message,true)}},'primary')}
+function renderMine(){const root=$('mine');root.replaceChildren();add(root,'h2','Мои денежные взносы');let rows=state.contributions||[];if(!rows.length)add(root,'p','Заявок пока нет. Выберите открытый сбор на вкладке «Сборы».','muted');
+const map=collections();for(const p of rows.filter(r=>!state.staff||true)){const c=map.get(p.collection_id);const box=card(root,(c?.name||'Сбор')+' · заявка №'+p.id);meta(box,'Сумма: '+fmt(p.amount_minor)+' '+(c?.currency||'')+' · '+status(p.status));meta(box,'Согласие: '+date(p.accepted_terms_at)+' · SHA256 '+p.accepted_terms_hash);if(p.rejection_reason)add(box,'p','Причина отклонения: '+p.rejection_reason,'bad');if(p.refunded_minor)meta(box,'Возвращено: '+fmt(p.refunded_minor));for(const ev of p.evidence||[]){const a=add(box,'div',undefined,'actions');b(a,'Документ №'+ev.id+' · '+ev.kind,()=>download('file/'+ev.id,ev.filename||'document.pdf'))}const actions=add(box,'div',undefined,'actions');b(actions,'Скачать карточку PDF',()=>download('pdf/'+p.id,'SCM-'+p.id+'.pdf'));if(['awaiting_receipt','rejected'].includes(p.status)&&c?.status==='open'){add(box,'div','После перевода приложите именно чек банка. Скриншот переписки не подтверждает платёж.','note');uploadBox(box,'receipt',{contribution_id:p.id,collection_id:p.collection_id})}}
+}
+function renderCollections(){const root=$('collections');root.replaceChildren();add(root,'h2','Открытые сборы и игровые пакеты');const own=new Set((state.contributions||[]).map(p=>p.collection_id));
+for(const c of state.collections||[]){const box=card(root,c.name);meta(box,status(c.status)+' · '+fmt(c.target_minor)+' '+c.currency+' планируемая стоимость');meta(box,'Пакет: '+c.package);meta(box,'Продавец: '+c.seller);meta(box,'Получатель перевода: '+c.recipient);add(box,'h3','Условия перевода');add(box,'pre',c.terms,'terms');meta(box,'Версия условий SHA256: '+c.terms_hash);if(c.status!=='open'||own.has(c.id))continue;const amount=field(box,'Сумма вашего взноса, '+c.currency,'text');amount.inputMode='decimal';const agree=consent(box,'Я прочитал(а) условия, добровольно соглашаюсь с назначением перевода, порядком учёта и возвратов.');b(box,'Принять условия и создать заявку',async()=>{try{if(!agree.checked)throw Error('Согласие с условиями обязательно');await send({action:'pledge',collection_id:c.id,amount_minor:money(amount.value),terms_hash:c.terms_hash,consent:true});switchTab('mine')}catch(e){show(e.message,true)}},'primary')}}
+function renderReview(){const root=$('review');root.replaceChildren();add(root,'h2','Проверка переводов');add(root,'p','Прежде чем подтверждать, найдите операцию в выписке банка получателя и сверьте сумму, реквизиты и идентификатор. Файл чека может быть поддельным.','note');
+const map=collections(),rows=(state.contributions||[]).filter(p=>p.status==='pending');if(!rows.length)add(root,'p','Ожидающих проверки чеков нет.','muted');
+for(const p of rows){const c=map.get(p.collection_id);const box=card(root,'Заявка №'+p.id+' · '+(c?.name||''));meta(box,'Игрок Telegram ID '+p.user_id+' · '+fmt(p.amount_minor)+' '+(c?.currency||''));for(const ev of p.evidence||[])if(ev.kind==='receipt')b(box,'Просмотреть чек №'+ev.id,()=>download('file/'+ev.id,ev.filename||'receipt.pdf'));const ref=field(box,'ID операции из банковской выписки (не из чека)');const check=consent(box,'Я самостоятельно сверил(а) факт зачисления в банковской выписке.');const actions=add(box,'div',undefined,'actions');b(actions,'Подтвердить платёж',()=>send({action:'review',contribution_id:p.id,approved:true,bank_verified:check.checked,bank_operation:ref.value}),'primary');b(actions,'Отклонить чек',()=>{const reason=prompt('Причина отклонения (минимум 5 символов):');if(reason!==null)send({action:'review',contribution_id:p.id,approved:false,reason})},'danger')}}
+}
+function renderManage(){const root=$('manage');root.replaceChildren();add(root,'h2','Панель суперадминистратора');let box=card(root,'Приём взносов');meta(box,state.enabled?'Приём взносов включён':'Приём взносов выключен. Доступно только сотрудникам.');b(box,state.enabled?'Выключить приём':'Включить приём',()=>send({action:'toggle',enabled:!state.enabled}),'primary');
+box=card(root,'Новый сбор на общий игровой пакет');const title=field(box,'Название сбора'),pack=field(box,'Какой игровой пакет покупаем'),seller=field(box,'Продавец пакета'),recipient=field(box,'Кому переводят деньги (без публикации секретных реквизитов)');const grid=add(box,'div',undefined,'grid'),target=field(grid,'Стоимость пакета'),currency=field(grid,'Валюта','text','RUB'),terms=field(box,'Текст условий и возвратов','textarea');terms.placeholder='Укажите организатора, назначение перевода, кому уходят деньги, что и когда приобретается, условия отмены и возврата. Требуется проверка текста ответственным лицом.';b(box,'Создать сбор',async()=>{try{await send({action:'create',name:title.value,package:pack.value,seller:seller.value,recipient:recipient.value,target_minor:money(target.value),currency:currency.value,terms:terms.value})}catch(e){show(e.message,true)}},'primary');
+box=card(root,'PDF и архивы');meta(box,'В архив включаются согласия, карточки переводов, исходные чеки и журнал действий. Можно отфильтровать по сбору или игроку.');const years=field(box,'Период архива: 1, 2 или 3 года','number','1'),coll=field(box,'ID сбора (пусто — все)'),user=field(box,'Telegram ID игрока (пусто — все)');b(box,'Скачать архив ZIP',()=>download('archive?years='+encodeURIComponent(years.value)+'&collection_id='+encodeURIComponent(coll.value)+'&user_id='+encodeURIComponent(user.value),'SCM-contributions.zip'),'primary');
+for(const c of state.collections||[]){const panel=card(root,'Сбор №'+c.id+' · '+c.name);meta(panel,status(c.status)+' · пакет: '+c.package);if(c.status==='open'||c.status==='purchased'){if(c.status==='open')uploadBox(panel,'purchase',{collection_id:c.id});b(panel,'Закрыть сбор',()=>{if(confirm('Закрыть приём взносов для этого сбора?'))send({action:'close',collection_id:c.id})},'danger')}}
+}
+function renderRefunds(){if(!state.staff)return;const root=$('review');add(root,'h2','Возвраты подтверждённых взносов');const map=collections();for(const p of (state.contributions||[]).filter(p=>p.status==='approved'&&p.amount_minor>p.refunded_minor)){const c=map.get(p.collection_id);const box=card(root,'Возврат · заявка №'+p.id);meta(box,'Игрок '+p.user_id+' · доступно к возврату '+fmt(p.amount_minor-p.refunded_minor)+' '+(c?.currency||''));const sum=field(box,'Подтверждённая сумма возврата'),ref=field(box,'ID операции возврата из банковской выписки');const check=consent(box,'Возврат действительно проведён, операция сверена с выпиской.');uploadBox(box,'refund',{contribution_id:p.id,collection_id:p.collection_id},()=>({amount_minor:money(sum.value),bank_operation:ref.value,bank_verified:check.checked?'true':'false'}))}}
+function switchTab(tab){active=tab;for(const el of document.querySelectorAll('nav button'))el.classList.toggle('active',el.dataset.tab===tab);for(const id of ['mine','collections','review','manage'])$(id).hidden=id!==tab}
+function render(){for(const id of ['review','manage'])document.querySelector('[data-tab="'+id+'"]').hidden=id==='review'?!state.staff:!state.director;renderMine();renderCollections();renderReview();renderRefunds();renderManage();if(!state.staff&&['review','manage'].includes(active))active='mine';switchTab(active)}
+async function reload(){try{state=await api('state');render();if(!$('alert').textContent)show('Данные обновлены')}catch(e){show(e.message,true)}}
+$('refresh').onclick=reload;for(const button of document.querySelectorAll('nav button'))button.onclick=()=>switchTab(button.dataset.tab);
+reload();
+</script>
+</body></html>
