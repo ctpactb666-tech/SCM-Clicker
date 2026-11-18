@@ -1519,6 +1519,28 @@ class CityTests(unittest.TestCase):
             before=city.operate(1,now=start+duration-.1);self.assertEqual(before['state']['wanted']['level'],level)
             after=city.operate(1,now=start+duration+.3);self.assertNotIn('wanted',after['state'])
 
+    def test_traffic_brakes_before_red_and_accelerates_after_green(self):
+        entity=city.TRAFFIC[0]
+        motion=lambda t:city.world.motion(entity,t)
+        braking_at=next(t/20 for t in range(600,6000)
+                        if motion(t/20)['braking'] and motion(t/20)['walking']>2)
+        braking=motion(braking_at)
+        slower=motion(braking_at+.05)
+        self.assertGreater(braking['walking'],slower['walking'])
+        self.assertGreater(slower['progress'],braking['progress'])
+        stopped_at=next(braking_at+n/20 for n in range(1,600)
+                        if motion(braking_at+n/20)['stopped'])
+        resumed_at=next(stopped_at+n/20 for n in range(1,720)
+                        if motion(stopped_at+n/20)['walking']>0)
+        self.assertLess(motion(resumed_at)['walking'],entity['speed'])
+        self.assertGreater(motion(resumed_at+.08)['walking'],motion(resumed_at)['walking'])
+
+        frames=city.world.traffic_preview(entity,braking_at,None)
+        future=motion(braking_at+.25)
+        self.assertAlmostEqual(frames[0][0],future['progress'],places=4)
+        self.assertAlmostEqual(frames[0][1],future['walking'],places=3)
+
+
     def test_traffic_stops_for_red_and_people_wait_for_crossing(self):
         stopped=0;walk_wait=0
         flow=city.TRAFFIC[0]

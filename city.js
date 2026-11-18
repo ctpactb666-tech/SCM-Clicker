@@ -513,8 +513,44 @@ function landmark(b){
  }
  if(b.kind!=='fuel'){round(x+w/2-140,y+h+3,280,24,4,'#142237');label(b.name,x+w/2,y+h+20,'#bfe7e6',11);}
 }
-const trafficGeometry=new WeakMap();let trafficFrame={};
-function cityTraffic(){const elapsed=(performance.now()-socialClock)/1000;return(snap?.traffic||[]).filter(p=>!p.service_cycle||((snap.server_time||0)+elapsed)%p.service_cycle>=4&&((snap.server_time||0)+elapsed)%p.service_cycle<(p.active_until||90)).map(p=>{const definition=(catalog.map.traffic||[]).find(v=>v.item===p.item);return definition?{...p,...advanceAmbient(definition,p,elapsed,snap.server_time||0)}:p;});}
+const trafficGeometry=new WeakMap();
+function previewTraffic(definition,pose,elapsed){
+ if(!Array.isArray(pose.preview))return advanceAmbient(definition,pose,elapsed,snap.server_time||0);
+ let geometry=trafficGeometry.get(definition);
+ if(!geometry){
+  const route=definition.route;
+  const lengths=route.map((point,i)=>Math.hypot(route[(i+1)%route.length][0]-point[0],route[(i+1)%route.length][1]-point[1]));
+  geometry={route,lengths,total:lengths.reduce((sum,length)=>sum+length,0)};
+  trafficGeometry.set(definition,geometry);
+ }
+ const {route,lengths,total}=geometry;
+ const n=Math.max(0,Math.min(pose.preview.length,elapsed*4)),index=Math.floor(n),mix=n-index;
+ const previous=index?pose.preview[index-1]:[pose.progress,pose.walking,pose.braking??pose.stopped];
+ const next=pose.preview[index]||previous;
+ const difference=next[0]-previous[0];
+ const travel=difference<-.001?difference+total:Math.max(0,difference);
+ let offset=(previous[0]+travel*mix)%total;
+ const walking=previous[1]+(next[1]-previous[1])*mix;
+ for(let i=0;i<lengths.length;i++){
+  if(offset<=lengths[i]){
+   const a=route[i],b=route[(i+1)%route.length],t=offset/Math.max(lengths[i],.000001);
+   return {...pose,x:a[0]+(b[0]-a[0])*t,y:a[1]+(b[1]-a[1])*t,angle:Math.atan2(b[1]-a[1],b[0]-a[0]),walking,stopped:walking<.001,braking:!!(mix>.5?next[2]:previous[2])};
+  }
+  offset-=lengths[i];
+ }
+ return pose;
+}
+function cityTraffic(){
+ const elapsed=(performance.now()-socialClock)/1000;
+ const time=(snap.server_time||0)+elapsed;
+ return (snap.traffic||[]).filter(car=>{
+  const phase=time%car.service_cycle;
+  return !car.service_cycle||phase>=4&&phase<(car.active_until||90);
+ }).map(car=>{
+  const definition=(catalog.map.traffic||[]).find(v=>v.item===car.item);
+  return definition?previewTraffic(definition,car,elapsed):car;
+ });
+}
 
 
 async function inviteHome(id){const root=showSheet('Позвать в квартиру');root.append(el('p','note','Приглашение появится в игре у выбранного игрока на 5 минут. Гостевой доступ к квартире будет открыт.'));try{const data=await api('directory');for(const person of data.people||[])root.append(button(person.name,()=>ask('Пригласить '+person.name+'?',items[id].name+' будет открыта для гостей.',async()=>{if(await send('invite_home',{item:id,target:person.uid})){toast('Приглашение отправлено');homes();}},'Пригласить')));if(!data.people?.length)root.append(el('p','empty','Сейчас других игроков онлайн нет.'));}catch(e){toast(e.message);}}
@@ -910,7 +946,7 @@ function drawCityPremium(){
  }
  const signalTime=(snap.server_time||Date.now()/1000)+(performance.now()-socialClock)/1000;for(const p of window.SCMStreetFurniture?.poles(catalog.map)||[])if(visible(p.x,p.y,150))add(p.y,()=>window.SCMStreetFurniture.drawSignal(ctx,p,signalTime,cityArt));
  for(const d of cityDecor){if(!visible(d.x,d.y,150))continue;if(d.type==='bench'&&window.SCMStreetFurniture){add(d.y,()=>window.SCMStreetFurniture.drawBench(ctx,d,cityArt));continue;}if(d.type==='tree')cityArt.treeShadow(ctx,d.x,d.y,d.s,night);if(d.type==='lamp'&&night>.25)glow(d.x,d.y,57,'#ffd18a2b');add(d.y,()=>{const type=d.type==='tree'?d.variant:d.type==='flowers'?4:d.type==='lamp'?5:d.type==='bench'?6:7,height=(d.type==='tree'?95:d.type==='flowers'?24:d.type==='lamp'?70:d.type==='bench'?30:42)*d.s;if(!cityArt.drawNature(ctx,type,d.x,d.y,height,night,local)){if(d.type==='tree')cityArt.billboard(ctx,d.x,d.y,()=>tree(0,0,d.s));else if(d.type==='lamp')cityArt.billboard(ctx,d.x,d.y,()=>lamp(0,0));}});}
- for(const v of [...perspectiveCars().filter(v=>!v.driven),...(snap.impound_cars||[])])if(visible(v.x,v.y))add(v.y,()=>{const condition=v.owner===0?snap.scenery_condition?.[v.item]??100:v.condition??100;car(v.x,v.y,v.angle,v.color||items[v.item]?.color||'#667985',false,!!v.stopped,v.model||v.item,condition,v.owner+':'+v.item);});
+ for(const v of [...perspectiveCars().filter(v=>!v.driven),...(snap.impound_cars||[])])if(visible(v.x,v.y))add(v.y,()=>{const condition=v.owner===0?snap.scenery_condition?.[v.item]??100:v.condition??100;car(v.x,v.y,v.angle,v.color||items[v.item]?.color||'#667985',false,!!(v.braking??v.stopped),v.model||v.item,condition,v.owner+':'+v.item);});
  const elapsed=performance.now()-socialClock;
  for(const n of worldPeople())if(visible(n.x,n.y)){add(n.y,()=>{if(n.dead){if(n.remaining_ms<=elapsed)return;cityArt.billboard(ctx,n.x,n.y,()=>{ctx.save();ctx.rotate(Math.PI/2);human({...n,x:0,y:0,driving:'',angle:Math.PI/2,hideLabel:true,walking:0,pose:null},false,true);ctx.restore();});}else{human({...n,uid:n.police?5:3,driving:'',combat_mode:n.police?'rifle':'free',appearance:n.police?{gender:'male',outfit:'mens_suit_blue'}:n.appearance},false);if(n.police&&n.flash_ms>elapsed){const m=gunGeometry({...n,combat_mode:'rifle'}).muzzle;glow(m.x,m.y,14,'#f4cc6f99');}}});}
  const visualSelf=visualPlayer(performance.now()),people=[...visiblePeers().filter(p=>!p.driving||!carHidden(p)),{...visualSelf,walking:visualSelf.walking??motion,braking:pedals.brake}];for(const p of people)if(visible(p.x,p.y))add(p.y,()=>human(p,p.uid===snap.self.uid));
@@ -930,7 +966,7 @@ function drawCity(){
  const tile=512,left=Math.max(0,Math.floor((camera.x-screen.w/2/camera.z)/tile)),right=Math.min(Math.ceil(catalog.map.w/tile)-1,Math.floor((camera.x+screen.w/2/camera.z)/tile)),top=Math.max(0,Math.floor((camera.y-screen.h/2/camera.z)/tile)),bottom=Math.min(Math.ceil(catalog.map.h/tile)-1,Math.floor((camera.y+screen.h/2/camera.z)/tile));
  for(let ty=top;ty<=bottom;ty++)for(let tx=left;tx<=right;tx++){const key=tx+':'+ty;let cached=cityTiles.get(key);if(!cached){cached=document.createElement('canvas');cached.width=tile+4;cached.height=tile+4;const live=ctx;ctx=cached.getContext('2d');ctx.translate(2-tx*tile,2-ty*tile);try{drawCityStatic({x:tx*tile-2,y:ty*tile-2,w:tile+4,h:tile+4});}finally{ctx=live;}cityTiles.set(key,cached);}else{cityTiles.delete(key);cityTiles.set(key,cached);}ctx.drawImage(cached,tx*tile-2,ty*tile-2);}
  while(cityTiles.size>20)cityTiles.delete(cityTiles.keys().next().value);
- for(const v of [...perspectiveCars().filter(v=>!v.driven),...(snap.impound_cars||[])]){ctx.save();if(v.service_cycle){ctx.beginPath();ctx.rect(0,868,catalog.map.w,catalog.map.h);ctx.clip();}car(v.x,v.y,v.angle,v.color||items[v.item]?.color||'#999',false,!!v.stopped,v.model||v.item,v.owner===0?snap.scenery_condition?.[v.item]??100:v.condition??100);if((v.owner===0?snap.scenery_condition?.[v.item]??100:v.condition??100)<40)glow(v.x,v.y,23,'#7b8b8d44');if(v.owner===snap.self.uid)label('МОЯ МАШИНА',v.x,v.y-42,'#a0f3dc',10);ctx.restore();}
+ for(const v of [...perspectiveCars().filter(v=>!v.driven),...(snap.impound_cars||[])]){ctx.save();if(v.service_cycle){ctx.beginPath();ctx.rect(0,868,catalog.map.w,catalog.map.h);ctx.clip();}car(v.x,v.y,v.angle,v.color||items[v.item]?.color||'#999',false,!!(v.braking??v.stopped),v.model||v.item,v.owner===0?snap.scenery_condition?.[v.item]??100:v.condition??100);if((v.owner===0?snap.scenery_condition?.[v.item]??100:v.condition??100)<40)glow(v.x,v.y,23,'#7b8b8d44');if(v.owner===snap.self.uid)label('МОЯ МАШИНА',v.x,v.y-42,'#a0f3dc',10);ctx.restore();}
  for(const b of catalog.map.landmarks||[])if(b.kind==='fair'&&Math.hypot(b.x-camera.x,b.y-camera.y)<900)ferris(b.x+b.w/2,b.y+b.h/2-10);
  serviceGates();for(const lake of catalog.map.landmarks||[])if(lake.kind==='waterfront')livePond(lake,performance.now()/1000);
  smoke(performance.now());

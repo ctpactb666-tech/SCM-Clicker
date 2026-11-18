@@ -82,6 +82,32 @@ def stops_for(entity):
     return sorted(stops,key=lambda s:s['distance'])
 
 
+TRAFFIC_ACCELERATION = 23.0
+TRAFFIC_DECELERATION = 38.0
+
+
+def traffic_leg(distance, speed, start_at_rest, end_at_rest):
+    """Return duration and constant-acceleration segments in map units."""
+    if not (start_at_rest or end_at_rest):
+        return [(distance / speed, speed, 0.)]
+    rate = (TRAFFIC_ACCELERATION if start_at_rest else 0) + (TRAFFIC_DECELERATION if end_at_rest else 0)
+    if start_at_rest and end_at_rest:
+        rate = 1 / (1 / TRAFFIC_ACCELERATION + 1 / TRAFFIC_DECELERATION)
+    peak = min(speed, math.sqrt(2 * distance * rate))
+    rise = peak / TRAFFIC_ACCELERATION if start_at_rest else 0.
+    fall = peak / TRAFFIC_DECELERATION if end_at_rest else 0.
+    coast = max(0., distance - peak * (rise + fall) / 2) / peak
+    return [(duration, initial, acceleration) for duration, initial, acceleration in (
+        (rise, 0., TRAFFIC_ACCELERATION), (coast, peak, 0.),
+        (fall, peak, -TRAFFIC_DECELERATION),
+    ) if duration > 1e-9]
+
+
+def append_motion(schedule, start, duration, progress, speed=0., acceleration=0.):
+    schedule['starts'].append(start)
+    schedule['events'].append((start, start + duration, progress, speed, acceleration))
+
+
 _geometry={};_timelines={}
 def motion(entity,now,anchor=None):
     """Analytic travel/wait intervals, cached per day; no per-frame global DB writes."""
@@ -97,17 +123,17 @@ def motion(entity,now,anchor=None):
         lengths,sums=geometry(entity);g=(lengths,sums,[s['distance'] for s in entity['stops']]);_geometry[key]=g
     if anchor and now<anchor['at']:anchor=None
     if anchor and now<anchor['until']:
-        return {k:anchor[k] for k in ('x','y','angle','progress')}|{'stopped':True,'walking':0,'crash_until':anchor['until']}
+        return {k:anchor[k] for k in ('x','y','angle','progress')}|{'stopped':True,'walking':0,'braking':True,'crash_until':anchor['until']}
     lengths,sums,stop_distances=g;total=sums[-1];day=math.floor(now/86400);elapsed=now-day*86400;cache_key=(key,day,anchor['until'] if anchor else None)
     schedule=_timelines.get(cache_key)
     if schedule is None:
-        schedule={'starts':[],'events':[],'time':anchor['until']-day*86400 if anchor else 0.,'progress':anchor['progress'] if anchor else float(entity['phase'])%total};_timelines[cache_key]=schedule
+        schedule={'starts':[],'events':[],'time':anchor['until']-day*86400 if anchor else 0.,'progress':anchor['progress'] if anchor else float(entity['phase'])%total,'from_rest':bool(anchor)};_timelines[cache_key]=schedule
         if anchor:
             current=next((s for s in entity['stops'] if abs(s['distance']-anchor['progress']%total)<.001),None)
             wait=wait_green(anchor['until'],current['axis']) if current else 0
             if wait:
                 start=schedule['time'];progress=schedule['progress']
-                schedule['starts'].append(start);schedule['events'].append((start,start+wait,progress,progress));schedule['time']+=wait
+                append_motion(schedule,start,wait,progress);schedule['time']+=wait
             if current:schedule['progress']+=1e-4
         while len(_timelines)>64:_timelines.pop(next(iter(_timelines)))
     while schedule['time']<=elapsed+.01:
@@ -116,16 +142,48 @@ def motion(entity,now,anchor=None):
             index=bisect.bisect_right(stop_distances,progress%total+1e-5)
             stop=entity['stops'][index%len(stop_distances)];destination=math.floor(progress/total)*total+stop['distance']+(total if index==len(stop_distances) else 0)
         else:stop=None;destination=progress+total
-        end=t+(destination-progress)/entity['speed']
-        schedule['starts'].append(t);schedule['events'].append((t,end,progress,destination))
-        wait=wait_green(end+day*86400,stop['axis']) if stop else 0
+        length=destination-progress
+        vehicle='item' in entity
+        from_rest=vehicle and schedule['from_rest']
+        segments=traffic_leg(length,entity['speed'],from_rest,False)
+        arrival=t+sum(duration for duration,_,_ in segments)
+        should_brake=bool(vehicle and stop and wait_green(arrival+day*86400,stop['axis']))
+        if should_brake:
+            segments=traffic_leg(length,entity['speed'],from_rest,True)
+        for duration,speed,acceleration in segments:
+            append_motion(schedule,t,duration,progress,speed,acceleration)
+            progress+=speed*duration+.5*acceleration*duration**2
+            t+=duration
+        wait=wait_green(t+day*86400,stop['axis']) if stop else 0
         if wait>1e-7:
-            schedule['starts'].append(end);schedule['events'].append((end,end+wait,destination,destination))
-        schedule['time']=end+wait;schedule['progress']=destination+1e-4
-    index=max(0,bisect.bisect_right(schedule['starts'],elapsed)-1);a,b,p,q=schedule['events'][index]
-    progress=p+(q-p)*min(1,max(0,(elapsed-a)/max(.000001,b-a)));distance=progress%total
+            append_motion(schedule,t,wait,destination)
+        schedule['time']=t+wait
+        schedule['progress']=destination+1e-4
+        schedule['from_rest']=should_brake or wait>1e-7
+
+    index=max(0,bisect.bisect_right(schedule['starts'],elapsed)-1)
+    start,end,origin,speed,acceleration=schedule['events'][index]
+    delta=min(end-start,max(0.,elapsed-start))
+    progress=origin+speed*delta+.5*acceleration*delta**2
+    distance=progress%total
+    walking=max(0.,speed+acceleration*delta)
+    stopped=speed==0 and acceleration==0
     segment=min(len(lengths)-1,max(0,bisect.bisect_right(sums,distance)-1));start=entity['route'][segment];end=entity['route'][(segment+1)%len(lengths)];fraction=(distance-sums[segment])/max(.000001,lengths[segment])
-    return {'x':start[0]+(end[0]-start[0])*fraction,'y':start[1]+(end[1]-start[1])*fraction,'angle':math.atan2(end[1]-start[1],end[0]-start[0]),'progress':distance,'stopped':p==q,'walking':0 if p==q else entity['speed']}
+    return {'x':start[0]+(end[0]-start[0])*fraction,'y':start[1]+(end[1]-start[1])*fraction,'angle':math.atan2(end[1]-start[1],end[0]-start[0]),'progress':distance,'stopped':stopped,'walking':walking,'braking':acceleration<0 or stopped}
+
+
+TRAFFIC_PREVIEW_STEP = .25
+TRAFFIC_PREVIEW_COUNT = 12
+
+
+def traffic_preview(entity, now, anchor):
+    frames = []
+    for index in range(1, TRAFFIC_PREVIEW_COUNT + 1):
+        pose = motion(entity, now + index * TRAFFIC_PREVIEW_STEP, anchor)
+        if not pose.get('active', True):
+            break
+        frames.append([round(pose['progress'], 4), round(pose['walking'], 3), int(pose.get('braking', False))])
+    return frames
 
 
 def traffic_anchors(db):
