@@ -302,7 +302,12 @@ def aimed_attack(db,row,state,data,now):
         # An intentional sky/ground miss cannot fall back to the legacy 2D auto-hit.
         clean['target_kind']='air';attack(db,row,state,clean,now,hit_zone='miss',hit_height=max(0,origin[2]+ray[2]*reach),ray_miss=True)
     event=state.get('combat_event')
-    if event:event.update(aim_yaw=yaw,aim_pitch=pitch,origin_z=origin[2])
+    if event:
+        event.update(aim_yaw=yaw,aim_pitch=pitch,origin_z=origin[2])
+        contact=ballistics.surface(origin,ray,c.BUILDINGS,reach) if not hits else None
+        distance=min(hits,key=lambda h:h[0])[0] if hits else contact[0] if contact else reach
+        event.update(tx=origin[0]+ray[0]*distance,ty=origin[1]+ray[1]*distance,tz=origin[2]+ray[2]*distance)
+        if contact:event.update(surface=contact[1],normal=list(contact[2]))
 
 
 def attack(db,row,state,data,now,hit_zone='body',hit_height=16,ray_miss=False):

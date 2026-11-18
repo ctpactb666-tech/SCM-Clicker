@@ -11,3 +11,10 @@ for(const angle of [Math.PI/2,Math.PI,Math.PI*1.5])assert.notDeepEqual(M.human({
 const feedback=combat.create();assert.equal(feedback.latest,null);feedback.receive([{seq:1,damage:0,until:101}],1000,100);assert.equal(feedback.latest,null);const hit={seq:2,damage:40,hit_zone:'head',target_id:'p1',tx:10,ty:20,tz:27,until:101};feedback.receive([hit,hit],1100,100);assert.equal(feedback.count,2);assert.equal(feedback.latest.hit_zone,'head');assert.equal(feedback.hitAt({id:'p1'}),1100);feedback.receive([{...hit,seq:3,until:90}],1200,100);assert.equal(feedback.latest.seq,2);
 const camera={x:0,y:0,z:27,yaw:0,pitch:0};assert.deepEqual(combat.aim(camera,{x:0,y:0,uid:1},[],200,'first'),{yaw:0,pitch:0});assert(Math.abs(combat.cylinder(camera,{x:1,y:0,z:0},{x:40,y:0},2.3,25,30,200)-37.7)<1e-8);assert.equal(combat.cylinder(camera,{x:1,y:0,z:0},{x:40,y:0},3.8,11,25,200),null);
 console.log('OK 28 vehicle poses, steering/spin, hinged doors, distinct cockpits, articulated gait, seated dimensions, 360-degree faces and confirmed-only headshot feedback');
+
+// Directional materials must follow the actual outward side, including behind views.
+const images=[{view:0},{view:1},{view:2},{view:3}];globalThis.SCMCharacterArt={ready:true,texture:(_,v)=>images[v]};
+const textured=M.human({...p,angle:0,key:'textured',_motion:{phase:0,amount:0}}),heads=textured.filter(f=>f.name==='head'),avg=f=>f.points.reduce((s,p)=>s+p.x,0)/f.points.length;
+assert(heads.some(f=>avg(f)>1.7&&f.photoView===0));assert(heads.some(f=>avg(f)<-1.7&&f.photoView===1));
+const stride=M.human({...p,angle:0,key:'textured-stride',_motion:{phase:Math.PI/2,amount:1}});assert(stride.filter(f=>f.name==='shin').every(f=>f.image&&f.points.every(p=>p.rest&&Number.isFinite(p.u)&&Number.isFinite(p.v))));
+console.log('OK front/back photo materials and rest-pose UVs stay on moving limbs');

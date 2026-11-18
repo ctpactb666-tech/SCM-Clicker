@@ -45,3 +45,33 @@ def hit(origin,ray,target,reach,vehicle=False):
     return min(hits,key=lambda h:h[0]) if hits else None
 
 def multiplier(zone):return 2.0 if zone=='head' else .75 if zone=='legs' else 1.0
+
+
+def surface(origin,ray,buildings,reach):
+    """First solid facade/roof or ground; no decorative or imaginary air impact."""
+    hits=[]
+    if ray[2]<-1e-9:
+        t=-origin[2]/ray[2]
+        if 0<t<=reach:hits.append((t,'ground',(0,0,1)))
+    for b in buildings:
+        if b.get('kind') in ('park','waterfront','cover','fair','stadium'):continue
+        residential=b.get('kind') in ('housing','realty')
+        height=min(315,max(235,b['w']*.62)) if residential else min(215,max(145,b['w']*.44))
+        solids=b.get('solids',[]) if b.get('kind') in ('fuel','impound') else [b]
+        for box in solids:
+            top=(55 if box['w']>100 else 28) if b.get('kind')=='fuel' else height
+            lower=(box['x'],box['y'],0);upper=(box['x']+box['w'],box['y']+box['h'],top)
+            enter,leave=0.0,reach;normal=(0,0,1)
+            for axis in range(3):
+                if abs(ray[axis])<1e-9:
+                    if not lower[axis]<=origin[axis]<=upper[axis]:break
+                    continue
+                a=(lower[axis]-origin[axis])/ray[axis];z=(upper[axis]-origin[axis])/ray[axis]
+                near,far=sorted((a,z))
+                if near>enter:
+                    enter=near;normal=tuple((-1 if ray[axis]>0 else 1) if j==axis else 0 for j in range(3))
+                leave=min(leave,far)
+                if enter>leave:break
+            else:
+                if 0<enter<=leave and enter<=reach:hits.append((enter,'wall',normal))
+    return min(hits,key=lambda h:h[0]) if hits else None
