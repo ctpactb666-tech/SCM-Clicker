@@ -312,7 +312,8 @@ def command(uid, data):
                     raise ValueError("Сверьте платёж с банковской выпиской")
                 ref = string(data.get("bank_operation"), 120, 6)
                 if db.query(Contribution.id).filter_by(bank_operation=ref).first() or \
-                   db.query(Refund.id).filter_by(bank_operation=ref).first():
+                   db.query(Refund.id).filter_by(bank_operation=ref).first() or \
+                   db.query(Collection.id).filter_by(purchase_operation=ref).first():
                     raise ValueError("Этот идентификатор банковской операции уже использован")
                 pledge.bank_operation = ref
                 pledge.rejection_reason = None
