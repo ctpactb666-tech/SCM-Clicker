@@ -18,7 +18,9 @@ from roulette import is_admin, is_super, _wallet_read
 log=logging.getLogger('scm.city')
 Base = declarative_base()
 FLAG = 'scm_city_public_enabled'
-VERSION = 'city-alpha-29'
+VERSION = 'city-alpha-30'
+import city_workshop as workshop
+import sys
 WIDTH, HEIGHT = 3000, 2700
 WALK_SPEED = 58.0
 FUEL_CAPACITY = 100.0
@@ -826,6 +828,8 @@ def move(db, row, state, data, now):
         ack=state.get('_motion_ack',{})
         if ack.get('stream')==stream and seq<=ack.get('seq',0):return
     if state.get('interior'): return
+    if row.scene.startswith('workshop:'):
+        row.moved=now;state['motion']={'reason':'service','partial':True};return
     if state.get('knocked_until',0)>now:
         row.moved=now;state['motion']={'reason':'knockdown','partial':True};return
     x, y, angle = data.get('x'), data.get('y'), data.get('angle', 0)
@@ -1110,6 +1114,7 @@ def operate(uid, data=None, now=None):
         if row.scene=='council' and not is_admin(db,uid):spaces.leave(row,state,now)
         spaces.recover(db,row,state,now)
         world.refresh_magazines(state,now)
+        workshop.tick(sys.modules[__name__],db,row,state,now)
         if not isinstance(data,dict) or data.get('action')!='move':
             for debt_key,reason in [('traffic_debt','traffic_fine_debt'),('crime_debt','murder_fine_debt')]:
                 if state.get(debt_key,0)>0:
@@ -1143,9 +1148,10 @@ def operate(uid, data=None, now=None):
                 prior = db.query(CityReceipt).filter_by(user_id=uid, request_key=key).first()
                 if prior and prior.digest != digest: raise Conflict('Ключ уже использован')
                 if not prior:
-                    if action in ('enter','exit','drive','job_start','job_finish','say','wave','boxing_join','refuel','attack','fire_batch','repair','sit','council_enter','vending_buy','furniture_rest','shop_enter','release_car','venue_enter','venue_app','venue_shop') and 'position' in data:
+                    if action in ('enter','exit','drive','job_start','job_finish','say','wave','boxing_join','refuel','attack','fire_batch','repair','sit','council_enter','vending_buy','furniture_rest','shop_enter','release_car','venue_enter','venue_app','venue_shop','workshop_enter','workshop_leave') and 'position' in data:
                         if not isinstance(data['position'],dict): raise ValueError('Некорректная позиция')
                         move(db,row,state,data['position'],now)
+                    if row.scene.startswith('workshop:') and action in ('drive','store_car','sell','release_car','boxing_join','shop_enter','enter','council_enter','venue_enter'):raise ValueError('Сначала выезжайте из ремонтного бокса')
                     if action!='arrive' and state.get('knocked_until',0)>now:raise ValueError('Подождите, персонаж встаёт после падения')
                     if action in ('attack','fire_batch','drive','boxing_join','shop_enter','enter','council_enter'):
                         state.pop('rest',None);state.pop('pose',None)
@@ -1155,11 +1161,15 @@ def operate(uid, data=None, now=None):
                         spaces.action(db,row,state,data,now)
                     elif action=='resume':
                         row.moved=now;state.pop('_move_credit',None)
+                    elif action=='workshop_enter':workshop.enter(sys.modules[__name__],db,row,state,now)
+                    elif action=='workshop_leave':workshop.leave(sys.modules[__name__],db,row,state,now)
                     elif action=='venue_enter':
                         venues.enter(row,state,item_id,BUILDINGS,now)
                     elif action=='venue_shop':venues.shop(row,state,item_id)
                     elif action=='venue_app':
                         venues.launch(row,state,item_id,now)
+                    elif action=='arrive' and row.scene.startswith('workshop:'):
+                        row.moved=now
                     elif action=='arrive':
                         if row.driving:
                             vehicle=garage[row.driving];vehicle.x,vehicle.y,vehicle.angle=row.x,row.y,row.angle
@@ -1299,15 +1309,7 @@ def operate(uid, data=None, now=None):
                         if row.driving==item_id:row.driving=''
                         state.pop('interior',None)
                     elif action == 'repair':
-                        if not row.driving:raise ValueError('Подъедьте на своей машине')
-                        workshop=next(v for v in LANDMARKS if v['kind']=='repair')
-                        if not near(row,[workshop['x']+workshop['w']/2,workshop['y']+workshop['h']+45],180):raise ValueError('Подъедьте к ремонтной мастерской')
-                        missing=100-condition_for(db,uid,row.driving);unit=price_for(db,'repair');cost=missing*unit
-                        if not missing:raise ValueError('Ремонт не требуется')
-                        if data.get('expected_amount',cost)!=cost:raise Conflict('Стоимость ремонта изменилась')
-                        spend(db,uid,cost,'repair');amount=-cost;set_condition(db,uid,row.driving,100)
-                        ballistic=db.get(world.WorldVehicle,(uid,row.driving))
-                        if ballistic:ballistic.hp=300
+                        amount=workshop.repair(sys.modules[__name__],db,row,state,data,now)
                     elif action == 'combat_mode':
                         if item_id not in ('free','fists') and item_id not in state.get('weapons',[]):
                             raise PermissionError('Это оружие не куплено')
@@ -1422,6 +1424,7 @@ def operate(uid, data=None, now=None):
                         row.moved = now
                     elif action == 'exit':
                         if row.scene == 'city': raise ValueError('Вы уже на улице')
+                        if row.scene.startswith('workshop:'):raise ValueError('Используйте выезд из ремонтного бокса')
                         if venues.room(row.scene):venues.leave(row,state,now,city_free,SPAWN)
                         elif row.scene=='council':spaces.leave(row,state,now)
                         else:

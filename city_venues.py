@@ -27,7 +27,11 @@ ROOMS['car']['solids'].extend([{'x':x-1.15,'y':6.5,'w':2.3,'h':5} for x in [6,18
 
 ROOMS['ebank']['solids'].extend([{'x':1,'y':8,'w':3,'h':1.2},{'x':17,'y':12,'w':5,'h':1}])
 
-def room(scene):return ROOMS.get(scene.removeprefix('venue:')) if scene.startswith('venue:') else None
+def room(scene):
+ if scene.startswith('workshop:'):
+  import city_workshop
+  return city_workshop.ROOM
+ return ROOMS.get(scene.removeprefix('venue:')) if scene.startswith('venue:') else None
 
 def free(scene,x,y):
  r=room(scene)
