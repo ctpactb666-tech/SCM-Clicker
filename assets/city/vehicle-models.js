@@ -111,7 +111,16 @@ function bodyTrim(b,o,m,trim,belt,point){
   b.box(-L*.47,-W*.43,height,trim.wing+2,W*.86,.53,trim.accent,'spoiler');
  }
 }
-function create(o,M){const m=M.vehicleSpecs[o.model]||M.vehicleSpecs.sedan,p=profiles[o.model]||profiles.sedan,b=M.builder(),{L,W,H,roof}=m,trim=trims[o.model]||trims.sedan,paint=o.model==='police'?'#e0e5e2':o.color||'#49606a',black='#17232a',chrome='#a5b4b8',glass='#253d48',suv=o.model==='g_class',motion=o._motion||M.track('car:'+(o.key??o.owner+':'+o.item),o,o.time||0),detail=o.detail!==false,r=p.tire,cf=m.front,cr=m.rear,door=Math.max(0,Math.min(1,o.door||0))*1.2;
+const bodyShapes={
+ compact:{crown:1.26,hips:.38,glass:1.1,roof:.8,lamp:2.6,sweep:.68},
+ sedan:{crown:1.12,hips:.44,glass:1.3,roof:.65,lamp:3.1,sweep:.46},
+ sport:{crown:1.38,hips:1.35,glass:1.7,roof:.92,lamp:3.1,sweep:1.08},
+ g_class:{crown:.42,hips:.55,glass:.17,roof:.28,lamp:0,sweep:0},
+ gt_r:{crown:1.14,hips:1.24,glass:.93,roof:.65,lamp:2.7,sweep:.85},
+ hyper:{crown:.94,hips:1.65,glass:2.15,roof:1.12,lamp:3.4,sweep:1.3},
+ police:{crown:1.12,hips:.44,glass:1.3,roof:.65,lamp:3.1,sweep:.46}
+};
+function create(o,M){const m=M.vehicleSpecs[o.model]||M.vehicleSpecs.sedan,p=profiles[o.model]||profiles.sedan,b=M.builder(),{L,W,H,roof}=m,trim=trims[o.model]||trims.sedan,shape=bodyShapes[o.model]||bodyShapes.sedan,paint=o.model==='police'?'#e0e5e2':o.color||'#49606a',black='#17232a',chrome='#a5b4b8',glass='#253d48',suv=o.model==='g_class',motion=o._motion||M.track('car:'+(o.key??o.owner+':'+o.item),o,o.time||0),detail=o.detail!==false,r=p.tire,cf=m.front,cr=m.rear,door=Math.max(0,Math.min(1,o.door||0))*1.2;
  if(o.cockpit)return cockpit(o,M,m,p,motion);
  b.face(Array.from({length:20},(_,i)=>({x:Math.cos(i*Math.PI/10)*L*.51,y:Math.sin(i*Math.PI/10)*W*.55,z:.18})),[.04,.065,.08,.24],'shadow');
  // Rounded body cross-sections with actual wheel-arch openings.
@@ -122,6 +131,7 @@ function create(o,M){const m=M.vehicleSpecs[o.model]||M.vehicleSpecs.sedan,p=pro
  const point=(x,y,z)=>({x,y,z});
  const width=x=>W*.496-p.rake*Math.pow(Math.abs(x)/(L*.49),8);
  const belt=x=>H-(x>0?p.nose:p.tail)*Math.pow(Math.abs(x)/(L*.49),3);
+ const bonnetHeight=(x,t)=>belt(x)+(1-t*t)*shape.crown;
  const arch=x=>Math.max(3.7,...p.axles.map(axle=>{
   const d=Math.abs(x-axle);
   return d<=archRadius+.001?r+Math.sqrt(Math.max(0,archRadius**2-d*d)):3.7;
@@ -130,7 +140,7 @@ function create(o,M){const m=M.vehicleSpecs[o.model]||M.vehicleSpecs.sedan,p=pro
   const top=belt(x),bottom=Math.min(top-.12,arch(x));
   const z=bottom+(top-bottom)*t;
   const shoulder=Math.sin(Math.PI*t);
-  const y=side*(width(x)-1.05*(1-t)**4+.64*shoulder-.58*t**9);
+  const y=side*(width(x)-1.05*(1-t)**4+.64*shoulder+shape.hips*Math.exp(-((x-p.axles[0])**2)/95)*shoulder-.58*t**9);
   return {x,y,z,normal:{x:x/L,y:side,z:1.4*t-.45}};
  };
  const leaf=M.builder();
@@ -150,15 +160,14 @@ function create(o,M){const m=M.vehicleSpecs[o.model]||M.vehicleSpecs.sedan,p=pro
   const x=end*L*.49,half=width(x)-.58;
   for(let i=0;i<10;i++){
    const left=-1+i*.2,right=left+.2;
-   const edge=(t,z)=>point(x-end*Math.abs(t)**6*.55,t*half,z);
-   b.face([edge(left,p.bumper),edge(right,p.bumper),edge(right,belt(x)),edge(left,belt(x))],paint,'body');
+   const edge=(t,z)=>point(x,t*half,z);
+   b.face([edge(left,p.bumper),edge(right,p.bumper),edge(right,bonnetHeight(x,right)),edge(left,bonnetHeight(x,left))],paint,'body');
   }
  }
  for(const [start,end]of [[cf,L*.49],[-L*.49,cr]]){
   const steps=detail?6:3,rows=detail?8:4;
   const surface=(x,t)=>{
-   const crown=(1-t*t)*(.8+.46*(1-Math.abs(x)/(L*.49)));
-   return {x,y:t*(width(x)-.58),z:belt(x)+crown,normal:{x:x/L,y:t*.4,z:1}};
+   return {x,y:t*(width(x)-.58),z:bonnetHeight(x,t),normal:{x:x/L,y:t*.4,z:1}};
   };
   for(let i=0;i<steps;i++)for(let j=0;j<rows;j++){
    const x=start+(end-start)*i/steps,next=start+(end-start)*(i+1)/steps,t=j*2/rows-1,u=(j+1)*2/rows-1;
@@ -178,9 +187,21 @@ function create(o,M){const m=M.vehicleSpecs[o.model]||M.vehicleSpecs.sedan,p=pro
   const left=panel(x,-1,1),right=panel(x,1,1);
   b.face([left,right,point(x,W*.43,H+.51),point(x,-W*.43,H+.51)],paint,'hood');
  }
- b.face([point(cf,-W*.43,H+.5),point(cf,W*.43,H+.5),point(rf,fw,roof-.12),point(rf,-fw,roof-.12)],glass,'windshield');b.face([point(cr,W*.43,H+.5),point(cr,-W*.43,H+.5),point(rr,-fw,roof-.12),point(rr,fw,roof-.12)],glass,'rear-window');
+ const roofHeight=t=>roof+shape.roof*(1-t*t);
+ for(const [base,top,direction,name] of [[cf,rf,1,'windshield'],[cr,rr,-1,'rear-window']]){
+  const glassPoint=(t,v)=>{
+   const curve=(1-t*t)*shape.glass;
+   return point(base+(top-base)*v+direction*curve*(1-v),t*(W*.43+(fw-W*.43)*v),
+    H+.5+(roofHeight(t)-H-.62)*v+curve*.25*(1-v));
+  };
+  const strips=detail?8:4;
+  for(let i=0;i<strips;i++){
+   const a=-1+2*i/strips,c=a+2/strips;
+   b.face([glassPoint(a,0),glassPoint(c,0),glassPoint(c,1),glassPoint(a,1)],glass,name);
+  }
+ }
  for(const side of [-1,1]){const bottom=[cr,-5,cf],upper=[rr,-5,rf];for(let i=0;i<2;i++){if(side<0&&i===1)continue;b.face([point(bottom[i],side*W*.43,H+.5),point(bottom[i+1],side*W*.43,H+.5),point(upper[i+1],side*fw,roof-.12),point(upper[i],side*fw,roof-.12)],glass,'side-window');}for(const [x,tx]of [[cr,rr],[-5,-5],[cf,rf]])b.tube(point(x,side*W*.435,H),point(tx,side*fw,roof),.45,.42,paint,8,'window-pillar');b.tube(point(rr,side*fw,roof),point(rf,side*fw,roof),.45,.45,paint,8,'roof-rail');for(const x of [-12,4])b.box(x,side*(W*.49+.25),H-1,3.4,.6,.55,chrome,'door-handle');b.tube(point(-L*.4,side*W*.485,4),point(L*.4,side*W*.485,4),.45,.45,suv?chrome:black,6,'sill');}
- const roofRows=detail?6:2;for(let i=0;i<roofRows;i++){const a=-fw+2*fw*i/roofRows,z=-fw+2*fw*(i+1)/roofRows,h=y=>roof+Math.sin((y/fw+1)*Math.PI/2)*.45;b.face([point(rr,a,h(a)),point(rf,a,h(a)),point(rf,z,h(z)),point(rr,z,h(z))],paint,'roof');}
+ const roofRows=detail?6:2;for(let i=0;i<roofRows;i++){const a=-fw+2*fw*i/roofRows,z=-fw+2*fw*(i+1)/roofRows,h=y=>roofHeight(y/fw);b.face([point(rr,a,h(a)),point(rf,a,h(a)),point(rf,z,h(z)),point(rr,z,h(z))],paint,'roof');}
  // Independently hinged driver's front door.
  leaf.face([point(-5,-W*.43,H+.5),point(cf,-W*.43,H+.5),point(rf,-fw,roof-.12),point(-5,-fw,roof-.12)],glass,'driver-glass');
  const hinge={x:cf,y:-W*.49};
@@ -193,7 +214,19 @@ function create(o,M){const m=M.vehicleSpecs[o.model]||M.vehicleSpecs.sedan,p=pro
  // Four tyre assemblies: the front axles steer, every spoke rotates with travel.
  for(const axle of p.axles)for(const side of [-1,1]){const steer=axle>0?motion.steering:0,y=side*(W*.481-1.04),lift=o.suspension?.wheels[(axle>0?2:0)+(side>0?1:0)]??0,w=(a,l,rad=r)=>({x:axle+Math.cos(a)*rad*Math.cos(steer)-l*Math.sin(steer),y:y+Math.cos(a)*rad*Math.sin(steer)+l*Math.cos(steer),z:r+lift+Math.sin(a)*rad}),segments=detail?28:12;
  for(let i=0;i<segments;i++){const a=i*Math.PI*2/segments,c=(i+1)*Math.PI*2/segments;b.face([w(a,-1.7),w(c,-1.7),w(c,1.7),w(a,1.7)],'#1b2329','tire');}for(const face of [side]){const l=face*1.72;b.face(Array.from({length:segments},(_,i)=>w(i*Math.PI*2/segments,l)),black,'tire-sidewall');b.face(Array.from({length:segments},(_,i)=>w(i*Math.PI*2/segments,l+face*.02,r*.72)),'#35434a','brake-disc');for(let i=0;i<segments;i++){const a=i*Math.PI*2/segments,c=(i+1)*Math.PI*2/segments;b.face([w(a,l+face*.08,r*.66),w(c,l+face*.08,r*.66),w(c,l+face*.08,r*.77),w(a,l+face*.08,r*.77)],chrome,'rim');}for(let i=0;i<trim.spokes;i++){const a=motion.roll+i*Math.PI*2/trim.spokes;b.tube(w(a,l+face*.14,r*.13),w(a+.12,l+face*.14,r*.68),.36,.48,chrome,5,'wheel-spoke');}b.tube(w(0,l+face*.15,0),w(0,l+face*.3,0),r*.18,r*.18,chrome,10,'wheel-hub');if(detail)b.box(axle-1.6,y+side*1.25,r*.58+lift,1,.45,r*.65,'#8f4243','caliper');}}
- for(const side of [-1,1]){b.box(cf-3,side*W*.51,H+3,2,1.4,.6,black,'mirror-stem');b.sphere(cf-2,side*W*.58,H+3.5,2,1.3,1.5,paint,10,6,'mirror-housing');b.box(-L*.492,side*W*.31-2.4,belt(-L*.49)-2,.8,4.8,1.5,o.braking?'#ff8877':'#a53943','tail-lamp');if(suv){const x=L*.489,z=belt(L*.49)-2.9,yy=side*W*.33;b.tube(point(x,yy,z),point(x+.6,yy,z),2.3,2.3,'#26363e',20,'headlamp-housing');for(let i=0;i<20;i++){const a=i*Math.PI/10,c=(i+1)*Math.PI/10;b.tube(point(x+.7,yy+Math.cos(a)*1.8,z+Math.sin(a)*1.8),point(x+.7,yy+Math.cos(c)*1.8,z+Math.sin(c)*1.8),.15,.15,o.night>.35?'#fff5d4':'#d7e7e7',5,'led-ring');}}else{b.box(L*.487,side*W*.33-2.8,belt(L*.49)-1.8,1.05,5.6,1.35,o.night>.35?'#fff2c7':'#c5dce4','headlamp');if(detail)for(let n=0;n<3;n++)b.sphere(L*.502,side*W*.33-1.8+n*1.6,belt(L*.49)-1.12,.25,.65,.5,'#bcd5d9',6,4,'lamp-lens');}}
+ for(const side of [-1,1]){b.box(cf-3,side*W*.51,H+3,2,1.4,.6,black,'mirror-stem');b.sphere(cf-2,side*W*.58,H+3.5,2,1.3,1.5,paint,10,6,'mirror-housing');b.box(-L*.492,side*W*.31-2.4,belt(-L*.49)-2,.8,4.8,1.5,o.braking?'#ff8877':'#a53943','tail-lamp');if(suv){const x=L*.489,z=belt(L*.49)-2.9,yy=side*W*.33;b.tube(point(x,yy,z),point(x+.6,yy,z),2.3,2.3,'#26363e',20,'headlamp-housing');for(let i=0;i<20;i++){const a=i*Math.PI/10,c=(i+1)*Math.PI/10;b.tube(point(x+.7,yy+Math.cos(a)*1.8,z+Math.sin(a)*1.8),point(x+.7,yy+Math.cos(c)*1.8,z+Math.sin(c)*1.8),.15,.15,o.night>.35?'#fff5d4':'#d7e7e7',5,'led-ring');}}else{
+  const nose=L*.501,z=belt(L*.49)-1.75,lit=o.night>.35?'#fff2c7':'#d7eaf1';
+  const inner=side*(W*.34-shape.lamp),outer=side*(W*.34+shape.lamp);
+  const glassFace=[point(nose,inner,z-.35),point(nose-1.02,outer,z+shape.sweep-.38),
+   point(nose-.98,outer,z+shape.sweep+.62),point(nose,inner,z+.64)];
+  b.face(glassFace,'#172831','headlamp-housing');
+  b.tube(point(nose+.16,inner,z+.11),point(nose-.83,outer,z+shape.sweep+.18),.20,.24,lit,7,'headlamp');
+  if(detail)for(let n=0;n<3;n++){
+   const t=(n+1)/4;
+   b.sphere(nose+.22-t,inner+(outer-inner)*t,z-.15+shape.sweep*t,.24,.37,.25,lit,6,4,'lamp-lens');
+  }
+ }}
+
  const front=L*.491,back=-L*.492,grille=W*p.grille,grilleTop=belt(front)-.7;
  b.box(front,-grille,4.1,.55,2*grille,Math.max(1,grilleTop-4.1),black,'grille');
  if(suv){for(let y=-grille+.7;y<grille;y+=1.65)b.box(front+.55,y,4.3,.31,.31,grilleTop-4.3,chrome,'grille-fin');}
@@ -224,6 +257,21 @@ function cockpit(o,M,m,p,motion){const b=M.builder(),{L,W,H,roof}=m,cf=m.front,c
  // Clear side and front apertures: glass is not an opaque coloured quad.
  for(const yy of [-W*.23,W*.23]){b.box(cf-23,yy-3.3,5,11,6.6,2,trim,'seat-base');b.box(cf-23,yy-3.3,7,2,6.6,11,trim,'seat-back');b.sphere(cf-21.8,yy,19.35,1,2.2,1.55,trim,12,6,'headrest');b.sphere(cf-17.5,yy,6.85,5.1,3.07,.63,trim,12,6,'seat-cushion');}
  for(let i=0;i<8;i++){const y=-W*.46+i*W*.92/8,yy=y+W*.92/8,z=yy=>dash-.5*Math.pow(yy/(W*.46),2);b.face([point(cf-7,y,z(y)),point(cf+1,y,z(y)-1),point(cf+1,yy,z(yy)-1),point(cf-7,yy,z(yy))],trim,'dashboard');b.face([point(cf-7,y,H-1),point(cf-7,yy,H-1),point(cf-7,yy,z(yy)),point(cf-7,y,z(y))],trim,'dashboard-front');}
+ const cabinSport=['sport','gt_r','hyper'].includes(o.model);
+ const stitch=cabinSport?'#99736b':suv?'#8d8064':'#6f787a';
+ for(const center of [-W*.23,W*.23]){
+  for(const side of [-1,1]){
+   const y=center+side*2.65;
+   b.tube(point(cf-21,y,7.2),point(cf-14,y,7.2),cabinSport?.48:.32,.32,trim,8,'seat-bolster');
+   b.tube(point(cf-21.1,y,7.51),point(cf-14,y,7.48),.045,.045,stitch,5,'seat-stitch');
+  }
+ }
+ if(suv){
+  b.tube(point(cf-8,W*.16,dash-1.52),point(cf-8,W*.33,dash-1.52),.25,.25,'#87989e',8,'passenger-grab-handle');
+ }else if(cabinSport){
+  b.box(cf-15,-1.27,8.2,3.4,2.54,.43,'#17272e','sport-console');
+  b.box(cf-13.1,-.39,8.65,1.0,.78,.34,'#aab4b5','console-controller');
+ }
  const cabinTrim=trims[o.model]||trims.sedan;
  for(const side of [-1,1]){
   const y=side*W*.44;
