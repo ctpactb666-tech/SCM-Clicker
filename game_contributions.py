@@ -394,6 +394,8 @@ def persist_evidence(uid, kind, contribution_id, collection_id, blob, filename, 
         try:
             with Image.open(io.BytesIO(blob)) as picture:
                 picture.verify()
+                if picture.width < 10 or picture.height < 10 or picture.width * picture.height > 20_000_000:
+                    raise ValueError("Недопустимые размеры изображения чека")
         except (UnidentifiedImageError, OSError) as exc:
             raise ValueError("Файл изображения повреждён") from exc
     safe_name = re.sub(r"[^a-zA-Z0-9._ -]", "_", filename or "document")[:180]
@@ -447,6 +449,8 @@ def persist_evidence(uid, kind, contribution_id, collection_id, blob, filename, 
         path = DOC_DIR / token
         with open(path, "xb") as target:
             target.write(blob)
+        if os.name == "posix":
+            path.chmod(0o600)
         try:
             evidence = Evidence(collection_id=collection.id,
                                 contribution_id=pledge.id if pledge else None,
@@ -704,7 +708,12 @@ def archive(uid, args):
                 if path.is_file():
                     z.write(path, f"purchases/{document.collection_id}/{document.id}-{document.storage_name}")
             coll = db.query(Collection).filter(Collection.id.in_(collection_ids or [-1])).all()
-            audit_rows = db.query(Audit).filter(Audit.collection_id.in_(collection_ids or [-1])).limit(10001).all()
+            audit_query = db.query(Audit).filter(
+                Audit.collection_id.in_(collection_ids or [-1]),
+                Audit.created_at >= since, Audit.created_at < until)
+            if user_id:
+                audit_query = audit_query.filter(Audit.contribution_id.in_([r.id for r in rows] or [-1]))
+            audit_rows = audit_query.limit(10001).all()
             if len(audit_rows) > 10000:
                 raise ValueError("В журнале более 10 000 событий; сузьте период, ID сбора или пользователя")
             z.writestr("manifest.json", json.dumps({
