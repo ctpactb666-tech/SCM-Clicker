@@ -20,7 +20,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from aiohttp import web
-from sqlalchemy import BigInteger, Column, Integer, String, Text, UniqueConstraint, text
+from sqlalchemy import BigInteger, Column, Integer, String, Text, UniqueConstraint, text, func
 from sqlalchemy.orm import declarative_base
 
 from models import SessionLocal, engine
@@ -236,7 +236,31 @@ def get_state(uid, data):
             q = q.filter(Contribution.collection_id.in_([r.id for r in rows] or [-1]))
         pledges = q.order_by(Contribution.id.desc()).limit(200).all()
         pending = db.query(Contribution.id).filter_by(status="pending").count() if is_staff else 0
-        return dict(enabled=public, staff=is_staff, director=is_director, pending=pending,
+        summaries = {}
+        if is_staff:
+            relevant = [r.id for r in rows]
+            if relevant:
+                totals = db.query(Contribution.collection_id, Contribution.status,
+                                  func.sum(Contribution.amount_minor), func.count(Contribution.id)).filter(
+                    Contribution.collection_id.in_(relevant)).group_by(
+                    Contribution.collection_id, Contribution.status).all()
+                for cid, state, amount, count in totals:
+                    record = summaries.setdefault(str(cid), {"approved_minor": 0,
+                        "pending_minor": 0, "returned_minor": 0, "contributors": 0})
+                    if state == "approved":
+                        record["approved_minor"] += int(amount or 0)
+                        record["contributors"] += int(count or 0)
+                    elif state == "pending":
+                        record["pending_minor"] += int(amount or 0)
+                refunds = db.query(Contribution.collection_id, func.sum(Refund.amount_minor)).join(
+                    Refund, Refund.contribution_id == Contribution.id).filter(
+                    Contribution.collection_id.in_(relevant)).group_by(Contribution.collection_id).all()
+                for cid, amount in refunds:
+                    summaries.setdefault(str(cid), {"approved_minor": 0,
+                        "pending_minor": 0, "returned_minor": 0, "contributors": 0}
+                    )["returned_minor"] = int(amount or 0)
+        return dict(enabled=public, staff=is_staff, director=is_director, viewer_id=uid,
+                    pending=pending, summaries=summaries,
                     collections=[collection_data(r) for r in rows],
                     contributions=[pledge_data(r, db, is_staff or r.user_id == uid)
                                    for r in pledges])
@@ -657,7 +681,9 @@ def archive(uid, args):
             q = q.filter_by(collection_id=collection_id)
         if user_id:
             q = q.filter_by(user_id=user_id)
-        rows = q.order_by(Contribution.id.desc()).limit(1000).all()
+        rows = q.order_by(Contribution.id.desc()).limit(1001).all()
+        if len(rows) > 1000:
+            raise ValueError("В выборке более 1000 платежей; укажите более короткий период или ID сбора")
         buf = io.BytesIO()
         with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
             manifest = []
@@ -678,7 +704,9 @@ def archive(uid, args):
                 if path.is_file():
                     z.write(path, f"purchases/{document.collection_id}/{document.id}-{document.storage_name}")
             coll = db.query(Collection).filter(Collection.id.in_(collection_ids or [-1])).all()
-            audit_rows = db.query(Audit).filter(Audit.collection_id.in_(collection_ids or [-1])).limit(10000).all()
+            audit_rows = db.query(Audit).filter(Audit.collection_id.in_(collection_ids or [-1])).limit(10001).all()
+            if len(audit_rows) > 10000:
+                raise ValueError("В журнале более 10 000 событий; сузьте период, ID сбора или пользователя")
             z.writestr("manifest.json", json.dumps({
                 "generated_at_utc": datetime.now(timezone.utc).isoformat(),
                 "years": years, "from_utc": since, "to_utc_exclusive": until,
