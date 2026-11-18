@@ -49,6 +49,8 @@ class Collection(Base):
     created_by = Column(BigInteger, nullable=False)
     created_at = Column(BigInteger, nullable=False)
     purchased_at = Column(BigInteger)
+    purchase_operation = Column(String(120), unique=True)
+    purchase_amount_minor = Column(BigInteger)
 
 
 class Contribution(Base):
@@ -188,7 +190,8 @@ def collection_data(row):
     return dict(id=row.id, name=row.name, package=row.package, seller=row.seller,
                 recipient=row.recipient, currency=row.currency, target_minor=row.target_minor,
                 terms=row.terms, terms_hash=row.terms_hash, status=row.status,
-                created_at=row.created_at, purchased_at=row.purchased_at)
+                created_at=row.created_at, purchased_at=row.purchased_at,
+                purchase_operation=row.purchase_operation, purchase_amount_minor=row.purchase_amount_minor)
 
 
 def pledge_data(row, db, reveal=False):
@@ -384,6 +387,16 @@ def persist_evidence(uid, kind, contribution_id, collection_id, blob, filename, 
             require_director(uid)
             if collection.status not in ("open", "purchased"):
                 raise ValueError("Сбор уже закрыт")
+            amount = ensure_positive(int(extra.get("amount_minor") or 0))
+            ref = string(extra.get("bank_operation"), 120, 6)
+            if extra.get("bank_verified") != "true":
+                raise ValueError("Подтвердите покупку по банковской выписке или договору")
+            if db.query(Collection.id).filter_by(purchase_operation=ref).first() or \
+               db.query(Contribution.id).filter_by(bank_operation=ref).first() or \
+               db.query(Refund.id).filter_by(bank_operation=ref).first():
+                raise ValueError("Идентификатор банковской операции уже использован")
+            if collection.purchase_operation:
+                raise ValueError("Покупка уже подтверждена; повторная покупка требует нового сбора")
         elif kind == "refund":
             require_staff(db, uid)
             if pledge is None or pledge.collection_id != collection.id or pledge.status != "approved":
@@ -396,7 +409,8 @@ def persist_evidence(uid, kind, contribution_id, collection_id, blob, filename, 
             if extra.get("bank_verified") != "true":
                 raise ValueError("Возврат необходимо сверить с банковской выпиской")
             if db.query(Refund.id).filter_by(bank_operation=ref).first() or \
-               db.query(Contribution.id).filter_by(bank_operation=ref).first():
+               db.query(Contribution.id).filter_by(bank_operation=ref).first() or \
+               db.query(Collection.id).filter_by(purchase_operation=ref).first():
                 raise ValueError("Идентификатор банковской операции уже использован")
         else:
             raise ValueError("Неизвестный тип документа")
@@ -419,13 +433,16 @@ def persist_evidence(uid, kind, contribution_id, collection_id, blob, filename, 
             if kind == "purchase":
                 collection.status = "purchased"
                 collection.purchased_at = now()
+                collection.purchase_operation = ref
+                collection.purchase_amount_minor = amount
             if kind == "refund":
                 db.add(Refund(contribution_id=pledge.id, evidence_id=evidence.id,
                               amount_minor=amount, bank_operation=ref,
                               recorded_by=uid, created_at=now()))
             audit(db, collection.id, pledge.id if pledge else None, uid,
                   "evidence_" + kind, evidence_id=evidence.id, sha256=digest,
-                  amount_minor=amount if kind == "refund" else None)
+                  amount_minor=amount if kind in ("refund", "purchase") else None,
+                  bank_operation=ref if kind in ("refund", "purchase") else None)
             db.commit()
             return {"ok": True, "evidence_id": evidence.id,
                     "contribution_id": pledge.id if pledge else None,
@@ -567,22 +584,17 @@ def pdf_packet(db, contribution):
             y -= 20
     evs = db.query(Evidence).filter_by(contribution_id=contribution.id).order_by(Evidence.id).all()
     for evidence in evs:
-        y -= 10
-        if y < 80:
-            canvas.showPage()
-            canvas.setFont(font, 12)
-            y = 808
+        canvas.showPage()
+        canvas.setFont(font, 12)
+        y = 808
         canvas.drawString(40, y, f"Приложение {evidence.id}: {evidence.kind}; SHA256 {evidence.sha256}")
-        y -= 25
         if evidence.mime.startswith("image/"):
             path = DOC_DIR / evidence.storage_name
             picture = ImageReader(str(path))
             pw, ph = picture.getSize()
-            scale = min(510 / pw, min(570, y - 45) / ph)
-            if scale > 0:
-                canvas.drawImage(picture, 40, y - ph * scale,
-                                 width=pw * scale, height=ph * scale, preserveAspectRatio=True)
-                y -= ph * scale + 20
+            scale = min(510 / pw, 680 / ph)
+            canvas.drawImage(picture, 40, 95 + (680 - ph * scale) / 2,
+                             width=pw * scale, height=ph * scale, preserveAspectRatio=True)
     canvas.save()
     buf.seek(0)
     writer = PdfWriter()
