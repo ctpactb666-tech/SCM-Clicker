@@ -109,7 +109,8 @@ class Audit(Base):
 
 def init():
     DOC_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
-    DOC_DIR.chmod(0o700)
+    if os.name == "posix":
+        DOC_DIR.chmod(0o700)
     Base.metadata.create_all(engine, checkfirst=True)
 
 
@@ -127,9 +128,11 @@ def principal(request):
     user = valid_init(request.headers.get("X-Telegram-Init-Data", ""))
     if not user:
         raise web.HTTPUnauthorized(text="Требуется авторизация Telegram")
-    from game_profile_access import require_primary_game_profile
+    from game_profile_access import require_primary_game_profile, require_unblocked_game_account
     uid = int(user["id"])
-    require_primary_game_profile(uid)
+    with SessionLocal() as db:
+        privileged = staff(db, uid)
+    (require_unblocked_game_account if privileged else require_primary_game_profile)(uid)
     return uid
 
 
@@ -232,7 +235,7 @@ def get_state(uid, data):
         else:
             q = q.filter(Contribution.collection_id.in_([r.id for r in rows] or [-1]))
         pledges = q.order_by(Contribution.id.desc()).limit(200).all()
-        pending = sum(r.status == "pending" for r in pledges) if is_staff else 0
+        pending = db.query(Contribution.id).filter_by(status="pending").count() if is_staff else 0
         return dict(enabled=public, staff=is_staff, director=is_director, pending=pending,
                     collections=[collection_data(r) for r in rows],
                     contributions=[pledge_data(r, db, is_staff or r.user_id == uid)
@@ -602,7 +605,8 @@ def pdf_packet(db, contribution):
     writer.append(PdfReader(buf))
     for evidence in evs:
         if evidence.mime == "application/pdf":
-            writer.append(PdfReader(str(DOC_DIR / evidence.storage_name), strict=False))
+            writer.append(PdfReader(str(DOC_DIR / evidence.storage_name), strict=False),
+                      import_outline=False, excluded_fields=["/Annots", "/AA", "/OpenAction"])
     output = io.BytesIO()
     writer.write(output)
     return output.getvalue()
