@@ -873,16 +873,72 @@ class CityTests(unittest.TestCase):
     def test_repair_price_bank_and_idempotency(self):
         self.buy('compact');city.operate(1,self.request('drive',item='compact'),101)
         b=next(b for b in city.LANDMARKS if b['kind']=='repair')
-        self.position(1,b['x']+b['w']/2,b['y']+b['h']+45)
-        with self.session() as db:city.set_condition(db,1,'compact',60);db.commit()
-        with self.assertRaises(city.Conflict):city.operate(1,self.request('repair',expected_amount=1),102)
+        self.position(1,b['x']+b['w']/2,b['y']+b['h']+55)
+        with self.session() as db:
+            row=db.get(city.CityPlayer,1);row.angle=-__import__('math').pi/2;city.set_condition(db,1,'compact',60);db.commit()
+        with self.assertRaises(ValueError):city.operate(1,self.request('repair',expected_amount=400),101.1)
+        entered=city.operate(1,self.request('workshop_enter'),102)
+        self.assertTrue(entered['space']['workshop']);self.assertEqual(entered['self']['driving'],'compact')
+        with self.assertRaises(city.Conflict):city.operate(1,self.request('repair',expected_amount=1),103)
         req=self.request('repair',expected_amount=400)
-        first=city.operate(1,req,103);again=city.operate(1,req,104)
+        first=city.operate(1,req,104);again=city.operate(1,req,105)
         self.assertEqual(first['balance'],96600);self.assertEqual(again['balance'],96600)
-        self.assertEqual(again['self']['condition'],100)
+        self.assertEqual(again['self']['condition'],60)
+        with self.assertRaises(ValueError):city.operate(1,self.request('workshop_leave'),106)
+        resumed=city.operate(1,self.request('arrive'),106.1)
+        self.assertTrue(resumed['self']['scene'].startswith('workshop:'))
+        done=city.operate(1,now=108.1);self.assertEqual(done['self']['condition'],100)
+        left=city.operate(1,self.request('workshop_leave'),109)
+        self.assertEqual(left['self']['scene'],'city');self.assertEqual(left['self']['driving'],'compact')
         with self.session() as db:
             spent=db.query(models.PlusPoint).filter(models.PlusPoint.reason=='city_buy:repair').all()
             self.assertEqual(len(spent),1);self.assertEqual(spent[0].amount,-400)
+
+    def test_workshop_entry_requires_owned_car_alignment_and_free_bay(self):
+        import math
+        b=next(b for b in city.LANDMARKS if b['kind']=='repair');x,y=city.workshop.gates(b)[1]
+        self.position(1,x,y+55)
+        with self.assertRaises(ValueError):city.operate(1,self.request('workshop_enter'),101)
+        for uid in (1,2):
+            city.operate(uid,self.request('buy',item='compact',expected_price=3000),102)
+            city.operate(uid,self.request('drive',item='compact'),103)
+            self.position(uid,x,y+55)
+            with self.session() as db:
+                row=db.get(city.CityPlayer,uid);row.angle=-math.pi/2;db.commit()
+        city.operate(1,self.request('workshop_enter'),104)
+        with self.assertRaises(ValueError):city.operate(2,self.request('workshop_enter'),105)
+        self.position(2,x+129,y+55)
+        entered=city.operate(2,self.request('workshop_enter'),106)
+        self.assertEqual(entered['state']['workshop']['bay'],2)
+        self.assertNotEqual(entered['self']['scene'],'workshop:1')
+
+    def test_workshop_locks_car_inventory_and_movement(self):
+        import math
+        self.buy('compact');city.operate(1,self.request('drive',item='compact'),101)
+        b=next(b for b in city.LANDMARKS if b['kind']=='repair');x,y=city.workshop.gates(b)[0]
+        self.position(1,x,y+55)
+        with self.session() as db:row=db.get(city.CityPlayer,1);row.angle=math.pi/2;db.commit()
+        with self.assertRaises(ValueError):city.operate(1,self.request('workshop_enter'),102)
+        with self.session() as db:row=db.get(city.CityPlayer,1);row.angle=-math.pi/2;db.commit()
+        entered=city.operate(1,self.request('workshop_enter'),103)
+        for action,args in [('drive',{'item':''}),('store_car',{'item':'compact'}),('exit',{})]:
+            with self.assertRaises(ValueError):city.operate(1,self.request(action,**args),104)
+        moved=city.operate(1,{'action':'move','x':23,'y':18,'angle':0},105)
+        self.assertEqual([moved['self']['x'],moved['self']['y']],[entered['self']['x'],entered['self']['y']])
+        self.assertEqual(moved['self']['driving'],'compact')
+
+    def test_workshop_exit_does_not_spawn_inside_a_parked_car(self):
+        import math
+        from unittest.mock import patch
+        self.buy('compact');city.operate(1,self.request('drive',item='compact'),101)
+        b=next(b for b in city.LANDMARKS if b['kind']=='repair');x,y=city.workshop.gates(b)[1];self.position(1,x,y+55)
+        with self.session() as db:row=db.get(city.CityPlayer,1);row.angle=-math.pi/2;db.commit()
+        entered=city.operate(1,self.request('workshop_enter'),102)
+        obstacle={'owner':2,'item':'sedan','x':x,'y':y+70,'angle':0}
+        with patch.object(city,'vehicle_obstacles',return_value=[obstacle]):
+            left=city.operate(1,self.request('workshop_leave'),103)
+        self.assertNotEqual([left['self']['x'],left['self']['y']],[x,y+70])
+        self.assertEqual(left['self']['driving'],'compact')
 
     def test_parking_fine_requires_confirmation_and_charges_only_once(self):
         self.buy('compact');city.operate(1,self.request('drive',item='compact'),101)
@@ -1735,6 +1791,7 @@ class CityTests(unittest.TestCase):
         self.assertEqual(b.surface((0,0,27),(0,0,-1),[],100),(27,'ground',(0,0,1)))
         self.assertIsNone(b.surface((0,0,27),(0,0,1),[],100))
         self.assertIsNone(b.surface((0,30,27),(1,0,0),boxes,100))
+        self.assertIsNone(b.surface((0,0,100),(1,0,0),[{**boxes[0],'kind':'repair'}],100))
 
     def test_vehicle_exit_prefers_the_driver_side(self):
         self.buy('compact');city.operate(1,self.request('drive',item='compact'),101);self.position(1,1000,2500)

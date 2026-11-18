@@ -21,7 +21,7 @@ function buildingIndex(b,index=0){if(b.kind==='bank')return 3;if(b.architecture=
 function shadow(ctx,b,night){if(['park','waterfront','fuel','impound','cover','fair','stadium'].includes(b.kind))return;const reach=night>.65?13:60,height=Math.min(100,b.h*.35);polygon(ctx,[{x:b.x,y:b.y},{x:b.x+b.w,y:b.y},{x:b.x+b.w+reach,y:b.y+height},{x:b.x+b.w+reach,y:b.y+b.h+height},{x:b.x+reach,y:b.y+b.h+height},{x:b.x,y:b.y+b.h}],night>.65?'#07151a26':'#26363233');}
 // All four walls use the authoritative plot, rather than a free-floating sprite rectangle.
 function buildingGeometry(b){
- const residential=['housing','realty'].includes(b.kind),height=residential?Math.min(315,Math.max(235,b.w*.62)):Math.min(215,Math.max(145,b.w*.44));
+ const residential=['housing','realty'].includes(b.kind),height=b.kind==='repair'?73:residential?Math.min(315,Math.max(235,b.w*.62)):Math.min(215,Math.max(145,b.w*.44));
  const back=project(0,-b.h),base=[{x:0,y:0},{x:b.w,y:0},{x:b.w+back.x,y:back.y},{x:back.x,y:back.y}];
  return {x:b.x,y:b.y+b.h,height,base,roof:base.map(p=>({x:p.x,y:p.y-height}))};
 }
@@ -94,7 +94,7 @@ function decorations(map,onRoad){const out=[],seen=new Set(),add=(type,x,y,s=1,v
  }
  for(let x=150;x<1700;x+=170){add('tree',x,35,.9,Math.floor(x/170)%4);if(x<600||x>1200)add('tree',x,1360,1,Math.floor(x/170)%3);}
  for(const x of [72,570,1150,1720])for(const y of [390,905,1070]){add('tree',x,y,.9,(x+y)%3);add('lamp',x+35,y+10);}
- for(const b of map.buildings||[])if(!['park','waterfront','fuel','impound','fair','stadium'].includes(b.kind)){for(const dx of [30,b.w-30])add('flowers',b.x+dx,b.y+b.h+25,.7);add('lamp',b.x+b.w+26,b.y+b.h+20,.9);}
+ for(const b of map.buildings||[])if(!['park','waterfront','fuel','impound','fair','stadium','repair'].includes(b.kind)){for(const dx of [30,b.w-30])add('flowers',b.x+dx,b.y+b.h+25,.7);add('lamp',b.x+b.w+26,b.y+b.h+20,.9);}
  return out;
 }
 function material(kind,night=0){const bucket=night>.65?2:night>.25?1:0,key=kind+bucket;if(materials.has(key))return materials.get(key);const c=surface(128,128),g=c.getContext('2d');g.fillStyle=kind==='asphalt'?(bucket===2?'#29373d':'#4f5b5e'):kind==='grass'?(bucket===2?'#294838':'#849c67'):'#b9b7a1';g.fillRect(0,0,128,128);let seed=3719;for(let i=0;i<2200;i++){seed=(Math.imul(seed,1664525)+1013904223)>>>0;const x=seed%128;seed=(Math.imul(seed,1664525)+1013904223)>>>0;const y=seed%128;g.fillStyle=i%2?'#e4e6ce09':'#152a310b';g.fillRect(x,y,kind==='grass'?2:1,1);}const p=g.createPattern(c,'repeat');materials.set(key,p);return p;}

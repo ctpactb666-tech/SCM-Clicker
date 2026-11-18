@@ -56,7 +56,7 @@ def surface(origin,ray,buildings,reach):
     for b in buildings:
         if b.get('kind') in ('park','waterfront','cover','fair','stadium'):continue
         residential=b.get('kind') in ('housing','realty')
-        height=min(315,max(235,b['w']*.62)) if residential else min(215,max(145,b['w']*.44))
+        height=73 if b.get('kind')=='repair' else min(315,max(235,b['w']*.62)) if residential else min(215,max(145,b['w']*.44))
         solids=b.get('solids',[]) if b.get('kind') in ('fuel','impound') else [b]
         for box in solids:
             top=(55 if box['w']>100 else 28) if b.get('kind')=='fuel' else height
