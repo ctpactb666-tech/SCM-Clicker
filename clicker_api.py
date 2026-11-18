@@ -3101,6 +3101,12 @@ def make_app():
         log.info("CITY_INIT_OK: /city and /api/city installed; public access defaults to closed")
     except Exception:
         log.exception("CITY_INIT_FAILED: other apps remain available")
+    try:
+        from game_contributions import install_routes as install_contributions
+        install_contributions(app)
+        log.info("CONTRIBUTIONS_INIT_OK: secured /contributions and /api/contributions installed")
+    except Exception:
+        log.exception("CONTRIBUTIONS_INIT_FAILED: existing apps remain available")
     return app
 
 
