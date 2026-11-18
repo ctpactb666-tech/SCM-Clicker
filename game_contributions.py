@@ -226,7 +226,9 @@ def get_state(uid, data):
         is_director = director(uid)
         public = enabled(db)
         if not (public or is_staff):
-            raise PermissionError("Приём взносов сейчас отключён")
+            has_existing = db.query(Contribution.id).filter_by(user_id=uid).first() is not None
+            if not has_existing:
+                raise PermissionError("Приём взносов сейчас отключён")
         coll_id = int(data.get("collection_id") or 0)
         rows = db.query(Collection).order_by(Collection.id.desc()).limit(100).all()
         if not is_staff:
@@ -416,7 +418,9 @@ def persist_evidence(uid, kind, contribution_id, collection_id, blob, filename, 
                 raise PermissionError("Нет доступа к заявке")
             if pledge.status not in ("awaiting_receipt", "rejected"):
                 raise ValueError("Чек этой заявки уже проверяется или принят")
-            if collection.status != "open" or not enabled(db):
+            # Disabling new pledges must not prevent an existing payer from
+            # submitting proof for a transfer already initiated.
+            if collection.status not in ("open", "purchased"):
                 raise ValueError("Приём платежей закрыт")
         elif kind == "purchase":
             require_director(uid)
