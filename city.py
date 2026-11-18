@@ -18,7 +18,7 @@ from roulette import is_admin, is_super, _wallet_read
 log=logging.getLogger('scm.city')
 Base = declarative_base()
 FLAG = 'scm_city_public_enabled'
-VERSION = 'city-alpha-27'
+VERSION = 'city-alpha-28'
 WIDTH, HEIGHT = 3000, 2700
 WALK_SPEED = 58.0
 FUEL_CAPACITY = 100.0
@@ -1008,7 +1008,7 @@ def spend(db, uid, price, item):
 class Conflict(ValueError): pass
 
 
-def combat_attack(db, row, state, data, now):
+def combat_attack(db, row, state, data, now,hit_zone='body',hit_height=16):
     target = data.get('target')
     if type(target) is not int or target <= 0 or target >= 2**63 or target == row.user_id:
         raise ValueError('Выберите другого игрока')
@@ -1039,9 +1039,10 @@ def combat_attack(db, row, state, data, now):
     if mode=='fists':
         total=other.get('_fist_remainder',0)+100
         damage=total//30;other['_fist_remainder']=total%30
+    if mode in ('pistol','rifle'):damage*=__import__('city_ballistics').multiplier(hit_zone)
     hp=max(0,other.get('health',100)-damage);state['last_attack']=now
     seq=state.get('attack_seq',0)+1;state['attack_seq']=seq
-    state['combat_event']={'seq':seq,'weapon':mode,'target':target,'damage':damage,'x':row.x,'y':row.y,'tx':victim.x,'ty':victim.y,'until':now+.7,'defeated':hp==0}
+    state['combat_event']={'seq':seq,'weapon':mode,'target':target,'hit_zone':hit_zone,'tz':hit_height,'damage':damage,'x':row.x,'y':row.y,'tx':victim.x,'ty':victim.y,'until':now+.7,'defeated':hp==0}
     other['last_hit']={'by':row.user_id,'name':row.name,'until':now+.6}
     if hp==0:
         other.pop('rest',None);other.pop('pose',None);other.pop('hospital_notice',None)
@@ -1142,7 +1143,7 @@ def operate(uid, data=None, now=None):
                 prior = db.query(CityReceipt).filter_by(user_id=uid, request_key=key).first()
                 if prior and prior.digest != digest: raise Conflict('Ключ уже использован')
                 if not prior:
-                    if action in ('enter','exit','drive','job_start','job_finish','say','wave','boxing_join','refuel','attack','fire_batch','repair','sit','council_enter','vending_buy','furniture_rest','shop_enter','release_car','venue_enter','venue_app') and 'position' in data:
+                    if action in ('enter','exit','drive','job_start','job_finish','say','wave','boxing_join','refuel','attack','fire_batch','repair','sit','council_enter','vending_buy','furniture_rest','shop_enter','release_car','venue_enter','venue_app','venue_shop') and 'position' in data:
                         if not isinstance(data['position'],dict): raise ValueError('Некорректная позиция')
                         move(db,row,state,data['position'],now)
                     if action!='arrive' and state.get('knocked_until',0)>now:raise ValueError('Подождите, персонаж встаёт после падения')
@@ -1155,7 +1156,8 @@ def operate(uid, data=None, now=None):
                     elif action=='resume':
                         row.moved=now;state.pop('_move_credit',None)
                     elif action=='venue_enter':
-                        venues.enter(row,state,item_id,LANDMARKS,now)
+                        venues.enter(row,state,item_id,BUILDINGS,now)
+                    elif action=='venue_shop':venues.shop(row,state,item_id)
                     elif action=='venue_app':
                         venues.launch(row,state,item_id,now)
                     elif action=='arrive':
@@ -1314,7 +1316,7 @@ def operate(uid, data=None, now=None):
                     elif action == 'fire_batch':
                         world.fire_batch(db,row,state,data,now)
                     elif action == 'attack':
-                        if data.get('target_kind') in ('air','npc','vehicle'):world.attack(db,row,state,data,now)
+                        if 'aim' in data or data.get('target_kind') in ('air','npc','vehicle'):world.attack(db,row,state,data,now)
                         else:combat_attack(db,row,state,data,now)
                     elif action=='restore_vehicle':world.restore_vehicle(db,row,state,data,now)
                     elif action == 'paint':
@@ -1396,10 +1398,13 @@ def operate(uid, data=None, now=None):
                                 row.x,row.y=safe_car_spot(db,row,item_id,now)
                                 vehicle.x, vehicle.y, vehicle.angle = row.x, row.y, row.angle
                         else:
-                            for dx, dy in [(40, 0), (-40, 0), (0, 40), (0, -40)]:
-                                if city_free(row.x+dx, row.y+dy):
-                                    row.x, row.y = row.x+dx, row.y+dy
+                            obstacles=[v for v in vehicle_obstacles(db,row,now) if not(v['owner']==uid and v['item']==row.driving)]
+                            exits=[(math.sin(row.angle)*31,-math.cos(row.angle)*31),(40,0),(-40,0),(0,40),(0,-40)]
+                            for dx,dy in exits:
+                                if city_free(row.x+dx,row.y+dy) and not any(overlaps_vehicle(row.x+dx,row.y+dy,v,7) for v in obstacles):
+                                    row.x,row.y=row.x+dx,row.y+dy
                                     break
+                            else:raise ValueError('Рядом с машиной нет свободного места для выхода')
                         row.driving = item_id
                         row.moved = now
                     elif action == 'enter':
