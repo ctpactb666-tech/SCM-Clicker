@@ -85,7 +85,6 @@ function bodyTrim(b,o,m,trim,belt,point){
   if(!suv){
    const edge=y-side*trim.blade;
    b.tube(point(front,y+side*2.4,frontHeight-.45),point(front+.35,edge,frontHeight-1.1),.21,.16,head,6,'daylight-strip');
-   b.box(front+.2,side*W*.31-2.15,3.3,.38,4.3,.9,'#131d24','bumper-intake');
   }
   if(trim.tail){
    const edge=side*(W*.43-trim.tail);
@@ -177,12 +176,48 @@ function create(o,M){const m=M.vehicleSpecs[o.model]||M.vehicleSpecs.sedan,p=pro
   }
  }
  b.box(-L*.445,-W*.32,2.65,L*.89,W*.64,1.13,black,'undertray');
+ const frontX=L*.49;
+ const frontHalf=width(frontX)-.58;
+ const sports=['sport','gt_r','hyper'].includes(o.model);
+ const openings=[
+  {left:-frontHalf*(sports?.39:.54),right:frontHalf*(sports?.39:.54),
+   bottom:suv?5.1:sports?p.bumper+.5:4.5,top:Math.min(belt(frontX)-.45,suv?12.7:sports?5.65:7.45),
+   grille:true}
+ ];
+ if(!suv)for(const side of [-1,1]){
+  const bounds=[side*frontHalf*.58,side*frontHalf*.88].sort((a,b)=>a-b);
+  openings.push({left:bounds[0],right:bounds[1],bottom:p.bumper+.4,top:p.bumper+(sports?2.55:1.2)});
+ }
  for(const end of [-1,1]){
-  const x=end*L*.49,half=width(x)-.58;
-  for(let i=0;i<10;i++){
-   const left=-1+i*.2,right=left+.2;
-   const edge=(t,z)=>point(x,t*half,z);
-   b.face([edge(left,p.bumper),edge(right,p.bumper),edge(right,bonnetHeight(x,right)),edge(left,bonnetHeight(x,left))],paint,'body');
+  const x=end*frontX,half=width(x)-.58;
+  const cuts=Array.from({length:11},(_,i)=>half*(i/5-1));
+  if(end>0)for(const cavity of openings)cuts.push(cavity.left,cavity.right);
+  cuts.sort((a,b)=>a-b);
+  for(let i=1;i<cuts.length;i++){
+   const left=cuts[i-1],right=cuts[i];
+   if(right-left<.0001)continue;
+   const cavity=end>0?openings.find(o=>left>=o.left-.0001&&right<=o.right+.0001):null;
+   const strip=(lowA,lowB,highA,highB)=>b.face(
+    [point(x,left,lowA),point(x,right,lowB),point(x,right,highB),point(x,left,highA)],paint,'body');
+   const upA=bonnetHeight(x,left/half),upB=bonnetHeight(x,right/half);
+   if(!cavity){strip(p.bumper,p.bumper,upA,upB);continue;}
+   strip(p.bumper,p.bumper,cavity.bottom,cavity.bottom);
+   strip(cavity.top,cavity.top,upA,upB);
+  }
+ }
+ for(const {left,right,bottom,top,grille} of openings){
+  const recess=grille?1.1:1.5;
+  const corners=[[left,bottom],[right,bottom],[right,top],[left,top]];
+  const face=(x,i)=>point(x,...corners[i%4]);
+  b.face(corners.map(([y,z])=>point(frontX-recess,y,z)),'#111b22','intake-recess');
+  for(let i=0;i<4;i++)b.face([face(frontX,i),face(frontX,i+1),face(frontX-recess,i+1),face(frontX-recess,i)],
+   i===2?'#26333b':'#374754','intake-wall');
+  if(grille&&suv){
+   for(let y=left+.55;y<right-.2;y+=1.05)b.box(frontX-.51,y,bottom+.15,.24,.18,top-bottom-.3,'#9daeb7','grille-fin');
+  }else if(grille){
+   for(let z=bottom+.3;z<top-.1;z+=sports?.65:.49)b.box(frontX-.56,left+.14,z,.16,right-left-.28,.1,'#6f838e','grille-fin');
+  }else{
+   b.tube(point(frontX-.35,left+.12,bottom+.33),point(frontX-.35,right-.12,bottom+.33),.095,.095,'#667b87',5,'intake-blade');
   }
  }
  for(const [start,end]of [[cf,L*.49],[-L*.49,cr]]){
@@ -267,6 +302,13 @@ function create(o,M){const m=M.vehicleSpecs[o.model]||M.vehicleSpecs.sedan,p=pro
    point(nose-.98,outer,z+shape.sweep+.62),point(nose,inner,z+.64)];
   b.face(glassFace,'#172831','headlamp-housing');
   b.tube(point(nose+.16,inner,z+.11),point(nose-.83,outer,z+shape.sweep+.18),.20,.24,lit,7,'headlamp');
+  if(sports){
+   const start=L*.41,end=L*.487;
+   const shoulder=(x,t,z)=>point(x,side*t*(width(x)-.58),bonnetHeight(x,t)+z);
+   b.face([shoulder(start,.76,.38),shoulder(end,.53,.38),shoulder(end,.85,.38),shoulder(start,.94,.38)],
+    '#182832','headlamp-fender');
+   b.tube(shoulder(start,.84,.45),shoulder(end,.67,.45),.13,.20,lit,6,'headlamp');
+  }
   if(detail)for(let n=0;n<3;n++){
    const t=(n+1)/4;
    b.sphere(nose+.22-t,inner+(outer-inner)*t,z-.15+shape.sweep*t,.24,.37,.25,lit,6,4,'lamp-lens');
@@ -290,10 +332,7 @@ function create(o,M){const m=M.vehicleSpecs[o.model]||M.vehicleSpecs.sedan,p=pro
    b.face([edge(t,false),edge(u,false),edge(u,true),edge(t,true)],suv?'#788487':'#28343c','bumper-lip');
   }
  }
- const front=L*.491,back=-L*.492,grille=W*p.grille,grilleTop=belt(front)-.7;
- b.box(front,-grille,4.1,.55,2*grille,Math.max(1,grilleTop-4.1),black,'grille');
- if(suv){for(let y=-grille+.7;y<grille;y+=1.65)b.box(front+.55,y,4.3,.31,.31,grilleTop-4.3,chrome,'grille-fin');}
- else{for(let z=4.5;z<grilleTop;z+=.55)b.box(front+.55,-grille+.3,z,.22,grille*2-.6,.12,'#697f89','grille-fin');}
+ const back=-L*.492;
  for(const side of [-1,1]){
   const seamY=side*(W*.501+.47);
   for(const x of [-5,cf])b.tube(point(x,seamY,Math.max(5,arch(x))),point(x,seamY,H-.4),.075,.075,'#34464d',5,'panel-seam');
@@ -303,7 +342,6 @@ function create(o,M){const m=M.vehicleSpecs[o.model]||M.vehicleSpecs.sedan,p=pro
    b.tube(point(back,y,z),point(back-.55,y,z),1.12,1.12,o.braking?'#ff8976':'#c34350',16,'round-tail');
   }
  }
- b.box(front,-W*.39,p.bumper,.85,W*.78,1.04,'#344049','bumper');
  b.box(back-.6,-W*.41,p.bumper,.86,W*.82,1.23,'#344049','rear-bumper');
  for(const end of [-1,1]){const x=end*L*.513,y=end*3.9;imageFace(b,[point(x,y,3.95),point(x,-y,3.95),point(x,-y,5.55),point(x,y,5.55)],material('plate',o.model),'license-plate');}
  if(suv){b.tube(point(-L*.51,0,17),point(-L*.57,0,17),6,6,black,24,'spare-tire');b.tube(point(-L*.57,0,17),point(-L*.59,0,17),4.7,4.7,paint,24,'spare-cover');}bodyTrim(b,o,{...m,roof},trim,belt,point);
