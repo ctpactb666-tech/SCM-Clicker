@@ -143,11 +143,18 @@ class ContributionTests(unittest.TestCase):
         with self.assertRaises(PermissionError):
             money.archive(2, {"years": "2"})
 
-    def test_closed_collection_cannot_accept_new_receipts(self):
+    def test_closed_collection_stops_new_pledges_but_preserves_existing_payer_proof(self):
         pledge = self.pledge()
         money.command(1, {"action": "close", "collection_id": self.collection})
-        with self.assertRaisesRegex(ValueError, "закрыт"):
-            self.document(pledge)
+        money.command(1, {"action": "toggle", "enabled": False})
+        self.assertEqual(money.get_state(3, {})["contributions"][0]["id"], pledge)
+        with self.assertRaises(PermissionError):
+            money.get_state(4, {})
+        self.assertEqual(self.document(pledge)["contribution_id"], pledge)
+        with self.assertRaises(PermissionError):
+            money.command(4, {"action": "pledge", "collection_id": self.collection,
+                              "amount_minor": 40000, "consent": True,
+                              "terms_hash": self.terms_hash})
 
     def test_malformed_documents_are_rejected(self):
         pledge = self.pledge()
