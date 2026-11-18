@@ -18,3 +18,9 @@ for(const yaw of [0,Math.PI/2,Math.PI,-1.4])for(const pitch of [-.4,0,.4]){
 const self={x:100,y:100,angle:0},settings={yaw:0,pitch:0,zoom:1},open=math.cameraFor(self,settings,'third'),wall=math.cameraFor(self,settings,'third',[{x:30,y:80,w:10,h:40}]);assert(wall.x>open.x);assert(wall.x>47);assert.deepEqual(self,{x:100,y:100,angle:0});
 const c=math.cameraFor(self,settings,'first'),clipped=renderer.clipped([{x:99,y:90,z:0,u:0,v:0},{x:110,y:90,z:0,u:1,v:0},{x:110,y:110,z:60,u:1,v:1},{x:99,y:110,z:60,u:0,v:1}],c);assert.equal(clipped.length,4);assert(clipped.every(p=>p.depth>=c.near&&p.depth<=c.far));assert(clipped.some(p=>p.depth===c.near));
 console.log('OK mode cycle, look/strafe, wrapped vehicle follow, projection/rays, wall collision and near clipping');
+
+const boom={fraction:1,dt:1/60};
+const blocked=math.cameraFor(self,{...settings,boom},'third',[{x:55,y:80,w:1,h:40}]);
+assert(blocked.x>60,'thin obstacle stops the boom before contact');
+const clearing=math.cameraFor(self,{...settings,boom},'third');
+assert(clearing.x<blocked.x && clearing.x>open.x,'the boom returns gradually');
