@@ -308,7 +308,7 @@ class CityTests(unittest.TestCase):
         self.assertEqual(parked['self']['driving'], '')
         vehicle = next(v for v in parked['vehicles'] if v['owner'] == 1)
         self.assertEqual((vehicle['x'], vehicle['y']), (960, 1080))
-        self.assertNotEqual(parked['self']['x'], vehicle['x'])
+        self.assertNotEqual((parked['self']['x'],parked['self']['y']),(vehicle['x'],vehicle['y']))
         city.init_city()
         seated = city.operate(1, self.request('drive', item='compact', nearby=True), 104)
         self.assertEqual(seated['self']['x'], 960)
@@ -1617,6 +1617,110 @@ class CityTests(unittest.TestCase):
         self.assertTrue(city.venues.free('venue:ebank',moved['self']['x'],moved['self']['y']))
         self.assertFalse(city.venues.free('venue:ebank',0,0))
         with self.assertRaises(ValueError):city.operate(1,self.request('exit'),103)
+
+
+    def test_camera_aim_head_body_legs_and_miss_are_server_resolved(self):
+        import math
+        for label,pitch,damage in [('head',0,20),('body',math.atan2(9,40),10),('legs',math.atan2(22,40),7.5),('miss',-.6,0)]:
+            with self.subTest(label=label):
+                self.prepare_weapon('pistol')
+                with self.session() as db:
+                    row=db.get(city.CityPlayer,2);state=json.loads(row.state);state['health']=100;row.state=city.encode(state)
+                    row=db.get(city.CityPlayer,1);state=json.loads(row.state);state['last_attack']=0;state['ammo']['pistol']=30;state['magazines']['pistol']=7;state['reload_until']={};row.state=city.encode(state);db.commit()
+                req=self.request('attack',target_kind='air',aim={'yaw':0,'pitch':pitch},hit_zone='head',damage=99999)
+                result=city.operate(1,req,101)
+                self.assertAlmostEqual(city.operate(2,now=101.01)['self']['health'],100-damage)
+                self.assertEqual(result['state']['ammo']['pistol'],29)
+                self.assertEqual(result['state']['combat_event']['hit_zone'],label)
+                city.operate(1,req,101.02)
+                self.assertAlmostEqual(city.operate(2,now=101.03)['self']['health'],100-damage)
+                # Reset ownership for the next subcase, retaining the same isolated DB.
+                with self.session() as db:
+                    row=db.get(city.CityPlayer,1);state=json.loads(row.state);state['weapons']=[];row.state=city.encode(state);db.commit()
+
+    def test_legacy_hit_zone_field_cannot_claim_a_headshot(self):
+        self.prepare_weapon('pistol')
+        result=city.operate(1,self.request('attack',target=2,hit_zone='head',_hit_zone='head',damage=99999),101)
+        self.assertEqual(result['state']['combat_event']['hit_zone'],'body')
+        self.assertEqual(city.operate(2,now=101.1)['self']['health'],90)
+
+    def test_invalid_camera_aim_rolls_back_ammo_including_batches(self):
+        self.prepare_weapon('rifle')
+        for aim in [None,{}, {'yaw':True,'pitch':0},{'yaw':float('nan'),'pitch':0},{'yaw':0,'pitch':2}, {'yaw':0,'pitch':float('inf')}]:
+            with self.subTest(aim=aim):
+                for action in ['attack','fire_batch']:
+                    data={'target_kind':'air','aim':aim} if action=='attack' else {'weapon':'rifle','shots':[{'target_kind':'air','aim':aim}]}
+                    with self.assertRaises(ValueError):city.operate(1,self.request(action,**data),101)
+                    self.assertEqual(city.operate(1,now=101)['state']['ammo']['rifle'],90)
+
+    def test_camera_aim_batch_keeps_each_confirmed_hit_and_ammo(self):
+        import math
+        self.prepare_weapon('rifle')
+        with self.session() as db:
+            row=db.get(city.CityPlayer,1);state=json.loads(row.state);state['last_attack']=100.5;row.state=city.encode(state);db.commit()
+        shots=[{'target_kind':'air','aim':{'yaw':0,'pitch':p}} for p in [0,math.atan2(9,40),-.6]]
+        req=self.request('fire_batch',weapon='rifle',shots=shots)
+        result=city.operate(1,req,102)
+        self.assertEqual(result['state']['fire_result']['accepted'],3)
+        self.assertEqual([e['hit_zone'] for e in result['state']['fire_events']],['head','body','miss'])
+        self.assertEqual(city.operate(2,now=102.1)['self']['health'],40)
+        self.assertEqual(result['state']['ammo']['rifle'],87)
+        repeated=city.operate(1,req,102.2)
+        self.assertEqual(repeated['state']['ammo']['rifle'],87)
+
+    def test_camera_aim_cannot_hit_through_a_building(self):
+        self.prepare_weapon('pistol');self.position(1,500,390);self.position(2,500,100)
+        result=city.operate(1,self.request('attack',target_kind='air',aim={'yaw':-1.5707963267948966,'pitch':0}),101)
+        self.assertEqual(result['state']['combat_event']['damage'],0)
+        self.assertEqual(city.operate(2,now=101.1)['self']['health'],100)
+
+    def test_npc_headshot_uses_same_authoritative_volume(self):
+        self.prepare_weapon('pistol');self.position(2,1000,2500)
+        npc={'id':'aim-test-npc','x':940,'y':1080,'angle':0,'health':100,'appearance':{'gender':'male'},'name':'Test'}
+        with patch.object(city.world,'npc_view',return_value=[npc]):
+            result=city.operate(1,self.request('attack',target_kind='air',aim={'yaw':0,'pitch':0}),101)
+        self.assertEqual(result['state']['combat_event']['hit_zone'],'head')
+        self.assertEqual(result['state']['combat_event']['damage'],20)
+        with self.session() as db:self.assertEqual(json.loads(db.get(city.world.WorldNpc,'aim-test-npc').state)['hp'],240)
+
+    def test_all_shop_rooms_have_validated_counter_and_return(self):
+        for kind in city.venues.SHOP_TITLES:
+            b=city.venues.building(kind,city.BUILDINGS);point=b.get('door',[b['x']+b['w']/2,b['y']+b['h']+45]);self.position(1,*point)
+            entered=city.operate(1,self.request('venue_enter',item=kind),101)
+            self.assertEqual(entered['space']['shop'],kind)
+            with self.assertRaises(ValueError):city.operate(1,self.request('venue_shop',item='counter'),101.1)
+            self.position(1,12,5,scene='venue:'+kind)
+            opened=city.operate(1,self.request('venue_shop',item='counter'),102)
+            self.assertEqual(opened['state']['interior'],kind)
+            with self.assertRaises(ValueError):city.operate(1,self.request('venue_app',item='counter'),102.1)
+            closed=city.operate(1,self.request('shop_exit'),103)
+            self.assertEqual(closed['self']['scene'],'venue:'+kind);self.assertNotIn('interior',closed['state'])
+            self.position(1,*entered['space']['exit'],scene='venue:'+kind)
+            left=city.operate(1,self.request('exit'),104)
+            self.assertEqual(left['self']['scene'],'city');self.assertEqual([left['self']['x'],left['self']['y']],point)
+            self.assertEqual(left['balance'],100000)
+
+    def test_public_building_rooms_validate_entry_and_return(self):
+        for kind in city.venues.VISIT_TITLES:
+            b=city.venues.building(kind,city.BUILDINGS)
+            point=b.get('door',[b['x']+b['w']/2,b['y']+b['h']+45])
+            self.position(1,1000,2500)
+            with self.assertRaises(ValueError):city.operate(1,self.request('venue_enter',item=kind),100)
+            self.position(1,*point)
+            entered=city.operate(1,self.request('venue_enter',item=kind),101)
+            self.assertEqual(entered['space']['venue'],kind)
+            with self.assertRaises(ValueError):city.operate(1,self.request('venue_app',item='reception'),102)
+            self.position(1,*entered['space']['exit'],scene='venue:'+kind)
+            left=city.operate(1,self.request('exit'),103)
+            self.assertEqual(left['self']['scene'],'city')
+            self.assertEqual([left['self']['x'],left['self']['y']],point)
+
+    def test_vehicle_exit_prefers_the_driver_side(self):
+        self.buy('compact');city.operate(1,self.request('drive',item='compact'),101);self.position(1,1000,2500)
+        before=city.operate(1,now=102)['self'];left=city.operate(1,self.request('drive',item='',confirm_fine=True),103)['self']
+        import math
+        dx,dy=left['x']-before['x'],left['y']-before['y']
+        self.assertAlmostEqual(dx,math.sin(before['angle'])*31);self.assertAlmostEqual(dy,-math.cos(before['angle'])*31)
 
 
 if __name__=='__main__':unittest.main()

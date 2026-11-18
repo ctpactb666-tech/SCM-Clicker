@@ -28,7 +28,7 @@ program=gl('glCreateProgram',U,[])();attach=gl('glAttachShader',None,[U,U]);atta
 print('Compiled production shaders on',gl('glGetString',C.c_char_p,[U])(0x1F01).decode())
 gl('glUseProgram',None,[U])(program);gl('glViewport',None,[I,I,I,I])(0,0,w,h);gl('glClearColor',None,[F,F,F,F])(.57,.71,.78,1);gl('glClear',None,[U])(0x4000|0x100);enable=gl('glEnable',None,[U]);enable(0xB71);enable(0xBE2);gl('glDepthFunc',None,[U])(0x203);gl('glBlendFunc',None,[U,U])(0x302,0x303)
 loc=gl('glGetUniformLocation',I,[U,C.c_char_p]);gl('glUniform1i',None,[I,I])(loc(program,b'uImage'),0);gl('glUniform1f',None,[I,F])(loc(program,b'uNight'),0);gl('glUniform3fv',None,[I,I,C.POINTER(F)])(loc(program,b'uFog'),1,(F*3)(.57,.71,.78));uc=loc(program,b'uColor')
-buf=U();gl('glGenBuffers',None,[I,C.POINTER(U)])(1,C.byref(buf));gl('glBindBuffer',None,[U,U])(0x8892,buf.value);ap=gl('glGetAttribLocation',I,[U,C.c_char_p])(program,b'aClip');au=gl('glGetAttribLocation',I,[U,C.c_char_p])(program,b'aUV');ea=gl('glEnableVertexAttribArray',None,[U]);ea(ap);ea(au);vap=gl('glVertexAttribPointer',None,[U,I,U,U,I,P]);vap(ap,4,0x1406,0,24,None);vap(au,2,0x1406,0,24,P(16))
+buf=U();gl('glGenBuffers',None,[I,C.POINTER(U)])(1,C.byref(buf));gl('glBindBuffer',None,[U,U])(0x8892,buf.value);ap=gl('glGetAttribLocation',I,[U,C.c_char_p])(program,b'aClip');au=gl('glGetAttribLocation',I,[U,C.c_char_p])(program,b'aUV');ea=gl('glEnableVertexAttribArray',None,[U]);ac=gl('glGetAttribLocation',I,[U,C.c_char_p])(program,b'aTint');ea(ap);ea(au);ea(ac);vap=gl('glVertexAttribPointer',None,[U,I,U,U,I,P]);vap(ap,4,0x1406,0,40,None);vap(au,2,0x1406,0,40,P(16));vap(ac,4,0x1406,0,40,P(24))
 textures={}
 def texture(file):
  if file not in textures:
@@ -42,8 +42,8 @@ def point(p):
 for cmd in data['commands']:
  vertices=[]
  for i in range(1,len(cmd['points'])-1):
-  for index in [0,i,i+1]:vertices.extend(point(cmd['points'][index]))
- raw=C.create_string_buffer(array.array('f',vertices).tobytes());gl('glBindTexture',None,[U,U])(0xDE1,texture(cmd['image']));gl('glUniform4fv',None,[I,I,C.POINTER(F)])(uc,1,(F*4)(*(cmd.get('color') or [1,1,1,1])));gl('glBufferData',None,[U,C.c_ssize_t,P,U])(0x8892,len(vertices)*4,raw,0x88E0);gl('glDrawArrays',None,[U,I,I])(4,0,len(vertices)//6)
+  for index in [0,i,i+1]:vertices.extend(point(cmd['points'][index])+(cmd['points'][index].get('tint') or cmd.get('color') or [1,1,1,1]))
+ raw=C.create_string_buffer(array.array('f',vertices).tobytes());gl('glBindTexture',None,[U,U])(0xDE1,texture(cmd['image']));gl('glUniform4fv',None,[I,I,C.POINTER(F)])(uc,1,(F*4)(*(cmd.get('color') or [1,1,1,1])));gl('glBufferData',None,[U,C.c_ssize_t,P,U])(0x8892,len(vertices)*4,raw,0x88E0);gl('glDrawArrays',None,[U,I,I])(4,0,len(vertices)//10)
 error=gl('glGetError',U,[])();assert error==0,hex(error)
 gl('glFinish',None,[])();pixels=C.create_string_buffer(w*h*4);gl('glReadPixels',None,[I,I,I,I,U,U,P])(0,0,w,h,0x1908,0x1401,pixels);im=Image.frombytes('RGBA',(w,h),pixels.raw).transpose(Image.Transpose.FLIP_TOP_BOTTOM)
 if(root/'overlay.png').exists():im.alpha_composite(Image.open(root/'overlay.png').convert('RGBA'))

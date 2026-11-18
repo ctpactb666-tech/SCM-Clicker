@@ -248,7 +248,7 @@ def fire_batch(db,row,state,data,now):
     weapon_ready(state,mode,now);delay=c.ITEMS[mode]['cooldown']
     earliest=max(state.get('last_attack',now-delay)+delay,state.get('_weapon_ready_at',{}).get(mode,0))
     count=min(len(shots),state['magazines'][mode],max(0,math.floor((now-earliest+1e-6)/delay)+1))
-    accepted=0
+    accepted=0;events=[]
     for index in range(count):
         shot=shots[index];at=now-(count-1-index)*delay
         # Position and weapon come from the validated player, never from each shot.
@@ -259,13 +259,54 @@ def fire_batch(db,row,state,data,now):
         except ValueError:
             # A target can leave or die earlier in this same burst. The remaining
             # bullets still fly, with the same ammo/rate/protection checks.
-            if state.get('attack_seq',0)!=previous or shot.get('target_kind')=='air':raise
+            if 'aim' in shot or state.get('attack_seq',0)!=previous or shot.get('target_kind')=='air':raise
             attack(db,row,state,{'target_kind':'air','angle':shot.get('angle',row.angle)},at)
         accepted+=1
+        if state.get('combat_event'):events.append(dict(state['combat_event']))
+    state['fire_events']=events
     state['fire_result']={'key':data['request_key'],'accepted':accepted}
 
 
-def attack(db,row,state,data,now):
+def aimed_attack(db,row,state,data,now):
+    import city_ballistics as ballistics
+    mode=state.get('combat_mode','free')
+    if mode not in ('pistol','rifle'):raise ValueError('Прицел доступен для огнестрельного оружия')
+    yaw,pitch,ray=ballistics.direction(data['aim']);reach=c.ITEMS[mode]['range'];origin=(row.x,row.y,(21 if state.get('pose')=='sit' else ballistics.EYE_HEIGHT)+ballistics.ground_at(c.BUILDINGS,row.x,row.y))
+    candidates=[('npc',n) for n in npc_view(db,now) if not n.get('dead')]
+    candidates.extend(('npc',n) for n in snapshot(db,row,state,now).get('police',[]))
+    for p in db.query(c.CityPlayer).filter(c.CityPlayer.scene=='city',c.CityPlayer.seen>=now-10).all():
+        if p.user_id==row.user_id or p.driving:continue
+        other=json.loads(p.state)
+        if other.get('interior') or other.get('protected_until',0)>now or not c.allowed(db,p.user_id):continue
+        candidates.append(('player',{'uid':p.user_id,'x':p.x,'y':p.y,'pose':other.get('pose')}))
+    candidates.extend(('vehicle',v) for v in [*c.SCENERY_CARS,*c.traffic_at(now,db)])
+    candidates.extend(('vehicle',{'owner':v.owner_id,'item':v.item,'model':v.item,'x':v.x,'y':v.y,'angle':v.angle}) for v,p in db.query(c.CityVehicle,c.CityPlayer).join(c.CityPlayer,c.CityPlayer.user_id==c.CityVehicle.owner_id).all() if v.item not in json.loads(p.state).get('garaged',[]))
+    candidates.extend(('vehicle',{'owner':p.user_id,'item':p.driving,'model':p.driving,'x':p.x,'y':p.y,'angle':p.angle}) for p in db.query(c.CityPlayer).filter(c.CityPlayer.driving!='',c.CityPlayer.scene=='city',c.CityPlayer.seen>=now-10).all() if p.user_id!=row.user_id)
+    hits=[]
+    for kind,target in candidates:
+        result=ballistics.hit(origin,ray,{**target,'z':ballistics.ground_at(c.BUILDINGS,target['x'],target['y'])},reach,kind=='vehicle')
+        if result and clear_line((row.x,row.y),(target['x'],target['y'])):hits.append((result[0],kind,target,result))
+    clean={k:v for k,v in data.items() if k not in ('aim','target','npc','target_owner','item','_hit_zone','hit_zone')};clean['angle']=yaw
+    row.angle=yaw
+    if hits:
+        _,kind,target,result=min(hits,key=lambda h:h[0]);zone=result[1];height=result[2]
+        if kind=='player':
+            db.query(c.CityPlayer).filter(c.CityPlayer.user_id==target['uid']).with_for_update().first()
+            clean['target']=target['uid'];c.combat_attack(db,row,state,clean,now,hit_zone=zone,hit_height=height)
+        else:
+            clean['target_kind']=kind
+            if kind=='npc':clean['npc']=target['id']
+            else:clean.update(target_owner=target['owner'],item=target['item'])
+            attack(db,row,state,clean,now,hit_zone=zone,hit_height=height)
+    else:
+        # An intentional sky/ground miss cannot fall back to the legacy 2D auto-hit.
+        clean['target_kind']='air';attack(db,row,state,clean,now,hit_zone='miss',hit_height=max(0,origin[2]+ray[2]*reach),ray_miss=True)
+    event=state.get('combat_event')
+    if event:event.update(aim_yaw=yaw,aim_pitch=pitch,origin_z=origin[2])
+
+
+def attack(db,row,state,data,now,hit_zone='body',hit_height=16,ray_miss=False):
+    if 'aim' in data:return aimed_attack(db,row,state,data,now)
     kind=data.get('target_kind','air');mode=state.get('combat_mode','free')
     if row.scene!='city' or row.driving or state.get('interior') or state.get('protected_until',0)>now:raise ValueError('Сейчас нельзя атаковать')
     if (bout:=c.bout_view(db,row.user_id,now)) and bout['status']!='finished':raise ValueError('Сначала выйдите с ринга')
@@ -317,7 +358,7 @@ def attack(db,row,state,data,now):
         for typ,obj,radius in candidates:
             dx,dy=obj['x']-row.x,obj['y']-row.y;along=dx*math.cos(row.angle)+dy*math.sin(row.angle);across=abs(-dx*math.sin(row.angle)+dy*math.cos(row.angle))
             if 0<along<=reach and across<radius and clear_line((row.x,row.y),(obj['x'],obj['y'])):hits.append((along,typ,obj))
-        if hits:
+        if hits and not ray_miss:
             _,typ,obj=min(hits,key=lambda h:h[0]);forward={**data,'target_kind':typ,'angle':row.angle}
             if typ=='npc':forward['npc']=obj['id']
             else:forward.update(target_owner=obj['owner'],item=obj['item'])
@@ -326,7 +367,7 @@ def attack(db,row,state,data,now):
     if mode!='fists':consume_ammo(state,mode,now)
     state['last_attack']=now;seq=state.get('attack_seq',0)+1;state['attack_seq']=seq;damage=0;dead=False
     if kind=='npc' and 'chase' in target:
-        host=db.get(c.CityPlayer,target['host']);host_state=state if host.user_id==row.user_id else json.loads(host.state);guard=host_state['police'][target['chase']];damage=10 if mode=='fists' else 30 if mode=='pistol' else 60;guard['hp']=max(0,guard.get('hp',300)-damage);dead=guard['hp']==0
+        host=db.get(c.CityPlayer,target['host']);host_state=state if host.user_id==row.user_id else json.loads(host.state);guard=host_state['police'][target['chase']];damage=(10 if mode=='fists' else 30 if mode=='pistol' else 60)*(1 if mode=='fists' else __import__('city_ballistics').multiplier(hit_zone));guard['hp']=max(0,guard.get('hp',300)-damage);dead=guard['hp']==0
         if dead:
             db.add(c.CityDeath(x=target['x'],y=target['y'],appearance=c.encode(target['appearance']),expires=now+10));host_state['police'].pop(target['chase']);wanted=state.setdefault('wanted',{});wanted['level']=min(5,max(1,wanted.get('level',0)+1));wanted['expires']=now+[0,30,60,120,210,300][wanted['level']]
             if mode!='fists':charge_fine(db,row,state,500,'murder_fine',now)
@@ -337,7 +378,7 @@ def attack(db,row,state,data,now):
         if saved is None:saved=WorldNpc(id=target['id'],state='{}');db.add(saved)
         npc=json.loads(saved.state)
         if npc.get('respawn_at',0)<=now and npc.get('dead_until'):npc={'round':npc.get('round',0)}
-        damage=10 if mode=='fists' else 30 if mode=='pistol' else 60;npc['hp']=max(0,npc.get('hp',300)-damage);dead=npc['hp']==0
+        damage=(10 if mode=='fists' else 30 if mode=='pistol' else 60)*(1 if mode=='fists' else __import__('city_ballistics').multiplier(hit_zone));npc['hp']=max(0,npc.get('hp',300)-damage);dead=npc['hp']==0
         if dead:
             npc.update(dead_until=now+10,respawn_at=now+60,death_pose={k:target[k] for k in ['x','y','angle']},round=npc.get('round',0)+1)
             seed=int(hashlib.sha256((target['id']+':'+str(npc['round'])).encode()).hexdigest()[:8],16)
@@ -354,7 +395,7 @@ def attack(db,row,state,data,now):
             record.wreck_until=now+10;record.respawn_at=now+60;record.x,record.y,record.angle=target['x'],target['y'],target['angle'];crime(db,row,state,'explosion',now)
     else:crime(db,row,state,'shot',now)
     if mode!='fists' and not dead:crime(db,row,state,'shot',now)
-    state['combat_event']={'seq':seq,'weapon':mode,'x':row.x,'y':row.y,'tx':point[0],'ty':point[1],'target_kind':kind,'damage':round(damage,2),'until':now+.7,'defeated':dead,'blood':kind=='npc'}
+    state['combat_event']={'seq':seq,'weapon':mode,'x':row.x,'y':row.y,'tx':point[0],'ty':point[1],'target_kind':kind,'hit_zone':hit_zone,'tz':hit_height,'target_id':target.get('id') if target else None,'damage':round(damage,2),'until':now+.7,'defeated':dead,'blood':kind=='npc'}
 
 
 def store_driver(db,row,state):
