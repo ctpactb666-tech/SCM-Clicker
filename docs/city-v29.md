@@ -20,4 +20,4 @@ Damage/headshot feedback remains server-authoritative. New surface rays identify
 
 151 Python city/boxing tests and 10 subtests passed. Added ground/wall/roof/miss cases and no-damage surface contact. JavaScript suites cover muzzle alignment at three screen sizes, distinct recoil/slide/reload, stale flashes, outward front/back texture selection and rest-pose UVs, alongside production scenes/controllers, camera, weapon controls, WebGL lifecycle, streets, vehicles, portal guards, boxing and slots. Representative production scenes/shaders render through EGL/GLES2. Android Telegram WebView, audio quality and device performance still need on-device verification.
 
-No database migration or settings reset. GitHub Actions skipped.
+Facade textures now have a 24-million-pixel LRU budget to bound retained memory. No database migration or settings reset. GitHub Actions skipped.
