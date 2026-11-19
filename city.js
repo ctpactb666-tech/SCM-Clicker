@@ -438,8 +438,7 @@ function axisPad(id,thumbId,axis,change){const pad=$(id),thumb=$(thumbId);let po
  pad.onpointerdown=e=>{if(pointer!==null||!ready||!snap?.self.driving||sheetOpen||menuOpen||editing||acting||document.hidden)return;e.preventDefault();unlockAudio();pointer=e.pointerId;const r=pad.getBoundingClientRect();anchor={center:clientPoint(r.left+r.width/2,r.top+r.height/2),radius:Math.min(r.width,r.height)/2};try{pad.setPointerCapture(pointer);}catch{}pad.classList.add('pressed');update(e);};
  pad.onpointermove=e=>{if(e.pointerId===pointer)update(e);};const release=e=>{if(pointer===null||(e?.pointerId!==undefined&&e.pointerId!==pointer))return;pointer=null;anchor=null;change(0);thumb.style.transform='';pad.classList.remove('pressed');pad.setAttribute('aria-valuenow','0');};pad.onpointerup=pad.onpointercancel=pad.onlostpointercapture=release;heldReleases.push(release);return release;
 }
-axisPad('steerPad','steerThumb','x',value=>{steeringInput=value;});
-const releaseDriveThrottle=axisPad('throttlePad','throttleThumb','y',value=>{driveThrottle=-value;});
+// The left joystick is shared by walking and steering; pedals are held buttons.
 holdButton('gasButton',()=>{driveThrottle=1;unlockAudio();},()=>{driveThrottle=0;});
 holdButton('reverseButton',()=>{driveThrottle=-.45;unlockAudio();},()=>{driveThrottle=0;});
 holdButton('brakeButton',()=>{driveThrottle=0;pedals.brake=true;},()=>{pedals.brake=false;});
