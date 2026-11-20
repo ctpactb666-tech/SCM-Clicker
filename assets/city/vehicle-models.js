@@ -57,7 +57,7 @@ function applySuspension(faces,pose){
 }
 const roadParts=new Set(['shadow','tire','tire-sidewall','brake-disc','rim','wheel-spoke','wheel-hub','caliper']);
 
-function material(kind,model,speed=0,rpm=0,gear='P',redline=6500){if(typeof document==='undefined')return null;const key=kind+':'+model+':'+Math.round(speed)+':'+rpm+':'+gear+':'+redline;if(textures.has(key))return textures.get(key);const c=document.createElement('canvas');c.width=kind==='police'?1024:512;c.height=kind==='police'?128:256;const g=c.getContext('2d');g.fillStyle=kind==='police'?'#114c86':kind==='plate'?'#e7e8de':'#101f25';g.fillRect(0,0,c.width,c.height);g.textAlign='center';g.textBaseline='middle';if(kind==='police'||kind==='plate'){g.font='bold '+(kind==='police'?106:116)+'px sans-serif';g.fillStyle=kind==='police'?'#fffef3':'#20313c';g.fillText(kind==='police'?'ПОЛИЦИЯ':'SCM · CITY',c.width/2,c.height/2);}else if(kind==='nav'){g.strokeStyle='#36515a';g.lineWidth=5;for(let x=10;x<512;x+=75){g.beginPath();g.moveTo(x,0);g.lineTo(x,256);g.stroke();}for(let y=0;y<256;y+=60){g.beginPath();g.moveTo(0,y);g.lineTo(512,y);g.stroke();}g.fillStyle='#91c5bb';g.beginPath();g.moveTo(256,112);g.lineTo(242,147);g.lineTo(270,147);g.fill();g.font='bold 25px sans-serif';g.fillText('SCM MOTORS',256,25);}else{for(const x of [120,392]){g.strokeStyle='#9aaeb0';g.lineWidth=5;g.beginPath();g.arc(x,124,96,.7,Math.PI*2+.4);g.stroke();for(let i=0;i<10;i++){const a=2.45+i*.47;g.beginPath();g.moveTo(x+Math.cos(a)*78,124+Math.sin(a)*78);g.lineTo(x+Math.cos(a)*91,124+Math.sin(a)*91);g.stroke();}const a=2.45+Math.min(1,x===120?Math.abs(speed)/110:rpm/redline)*4.2;g.strokeStyle='#d99966';g.lineWidth=6;g.beginPath();g.moveTo(x,124);g.lineTo(x+Math.cos(a)*76,124+Math.sin(a)*76);g.stroke();}g.fillStyle='#e9f2e4';g.font='bold 52px sans-serif';g.fillText(String(Math.round(Math.abs(speed))),256,116);g.font='22px sans-serif';g.fillText('КМ/Ч',256,153);g.fillStyle='#80bb9c';g.fillText(gear+' · '+rpm+' ОБ/МИН',256,205);}textures.set(key,c);while(textures.size>36)textures.delete(textures.keys().next().value);return c;}
+function material(kind,model,speed=0,rpm=0,gear='P',redline=6500){if(typeof document==='undefined')return null;const key=kind+':'+model+':'+Math.round(speed)+':'+rpm+':'+gear+':'+redline;if(textures.has(key))return textures.get(key);const c=document.createElement('canvas');c.width=kind==='police'?1024:512;c.height=kind==='police'?128:256;const g=c.getContext('2d');g.fillStyle=(kind==='police'||kind==='police-roof')?'#114c86':kind==='plate'?'#e7e8de':'#101f25';g.fillRect(0,0,c.width,c.height);g.textAlign='center';g.textBaseline='middle';if(kind==='police'||kind==='police-roof'||kind==='plate'){g.font='bold '+(kind==='police'?102:kind==='police-roof'?155:116)+'px sans-serif';g.fillStyle=kind.startsWith('police')?'#fffef3':'#20313c';g.fillText(kind==='police'?'ПОЛИЦИЯ':kind==='police-roof'?'02':'SCM · CITY',c.width/2,c.height/2,c.width-30);}else if(kind==='nav'){g.strokeStyle='#36515a';g.lineWidth=5;for(let x=10;x<512;x+=75){g.beginPath();g.moveTo(x,0);g.lineTo(x,256);g.stroke();}for(let y=0;y<256;y+=60){g.beginPath();g.moveTo(0,y);g.lineTo(512,y);g.stroke();}g.fillStyle='#91c5bb';g.beginPath();g.moveTo(256,112);g.lineTo(242,147);g.lineTo(270,147);g.fill();g.font='bold 25px sans-serif';g.fillText('SCM MOTORS',256,25);}else{for(const x of [120,392]){g.strokeStyle='#9aaeb0';g.lineWidth=5;g.beginPath();g.arc(x,124,96,.7,Math.PI*2+.4);g.stroke();for(let i=0;i<10;i++){const a=2.45+i*.47;g.beginPath();g.moveTo(x+Math.cos(a)*78,124+Math.sin(a)*78);g.lineTo(x+Math.cos(a)*91,124+Math.sin(a)*91);g.stroke();}const a=2.45+Math.min(1,x===120?Math.abs(speed)/110:rpm/redline)*4.2;g.strokeStyle='#d99966';g.lineWidth=6;g.beginPath();g.moveTo(x,124);g.lineTo(x+Math.cos(a)*76,124+Math.sin(a)*76);g.stroke();}g.fillStyle='#e9f2e4';g.font='bold 52px sans-serif';g.fillText(String(Math.round(Math.abs(speed))),256,116);g.font='22px sans-serif';g.fillText('КМ/Ч',256,153);g.fillStyle='#80bb9c';g.fillText(gear+' · '+rpm+' ОБ/МИН',256,205);}textures.set(key,c);while(textures.size>36)textures.delete(textures.keys().next().value);return c;}
 function imageFace(b,points,image,name){b.face(points,'#ffffff',name,image);b.faces.at(-1).color=[1,1,1,1];}
 const trims={
  compact:{spokes:4,blade:1.8,tail:3.9,vent:.19,wing:0,accent:'#b8c1c5'},
@@ -400,16 +400,29 @@ function create(o,M){const m=M.vehicleSpecs[o.model]||M.vehicleSpecs.sedan,p=pro
   imageFace(b,[point(plate,y,bottom),point(plate,-y,bottom),point(plate,-y,top),point(plate,y,top)],material('plate',o.model),'license-plate');
  }
  if(suv){b.tube(point(-L*.51,0,17),point(-L*.57,0,17),6,6,black,24,'spare-tire');b.tube(point(-L*.57,0,17),point(-L*.59,0,17),4.7,4.7,paint,24,'spare-cover');}bodyTrim(b,o,{...m,roof},trim,belt,point);
- if(o.model==='police'){for(const side of [-1,1]){const yy=side*(W*.496+.97);imageFace(b,[point(-L*.255,yy,7.65),point(L*.23,yy,7.65),point(L*.23,yy,10.8),point(-L*.255,yy,10.8)],material('police','police'),'police-lettering');if(side<0)for(const p of b.faces.at(-1).points)p.u=1-p.u;}const flash=Math.floor((o.time||0)/110)%6;
+ if(o.model==='police'){
+  const policeLabel=material('police','police');
+  for(const side of [-1,1]){
+   // The outward face order makes the decal readable from both sides.
+   const y=side*(W*.496+1.15),a=-L*.30,bx=L*.26;
+   const left=side>0?bx:a,right=side>0?a:bx;
+   imageFace(b,[point(left,y,7.45),point(right,y,7.45),point(right,y,11.15),point(left,y,11.15)],
+    policeLabel,'police-lettering');
+  }
+  imageFace(b,[point(-13,5.8,roof+.48),point(-13,-5.8,roof+.48),
+   point(-6,-5.8,roof+.48),point(-6,5.8,roof+.48)],material('police-roof','police'),'police-roof-number');
+  const flash=Math.floor((o.time||0)/110)%6;
  b.box(-3.4,-W*.255,roof+1,4.3,W*.51,.61,black,'lightbar-base');
  b.box(-2.7,-.51,roof+1.61,3,1.02,.92,'#929fa6','lightbar-divider');
  for(const side of [-1,1])for(let i=0;i<4;i++){
   const y=side*(1+i*(W*.23-1)/4),bright=side<0?flash===0||flash===2:flash===3||flash===5;
   const color=side<0?(bright?'#ff5366':'#8c2438'):(bright?'#65bbff':'#254b78');
-  b.box(-3,Math.min(y,y+side*1.32),roof+1.61,3.6,1.32,.96,color,'lightbar');
+  const start=Math.min(y,y+side*1.32);
+  b.box(-3,start,roof+1.61,3.6,1.32,.96,color,'lightbar');
+  if(bright)b.box(-2.7,start+.12,roof+2.57,3,.98,.07,side<0?'#ffc5c7':'#c8ecff','lightbar-lens');
  }
  const rear=-L*.510;
- imageFace(b,[point(rear,-5,6.1),point(rear,5,6.1),point(rear,5,7.75),point(rear,-5,7.75)],
+ imageFace(b,[point(rear,6.15,6.05),point(rear,-6.15,6.05),point(rear,-6.15,8.1),point(rear,6.15,8.1)],
   material('police','police'),'police-rear-lettering');
  }
  // Coherent highlights and damage stay attached to each physical panel.

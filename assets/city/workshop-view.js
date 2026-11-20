@@ -8,6 +8,7 @@ function transition({phase,at,duration},now){
  const ease=value=>{const u=clamp(value);return u*u*(3-2*u);};
  if(phase==='approach')return {opening:ease(t/.4),travel:ease((t-.4)/.6)};
  if(phase==='leave')return {opening:ease(t/.3),travel:ease((t-.3)/.7)};
+ if(phase==='enter')return {opening:1-ease((t-.88)/.12),travel:ease(t/.88)};
  if(phase==='depart')return {opening:1-ease((t-.65)/.35),travel:ease(t/.65)};
  return {opening:1-ease((t-.82)/.18),travel:ease(t/.92)};
 }
