@@ -68,6 +68,11 @@ const trims={
  hyper:{spokes:8,blade:.7,tail:8.2,vent:.42,wing:1.1,accent:'#74a6af'},
  police:{spokes:5,blade:2.1,tail:6.4,vent:.26,wing:0,accent:'#8aacc1'}
 };
+const exhaustLayouts={
+ compact:[[-.28],.54],sedan:[[-.3,.3],.63],sport:[[-.31,.31],.8],
+ gt_r:[[-.34,-.25,.25,.34],.66],hyper:[[-.11,0,.11],.69],
+ police:[[-.28,.28],.57],g_class:[[-.35,.35],.76]
+};
 function bodyTrim(b,o,m,trim,belt,point){
  const {L,W,H}=m,front=L*.501,rear=-L*.503,suv=o.model==='g_class';
  const frontHeight=belt(L*.49),rearHeight=belt(-L*.49);
@@ -95,10 +100,24 @@ function bodyTrim(b,o,m,trim,belt,point){
    b.face([point(start,yy,H*.56),point(start+width,yy,H*.67),point(start+width,yy,H*.35),point(start,yy,H*.27)],'#1b282e','side-intake');
    b.tube(point(start,yy,H*.56),point(start+width,yy,H*.67),.10,.10,trim.accent,5,'intake-edge');
   }
-  if(o.detail!==false&&(trim.wing||suv)){
-   b.tube(point(rear+.2,side*W*.28,3.2),point(rear-1.15,side*W*.28,3.2),.6,.64,trim.accent,9,'exhaust-tip');
-   b.tube(point(rear-1.16,side*W*.28,3.2),point(rear-1.23,side*W*.28,3.2),.45,.45,'#10181d',9,'exhaust-opening');
+ }
+ if(o.detail!==false){
+  const [outlets,radius]=exhaustLayouts[o.model]||exhaustLayouts.sedan;
+  const z=suv?3.55:3.05;
+  for(const offset of outlets){
+   const y=W*offset;
+   b.tube(point(rear+.2,y,z),point(rear-1.35,y,z),radius*.86,radius,trim.accent,10,'exhaust-tip');
+   b.tube(point(rear-1.35,y,z),point(rear-1.42,y,z),radius*.72,radius*.72,'#10181d',10,'exhaust-opening');
   }
+  for(const side of [-1,1]){
+   const y=side*W*.36;
+   b.box(rear-.8,y-1.25,4.5,.2,2.5,.48,'#6e2632','rear-reflector-housing');
+   b.box(rear-.86,y-1.06,4.57,.09,2.12,.32,'#c45758','rear-reflector-lens');
+  }
+  const hatchWidth=suv?W*.26:W*.19;
+  const hatchZ=rearHeight-.67;
+  b.tube(point(rear-.07,-hatchWidth,hatchZ),point(rear-.07,hatchWidth,hatchZ),.12,.12,
+   trim.accent,6,suv?'tailgate-trim':'trunk-trim');
  }
  if(trim.vent>=.28){
   b.box(rear-.18,-W*.31,2.55,1.65,W*.62,.46,'#202c34','rear-diffuser');
@@ -256,6 +275,15 @@ function create(o,M){const m=M.vehicleSpecs[o.model]||M.vehicleSpecs.sedan,p=pro
    return point(base+(top-base)*v+direction*curve*(1-v),t*(W*.43+(cornerWidth-W*.43)*v),
     H+.5+(roofHeight(t)-H-.62)*v+curve*.25*(1-v));
   };
+  if(detail&&direction===1){
+   for(const [from,to] of [[-.74,-.12],[.04,.66]]){
+    const pivot=glassPoint(from,.06),arm=glassPoint(from+.16,.18);
+    const bladeStart=glassPoint(from+.08,.16),bladeEnd=glassPoint(to,.26);
+    for(const p of [pivot,arm,bladeStart,bladeEnd]){p.x+=.18;p.z+=.15;}
+    b.tube(pivot,arm,.10,.07,'#20292e',5,'wiper-arm');
+    b.tube(bladeStart,bladeEnd,.13,.11,'#1b2428',5,'wiper-blade');
+   }
+  }
   const strips=detail?8:4;
   for(let i=0;i<strips;i++){
    const a=-1+2*i/strips,c=a+2/strips;
