@@ -765,6 +765,30 @@ function tree(x,y,s=1){
  for(let i=0;i<32;i++){const a=i*2.399,r=Math.sqrt(i)*3.8;ctx.fillStyle=i%3===0?'#d7d39b55':'#182f332e';ctx.beginPath();ctx.ellipse(Math.cos(a)*r-3,-20+Math.sin(a)*r*.7,2.2,1.2,a,0,Math.PI*2);ctx.fill();}
  });ctx.save();ctx.translate(x,y);ctx.scale(s,s);ctx.drawImage(art,-42,-50,84,100);ctx.restore();}
 function lamp(x,y){if(onRoad(x,y))return;if(night>.3){glow(x,y+13,78,'#e7ad5330');ctx.fillStyle='#f2c06b13';ctx.beginPath();ctx.ellipse(x,y+10,46,19,-.3,0,Math.PI*2);ctx.fill();}ctx.strokeStyle='#232d30';ctx.lineWidth=3;ctx.beginPath();ctx.moveTo(x,y+6);ctx.lineTo(x,y-26);ctx.quadraticCurveTo(x,y-33,x+10,y-33);ctx.stroke();rect(x+1,y-26,1,27,'#82908777');round(x+6,y-36,13,7,3,'#263437');round(x+8,y-34,9,3,1,night>.3?'#ffe5a3':'#b6b9a7');round(x-5,y+4,10,5,2,'#303a3c');}
+function drawHeadlightPools(x,y,angle,model){
+ const {L,W}=sceneModels.vehicleSpecs[model]||sceneModels.vehicleSpecs.sedan;
+ const start=L/2,reach=84;
+ ctx.save();
+ ctx.translate(x,y);
+ ctx.rotate(angle);
+ // Gradients are created in the vehicle's rotated coordinate space.
+ const beam=ctx.createLinearGradient(start,0,start+reach,0);
+ beam.addColorStop(0,'rgba(255,239,193,0)');
+ beam.addColorStop(.25,`rgba(255,239,193,${night*.18})`);
+ beam.addColorStop(1,'rgba(255,239,193,0)');
+ ctx.fillStyle=beam;
+ for(const side of [-1,1]){
+  const y=side*W*.30;
+  ctx.beginPath();
+  ctx.moveTo(start,y-1.5);
+  ctx.lineTo(start+reach,y-15);
+  ctx.lineTo(start+reach,y+15);
+  ctx.lineTo(start,y+1.5);
+  ctx.closePath();
+  ctx.fill();
+ }
+ ctx.restore();
+}
 function car(x,y,angle,color,own=false,braking=false,model='sedan',condition=100,key=null){
 if(cityDrawing&&sceneModels){
  const door=vehicleTransition&&vehicleTransition.car.model===model&&Math.hypot(x-vehicleTransition.car.x,y-vehicleTransition.car.y)<5?vehicleDoor():0;
@@ -772,6 +796,7 @@ if(cityDrawing&&sceneModels){
  const pose={x,y,angle,color,model,condition,braking,reversing,key:key||(own?'own':model+':'+Math.round(x/20)+':'+Math.round(y/20)),time:performance.now(),night,door,steering:own?steeringInput*.5:undefined};
  // Keep live lamps, damage and moving door geometry when those details are visible.
  if(night<.35&&!braking&&!reversing&&condition>=90&&door===0&&vehicleSprites?.supports(model)&&vehicleSprites.draw(ctx,pose,cityArt))return;
+ if(own&&night>.35)drawHeadlightPools(x,y,angle,model);
  sceneModels.overview(ctx,'vehicle',pose,cityArt);
  return;
 }
