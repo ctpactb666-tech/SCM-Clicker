@@ -162,7 +162,9 @@ function create(o,M){const m=M.vehicleSpecs[o.model]||M.vehicleSpecs.sedan,p=pro
  b.face(Array.from({length:20},(_,i)=>({x:Math.cos(i*Math.PI/10)*L*.51,y:Math.sin(i*Math.PI/10)*W*.55,z:.18})),[.04,.065,.08,.24],'shadow');
  // Rounded body cross-sections with actual wheel-arch openings.
  const samples=detail?14:8,archRadius=r+.65;
- const xs=[-L*.49,-L*.46,-L*.41,cr,-5,cf,L*.41,L*.46,L*.49,
+ const coupe=['sport','gt_r','hyper'].includes(o.model);
+ const doorRear=coupe?Math.max(cr+2,-L*.205):-5;
+ const xs=[-L*.49,-L*.46,-L*.41,cr,doorRear,cf,L*.41,L*.46,L*.49,
   ...p.axles.flatMap(axle=>Array.from({length:samples+1},(_,i)=>axle+archRadius*Math.cos(Math.PI*i/samples)))
  ].filter(x=>Math.abs(x)<=L*.49).sort((a,b)=>a-b);
  const point=(x,y,z)=>({x,y,z});
@@ -193,7 +195,7 @@ function create(o,M){const m=M.vehicleSpecs[o.model]||M.vehicleSpecs.sedan,p=pro
  const leaf=M.builder();
  for(const side of [-1,1])for(let i=0;i<xs.length-1;i++){
   const x=xs[i],next=xs[i+1];
-  const target=side<0&&x>=-5&&next<=cf?leaf:b;
+  const target=side<0&&x>=doorRear&&next<=cf?leaf:b;
   const name=target===leaf?'driver-door':'body';
   const rows=detail?[0,.26,.56,.79,1]:[0,.53,1];
   for(let row=0;row<rows.length-1;row++){
@@ -282,7 +284,7 @@ function create(o,M){const m=M.vehicleSpecs[o.model]||M.vehicleSpecs.sedan,p=pro
  for(const side of [-1,1])for(let i=0;i<xs.length-1;i++){
   const x=xs[i],next=xs[i+1];
   if(x<cr||next>cf)continue;
-  const onDoor=side<0&&x>=-5;
+  const onDoor=side<0&&x>=doorRear;
   const target=onDoor?leaf:b;
   target.face([panel(x,side,1),panel(next,side,1),point(next,side*W*.43,H+.51),point(x,side*W*.43,H+.51)],paint,onDoor?'driver-door':'body');
  }
@@ -318,7 +320,7 @@ function create(o,M){const m=M.vehicleSpecs[o.model]||M.vehicleSpecs.sedan,p=pro
    }
   }
  }
- for(const side of [-1,1]){const bottom=[cr,-5,cf],upper=[rr,-5,rf];for(let i=0;i<2;i++){if(side<0&&i===1)continue;b.face([point(bottom[i],side*W*.43,H+.5),point(bottom[i+1],side*W*.43,H+.5),point(upper[i+1],side*roofEdge(upper[i+1]),roof-.12),point(upper[i],side*roofEdge(upper[i]),roof-.12)],glass,'side-window');}for(const [x,tx]of [[cr,rr],[-5,-5],[cf,rf]])b.tube(point(x,side*W*.435,H),point(tx,side*roofEdge(tx),roof),.34,.28,suv?paint:'#22313a',8,'window-pillar');for(const x of [-12,4])b.box(x,side*(W*.49+.25),H-1,3.4,.6,.55,chrome,'door-handle');b.tube(point(-L*.4,side*W*.485,4),point(L*.4,side*W*.485,4),.45,.45,suv?chrome:black,6,'sill');}
+ for(const side of [-1,1]){const bottom=[cr,doorRear,cf],upper=[rr,doorRear,rf];for(let i=0;i<2;i++){if(side<0&&i===1)continue;b.face([point(bottom[i],side*W*.43,H+.5),point(bottom[i+1],side*W*.43,H+.5),point(upper[i+1],side*roofEdge(upper[i+1]),roof-.12),point(upper[i],side*roofEdge(upper[i]),roof-.12)],glass,'side-window');}for(const [x,tx]of [[cr,rr],[doorRear,doorRear],[cf,rf]])b.tube(point(x,side*W*.435,H),point(tx,side*roofEdge(tx),roof),.34,.28,suv?paint:'#22313a',8,'window-pillar');b.tube(point(-L*.4,side*W*.485,4),point(L*.4,side*W*.485,4),.45,.45,suv?chrome:black,6,'sill');}
  const roofRows=detail?8:4,roofColumns=detail?6:3;
  const roofPoint=(x,t)=>({...point(x,t*roofEdge(x),roofHeight(t)),normal:{x:0,y:t*.5,z:1}});
  for(const [start,end] of [[rr,-5],[-5,rf]])for(let column=0;column<roofColumns/2;column++){
@@ -330,11 +332,11 @@ function create(o,M){const m=M.vehicleSpecs[o.model]||M.vehicleSpecs.sedan,p=pro
   }
  }
  // Independently hinged driver's front door.
- leaf.face([point(-5,-W*.43,H+.5),point(cf,-W*.43,H+.5),point(rf,-roofEdge(rf),roof-.12),point(-5,-roofEdge(-5),roof-.12)],glass,'driver-glass');
+ leaf.face([point(doorRear,-W*.43,H+.5),point(cf,-W*.43,H+.5),point(rf,-roofEdge(rf),roof-.12),point(doorRear,-roofEdge(doorRear),roof-.12)],glass,'driver-glass');
  // The belt mouldings follow the side of the body and the opening driver's door.
  for(const side of [-1,1]){
-  for(const [start,end] of [[cr,-5],[-5,cf]]){
-   const target=side<0&&start===-5?leaf:b;
+  for(const [start,end] of [[cr,doorRear],[doorRear,cf]]){
+   const target=side<0&&start===doorRear?leaf:b;
    target.tube(point(start,side*W*.434,H+.42),point(end,side*W*.434,H+.42),
     .13,.13,suv?'#667178':trim.accent,6,'window-belt');
   }
@@ -343,7 +345,14 @@ function create(o,M){const m=M.vehicleSpecs[o.model]||M.vehicleSpecs.sedan,p=pro
  }
  if(suv)leaf.tube(point(-5,-W*.515,H-4.7),point(cf,-W*.515,H-4.7),.21,.21,'#213139',6,'suv-body-moulding');
  const hinge={x:cf,y:-W*.49};
- leaf.box(-2,-W*.515,H-1,3.5,.65,.5,chrome,'driver-handle');
+ for(const side of [-1,1]){
+  const frontDoor=side<0?leaf:b;
+  const handleX=doorRear+(coupe?2.6:1.8),handleY=side*(W*.498+.27);
+  const handlePaint=coupe?paint:chrome;
+  frontDoor.box(handleX,handleY-.31,H-1.15,coupe?3.2:2.7,.62,.47,handlePaint,
+   side<0?'driver-handle':'door-handle');
+  if(!coupe)b.box(cr+2.1,handleY-.31,H-1.15,2.7,.62,.47,handlePaint,'door-handle');
+ }
  for(const face of leaf.faces)b.faces.push({...face,points:face.points.map(q=>({
   ...q,
   x:hinge.x+Math.cos(door)*(q.x-hinge.x)-Math.sin(door)*(q.y-hinge.y),
@@ -424,8 +433,8 @@ function create(o,M){const m=M.vehicleSpecs[o.model]||M.vehicleSpecs.sedan,p=pro
     const mark=x=>point(x,t*(width(x)-.58),bonnetHeight(x,t)+.10);
     b.tube(mark(start),mark(end),.075,.075,'#26343a',5,'hood-shutline');
    }
-   for(const [start,end] of [[-L*.43,-5],[-5,cf]]){
-    const target=side<0&&start===-5?leaf:b;
+   for(const [start,end] of [[-L*.43,doorRear],[doorRear,cf]]){
+    const target=side<0&&start===doorRear?leaf:b;
     // The door moulding on the opening side is emitted below with its hinge transform.
     if(target===leaf)continue;
     b.tube(point(start,side*W*.515,H-4.7),point(end,side*W*.515,H-4.7),.21,.21,'#213139',6,'suv-body-moulding');
@@ -436,7 +445,7 @@ function create(o,M){const m=M.vehicleSpecs[o.model]||M.vehicleSpecs.sedan,p=pro
  const back=-L*.492;
  for(const side of [-1,1]){
   const seamY=side*(W*.501+.47);
-  for(const x of [-5,cf])b.tube(point(x,seamY,Math.max(5,arch(x))),point(x,seamY,H-.4),.075,.075,'#34464d',5,'panel-seam');
+  for(const x of (coupe?[doorRear,cf]:[cr,doorRear,cf]))b.tube(point(x,seamY,Math.max(5,arch(x))),point(x,seamY,H-.4),.075,.075,'#34464d',5,'panel-seam');
   if(suv)b.box(-L*.23,side*W*.50-(side<0?1.3:0),3.4,L*.46,1.3,.52,black,'running-board');
   if(o.model==='gt_r')for(const offset of [.23,.36]){
    const y=side*W*offset,z=belt(back)-1.45;
