@@ -384,7 +384,18 @@ function create(o,M){const m=M.vehicleSpecs[o.model]||M.vehicleSpecs.sedan,p=pro
   const mount=w(-2.47,l-face*.24,r*.50);
   b.box(mount.x-.5,mount.y-.25,mount.z-.65,1,.5,1.3,caliperColor,'caliper');
  }}}
- for(const side of [-1,1]){b.box(cf-3,side*W*.51,H+3,2,1.4,.6,black,'mirror-stem');b.sphere(cf-2,side*W*.58,H+3.5,2,1.3,1.5,paint,10,6,'mirror-housing');b.box(-L*.492,side*W*.31-2.4,belt(-L*.49)-2,.8,4.8,1.5,o.braking?'#ff8877':'#a53943','tail-lamp');if(suv){
+ for(const side of [-1,1]){b.box(cf-3,side*W*.51,H+3,2,1.4,.6,black,'mirror-stem');b.sphere(cf-2,side*W*.58,H+3.5,2,1.3,1.5,paint,10,6,'mirror-housing');if(o.model!=='gt_r'){
+  const z=belt(-L*.49)-1.5;
+  const span=({compact:3.5,sedan:5.1,sport:4.2,g_class:2.25,hyper:5.8,police:4.8})[o.model]||4.8;
+  const height=suv?1.75:.92;
+  const y=side*W*.34-span/2;
+  const x=-L*.495;
+  b.box(x,y,z-height,.48,span,height+.12,'#2b282e','tail-lamp-housing');
+  b.box(x-.1,y+.14,z-height+.13,.15,span-.28,height-.17,
+   o.braking?'#ff826c':o.night>.35?'#cc4249':'#923541','tail-lamp');
+  if(detail&&suv)b.box(x-.19,y+.22,z-.86,.11,span-.44,.11,'#e39187','tail-lamp-divider');
+ }
+ if(suv){
   const x=L*.489,z=belt(L*.49)-2.9,yy=side*W*.33,lit=o.night>.35?'#fff5d4':'#d7e7e7';
   b.sphere(x-.5,yy,z,1.23,3.24,2.88,paint,12,7,'headlamp-surround');
   b.tube(point(x+.43,yy,z),point(x+.72,yy,z),2.29,2.21,'#65767d',20,'headlamp-bezel');
@@ -474,6 +485,12 @@ function create(o,M){const m=M.vehicleSpecs[o.model]||M.vehicleSpecs.sedan,p=pro
    const y=side*W*offset,z=belt(back)-1.45;
    b.tube(point(back,y,z),point(back-.55,y,z),1.12,1.12,o.braking?'#ff8976':'#c34350',16,'round-tail');
   }
+ }
+ if(o.model==='hyper'){
+  b.box(-L*.513,-W*.27,belt(-L*.49)-1.65,.16,W*.54,.29,o.braking?'#ff8d73':'#c6424b','full-width-tail-light');
+ }else if(o.model!=='g_class'){
+  const width=o.model==='gt_r'?5.2:4.1;
+  b.box(-L*.508,-width/2,belt(-L*.49)-.74,.16,width,.24,o.braking?'#ff947c':'#672a34','center-stop-light');
  }
  b.box(back-.6,-W*.41,p.bumper,.86,W*.82,1.23,'#344049','rear-bumper');
  for(const end of [-1,1]){
