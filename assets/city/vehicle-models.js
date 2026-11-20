@@ -73,6 +73,15 @@ const exhaustLayouts={
  gt_r:[[-.34,-.25,.25,.34],.66],hyper:[[-.11,0,.11],.69],
  police:[[-.28,.28],.57],g_class:[[-.35,.35],.76]
 };
+const frontTrim={
+ compact:{grille:.59,slats:3,projectors:2,finish:'#a5b3ba'},
+ sedan:{grille:.56,slats:5,projectors:2,finish:'#aab9c1'},
+ sport:{grille:.40,slats:3,projectors:3,finish:'#54656e'},
+ g_class:{grille:.54,slats:10,finish:'#a8bac5'},
+ gt_r:{grille:.51,slats:4,projectors:4,finish:'#546873'},
+ hyper:{grille:.30,slats:6,projectors:4,finish:'#52636c'},
+ police:{grille:.56,slats:4,projectors:2,finish:'#66808f'}
+};
 function bodyTrim(b,o,m,trim,belt,point){
  const {L,W,H}=m,front=L*.501,rear=-L*.503,suv=o.model==='g_class';
  const frontHeight=belt(L*.49),rearHeight=belt(-L*.49);
@@ -202,8 +211,9 @@ function create(o,M){const m=M.vehicleSpecs[o.model]||M.vehicleSpecs.sedan,p=pro
  const frontX=L*.49;
  const frontHalf=width(frontX)-.58;
  const sports=['sport','gt_r','hyper'].includes(o.model);
+ const fascia=frontTrim[o.model]||frontTrim.sedan;
  const openings=[
-  {left:-frontHalf*(sports?.39:.54),right:frontHalf*(sports?.39:.54),
+  {left:-frontHalf*fascia.grille,right:frontHalf*fascia.grille,
    bottom:suv?5.1:sports?p.bumper+.5:4.5,top:Math.min(belt(frontX)-.45,suv?12.7:sports?5.65:7.45),
    grille:true}
  ];
@@ -235,10 +245,24 @@ function create(o,M){const m=M.vehicleSpecs[o.model]||M.vehicleSpecs.sedan,p=pro
   b.face(corners.map(([y,z])=>point(frontX-recess,y,z)),'#111b22','intake-recess');
   for(let i=0;i<4;i++)b.face([face(frontX,i),face(frontX,i+1),face(frontX-recess,i+1),face(frontX-recess,i)],
    i===2?'#26333b':'#374754','intake-wall');
-  if(grille&&suv){
-   for(let y=left+.55;y<right-.2;y+=1.05)b.box(frontX-.51,y,bottom+.15,.24,.18,top-bottom-.3,'#9daeb7','grille-fin');
-  }else if(grille){
-   for(let z=bottom+.3;z<top-.1;z+=sports?.65:.49)b.box(frontX-.56,left+.14,z,.16,right-left-.28,.1,'#6f838e','grille-fin');
+  if(grille){
+   const count=detail?fascia.slats:Math.min(4,fascia.slats);
+   const upright=suv||o.model==='hyper';
+   for(let i=1;i<=count;i++){
+    const t=i/(count+1);
+    if(upright){
+     const y=left+(right-left)*t;
+     b.box(frontX-.51,y-.09,bottom+.15,.24,.18,top-bottom-.3,fascia.finish,'grille-fin');
+    }else{
+     const z=bottom+(top-bottom)*t;
+     b.box(frontX-.56,left+.14,z,.16,right-left-.28,.1,fascia.finish,'grille-fin');
+    }
+   }
+   if(detail){
+    const badgeZ=bottom+(top-bottom)*.54;
+    b.box(frontX-.14,-.8,badgeZ-.55,.29,1.6,1.1,'#293a43','grille-badge-mount');
+    b.box(frontX+.16,-.54,badgeZ-.30,.07,1.08,.60,fascia.finish,'grille-badge');
+   }
   }else{
    b.tube(point(frontX-.35,left+.12,bottom+.33),point(frontX-.35,right-.12,bottom+.33),.095,.095,'#667b87',5,'intake-blade');
   }
@@ -362,8 +386,8 @@ function create(o,M){const m=M.vehicleSpecs[o.model]||M.vehicleSpecs.sedan,p=pro
    }
 
   }
-  if(detail)for(let n=0;n<3;n++){
-   const t=(n+1)/4;
+  if(detail)for(let n=0;n<fascia.projectors;n++){
+   const t=(n+1)/(fascia.projectors+1);
    b.sphere(nose+.22-t,inner+(outer-inner)*t,z-.15+shape.sweep*t,.24,.37,.25,lit,6,4,'lamp-lens');
   }
  }}
