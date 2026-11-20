@@ -486,6 +486,11 @@ function create(o,M){const m=M.vehicleSpecs[o.model]||M.vehicleSpecs.sedan,p=pro
    b.tube(point(back,y,z),point(back-.55,y,z),1.12,1.12,o.braking?'#ff8976':'#c34350',16,'round-tail');
   }
  }
+ for(const side of [-1,1]){
+  const y=side*W*(o.model==='gt_r'?.18:.28);
+  const z=p.bumper+1.12;
+  b.box(-L*.518,y-.64,z,.16,1.28,.37,o.reversing?'#fff5d9':'#677880','reverse-light');
+ }
  if(o.model==='hyper'){
   b.box(-L*.513,-W*.27,belt(-L*.49)-1.65,.16,W*.54,.29,o.braking?'#ff8d73':'#c6424b','full-width-tail-light');
  }else if(o.model!=='g_class'){
