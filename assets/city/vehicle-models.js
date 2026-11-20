@@ -55,7 +55,7 @@ function applySuspension(faces,pose){
   for(const point of face.points)point.z+=pose.body+point.x*pose.pitch+point.y*pose.roll;
  }
 }
-const roadParts=new Set(['shadow','tire','tire-sidewall','brake-disc','rim','wheel-spoke','wheel-hub','caliper']);
+const roadParts=new Set(['shadow','tire','tire-sidewall','brake-disc','rim','wheel-spoke','wheel-hub','caliper','tire-groove','rotor-slot']);
 
 function material(kind,model,speed=0,rpm=0,gear='P',redline=6500){if(typeof document==='undefined')return null;const key=kind+':'+model+':'+Math.round(speed)+':'+rpm+':'+gear+':'+redline;if(textures.has(key))return textures.get(key);const c=document.createElement('canvas');c.width=kind==='police'?1024:512;c.height=kind==='police'?128:256;const g=c.getContext('2d');g.fillStyle=(kind==='police'||kind==='police-roof')?'#114c86':kind==='plate'?'#e7e8de':'#101f25';g.fillRect(0,0,c.width,c.height);g.textAlign='center';g.textBaseline='middle';if(kind==='police'||kind==='police-roof'||kind==='plate'){g.font='bold '+(kind==='police'?102:kind==='police-roof'?155:116)+'px sans-serif';g.fillStyle=kind.startsWith('police')?'#fffef3':'#20313c';g.fillText(kind==='police'?'ПОЛИЦИЯ':kind==='police-roof'?'02':'SCM · CITY',c.width/2,c.height/2,c.width-30);}else if(kind==='nav'){g.strokeStyle='#36515a';g.lineWidth=5;for(let x=10;x<512;x+=75){g.beginPath();g.moveTo(x,0);g.lineTo(x,256);g.stroke();}for(let y=0;y<256;y+=60){g.beginPath();g.moveTo(0,y);g.lineTo(512,y);g.stroke();}g.fillStyle='#91c5bb';g.beginPath();g.moveTo(256,112);g.lineTo(242,147);g.lineTo(270,147);g.fill();g.font='bold 25px sans-serif';g.fillText('SCM MOTORS',256,25);}else{for(const x of [120,392]){g.strokeStyle='#9aaeb0';g.lineWidth=5;g.beginPath();g.arc(x,124,96,.7,Math.PI*2+.4);g.stroke();for(let i=0;i<10;i++){const a=2.45+i*.47;g.beginPath();g.moveTo(x+Math.cos(a)*78,124+Math.sin(a)*78);g.lineTo(x+Math.cos(a)*91,124+Math.sin(a)*91);g.stroke();}const a=2.45+Math.min(1,x===120?Math.abs(speed)/110:rpm/redline)*4.2;g.strokeStyle='#d99966';g.lineWidth=6;g.beginPath();g.moveTo(x,124);g.lineTo(x+Math.cos(a)*76,124+Math.sin(a)*76);g.stroke();}g.fillStyle='#e9f2e4';g.font='bold 52px sans-serif';g.fillText(String(Math.round(Math.abs(speed))),256,116);g.font='22px sans-serif';g.fillText('КМ/Ч',256,153);g.fillStyle='#80bb9c';g.fillText(gear+' · '+rpm+' ОБ/МИН',256,205);}textures.set(key,c);while(textures.size>36)textures.delete(textures.keys().next().value);return c;}
 function imageFace(b,points,image,name){b.face(points,'#ffffff',name,image);b.faces.at(-1).color=[1,1,1,1];}
@@ -360,7 +360,30 @@ function create(o,M){const m=M.vehicleSpecs[o.model]||M.vehicleSpecs.sedan,p=pro
  }))});
  // Four tyre assemblies: the front axles steer, every spoke rotates with travel.
  for(const axle of p.axles)for(const side of [-1,1]){const steer=axle>0?motion.steering:0,y=side*(W*.481-1.04),lift=o.suspension?.wheels[(axle>0?2:0)+(side>0?1:0)]??0,w=(a,l,rad=r)=>({x:axle+Math.cos(a)*rad*Math.cos(steer)-l*Math.sin(steer),y:y+Math.cos(a)*rad*Math.sin(steer)+l*Math.cos(steer),z:r+lift+Math.sin(a)*rad}),segments=detail?28:12;
- for(let i=0;i<segments;i++){const a=i*Math.PI*2/segments,c=(i+1)*Math.PI*2/segments;b.face([w(a,-1.7),w(c,-1.7),w(c,1.7),w(a,1.7)],'#1b2329','tire');}for(const face of [side]){const l=face*1.72;b.face(Array.from({length:segments},(_,i)=>w(i*Math.PI*2/segments,l)),black,'tire-sidewall');b.face(Array.from({length:segments},(_,i)=>w(i*Math.PI*2/segments,l+face*.02,r*.72)),'#35434a','brake-disc');for(let i=0;i<segments;i++){const a=i*Math.PI*2/segments,c=(i+1)*Math.PI*2/segments;b.face([w(a,l+face*.08,r*.66),w(c,l+face*.08,r*.66),w(c,l+face*.08,r*.77),w(a,l+face*.08,r*.77)],chrome,'rim');}for(let i=0;i<trim.spokes;i++){const a=motion.roll+i*Math.PI*2/trim.spokes;b.tube(w(a,l+face*.14,r*.13),w(a+.12,l+face*.14,r*.68),.36,.48,chrome,5,'wheel-spoke');}b.tube(w(0,l+face*.15,0),w(0,l+face*.3,0),r*.18,r*.18,chrome,10,'wheel-hub');if(detail)b.box(axle-1.6,y+side*1.25,r*.58+lift,1,.45,r*.65,'#8f4243','caliper');}}
+ for(let i=0;i<segments;i++){const a=i*Math.PI*2/segments,c=(i+1)*Math.PI*2/segments;b.face([w(a,-1.7),w(c,-1.7),w(c,1.7),w(a,1.7)], '#1b2329','tire');}
+ if(detail){
+  const treadBlocks=o.model==='g_class'?14:10;
+  for(let i=0;i<treadBlocks;i++){
+   const angle=motion.roll+i*2*Math.PI/treadBlocks;
+   const slant=o.model==='g_class'?.16:.10;
+   const grooveRadius=r+.012;
+   b.face([w(angle,-1.58,grooveRadius),w(angle+.038,-1.58,grooveRadius),
+    w(angle+slant+.038,1.58,grooveRadius),w(angle+slant,1.58,grooveRadius)],
+    '#11191e','tire-groove');
+  }
+ }
+ for(const face of [side]){const l=face*1.72;b.face(Array.from({length:segments},(_,i)=>w(i*Math.PI*2/segments,l)),black,'tire-sidewall');b.face(Array.from({length:segments},(_,i)=>w(i*Math.PI*2/segments,l+face*.02,r*.72)),'#35434a','brake-disc');for(let i=0;i<segments;i++){const a=i*Math.PI*2/segments,c=(i+1)*Math.PI*2/segments;b.face([w(a,l+face*.08,r*.66),w(c,l+face*.08,r*.66),w(c,l+face*.08,r*.77),w(a,l+face*.08,r*.77)],chrome,'rim');}for(let i=0;i<trim.spokes;i++){const a=motion.roll+i*Math.PI*2/trim.spokes;b.tube(w(a,l+face*.14,r*.13),w(a+.12,l+face*.14,r*.68),.36,.48,chrome,5,'wheel-spoke');}b.tube(w(0,l+face*.15,0),w(0,l+face*.3,0),r*.18,r*.18,chrome,10,'wheel-hub');if(detail){
+  const rotorPlane=l+face*.05;
+  for(let i=0;i<5;i++){
+   const angle=motion.roll+i*Math.PI*2/5;
+   b.face([w(angle,rotorPlane,r*.43),w(angle+.065,rotorPlane,r*.43),
+    w(angle+.12,rotorPlane,r*.61),w(angle+.055,rotorPlane,r*.61)],
+    '#202b31','rotor-slot');
+  }
+  const caliperColor=['sport','gt_r','hyper'].includes(o.model)?'#ad4b3f':'#65737a';
+  const mount=w(-2.47,l-face*.24,r*.50);
+  b.box(mount.x-.5,mount.y-.25,mount.z-.65,1,.5,1.3,caliperColor,'caliper');
+ }}}
  for(const side of [-1,1]){b.box(cf-3,side*W*.51,H+3,2,1.4,.6,black,'mirror-stem');b.sphere(cf-2,side*W*.58,H+3.5,2,1.3,1.5,paint,10,6,'mirror-housing');b.box(-L*.492,side*W*.31-2.4,belt(-L*.49)-2,.8,4.8,1.5,o.braking?'#ff8877':'#a53943','tail-lamp');if(suv){
   const x=L*.489,z=belt(L*.49)-2.9,yy=side*W*.33,lit=o.night>.35?'#fff5d4':'#d7e7e7';
   b.sphere(x-.5,yy,z,1.23,3.24,2.88,paint,12,7,'headlamp-surround');
