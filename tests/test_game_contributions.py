@@ -194,6 +194,38 @@ class ContributionTests(unittest.TestCase):
         with self.assertRaises(PermissionError):
             money.archive(2, {"years": "2"})
 
+    def test_collection_pdf_snapshots_nickname_and_archives_by_moscow_date(self):
+        from datetime import datetime
+        from pypdf import PdfReader
+        from zoneinfo import ZoneInfo
+
+        with self.session.begin() as db:
+            db.add(models.NicknameRegistry(user_id=3, game_nickname="Старый ник", game_tag="SCM3"))
+        pledge = self.pledge()
+        self.document(pledge)
+        money.command(2, {"action": "review", "contribution_id": pledge, "approved": True,
+                          "bank_verified": True, "bank_operation": "BANK-0007",
+                          "occurred_at": "2025-01-15T18:23:00+03:00", "actual_minor": 40000,
+                          "payer": "Игрок", "actual_recipient": "Банк получателя",
+                          "bank_comment": "Вклад в игру"})
+        with self.session.begin() as db:
+            db.query(models.NicknameRegistry).filter_by(user_id=3).one().game_nickname = "Новый ник"
+            created_at = db.get(money.Collection, self.collection).created_at
+        with self.assertRaises(PermissionError):
+            money.collection_reports(2, {}, self.collection)
+        report = PdfReader(io.BytesIO(money.collection_reports(1, {}, self.collection)))
+        summary = report.pages[0].extract_text()
+        self.assertIn("Старый ник", summary)
+        self.assertNotIn("Новый ник", summary)
+        self.assertIn("BANK-0007", summary)
+        self.assertGreaterEqual(len(report.pages), 3)
+        date = datetime.fromtimestamp(created_at, ZoneInfo("Europe/Moscow")).date().isoformat()
+        zipped = money.collection_reports(1, {"from": date, "to": date})
+        with zipfile.ZipFile(io.BytesIO(zipped)) as archive:
+            self.assertEqual(archive.namelist(), [f"{date}-SCM-{self.collection}.pdf"])
+        with self.assertRaisesRegex(ValueError, "сборов нет"):
+            money.collection_reports(1, {"from": "2000-01-01", "to": "2000-01-01"})
+
     def test_closed_collection_stops_new_pledges_but_preserves_existing_payer_proof(self):
         pledge = self.pledge()
         money.command(1, {"action": "close", "collection_id": self.collection})

@@ -219,6 +219,15 @@ def collect_transfer(data, pledge):
                 comment=string(data.get("bank_comment", ""), 500, 0))
 
 
+def player_profile(db, uid):
+    from models import NicknameRegistry, Participant
+    for model in (Participant, NicknameRegistry):
+        profile = db.query(model).filter_by(user_id=uid).first()
+        if profile and profile.game_nickname:
+            return {"nickname": profile.game_nickname, "tag": profile.game_tag}
+    return {"nickname": None, "tag": None}
+
+
 def pledge_data(row, db, reveal=False):
     out = dict(id=row.id, collection_id=row.collection_id,
                amount_minor=row.amount_minor, status=row.status, user_id=row.user_id,
@@ -383,6 +392,7 @@ def command(uid, data):
                    db.query(Collection.id).filter_by(purchase_operation=ref).first():
                     raise ValueError("Этот идентификатор банковской операции уже использован")
                 transfer = collect_transfer(data, pledge)
+                transfer["player"] = player_profile(db, pledge.user_id)
                 pledge.bank_operation = ref
                 pledge.rejection_reason = None
             else:
@@ -617,13 +627,9 @@ def evidence_access(uid, evidence_id):
         return path, row.mime, row.filename, row.sha256
 
 
-def pdf_packet(db, contribution):
-    """Evidence packet: metadata + consent + images / original PDF receipts."""
-    from reportlab.lib.utils import ImageReader
+def pdf_font():
     from reportlab.pdfbase import pdfmetrics
     from reportlab.pdfbase.ttfonts import TTFont
-    from reportlab.pdfgen.canvas import Canvas
-    from pypdf import PdfReader, PdfWriter
     font = "Helvetica"
     for candidate in ("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
                       "/usr/share/fonts/dejavu/DejaVuSans.ttf"):
@@ -634,6 +640,15 @@ def pdf_packet(db, contribution):
             break
     if font == "Helvetica":
         raise RuntimeError("Не установлен шрифт DejaVu для русского PDF")
+    return font
+
+
+def pdf_packet(db, contribution):
+    """Evidence packet: metadata + consent + images / original PDF receipts."""
+    from reportlab.lib.utils import ImageReader
+    from reportlab.pdfgen.canvas import Canvas
+    from pypdf import PdfReader, PdfWriter
+    font = pdf_font()
     collection = db.get(Collection, contribution.collection_id)
     buf = io.BytesIO()
     canvas = Canvas(buf, pagesize=(595, 842))
@@ -654,6 +669,10 @@ def pdf_packet(db, contribution):
         "Условия согласия на момент заявки:",
     ]
     transfer = transfer_details(db, contribution.id)
+    if transfer and transfer.get("player"):
+        player = transfer["player"]
+        lines[-1:-1] = [f"Игровой ник: {player['nickname'] or 'не записан'}",
+                        f"Игровой тег: {player['tag'] or 'не записан'}"]
     if transfer:
         lines[-1:-1] = [
             f"Дата и время перевода: {transfer['occurred_at']}",
@@ -720,6 +739,105 @@ def packet(uid, contribution_id):
         if not staff(db, uid) and pledge.user_id != uid:
             raise PermissionError("Нет доступа к чужой заявке")
         return pdf_packet(db, pledge)
+
+
+def collection_report(db, collection, rows):
+    """One payment table followed by numbered individual cards and receipts."""
+    from xml.sax.saxutils import escape
+    from pypdf import PdfReader, PdfWriter
+    from reportlab.lib import colors
+    from reportlab.lib.styles import ParagraphStyle
+    from reportlab.platypus import LongTable, Paragraph, SimpleDocTemplate, Spacer, TableStyle
+    from zoneinfo import ZoneInfo
+
+    def moscow(value):
+        return datetime.fromtimestamp(value, ZoneInfo("Europe/Moscow")).strftime("%d.%m.%Y %H:%M МСК")
+
+    def currency(amount):
+        return f"{amount // 100}.{amount % 100:02d} {collection.currency}"
+
+    style = ParagraphStyle("SCM", fontName=pdf_font(), fontSize=9, leading=13, splitLongWords=True)
+
+    def cell(value):
+        return Paragraph(escape(str(value)), style)
+
+    data = [[cell(text) for text in ("Ник / Telegram ID", "Сумма", "Дата перевода и № операции",
+                                    "Плательщик / получатель", "Комментарий / приложение")]]
+    for row in rows:
+        transfer = transfer_details(db, row.id) or {}
+        player = transfer.get("player")
+        if player is None:
+            player = player_profile(db, row.user_id)
+            nickname = f"{player['nickname']} (текущий профиль)" if player["nickname"] else "Ник не записан"
+        else:
+            nickname = player["nickname"] or "Ник не записан"
+        data.append([cell(text) for text in (
+            f"{nickname} / {player['tag'] or '—'} / {row.user_id}",
+            currency(transfer.get("actual_minor", row.amount_minor)),
+            f"{transfer.get('occurred_at', 'Дата не записана')} / {row.bank_operation or '—'}",
+            f"{transfer.get('payer', '—')} / {transfer.get('recipient', '—')}",
+            f"{transfer.get('comment') or '—'} / карточка №{row.id}",
+        )])
+    table = LongTable(data, colWidths=[113, 62, 114, 118, 113], repeatRows=1)
+    table.setStyle(TableStyle([
+        ("VALIGN", (0, 0), (-1, -1), "TOP"),
+        ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#e4ebf3")),
+        ("GRID", (0, 0), (-1, -1), 0.25, colors.HexColor("#aab6c4")),
+    ]))
+    story = [
+        cell(f"SCM · Сбор №{collection.id} · {collection.name}"),
+        cell(f"Открыт {moscow(collection.created_at)} · Пакет: {collection.package}"),
+        cell(f"Продавец: {collection.seller} · Получатель: {collection.recipient}"),
+        cell(f"Подтверждено: {len(rows)} · Сумма: {currency(sum(r.amount_minor for r in rows))}"),
+        cell("Внутренний реестр SCM. Банковские документы приложены к карточкам."),
+        Spacer(1, 12), table if rows else cell("Подтверждённых оплат пока нет."),
+    ]
+    summary = io.BytesIO()
+    SimpleDocTemplate(summary, pagesize=(595, 842), leftMargin=32, rightMargin=32).build(story)
+    writer = PdfWriter()
+    writer.append(PdfReader(summary))
+    for row in rows:
+        writer.append(PdfReader(io.BytesIO(pdf_packet(db, row))), outline_item=f"SCM #{row.id}")
+    result = io.BytesIO()
+    writer.write(result)
+    return result.getvalue()
+
+
+def collection_reports(uid, args, single_id=None):
+    from datetime import timedelta
+    from zoneinfo import ZoneInfo
+
+    require_director(uid)
+    with SessionLocal() as db:
+        q = db.query(Collection)
+        if single_id is not None:
+            selected = q.filter_by(id=single_id).first()
+            if selected is None:
+                raise ValueError("Сбор не найден")
+            rows = db.query(Contribution).filter_by(collection_id=single_id, status="approved")
+            return collection_report(db, selected, rows.order_by(Contribution.id).all())
+        zone = ZoneInfo("Europe/Moscow")
+        try:
+            start = datetime.strptime(args["from"], "%Y-%m-%d").replace(tzinfo=zone)
+            end = datetime.strptime(args["to"], "%Y-%m-%d").replace(tzinfo=zone) + timedelta(days=1)
+        except (KeyError, ValueError, OverflowError) as exc:
+            raise ValueError("Укажите обе даты периода") from exc
+        if start >= end:
+            raise ValueError("Дата начала должна быть не позже даты окончания")
+        selected = q.filter(Collection.created_at >= int(start.timestamp()),
+                            Collection.created_at < int(end.timestamp())).order_by(Collection.created_at, Collection.id)
+        if not selected.first():
+            raise ValueError("За выбранный период сборов нет")
+        output = io.BytesIO()
+        with zipfile.ZipFile(output, "w", zipfile.ZIP_DEFLATED) as zipped:
+            for collection in selected.yield_per(25):
+                rows = (db.query(Contribution).filter_by(collection_id=collection.id, status="approved")
+                        .order_by(Contribution.id).all())
+                stamp = datetime.fromtimestamp(collection.created_at, zone).strftime("%Y-%m-%d")
+                zipped.writestr(f"{stamp}-SCM-{collection.id}.pdf", collection_report(db, collection, rows))
+                if output.tell() > 100 * 1024 * 1024:
+                    raise ValueError("Слишком большой архив: выберите более короткий период")
+        return output.getvalue()
 
 
 def archive(uid, args):
@@ -874,6 +992,21 @@ async def archive_api(req):
         return fail(str(exc))
 
 
+async def collection_reports_api(req):
+    uid = principal(req)
+    try:
+        raw_id = req.match_info.get("id")
+        data = collection_reports(uid, req.query, int(raw_id) if raw_id else None)
+        name = f"SCM-collection-{raw_id}.pdf" if raw_id else "SCM-collection-reports.zip"
+        return web.Response(body=data, content_type="application/pdf" if raw_id else "application/zip",
+                            headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff",
+                                     "Content-Disposition": f'attachment; filename="{name}"'})
+    except PermissionError as exc:
+        return fail(str(exc), 403)
+    except (ValueError, TypeError) as exc:
+        return fail(str(exc))
+
+
 def install_routes(app):
     from clicker_api import _offload
     init()
@@ -888,3 +1021,5 @@ def install_routes(app):
     app.router.add_get("/api/contributions/file/{id}", evidence_api)
     app.router.add_get("/api/contributions/pdf/{id}", _offload(pdf_api))
     app.router.add_get("/api/contributions/archive", _offload(archive_api))
+    app.router.add_get("/api/contributions/reports/{id}", _offload(collection_reports_api))
+    app.router.add_get("/api/contributions/reports", _offload(collection_reports_api))
