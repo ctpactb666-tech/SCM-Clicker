@@ -602,7 +602,9 @@ async def notify_staff(collection_id, contribution_id):
                     await client.post("https://api.telegram.org/bot" + token + "/sendMessage",
                                       json={"chat_id": uid, "text":
                                             f"SCM · Новый чек для проверки\nСбор №{collection_id}, заявка №{contribution_id}.\n"
-                                            "Откройте панель взносов. Проверьте перевод в банковской выписке."})
+                                            "Принимайте только настоящий банковский чек об исполненном переводе. "
+                                            "Картинки, переписку и скриншоты незавершённых операций отклоняйте. "
+                                            "Сверьте зачисление в банковской выписке."})
                 except (aiohttp.ClientError, asyncio.TimeoutError):
                     log.warning("CONTRIBUTION_NOTIFY_UNAVAILABLE")
             await asyncio.gather(*(send(uid) for uid in recipients))

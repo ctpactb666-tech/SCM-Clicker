@@ -4398,7 +4398,7 @@ async def save_collection_two_quantity(message: Message, user, role: str, amount
         instructions = "\n💎 Денежный перевод не нужен. Пришлите сюда скриншот алмазов следующим сообщением."
     elif price:
         details = settings.get("payment_details", "") if role == "donat" else ""
-        instructions = (f"\nСтоимость: {price} ₽. Пришлите сюда фото чека следующим сообщением."
+        instructions = (f"\nСтоимость: {price} ₽.\n{BANK_RECEIPT_REQUIRED}"
                         + (f"\n{details}" if details else ""))
     else:
         instructions = "\nРеквизиты не настроены. Не переводите деньги."
@@ -4477,6 +4477,7 @@ async def process_join(message: Message, state: FSMContext, real_user_id: int = 
                         "🧾 *Отправьте чек повторно*\n\n"
                         f"🎫 Билетов: *{pending_tickets}*\n"
                         f"💵 Сумма: *{pending_total_price}₽*\n"
+                        f"{BANK_RECEIPT_REQUIRED}\n\n"
                         f"💳 Способ: {sanitize_text(pay_info['method_name'])}\n"
                         f"📝 Реквизиты: {sanitize_text(pay_info['details'])}\n\n"
                         "Пришлите сюда фото чека.",
@@ -5051,7 +5052,7 @@ async def process_ticket_count(message: Message, state: FSMContext):
             })
 
         pay_info = get_active_payment_info()
-        payment_info = f"\n💳 *Способ:* {sanitize_text(pay_info['method_name'])}\n📝 *Реквизиты:* {sanitize_text(pay_info['details'])}"
+        payment_info = f"\n{BANK_RECEIPT_REQUIRED}\n\n💳 *Способ:* {sanitize_text(pay_info['method_name'])}\n📝 *Реквизиты:* {sanitize_text(pay_info['details'])}"
 
         await message.answer(
             f"💰 *Реквизиты для оплаты билетов:*\n\n"
@@ -5241,7 +5242,7 @@ async def process_receipt(message: Message, state: FSMContext):
             f"🏷 Игровой тег: {sanitize_text(participant.game_tag)}\n\n"
         )
         if role == ParticipantRole.DONAT:
-            caption += f"💰 Дилер: {tickets} билетов, {total_price}₽\n"
+            caption += f"💰 Дилер: {tickets} билетов, {total_price}₽\n\n{BANK_RECEIPT_REVIEW}\n"
         else:
             caption += f"💎 Спонсор: {ruby_amount} алмазов\n"
         with Database() as db:
@@ -6611,7 +6612,7 @@ async def process_topup_donat_amount(message: Message, state: FSMContext):
         })
 
     pay_info = get_active_payment_info()
-    payment_info = f"\n💳 *Способ:* {pay_info['method_name']}\n📝 *Реквизиты:* {pay_info['details']}"
+    payment_info = f"\n{BANK_RECEIPT_REQUIRED}\n\n💳 *Способ:* {pay_info['method_name']}\n📝 *Реквизиты:* {pay_info['details']}"
 
     await message.answer(
         f"💰 *Реквизиты для докупки билетов:*\n\n"
@@ -7372,6 +7373,7 @@ async def show_payment(message: Message):
     text = (
         "💰 *ИНФОРМАЦИЯ ОБ ОПЛАТЕ SCM PARTY* 💰\n"
         "━━━━━━━━━━━━━━━━━━━━━━\n\n"
+        f"{BANK_RECEIPT_REQUIRED}\n\n"
         f"💳 *Способ:* {pay_info['method_name']}\n"
         f"📝 *Реквизиты:* {pay_info['details']}\n\n"
         "━━━━━━━━━━━━━━━━━━━━━━\n"
@@ -7383,7 +7385,8 @@ async def show_payment(message: Message):
     await message.answer(text, parse_mode="Markdown")
 
 # ===== ПОМОЩЬ =====
-from help_guides import HELP_GROUPS, HELP_CHAPTERS, HELP_CHAPTER_ROLES
+from help_guides import (BANK_RECEIPT_REQUIRED, BANK_RECEIPT_REVIEW,
+                         HELP_GROUPS, HELP_CHAPTERS, HELP_CHAPTER_ROLES)
 
 
 @router.message(Command("help"))
@@ -8077,7 +8080,7 @@ async def collection_two_test_convert(callback: CallbackQuery):
         else:
             text = (
                 "🔵 Тестовый сбор №2 переведён в реальный. "
-                "Отправьте чек об оплате через /scm2."
+                f"Отправьте чек об оплате через /scm2.\n{BANK_RECEIPT_REQUIRED}"
                 + (f"\n\nРеквизиты:\n{details}" if details else "")
             )
         try:
@@ -9519,7 +9522,8 @@ def format_collection_two_receipt_caption(*, user_id: int, role: str,
             f"🆔 Telegram ID: {resolve_chat_id(user_id)}\n"
             f"👥 Игровой профиль: {'второй' if user_id < 0 else 'основной'}\n"
             f"🎭 Роль: {role_label}\n"
-            f"{unit_line}\n{pay_line}")
+            f"{unit_line}\n{pay_line}"
+            + (f"\n\n{BANK_RECEIPT_REVIEW}" if role == "donat" else ""))
 
 
 def format_collection_two_receipt_user_result(
@@ -14645,6 +14649,7 @@ def format_collection_two_topup_caption(topup, entry) -> str:
         f"✅ Уже подтверждено: {current}\n"
         f"📊 После подтверждения этого чека: {current + topup.quantity}\n"
         f"🧾 Заявка докупки №{topup.id}"
+        + (f"\n\n{BANK_RECEIPT_REVIEW}" if topup.role == "donat" else "")
     )
 
 
@@ -14658,7 +14663,7 @@ async def send_collection_two_topup_offer(bot, topup):
         raise ValueError("Докупка второго сбора сейчас недоступна")
     summary = (
         f"🎟 Дополнительно билетов: {topup.quantity}\n"
-        f"💰 К оплате: {topup.total_price} ₽\n"
+        f"💰 К оплате: {topup.total_price} ₽\n{BANK_RECEIPT_REQUIRED}\n\n"
         f"📝 Реквизиты:\n{settings.get('payment_details') or 'Уточните реквизиты у администратора.'}"
         if topup.role == "donat" else
         f"💎 Дополнительно алмазов: {topup.quantity}\n"
@@ -15352,6 +15357,7 @@ async def admin_topup_confirm(callback: CallbackQuery, state: FSMContext):
         target_text = (
             f"📦 *Вам предложено докупить {amount} билетов!*\n\n"
             f"💵 Сумма: {total_price}₽\n"
+            f"{BANK_RECEIPT_REQUIRED}\n\n"
             f"💳 Способ: {pay_info['method_name']}\n"
             f"📝 Реквизиты: {pay_info['details']}\n\n"
             "Когда оплатите - нажмите кнопку ниже и отправьте скрин оплаты."
@@ -18973,7 +18979,7 @@ async def admin_resend_receipt(callback: CallbackQuery):
         f"🏷 {sanitize_text(participant.game_tag)}\n\n"
     )
     if participant.pending_role == ParticipantRole.DONAT:
-        caption += f"💰 Донатер: {participant.pending_tickets} билетов, {participant.pending_total_price}₽\n"
+        caption += f"💰 Донатер: {participant.pending_tickets} билетов, {participant.pending_total_price}₽\n\n{BANK_RECEIPT_REVIEW}\n"
     else:
         caption += f"💎 Спонсор: {participant.pending_ruby_amount} 💎\n"
 
@@ -24382,7 +24388,7 @@ async def handle_test_to_real_btn(message: Message, state: FSMContext):
 
     bot_id = message.bot.id
     sent_count = 0
-    payment_info_line = f"\n💳 *Способ:* {pay_info['method_name']}\n📝 *Реквизиты:* {pay_info['details']}"
+    payment_info_line = f"\n{BANK_RECEIPT_REQUIRED}\n\n💳 *Способ:* {pay_info['method_name']}\n📝 *Реквизиты:* {pay_info['details']}"
 
     for p in candidates:
         target_id = resolve_chat_id(p.user_id)
