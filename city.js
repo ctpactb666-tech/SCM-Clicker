@@ -2,7 +2,7 @@
 (() => {
 const $ = id => document.getElementById(id), canvas=$('game'), mini=$('mini').getContext('2d');
 const firstPersonArt=window.SCMFirstPersonArt;const firstPersonArtwork=firstPersonArt?.load()||Promise.resolve(false);const boxingArt=window.SCMBoxingArt;const boxingArtwork=boxingArt?.load()||Promise.resolve(false);
-const cameraView=window.SCMCameraView?.create();try{cameraView?.setMode(localStorage.getItem('scmCityView')||'third')}catch{}const vehicleSprites=window.SCMVehicleSprites,vehicleArtwork=vehicleSprites?.load()||Promise.resolve(false);const streetArt=window.SCMStreetArt;const cityArt=window.SCMCityArt;const cityArtwork=cityArt?.load()||Promise.resolve(false);let cityDrawing=false,cityDecor=null,cityVisualRevision=-1;
+const cameraView=window.SCMCameraView?.create();try{cameraView?.setMode(localStorage.getItem('scmCityView')||'third')}catch{}const streetArt=window.SCMStreetArt;const cityArt=window.SCMCityArt;const cityArtwork=cityArt?.load()||Promise.resolve(false);let cityDrawing=false,cityDecor=null,cityVisualRevision=-1;
 const characterArt=window.SCMCharacterArt;const characterArtwork=characterArt?.load()||Promise.resolve(false);
 let ctx=canvas.getContext('2d'), cityTiles=new Map(), phaseKey=-1, night=1, steeringInput=0, driveThrottle=0, socialClock=0, creating=false, rotatedView=false, physicalWidth=0, moveTrail=[], lastTrail=0, motion=0, driveSpeed=0, pedals={brake:false}, exhaust=[], lastSmoke=0, peerViews=new Map();
 let volumes={engine:.5,effects:.65,radio:.35};try{const saved=JSON.parse(window.localStorage?.getItem('scmCitySettings')||'{}');for(const k of Object.keys(volumes))if(Number.isFinite(saved[k]))volumes[k]=Math.max(0,Math.min(1,saved[k]));}catch{}
@@ -22,7 +22,7 @@ let boxingInsets={top:10,right:14,bottom:12,left:14};let boxingVisual=null,crowd
 let combatBusy=false,combatHeld=false,combatTarget=null,nextAttack=0,lastCombatPointer=-9999,soundCtx=null,engineOsc=null,engineGain=null,soundOn=true;const heardEvents=new Map();
 let ready=false, busy=false, acting=false, pending=Promise.resolve(), last=0, sheetOpen=false, goal=null, shopTab='home', resting='', syncAt=0, input={x:0,y:0}, keys={}, drag=null, lastPoll=0, denied=false, polling=false;
 const sceneModels=window.SCMSceneModels,architecture=window.SCMSceneArchitecture,combatView=window.SCMCombatView?.create();let vehicleTransition=null,doorTransition=null,weaponControl=null;
-const perspective=window.SCMCityPerspective?.create($('viewport'),cityArt,characterArt,vehicleSprites);let perspectiveStats=null;
+const perspective=window.SCMCityPerspective?.create($('viewport'),cityArt,characterArt);let perspectiveStats=null;
 const fmt=n=>Number(n).toLocaleString('ru-RU'), distance=(a,b)=>Math.hypot(a.x-b[0],a.y-b[1]), icon={home:'🏠',car:'🚘',furniture:'🛋',clothes:'👕',weapon:'🔫',ammo:'◈'};
 function toast(text){$('toast').textContent=text;$('toast').style.display='block';clearTimeout(toast.timer);toast.timer=setTimeout(()=>$('toast').style.display='none',4000);}
 function el(tag,cls,text){const n=document.createElement(tag);if(cls)n.className=cls;if(text!==undefined)n.textContent=text;return n;}
@@ -119,7 +119,7 @@ async function send(action,data={},force=false){
   }
   try{tg?.HapticFeedback?.impactOccurred('light');}catch{}
   return value;
- }catch(e){if(e.status===409&&['buy','refuel','decorate','paint','repair'].includes(action)){try{catalog=await api('catalog');await Promise.race([Promise.all([characterArtwork,vehicleArtwork,cityArtwork,firstPersonArtwork]),new Promise(resolve=>setTimeout(resolve,3500))]);items=Object.fromEntries(catalog.items.map(i=>[i.id,i]));}catch{}}toast(e.message);return null;}finally{busy=false;acting=false;$('actionProgress').hidden=true;}
+ }catch(e){if(e.status===409&&['buy','refuel','decorate','paint','repair'].includes(action)){try{catalog=await api('catalog');await Promise.race([Promise.all([characterArtwork,cityArtwork,firstPersonArtwork]),new Promise(resolve=>setTimeout(resolve,3500))]);items=Object.fromEntries(catalog.items.map(i=>[i.id,i]));}catch{}}toast(e.message);return null;}finally{busy=false;acting=false;$('actionProgress').hidden=true;}
 }
 function closeMenu(){menuOpen=false;$('nav').hidden=true;$('viewport').classList.remove('menu-open');$('menuButton').setAttribute('aria-expanded','false');}
 function toggleMenu(){if(editing){toast('Сначала сохраните обстановку');return;}if(menuOpen){closeMenu();return;}stop();menuOpen=true;$('nav').hidden=false;$('viewport').classList.add('menu-open');$('menuButton').setAttribute('aria-expanded','true');}
@@ -789,30 +789,23 @@ function drawHeadlightPools(x,y,angle,model){
  }
  ctx.restore();
 }
+const flatVehicleProjection = {
+ project: (x,y) => ({x,y}),
+ billboard: (context,x,y,draw) => {
+  context.save();
+  context.translate(x,y);
+  draw();
+  context.restore();
+ }
+};
 function car(x,y,angle,color,own=false,braking=false,model='sedan',condition=100,key=null){
-if(cityDrawing&&sceneModels){
+ if(!sceneModels)return;
  const door=vehicleTransition&&vehicleTransition.car.model===model&&Math.hypot(x-vehicleTransition.car.x,y-vehicleTransition.car.y)<5?vehicleDoor():0;
  const reversing=own&&driveSpeed < -1;
  const pose={x,y,angle,color,model,condition,braking,reversing,key:key||(own?'own':model+':'+Math.round(x/20)+':'+Math.round(y/20)),time:performance.now(),night,door,steering:own?steeringInput*.5:undefined};
- if(own&&night>.35)drawHeadlightPools(x,y,angle,model);
- sceneModels.overview(ctx,'vehicle',pose,cityArt);
- return;
-}
- if(cityDrawing&&cityArt){cityArt.drawCar(ctx,{x,y,angle,color,model,braking,night,condition,now:performance.now()});return;}
- const art=sprite('car:'+model+':'+color,90,100,()=>{
- const suv=model==='g_class',sport=['sport','gt_r','hyper'].includes(model),wide=suv?17:16;ctx.fillStyle='#08132165';ctx.beginPath();ctx.ellipse(4,5,23,35,-.1,0,Math.PI*2);ctx.fill();
- for(const xx of [-19,14])for(const yy of [-20,13]){round(xx,yy,5,13,2,'#11191d');rect(xx+1,yy+3,3,7,'#788386');}
- ctx.beginPath();ctx.moveTo(-wide+5,-31);ctx.quadraticCurveTo(-wide,-30,-wide,-23);ctx.lineTo(-wide,24);ctx.quadraticCurveTo(-wide,31,-wide+7,32);ctx.lineTo(wide-7,32);ctx.quadraticCurveTo(wide,31,wide,24);ctx.lineTo(wide,-23);ctx.quadraticCurveTo(wide,-30,wide-5,-31);ctx.closePath();ctx.fillStyle=color;ctx.fill();
- const paint=ctx.createLinearGradient(-wide,0,wide,0);paint.addColorStop(0,'#ffffff32');paint.addColorStop(.28,'#ffffff0a');paint.addColorStop(.58,'#ffffff17');paint.addColorStop(1,'#08182177');ctx.fillStyle=paint;ctx.fill();
- round(-13,-10,26,30,suv?3:8,'#182d36');const glass=ctx.createLinearGradient(-12,-10,10,20);glass.addColorStop(0,'#9ab8bf');glass.addColorStop(.36,'#4a6b7b');glass.addColorStop(1,'#243f4e');ctx.fillStyle=glass;ctx.beginPath();ctx.moveTo(-10,-10);ctx.lineTo(10,-10);ctx.lineTo(13,-2);ctx.lineTo(-13,-2);ctx.closePath();ctx.fill();
- round(-11,1,22,12,suv?2:5,color);const roof=ctx.createLinearGradient(-10,1,10,13);roof.addColorStop(0,'#ffffff30');roof.addColorStop(1,'#08172244');ctx.fillStyle=roof;ctx.fillRect(-9,2,18,10);round(-10,15,20,5,2,'#587e8d');rect(-9,15,5,4,'#a4c0bf55');
- ctx.strokeStyle='#13283188';ctx.lineWidth=.7;for(const xx of [-14,14]){ctx.beginPath();ctx.moveTo(xx,-17);ctx.lineTo(xx,22);ctx.stroke();rect(xx-1,4,2,3,'#d2d7cc');}round(-12,-24,24,12,3,'#ffffff0e');rect(-10,-25,20,1,'#ffffff4f');round(-9,-30,18,3,1,'#182b30');for(let i=0;i<6;i++)rect(-7+i*2.7,-30,1,3,'#9baca9');rect(-13,-29,8,3,'#f4efd1');rect(5,-29,8,3,'#f4efd1');round(-19,-7,4,6,2,color);round(15,-7,4,6,2,color);
- rect(-13,27,7,3,'#d66962');rect(6,27,7,3,'#d66962');rect(-5,29,10,3,'#d9d8c6');rect(-4,29,8,.7,'#ffffff88');rect(9,32,4,2,'#26333c');
- if(suv){rect(-14,-22,28,2,'#d2d4c877');rect(-14,0,2,17,'#161f24');rect(12,0,2,17,'#161f24');round(-7,25,14,13,5,'#17242a');round(-4,28,8,7,3,color);rect(-12,-25,24,2,'#e1e4d855');}
- if(sport){round(-8,-22,16,7,2,'#182a3477');rect(-5,-28,2,16,'#d7d2b7bb');rect(3,-28,2,16,'#d7d2b7bb');round(-19,24,38,3,1,'#25333d');rect(-14,20,2,7,'#232b31');rect(12,20,2,7,'#232b31');}
- if(model==='police'){rect(-15,-1,30,7,'#436e94');round(-11,-4,22,6,2,'#283d4b');rect(-10,-3,8,4,'#c96c62');rect(2,-3,8,4,'#6c9dc7');}
- if(model==='hyper'){rect(-12,-20,4,7,'#20323b');rect(8,-20,4,7,'#20323b');rect(-12,24,24,3,'#d2cab566');}
- });ctx.save();ctx.translate(x,y);ctx.rotate(angle+Math.PI/2);ctx.drawImage(art,-45,-50,90,100);if(condition<95){ctx.strokeStyle='#bcc0b4aa';ctx.lineWidth=1;for(let i=0;i<Math.min(9,Math.ceil((100-condition)/10));i++){const x=-11+(i*7)%22,y=-23+(i*13)%48;ctx.beginPath();ctx.moveTo(x,y);ctx.lineTo(x+4,y+5);ctx.lineTo(x+1,y+8);ctx.stroke();}if(condition<50){round(-9,-25,18,4,1,'#192329aa');ctx.strokeStyle='#c9ded688';ctx.beginPath();ctx.moveTo(-8,-8);ctx.lineTo(3,-4);ctx.lineTo(-2,-1);ctx.stroke();}}if(own&&night>.3){const beam=ctx.createLinearGradient(0,-28,0,-158);beam.addColorStop(0,'#fff2bf30');beam.addColorStop(1,'#fff2bf00');ctx.fillStyle=beam;ctx.beginPath();ctx.moveTo(-12,-29);ctx.lineTo(-56,-157);ctx.lineTo(56,-157);ctx.lineTo(12,-29);ctx.fill();}if(model==='police'){const flash=Math.floor(performance.now()/230)%2;glow(flash?-7:7,0,20,flash?'#fa766c55':'#619fea55');}if(braking){rect(-13,27,7,3,'#ff6f64');rect(6,27,7,3,'#ff6f64');glow(0,30,28,'#ff483d3b');}ctx.restore();
+ if(cityDrawing&&own&&night>.35)drawHeadlightPools(x,y,angle,model);
+ const art=cityDrawing&&cityArt?cityArt:flatVehicleProjection;
+ sceneModels.overview(ctx,'vehicle',{...pose,flatView:art===flatVehicleProjection},art);
 }
 function updatePortrait(){if(!snap)return;const key=(snap.state.gender||'male')+':'+(snap.state.wearing||'');if(portraitKey===key)return;portraitKey=key;const preview=$('avatarPortrait'),live=ctx;ctx=preview.getContext('2d');try{ctx.clearRect(0,0,96,96);const bg=ctx.createLinearGradient(0,0,96,96);bg.addColorStop(0,'#6c614c');bg.addColorStop(1,'#26343b');ctx.fillStyle=bg;ctx.fillRect(0,0,96,96);ctx.save();ctx.translate(48,characterArt?.ready?182:165);ctx.scale(characterArt?.ready?2.9:3.05,characterArt?.ready?2.9:3.05);human({...snap.self,x:0,y:0,angle:Math.PI/2,driving:'',walking:0,pose:null,hideLabel:true},false);ctx.restore();}finally{ctx=live;}}
 function modelPerson(p){const outfit=items[p.appearance?.outfit];return{female:p.appearance?.gender==='female',color:outfit?.color||'#a5a5a5',bottom:outfit?.bottom||'#66676a',style:outfit?.style||'pants',garment:outfit?.garment||'tshirt',police:p.police,combat_mode:p.police?'rifle':p.combat_mode};}
@@ -1199,7 +1192,7 @@ $('cameraReset').onclick=()=>cameraView?.reset(local.angle);
 function switchView(){if(!ready||snap?.boxing||editing||snap?.state.interior)return;cameraView.cycle(local.angle);$('viewButton').textContent='Вид: '+cameraView.label;try{localStorage.setItem('scmCityView',cameraView.mode)}catch{}toast(cameraView.mode==='first'?'Вид от первого лица · тяните экран, чтобы осмотреться':cameraView.mode==='third'?'Вид за спиной · тяните экран для поворота':'Общий обзор');}
 $('viewButton').onclick=switchView;window.addEventListener('keydown',e=>{if(!e.repeat&&(e.key==='F5'||e.key?.toLowerCase()==='v')&&!['INPUT','TEXTAREA','SELECT'].includes(document.activeElement?.tagName)){e.preventDefault();switchView();}});
 $('mini').setAttribute('role','button');$('mini').setAttribute('tabindex','0');$('mini').setAttribute('aria-label','Открыть карту города');$('mini').onclick=()=>$('mapButton').onclick();$('mini').onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();$('mapButton').onclick();}};
-async function connect(){try{denied=false;unackedMove=null;moveTrail=[];$('spinner').hidden=false;$('retry').hidden=true;$('loadingMessage').textContent='Подключаемся к городу…';catalog=await api('catalog');await Promise.race([Promise.all([characterArtwork,vehicleArtwork,cityArtwork,firstPersonArtwork]),new Promise(resolve=>setTimeout(resolve,3500))]);items=Object.fromEntries(catalog.items.map(i=>[i.id,i]));cityDecor=null;accept(await api('action',{action:window.SCMCityPortal?.resuming?'resume':'arrive',request_key:requestKey()}),true);ready=true;cityTiles.clear();minimapBase=null;portraitKey='';updatePortrait();camera.x=local.x;camera.y=local.y;$('overlay').style.display='none';try{if(tg?.isVersionAtLeast?.('8.0'))tg.requestFullscreen();}catch{}if(snap.state.interior)shop(snap.state.interior);else if(!snap.state.gender)characterCreator();else toast('Джойстик слева — движение · ✋ справа — действие');}catch(e){$('loadingMessage').textContent=e.message;$('spinner').hidden=true;$('retry').hidden=false;}}
+async function connect(){try{denied=false;unackedMove=null;moveTrail=[];$('spinner').hidden=false;$('retry').hidden=true;$('loadingMessage').textContent='Подключаемся к городу…';catalog=await api('catalog');await Promise.race([Promise.all([characterArtwork,cityArtwork,firstPersonArtwork]),new Promise(resolve=>setTimeout(resolve,3500))]);items=Object.fromEntries(catalog.items.map(i=>[i.id,i]));cityDecor=null;accept(await api('action',{action:window.SCMCityPortal?.resuming?'resume':'arrive',request_key:requestKey()}),true);ready=true;cityTiles.clear();minimapBase=null;portraitKey='';updatePortrait();camera.x=local.x;camera.y=local.y;$('overlay').style.display='none';try{if(tg?.isVersionAtLeast?.('8.0'))tg.requestFullscreen();}catch{}if(snap.state.interior)shop(snap.state.interior);else if(!snap.state.gender)characterCreator();else toast('Джойстик слева — движение · ✋ справа — действие');}catch(e){$('loadingMessage').textContent=e.message;$('spinner').hidden=true;$('retry').hidden=false;}}
 function unlockAudio(){if(!soundOn)return;try{if(!soundCtx){const Audio=window.AudioContext||window.webkitAudioContext;if(Audio)soundCtx=new Audio();}if(soundCtx?.state==='suspended')soundCtx.resume().catch(()=>{});}catch{}}
 document.addEventListener('pointerdown',unlockAudio,{passive:true});
 function sound(kind){if(!soundOn||!soundCtx||soundCtx.state!=='running')return;try{const t=soundCtx.currentTime,level=Math.max(.0001,volumes.effects);if(kind==='fists'){const o=soundCtx.createOscillator(),g=soundCtx.createGain();o.type='sine';o.frequency.setValueAtTime(115,t);o.frequency.exponentialRampToValueAtTime(42,t+.08);g.gain.setValueAtTime(.15*level,t);g.gain.exponentialRampToValueAtTime(.001,t+.095);o.connect(g);g.connect(soundCtx.destination);o.start(t);o.stop(t+.1);return;}const pistol=kind==='pistol',duration=pistol?.27:.21,buffer=soundCtx.createBuffer(1,Math.floor(soundCtx.sampleRate*duration),soundCtx.sampleRate),samples=buffer.getChannelData(0);let low=0;for(let i=0;i<samples.length;i++){const age=i/soundCtx.sampleRate,n=Math.random()*2-1;low=low*.82+n*.18;const crack=Math.exp(-age/(pistol?.013:.009)),body=Math.exp(-age/(pistol?.05:.035)),tail=Math.exp(-age/.075)*.12;samples[i]=Math.tanh((n*crack*2.4+low*body*3.2+n*tail)*1.2);}const src=soundCtx.createBufferSource(),g=soundCtx.createGain();src.buffer=buffer;g.gain.setValueAtTime((pistol?.25:.21)*level,t);g.gain.exponentialRampToValueAtTime(.001,t+duration);src.connect(g);g.connect(soundCtx.destination);src.start(t);src.stop(t+duration);}catch{}}
