@@ -197,6 +197,28 @@ def collection_data(row):
                 purchase_operation=row.purchase_operation, purchase_amount_minor=row.purchase_amount_minor)
 
 
+def transfer_details(db, contribution_id):
+    event = (db.query(Audit).filter_by(contribution_id=contribution_id, action="receipt_approved")
+             .order_by(Audit.id.desc()).first())
+    return json.loads(event.details).get("transfer") if event else None
+
+
+def collect_transfer(data, pledge):
+    try:
+        occurred = datetime.fromisoformat(string(data.get("occurred_at"), 32))
+    except ValueError as exc:
+        raise ValueError("Укажите дату и время операции с часовым поясом") from exc
+    if occurred.utcoffset() is None or occurred.timestamp() > now():
+        raise ValueError("Укажите фактическое время операции с часовым поясом")
+    amount = ensure_positive(data.get("actual_minor"))
+    if amount != pledge.amount_minor:
+        raise ValueError("Сумма операции не совпадает с заявкой. Отклоните чек с указанием причины")
+    return dict(occurred_at=occurred.isoformat(), actual_minor=amount,
+                payer=string(data.get("payer"), 160),
+                recipient=string(data.get("actual_recipient"), 240),
+                comment=string(data.get("bank_comment", ""), 500, 0))
+
+
 def pledge_data(row, db, reveal=False):
     out = dict(id=row.id, collection_id=row.collection_id,
                amount_minor=row.amount_minor, status=row.status, user_id=row.user_id,
@@ -207,6 +229,7 @@ def pledge_data(row, db, reveal=False):
     if reveal:
         out["bank_operation"] = row.bank_operation
         out["reviewer_id"] = row.reviewer_id
+        out["transfer"] = transfer_details(db, row.id)
     out["evidence"] = [dict(id=e.id, kind=e.kind, filename=e.filename, sha256=e.sha256,
                             created_at=e.created_at)
                        for e in db.query(Evidence).filter_by(contribution_id=row.id)
@@ -266,9 +289,18 @@ def get_state(uid, data):
                     summaries.setdefault(str(cid), {"approved_minor": 0,
                         "pending_minor": 0, "returned_minor": 0, "contributors": 0}
                     )["returned_minor"] = int(amount or 0)
+        own_ids = {cid for (cid,) in db.query(Contribution.collection_id).filter_by(user_id=uid)}
+        visible = []
+        for row in rows:
+            item = collection_data(row)
+            if not is_staff:
+                item.pop("purchase_operation", None)
+                if row.id not in own_ids:
+                    item.pop("recipient", None)
+            visible.append(item)
         return dict(enabled=public, staff=is_staff, director=is_director, viewer_id=uid,
                     pending=pending, summaries=summaries,
-                    collections=[collection_data(r) for r in rows],
+                    collections=visible,
                     contributions=[pledge_data(r, db, is_staff or r.user_id == uid)
                                    for r in pledges])
 
@@ -341,6 +373,7 @@ def command(uid, data):
             approved = data.get("approved")
             if type(approved) is not bool:
                 raise ValueError("Укажите решение")
+            transfer = None
             if approved:
                 if data.get("bank_verified") is not True:
                     raise ValueError("Сверьте платёж с банковской выпиской")
@@ -349,6 +382,7 @@ def command(uid, data):
                    db.query(Refund.id).filter_by(bank_operation=ref).first() or \
                    db.query(Collection.id).filter_by(purchase_operation=ref).first():
                     raise ValueError("Этот идентификатор банковской операции уже использован")
+                transfer = collect_transfer(data, pledge)
                 pledge.bank_operation = ref
                 pledge.rejection_reason = None
             else:
@@ -359,7 +393,7 @@ def command(uid, data):
             audit(db, pledge.collection_id, pledge.id, uid,
                   "receipt_approved" if approved else "receipt_rejected",
                   bank_operation=pledge.bank_operation if approved else None,
-                  reason=pledge.rejection_reason)
+                  reason=pledge.rejection_reason, transfer=transfer)
             db.commit()
             return {"ok": True}
         if op == "close":
@@ -424,6 +458,8 @@ def persist_evidence(uid, kind, contribution_id, collection_id, blob, filename, 
                 raise ValueError("Некорректное состояние сбора")
         elif kind == "purchase":
             require_director(uid)
+            if contribution_id:
+                raise ValueError("Документ покупки относится ко всему сбору")
             if collection.status not in ("open", "purchased"):
                 raise ValueError("Сбор уже закрыт")
             amount = ensure_positive(int(extra.get("amount_minor") or 0))
@@ -515,7 +551,14 @@ async def upload(request):
                 blob = bytes(content)
             elif part.name in ("kind", "contribution_id", "collection_id", "amount_minor",
                                "bank_operation", "bank_verified"):
-                fields[part.name] = (await part.text())[:500]
+                if part.name in fields:
+                    raise ValueError("Повторяющееся поле формы")
+                raw = await part.read_chunk(size=1024)
+                if len(raw) > 500 or not part.at_eof():
+                    raise ValueError("Слишком длинное поле формы")
+                fields[part.name] = raw.decode("utf-8")
+            else:
+                raise ValueError("Неизвестное поле формы")
         if not blob:
             raise ValueError("Обязательно прикрепите чек")
         kind = fields.get("kind")
@@ -539,9 +582,9 @@ async def notify_staff(collection_id, contribution_id):
     if not token:
         return
     try:
-        from bank import staff_ids
+        from bank import ROOT_IDS, staff_ids
         with SessionLocal() as db:
-            recipients = list(staff_ids(db))[:20]
+            recipients = list(dict.fromkeys([*ROOT_IDS, *staff_ids(db)]))[:20]
         import aiohttp
         async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=5)) as client:
             async def send(uid):
@@ -610,6 +653,14 @@ def pdf_packet(db, contribution):
         f"Операция банка: {contribution.bank_operation or 'не проверена'}",
         "Условия согласия на момент заявки:",
     ]
+    transfer = transfer_details(db, contribution.id)
+    if transfer:
+        lines[-1:-1] = [
+            f"Дата и время перевода: {transfer['occurred_at']}",
+            f"Плательщик: {transfer['payer']}",
+            f"Получатель по операции: {transfer['recipient']}",
+            f"Комментарий банка: {transfer['comment'] or 'отсутствует'}",
+        ]
     import textwrap
     y = 808
     for paragraph in lines + collection.terms.splitlines():
@@ -720,14 +771,23 @@ def archive(uid, args):
                     path = DOC_DIR / evidence.storage_name
                     if path.is_file():
                         z.write(path, f"originals/{row.id}/{evidence.id}-{evidence.storage_name}")
+                    else:
+                        raise ValueError(f"Отсутствует оригинал документа №{evidence.id}")
                 if buf.tell() > 100 * 1024 * 1024:
                     raise ValueError("Слишком большой архив: уточните фильтры")
-            collection_ids = sorted({r.collection_id for r in rows})
+            collection_ids = {r.collection_id for r in rows}
+            if not user_id:
+                purchases = db.query(Evidence.collection_id).filter(
+                    Evidence.kind == "purchase", Evidence.created_at >= since, Evidence.created_at < until)
+                if collection_id:
+                    purchases = purchases.filter_by(collection_id=collection_id)
+                collection_ids.update(cid for (cid,) in purchases.distinct())
             for document in db.query(Evidence).filter(Evidence.collection_id.in_(collection_ids or [-1]),
                                                       Evidence.kind == "purchase").all():
                 path = DOC_DIR / document.storage_name
-                if path.is_file():
-                    z.write(path, f"purchases/{document.collection_id}/{document.id}-{document.storage_name}")
+                if not path.is_file():
+                    raise ValueError(f"Отсутствует оригинал покупки №{document.id}")
+                z.write(path, f"purchases/{document.collection_id}/{document.id}-{document.storage_name}")
             coll = db.query(Collection).filter(Collection.id.in_(collection_ids or [-1])).all()
             audit_query = db.query(Audit).filter(
                 Audit.collection_id.in_(collection_ids or [-1]),
@@ -747,6 +807,8 @@ def archive(uid, args):
                                created_at=a.created_at) for a in audit_rows],
                 "notice": "Документы отражают внутренний учет. Подтверждение банка проверяйте отдельно."
             }, ensure_ascii=False, indent=2))
+        if buf.tell() > 100 * 1024 * 1024:
+            raise ValueError("Слишком большой архив: уточните фильтры")
         return buf.getvalue()
 
 

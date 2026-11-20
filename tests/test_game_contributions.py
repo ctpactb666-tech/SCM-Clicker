@@ -40,7 +40,9 @@ class ContributionTests(unittest.TestCase):
             "seller": "Продавец по договору", "recipient": "Организатор",
             "target_minor": 100000, "currency": "RUB", "terms": self.terms,
         })["id"]
-        self.terms_hash = money.get_state(3, {})["collections"][0]["terms_hash"]
+        public_collection = money.get_state(3, {})["collections"][0]
+        self.assertNotIn("recipient", public_collection)
+        self.terms_hash = public_collection["terms_hash"]
         self.png = io.BytesIO()
         Image.new("RGB", (40, 30), "white").save(self.png, "PNG")
         self.receipt = self.png.getvalue()
@@ -61,6 +63,38 @@ class ContributionTests(unittest.TestCase):
         return money.persist_evidence(uid, kind, pledge, self.collection,
                                       self.receipt, "bank-check.png", extra or {})
 
+    def test_multipart_upload_and_download_permissions(self):
+        import asyncio
+        from aiohttp import FormData, web
+        from aiohttp.test_utils import TestClient, TestServer
+
+        pledge = self.pledge()
+
+        async def scenario():
+            app = web.Application()
+            app.router.add_post("/upload", money.upload)
+            app.router.add_get("/file/{id}", money.evidence_api)
+            async with TestClient(TestServer(app)) as client:
+                form = FormData()
+                form.add_field("kind", "receipt")
+                form.add_field("collection_id", str(self.collection))
+                form.add_field("contribution_id", str(pledge))
+                form.add_field("file", self.receipt, filename="proof.png", content_type="image/png")
+                uploaded = await client.post("/upload", data=form, headers={"X-Test-User": "3"})
+                result = await uploaded.json()
+                self.assertEqual(uploaded.status, 200, result)
+                path = f"/file/{result['evidence_id']}"
+                denied = await client.get(path, headers={"X-Test-User": "4"})
+                self.assertEqual(denied.status, 403)
+                money.init()
+                opened = await client.get(path, headers={"X-Test-User": "3"})
+                self.assertEqual(opened.status, 200)
+                self.assertEqual(await opened.read(), self.receipt)
+
+        with patch.object(money, "principal", lambda req: int(req.headers["X-Test-User"])), \
+             patch.object(money, "notify_staff", new_callable=unittest.mock.AsyncMock):
+            asyncio.run(scenario())
+
     def test_requires_exact_consent_before_creating_transfer_request(self):
         with self.assertRaisesRegex(ValueError, "условия"):
             money.command(3, {"action": "pledge", "collection_id": self.collection,
@@ -70,6 +104,7 @@ class ContributionTests(unittest.TestCase):
             self.pledge()
         state = money.get_state(3, {})
         self.assertEqual(state["contributions"][0]["status"], "awaiting_receipt")
+        self.assertIn("recipient", state["collections"][0])
         self.assertEqual(state["contributions"][0]["id"], pledge)
 
     def test_receipt_waits_for_review_and_cannot_approve_without_bank_check(self):
@@ -77,14 +112,20 @@ class ContributionTests(unittest.TestCase):
         self.document(pledge)
         with self.assertRaises(PermissionError):
             money.command(3, {"action": "review", "contribution_id": pledge, "approved": True,
-                              "bank_verified": True, "bank_operation": "BANK-0001"})
+                              "bank_verified": True, "bank_operation": "BANK-0001",
+                          "occurred_at": "2025-01-15T18:23:00+03:00", "actual_minor": 40000,
+                          "payer": "Игрок", "actual_recipient": "Банк получателя",
+                          "bank_comment": "Вклад в игру"})
         with self.assertRaisesRegex(ValueError, "выпиской"):
             money.command(2, {"action": "review", "contribution_id": pledge,
                               "approved": True, "bank_verified": False,
                               "bank_operation": "BANK-0001"})
         money.command(2, {"action": "review", "contribution_id": pledge,
                           "approved": True, "bank_verified": True,
-                          "bank_operation": "BANK-0001"})
+                          "bank_operation": "BANK-0001",
+                          "occurred_at": "2025-01-15T18:23:00+03:00", "actual_minor": 40000,
+                          "payer": "Игрок", "actual_recipient": "Банк получателя",
+                          "bank_comment": "Вклад в игру"})
         self.assertEqual(money.get_state(3, {})["contributions"][0]["status"], "approved")
         with self.assertRaises(ValueError):
             self.document(pledge)
@@ -113,7 +154,10 @@ class ContributionTests(unittest.TestCase):
         pledge = self.pledge()
         self.document(pledge)
         money.command(2, {"action": "review", "contribution_id": pledge, "approved": True,
-                          "bank_verified": True, "bank_operation": "BANK-0001"})
+                          "bank_verified": True, "bank_operation": "BANK-0001",
+                          "occurred_at": "2025-01-15T18:23:00+03:00", "actual_minor": 40000,
+                          "payer": "Игрок", "actual_recipient": "Банк получателя",
+                          "bank_comment": "Вклад в игру"})
         with self.assertRaisesRegex(ValueError, "выпиской"):
             self.document(pledge, "refund", 2, {"amount_minor": "20000",
                           "bank_operation": "RETURN-001", "bank_verified": "false"})
@@ -128,7 +172,10 @@ class ContributionTests(unittest.TestCase):
         pledge = self.pledge()
         self.document(pledge)
         money.command(2, {"action": "review", "contribution_id": pledge, "approved": True,
-                          "bank_verified": True, "bank_operation": "BANK-0001"})
+                          "bank_verified": True, "bank_operation": "BANK-0001",
+                          "occurred_at": "2025-01-15T18:23:00+03:00", "actual_minor": 40000,
+                          "payer": "Игрок", "actual_recipient": "Банк получателя",
+                          "bank_comment": "Вклад в игру"})
         self.document(0, "purchase", 1, {"amount_minor": "100000",
                         "bank_operation": "BUY-PACKAGE-001", "bank_verified": "true"})
         pdf = money.packet(3, pledge)
@@ -140,6 +187,10 @@ class ContributionTests(unittest.TestCase):
             self.assertTrue(any(n.startswith("purchases/") for n in archive.namelist()))
             manifest = json.loads(archive.read("manifest.json"))
             self.assertEqual(manifest["contributions"][0]["id"], pledge)
+            self.assertEqual(manifest["contributions"][0]["transfer"]["comment"], "Вклад в игру")
+            from pypdf import PdfReader
+            parsed = PdfReader(io.BytesIO(archive.read(f"applications/{pledge}.pdf")))
+            self.assertIn("Вклад в игру", parsed.pages[0].extract_text())
         with self.assertRaises(PermissionError):
             money.archive(2, {"years": "2"})
 

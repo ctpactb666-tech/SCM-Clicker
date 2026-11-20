@@ -13,3 +13,4 @@ psycopg2-binary==2.9.9
 # Private PDF evidence packets and authenticated ZIP exports
 reportlab==4.2.5
 pypdf==5.4.0
+Pillow==11.3.0
