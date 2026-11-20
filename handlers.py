@@ -4394,7 +4394,7 @@ async def save_collection_two_quantity(message: Message, user, role: str, amount
         return str(exc)
     if test:
         instructions = "\n🧪 Тестовый сбор: вы записаны без оплаты и чека."
-    elif role == "ruby" and settings.get("sponsor_payment_required") is False:
+    elif role == "ruby":
         instructions = "\n💎 Денежный перевод не нужен. Пришлите сюда скриншот алмазов следующим сообщением."
     elif price:
         details = settings.get("payment_details", "") if role == "donat" else ""
@@ -4404,6 +4404,8 @@ async def save_collection_two_quantity(message: Message, user, role: str, amount
         instructions = "\nРеквизиты не настроены. Не переводите деньги."
     if not test:
         instructions += (
+            "\n\n⏱ Отправьте скриншот алмазов в течение 5 минут после выбора количества."
+            if role == "ruby" else
             "\n\n⏱ Отправьте фото чека в течение 5 минут после выбора количества. "
             "Без фото заявка не занимает место и билеты. "
             "По истечении 5 минут заявка автоматически аннулируется. "
@@ -4934,14 +4936,11 @@ async def process_ruby_custom(message: Message, state: FSMContext):
 
         status = get_ruby_status(amount)
 
-        pay_info = get_active_payment_info()
-        payment_info = f"\n💳 *Способ:* {sanitize_text(pay_info['method_name'])}\n📝 *Реквизиты:* {sanitize_text(pay_info['details'])}"
-
         await message.answer(
-            f"💎 *Реквизиты для оплаты:*\n\n"
+            "💎 *Подтверждение алмазов*\n\n"
             f"💎 *Рубинов SCM:* {amount}\n"
             f"🏅 *Статус:* {status}\n"
-            f"{payment_info}\n\n"
+            "\nДенежный перевод не требуется.\n\n"
             "⏳ На отправку скрина — 5 минут. Место до скрина не занято.\n💎 *Пришлите скрин рубинов* (без данных оплаты) - администратор его проверит и подтвердит участие.",
             reply_markup=Keyboards.back_only_keyboard(),
             parse_mode="Markdown"
@@ -15365,8 +15364,7 @@ async def admin_topup_confirm(callback: CallbackQuery, state: FSMContext):
     else:
         target_text = (
             f"📦 *Вам предложено докупить {amount} 💎!*\n\n"
-            f"💳 Способ: {pay_info['method_name']}\n"
-            f"📝 Реквизиты: {pay_info['details']}\n\n"
+            "Денежный перевод не требуется.\n\n"
             "Когда пополните - нажмите кнопку ниже и отправьте скрин рубинов."
         )
 
@@ -15375,7 +15373,8 @@ async def admin_topup_confirm(callback: CallbackQuery, state: FSMContext):
             resolve_chat_id(target_user_id),
             target_text,
             reply_markup=InlineKeyboardMarkup(
-                inline_keyboard=[[InlineKeyboardButton(text="✅ Я оплатил, отправить чек", callback_data="topup_send_receipt")]]
+                inline_keyboard=[[InlineKeyboardButton(text=("✅ Я оплатил, отправить чек" if role == ParticipantRole.DONAT
+                       else "💎 Отправить скриншот алмазов"), callback_data="topup_send_receipt")]]
             ),
             parse_mode="Markdown"
         )
@@ -15416,7 +15415,9 @@ async def topup_send_receipt(callback: CallbackQuery, state: FSMContext):
     )
     await safe_edit_text(
         callback.message,
-        f"🧾 *Пришлите скрин оплаты* ({unit_text}) - администратор проверит и добавит их к вашему аккаунту.",
+        ((f"🧾 *Пришлите банковский чек* ({unit_text})" if participant.pending_role == ParticipantRole.DONAT
+          else f"💎 *Пришлите скриншот алмазов из игры* ({unit_text})")
+         + " — администратор проверит подтверждение."),
         parse_mode="Markdown"
     )
     await state.update_data(primary_receipt_profile_id=user_id)
@@ -24444,8 +24445,9 @@ async def handle_test_to_real_btn(message: Message, state: FSMContext):
                 target_id,
                 "✅ *Сбор переведён в реальный!*\n\n"
                 f"{role_line}\n"
-                f"{payment_info_line}\n\n"
-                f"{receipt_ask}",
+                + (f"{payment_info_line}\n\n" if p.role == ParticipantRole.DONAT
+                   else "Денежный перевод не требуется.\n\n")
+                + receipt_ask,
                 parse_mode="Markdown"
             )
             sent_count += 1
