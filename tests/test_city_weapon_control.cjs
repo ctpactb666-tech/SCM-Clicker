@@ -6,4 +6,16 @@ button.onpointerdown(e(820,320));button.onpointerup(e(820,320));button.onclick()
 button.onpointerdown(e(820,320));for(const fn of [...timers.values()])fn();assert(host.children.at(-1).children.some(n=>n.textContent==='Автомат · 30'));button.onpointerup(e(820,320));button.onclick();const panel=host.children.at(-1);panel.children[3].onclick(e(0,0));assert.equal(mode,'rifle');
 button.onpointerdown(e(820,320));button.onpointermove(e(120,120));button.onpointerup(e(120,120));button.onclick();assert.equal(mode,'rifle','drag must not switch weapon');assert.equal(button.style.left,'100px');assert(saved.scmWeaponControl);for(const fn of [...timers.values()])fn();
 const rotated=node();rotated.getBoundingClientRect=()=>({left:100,top:700,right:158,bottom:758,width:58,height:58});const r=mount(rotated,node(),{screen:()=>({w:1000,h:500}),point:(x,y)=>({x:y,y:500-x}),enabled:()=>true,modes:()=>['free','fists'],current:()=>mode,ammo:()=>0,select:v=>selected.push(v)});rotated.onpointerdown(e(120,720));rotated.onpointermove(e(170,620));rotated.onpointerup(e(170,620));assert.equal(rotated.style.left,'600px');assert.equal(rotated.style.top,'292px');r.close();control.close();
+const beforeCancel=mode;
+button.onpointerdown(e(820,320,6));
+button.onpointerdown(e(830,330,7));
+button.onpointercancel(e(830,330,7));
+button.onpointerup(e(820,320,6));
+button.onclick();
+assert.notEqual(mode,beforeCancel,'a second finger must not cancel the first tap');
+button.onpointerdown(e(820,320,6));
+control.close();
+for(const fn of [...timers.values()])fn();
+assert(host.children.at(-1).removed,'closing the control must not reopen the quick menu');
+assert(control.cycle(),'keyboard cycle uses the same selection logic');
 console.log('OK tap cycle, hold/direct selection, drag without firing/cycling, persistent placement and rotated pointer coordinates');

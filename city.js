@@ -29,7 +29,7 @@ function el(tag,cls,text){const n=document.createElement(tag);if(cls)n.className
 function button(text,fn,cls=''){const b=el('button',cls,text);b.onclick=fn;return b;}
 function showSheet(title){$('radioMenu').hidden=true;closeMenu();stop();listGesture=null;scrollGeneration++;$('sheetBody').scrollTop=0;$('sheetTitle').textContent=title;$('sheetBody').replaceChildren();$('sheet').style.display='flex';$('closeSheet').textContent=snap?.state.interior?'← В город':'✕ Закрыть';sheetOpen=true;return $('sheetBody');}
 async function closeSheet(){if(snap?.state.interior){const v=await send('shop_exit');if(!v)return;}$('closeSheet').textContent='✕ Закрыть';listGesture=null;scrollGeneration++;$('sheet').style.display='none';sheetOpen=false;}
-function stop(){weaponControl?.close();boxingGestures?.clear();if(boxingGuard&&!localTraining)boxingMove('boxing_guard_release');if(localTraining)localTraining.input(0,'boxing_guard_release');boxingLastTick=performance.now();boxingGuard=false;boxingStep=0;attackPointer=null;for(const release of heldReleases)release();combatHeld=false;if(engineGain&&soundCtx)engineGain.gain.setTargetAtTime(0,soundCtx.currentTime,.03);input={x:0,y:0};keys={};pedals={brake:false};driveSpeed=0;motion=0;steeringInput=0;joyId=null;joyOrigin=null;for(const id of ['brakeButton'])$(id)?.classList.remove('pressed');$('stick').style.transform='';resting='';}
+function stop(){weaponControl?.close();boxingGestures?.clear();if(boxingGuard&&!localTraining)boxingMove('boxing_guard_release');if(localTraining)localTraining.input(0,'boxing_guard_release');boxingLastTick=performance.now();boxingGuard=false;boxingStep=0;attackPointer=null;for(const release of heldReleases)release();combatHeld=false;if(engineGain&&soundCtx)engineGain.gain.setTargetAtTime(0,soundCtx.currentTime,.03);input={x:0,y:0};keys={};pedals={brake:false};driveSpeed=0;motion=0;steeringInput=0;releaseJoystick();for(const id of ['brakeButton'])$(id)?.classList.remove('pressed');$('stick').style.transform='';resting='';}
 function ask(title,text,fn,label='Купить'){stop();$('confirmTitle').textContent=title;$('confirmText').textContent=text;$('confirmBuy').textContent=label;$('confirm').style.display='flex';$('confirmBuy').onclick=async()=>{$('confirm').style.display='none';await fn();};}
 $('confirmCancel').onclick=()=>$('confirm').style.display='none';$('closeSheet').onclick=closeSheet;
 async function api(path,data){
@@ -434,8 +434,8 @@ $('interact').onclick=interact;
 const joy=$('joystick');let joyId=null,joyOrigin=null;
 function holdButton(id,press,release){const b=$(id);let pointer=null;b.onpointerdown=e=>{if(pointer!==null)return;e.preventDefault();pointer=e.pointerId;try{b.setPointerCapture(pointer);}catch{}press();b.classList.add('pressed');};const up=e=>{if(pointer===null||(e&&e.pointerId!==undefined&&pointer!==e.pointerId))return;pointer=null;release();b.classList.remove('pressed');};b.onpointerup=b.onpointercancel=b.onlostpointercapture=up;heldReleases.push(up);return up;}
 function axisPad(id,thumbId,axis,change){const pad=$(id),thumb=$(thumbId);let pointer=null,anchor=null;
- const update=e=>{e.preventDefault();const point=clientPoint(e.clientX,e.clientY),delta=axis==='x'?point.x-anchor.center.x:point.y-anchor.center.y,travel=Math.max(12,anchor.radius-20),raw=Math.max(-1,Math.min(1,delta/travel)),value=Math.abs(raw)<.12?0:Math.sign(raw)*(Math.abs(raw)-.12)/.88;change(value);thumb.style.transform=`translate(${axis==='x'?raw*travel:0}px,${axis==='y'?raw*travel:0}px)`;pad.setAttribute('aria-valuenow',String(Math.round(value*100)));};
- pad.onpointerdown=e=>{if(pointer!==null||!ready||!snap?.self.driving||sheetOpen||menuOpen||editing||acting||document.hidden)return;e.preventDefault();unlockAudio();pointer=e.pointerId;const r=pad.getBoundingClientRect();anchor={center:clientPoint(r.left+r.width/2,r.top+r.height/2),radius:Math.min(r.width,r.height)/2};try{pad.setPointerCapture(pointer);}catch{}pad.classList.add('pressed');update(e);};
+ const update=e=>{e.preventDefault();const point=clientPoint(e.clientX,e.clientY),delta=axis==='x'?point.x-anchor.center.x:point.y-anchor.center.y,travel=anchor.travel,raw=Math.max(-1,Math.min(1,delta/travel)),value=Math.abs(raw)<.12?0:Math.sign(raw)*(Math.abs(raw)-.12)/.88;change(value);thumb.style.transform=`translate(${axis==='x'?raw*travel:0}px,${axis==='y'?raw*travel:0}px)`;pad.setAttribute('aria-valuenow',String(Math.round(value*100)));};
+ pad.onpointerdown=e=>{if(pointer!==null||!ready||!snap?.self.driving||sheetOpen||menuOpen||editing||acting||vehicleTransition||document.hidden||(axis==='y'&&pedals.brake))return;e.preventDefault();unlockAudio();pointer=e.pointerId;const r=pad.getBoundingClientRect();anchor={center:clientPoint(r.left+r.width/2,r.top+r.height/2),travel:Math.max(12,(axis==='x'?(rotatedView?r.height:r.width):(rotatedView?r.width:r.height))/2-20)};try{pad.setPointerCapture(pointer);}catch{}pad.classList.add('pressed');update(e);};
  pad.onpointermove=e=>{if(e.pointerId===pointer)update(e);};const release=e=>{if(pointer===null||(e?.pointerId!==undefined&&e.pointerId!==pointer))return;pointer=null;anchor=null;change(0);thumb.style.transform='';pad.classList.remove('pressed');pad.setAttribute('aria-valuenow','0');};pad.onpointerup=pad.onpointercancel=pad.onlostpointercapture=release;heldReleases.push(release);return release;
 }
 axisPad('steerPad','steerThumb','x',value=>{steeringInput=value;});
@@ -443,10 +443,36 @@ const releaseDriveThrottle=axisPad('throttlePad','throttleThumb','y',value=>{dri
 holdButton('brakeButton',()=>{releaseDriveThrottle();pedals.brake=true;},()=>{pedals.brake=false;});
 $('brakeButton').onclick=e=>{if(e?.detail===0){releaseDriveThrottle();driveSpeed=0;}};
 
-function joystick(e){e.preventDefault();const r=joy.getBoundingClientRect(),point=clientPoint(e.clientX,e.clientY),center=joyOrigin?.center||clientPoint(r.left+r.width/2,r.top+r.height/2),radius=joyOrigin?.radius||((rotatedView?r.height:r.width)/2),dx=point.x-center.x,dy=point.y-center.y,d=Math.hypot(dx,dy),travel=Math.max(10,radius-24),factor=Math.min(1,travel/Math.max(d,1));input={x:dx/Math.max(travel,d),y:dy/Math.max(travel,d)};$('stick').style.left=(radius-22)+'px';$('stick').style.top=(radius-22)+'px';$('stick').style.transform=`translate(${dx*factor}px,${dy*factor}px)`;}
-joy.onpointerdown=e=>{if(joyId!==null)return;joyId=e.pointerId;const r=joy.getBoundingClientRect();joyOrigin={center:clientPoint(r.left+r.width/2,r.top+r.height/2),radius:(rotatedView?r.height:r.width)/2};try{joy.setPointerCapture(e.pointerId);}catch{}joystick(e);};joy.onpointermove=e=>{if(e.pointerId===joyId)joystick(e);};joy.onpointerup=joy.onpointercancel=joy.onlostpointercapture=e=>{if(e.pointerId===joyId){joyId=null;joyOrigin=null;input={x:0,y:0};$('stick').style.transform='';}};
+function joystick(e){
+ e.preventDefault();
+ const point=clientPoint(e.clientX,e.clientY);
+ const dx=point.x-joyOrigin.center.x,dy=point.y-joyOrigin.center.y;
+ const distance=Math.hypot(dx,dy),travel=joyOrigin.travel;
+ const amount=Math.min(1,distance/travel),strength=Math.max(0,(amount-.12)/.88);
+ input=distance?{x:dx/distance*strength,y:dy/distance*strength}:{x:0,y:0};
+ const offset=distance?Math.min(1,travel/distance):0;
+ $('stick').style.transform=`translate(${dx*offset}px,${dy*offset}px)`;
+}
+function releaseJoystick(e){
+ if(joyId===null||(e&&e.pointerId!==joyId))return;
+ const pointer=joyId;
+ joyId=null;joyOrigin=null;input={x:0,y:0};
+ $('stick').style.transform='';
+ if(joy.hasPointerCapture?.(pointer))joy.releasePointerCapture(pointer);
+}
+joy.onpointerdown=e=>{
+ if(joyId!==null||!ready||!snap||snap.self.driving||sheetOpen||menuOpen||editing||
+    acting||vehicleTransition||document.hidden)return;
+ joyId=e.pointerId;
+ const r=joy.getBoundingClientRect(),radius=(rotatedView?r.height:r.width)/2;
+ joyOrigin={center:clientPoint(r.left+r.width/2,r.top+r.height/2),travel:Math.max(10,radius-24)};
+ try{joy.setPointerCapture(joyId);}catch{}
+ joystick(e);
+};
+joy.onpointermove=e=>{if(e.pointerId===joyId)joystick(e);};
+joy.onpointerup=joy.onpointercancel=joy.onlostpointercapture=releaseJoystick;
 
-window.addEventListener('keydown',e=>{unlockAudio();if(e.key==='Escape'){if(sheetOpen)closeSheet();else closeMenu();return;}if(sheetOpen||menuOpen||creating)return;if(e.key===' '&&!e.repeat&&!snap?.boxing&&!snap?.self.driving&&(snap?.self.combat_mode||'free')!=='free'){e.preventDefault();keys[' ']=true;combatHeld=snap?.self.combat_mode==='rifle';combatAttack();return;}if(snap?.boxing){keys[e.key.toLowerCase()]=true;const action={j:'boxing_jab',k:'boxing_heavy',l:'boxing_guard',u:'boxing_hook',i:'boxing_uppercut',o:'boxing_body',' ':'boxing_dodge'}[e.key.toLowerCase()];if(action&&!e.repeat){e.preventDefault();if(action==='boxing_guard')boxingGuard=true;boxingMove(action);}return;}keys[e.key.toLowerCase()]=true;if(['ArrowUp','ArrowDown','ArrowLeft','ArrowRight',' '].includes(e.key))e.preventDefault();if(e.key.toLowerCase()==='e'&&!e.repeat)interact();});window.addEventListener('keyup',e=>{if(e.key.toLowerCase()==='l'&&boxingGuard){boxingGuard=false;boxingMove('boxing_guard_release');}if(e.key===' ')combatHeld=false;keys[e.key.toLowerCase()]=false;});window.addEventListener('blur',stop);document.addEventListener('visibilitychange',stop);
+window.addEventListener('keydown',e=>{unlockAudio();if(e.key==='Escape'){if(sheetOpen)closeSheet();else closeMenu();return;}if(sheetOpen||menuOpen||creating||editing||e.target?.matches?.('input, textarea, select, [contenteditable]'))return;if(e.key.toLowerCase()==='q'&&!e.repeat&&weaponControl?.cycle()){e.preventDefault();return;}if(e.key===' '&&!e.repeat&&!snap?.boxing&&!snap?.self.driving&&(snap?.self.combat_mode||'free')!=='free'){e.preventDefault();keys[' ']=true;combatHeld=snap?.self.combat_mode==='rifle';combatAttack();return;}if(snap?.boxing){keys[e.key.toLowerCase()]=true;const action={j:'boxing_jab',k:'boxing_heavy',l:'boxing_guard',u:'boxing_hook',i:'boxing_uppercut',o:'boxing_body',' ':'boxing_dodge'}[e.key.toLowerCase()];if(action&&!e.repeat){e.preventDefault();if(action==='boxing_guard')boxingGuard=true;boxingMove(action);}return;}keys[e.key.toLowerCase()]=true;if(['ArrowUp','ArrowDown','ArrowLeft','ArrowRight',' '].includes(e.key))e.preventDefault();if(e.key.toLowerCase()==='e'&&!e.repeat)interact();});window.addEventListener('keyup',e=>{if(e.key.toLowerCase()==='l'&&boxingGuard){boxingGuard=false;boxingMove('boxing_guard_release');}if(e.key===' ')combatHeld=false;keys[e.key.toLowerCase()]=false;});window.addEventListener('blur',stop);document.addEventListener('visibilitychange',stop);
 let listGesture=null,scrollGeneration=0,suppressListClickUntil=0;
 function installScrolling(list,active){
 function setListScroll(top){const max=Math.max(0,list.scrollHeight-list.clientHeight);list.scrollTop=Math.max(0,Math.min(max,top));}
@@ -465,7 +491,7 @@ function resize(){
  const priorRotation=rotatedView;const vv=window.visualViewport,pw=Math.round(vv?.width||innerWidth),ph=Math.round(vv?.height||tg?.viewportHeight||innerHeight),dpr=Math.min(1.5,devicePixelRatio||1);
  const typing=['TEXTAREA','INPUT'].includes(document.activeElement?.tagName);
  if(!typing||!physicalWidth)rotatedView=pw<ph;physicalWidth=pw;
- const w=rotatedView?ph:pw,h=rotatedView?pw:ph;if(screen.w&&priorRotation!==rotatedView)stop();screen={w,h};
+ const w=rotatedView?ph:pw,h=rotatedView?pw:ph;if(screen.w&&(priorRotation!==rotatedView||screen.w!==w||screen.h!==h))stop();screen={w,h};
  document.documentElement.style.setProperty('--game-w',w+'px');document.documentElement.style.setProperty('--game-h',h+'px');document.documentElement.style.setProperty('--view-w',pw+'px');document.documentElement.style.setProperty('--view-h',ph+'px');
  document.documentElement.classList.toggle('is-wide',true);document.documentElement.classList.toggle('virtual-landscape',rotatedView);
  const view=$('viewport');view.style.width=w+'px';view.style.height=h+'px';view.style.transform=rotatedView?'translateX('+pw+'px) rotate(90deg)':'none';
@@ -1076,10 +1102,12 @@ function render(now){requestAnimationFrame(render);const dt=Math.min(.04,(now-(l
  if(!(snap.self.knocked_until_visual>performance.now())&&!creating&&!editing&&!sheetOpen&&!menuOpen&&moveTrail.length<500&&!busy&&!acting&&!vehicleTransition&&!doorTransition&&!snap.space?.workshop&&$('confirm').style.display!=='flex'&&!document.hidden&&performance.now()-syncAt<12000){
   let x=input.x+((keys.d||keys.arrowright)?1:0)-((keys.a||keys.arrowleft)?1:0),y=input.y+((keys.s||keys.arrowdown)?1:0)-((keys.w||keys.arrowup)?1:0);
   if(snap.self.driving){
-   const max=(localFuel<=0?(catalog.fuel?.empty_speed||24)*.94:items[snap.self.driving].speed*.94*(.2+.8*(snap.self.condition??100)/100)),throttle=y<-.12?1:y>.12?-.45:driveThrottle>=0?driveThrottle:driveThrottle*.45,brake=pedals.brake||keys[' '];
+   const driveX=((keys.d||keys.arrowright)?1:0)-((keys.a||keys.arrowleft)?1:0);
+   const driveY=((keys.s||keys.arrowdown)?1:0)-((keys.w||keys.arrowup)?1:0);
+   const max=(localFuel<=0?(catalog.fuel?.empty_speed||24)*.94:items[snap.self.driving].speed*.94*(.2+.8*(snap.self.condition??100)/100)),throttle=driveY<0?1:driveY>0?-.45:driveThrottle>=0?driveThrottle:driveThrottle*.45,brake=pedals.brake||keys[' '];
    const previousSpeed=driveSpeed;
    driveSpeed=drivetrain.update({vehicle:snap.self.driving,speed:driveSpeed,cap:max,throttle,brake,hasFuel:localFuel>0,dt});
-   const steering=Math.max(-1,Math.min(1,x+steeringInput));
+   const steering=Math.max(-1,Math.min(1,driveX+steeringInput));
    const speedKmh=Math.abs(driveSpeed)*.22;
    drivingPose.steering+=(steering-drivingPose.steering)*(1-Math.exp(-dt/.085));
    const steerLimit=.12+.42/(1+(speedKmh/31)**1.5);
@@ -1095,7 +1123,7 @@ function render(now){requestAnimationFrame(render);const dt=Math.min(.04,(now-(l
    let clear=true;const ox=local.x,oy=local.y,steps=Math.max(1,Math.ceil(Math.hypot(nx-ox,ny-oy)/4));for(let i=1;i<=steps;i++){const px=ox+(nx-ox)*i/steps,py=oy+(ny-oy)*i/steps;if(!free(px,py)){clear=false;reportImpact(px,py);break;}local.x=px;local.y=py;recordStep(px,py);}if(clear)motion=Math.abs(driveSpeed);else driveSpeed=0;
   }else{
    if(perspectiveActive()){const v=cameraView.inputVector(x,y);x=v.x;y=v.y;}else if(streetProjection()){const v=cityArt.unproject(x,y);const strength=Math.min(1,Math.hypot(x,y)),length=Math.hypot(v.x,v.y)||1;x=v.x/length*strength;y=v.y/length*strength;}
-   const n=Math.hypot(x,y);if(n>.1){const strength=Math.min(1,(n-.1)/.65),speed=snap.home||snap.space?3.3:(catalog.map.walk_speed||55);x/=n;y/=n;
+   const n=Math.hypot(x,y);if(n>.005){const strength=Math.min(1,n),speed=snap.home||snap.space?3.3:(catalog.map.walk_speed||55);x/=n;y/=n;
     const nx=local.x+x*speed*strength*dt,ny=local.y+y*speed*strength*dt,ox=local.x,oy=local.y;
     if(free(nx,local.y)){local.x=nx;recordStep(local.x,local.y);}if(free(local.x,ny)){local.y=ny;recordStep(local.x,local.y);}
     motion=Math.hypot(local.x-ox,local.y-oy)/Math.max(dt,.001);const target=perspectiveActive()&&(snap.self.combat_mode||'free')!=='free'?cameraView.yaw:Math.atan2(y,x);local.angle+=Math.atan2(Math.sin(target-local.angle),Math.cos(target-local.angle))*Math.min(1,dt*18);
@@ -1148,7 +1176,7 @@ function combatMenu(){const root=showSheet('Руки и оружие');root.appe
 let weaponSelection=null,weaponChanging=false,weaponDesired=null;
 function weaponModes(){return ['free','fists',...(snap?.state.weapons||[]).filter(id=>['pistol','rifle'].includes(id))];}
 async function selectWeapon(mode){if(!weaponModes().includes(mode)||!ready)return;weaponSelection=mode;weaponDesired=mode;if(weaponChanging)return;weaponChanging=true;combatHeld=false;attackPointer=null;try{while(weaponSelection){const next=weaponSelection;weaponSelection=null;if(next===(snap.self.combat_mode||'free'))continue;if(fireFlight)await fireFlight;if(await send('combat_mode',{item:next})){combatTarget=null;worldTarget=null;}}}finally{weaponChanging=false;weaponDesired=null;}}
-weaponControl=window.SCMWeaponControl?.mount($('combatButton'),$('viewport'),{screen:()=>screen,point:clientPoint,enabled:()=>ready&&snap.self.scene==='city'&&!snap.state.interior&&!snap.boxing&&!snap.self.driving&&!sheetOpen&&!menuOpen,modes:weaponModes,current:()=>weaponDesired||snap?.self.combat_mode||'free',ammo:mode=>snap.state.ammo?.[mode]||0,select:selectWeapon});
+weaponControl=window.SCMWeaponControl?.mount($('combatButton'),$('viewport'),{screen:()=>screen,point:clientPoint,enabled:()=>ready&&snap?.self.scene==='city'&&!snap.state.interior&&!snap.boxing&&!snap.self.driving&&!sheetOpen&&!menuOpen&&!editing&&!acting&&!vehicleTransition&&!document.hidden&&$('confirm').style.display!=='flex',modes:weaponModes,current:()=>weaponDesired||snap?.self.combat_mode||'free',ammo:mode=>snap.state.ammo?.[mode]||0,select:selectWeapon});
 window.addEventListener('keydown',e=>{if(!ready||e.repeat||sheetOpen||menuOpen||snap.boxing||['INPUT','TEXTAREA','SELECT'].includes(document.activeElement?.tagName))return;if(['1','2','3','4'].includes(e.key)){const mode=weaponModes()[Number(e.key)-1];if(mode){e.preventDefault();selectWeapon(mode);}}else if(e.key?.toLowerCase()==='q'){e.preventDefault();const modes=weaponModes();selectWeapon(modes[(modes.indexOf(snap.self.combat_mode||'free')+1)%modes.length]);}});
 
 async function combatAttack(){return shootWorld();}
