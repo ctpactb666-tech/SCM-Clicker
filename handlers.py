@@ -3633,7 +3633,7 @@ KNOWN_MENU_BUTTON_TEXTS = {
     "➕ Создать пользователя", "➕ Добавить в участники сбора", "➕ Создать / Добавить участников бота",
     "👥 Пользователи бота", "🚫 Без регистрации", "🔎 Поиск по нику/тегу", "⛔ Заблокированные", "🗑 Удаление участников", "👤 Управление пользователями", "🎲 Гости SCM",
     "📋 Предварительный список гостей", "✍️ Вставить список гостей", "🔵 Гости сбора №2",
-    "🧾 Неподтверждённые чеки", "👥 Активность пользователей",
+    "🧾 Неподтверждённые чеки", "🧾 Отчёт для банка", "👥 Активность пользователей",
     "✅ Список отметившихся", "◀️ Пред", "След ▶️", "🔙 Назад",
     "🔒 Включить барьер до отметки", "🔓 Выключить барьер до отметки",
     "🧪 Тестовый сбор", "🔍 Сбор проверка", "✅ Перевести в реальный сбор", "❌ Завершить тестовый сбор",
@@ -9179,6 +9179,80 @@ def build_danger_zone_menu_text() -> str:
         "перед закрытием сбора и полным сбросом - но можно "
         "сделать и вручную в любой момент."
     )
+
+def can_download_bank_report(user_id: int) -> bool:
+    from game_contributions import director
+
+    return is_super_admin(user_id) and director(user_id)
+
+
+async def send_bank_report(message, user_id, *, period=None, collection_id=None):
+    from game_contributions import collection_reports
+
+    try:
+        report = await _run_bot_db(collection_reports, user_id, period or {}, collection_id)
+    except (ValueError, PermissionError) as exc:
+        await message.answer(str(exc), parse_mode=None)
+        return
+    except Exception:
+        logging.getLogger(__name__).exception("Could not generate SCM bank report")
+        await message.answer("Не удалось подготовить отчёт. Попробуйте позже.")
+        return
+
+    if len(report) > 50_000_000:
+        await message.answer("Файл слишком большой для Telegram. Выберите более короткий период.")
+        return
+    if collection_id is not None:
+        filename = f"SCM-collection-{collection_id}.pdf"
+    else:
+        filename = f"SCM-bank-report-{period['from']}-{period['to']}.zip"
+    await message.answer_document(types.BufferedInputFile(report, filename=filename))
+
+
+@router.message(F.text == "🧾 Отчёт для банка")
+async def open_bank_report(message: Message):
+    if message.chat.type != "private" or not can_download_bank_report(message.from_user.id):
+        return
+    buttons = [[InlineKeyboardButton(text=text, callback_data=f"scm_bank_report:{years}")
+                for years, text in [(1, "За год"), (2, "За 2 года"), (3, "За 3 года")]]]
+    await message.answer(
+        "🧾 Отчёт для банка\n\n"
+        "Выберите период. Бот пришлёт ZIP с отдельным PDF на каждый сбор. "
+        "В PDF входят подтверждённые взносы, данные игроков и приложенные чеки.\n\n"
+        "Один сбор: /bankreport 123 (где 123 — ID денежного сбора).\n"
+        "Свой период: /bankreport 2026-01-01 2026-01-31. "
+        "Период считается по дате открытия сбора по Москве.",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons),
+        parse_mode=None,
+    )
+
+
+@router.callback_query(F.data.in_({f"scm_bank_report:{years}" for years in (1, 2, 3)}))
+async def download_bank_report_period(callback: CallbackQuery):
+    if callback.message.chat.type != "private" or not can_download_bank_report(callback.from_user.id):
+        await callback.answer("Доступ закрыт", show_alert=True)
+        return
+    await callback.answer("Готовлю отчёт…")
+    years = int(callback.data.rsplit(":", 1)[1])
+    end = datetime.now(ZoneInfo("Europe/Moscow")).date()
+    start = end.replace(year=end.year - years, day=28 if end.month == 2 and end.day == 29 else end.day)
+    await send_bank_report(callback.message, callback.from_user.id,
+                           period={"from": start.isoformat(), "to": end.isoformat()})
+
+
+@router.message(Command("bankreport"))
+async def download_bank_report_command(message: Message, command: CommandObject):
+    user_id = message.from_user.id
+    if message.chat.type != "private" or not can_download_bank_report(user_id):
+        return
+    parts = (command.args or "").split()
+    if len(parts) == 1 and re.fullmatch(r"[1-9][0-9]{0,8}", parts[0]):
+        await send_bank_report(message, user_id, collection_id=int(parts[0]))
+    elif len(parts) == 2 and all(re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", part) for part in parts):
+        await send_bank_report(message, user_id, period={"from": parts[0], "to": parts[1]})
+    else:
+        await open_bank_report(message)
+
 
 async def send_receipt_warnings(message, page):
     from receipt_discipline import history
