@@ -452,8 +452,27 @@ function cockpit(o,M,m,p,motion){const b=M.builder(),{L,W,H,roof}=m,cf=m.front,c
  const clusterW=W*.24,clusterY=-W*.23,screenX=cf-7.18;imageFace(b,[point(screenX,clusterY-clusterW/2,dash-.6),point(screenX,clusterY+clusterW/2,dash-.6),point(screenX,clusterY+clusterW/2,dash+2.8),point(screenX,clusterY-clusterW/2,dash+2.8)],material('cluster',o.model,o.clusterSpeed??(o.speed||0)*.22,o.rpm??0,o.gear??(o.speed<0?'R':o.speed?'D':'P'),o.redline??6500),'instrument-cluster');const navW=W*(suv?.20:.17),navY=-1.4,navBottom=dash-.75,navTop=suv?dash+2.8:dash+1.8;imageFace(b,[point(screenX,navY,navBottom),point(screenX,navY+navW,navBottom),point(screenX,navY+navW,navTop),point(screenX,navY,navTop)],material('nav',o.model),'center-display');
  for(const y of [-W*.37,-.5,W*.31]){b.tube(point(cf-7.2,y,dash-1.65),point(cf-7.6,y,dash-1.65),.8,.8,'#141d24',14,'vent');for(let k=-1;k<2;k++)b.box(cf-7.65,y-.55,dash-1.87+k*.22,.1,1.1,.08,'#88959a','vent-slat');}
  b.box(cr+8,-1.7,5,cf-cr-10,3.4,3,trim,'center-console');b.tube(point(cf-12,0,8),point(cf-12,0,11),.25,.45,'#a6afb0',10,'gear');
- for(let i=0;i<36;i++){const a=i*Math.PI/18,c=(i+1)*Math.PI/18;b.tube(point(wheel.x,wheel.y+Math.cos(a)*radius,wheel.z+Math.sin(a)*radius),point(wheel.x,wheel.y+Math.cos(c)*radius,wheel.z+Math.sin(c)*radius),.32,.32,'#182128',8,'steering-rim');}for(let i=0;i<3;i++){const a=motion.steering*5+i*Math.PI*2/3;b.tube(wheel,point(wheel.x,wheel.y+Math.cos(a)*radius*.88,wheel.z+Math.sin(a)*radius*.88),.19,.23,'#a1abad',8,'steering-spoke');}b.sphere(wheel.x-.15,wheel.y,wheel.z,.38,.83,.83,'#303c43',14,8,'steering-hub');
- for(const side of [-1,1]){const a=(side<0?Math.PI:0)+motion.steering*1.5,hand=point(wheel.x-.25,wheel.y+Math.cos(a)*radius,wheel.z+Math.sin(a)*radius),elbow=point(cf-18,wheel.y+side*3,H-2);b.tube(elbow,hand,.8,.57,'#c49c7e',16,'driver-arm');b.sphere(hand.x,hand.y,hand.z,.7,.65,.85,'#cba88b',16,10,'driver-hand');for(let i=0;i<4;i++)b.tube(point(hand.x-.15,hand.y+(i-1.5)*.27,hand.z-.3),point(hand.x+.4,hand.y+(i-1.5)*.27,hand.z-.7),.12,.11,'#c7a286',7,'driver-finger');}
+ const rimSteps=32,rimSides=8,rim=[];
+ for(let i=0;i<rimSteps;i++){
+  const angle=i*Math.PI*2/rimSteps,ring=[];
+  for(let j=0;j<rimSides;j++){
+   const section=j*Math.PI*2/rimSides,r=radius+.32*Math.cos(section);
+   ring.push(point(wheel.x+.32*Math.sin(section),wheel.y+r*Math.cos(angle),wheel.z+r*Math.sin(angle)));
+  }
+  rim.push(ring);
+ }
+ for(let i=0;i<rimSteps;i++)for(let j=0;j<rimSides;j++){
+  const next=rim[(i+1)%rimSteps],k=(j+1)%rimSides;
+  b.face([rim[i][j],next[j],next[k],rim[i][k]],'#182128','steering-rim');
+ }
+ const wheelAngle=motion.steering*1.5;
+ for(let i=0;i<3;i++){
+  const angle=wheelAngle+i*Math.PI*2/3;
+  b.tube(wheel,point(wheel.x,wheel.y+Math.cos(angle)*radius*.88,wheel.z+Math.sin(angle)*radius*.88),
+   .19,.23,'#a1abad',8,'steering-spoke');
+ }
+ b.sphere(wheel.x-.15,wheel.y,wheel.z,.38,.83,.83,'#303c43',14,8,'steering-hub');
+ for(const side of [-1,1]){const a=(side<0?Math.PI:0)+wheelAngle,hand=point(wheel.x-.25,wheel.y+Math.cos(a)*radius,wheel.z+Math.sin(a)*radius),elbow=point(cf-18,wheel.y+side*3,H-2);b.tube(elbow,hand,.8,.57,'#c49c7e',16,'driver-arm');b.sphere(hand.x,hand.y,hand.z,.7,.65,.85,'#cba88b',16,10,'driver-hand');for(let i=0;i<4;i++)b.tube(point(hand.x-.15,hand.y+(i-1.5)*.27,hand.z-.3),point(hand.x+.4,hand.y+(i-1.5)*.27,hand.z-.7),.12,.11,'#c7a286',7,'driver-finger');}
  // Physical mirror housings and dynamic world reflections.
  for(const [index,side]of [[0,-1],[1,1]]){const x=cf-2,y=side*W*.59,z=H+4;b.box(x,y-1.8,z-1.2,1.2,3.6,2.4,'#222e36','mirror-housing');imageFace(b,[point(x-.05,y-1.55,z-.95),point(x-.05,y+1.55,z-.95),point(x-.05,y+1.55,z+.95),point(x-.05,y-1.55,z+.95)],o.mirrors?.[index]||null,'side-mirror');}const x=cf-3,z=roof-3;b.box(x,-2.8,z-1,1,5.6,2,'#1f2a31','rearview-frame');imageFace(b,[point(x-.05,-2.5,z-.8),point(x-.05,2.5,z-.8),point(x-.05,2.5,z+.8),point(x-.05,-2.5,z+.8)],o.mirrors?.[2]||null,'rearview-mirror');
  const skin=root.SCMFirstPersonArt?.skinTexture?.();if(skin)for(const f of b.faces)if(['driver-arm','driver-hand','driver-finger'].includes(f.name)){f.image=skin;f.color=[.92,.92,.92,1];for(const p of f.points){const center=wheel.y+(p.y>wheel.y?radius:-radius);p.u=Math.max(0,Math.min(1,.5+(p.y-center)/2));p.v=Math.max(0,Math.min(1,f.name==='driver-arm'?(p.z-H+2)/(roof-H+2):.5+(p.z-wheel.z)/2));if(p.tint){const light=Math.min(1,p.tint[0]/.76);p.tint=[light,light,light,1];}}} b.box(cf,-W*.43,H,L*.48-cf,W*.86,.5,o.color||'#4c636d','visible-hood');applySuspension(b.faces,o.suspension);return M.transform(b.faces,o).map(f=>({...f,vehicleOwner:o.owner,vehicleItem:o.item||o.model}));}

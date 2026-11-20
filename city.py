@@ -18,7 +18,7 @@ from roulette import is_admin, is_super, _wallet_read
 log=logging.getLogger('scm.city')
 Base = declarative_base()
 FLAG = 'scm_city_public_enabled'
-VERSION = 'city-alpha-48'
+VERSION = 'city-alpha-49'
 import city_workshop as workshop
 import sys
 WIDTH, HEIGHT = 3000, 2700
@@ -665,9 +665,20 @@ def collision_damage(speed):
     return max(1,min(30,round(20*(speed*.22/50)**2)))
 
 
-def overlaps_vehicle(x,y,v,radius):
-    dx,dy=x-v['x'],y-v['y'];c,s=math.cos(v['angle']),math.sin(v['angle'])
-    return abs(dx*c+dy*s)<30+radius and abs(-dx*s+dy*c)<17+radius
+# Match the exterior model footprints for the server's movement checks.
+VEHICLE_FOOTPRINTS = {
+    'compact': (57, 28), 'sedan': (68, 30), 'sport': (68, 32),
+    'g_class': (77, 33), 'gt_r': (74, 33), 'hyper': (73, 33), 'police': (68, 30),
+}
+
+
+def overlaps_vehicle(x, y, vehicle, radius):
+    dx, dy = x - vehicle['x'], y - vehicle['y']
+    cosine, sine = math.cos(vehicle['angle']), math.sin(vehicle['angle'])
+    length, width = VEHICLE_FOOTPRINTS.get(vehicle.get('model') or vehicle.get('item'), VEHICLE_FOOTPRINTS['sedan'])
+    forward = max(0, abs(dx * cosine + dy * sine) - length / 2)
+    lateral = max(0, abs(-dx * sine + dy * cosine) - width / 2)
+    return forward ** 2 + lateral ** 2 < radius ** 2
 
 
 class CityReceipt(Base):

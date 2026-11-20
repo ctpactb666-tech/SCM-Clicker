@@ -5,10 +5,11 @@ function gate(b,x,y,width,height,opening=0){const up=Math.max(0,Math.min(1,openi
 function transition({phase,at,duration},now){
  const clamp=value=>Math.max(0,Math.min(1,value));
  const t=clamp((now-at)/duration);
- if(phase==='approach')return {opening:clamp(t/.4),travel:clamp((t-.4)/.6)};
- if(phase==='leave')return {opening:clamp(t/.3),travel:clamp((t-.3)/.7)};
- if(phase==='depart')return {opening:1-clamp((t-.65)/.35),travel:clamp(t/.65)};
- return {opening:1-clamp((t-.7)/.3),travel:t};
+ const ease=value=>{const u=clamp(value);return u*u*(3-2*u);};
+ if(phase==='approach')return {opening:ease(t/.4),travel:ease((t-.4)/.6)};
+ if(phase==='leave')return {opening:ease(t/.3),travel:ease((t-.3)/.7)};
+ if(phase==='depart')return {opening:1-ease((t-.65)/.35),travel:ease(t/.65)};
+ return {opening:1-ease((t-.82)/.18),travel:ease(t/.92)};
 }
 function gates(plot){return [.2,.5,.8].map(f=>[plot.x+plot.w*f,plot.y+plot.h]);}
 function exterior(plot,opening=0,bay=1){const M=root.SCMSceneModels,b=M.builder(),x=plot.x,y=plot.y,w=plot.w,d=plot.h,front=y+d,height=60,ports=gates(plot).map(([x])=>x),width=92;
