@@ -532,6 +532,21 @@ class ClickerTransferReceipt(Base):
     )
 
 
+class ReceiptApproval(Base):
+    __tablename__ = "receipt_approvals"
+
+    id = Column(Integer, primary_key=True)
+    admin_id = Column(BigInteger, nullable=False, index=True)
+    player_id = Column(BigInteger, nullable=False)
+    source = Column(String(60), nullable=False)
+    contribution_id = Column(Integer, nullable=True, unique=True)
+    approved_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    level = Column(Integer, nullable=True)
+    supervisor_id = Column(BigInteger, nullable=True)
+    disciplined_at = Column(DateTime, nullable=True, index=True)
+    points_removed = Column(BigInteger, nullable=False, default=0)
+
+
 class PlusPoint(Base):
     """Лог начислений "+" в группе - каждая строка = одно событие, а не
     просто суммарный счётчик. Хранится полным логом (не просто числом в

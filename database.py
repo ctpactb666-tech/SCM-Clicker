@@ -2105,7 +2105,7 @@ class Database:
             raise
 
     def review_collection_two_topup(self, topup_id: int, approve: bool, admin_id: int,
-                                    expected_receipt_token: str = None):
+                                    expected_receipt_token: str = None, *, sanction_actor=None):
         """Apply an approved topup once, inside the same transaction as the decision."""
         from models import CollectionEntry, CollectionSlot, CollectionTopup
         if (type(topup_id) is not int or topup_id <= 0 or
@@ -2149,7 +2149,12 @@ class Database:
             topup.reviewed_by = admin_id
             from datetime import datetime
             topup.reviewed_at = datetime.now()
+            approval_id = None
+            if approve and topup.role == "donat" and sanction_actor is not None:
+                from receipt_discipline import record_approval
+                approval_id = record_approval(self.db, sanction_actor, topup.user_id, "Сбор №2 · докупка")
             self.db.commit()
+            topup.discipline_approval_id = approval_id
             return topup
         except Exception:
             self.db.rollback()
@@ -2690,7 +2695,7 @@ class Database:
             self.db.rollback()
             raise
 
-    def review_collection_receipt(self, slot_number: int, user_id: int, approve: bool, expected_receipt_token: str = None, *, require_identity=False):
+    def review_collection_receipt(self, slot_number: int, user_id: int, approve: bool, expected_receipt_token: str = None, *, require_identity=False, sanction_actor=None):
         """Approve/reject only an actually pending receipt in the given slot."""
         if slot_number not in (1, 2) or not self._valid_collection_profile_id(user_id):
             raise ValueError("Некорректный сбор или пользователь")
@@ -2752,8 +2757,13 @@ class Database:
                     key=f"scm_transfer_pending_receipt:2:{user_id}").first()
                 if marker is not None:
                     marker.value = ""
+            approval_id = None
+            if approve and entry.role == "donat" and sanction_actor is not None:
+                from receipt_discipline import record_approval
+                approval_id = record_approval(self.db, sanction_actor, user_id, f"Сбор №{slot_number}")
             self.db.commit()
             self.db.refresh(entry)
+            entry.discipline_approval_id = approval_id
             return entry
         except Exception:
             self.db.rollback()
@@ -3752,7 +3762,7 @@ class Database:
             self.db.rollback()
             raise
 
-    def approve_payment(self, user_id: int, *, expected_token=None, require_identity=False) -> tuple[Optional[Participant], str]:
+    def approve_payment(self, user_id: int, *, expected_token=None, require_identity=False, sanction_actor=None) -> tuple[Optional[Participant], str]:
         """Подтверждает чек ровно один раз даже при одновременном нажатии
         нескольких администраторов.
 
@@ -3858,8 +3868,13 @@ class Database:
                 key=f"scm_transfer_pending_receipt:1:{user_id}").first()
             if marker is not None:
                 marker.value = ""
+            approval_id = None
+            if role == ParticipantRole.DONAT and sanction_actor is not None:
+                from receipt_discipline import record_approval
+                approval_id = record_approval(self.db, sanction_actor, user_id, "Сбор №1 · докупка" if is_topup else "Сбор №1")
             self.db.commit()
             self.db.refresh(participant)
+            participant.discipline_approval_id = approval_id
             return participant, "OK"
         except Exception as e:
             self.db.rollback()

@@ -380,7 +380,15 @@ async def safe_callback_answer(callback: CallbackQuery, *args, **kwargs):
         if "query is too old" not in msg and "query id is invalid" not in msg and "response timeout expired" not in msg:
             raise
 
-async def update_all_admin_receipt_copies(bot, admin_messages_raw, base_caption, suffix_text, *, clicked=None):
+def receipt_warning_markup(approval_id, chat_id):
+    if approval_id is None or not is_super_admin(chat_id):
+        return None
+    return InlineKeyboardMarkup(inline_keyboard=[[
+        InlineKeyboardButton(text="⚠️ Сделать выговор", callback_data=f"receipt_warning:{approval_id}")
+    ]])
+
+
+async def update_all_admin_receipt_copies(bot, admin_messages_raw, base_caption, suffix_text, *, clicked=None, approval_id=None):
     """Чек рассылается КАЖДОМУ админу отдельным сообщением с одинаковой подписью.
     Раньше при нажатии 'Подтвердить'/'Отклонить' обновлялась только копия того
     админа, который нажал - у остальных кнопки продолжали висеть, будто чек ещё
@@ -426,7 +434,7 @@ async def update_all_admin_receipt_copies(bot, admin_messages_raw, base_caption,
             await asyncio.wait_for(
                 bot.edit_message_caption(
                     chat_id=admin_id, message_id=message_id,
-                    caption=new_caption, reply_markup=None, parse_mode=None),
+                    caption=new_caption, reply_markup=receipt_warning_markup(approval_id, admin_id), parse_mode=None),
                 timeout=7
             )
         except Exception as exc:
@@ -436,7 +444,7 @@ async def update_all_admin_receipt_copies(bot, admin_messages_raw, base_caption,
                 await asyncio.wait_for(
                     bot.edit_message_reply_markup(
                         chat_id=admin_id, message_id=message_id,
-                        reply_markup=None), timeout=7)
+                        reply_markup=receipt_warning_markup(approval_id, admin_id)), timeout=7)
                 logger.warning(
                     "Чек обработан: подпись копии %s/%s не обновилась, кнопки сняты: %s",
                     admin_id, message_id, str(exc)[:180])
@@ -5395,7 +5403,8 @@ async def receipt_approve(callback: CallbackQuery):
     def approve_snapshot():
         p_role = p_tickets = p_ruby_amount = p_total_price = admin_messages_raw = None
         with Database() as db:
-            participant, reason = db.approve_payment(user_id, expected_token=token, require_identity=True)
+            participant, reason = db.approve_payment(user_id, expected_token=token, require_identity=True,
+                                                     sanction_actor=callback.from_user.id)
             if participant is None:
                 outcome, finalized = primary_receipt_card_outcome(db, user_id, token)
             else:
@@ -5414,8 +5423,14 @@ async def receipt_approve(callback: CallbackQuery):
             # Payment totals were committed atomically by approve_payment().
 
         return (participant is not None, reason, outcome, finalized,
-                p_role, p_tickets, p_ruby_amount, p_total_price, admin_messages_raw)
-    approved, reason, outcome, finalized, p_role, p_tickets, p_ruby_amount, p_total_price, admin_messages_raw = await _run_bot_db(approve_snapshot)
+                p_role, p_tickets, p_ruby_amount, p_total_price, admin_messages_raw,
+                getattr(participant, "discipline_approval_id", None))
+    try:
+        (approved, reason, outcome, finalized, p_role, p_tickets, p_ruby_amount,
+         p_total_price, admin_messages_raw, approval_id) = await _run_bot_db(approve_snapshot)
+    except PermissionError as exc:
+        await safe_callback_answer(callback, str(exc), show_alert=True)
+        return
 
     if not approved:
         if finalized:
@@ -5427,7 +5442,7 @@ async def receipt_approve(callback: CallbackQuery):
     await update_all_admin_receipt_copies(
         callback.bot, admin_messages_raw, callback.message.caption,
         f"\n\n✅ *ПОДТВЕРЖДЕНО*\n👤 Одобрил: {admin_display_name(callback.from_user)}",
-        clicked=(callback.message.chat.id, callback.message.message_id)
+        clicked=(callback.message.chat.id, callback.message.message_id), approval_id=approval_id
     )
     await callback.answer("✅ Подтверждено")
 
@@ -9165,6 +9180,77 @@ def build_danger_zone_menu_text() -> str:
         "сделать и вручную в любой момент."
     )
 
+async def send_receipt_warnings(message, page):
+    from receipt_discipline import history
+
+    rows, more = await _run_bot_db(history, page)
+    buttons = []
+    if page:
+        buttons.append(InlineKeyboardButton(text="← Назад", callback_data=f"receipt_warnings:{page - 1}"))
+    if more:
+        buttons.append(InlineKeyboardButton(text="Дальше →", callback_data=f"receipt_warnings:{page + 1}"))
+    await message.answer(
+        "📋 Нарушения по чекам\n\n" + ("\n\n".join(rows) or "Нарушений нет."),
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[buttons]) if buttons else None,
+        parse_mode=None,
+    )
+
+
+@router.message(F.text == "📋 Нарушения по чекам")
+async def open_receipt_warnings(message: Message):
+    if message.chat.type == "private" and is_super_admin(message.from_user.id):
+        await send_receipt_warnings(message, 0)
+
+
+@router.callback_query(F.data.startswith("receipt_warnings:"))
+async def paginate_receipt_warnings(callback: CallbackQuery):
+    if callback.message.chat.type != "private" or not is_super_admin(callback.from_user.id):
+        await callback.answer("Доступ закрыт", show_alert=True)
+        return
+    page = callback.data.partition(":")[2]
+    if not page.isdigit() or len(page) > 6:
+        await callback.answer("Неверная страница", show_alert=True)
+        return
+    await callback.answer()
+    await send_receipt_warnings(callback.message, int(page))
+
+
+@router.callback_query(F.data.startswith("receipt_warning:"))
+async def warn_for_receipt(callback: CallbackQuery):
+    from receipt_discipline import apply_warning
+
+    if callback.message.chat.type != "private" or not is_super_admin(callback.from_user.id):
+        await callback.answer("Доступ закрыт", show_alert=True)
+        return
+    try:
+        approval_id = int(callback.data.partition(":")[2])
+        decision = await _run_bot_db(apply_warning, approval_id, callback.from_user.id)
+    except (ValueError, PermissionError) as exc:
+        await callback.answer(str(exc)[:180], show_alert=True)
+        return
+    if not decision.new:
+        await callback.answer(f"По этому чеку уже вынесено взыскание №{decision.level}.", show_alert=True)
+        return
+    if decision.level == 3:
+        Database._settings_cache.pop("dynamic_admin_ids", None)
+        invalidate_dynamic_admin_cache()
+    await callback.answer(f"Взыскание №{decision.level} сохранено")
+    notice = (f"⚠️ Нарушение №{decision.level} по банковскому чеку #{approval_id}.\n"
+              f"Причина: подтверждение чека с нарушением правил.\n"
+              f"Решение: {decision.label()}.")
+    if decision.level == 3:
+        notice += f"\nСписано Е-баллов: {decision.points}."
+    try:
+        await callback.bot.send_message(decision.admin_id, notice, parse_mode=None)
+    except Exception:
+        logger.exception("Не доставлено уведомление о взыскании по чеку %s", approval_id)
+        await callback.message.answer("Взыскание сохранено. Telegram не доставил уведомление администратору.")
+    try:
+        await callback.message.edit_reply_markup(reply_markup=None)
+    except Exception:
+        logger.warning("Не удалось убрать кнопку взыскания по чеку %s", approval_id)
+
+
 @router.message(F.text == "👑 Супер админ панель")
 async def handle_admin_danger_zone_btn(message: Message):
     """Доступ только супер-админам из .env (is_super_admin), не любому
@@ -9627,7 +9713,7 @@ def remember_collection_two_receipt_copies(
 
 async def finish_collection_two_receipt_copies(
         bot, *, user_id: int, file_id: str, caption: str, verdict: str,
-        actor: str = "", current_message=None) -> None:
+        actor: str = "", current_message=None, approval_id=None) -> None:
     """Close buttons on every known admin copy; failures never undo DB approval."""
     if verdict not in ("approved", "rejected", "stale"):
         return
@@ -9654,12 +9740,12 @@ async def finish_collection_two_receipt_copies(
         try:
             await asyncio.wait_for(bot.edit_message_caption(
                 chat_id=chat_id, message_id=message_id,
-                caption=final_caption, reply_markup=None, parse_mode=None,
+                caption=final_caption, reply_markup=receipt_warning_markup(approval_id, chat_id), parse_mode=None,
             ), timeout=10)
         except Exception:
             try:
                 await asyncio.wait_for(bot.edit_message_reply_markup(
-                    chat_id=chat_id, message_id=message_id, reply_markup=None,
+                    chat_id=chat_id, message_id=message_id, reply_markup=receipt_warning_markup(approval_id, chat_id),
                 ), timeout=10)
             except Exception:
                 logger.warning("Не удалось снять кнопки чека №2 в %s/%s",
@@ -9671,9 +9757,9 @@ async def finish_collection_two_receipt_copies(
         try:
             if hasattr(current_message, "edit_caption") and getattr(current_message, "caption", None):
                 await current_message.edit_caption(
-                    caption=final_caption, reply_markup=None, parse_mode=None)
+                    caption=final_caption, reply_markup=receipt_warning_markup(approval_id, current_message.chat.id), parse_mode=None)
             else:
-                await current_message.edit_reply_markup(reply_markup=None)
+                await current_message.edit_reply_markup(reply_markup=receipt_warning_markup(approval_id, current_message.chat.id))
         except Exception:
             logger.warning("Не удалось снять кнопки на текущем чеке №2 пользователя %s",
                            user_id)
@@ -9719,7 +9805,7 @@ def remember_collection_two_topup_copies(
 
 async def finish_collection_two_topup_copies(
         bot, *, topup_id: int, token: str, caption: str, verdict: str,
-        actor: str = "", current_message=None) -> None:
+        actor: str = "", current_message=None, approval_id=None) -> None:
     """Synchronize every topup review card, even after restart or a delivery race."""
     if verdict not in ("approved", "rejected", "stale"):
         return
@@ -9746,12 +9832,12 @@ async def finish_collection_two_topup_copies(
         try:
             await asyncio.wait_for(bot.edit_message_caption(
                 chat_id=chat_id, message_id=message_id,
-                caption=final_caption, reply_markup=None, parse_mode=None), timeout=10)
+                caption=final_caption, reply_markup=receipt_warning_markup(approval_id, chat_id), parse_mode=None), timeout=10)
         except Exception as exc:
             try:
                 await asyncio.wait_for(bot.edit_message_reply_markup(
                     chat_id=chat_id, message_id=message_id,
-                    reply_markup=None), timeout=10)
+                    reply_markup=receipt_warning_markup(approval_id, chat_id)), timeout=10)
             except Exception as markup_exc:
                 if "message is not modified" not in str(markup_exc).lower():
                     logger.warning(
@@ -9765,12 +9851,12 @@ async def finish_collection_two_topup_copies(
         try:
             if getattr(current_message, "caption", None):
                 await current_message.edit_caption(
-                    caption=final_caption, reply_markup=None, parse_mode=None)
+                    caption=final_caption, reply_markup=receipt_warning_markup(approval_id, current_message.chat.id), parse_mode=None)
             else:
-                await current_message.edit_reply_markup(reply_markup=None)
+                await current_message.edit_reply_markup(reply_markup=receipt_warning_markup(approval_id, current_message.chat.id))
         except Exception:
             try:
-                await current_message.edit_reply_markup(reply_markup=None)
+                await current_message.edit_reply_markup(reply_markup=receipt_warning_markup(approval_id, current_message.chat.id))
             except Exception:
                 logger.warning("Не удалось снять кнопки текущей докупки №2 %s", topup_id)
 
@@ -10758,6 +10844,7 @@ async def collection_two_review_receipt(callback: CallbackQuery):
                 reviewed_entry = db.review_collection_receipt(
                     2, user_id, approve=(decision == "yes"),
                     expected_receipt_token=receipt_token, require_identity=True,
+                    sanction_actor=callback.from_user.id,
                 )
                 # Only the real pending -> decided transition sends a new user notice.
                 role = reviewed_entry.role
@@ -10774,14 +10861,15 @@ async def collection_two_review_receipt(callback: CallbackQuery):
                 )
                 raw_time = db.get_collection_two_time()
                 start_time = raw_time if isinstance(raw_time, str) else ""
-            return role, tickets, diamonds, price, file_id, caption, start_time
-        role, tickets, diamonds, price, file_id, caption, start_time = await _run_bot_db(review_snapshot)
+            return (role, tickets, diamonds, price, file_id, caption, start_time,
+                    getattr(reviewed_entry, "discipline_approval_id", None))
+        role, tickets, diamonds, price, file_id, caption, start_time, approval_id = await _run_bot_db(review_snapshot)
         user_notice = format_collection_two_receipt_user_result(
             approved=(decision == "yes"), role=role,
             tickets=tickets, ruby_amount=diamonds,
             total_price=price, start_time=start_time,
         )
-    except (ValueError, TypeError) as exc:
+    except (ValueError, TypeError, PermissionError) as exc:
         # A second admin can press their still-visible copy after the first
         # admin already approved the SAME receipt. This is not a missing receipt
         # and must never result in another approval or another user notice.
@@ -10813,10 +10901,11 @@ async def collection_two_review_receipt(callback: CallbackQuery):
                              if status == "approved" else
                              "❌ Этот чек уже отклонён другим администратором.")
                     await callback.answer(label, show_alert=True)
-                    await finish_collection_two_receipt_copies(
-                        callback.bot, user_id=user_id, file_id=current_file,
-                        caption=caption, verdict=status, current_message=callback.message,
-                    )
+                    if status == "rejected":
+                        await finish_collection_two_receipt_copies(
+                            callback.bot, user_id=user_id, file_id=current_file,
+                            caption=caption, verdict=status, current_message=callback.message,
+                        )
                     return
                 # It was removed or replaced with another receipt: disable ONLY
                 # this old keyboard. Do not touch a newer pending application.
@@ -10843,7 +10932,7 @@ async def collection_two_review_receipt(callback: CallbackQuery):
         await finish_collection_two_receipt_copies(
             callback.bot, user_id=user_id, file_id=file_id,
             caption=caption, verdict="approved" if decision == "yes" else "rejected",
-            actor=admin_name, current_message=callback.message,
+            actor=admin_name, current_message=callback.message, approval_id=approval_id,
         )
     else:
         try:
@@ -14954,7 +15043,7 @@ async def collection_two_topup_review(callback: CallbackQuery):
         with Database() as db:
             topup = db.review_collection_two_topup(
                 int(parts[2]), approve=decision == "yes",
-                admin_id=callback.from_user.id, expected_receipt_token=parts[3])
+                admin_id=callback.from_user.id, expected_receipt_token=parts[3], sanction_actor=callback.from_user.id)
             entry = db.get_collection_entry(2, topup.user_id)
             if entry is None:
                 raise ValueError("Участник сбора №2 не найден")
@@ -14968,7 +15057,7 @@ async def collection_two_topup_review(callback: CallbackQuery):
                 topup.role, confirmed, pending=pending,
                 total_price=entry.total_price,
             )
-    except (ValueError, TypeError) as exc:
+    except (ValueError, TypeError, PermissionError) as exc:
         # No second credit is possible. Disable this administrator's stale
         # keyboard and show the actual DB rejection/previous-decision reason.
         try:
@@ -14985,7 +15074,8 @@ async def collection_two_topup_review(callback: CallbackQuery):
         actor=(getattr(callback.from_user, "full_name", "") or str(callback.from_user.id))
               + (f" (@{callback.from_user.username})"
                  if getattr(callback.from_user, "username", None) else ""),
-        current_message=callback.message)
+        current_message=callback.message,
+        approval_id=getattr(topup, "discipline_approval_id", None))
     await callback.answer("✅ Решение сохранено")
     verdict = "подтверждён" if decision == "yes" else "отклонён"
     await callback.message.answer(

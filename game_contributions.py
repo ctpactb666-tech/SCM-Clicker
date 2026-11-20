@@ -112,6 +112,8 @@ def init():
     if os.name == "posix":
         DOC_DIR.chmod(0o700)
     Base.metadata.create_all(engine, checkfirst=True)
+    from models import ReceiptApproval
+    ReceiptApproval.__table__.create(engine, checkfirst=True)
 
 
 def now():
@@ -383,6 +385,7 @@ def command(uid, data):
             if type(approved) is not bool:
                 raise ValueError("Укажите решение")
             transfer = None
+            approval_id = None
             if approved:
                 if data.get("bank_verified") is not True:
                     raise ValueError("Сверьте платёж с банковской выпиской")
@@ -393,6 +396,9 @@ def command(uid, data):
                     raise ValueError("Этот идентификатор банковской операции уже использован")
                 transfer = collect_transfer(data, pledge)
                 transfer["player"] = player_profile(db, pledge.user_id)
+                from receipt_discipline import record_approval
+                approval_id = record_approval(db, uid, pledge.user_id, "Реестр взносов",
+                                              contribution_id=pledge.id)
                 pledge.bank_operation = ref
                 pledge.rejection_reason = None
             else:
@@ -404,8 +410,10 @@ def command(uid, data):
                   "receipt_approved" if approved else "receipt_rejected",
                   bank_operation=pledge.bank_operation if approved else None,
                   reason=pledge.rejection_reason, transfer=transfer)
+            result = {"ok": True, "approval_id": approval_id,
+                      "collection_id": pledge.collection_id, "contribution_id": pledge.id}
             db.commit()
-            return {"ok": True}
+            return result
         if op == "close":
             require_director(uid)
             row = db.get(Collection, int(data.get("collection_id") or 0))
@@ -586,25 +594,39 @@ async def upload(request):
         return fail(str(exc), 403)
 
 
-async def notify_staff(collection_id, contribution_id):
+async def notify_staff(collection_id, contribution_id, *, approval_id=None):
     """Best-effort private message; the bank statement must still be checked."""
     token = os.getenv("BOT_TOKEN") or os.getenv("TELEGRAM_BOT_TOKEN")
     if not token:
         return
     try:
         from bank import ROOT_IDS, staff_ids
+        from config import config
         with SessionLocal() as db:
-            recipients = list(dict.fromkeys([*ROOT_IDS, *staff_ids(db)]))[:20]
+            recipients = (list(config.ADMIN_IDS) if approval_id else
+                          list(dict.fromkeys([*ROOT_IDS, *staff_ids(db)]))[:20])
+        if approval_id:
+            message = {
+                "text": (f"SCM · Чек подтверждён\nСбор №{collection_id}, заявка №{contribution_id}.\n"
+                         "Сам чек доступен в реестре взносов."),
+                "reply_markup": {"inline_keyboard": [[{
+                    "text": "⚠️ Сделать выговор", "callback_data": f"receipt_warning:{approval_id}",
+                }]]},
+            }
+        else:
+            message = {"text": (
+                f"SCM · Новый чек для проверки\nСбор №{collection_id}, заявка №{contribution_id}.\n"
+                "Принимайте только настоящий банковский чек об исполненном переводе. "
+                "Картинки, переписку и скриншоты незавершённых операций отклоняйте. "
+                "Сверьте зачисление в банковской выписке.")}
         import aiohttp
         async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=5)) as client:
             async def send(uid):
                 try:
-                    await client.post("https://api.telegram.org/bot" + token + "/sendMessage",
-                                      json={"chat_id": uid, "text":
-                                            f"SCM · Новый чек для проверки\nСбор №{collection_id}, заявка №{contribution_id}.\n"
-                                            "Принимайте только настоящий банковский чек об исполненном переводе. "
-                                            "Картинки, переписку и скриншоты незавершённых операций отклоняйте. "
-                                            "Сверьте зачисление в банковской выписке."})
+                    async with client.post("https://api.telegram.org/bot" + token + "/sendMessage",
+                                           json={"chat_id": uid, **message}) as response:
+                        if response.status != 200:
+                            log.warning("CONTRIBUTION_NOTIFY_UNAVAILABLE: HTTP %s", response.status)
                 except (aiohttp.ClientError, asyncio.TimeoutError):
                     log.warning("CONTRIBUTION_NOTIFY_UNAVAILABLE")
             await asyncio.gather(*(send(uid) for uid in recipients))
@@ -944,8 +966,12 @@ async def state_api(req):
 async def action_api(req):
     uid = principal(req)
     try:
-        return web.json_response(command(uid, await req.json()),
-                                 headers={"Cache-Control": "no-store"})
+        result = command(uid, await req.json())
+        approval_id = result.get("approval_id")
+        if approval_id:
+            await notify_staff(result["collection_id"], result["contribution_id"],
+                               approval_id=approval_id)
+        return web.json_response(result, headers={"Cache-Control": "no-store"})
     except PermissionError as exc:
         return fail(str(exc), 403)
     except (ValueError, TypeError) as exc:

@@ -31,6 +31,8 @@ class ContributionTests(unittest.TestCase):
         for item in self.patches:
             item.start()
         money.init()
+        with self.session.begin() as db:
+            db.add(models.Settings(key="dynamic_admin_ids", value="2"))
         money.command(1, {"action": "toggle", "enabled": True})
         self.terms = ("Я направляю взнос организатору для совместной покупки игрового пакета. "
                       "Зачисление подтверждается банковской выпиской. Возвраты учитываются отдельно. "
