@@ -794,8 +794,6 @@ if(cityDrawing&&sceneModels){
  const door=vehicleTransition&&vehicleTransition.car.model===model&&Math.hypot(x-vehicleTransition.car.x,y-vehicleTransition.car.y)<5?vehicleDoor():0;
  const reversing=own&&driveSpeed < -1;
  const pose={x,y,angle,color,model,condition,braking,reversing,key:key||(own?'own':model+':'+Math.round(x/20)+':'+Math.round(y/20)),time:performance.now(),night,door,steering:own?steeringInput*.5:undefined};
- // Keep live lamps, damage and moving door geometry when those details are visible.
- if(night<.35&&!braking&&!reversing&&condition>=90&&door===0&&vehicleSprites?.supports(model)&&vehicleSprites.draw(ctx,pose,cityArt))return;
  if(own&&night>.35)drawHeadlightPools(x,y,angle,model);
  sceneModels.overview(ctx,'vehicle',pose,cityArt);
  return;

@@ -62,10 +62,10 @@ function imageFace(b,points,image,name){b.face(points,'#ffffff',name,image);b.fa
 const trims={
  compact:{spokes:4,blade:1.8,tail:3.9,vent:.19,wing:0,accent:'#b8c1c5'},
  sedan:{spokes:7,blade:2.6,tail:6.4,vent:.24,wing:0,accent:'#c0c3bd'},
- sport:{spokes:5,blade:.9,tail:7.2,vent:.37,wing:1.8,accent:'#79919b'},
+ sport:{spokes:5,blade:.9,tail:7.2,vent:.37,wing:0,accent:'#79919b'},
  g_class:{spokes:6,blade:0,tail:3.1,vent:.17,wing:0,accent:'#afbdbd'},
  gt_r:{spokes:6,blade:1.3,tail:0,vent:.28,wing:3.7,accent:'#737f91'},
- hyper:{spokes:8,blade:.7,tail:8.2,vent:.42,wing:1.1,accent:'#74a6af'},
+ hyper:{spokes:8,blade:.7,tail:8.2,vent:.42,wing:0,accent:'#74a6af'},
  police:{spokes:5,blade:2.1,tail:6.4,vent:.26,wing:0,accent:'#8aacc1'}
 };
 const exhaustLayouts={
@@ -149,12 +149,12 @@ const bodyShapes={
 };
 // Silhouette dimensions are model-specific. The chassis retains its original axle positions.
 const coachwork={
- compact:{roof:20.4,front:14,rear:-20,roofFront:3,roofRear:-16,shoulder:.7},
- sedan:{roof:19.7,front:16,rear:-21,roofFront:4,roofRear:-12,shoulder:1.05},
- sport:{roof:17.4,front:12,rear:-22,roofFront:1,roofRear:-9,shoulder:1.5},
- g_class:{roof:29.4,front:12.8,rear:-29,roofFront:8.4,roofRear:-24,shoulder:.82},
- gt_r:{roof:18.9,front:13,rear:-22,roofFront:2,roofRear:-11,shoulder:1.4},
- hyper:{roof:15.7,front:15,rear:-23,roofFront:0,roofRear:-8,shoulder:1.7},
+ compact:{roof:20.8,front:13,rear:-22,roofFront:3,roofRear:-17,shoulder:.65},
+ sedan:{roof:20.2,front:13,rear:-19,roofFront:3,roofRear:-10,shoulder:.9},
+ sport:{roof:18.8,front:10,rear:-29,roofFront:1,roofRear:-12,shoulder:1.5},
+ g_class:{roof:27.9,front:11.1,rear:-32,roofFront:8.9,roofRear:-29,shoulder:.75},
+ gt_r:{roof:19.5,front:11,rear:-25,roofFront:2,roofRear:-12,shoulder:1.5},
+ hyper:{roof:16.6,front:13,rear:-26,roofFront:3,roofRear:-12,shoulder:1.8},
  police:{roof:19.7,front:16,rear:-21,roofFront:4,roofRear:-12,shoulder:1.05}
 };
 function create(o,M){const m=M.vehicleSpecs[o.model]||M.vehicleSpecs.sedan,p=profiles[o.model]||profiles.sedan,b=M.builder(),{L,W,H}=m,body=coachwork[o.model]||coachwork.sedan,roof=body.roof,trim=trims[o.model]||trims.sedan,shape=bodyShapes[o.model]||bodyShapes.sedan,paint=o.model==='police'?'#e0e5e2':o.color||'#49606a',black='#17232a',chrome='#a5b4b8',glass='#253d48',suv=o.model==='g_class',motion=o._motion||M.track('car:'+(o.key??o.owner+':'+o.item),o,o.time||0),detail=o.detail!==false,r=p.tire,cf=body.front,cr=body.rear,door=Math.max(0,Math.min(1,o.door||0))*1.2;
@@ -407,6 +407,11 @@ function create(o,M){const m=M.vehicleSpecs[o.model]||M.vehicleSpecs.sedan,p=pro
   }
   b.box(x+.08,yy-2.45,4.25,.45,4.9,1.5,'#17242b','suv-bumper-insert');
   b.tube(point(x+.57,yy-1.82,5.0),point(x+.57,yy+1.82,5.0),.13,.13,lit,6,'suv-fog-strip');
+ }else if(o.model==='sport'){
+  const x=L*.424,y=side*W*.37,z=bonnetHeight(x,.84)+.27;
+  b.sphere(x,y,z,2.7,1.9,.53,'#354650',16,5,'headlamp-housing');
+  b.sphere(x+.21,y,z+.3,2.15,1.47,.30,o.night>.35?'#fff4d0':'#a9c9d9',16,5,'headlamp');
+  b.sphere(x+.35,y,z+.53,.69,.65,.20,'#eff3eb',12,4,'lamp-lens');
  }else{
   const nose=L*.501,z=belt(L*.49)-1.75,lit=o.night>.35?'#fff2c7':'#d7eaf1';
   const inner=side*(W*.34-shape.lamp),outer=side*(W*.34+shape.lamp);
@@ -474,6 +479,31 @@ function create(o,M){const m=M.vehicleSpecs[o.model]||M.vehicleSpecs.sedan,p=pro
     b.tube(point(start,side*W*.515,H-4.7),point(end,side*W*.515,H-4.7),.21,.21,'#213139',6,'suv-body-moulding');
    }
 
+  }
+ }
+ if(o.model==='hyper'){
+  // Trace the curved side signature against the actual side panel.
+  const outline=[[-23,.34],[-25,.62],[-23,.88],[-18,.97],[-12,.91],
+   [-7,.78],[-4,.61],[-5,.44],[-10,.32],[-16,.27],[-23,.34]];
+  for(const side of [-1,1])for(let i=1;i<outline.length;i++){
+   const [x0,h0]=outline[i-1],[x1,h1]=outline[i];
+   const a=panel(x0,side,h0),c=panel(x1,side,h1);
+   a.y+=side*.19;c.y+=side*.19;
+   b.tube(a,c,.19,.19,'#b8c8cd',6,'hyper-side-arc');
+  }
+  const nose=L*.502,grilleZ=p.bumper+1.84;
+  for(let i=0;i<16;i++){
+   const a=i*Math.PI/8,c=(i+1)*Math.PI/8;
+   b.tube(point(nose,Math.cos(a)*2.75,grilleZ+Math.sin(a)*1.66),
+    point(nose,Math.cos(c)*2.75,grilleZ+Math.sin(c)*1.66),.15,.15,
+    '#a6b7bf',5,'hyper-grille-surround');
+  }
+ }
+ if(suv){
+  for(const side of [-1,1]){
+   b.box(-23.0,side*W*.418-.20,H+.1,1.28,.4,roof-H-.32,paint,'utility-quarter-pillar');
+   b.box(L*.345,side*W*.33-.55,belt(L*.345)+.9,2.2,1.1,.42,
+    o.night>.35?'#f5b762':'#b57636','utility-fender-marker');
   }
  }
  const back=-L*.492;
