@@ -83,6 +83,28 @@ function section(rows,t){
  const u=Math.max(0,Math.min(1,(t-a[0])/(b[0]-a[0])));
  return a.slice(1).map((v,i)=>v+(b[i+1]-v)*u);
 }
+function bodyTop({L,W,H},model,t,side){
+ const [width,shoulder,crown]=section(shells[model],t);
+ return {x:t*L,y:side*W*.5*width,z:H*(crown+(shoulder-crown)*side*side),
+  normal:{x:t,y:side*.65,z:1}};
+}
+function utilityFenders(b,m,p,paint,detail){
+ const steps=detail?16:8;
+ for(const axle of p.axles)for(const side of [-1,1]){
+  const edge=(angle,t)=>{
+   const inner=p.tire+.92, radius=inner+t*1.30;
+   return {x:axle+radius*Math.cos(angle),y:side*m.W*.5*(1.052-.035*t),
+    z:p.tire+radius*Math.sin(angle)};
+  };
+  for(let i=0;i<steps;i++){
+   const a=i*Math.PI/steps,c=(i+1)*Math.PI/steps;
+   const innerA=edge(a,0),innerC=edge(c,0);
+   b.face([innerA,innerC,edge(c,1),edge(a,1)],paint,'utility-fender-flare');
+   const inset=q=>({...q,y:q.y-side*1.75});
+   b.face([innerA,inset(innerA),inset(innerC),innerC],'#263039','utility-wheel-well');
+  }
+ }
+}
 function assembleShell(b,o,m,p,model,paint,detail){
  const {L,W,H}=m,half=W/2,shape=shells[model],cab=cabins[model],steps=detail?12:6;
  const point=(x,y,z)=>({x,y,z});
@@ -92,10 +114,7 @@ function assembleShell(b,o,m,p,model,paint,detail){
  const hinge=point(front*L,-half*.90,0);
  const rotate=q=>({...q,x:hinge.x+(q.x-hinge.x)*cos-(q.y-hinge.y)*sin,
   y:hinge.y+(q.x-hinge.x)*sin+(q.y-hinge.y)*cos});
- const top=(t,side)=>{
-  const [w,a,c]=section(shape,t);
-  return {...point(t*L,side*half*w,H*(c+(a-c)*side*side)),normal:{x:t,y:side*.65,z:1}};
- };
+ const top=(t,side)=>bodyTop(m,model,t,side);
  const arch=p.tire+.85;
  const sidePoint=(t,side,v)=>{
   const edge=top(t,side),distance=Math.min(...p.axles.map(a=>Math.abs(a-edge.x)));
@@ -239,15 +258,20 @@ function create(o,M){
  if(o.cockpit)return cockpit(o,M,m,p,motion);
  b.face(Array.from({length:20},(_,i)=>point(Math.cos(i*Math.PI/10)*L*.51,Math.sin(i*Math.PI/10)*W*.55,.18)),[.04,.065,.08,.24],'shadow');
  const {top,sideSurface}=assembleShell(b,o,m,p,model,paint,detail);
+ if(suv)utilityFenders(b,m,p,paint,detail);
  const front=L/2,back=-L/2,roof=H*cabins[model][3][2];
  frontClip(b,model,front,top(.5,1).y,p.bumper,t=>top(.5,t).z,paint,detail);
  const head=o.night>.35?'#fff1cf':'#b9d1df',tail=o.braking?'#ff9380':'#a92b40';
  for(const side of [-1,1]){
   const y=side*W*.34,z=top(.5,side*.68).z-1.45;
   if(suv){
-   b.tube(point(front+.34,y,z-.65),point(front+.61,y,z-.65),2.04,2.04,black,16,'headlamp-housing');
-   b.tube(point(front+.64,y,z-.65),point(front+.71,y,z-.65),1.65,1.59,head,16,'headlamp');
-   b.sphere(front+.75,y,z-.65,.14,1.29,1.28,'#516576',10,5,'lamp-lens');
+   const lampZ=z-.53;
+   b.box(front+.35,y-2.6,lampZ-2.25,.48,5.2,4.5,paint,'utility-headlamp-surround');
+   b.tube(point(front+.82,y,lampZ),point(front+.94,y,lampZ),2.05,2.04,black,16,'headlamp-housing');
+   b.tube(point(front+.95,y,lampZ),point(front+1.05,y,lampZ),1.68,1.64,head,16,'headlamp');
+   b.sphere(front+1.06,y,lampZ,.16,1.33,1.32,'#516576',10,5,'lamp-lens');
+   const marker=top(.43,side*.83);
+   b.box(marker.x-.78,marker.y-.38,marker.z+.13,1.56,.76,.28,'#df9d45','utility-fender-marker');
   }else if(model==='sport'){
    const lens=top(.399,side*.76);
    b.sphere(lens.x,lens.y,lens.z+.10,2.52,1.73,.55,black,14,6,'headlamp-housing');
@@ -285,6 +309,7 @@ function create(o,M){
   }
  }
  if(suv){
+  b.box(front+.27,-W*.42,p.bumper+.18,.94,W*.84,.76,'#aebbc3','utility-bumper-trim');
   b.tube(point(back,0,16),point(back-4.5,0,16),5.9,5.9,black,20,'spare-tire');
   b.tube(point(back-4.5,0,16),point(back-5,0,16),4.9,4.8,paint,20,'spare-cover');
  }
@@ -353,7 +378,7 @@ function create(o,M){
   material('police','police'),'police-rear-lettering');
  }
  // Coherent highlights and damage stay attached to each physical panel.
- const rgb=/^#[0-9a-f]{6}$/i.test(paint)?[1,3,5].map(i=>parseInt(paint.slice(i,i+2),16)/255):[.3,.4,.45];for(const f of b.faces){if(['body','front-clip','rear-bumper','rear-deck','hood','roof','driver-door','spare-cover','arch-lip'].includes(f.name)){for(const q of f.points){const n=q.normal||{x:0,y:0,z:1};const reflection=Math.max(0,n.z*.76-n.y*.34+n.x*.24);const height=Math.min(1,q.z/Math.max(1,H));const glint=reflection**3;const k=.48+.38*height+.2*reflection;q.tint=rgb.map((c,i)=>Math.min(1,c*k+reflection*[.10,.14,.19][i]+glint*.12)).concat(1);}}if(['windshield','rear-window','side-window','driver-glass'].includes(f.name))for(const q of f.points){const k=Math.max(0,Math.min(1,(q.z-H)/(roof-H)));const reflection=Math.exp(-((k-.7)**2)/.044);q.tint=[.08+k*.12+reflection*.07,.15+k*.19+reflection*.10,.20+k*.24+reflection*.12,1];}}
+ const rgb=/^#[0-9a-f]{6}$/i.test(paint)?[1,3,5].map(i=>parseInt(paint.slice(i,i+2),16)/255):[.3,.4,.45];for(const f of b.faces){if(['body','front-clip','rear-bumper','rear-deck','hood','utility-fender-flare','roof','driver-door','spare-cover','arch-lip'].includes(f.name)){for(const q of f.points){const n=q.normal||{x:0,y:0,z:1};const reflection=Math.max(0,n.z*.76-n.y*.34+n.x*.24);const height=Math.min(1,q.z/Math.max(1,H));const glint=reflection**3;const k=.48+.38*height+.2*reflection;q.tint=rgb.map((c,i)=>Math.min(1,c*k+reflection*[.10,.14,.19][i]+glint*.12)).concat(1);}}if(['windshield','rear-window','side-window','driver-glass'].includes(f.name))for(const q of f.points){const k=Math.max(0,Math.min(1,(q.z-H)/(roof-H)));const reflection=Math.exp(-((k-.7)**2)/.044);q.tint=[.08+k*.12+reflection*.07,.15+k*.19+reflection*.10,.20+k*.24+reflection*.12,1];}}
  const condition=o.condition??100;if(condition<90){for(const side of [-1,1])for(let i=0;i<Math.min(8,Math.ceil((100-condition)/12));i++){const x=-L*.2+i*2,z=H-2-i*.6;b.tube(point(x,side*W*.493,z),point(x+5,side*W*.493,z-1.5),.09,.06,'#57636b',4,'damage-scratch');}if(condition<40)b.sphere(L*.32,0,H+2,2,2,1,'#363d40',8,4,'bonnet-dent');}
  const pose=o.suspension||((o.bodyPitch||o.bodyRoll)?{body:0,pitch:o.bodyPitch||0,roll:o.bodyRoll||0}:null);
  applySuspension(b.faces,pose);
@@ -415,6 +440,14 @@ function cockpit(o,M,m,p,motion){const b=M.builder(),{L,W,H,roof}=m,cf=m.front,c
  for(const side of [-1,1]){const a=(side<0?Math.PI:0)+wheelAngle,hand=point(wheel.x-.25,wheel.y+Math.cos(a)*radius,wheel.z+Math.sin(a)*radius),elbow=point(cf-18,wheel.y+side*3,H-2);b.tube(elbow,hand,.8,.57,'#c49c7e',16,'driver-arm');b.sphere(hand.x,hand.y,hand.z,.7,.65,.85,'#cba88b',16,10,'driver-hand');for(let i=0;i<4;i++)b.tube(point(hand.x-.15,hand.y+(i-1.5)*.27,hand.z-.3),point(hand.x+.4,hand.y+(i-1.5)*.27,hand.z-.7),.12,.11,'#c7a286',7,'driver-finger');}
  // Physical mirror housings and dynamic world reflections.
  for(const [index,side]of [[0,-1],[1,1]]){const x=cf-2,y=side*W*.59,z=H+4;b.box(x,y-1.8,z-1.2,1.2,3.6,2.4,'#222e36','mirror-housing');imageFace(b,[point(x-.05,y-1.55,z-.95),point(x-.05,y+1.55,z-.95),point(x-.05,y+1.55,z+.95),point(x-.05,y-1.55,z+.95)],o.mirrors?.[index]||null,'side-mirror');}const x=cf-3,z=roof-3;b.box(x,-2.8,z-1,1,5.6,2,'#1f2a31','rearview-frame');imageFace(b,[point(x-.05,-2.5,z-.8),point(x-.05,2.5,z-.8),point(x-.05,2.5,z+.8),point(x-.05,-2.5,z+.8)],o.mirrors?.[2]||null,'rearview-mirror');
- const skin=root.SCMFirstPersonArt?.skinTexture?.();if(skin)for(const f of b.faces)if(['driver-arm','driver-hand','driver-finger'].includes(f.name)){f.image=skin;f.color=[.92,.92,.92,1];for(const p of f.points){const center=wheel.y+(p.y>wheel.y?radius:-radius);p.u=Math.max(0,Math.min(1,.5+(p.y-center)/2));p.v=Math.max(0,Math.min(1,f.name==='driver-arm'?(p.z-H+2)/(roof-H+2):.5+(p.z-wheel.z)/2));if(p.tint){const light=Math.min(1,p.tint[0]/.76);p.tint=[light,light,light,1];}}} b.box(cf,-W*.43,H,L*.48-cf,W*.86,.5,o.color||'#4c636d','visible-hood');applySuspension(b.faces,o.suspension);return M.transform(b.faces,o).map(f=>({...f,vehicleOwner:o.owner,vehicleItem:o.item||o.model}));}
+ const skin=root.SCMFirstPersonArt?.skinTexture?.();if(skin)for(const f of b.faces)if(['driver-arm','driver-hand','driver-finger'].includes(f.name)){f.image=skin;f.color=[.92,.92,.92,1];for(const p of f.points){const center=wheel.y+(p.y>wheel.y?radius:-radius);p.u=Math.max(0,Math.min(1,.5+(p.y-center)/2));p.v=Math.max(0,Math.min(1,f.name==='driver-arm'?(p.z-H+2)/(roof-H+2):.5+(p.z-wheel.z)/2));if(p.tint){const light=Math.min(1,p.tint[0]/.76);p.tint=[light,light,light,1];}}} if(suv){
+  const start=cabins.g_class.at(-1)[0];
+  for(let i=0;i<6;i++)for(let j=0;j<8;j++){
+   const a=start+(.5-start)*i/6,c=start+(.5-start)*(i+1)/6;
+   const u=j/4-1,v=(j+1)/4-1;
+   b.face([bodyTop(m,'g_class',a,u),bodyTop(m,'g_class',c,u),
+    bodyTop(m,'g_class',c,v),bodyTop(m,'g_class',a,v)],o.color||'#4c636d','visible-hood');
+  }
+ }else b.box(cf,-W*.43,H,L*.48-cf,W*.86,.5,o.color||'#4c636d','visible-hood');applySuspension(b.faces,o.suspension);return M.transform(b.faces,o).map(f=>({...f,vehicleOwner:o.owner,vehicleItem:o.item||o.model}));}
 root.SCMVehicleModels={create,profiles,material,suspension};if(typeof module!=='undefined')module.exports=root.SCMVehicleModels;
 })(typeof window!=='undefined'?window:globalThis);
