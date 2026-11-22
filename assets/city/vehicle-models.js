@@ -105,6 +105,40 @@ function utilityFenders(b,m,p,paint,detail){
   }
  }
 }
+function utilityRear(b,o,m,p,paint,detail){
+ const {L,W,H}=m,back=-L/2;
+ const point=(x,y,z)=>({x,y,z});
+ const sill=bodyTop(m,'g_class',-.5,1);
+ const [hatch,rearWindow]=cabins.g_class;
+ const bottom=p.bumper+2.2;
+ // The lower panel joins the rising rear glazing at its base.
+ const left=point(back,-sill.y,sill.z),right=point(back,sill.y,sill.z);
+ const hatchY=W*.5*hatch[1],hatchZ=H*hatch[2];
+ b.face([left,right,point(hatch[0]*L,hatchY,hatchZ),
+  point(hatch[0]*L,-hatchY,hatchZ)],paint,'utility-tailgate-panel');
+ for(const side of [-1,1]){
+  if(detail){
+   const y=side*W*.348;
+   b.tube(point(back-.09,y,bottom),point(back-.09,y,sill.z),.075,.075,'#3d4a51',5,'utility-tailgate-seam');
+  }
+  const y=side*W*.405,z=H*.72;
+  const lamp=o.braking?'#ff7964':'#ad3444';
+  b.box(back-.58,y-1.43,z-.69,.62,2.86,1.39,'#303940','utility-tail-lamp-housing');
+  b.box(back-.64,y-1.27,z-.53,.15,2.54,1.06,lamp,'tail-lamp');
+  if(detail)b.box(back-.70,y-1.05,z+.17,.08,2.1,.17,o.braking?'#ffd0b5':'#e07879','utility-tail-light-strip');
+  b.box(back-.78,y-.7,p.bumper+.62,.19,1.4,.39,o.reversing?'#fff5da':'#647987','reverse-light');
+ }
+ b.box(back-.77,-W*.445,p.bumper,.95,W*.89,1.19,'#39464e','utility-rear-bumper');
+ b.box(back-.83,-W*.29,p.bumper+1.12,.54,W*.58,.36,'#a9b8bf','utility-rear-step');
+ const brakeX=rearWindow[0]*L-.24,brakeZ=rearWindow[2]*H-.28;
+ b.box(brakeX,-W*.15,brakeZ,.22,W*.30,.24,o.braking?'#ffac91':'#672e3a','utility-center-brake-light');
+ const spareZ=H+2.15,segments=detail?24:12;
+ b.tube(point(back+1.38,0,spareZ),point(back-1.02,0,spareZ),2.7,2.7,'#38454d',segments,'utility-spare-mount');
+ b.tube(point(back-1.02,0,spareZ),point(back-4.25,0,spareZ),5.92,5.88,'#202830',segments,'spare-tire');
+ b.tube(point(back-4.25,0,spareZ),point(back-4.51,0,spareZ),5.18,4.94,'#a9b7c0',segments,'utility-spare-rim');
+ b.tube(point(back-4.51,0,spareZ),point(back-4.81,0,spareZ),4.94,4.72,paint,segments,'spare-cover');
+ if(detail)b.box(back-.33,-W*.31,H*.83,.42,2.35,.35,'#abb9bf','utility-tailgate-handle');
+}
 function assembleShell(b,o,m,p,model,paint,detail){
  const {L,W,H}=m,half=W/2,shape=shells[model],cab=cabins[model],steps=detail?12:6;
  const point=(x,y,z)=>({x,y,z});
@@ -291,11 +325,11 @@ function create(o,M){
   const rearZ=top(-.5,side*.65).z-1.36;
   if(model==='gt_r'){
    for(const u of [.28,.40])b.tube(point(back-.07,side*W*u,rearZ),point(back-.31,side*W*u,rearZ),1.30,1.16,tail,16,'round-tail');
-  }else if(model!=='hyper'){
-   const a=side*W*(suv?.31:.21),c=side*W*(suv?.43:.41);
-   b.tube(point(back-.1,a,rearZ),point(back-.14,c,rearZ+.43),suv?.61:.38,suv?.61:.37,tail,6,'tail-lamp');
+  }else if(model!=='hyper'&&!suv){
+   const a=side*W*.21,c=side*W*.41;
+   b.tube(point(back-.1,a,rearZ),point(back-.14,c,rearZ+.43),.38,.37,tail,6,'tail-lamp');
   }
-  b.box(back-.25,y-.57,p.bumper+.48,.28,1.14,.37,o.reversing?'#fff5da':'#647987','reverse-light');
+  if(!suv)b.box(back-.25,y-.57,p.bumper+.48,.28,1.14,.37,o.reversing?'#fff5da':'#647987','reverse-light');
   if(suv){
    const railY=side*W*.34;
    b.tube(point(-L*.34,railY,roof+.67),point(L*.074,railY,roof+.67),.23,.23,chrome,6,'utility-roof-rail');
@@ -310,8 +344,7 @@ function create(o,M){
  }
  if(suv){
   b.box(front+.27,-W*.42,p.bumper+.18,.94,W*.84,.76,'#aebbc3','utility-bumper-trim');
-  b.tube(point(back,0,16),point(back-4.5,0,16),5.9,5.9,black,20,'spare-tire');
-  b.tube(point(back-4.5,0,16),point(back-5,0,16),4.9,4.8,paint,20,'spare-cover');
+  utilityRear(b,o,m,p,paint,detail);
  }
  if(model==='gt_r'){
   for(const side of [-1,1])b.tube(point(-L*.43,side*W*.28,H),point(-L*.44,side*W*.28,H+4.3),.28,.23,black,6,'wing-support');
@@ -378,7 +411,7 @@ function create(o,M){
   material('police','police'),'police-rear-lettering');
  }
  // Coherent highlights and damage stay attached to each physical panel.
- const rgb=/^#[0-9a-f]{6}$/i.test(paint)?[1,3,5].map(i=>parseInt(paint.slice(i,i+2),16)/255):[.3,.4,.45];for(const f of b.faces){if(['body','front-clip','rear-bumper','rear-deck','hood','utility-fender-flare','roof','driver-door','spare-cover','arch-lip'].includes(f.name)){for(const q of f.points){const n=q.normal||{x:0,y:0,z:1};const reflection=Math.max(0,n.z*.76-n.y*.34+n.x*.24);const height=Math.min(1,q.z/Math.max(1,H));const glint=reflection**3;const k=.48+.38*height+.2*reflection;q.tint=rgb.map((c,i)=>Math.min(1,c*k+reflection*[.10,.14,.19][i]+glint*.12)).concat(1);}}if(['windshield','rear-window','side-window','driver-glass'].includes(f.name))for(const q of f.points){const k=Math.max(0,Math.min(1,(q.z-H)/(roof-H)));const reflection=Math.exp(-((k-.7)**2)/.044);q.tint=[.08+k*.12+reflection*.07,.15+k*.19+reflection*.10,.20+k*.24+reflection*.12,1];}}
+ const rgb=/^#[0-9a-f]{6}$/i.test(paint)?[1,3,5].map(i=>parseInt(paint.slice(i,i+2),16)/255):[.3,.4,.45];for(const f of b.faces){if(['body','front-clip','rear-bumper','rear-deck','hood','utility-fender-flare','utility-tailgate-panel','roof','driver-door','spare-cover','arch-lip'].includes(f.name)){for(const q of f.points){const n=q.normal||{x:0,y:0,z:1};const reflection=Math.max(0,n.z*.76-n.y*.34+n.x*.24);const height=Math.min(1,q.z/Math.max(1,H));const glint=reflection**3;const k=.48+.38*height+.2*reflection;q.tint=rgb.map((c,i)=>Math.min(1,c*k+reflection*[.10,.14,.19][i]+glint*.12)).concat(1);}}if(['windshield','rear-window','side-window','driver-glass'].includes(f.name))for(const q of f.points){const k=Math.max(0,Math.min(1,(q.z-H)/(roof-H)));const reflection=Math.exp(-((k-.7)**2)/.044);q.tint=[.08+k*.12+reflection*.07,.15+k*.19+reflection*.10,.20+k*.24+reflection*.12,1];}}
  const condition=o.condition??100;if(condition<90){for(const side of [-1,1])for(let i=0;i<Math.min(8,Math.ceil((100-condition)/12));i++){const x=-L*.2+i*2,z=H-2-i*.6;b.tube(point(x,side*W*.493,z),point(x+5,side*W*.493,z-1.5),.09,.06,'#57636b',4,'damage-scratch');}if(condition<40)b.sphere(L*.32,0,H+2,2,2,1,'#363d40',8,4,'bonnet-dent');}
  const pose=o.suspension||((o.bodyPitch||o.bodyRoll)?{body:0,pitch:o.bodyPitch||0,roll:o.bodyRoll||0}:null);
  applySuspension(b.faces,pose);
