@@ -83,9 +83,25 @@ function section(rows,t){
  const u=Math.max(0,Math.min(1,(t-a[0])/(b[0]-a[0])));
  return a.slice(1).map((v,i)=>v+(b[i+1]-v)*u);
 }
+// Transverse crown, fender rise, fender spread and roof crown in scene units.
+const coachwork = {
+ compact: [0.65, 0.85, 0.092, 0.85],
+ sedan:   [0.95, 1.05, 0.11, 1.20],
+ sport:   [1.12, 2.35, 0.13, 1.65],
+ g_class: [0.22, 0.30, 0.085, 0.32],
+ gt_r:    [0.62, 1.60, 0.10, 1.05],
+ hyper:   [1.05, 2.20, 0.13, 1.50]
+};
 function bodyTop({L,W,H},model,t,side){
  const [width,shoulder,crown]=section(shells[model],t);
- return {x:t*L,y:side*W*.5*width,z:H*(crown+(shoulder-crown)*side*side),
+ const [camber, rise, spread] = coachwork[model];
+ const flank = Math.abs(side);
+ const [rear, front] = profiles[model].axles;
+ const distance = Math.min(Math.abs(t-rear/L), Math.abs(t-front/L));
+ const fender = Math.exp(-((distance/spread)**2));
+ const ridge = Math.sin(Math.PI*flank*.58)**4;
+ return {x:t*L,y:side*W*.5*width,
+  z:H*(crown+(shoulder-crown)*flank**3)+camber*(1-flank**4)+rise*fender*ridge,
   normal:{x:t,y:side*.65,z:1}};
 }
 function utilityFenders(b,m,p,paint,detail){
@@ -199,14 +215,32 @@ function assembleShell(b,o,m,p,model,paint,detail){
   }
  }
  const skin=(t,v)=>{
-  const [width,height]=section(cab,t);
-  return {...point(t*L,v*half*width,H*height+.65*(1-v*v)),normal:{x:t,y:v*.55,z:1}};
+  const [width,linearHeight]=section(cab,t);
+  let height=linearHeight;
+  if(!suv){
+   const index=cab.findIndex((row,i)=>i>0 && row[0]>=t);
+   if(index>0){
+    const a=cab[index-1],c=cab[index],span=c[0]-a[0];
+    const u=Math.max(0,Math.min(1,(t-a[0])/span));
+    const prev=cab[Math.max(0,index-2)],next=cab[Math.min(cab.length-1,index+1)];
+    const tangentA=(c[2]-prev[2])/(c[0]-prev[0])*span;
+    const tangentC=(next[2]-a[2])/(next[0]-a[0])*span;
+    height=linearHeight+u*(1-u)*((1-u)*tangentA-u*tangentC+(2*u-1)*(c[2]-a[2]));
+   }
+  }
+  return {...point(t*L,v*half*width,H*height+coachwork[model][3]*(1-v**4)),normal:{x:t,y:v*.55,z:1}};
  };
  const windowPoint=(t,side,v)=>{
   const a=top(t,side),c=skin(t,side);
   return point(a.x,a.y*.96+(c.y-a.y*.96)*v,a.z+(c.z-a.z)*v);
  };
- const glazing=[...cab.map(row=>row[0]),split].sort((a,c)=>a-c);
+ const stations=cab.map(row=>row[0]);
+ const glazing=[...new Set([...stations,split])].sort((a,c)=>a-c);
+ // Round the roof into the glass between the measured pillars.
+ if(detail && !suv){
+  for(let i=1;i<stations.length;i++)glazing.push((stations[i-1]+stations[i])/2);
+  glazing.sort((a,c)=>a-c);
+ }
  function utilityTrim(side){
   const joints=[...new Set([...glazing,rear+.055])].sort((a,c)=>a-c);
   const trimColor='#303940';
