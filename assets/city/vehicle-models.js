@@ -185,6 +185,25 @@ function assembleShell(b,o,m,p,model,paint,detail){
   return point(a.x,a.y*.96+(c.y-a.y*.96)*v,a.z+(c.z-a.z)*v);
  };
  const glazing=[...cab.map(row=>row[0]),split].sort((a,c)=>a-c);
+ function utilityTrim(side){
+  const joints=[...new Set([...glazing,rear+.055])].sort((a,c)=>a-c);
+  const trimColor='#303940';
+  const place=(q,moving)=>moving?rotate({...q,y:q.y+side*.08}):{...q,y:q.y+side*.08};
+  for(let i=1;i<joints.length;i++){
+   const a=joints[i-1],c=joints[i],moving=isDoor(a,c,side);
+   for(const h of [.16,.88]){
+    b.tube(place(windowPoint(a,side,h),moving),place(windowPoint(c,side,h),moving),
+     .11,.11,trimColor,5,'utility-window-frame');
+   }
+   b.tube(place(sidePoint(a,side,.69),moving),place(sidePoint(c,side,.69),moving),
+    .16,.16,trimColor,5,'utility-door-moulding');
+  }
+  for(const t of [rear+.055,split,front]){
+   const moving=side<0&&t>=split;
+   b.tube(place(windowPoint(t,side,.16),moving),place(windowPoint(t,side,.88),moving),
+    .25,.21,trimColor,6,'utility-window-upright');
+  }
+ }
  for(let i=1;i<glazing.length;i++){
   const a=glazing[i-1],c=glazing[i];
   const name=c<=cab[2][0]?'rear-window':a>=cab.at(-2)[0]?'windshield':'roof';
@@ -203,6 +222,7 @@ function assembleShell(b,o,m,p,model,paint,detail){
  for(const side of [-1,1]){
   for(const t of [cab[1][0],split,cab.at(-2)[0]])b.tube(windowPoint(t,side,.13),skin(t,side),
    suv?.34:.23,.22,suv?paint:metal,6,'window-pillar');
+  if(suv)utilityTrim(side);
   const seams=['compact','sedan','g_class'].includes(model)?[rear+.055,split,front]:[split,front];
   for(const t of seams)b.tube(sidePoint(t,side,.06),sidePoint(t,side,.96),.075,.075,metal,5,'panel-seam');
   for(const t of seams.slice(0,-1)){
@@ -211,8 +231,11 @@ function assembleShell(b,o,m,p,model,paint,detail){
    b.tube(moving?rotate(a):a,moving?rotate(c):c,.13,.12,chrome,5,moving?'driver-handle':'door-handle');
   }
   const shoulder=windowPoint(front-.025,side,.14),mirror=point(shoulder.x-.6,side*half*1.08,shoulder.z+.7);
-  b.tube(shoulder,mirror,.29,.24,metal,5,'mirror-stem');
-  b.sphere(mirror.x,mirror.y,mirror.z,1.45,1.29,.75,paint,8,5,'mirror-housing');
+  const mirrorMoves=suv&&side<0;
+  const mount=mirrorMoves?rotate(shoulder):shoulder;
+  const housing=mirrorMoves?rotate(mirror):mirror;
+  b.tube(mount,housing,.29,.24,metal,5,'mirror-stem');
+  b.sphere(housing.x,housing.y,housing.z,1.45,1.29,.75,paint,8,5,'mirror-housing');
   if(suv)b.tube(point(-L*.32,side*half*1.025,3.9),point(L*.31,side*half*1.025,3.9),.46,.46,chrome,7,'running-board');
  }
  for(let i=0;i<steps;i++){
