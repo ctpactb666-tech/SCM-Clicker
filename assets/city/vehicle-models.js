@@ -360,6 +360,41 @@ function frontClip(b,model,x,half,low,top,paint,detail){
   opening([[-.48,.13],[.48,.13],[.56,.43],[-.56,.43]],'lower-grille',3,false,'#42545e');
  }
 }
+// Rear reference frames look slightly down on the car. Each calibration gives
+// the image row at the bumper sill, shoulder and top of the rear windshield.
+const rearCalibration = {
+ compact: [.94,.72,.39], sedan: [.94,.72,.34], sport: [.94,.67,.25],
+ g_class: [.90,.68,.25], gt_r: [.94,.64,.29], hyper: [.94,.65,.24]
+};
+function finishRearPanels(faces,model,m,paint,bumper){
+ const atlas=root.SCMVehicleSprites;
+ if(!atlas?.ready || !atlas.supports(model))return;
+ const frame=atlas.sprite(model,Math.PI*1.5,paint);
+ if(!frame)return;
+ const [sill,belt,glassTop]=rearCalibration[model];
+ const cabin=cabins[model],glassStart=cabin[0][0],glassEnd=cabin[2][0];
+ const edge=bodyTop(m,model,-.5,0).z;
+ for(const face of faces){
+  if(face.name!=='rear-bumper' && face.name!=='rear-window')continue;
+  // The G-Class spare, lights and cover already sit in front of the hatch.
+  if(model==='g_class' && face.name!=='rear-window')continue;
+  face.image=frame;
+  face.color=[1,1,1,1];
+  for(const point of face.points){
+   point.u=.5+point.y/m.W*.89;
+   const t=point.x/m.L;
+   if(face.name==='rear-window'){
+    const glassBottom=model==='g_class'?.47:belt-.14;
+    point.u=.5+point.y/m.W*.70;
+    point.v=glassBottom+(glassTop-glassBottom)*(t-glassStart)/(glassEnd-glassStart);
+
+   }else{
+    point.v=sill+(belt-sill)*(point.z-bumper)/(edge-bumper);
+   }
+   point.tint=[1,1,1,1];
+  }
+ }
+}
 function create(o,M){
  const model=o.model==='police'?'sedan':Object.hasOwn(shells,o.model)?o.model:'sedan';
  const m=M.vehicleSpecs[o.model]||M.vehicleSpecs.sedan,p=profiles[o.model]||profiles.sedan;
@@ -490,6 +525,7 @@ function create(o,M){
  }
  // Coherent highlights and damage stay attached to each physical panel.
  const rgb=/^#[0-9a-f]{6}$/i.test(paint)?[1,3,5].map(i=>parseInt(paint.slice(i,i+2),16)/255):[.3,.4,.45];for(const f of b.faces){if(['body','front-clip','rear-bumper','rear-deck','hood','utility-fender-flare','utility-tailgate-panel','roof','driver-door','spare-cover','arch-lip'].includes(f.name)){for(const q of f.points){const n=q.normal||{x:0,y:0,z:1};const reflection=Math.max(0,n.z*.76-n.y*.34+n.x*.24);const height=Math.min(1,q.z/Math.max(1,H));const glint=reflection**3;const k=.48+.38*height+.2*reflection;q.tint=rgb.map((c,i)=>Math.min(1,c*k+reflection*[.10,.14,.19][i]+glint*.12)).concat(1);}}if(['windshield','rear-window','side-window','driver-glass'].includes(f.name))for(const q of f.points){const k=Math.max(0,Math.min(1,(q.z-H)/(roof-H)));const reflection=Math.exp(-((k-.7)**2)/.044);q.tint=[.08+k*.12+reflection*.07,.15+k*.19+reflection*.10,.20+k*.24+reflection*.12,1];}}
+ if(detail && o.model!=='police')finishRearPanels(b.faces,model,m,paint,p.bumper);
  const condition=o.condition??100;if(condition<90){for(const side of [-1,1])for(let i=0;i<Math.min(8,Math.ceil((100-condition)/12));i++){const x=-L*.2+i*2,z=H-2-i*.6;b.tube(point(x,side*W*.493,z),point(x+5,side*W*.493,z-1.5),.09,.06,'#57636b',4,'damage-scratch');}if(condition<40)b.sphere(L*.32,0,H+2,2,2,1,'#363d40',8,4,'bonnet-dent');}
  const pose=o.suspension||((o.bodyPitch||o.bodyRoll)?{body:0,pitch:o.bodyPitch||0,roll:o.bodyRoll||0}:null);
  applySuspension(b.faces,pose);
