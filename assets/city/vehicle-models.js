@@ -105,6 +105,28 @@ function utilityFenders(b,m,p,paint,detail){
   }
  }
 }
+// Rear light outlines use each model's own horizontal reach, taper and height.
+const rearLightProfiles={
+ compact:{inner:.265,outer:.414,height:.92,rise:.31,segments:2},
+ sedan:{inner:.204,outer:.421,height:.81,rise:.50,segments:2},
+ sport:{inner:.125,outer:.415,height:.46,rise:.17,segments:1},
+ police:{inner:.239,outer:.414,height:1.07,rise:.22,segments:2}
+};
+function shapedRearLight(b,o,m,model,side,z,detail){
+ const {L,W}=m,style=rearLightProfiles[model];
+ const inner=style.inner*W,outer=style.outer*W,back=-L*.5;
+ const lamp=(u,h,depth)=>({x:back-depth,y:side*(inner+u*(outer-inner)),z:z+u*style.rise+h});
+ b.face([lamp(0,-.15,.2),lamp(1,-.2,.2),lamp(1,style.height+.1,.2),
+  lamp(.10,style.height*.67,.2)],'#30363c','tail-lamp-housing');
+ const color=o.braking?'#ff8b76':'#ba3748';
+ for(let i=0;i<style.segments;i++){
+  const a=(i+.07)/style.segments,c=(i+.92)/style.segments;
+  b.face([lamp(a,0,.26),lamp(c,0,.26),lamp(c,style.height*(.63+.37*c),.26),
+   lamp(a,style.height*(.63+.37*a),.26)],color,'tail-lamp');
+ }
+ if(detail)b.tube(lamp(.11,.13,.30),lamp(.91,.13,.30),.08,.08,
+  o.braking?'#ffd0b4':'#ec7783',5,'tail-led-strip');
+}
 function utilityRear(b,o,m,p,paint,detail){
  const {L,W,H}=m,back=-L/2;
  const point=(x,y,z)=>({x,y,z});
@@ -231,7 +253,7 @@ function assembleShell(b,o,m,p,model,paint,detail){
    b.tube(moving?rotate(a):a,moving?rotate(c):c,.13,.12,chrome,5,moving?'driver-handle':'door-handle');
   }
   const shoulder=windowPoint(front-.025,side,.14),mirror=point(shoulder.x-.6,side*half*1.08,shoulder.z+.7);
-  const mirrorMoves=suv&&side<0;
+  const mirrorMoves=side<0;
   const mount=mirrorMoves?rotate(shoulder):shoulder;
   const housing=mirrorMoves?rotate(mirror):mirror;
   b.tube(mount,housing,.29,.24,metal,5,'mirror-stem');
@@ -348,9 +370,8 @@ function create(o,M){
   const rearZ=top(-.5,side*.65).z-1.36;
   if(model==='gt_r'){
    for(const u of [.28,.40])b.tube(point(back-.07,side*W*u,rearZ),point(back-.31,side*W*u,rearZ),1.30,1.16,tail,16,'round-tail');
-  }else if(model!=='hyper'&&!suv){
-   const a=side*W*.21,c=side*W*.41;
-   b.tube(point(back-.1,a,rearZ),point(back-.14,c,rearZ+.43),.38,.37,tail,6,'tail-lamp');
+  }else if(!suv&&model!=='hyper'){
+   shapedRearLight(b,o,m,o.model==='police'?'police':model,side,rearZ-.25,detail);
   }
   if(!suv)b.box(back-.25,y-.57,p.bumper+.48,.28,1.14,.37,o.reversing?'#fff5da':'#647987','reverse-light');
   if(suv){
@@ -496,14 +517,16 @@ function cockpit(o,M,m,p,motion){const b=M.builder(),{L,W,H,roof}=m,cf=m.front,c
  for(const side of [-1,1]){const a=(side<0?Math.PI:0)+wheelAngle,hand=point(wheel.x-.25,wheel.y+Math.cos(a)*radius,wheel.z+Math.sin(a)*radius),elbow=point(cf-18,wheel.y+side*3,H-2);b.tube(elbow,hand,.8,.57,'#c49c7e',16,'driver-arm');b.sphere(hand.x,hand.y,hand.z,.7,.65,.85,'#cba88b',16,10,'driver-hand');for(let i=0;i<4;i++)b.tube(point(hand.x-.15,hand.y+(i-1.5)*.27,hand.z-.3),point(hand.x+.4,hand.y+(i-1.5)*.27,hand.z-.7),.12,.11,'#c7a286',7,'driver-finger');}
  // Physical mirror housings and dynamic world reflections.
  for(const [index,side]of [[0,-1],[1,1]]){const x=cf-2,y=side*W*.59,z=H+4;b.box(x,y-1.8,z-1.2,1.2,3.6,2.4,'#222e36','mirror-housing');imageFace(b,[point(x-.05,y-1.55,z-.95),point(x-.05,y+1.55,z-.95),point(x-.05,y+1.55,z+.95),point(x-.05,y-1.55,z+.95)],o.mirrors?.[index]||null,'side-mirror');}const x=cf-3,z=roof-3;b.box(x,-2.8,z-1,1,5.6,2,'#1f2a31','rearview-frame');imageFace(b,[point(x-.05,-2.5,z-.8),point(x-.05,2.5,z-.8),point(x-.05,2.5,z+.8),point(x-.05,-2.5,z+.8)],o.mirrors?.[2]||null,'rearview-mirror');
- const skin=root.SCMFirstPersonArt?.skinTexture?.();if(skin)for(const f of b.faces)if(['driver-arm','driver-hand','driver-finger'].includes(f.name)){f.image=skin;f.color=[.92,.92,.92,1];for(const p of f.points){const center=wheel.y+(p.y>wheel.y?radius:-radius);p.u=Math.max(0,Math.min(1,.5+(p.y-center)/2));p.v=Math.max(0,Math.min(1,f.name==='driver-arm'?(p.z-H+2)/(roof-H+2):.5+(p.z-wheel.z)/2));if(p.tint){const light=Math.min(1,p.tint[0]/.76);p.tint=[light,light,light,1];}}} if(suv){
-  const start=cabins.g_class.at(-1)[0];
-  for(let i=0;i<6;i++)for(let j=0;j<8;j++){
-   const a=start+(.5-start)*i/6,c=start+(.5-start)*(i+1)/6;
-   const u=j/4-1,v=(j+1)/4-1;
-   b.face([bodyTop(m,'g_class',a,u),bodyTop(m,'g_class',c,u),
-    bodyTop(m,'g_class',c,v),bodyTop(m,'g_class',a,v)],o.color||'#4c636d','visible-hood');
-  }
- }else b.box(cf,-W*.43,H,L*.48-cf,W*.86,.5,o.color||'#4c636d','visible-hood');applySuspension(b.faces,o.suspension);return M.transform(b.faces,o).map(f=>({...f,vehicleOwner:o.owner,vehicleItem:o.item||o.model}));}
+ const skin=root.SCMFirstPersonArt?.skinTexture?.();if(skin)for(const f of b.faces)if(['driver-arm','driver-hand','driver-finger'].includes(f.name)){f.image=skin;f.color=[.92,.92,.92,1];for(const p of f.points){const center=wheel.y+(p.y>wheel.y?radius:-radius);p.u=Math.max(0,Math.min(1,.5+(p.y-center)/2));p.v=Math.max(0,Math.min(1,f.name==='driver-arm'?(p.z-H+2)/(roof-H+2):.5+(p.z-wheel.z)/2));if(p.tint){const light=Math.min(1,p.tint[0]/.76);p.tint=[light,light,light,1];}}}
+ const model=Object.hasOwn(shells,o.model)?o.model:'sedan';
+ const start=cabins[model].at(-1)[0];
+ const stations=[start,...shells[model].map(row=>row[0]).filter(t=>t>start)];
+ const paint=o.model==='police'?'#dce3e6':o.color||'#bbc2c7';
+ for(let i=1;i<stations.length;i++)for(let j=0;j<8;j++){
+  const a=stations[i-1],c=stations[i],u=j/4-1,v=(j+1)/4-1;
+  b.face([bodyTop(m,model,a,u),bodyTop(m,model,c,u),
+   bodyTop(m,model,c,v),bodyTop(m,model,a,v)],paint,'visible-hood');
+ }
+ applySuspension(b.faces,o.suspension);return M.transform(b.faces,o).map(f=>({...f,vehicleOwner:o.owner,vehicleItem:o.item||o.model}));}
 root.SCMVehicleModels={create,profiles,material,suspension};if(typeof module!=='undefined')module.exports=root.SCMVehicleModels;
 })(typeof window!=='undefined'?window:globalThis);
