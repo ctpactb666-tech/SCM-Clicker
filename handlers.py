@@ -8917,8 +8917,10 @@ async def admin_manage_collection_seats(callback: CallbackQuery):
             callback.message,
             f"⚠️ ПОДТВЕРДИТЕ ДЕЙСТВИЕ — СБОР №{slot}\n\n{summary}\n\n"
             f"{warning}\n\n"
-            "Если гость оплатил участие ебалами, действие будет отклонено "
-            "до отдельного решения по возврату.",
+            + ("Гостя за Е-баллы можно удалить; списанные Е автоматически не возвращаются."
+               if operation == "remove" else
+               "Если гость оплатил участие ебалами, блокировка с освобождением места "
+               "будет отклонена до отдельного решения по возврату."),
             reply_markup=InlineKeyboardMarkup(inline_keyboard=[
                 [InlineKeyboardButton(
                     text="✅ Подтвердить удаление" if operation == "remove"
@@ -11817,9 +11819,9 @@ async def handle_admin_create_add_users_menu_btn(message: Message):
         "➕ Добавить в участники сбора - сразу назначить роль (дилер/спонсор/гость) и билеты/рубины.\n\n"
         "У обоих есть вариант «🚫 Без ID» - занять место без реального Telegram-аккаунта "
         "(например если оплатили лично/наличными в обход бота) - имя ставится «Без регистрации».\n\n"
-        "🗑 Удалить с текущего сбора - список текущих донатеров/спонсоров/гостей с чекбоксами, "
-        "чтобы убрать сразу нескольких (например если не отвечают или не из вашей группы) - "
-        "место в сборе освобождается, сами они возвращаются в ожидание выбора роли.",
+        "🗑 Удалить с текущего сбора — выберите сбор №1 или №2 и отметьте участников, "
+        "включая гостей за Е-баллы. Место освобождается только в выбранном сборе, "
+        "регистрация сохраняется. Е-баллы автоматически не возвращаются.",
         reply_markup=Keyboards.admin_create_add_users_reply(),
         parse_mode="Markdown"
     )
@@ -11847,12 +11849,15 @@ async def handle_admin_add_collection_user_btn(message: Message, state: FSMConte
 
 @router.message(F.text == "🗑 Удалить с текущего сбора")
 async def handle_admin_remove_from_collection_btn(message: Message):
-    if not is_admin(message.from_user.id):
+    if message.chat.type != "private" or not is_admin(message.from_user.id):
         return
-    # Чекбоксы/выбор хранятся per-admin в temp_data, обнуляем при каждом
-    # новом заходе в экран, чтобы не тащить за собой выбор из прошлого раза.
-    temp_data.setdefault(message.from_user.id, {})['rfc_selected'] = set()
-    await _admin_open_via_message(message, render_remove_from_collection_page_entry)
+    # Use the same round-scoped, confirmed removal path for both collections.
+    session = temp_data.setdefault(message.from_user.id, {})
+    session["scm_transfer_selected"] = set()
+    session.pop("scm_transfer_preview", None)
+    session.pop("scm_manage_preview", None)
+    session["rfc_selected"] = set()
+    await show_admin_participants_bottom_menu(message, message.from_user.id, 1)
 
 async def render_remove_from_collection_page_entry(callback: CallbackQuery):
     await render_remove_from_collection_page(callback, 0)

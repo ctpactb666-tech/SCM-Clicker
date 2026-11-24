@@ -152,6 +152,44 @@ class PaidGuestBothCollectionsTests(unittest.TestCase):
             return db.db.query(PlusPoint).filter_by(
                 chat_id=self.CHAT,receiver_id=uid,reason=reason).count()
 
+    def test_admin_can_remove_paid_guest_in_either_round_without_wallet_change(self):
+        from models import CollectionEntryArchive
+        for slot in (1, 2):
+            uid = 1234700 + slot
+            self.participant(uid)
+            self.fund(uid, 24000)
+            with Database() as db:
+                db.redeem_primary_guest_slot(uid, uid, self.CHAT, self.COST, 2)
+                db.redeem_collection_two_e_guest(uid, self.COST)
+                expected_status = (db.get_participant(uid).receipt_status or "none"
+                                   if slot == 1 else "redeemed_e")
+                with self.assertRaises(ValueError):
+                    if slot == 1:
+                        db.cancel_primary_unconfirmed_application(uid)
+                    else:
+                        db.cancel_collection_two_application(uid, allow_confirmed=True)
+                self.assertTrue(db.admin_remove_collection_participant(
+                    slot, uid, admin_id=999, expected_role="guest",
+                    expected_amount=1, expected_status=expected_status))
+                primary = db.get_participant(uid)
+                secondary = db.get_collection_entry(2, uid)
+                if slot == 1:
+                    self.assertEqual(primary.role, ParticipantRole.PENDING)
+                    self.assertFalse(primary.guest_via_plus)
+                    self.assertEqual(secondary.receipt_status, "redeemed_e")
+                else:
+                    self.assertIsNone(secondary)
+                    self.assertEqual(primary.role, ParticipantRole.GUEST)
+                    self.assertTrue(primary.guest_via_plus)
+                self.assertEqual(db.db.query(CollectionEntryArchive).filter_by(
+                    user_id=uid, outcome="admin_removed").count(), 1)
+                self.assertFalse(db.is_user_blocked(uid))
+                with self.assertRaises(ValueError):
+                    db.admin_remove_collection_participant(
+                        slot, uid, admin_id=999, expected_role="guest",
+                        expected_amount=1, expected_status=expected_status)
+            self.assertEqual(self.balance(uid), 8000)
+
     def test_one_payment_auto_confirms_slot_two_guest_and_is_idempotent(self):
         self.fund(101,20000)
         with Database() as db:

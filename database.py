@@ -2199,7 +2199,7 @@ class Database:
                 if (entry.role != expected_role or actual_amount != expected_amount
                         or entry.receipt_status != expected_status):
                     raise ValueError("Заявка изменилась. Обновите список и подтвердите заново.")
-            if entry.receipt_status == "redeemed_e":
+            if entry.receipt_status == "redeemed_e" and (admin_id is None or block_user):
                 raise ValueError(
                     "Гость за Е-баллы: для отмены и возврата Е обратитесь к администратору"
                 )
@@ -3957,7 +3957,7 @@ class Database:
                 if (real_role != expected_role or real_amount != expected_amount
                         or (participant.receipt_status or "none") != expected_status):
                     raise ValueError("Заявка изменилась. Обновите список и подтвердите заново.")
-            if participant.guest_via_plus:
+            if participant.guest_via_plus and (admin_id is None or block_user):
                 raise ValueError(
                     "Гость за Е-баллы: для отмены и возврата Е обратитесь к администратору"
                 )
@@ -4046,7 +4046,8 @@ class Database:
         """Release ONLY the chosen collection place, with an archived payment snapshot.
 
         Blocking additionally blocks the real Telegram account (both game profiles).
-        Guests paid with E cannot be silently withdrawn or refunded here.
+        Admin removal of an E-paid guest releases the seat without refunding E.
+        Self-withdrawal and combined blocking of E-paid guests remain protected.
         """
         if slot not in (1, 2) or not self._valid_collection_profile_id(user_id):
             raise ValueError("Некорректный сбор или игровой профиль")
