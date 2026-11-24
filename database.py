@@ -2166,7 +2166,8 @@ class Database:
                                            block_user: bool = False,
                                            expected_role: str | None = None,
                                            expected_amount: int | None = None,
-                                           expected_status: str | None = None):
+                                           expected_status: str | None = None,
+                                           return_refund: bool = False):
         """Withdraw the selected game profile from slot 2 and release its seat.
 
         Keep approved/pending receipt evidence in CollectionEntryArchive.
@@ -2207,6 +2208,9 @@ class Database:
                     (entry.approved_at is not None or entry.receipt_status not in
                      ("not_submitted", "not_required", "rejected"))):
                 raise ValueError("Подтверждённую заявку или чек на проверке может отменить только администратор")
+            refund = {"e": 0, "pass": False}
+            if entry.receipt_status == "redeemed_e":
+                refund = self._refund_removed_guest_payment(2, user_id)
             self.db.add(CollectionEntryArchive(
                 collection_id=entry.collection_id, user_id=entry.user_id,
                 display_name=entry.display_name, username=entry.username,
@@ -2234,7 +2238,7 @@ class Database:
             if block_user:
                 self._admin_block_in_transaction(user_id, admin_id)
             self.db.commit()
-            return True
+            return refund if return_refund else True
         except Exception:
             self.db.rollback()
             raise
@@ -2365,7 +2369,50 @@ class Database:
             Settings.key.like(f"guest_e_payment:{slot_number}:%")
         ).delete(synchronize_session=False)
 
-    def _refund_cancelled_guest_payments(self, slot_number):
+    def _refund_removed_guest_payment(self, slot_number, profile_id):
+        """Restore the original debit or prize, atomically with admin removal."""
+        key = f"guest_e_payment:{slot_number}:{profile_id}"
+        link = self.db.query(Settings).filter_by(key=key).first()
+        value = link.value if link is not None else None
+        result = {"e": 0, "pass": False}
+        if value == "0" or (value and value.startswith("pass:")):
+            from roulette_features import RouletteInventory
+            self._lock_plus_wallet(abs(profile_id))
+            query = self.db.query(RouletteInventory).filter_by(
+                user_id=abs(profile_id), kind="pass", status="used")
+            if value != "0":
+                query = query.filter(RouletteInventory.id == int(value.split(":", 1)[1]))
+            else:
+                # Legacy links recorded zero, not the actual inventory ID.
+                # Never guess if multiple historical passes could match.
+                other_keys = [f"guest_e_payment:{s}:{uid}"
+                              for s in (1, 2) for uid in (abs(profile_id), -abs(profile_id))
+                              if f"guest_e_payment:{s}:{uid}" != key]
+                if self.db.query(Settings).filter(
+                        Settings.key.in_(other_keys),
+                        Settings.value == "0").first():
+                    raise ValueError("Несколько старых пропусков: обратитесь к суперадминистратору.")
+                linked = [row.value for row in self.db.query(Settings).filter(
+                    Settings.key.in_(other_keys), Settings.value.like("pass:%")).all()]
+                if linked:
+                    query = query.filter(~RouletteInventory.id.in_(
+                        [int(v.split(":", 1)[1]) for v in linked]))
+            items = query.with_for_update().limit(2).all()
+            if len(items) != 1:
+                raise ValueError("Не удалось однозначно найти использованный пропуск. Удаление отменено.")
+            item = items[0]
+            item.status = "active"
+            item.activated_at = None
+            item.expires_at = None
+            result["pass"] = True
+        else:
+            result["e"] = self._refund_cancelled_guest_payments(
+                slot_number, only_profile_id=profile_id)
+        if link is not None:
+            self.db.delete(link)
+        return result
+
+    def _refund_cancelled_guest_payments(self, slot_number, *, only_profile_id=None):
         """Caller holds the round lock; refund, archive and close commit together.
 
         Refund the original debit into its original wallet, independent of the
@@ -2379,6 +2426,16 @@ class Database:
         else:
             profiles = [e.user_id for e in self.get_collection_entries(2)
                         if e.role == "guest" and e.receipt_status == "redeemed_e"]
+        if only_profile_id is not None:
+            if only_profile_id not in profiles:
+                raise ValueError("Активная оплата гостя не найдена")
+            if any(uid != only_profile_id and abs(uid) == abs(only_profile_id)
+                   for uid in profiles):
+                link = self.db.query(Settings).filter_by(
+                    key=f"guest_e_payment:{slot_number}:{only_profile_id}").first()
+                if link is None:
+                    raise ValueError("Неоднозначная старая оплата гостя. Обратитесь к суперадминистратору.")
+            profiles = [only_profile_id]
         reason = "redeem_guest" if slot_number == 1 else "redeem_guest2"
         refunded = 0
         selected_payments = set()
@@ -2386,7 +2443,7 @@ class Database:
             self._lock_plus_wallet(abs(profile_id))
             link = self.db.query(Settings).filter_by(
                 key=f"guest_e_payment:{slot_number}:{profile_id}").first()
-            if link is not None and link.value == "0":
+            if link is not None and (link.value == "0" or link.value.startswith("pass:")):
                 continue
             query = self.db.query(PlusPoint).filter(
                 PlusPoint.receiver_id == abs(profile_id),
@@ -3925,7 +3982,8 @@ class Database:
                                                block_user: bool = False,
                                                expected_role: str | None = None,
                                                expected_amount: int | None = None,
-                                               expected_status: str | None = None) -> bool:
+                                               expected_status: str | None = None,
+                                               return_refund: bool = False):
         """Cancel the active first-round registration without losing its audit trail.
 
         Owner initiates this explicitly, and must still submit a NEW application
@@ -3969,6 +4027,9 @@ class Database:
                 participant.role if participant.role != ParticipantRole.PENDING
                 else participant.pending_role or ParticipantRole.GUEST
             )
+            refund = {"e": 0, "pass": False}
+            if participant.guest_via_plus:
+                refund = self._refund_removed_guest_payment(1, user_id)
             self.db.add(CollectionEntryArchive(
                 # 0 is a sentinel for the legacy Participant-based first round,
                 # not the ID of any live collection slot.
@@ -4018,7 +4079,7 @@ class Database:
             if block_user:
                 self._admin_block_in_transaction(user_id, admin_id)
             self.db.commit()
-            return True
+            return refund if return_refund else True
         except Exception:
             self.db.rollback()
             raise
@@ -4042,11 +4103,12 @@ class Database:
     def admin_remove_collection_participant(
             self, slot: int, user_id: int, *, admin_id: int,
             expected_role: str, expected_amount: int, expected_status: str,
-            block_user: bool = False) -> bool:
+            block_user: bool = False, return_refund: bool = False):
         """Release ONLY the chosen collection place, with an archived payment snapshot.
 
         Blocking additionally blocks the real Telegram account (both game profiles).
-        Admin removal of an E-paid guest releases the seat without refunding E.
+        Admin removal restores the original E debit or guest pass atomically.
+        With return_refund, return a dict containing the credited E and pass status.
         Self-withdrawal and combined blocking of E-paid guests remain protected.
         """
         if slot not in (1, 2) or not self._valid_collection_profile_id(user_id):
@@ -4061,11 +4123,12 @@ class Database:
             return self.cancel_primary_unconfirmed_application(
                 user_id, admin_id=admin_id, block_user=block_user,
                 expected_role=expected_role, expected_amount=expected_amount,
-                expected_status=expected_status)
+                expected_status=expected_status, return_refund=return_refund)
         return self.cancel_collection_two_application(
             user_id, allow_confirmed=True, admin_id=admin_id,
             block_user=block_user, expected_role=expected_role,
-            expected_amount=expected_amount, expected_status=expected_status)
+            expected_amount=expected_amount, expected_status=expected_status,
+            return_refund=return_refund)
 
     def reset_participant_to_pending(self, user_id: int) -> bool:
         """Сбрасывает роль/оплату участника обратно в "ожидает выбора роли" -

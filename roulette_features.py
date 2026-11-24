@@ -1190,9 +1190,9 @@ def apply_guest_pass(telegram_user_id, pass_id, slot_number, *,
             key = f"guest_e_payment:{slot_number}:{profile_id}"
             payment_link = db.db.query(Settings).filter_by(key=key).first()
             if payment_link is None:
-                db.db.add(Settings(key=key, value="0"))
+                db.db.add(Settings(key=key, value=f"pass:{pass_item.id}"))
             else:
-                payment_link.value = "0"
+                payment_link.value = f"pass:{pass_item.id}"
             pass_item.status = "used"
             pass_item.activated_at = datetime.utcnow()
             db.db.commit()

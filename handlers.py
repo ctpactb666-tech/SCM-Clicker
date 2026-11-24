@@ -8907,7 +8907,7 @@ async def admin_manage_collection_seats(callback: CallbackQuery):
         )
         warning = (
             "🗑 Удаление освобождает место ТОЛЬКО в выбранном сборе. "
-            "Оплата не возвращается автоматически, а архивные чеки сохраняются."
+            "Е-баллы или использованный пропуск возвращаются гостю; архивные чеки сохраняются."
             if operation == "remove" else
             "🚫 Заблокируется весь Telegram-аккаунт в SCM Bot, включая оба "
             "игровых профиля. Место освободится только в текущем сборе; "
@@ -8917,7 +8917,7 @@ async def admin_manage_collection_seats(callback: CallbackQuery):
             callback.message,
             f"⚠️ ПОДТВЕРДИТЕ ДЕЙСТВИЕ — СБОР №{slot}\n\n{summary}\n\n"
             f"{warning}\n\n"
-            + ("Гостя за Е-баллы можно удалить; списанные Е автоматически не возвращаются."
+            + ("Гостю вернётся первоначально списанная сумма Е или его бесплатный пропуск."
                if operation == "remove" else
                "Если гость оплатил участие ебалами, блокировка с освобождением места "
                "будет отклонена до отдельного решения по возврату."),
@@ -8943,15 +8943,16 @@ async def admin_manage_collection_seats(callback: CallbackQuery):
         return
     await callback.answer("Обрабатываю выбранные заявки...")
     succeeded, failed, not_notified = [], [], []
+    refunds = {}
     for user_id in sorted(members):
         role, amount, status = members[user_id]
         try:
             with Database() as db:
-                db.admin_remove_collection_participant(
+                refund = db.admin_remove_collection_participant(
                     slot, user_id, admin_id=callback.from_user.id,
                     block_user=(operation == "block"),
                     expected_role=role, expected_amount=amount,
-                    expected_status=status)
+                    expected_status=status, return_refund=True)
         except ValueError as exc:
             failed.append(f"ID {abs(user_id)}: {exc}")
             continue
@@ -8960,6 +8961,7 @@ async def admin_manage_collection_seats(callback: CallbackQuery):
             failed.append(f"ID {abs(user_id)}: ошибка базы данных")
             continue
         succeeded.append(user_id)
+        refunds[user_id] = refund
         notification = (
             f"🚫 Администратор заблокировал доступ к SCM Bot. "
             f"Ваша заявка в сбор №{slot} аннулирована."
@@ -8967,6 +8969,11 @@ async def admin_manage_collection_seats(callback: CallbackQuery):
             f"🗑 Администратор удалил вашу заявку из сбора №{slot}. "
             "Место освобождено, другая заявка не изменена."
         )
+        if refund["e"]:
+            notification += (f"\n\n💰 Возврат: {refund['e']:,} Е-баллов.".replace(",", " ")
+                             + "\nЕбалы возвращены на ваш счёт.")
+        elif refund["pass"]:
+            notification += "\n\n🎟 Бесплатный пропуск возвращён в «Мои призы». Его можно использовать снова."
         try:
             delivered = await safe_send_message(
                 callback.bot, resolve_chat_id(user_id), notification, parse_mode=None)
@@ -8986,7 +8993,10 @@ async def admin_manage_collection_seats(callback: CallbackQuery):
             logger.exception("Cannot refresh second collection after admin removal")
     report = [f"{'🚫 Заблокировано' if operation == 'block' else '🗑 Удалено'}: "
               f"{len(succeeded)} · ошибок: {len(failed)}"]
-    report += [f"• ID {abs(uid)} — сбор №{slot}" for uid in succeeded]
+    report += [f"• ID {abs(uid)} — сбор №{slot}" +
+               (f" · возвращено {refunds[uid]['e']} Е" if refunds[uid]["e"] else
+                " · возвращён пропуск" if refunds[uid]["pass"] else "")
+               for uid in succeeded]
     if failed:
         report += ["", "⚠️ Не выполнено:"] + failed
     if not_notified:
@@ -11821,7 +11831,7 @@ async def handle_admin_create_add_users_menu_btn(message: Message):
         "(например если оплатили лично/наличными в обход бота) - имя ставится «Без регистрации».\n\n"
         "🗑 Удалить с текущего сбора — выберите сбор №1 или №2 и отметьте участников, "
         "включая гостей за Е-баллы. Место освобождается только в выбранном сборе, "
-        "регистрация сохраняется. Е-баллы автоматически не возвращаются.",
+        "регистрация сохраняется. Е-баллы или пропуск за гостя автоматически возвращаются.",
         reply_markup=Keyboards.admin_create_add_users_reply(),
         parse_mode="Markdown"
     )
@@ -11982,36 +11992,13 @@ async def admin_rfc_confirm(callback: CallbackQuery):
 
 @router.callback_query(F.data == "admin_rfc_execute")
 async def admin_rfc_execute(callback: CallbackQuery):
-    if not is_admin(callback.from_user.id):
-        await callback.answer("⛔ Доступ запрещен", show_alert=True)
+    # Old confirmation buttons must not bypass the round-scoped refund path.
+    if callback.message.chat.type != "private" or not is_admin(callback.from_user.id):
+        await callback.answer("⛔ Доступ запрещён", show_alert=True)
         return
-
-    admin_id = callback.from_user.id
-    selected = temp_data.get(admin_id, {}).get('rfc_selected', set())
-    if not selected:
-        await callback.answer("Список пуст", show_alert=True)
-        return
-
-    with Database() as db:
-        removed = 0
-        for uid in list(selected):
-            if db.reset_participant_to_pending(uid):
-                removed += 1
-
-    temp_data.setdefault(admin_id, {})['rfc_selected'] = set()
-
-    await send_callback_with_background(
-        callback,
-        f"✅ *Убрано с текущего сбора: {removed}*\n\n"
-        "Освобождённые места снова доступны, сами участники вернулись в "
-        "«⏳ Ожидают выбора роли».",
-        reply_markup=InlineKeyboardMarkup(inline_keyboard=[
-            [InlineKeyboardButton(text="🔙 Назад", callback_data="admin_manage_users")]
-        ]),
-        parse_mode="Markdown"
-    )
-    await safe_callback_answer(callback)
-    await update_party_slots_message(callback.bot)
+    temp_data.setdefault(callback.from_user.id, {})["rfc_selected"] = set()
+    await callback.answer("Кнопка устарела. Выберите сбор и участников заново.", show_alert=True)
+    await show_admin_participants_bottom_menu(callback.message, callback.from_user.id, 1)
 
 def build_pending_users_page_text(page: int) -> tuple:
     per_page = 15
@@ -12688,9 +12675,7 @@ async def handle_admin_guests_btn(message: Message):
 
 @router.message(F.text == "🗑 Удалить гостя")
 async def handle_admin_remove_guest_btn(message: Message):
-    if not is_admin(message.from_user.id):
-        return
-    await _admin_open_via_message(message, admin_remove_guest)
+    await handle_admin_remove_from_collection_btn(message)
 
 @router.message(F.text == "🎲 Запустить рандомайзер")
 async def handle_admin_guest_run_randomizer_btn(message: Message, state: FSMContext):
@@ -19601,78 +19586,22 @@ async def admin_guest_run_randomizer(callback: CallbackQuery, state: FSMContext)
 
 @router.callback_query(F.data == "admin_remove_guest")
 async def admin_remove_guest(callback: CallbackQuery):
-    if not is_admin(callback.from_user.id):
-        await callback.answer("⛔ Доступ запрещен", show_alert=True)
+    if callback.message.chat.type != "private" or not is_admin(callback.from_user.id):
+        await callback.answer("⛔ Доступ запрещён", show_alert=True)
         return
+    session = temp_data.setdefault(callback.from_user.id, {})
+    session["scm_transfer_selected"] = set()
+    session.pop("scm_transfer_preview", None)
+    session.pop("scm_manage_preview", None)
+    await callback.answer()
+    await show_admin_participants_bottom_menu(callback.message, callback.from_user.id, 1)
 
-    with Database() as db:
-        guests = db.get_participants_by_role(ParticipantRole.GUEST)
-
-        if not guests:
-            await send_callback_with_background(callback, 
-                "❌ *Нет гостей для удаления*",
-                reply_markup=Keyboards.admin_back(),
-                parse_mode="Markdown"
-            )
-            await callback.answer()
-            return
-
-        text = "🗑 *УДАЛЕНИЕ ГОСТЯ SCM PARTY*\n"
-        text += "━━━━━━━━━━━━━━━━━━━━━━\n\n"
-        text += "Выберите гостя для удаления:\n\n"
-
-        builder = InlineKeyboardBuilder()
-        for p in guests:
-            builder.button(
-                text=f"❌ {sanitize_text(p.name)}",
-                callback_data=f"admin_remove_guest_{p.user_id}"
-            )
-        builder.button(text="🔙 Назад", callback_data="admin_guests")
-        builder.adjust(1)
-
-        await send_callback_with_background(callback, 
-            text,
-            reply_markup=builder.as_markup(),
-            parse_mode="Markdown"
-        )
-        await callback.answer()
 
 @router.callback_query(F.data.startswith("admin_remove_guest_"))
 async def admin_remove_guest_action(callback: CallbackQuery):
-    if not is_admin(callback.from_user.id):
-        await callback.answer("⛔ Доступ запрещен", show_alert=True)
-        return
+    # Reopen the current list instead of executing an old one-tap deletion.
+    await admin_remove_guest(callback)
 
-    user_id = int(callback.data.split("_")[3])
-
-    with Database() as db:
-        participant = db.get_participant(user_id)
-        if participant:
-            # БАГ, который это чинит: раньше тут менялась ТОЛЬКО роль (role =
-            # PENDING), а paid/tickets/ruby_amount/receipt_status/approved_at
-            # оставались от прежней роли - человек становился "⏳ Ожидает
-            # выбора роли", но в профиле у него всё равно висело "✅ Оплачено:
-            # Да" от старой (уже удалённой) роли гостя. Все остальные места
-            # сброса в PENDING (закрытие сбора, "Удалить с текущего сбора")
-            # используют reset_participant_to_pending() именно чтобы полностью
-            # очищать эти поля - переводим и это место на тот же метод.
-            db.reset_participant_to_pending(user_id)
-
-            await send_callback_with_background(callback, 
-                f"✅ *Гость удален*\n\n"
-                f"👤 {sanitize_text(participant.name)}",
-                reply_markup=Keyboards.admin_back(),
-                parse_mode="Markdown"
-            )
-        else:
-            await send_callback_with_background(callback, 
-                "❌ *Участник не найден*",
-                reply_markup=Keyboards.admin_back(),
-                parse_mode="Markdown"
-            )
-
-    await callback.answer()
-    await update_party_slots_message(callback.bot)
 
 @router.callback_query(F.data == "admin_random_guests")
 async def admin_random_guests(callback: CallbackQuery):

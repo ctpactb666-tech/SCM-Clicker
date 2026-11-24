@@ -152,7 +152,7 @@ class PaidGuestBothCollectionsTests(unittest.TestCase):
             return db.db.query(PlusPoint).filter_by(
                 chat_id=self.CHAT,receiver_id=uid,reason=reason).count()
 
-    def test_admin_can_remove_paid_guest_in_either_round_without_wallet_change(self):
+    def test_admin_can_remove_paid_guest_in_either_round_with_exact_refund(self):
         from models import CollectionEntryArchive
         for slot in (1, 2):
             uid = 1234700 + slot
@@ -168,9 +168,10 @@ class PaidGuestBothCollectionsTests(unittest.TestCase):
                         db.cancel_primary_unconfirmed_application(uid)
                     else:
                         db.cancel_collection_two_application(uid, allow_confirmed=True)
-                self.assertTrue(db.admin_remove_collection_participant(
+                self.assertEqual(db.admin_remove_collection_participant(
                     slot, uid, admin_id=999, expected_role="guest",
-                    expected_amount=1, expected_status=expected_status))
+                    expected_amount=1, expected_status=expected_status,
+                    return_refund=True), {"e": self.COST, "pass": False})
                 primary = db.get_participant(uid)
                 secondary = db.get_collection_entry(2, uid)
                 if slot == 1:
@@ -188,7 +189,51 @@ class PaidGuestBothCollectionsTests(unittest.TestCase):
                     db.admin_remove_collection_participant(
                         slot, uid, admin_id=999, expected_role="guest",
                         expected_amount=1, expected_status=expected_status)
-            self.assertEqual(self.balance(uid), 8000)
+            self.assertEqual(self.balance(uid), 16000)
+            with Database() as db:
+                self.assertEqual(db.db.query(PlusPoint).filter(
+                    PlusPoint.receiver_id == uid,
+                    PlusPoint.reason.like("e_refund:%")).count(), 1)
+
+    def test_admin_removal_refunds_original_price_and_close_does_not_repeat(self):
+        uid = 1234750
+        self.participant(uid)
+        self.fund(uid, 30000)
+        with Database() as db:
+            db.redeem_primary_guest_slot(uid, uid, self.CHAT, 8000, 2)
+            db.redeem_collection_two_e_guest(uid, 8000)
+            db.set_setting("guest_e_cost", "12000")
+            db.set_setting("plus_points_chat_id", "-100777")
+            status = db.get_participant(uid).receipt_status or "none"
+            self.assertEqual(db.admin_remove_collection_participant(
+                1, uid, admin_id=999, expected_role="guest",
+                expected_amount=1, expected_status=status, return_refund=True),
+                {"e": 8000, "pass": False})
+            db.close_primary_round(refund_cancelled=True)
+            db.change_collection_status(2, "closed")
+        self.assertEqual(self.balance(uid), 30000)
+
+    def test_admin_restores_exact_pass_without_credit(self):
+        from roulette_features import apply_guest_pass, RouletteInventory
+        for slot in (1, 2):
+            uid = 1234760 + slot
+            self.participant(uid)
+            pass_id = self._pass(uid)
+            apply_guest_pass(uid, pass_id, slot, expected_profile_id=uid)
+            with Database() as db:
+                status = (db.get_participant(uid).receipt_status or "none"
+                          if slot == 1 else "redeemed_e")
+                self.assertEqual(db.admin_remove_collection_participant(
+                    slot, uid, admin_id=999, expected_role="guest",
+                    expected_amount=1, expected_status=status, return_refund=True),
+                    {"e": 0, "pass": True})
+                self.assertEqual(db.db.get(RouletteInventory, pass_id).status, "active")
+                with self.assertRaises(ValueError):
+                    db.admin_remove_collection_participant(
+                        slot, uid, admin_id=999, expected_role="guest",
+                        expected_amount=1, expected_status=status)
+            self.assertEqual(self.balance(uid), 0)
+            apply_guest_pass(uid, pass_id, slot, expected_profile_id=uid)
 
     def test_one_payment_auto_confirms_slot_two_guest_and_is_idempotent(self):
         self.fund(101,20000)
