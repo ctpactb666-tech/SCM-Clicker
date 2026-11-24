@@ -395,6 +395,26 @@ class AdminCollectionTransferTests(unittest.TestCase):
                                    3, 0, 330, "unrelated-new-proof")
             self.assertIsNone(db.recent_transfer_origin(1, 111209))
 
+    def test_remove_by_tag_search_is_exact_and_scoped_to_live_rosters(self):
+        with Database() as db:
+            db.add_participant({
+                "user_id": 111390, "name": "Guest",
+                "game_nickname": "Guest", "game_tag": "AbC123",
+                "role": ParticipantRole.GUEST, "is_guest": True,
+            })
+            db.add_participant({
+                "user_id": 111391, "name": "Pending",
+                "game_nickname": "Pending", "game_tag": "AbC124",
+                "role": ParticipantRole.PENDING,
+            })
+            rows = handlers.find_collection_removal_tag(db, "#abc123")
+            self.assertEqual([(slot, row["user_id"]) for slot, row in rows],
+                             [(1, 111390)])
+            self.assertEqual(handlers.find_collection_removal_tag(db, "abc"), [])
+            self.assertEqual(handlers.find_collection_removal_tag(db, "abc124"), [])
+        buttons = [b.text for row in Keyboards.admin_create_add_users_reply().keyboard for b in row]
+        self.assertIn("🔎 Удалить по тегу", buttons)
+
     def test_admin_removes_unpaid_first_round_seat_with_archive(self):
         with Database() as db:
             db.add_participant({

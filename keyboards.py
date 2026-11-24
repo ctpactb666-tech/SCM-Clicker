@@ -342,6 +342,7 @@ class Keyboards:
                 [KeyboardButton(text="➕ Создать пользователя")],
                 [KeyboardButton(text="➕ Добавить в участники сбора")],
                 [KeyboardButton(text="🗑 Удалить с текущего сбора")],
+                [KeyboardButton(text="🔎 Удалить по тегу")],
                 [KeyboardButton(text="🔙 Назад")],
             ],
             resize_keyboard=True,

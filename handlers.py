@@ -1771,6 +1771,7 @@ class AdminStates(StatesGroup):
     waiting_guest_random_count = State()
     waiting_room_binding = State()
     waiting_required_chat_edit = State()
+    waiting_remove_collection_tag = State()
     waiting_addcol_tag = State()
     waiting_addcol_amount = State()
     waiting_announcement_edit = State()
@@ -7872,6 +7873,7 @@ def admin_slot_reply_keyboard(kind: str) -> ReplyKeyboardMarkup:
         keyboard=[
             [KeyboardButton(text=one)],
             [KeyboardButton(text=two)],
+            *([[KeyboardButton(text="🔎 Удалить по тегу")]] if kind == "participants" else []),
             [KeyboardButton(text="🔙 Назад")],
         ],
         resize_keyboard=True,
@@ -8966,8 +8968,10 @@ async def admin_manage_collection_seats(callback: CallbackQuery):
             f"🚫 Администратор заблокировал доступ к SCM Bot. "
             f"Ваша заявка в сбор №{slot} аннулирована."
             if operation == "block" else
-            f"🗑 Администратор удалил вашу заявку из сбора №{slot}. "
-            "Место освобождено, другая заявка не изменена."
+            (f"⚠️ Администратор удалил вас из гостей сбора №{slot}. "
+             if role == "guest" else
+             f"🗑 Администратор удалил вашу заявку из сбора №{slot}. ")
+            + "Место освобождено, другая заявка не изменена."
         )
         if refund["e"]:
             notification += (f"\n\n💰 Возврат: {refund['e']:,} Е-баллов.".replace(",", " ")
@@ -11831,7 +11835,8 @@ async def handle_admin_create_add_users_menu_btn(message: Message):
         "(например если оплатили лично/наличными в обход бота) - имя ставится «Без регистрации».\n\n"
         "🗑 Удалить с текущего сбора — выберите сбор №1 или №2 и отметьте участников, "
         "включая гостей за Е-баллы. Место освобождается только в выбранном сборе, "
-        "регистрация сохраняется. Е-баллы или пропуск за гостя автоматически возвращаются.",
+        "регистрация сохраняется. Е-баллы или пропуск за гостя автоматически возвращаются.\n\n"
+        "🔎 Удалить по тегу — введите точный игровой тег, выберите нужный сбор и подтвердите возврат.",
         reply_markup=Keyboards.admin_create_add_users_reply(),
         parse_mode="Markdown"
     )
@@ -11868,6 +11873,139 @@ async def handle_admin_remove_from_collection_btn(message: Message):
     session.pop("scm_manage_preview", None)
     session["rfc_selected"] = set()
     await show_admin_participants_bottom_menu(message, message.from_user.id, 1)
+
+def find_collection_removal_tag(db, tag: str) -> list[tuple[int, dict]]:
+    """Exact case-insensitive match in the independent live collection rosters."""
+    normalized = (tag or "").strip().lstrip("#").casefold()
+    if not normalized:
+        return []
+    return [(slot, row) for slot in (1, 2)
+            for row in get_admin_collection_participants(db, slot)
+            if row["tag"] != "—" and row["tag"].strip().lstrip("#").casefold() == normalized]
+
+
+@router.message(F.text == "🔎 Удалить по тегу")
+async def admin_remove_collection_by_tag_start(message: Message, state: FSMContext):
+    if message.chat.type != "private" or not is_admin(message.from_user.id):
+        return
+    await state.clear()
+    session = temp_data.setdefault(message.from_user.id, {})
+    session.pop("scm_tag_remove_search", None)
+    session.pop("scm_manage_preview", None)
+    session.pop("scm_transfer_preview", None)
+    session["scm_transfer_selected"] = set()
+    session["admin_back_target"] = "manage_users"
+    await state.set_state(AdminStates.waiting_remove_collection_tag)
+    await message.answer(
+        "🔎 УДАЛЕНИЕ УЧАСТНИКА ПО ТЕГУ\n\n"
+        "Введите игровой тег. Бот найдёт его в сборе №1 и №2. "
+        "Выберите нужную заявку и подтвердите удаление с возвратом Е-баллов или пропуска.",
+        reply_markup=ReplyKeyboardMarkup(
+            keyboard=[[KeyboardButton(text="🔙 Назад")]], resize_keyboard=True),
+        parse_mode=None)
+
+
+@router.message(AdminStates.waiting_remove_collection_tag)
+async def admin_remove_collection_by_tag_input(message: Message, state: FSMContext):
+    if message.chat.type != "private" or not is_admin(message.from_user.id):
+        return
+    if message.text == "🔙 Назад":
+        await state.clear()
+        await handle_admin_create_add_users_menu_btn(message)
+        return
+    tag = (message.text or "").strip()
+    if not tag or len(tag) > 51 or any(ch.isspace() for ch in tag):
+        await message.answer("Введите только игровой тег участника, без пробелов.")
+        return
+    with Database() as db:
+        matches = find_collection_removal_tag(db, tag)
+    if not matches:
+        await message.answer("Участник с таким тегом не найден в текущих сборах. Введите другой тег.")
+        return
+    if len(matches) > 20:
+        await message.answer("Найдено слишком много совпадений. Используйте список участников.")
+        return
+    await state.clear()
+    token = secrets.token_hex(8)
+    session = temp_data.setdefault(message.from_user.id, {})
+    session["scm_tag_remove_search"] = {
+        "token": token, "tag": tag,
+        "members": {(slot, row["user_id"]): (row["role"], row["amount"], row["raw_status"])
+                    for slot, row in matches},
+    }
+    roles = {"guest": "Гость", "donat": "Дилер", "ruby": "Спонсор"}
+    lines = ["🔎 Найденные заявки. Выберите, какую удалить:"]
+    buttons = []
+    for slot, row in matches:
+        lines.append(f"Сбор №{slot} · {roles[row['role']]} · {row['nick'][:65]} · тег {row['tag'][:50]}")
+        buttons.append([InlineKeyboardButton(
+            text=f"🗑 №{slot} · {roles[row['role']]} · {row['nick'][:24]}",
+            callback_data=f"scm_tag_remove:{slot}:{row['user_id']}:{token}")])
+    buttons.append([InlineKeyboardButton(text="❌ Отмена", callback_data=f"scm_tag_remove:cancel:{token}")])
+    await message.answer("\n".join(lines),
+                         reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons),
+                         parse_mode=None)
+    await message.answer("Можно также выполнить новый поиск.",
+                         reply_markup=Keyboards.admin_create_add_users_reply(),
+                         parse_mode=None)
+
+
+@router.callback_query(F.data.startswith("scm_tag_remove:"))
+async def admin_remove_collection_by_tag_pick(callback: CallbackQuery):
+    if callback.message.chat.type != "private" or not is_admin(callback.from_user.id):
+        await callback.answer("⛔ Доступ запрещён", show_alert=True)
+        return
+    parts = (callback.data or "").split(":")
+    session = temp_data.setdefault(callback.from_user.id, {})
+    search = session.get("scm_tag_remove_search")
+    if (not isinstance(search, dict) or not parts
+            or parts[-1] != search.get("token")):
+        await callback.answer("Поиск устарел. Введите тег заново.", show_alert=True)
+        return
+    if len(parts) == 3 and parts[1] == "cancel":
+        session.pop("scm_tag_remove_search", None)
+        await safe_edit_text(callback.message, "Удаление отменено.", parse_mode=None)
+        await callback.answer()
+        return
+    try:
+        if len(parts) != 4:
+            raise ValueError()
+        slot, uid = int(parts[1]), int(parts[2])
+        snapshot = search["members"][(slot, uid)]
+    except (ValueError, KeyError, TypeError):
+        await callback.answer("Некорректный выбор.", show_alert=True)
+        return
+    with Database() as db:
+        current = next((row for s, row in find_collection_removal_tag(db, search["tag"])
+                        if s == slot and row["user_id"] == uid), None)
+    if current is None or (current["role"], current["amount"], current["raw_status"]) != snapshot:
+        session.pop("scm_tag_remove_search", None)
+        await callback.answer("Заявка изменилась. Выполните поиск заново.", show_alert=True)
+        return
+    session.pop("scm_tag_remove_search", None)
+    session.pop("scm_transfer_preview", None)
+    session["scm_transfer_slot"] = slot
+    session["scm_transfer_selected"] = {uid}
+    token = secrets.token_hex(8)
+    session["scm_manage_preview"] = {
+        "token": token, "slot": slot, "action": "remove", "members": {uid: snapshot},
+    }
+    role = {"guest": "Гость", "donat": "Дилер", "ruby": "Спонсор"}[current["role"]]
+    await safe_edit_text(
+        callback.message,
+        f"⚠️ ПОДТВЕРЖДЕНИЕ УДАЛЕНИЯ — СБОР №{slot}\n\n"
+        f"Участник: {current['nick'][:100]}\nТег: {current['tag'][:50]}\nРоль: {role}\n\n"
+        "Если гостевое место оплачено ебалами, вся списанная сумма вернётся на счёт. "
+        "Если использован бесплатный пропуск, он вернётся в «Мои призы». "
+        "Участник получит личное уведомление. Другой сбор не изменится.\n\n"
+        "Подтверждаете удаление и возврат?",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text="✅ Да, удалить и вернуть", callback_data=f"scm_manage:confirm:{slot}:0:remove:{token}")],
+            [InlineKeyboardButton(text="❌ Отмена", callback_data=f"scm_manage:cancel:{slot}:0")],
+        ]),
+        parse_mode=None)
+    await callback.answer()
+
 
 async def render_remove_from_collection_page_entry(callback: CallbackQuery):
     await render_remove_from_collection_page(callback, 0)
