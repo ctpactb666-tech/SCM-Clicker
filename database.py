@@ -2490,7 +2490,7 @@ class Database:
             self.db.execute(text("SELECT pg_advisory_xact_lock(:uid)"), {"uid": user_id})
 
     def paid_guest_wait_message(self, real_user_id: int, *, now=None) -> str:
-        """One admission per rolling 168 hours per Telegram wallet across both rounds.
+        """One admission per rolling 336 hours per Telegram wallet across both rounds.
 
         Use durable payment and used guest pass history, including admissions
         before this update. Reading under _lock_plus_wallet serializes both
@@ -2508,7 +2508,7 @@ class Database:
             PlusPoint.amount < 0,
             PlusPoint.reason.in_(("redeem_guest", "redeem_guest2")),
             ~refunded,
-            PlusPoint.created_at > now - timedelta(days=7),
+            PlusPoint.created_at > now - timedelta(days=14),
         ).order_by(PlusPoint.created_at.desc(), PlusPoint.id.desc()).limit(1).all()
         latest = recent[0][0] if recent else None
         # Roulette is optional on the bot. Its inventory is in the same DB,
@@ -2523,14 +2523,14 @@ class Database:
                 latest = last_pass
         if latest is None:
             return ""
-        available_at = latest + timedelta(days=7)
+        available_at = latest + timedelta(days=14)
         seconds = (available_at - now).total_seconds()
         if seconds <= 0:
             return ""
         minutes = max(1, int((seconds + 59) // 60))
         days, minutes = divmod(minutes, 1440)
         hours, minutes = divmod(minutes, 60)
-        return (f"Гость за Е: использовано 1 из 1 за 7 суток. Осталось {days} дн. {hours} ч. {minutes} мин. "
+        return (f"Гость за Е: использовано 1 из 1 за 14 суток. Осталось {days} дн. {hours} ч. {minutes} мин. "
                 f"Доступно с {available_at:%d.%m.%Y %H:%M} UTC. Ожидайте. "
                 "Можно участвовать дилером или спонсором.")
 

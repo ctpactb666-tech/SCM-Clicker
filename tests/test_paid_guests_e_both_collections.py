@@ -408,19 +408,19 @@ class PaidGuestBothCollectionsTests(unittest.TestCase):
             self.assertEqual(db.get_participant(502).role,ParticipantRole.PENDING)
         self.assertEqual(self.balance(502),16000)
 
-    def test_exact_168_hour_boundary_uses_most_recent_payment(self):
+    def test_exact_336_hour_boundary_uses_most_recent_payment(self):
         self.participant(503)
         self.fund(503,24000)
         now=datetime.now()
         with Database() as db:
             older=PlusPoint(chat_id=-999,giver_id=503,receiver_id=503,
-                amount=-8000,reason='redeem_guest2',created_at=now-timedelta(days=8))
+                amount=-8000,reason='redeem_guest2',created_at=now-timedelta(days=15))
             recent=PlusPoint(chat_id=-998,giver_id=503,receiver_id=503,
-                amount=-8000,reason='redeem_guest',created_at=now-timedelta(days=7)+timedelta(seconds=1))
+                amount=-8000,reason='redeem_guest',created_at=now-timedelta(days=14)+timedelta(seconds=1))
             db.db.add_all([older,recent]);db.db.commit()
             self.assertIn('1 из 1',db.paid_guest_wait_message(503,now=now))
             self.assertEqual(db.paid_guest_wait_message(503,now=now+timedelta(seconds=1)),"")
-            recent.created_at=now-timedelta(days=7,seconds=1)
+            recent.created_at=now-timedelta(days=14,seconds=1)
             db.db.commit()
             db.redeem_primary_guest_slot(503,503,self.CHAT,8000,2)
             with self.assertRaisesRegex(ValueError,'1 из 1'):
@@ -632,7 +632,7 @@ class PaidGuestBothCollectionsTests(unittest.TestCase):
             db.open_primary_round()
             # The old completed payment must predate the weekly cooldown.
             payment = db.db.query(PlusPoint).filter_by(receiver_id=uid,reason="redeem_guest").one()
-            payment.created_at = datetime.now()-timedelta(days=8)
+            payment.created_at = datetime.now()-timedelta(days=15)
             db.db.commit()
         pass_id = self._pass(uid)
         apply_guest_pass(uid, pass_id, 1, expected_profile_id=uid)
