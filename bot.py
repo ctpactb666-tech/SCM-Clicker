@@ -334,6 +334,7 @@ _DEPLOY_SOURCE_FILES = (
     "security_cases.py", "receipt_discipline.py", "tap_credit_ledger.py",
     "combined_backup.py", "guest_usage.py", "guest_usage_admin.py",
     "roulette.py", "roulette_features.py", "slots.py", "utils.py", "db_offload.py",
+    "game_contributions.py", "bank_ledger.py", "delivery_reports.py",
 )
 
 

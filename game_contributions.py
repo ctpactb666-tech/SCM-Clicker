@@ -437,6 +437,8 @@ def mime_of(blob):
 
 
 def persist_evidence(uid, kind, contribution_id, collection_id, blob, filename, extra):
+    if not blob or len(blob) > MAX_FILE:
+        raise ValueError("Размер документа должен быть от 1 байта до 8 МБ")
     mime, extension = mime_of(blob)
     if mime == "application/pdf":
         from pypdf import PdfReader
@@ -634,7 +636,26 @@ async def notify_staff(collection_id, contribution_id, *, approval_id=None):
         log.exception("CONTRIBUTION_NOTIFY_FAILED")
 
 
-def evidence_access(uid, evidence_id):
+def verified_evidence(evidence):
+    """Read bounded original bytes and reject missing, replaced or altered files."""
+    name = evidence.storage_name
+    if not re.fullmatch(r"[0-9a-f]{40}\.(?:png|jpg|jpeg|pdf)", name or ""):
+        raise ValueError(f"Недопустимое имя документа №{evidence.id}")
+    path = DOC_DIR / name
+    if path.is_symlink() or not path.is_file():
+        raise ValueError(f"Отсутствует оригинал документа №{evidence.id}")
+    try:
+        with path.open("rb") as source:
+            blob = source.read(MAX_FILE + 1)
+    except OSError as exc:
+        raise ValueError(f"Не удалось прочитать документ №{evidence.id}") from exc
+    if (len(blob) > MAX_FILE or len(blob) != evidence.size or
+            hashlib.sha256(blob).hexdigest() != evidence.sha256):
+        raise ValueError(f"Нарушена целостность документа №{evidence.id}: SHA-256 или размер не совпадает")
+    return path, blob
+
+
+def evidence_access(uid, evidence_id, *, include_bytes=False):
     with SessionLocal() as db:
         row = db.get(Evidence, evidence_id)
         if row is None:
@@ -645,10 +666,9 @@ def evidence_access(uid, evidence_id):
             pledge = db.get(Contribution, row.contribution_id)
             if not pledge or pledge.user_id != uid:
                 raise PermissionError("Нет доступа к чужому документу")
-        path = DOC_DIR / row.storage_name
-        if not path.is_file():
-            raise ValueError("Документ отсутствует в хранилище")
-        return path, row.mime, row.filename, row.sha256
+        path, blob = verified_evidence(row)
+        result = (path, row.mime, row.filename, row.sha256)
+        return (*result, blob) if include_bytes else result
 
 
 def pdf_font():
@@ -706,6 +726,8 @@ def pdf_packet(db, contribution):
         ]
     import textwrap
     y = 808
+    if hashlib.sha256(collection.terms.encode("utf-8")).hexdigest() != contribution.accepted_terms_hash:
+        raise ValueError(f"Условия согласия заявки №{contribution.id} не совпадают с сохранённым SHA-256")
     for paragraph in lines + collection.terms.splitlines():
         for line in textwrap.wrap(paragraph, 67) or [""]:
             if y < 60:
@@ -736,8 +758,8 @@ def pdf_packet(db, contribution):
         canvas.drawString(40, y-25, f"SHA-256: {evidence.sha256}")
         canvas.setFont(font, 12)
         if evidence.mime.startswith("image/"):
-            path = DOC_DIR / evidence.storage_name
-            picture = ImageReader(str(path))
+            _, blob = verified_evidence(evidence)
+            picture = ImageReader(io.BytesIO(blob))
             pw, ph = picture.getSize()
             scale = min(510 / pw, 680 / ph)
             canvas.drawImage(picture, 40, 95 + (680 - ph * scale) / 2,
@@ -748,7 +770,8 @@ def pdf_packet(db, contribution):
     writer.append(PdfReader(buf))
     for evidence in evs:
         if evidence.mime == "application/pdf":
-            writer.append(PdfReader(str(DOC_DIR / evidence.storage_name), strict=False),
+            _, blob = verified_evidence(evidence)
+            writer.append(PdfReader(io.BytesIO(blob), strict=False),
                       import_outline=False, excluded_fields=["/Annots", "/AA", "/OpenAction"])
     output = io.BytesIO()
     writer.write(output)
@@ -808,11 +831,15 @@ def collection_report(db, collection, rows):
         ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#e4ebf3")),
         ("GRID", (0, 0), (-1, -1), 0.25, colors.HexColor("#aab6c4")),
     ]))
+    gross = sum(r.amount_minor for r in rows)
+    refunded = int(db.query(func.coalesce(func.sum(Refund.amount_minor),0))
+                   .filter(Refund.contribution_id.in_([r.id for r in rows] or [-1])).scalar() or 0)
     story = [
         cell(f"SCM · Сбор №{collection.id} · {collection.name}"),
         cell(f"Открыт {moscow(collection.created_at)} · Пакет: {collection.package}"),
         cell(f"Продавец: {collection.seller} · Получатель: {collection.recipient}"),
-        cell(f"Подтверждено: {len(rows)} · Сумма: {currency(sum(r.amount_minor for r in rows))}"),
+        cell(f"Подтверждено: {len(rows)} · Получено: {currency(gross)}"),
+        cell(f"Возвращено: {currency(refunded)} · Остаток после возвратов: {currency(gross-refunded)}"),
         cell("Внутренний реестр SCM. Банковские документы приложены к карточкам."),
         Spacer(1, 12), table if rows else cell("Подтверждённых оплат пока нет."),
     ]
@@ -910,11 +937,10 @@ def archive(uid, args):
                 manifest.append(record)
                 z.writestr(f"applications/{row.id}.pdf", pdf_packet(db, row))
                 for evidence in db.query(Evidence).filter_by(contribution_id=row.id).all():
-                    path = DOC_DIR / evidence.storage_name
-                    if path.is_file():
-                        z.write(path, f"originals/{row.id}/{evidence.id}-{evidence.storage_name}")
-                    else:
-                        raise ValueError(f"Отсутствует оригинал документа №{evidence.id}")
+                    _, blob = verified_evidence(evidence)
+                    z.writestr(f"originals/{row.id}/{evidence.id}-{evidence.storage_name}", blob)
+                    if buf.tell() > 100 * 1024 * 1024:
+                        raise ValueError("Слишком большой архив: уточните фильтры")
                 if buf.tell() > 100 * 1024 * 1024:
                     raise ValueError("Слишком большой архив: уточните фильтры")
             collection_ids = {r.collection_id for r in rows}
@@ -924,12 +950,15 @@ def archive(uid, args):
                 if collection_id:
                     purchases = purchases.filter_by(collection_id=collection_id)
                 collection_ids.update(cid for (cid,) in purchases.distinct())
-            for document in db.query(Evidence).filter(Evidence.collection_id.in_(collection_ids or [-1]),
-                                                      Evidence.kind == "purchase").all():
-                path = DOC_DIR / document.storage_name
-                if not path.is_file():
-                    raise ValueError(f"Отсутствует оригинал покупки №{document.id}")
-                z.write(path, f"purchases/{document.collection_id}/{document.id}-{document.storage_name}")
+            # A user-specific archive must not include the entire collection's
+            # private purchase document or its unrelated bank details.
+            if not user_id:
+                for document in db.query(Evidence).filter(Evidence.collection_id.in_(collection_ids or [-1]),
+                                                          Evidence.kind == "purchase").yield_per(25):
+                    _, blob = verified_evidence(document)
+                    z.writestr(f"purchases/{document.collection_id}/{document.id}-{document.storage_name}", blob)
+                    if buf.tell() > 100 * 1024 * 1024:
+                        raise ValueError("Слишком большой архив: уточните фильтры")
             coll = db.query(Collection).filter(Collection.id.in_(collection_ids or [-1])).all()
             audit_query = db.query(Audit).filter(
                 Audit.collection_id.in_(collection_ids or [-1]),
@@ -981,8 +1010,8 @@ async def action_api(req):
 async def evidence_api(req):
     uid = principal(req)
     try:
-        path, mime, filename, digest = evidence_access(uid, int(req.match_info["id"]))
-        response = web.FileResponse(path, headers={
+        path, mime, filename, digest, blob = evidence_access(uid, int(req.match_info["id"]), include_bytes=True)
+        response = web.Response(body=blob, headers={
             "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff",
             "Content-Disposition": f"attachment; filename=document-{req.match_info['id']}{path.suffix}",
             "X-Content-SHA256": digest})
@@ -1046,7 +1075,7 @@ def install_routes(app):
     app.router.add_post("/api/contributions/action", _offload(action_api))
     # Multipart stream belongs to aiohttp's main event loop; do not offload parser.
     app.router.add_post("/api/contributions/upload", upload)
-    app.router.add_get("/api/contributions/file/{id}", evidence_api)
+    app.router.add_get("/api/contributions/file/{id}", _offload(evidence_api))
     app.router.add_get("/api/contributions/pdf/{id}", _offload(pdf_api))
     app.router.add_get("/api/contributions/archive", _offload(archive_api))
     app.router.add_get("/api/contributions/reports/{id}", _offload(collection_reports_api))

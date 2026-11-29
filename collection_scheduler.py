@@ -66,8 +66,11 @@ async def collection_two_auto_open_watchdog(bot, interval_seconds=20):
                     expired["entries"], expired["topups"],
                 )
                 from handlers import update_collection_two_slots_message
-                await update_collection_two_slots_message(bot)
-                for profile_id in expired["profiles"]:
+                try:
+                    await update_collection_two_slots_message(bot)
+                except Exception:
+                    logger.exception("Не удалось обновить список после истечения заявок №2")
+                for profile_id in sorted({abs(uid) for uid in expired["profiles"]}):
                     try:
                         await bot.send_message(
                             abs(profile_id),
@@ -137,7 +140,10 @@ async def primary_invitation_finish_once(bot):
     if not isinstance(event, dict) or event.get("status") not in ("finished", "closed"):
         return
     from handlers import update_party_slots_message
-    await update_party_slots_message(bot)
+    try:
+        await update_party_slots_message(bot)
+    except Exception:
+        logger.exception("Unable to refresh collection 1 board after auto-finish")
     logger.info("Primary auto-finish: credited %s participants", event["ratings_credited"])
     if event.get("chat_id"):
         await bot.send_message(
@@ -159,6 +165,10 @@ async def collection_two_invitation_finish_once(bot):
         try:
             from handlers import update_collection_two_slots_message, refresh_scm_main_announcement
             await update_collection_two_slots_message(bot)
+        except Exception:
+            logger.exception("Unable to refresh collection 2 board after auto-finish")
+        try:
+            from handlers import refresh_scm_main_announcement
             await refresh_scm_main_announcement(bot)
         except Exception:
             logger.exception("Unable to refresh SCM main chat after collection-2 auto-finish")

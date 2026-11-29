@@ -102,6 +102,17 @@ class CollectionTwoScheduleTests(unittest.TestCase):
             board.assert_awaited_once_with(bot)
             main_notice.assert_awaited_once_with(bot)
 
+    def test_auto_finish_board_failure_does_not_suppress_other_notifications(self):
+        bot = MagicMock()
+        bot.send_message = AsyncMock()
+        event = {"status":"finished","chat_id":-100222222,"topic_id":22}
+        with (patch.object(collection_scheduler,"run_background_db",new=AsyncMock(return_value=event)),
+              patch.object(handlers,"update_collection_two_slots_message",new=AsyncMock(side_effect=RuntimeError("board failed"))),
+              patch.object(handlers,"refresh_scm_main_announcement",new=AsyncMock()) as refresh):
+            asyncio.run(collection_scheduler.collection_two_invitation_finish_once(bot))
+            refresh.assert_awaited_once_with(bot)
+            bot.send_message.assert_awaited_once()
+
     def test_rejects_naive_utc_clock(self):
         with Database() as db:
             with self.assertRaises(ValueError):

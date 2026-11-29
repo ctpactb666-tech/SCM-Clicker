@@ -241,6 +241,26 @@ class ContributionTests(unittest.TestCase):
                               "amount_minor": 40000, "consent": True,
                               "terms_hash": self.terms_hash})
 
+    def test_modified_original_rejected_for_download_pdf_and_archive(self):
+        pledge = self.pledge()
+        evidence = self.document(pledge)["evidence_id"]
+        path = money.evidence_access(3,evidence)[0]
+        damaged = bytearray(path.read_bytes())
+        damaged[-1] ^= 1
+        path.write_bytes(damaged)
+        for operation in (lambda: money.evidence_access(3,evidence),
+                          lambda: money.packet(3,pledge),
+                          lambda: money.archive(1,{"years":"1"})):
+            with self.assertRaisesRegex(ValueError,"целостность"):
+                operation()
+
+    def test_missing_original_rejected_instead_of_partial_pdf(self):
+        pledge = self.pledge()
+        evidence = self.document(pledge)["evidence_id"]
+        money.evidence_access(3,evidence)[0].unlink()
+        with self.assertRaisesRegex(ValueError,"Отсутствует оригинал"):
+            money.packet(3,pledge)
+
     def test_malformed_documents_are_rejected(self):
         pledge = self.pledge()
         with self.assertRaises(ValueError):
