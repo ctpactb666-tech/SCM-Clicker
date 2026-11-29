@@ -2167,7 +2167,8 @@ class Database:
                                            expected_role: str | None = None,
                                            expected_amount: int | None = None,
                                            expected_status: str | None = None,
-                                           return_refund: bool = False):
+                                           return_refund: bool = False,
+                                           block_reason: str = ""):
         """Withdraw the selected game profile from slot 2 and release its seat.
 
         Keep approved/pending receipt evidence in CollectionEntryArchive.
@@ -2236,7 +2237,7 @@ class Database:
             if transfer_marker is not None:
                 transfer_marker.value = ""
             if block_user:
-                self._admin_block_in_transaction(user_id, admin_id)
+                self._admin_block_in_transaction(user_id, admin_id, reason=block_reason)
             self.db.commit()
             return refund if return_refund else True
         except Exception:
@@ -2512,14 +2513,12 @@ class Database:
         latest = recent[0][0] if recent else None
         # Roulette is optional on the bot. Its inventory is in the same DB,
         # and used passes have their own timestamp instead of a wallet debit.
-        from sqlalchemy import inspect
+        from sqlalchemy import inspect, text, DateTime
         if inspect(self.db.connection()).has_table("scm_roulette_inventory"):
-            from roulette_features import RouletteInventory
-            last_pass = self.db.query(func.max(RouletteInventory.activated_at)).filter(
-                RouletteInventory.user_id == abs(real_user_id),
-                RouletteInventory.kind == "pass",
-                RouletteInventory.status == "used",
-            ).scalar()
+            last_pass = self.db.execute(text(
+                "SELECT MAX(activated_at) AS last_pass FROM scm_roulette_inventory "
+                "WHERE user_id=:uid AND kind='pass' AND status='used'"
+            ).columns(last_pass=DateTime()), {"uid": abs(real_user_id)}).scalar()
             if last_pass is not None and (latest is None or last_pass > latest):
                 latest = last_pass
         if latest is None:
@@ -3997,7 +3996,8 @@ class Database:
                                                expected_role: str | None = None,
                                                expected_amount: int | None = None,
                                                expected_status: str | None = None,
-                                               return_refund: bool = False):
+                                               return_refund: bool = False,
+                                               block_reason: str = ""):
         """Cancel the active first-round registration without losing its audit trail.
 
         Owner initiates this explicitly, and must still submit a NEW application
@@ -4091,14 +4091,14 @@ class Database:
                 f"primary_payment_started:{user_id}", f"primary_receipt_token:{user_id}"
             ))).delete(synchronize_session=False)
             if block_user:
-                self._admin_block_in_transaction(user_id, admin_id)
+                self._admin_block_in_transaction(user_id, admin_id, reason=block_reason)
             self.db.commit()
             return refund if return_refund else True
         except Exception:
             self.db.rollback()
             raise
 
-    def _admin_block_in_transaction(self, user_id: int, admin_id: int):
+    def _admin_block_in_transaction(self, user_id: int, admin_id: int, *, reason: str = ""):
         """Record a persistent SCM account block within the cancellation transaction."""
         from config import config
         from models import BotUserBlock
@@ -4111,13 +4111,18 @@ class Database:
                 item.strip() for item in dynamic_ids}:
             raise ValueError("Администраторов SCM блокировать нельзя")
         block = self.db.query(BotUserBlock).filter_by(user_id=telegram_id).first()
+        if block is not None and reason:
+            raise ValueError("Пользователь уже заблокирован. Для освобождения места выберите удаление.")
         if block is None:
             self.db.add(BotUserBlock(user_id=telegram_id, admin_id=admin_id))
+            if reason:
+                self._record_manual_block_reason(telegram_id, admin_id, reason)
 
     def admin_remove_collection_participant(
             self, slot: int, user_id: int, *, admin_id: int,
             expected_role: str, expected_amount: int, expected_status: str,
-            block_user: bool = False, return_refund: bool = False):
+            block_user: bool = False, return_refund: bool = False,
+            block_reason: str = ""):
         """Release ONLY the chosen collection place, with an archived payment snapshot.
 
         Blocking additionally blocks the real Telegram account (both game profiles).
@@ -4137,12 +4142,13 @@ class Database:
             return self.cancel_primary_unconfirmed_application(
                 user_id, admin_id=admin_id, block_user=block_user,
                 expected_role=expected_role, expected_amount=expected_amount,
-                expected_status=expected_status, return_refund=return_refund)
+                expected_status=expected_status, return_refund=return_refund,
+                block_reason=block_reason)
         return self.cancel_collection_two_application(
             user_id, allow_confirmed=True, admin_id=admin_id,
             block_user=block_user, expected_role=expected_role,
             expected_amount=expected_amount, expected_status=expected_status,
-            return_refund=return_refund)
+            return_refund=return_refund, block_reason=block_reason)
 
     def reset_participant_to_pending(self, user_id: int) -> bool:
         """Сбрасывает роль/оплату участника обратно в "ожидает выбора роли" -
@@ -4501,6 +4507,19 @@ class Database:
         from models import BotUserBlock
         return self.db.query(BotUserBlock).order_by(BotUserBlock.created_at.desc()).limit(limit).all()
 
+    def _record_manual_block_reason(self, user_id: int, admin_id: int, reason: str):
+        reason = reason.strip()
+        if len(reason) > 500:
+            raise ValueError("Причина блокировки: не более 500 символов")
+        key = f"manual_bot_block_reason:{user_id}"
+        note = self.db.query(Settings).filter_by(key=key).first()
+        payload = json.dumps({"reason": reason, "admin_id": admin_id,
+                              "at": datetime.now(timezone.utc).isoformat()}, ensure_ascii=False)
+        if note is None:
+            self.db.add(Settings(key=key, value=payload))
+        else:
+            note.value = payload
+
     def set_user_blocked(self, user_id: int, admin_id: int, blocked: bool, *, reason: str = "") -> bool:
         from models import BotUserBlock
         if user_id <= 0 or admin_id <= 0:
@@ -4523,14 +4542,7 @@ class Database:
                 return False
             if blocked:
                 self.db.add(BotUserBlock(user_id=user_id, admin_id=admin_id))
-                key = f"manual_bot_block_reason:{user_id}"
-                note = self.db.query(Settings).filter_by(key=key).first()
-                payload = json.dumps({"reason": reason, "admin_id": admin_id,
-                                      "at": datetime.now(timezone.utc).isoformat()}, ensure_ascii=False)
-                if note is None:
-                    self.db.add(Settings(key=key, value=payload))
-                else:
-                    note.value = payload
+                self._record_manual_block_reason(user_id, admin_id, reason)
             elif row is not None:
                 self.db.delete(row)
                 self.db.query(Settings).filter_by(key=f"manual_bot_block_reason:{user_id}").delete()

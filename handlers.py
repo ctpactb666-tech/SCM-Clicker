@@ -1787,6 +1787,7 @@ class AdminStates(StatesGroup):
     waiting_bot_user_search = State()
     waiting_bot_block_reason = State()
     waiting_bot_block_confirm = State()
+    waiting_collection_block_reason = State()
     waiting_admin_directory_search = State()
     waiting_plus_amount_or_reason = State()
     waiting_import_json = State()
@@ -8845,7 +8846,7 @@ def consume_collection_manage_preview(session: dict, slot: int,
 
 
 @router.callback_query(F.data.startswith("scm_manage:"))
-async def admin_manage_collection_seats(callback: CallbackQuery):
+async def admin_manage_collection_seats(callback: CallbackQuery, state: FSMContext):
     """Confirm and execute selected-place release or block from either roster."""
     if callback.message.chat.type != "private" or not is_admin(callback.from_user.id):
         await callback.answer("⛔ Доступ запрещён", show_alert=True)
@@ -8875,6 +8876,8 @@ async def admin_manage_collection_seats(callback: CallbackQuery):
         return
     if operation == "cancel":
         session.pop("scm_manage_preview", None)
+        if await state.get_state() == AdminStates.waiting_collection_block_reason.state:
+            await state.clear()
         await render_admin_collection_participants(
             callback.message, callback.from_user.id, slot, page, edit=True)
         await callback.answer()
@@ -8917,6 +8920,19 @@ async def admin_manage_collection_seats(callback: CallbackQuery):
             "игровых профиля. Место освободится только в текущем сборе; "
             "другие сборы и балансы автоматически не изменяются."
         )
+        if operation == "block":
+            await state.clear()
+            await state.set_state(AdminStates.waiting_collection_block_reason)
+            await state.update_data(collection_block_token=token, collection_block_slot=slot,
+                                    collection_block_page=page)
+            await callback.message.answer(
+                f"🚫 Блокировка — сбор №{slot}\n{summary}\n\n{warning}\n\n"
+                "Введите причину (1–500 символов). Она будет отправлена пользователю и в общую группу.",
+                parse_mode=None, reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+                    [InlineKeyboardButton(text="❌ Отмена", callback_data=f"scm_manage:cancel:{slot}:{page}")]
+                ]))
+            await callback.answer()
+            return
         await safe_edit_text(
             callback.message,
             f"⚠️ ПОДТВЕРДИТЕ ДЕЙСТВИЕ — СБОР №{slot}\n\n{summary}\n\n"
@@ -8941,6 +8957,10 @@ async def admin_manage_collection_seats(callback: CallbackQuery):
 
     try:
         operation, token = parts[4], parts[5]
+        block_reason = session.get("scm_manage_preview", {}).get("block_reason", "")
+        if operation == "block" and (not isinstance(block_reason, str)
+                                      or not 1 <= len(block_reason.strip()) <= 500):
+            raise ValueError("Сначала укажите причину блокировки.")
         members = consume_collection_manage_preview(session, slot, operation, token)
     except ValueError as exc:
         await callback.answer(str(exc)[:175], show_alert=True)
@@ -8952,11 +8972,20 @@ async def admin_manage_collection_seats(callback: CallbackQuery):
         role, amount, status = members[user_id]
         try:
             with Database() as db:
+                if operation == "block":
+                    person = db.get_participant(user_id)
+                    if person is None:
+                        person = db.get_participant(abs(user_id))
+                    target_name = ((person.game_nickname or person.name or str(abs(user_id)))
+                                   if person else str(abs(user_id)))
+                    target_tag = (person.game_tag or "") if person else ""
+                    target_name += f" · тег {target_tag}" if target_tag else ""
                 refund = db.admin_remove_collection_participant(
                     slot, user_id, admin_id=callback.from_user.id,
                     block_user=(operation == "block"),
                     expected_role=role, expected_amount=amount,
-                    expected_status=status, return_refund=True)
+                    expected_status=status, return_refund=True,
+                    block_reason=block_reason if operation == "block" else "")
         except ValueError as exc:
             failed.append(f"ID {abs(user_id)}: {exc}")
             continue
@@ -8975,6 +9004,18 @@ async def admin_manage_collection_seats(callback: CallbackQuery):
              f"🗑 Администратор удалил вашу заявку из сбора №{slot}. ")
             + "Место освобождено, другая заявка не изменена."
         )
+        if operation == "block":
+            actor = callback.from_user
+            actor_name = f"@{actor.username}" if actor.username else actor.full_name
+            actor_role = "Суперадминистратор" if is_super_admin(actor.id) else "Администратор"
+            details = f"Причина: {block_reason}\n{actor_role}: {actor_name}"
+            notification += "\n" + details
+            group_id = get_required_chat_id()
+            if not group_id or not await safe_send_message(
+                    callback.bot, group_id,
+                    f"⛔ Доступ к SCM Bot заблокирован.\nПользователь: {target_name}\n{details}",
+                    parse_mode=None):
+                not_notified.append("общая группа")
         if refund["e"]:
             notification += (f"\n\n💰 Возврат: {refund['e']:,} Е-баллов.".replace(",", " ")
                              + "\nЕбалы возвращены на ваш счёт.")
@@ -9010,6 +9051,43 @@ async def admin_manage_collection_seats(callback: CallbackQuery):
     await callback.message.answer("\n".join(report)[:3950], parse_mode=None)
     await render_admin_collection_participants(
         callback.message, callback.from_user.id, slot, page, edit=True)
+
+
+@router.message(AdminStates.waiting_collection_block_reason, F.chat.type == "private")
+async def admin_collection_block_reason(message: Message, state: FSMContext):
+    if not is_admin(message.from_user.id):
+        await state.clear()
+        return
+    reason = (message.text or "").strip()
+    data = await state.get_data()
+    session = temp_data.setdefault(message.from_user.id, {})
+    preview = session.get("scm_manage_preview", {})
+    token = data.get("collection_block_token")
+    slot = data.get("collection_block_slot")
+    page = data.get("collection_block_page")
+    if (reason in ("🔙 Назад", "/cancel") or not token
+            or preview.get("token") != token or preview.get("action") != "block"
+            or preview.get("slot") != slot or slot not in (1, 2)
+            or not isinstance(page, int)):
+        if preview.get("token") == token:
+            session.pop("scm_manage_preview", None)
+        await state.clear()
+        await message.answer("Блокировка отменена или подтверждение устарело.")
+        return
+    if not 1 <= len(reason) <= 500:
+        await message.answer("Введите причину блокировки: от 1 до 500 символов.")
+        return
+    preview["block_reason"] = reason
+    await state.clear()
+    await message.answer(
+        f"⚠️ Подтвердите блокировку — сбор №{slot}.\nПричина: {reason}\n"
+        "Если гость оплатил участие ебалами, сначала необходимо отдельно решить вопрос возврата. "
+        "Причина будет опубликована в общей группе.",
+        parse_mode=None, reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text="✅ Заблокировать",
+                                  callback_data=f"scm_manage:confirm:{slot}:{page}:block:{token}")],
+            [InlineKeyboardButton(text="❌ Отмена", callback_data=f"scm_manage:cancel:{slot}:{page}")],
+        ]))
 
 
 @router.message(F.text == "👥 Управление Учас/Гос")
@@ -12810,6 +12888,7 @@ async def admin_bot_user_action_confirm(callback: CallbackQuery, state: FSMConte
                     person = db.get_second_profile(user_id)
                 target_name = ((person.game_nickname or person.name or str(user_id)) if person else str(user_id))
                 target_username = (person.username or "") if person else ""
+                target_tag = (person.game_tag or "") if person else ""
                 success = db.set_user_blocked(user_id, callback.from_user.id, action == "block", reason=reason)
                 old_post = None
     except Exception as exc:
@@ -12836,6 +12915,8 @@ async def admin_bot_user_action_confirm(callback: CallbackQuery, state: FSMConte
         actor_name = f"@{actor.username}" if actor.username else actor.full_name
         actor_role = "Суперадминистратор" if is_super_admin(actor.id) else "Администратор"
         target = f"{target_name} (@{target_username.lstrip('@')})" if target_username else target_name
+        if target_tag:
+            target += f" · тег {target_tag}"
         details = f"Причина: {reason}\n{actor_role}: {actor_name}"
         dm_ok = await safe_send_message(callback.bot, user_id,
             f"⛔ Ваш доступ к SCM Bot и Clicker заблокирован.\n{details}", parse_mode=None)
