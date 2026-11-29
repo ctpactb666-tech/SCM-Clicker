@@ -16,7 +16,7 @@ from sqlalchemy import create_engine, func
 from sqlalchemy.orm import sessionmaker
 
 import clicker_api as api
-from models import PlusPoint, ClickerPurchaseReceipt, BankTotals, BankLedger, BankPurchaseDetail
+from models import PlusPoint, ClickerPurchaseReceipt, BankTotals, BankLedger, BankPurchaseDetail, BotUserBlock, Settings
 
 
 class ClickerFinancialGuardsTests(unittest.TestCase):
@@ -34,6 +34,8 @@ class ClickerFinancialGuardsTests(unittest.TestCase):
         PlusPoint.__table__.create(self.engine)
         ClickerPurchaseReceipt.__table__.create(self.engine)
         BankPurchaseDetail.__table__.create(self.engine)
+        BotUserBlock.__table__.create(self.engine)
+        Settings.__table__.create(self.engine)
         self.sessions = sessionmaker(bind=self.engine)
         with self.sessions() as session:
             session.add(PlusPoint(chat_id=100, giver_id=444, receiver_id=444,
@@ -243,6 +245,41 @@ class ClickerFinancialGuardsTests(unittest.TestCase):
                 self.assertEqual(bot.query(ClickerPurchaseReceipt).count(),2)
                 self.assertEqual(bot.query(func.sum(PlusPoint.amount))
                                  .filter_by(receiver_id=444,chat_id=100).scalar(),0)
+
+    def test_manual_sanction_revokes_unapplied_receipt_and_allows_new_purchase(self):
+        from datetime import timezone
+        local=self.local_clicker_sessions()
+        with (patch.object(api,'_bot_db',side_effect=self.sessions),
+              patch.object(api,'core_chat_id',return_value=100)):
+            with local() as db:
+                old=api._reserve_bot_purchase(
+                    db,444,'unapplied_before_ban_001','upgrade','click',8,2,1)
+                with self.sessions() as bot:
+                    stamp=old.created_at.replace(tzinfo=timezone.utc).timestamp()+0.000001
+                    bot.add(Settings(key='manual_sanction_at:444',value=str(stamp)))
+                    bot.commit()
+                self.assertEqual(api.reconcile_bot_purchases(db,444),0)
+                self.assertFalse(api._apply_bot_purchase(db,444,old))
+                self.assertEqual(db.query(api.ClickerUpgrade).count(),0)
+                with self.assertRaises(ValueError):
+                    api._reserve_bot_purchase(
+                        db,444,old.request_key,'upgrade','click',1,2,1)
+                with self.sessions() as bot:
+                    bot.add(Settings(key='manual_sanction_pending:444',value='1'))
+                    bot.commit()
+                with self.assertRaises(ValueError):
+                    api._reserve_bot_purchase(
+                        db,444,'blocked_purchase_0001','upgrade','click',1,2,1)
+                with self.sessions() as bot:
+                    bot.query(Settings).filter_by(key='manual_sanction_pending:444').delete()
+                    bot.commit()
+                fresh=api._reserve_bot_purchase(
+                    db,444,'new_purchase_after_ban','upgrade','click',1,2,1)
+                self.assertIsInstance(fresh,ClickerPurchaseReceipt)
+                self.assertTrue(api._apply_bot_purchase(db,444,fresh))
+                self.assertEqual(db.query(api.ClickerUpgrade).one().level,1)
+            with self.sessions() as bot:
+                self.assertEqual(bot.query(ClickerPurchaseReceipt).count(),2)
 
     def test_same_request_key_of_different_user_has_independent_receipt(self):
         local=self.local_clicker_sessions()

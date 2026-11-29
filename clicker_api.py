@@ -1276,13 +1276,25 @@ def _purchase_request_key(data):
     return supplied
 
 
+def _purchase_sanction_cutoff(session, user_id):
+    """Keep old purchase receipts for audit, but never restore confiscated goods."""
+    from models import BotUserBlock
+    if (session.query(BotUserBlock.id).filter_by(user_id=user_id).first() or
+            session.query(Settings.id).filter_by(key=f"manual_sanction_pending:{user_id}").first()):
+        raise ValueError("Аккаунт SCM заблокирован: покупки недоступны")
+    stamp = session.query(Settings.value).filter_by(key=f"manual_sanction_at:{user_id}").scalar()
+    return datetime.utcfromtimestamp(float(stamp)) if stamp is not None else None
+
+
 def _bot_purchase_receipts(user_id):
     """BOT is the authority: discover even debits whose local commit crashed."""
     session=_bot_db()
     try:
-        receipts=(session.query(ClickerPurchaseReceipt)
-                  .filter_by(user_id=user_id)
-                  .order_by(ClickerPurchaseReceipt.id).all())
+        cutoff=_purchase_sanction_cutoff(session,user_id)
+        query=session.query(ClickerPurchaseReceipt).filter_by(user_id=user_id)
+        if cutoff is not None:
+            query=query.filter(ClickerPurchaseReceipt.created_at>cutoff)
+        receipts=query.order_by(ClickerPurchaseReceipt.id).all()
         for receipt in receipts:
             session.expunge(receipt)
         return receipts
@@ -1320,9 +1332,12 @@ def _reserve_bot_purchase(db, user_id, request_key, kind, item_key, price, value
     bot=_bot_db()
     try:
         balance=locked_transfer_balance(bot,user_id)
+        cutoff=_purchase_sanction_cutoff(bot,user_id)
         previous=(bot.query(ClickerPurchaseReceipt)
                   .filter_by(user_id=user_id,request_key=request_key).first())
         if previous is not None:
+            if cutoff is not None and previous.created_at<=cutoff:
+                raise ValueError('Эта покупка аннулирована при блокировке. Создайте новый запрос.')
             if previous.kind!=kind or previous.item_key!=str(item_key):
                 raise ValueError('Ключ уже используется для другой покупки')
             bot.expunge(previous)
@@ -1333,11 +1348,13 @@ def _reserve_bot_purchase(db, user_id, request_key, kind, item_key, price, value
             # Historical, locally applied receipts are NOT a reason to block
             # rebuying level 1 after an administrator resets upgrades.
             # Unapplied BOT receipts remain a hard stop until replay succeeds.
-            candidates=(bot.query(ClickerPurchaseReceipt)
+            candidates_query=(bot.query(ClickerPurchaseReceipt)
                         .filter_by(user_id=user_id,kind='upgrade',
                                    item_key=str(item_key))
-                        .filter(ClickerPurchaseReceipt.target_level>=target_level)
-                        .all())
+                        .filter(ClickerPurchaseReceipt.target_level>=target_level))
+            if cutoff is not None:
+                candidates_query=candidates_query.filter(ClickerPurchaseReceipt.created_at>cutoff)
+            candidates=candidates_query.all()
             if candidates:
                 local_level_row=(db.query(ClickerUpgrade)
                                  .filter_by(user_id=user_id,kind=str(item_key)).first())
@@ -1359,6 +1376,16 @@ def _reserve_bot_purchase(db, user_id, request_key, kind, item_key, price, value
                             {'key': -tour_id})
             reservations=(bot.query(ClickerPurchaseReceipt)
                           .filter_by(kind='tour',item_key=str(tour_id)).all())
+            # A revoked tour place must not consume capacity after reset.
+            keys={f"manual_sanction_at:{r.user_id}" for r in reservations}
+            sanctions={}
+            keys=list(keys)
+            for i in range(0,len(keys),400):
+                sanctions.update(dict(bot.query(Settings.key,Settings.value)
+                    .filter(Settings.key.in_(keys[i:i+400])).all()))
+            reservations=[r for r in reservations
+                if f"manual_sanction_at:{r.user_id}" not in sanctions or
+                r.created_at>datetime.utcfromtimestamp(float(sanctions[f"manual_sanction_at:{r.user_id}"]))]
             if any(r.user_id==user_id for r in reservations):
                 # An earlier purchase used a different request key. Reconcile,
                 # do not charge for a second place in the same tour.
@@ -1411,6 +1438,10 @@ def _apply_bot_purchase(db, user_id, receipt):
     """
     if receipt.user_id!=user_id:
         raise ValueError('Покупка другого пользователя')
+    with _bot_db() as bot:
+        cutoff=_purchase_sanction_cutoff(bot,user_id)
+        if cutoff is not None and receipt.created_at<=cutoff:
+            return False
     if (db.query(ClickerPurchaseApplied)
           .filter_by(user_id=user_id,request_key=receipt.request_key).first()):
         return False

@@ -79,17 +79,18 @@ def stage_sanction(db, uid, actor):
         session.execute(table.update().where(table.c.user_id==uid,
             table.c.status.in_(("active","activated","pending"))).values(status="revoked",expires_at=None))
     import time
+    generation=str(time.time())
     stamp=session.query(Settings).filter_by(key=f"manual_sanction_at:{uid}").first()
     if stamp is None:
-        session.add(Settings(key=f"manual_sanction_at:{uid}",value=str(time.time())))
+        session.add(Settings(key=f"manual_sanction_at:{uid}",value=generation))
     else:
-        stamp.value=str(time.time())
+        stamp.value=generation
     key=f"manual_sanction_pending:{uid}"
     row=session.query(Settings).filter_by(key=key).first()
     if row is None:
-        session.add(Settings(key=key,value="1"))
+        session.add(Settings(key=key,value=generation))
     else:
-        row.value="1"
+        row.value=generation
 
 
 def sync_clicker(uid, blocked):
@@ -101,6 +102,7 @@ def sync_clicker(uid, blocked):
     with Database() as db:
         pending=db.db.query(Settings).filter_by(key=f"manual_sanction_pending:{uid}").first()
         reset=bool(pending)
+        reset_token=pending.value if pending is not None else None
     with SessionLocal() as session:
         acc=session.query(ClickerAccount).filter_by(user_id=uid).first()
         if acc is None and (blocked or reset):
@@ -125,7 +127,10 @@ def sync_clicker(uid, blocked):
         session.commit()
     if reset:
         with Database() as db:
-            db.db.query(Settings).filter_by(key=f"manual_sanction_pending:{uid}").delete()
+            # A later re-ban may have staged a newer cleanup while this
+            # worker was committing to the separate Clicker DB.
+            db.db.query(Settings).filter_by(
+                key=f"manual_sanction_pending:{uid}",value=reset_token).delete()
             db.db.commit()
 
 
