@@ -91,7 +91,14 @@ def review_case(uid, actor, block, *, reason=None):
     if uid == actor or is_super_admin(uid):
         raise ValueError('Нельзя блокировать владельца бота.')
     with Database() as db:
-        _lock(db.db, uid)
+        if block:
+            from account_sanction import lock_collections
+            lock_collections(db)
+            db._lock_plus_wallet(uid)
+            if is_admin(uid):
+                raise ValueError("Администраторов SCM блокировать нельзя")
+        else:
+            _lock(db.db, uid)
         row = db.db.query(BotUserBlock).filter_by(user_id=uid).with_for_update().first()
         if block and row is not None:
             # Never transfer authorship or republish an existing ban.
@@ -106,6 +113,8 @@ def review_case(uid, actor, block, *, reason=None):
             db.db.add(case)
         if block:
             _ban(db.db, uid, actor)
+            from account_sanction import stage_sanction
+            stage_sanction(db, uid, actor)
             if reason is not None:
                 case.reason = reason.strip()
                 db._record_manual_block_reason(uid, actor, case.reason)
@@ -193,9 +202,11 @@ async def action(callback, state):
                 await state.clear()
                 await state.update_data(security_uid=uid)
                 await state.set_state(SecurityState.reason)
-                await callback.message.answer('Введите причину блокировки (1–500 символов). Она будет отправлена пользователю и в общую группу. /cancel — отмена.')
+                await callback.message.answer('Введите причину блокировки (1–500 символов). Оба сбора, Е и игровой прогресс будут очищены без возврата. Причина будет отправлена пользователю и в группу. /cancel — отмена.')
             else:
                 await run_background_db(review_case, uid, callback.from_user.id, False)
+                from account_sanction import sync_clicker
+                await run_background_db(sync_clicker, uid, False)
                 await show_list(callback.message, actor_id=callback.from_user.id)
         elif value.startswith('security_confirm:'):
             uid = valid_id(value.split(':')[1])
@@ -208,7 +219,17 @@ async def action(callback, state):
             await state.clear()
             changed = await run_background_db(lambda: review_case(uid, callback.from_user.id, True, reason=reason))
             if changed:
-                from handlers import safe_send_message, get_required_chat_id
+                from account_sanction import sync_clicker
+                from handlers import safe_send_message, get_required_chat_id, update_party_slots_message, update_collection_two_slots_message
+                try:
+                    await run_background_db(sync_clicker, uid, True)
+                except Exception:
+                    await callback.message.answer("Блокировка сохранена. Очистка Clicker ожидает повторной синхронизации.")
+                for refresh in (update_party_slots_message, update_collection_two_slots_message):
+                    try:
+                        await refresh(callback.bot)
+                    except Exception:
+                        await callback.message.answer("Не удалось обновить табло сбора.")
                 actor = callback.from_user
                 name = f'@{actor.username}' if actor.username else actor.full_name
                 def target_label():
@@ -217,9 +238,9 @@ async def action(callback, state):
                         return f'{p.game_nickname or p.name or uid} · тег {p.game_tag or "—"}' if p else f'Telegram ID {uid}'
                 target = await run_background_db(target_label)
                 details = f'Причина: {reason}\nСуперадминистратор: {name}'
-                dm = await safe_send_message(callback.bot, uid, f'⛔ Ваш доступ к SCM Bot заблокирован.\n{details}', parse_mode=None)
+                dm = await safe_send_message(callback.bot, uid, f'⛔ Ваш доступ ко всем SCM-играм заблокирован. Обе заявки удалены, Е и игровой прогресс аннулированы.\n{details}', parse_mode=None)
                 group = await run_background_db(get_required_chat_id)
-                sent = bool(group) and await safe_send_message(callback.bot, group, f'⛔ Доступ к SCM Bot заблокирован.\nПользователь: {target}\n{details}', parse_mode=None)
+                sent = bool(group) and await safe_send_message(callback.bot, group, f'⛔ Доступ ко всем SCM-играм заблокирован.\nПользователь: {target}\n{details}', parse_mode=None)
                 if not dm or not sent:
                     await callback.message.answer(f'Блокировка сохранена. Доставка: ЛС {"да" if dm else "нет"}, группа {"да" if sent else "нет"}.')
             else:

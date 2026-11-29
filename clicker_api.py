@@ -2931,6 +2931,8 @@ async def pending_tap_credits_watchdog():
         try:
             loop = _asyncio.get_running_loop()
             ids = await loop.run_in_executor(_DB_EXECUTOR, _pending_tap_user_ids)
+            from account_sanction import retry_pending
+            await loop.run_in_executor(_DB_EXECUTOR, retry_pending)
             auto_ids=await loop.run_in_executor(_DB_EXECUTOR,_auto_tap_user_ids)
             failures = 0
             for uid in auto_ids:

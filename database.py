@@ -4144,6 +4144,11 @@ class Database:
             raise ValueError("Неверные данные заявки")
         if not isinstance(expected_status, str):
             raise ValueError("Неверный статус чека")
+        if block_user:
+            changed = self.set_user_blocked(abs(user_id), admin_id, True, reason=block_reason)
+            if not changed:
+                raise ValueError("Пользователь уже заблокирован.")
+            return {"e": 0, "pass": False} if return_refund else True
         if slot == 1:
             return self.cancel_primary_unconfirmed_application(
                 user_id, admin_id=admin_id, block_user=block_user,
@@ -4541,7 +4546,11 @@ class Database:
         from models import SecurityCase
         from utils import is_super_admin
         try:
-            if self.db.get_bind().dialect.name == "sqlite":
+            if blocked:
+                from account_sanction import lock_collections
+                lock_collections(self)
+                self._lock_plus_wallet(user_id)
+            elif self.db.get_bind().dialect.name == "sqlite":
                 from sqlalchemy import text
                 self.db.execute(text("BEGIN IMMEDIATE"))
             else:
@@ -4562,8 +4571,13 @@ class Database:
             if blocked and row is not None:
                 return False
             if blocked:
+                from utils import is_admin
+                if is_admin(user_id):
+                    raise ValueError("Администраторов SCM блокировать нельзя")
                 self.db.add(BotUserBlock(user_id=user_id, admin_id=admin_id))
                 self._record_manual_block_reason(user_id, admin_id, reason)
+                from account_sanction import stage_sanction
+                stage_sanction(self, user_id, admin_id)
             elif row is not None:
                 self.db.delete(row)
                 self.db.query(Settings).filter_by(key=f"manual_bot_block_reason:{user_id}").delete()

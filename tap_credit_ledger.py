@@ -38,6 +38,15 @@ def post_tap_credit_once(session, *, user_id: int, event_key: str,
             user_id=user_id, event_key=event_key
         ).first()
 
+    from models import BotUserBlock
+    from sqlalchemy import text
+    if session.get_bind().dialect.name == "postgresql":
+        session.execute(text("SELECT pg_advisory_xact_lock(:uid)"), {"uid": user_id})
+    elif not session.in_transaction():
+        session.execute(text("BEGIN IMMEDIATE"))
+    if session.query(BotUserBlock.id).filter_by(user_id=user_id).first():
+        session.rollback()
+        return False
     existing = prior_receipt()
     if existing is not None:
         if existing.credited_amount != amount:

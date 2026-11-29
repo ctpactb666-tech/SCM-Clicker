@@ -8917,8 +8917,8 @@ async def admin_manage_collection_seats(callback: CallbackQuery, state: FSMConte
             "Е-баллы или использованный пропуск возвращаются гостю; архивные чеки сохраняются."
             if operation == "remove" else
             "🚫 Заблокируется весь Telegram-аккаунт в SCM Bot, включая оба "
-            "игровых профиля. Место освободится только в текущем сборе; "
-            "другие сборы и балансы автоматически не изменяются."
+            "игровых профиля. Места освободятся в обоих сборах; "
+            "Е, пропуска и игровой прогресс будут аннулированы без возврата."
         )
         if operation == "block":
             await state.clear()
@@ -8995,9 +8995,15 @@ async def admin_manage_collection_seats(callback: CallbackQuery, state: FSMConte
             continue
         succeeded.append(user_id)
         refunds[user_id] = refund
+        if operation == "block":
+            try:
+                await run_background_db(_sync_clicker_ban, abs(user_id), True)
+            except Exception:
+                logger.exception("Clicker sanction pending for %s", user_id)
+                failed.append(f"ID {abs(user_id)}: очистка Clicker ожидает синхронизации")
         notification = (
-            f"🚫 Администратор заблокировал доступ к SCM Bot. "
-            f"Ваша заявка в сбор №{slot} аннулирована."
+            "🚫 Администратор заблокировал доступ ко всем SCM-играм. "
+            "Заявки в обоих сборах удалены, Е, пропуска и прогресс аннулированы без возврата."
             if operation == "block" else
             (f"⚠️ Администратор удалил вас из гостей сбора №{slot}. "
              if role == "guest" else
@@ -9081,7 +9087,7 @@ async def admin_collection_block_reason(message: Message, state: FSMContext):
     await state.clear()
     await message.answer(
         f"⚠️ Подтвердите блокировку — сбор №{slot}.\nПричина: {reason}\n"
-        "Если гость оплатил участие ебалами, сначала необходимо отдельно решить вопрос возврата. "
+        "Обе заявки, Е, пропуска и игровой прогресс аннулируются без возврата. "
         "Причина будет опубликована в общей группе.",
         parse_mode=None, reply_markup=InlineKeyboardMarkup(inline_keyboard=[
             [InlineKeyboardButton(text="✅ Заблокировать",
@@ -12837,6 +12843,7 @@ async def admin_bot_user_block_reason(message: Message, state: FSMContext):
     await state.set_state(AdminStates.waiting_bot_block_confirm)
     await message.answer(
         f"⚠️ Подтвердите блокировку ID {user_id}.\nПричина: {reason}\n"
+        "Обе заявки, Е, пропуска и игровой прогресс будут аннулированы без возврата. "
         "Причина и имя администратора будут опубликованы в общей группе и отправлены пользователю.",
         parse_mode=None, reply_markup=InlineKeyboardMarkup(inline_keyboard=[
             [InlineKeyboardButton(text="✅ Заблокировать", callback_data=f"admin_user_confirm_block_{user_id}")],
@@ -12845,22 +12852,8 @@ async def admin_bot_user_block_reason(message: Message, state: FSMContext):
 
 
 def _sync_clicker_ban(user_id: int, blocked: bool):
-    """Synchronize SCM bot ban to the separate local Clicker DB."""
-    from clicker_api import SessionLocal as ClickerSessionLocal, ClickerAccount
-    session = ClickerSessionLocal()
-    try:
-        acc = session.query(ClickerAccount).filter_by(user_id=user_id).first()
-        if not acc and blocked:
-            acc = ClickerAccount(user_id=user_id)
-            session.add(acc)
-        if acc:
-            acc.banned = blocked
-        session.commit()
-    except Exception:
-        session.rollback()
-        raise
-    finally:
-        session.close()
+    from account_sanction import sync_clicker
+    sync_clicker(user_id, blocked)
 
 
 @router.callback_query(F.data.startswith("admin_user_confirm_"))
@@ -12930,6 +12923,11 @@ async def admin_bot_user_action_confirm(callback: CallbackQuery, state: FSMConte
         except Exception as exc:
             logger.warning("Не удалось обновить места после удаления: %s", exc)
     if action == "block" and success:
+        for refresh in (update_party_slots_message, update_collection_two_slots_message):
+            try:
+                await refresh(callback.bot)
+            except Exception:
+                logger.exception("Cannot refresh board after block")
         actor = callback.from_user
         actor_name = f"@{actor.username}" if actor.username else actor.full_name
         actor_role = "Суперадминистратор" if is_super_admin(actor.id) else "Администратор"
@@ -12938,12 +12936,12 @@ async def admin_bot_user_action_confirm(callback: CallbackQuery, state: FSMConte
             target += f" · тег {target_tag}"
         details = f"Причина: {reason}\n{actor_role}: {actor_name}"
         dm_ok = await safe_send_message(callback.bot, user_id,
-            f"⛔ Ваш доступ к SCM Bot и Clicker заблокирован.\n{details}", parse_mode=None)
+            f"⛔ Ваш доступ ко всем SCM-играм заблокирован. Обе заявки, Е, пропуска и игровой прогресс аннулированы.\n{details}", parse_mode=None)
         group_id = get_required_chat_id()
         group_ok = False
         if group_id:
             group_ok = await safe_send_message(callback.bot, group_id,
-                f"⛔ Доступ к SCM Bot и Clicker заблокирован.\nПользователь: {target}\n{details}",
+                f"⛔ Доступ ко всем SCM-играм заблокирован.\nПользователь: {target}\n{details}",
                 parse_mode=None)
         if not dm_ok:
             clicker_warning += "\n⚠️ Личное уведомление не доставлено."

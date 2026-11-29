@@ -131,7 +131,9 @@ def cleanup(db, state, now):
         if not player.get('leaving') and player['stack'] > 0: continue
         h = state['hand']
         if h and i in h['players']: continue  # keep the seat identity until settlement
-        if player['stack']: credit(db, player['uid'], player['stack'], 'poker_cashout')
+        from models import BotUserBlock
+        if player['stack'] and not db.query(BotUserBlock.id).filter_by(user_id=player['uid']).first():
+            credit(db, player['uid'], player['stack'], 'poker_cashout')
         state['seats'][i] = None; state['version'] += 1
 
 
@@ -159,6 +161,13 @@ def advance_all(db, rows, now):
         if not public:
             for player in state['seats']:
                 if player and not allowed(db, player['uid']): player['leaving'] = True
+        from models import BotUserBlock
+        blocked = {uid for uid, in db.query(BotUserBlock.user_id).filter(
+            BotUserBlock.user_id.in_([v['uid'] for v in state['seats'] if v])).all()}
+        for i, player in enumerate(state['seats']):
+            if player and player['uid'] in blocked:
+                player['leaving'] = True
+                game.fold_leaver(state, i, now)
         game.tick(state, now)
         archive(db, row, state)
         cleanup(db, state, now)
