@@ -4110,7 +4110,8 @@ class Database:
         if telegram_id in config.ADMIN_IDS or str(telegram_id) in {
                 item.strip() for item in dynamic_ids}:
             raise ValueError("Администраторов SCM блокировать нельзя")
-        block = self.db.query(BotUserBlock).filter_by(user_id=telegram_id).first()
+        self._lock_plus_wallet(telegram_id)
+        block = self.db.query(BotUserBlock).filter_by(user_id=telegram_id).with_for_update().first()
         if block is not None and reason:
             raise ValueError("Пользователь уже заблокирован. Для освобождения места выберите удаление.")
         if block is None:
@@ -4507,6 +4508,14 @@ class Database:
         from models import BotUserBlock
         return self.db.query(BotUserBlock).order_by(BotUserBlock.created_at.desc()).limit(limit).all()
 
+    @staticmethod
+    def _assert_block_release_owner(row, admin_id: int):
+        from utils import is_super_admin
+        if row.admin_id > 0 and row.admin_id != admin_id:
+            raise ValueError("Разблокировать пользователя может только администратор, который его заблокировал.")
+        if row.admin_id <= 0 and not is_super_admin(admin_id):
+            raise ValueError("Автоматическую блокировку может снять только суперадминистратор.")
+
     def _record_manual_block_reason(self, user_id: int, admin_id: int, reason: str):
         reason = reason.strip()
         if len(reason) > 500:
@@ -4526,15 +4535,22 @@ class Database:
             raise ValueError("Required positive Telegram IDs")
         from models import SecurityCase
         from utils import is_super_admin
-        case = self.db.get(SecurityCase, user_id)
-        if not blocked and case and case.status in ('blocked', 'quarantined'):
-            if not is_super_admin(admin_id):
-                raise ValueError("Блокировку безопасности может снять только суперадминистратор")
-            case.status = 'released'
-            case.reviewed_by = admin_id
-            case.reviewed_at = datetime.utcnow()
-        row = self.db.query(BotUserBlock).filter_by(user_id=user_id).first()
         try:
+            if self.db.get_bind().dialect.name == "sqlite":
+                from sqlalchemy import text
+                self.db.execute(text("BEGIN IMMEDIATE"))
+            else:
+                self._lock_plus_wallet(user_id)
+            row = self.db.query(BotUserBlock).filter_by(user_id=user_id).with_for_update().first()
+            if not blocked and row is not None:
+                self._assert_block_release_owner(row, admin_id)
+            case = self.db.get(SecurityCase, user_id)
+            if not blocked and case and case.status in ('blocked', 'quarantined'):
+                if not is_super_admin(admin_id) and not (row and row.admin_id == admin_id):
+                    raise ValueError("Блокировку безопасности может снять только суперадминистратор")
+                case.status = 'released'
+                case.reviewed_by = admin_id
+                case.reviewed_at = datetime.utcnow()
             reason = reason.strip()
             if blocked and len(reason) > 500:
                 raise ValueError("Причина блокировки: не более 500 символов")

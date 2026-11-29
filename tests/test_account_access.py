@@ -137,6 +137,23 @@ class AccountAccessTests(unittest.TestCase):
         with self.sessions() as db:
             self.assertEqual(db.get(SecurityCase,UID).attempts,1)
 
+    def test_only_ban_author_can_release_in_both_panels(self):
+        other = ROOT + 1
+        with patch.object(security, 'is_super_admin', side_effect=lambda uid: uid in (ROOT, other)):
+            security.review_case(UID, ROOT, True, reason="Нарушение правил")
+            self.assertFalse(security.review_case(UID, other, True, reason="Другая причина"))
+            with self.assertRaisesRegex(ValueError, "который его заблокировал"):
+                security.review_case(UID, other, False)
+            with database.Database() as db:
+                with self.assertRaisesRegex(ValueError, "который его заблокировал"):
+                    db.set_user_blocked(UID, other, False)
+            with self.sessions() as db:
+                self.assertEqual(db.query(BotUserBlock).filter_by(user_id=UID).one().admin_id, ROOT)
+                self.assertEqual(db.get(SecurityCase, UID).status, 'blocked')
+            security.review_case(UID, ROOT, False)
+        with self.sessions() as db:
+            self.assertIsNone(db.query(BotUserBlock).filter_by(user_id=UID).first())
+
     def test_parallel_incidents_do_not_lose_counts_or_duplicate_bans(self):
         with ThreadPoolExecutor(max_workers=6) as pool:
             list(pool.map(security.record_admin_probe,[UID]*6))

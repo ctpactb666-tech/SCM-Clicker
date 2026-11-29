@@ -84,7 +84,7 @@ def record_admin_probe(uid):
         return case.status == 'quarantined'
 
 
-def review_case(uid, actor, block):
+def review_case(uid, actor, block, *, reason=None):
     if not is_super_admin(actor):
         raise ValueError('Доступ только суперадминистратору.')
     uid = valid_id(uid)
@@ -92,18 +92,32 @@ def review_case(uid, actor, block):
         raise ValueError('Нельзя блокировать владельца бота.')
     with Database() as db:
         _lock(db.db, uid)
+        row = db.db.query(BotUserBlock).filter_by(user_id=uid).with_for_update().first()
+        if block and row is not None:
+            # Never transfer authorship or republish an existing ban.
+            return False
+        if not block and row is not None:
+            db._assert_block_release_owner(row, actor)
+        if block and reason is not None and not 1 <= len(reason.strip()) <= 500:
+            raise ValueError('Укажите причину блокировки (1–500 символов).')
         case = db.db.get(SecurityCase, uid)
         if case is None:
             case = SecurityCase(user_id=uid, code='manual', reason='Ручное решение суперадминистратора.')
             db.db.add(case)
         if block:
             _ban(db.db, uid, actor)
+            if reason is not None:
+                case.reason = reason.strip()
+                db._record_manual_block_reason(uid, actor, case.reason)
         else:
-            db.db.query(BotUserBlock).filter_by(user_id=uid).delete()
+            if row is not None:
+                db.db.delete(row)
+            db.db.query(Settings).filter_by(key=f"manual_bot_block_reason:{uid}").delete()
         case.status = 'blocked' if block else 'released'
         case.reviewed_by = actor
         case.reviewed_at = case.updated_at = datetime.utcnow()
         db.db.commit()
+        return True
 
 
 def case_page(page):
@@ -116,6 +130,7 @@ def case_page(page):
 
 class SecurityState(StatesGroup):
     user_id = State()
+    reason = State()
     confirm = State()
 
 
@@ -163,15 +178,41 @@ async def action(callback, state):
         elif value.startswith(('security_keep:', 'security_release:')):
             uid = valid_id(value.split(':')[1])
             block = value.startswith('security_keep:')
-            await run_background_db(review_case, uid, callback.from_user.id, block)
-            await show_list(callback.message)
+            if block:
+                await state.clear()
+                await state.update_data(security_uid=uid)
+                await state.set_state(SecurityState.reason)
+                await callback.message.answer('Введите причину блокировки (1–500 символов). Она будет отправлена пользователю и в общую группу. /cancel — отмена.')
+            else:
+                await run_background_db(review_case, uid, callback.from_user.id, False)
+                await show_list(callback.message)
         elif value.startswith('security_confirm:'):
             uid = valid_id(value.split(':')[1])
             data = await state.get_data()
             if await state.get_state() != SecurityState.confirm.state or data.get('security_uid') != uid:
                 raise ValueError('Подтверждение устарело. Введите ID заново.')
-            await run_background_db(review_case, uid, callback.from_user.id, True)
+            reason = data.get('security_reason')
+            if not isinstance(reason, str) or not 1 <= len(reason.strip()) <= 500:
+                raise ValueError('Сначала укажите причину блокировки.')
             await state.clear()
+            changed = await run_background_db(lambda: review_case(uid, callback.from_user.id, True, reason=reason))
+            if changed:
+                from handlers import safe_send_message, get_required_chat_id
+                actor = callback.from_user
+                name = f'@{actor.username}' if actor.username else actor.full_name
+                def target_label():
+                    with Database() as db:
+                        p = db.get_participant(uid)
+                        return f'{p.game_nickname or p.name or uid} · тег {p.game_tag or "—"}' if p else f'Telegram ID {uid}'
+                target = await run_background_db(target_label)
+                details = f'Причина: {reason}\nСуперадминистратор: {name}'
+                dm = await safe_send_message(callback.bot, uid, f'⛔ Ваш доступ к SCM Bot заблокирован.\n{details}', parse_mode=None)
+                group = await run_background_db(get_required_chat_id)
+                sent = bool(group) and await safe_send_message(callback.bot, group, f'⛔ Доступ к SCM Bot заблокирован.\nПользователь: {target}\n{details}', parse_mode=None)
+                if not dm or not sent:
+                    await callback.message.answer(f'Блокировка сохранена. Доставка: ЛС {"да" if dm else "нет"}, группа {"да" if sent else "нет"}.')
+            else:
+                await callback.message.answer('Пользователь уже заблокирован. Автор блокировки не изменён.')
             await show_list(callback.message)
         await callback.answer()
     except (ValueError, IndexError) as exc:
@@ -192,6 +233,31 @@ async def input_id(message, state):
         await message.answer(str(exc))
         return
     await state.update_data(security_uid=uid)
+    await state.set_state(SecurityState.reason)
+    await message.answer('Введите причину блокировки (1–500 символов). Она будет отправлена пользователю и в общую группу. /cancel — отмена.')
+
+
+@router.message(SecurityState.reason)
+async def input_reason(message, state):
+    if not is_super_admin(message.from_user.id):
+        await state.clear()
+        return
+    reason = (message.text or '').strip()
+    if reason == '/cancel':
+        await state.clear()
+        await message.answer('Отменено.')
+        return
+    if not 1 <= len(reason) <= 500:
+        await message.answer('Введите причину от 1 до 500 символов.')
+        return
+    data = await state.get_data()
+    uid = data.get('security_uid')
+    if not isinstance(uid, int):
+        await state.clear()
+        await message.answer('Запрос устарел.')
+        return
+    await state.update_data(security_reason=reason)
     await state.set_state(SecurityState.confirm)
-    await message.answer(f'Заблокировать Telegram ID {uid}?', reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
+    await message.answer(f'Заблокировать Telegram ID {uid}?\nПричина: {reason}', parse_mode=None,
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
         InlineKeyboardButton(text='⛔ Подтвердить', callback_data=f'security_confirm:{uid}')]]))

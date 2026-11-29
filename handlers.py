@@ -12700,7 +12700,11 @@ async def admin_bot_user_view(callback: CallbackQuery):
     with Database() as db:
         main = db.get_participant(user_id)
         second = db.get_second_profile(user_id)
-        blocked = db.is_user_blocked(user_id)
+        from models import BotUserBlock
+        block = db.db.query(BotUserBlock).filter_by(user_id=user_id).first()
+        blocked = block is not None
+        block_owner = block.admin_id if block else None
+        reason_raw = db.get_setting(f"manual_bot_block_reason:{user_id}", "") if blocked else ""
     if not (main or second or blocked):
         await callback.answer("Профиль удалён или не найден.", show_alert=True)
         return
@@ -12716,12 +12720,23 @@ async def admin_bot_user_view(callback: CallbackQuery):
             f"Роль: {p.role.value if p.role else 'pending'}"
         )
     sections.append("\n⛔ *ЗАБЛОКИРОВАН*" if blocked else "\n✅ *Доступ разрешён*")
+    if blocked:
+        sections.append(f"Автор блокировки: ID {block_owner}" if block_owner else "Автоматическая блокировка")
+        if reason_raw:
+            try:
+                sections.append("Причина: " + sanitize_text(json.loads(reason_raw).get("reason", "")))
+            except (ValueError, TypeError):
+                pass
+    can_release = blocked and (block_owner == callback.from_user.id
+                               or (not block_owner and is_super_admin(callback.from_user.id)))
+    if blocked and not can_release:
+        sections.append("Снять блокировку может только её автор.")
     action = "unblock" if blocked else "block"
-    rows = [
+    rows = ([] if blocked and not can_release else [
         [InlineKeyboardButton(
             text="🔓 Разблокировать" if blocked else "⛔ Заблокировать",
             callback_data=f"admin_user_action_{action}_{user_id}"
-        )],
+        )]]) + [
         [InlineKeyboardButton(text="🗑 Удалить из базы бота",
                               callback_data=f"admin_user_action_delete_{user_id}")],
         [InlineKeyboardButton(text="🔎 Поиск", callback_data="admin_user_search_again")],
@@ -12883,14 +12898,18 @@ async def admin_bot_user_action_confirm(callback: CallbackQuery, state: FSMConte
                 success, old_post = db.delete_user_registration(user_id)
             else:
                 cleanup_refs = []
+                # set_user_blocked starts its own write transaction before any reads.
+                success = db.set_user_blocked(user_id, callback.from_user.id, action == "block", reason=reason)
                 person = db.get_participant(user_id)
                 if person is None:
                     person = db.get_second_profile(user_id)
                 target_name = ((person.game_nickname or person.name or str(user_id)) if person else str(user_id))
                 target_username = (person.username or "") if person else ""
                 target_tag = (person.game_tag or "") if person else ""
-                success = db.set_user_blocked(user_id, callback.from_user.id, action == "block", reason=reason)
                 old_post = None
+    except ValueError as exc:
+        await callback.answer(str(exc)[:175], show_alert=True)
+        return
     except Exception as exc:
         logger.exception("Admin bot user action failed: %s", exc)
         await callback.answer("Ошибка базы SCM. Изменения не завершены.", show_alert=True)
