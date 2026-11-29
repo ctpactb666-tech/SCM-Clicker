@@ -160,7 +160,9 @@ class PaidGuestBothCollectionsTests(unittest.TestCase):
             self.fund(uid, 24000)
             with Database() as db:
                 db.redeem_primary_guest_slot(uid, uid, self.CHAT, self.COST, 2)
-                db.redeem_collection_two_e_guest(uid, self.COST)
+                # Simulate dual paid entries created by the old two-use policy.
+                with patch.object(Database, "_check_paid_guest_weekly_limit"):
+                    db.redeem_collection_two_e_guest(uid, self.COST)
                 expected_status = (db.get_participant(uid).receipt_status or "none"
                                    if slot == 1 else "redeemed_e")
                 with self.assertRaises(ValueError):
@@ -201,7 +203,9 @@ class PaidGuestBothCollectionsTests(unittest.TestCase):
         self.fund(uid, 30000)
         with Database() as db:
             db.redeem_primary_guest_slot(uid, uid, self.CHAT, 8000, 2)
-            db.redeem_collection_two_e_guest(uid, 8000)
+            # Simulate dual paid entries created by the old two-use policy.
+            with patch.object(Database, "_check_paid_guest_weekly_limit"):
+                db.redeem_collection_two_e_guest(uid, 8000)
             db.set_setting("guest_e_cost", "12000")
             db.set_setting("plus_points_chat_id", "-100777")
             status = db.get_participant(uid).receipt_status or "none"
@@ -312,7 +316,7 @@ class PaidGuestBothCollectionsTests(unittest.TestCase):
         self.assertEqual(self.balance(107),0)
         self.assertEqual(self.receipts(107,"redeem_guest")+self.receipts(107,"redeem_guest2"),1)
 
-    def test_parallel_rounds_can_only_consume_one_remaining_weekly_attempt(self):
+    def test_parallel_rounds_cannot_consume_second_weekly_attempt(self):
         uid=1500505
         self.participant(uid)
         self.fund(uid,32000)
@@ -334,9 +338,9 @@ class PaidGuestBothCollectionsTests(unittest.TestCase):
                     return False
         with ThreadPoolExecutor(max_workers=2) as pool:
             results=list(pool.map(pay,(1,2)))
-        self.assertEqual(sum(results),1)
-        self.assertEqual(self.balance(uid),16000)
-        self.assertEqual(self.receipts(uid,'redeem_guest')+self.receipts(uid,'redeem_guest2'),2)
+        self.assertEqual(sum(results),0)
+        self.assertEqual(self.balance(uid),24000)
+        self.assertEqual(self.receipts(uid,'redeem_guest')+self.receipts(uid,'redeem_guest2'),1)
 
     def test_two_people_competing_for_last_paid_guest_place(self):
         with Database() as db:
@@ -379,55 +383,59 @@ class PaidGuestBothCollectionsTests(unittest.TestCase):
         self.assertEqual(self.receipts(111,"redeem_guest2"),1)
 
 
-    def test_two_payments_allowed_then_third_profile_attempt_is_blocked(self):
+    def test_one_payment_blocks_other_collection_and_second_profile(self):
         uid=1500501
         self.participant(uid)
         self.participant(-uid)
         self.fund(uid,40000)
         with Database() as db:
             db.redeem_primary_guest_slot(uid,uid,self.CHAT,8000,2)
-            self.assertEqual(db.paid_guest_wait_message(uid),"")
-            db.redeem_collection_two_e_guest(uid,8000)
-            with self.assertRaisesRegex(ValueError,"2 из 2.*Осталось.*дилером или спонсором"):
-                db.redeem_collection_two_e_guest(-uid,8000)
-            self.assertIsNone(db.get_collection_entry(2,-uid))
-            self.assertLessEqual(len(db.paid_guest_wait_message(uid)),180)
-        self.assertEqual(self.balance(uid),24000)
-        self.assertEqual(self.receipts(uid,'redeem_guest2'),1)
+            for profile in (uid,-uid):
+                with self.assertRaisesRegex(ValueError,"1 из 1.*Осталось.*дилером или спонсором"):
+                    db.redeem_collection_two_e_guest(profile,8000)
+                self.assertIsNone(db.get_collection_entry(2,profile))
+        self.assertEqual(self.balance(uid),32000)
+        self.assertEqual(self.receipts(uid,'redeem_guest2'),0)
 
-    def test_two_used_admissions_persist_after_restart_and_new_round(self):
+    def test_one_used_admission_persists_after_restart_and_new_round(self):
         self.participant(502)
         self.fund(502,24000)
         with Database() as db:
             db.redeem_collection_two_e_guest(502,8000)
-            db.redeem_primary_guest_slot(502,502,self.CHAT,8000,2)
-            db.get_participant(502).role=ParticipantRole.PENDING
-            db.db.commit()
         with Database() as db:
-            with self.assertRaisesRegex(ValueError,"2 из 2"):
+            with self.assertRaisesRegex(ValueError,"1 из 1"):
                 db.redeem_primary_guest_slot(502,502,self.CHAT,8000,2)
             self.assertEqual(db.get_participant(502).role,ParticipantRole.PENDING)
-        self.assertEqual(self.balance(502),8000)
+        self.assertEqual(self.balance(502),16000)
 
-    def test_exact_168_hour_boundary_releases_one_attempt_not_both(self):
+    def test_exact_168_hour_boundary_uses_most_recent_payment(self):
         self.participant(503)
         self.fund(503,24000)
         now=datetime.now()
         with Database() as db:
             older=PlusPoint(chat_id=-999,giver_id=503,receiver_id=503,
-                amount=-8000,reason='redeem_guest2',created_at=now-timedelta(days=7)+timedelta(seconds=1))
+                amount=-8000,reason='redeem_guest2',created_at=now-timedelta(days=8))
             recent=PlusPoint(chat_id=-998,giver_id=503,receiver_id=503,
-                amount=-8000,reason='redeem_guest',created_at=now-timedelta(days=2))
+                amount=-8000,reason='redeem_guest',created_at=now-timedelta(days=7)+timedelta(seconds=1))
             db.db.add_all([older,recent]);db.db.commit()
-            self.assertIn('2 из 2',db.paid_guest_wait_message(503,now=now))
+            self.assertIn('1 из 1',db.paid_guest_wait_message(503,now=now))
             self.assertEqual(db.paid_guest_wait_message(503,now=now+timedelta(seconds=1)),"")
-            older.created_at=now-timedelta(days=7,seconds=1)
+            recent.created_at=now-timedelta(days=7,seconds=1)
             db.db.commit()
             db.redeem_primary_guest_slot(503,503,self.CHAT,8000,2)
-            self.assertIn('2 из 2',db.paid_guest_wait_message(503))
-            with self.assertRaisesRegex(ValueError,'2 из 2'):
+            with self.assertRaisesRegex(ValueError,'1 из 1'):
                 db.redeem_collection_two_e_guest(503,8000)
         self.assertEqual(self.balance(503),16000)
+
+    def test_refunded_guest_can_rebook(self):
+        self.participant(1500503)
+        self.fund(1500503,16000)
+        with Database() as db:
+            db.redeem_primary_guest_slot(1500503,1500503,self.CHAT,8000,2)
+            db.close_primary_round(refund_cancelled=True)
+            self.assertEqual(db.paid_guest_wait_message(1500503),"")
+            db.redeem_collection_two_e_guest(1500503,8000)
+        self.assertEqual(self.balance(1500503),8000)
 
     def test_failed_payment_and_admin_grants_do_not_start_wait(self):
         self.participant(504)
@@ -503,8 +511,13 @@ class PaidGuestBothCollectionsTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,"изменилась"):
                 db.redeem_primary_guest_slot(115,115,self.CHAT,8000,2)
             db.redeem_primary_guest_slot(115,115,self.CHAT,9000,2)
-            db.redeem_collection_two_e_guest(115,7000)
-        self.assertEqual(self.balance(115),14000)
+            with self.assertRaisesRegex(ValueError,"1 из 1"):
+                db.redeem_collection_two_e_guest(115,7000)
+        self.assertEqual(self.balance(115),21000)
+        self.fund(116,30000)
+        with Database() as db:
+            db.redeem_collection_two_e_guest(116,7000)
+        self.assertEqual(self.balance(116),23000)
 
 
     def test_cancel_refunds_exact_original_payments_in_both_rounds_once(self):
@@ -512,7 +525,9 @@ class PaidGuestBothCollectionsTests(unittest.TestCase):
         self.fund(701, 30000)
         with Database() as db:
             db.redeem_primary_guest_slot(701, 701, self.CHAT, 8000, 2)
-            db.redeem_collection_two_e_guest(701, 8000)
+            # Existing dual admissions from the previous two-use policy.
+            with patch.object(Database, "_check_paid_guest_weekly_limit"):
+                db.redeem_collection_two_e_guest(701, 8000)
             db.set_setting("guest_e_cost", "12000")
             db.set_setting("plus_points_chat_id", "-100777")
             db.close_primary_round(refund_cancelled=True)
@@ -533,7 +548,9 @@ class PaidGuestBothCollectionsTests(unittest.TestCase):
         self.fund(702, 24000)
         with Database() as db:
             db.redeem_primary_guest_slot(702, 702, self.CHAT, 8000, 2)
-            db.redeem_collection_two_e_guest(702, 8000)
+            # Existing dual admissions from the previous two-use policy.
+            with patch.object(Database, "_check_paid_guest_weekly_limit"):
+                db.redeem_collection_two_e_guest(702, 8000)
             db.credit_completed_primary_round()
             db.close_primary_round()
             db.close_primary_round(refund_cancelled=True)

@@ -1785,6 +1785,8 @@ class AdminStates(StatesGroup):
     waiting_admin_send_comment = State()
     waiting_delete_participant_search = State()
     waiting_bot_user_search = State()
+    waiting_bot_block_reason = State()
+    waiting_bot_block_confirm = State()
     waiting_admin_directory_search = State()
     waiting_plus_amount_or_reason = State()
     waiting_import_json = State()
@@ -12655,7 +12657,7 @@ async def admin_bot_user_view(callback: CallbackQuery):
 
 
 @router.callback_query(F.data.startswith("admin_user_action_"))
-async def admin_bot_user_action_warning(callback: CallbackQuery):
+async def admin_bot_user_action_warning(callback: CallbackQuery, state: FSMContext):
     if not is_admin(callback.from_user.id):
         await callback.answer("Доступ запрещён", show_alert=True)
         return
@@ -12670,6 +12672,21 @@ async def admin_bot_user_action_warning(callback: CallbackQuery):
         return
     if user_id == callback.from_user.id or is_admin(user_id):
         await callback.answer("Нельзя изменять доступ администратора или себя.", show_alert=True)
+        return
+    await state.clear()
+    if action == "block":
+        if callback.message.chat.type != "private":
+            await callback.answer("Откройте карточку пользователя в личном чате с ботом.", show_alert=True)
+            return
+        await state.set_state(AdminStates.waiting_bot_block_reason)
+        await state.update_data(block_target=user_id)
+        await callback.message.answer(
+            f"⛔ Блокировка ID {user_id}. Введите причину (1–500 символов). "
+            "Она будет отправлена пользователю и опубликована в общей группе вместе с именем администратора.",
+            reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+                [InlineKeyboardButton(text="❌ Отмена", callback_data=f"admin_user_block_cancel_{user_id}")]
+            ]), parse_mode=None)
+        await callback.answer()
         return
     labels = {
         "block": "заблокировать доступ к SCM боту и Clicker",
@@ -12694,6 +12711,46 @@ async def admin_bot_user_action_warning(callback: CallbackQuery):
     await callback.answer()
 
 
+@router.callback_query(F.data.startswith("admin_user_block_cancel_"))
+async def admin_bot_user_block_cancel(callback: CallbackQuery, state: FSMContext):
+    if not is_admin(callback.from_user.id):
+        await callback.answer("Доступ запрещён", show_alert=True)
+        return
+    await state.clear()
+    await callback.message.answer("Блокировка отменена.")
+    await callback.answer()
+
+
+@router.message(AdminStates.waiting_bot_block_reason, F.chat.type == "private")
+async def admin_bot_user_block_reason(message: Message, state: FSMContext):
+    if not is_admin(message.from_user.id):
+        await state.clear()
+        return
+    reason = (message.text or "").strip()
+    if reason in ("🔙 Назад", "/cancel"):
+        await state.clear()
+        await message.answer("Блокировка отменена.")
+        return
+    if not reason or len(reason) > 500:
+        await message.answer("Введите причину блокировки: от 1 до 500 символов.")
+        return
+    data = await state.get_data()
+    user_id = data.get("block_target")
+    if not isinstance(user_id, int) or user_id <= 0 or is_admin(user_id):
+        await state.clear()
+        await message.answer("Пользователь недоступен для блокировки.")
+        return
+    await state.update_data(block_reason=reason)
+    await state.set_state(AdminStates.waiting_bot_block_confirm)
+    await message.answer(
+        f"⚠️ Подтвердите блокировку ID {user_id}.\nПричина: {reason}\n"
+        "Причина и имя администратора будут опубликованы в общей группе и отправлены пользователю.",
+        parse_mode=None, reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text="✅ Заблокировать", callback_data=f"admin_user_confirm_block_{user_id}")],
+            [InlineKeyboardButton(text="❌ Отмена", callback_data=f"admin_user_block_cancel_{user_id}")],
+        ]))
+
+
 def _sync_clicker_ban(user_id: int, blocked: bool):
     """Synchronize SCM bot ban to the separate local Clicker DB."""
     from clicker_api import SessionLocal as ClickerSessionLocal, ClickerAccount
@@ -12714,7 +12771,7 @@ def _sync_clicker_ban(user_id: int, blocked: bool):
 
 
 @router.callback_query(F.data.startswith("admin_user_confirm_"))
-async def admin_bot_user_action_confirm(callback: CallbackQuery):
+async def admin_bot_user_action_confirm(callback: CallbackQuery, state: FSMContext):
     if not is_admin(callback.from_user.id):
         await callback.answer("Доступ запрещён", show_alert=True)
         return
@@ -12730,6 +12787,17 @@ async def admin_bot_user_action_confirm(callback: CallbackQuery):
     if user_id == callback.from_user.id or is_admin(user_id):
         await callback.answer("Нельзя изменять доступ администратора или себя.", show_alert=True)
         return
+    reason = ""
+    if action == "block":
+        data = await state.get_data()
+        reason = data.get("block_reason", "")
+        if (callback.message.chat.type != "private"
+                or await state.get_state() != AdminStates.waiting_bot_block_confirm.state
+                or data.get("block_target") != user_id
+                or not isinstance(reason, str) or not 1 <= len(reason.strip()) <= 500):
+            await callback.answer("Сначала укажите причину блокировки в карточке пользователя.", show_alert=True)
+            return
+        await state.clear()
     try:
         with Database() as db:
             if action == "delete":
@@ -12737,7 +12805,12 @@ async def admin_bot_user_action_confirm(callback: CallbackQuery):
                 success, old_post = db.delete_user_registration(user_id)
             else:
                 cleanup_refs = []
-                success = db.set_user_blocked(user_id, callback.from_user.id, action == "block")
+                person = db.get_participant(user_id)
+                if person is None:
+                    person = db.get_second_profile(user_id)
+                target_name = ((person.game_nickname or person.name or str(user_id)) if person else str(user_id))
+                target_username = (person.username or "") if person else ""
+                success = db.set_user_blocked(user_id, callback.from_user.id, action == "block", reason=reason)
                 old_post = None
     except Exception as exc:
         logger.exception("Admin bot user action failed: %s", exc)
@@ -12758,6 +12831,26 @@ async def admin_bot_user_action_confirm(callback: CallbackQuery):
             await update_party_slots_message(callback.bot)
         except Exception as exc:
             logger.warning("Не удалось обновить места после удаления: %s", exc)
+    if action == "block" and success:
+        actor = callback.from_user
+        actor_name = f"@{actor.username}" if actor.username else actor.full_name
+        actor_role = "Суперадминистратор" if is_super_admin(actor.id) else "Администратор"
+        target = f"{target_name} (@{target_username.lstrip('@')})" if target_username else target_name
+        details = f"Причина: {reason}\n{actor_role}: {actor_name}"
+        dm_ok = await safe_send_message(callback.bot, user_id,
+            f"⛔ Ваш доступ к SCM Bot и Clicker заблокирован.\n{details}", parse_mode=None)
+        group_id = get_required_chat_id()
+        group_ok = False
+        if group_id:
+            group_ok = await safe_send_message(callback.bot, group_id,
+                f"⛔ Доступ к SCM Bot и Clicker заблокирован.\nПользователь: {target}\n{details}",
+                parse_mode=None)
+        if not dm_ok:
+            clicker_warning += "\n⚠️ Личное уведомление не доставлено."
+        if not group_ok:
+            clicker_warning += "\n⚠️ Уведомление в общей группе не доставлено."
+    if action == "block" and not success:
+        clicker_warning += "\nПользователь уже был заблокирован; повторное уведомление не отправлено."
     text = (
         ("✅ Регистрация пользователя удалена." if success else "Пользователь уже отсутствует в базе.")
         if action == "delete" else
