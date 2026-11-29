@@ -94,18 +94,44 @@ def stage_sanction(db, uid, actor):
         row.value=generation
 
 
-def sync_clicker(uid, blocked):
-    """Idempotent cross-database cleanup; do not clear marker until committed."""
+def mark_release(session, uid):
+    """Persist release reconciliation, retaining any unfinished confiscation.
+
+    Caller holds the BOT wallet lock. A changed token prevents an older
+    worker from acknowledging a newer ban or release.
+    """
+    import time
+    key = f"manual_sanction_pending:{uid}"
+    row = session.query(Settings).filter_by(key=key).first()
+    reset = row is not None and not row.value.startswith("release:")
+    token = ("reset:" if reset else "release:") + str(time.time_ns())
+    if row is None:
+        session.add(Settings(key=key,value=token))
+    else:
+        row.value = token
+
+
+def sync_clicker(uid, blocked=None):
+    """Idempotent cross-database cleanup. BOT state, not the caller, is authoritative."""
     from clicker_api import (SessionLocal, ClickerAccount, ClickerUpgrade,
         ClickerDailyClaim, ClickerAchievement, ClickerTaskClaim, ClickerTourParticipant,
         ClickerTapOutbox, ClickerTap, ClickerGiftFavorite)
     from database import Database
-    with Database() as db:
-        pending=db.db.query(Settings).filter_by(key=f"manual_sanction_pending:{uid}").first()
-        reset=bool(pending)
-        reset_token=pending.value if pending is not None else None
+    from models import BotUserBlock
+    from sqlalchemy import text
     with SessionLocal() as session:
-        acc=session.query(ClickerAccount).filter_by(user_id=uid).first()
+        # Serialize reconciliation in the Clicker database before reading BOT.
+        # A stale callback must not undo a newer administrator decision.
+        if session.get_bind().dialect.name == "sqlite":
+            session.execute(text("BEGIN IMMEDIATE"))
+        elif session.get_bind().dialect.name == "postgresql":
+            session.execute(text("SELECT pg_advisory_xact_lock(:uid)"), {"uid":uid})
+        with Database() as db:
+            pending=db.db.query(Settings).filter_by(key=f"manual_sanction_pending:{uid}").first()
+            reset_token=pending.value if pending is not None else None
+            reset=reset_token is not None and not reset_token.startswith("release:")
+            blocked=db.db.query(BotUserBlock.user_id).filter_by(user_id=uid).first() is not None
+        acc=session.query(ClickerAccount).filter_by(user_id=uid).with_for_update().first()
         if acc is None and (blocked or reset):
             acc=ClickerAccount(user_id=uid)
             session.add(acc)
@@ -126,26 +152,33 @@ def sync_clicker(uid, blocked):
             acc.banned=blocked
             acc.last_income_at=acc.last_energy_at=datetime.utcnow()
         session.commit()
-    if reset:
+    if reset_token is not None:
         with Database() as db:
-            # A later re-ban may have staged a newer cleanup while this
+            # A later ban or release may have staged a newer cleanup while this
             # worker was committing to the separate Clicker DB.
             db.db.query(Settings).filter_by(
                 key=f"manual_sanction_pending:{uid}",value=reset_token).delete()
             db.db.commit()
 
 
+_retry_after_id = 0
+
+
 def retry_pending():
     from database import Database
-    from models import BotUserBlock
+    global _retry_after_id
     with Database() as db:
-        rows=db.db.query(Settings.key).filter(Settings.key.like("manual_sanction_pending:%")).limit(50).all()
-    for key, in rows:
+        rows=(db.db.query(Settings.id,Settings.key)
+              .filter(Settings.key.like("manual_sanction_pending:%"),Settings.id>_retry_after_id)
+              .order_by(Settings.id).limit(50).all())
+    if not rows:
+        _retry_after_id = 0
+        return
+    for row_id,key in rows:
+        _retry_after_id = row_id
         try:
             uid=int(key.rsplit(":",1)[1])
-            with Database() as db:
-                blocked=db.db.query(BotUserBlock.id).filter_by(user_id=uid).first() is not None
-            sync_clicker(uid,blocked)
+            sync_clicker(uid)
         except Exception:
             # Keep the durable marker for retry. A damaged account must not
             # interrupt reconciliation of unrelated users.

@@ -125,6 +125,8 @@ def review_case(uid, actor, block, *, reason=None):
         else:
             if row is not None:
                 db.db.delete(row)
+                from account_sanction import mark_release
+                mark_release(db.db,uid)
             db.db.query(Settings).filter_by(key=f"manual_bot_block_reason:{uid}").delete()
         case.status = 'blocked' if block else 'released'
         case.reviewed_by = actor

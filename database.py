@@ -4581,6 +4581,8 @@ class Database:
             elif row is not None:
                 self.db.delete(row)
                 self.db.query(Settings).filter_by(key=f"manual_bot_block_reason:{user_id}").delete()
+                from account_sanction import mark_release
+                mark_release(self.db,user_id)
             self.db.commit()
             return True
         except Exception:

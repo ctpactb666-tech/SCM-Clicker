@@ -200,6 +200,23 @@ class AccountAccessTests(unittest.TestCase):
         with self.sessions() as db:
             self.assertIsNone(db.query(BotUserBlock).filter_by(user_id=UID).first())
 
+    def test_release_marker_retains_unfinished_reset(self):
+        from account_sanction import mark_release
+        from models import Settings
+        key=f"manual_sanction_pending:{UID}"
+        with self.sessions() as db:
+            db.add(Settings(key=key,value="123"))
+            db.commit()
+            mark_release(db,UID)
+            db.commit()
+            marker=db.query(Settings).filter_by(key=key).one()
+            self.assertTrue(marker.value.startswith("reset:"))
+            db.delete(marker)
+            db.commit()
+            mark_release(db,UID)
+            db.commit()
+            self.assertTrue(db.query(Settings).filter_by(key=key).one().value.startswith("release:"))
+
     def test_parallel_incidents_do_not_lose_counts_or_duplicate_bans(self):
         with ThreadPoolExecutor(max_workers=6) as pool:
             list(pool.map(security.record_admin_probe,[UID]*6))
