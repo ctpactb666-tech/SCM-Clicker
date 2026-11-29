@@ -123,9 +123,12 @@ def review_case(uid, actor, block, *, reason=None):
 def case_page(page):
     page = max(0, min(int(page), 100000))
     with Database() as db:
-        rows = db.db.query(SecurityCase).filter(SecurityCase.status != 'released').order_by(
+        rows = db.db.query(SecurityCase, BotUserBlock.admin_id).outerjoin(
+            BotUserBlock, BotUserBlock.user_id == SecurityCase.user_id
+        ).filter(SecurityCase.status != 'released').order_by(
             SecurityCase.updated_at.desc(), SecurityCase.user_id).offset(page*10).limit(11).all()
-        return [(r.user_id, r.status, r.attempts, r.reason) for r in rows[:10]], len(rows) > 10
+        return [(r.user_id, r.status, r.attempts, r.reason, owner)
+                for r, owner in rows[:10]], len(rows) > 10
 
 
 class SecurityState(StatesGroup):
@@ -134,15 +137,23 @@ class SecurityState(StatesGroup):
     confirm = State()
 
 
-async def show_list(message, page=0):
+async def show_list(message, page=0, *, actor_id=None):
     rows, more = await run_background_db(case_page, page)
     lines = ['🛡 Блокировка — список на проверку']
     buttons = [[InlineKeyboardButton(text='⛔ Блокировать по ID', callback_data='security_add')]]
-    for uid, status, attempts, reason in rows:
+    for uid, status, attempts, reason, owner in rows:
         label = {'watch': 'На проверке', 'quarantined': 'Автоблокировка', 'blocked': 'Заблокирован'}.get(status, status)
         lines.append(f'\nID {uid} | {label} | попыток: {attempts}\n{reason}')
-        buttons.append([InlineKeyboardButton(text=f'⛔ Оставить {uid}', callback_data=f'security_keep:{uid}'),
-                        InlineKeyboardButton(text=f'🔓 Убрать {uid}', callback_data=f'security_release:{uid}')])
+        if owner:
+            lines.append(f'Автор блокировки: ID {owner}')
+        if owner and owner != actor_id:
+            lines.append('Снять блокировку может только её автор.')
+            continue
+        actions = []
+        if owner is None:
+            actions.append(InlineKeyboardButton(text=f'⛔ Блокировать {uid}', callback_data=f'security_keep:{uid}'))
+        actions.append(InlineKeyboardButton(text=f'🔓 Убрать {uid}', callback_data=f'security_release:{uid}'))
+        buttons.append(actions)
     nav = []
     if page:
         nav.append(InlineKeyboardButton(text='←', callback_data=f'security_page:{page-1}'))
@@ -160,7 +171,7 @@ async def panel(message, state):
     if not is_super_admin(message.from_user.id):
         return
     await state.clear()
-    await show_list(message)
+    await show_list(message, actor_id=message.from_user.id)
 
 
 @router.callback_query(F.data.startswith('security_'))
@@ -174,7 +185,7 @@ async def action(callback, state):
             await state.set_state(SecurityState.user_id)
             await callback.message.answer('Введите Telegram ID для блокировки. /cancel — отмена.')
         elif value.startswith('security_page:'):
-            await show_list(callback.message, max(0, int(value.split(':')[1])))
+            await show_list(callback.message, max(0, int(value.split(':')[1])), actor_id=callback.from_user.id)
         elif value.startswith(('security_keep:', 'security_release:')):
             uid = valid_id(value.split(':')[1])
             block = value.startswith('security_keep:')
@@ -185,7 +196,7 @@ async def action(callback, state):
                 await callback.message.answer('Введите причину блокировки (1–500 символов). Она будет отправлена пользователю и в общую группу. /cancel — отмена.')
             else:
                 await run_background_db(review_case, uid, callback.from_user.id, False)
-                await show_list(callback.message)
+                await show_list(callback.message, actor_id=callback.from_user.id)
         elif value.startswith('security_confirm:'):
             uid = valid_id(value.split(':')[1])
             data = await state.get_data()
@@ -213,7 +224,7 @@ async def action(callback, state):
                     await callback.message.answer(f'Блокировка сохранена. Доставка: ЛС {"да" if dm else "нет"}, группа {"да" if sent else "нет"}.')
             else:
                 await callback.message.answer('Пользователь уже заблокирован. Автор блокировки не изменён.')
-            await show_list(callback.message)
+            await show_list(callback.message, actor_id=callback.from_user.id)
         await callback.answer()
     except (ValueError, IndexError) as exc:
         await callback.answer(str(exc), show_alert=True)
