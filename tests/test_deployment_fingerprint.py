@@ -54,6 +54,20 @@ class BothostHTTPAccessLogTests(unittest.TestCase):
                 logger.log(request, SimpleNamespace(status=status), 0.01)
             self.assertEqual(parent_log.call_count, 7)
 
+    def test_readiness_reports_optional_startup_failure(self):
+        import json
+        from clicker_api import make_app
+        with patch("bank.install_routes", side_effect=RuntimeError("isolated startup failure")):
+            app = make_app()
+        route = next(r for r in app.router.routes()
+                     if r.method == "GET" and r.resource.canonical == "/api/readiness")
+        response = asyncio.run(route.handler(None))
+        self.assertEqual(response.status, 503)
+        payload = json.loads(response.text)
+        self.assertFalse(payload["ready"])
+        self.assertFalse(payload["modules"]["bank"])
+        self.assertTrue(payload["modules"]["clicker"])
+
     def test_runtime_health_exposes_deployment_fingerprint(self):
         import json
         import os

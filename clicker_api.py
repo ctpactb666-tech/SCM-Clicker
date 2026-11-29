@@ -754,6 +754,9 @@ def core_delta(db,uid,amount,giver=None,reason='clicker',bot_db=None):
         from models import BotUserBlock
         if session.get_bind().dialect.name == "postgresql":
             session.execute(__import__("sqlalchemy").text("SELECT pg_advisory_xact_lock(:uid)"), {"uid": int(uid)})
+        elif session.get_bind().dialect.name == "sqlite":
+            if not session.connection().connection.driver_connection.in_transaction:
+                session.execute(text("BEGIN IMMEDIATE"))
         blocked = session.query(BotUserBlock.admin_id).filter_by(user_id=int(uid)).first()
         pending = session.query(Settings.id).filter_by(key=f"manual_sanction_pending:{uid}").first()
         if pending or (blocked and blocked[0] > 0):
@@ -1747,7 +1750,8 @@ def locked_transfer_balance(bot_session, user_id: int) -> int:
     if dialect == "postgresql":
         bot_session.execute(text("SELECT pg_advisory_xact_lock(:uid)"), {"uid": user_id})
     elif dialect == "sqlite":
-        bot_session.execute(text("BEGIN IMMEDIATE"))
+        if not bot_session.connection().connection.driver_connection.in_transaction:
+            bot_session.execute(text("BEGIN IMMEDIATE"))
     else:
         raise RuntimeError("Неподдерживаемая база данных для безопасных переводов E")
     chat_id = core_chat_id(bot_session)
@@ -3091,7 +3095,15 @@ def _offload(handler):
 offload_db_handler = _offload
 
 def make_app():
+    from deployment_checks import readiness_payload, require_schema
+    require_schema(engine, Base.metadata)
     app=web.Application(middlewares=[cors_middleware], client_max_size=28*1024*1024)
+    initialized = {'clicker': True}
+    async def readiness(req):
+        result = readiness_payload(initialized)
+        result['source_fingerprint'] = os.getenv('SCM_DEPLOY_FINGERPRINT','')
+        return j(result, 200 if result['ready'] else 503)
+    app.router.add_get('/api/readiness', readiness)
     app.router.add_options('/{path:.*}', lambda r: web.Response(status=204))
     # Telegram/Android WebView probes this on app open; reply with no content
     # instead of logging harmless HTTP 405 errors.
@@ -3117,6 +3129,7 @@ def make_app():
     try:
         from roulette import install_routes
         install_routes(app)
+        initialized['roulette'] = True
         log.info("ROULETTE_INIT_OK: routes installed for /roulette and /api/roulette")
     except Exception:
         # Never prevent the production Clicker and SCM Bot from booting if
@@ -3125,30 +3138,35 @@ def make_app():
     try:
         from slots import install_routes as install_slots
         install_slots(app)
+        initialized['slots'] = True
         log.info("SLOTS_INIT_OK: /slots and /api/slots installed")
     except Exception:
         log.exception("SLOTS_INIT_FAILED: other games remain available")
     try:
         from poker import install_routes as install_poker
         install_poker(app)
+        initialized['poker'] = True
         log.info("POKER_INIT_OK: /poker and /api/poker installed")
     except Exception:
         log.exception("POKER_INIT_FAILED: other games remain available")
     try:
         from bank import install_routes as install_bank
         install_bank(app)
+        initialized['bank'] = True
         log.info("BANK_INIT_OK: separate /bank and /api/bank installed")
     except Exception:
         log.exception("BANK_INIT_FAILED: SCM Bank unavailable")
     try:
         from city import install_routes as install_city
         install_city(app)
+        initialized['city'] = True
         log.info("CITY_INIT_OK: /city and /api/city installed; public access defaults to closed")
     except Exception:
         log.exception("CITY_INIT_FAILED: other apps remain available")
     try:
         from game_contributions import install_routes as install_contributions
         install_contributions(app)
+        initialized['contributions'] = True
         log.info("CONTRIBUTIONS_INIT_OK: secured /contributions and /api/contributions installed")
     except Exception:
         log.exception("CONTRIBUTIONS_INIT_FAILED: existing apps remain available")

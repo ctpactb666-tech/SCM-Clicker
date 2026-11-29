@@ -745,7 +745,7 @@ def _get_sqlalchemy_column_type_sql(column) -> str:
     Проверено реальной автомиграцией на настоящем PostgreSQL - без этой
     правки колонки Boolean/DateTime просто не добавлялись бы при переходе
     со старой схемы на новую."""
-    from sqlalchemy import Integer, BigInteger, String, Boolean, DateTime, Text, Enum as SAEnum
+    from sqlalchemy import Integer, BigInteger, String, Boolean, DateTime, Float, Text, Enum as SAEnum
     is_postgres = engine.dialect.name == 'postgresql'
     col_type = column.type
     # ВАЖНО: BigInteger - подклассIntegerа в SQLAlchemy, поэтому проверка
@@ -757,6 +757,8 @@ def _get_sqlalchemy_column_type_sql(column) -> str:
         return "BIGINT"
     if isinstance(col_type, Integer):
         return "INTEGER"
+    if isinstance(col_type, Float):
+        return "DOUBLE PRECISION" if is_postgres else "REAL"
     if isinstance(col_type, (String, SAEnum)):
         return "TEXT"
     if isinstance(col_type, Boolean):
@@ -831,7 +833,8 @@ def migrate_db():
                     elif isinstance(default_val, (int, float)):
                         default_clause = f" DEFAULT {default_val}"
                     elif isinstance(default_val, str):
-                        default_clause = f" DEFAULT '{default_val}'"
+                        escaped = default_val.replace("'", "''")
+                        default_clause = f" DEFAULT '{escaped}'"
 
                 try:
                     conn.execute(text(
@@ -881,6 +884,8 @@ def init_db():
     """Инициализация базы данных"""
     Base.metadata.create_all(engine)
     migrate_db()
+    from deployment_checks import require_schema
+    require_schema(engine, Base.metadata)
     print("✅ База данных SCM Party инициализирована")
 
 
