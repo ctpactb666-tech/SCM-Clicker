@@ -26,7 +26,7 @@ def load(days, offset, slot, method):
 
 
 def summary(row):
-    return f"{row['e']+row['pass']} раз · {row['days']} дн. · Е: {row['e']} · 🎟: {row['pass']} · возвраты: {row['returned']}"
+    return f"{row['e']+row['pass']} раз · {row['days']} дн. · Е: {row['e']} · 🎟: {row['pass']} · возвраты: {row['returned']}" + (" · ⛔ заблокирован" if row.get("blocked") else "")
 
 
 def header(report, days, slot, method):

@@ -665,6 +665,9 @@ def operate(uid, data):
                     if row.kind != 'deposit' or row.status != 'active': raise Conflict('Вклад уже закрыт')
                     amount = row.principal + (row.interest if now >= row.due_at else 0)
                     wallet_balance(db, uid)
+                    from models import BotUserBlock
+                    if db.query(BotUserBlock.id).filter_by(user_id=uid).first():
+                        raise Conflict('Вклад заблокирован до решения администрации')
                     core_delta(None, uid, amount, reason='bank_deposit_return', bot_db=db)
                     row.paid, row.status = amount, 'closed'
                 else: raise ValueError('Действие не подходит к договору')
@@ -679,8 +682,12 @@ def operate(uid, data):
 
 
 def settle_deposits():
+    from models import BotUserBlock
     with SessionLocal() as db:
-        rows = [(r.id, r.user_id) for r in db.query(Contract).filter(Contract.kind == 'deposit', Contract.status == 'active', Contract.due_at <= datetime.utcnow()).limit(100)]
+        rows = [(r.id, r.user_id) for r in db.query(Contract).filter(
+            Contract.kind == 'deposit', Contract.status == 'active', Contract.due_at <= datetime.utcnow(),
+            ~db.query(BotUserBlock.id).filter(BotUserBlock.user_id==Contract.user_id).exists()
+        ).limit(100)]
     from bank import Conflict
     for cid, uid in rows:
         try: operate(uid, {'action': 'deposit_close', 'contract_id': cid, 'request_key': 'mature_deposit_' + str(cid).zfill(12)})

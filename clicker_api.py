@@ -2434,6 +2434,10 @@ async def admin_user_set_banned(req):
         if not has_perm(db,uid,'users'):return j({'error':'Forbidden'},403)
         target=int(d.get('user_id'));banned=bool(d.get('banned'))
         if target in ROOT_ADMINS:return j({'error':'Супер-администратора нельзя забанить'},400)
+        from models import BotUserBlock
+        with _bot_db() as bot_db:
+            if bot_db.query(BotUserBlock.id).filter_by(user_id=target).first():
+                return j({'error':'Блокировку SCM снимает только её автор в SCM Bot'},403)
         a=account(db,target)
         if bool(a.banned)!=banned:
             if not a.banned:

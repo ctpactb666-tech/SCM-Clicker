@@ -131,9 +131,11 @@ def cleanup(db, state, now):
         if not player.get('leaving') and player['stack'] > 0: continue
         h = state['hand']
         if h and i in h['players']: continue  # keep the seat identity until settlement
-        from models import BotUserBlock
-        if player['stack'] and not db.query(BotUserBlock.id).filter_by(user_id=player['uid']).first():
-            credit(db, player['uid'], player['stack'], 'poker_cashout')
+        if player['stack'] and not player.get('forfeited'):
+            wallet_lock(db, player['uid'])
+            marker = db.query(Settings.value).filter_by(key=f"manual_sanction_at:{player['uid']}").scalar()
+            if not marker or float(marker) < player.get('joined_at', 0):
+                credit(db, player['uid'], player['stack'], 'poker_cashout')
         state['seats'][i] = None; state['version'] += 1
 
 
@@ -164,8 +166,15 @@ def advance_all(db, rows, now):
         from models import BotUserBlock
         blocked = {uid for uid, in db.query(BotUserBlock.user_id).filter(
             BotUserBlock.user_id.in_([v['uid'] for v in state['seats'] if v])).all()}
+        keys = [f"manual_sanction_at:{v['uid']}" for v in state['seats'] if v]
+        sanctions = dict(db.query(Settings.key, Settings.value).filter(Settings.key.in_(keys)).all())
         for i, player in enumerate(state['seats']):
-            if player and player['uid'] in blocked:
+            if not player:
+                continue
+            stamp = sanctions.get(f"manual_sanction_at:{player['uid']}")
+            if stamp and float(stamp) >= player.get('joined_at', 0):
+                player['forfeited'] = True
+            if player['uid'] in blocked or player.get('forfeited'):
                 player['leaving'] = True
                 game.fold_leaver(state, i, now)
         game.tick(state, now)
@@ -267,7 +276,7 @@ def operate(uid, data=None, now=None):
                     credit(db, uid, -amount, 'poker_buyin')
                     name = db.query(NicknameRegistry.game_nickname).filter_by(user_id=uid).scalar() or 'Игрок'
                     state['seats'][seat] = {'uid': uid, 'name': str(name)[:40], 'stack': amount,
-                                            'seen': now, 'action': '', 'leaving': False}
+                                            'seen': now, 'joined_at': now, 'action': '', 'leaving': False}
                     own_table, own_seat = table_id, seat
                     state['version'] += 1
                     deal(db, state, now)

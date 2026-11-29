@@ -10,7 +10,7 @@ from zoneinfo import ZoneInfo
 import json
 from sqlalchemy import DateTime, String, cast, inspect, text
 from sqlalchemy.orm import aliased
-from models import Settings, PlusPoint, Participant, NicknameRegistry
+from models import Settings, PlusPoint, Participant, NicknameRegistry, BotUserBlock
 from config import config
 
 PREFIX = "guest_pass_usage:"
@@ -113,9 +113,11 @@ def collect_usage(db, days=7, offset=0, slot=0, method=0, *, now=None):
     for item in sorted(items, key=lambda x: (x["at"], x["id"]), reverse=True):
         grouped[item["uid"]].append(item)
     labels = {}
+    blocked = set()
     ids = list(grouped)
     for index in range(0, len(ids), 400):
         batch = ids[index:index+400]
+        blocked.update(uid for uid, in db.db.query(BotUserBlock.user_id).filter(BotUserBlock.user_id.in_(batch)).all())
         for p in db.db.query(Participant).filter(Participant.user_id.in_(
                 batch + [-uid for uid in batch])).all():
             uid = abs(p.user_id)
@@ -137,7 +139,7 @@ def collect_usage(db, days=7, offset=0, slot=0, method=0, *, now=None):
             if not label["name"] and v.get("name"):
                 label["name"], label["tag"] = v["name"], v.get("tag", "")
         net = [v for v in history if not v["returned"]]
-        rows.append({"uid": uid, "name": label["name"] or f"ID {uid}", "tag": label["tag"],
+        rows.append({"uid": uid, "name": label["name"] or f"ID {uid}", "tag": label["tag"], "blocked":uid in blocked,
                      "search": " ".join([str(uid)] + label["search"]).casefold(),
                      "history": history, "e": sum(v["kind"] == "e" for v in net),
                      "pass": sum(v["kind"] == "pass" for v in net),

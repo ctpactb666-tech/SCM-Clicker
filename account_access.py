@@ -4,7 +4,7 @@ Call sync helpers inside the existing DB executor. No positive permission cache:
 profile deletion and blocklist changes must affect already-open WebViews too.
 """
 from sqlalchemy import select, union_all
-from models import Participant, NicknameRegistry, BotUserBlock
+from models import Participant, NicknameRegistry, BotUserBlock, Settings
 
 SCM_ADMIN_URL = 'https://t.me/Scm_maria'
 REGISTRATION_REQUIRED = (
@@ -50,7 +50,8 @@ def access_reason(session, telegram_id, *, staff=False):
     uid = int(telegram_id)
     if uid <= 0:
         return REGISTRATION_REQUIRED
-    if session.query(BotUserBlock.id).filter_by(user_id=uid).first():
+    if (session.query(BotUserBlock.id).filter_by(user_id=uid).first() or
+            session.query(Settings.id).filter_by(key=f'manual_sanction_pending:{uid}').first()):
         return BLOCKED
     if not staff and not identity_present(session, uid):
         return REGISTRATION_REQUIRED
@@ -66,7 +67,9 @@ def bot_access_reason(telegram_id):
 
 def require_collection_identity(session, profile_id):
     """Strict service boundary for self-service and receipt approval."""
-    if session.query(BotUserBlock.id).filter_by(user_id=abs(int(profile_id))).first():
+    uid = abs(int(profile_id))
+    if (session.query(BotUserBlock.id).filter_by(user_id=uid).first() or
+            session.query(Settings.id).filter_by(key=f'manual_sanction_pending:{uid}').first()):
         raise ValueError(BLOCKED)
     pair = registered_identity(session, profile_id)
     if pair is None:

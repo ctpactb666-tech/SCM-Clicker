@@ -137,6 +137,39 @@ class AccountAccessTests(unittest.TestCase):
         with self.sessions() as db:
             self.assertEqual(db.get(SecurityCase,UID).attempts,1)
 
+    def test_manual_ban_archives_both_collections_and_zeros_wallet(self):
+        from models import PlusPoint, ParticipantRole, CollectionEntryArchive, Settings, UserRatingStats
+        self.register()
+        self.register(uid=-UID, nick='Second', tag='SCM43')
+        other=UID+1
+        self.register(uid=other)
+        with self.sessions() as db:
+            for uid in (UID,-UID):
+                p=db.query(Participant).filter_by(user_id=uid).one()
+                p.role=ParticipantRole.GUEST
+                p.is_guest=True
+                p.guest_via_plus=True
+            slot=CollectionSlot(slot_number=2,status='open')
+            db.add(slot);db.flush()
+            for uid in (UID,-UID,other):
+                db.add(CollectionEntry(collection_id=slot.id,user_id=uid,role='guest',
+                                       is_guest=True,receipt_status='redeemed_e'))
+            for uid, amount in ((UID,8000),(other,300)):
+                db.add(PlusPoint(chat_id=-100,giver_id=ROOT,receiver_id=uid,amount=amount,reason='admin_grant'))
+            db.add(UserRatingStats(user_id=UID,times_guest=3))
+            db.commit()
+        with database.Database() as db:
+            self.assertTrue(db.set_user_blocked(UID,ROOT,True,reason='audit test'))
+            self.assertEqual(db.get_user_plus_total(-100,UID),0)
+            self.assertEqual(db.get_user_plus_total(-100,other),300)
+            self.assertEqual(db.db.query(CollectionEntry).filter_by(user_id=other).count(),1)
+            self.assertEqual(db.db.query(CollectionEntry).filter(CollectionEntry.user_id.in_((UID,-UID))).count(),0)
+            self.assertEqual(db.db.query(CollectionEntryArchive).filter_by(outcome='admin_blocked').count(),4)
+            self.assertEqual(db.get_participant(UID).role,ParticipantRole.PENDING)
+            self.assertEqual(db.get_participant(-UID).role,ParticipantRole.PENDING)
+            self.assertEqual(db.db.query(UserRatingStats).filter_by(user_id=UID).count(),0)
+            self.assertTrue(db.db.query(Settings).filter_by(key=f'manual_sanction_pending:{UID}').first())
+
     def test_only_ban_author_can_release_in_both_panels(self):
         other = ROOT + 1
         with patch.object(security, 'is_super_admin', side_effect=lambda uid: uid in (ROOT, other)):

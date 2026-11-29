@@ -78,6 +78,12 @@ def stage_sanction(db, uid, actor):
         table=Table("scm_roulette_inventory",MetaData(),autoload_with=bind)
         session.execute(table.update().where(table.c.user_id==uid,
             table.c.status.in_(("active","activated","pending"))).values(status="revoked",expires_at=None))
+    import time
+    stamp=session.query(Settings).filter_by(key=f"manual_sanction_at:{uid}").first()
+    if stamp is None:
+        session.add(Settings(key=f"manual_sanction_at:{uid}",value=str(time.time())))
+    else:
+        stamp.value=str(time.time())
     key=f"manual_sanction_pending:{uid}"
     row=session.query(Settings).filter_by(key=key).first()
     if row is None:
