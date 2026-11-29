@@ -2753,7 +2753,11 @@ async def _process_plus_gift(message: Message, target, chat_id: int):
             # человек всё-таки успел прочитать, за что его "отказали").
             await _reply_and_autodelete(message, f"❌ Дневной лимит ({daily_limit} баллов) исчерпан - попробуйте завтра", delay=2)
             return
-        db.add_plus_point(chat_id, giver_id, receiver_id)
+        try:
+            db.add_plus_point(chat_id, giver_id, receiver_id)
+        except ValueError as exc:
+            await _reply_and_autodelete(message, str(exc), delay=3)
+            return
         total = db.get_user_plus_total(chat_id, receiver_id)
         receiver_is_salaried = db.is_salaried_admin(chat_id, receiver_id)
 
@@ -8997,6 +9001,7 @@ async def admin_manage_collection_seats(callback: CallbackQuery, state: FSMConte
         refunds[user_id] = refund
         if operation == "block":
             try:
+                from db_offload import run_background_db
                 await run_background_db(_sync_clicker_ban, abs(user_id), True)
             except Exception:
                 logger.exception("Clicker sanction pending for %s", user_id)
@@ -14296,7 +14301,12 @@ async def process_admin_send_comment(message: Message, state: FSMContext):
             await state.clear()
             return
 
-        db.admin_direct_send_points(chat_id, real_user_id, target_id, amount)
+        try:
+            db.admin_direct_send_points(chat_id, real_user_id, target_id, amount)
+        except ValueError as exc:
+            await state.clear()
+            await message.answer(str(exc), parse_mode=None)
+            return
         total = db.get_user_plus_total(chat_id, target_id)
         my_new_balance = db.get_user_plus_total(chat_id, real_user_id)
         label = resolve_plus_display_name(db, chat_id, target_id)
@@ -14629,8 +14639,11 @@ async def process_plus_amount_or_reason(message: Message, state: FSMContext):
             for uid in targets:
                 label = resolve_plus_display_name(db, chat_id, uid)
                 if action == 'grant':
-                    db.admin_grant_points(chat_id, message.from_user.id, uid, amount)
-                    names.append(f"{label}")
+                    try:
+                        db.admin_grant_points(chat_id, message.from_user.id, uid, amount)
+                        names.append(f"{label}")
+                    except ValueError:
+                        names.append(f"{label} (заблокирован, не начислено)")
                 else:
                     actual = db.admin_deduct_points(chat_id, message.from_user.id, uid, amount)
                     names.append(f"{label} (списано {actual})" if actual < amount else label)

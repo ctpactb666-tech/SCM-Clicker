@@ -751,6 +751,13 @@ def core_delta(db,uid,amount,giver=None,reason='clicker',bot_db=None):
     own_session = bot_db is None
     session = bot_db or _bot_db()
     try:
+        from models import BotUserBlock
+        if session.get_bind().dialect.name == "postgresql":
+            session.execute(__import__("sqlalchemy").text("SELECT pg_advisory_xact_lock(:uid)"), {"uid": int(uid)})
+        blocked = session.query(BotUserBlock.admin_id).filter_by(user_id=int(uid)).first()
+        pending = session.query(Settings.id).filter_by(key=f"manual_sanction_pending:{uid}").first()
+        if pending or (blocked and blocked[0] > 0):
+            raise ValueError("Аккаунт SCM заблокирован: операции с Е недоступны")
         session.add(PlusPoint(chat_id=core_chat_id(session),giver_id=int(giver or uid),receiver_id=uid,amount=int(amount),reason=reason))
         if own_session: session.commit()
     finally:

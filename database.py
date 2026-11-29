@@ -5529,7 +5529,18 @@ class Database:
 
     # ===== СИСТЕМА "+" (репутация в группе) =====
 
+    def _guard_wallet_credit(self, *user_ids):
+        from models import BotUserBlock
+        ids = sorted({abs(int(uid)) for uid in user_ids})
+        if self.db.get_bind().dialect.name == "postgresql":
+            for uid in ids:
+                self._lock_plus_wallet(uid)
+        if self.db.query(BotUserBlock.id).filter(BotUserBlock.user_id.in_(ids)).first():
+            self.db.rollback()
+            raise ValueError("Участник заблокирован: операции с Е недоступны.")
+
     def add_plus_point(self, chat_id: int, giver_id: int, receiver_id: int):
+        self._guard_wallet_credit(giver_id, receiver_id)
         entry = PlusPoint(chat_id=chat_id, giver_id=giver_id, receiver_id=receiver_id, amount=1, reason='group_plus')
         self.db.add(entry)
         self.db.commit()
@@ -5633,6 +5644,7 @@ class Database:
         системой +" -> "➕ Начислить баллы" - в отличие от обычного
         group_plus (всегда +1, от любого участника), тут произвольная сумма,
         только от админа."""
+        self._guard_wallet_credit(user_id)
         entry = PlusPoint(chat_id=chat_id, giver_id=admin_id, receiver_id=user_id,
                            amount=amount, reason='admin_grant')
         self.db.add(entry)
@@ -5663,6 +5675,7 @@ class Database:
         отдельными строками, чтобы get_user_plus_total (сумма по
         receiver_id) корректно учла обе стороны без изменения самой этой
         функции подсчёта."""
+        self._guard_wallet_credit(giver_id, receiver_id)
         debit = PlusPoint(chat_id=chat_id, giver_id=giver_id, receiver_id=giver_id,
                            amount=-amount, reason='admin_direct_send')
         credit = PlusPoint(chat_id=chat_id, giver_id=giver_id, receiver_id=receiver_id,

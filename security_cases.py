@@ -100,8 +100,8 @@ def review_case(uid, actor, block, *, reason=None):
         else:
             _lock(db.db, uid)
         row = db.db.query(BotUserBlock).filter_by(user_id=uid).with_for_update().first()
-        if block and row is not None:
-            # Never transfer authorship or republish an existing ban.
+        if block and row is not None and row.admin_id > 0:
+            # Never transfer authorship or republish an existing manual ban.
             return False
         if not block and row is not None:
             db._assert_block_release_owner(row, actor)
@@ -112,7 +112,11 @@ def review_case(uid, actor, block, *, reason=None):
             case = SecurityCase(user_id=uid, code='manual', reason='Ручное решение суперадминистратора.')
             db.db.add(case)
         if block:
-            _ban(db.db, uid, actor)
+            if row is None:
+                _ban(db.db, uid, actor)
+            else:
+                # Explicit owner confirmation upgrades automated quarantine.
+                row.admin_id = actor
             from account_sanction import stage_sanction
             stage_sanction(db, uid, actor)
             if reason is not None:
