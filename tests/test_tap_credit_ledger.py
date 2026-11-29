@@ -111,6 +111,18 @@ class TapCreditLedgerTests(unittest.TestCase):
             self.assertTrue(post_tap_credit_once(session, user_id=111,
                 event_key="quarantine-001", amount=5, chat_id=-100))
 
+    def test_release_pending_keeps_unconfiscated_credit_for_retry(self):
+        with self.sessions() as session:
+            session.add(Settings(key="manual_sanction_pending:111", value="release:123"))
+            session.commit()
+            with self.assertRaises(PermissionError):
+                post_tap_credit_once(session,user_id=111,event_key="release-credit-001",amount=5,chat_id=-100)
+            self.assertEqual(session.query(ClickerTapCreditReceipt).count(),0)
+            session.query(Settings).filter_by(key="manual_sanction_pending:111").delete()
+            session.commit()
+            self.assertTrue(post_tap_credit_once(session,user_id=111,event_key="release-credit-001",amount=5,chat_id=-100))
+            self.assertEqual(session.query(PlusPoint).one().amount,5)
+
     def test_invalid_inputs_do_not_write(self):
         payloads = [
             dict(user_id=True, event_key="tap-event-005", amount=1, chat_id=-100),
