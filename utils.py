@@ -2,15 +2,17 @@
 utils.py - Утилиты для SCM Party Bot
 """
 
+from __future__ import annotations
+
 import re
 import asyncio
 import logging
 from threading import Lock
 from datetime import datetime
-from typing import Optional, List, Dict
+from typing import Optional, List, Dict, TYPE_CHECKING
 from functools import wraps
-from aiogram.types import Message
-from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton
+if TYPE_CHECKING:
+    from aiogram.types import Message
 
 logger = logging.getLogger(__name__)
 

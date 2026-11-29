@@ -43,11 +43,12 @@ class FractionalTapAndUpgradeResetTests(unittest.TestCase):
 
     def test_roulette_hour_boost_survives_400_taps_and_state_refresh(self):
         import roulette_features as rf
-        from models import Settings
+        from models import Settings, BotUserBlock
         bot_engine=create_engine('sqlite:///'+self.tmp.name+'/boost.db')
         self.addCleanup(bot_engine.dispose)
         rf.RouletteInventory.__table__.create(bot_engine)
         Settings.__table__.create(bot_engine)
+        BotUserBlock.__table__.create(bot_engine)
         bot_sessions=sessionmaker(bind=bot_engine)
         start=datetime(2026,11,3,10,0,0)
         class Clock(datetime):

@@ -361,6 +361,7 @@ class ClickerSecurityTests(unittest.TestCase):
     def test_transfer_lock_uses_sqlite_write_transaction(self):
         db = MagicMock()
         db.get_bind.return_value.dialect.name = "sqlite"
+        db.connection.return_value.connection.driver_connection.in_transaction = False
         db.query.return_value.filter.return_value.scalar.return_value = 80
         with patch.object(api, "core_chat_id", return_value=None):
             self.assertEqual(api.locked_transfer_balance(db, 123), 80)
