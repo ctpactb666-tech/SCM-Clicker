@@ -2402,6 +2402,8 @@ class Database:
             if len(items) != 1:
                 raise ValueError("Не удалось однозначно найти использованный пропуск. Удаление отменено.")
             item = items[0]
+            from guest_usage import record_pass
+            record_pass(self, item, slot_number, profile_id, returned=True)
             item.status = "active"
             item.activated_at = None
             item.expires_at = None
@@ -2445,6 +2447,7 @@ class Database:
             link = self.db.query(Settings).filter_by(
                 key=f"guest_e_payment:{slot_number}:{profile_id}").first()
             if link is not None and (link.value == "0" or link.value.startswith("pass:")):
+                self._refund_removed_guest_payment(slot_number, profile_id)
                 continue
             query = self.db.query(PlusPoint).filter(
                 PlusPoint.receiver_id == abs(profile_id),
@@ -2519,8 +2522,10 @@ class Database:
                 "SELECT MAX(activated_at) AS last_pass FROM scm_roulette_inventory "
                 "WHERE user_id=:uid AND kind='pass' AND status='used'"
             ).columns(last_pass=DateTime()), {"uid": abs(real_user_id)}).scalar()
-            if last_pass is not None and (latest is None or last_pass > latest):
-                latest = last_pass
+            if last_pass is not None:
+                last_pass = last_pass.replace(tzinfo=timezone.utc).astimezone().replace(tzinfo=None)
+                if latest is None or last_pass > latest:
+                    latest = last_pass
         if latest is None:
             return ""
         available_at = latest + timedelta(days=14)
@@ -2531,7 +2536,7 @@ class Database:
         days, minutes = divmod(minutes, 1440)
         hours, minutes = divmod(minutes, 60)
         return (f"Гость за Е: использовано 1 из 1 за 14 суток. Осталось {days} дн. {hours} ч. {minutes} мин. "
-                f"Доступно с {available_at:%d.%m.%Y %H:%M} UTC. Ожидайте. "
+                f"Доступно с {available_at.astimezone(timezone.utc):%d.%m.%Y %H:%M} UTC. "
                 "Можно участвовать дилером или спонсором.")
 
     def _check_paid_guest_weekly_limit(self, real_user_id: int):

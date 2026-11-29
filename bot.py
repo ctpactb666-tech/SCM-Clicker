@@ -529,6 +529,8 @@ async def main():
     dp.include_router(collector_admin_router)
     from security_cases import router as security_router
     dp.include_router(security_router)
+    from guest_usage_admin import router as guest_usage_router
+    dp.include_router(guest_usage_router)
     dp.include_router(router)
     dp.include_router(group_router)
     dp.include_router(debug_router)

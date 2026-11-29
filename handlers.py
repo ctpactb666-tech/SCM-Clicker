@@ -3611,7 +3611,7 @@ class GroupActivityMiddleware(BaseMiddleware):
 # который тоже проходит через message-хендлеры.
 KNOWN_MENU_BUTTON_TEXTS = {
     "🌆 SCM City", "🌆 Доступ к SCM City",
-    "🛡 Блокировка", "🏦 SCM E Банк", "🏦 Доступ к SCM E Банку",
+    "🛡 Блокировка", "📊 Статистика гостей", "🏦 SCM E Банк", "🏦 Доступ к SCM E Банку",
     "🏦 SCM Банк", "🏦 Доступ к SCM Банку",  # Старые reply-кнопки до обновления
     "🎮 SCM Clicker",
     "🎟 УЧАСТВОВАТЬ", "👤 Профиль", "📋 Список", "📊 Статистика", "🏆 Рейтинг",
@@ -4117,7 +4117,7 @@ async def collection_two_e_guest_start(callback: CallbackQuery, state: FSMContex
         passes = []
     with Database() as db:
         wait_message = db.paid_guest_wait_message(callback.from_user.id)
-    if wait_message and not passes:
+    if wait_message:
         await callback.answer(wait_message[:180], show_alert=True)
         return
     if balance < offer["cost"] and not passes:
@@ -4750,7 +4750,7 @@ async def handle_guest_no_queue(message: Message, state: FSMContext):
         passes = []
     with Database() as db:
         wait_message = db.paid_guest_wait_message(real_user_id)
-    if wait_message and not passes:
+    if wait_message:
         await message.answer(wait_message, parse_mode=None)
         return
     if passes:

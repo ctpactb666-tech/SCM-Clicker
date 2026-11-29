@@ -1199,6 +1199,8 @@ def apply_guest_pass(telegram_user_id, pass_id, slot_number, *,
                 payment_link.value = f"pass:{pass_item.id}"
             pass_item.status = "used"
             pass_item.activated_at = datetime.utcnow()
+            from guest_usage import record_pass
+            record_pass(db, pass_item, slot_number, profile_id)
             db.db.commit()
             return {"slot": slot_number, "profile_id": profile_id,
                     "pass_id": pass_id, "charged_e": 0}

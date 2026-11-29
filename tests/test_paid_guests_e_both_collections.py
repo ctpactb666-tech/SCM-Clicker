@@ -473,6 +473,30 @@ class PaidGuestBothCollectionsTests(unittest.TestCase):
             self.assertFalse(db.is_user_blocked(uid))
             self.assertIsNone(db.db.query(Settings).filter_by(key=f"manual_bot_block_reason:{uid}").first())
 
+    def test_guest_audit_preserves_paid_and_pass_refund_history(self):
+        from guest_usage import collect_usage
+        from roulette_features import apply_guest_pass, RouletteInventory
+        uid, other = 1500604, 1500605
+        self.participant(uid)
+        self.participant(other)
+        self.fund(uid, 16000)
+        pass_id = self._pass(other)
+        with Database() as db:
+            db.redeem_primary_guest_slot(uid,uid,self.CHAT,8000,2)
+        apply_guest_pass(other,pass_id,2,expected_profile_id=other)
+        with Database() as db:
+            rows = {v["uid"]:v for v in collect_usage(db)["rows"]}
+            self.assertEqual((rows[uid]["e"],rows[uid]["days"]), (1,1))
+            self.assertEqual((rows[other]["pass"],rows[other]["history"][0]["slot"]), (1,2))
+            db.change_collection_status(2,"closed")
+            self.assertEqual(db.db.get(RouletteInventory,pass_id).status,"active")
+            rows = {v["uid"]:v for v in collect_usage(db)["rows"]}
+            self.assertEqual((rows[other]["pass"],rows[other]["returned"]), (0,1))
+            self.assertEqual(db.paid_guest_wait_message(other),"")
+            db.close_primary_round(refund_cancelled=True)
+            rows = {v["uid"]:v for v in collect_usage(db)["rows"]}
+            self.assertEqual((rows[uid]["e"],rows[uid]["returned"]), (0,1))
+
     def test_failed_payment_and_admin_grants_do_not_start_wait(self):
         self.participant(504)
         with Database() as db:
