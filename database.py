@@ -2491,8 +2491,9 @@ class Database:
     def paid_guest_wait_message(self, real_user_id: int, *, now=None) -> str:
         """One admission per rolling 168 hours per Telegram wallet across both rounds.
 
-        Use durable payment history, including payments before this update.
-        Reading under _lock_plus_wallet makes the check atomic with the debit.
+        Use durable payment and used guest pass history, including admissions
+        before this update. Reading under _lock_plus_wallet serializes both
+        payment methods for the same Telegram account.
         """
         now = now or datetime.now()
         from sqlalchemy import cast, String
@@ -2508,9 +2509,22 @@ class Database:
             ~refunded,
             PlusPoint.created_at > now - timedelta(days=7),
         ).order_by(PlusPoint.created_at.desc(), PlusPoint.id.desc()).limit(1).all()
-        if not recent:
+        latest = recent[0][0] if recent else None
+        # Roulette is optional on the bot. Its inventory is in the same DB,
+        # and used passes have their own timestamp instead of a wallet debit.
+        from sqlalchemy import inspect
+        if inspect(self.db.connection()).has_table("scm_roulette_inventory"):
+            from roulette_features import RouletteInventory
+            last_pass = self.db.query(func.max(RouletteInventory.activated_at)).filter(
+                RouletteInventory.user_id == abs(real_user_id),
+                RouletteInventory.kind == "pass",
+                RouletteInventory.status == "used",
+            ).scalar()
+            if last_pass is not None and (latest is None or last_pass > latest):
+                latest = last_pass
+        if latest is None:
             return ""
-        available_at = recent[0][0] + timedelta(days=7)
+        available_at = latest + timedelta(days=7)
         seconds = (available_at - now).total_seconds()
         if seconds <= 0:
             return ""

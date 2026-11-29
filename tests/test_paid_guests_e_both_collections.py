@@ -292,7 +292,7 @@ class PaidGuestBothCollectionsTests(unittest.TestCase):
 
     def test_first_and_second_guest_uses_one_balance_no_double_spend(self):
         self.participant(107)
-        self.fund(107,8000)
+        self.fund(107,16000)
         gate=threading.Barrier(2)
         def first():
             gate.wait(timeout=10)
@@ -313,7 +313,7 @@ class PaidGuestBothCollectionsTests(unittest.TestCase):
         with ThreadPoolExecutor(max_workers=2) as executor:
             results=list(executor.map(lambda fn:fn(),(first,second)))
         self.assertEqual(sum(results),1,results)
-        self.assertEqual(self.balance(107),0)
+        self.assertEqual(self.balance(107),8000)
         self.assertEqual(self.receipts(107,"redeem_guest")+self.receipts(107,"redeem_guest2"),1)
 
     def test_parallel_rounds_cannot_consume_second_weekly_attempt(self):
@@ -436,6 +436,42 @@ class PaidGuestBothCollectionsTests(unittest.TestCase):
             self.assertEqual(db.paid_guest_wait_message(1500503),"")
             db.redeem_collection_two_e_guest(1500503,8000)
         self.assertEqual(self.balance(1500503),8000)
+
+    def test_paid_guest_and_pass_share_the_same_weekly_limit(self):
+        from roulette_features import apply_guest_pass, RouletteInventory
+        for uid, first in ((1500601, "e"), (1500602, "pass")):
+            self.participant(uid)
+            self.fund(uid, 16000)
+            pass_id = self._pass(uid)
+            if first == "e":
+                with Database() as db:
+                    db.redeem_primary_guest_slot(uid,uid,self.CHAT,8000,2)
+                with self.assertRaisesRegex(ValueError,"1 из 1"):
+                    apply_guest_pass(uid,pass_id,2,expected_profile_id=uid)
+                with Database() as db:
+                    self.assertEqual(db.db.get(RouletteInventory,pass_id).status,"active")
+                self.assertEqual(self.balance(uid),8000)
+            else:
+                apply_guest_pass(uid,pass_id,2,expected_profile_id=uid)
+                with Database() as db:
+                    with self.assertRaisesRegex(ValueError,"1 из 1"):
+                        db.redeem_primary_guest_slot(uid,uid,self.CHAT,8000,2)
+                self.assertEqual(self.balance(uid),16000)
+
+    def test_manual_block_reason_persisted_and_duplicate_not_rewritten(self):
+        from models import BotUserBlock, Settings
+        uid=1500603
+        with Database() as db:
+            self.assertTrue(db.set_user_blocked(uid,999,True,reason="Нарушение правил"))
+            self.assertFalse(db.set_user_blocked(uid,998,True,reason="Другая причина"))
+        with Database() as db:
+            self.assertEqual(db.db.query(BotUserBlock).filter_by(user_id=uid).one().admin_id,999)
+            record=db.db.query(Settings).filter_by(key=f"manual_bot_block_reason:{uid}").one()
+            self.assertEqual(json.loads(record.value)["reason"],"Нарушение правил")
+            self.assertTrue(db.set_user_blocked(uid,999,False))
+        with Database() as db:
+            self.assertFalse(db.is_user_blocked(uid))
+            self.assertIsNone(db.db.query(Settings).filter_by(key=f"manual_bot_block_reason:{uid}").first())
 
     def test_failed_payment_and_admin_grants_do_not_start_wait(self):
         self.participant(504)
@@ -594,6 +630,10 @@ class PaidGuestBothCollectionsTests(unittest.TestCase):
             db.credit_completed_primary_round()
             db.close_primary_round()
             db.open_primary_round()
+            # The old completed payment must predate the weekly cooldown.
+            payment = db.db.query(PlusPoint).filter_by(receiver_id=uid,reason="redeem_guest").one()
+            payment.created_at = datetime.now()-timedelta(days=8)
+            db.db.commit()
         pass_id = self._pass(uid)
         apply_guest_pass(uid, pass_id, 1, expected_profile_id=uid)
         with Database() as db:

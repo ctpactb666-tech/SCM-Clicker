@@ -1121,6 +1121,10 @@ def apply_guest_pass(telegram_user_id, pass_id, slot_number, *,
                     or (expected_profile_id is not None and profile_id != expected_profile_id)
                     or not db._valid_collection_profile_id(profile_id)):
                 raise ValueError("Игровой профиль изменился. Откройте применение пропуска заново.")
+            # Serialize with wallet redemption in both collections and both
+            # profiles. A free pass substitutes for E, not for the weekly cap.
+            db._lock_plus_wallet(telegram_user_id)
+            db._check_paid_guest_weekly_limit(telegram_user_id)
             pass_item = (db.db.query(RouletteInventory)
                          .filter_by(id=pass_id, user_id=telegram_user_id, kind="pass")
                          .with_for_update().first())
