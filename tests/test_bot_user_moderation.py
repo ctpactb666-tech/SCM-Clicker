@@ -351,6 +351,8 @@ class BotUsersModerationTests(unittest.TestCase):
         from datetime import datetime, timedelta
         from handlers import _sync_clicker_ban
         from clicker_api import SessionLocal as ClickerSession, ClickerAccount, regen
+        with Database() as db:
+            db.set_user_blocked(USER_ID, 777, True, reason="Тест")
         _sync_clicker_ban(USER_ID, True)
         session = ClickerSession()
         try:
@@ -366,12 +368,37 @@ class BotUsersModerationTests(unittest.TestCase):
             session.commit()
         finally:
             session.close()
+        with Database() as db:
+            db.set_user_blocked(USER_ID, 777, False)
         _sync_clicker_ban(USER_ID, False)
         session = ClickerSession()
         try:
             self.assertFalse(session.query(ClickerAccount).filter_by(user_id=USER_ID).one().banned)
         finally:
             session.close()
+
+    def test_stale_sync_cannot_override_bot_decision_or_local_only_ban(self):
+        from account_sanction import sync_clicker
+        from clicker_api import SessionLocal as ClickerSession, ClickerAccount
+        from models import Settings
+        with Database() as db:
+            db.set_user_blocked(USER_ID,777,True,reason="Тест")
+        sync_clicker(USER_ID,False)
+        with ClickerSession() as session:
+            self.assertTrue(session.query(ClickerAccount).filter_by(user_id=USER_ID).one().banned)
+        with Database() as db:
+            db.set_user_blocked(USER_ID,777,False)
+        sync_clicker(USER_ID,True)
+        with ClickerSession() as session:
+            account = session.query(ClickerAccount).filter_by(user_id=USER_ID).one()
+            self.assertFalse(account.banned)
+            account.banned=True
+            session.commit()
+        sync_clicker(USER_ID,False)
+        with ClickerSession() as session:
+            self.assertTrue(session.query(ClickerAccount).filter_by(user_id=USER_ID).one().banned)
+        with Database() as db:
+            self.assertIsNone(db.db.query(Settings).filter_by(key=f"manual_sanction_pending:{USER_ID}").first())
 
 
 if __name__ == '__main__':

@@ -131,6 +131,10 @@ def sync_clicker(uid, blocked=None):
             reset_token=pending.value if pending is not None else None
             reset=reset_token is not None and not reset_token.startswith("release:")
             blocked=db.db.query(BotUserBlock.user_id).filter_by(user_id=uid).first() is not None
+        # No BOT decision to reconcile: an obsolete release callback must not
+        # remove an independent Clicker-only ban or restart its income clock.
+        if reset_token is None and not blocked:
+            return
         acc=session.query(ClickerAccount).filter_by(user_id=uid).with_for_update().first()
         if acc is None and (blocked or reset):
             acc=ClickerAccount(user_id=uid)
@@ -149,8 +153,10 @@ def sync_clicker(uid, blocked=None):
                 acc.energy=acc.max_energy=1000
                 acc.multiplier_expires_at=acc.auto_earned_date=None
                 acc.last_synced_at=None
+            changed = bool(acc.banned) != blocked
             acc.banned=blocked
-            acc.last_income_at=acc.last_energy_at=datetime.utcnow()
+            if reset or changed or reset_token is not None:
+                acc.last_income_at=acc.last_energy_at=datetime.utcnow()
         session.commit()
     if reset_token is not None:
         with Database() as db:
