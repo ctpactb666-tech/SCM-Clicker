@@ -81,14 +81,23 @@ def apply_warning(approval_id, supervisor):
             balances = (session.query(PlusPoint.chat_id, func.sum(PlusPoint.amount))
                         .filter_by(receiver_id=row.admin_id).group_by(PlusPoint.chat_id).all())
             for chat_id, balance in balances:
-                if balance and balance > 0:
+                remaining = max(0, int(balance or 0))
+                row.points_removed += remaining
+                # The total may exceed PostgreSQL's INTEGER ledger column.
+                while remaining:
+                    chunk = min(remaining, 2_000_000_000)
                     session.add(PlusPoint(chat_id=chat_id, giver_id=supervisor,
-                                          receiver_id=row.admin_id, amount=-balance,
+                                          receiver_id=row.admin_id, amount=-chunk,
                                           reason="admin_reset"))
-                    row.points_removed += balance
+                    remaining -= chunk
             setting.value = ",".join(value for value in ids if value != str(row.admin_id))
             session.query(SalariedAdmin).filter_by(user_id=row.admin_id).delete()
-        return Decision(row.admin_id, row.level, row.points_removed, True)
+        decision = Decision(row.admin_id, row.level, row.points_removed, True)
+    # Invalidate only after the transaction has committed successfully.
+    if decision.level == 3:
+        from utils import invalidate_dynamic_admin_cache
+        invalidate_dynamic_admin_cache()
+    return decision
 
 
 def history(page):

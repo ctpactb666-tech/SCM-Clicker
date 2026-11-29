@@ -5662,6 +5662,7 @@ class Database:
         The ledger's central session listener atomically withholds the
         configured salary tax for both scheduled and manual salary credits.
         """
+        self._guard_wallet_credit(user_id)
         entry = PlusPoint(chat_id=chat_id, giver_id=chat_id, receiver_id=user_id,
                           amount=amount, reason='salary')
         self.db.add(entry)
@@ -5681,7 +5682,12 @@ class Database:
         отдельными строками, чтобы get_user_plus_total (сумма по
         receiver_id) корректно учла обе стороны без изменения самой этой
         функции подсчёта."""
+        if type(amount) is not int or not 0 < amount <= 2_000_000_000 or giver_id == receiver_id:
+            raise ValueError("Некорректная сумма или получатель")
         self._guard_wallet_credit(giver_id, receiver_id)
+        if self.get_user_plus_total(chat_id, giver_id) < amount:
+            self.db.rollback()
+            raise ValueError("Недостаточно Е для перевода")
         debit = PlusPoint(chat_id=chat_id, giver_id=giver_id, receiver_id=giver_id,
                            amount=-amount, reason='admin_direct_send')
         credit = PlusPoint(chat_id=chat_id, giver_id=giver_id, receiver_id=receiver_id,
@@ -5923,6 +5929,10 @@ class Database:
             raise
 
     def get_setting(self, key: str, default: str = '') -> str:
+        if key == "dynamic_admin_ids":
+            # Authorization must not stack the general settings TTL on top
+            # of the short role cache; payroll also reads the current roster.
+            return self.db.query(Settings.value).filter_by(key=key).scalar() or default
         now = time.monotonic()
         cached = Database._settings_cache.get(key)
         if cached and now - cached[1] < Database._SETTINGS_CACHE_TTL:
@@ -5953,10 +5963,16 @@ class Database:
             # Обновляем кэш СРАЗУ - админ, переключивший настройку, не должен
             # ждать до 30 секунд, чтобы увидеть эффект.
             Database._settings_cache[key] = (value, time.monotonic())
-            logger.info(f"✅ Настройка обновлена: {key} = {value}")
+            if key == "dynamic_admin_ids":
+                from utils import invalidate_dynamic_admin_cache
+                invalidate_dynamic_admin_cache()
+            # Never emit raw settings (payment details, receipt links, tokens).
+            logger.info("✅ Настройка обновлена: %s", key)
         except Exception as e:
             self.db.rollback()
-            logger.error(f"❌ Ошибка установки настройки: {e}")
+            logger.error("❌ Ошибка установки настройки %s: %s", key, type(e).__name__)
+            if key == "dynamic_admin_ids":
+                raise
 
     def get_all_settings(self) -> Dict[str, str]:
         """Для полного экспорта - ВСЕ настройки бота разом (не только

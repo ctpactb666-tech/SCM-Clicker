@@ -16,13 +16,21 @@ _last_slow_log = {}
 
 async def run_background_db(operation, *args):
     loop = asyncio.get_running_loop()
-    started = time.monotonic()
-    try:
-        return await loop.run_in_executor(_EXECUTOR, lambda: operation(*args))
-    finally:
-        elapsed = (time.monotonic() - started) * 1000
-        name = getattr(operation, "__name__", "background")
-        now = time.monotonic()
-        if elapsed >= 1000 and now - _last_slow_log.get(name, -1e9) >= 60:
-            _last_slow_log[name] = now
-            _logger.warning("SLOW_BACKGROUND_DB operation=%s duration_ms=%.0f", name, elapsed)
+    queued_at = time.monotonic()
+
+    def invoke():
+        worker_started = time.monotonic()
+        try:
+            return operation(*args)
+        finally:
+            now = time.monotonic()
+            elapsed = (now - queued_at) * 1000
+            name = getattr(operation, "__name__", "background")
+            if elapsed >= 1000 and now - _last_slow_log.get(name, -1e9) >= 60:
+                _last_slow_log[name] = now
+                _logger.warning(
+                    "SLOW_BACKGROUND_DB operation=%s duration_ms=%.0f queue_ms=%.0f work_ms=%.0f",
+                    name, elapsed, (worker_started-queued_at)*1000,
+                    (now-worker_started)*1000,
+                )
+    return await loop.run_in_executor(_EXECUTOR, invoke)

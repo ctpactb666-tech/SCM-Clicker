@@ -1,6 +1,7 @@
 """Permanent manual SCM sanctions. Keep financial/guest audit evidence."""
 from datetime import datetime
 import json
+import logging
 from sqlalchemy import func, inspect
 from models import (Participant, ParticipantRole, Settings, CollectionSlot,
                     CollectionEntry, CollectionEntryArchive, CollectionTopup,
@@ -140,7 +141,12 @@ def retry_pending():
     with Database() as db:
         rows=db.db.query(Settings.key).filter(Settings.key.like("manual_sanction_pending:%")).limit(50).all()
     for key, in rows:
-        uid=int(key.rsplit(":",1)[1])
-        with Database() as db:
-            blocked=db.db.query(BotUserBlock.id).filter_by(user_id=uid).first() is not None
-        sync_clicker(uid,blocked)
+        try:
+            uid=int(key.rsplit(":",1)[1])
+            with Database() as db:
+                blocked=db.db.query(BotUserBlock.id).filter_by(user_id=uid).first() is not None
+            sync_clicker(uid,blocked)
+        except Exception:
+            # Keep the durable marker for retry. A damaged account must not
+            # interrupt reconciliation of unrelated users.
+            logging.getLogger(__name__).exception("SCM sanction cleanup failed for %s", key)

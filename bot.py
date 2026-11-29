@@ -330,6 +330,10 @@ _DEPLOY_SOURCE_FILES = (
     "clicker_api.py", "roulette_bot.py", "bank.py", "bank_finance.py",
     "bank.html", "poker.py", "poker_engine.py", "poker.html",
     "retired_features.py", "assets/city/character-art.js", "city.py", "city_world.py", "city_spaces.py", "city.html", "city.js", "city_radio.py", "private_replies.py", "bulk_delivery.py",
+    "account_access.py", "account_sanction.py", "sanction_guard.py",
+    "security_cases.py", "receipt_discipline.py", "tap_credit_ledger.py",
+    "combined_backup.py", "guest_usage.py", "guest_usage_admin.py",
+    "roulette.py", "roulette_features.py", "slots.py", "utils.py", "db_offload.py",
 )
 
 

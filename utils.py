@@ -5,6 +5,7 @@ utils.py - Утилиты для SCM Party Bot
 import re
 import asyncio
 import logging
+from threading import Lock
 from datetime import datetime
 from typing import Optional, List, Dict
 from functools import wraps
@@ -69,8 +70,8 @@ def is_admin(user_id: int) -> bool:
     сетевой PostgreSQL (~90 мс на один запрос) это стало ощутимой частью
     общей задержки бота. Список динамических админов меняется КРАЙНЕ редко
     (только когда кто-то явно добавляет/убирает админа через панель) -
-    поэтому кэшируем его на короткое время (60 сек) вместо запроса на
-    каждый вызов. Худший случай - новый админ подождёт до минуты, прежде
+    поэтому кэшируем его на короткое время (5 сек) вместо запроса на
+    каждый вызов. Худший случай - новый админ подождёт до пяти секунд, прежде
     чем бот его "узнает" - совершенно приемлемо для того, как редко это
     происходит."""
     from config import config
@@ -80,24 +81,38 @@ def is_admin(user_id: int) -> bool:
     return user_id in dynamic_ids
 
 _dynamic_admin_ids_cache = {'ids': set(), 'fetched_at': float('-inf')}
+_admin_cache_lock = Lock()
+_admin_cache_generation = 0
 
 def _get_dynamic_admin_ids_cached() -> set:
     import time
-    now = time.monotonic()
-    if now - _dynamic_admin_ids_cache['fetched_at'] > 60:
-        from database import Database
+    from database import Database
+    while True:
+        now = time.monotonic()
+        with _admin_cache_lock:
+            if now - _dynamic_admin_ids_cache['fetched_at'] <= 5:
+                return set(_dynamic_admin_ids_cache['ids'])
+            generation = _admin_cache_generation
+        # No network I/O under the process lock. A concurrent revocation
+        # invalidates this read before it can republish obsolete permissions.
         with Database() as db:
             dynamic_str = db.get_setting('dynamic_admin_ids', '')
-        dynamic_ids = {int(x) for x in dynamic_str.split(',') if x.strip().lstrip('-').isdigit()} if dynamic_str else set()
-        _dynamic_admin_ids_cache['ids'] = dynamic_ids
-        _dynamic_admin_ids_cache['fetched_at'] = now
-    return _dynamic_admin_ids_cache['ids']
+        dynamic_ids = {int(x) for x in dynamic_str.split(',') if x.strip().isdigit() and int(x)>0}
+        with _admin_cache_lock:
+            if generation != _admin_cache_generation:
+                continue
+            if now >= _dynamic_admin_ids_cache['fetched_at']:
+                _dynamic_admin_ids_cache.update(ids=dynamic_ids,fetched_at=now)
+            return set(_dynamic_admin_ids_cache['ids'])
 
 def invalidate_dynamic_admin_cache():
     """Вызывать сразу после изменения dynamic_admin_ids (добавление/удаление
     администратора) - чтобы новый список подхватился немедленно, а не ждать
-    до минуты."""
-    _dynamic_admin_ids_cache['fetched_at'] = float('-inf')
+    до пяти секунд."""
+    global _admin_cache_generation
+    with _admin_cache_lock:
+        _admin_cache_generation += 1
+        _dynamic_admin_ids_cache.update(ids=set(),fetched_at=float('-inf'))
 
 
 def is_super_admin(user_id: int) -> bool:
