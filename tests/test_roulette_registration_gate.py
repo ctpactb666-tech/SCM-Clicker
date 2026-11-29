@@ -14,7 +14,7 @@ from sqlalchemy.orm import sessionmaker
 
 import roulette
 import roulette_features
-from models import Participant, NicknameRegistry, Settings
+from models import Participant, NicknameRegistry, Settings, BotUserBlock
 from roulette import RouletteBase, RouletteSpin, RouletteAllowance, registered_for_roulette
 
 
@@ -27,7 +27,7 @@ class RouletteRegisteredPlayerTests(TestCase):
     def setUp(self):
         self.engine = create_engine("sqlite:///:memory:")
         for table in (
-            Participant.__table__, NicknameRegistry.__table__, Settings.__table__
+            Participant.__table__, NicknameRegistry.__table__, Settings.__table__, BotUserBlock.__table__
         ):
             table.create(self.engine)
         RouletteBase.metadata.create_all(self.engine)
@@ -73,6 +73,21 @@ class RouletteRegisteredPlayerTests(TestCase):
         self.assertIn("Ники и теги",data["error"])
         self.assertIn("+ник ВашНик тег ВашТег",data["error"])
         self.assertTrue(lock.called)
+        delta.assert_not_called()
+        with self.sessions() as db:
+            self.assertEqual(db.query(RouletteSpin).count(),0)
+
+    def test_spin_rechecks_sanction_after_wallet_lock(self):
+        with self.sessions() as db:
+            db.add(Participant(user_id=self.UID,name="Guest",game_nickname="Player",game_tag="Tag"))
+            db.add(Settings(key=f"manual_sanction_pending:{self.UID}",value="1"))
+            db.commit()
+        request=SimpleNamespace(json=self.request_data)
+        with patch.object(roulette,"BotSession",self.sessions), \
+             patch.object(roulette,"_principal",return_value=self.UID), \
+             patch("clicker_api.locked_transfer_balance",return_value=1000), \
+             patch("clicker_api.core_delta") as delta:
+            self.assertEqual(asyncio.run(roulette.spin(request)).status,403)
         delta.assert_not_called()
         with self.sessions() as db:
             self.assertEqual(db.query(RouletteSpin).count(),0)

@@ -18,7 +18,8 @@ from aiohttp import web
 from sqlalchemy import BigInteger, Column, DateTime, Integer, String, UniqueConstraint, func
 from sqlalchemy.exc import IntegrityError
 
-from models import Settings, Participant, ParticipantRole, NicknameRegistry, CollectionEntry, CollectionSlot
+from models import Settings, Participant, ParticipantRole, NicknameRegistry, CollectionEntry, CollectionSlot, BotUserBlock
+from sanction_guard import sanctioned
 from roulette import RouletteBase, RouletteSpin, BotSession, ROOT_IDS, _principal, allowed, is_admin, is_super, registered_for_roulette, REGISTRATION_MESSAGE
 
 TASKS_KEY = "scm_roulette_tasks_v1"
@@ -739,6 +740,9 @@ async def claim_task(req):
     with BotSession() as db:
         try:
             locked_transfer_balance(db,uid)
+            if sanctioned(db,uid,BotUserBlock,Settings):
+                db.rollback()
+                return j({"error":"Аккаунт SCM заблокирован"},403)
             if not allowed(db,uid):
                 db.rollback()
                 return j({"error":"Рулетка закрыта"},403)
@@ -824,6 +828,9 @@ async def use_prize(req):
     with BotSession() as db:
         try:
             locked_transfer_balance(db,uid)
+            if sanctioned(db,uid,BotUserBlock,Settings):
+                db.rollback()
+                return j({"error":"Аккаунт SCM заблокирован"},403)
             if not allowed(db,uid):
                 db.rollback();return j({"error":"Рулетка закрыта"},403)
             item=db.query(RouletteInventory).filter_by(id=rid,user_id=uid).first()
@@ -1056,6 +1063,9 @@ async def admin_mass_grant(req):
                     return j({"error":"Ключ операции уже использован с другими параметрами"},409)
                 db.rollback()
                 return j({"ok":True,"replayed":True,"recipients":len(ids)})
+            if any(sanctioned(db,target,BotUserBlock,Settings) for target in ids):
+                db.rollback()
+                return j({"error":"Среди получателей есть заблокированные пользователи"},403)
             for target in ids:
                 if kind=="e":
                     core_delta(None,target,amount,giver=actor,reason="roulette_admin",bot_db=db)

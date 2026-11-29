@@ -6,6 +6,7 @@ from pathlib import Path
 import sqlite3
 import tempfile
 import unittest
+from unittest.mock import patch
 import zipfile
 
 from sqlalchemy import Column, Integer, MetaData, String, Table, create_engine, insert
@@ -151,6 +152,17 @@ class CombinedBackupTests(unittest.TestCase):
         with self.assertRaises(FileExistsError):
             create_combined_backup(self.engine, self.clicker_url, self.archive_path)
         self.assertEqual("existing export", self.archive_path.read_text(encoding="utf-8"))
+
+    def test_export_never_overwrites_file_created_during_snapshot(self):
+        from combined_backup import validate_combined_backup as validate
+        def competing_export(path):
+            manifest = validate(path)
+            self.archive_path.write_bytes(b"existing competing export")
+            return manifest
+        with patch("combined_backup.validate_combined_backup", side_effect=competing_export):
+            with self.assertRaises(FileExistsError):
+                create_combined_backup(self.engine,self.clicker_url,self.archive_path)
+        self.assertEqual(self.archive_path.read_bytes(),b"existing competing export")
 
     def _empty_bot_engine(self, name):
         target_engine = create_engine(f"sqlite:///{self.root / name}")

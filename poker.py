@@ -10,7 +10,8 @@ from aiohttp import web
 from sqlalchemy import Column, Integer, BigInteger, String, Text, Float, UniqueConstraint, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import declarative_base
-from models import SessionLocal, engine, NicknameRegistry, Settings
+from models import SessionLocal, engine, NicknameRegistry, Settings, BotUserBlock
+from sanction_guard import sanctioned
 from roulette import _principal, _wallet_read, is_super, registered_for_roulette
 from slots import allowed, public_enabled
 import poker_engine as game
@@ -163,7 +164,6 @@ def advance_all(db, rows, now):
         if not public:
             for player in state['seats']:
                 if player and not allowed(db, player['uid']): player['leaving'] = True
-        from models import BotUserBlock
         blocked = {uid for uid, in db.query(BotUserBlock.user_id).filter(
             BotUserBlock.user_id.in_([v['uid'] for v in state['seats'] if v])).all()}
         keys = [f"manual_sanction_at:{v['uid']}" for v in state['seats'] if v]
@@ -246,6 +246,9 @@ def operate(uid, data=None, now=None):
         lock(db)
         rows = db.query(PokerTable).order_by(PokerTable.id).all()
         states = advance_all(db, rows, now)
+        wallet_lock(db, uid)
+        if sanctioned(db, uid, BotUserBlock, Settings):
+            raise PermissionError('Аккаунт SCM заблокирован')
         own_table, own_seat = user_seat(states, uid)
         if not allowed(db, uid) and own_table is None:
             raise PermissionError('SCM Казино пока доступно только администрации')
@@ -347,6 +350,8 @@ def read_state(uid, now=None):
     """
     now = time.time() if now is None else now
     with SessionLocal() as db:
+        if sanctioned(db, uid, BotUserBlock, Settings):
+            raise PermissionError('Аккаунт SCM заблокирован')
         rows = db.query(PokerTable).order_by(PokerTable.id).all()
         states = {row.id: json.loads(row.state) for row in rows}
         own_table, _ = user_seat(states, uid)

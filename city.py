@@ -12,7 +12,8 @@ from pathlib import Path
 from aiohttp import web
 from sqlalchemy import Column, Integer, BigInteger, Float, String, Text, UniqueConstraint, text, case, tuple_
 from sqlalchemy.orm import declarative_base
-from models import engine, SessionLocal, Settings, NicknameRegistry
+from models import engine, SessionLocal, Settings, NicknameRegistry, BotUserBlock
+from sanction_guard import sanctioned
 from roulette import is_admin, is_super, _wallet_read
 
 log=logging.getLogger('scm.city')
@@ -713,7 +714,7 @@ def public_enabled(db):
 
 
 def allowed(db, uid):
-    return is_admin(db, uid) or public_enabled(db)
+    return not sanctioned(db, uid, BotUserBlock, Settings) and (is_admin(db, uid) or public_enabled(db))
 
 
 def set_public(uid, enabled):
@@ -735,7 +736,9 @@ def set_public(uid, enabled):
 
 
 def require_access(db, uid):
-    if not allowed(db, uid):
+    if sanctioned(db, uid, BotUserBlock, Settings):
+        raise PermissionError('Аккаунт SCM заблокирован')
+    if not (is_admin(db, uid) or public_enabled(db)):
         raise PermissionError('SCM City пока доступен только администраторам и суперадминистраторам')
 
 

@@ -46,6 +46,15 @@ class CityTests(unittest.TestCase):
         with self.session() as db:
             row=db.get(city.CityPlayer,uid);row.x=x;row.y=y;row.scene=scene;row.moved=moved;db.commit()
 
+    def test_sanctioned_player_cannot_recreate_city_state(self):
+        city.set_public(1,True)
+        with self.session() as db:
+            db.add(models.Settings(key='manual_sanction_pending:3',value='1'))
+            db.commit()
+        with self.assertRaises(PermissionError):city.operate(3,now=101)
+        with self.assertRaises(PermissionError):city.operate_boxing(3,now=101)
+        with self.session() as db:self.assertIsNone(db.get(city.CityPlayer,3))
+
     def test_council_entry_is_staff_only_and_exit_returns_to_door(self):
         city.set_public(1,True)
         for uid in (1,2,3):self.position(uid,*city.spaces.door())

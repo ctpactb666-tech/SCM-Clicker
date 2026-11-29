@@ -8,7 +8,8 @@ from aiohttp import web
 from sqlalchemy import Column, Integer, BigInteger, String, Text, DateTime, UniqueConstraint, func
 from sqlalchemy.orm import declarative_base
 from sqlalchemy.exc import IntegrityError
-from models import SessionLocal, engine, Settings
+from models import SessionLocal, engine, Settings, BotUserBlock
+from sanction_guard import sanctioned
 from roulette import is_super, is_admin, _principal, _wallet_read, registered_for_roulette
 from slots_math import (PAYTABLE, TICKETS, REEL_SIZE, MATH_VERSION,
                         JACKPOT_CONTRIBUTION_PERCENT, draw_spin, evaluate_line,
@@ -173,6 +174,8 @@ def play(uid, data):
     with SessionLocal() as db:
         # SQLite wallet helper must begin the writer transaction before any reads.
         balance = locked_transfer_balance(db, uid)
+        if sanctioned(db, uid, BotUserBlock, Settings):
+            raise PermissionError("Аккаунт SCM заблокирован")
         pool = db.query(SlotsPool).filter_by(id=1).with_for_update().one()
         prior = db.query(SlotsSpin).filter_by(user_id=uid, request_key=key).first()
         if prior:

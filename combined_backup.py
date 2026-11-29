@@ -80,6 +80,10 @@ def _write_bot_snapshot(archive, engine):
         with conn.begin():
             if engine.dialect.name == "postgresql":
                 conn.exec_driver_sql("SET TRANSACTION READ ONLY")
+            elif engine.dialect.name == "sqlite":
+                # sqlite3 legacy transaction mode does not BEGIN on SELECT.
+                if not conn.connection.driver_connection.in_transaction:
+                    conn.exec_driver_sql("BEGIN")
             metadata = MetaData()
             metadata.reflect(bind=conn)
             tables = sorted(metadata.tables.values(), key=lambda table: table.fullname)
@@ -117,7 +121,7 @@ def create_combined_backup(engine, clicker_database_url, destination_path):
     destination.parent.mkdir(parents=True, exist_ok=True)
     if destination.exists():
         raise FileExistsError("The requested backup destination already exists")
-    with tempfile.TemporaryDirectory(prefix="scm_bundle_") as tmp:
+    with tempfile.TemporaryDirectory(prefix=".scm_bundle_", dir=destination.parent) as tmp:
         clicker_copy = Path(tmp) / "clicker.sqlite3"
         partial = Path(tmp) / "bundle.zip"
         _sqlite_snapshot(clicker_database_url, clicker_copy)
@@ -145,8 +149,10 @@ def create_combined_backup(engine, clicker_database_url, destination_path):
         if partial.stat().st_size > MAX_ARCHIVE_BYTES:
             raise ValueError("Backup ZIP is too large to send safely through the Telegram bot")
         validate_combined_backup(partial)
-        # Atomic at destination file level: no half-written ZIP is exposed.
-        os.replace(partial, destination)
+        # Same-volume atomic create-if-absent; never overwrite a competing export.
+        with partial.open("rb") as backup:
+            os.fsync(backup.fileno())
+        os.link(partial, destination)
     return manifest
 
 
@@ -170,6 +176,12 @@ def validate_combined_backup(archive_path):
         tables = bot.get("tables") if isinstance(bot, dict) else None
         if not isinstance(tables, list) or not tables or not isinstance(clicker, dict):
             raise ValueError("Backup is missing required database sections")
+        if clicker.get("member") != SQLITE_MEMBER:
+            raise ValueError("Invalid Clicker backup member")
+        if any(not isinstance(table, dict) or
+               not isinstance(table.get("member"), str) or
+               not table["member"].startswith("bot/tables/") for table in tables):
+            raise ValueError("Invalid SCM Bot backup member")
         records = tables + [clicker]
         expected = {MANIFEST_MEMBER}
         uncompressed = 0

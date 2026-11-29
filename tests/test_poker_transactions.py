@@ -34,6 +34,11 @@ class Nick(Base):
     game_nickname = Column(String)
 
 
+class BotUserBlock(Base):
+    __tablename__ = 'bot_user_blocks'
+    user_id = Column(BigInteger, primary_key=True)
+
+
 class Settings(Base):
     __tablename__ = 'settings'
     key = Column(String, primary_key=True)
@@ -44,6 +49,7 @@ def wallet(db, uid): return int(db.query(func.coalesce(func.sum(Point.amount), 0
 def delta(_, uid, amount, **kw): kw['bot_db'].add(Point(receiver_id=uid, amount=amount))
 
 models = types.ModuleType('models'); models.SessionLocal = Session; models.engine = engine; models.NicknameRegistry = Nick; models.Settings = Settings
+models.BotUserBlock = BotUserBlock
 roulette = types.ModuleType('roulette'); roulette._wallet_read = wallet; roulette._principal = lambda req: req.uid
 roulette.is_super = lambda uid: uid == 1; roulette.registered_for_roulette = lambda db, uid: True
 slots = types.ModuleType('slots'); slots.allowed = lambda db, uid: True; slots.public_enabled = lambda db: True
@@ -86,6 +92,15 @@ class Transactions(unittest.TestCase):
                 escrow += sum(p['stack'] for p in state['seats'] if p)
                 if state['hand']: escrow += sum(state['hand']['total'])
             return points + escrow
+
+    def test_pending_sanction_denies_join_and_poll(self):
+        with Session() as db:
+            db.add(Settings(key='manual_sanction_pending:3',value='1'))
+            db.commit()
+        with self.assertRaises(PermissionError):run(3,join(3,0))
+        with self.assertRaises(PermissionError):poker.read_state(3,1000)
+        with Session() as db:
+            self.assertEqual(wallet(db,3),10000)
 
     def test_idle_poker_worker_skips_lock_and_row_updates(self):
         # Empty tables must not hold the global poker/wallet transaction

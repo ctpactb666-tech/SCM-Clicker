@@ -36,6 +36,11 @@ class Settings(Base):
     value = Column(String)
 
 
+class BotUserBlock(Base):
+    __tablename__ = "bot_user_blocks"
+    user_id = Column(BigInteger, primary_key=True)
+
+
 class Point(Base):
     __tablename__ = "points"
     id = Column(Integer, primary_key=True)
@@ -68,6 +73,7 @@ def delta(_, uid, amount, **kwargs):
 models = types.ModuleType("models")
 models.SessionLocal, models.engine, models.Settings = Local, engine, Settings
 models.NicknameRegistry = NicknameRegistry
+models.BotUserBlock = BotUserBlock
 roulette = types.ModuleType("roulette")
 roulette.is_super = lambda uid: uid == 1
 roulette.is_admin = lambda db, uid: uid == 1
@@ -155,7 +161,7 @@ class SlotsTests(unittest.TestCase):
     def setUp(self):
         with Local() as db:
             db.query(slots.SlotsSpin).delete();db.query(slots.SlotsPool).delete()
-            db.query(Point).delete();db.query(Settings).delete()
+            db.query(Point).delete();db.query(Settings).delete();db.query(BotUserBlock).delete()
             db.add(slots.SlotsPool(id=1,cents=0,spins=0))
             db.add_all([Point(receiver_id=uid,amount=10000) for uid in (1,2,3)])
             db.commit()
@@ -174,6 +180,17 @@ class SlotsTests(unittest.TestCase):
         self.assertEqual(r['reel_stops'],[11,27,63])
         self.assertEqual(r['math_version'],MATH_VERSION)
         self.assertEqual(r['won'],sum(payout(100,evaluate_line(row),0) for row in r['grid']))
+
+    def test_sanctions_prevent_spin_even_for_staff(self):
+        with Local() as db:
+            db.add(Settings(key="manual_sanction_pending:1", value="1"))
+            db.commit()
+        with self.assertRaises(PermissionError):
+            self.play()
+        with Local() as db:
+            self.assertEqual(wallet(db,1),10000)
+            self.assertEqual(db.query(slots.SlotsSpin).count(),0)
+            self.assertEqual(db.get(slots.SlotsPool,1).cents,0)
 
     def test_shared_wallet_and_four_percent_pool(self):
         r=self.play(stake=500)

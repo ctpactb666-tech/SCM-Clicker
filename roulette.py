@@ -18,7 +18,8 @@ from aiohttp import web
 from sqlalchemy import BigInteger, Column, DateTime, Integer, String, Text, UniqueConstraint, func, text
 from sqlalchemy.orm import declarative_base
 
-from models import SessionLocal as BotSession, engine as bot_engine, Settings, PlusPoint, Participant, NicknameRegistry
+from models import SessionLocal as BotSession, engine as bot_engine, Settings, PlusPoint, Participant, NicknameRegistry, BotUserBlock
+from sanction_guard import sanctioned
 
 # Separate metadata: models.init_db() must NOT depend on roulette tables.
 RouletteBase = declarative_base()
@@ -512,6 +513,9 @@ async def spin(req):
         try:
             # Same lock as transfers and Clicker purchases, BOT DB is source of truth.
             balance = locked_transfer_balance(db, uid)
+            if sanctioned(db, uid, BotUserBlock, Settings):
+                db.rollback()
+                return j({"error": "Аккаунт SCM заблокирован"}, 403)
             if not allowed(db, uid):
                 db.rollback()
                 return j({"error": "Рулетка недоступна"}, 403)
