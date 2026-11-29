@@ -10,7 +10,7 @@ import calendar
 from decimal import Decimal, ROUND_HALF_UP, localcontext
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
-from sqlalchemy import text, Column, Integer, BigInteger, String, Text, DateTime, UniqueConstraint, select, func
+from sqlalchemy import text, Column, Integer, BigInteger, String, Text, DateTime, UniqueConstraint, select, func, cast
 from sqlalchemy.orm import declarative_base
 from models import SessionLocal, Settings, PlusPoint, BankTotals, BankLedger
 
@@ -666,7 +666,8 @@ def operate(uid, data):
                     amount = row.principal + (row.interest if now >= row.due_at else 0)
                     wallet_balance(db, uid)
                     from models import BotUserBlock
-                    if db.query(BotUserBlock.id).filter_by(user_id=uid).first():
+                    if (db.query(BotUserBlock.id).filter_by(user_id=uid).first() or
+                            db.query(Settings.id).filter_by(key=f"manual_sanction_pending:{uid}").first()):
                         raise Conflict('Вклад заблокирован до решения администрации')
                     core_delta(None, uid, amount, reason='bank_deposit_return', bot_db=db)
                     row.paid, row.status = amount, 'closed'
@@ -686,8 +687,10 @@ def settle_deposits():
     with SessionLocal() as db:
         rows = [(r.id, r.user_id) for r in db.query(Contract).filter(
             Contract.kind == 'deposit', Contract.status == 'active', Contract.due_at <= datetime.utcnow(),
-            ~db.query(BotUserBlock.id).filter(BotUserBlock.user_id==Contract.user_id).exists()
-        ).limit(100)]
+            ~db.query(BotUserBlock.id).filter(BotUserBlock.user_id==Contract.user_id).exists(),
+            ~db.query(Settings.id).filter(
+                Settings.key == "manual_sanction_pending:" + cast(Contract.user_id, String)).exists()
+        ).order_by(Contract.id).limit(100)]
     from bank import Conflict
     for cid, uid in rows:
         try: operate(uid, {'action': 'deposit_close', 'contract_id': cid, 'request_key': 'mature_deposit_' + str(cid).zfill(12)})
@@ -721,6 +724,10 @@ def settle_monthly_loans(now=None):
             # collecting the oldest fully funded installment is still useful
             # when the borrower cannot yet cover the entire overdue total.
             available = wallet_balance(db, row.user_id)
+            from models import BotUserBlock
+            if (db.query(BotUserBlock.id).filter_by(user_id=row.user_id).first() or
+                    db.query(Settings.id).filter_by(key=f"manual_sanction_pending:{row.user_id}").first()):
+                continue
             if available < amount:
                 oldest_at, oldest_unpaid = next_loan_due(row)
                 if not oldest_at or oldest_at > now or available < oldest_unpaid:

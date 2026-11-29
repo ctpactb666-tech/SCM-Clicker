@@ -6,6 +6,7 @@ daily bonuses and task rewards. Never accept keys from Telegram clients.
 from __future__ import annotations
 
 import re
+from datetime import timezone
 
 from sqlalchemy.exc import IntegrityError
 from models import ClickerTapCreditReceipt, PlusPoint
@@ -13,8 +14,8 @@ from models import ClickerTapCreditReceipt, PlusPoint
 
 def post_tap_credit_once(session, *, user_id: int, event_key: str,
                          amount: int, chat_id: int,
-                         reason: str = "clicker_tap") -> bool:
-    """Atomically post one award and receipt; return False on identical retry.
+                         reason: str = "clicker_tap", created_at=None) -> bool:
+    """Post one award and receipt; False on retry or a discarded sanctioned award.
 
     Commits the provided BOT session. The unique index prevents two workers
     from posting the same event concurrently. The caller must not use the
@@ -38,15 +39,29 @@ def post_tap_credit_once(session, *, user_id: int, event_key: str,
             user_id=user_id, event_key=event_key
         ).first()
 
-    from models import BotUserBlock
+    from models import BotUserBlock, Settings
     from sqlalchemy import text
     if session.get_bind().dialect.name == "postgresql":
         session.execute(text("SELECT pg_advisory_xact_lock(:uid)"), {"uid": user_id})
-    elif not session.in_transaction():
-        session.execute(text("BEGIN IMMEDIATE"))
-    if session.query(BotUserBlock.id).filter_by(user_id=user_id).first():
+    elif session.get_bind().dialect.name == "sqlite":
+        if not session.connection().connection.driver_connection.in_transaction:
+            session.execute(text("BEGIN IMMEDIATE"))
+    blocked = session.query(BotUserBlock.admin_id).filter_by(user_id=user_id).first()
+    pending = session.query(Settings.id).filter_by(key=f"manual_sanction_pending:{user_id}").first()
+    stamp = session.query(Settings.value).filter_by(key=f"manual_sanction_at:{user_id}").scalar()
+    # A worker may have read the outbox before a ban and resumed after release.
+    # The trusted creation timestamp prevents resurrecting confiscated credits.
+    stale = False
+    if stamp is not None and created_at is not None:
+        event_time = created_at if created_at.tzinfo else created_at.replace(tzinfo=timezone.utc)
+        stale = event_time.timestamp() <= float(stamp)
+    if pending or stale or (blocked and blocked[0] > 0):
         session.rollback()
         return False
+    if blocked:
+        # Automated quarantine is not a confiscation. Keep the award pending.
+        session.rollback()
+        raise PermissionError("SCM account is temporarily quarantined")
     existing = prior_receipt()
     if existing is not None:
         if existing.credited_amount != amount:

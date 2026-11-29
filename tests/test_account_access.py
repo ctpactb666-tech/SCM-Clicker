@@ -170,6 +170,19 @@ class AccountAccessTests(unittest.TestCase):
             self.assertEqual(db.db.query(UserRatingStats).filter_by(user_id=UID).count(),0)
             self.assertTrue(db.db.query(Settings).filter_by(key=f'manual_sanction_pending:{UID}').first())
 
+    def test_pending_sanction_blocks_manual_wallet_credits(self):
+        from models import Settings, PlusPoint
+        with database.Database() as db:
+            db.db.add(Settings(key=f"manual_sanction_pending:{UID}", value="1"))
+            db.db.commit()
+            with self.assertRaises(ValueError):
+                db.admin_grant_points(-100, ROOT, UID, 100)
+            with self.assertRaises(ValueError):
+                db.add_plus_point(-100, ROOT, UID)
+            with self.assertRaises(ValueError):
+                db.admin_direct_send_points(-100, ROOT, UID, 50)
+            self.assertEqual(db.db.query(PlusPoint).count(), 0)
+
     def test_only_ban_author_can_release_in_both_panels(self):
         other = ROOT + 1
         with patch.object(security, 'is_super_admin', side_effect=lambda uid: uid in (ROOT, other)):

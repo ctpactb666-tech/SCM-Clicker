@@ -5535,7 +5535,13 @@ class Database:
         if self.db.get_bind().dialect.name == "postgresql":
             for uid in ids:
                 self._lock_plus_wallet(uid)
-        if self.db.query(BotUserBlock.id).filter(BotUserBlock.user_id.in_(ids)).first():
+        elif self.db.get_bind().dialect.name == "sqlite":
+            from sqlalchemy import text
+            if not self.db.connection().connection.driver_connection.in_transaction:
+                self.db.execute(text("BEGIN IMMEDIATE"))
+        pending_keys = [f"manual_sanction_pending:{uid}" for uid in ids]
+        if (self.db.query(BotUserBlock.id).filter(BotUserBlock.user_id.in_(ids)).first() or
+                self.db.query(Settings.id).filter(Settings.key.in_(pending_keys)).first()):
             self.db.rollback()
             raise ValueError("Участник заблокирован: операции с Е недоступны.")
 

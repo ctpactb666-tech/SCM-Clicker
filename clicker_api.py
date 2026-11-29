@@ -1171,6 +1171,7 @@ def dispatch_pending_tap_credits(db, user_id, *, max_events=100):
                 bot_session, user_id=row.user_id, event_key=row.event_key,
                 amount=row.amount, chat_id=chat_id,
                 reason=getattr(row,'reason',None) or 'clicker_tap',
+                created_at=row.created_at,
             )
         finally:
             bot_session.close()
