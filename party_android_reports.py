@@ -1,0 +1,111 @@
+"""Read-only Android reporting backed by the shared SCM records."""
+from datetime import date
+from party_android_chat import ChatError, current_actor, number
+
+
+class Reports:
+    def __init__(self, engine, actor=current_actor):
+        self.engine, self.actor = engine, actor
+
+    def call(self, token, action, data):
+        from database import Database
+        if not isinstance(data, dict):
+            raise ChatError('invalid_request')
+        with self.engine.connect() as c:
+            uid, role, _ = self.actor(c, token)
+        if action == 'rating':
+            category = data.get('category', 'all')
+            if category not in ('all', 'donat', 'ruby', 'guest'):
+                raise ChatError('invalid_category')
+            limit = number(data.get('limit', 20), 1, 50)
+            def row(p):
+                return dict(name=p.name or '', donat=p.times_donat or 0,
+                            ruby=p.times_ruby or 0, guest=p.times_guest or 0,
+                            tickets=p.tickets_total or 0, diamonds=p.ruby_total or 0)
+            with Database() as db:
+                entries = db.get_badge_leaderboard(limit) if category == 'all' else db.get_badge_leaderboard_by_role(category, limit)
+                rank = db.get_user_badge_rank(uid) if category == 'all' else db.get_user_badge_rank_by_role(category, uid)
+                own = db.get_user_badge_stats(uid)
+                return {'category':category,'rows':[dict(row(p),rank=i) for i,p in enumerate(entries,1)],'mine':dict(row(own),rank=rank) if own else None}
+        if action in ('round_snapshots','round_snapshot_pdf','round_archive_pdf'):
+            if role != 'superadmin': raise ChatError('forbidden',403)
+            from party_android_round_reports import call
+            with Database() as db: return call(db.db,action,data)
+        if role != 'superadmin':
+            raise ChatError('forbidden',403)
+        if action in ('guest_usage','guest_history'):
+            from guest_usage import collect_usage
+            days = number(data.get('days',14),7,30)
+            if days not in (7,14,30): raise ChatError('invalid_period')
+            offset=number(data.get('offset',0),0,12)
+            slot=number(data.get('slot',0),0,2)
+            method=number(data.get('method',0),0,2)
+            page=number(data.get('page',0),0,100000)
+            with Database() as db:
+                result=collect_usage(db,days,offset,slot,method)
+            rows=result['rows']
+            if action=='guest_usage':
+                query=data.get('query','')
+                if not isinstance(query,str) or len(query)>80: raise ChatError('invalid_query')
+                query=query.strip().casefold().lstrip('@')
+                rows=[r for r in rows if query in r['search']]
+                output=[{k:v for k,v in r.items() if k not in ('history','search')} for r in rows[page*50:(page+1)*50]]
+                totals={k:sum(r[k] for r in rows) for k in ('e','pass','returned')}
+            else:
+                target=number(data.get('uid'))
+                found=next((r for r in rows if r['uid']==target),None)
+                rows=found['history'] if found else []
+                output=[dict(r,at=r['at'].isoformat()+'Z') for r in rows[page*50:(page+1)*50]]
+                totals=None
+            return {'start':result['start'].isoformat()+'Z','end':result['end'].isoformat()+'Z','rows':output,'total':len(rows),'totals':totals,'next_page':page+1 if len(rows)>(page+1)*50 else None}
+        if action == 'bank_list':
+            from game_contributions import Collection, SessionLocal, director
+            if not director(uid): raise ChatError('forbidden',403)
+            before=number(data.get('before',2**31),1,2**31)
+            with SessionLocal() as db:
+                rows=db.query(Collection).filter(Collection.id<before).order_by(Collection.id.desc()).limit(51).all()
+                return {'rows':[{'id':p.id,'name':p.name,'created_at':p.created_at,'status':p.status} for p in rows[:50]],'next_before':rows[49].id if len(rows)>50 else None}
+        if action in ('bank_collection','bank_period'):
+            from game_contributions import collection_reports, director
+            if not director(uid): raise ChatError('forbidden',403)
+            try:
+                if action=='bank_collection':
+                    cid=number(data.get('collection_id'),1,2**31-1)
+                    return collection_reports(uid,{},cid), 'application/pdf', f'SCM-collection-{cid}.pdf'
+                start,end=(date.fromisoformat(data[k]) for k in ('from','to'))
+                if not 0<=(end-start).days<=1096: raise ValueError('invalid period')
+                return collection_reports(uid,{'from':start.isoformat(),'to':end.isoformat()}), 'application/zip','SCM-bank-report.zip'
+            except PermissionError as exc: raise ChatError('forbidden',403) from exc
+            except (ValueError,KeyError,TypeError,OverflowError) as exc: raise ChatError('invalid_or_empty_report',400) from exc
+        raise ChatError('unknown_action',404)
+
+
+def install_routes(app):
+    from aiohttp import web
+    from models import engine
+    from party_android_auth import enabled
+    from db_offload import run_background_db
+    service=Reports(engine)
+    async def endpoint(req):
+        def reply(data,status=200): return web.json_response(data,status=status,headers={'Cache-Control':'no-store'})
+        if not enabled(): return reply({'error':'unavailable'},503)
+        if req.content_length is None or req.content_length>8192: return reply({'error':'invalid_request'},400)
+        auth=req.headers.get('Authorization',''); token=auth[7:] if auth.startswith('Bearer ') else ''
+        action=req.match_info['action']
+        try: data=await req.json()
+        except (ValueError,UnicodeError): return reply({'error':'invalid_request'},400)
+        try:
+            result=await run_background_db(service.call,token,action,data)
+            if action in ('bank_collection','bank_period','round_snapshot_pdf','round_archive_pdf'):
+                raw,mime,name=result
+                if len(raw)>50_000_000: return reply({'error':'report_too_large'},413)
+                # Recheck authorization before sending sensitive bytes.
+                def check():
+                    from game_contributions import director
+                    with service.engine.connect() as c: uid,role,_=service.actor(c,token)
+                    if role!='superadmin' or (action.startswith('bank_') and not director(uid)): raise ChatError('forbidden',403)
+                await run_background_db(check)
+                return web.Response(body=raw,content_type=mime,headers={'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Content-Disposition':f'attachment; filename="{name}"'})
+            return reply(result)
+        except ChatError as e: return reply({'error':e.code},e.status)
+    app.router.add_post('/api/party/android/reports/{action}',endpoint)

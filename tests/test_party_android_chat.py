@@ -1,0 +1,139 @@
+import unittest
+import tempfile
+from sqlalchemy import create_engine, select
+from party_android_chat import Chat, ChatError, ROOM, MSG, REACT
+
+class ChatTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(); self.addCleanup(tmp.cleanup)
+        self.engine = create_engine('sqlite:///'+tmp.name+'/chat.db'); self.addCleanup(self.engine.dispose)
+        ROOM.metadata.create_all(self.engine)
+        self.roles = {1:'superadmin',2:'admin',3:'user',4:'user'}
+        self.now = 1000
+        def actor(conn, token):
+            if token not in self.roles: raise ChatError('unauthorized',401)
+            return token,self.roles[token],f'User {token}'
+        self.chat = Chat(self.engine,actor,lambda:self.now)
+    def call(self, actor_id, action, **data): return self.chat.call(actor_id,action,data)
+    def deny(self, status, actor_id, action, **data):
+        with self.assertRaises(ChatError) as c: self.call(actor_id,action,**data)
+        self.assertEqual(c.exception.status,status)
+    def send(self, uid, room='scm', **data): return self.call(uid,'send',room=room,body='Hello',**data)['id']
+    def test_common_room(self):
+        self.assertEqual(self.call(3,'rooms')['rooms'][0]['id'],'scm')
+        mid = self.send(3)
+        msg = self.call(4,'messages',room='scm')['messages'][0]
+        self.assertEqual((msg['id'],msg['uid'],msg['role']),(mid,3,'user'))
+    def test_unauthorized(self): self.deny(401,99,'rooms')
+    def test_support_is_private(self):
+        rid=self.call(3,'support')['room']; self.send(3,rid)
+        self.assertEqual(self.call(3,'support')['room'],rid)
+        self.deny(404,4,'messages',room=rid)
+        self.assertNotIn(rid,[r['id'] for r in self.call(4,'rooms')['rooms']])
+        self.assertEqual(len(self.call(2,'messages',room=rid)['messages']),1)
+    def test_only_root_creates(self):
+        for uid in (2,3): self.deny(403,uid,'create',title='R',kind='public')
+        self.assertTrue(self.call(1,'create',title='R',kind='public')['room'])
+    def test_closed_acl_and_revocation(self):
+        rid=self.call(1,'create',title='R',kind='private',members=[3])['room']
+        self.send(3,rid)
+        self.deny(404,4,'messages',room=rid)
+        self.deny(404,2,'messages',room=rid)
+        self.call(1,'members',room=rid,uid=3,add=False)
+        self.deny(404,3,'messages',room=rid)
+        self.call(1,'members',room=rid,uid=4,add=True)
+        self.assertEqual(len(self.call(4,'messages',room=rid)['messages']),1)
+    def test_delete_rights(self):
+        mid=self.send(3); self.deny(403,4,'delete',room='scm',id=mid)
+        self.call(3,'delete',room='scm',id=mid)
+        mid=self.send(4); self.call(2,'delete',room='scm',id=mid)
+        self.assertEqual(self.call(3,'messages',room='scm')['messages'],[])
+        with self.engine.connect() as c: self.assertEqual(set(c.scalars(select(MSG.c.body))),{''})
+    def test_edit_own(self):
+        mid=self.send(3); self.deny(403,2,'edit',room='scm',id=mid,body='x')
+        self.call(3,'edit',room='scm',id=mid,body='new')
+        self.assertEqual(self.call(4,'messages',room='scm')['messages'][0]['body'],'new')
+    def test_cross_room_reference_denied(self):
+        rid=self.call(3,'support')['room']; mid=self.send(3,rid)
+        self.deny(404,3,'send',room='scm',body='test',reply_to=mid)
+        self.deny(404,2,'delete',room='scm',id=mid)
+    def test_clear_scope_and_confirmation(self):
+        rid=self.call(3,'support')['room']; self.send(3,rid); mid=self.send(3)
+        self.call(2,'pin',room='scm',id=mid)
+        self.deny(403,3,'clear',room='scm',confirm=True)
+        self.deny(400,2,'clear',room='scm')
+        self.assertEqual(self.call(2,'clear',room='scm',confirm=True)['deleted'],1)
+        self.assertIsNone(self.call(3,'messages',room='scm')['pinned'])
+        self.assertEqual(len(self.call(3,'messages',room=rid)['messages']),1)
+        self.assertEqual(self.call(2,'audit',room='scm')['audit'][0]['action'],'clear')
+    def test_mute_and_expiry(self):
+        self.call(2,'mute',room='scm',uid=3,seconds=60)
+        self.deny(403,3,'send',room='scm',body='test')
+        self.now+=61; self.send(3)
+    def test_reaction_idempotent(self):
+        mid=self.send(3)
+        for _ in range(2): self.call(4,'reaction',room='scm',id=mid,emoji='👍',add=True)
+        self.assertEqual(self.call(3,'messages',room='scm')['messages'][0]['reactions'],{'👍':1})
+        self.call(4,'reaction',room='scm',id=mid,emoji='👍',add=False)
+        self.assertEqual(self.call(3,'messages',room='scm')['messages'][0]['reactions'],{})
+    def test_page_and_search(self):
+        a=self.send(3); b=self.call(3,'send',room='scm',body='unique')['id']
+        page=self.call(3,'messages',room='scm',limit=1)
+        self.assertEqual(page['messages'][0]['id'],b)
+        self.assertEqual(self.call(3,'messages',room='scm',before=page['next_before'])['messages'][0]['id'],a)
+        self.assertEqual(self.call(3,'messages',room='scm',search='unique')['messages'][0]['id'],b)
+    def test_spam_limit(self):
+        for _ in range(8): self.send(3)
+        self.deny(429,3,'send',room='scm',body='test')
+    def test_archive(self):
+        rid=self.call(1,'create',title='R',kind='public')['room']
+        self.deny(403,2,'archive',room=rid)
+        self.call(1,'archive',room=rid)
+        self.deny(404,3,'messages',room=rid)
+        self.deny(403,1,'archive',room='scm')
+    def test_live_roles(self):
+        self.roles[2]='user'; self.deny(403,2,'clear',room='scm',confirm=True)
+    def test_no_media(self):
+        self.deny(400,3,'send',room='scm',body={'file':'x'})
+
+class ChatIdentityTests(unittest.TestCase):
+    def test_real_registration_session_role_and_ban(self):
+        from models import Base, NicknameRegistry, Settings, BotUserBlock
+        from sqlalchemy.orm import Session
+        from party_android_store import AuthStore, invalidate_generation
+        from unittest.mock import patch
+        from config import config
+        with tempfile.TemporaryDirectory() as tmp:
+            engine = create_engine('sqlite:///'+tmp+'/integration.db')
+            try:
+                Base.metadata.create_all(engine)
+                with Session(engine) as s:
+                    s.add(NicknameRegistry(user_id=123,game_nickname='Player',game_tag='tag'))
+                    s.commit()
+                store=AuthStore(engine)
+                c,p,_=store.begin(); store.claim(c,123); store.approve(c,123)
+                _,token,_=store.exchange(c,p)
+                chat=Chat(engine)
+                with patch.object(config,'ADMIN_IDS',[]):
+                    self.assertFalse(chat.call(token,'rooms')['can_moderate'])
+                    chat.call(token,'send',{'room':'scm','body':'hello','uid':456,'role':'superadmin'})
+                    m=chat.call(token,'messages',{'room':'scm'})['messages'][0]
+                    self.assertEqual((m['uid'],m['role'],m['nickname']),(123,'user','Player'))
+                    with Session(engine) as s:
+                        s.add(Settings(key='dynamic_admin_ids',value='123')); s.commit()
+                    self.assertTrue(chat.call(token,'rooms')['can_moderate'])
+                    with Session(engine) as s:
+                        s.query(Settings).filter_by(key='dynamic_admin_ids').delete(); s.commit()
+                    self.assertFalse(chat.call(token,'rooms')['can_moderate'])
+                    with Session(engine) as s:
+                        s.add(BotUserBlock(user_id=123,admin_id=456)); invalidate_generation(s,123); s.commit()
+                    with self.assertRaises(ChatError) as err: chat.call(token,'rooms')
+                    self.assertEqual(err.exception.status,403)
+                    with Session(engine) as s:
+                        s.query(BotUserBlock).filter_by(user_id=123).delete(); s.commit()
+                    with self.assertRaises(ChatError) as err: chat.call(token,'rooms')
+                    self.assertEqual(err.exception.status,403)
+            finally:
+                engine.dispose()
+
+if __name__=='__main__': unittest.main()

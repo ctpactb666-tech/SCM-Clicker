@@ -14,3 +14,6 @@ psycopg2-binary==2.9.9
 reportlab==4.2.5
 pypdf==5.4.0
 Pillow==11.3.0
+
+# Optional SCM Party FCM provider (disabled by default)
+google-auth[requests]>=2.40,<3

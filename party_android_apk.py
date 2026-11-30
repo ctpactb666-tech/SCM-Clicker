@@ -1,0 +1,108 @@
+"""Opt-in managed APK publication; requires persistent private storage and a trusted HTTPS host."""
+import asyncio
+import hashlib
+import os
+import re
+import tempfile
+import zipfile
+from pathlib import Path
+
+MAX_APK = 100 * 1024 * 1024
+QUOTA = 1024 * 1024 * 1024
+
+
+def managed_url(checksum):
+    from party_android_delivery import approved_url
+    if not isinstance(checksum,str) or not re.fullmatch(r'[0-9a-f]{64}',checksum): return None
+    url=f"https://{os.getenv('SCM_PARTY_APK_HOST','').strip().lower()}/api/party/android/apk/{checksum}.apk"
+    return url if approved_url(url) else None
+
+
+def root():
+    value=os.getenv('SCM_PARTY_APK_DIR','')
+    if not value or not Path(value).is_absolute(): return None
+    return Path(value)
+
+
+def verify_apk(path):
+    # Structural sanity only. Android must verify expected package/signing certificate before install.
+    try:
+        with zipfile.ZipFile(path) as z:
+            entries=z.infolist()
+            if len(entries)>100000 or len({x.filename for x in entries})!=len(entries): return False
+            manifest=z.getinfo('AndroidManifest.xml')
+            return 0<manifest.file_size<=4*1024*1024 and not manifest.is_dir() and bool(z.read(manifest))
+    except (OSError,ValueError,KeyError,RuntimeError,zipfile.BadZipFile,NotImplementedError): return False
+
+
+def file_matches(path, checksum, size):
+    try:
+        if path.is_symlink() or not path.is_file() or path.stat().st_size!=size: return False
+        with path.open('rb') as f: return hashlib.file_digest(f,'sha256').hexdigest()==checksum
+    except OSError: return False
+
+
+def install_routes(app,service):
+    from aiohttp import web
+    from db_offload import run_background_db
+    from party_android_chat import ChatError
+    from party_android_auth import enabled
+    lock=asyncio.Lock()
+    def token(req):
+        value=req.headers.get('Authorization','')
+        return value[7:] if value.startswith('Bearer ') else ''
+    def reply(data,status=200): return web.json_response(data,status=status,headers={'Cache-Control':'no-store'})
+    async def upload(req):
+        directory=root()
+        if not enabled() or directory is None: return reply({'error':'unavailable'},503)
+        try: await run_background_db(service.call,token(req),'release_upload_access',{})
+        except ChatError as e: return reply({'error':e.code},e.status)
+        if req.query.get('confirm')!='true': return reply({'error':'confirmation_required'},400)
+        try:
+            code=int(req.query.get('version_code','')); name=req.query.get('version_name',''); notes=req.query.get('notes','')
+            if not 1<=code<=2147483647 or not re.fullmatch(r'[A-Za-z0-9._+-]{1,40}',name) or len(notes)>4000 or '\x00' in notes: raise ValueError()
+        except ValueError: return reply({'error':'invalid_release'},400)
+        size=req.content_length
+        if size is None or not 0<size<=MAX_APK or req.headers.get('Content-Encoding','identity').lower()!='identity': return reply({'error':'invalid_size'},413)
+        if lock.locked(): return reply({'error':'busy'},429)
+        async with lock:
+            path=None
+            try:
+                directory.mkdir(mode=0o700,parents=True,exist_ok=True)
+                used=sum(p.stat().st_size for p in directory.iterdir() if p.is_file())
+                if used+size>QUOTA: return reply({'error':'storage_full'},507)
+                h=hashlib.sha256(); total=0
+                fd,filename=tempfile.mkstemp(prefix='.upload-',dir=directory); path=Path(filename)
+                with os.fdopen(fd,'wb') as f:
+                    async with asyncio.timeout(180):
+                        async for chunk in req.content.iter_chunked(128*1024):
+                            total+=len(chunk)
+                            if total>size or total>MAX_APK: return reply({'error':'invalid_size'},413)
+                            h.update(chunk); await asyncio.to_thread(f.write,chunk)
+                if total!=size or not await asyncio.to_thread(verify_apk,path): return reply({'error':'invalid_apk'},400)
+                checksum=h.hexdigest(); url=managed_url(checksum)
+                if not url: return reply({'error':'unavailable'},503)
+                target=directory/(checksum+'.apk')
+                try: os.link(path,target)
+                except FileExistsError:
+                    if not await asyncio.to_thread(file_matches,target,checksum,size): return reply({'error':'storage_conflict'},409)
+                # Check role and monotonic version again after the potentially lengthy upload.
+                result=await run_background_db(service.call,token(req),'release_publish',dict(version_code=code,version_name=name,url=url,sha256=checksum,size=size,notes=notes,confirm=True))
+                return reply(result,201)
+            except ChatError as e: return reply({'error':e.code},e.status)
+            except (OSError,TimeoutError): return reply({'error':'upload_failed'},503)
+            finally:
+                if path: path.unlink(missing_ok=True)
+                # Do not delete a content-addressed blob on uncertain commit/connection failure.
+                # Unreferenced blobs are inaccessible and count toward the storage quota.
+    async def download(req):
+        directory=root(); checksum=req.match_info['sha256']
+        if not enabled() or directory is None: return reply({'error':'unavailable'},503)
+        try: metadata=await run_background_db(service.call,token(req),'release_download_access',{'sha256':checksum})
+        except ChatError as e: return reply({'error':e.code},e.status)
+        if not managed_url(checksum): return reply({'error':'not_found'},404)
+        path=directory/(checksum+'.apk')
+        if not await asyncio.to_thread(file_matches,path,checksum,metadata['size']): return reply({'error':'not_found'},404)
+        return web.FileResponse(path,headers={'Cache-Control':'private, no-store','Content-Type':'application/vnd.android.package-archive','Content-Disposition':'attachment; filename="SCM-Party.apk"','X-Content-Type-Options':'nosniff'})
+    app.router.add_post('/api/party/android/apk/upload',upload)
+    app.router.add_get('/api/party/android/apk/{sha256:[0-9a-f]{64}}.apk',download)

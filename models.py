@@ -10,6 +10,23 @@ import enum
 
 Base = declarative_base()
 
+# Additive native credential tables; existing tables/data remain unchanged.
+from party_android_store import install as _install_party_android_store
+_install_party_android_store(Base.metadata)
+from party_android_chat import install as _install_party_android_chat
+_install_party_android_chat(Base.metadata)
+from party_android_profiles import install as _install_party_android_profiles
+_install_party_android_profiles(Base.metadata)
+from party_android_notifications import install as _install_party_android_notifications
+_install_party_android_notifications(Base.metadata)
+from party_android_delivery import install as _install_party_android_delivery
+_install_party_android_delivery(Base.metadata)
+from party_android_push import install as _install_party_android_push
+_install_party_android_push(Base.metadata)
+
+from party_android_collections import install as _install_party_android_collections
+_install_party_android_collections(Base.metadata)
+
 
 class ParticipantRole(enum.Enum):
     DONAT = "donat"

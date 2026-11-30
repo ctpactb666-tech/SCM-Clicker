@@ -2486,6 +2486,25 @@ async def maybe_send_welcome_video(message: Message):
         logger.warning(f"Не удалось отправить приветственное видео: {e}")
 
 
+@router.callback_query(F.data.startswith("pa_confirm:"))
+async def party_android_confirm(callback: CallbackQuery):
+    from party_android_auth import enabled, CHALLENGE, approve
+    challenge = callback.data.split(":", 1)[1]
+    if not enabled() or not CHALLENGE.fullmatch(challenge) or callback.message is None or callback.message.chat.type != "private":
+        await callback.answer("Запрос недоступен", show_alert=True)
+        return
+    uid = callback.from_user.id
+    reason, approved = await _run_bot_db(approve, challenge, uid)
+    if reason:
+        await callback.answer(reason, show_alert=True)
+        return
+    if not approved:
+        await callback.answer("Запрос истёк или уже подтверждён", show_alert=True)
+        return
+    await callback.answer("Вход подтверждён")
+    await callback.message.edit_text("✅ Вход в SCM Party подтверждён. Вернитесь в приложение.", reply_markup=None)
+
+
 @router.message(Command("start"))
 @require_subscription
 async def cmd_start(message: Message, state: FSMContext, command: CommandObject = None):
@@ -2493,6 +2512,26 @@ async def cmd_start(message: Message, state: FSMContext, command: CommandObject 
         await state.clear()
         user_id = message.from_user.id
         deep_link_arg = command.args if command else None
+        if deep_link_arg and deep_link_arg.startswith("pa_"):
+            from party_android_auth import enabled, CHALLENGE, claim
+            challenge = deep_link_arg[3:]
+            if message.chat.type != "private" or not enabled() or not CHALLENGE.fullmatch(challenge):
+                await message.answer("Запрос авторизации SCM Party недоступен.")
+                return
+            reason, code = await _run_bot_db(claim, challenge, user_id)
+            if reason:
+                await message.answer(reason, parse_mode=None)
+                return
+            if code is None:
+                await message.answer("Запрос истёк. Начните вход заново в SCM Party.")
+                return
+            await message.answer(
+                f"Вход в SCM Party. Код проверки: {code}\n"
+                "Сверьте код с вашим Android-приложением. Подтверждайте только собственный запрос.",
+                reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(
+                    text="Подтвердить вход", callback_data=f"pa_confirm:{challenge}")]]),
+                parse_mode=None)
+            return
         # Public announcements link to the bot's actual role-selection screen.
         # Use the same handlers as "🎟 УЧАСТВОВАТЬ" -> collection number,
         # without sending the generic welcome/collection selection again.
@@ -8440,66 +8479,7 @@ def build_manage_users_menu_text() -> str:
     )
 
 
-def get_admin_collection_participants(db, collection_slot: int) -> list[dict]:
-    """Read both independent live rosters without mixing main and extra profiles."""
-    if collection_slot not in (1, 2):
-        raise ValueError("Неверный номер сбора")
-    rows = []
-    if collection_slot == 1:
-        for p in db.get_current_collection_roster(1):
-            # Unsubmitted roles and guest candidates are not paid seats.
-            if p.role == ParticipantRole.PENDING and not (
-                    p.pending_role in (ParticipantRole.DONAT, ParticipantRole.RUBY)
-                    and p.receipt_status == "pending"
-                    and isinstance(p.receipt_file_id, str)
-                    and p.receipt_file_id.strip()):
-                continue
-            role = (p.role.value if p.role != ParticipantRole.PENDING
-                    else p.pending_role.value if p.pending_role in
-                    (ParticipantRole.DONAT, ParticipantRole.RUBY)
-                    else "guest" if p.is_guest else None)
-            if role not in ("donat", "ruby", "guest"):
-                continue
-            quantity = int(
-                (p.tickets if p.role != ParticipantRole.PENDING else p.pending_tickets)
-                if role == "donat" else
-                (p.ruby_amount if p.role != ParticipantRole.PENDING else p.pending_ruby_amount)
-                if role == "ruby" else 1
-            )
-            status = ("✅ Подтверждён" if p.role != ParticipantRole.PENDING
-                      else "🧾 Чек на проверке" if p.receipt_status == "pending" and p.receipt_file_id
-                      else "⏳ Ожидает чек" if role != "guest"
-                      else "⏳ Кандидат в гости")
-            rows.append(dict(user_id=int(p.user_id), role=role, amount=quantity,
-                             nick=str(p.game_nickname or p.name or p.user_id),
-                             tag=str(p.game_tag or "—"), status=status,
-                             raw_status=p.receipt_status or "none",
-                             confirmed=p.role != ParticipantRole.PENDING,
-                             has_receipt=bool(isinstance(p.receipt_file_id, str)
-                                              and p.receipt_file_id.strip())))
-    else:
-        for p in db.get_current_collection_roster(2):
-            if p.role not in ("donat", "ruby", "guest"):
-                continue
-            if p.role in ("donat", "ruby") and not db._second_entry_has_proof(p):
-                continue
-            status = ("✅ Подтверждён" if p.approved_at is not None
-                      else "🧾 Чек на проверке" if p.receipt_status == "pending"
-                      else "❌ Чек отклонён" if p.receipt_status == "rejected"
-                      else "⏳ Ожидает чек" if p.role != "guest"
-                      else "⏳ Кандидат в гости")
-            rows.append(dict(user_id=int(p.user_id), role=p.role,
-                             amount=int(p.tickets if p.role == "donat"
-                                        else p.ruby_amount if p.role == "ruby" else 1),
-                             nick=str(p.game_nickname or p.display_name or p.user_id),
-                             tag=str(p.game_tag or "—"), status=status,
-                             raw_status=p.receipt_status or "none",
-                             confirmed=p.approved_at is not None,
-                             has_receipt=bool(p.receipt_file_id)))
-    order = {"donat": 0, "ruby": 1, "guest": 2}
-    return sorted(rows, key=lambda row: (
-        not row["confirmed"], order[row["role"]],
-        row["nick"].casefold(), row["user_id"]))
+from party_android_collections import get_admin_collection_participants
 
 
 async def render_admin_collection_participants(message, admin_id: int, slot: int,

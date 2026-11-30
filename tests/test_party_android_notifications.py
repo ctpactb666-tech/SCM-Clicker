@@ -1,0 +1,93 @@
+import tempfile
+import unittest
+from datetime import datetime, timezone
+from unittest.mock import patch
+from sqlalchemy import create_engine
+from sqlalchemy.orm import Session
+from party_android_chat import Chat, ChatError, ROOM
+from party_android_notifications import DEFAULTS, reminder_events
+
+
+class NotificationsTests(unittest.TestCase):
+    def setUp(self):
+        tmp=tempfile.TemporaryDirectory(); self.addCleanup(tmp.cleanup)
+        self.engine=create_engine('sqlite:///'+tmp.name+'/db'); self.addCleanup(self.engine.dispose)
+        ROOM.metadata.create_all(self.engine)
+        self.now=1000
+        def actor(conn,token):
+            if token not in (1,2,3,4): raise ChatError('unauthorized',401)
+            return token,{1:'superadmin',2:'admin'}.get(token,'user'),f'Player {token}'
+        self.chat=Chat(self.engine,actor,lambda:self.now)
+    def call(self,actor_id,action,**data): return self.chat.call(actor_id,action,data)
+    def feed(self,uid): return self.call(uid,'notifications')['notifications']
+    def send(self,uid,room='scm'): return self.call(uid,'send',room=room,body='private body')['id']
+    def test_defaults_and_persistence(self):
+        self.assertEqual(self.call(3,'notification_settings')['settings'],DEFAULTS)
+        self.call(3,'notification_settings_set',chat=False,sound=False)
+        self.assertFalse(self.call(3,'notification_settings')['settings']['chat'])
+        self.assertTrue(self.call(4,'notification_settings')['settings']['chat'])
+    def test_strict_settings(self):
+        for data in ({'chat':1},{'uid':4},{'sound':'false'},{}):
+            with self.assertRaises(ChatError): self.call(3,'notification_settings_set',**data)
+    def test_grouped_chat_and_no_content(self):
+        self.send(3); self.send(3); self.send(4)
+        e=self.feed(4)[0]
+        self.assertEqual(e['count'],2); self.assertNotIn('private body',str(e)); self.assertFalse(e['read'])
+        self.assertEqual(self.feed(3)[0]['count'],1)
+    def test_ack_idempotent_and_new_message(self):
+        self.send(3); e=self.feed(4)[0]
+        self.call(4,'notification_ack',id=e['id']); self.call(4,'notification_ack',id=e['id'])
+        self.assertTrue(self.feed(4)[0]['read'])
+        self.assertEqual(self.call(4,'notifications')['unread'],0)
+        self.send(3); self.assertFalse(self.feed(4)[0]['read'])
+    def test_private_room_access_and_removal(self):
+        rid=self.call(1,'create',title='Secret',kind='private',members=[3])['room']
+        self.send(1,rid); e=self.feed(3)[0]; self.assertEqual(e['room'],rid)
+        self.assertEqual(self.feed(4),[]); self.assertEqual(self.feed(2),[])
+        with self.assertRaises(ChatError): self.call(4,'notification_ack',id=e['id'])
+        self.call(1,'members',room=rid,uid=3,add=False); self.assertEqual(self.feed(3),[])
+    def test_support_separate_toggle(self):
+        rid=self.call(3,'support')['room']; self.send(3,rid)
+        self.assertEqual(self.feed(4),[]); self.assertEqual(self.feed(2)[0]['kind'],'support')
+        self.call(2,'notification_settings_set',support=False); self.assertEqual(self.feed(2),[])
+        self.send(2,rid); self.assertEqual(self.feed(3)[0]['kind'],'support')
+    def test_read_delete_and_clear(self):
+        m=self.send(3); self.call(4,'mark_read',room='scm',id=m); self.assertEqual(self.feed(4),[])
+        m=self.send(3); self.call(3,'delete',room='scm',id=m); self.assertEqual(self.feed(4),[])
+        self.send(3); self.call(2,'clear',room='scm',confirm=True); self.assertEqual(self.feed(4),[])
+    def test_disabled_and_expired(self):
+        self.send(3); self.call(4,'notification_settings_set',chat=False); self.assertEqual(self.feed(4),[])
+        self.call(4,'notification_settings_set',chat=True); self.assertTrue(self.feed(4))
+        self.now+=31*86400; self.assertEqual(self.feed(4),[])
+    def test_reminders_windows_and_stable_key(self):
+        ts=lambda h,m: datetime(2026,11,30,h,m,tzinfo=timezone.utc).timestamp()
+        rounds=[(1,'14:00','round1'),(2,'14:15','round2')]
+        e=reminder_events(ts(13,30),'UTC',rounds,DEFAULTS); self.assertEqual([(x['slot'],x['minutes']) for x in e],[(1,30)])
+        self.assertEqual(e[0]['id'],reminder_events(ts(13,31),'UTC',rounds,DEFAULTS)[0]['id'])
+        self.assertEqual([(x['slot'],x['minutes']) for x in reminder_events(ts(13,50),'UTC',rounds,DEFAULTS)],[(1,10),(2,30)])
+        self.assertEqual(reminder_events(ts(14,15),'UTC',rounds,DEFAULTS),[])
+        self.assertEqual(reminder_events(ts(13,30),'UTC',rounds,{**DEFAULTS,'reminder_30':False}),[])
+    def test_authoritative_database_and_block(self):
+        from models import Base, NicknameRegistry, Settings, Participant, CollectionSlot, CollectionEntry, BotUserBlock
+        from party_android_store import AuthStore
+        from config import config
+        Base.metadata.create_all(self.engine)
+        now=datetime(2026,11,30,13,45,tzinfo=timezone.utc)
+        with Session(self.engine) as s:
+            s.add_all([NicknameRegistry(user_id=123,game_nickname='P',game_tag='tag'),
+                Participant(user_id=123,name='P',receipt_status='rejected',updated_at=now.replace(tzinfo=None)),
+                Settings(key='primary_receipt_token:123',value='proof'),Settings(key='party_time',value='14:00'),
+                Settings(key='collection_open',value='1'),Settings(key='collection_1_collector_round_token',value='r1'),
+                CollectionSlot(slot_number=2,status='open',mode='live',settings_json='{"start_time":"14:15","collector_round_token":"r2"}')]); s.commit()
+            slot=s.query(CollectionSlot).filter_by(slot_number=2).one()
+            s.add(CollectionEntry(collection_id=slot.id,user_id=777,receipt_status='approved',receipt_file_id='other',approved_at=now.replace(tzinfo=None))); s.commit()
+        auth=AuthStore(self.engine); c,p,_=auth.begin(); auth.claim(c,123); auth.approve(c,123); _,token,_=auth.exchange(c,p)
+        chat=Chat(self.engine,clock=lambda:now.timestamp())
+        with patch.object(config,'BOT_TIMEZONE','UTC'):
+            events=chat.call(token,'notifications')['notifications']; self.assertEqual({(e['kind'],e['slot']) for e in events},{('reminder',1),('reminder',2),('receipt',1)})
+            self.assertEqual(next(e for e in events if e['kind']=='receipt')['status'],'rejected')
+            with Session(self.engine) as s:
+                s.add(Settings(key='collection_test_mode',value='1')); s.query(CollectionSlot).filter_by(slot_number=2).update({'status':'closed'}); s.commit()
+            self.assertEqual([e['kind'] for e in chat.call(token,'notifications')['notifications']],['receipt'])
+            with Session(self.engine) as s: s.add(BotUserBlock(user_id=123,admin_id=1)); s.commit()
+            with self.assertRaises(ChatError): chat.call(token,'notifications')

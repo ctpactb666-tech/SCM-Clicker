@@ -1,0 +1,167 @@
+"""Opt-in native Android sign-in; persistent credentials.
+Telegram deep-link challenge and device polling secret are intentionally distinct.
+"""
+import os
+import re
+import time
+from party_android_store import AuthStore, read_generation
+
+
+def enabled():
+    return os.getenv('SCM_PARTY_ANDROID_ENABLED', '0') == '1'
+
+
+store = AuthStore()
+TOKEN = re.compile(r'[A-Za-z0-9_-]{43}\Z')
+CHALLENGE = re.compile(r'[A-Za-z0-9_-]{32}\Z')
+
+
+def access(uid):
+    from account_access import native_access_reason
+    from database import Database
+    # Unlike legacy bot staff bypass, native login requires a real registration.
+    with Database() as db:
+        return native_access_reason(db.db, uid)
+
+
+def account_state(uid):
+    from account_access import native_access_reason
+    from database import Database
+    with Database() as db:
+        generation = read_generation(db.db, uid)
+        return native_access_reason(db.db, uid), generation
+
+
+def claim(challenge, uid):
+    reason, generation = account_state(uid)
+    return (reason, None) if reason else ('', store.claim(challenge, uid, generation))
+
+
+def approve(challenge, uid):
+    reason, generation = account_state(uid)
+    return (reason, False) if reason else ('', store.approve(challenge, uid, generation))
+
+
+def validate(token):
+    record = store.identity(token)
+    if record is None:
+        return None, 'unauthorized', 0
+    uid, generation, expiry = record
+    reason, current = account_state(uid)
+    if reason or generation != current:
+        store.revoke(token)
+        return None, reason or 'session_revoked', 0
+    return uid, '', max(0, int(expiry - time.time()))
+
+
+def home(uid):
+    from database import Database
+    from account_access import native_access_reason
+    from party_android_snapshot import read_home
+    with Database() as db:
+        reason = native_access_reason(db.db, uid)
+        if reason:
+            raise PermissionError(reason)
+        return read_home(db, uid)
+
+
+def install_routes(app):
+    from aiohttp import web
+    from db_offload import run_background_db
+
+    def reply(data, status=200):
+        return web.json_response(data, status=status, headers={'Cache-Control':'no-store'})
+
+    def bearer(request):
+        value = request.headers.get('Authorization', '')
+        token = value[7:] if value.startswith('Bearer ') else ''
+        return token if TOKEN.fullmatch(token) else None
+
+    async def begin(request):
+        username = os.getenv('BOT_USERNAME', '')
+        if not enabled() or not re.fullmatch(r'[A-Za-z0-9_]{5,32}', username):
+            return reply({'error':'unavailable'}, 503)
+        try:
+            challenge, proof, code = await run_background_db(store.begin)
+        except OverflowError:
+            return reply({'error':'busy'}, 429)
+        return reply({'challenge':challenge, 'device_secret':proof, 'verification_code':code,
+                      'telegram_url':f'https://t.me/{username}?start=pa_{challenge}',
+                      'expires_in':300, 'poll_seconds':3})
+
+    async def exchange(request):
+        if not enabled():
+            return reply({'error':'unavailable'}, 503)
+        if request.content_length is None or request.content_length > 2048:
+            return reply({'error':'invalid_request'}, 400)
+        try:
+            data = await request.json()
+            challenge, proof = data['challenge'], data['device_secret']
+            if not isinstance(challenge,str) or not CHALLENGE.fullmatch(challenge) or not isinstance(proof,str) or not TOKEN.fullmatch(proof):
+                raise ValueError()
+        except (ValueError, KeyError, TypeError):
+            return reply({'error':'invalid_request'}, 400)
+        try:
+            state, token, uid = await run_background_db(store.exchange, challenge, proof)
+        except OverflowError:
+            return reply({'error':'busy'}, 429)
+        if state == 'invalid':
+            return reply({'error':'invalid_or_expired'}, 401)
+        if state == 'pending':
+            return reply({'status':'pending'}, 202)
+        try:
+            valid_uid, reason, expiry = await run_background_db(validate, token)
+        except Exception:
+            await run_background_db(store.revoke, token)
+            raise
+        if valid_uid is None:
+            return reply({'error':'access_denied','message':reason}, 403)
+        return reply({'status':'approved','access_token':token,'token_type':'Bearer','expires_in':expiry})
+
+    async def read(request):
+        if not enabled():
+            return reply({'error':'unavailable'}, 503)
+        token = bearer(request)
+        uid, reason, _ = await run_background_db(validate, token) if token else (None, 'unauthorized', 0)
+        if uid is None:
+            return reply({'error':'unauthorized' if reason == 'unauthorized' else 'access_denied', 'message':reason}, 401 if reason == 'unauthorized' else 403)
+        try:
+            result = await run_background_db(home, uid)
+        except PermissionError as exc:
+            await run_background_db(store.revoke, token)
+            return reply({'error':'access_denied','message':str(exc)}, 403)
+        return reply(result)
+
+    async def session(request):
+        if not enabled():
+            return reply({'error':'unavailable'}, 503)
+        token = bearer(request)
+        uid, reason, expiry = await run_background_db(validate, token) if token else (None, 'unauthorized', 0)
+        if uid is None:
+            return reply({'error':'unauthorized' if reason == 'unauthorized' else 'access_denied', 'message':reason}, 401 if reason == 'unauthorized' else 403)
+        return reply({'status':'active','expires_in':expiry})
+
+    async def logout(request):
+        token = bearer(request)
+        if token:
+            await run_background_db(store.revoke, token)
+        return reply({'ok':True})
+
+    app.router.add_post('/api/party/android/auth/begin', begin)
+    app.router.add_post('/api/party/android/auth/exchange', exchange)
+    app.router.add_get('/api/party/android/home', read)
+    app.router.add_get('/api/party/android/auth/session', session)
+    app.router.add_post('/api/party/android/auth/logout', logout)
+
+    from party_android_chat import install_routes as install_chat_routes
+    install_chat_routes(app)
+
+    from party_android_collections import install_routes as install_collection_routes
+    install_collection_routes(app)
+    from party_android_receipts import install_routes as install_receipt_routes
+    install_receipt_routes(app)
+    from party_android_payment import install_routes as install_payment_routes
+    install_payment_routes(app)
+
+    from party_android_reports import install_routes as install_report_routes
+    install_report_routes(app)

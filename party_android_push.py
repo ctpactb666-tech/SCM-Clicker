@@ -1,0 +1,160 @@
+"""Opt-in FCM HTTP v1 delivery. Generic payloads; authoritative inbox remains in SCM."""
+import asyncio
+import logging
+import os
+import re
+import time
+from contextlib import contextmanager
+from sqlalchemy import Table, Column, String, Integer, Float, select, delete, insert, update, text
+
+LOG = logging.getLogger(__name__)
+BATCH = 32
+INTERVAL = 30
+RETENTION = 31 * 86400
+MAX_ATTEMPTS = 4
+
+
+def install(md):
+    return Table('party_android_push_log', md,
+        Column('installation', String(64), primary_key=True),
+        Column('event', String(96), primary_key=True),
+        Column('push_hash', String(64), nullable=False),
+        Column('state', String(12), nullable=False),
+        Column('attempts', Integer, nullable=False),
+        Column('next_try', Float, nullable=False),
+        Column('updated', Float, nullable=False, index=True))
+
+
+def configured():
+    return (os.getenv('SCM_PARTY_FCM_ENABLED') == '1' and
+            bool(re.fullmatch(r'[a-z][a-z0-9-]{4,62}', os.getenv('SCM_PARTY_FCM_PROJECT',''))) and
+            bool(os.getenv('GOOGLE_APPLICATION_CREDENTIALS')))
+
+
+@contextmanager
+def locked(engine):
+    with engine.begin() as conn:
+        if conn.dialect.name == 'sqlite': conn.exec_driver_sql('BEGIN IMMEDIATE')
+        elif conn.dialect.name == 'postgresql': conn.execute(text('SELECT pg_advisory_xact_lock(1935894637, 35)'))
+        else: raise RuntimeError('unsupported database')
+        yield conn
+
+
+def device_batch(engine, after=''):
+    from party_android_chat import DEVICE, PUSH_LOG
+    now=time.time()
+    with locked(engine) as conn:
+        conn.execute(delete(PUSH_LOG).where(PUSH_LOG.c.updated<now-RETENTION))
+        return list(conn.scalars(select(DEVICE.c.installation).where(DEVICE.c.installation>after)
+                                 .order_by(DEVICE.c.installation).limit(BATCH)))
+
+
+def claim(engine, installation, now=None, actor=None, live=None):
+    from party_android_chat import DEVICE, PUSH_LOG, ChatError, actor_by_hash
+    from party_android_notifications import handle, live_events
+    now=time.time() if now is None else now
+    actor=actor or actor_by_hash
+    with locked(engine) as conn:
+        d=conn.execute(select(DEVICE).where(DEVICE.c.installation==installation)).mappings().first()
+        if not d: return None
+        try:
+            uid, role, _=actor(conn,d['session_hash'])
+            if uid!=d['uid']: raise ChatError('access_denied',403)
+        except ChatError:
+            conn.execute(delete(DEVICE).where(DEVICE.c.installation==installation))
+            conn.execute(delete(PUSH_LOG).where(PUSH_LOG.c.installation==installation))
+            return None
+        feed=handle(conn,uid,role in ('admin','superadmin'),now,'notifications',{},live=live_events if actor is actor_by_hash else live)
+        for event in feed['notifications']:
+            # Never replay historical inbox on first registration. An active reminder can still arrive.
+            if event['read'] or event['expires']<=now or (event['created']<d['updated'] and event['kind']!='reminder'): continue
+            if event['kind']=='update' and event['version_code']<=d['version_code']: continue
+            where=(PUSH_LOG.c.installation==installation,PUSH_LOG.c.event==event['id'])
+            old=conn.execute(select(PUSH_LOG).where(*where)).mappings().first()
+            if old and (old['state'] in ('sent','failed') or old['attempts']>=MAX_ATTEMPTS or old['next_try']>now): continue
+            attempts=old['attempts']+1 if old else 1
+            values=dict(push_hash=d['push_hash'],state='pending',attempts=attempts,next_try=now+max(120,60*2**attempts),updated=now)
+            if old: conn.execute(update(PUSH_LOG).where(*where).values(**values))
+            else: conn.execute(insert(PUSH_LOG).values(installation=installation,event=event['id'],**values))
+            return dict(installation=installation,event=event['id'],push_hash=d['push_hash'],session_hash=d['session_hash'],token=d['push_token'],
+                        attempts=attempts,kind=event['kind'],sound=feed['settings']['sound'],expires=event['expires'])
+    return None
+
+
+def finish(engine, job, result, now=None):
+    from party_android_chat import DEVICE, PUSH_LOG
+    now=time.time() if now is None else now
+    with locked(engine) as conn:
+        where=(PUSH_LOG.c.installation==job['installation'],PUSH_LOG.c.event==job['event'],
+               PUSH_LOG.c.push_hash==job['push_hash'],PUSH_LOG.c.attempts==job['attempts'])
+        if result=='unregistered':
+            conn.execute(delete(DEVICE).where(DEVICE.c.installation==job['installation'],DEVICE.c.push_hash==job['push_hash'],DEVICE.c.session_hash==job['session_hash']))
+        state='sent' if result=='sent' else 'pending' if result=='retry' and job['attempts']<MAX_ATTEMPTS else 'failed'
+        conn.execute(update(PUSH_LOG).where(*where).values(state=state,updated=now))
+
+
+def payload(job, now=None):
+    # No UID, room, sender or message text in FCM. Client fetches inbox with its own session.
+    now=time.time() if now is None else now
+    ttl=max(0,min(300,int(job['expires']-now)))
+    return {'message':{'token':job['token'],'data':{'type':'refresh','event':job['event'],'sound':'1' if job['sound'] else '0'},
+        'android':{'priority':'HIGH','ttl':f'{ttl}s'}}}
+
+
+class FCM:
+    def __init__(self):
+        self.credentials=None
+    def access_token(self):
+        # Optional dependency imported only when explicitly enabled.
+        import google.auth
+        from google.auth.transport.requests import Request
+        if self.credentials is None:
+            self.credentials,_=google.auth.default(scopes=['https://www.googleapis.com/auth/firebase.messaging'])
+        if not self.credentials.valid:
+            self.credentials.refresh(Request())
+        return self.credentials.token
+    async def send(self, http, job):
+        if job['expires']<=time.time(): return 'failed'
+        try:
+            token=await asyncio.to_thread(self.access_token)
+            project=os.environ['SCM_PARTY_FCM_PROJECT']
+            async with http.post(f'https://fcm.googleapis.com/v1/projects/{project}/messages:send',
+                headers={'Authorization':'Bearer '+token},json=payload(job),allow_redirects=False) as r:
+                if 200<=r.status<300: return 'sent'
+                if r.status==404:
+                    data=await r.json(content_type=None)
+                    if any(d.get('errorCode')=='UNREGISTERED' for d in data.get('error',{}).get('details',[]) if isinstance(d,dict)): return 'unregistered'
+                if r.status in (401,403,429,500,502,503,504): return 'retry'
+                return 'failed'
+        except Exception:
+            # Do not log tokens, credential file paths, private messages, or response bodies.
+            LOG.warning('SCM Party FCM request failed')
+            return 'retry'
+
+
+def install_worker(app, engine):
+    from aiohttp import ClientSession, ClientTimeout
+    from db_offload import run_background_db
+    from party_android_auth import enabled
+    tasks=[]
+    async def worker():
+        provider=FCM(); cursor=''
+        async with ClientSession(timeout=ClientTimeout(total=15)) as http:
+            while enabled() and configured():
+                try:
+                    ids=await run_background_db(device_batch,engine,cursor)
+                    cursor=ids[-1] if len(ids)==BATCH else ''
+                    for installation in ids:
+                        job=await run_background_db(claim,engine,installation)
+                        if job:
+                            result=await provider.send(http,job)
+                            await run_background_db(finish,engine,job,result)
+                except Exception:
+                    LOG.warning('SCM Party push cycle failed')
+                await asyncio.sleep(INTERVAL)
+    async def start(app):
+        if enabled() and configured(): tasks.append(asyncio.create_task(worker()))
+    async def stop(app):
+        for t in tasks: t.cancel()
+        if tasks: await asyncio.gather(*tasks,return_exceptions=True)
+    app.on_startup.append(start); app.on_cleanup.append(stop)

@@ -1,0 +1,252 @@
+"""Native paid-collection drafts and receipt submissions using the shared DB."""
+import asyncio
+import hashlib
+import json
+import logging
+import time
+from party_android_chat import ChatError, current_actor
+from party_android_receipts import MAX_MEDIA, media_type
+from help_guides import BANK_RECEIPT_REQUIRED, BANK_RECEIPT_REVIEW
+
+log = logging.getLogger(__name__)
+TERMS = 'Взнос в игру. '+BANK_RECEIPT_REQUIRED+' Место до отправки чека не занято. При истечении срока не оплачивайте повторно, обратитесь к администратору.'
+SPONSOR_TERMS = 'Денежный перевод не требуется. Пришлите скриншот алмазов. Место до скриншота не занято.'
+
+
+def quote(db, uid, profile, slot, role, amount, *, topup=False):
+    from config import config
+    from models import ParticipantRole
+    db._android_guest_identity(uid, profile)
+    rnd = db.android_round_token(slot)
+    if not rnd or not db.is_collection_roster_open(slot): raise ValueError('Сбор закрыт')
+    if slot == 1:
+        if db._primary_live_setting('collection_test_mode','0')=='1': raise ValueError('Тестовый сбор: используйте бота')
+        minimum = int(db._primary_live_setting('min_tickets_override' if role=='donat' else 'min_ruby_override', '3' if role=='donat' else '200'))
+        price = int(db._primary_live_setting('price_per_ticket',str(config.PRICE_PER_TICKET))) if role=='donat' else 0
+        p=db.get_participant(profile)
+        if not p or (p.receipt_status=='pending' and p.receipt_file_id) or p.receipt_status=='processing' or p.is_guest: raise ValueError('Уже есть чек на проверке или профиль недоступен')
+        if topup:
+            if p.role != ParticipantRole(role) or not (p.paid or p.approved_at): raise ValueError('Докупка доступна только подтверждённому участнику в текущей роли')
+            minimum=1
+        elif p.role != ParticipantRole.PENDING: raise ValueError('Уже есть участие. Используйте докупку')
+        db._ensure_collection_receipt_window(1)
+        db._check_primary_role_capacity(p,ParticipantRole(role),amount)
+    else:
+        row=db.get_collection_slot(2)
+        if row.mode=='test': raise ValueError('Тестовый сбор: используйте бота')
+        limits=db.get_collection_two_thresholds(); minimum=limits['min_tickets' if role=='donat' else 'min_ruby']
+        tariffs=db.get_collection_two_tariffs()
+        if not tariffs: raise ValueError('Тарифы не настроены')
+        price=tariffs[0] if role=='donat' else 0
+        settings=json.loads(row.settings_json or '{}')
+        if settings.get('allow_'+role) is False or db.get_collection_two_places()[role]['free']<=0: raise ValueError('Места недоступны')
+        if role=='donat' and db._second_proven_ticket_total(row.id)+amount>limits['max_tickets']: raise ValueError('Билеты закончились')
+        if db.get_collection_entry(2,profile): raise ValueError('Уже есть заявка')
+        db._ensure_collection_receipt_window(2,row)
+    if not max(1,minimum)<=amount<=((100 if role=='donat' else (100000 if topup else 10000)) if slot==1 else 1000): raise ValueError('Недопустимое количество')
+    if role=='donat' and price<=0: raise ValueError('Тариф не настроен')
+    return {'slot':slot,'round':rnd,'profile':profile,'role':role,'amount':amount,'price':price*amount,'topup':topup,'terms':TERMS if role=='donat' else SPONSOR_TERMS}
+
+
+def details(db, slot, role):
+    from config import config
+    if role!='donat': return ''
+    if slot==1:
+        method=db._primary_live_setting('payment_method',config.CURRENT_PAYMENT_METHOD)
+        return db._primary_live_setting('payment_details_'+method,config.PAYMENT_PHONE or config.PAYMENT_ACCOUNT or '').strip()
+    return str(json.loads(db.get_collection_slot(2).settings_json or '{}').get('payment_details') or '').strip()
+
+
+def draft_snapshot(db, uid, profile, slot, expected_round):
+    """Only current own unsubmitted/rejected proof. The fingerprint includes the draft timer."""
+    from models import ParticipantRole
+    db._android_guest_identity(uid,profile)
+    db._android_check_round(slot,expected_round)
+    if not db.is_collection_roster_open(slot): raise ValueError('Сбор закрыт')
+    if slot==1:
+        p=db.get_participant(profile)
+        if not p or p.pending_role not in (ParticipantRole.DONAT,ParticipantRole.RUBY) or (p.receipt_status=='pending' and p.receipt_file_id): raise ValueError('Нет заявки, ожидающей чек')
+        if db._primary_live_setting('collection_test_mode','0')=='1': raise ValueError('Тестовый сбор')
+        started=db._primary_live_setting(f'primary_payment_started:{profile}','')
+        if not started or not 0<=time.time()-float(started)<300: raise ValueError('5 минут истекли. Начните заявку заново')
+        role=p.pending_role.value; tickets=int(p.pending_tickets or 0); diamonds=int(p.pending_ruby_amount or 0); price=int(p.pending_total_price or 0)
+        identity=[p.id,started,p.receipt_status,p.receipt_file_id,role,tickets,diamonds,price]
+        deadline=float(started)+300
+        db._ensure_collection_receipt_window(1)
+    else:
+        p=db.get_collection_entry(2,profile); row=db.get_collection_slot(2)
+        if not p or p.role not in ('donat','ruby') or p.receipt_status not in ('not_submitted','rejected') or row.mode=='test': raise ValueError('Нет заявки, ожидающей чек')
+        if p.receipt_status=='not_submitted' and db._second_proof_deadline_passed(p.joined_at): raise ValueError('5 минут истекли. Обратитесь к администратору')
+        role=p.role; tickets=int(p.tickets or 0); diamonds=int(p.ruby_amount or 0); price=int(p.total_price or 0)
+        identity=[p.id,str(p.joined_at),p.receipt_status,p.receipt_file_id,role,tickets,diamonds,price]
+        deadline=p.joined_at.timestamp()+300 if p.receipt_status=='not_submitted' else None
+        db._ensure_collection_receipt_window(2,row)
+    fingerprint=hashlib.sha256(json.dumps([expected_round,profile,slot,identity],ensure_ascii=False).encode()).hexdigest()
+    return dict(slot=slot,round=expected_round,profile=profile,role=role,tickets=tickets,diamonds=diamonds,price=price,deadline=deadline,draft=fingerprint,topup=(slot==1 and p.role==p.pending_role),terms=TERMS if role=='donat' else SPONSOR_TERMS)
+
+
+def check_draft(db, uid, profile, slot, rnd, expected):
+    snapshot=draft_snapshot(db,uid,profile,slot,rnd)
+    if snapshot['draft']!=expected: raise ValueError('Заявка изменилась. Обновите экран')
+    return snapshot
+
+
+class Payments:
+    def __init__(self,engine,actor=current_actor): self.engine,self.actor=engine,actor
+    def call(self,token,action,data,file_id=None):
+        from database import Database
+        from models import ParticipantRole, Settings
+        if not isinstance(data,dict): raise ChatError('invalid_request')
+        with self.engine.connect() as c: uid,_,_=self.actor(c,token)
+        if action.startswith('topup_'):
+            from party_android_topup import payment
+            with Database() as db: return payment(db,uid,action,data,file_id)
+        slot=data.get('slot'); profile=data.get('profile'); rnd=data.get('round')
+        if type(slot) is not int or slot not in (1,2) or type(profile) is not int or abs(profile)!=uid or not isinstance(rnd,str) or not 1<=len(rnd)<=128: raise ChatError('invalid_request')
+        try:
+            with Database() as db:
+                if action in ('quote','begin'):
+                    role=data.get('role'); amount=data.get('amount')
+                    topup=data.get('topup',False)
+                    if type(topup) is not bool or (topup and slot!=1) or role not in ('donat','ruby') or type(amount) is not int or not 1<=amount<=(100000 if topup else 10000): raise ChatError('invalid_request')
+                    if action=='begin' and (data.get('consent') is not True or type(data.get('price')) is not int): raise ChatError('confirmation_required')
+                    if action=='begin' and slot==1: db._lock_primary_collection_capacity()
+                    q=quote(db,uid,profile,slot,role,amount,topup=topup)
+                    if q['round']!=rnd: raise ValueError('Сбор изменился')
+                    if action=='quote': return q
+                    if q['price']!=data['price']: raise ValueError('Цена изменилась')
+                    payment_details=details(db,slot,role)
+                    if role=='donat' and not payment_details: raise ValueError('Реквизиты не настроены. Не переводите деньги')
+                    if slot==1:
+                        p=db.get_participant(profile)
+                        started=db._primary_live_setting(f'primary_payment_started:{profile}','')
+                        if started and 0<=time.time()-float(started)<300: raise ValueError('Уже есть действующая заявка. Откройте её')
+                        p.pending_role=ParticipantRole(role); p.pending_tickets=amount if role=='donat' else 0; p.pending_ruby_amount=amount if role=='ruby' else 0; p.pending_total_price=q['price']
+                        timer=db.db.query(Settings).filter_by(key=f'primary_payment_started:{profile}').first()
+                        if timer is None: timer=Settings(key=f'primary_payment_started:{profile}'); db.db.add(timer)
+                        timer.value=str(time.time())
+                        db._android_collection_audit(uid,'topup_begin' if topup else 'payment_begin',slot,profile,{'role':role,'amount':amount,'price':q['price'],'consent':True})
+                        db.db.commit()
+                    else:
+                        db.db.rollback()
+                        db.register_collection_two(profile,role,amount,require_identity=True,android_payment=(uid,rnd,q['price'],payment_details))
+                    return {**draft_snapshot(db,uid,profile,slot,rnd),'details':payment_details}
+                if action=='draft':
+                    d=draft_snapshot(db,uid,profile,slot,rnd)
+                    # No requisites unless explicit acknowledgement, including drafts created in Telegram.
+                    if data.get('consent') is True: d['details']=details(db,slot,d['role'])
+                    return d
+                if action not in ('upload_check','upload_commit'): raise ChatError('unknown_action',404)
+                expected=data.get('draft')
+                if not isinstance(expected,str) or len(expected)!=64: raise ChatError('invalid_request')
+                d=check_draft(db,uid,profile,slot,rnd,expected)
+                if action=='upload_check': return d
+                if not file_id: raise ChatError('invalid_media')
+                db.db.rollback()
+                if slot==1:
+                    p=db.set_pending_payment(profile,ParticipantRole(d['role']),d['tickets'],d['diamonds'],d['price'],file_id,require_deadline=True,android_payment=(uid,rnd,expected))
+                    if not p: raise ValueError('Профиль недоступен')
+                    proof=p._android_receipt_token
+                else:
+                    p=db.submit_collection_receipt(2,profile,file_id,require_identity=True,android_payment=(uid,rnd,expected)); proof=hashlib.sha256(file_id.encode()).hexdigest()[:16]
+                return {**d,'ok':True,'status':'pending','receipt_token':proof,'_file_id':file_id,'_nick':p.game_nickname or '', '_tag':p.game_tag or ''}
+        except ValueError as exc: raise ChatError(str(exc),409) from exc
+
+
+async def notify_admins(bot,result):
+    from handlers import (deliver_collection_two_receipt_to_admins,update_collection_two_slots_message,update_party_slots_message,get_all_admin_ids,update_all_admin_receipt_copies)
+    from keyboards import Keyboards
+    from database import Database
+    from db_offload import run_background_db
+    from utils import is_admin
+    profile=result['profile']; file_id=result['_file_id']; proof=result['receipt_token']
+    if result['slot']==2:
+        delivered=await deliver_collection_two_receipt_to_admins(bot,user_id=profile,role=result['role'],game_nickname=result['_nick'],game_tag=result['_tag'],display_name=result['_nick'],tickets=result['tickets'],ruby_amount=result['diamonds'],total_price=result['price'],file_id=file_id,is_document=True)
+        await update_collection_two_slots_message(bot)
+        return delivered
+    caption=f"Новый чек Android · сбор №1\n{result['_nick']} · {result['_tag']}\nБилеты: {result['tickets']} · Алмазы: {result['diamonds']} · Сумма: {result['price']} ₽"
+    if result['role']=='donat': caption+='\n'+BANK_RECEIPT_REVIEW
+    def admins(): return [a for a in get_all_admin_ids() if int(a)>0 and is_admin(int(a))]
+    async def send(a):
+        try:
+            msg=await asyncio.wait_for(bot.send_document(a,file_id,caption=caption,parse_mode=None,reply_markup=Keyboards.receipt_review_keyboard(profile,proof)),12)
+            return str(a),msg.message_id
+        except Exception: return None
+    copies=dict(x for x in await asyncio.gather(*(send(a) for a in await run_background_db(admins))) if x)
+    def save():
+        with Database() as db: return db.append_primary_receipt_admin_messages(profile,proof,copies)
+    state=await run_background_db(save)
+    if copies and state!='pending': await update_all_admin_receipt_copies(bot,json.dumps(copies),caption,'\nКарточка уже обработана')
+    await update_party_slots_message(bot)
+    return len(copies)
+
+
+def validate_media(raw):
+    from PIL import Image
+    import io
+    mime=media_type(raw)
+    if mime=='application/pdf':
+        # Only basic structural validation; administrator must check actual content.
+        if b'%%EOF' not in raw[-4096:]: raise ValueError('invalid PDF')
+    else:
+        with Image.open(io.BytesIO(raw)) as im:
+            if im.width*im.height>25_000_000 or im.format != {'image/jpeg':'JPEG','image/png':'PNG','image/webp':'WEBP'}[mime]: raise ValueError('invalid image')
+            im.verify()
+    return mime
+
+
+def install_routes(app):
+    from aiohttp import web
+    from models import engine
+    from party_android_auth import enabled
+    from db_offload import run_background_db
+    service=Payments(engine); lock=asyncio.Lock()
+    def response(data,status=200): return web.json_response(data,status=status,headers={'Cache-Control':'no-store'})
+    def token(req):
+        value=req.headers.get('Authorization',''); return value[7:] if value.startswith('Bearer ') else ''
+    async def endpoint(req):
+        if not enabled(): return response({'error':'unavailable'},503)
+        action=req.match_info['action']
+        if action not in ('quote','begin','draft','topup_quote','topup_begin','topup_mine','topup_draft'): return response({'error':'unknown_action'},404)
+        if req.content_length is None or req.content_length>8192: return response({'error':'invalid_request'},400)
+        try: data=await req.json(); result=await run_background_db(service.call,token(req),action,data); return response(result)
+        except ChatError as e: return response({'error':e.code},e.status)
+        except (ValueError,UnicodeError): return response({'error':'invalid_request'},400)
+    async def upload(req):
+        if not enabled(): return response({'error':'unavailable'},503)
+        size=req.content_length
+        if size is None or not 0<size<=MAX_MEDIA or req.headers.get('Content-Encoding','identity').lower()!='identity': return response({'error':'invalid_size'},413)
+        try: data=dict(slot=int(req.query.get('slot','')),profile=int(req.query.get('profile','')),round=req.query.get('round',''),draft=req.query.get('draft',''))
+        except ValueError: return response({'error':'invalid_request'},400)
+        is_topup='topup_id' in req.query
+        if is_topup:
+            try: data['topup_id']=int(req.query['topup_id'])
+            except ValueError: return response({'error':'invalid_request'},400)
+        prefix='topup_' if is_topup else ''
+        if lock.locked(): return response({'error':'busy'},429)
+        async with lock:
+            try:
+                await run_background_db(service.call,token(req),prefix+'upload_check',data)
+                raw=await asyncio.wait_for(req.read(),35)
+                if len(raw)!=size: return response({'error':'invalid_size'},400)
+                try: mime=await asyncio.to_thread(validate_media,raw)
+                except Exception: return response({'error':'invalid_media'},400)
+                from aiogram import Bot
+                from aiogram.types import BufferedInputFile
+                from config import config
+                ext={'application/pdf':'pdf','image/jpeg':'jpg','image/png':'png','image/webp':'webp'}[mime]
+                async with Bot(token=config.BOT_TOKEN) as bot:
+                    # Telegram owns the file_id; only the authenticated user's private bot chat receives the staging file.
+                    staged=await asyncio.wait_for(bot.send_document(abs(data['profile']),BufferedInputFile(raw,filename='receipt.'+ext),caption='Файл из SCM Party. Статус заявки проверяйте в приложении.'),35)
+                    result=await run_background_db(service.call,token(req),prefix+'upload_commit',data,staged.document.file_id)
+                    try:
+                        if is_topup:
+                            from party_android_topup import notify_upload
+                            result['admin_deliveries']=await notify_upload(bot,result)
+                        else: result['admin_deliveries']=await notify_admins(bot,result)
+                    except Exception: log.exception('Receipt admin delivery failed after commit'); result['admin_deliveries']=0
+                    return response({k:v for k,v in result.items() if not k.startswith('_') and k!='receipt_token'},201)
+            except ChatError as e: return response({'error':e.code},e.status)
+            except Exception: log.exception('Native receipt upload failed'); return response({'error':'upload_failed_check_status'},502)
+    app.router.add_post('/api/party/android/payment/upload',upload)
+    app.router.add_post('/api/party/android/payment/{action}',endpoint)

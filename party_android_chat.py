@@ -1,0 +1,418 @@
+"""Native text chat. No Telegram chat bridge or financial side effects."""
+import time
+import uuid
+from sqlalchemy import (MetaData, Table, Column, String, Text, BigInteger, Integer,
+                        Float, Boolean, ForeignKey, Index, select, insert, update,
+                        delete, func, and_, or_, text)
+from sqlalchemy.orm import Session
+from party_android_profiles import install as install_profiles, upsert, normalize_avatar, PRESENCE_TTL
+
+
+def install(md):
+    rooms = Table('party_chat_rooms', md,
+        Column('id', String(64), primary_key=True), Column('title', String(100), nullable=False),
+        Column('kind', String(12), nullable=False), Column('owner', BigInteger),
+        Column('archived', Boolean, nullable=False, default=False), Column('pinned', Integer))
+    members = Table('party_chat_members', md,
+        Column('room', String(64), ForeignKey(rooms.c.id), primary_key=True),
+        Column('uid', BigInteger, primary_key=True))
+    messages = Table('party_chat_messages', md,
+        Column('id', Integer, primary_key=True, autoincrement=True),
+        Column('room', String(64), ForeignKey(rooms.c.id), nullable=False),
+        Column('uid', BigInteger, nullable=False), Column('body', Text, nullable=False),
+        Column('nickname', String(100), nullable=False), Column('role', String(12), nullable=False),
+        Column('created', Float, nullable=False), Column('edited', Float),
+        Column('reply_to', Integer), Column('deleted', Boolean, nullable=False, default=False))
+    Index('ix_party_chat_message_page', messages.c.room, messages.c.id)
+    Index('ix_party_chat_message_rate', messages.c.uid, messages.c.created)
+    reactions = Table('party_chat_reactions', md,
+        Column('message', Integer, ForeignKey(messages.c.id), primary_key=True),
+        Column('uid', BigInteger, primary_key=True), Column('emoji', String(16), primary_key=True))
+    mutes = Table('party_chat_mutes', md,
+        Column('room', String(64), ForeignKey(rooms.c.id), primary_key=True),
+        Column('uid', BigInteger, primary_key=True), Column('until', Float, nullable=False))
+    audit = Table('party_chat_audit', md,
+        Column('id', Integer, primary_key=True, autoincrement=True),
+        Column('room', String(64), nullable=False, index=True), Column('actor', BigInteger, nullable=False),
+        Column('action', String(32), nullable=False), Column('target', BigInteger),
+        Column('created', Float, nullable=False))
+    return rooms, members, messages, reactions, mutes, audit
+
+
+ROOM, MEMBER, MSG, REACT, MUTE, AUDIT = install(MetaData())
+PROFILE, DETAILS, READ = install_profiles(ROOM.metadata)
+from party_android_notifications import install as install_notifications
+PREF, NOTICE_SEEN = install_notifications(ROOM.metadata)
+from party_android_delivery import install as install_delivery
+DEVICE, RELEASE = install_delivery(ROOM.metadata)
+from party_android_push import install as install_push
+PUSH_LOG = install_push(ROOM.metadata)
+EMOJI = {'👍', '❤️', '😂', '🔥', '👑', '👎'}
+
+
+class ChatError(Exception):
+    def __init__(self, code, status=400):
+        super().__init__(code)
+        self.code, self.status = code, status
+
+
+def number(v, minimum=1, maximum=2**63-1):
+    if type(v) is not int or not minimum <= v <= maximum:
+        raise ChatError('invalid_number')
+    return v
+
+
+def string(v, limit):
+    if not isinstance(v, str) or not 0 < len(v.strip()) <= limit or '\x00' in v:
+        raise ChatError('invalid_text')
+    return v.strip()
+
+
+def current_actor(conn, token):
+    from party_android_store import digest
+    from party_android_auth import TOKEN
+    if not isinstance(token, str) or not TOKEN.fullmatch(token):
+        raise ChatError('unauthorized', 401)
+    return actor_by_hash(conn, digest(token))
+
+
+def actor_by_hash(conn, token_hash):
+    from party_android_store import SESSIONS, read_generation
+    from models import Settings
+    from account_access import native_access_reason, registered_identity
+    from config import config
+    row = conn.execute(select(SESSIONS).where(SESSIONS.c.token_hash == token_hash,
+                                              SESSIONS.c.expires > time.time())).mappings().first()
+    if not row:
+        raise ChatError('unauthorized', 401)
+    uid = row['user_id']
+    with Session(bind=conn) as session:
+        if native_access_reason(session, uid) or read_generation(session, uid) != row['generation']:
+            raise ChatError('access_denied', 403)
+        nickname, _ = registered_identity(session, uid)
+        dynamic = session.query(Settings.value).filter_by(key='dynamic_admin_ids').scalar() or ''
+        role = 'superadmin' if uid in config.ADMIN_IDS else 'admin' if uid in {int(x) for x in dynamic.split(',') if x.strip().isdigit() and int(x)>0} else 'user'
+        return uid, role, nickname[:100]
+
+
+class Chat:
+    def __init__(self, engine, actor=current_actor, clock=time.time):
+        self.engine, self.actor, self.clock = engine, actor, clock
+
+    def call(self, token, action, data=None):
+        data = {} if data is None else data
+        if not isinstance(data, dict):
+            raise ChatError('invalid_request')
+        with self.engine.begin() as conn:
+            # Serialise chat operations across workers. Keep account checks in the same transaction.
+            if conn.dialect.name == 'sqlite':
+                conn.exec_driver_sql('BEGIN IMMEDIATE')
+            elif conn.dialect.name == 'postgresql':
+                conn.execute(text('SELECT pg_advisory_xact_lock(1935894637, 35)'))
+            else:
+                raise RuntimeError('unsupported database')
+            uid, role, nickname = self.actor(conn, token)
+            staff = role in ('admin', 'superadmin')
+            root = role == 'superadmin'
+            now = self.clock()
+            if not conn.scalar(select(ROOM.c.id).where(ROOM.c.id == 'scm')):
+                conn.execute(insert(ROOM).values(id='scm', title='SCM CHAT', kind='public', archived=False))
+            def profile_meta(p):
+                last = p['last_seen'] if p else None
+                return {'avatar_version':p['avatar_version'] if p else None,
+                        'online':last is not None and 0 <= now-last <= PRESENCE_TTL}
+            def live_roles():
+                if self.actor != current_actor: return None
+                from config import config
+                from models import Settings
+                with Session(bind=conn) as session:
+                    dynamic=session.query(Settings.value).filter_by(key='dynamic_admin_ids').scalar() or ''
+                admins={int(x) for x in dynamic.split(',') if x.strip().isdigit() and int(x)>0}
+                roots=set(config.ADMIN_IDS)
+                return lambda target: 'superadmin' if target in roots else 'admin' if target in admins else 'user'
+            def get_profile(target):
+                return conn.execute(select(PROFILE).where(PROFILE.c.uid==target)).mappings().first()
+            def get_details(room):
+                return conn.execute(select(DETAILS).where(DETAILS.c.room==room)).mappings().first()
+            def revision(room):
+                return conn.scalar(select(DETAILS.c.revision).where(DETAILS.c.room==room)) or 0
+            def bump(room):
+                upsert(conn,DETAILS,{'room':room},{'revision':revision(room)+1})
+            def change_avatar(table,key,row):
+                if row and row['avatar_updated'] is not None and now-row['avatar_updated']<5:
+                    raise ChatError('rate_limited',429)
+                value=data.get('avatar')
+                try:
+                    avatar, version=(None,None) if value is None else normalize_avatar(value)
+                except ValueError: raise ChatError('invalid_avatar')
+                upsert(conn,table,key,{'avatar':avatar,'avatar_version':version,'avatar_updated':now})
+                return {'avatar_version':version}
+            if action in ('device_register','device_unregister','release_latest','release_publish','release_history','release_upload_access','release_download_access'):
+                from party_android_delivery import handle
+                # Production actor always uses a real persistent session.
+                return handle(conn,uid,role,token,now,action,data)
+            if action == 'realtime_state':
+                from party_android_delivery import realtime_state
+                from party_android_notifications import live_events
+                return realtime_state(conn,uid,staff,now,live_events if self.actor==current_actor else None)
+            if action in ('notification_settings','notification_settings_set','notifications','notification_ack'):
+                from party_android_notifications import handle, live_events
+                return handle(conn,uid,staff,now,action,data,live=live_events if self.actor==current_actor else None)
+            if action == 'heartbeat':
+                upsert(conn,PROFILE,{'uid':uid},{'last_seen':now})
+                return {'online':True,'ttl':PRESENCE_TTL}
+            if action == 'profile':
+                return {'uid':uid,'nickname':nickname,'role':role,**profile_meta(get_profile(uid))}
+            if action == 'avatar_set':
+                if 'avatar' not in data: raise ChatError('invalid_request')
+                return change_avatar(PROFILE,{'uid':uid},get_profile(uid))
+            if action == 'avatar_get' and 'room' not in data:
+                if data.get('uid',uid)!=uid: raise ChatError('not_found',404)
+                p=get_profile(uid)
+                return {'avatar':p['avatar'] if p else None,'avatar_version':p['avatar_version'] if p else None,'mime':'image/jpeg'}
+            def log(room, verb, target=None):
+                conn.execute(insert(AUDIT).values(room=room, actor=uid, action=verb, target=target, created=now))
+            def allowed(r):
+                return r['kind'] == 'public' or (r['kind'] == 'support' and (staff or r['owner'] == uid)) or (
+                    r['kind'] in ('private', 'closed') and bool(conn.scalar(select(MEMBER.c.uid).where(MEMBER.c.room == r['id'], MEMBER.c.uid == uid))))
+            if action == 'rooms':
+                # Filter before serialising: no private-room titles or support metadata leak.
+                visible = or_(ROOM.c.kind == 'public',
+                              and_(ROOM.c.kind == 'support', True if staff else ROOM.c.owner == uid),
+                              ROOM.c.id.in_(select(MEMBER.c.room).where(MEMBER.c.uid == uid)))
+                rooms = [dict(r) for r in conn.execute(select(ROOM).where(ROOM.c.archived.is_(False), visible).order_by(ROOM.c.id).limit(500)).mappings()]
+                ids=[r['id'] for r in rooms]
+                details={r['room']:r for r in conn.execute(select(DETAILS.c.room,DETAILS.c.description,DETAILS.c.avatar_version,DETAILS.c.revision).where(DETAILS.c.room.in_(ids))).mappings()}
+                counts=dict(conn.execute(select(MSG.c.room,func.count()).select_from(MSG.outerjoin(READ,and_(READ.c.room==MSG.c.room,READ.c.uid==uid))).where(MSG.c.room.in_(ids),MSG.c.deleted.is_(False),MSG.c.uid!=uid,MSG.c.id>func.coalesce(READ.c.last_read,0)).group_by(MSG.c.room)).all())
+                for r in rooms:
+                    d=details.get(r['id'],{})
+                    r.update(description=d.get('description',''),avatar_version=d.get('avatar_version'),revision=d.get('revision',0),unread=counts.get(r['id'],0))
+                return {'rooms':rooms,'can_create':root,'can_moderate':staff}
+            if action == 'support':
+                rid = f'support-{uid}'
+                if not conn.scalar(select(ROOM.c.id).where(ROOM.c.id == rid)):
+                    conn.execute(insert(ROOM).values(id=rid, title='Поддержка', kind='support', owner=uid, archived=False))
+                return {'room':rid}
+            if action == 'create':
+                if not root:
+                    raise ChatError('forbidden',403)
+                kind = data.get('kind')
+                if kind not in ('public','closed','private'):
+                    raise ChatError('invalid_kind')
+                title = string(data.get('title'),100)
+                ids = data.get('members', [])
+                if not isinstance(ids,list) or len(ids)>200:
+                    raise ChatError('invalid_members')
+                ids = {number(i) for i in ids} | {uid}
+                rid = uuid.uuid4().hex
+                conn.execute(insert(ROOM).values(id=rid,title=title,kind=kind,owner=uid,archived=False))
+                conn.execute(insert(MEMBER), [{'room':rid,'uid':i} for i in ids])
+                log(rid,'create')
+                return {'room':rid}
+            rid = string(data.get('room'),64)
+            r = conn.execute(select(ROOM).where(ROOM.c.id == rid, ROOM.c.archived.is_(False))).mappings().first()
+            management = action in ('members','rename','archive','room_details','room_avatar_set')
+            if not r or (not allowed(r) and not (root and management and r['kind'] != 'support')):
+                raise ChatError('not_found',404)
+            if management:
+                if not root or rid == 'scm' or r['kind'] == 'support':
+                    raise ChatError('forbidden',403)
+                if action == 'room_details':
+                    desc=data.get('description')
+                    if not isinstance(desc,str) or len(desc)>500 or '\x00' in desc: raise ChatError('invalid_text')
+                    upsert(conn,DETAILS,{'room':rid},{'description':desc.strip()})
+                    log(rid,'room_details')
+                elif action == 'room_avatar_set':
+                    if 'avatar' not in data: raise ChatError('invalid_request')
+                    change_avatar(DETAILS,{'room':rid},get_details(rid))
+                    log(rid,'room_avatar')
+                elif action == 'members':
+                    target = number(data.get('uid'))
+                    add = data.get('add')
+                    if type(add) is not bool: raise ChatError('invalid_request')
+                    cond = and_(MEMBER.c.room == rid, MEMBER.c.uid == target)
+                    if add and not conn.scalar(select(MEMBER.c.uid).where(cond)):
+                        conn.execute(insert(MEMBER).values(room=rid,uid=target))
+                    elif not add:
+                        conn.execute(delete(MEMBER).where(cond))
+                    log(rid,'add_member' if add else 'remove_member',target)
+                elif action == 'rename':
+                    conn.execute(update(ROOM).where(ROOM.c.id == rid).values(title=string(data.get('title'),100)))
+                    log(rid,'rename')
+                else:
+                    conn.execute(update(ROOM).where(ROOM.c.id == rid).values(archived=True))
+                    log(rid,'archive')
+                bump(rid)
+                return {'ok':True}
+            if action == 'room_avatar_get':
+                d=get_details(rid)
+                return {'avatar':d['avatar'] if d else None,'avatar_version':d['avatar_version'] if d else None,'mime':'image/jpeg'}
+            if action in ('avatar_get','avatar_remove','user_profile'):
+                target=number(data.get('uid',uid))
+                known=target==uid or target==r['owner'] or conn.scalar(select(MEMBER.c.uid).where(MEMBER.c.room==rid,MEMBER.c.uid==target)) or conn.scalar(select(MSG.c.id).where(MSG.c.room==rid,MSG.c.uid==target,MSG.c.deleted.is_(False)).limit(1))
+                if not known: raise ChatError('not_found',404)
+                p=get_profile(target)
+                if action=='avatar_remove':
+                    if not staff: raise ChatError('forbidden',403)
+                    if self.actor==current_actor:
+                        from config import config
+                        from models import Settings
+                        with Session(bind=conn) as session:
+                            dynamic=session.query(Settings.value).filter_by(key='dynamic_admin_ids').scalar() or ''
+                        if target in config.ADMIN_IDS or (not root and target in {int(x) for x in dynamic.split(',') if x.strip().isdigit()}): raise ChatError('forbidden',403)
+                    upsert(conn,PROFILE,{'uid':target},{'avatar':None,'avatar_version':None,'avatar_updated':now})
+                    log(rid,'avatar_remove',target); bump(rid)
+                    return {'ok':True}
+                if action=='user_profile':
+                    previous=conn.execute(select(MSG.c.nickname,MSG.c.role).where(MSG.c.room==rid,MSG.c.uid==target,MSG.c.deleted.is_(False)).order_by(MSG.c.id.desc()).limit(1)).first()
+                    name=nickname if target==uid else previous[0] if previous else None
+                    target_role=role if target==uid else previous[1] if previous else 'user'
+                    if self.actor==current_actor:
+                        from account_access import registered_identity
+                        with Session(bind=conn) as session:
+                            identity=registered_identity(session,target)
+                        if identity: name=identity[0][:100]
+                        target_role=live_roles()(target)
+                    return {'uid':target,'nickname':name,'role':target_role,**profile_meta(p)}
+                return {'avatar':p['avatar'] if p else None,'avatar_version':p['avatar_version'] if p else None,'mime':'image/jpeg'}
+            if action == 'mark_read':
+                mid=number(data.get('id'))
+                if not conn.scalar(select(MSG.c.id).where(MSG.c.room==rid,MSG.c.id==mid)): raise ChatError('not_found',404)
+                last=conn.scalar(select(READ.c.last_read).where(READ.c.room==rid,READ.c.uid==uid)) or 0
+                if mid>last: upsert(conn,READ,{'room':rid,'uid':uid},{'last_read':mid})
+                return {'last_read':max(mid,last)}
+            if action == 'sync':
+                known=number(data.get('revision',0),0)
+                rev=revision(rid)
+                last=conn.scalar(select(READ.c.last_read).where(READ.c.room==rid,READ.c.uid==uid)) or 0
+                unread=conn.scalar(select(func.count()).select_from(MSG).where(MSG.c.room==rid,MSG.c.id>last,MSG.c.uid!=uid,MSG.c.deleted.is_(False)))
+                return {'revision':rev,'changed':rev!=known,'unread':unread,'pinned':r['pinned']}
+            def message(mid):
+                row = conn.execute(select(MSG).where(MSG.c.id == number(mid), MSG.c.room == rid, MSG.c.deleted.is_(False))).mappings().first()
+                if not row: raise ChatError('not_found',404)
+                return row
+            def can_write():
+                if conn.scalar(select(MUTE.c.uid).where(MUTE.c.room == rid,MUTE.c.uid == uid,MUTE.c.until > now)):
+                    raise ChatError('muted',403)
+            if action == 'messages':
+                limit = number(data.get('limit',50),1,100)
+                before = data.get('before')
+                q = select(MSG).where(MSG.c.room == rid,MSG.c.deleted.is_(False))
+                if before is not None: q = q.where(MSG.c.id < number(before))
+                search = data.get('search')
+                if search is not None: q = q.where(MSG.c.body.contains(string(search,100),autoescape=True))
+                rows = [dict(m) for m in conn.execute(q.order_by(MSG.c.id.desc()).limit(limit)).mappings()]
+                counts = {}
+                if rows:
+                    for mid, emoji, count in conn.execute(select(REACT.c.message,REACT.c.emoji,func.count()).where(REACT.c.message.in_([m['id'] for m in rows])).group_by(REACT.c.message,REACT.c.emoji)):
+                        counts.setdefault(mid,{})[emoji] = count
+                profiles={p['uid']:p for p in conn.execute(select(PROFILE.c.uid,PROFILE.c.avatar_version,PROFILE.c.last_seen).where(PROFILE.c.uid.in_({m['uid'] for m in rows}))).mappings()} if rows else {}
+                roles=live_roles() if rows else None
+                for m in rows:
+                    m['current_role']=roles(m['uid']) if roles else m['role']
+                    m['reactions'] = counts.get(m['id'],{})
+                    m.update(profile_meta(profiles.get(m['uid'])))
+                return {'messages':list(reversed(rows)), 'pinned':r['pinned'], 'next_before':rows[-1]['id'] if len(rows)==limit else None,'revision':revision(rid)}
+            if action == 'send':
+                can_write()
+                body = string(data.get('body'),2000)
+                if conn.scalar(select(func.count()).select_from(MSG).where(MSG.c.uid==uid,MSG.c.created>now-10)) >= 8:
+                    raise ChatError('rate_limited',429)
+                reply = data.get('reply_to')
+                if reply is not None: message(reply)
+                mid = conn.execute(insert(MSG).values(room=rid,uid=uid,body=body,nickname=nickname,role=role,created=now,reply_to=reply,deleted=False)).inserted_primary_key[0]
+                bump(rid)
+                return {'id':mid}
+            if action in ('edit','delete','reaction','pin'):
+                m = message(data.get('id'))
+                mid = m['id']
+                if action == 'edit':
+                    can_write()
+                    if m['uid'] != uid: raise ChatError('forbidden',403)
+                    conn.execute(update(MSG).where(MSG.c.id==mid).values(body=string(data.get('body'),2000),edited=now))
+                elif action == 'delete':
+                    if m['uid'] != uid and not staff: raise ChatError('forbidden',403)
+                    conn.execute(update(MSG).where(MSG.c.id==mid).values(deleted=True,body=''))
+                    conn.execute(delete(REACT).where(REACT.c.message==mid))
+                    if r['pinned']==mid: conn.execute(update(ROOM).where(ROOM.c.id==rid).values(pinned=None))
+                    log(rid,'delete',mid)
+                elif action == 'reaction':
+                    can_write()
+                    emoji = data.get('emoji')
+                    add = data.get('add')
+                    if not isinstance(emoji,str) or emoji not in EMOJI or type(add) is not bool: raise ChatError('invalid_reaction')
+                    cond = and_(REACT.c.message==mid,REACT.c.uid==uid,REACT.c.emoji==emoji)
+                    if add and not conn.scalar(select(REACT.c.uid).where(cond)):
+                        conn.execute(insert(REACT).values(message=mid,uid=uid,emoji=emoji))
+                    elif not add: conn.execute(delete(REACT).where(cond))
+                else:
+                    if not staff: raise ChatError('forbidden',403)
+                    conn.execute(update(ROOM).where(ROOM.c.id==rid).values(pinned=mid if r['pinned']!=mid else None))
+                    log(rid,'pin',mid)
+                bump(rid)
+                return {'ok':True}
+            if action in ('clear','mute','audit'):
+                if not staff: raise ChatError('forbidden',403)
+                if action == 'clear':
+                    if data.get('confirm') is not True: raise ChatError('confirmation_required')
+                    conn.execute(delete(REACT).where(REACT.c.message.in_(select(MSG.c.id).where(MSG.c.room==rid))))
+                    count = conn.execute(update(MSG).where(MSG.c.room==rid,MSG.c.deleted.is_(False)).values(deleted=True,body='')).rowcount
+                    conn.execute(update(ROOM).where(ROOM.c.id==rid).values(pinned=None))
+                    log(rid,'clear',count)
+                    bump(rid)
+                    return {'deleted':count}
+                if action == 'mute':
+                    target = number(data.get('uid'))
+                    seconds = number(data.get('seconds'),0,604800)
+                    # Admins may not silence other staff; root may silence ordinary staff, not other roots.
+                    if self.actor == current_actor:
+                        from config import config
+                        from models import Settings
+                        with Session(bind=conn) as s:
+                            dynamic = s.query(Settings.value).filter_by(key='dynamic_admin_ids').scalar() or ''
+                        if target in config.ADMIN_IDS or (not root and target in {int(x) for x in dynamic.split(',') if x.strip().isdigit() and int(x)>0}):
+                            raise ChatError('forbidden',403)
+                    cond = and_(MUTE.c.room==rid,MUTE.c.uid==target)
+                    conn.execute(delete(MUTE).where(cond))
+                    if seconds: conn.execute(insert(MUTE).values(room=rid,uid=target,until=now+seconds))
+                    log(rid,'mute' if seconds else 'unmute',target)
+                    bump(rid)
+                    return {'ok':True}
+                return {'audit':[dict(a) for a in conn.execute(select(AUDIT).where(AUDIT.c.room==rid).order_by(AUDIT.c.id.desc()).limit(100)).mappings()]}
+            raise ChatError('unknown_action',404)
+
+
+def install_routes(app):
+    from aiohttp import web
+    from db_offload import run_background_db
+    from models import engine
+    from party_android_auth import enabled
+    service = Chat(engine)
+    actions = {'rooms','support','create','members','rename','archive','messages','send','edit','delete','reaction','pin','clear','mute','audit','heartbeat','profile','avatar_set','avatar_get','avatar_remove','user_profile','room_details','room_avatar_set','room_avatar_get','mark_read','sync','notification_settings','notification_settings_set','notifications','notification_ack','device_register','device_unregister','release_latest','release_publish','release_history'}
+    async def endpoint(request):
+        def response(data,status=200):
+            return web.json_response(data,status=status,headers={'Cache-Control':'no-store'})
+        if not enabled(): return response({'error':'unavailable'},503)
+        action = request.match_info['action']
+        if action not in actions: return response({'error':'unknown_action'},404)
+        max_size = 360000 if action in ('avatar_set','room_avatar_set') else 16384
+        if request.content_length is None or request.content_length>max_size:
+            return response({'error':'invalid_request'},400)
+        auth = request.headers.get('Authorization','')
+        token = auth[7:] if auth.startswith('Bearer ') else ''
+        try:
+            data = await request.json()
+        except (ValueError, UnicodeError):
+            return response({'error':'invalid_request'},400)
+        try:
+            return response(await run_background_db(service.call,token,action,data))
+        except ChatError as exc:
+            return response({'error':exc.code},exc.status)
+    app.router.add_post('/api/party/android/chat/{action}',endpoint)
+
+    from party_android_delivery import install_routes as install_delivery_routes
+    install_delivery_routes(app,service)
+    from party_android_push import install_worker
+    from party_android_apk import install_routes as install_apk_routes
+    install_worker(app,engine)
+    install_apk_routes(app,service)

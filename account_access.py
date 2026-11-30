@@ -75,3 +75,16 @@ def require_collection_identity(session, profile_id):
     if pair is None:
         raise ValueError(REGISTRATION_REQUIRED)
     return pair
+
+
+def native_access_reason(session, telegram_id):
+    """Require genuine registration even for staff; external manual profiles alone cannot sign in."""
+    reason = access_reason(session, telegram_id, staff=False)
+    if reason:
+        return reason
+    p = session.query(Participant).filter_by(user_id=telegram_id).first()
+    if p is not None and p.external_member is True:
+        reg = session.query(NicknameRegistry).filter_by(user_id=telegram_id).first()
+        if reg is None or not complete_identity(reg.game_nickname, reg.game_tag):
+            return REGISTRATION_REQUIRED
+    return ''
