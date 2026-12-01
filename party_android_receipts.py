@@ -14,13 +14,17 @@ def receipt_row(db, slot, p):
     primary = slot == 1
     role = p.pending_role if primary and p.receipt_status in ('pending','rejected') else p.role
     role = getattr(role, 'value', role)
-    draft = primary and p.receipt_status in ('pending','rejected')
+    draft = primary and p.pending_role is not None and p.receipt_status in ('pending','rejected')
+    if role is None: role=getattr(p.role,'value',p.role)
+    date=getattr(p,'updated_at',None) if primary else getattr(p,'joined_at',None)
     return {'uid': int(p.user_id), 'slot': slot, 'role': role,
             'nick': p.game_nickname or '', 'tag': p.game_tag or '',
             'tickets': int((p.pending_tickets if draft else p.tickets) or 0),
             'diamonds': int((p.pending_ruby_amount if draft else p.ruby_amount) or 0),
             'price': int((p.pending_total_price if draft else p.total_price) or 0),
-            'status': p.receipt_status, 'has_receipt': bool(p.receipt_file_id)}
+            'status': p.receipt_status, 'has_receipt': bool(p.receipt_file_id),
+            'record_at': date.isoformat() if date else '',
+            'record_at_label': 'Обновлено' if primary else 'Запись создана'}
 
 
 def proof_token(db, slot, p):
@@ -35,7 +39,7 @@ class Receipts:
 
     def call(self, token, action, data):
         from database import Database
-        from models import CollectionEntryArchive, ReceiptApproval
+        from models import CollectionEntryArchive, ReceiptApproval, Participant
         if not isinstance(data, dict): raise ChatError('invalid_request')
         with self.engine.connect() as c: uid, role, _ = self.actor(c, token)
         if action == 'mine':
@@ -87,6 +91,31 @@ class Receipts:
                 return {'receipts':[{'id':p.id,'slot':1 if p.collection_id==0 else 2,'uid':p.user_id,'nick':p.game_nickname,'tag':p.game_tag,'role':p.role,'tickets':p.tickets,'diamonds':p.ruby_amount,'price':p.total_price,'status':p.receipt_status,'outcome':p.outcome,'has_receipt':bool(p.receipt_file_id),'archived_at':p.archived_at.isoformat()} for p in rows], 'next_before':rows[-1].id if len(rows)==50 else None}
         slot=data.get('slot')
         if type(slot) is not int or slot not in (1,2): raise ChatError('invalid_slot')
+        if action in ('current','current_media'):
+            # Read-only access to the exact current round and receipt snapshot.
+            # Approval remains exclusively on the existing pending review endpoint.
+            with Database() as db:
+                try: db._android_check_receipt_admin(uid)
+                except PermissionError as exc: raise ChatError('forbidden',403) from exc
+                rnd=db.android_round_token(slot)
+                if action=='current':
+                    if not rnd or not db.is_collection_roster_open(slot):
+                        return {'round':rnd,'receipts':[]}
+                    candidates=db.db.query(Participant).filter(Participant.receipt_file_id.is_not(None),Participant.receipt_status.in_(['pending','approved','rejected'])).all() if slot==1 else db.get_collection_entries(2)
+                    result=[]
+                    for p in candidates:
+                        if not p.receipt_file_id or p.receipt_status not in ('pending','approved','rejected'): continue
+                        proof=hashlib.sha256(p.receipt_file_id.encode()).hexdigest()
+                        result.append({**receipt_row(db,slot,p),'view_token':proof})
+                    return {'round':rnd,'receipts':sorted(result,key=lambda r:(r['status']!='pending',r['nick'].casefold(),r['uid']))}
+                target=data.get('uid'); selected=data.get('round'); proof=data.get('view_token')
+                if type(target) is not int or not 0<abs(target)<2**63 or not isinstance(selected,str) or not isinstance(proof,str) or not re.fullmatch(r'[0-9a-f]{64}',proof):
+                    raise ChatError('invalid_request')
+                if not rnd or rnd!=selected or not db.is_collection_roster_open(slot): raise ChatError('stale_selection',409)
+                p=db.get_participant(target) if slot==1 else db.get_collection_entry(2,target)
+                if not p or not p.receipt_file_id or p.receipt_status not in ('pending','approved','rejected') or not hmac.compare_digest(hashlib.sha256(p.receipt_file_id.encode()).hexdigest(),proof):
+                    raise ChatError('stale_selection',409)
+                return p.receipt_file_id
         if action == 'pending':
             with Database() as db:
                 rnd=db.android_round_token(slot)
@@ -239,7 +268,7 @@ def install_routes(app):
         except (ValueError,UnicodeError): return reply({'error':'invalid_request'},400)
         try:
             result=await run_background_db(service.call,token,action,data)
-            if action in ('media','archive_media','topup_media','own_media'):
+            if action in ('media','archive_media','topup_media','own_media','current_media'):
                 from config import config
                 raw,mime=await fetch_receipt_media(config.BOT_TOKEN,result)
                 if await run_background_db(service.call,token,action,data)!=result: raise ChatError('stale_selection',409)

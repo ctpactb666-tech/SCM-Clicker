@@ -84,6 +84,32 @@ class ReceiptsTests(unittest.TestCase):
             db.db.add(CollectionEntryArchive(collection_id=0,user_id=self.player,game_nickname='Dealer',role='donat',tickets=2,ruby_amount=0,total_price=220,receipt_file_id='private-proof',receipt_status='approved',outcome='removed')); db.db.commit()
         r=self.call('archive')['receipts'][0]; self.assertEqual(r['slot'],1); self.assertTrue(r['has_receipt']); self.assertNotIn('receipt_file_id',r)
         self.role='user'; self.denied(403,'archive')
+    def test_current_receipts_read_only_both_rounds(self):
+        for slot in (1,2):
+            data=self.call('current',slot=slot)
+            row=data['receipts'][0]
+            args=dict(slot=slot,uid=row['uid'],round=data['round'],view_token=row['view_token'])
+            self.assertEqual(row['status'],'pending')
+            self.assertEqual(row['role'],'donat')
+            self.assertEqual(row['tickets'],2)
+            self.assertEqual(self.call('current_media',**args),'first-proof' if slot==1 else 'second-proof')
+            self.denied(409,'current_media',**dict(args,round='old'))
+            self.denied(409,'current_media',**dict(args,view_token='0'*64))
+            self.denied(400,'review',**args)
+            self.call('review',**self.args(slot))
+            with Database() as db:
+                p=db.get_participant(self.player) if slot==1 else db.get_collection_entry(2,self.player)
+                p.receipt_file_id='approved-proof';db.db.commit()
+            data=self.call('current',slot=slot)
+            row=data['receipts'][0]
+            self.assertEqual(row['status'],'approved')
+            self.denied(409,'current_media',**args)
+            args['view_token']=row['view_token']
+            self.assertEqual(self.call('current_media',**args),'approved-proof')
+            self.role='user'
+            self.denied(403,'current',slot=slot)
+            self.denied(403,'current_media',**args)
+            self.role='admin'
     def test_media_validation(self):
         self.assertEqual(media_type(b'%PDF-1.7'),'application/pdf')
         with self.assertRaises(ValueError):media_type(b'<html>')
