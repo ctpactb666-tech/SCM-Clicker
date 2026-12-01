@@ -19,6 +19,13 @@ def missing():
 
 
 class DeliveryReportTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        from collections import OrderedDict
+        # Independent test recipient history; never reset the production cache.
+        isolated = patch('bulk_delivery._unavailable', OrderedDict())
+        isolated.start()
+        self.addCleanup(isolated.stop)
+
     async def test_text_failure_is_captured_without_extra_telegram_kwargs(self):
         failures = {}
         bot = SimpleNamespace(send_message=AsyncMock(side_effect=blocked()))

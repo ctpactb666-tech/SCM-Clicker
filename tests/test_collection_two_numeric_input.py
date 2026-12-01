@@ -221,7 +221,7 @@ class CollectionTwoNumericInputTests(unittest.TestCase):
                 patch.object(handlers, "maybe_trigger_collection_two_randomizer", new_callable=AsyncMock),
             ):
                 await handlers.collection_two_review_receipt(callback)
-            db.review_collection_receipt.assert_called_once_with(2, 123, approve=True, expected_receipt_token=hashlib.sha256(b"test-photo-id").hexdigest()[:16], require_identity=True)
+            db.review_collection_receipt.assert_called_once_with(2, 123, approve=True, expected_receipt_token=hashlib.sha256(b"test-photo-id").hexdigest()[:16], require_identity=True, sanction_actor=102)
             callback.answer.assert_awaited_once()
         asyncio.run(run())
 

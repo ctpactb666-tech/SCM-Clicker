@@ -19,7 +19,8 @@ class CityTests(unittest.TestCase):
         models.Base.metadata.create_all(self.engine)
         city.Base.metadata.create_all(self.engine)
         self.patches = [patch.object(city, 'engine', self.engine), patch.object(city, 'SessionLocal', self.session),
-                        patch('roulette.ROOT_IDS', {1}), patch('clicker_api.core_chat_id', return_value=-100)]
+                        patch('roulette.ROOT_IDS', {1}), patch('clicker_api.core_chat_id', return_value=-100),
+                        patch('clicker_api.BOT_TOKEN', '123456789:TEST_ONLY_CITY_HMAC_KEY_NOT_REAL')]
         for p in self.patches: p.start()
         with self.session() as db:
             db.add(models.Settings(key='dynamic_admin_ids',value='2'))
