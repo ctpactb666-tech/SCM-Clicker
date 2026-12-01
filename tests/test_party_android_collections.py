@@ -73,6 +73,26 @@ class NativeCollectionsTests(unittest.TestCase):
             self.assertEqual(self.call('staff_contact_get',uid=1234567)['phone'],'')
             self.assertNotIn('79001234567',json.dumps(self.call('audit')))
 
+    def test_shortlists_survive_close_and_marks_are_private(self):
+        with patch.object(Database,'_android_check_receipt_admin',return_value=None):
+            current=self.call('shortlist',slot=1)
+            self.assertEqual(current['participants'],[dict(uid=1234567,role='ruby',nick='S',tag='TAG',done=False)])
+            self.call('shortlist_mark',slot=1,round='day1',uid=1234567,done=True)
+            with Database() as db:
+                db.set_setting('rating_primary_round_counted','1')
+                db.close_primary_round()
+            saved=self.call('shortlist',slot=1)
+            self.assertEqual(saved['status'],'finished')
+            self.assertTrue(saved['participants'][0]['done'])
+            self.assertEqual(self.call('shortlist_history',slot=1)['rows'][0]['round_key'],'day1')
+            self.call('shortlist_mark',slot=1,round='day1',uid=1234567,done=False)
+            self.assertFalse(self.call('shortlist',slot=1)['participants'][0]['done'])
+            self.assertEqual(self.call('shortlist',slot=2)['participants'],[])
+            self.role='user'
+            self.denied(403,'shortlist',slot=1)
+            self.denied(403,'shortlist_history',slot=1)
+            self.denied(403,'shortlist_mark',slot=1,round='day1',uid=1234567,done=True)
+
     def test_remove_audit_and_no_duplicate(self):
         result=self.call('remove',**self.args()); self.assertEqual(result['refund'],{'e':0,'pass':False})
         self.denied(409,'remove',**self.args())

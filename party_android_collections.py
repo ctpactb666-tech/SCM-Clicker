@@ -11,6 +11,8 @@ CONTACT = None
 
 def install(md):
     global AUDIT, CONTACT
+    from party_android_shortlists import install as install_shortlists
+    install_shortlists(md)
     CONTACT = Table('party_android_staff_contact', md,
         Column('uid', BigInteger, ForeignKey('participants.user_id', ondelete='CASCADE'), primary_key=True, autoincrement=False),
         Column('phone', String(16), nullable=False))
@@ -240,6 +242,9 @@ class Collections:
                 return {'participants': roster_projection(db,rows,staff=role in ('admin','superadmin'))}
         if role not in ('admin', 'superadmin'):
             raise ChatError('forbidden', 403)
+        if action in ('shortlist','shortlist_history','shortlist_mark'):
+            from party_android_shortlists import call as shortlists
+            with Database() as db: return shortlists(db,uid,action,data)
         if action in ('staff_contact_get','staff_contact_set'):
             with Database() as db: return staff_contact(db,uid,action,data)
         if action in ('users','staff_list','staff_role'):
@@ -442,7 +447,7 @@ def install_routes(app):
         def reply(data,status=200): return web.json_response(data,status=status,headers={'Cache-Control':'no-store'})
         if not enabled(): return reply({'error':'unavailable'},503)
         action=req.match_info['action']
-        if action not in ('wallet','roster','public_roster','round_details','eligibility','audit','remove','move','guest_offer','guest_e','guest_pass','block','unblock','settings','find_participant','manual_add','threshold','guest_config','cancel_round','finish_round','random_draw','open_preview','open_round','wizard_preview','wizard_save','users','staff_list','staff_role','staff_contact_get','staff_contact_set','live_settings','live_announcement','live_payment'): return reply({'error':'unknown_action'},404)
+        if action not in ('wallet','roster','public_roster','round_details','eligibility','audit','remove','move','guest_offer','guest_e','guest_pass','block','unblock','settings','find_participant','manual_add','threshold','guest_config','cancel_round','finish_round','random_draw','open_preview','open_round','wizard_preview','wizard_save','users','staff_list','staff_role','staff_contact_get','staff_contact_set','shortlist','shortlist_history','shortlist_mark','live_settings','live_announcement','live_payment'): return reply({'error':'unknown_action'},404)
         if req.content_length is None or req.content_length>8192: return reply({'error':'invalid_request'},400)
         auth=req.headers.get('Authorization',''); token=auth[7:] if auth.startswith('Bearer ') else ''
         try: data=await req.json()

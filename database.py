@@ -1100,6 +1100,9 @@ class Database:
     def _archive_clear_collection_two(self, slot, outcome):
         """Caller holds the collection lock and saved its full backup."""
         from models import CollectionEntry, CollectionEntryArchive
+        if outcome=="finished" and slot.mode!="test":
+            from party_android_shortlists import stage
+            stage(self,2,slot)
         self._clear_guest_payment_links(2)
         entries = self.db.query(CollectionEntry).filter_by(collection_id=slot.id).all()
         fields = ("collection_id", "user_id", "display_name", "username",
@@ -1162,6 +1165,9 @@ class Database:
 
     def _stage_primary_round_close(self):
         """Caller holds the primary admission lock; commit is owned by caller."""
+        from party_android_shortlists import stage
+        if self._primary_live_setting("rating_primary_round_counted","0")=="1" and self._primary_live_setting("collection_test_mode","0")!="1":
+            stage(self,1)
         self.create_backup("Перед очисткой текущего состава сбора №1", _commit=False)
         self._clear_guest_payment_links(1)
         self.db.query(Participant).update({
