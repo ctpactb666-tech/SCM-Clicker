@@ -1,4 +1,4 @@
-"""SCM credits and voluntary TON donations; no wallet keys or automated payment claims."""
+"""SCM credits and verified voluntary TON donations."""
 import re
 from decimal import Decimal
 from sqlalchemy import Table, Column, String, Text, BigInteger, Integer, Float, Boolean, UniqueConstraint, select, insert, update, func
@@ -56,11 +56,9 @@ def handle(conn, uid, role, nickname, now, action, data, production=False):
             for target in sorted({int(x.strip()) for x in dynamic.split(',') if x.strip().isdigit() and 0<int(x.strip())<2**63}-set(config.ADMIN_IDS)):
                 if not any(r['contact']==str(target) for r in team):
                     team.append(dict(role='Модератор',contact=str(target),name='Модератор SCM'))
-        columns=[donations.c.id,donations.c.uid,donations.c.nickname,donations.c.amount_nano,donations.c.comment,donations.c.created]
-        approved=[dict(r) for r in conn.execute(select(*columns).where(donations.c.status=='approved').order_by(donations.c.id.desc()).limit(30)).mappings()]
-        own=[dict(r) for r in conn.execute(select(donations.c.id,donations.c.amount_nano,donations.c.status).where(donations.c.uid==uid).order_by(donations.c.id.desc()).limit(20)).mappings()]
-        pending=[dict(r) for r in conn.execute(select(donations).where(donations.c.status=='pending').order_by(donations.c.id).limit(50)).mappings()] if owner else []
-        return dict(history=values.get('history',HISTORY),founded=values.get('founded',''),team=team,wallet=WALLET,donations=approved,own=own,pending=pending,can_edit=owner,team_raw=raw if owner else '')
+        from party_android_ton import overview
+        approved,own=overview(conn,uid,now)
+        return dict(history=values.get('history',HISTORY),founded=values.get('founded',''),team=team,wallet=WALLET,donations=approved,own=own,pending=[],can_edit=owner,team_raw=raw if owner else '',automatic_ton=True)
     if action=='about_save':
         if not owner: raise ChatError('forbidden',403)
         if data.get('confirm') is not True: raise ChatError('confirmation_required')
@@ -72,31 +70,12 @@ def handle(conn, uid, role, nickname, now, action, data, production=False):
         for k,v in [('history',history),('founded',founded.strip()),('team',raw)]:
             upsert(conn,settings,{'key':k},{'value':v})
         return {'saved':True}
-    if action=='donation_submit':
-        if data.get('consent') is not True: raise ChatError('confirmation_required')
-        tx=string(data.get('tx'),64).lower()
-        if not re.fullmatch(r'[0-9a-f]{64}',tx): raise ChatError('invalid_transaction')
-        amount=data.get('amount')
-        if not isinstance(amount,str) or not re.fullmatch(r'[0-9]{1,7}(?:\.[0-9]{1,9})?',amount): raise ChatError('invalid_amount')
-        nano=int(Decimal(amount)*1000000000)
-        if not 0<nano<=10**16: raise ChatError('invalid_amount')
-        comment=data.get('comment','')
-        if not isinstance(comment,str) or len(comment)>300 or '\x00' in comment: raise ChatError('invalid_text')
-        if conn.scalar(select(donations.c.id).where(donations.c.tx==tx,donations.c.status=='approved')): raise ChatError('already_claimed',409)
-        prior=conn.execute(select(donations.c.id,donations.c.status).where(donations.c.uid==uid,donations.c.tx==tx)).first()
-        if prior: return {'id':prior.id,'status':prior.status}
-        if (conn.scalar(select(func.count()).select_from(donations).where(donations.c.uid==uid,donations.c.status=='pending')) or 0)>=5: raise ChatError('rate_limited',429)
-        result=conn.execute(insert(donations).values(uid=uid,nickname=nickname[:100],amount_nano=nano,tx=tx,comment=comment.strip(),status='pending',created=now))
-        return {'id':result.inserted_primary_key[0],'status':'pending'}
-    if action=='donation_review':
-        if not owner: raise ChatError('forbidden',403)
-        if data.get('confirm') is not True or type(data.get('approve')) is not bool: raise ChatError('confirmation_required')
-        row=conn.execute(select(donations).where(donations.c.id==number(data.get('id')))).mappings().first()
-        if not row or row['status']!='pending': raise ChatError('not_found',404)
-        if data['approve']:
-            if data.get('verified') is not True: raise ChatError('confirmation_required')
-            if conn.scalar(select(donations.c.id).where(donations.c.tx==row['tx'],donations.c.status=='approved')): raise ChatError('already_claimed',409)
-        status='approved' if data['approve'] else 'rejected'
-        conn.execute(update(donations).where(donations.c.id==row['id']).values(status=status,reviewed=now))
-        return {'status':status}
+    if action=='donation_invoice':
+        from party_android_ton import create_invoice
+        return create_invoice(conn,uid,nickname,now,data)
+    if action=='donation_comment':
+        from party_android_ton import add_comment
+        return add_comment(conn,uid,data)
+    if action in ('donation_submit','donation_review'):
+        raise ChatError('blockchain_verification_required',409)
     raise ChatError('invalid_action')

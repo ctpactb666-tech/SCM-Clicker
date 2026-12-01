@@ -16,15 +16,30 @@ class AboutTest(unittest.TestCase):
         with self.assertRaises(ChatError): self.call(2,'about_save',confirm=True,history='x',team='')
         self.call(1,'about_save',confirm=True,history='History',founded='2026',team='Тестер|123|Test')
         self.assertEqual(self.call(2,'about_get')['founded'],'2026')
-        claim=dict(tx='a'*64,amount='1.25',comment='Спасибо',consent=True)
-        a=self.call(2,'donation_submit',**claim)
-        self.assertEqual(a,self.call(2,'donation_submit',**claim))
+        invoice=self.call(2,'donation_invoice',amount='1.25',consent=True)
         self.assertFalse(self.call(3,'about_get')['donations'])
-        self.assertFalse(self.call(3,'about_get')['pending'])
-        with self.assertRaises(ChatError): self.call(2,'donation_review',id=a['id'],approve=True,verified=True,confirm=True)
-        with self.assertRaises(ChatError): self.call(1,'donation_review',id=a['id'],approve=True,confirm=True)
-        self.call(1,'donation_review',id=a['id'],approve=True,verified=True,confirm=True)
+        self.assertEqual(self.call(2,'about_get')['own'][0]['status'],'pending')
+        with self.assertRaises(ChatError): self.call(1,'donation_review',id=1,approve=True,verified=True,confirm=True)
+        with self.assertRaises(ChatError): self.call(2,'donation_comment',memo=invoice['memo'],comment='unpaid')
+        from party_android_ton import settle, confirmed_credit, raw_address, WALLET
+        tx=dict(account=raw_address(WALLET),hash='a'*64,now=1235,mc_block_seqno=100,emulated=False,
+            description={'aborted':False,'compute_ph':{'success':True}},out_msgs=[],total_fees='1000',
+            account_state_before={'balance':'1000000000'},account_state_after={'balance':'2249999000'},
+            in_msg={'source':'0:'+'b'*64,'destination':WALLET,'bounced':False,'opcode':0,'value':'1250000000',
+                    'message_content':{'decoded':{'type':'text_comment','comment':invoice['memo']}}})
+        for invalid in [dict(tx,mc_block_seqno=0),dict(tx,emulated=True),dict(tx,description={'aborted':True}),
+                        dict(tx,account='0:'+'c'*64),dict(tx,out_msgs=[{}]),dict(tx,account_state_after={'balance':'1000000000'}),
+                        dict(tx,in_msg=dict(tx['in_msg'],bounced=True))]:
+            self.assertIsNone(confirmed_credit(invalid))
+        credit=confirmed_credit(tx)
+        self.assertIsNotNone(credit)
+        self.assertEqual(settle(self.engine,[dict(credit,gross=1)],1236),0)
+        self.assertEqual(settle(self.engine,[credit],1236),1)
+        self.assertEqual(settle(self.engine,[credit],1236),0)
+        with self.assertRaises(ChatError): self.call(3,'donation_comment',memo=invoice['memo'],comment='other')
+        self.call(2,'donation_comment',memo=invoice['memo'],comment='Спасибо')
         row=self.call(3,'about_get')['donations'][0]
-        self.assertEqual(row['amount_nano'],1250000000)
+        self.assertEqual(row['amount_nano'],1249999000)
+        self.assertEqual(row['comment'],'Спасибо')
         self.assertNotIn('tx',row)
-        with self.assertRaises(ChatError): self.call(3,'donation_submit',**claim)
+        self.assertNotIn('memo',row)
