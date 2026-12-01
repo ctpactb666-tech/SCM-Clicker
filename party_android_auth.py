@@ -65,6 +65,26 @@ def home(uid):
         return read_home(db, uid)
 
 
+def install_health_route(app):
+    """Public capability probe. No credentials, account data or database changes."""
+    from aiohttp import web
+
+    async def health(request):
+        active = enabled()
+        bot_ready = bool(re.fullmatch(r'[A-Za-z0-9_]{5,32}', os.getenv('BOT_USERNAME', '')))
+        from party_android_apk import verifier_ready, root, managed_url
+        from party_android_push import configured as push_configured
+        return web.json_response({
+            'release_ready': bool(active and verifier_ready() and root() and managed_url('a'*64)),
+            'push_configured': bool(active and push_configured()),
+            'service': 'scm-party-android', 'api_version': 1,
+            'enabled': active, 'auth_ready': active and bot_ready,
+        }, status=200 if active and bot_ready else 503,
+            headers={'Cache-Control': 'no-store'})
+
+    app.router.add_get('/api/party/android/health', health)
+
+
 def install_routes(app):
     from aiohttp import web
     from db_offload import run_background_db

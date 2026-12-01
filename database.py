@@ -4826,7 +4826,14 @@ class Database:
                 self.db.execute(text("BEGIN IMMEDIATE"))
             else:
                 self._lock_plus_wallet(user_id)
+            if android_actor is not None:
+                if android_actor != admin_id or not is_super_admin(admin_id):
+                    raise PermissionError("Требуются права суперадминистратора")
+                self._android_check_receipt_admin(android_actor)
             row = self.db.query(BotUserBlock).filter_by(user_id=user_id).with_for_update().first()
+            if android_actor is not None and not blocked and row is None:
+                self.db.rollback()
+                return False
             if not blocked and row is not None:
                 self._assert_block_release_owner(row, admin_id)
             case = self.db.get(SecurityCase, user_id)

@@ -174,10 +174,12 @@ class Collections:
                 raise ChatError('invalid_confirmation')
             with Database() as db:
                 try:
-                    if not db.set_user_blocked(target,uid,action=='block',reason=reason,android_actor=uid):
-                        raise ChatError('already_blocked',409)
+                    blocked = action == 'block'
+                    if not db.set_user_blocked(target,uid,blocked,reason=reason.strip(),android_actor=uid):
+                        raise ChatError('already_blocked' if blocked else 'already_unblocked',409)
+                except PermissionError as exc: raise ChatError('forbidden',403) from exc
                 except ValueError as exc: raise ChatError(str(exc),409) from exc
-            return {'ok':True,'uid':target,'blocked':action=='block','reason':reason.strip()}
+            return {'ok':True,'uid':target,'blocked':blocked,'reason':reason.strip()}
         if action == 'audit':
             before = data.get('before', 2**63-1)
             if type(before) is not int or not 0 < before < 2**63:
@@ -362,7 +364,7 @@ def install_routes(app):
         def reply(data,status=200): return web.json_response(data,status=status,headers={'Cache-Control':'no-store'})
         if not enabled(): return reply({'error':'unavailable'},503)
         action=req.match_info['action']
-        if action not in ('roster','eligibility','audit','remove','move','guest_offer','guest_e','guest_pass','block','unblock','settings','find_participant','manual_add','threshold','guest_config','cancel_round','finish_round','random_draw','open_preview','open_round','wizard_preview','wizard_save','users','staff_list','staff_role','live_settings','live_announcement','live_payment'): return reply({'error':'unknown_action'},404)
+        if action not in ('roster','public_roster','eligibility','audit','remove','move','guest_offer','guest_e','guest_pass','block','unblock','settings','find_participant','manual_add','threshold','guest_config','cancel_round','finish_round','random_draw','open_preview','open_round','wizard_preview','wizard_save','users','staff_list','staff_role','live_settings','live_announcement','live_payment'): return reply({'error':'unknown_action'},404)
         if req.content_length is None or req.content_length>8192: return reply({'error':'invalid_request'},400)
         auth=req.headers.get('Authorization',''); token=auth[7:] if auth.startswith('Bearer ') else ''
         try: data=await req.json()
