@@ -17,3 +17,6 @@ Pillow==11.3.0
 
 # Optional SCM Party FCM provider (disabled by default)
 google-auth[requests]>=2.40,<3
+
+# Verify short-lived GitHub Actions OIDC release identity.
+PyJWT[crypto]>=2.10.1,<3

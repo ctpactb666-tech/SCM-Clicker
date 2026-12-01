@@ -104,9 +104,14 @@ def install_routes(app,service):
     async def upload(req):
         directory=root()
         if not enabled() or directory is None: return reply({'error':'unavailable'},503)
-        ci='X-SCM-Candidate-Token' in req.headers
+        oidc=req.headers.get('X-SCM-GitHub-OIDC','')
+        legacy='X-SCM-Candidate-Token' in req.headers
+        ci=bool(oidc) or legacy
         if ci:
-            if not ci_authorized(req): return reply({'error':'forbidden'},403)
+            if oidc:
+                from party_android_release_oidc import authorized
+                if not await asyncio.to_thread(authorized,oidc): return reply({'error':'invalid_ci_identity'},403)
+            elif not ci_authorized(req): return reply({'error':'forbidden'},403)
         else:
             try: await run_background_db(service.call,token(req),'release_upload_access',{})
             except ChatError as e: return reply({'error':e.code},e.status)
