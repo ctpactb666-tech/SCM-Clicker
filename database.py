@@ -4022,7 +4022,7 @@ class Database:
                     valid = 0 <= time.time() - float(started) < 300
                 except (TypeError, ValueError):
                     valid = False
-                if not valid:
+                if not valid and not (android_payment is not None and participant.receipt_status == 'rejected'):
                     raise ValueError("5 минут на отправку чека истекли. Начните заявку заново; если уже оплатили, обратитесь к администратору")
                 if (participant.pending_role != role
                         or int(participant.pending_tickets or 0) != tickets

@@ -47,6 +47,13 @@ class Receipts:
                         p=db.get_participant(profile) if slot==1 else db.get_collection_entry(slot,profile)
                         if p: result.append(receipt_row(db,slot,p))
                 return {'receipts':result}
+        if action=='own_media':
+            slot,profile=data.get('slot'),data.get('uid')
+            if type(slot) is not int or slot not in (1,2) or type(profile) is not int or abs(profile)!=uid: raise ChatError('forbidden',403)
+            with Database() as db:
+                p=db.get_participant(profile) if slot==1 else db.get_collection_entry(2,profile)
+                if not p or not db.is_collection_roster_open(slot) or not p.receipt_file_id: raise ChatError('not_found',404)
+                return p.receipt_file_id
         if role not in ('admin','superadmin'): raise ChatError('forbidden',403)
         if action in ('topup_pending','topup_media','topup_review'):
             from party_android_topup import staff
@@ -183,7 +190,7 @@ def install_routes(app):
         except (ValueError,UnicodeError): return reply({'error':'invalid_request'},400)
         try:
             result=await run_background_db(service.call,token,action,data)
-            if action in ('media','archive_media','topup_media'):
+            if action in ('media','archive_media','topup_media','own_media'):
                 from aiogram import Bot
                 from config import config
                 try:

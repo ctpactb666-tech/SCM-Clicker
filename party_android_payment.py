@@ -68,10 +68,10 @@ def draft_snapshot(db, uid, profile, slot, expected_round):
         if not p or p.pending_role not in (ParticipantRole.DONAT,ParticipantRole.RUBY) or (p.receipt_status=='pending' and p.receipt_file_id): raise ValueError('Нет заявки, ожидающей чек')
         if db._primary_live_setting('collection_test_mode','0')=='1': raise ValueError('Тестовый сбор')
         started=db._primary_live_setting(f'primary_payment_started:{profile}','')
-        if not started or not 0<=time.time()-float(started)<300: raise ValueError('5 минут истекли. Начните заявку заново')
+        if p.receipt_status!='rejected' and (not started or not 0<=time.time()-float(started)<300): raise ValueError('5 минут истекли. Если уже оплатили, обратитесь к администратору')
         role=p.pending_role.value; tickets=int(p.pending_tickets or 0); diamonds=int(p.pending_ruby_amount or 0); price=int(p.pending_total_price or 0)
         identity=[p.id,started,p.receipt_status,p.receipt_file_id,role,tickets,diamonds,price]
-        deadline=float(started)+300
+        deadline=None if p.receipt_status=='rejected' else float(started)+300
         db._ensure_collection_receipt_window(1)
     else:
         p=db.get_collection_entry(2,profile); row=db.get_collection_slot(2)
@@ -91,6 +91,58 @@ def check_draft(db, uid, profile, slot, rnd, expected):
     return snapshot
 
 
+def participation_state(db, uid, profile, slot, rnd):
+    from models import ParticipantRole
+    from party_android_topup import row as topup_row, quote as topup_quote
+    db._android_guest_identity(uid,profile)
+    db._android_check_round(slot,rnd)
+    p=db.get_participant(profile) if slot==1 else db.get_collection_entry(2,profile)
+    opened=db.is_collection_roster_open(slot)
+    current=getattr(getattr(p,'role',None),'value',getattr(p,'role',None))
+    pending=getattr(getattr(p,'pending_role',None),'value',None) if slot==1 else current
+    status=getattr(p,'receipt_status','none') or 'none'
+    result=dict(state='new',role=None,status=status,can_resume=False,can_topup=False,
+                can_dealer=False,can_sponsor=False,has_receipt=bool(getattr(p,'receipt_file_id',None)),
+                tickets=int(getattr(p,'tickets',0) or 0),diamonds=int(getattr(p,'ruby_amount',0) or 0),
+                price=int(getattr(p,'total_price',0) or 0),topups=[])
+    if not opened:
+        result['state']='closed'
+        return result
+    if current=='guest':
+        result.update(state='confirmed',role='guest')
+        return result
+    if pending in ('donat','ruby') and status in ('pending','processing') and (getattr(p,'receipt_file_id',None) or status=='processing'):
+        result.update(state='review',role=pending)
+    elif pending in ('donat','ruby') and (status=='rejected' or (slot==2 and status=='not_submitted') or (slot==1 and (current not in ('donat','ruby') or db._primary_live_setting(f'primary_payment_started:{profile}','')))):
+        result.update(state='rejected' if status=='rejected' else 'draft',role=pending)
+        try: draft_snapshot(db,uid,profile,slot,rnd)
+        except ValueError: result['state']='expired'
+        else: result['can_resume']=True
+    elif current in ('donat','ruby'):
+        result.update(state='confirmed',role=current)
+        try:
+            if slot==1: quote(db,uid,profile,slot,current,1,topup=True)
+            else: topup_quote(db,uid,profile,rnd,1)
+        except ValueError: pass
+        else: result['can_topup']=True
+        if slot==2:
+            rows=db.get_collection_two_topups(user_id=profile)[:100]
+            result['topups']=[topup_row(db,t,rnd) for t in rows]
+            if any(t.status in ('awaiting_receipt','pending_review','rejected') for t in rows):
+                result['can_topup']=False
+    if result['state']=='new':
+        for role,key in (('donat','can_dealer'),('ruby','can_sponsor')):
+            if slot==1:
+                minimum=int(db._primary_live_setting('min_tickets_override' if role=='donat' else 'min_ruby_override','3' if role=='donat' else '200'))
+            else: minimum=db.get_collection_two_thresholds()['min_tickets' if role=='donat' else 'min_ruby']
+            try: quote(db,uid,profile,slot,role,max(1,minimum))
+            except ValueError: pass
+            else: result[key]=True
+    if slot==1 and result['state'] in ('draft','review','rejected','expired'):
+        result.update(tickets=int(getattr(p,'pending_tickets',0) or 0),diamonds=int(getattr(p,'pending_ruby_amount',0) or 0),price=int(getattr(p,'pending_total_price',0) or 0))
+    return result
+
+
 class Payments:
     def __init__(self,engine,actor=current_actor): self.engine,self.actor=engine,actor
     def call(self,token,action,data,file_id=None):
@@ -105,6 +157,7 @@ class Payments:
         if type(slot) is not int or slot not in (1,2) or type(profile) is not int or abs(profile)!=uid or not isinstance(rnd,str) or not 1<=len(rnd)<=128: raise ChatError('invalid_request')
         try:
             with Database() as db:
+                if action=='state': return participation_state(db,uid,profile,slot,rnd)
                 if action in ('quote','begin'):
                     role=data.get('role'); amount=data.get('amount')
                     topup=data.get('topup',False)
@@ -207,7 +260,7 @@ def install_routes(app):
     async def endpoint(req):
         if not enabled(): return response({'error':'unavailable'},503)
         action=req.match_info['action']
-        if action not in ('quote','begin','draft','topup_quote','topup_begin','topup_mine','topup_draft'): return response({'error':'unknown_action'},404)
+        if action not in ('state','quote','begin','draft','topup_quote','topup_begin','topup_mine','topup_draft'): return response({'error':'unknown_action'},404)
         if req.content_length is None or req.content_length>8192: return response({'error':'invalid_request'},400)
         try: data=await req.json(); result=await run_background_db(service.call,token(req),action,data); return response(result)
         except ChatError as e: return response({'error':e.code},e.status)

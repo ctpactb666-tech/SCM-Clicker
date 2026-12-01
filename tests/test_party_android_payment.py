@@ -47,6 +47,28 @@ class PaymentTests(unittest.TestCase):
             db.get_collection_entry(2,self.uid).joined_at=datetime.now()-timedelta(minutes=6); db.db.commit()
         for d in (a,b):
             with self.assertRaises(ChatError):self.call('upload_commit',d,'late')
+    def test_participation_state_and_primary_retry(self):
+        for slot in (1,2):
+            args=self.args(slot)
+            before=self.call('state',args)
+            self.assertEqual(before['state'],'new')
+            self.assertTrue(before['can_dealer'])
+            self.assertFalse(before['can_topup'])
+            draft=self.begin(slot)
+            self.assertEqual(self.call('state',args)['state'],'draft')
+            self.call('upload_commit',draft,'proof'+str(slot))
+            review=self.call('state',args)
+            self.assertEqual(review['state'],'review')
+            self.assertFalse(review['can_dealer'])
+            self.assertFalse(review['can_resume'])
+        with Database() as db: db.reject_payment(self.uid)
+        retry=self.call('state',self.args(1))
+        self.assertEqual(retry['state'],'rejected')
+        self.assertTrue(retry['can_resume'])
+        replacement=self.call('draft',self.args(1))
+        self.assertIsNone(replacement['deadline'])
+        self.assertEqual(self.call('upload_commit',replacement,'fixed')['status'],'pending')
+
     def test_rejected_second_can_resubmit(self):
         d=self.begin(2); self.call('upload_commit',d,'proof')
         with Database() as db: db.review_collection_receipt(2,self.uid,False)

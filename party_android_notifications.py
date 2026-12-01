@@ -79,7 +79,7 @@ def staff_receipt_events(conn, now):
         for r in conn.execute(select(e.c.user_id,e.c.role,e.c.receipt_file_id,e.c.joined_at).where(e.c.collection_id==second.id,e.c.receipt_status=='pending',e.c.receipt_file_id.is_not(None))):
             add(2,r.user_id,r.role,r.receipt_file_id,r.joined_at,rnd)
         t=CollectionTopup.__table__
-        for r in conn.execute(select(t.c.id,t.c.user_id,t.c.role,t.c.receipt_file_id,t.c.created_at).where(t.c.collection_id==second.id,t.c.status=='pending',t.c.receipt_file_id.is_not(None))):
+        for r in conn.execute(select(t.c.id,t.c.user_id,t.c.role,t.c.receipt_file_id,t.c.created_at).where(t.c.collection_id==second.id,t.c.status=='pending_review',t.c.receipt_file_id.is_not(None))):
             add(2,r.user_id,r.role,r.receipt_file_id,r.created_at,rnd,r.id)
     return events
 
