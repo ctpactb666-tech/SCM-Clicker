@@ -73,20 +73,29 @@ def live(db, actor, slot, action, data):
         else:
             if db.db.get_bind().dialect.name=='sqlite': db._lock_primary_collection_capacity()
             row=db.db.query(CollectionSlot).filter_by(slot_number=2).with_for_update().first()
-            if row is None: raise ValueError('Сбор не настроен')
-            raw=json.loads(row.settings_json or '{}')
+            raw=json.loads(row.settings_json or '{}') if row is not None else {}
         db._android_check_receipt_admin(actor)
-        rnd=db.android_round_token(slot,row)
-        if not rnd or not db.is_collection_roster_open(slot): raise ValueError('Сбор закрыт')
+        rnd=db.android_round_token(slot,row) if slot==1 or row is not None else None
+        opened=bool(rnd and (slot==1 or row is not None) and db.is_collection_roster_open(slot))
         if slot==1:
-            if db._primary_live_setting('collection_1_game_invite_published_token','')==rnd: raise ValueError('Приглашение уже опубликовано')
+            invited=bool(rnd and db._primary_live_setting('collection_1_game_invite_published_token','')==rnd)
             method=db._primary_live_setting('payment_method',config.CURRENT_PAYMENT_METHOD)
             current=dict(time=db._primary_live_setting('party_time',''),announcement=db._primary_live_setting('party_announce_text',''),method=method,details=db._primary_live_setting('payment_details_'+method,''))
         else:
-            if raw.get('game_invitation'): raise ValueError('Приглашение уже опубликовано')
+            invited=bool(raw.get('game_invitation'))
             current=dict(time=raw.get('start_time',''),announcement=raw.get('announcement_text',''),method=raw.get('payment_method',''),details=raw.get('payment_details',''))
         revision=digest([slot,rnd,current])
-        if action=='live_settings': return dict(slot=slot,round=rnd,revision=revision,**current)
+        locked_reason='Сбор не настроен' if slot==2 and row is None else 'Сбор закрыт' if not opened else 'Приглашение уже опубликовано' if invited else ''
+        can_edit=not locked_reason
+        def pending_payment():
+            if slot==1:
+                return bool(db.db.query(Participant).filter(Participant.pending_role.is_not(None)).first() or db.db.query(Settings).filter(Settings.key.like('primary_payment_started:%')).first())
+            if row is None: return False
+            return bool(db.db.query(CollectionEntry).filter_by(collection_id=row.id,role='donat').filter(CollectionEntry.approved_at.is_(None)).first() or db.db.query(CollectionTopup).filter_by(collection_id=row.id).filter(CollectionTopup.status.in_(['pending_review','awaiting_receipt'])).first())
+        if action=='live_settings':
+            payment_reason=locked_reason or ('Сначала обработайте незавершённые заявки' if pending_payment() else '')
+            return dict(slot=slot,round=rnd or '',revision=revision,open=opened,can_edit_announcement=can_edit,can_edit_payment=not payment_reason,locked_reason=locked_reason,payment_locked_reason=payment_reason,**current)
+        if locked_reason: raise ValueError(locked_reason)
         if data.get('confirm') is not True or data.get('round')!=rnd or data.get('revision')!=revision: raise ChatError('stale_selection',409)
         vals={}
         if action=='live_announcement':
@@ -108,10 +117,10 @@ def live(db, actor, slot, action, data):
             if comment.strip(): details+=f'\n💬 {sanitize_text(comment.strip())}'
             # Do not switch credentials while a payment or review may refer to the old ones.
             if slot==1:
-                if db.db.query(Participant).filter(Participant.pending_role.is_not(None)).first() or db.db.query(Settings).filter(Settings.key.like('primary_payment_started:%')).first(): raise ValueError('Сначала обработайте незавершённые заявки')
+                if pending_payment(): raise ValueError('Сначала обработайте незавершённые заявки')
                 vals={'payment_method':method,'payment_details_'+method:details}
             else:
-                if db.db.query(CollectionEntry).filter_by(collection_id=row.id,role='donat').filter(CollectionEntry.approved_at.is_(None)).first() or db.db.query(CollectionTopup).filter_by(collection_id=row.id).filter(CollectionTopup.status.in_(['pending_review','awaiting_receipt'])).first(): raise ValueError('Сначала обработайте незавершённые заявки')
+                if pending_payment(): raise ValueError('Сначала обработайте незавершённые заявки')
                 raw.update(payment_method=method,payment_details=details)
             detail=dict(previous_method=current['method'],method=method) # Never log payment credentials.
         else: raise ChatError('unknown_action',404)

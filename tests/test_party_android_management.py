@@ -62,10 +62,30 @@ class ManagementTests(unittest.TestCase):
         with Database() as db:
             p=db.get_participant(self.uid);p.pending_role=ParticipantRole.DONAT;db.db.commit()
         a=self.call('live_settings',slot=1)
+        self.assertTrue(a['can_edit_announcement'])
+        self.assertFalse(a['can_edit_payment'])
+        self.assertEqual(a['payment_locked_reason'],'Сначала обработайте незавершённые заявки')
         self.denied(409,'live_payment',slot=1,round=a['round'],revision=a['revision'],confirm=True,method='sbp',phone='new',bank='new')
     def test_closed_and_invited(self):
         with Database() as db:db.set_setting('collection_1_game_invite_published_token','day')
-        self.denied(409,'live_settings',slot=1)
+        a=self.call('live_settings',slot=1)
+        self.assertFalse(a['can_edit_announcement'])
+        self.assertFalse(a['can_edit_payment'])
+        self.assertEqual(a['locked_reason'],'Приглашение уже опубликовано')
+        self.assertEqual(a['details'],'old1')
+        self.denied(409,'live_announcement',slot=1,round=a['round'],revision=a['revision'],confirm=True,time='15:00',announcement='Blocked')
+        with Database() as db: db.set_setting('collection_open','0')
+        a=self.call('live_settings',slot=1)
+        self.assertFalse(a['open'])
+        self.assertFalse(a['can_edit_payment'])
+        self.assertEqual(a['locked_reason'],'Сбор закрыт')
+        self.denied(409,'live_payment',slot=1,round=a['round'],revision=a['revision'],confirm=True,method='sbp',phone='new',bank='new')
+        with Database() as db:
+            from models import CollectionSlot
+            db.db.query(CollectionSlot).filter_by(slot_number=2).delete();db.db.commit()
+        a=self.call('live_settings',slot=2)
+        self.assertFalse(a['open'])
+        self.assertEqual(a['locked_reason'],'Сбор не настроен')
         with Database() as db:db.set_setting('dynamic_admin_ids','')
         self.actor=56;self.role='admin';self.denied(403,'live_settings',slot=2)
     def test_external_profile_not_registration(self):
