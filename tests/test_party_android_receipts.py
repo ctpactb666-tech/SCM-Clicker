@@ -89,3 +89,37 @@ class ReceiptsTests(unittest.TestCase):
         with self.assertRaises(ValueError):media_type(b'<html>')
         buf=BoundedBuffer(); buf.seek(MAX_MEDIA)
         with self.assertRaises(ValueError):buf.write(b'x')
+
+class ReceiptDownloadTests(unittest.IsolatedAsyncioTestCase):
+    async def test_download_without_size_and_with_bounded_stream(self):
+        from party_android_receipts import fetch_receipt_media
+        class Response:
+            status=200
+            content_length=None
+            def __init__(self,payload=None,raw=b''):
+                self.payload=payload; self.raw=raw; self.content=self
+            async def __aenter__(self): return self
+            async def __aexit__(self,*args): pass
+            async def json(self): return self.payload
+            async def iter_chunked(self,size):
+                yield self.raw
+        class Session:
+            async def __aenter__(self): return self
+            async def __aexit__(self,*args): pass
+            def post(self,url,**kw):
+                assert kw['json']=={'file_id':'proof'} and not kw['allow_redirects']
+                return Response({'ok':True,'result':{'file_path':'photos/file.jpg'}})
+            def get(self,url,**kw):
+                assert url.endswith('/photos/file.jpg') and not kw['allow_redirects']
+                return Response(raw=b'\xff\xd8\xffsample')
+        raw,mime=await fetch_receipt_media('test-token','proof',lambda **kw:Session())
+        self.assertEqual(raw,b'\xff\xd8\xffsample')
+        self.assertEqual(mime,'image/jpeg')
+        class Oversized(Session):
+            def get(self,url,**kw):
+                response=Response(raw=b'x')
+                response.content_length=MAX_MEDIA+1
+                return response
+        with self.assertRaises(ChatError) as exc:
+            await fetch_receipt_media('test-token','proof',lambda **kw:Oversized())
+        self.assertEqual(exc.exception.status,413)

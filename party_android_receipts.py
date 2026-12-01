@@ -174,6 +174,55 @@ def media_type(raw):
     raise ValueError('unsupported receipt')
 
 
+async def fetch_receipt_media(bot_token, file_id, session_factory=None):
+    """Use the official Bot API and bounded streaming for all receipt types.
+    Never log the token, file ID, URL, or exception message (may contain credentials).
+    """
+    import aiohttp
+    import asyncio
+    from urllib.parse import quote
+    if not isinstance(file_id,str) or not file_id or not bot_token:
+        raise ChatError('media_unavailable',502)
+    stage='get_file'
+    try:
+        factory=session_factory or aiohttp.ClientSession
+        async with factory(timeout=aiohttp.ClientTimeout(total=25,connect=8)) as session:
+            base='https://api.telegram.org'
+            async with session.post(base+'/bot'+bot_token+'/getFile',json={'file_id':file_id},allow_redirects=False) as response:
+                if response.status!=200: raise ChatError('telegram_file_unavailable',502)
+                payload=await response.json()
+            f=payload.get('result') if payload.get('ok') is True else None
+            path=f.get('file_path') if isinstance(f,dict) else None
+            size=f.get('file_size') if isinstance(f,dict) else None
+            if not isinstance(path,str) or not path or any(x in ('','..','.') for x in path.split('/')):
+                raise ChatError('telegram_file_unavailable',502)
+            if size is not None and (type(size) is not int or size<=0):
+                raise ChatError('invalid_media',409)
+            if size is not None and size>MAX_MEDIA: raise ChatError('media_too_large',413)
+            stage='download'
+            async with session.get(base+'/file/bot'+bot_token+'/'+quote(path,safe='/'),allow_redirects=False) as response:
+                if response.status!=200: raise ChatError('telegram_file_unavailable',502)
+                if response.content_length is not None and response.content_length>MAX_MEDIA:
+                    raise ChatError('media_too_large',413)
+                raw=bytearray()
+                async for chunk in response.content.iter_chunked(65536):
+                    if len(raw)+len(chunk)>MAX_MEDIA: raise ChatError('media_too_large',413)
+                    raw.extend(chunk)
+                if not raw: raise ChatError('media_unavailable',502)
+            stage='format'
+            try: mime=media_type(raw)
+            except ValueError: raise ChatError('unsupported_receipt_format',415) from None
+            return bytes(raw),mime
+    except asyncio.CancelledError:
+        raise
+    except ChatError as exc:
+        log.warning('Receipt media retrieval rejected stage=%s code=%s',stage,exc.code)
+        raise
+    except Exception as exc:
+        log.warning('Receipt media retrieval failed stage=%s type=%s',stage,type(exc).__name__)
+        raise ChatError('media_unavailable',502) from None
+
+
 def install_routes(app):
     from aiohttp import web
     from models import engine
@@ -191,21 +240,8 @@ def install_routes(app):
         try:
             result=await run_background_db(service.call,token,action,data)
             if action in ('media','archive_media','topup_media','own_media'):
-                from aiogram import Bot
                 from config import config
-                try:
-                    async with Bot(token=config.BOT_TOKEN) as bot:
-                        f=await bot.get_file(result)
-                        if not f.file_path: return reply({'error':'media_unavailable'},502)
-                        if f.file_size is not None and not 0<f.file_size<=MAX_MEDIA: return reply({'error':'media_too_large' if f.file_size>MAX_MEDIA else 'invalid_media'},413 if f.file_size>MAX_MEDIA else 409)
-                        buf=BoundedBuffer(); await bot.download_file(f.file_path,destination=buf,timeout=20)
-                        raw=buf.getvalue()
-                        if not raw: return reply({'error':'media_unavailable'},502)
-                        try: mime=media_type(raw)
-                        except ValueError: return reply({'error':'unsupported_receipt_format'},415)
-                except Exception as exc:
-                    log.warning('Receipt media retrieval failed (%s)',type(exc).__name__)
-                    return reply({'error':'media_unavailable'},502)
+                raw,mime=await fetch_receipt_media(config.BOT_TOKEN,result)
                 if await run_background_db(service.call,token,action,data)!=result: raise ChatError('stale_selection',409)
                 return web.Response(body=raw,content_type=mime,headers={'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Content-Disposition':'attachment'})
             if action in ('review','topup_review'):
