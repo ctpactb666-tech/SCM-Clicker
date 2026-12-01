@@ -104,18 +104,20 @@ class Chat:
         if not isinstance(data, dict):
             raise ChatError('invalid_request')
         with self.engine.begin() as conn:
-            # Serialise chat operations across workers. Keep account checks in the same transaction.
+            # Sync is strictly read-only: do not queue it behind other readers.
+            # All mutations retain the existing exclusive transaction lock.
+            read_only = action == 'sync'
             if conn.dialect.name == 'sqlite':
-                conn.exec_driver_sql('BEGIN IMMEDIATE')
+                conn.exec_driver_sql('BEGIN' if read_only else 'BEGIN IMMEDIATE')
             elif conn.dialect.name == 'postgresql':
-                conn.execute(text('SELECT pg_advisory_xact_lock(1935894637, 35)'))
+                conn.execute(text('SELECT pg_advisory_xact_lock_shared(1935894637, 35)' if read_only else 'SELECT pg_advisory_xact_lock(1935894637, 35)'))
             else:
                 raise RuntimeError('unsupported database')
             uid, role, nickname = self.actor(conn, token)
             staff = role in ('admin', 'superadmin')
             root = role == 'superadmin'
             now = self.clock()
-            if not conn.scalar(select(ROOM.c.id).where(ROOM.c.id == 'scm')):
+            if not read_only and not conn.scalar(select(ROOM.c.id).where(ROOM.c.id == 'scm')):
                 conn.execute(insert(ROOM).values(id='scm', title='SCM CHAT', kind='public', archived=False))
             def profile_meta(p):
                 last = p['last_seen'] if p else None
