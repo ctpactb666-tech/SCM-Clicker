@@ -96,7 +96,7 @@ jobs:
       matrix:
         include:
           - backend: sqlite
-            database: sqlite:///${{ github.workspace }}/data/legacy-upgrade.db
+            database: sqlite
           - backend: postgres
             database: postgresql+psycopg2://scm_test:scm_test_only@localhost:5432/scm_validation
     services:
@@ -115,7 +115,6 @@ jobs:
           --health-retries 6
     env:
       DATABASE_URL: ${{ matrix.database }}
-      CLICKER_DATABASE_URL: sqlite:///${{ github.workspace }}/data/legacy-clicker.db
       SCM_PARTY_ANDROID_ENABLED: '0'
     steps:
       - uses: actions/checkout@v4
@@ -126,6 +125,13 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
+      - name: Configure absolute test database paths
+        run: |
+          mkdir -p "$GITHUB_WORKSPACE/data"
+          if [ "${{ matrix.backend }}" = sqlite ]; then
+            echo "DATABASE_URL=sqlite:///$GITHUB_WORKSPACE/data/legacy-upgrade.db" >> "$GITHUB_ENV"
+          fi
+          echo "CLICKER_DATABASE_URL=sqlite:///$GITHUB_WORKSPACE/data/legacy-clicker.db" >> "$GITHUB_ENV"
       - name: Install candidate dependencies
         run: |
           mkdir -p data
