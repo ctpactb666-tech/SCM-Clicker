@@ -2,6 +2,7 @@
 import asyncio
 import hashlib
 import hmac
+import logging
 import time
 import os
 import re
@@ -13,6 +14,8 @@ from pathlib import Path
 
 MAX_APK = 100 * 1024 * 1024
 QUOTA = 1024 * 1024 * 1024
+ORPHAN_GRACE = 3600
+log = logging.getLogger(__name__)
 
 
 def managed_url(checksum):
@@ -73,6 +76,49 @@ def file_matches(path, checksum, size):
     except OSError: return False
 
 
+def prune_releases(engine):
+    """Delete only superseded managed APK blobs, after catalogue commits.
+    Serialize with catalogue writers; retain the public release and private candidate.
+    Historical public metadata is not an entitlement to download.
+    """
+    directory=root()
+    if directory is None or directory.is_symlink() or not directory.is_dir():
+        return
+    from sqlalchemy import select, delete, text
+    from party_android_chat import RELEASE
+    from party_android_delivery import latest_release, candidate_latest, candidate_table
+    try:
+        with engine.begin() as conn:
+            if conn.dialect.name=='sqlite': conn.exec_driver_sql('BEGIN IMMEDIATE')
+            elif conn.dialect.name=='postgresql': conn.execute(text('SELECT pg_advisory_xact_lock(1935894637, 35)'))
+            else: return
+            public=latest_release(conn)
+            candidate=candidate_latest(conn)
+            if public and candidate and candidate['version_code']<=public['version_code']:
+                candidate=None
+            keep={r['sha256'] for r in (public,candidate) if r}
+            t=candidate_table()
+            known=set(conn.execute(select(RELEASE.c.sha256)).scalars())|set(conn.execute(select(t.c.sha256)).scalars())
+            for path in directory.iterdir():
+                if not re.fullmatch(r'[0-9a-f]{64}\.apk',path.name) or path.is_symlink() or not path.is_file():
+                    continue
+                checksum=path.stem
+                if checksum in keep: continue
+                try:
+                    # Fresh unregistered blobs may belong to an in-flight upload.
+                    if checksum in known or time.time()-path.stat().st_mtime>=ORPHAN_GRACE:
+                        path.unlink(missing_ok=True)
+                except OSError:
+                    log.warning('Could not remove superseded managed APK; will retry')
+            if candidate:
+                conn.execute(delete(t).where(t.c.version_code<candidate['version_code']))
+            else:
+                conn.execute(delete(t))
+    except Exception:
+        # A cleanup error must not turn a committed release into an apparent failure.
+        log.exception('Managed APK cleanup deferred')
+
+
 def install_routes(app,service):
     from aiohttp import web
     from db_offload import run_background_db
@@ -100,7 +146,9 @@ def install_routes(app,service):
             elif conn.dialect.name=='postgresql': conn.execute(text('SELECT pg_advisory_xact_lock(1935894637, 35)'))
             else: raise ChatError('unavailable',503)
             require_activated(conn,uid,'superadmin')
-            return stage_candidate(conn,uid,time.time(),data)
+            result=stage_candidate(conn,uid,time.time(),data)
+        prune_releases(service.engine)
+        return result
     async def upload(req):
         directory=root()
         if not enabled() or directory is None: return reply({'error':'unavailable'},503)
@@ -128,6 +176,7 @@ def install_routes(app,service):
             path=None
             try:
                 directory.mkdir(mode=0o700,parents=True,exist_ok=True)
+                await run_background_db(prune_releases,service.engine)
                 used=sum(p.stat().st_size for p in directory.iterdir() if p.is_file())
                 if used+size>QUOTA: return reply({'error':'storage_full'},507)
                 h=hashlib.sha256(); total=0
@@ -164,5 +213,18 @@ def install_routes(app,service):
         path=directory/(checksum+'.apk')
         if not await asyncio.to_thread(file_matches,path,checksum,metadata['size']): return reply({'error':'not_found'},404)
         return web.FileResponse(path,headers={'Cache-Control':'private, no-store','Content-Type':'application/vnd.android.package-archive','Content-Disposition':'attachment; filename="SCM-Party.apk"','X-Content-Type-Options':'nosniff'})
+    async def cleanup_loop():
+        while True:
+            await run_background_db(prune_releases,service.engine)
+            await asyncio.sleep(900)
+    async def cleanup_context(application):
+        task=asyncio.create_task(cleanup_loop())
+        try:
+            yield
+        finally:
+            task.cancel()
+            try: await task
+            except asyncio.CancelledError: pass
+    app.cleanup_ctx.append(cleanup_context)
     app.router.add_post('/api/party/android/apk/upload',upload)
     app.router.add_get('/api/party/android/apk/{sha256:[0-9a-f]{64}}.apk',download)

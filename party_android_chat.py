@@ -100,6 +100,13 @@ class Chat:
         self.engine, self.actor, self.clock = engine, actor, clock
 
     def call(self, token, action, data=None):
+        result=self._call(token,action,data)
+        if action in ('release_stage','release_promote','release_publish'):
+            from party_android_apk import prune_releases
+            prune_releases(self.engine)
+        return result
+
+    def _call(self, token, action, data=None):
         data = {} if data is None else data
         if not isinstance(data, dict):
             raise ChatError('invalid_request')

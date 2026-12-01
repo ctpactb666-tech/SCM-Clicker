@@ -68,6 +68,38 @@ class DeliveryTests(unittest.TestCase):
         self.assertIsNone(self.call(1,'release_candidate_latest')['release'])
         self.assertTrue(any(e['id']=='update:38' for e in self.call(3,'notifications')['notifications']))
 
+    def test_only_latest_public_and_private_apks_retained(self):
+        from party_android_apk import managed_url, prune_releases
+        directory=Path(os.environ['SCM_PARTY_APK_DIR']);directory.mkdir(exist_ok=True)
+        def fixture(code):
+            raw=('release-'+str(code)).encode()
+            checksum=hashlib.sha256(raw).hexdigest()
+            (directory/(checksum+'.apk')).write_bytes(raw)
+            return dict(version_code=code,version_name=str(code),url=managed_url(checksum),sha256=checksum,size=len(raw),notes='',confirm=True)
+        def promote(r):
+            self.call(1,'release_promote',version_code=r['version_code'],sha256=r['sha256'],tested=True,confirm=True)
+        def exists(r):
+            return (directory/(r['sha256']+'.apk')).exists()
+        a=fixture(40);self.call(1,'release_stage',**a);promote(a)
+        b=fixture(41);self.call(1,'release_stage',**b)
+        self.assertTrue(exists(a));self.assertTrue(exists(b))
+        c=fixture(42);self.call(1,'release_stage',**c)
+        self.assertTrue(exists(a));self.assertFalse(exists(b));self.assertTrue(exists(c))
+        with self.assertRaises(ChatError): self.call(1,'release_download_access',sha256=b['sha256'])
+        self.assertEqual(self.call(3,'release_latest',version_code=1)['release']['version_code'],40)
+        with self.assertRaises(ChatError): self.call(3,'release_download_access',sha256=c['sha256'])
+        promote(c)
+        self.assertFalse(exists(a));self.assertTrue(exists(c))
+        with self.assertRaises(ChatError): self.call(3,'release_download_access',sha256=a['sha256'])
+        self.assertEqual(self.call(3,'release_latest',version_code=1)['release']['version_code'],42)
+        self.assertEqual(len(self.call(1,'release_history')['releases']),2)
+        unrelated=directory/'notes.txt';unrelated.write_text('keep')
+        orphan=directory/('f'*64+'.apk');orphan.write_bytes(b'orphan')
+        prune_releases(self.engine)
+        self.assertTrue(unrelated.exists());self.assertTrue(orphan.exists())
+        os.utime(orphan,(1,1));prune_releases(self.engine)
+        self.assertFalse(orphan.exists());self.assertTrue(exists(c))
+
     def test_approved_url(self):
         self.assertTrue(approved_url('https://downloads.example.org/a/b.apk'))
         for url in ('http://downloads.example.org/a.apk','https://downloads.example.org.evil/a.apk','https://downloads.example.org@evil.org/a.apk','https://downloads.example.org:443/a.apk','https://downloads.example.org/a.apk?key=1','https://downloads.example.org/../a.apk','https://downloads.example.org/a%2f.apk','https://downloads.example.org//a.apk','https://downloads.example.org/a.apk#x'):

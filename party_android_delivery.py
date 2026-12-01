@@ -123,13 +123,14 @@ def handle(conn, uid, role, token, now, action, data):
         checksum=data.get('sha256')
         from party_android_apk import managed_url
         url=managed_url(checksum)
-        row=conn.execute(select(RELEASE).where(RELEASE.c.sha256==checksum,RELEASE.c.url==url).limit(1)).mappings().first() if url else None
+        latest=latest_release(conn)
+        row=latest if url and latest and latest['sha256']==checksum and latest['url']==url else None
         if not row:
             from party_android_activation import require_activated
             try: require_activated(conn,uid,role)
             except ChatError: raise ChatError('not_found',404) from None
-            t=candidate_table()
-            row=conn.execute(select(t).where(t.c.sha256==checksum,t.c.url==url).limit(1)).mappings().first() if url else None
+            candidate=candidate_latest(conn)
+            row=candidate if url and candidate and candidate['sha256']==checksum and candidate['url']==url and (not latest or candidate['version_code']>latest['version_code']) else None
         if not row: raise ChatError('not_found',404)
         return {'size':row['size']}
     if action in ('release_candidate_latest','release_stage','release_promote'):
