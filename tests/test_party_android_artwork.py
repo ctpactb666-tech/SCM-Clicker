@@ -7,6 +7,13 @@ from party_android_artwork import Artwork
 from party_android_chat import ChatError
 
 class ArtworkTests(unittest.TestCase):
+    def test_reject_truncated_video(self):
+        from party_android_artwork import validate_media
+        with self.assertRaises(ChatError):
+            validate_media(b'\x00\x00\x00\x10ftypisom0000')
+        with self.assertRaises(ChatError):
+            validate_media(b'not a media file')
+
     def test_replace_and_permissions(self):
         engine=create_engine('sqlite://')
         self.addCleanup(engine.dispose)

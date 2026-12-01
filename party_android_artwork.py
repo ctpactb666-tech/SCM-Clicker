@@ -30,8 +30,21 @@ def validate_media(raw):
                 im.verify()
             return mime
         except Exception as exc: raise ChatError('invalid_artwork',415) from exc
-    if len(raw)>=16 and raw[4:8]==b'ftyp' and 16<=int.from_bytes(raw[:4],'big')<=len(raw):
-        return 'video/mp4'
+    if len(raw)>=16 and raw[4:8]==b'ftyp':
+        # Check the complete top-level MP4 container, not only its magic bytes.
+        offset=0; kinds=set(); valid=True
+        while offset<len(raw):
+            if len(raw)-offset<8: valid=False; break
+            size=int.from_bytes(raw[offset:offset+4],'big')
+            kind=raw[offset+4:offset+8]; header=8
+            if size==1:
+                if len(raw)-offset<16: valid=False; break
+                size=int.from_bytes(raw[offset+8:offset+16],'big'); header=16
+            elif size==0: size=len(raw)-offset
+            if size<header or offset+size>len(raw): valid=False; break
+            if size>header: kinds.add(kind)
+            offset+=size
+        if valid and {b'ftyp',b'moov',b'mdat'}<=kinds: return 'video/mp4'
     raise ChatError('invalid_artwork',415)
 
 class Artwork:
