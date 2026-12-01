@@ -1,19 +1,53 @@
 """Native collection management uses the same admission and refund transactions as Telegram."""
 import json
 import logging
-from sqlalchemy import Table, Column, Integer, BigInteger, String, Text, select
+import re
+from sqlalchemy import Table, Column, Integer, BigInteger, String, Text, select, ForeignKey, delete
 from party_android_chat import ChatError, current_actor
 
 log = logging.getLogger(__name__)
 AUDIT = None
+CONTACT = None
 
 def install(md):
-    global AUDIT
+    global AUDIT, CONTACT
+    CONTACT = Table('party_android_staff_contact', md,
+        Column('uid', BigInteger, ForeignKey('participants.user_id', ondelete='CASCADE'), primary_key=True, autoincrement=False),
+        Column('phone', String(16), nullable=False))
     AUDIT = Table('party_android_collection_audit', md,
         Column('id', Integer, primary_key=True, autoincrement=True),
         Column('actor', BigInteger, nullable=False), Column('target', BigInteger, nullable=False),
         Column('action', String(20), nullable=False), Column('slot', Integer, nullable=False),
         Column('detail', Text, nullable=False), Column('created', BigInteger, nullable=False))
+
+def staff_contact(db, actor, action, data):
+    from models import Participant
+    target=data.get('uid')
+    if type(target) is not int or target==0 or not -(2**63)<target<2**63:
+        raise ChatError('invalid_uid')
+    try:
+        db._lock_primary_collection_capacity()
+        db._android_check_receipt_admin(actor)
+        profile=db.db.query(Participant).filter_by(user_id=target).with_for_update().first()
+        if profile is None: raise ChatError('not_found',404)
+        old=db.db.execute(select(CONTACT.c.phone).where(CONTACT.c.uid==target)).scalar_one_or_none() or ''
+        if action=='staff_contact_get':
+            return {'uid':target,'phone':old}
+        if data.get('confirm') is not True: raise ChatError('confirmation_required')
+        raw=data.get('phone')
+        if not isinstance(raw,str) or len(raw)>40 or not re.fullmatch(r'[+0-9 ()-]*',raw):
+            raise ChatError('invalid_phone')
+        phone=re.sub(r'[ ()-]','',raw)
+        if phone and not re.fullmatch(r'\+?[0-9]{7,15}',phone): raise ChatError('invalid_phone')
+        if old!=phone:
+            db.db.execute(delete(CONTACT).where(CONTACT.c.uid==target))
+            if phone: db.db.execute(CONTACT.insert().values(uid=target,phone=phone))
+            db._android_collection_audit(actor,'staff_contact',0,target,{'changed':True,'present':bool(phone)})
+        db.db.commit()
+        return {'uid':target,'phone':phone}
+    except PermissionError as exc: raise ChatError('forbidden',403) from exc
+    finally: db.db.rollback()
+
 
 def get_admin_collection_participants(db, collection_slot: int) -> list[dict]:
     """Read both independent live rosters without mixing main and extra profiles."""
@@ -206,6 +240,8 @@ class Collections:
                 return {'participants': roster_projection(db,rows,staff=role in ('admin','superadmin'))}
         if role not in ('admin', 'superadmin'):
             raise ChatError('forbidden', 403)
+        if action in ('staff_contact_get','staff_contact_set'):
+            with Database() as db: return staff_contact(db,uid,action,data)
         if action in ('users','staff_list','staff_role'):
             from party_android_management import directory
             with Database() as db: return directory(db,uid,action,data)
@@ -406,7 +442,7 @@ def install_routes(app):
         def reply(data,status=200): return web.json_response(data,status=status,headers={'Cache-Control':'no-store'})
         if not enabled(): return reply({'error':'unavailable'},503)
         action=req.match_info['action']
-        if action not in ('wallet','roster','public_roster','round_details','eligibility','audit','remove','move','guest_offer','guest_e','guest_pass','block','unblock','settings','find_participant','manual_add','threshold','guest_config','cancel_round','finish_round','random_draw','open_preview','open_round','wizard_preview','wizard_save','users','staff_list','staff_role','live_settings','live_announcement','live_payment'): return reply({'error':'unknown_action'},404)
+        if action not in ('wallet','roster','public_roster','round_details','eligibility','audit','remove','move','guest_offer','guest_e','guest_pass','block','unblock','settings','find_participant','manual_add','threshold','guest_config','cancel_round','finish_round','random_draw','open_preview','open_round','wizard_preview','wizard_save','users','staff_list','staff_role','staff_contact_get','staff_contact_set','live_settings','live_announcement','live_payment'): return reply({'error':'unknown_action'},404)
         if req.content_length is None or req.content_length>8192: return reply({'error':'invalid_request'},400)
         auth=req.headers.get('Authorization',''); token=auth[7:] if auth.startswith('Bearer ') else ''
         try: data=await req.json()

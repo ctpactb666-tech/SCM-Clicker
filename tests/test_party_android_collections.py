@@ -57,6 +57,22 @@ class NativeCollectionsTests(unittest.TestCase):
         self.assertEqual(row['telegram_uid'],1234567)
         self.assertEqual(row['staff_role'],'admin')
 
+    def test_staff_contact_private_and_replaceable(self):
+        with patch.object(Database,'_android_check_receipt_admin',return_value=None):
+            self.assertEqual(self.call('staff_contact_get',uid=1234567)['phone'],'')
+            self.denied(400,'staff_contact_set',uid=1234567,phone='1234567')
+            self.denied(400,'staff_contact_set',uid=1234567,phone='invalid',confirm=True)
+            self.assertEqual(self.call('staff_contact_set',uid=1234567,phone='+7 (900) 123-45-67',confirm=True)['phone'],'+79001234567')
+            self.role='user'
+            self.denied(403,'staff_contact_get',uid=1234567)
+            self.denied(403,'staff_contact_set',uid=1234567,phone='',confirm=True)
+            self.assertNotIn('phone',self.call('public_roster',slot=1)['participants'][0])
+            self.role='superadmin'
+            self.assertEqual(self.call('staff_contact_get',uid=1234567)['phone'],'+79001234567')
+            self.call('staff_contact_set',uid=1234567,phone='',confirm=True)
+            self.assertEqual(self.call('staff_contact_get',uid=1234567)['phone'],'')
+            self.assertNotIn('79001234567',json.dumps(self.call('audit')))
+
     def test_remove_audit_and_no_duplicate(self):
         result=self.call('remove',**self.args()); self.assertEqual(result['refund'],{'e':0,'pass':False})
         self.denied(409,'remove',**self.args())
