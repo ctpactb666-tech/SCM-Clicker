@@ -78,12 +78,22 @@ def get_admin_collection_participants(db, collection_slot: int) -> list[dict]:
         row["nick"].casefold(), row["user_id"]))
 
 
-def guest_offer(db, uid, slot):
+def wallet_summary(db, uid):
+    """Read the wallet independently of any collection or registration offer."""
     from sqlalchemy import inspect
+    chat = db.get_guest_wallet_chat_id()
+    passes=[]
+    if inspect(db.db.connection()).has_table('scm_roulette_inventory'):
+        from roulette_features import RouletteInventory
+        passes=[{'id':p.id,'title':p.title} for p in db.db.query(RouletteInventory).filter_by(user_id=uid,kind='pass',status='active').order_by(RouletteInventory.id).limit(30)]
+    return {'balance': db.get_user_plus_total(chat, uid) if chat else None,
+            'passes': passes}
+
+
+def guest_offer(db, uid, slot):
     from models import ParticipantRole
     profile = db.android_guest_profile(uid)
     wait = db.paid_guest_wait_message(uid)
-    chat = db.get_guest_wallet_chat_id()
     if slot == 1:
         cap = db._primary_capacity_limits()["guest"]
         mode = db._primary_guest_mode()
@@ -100,15 +110,12 @@ def guest_offer(db, uid, slot):
         offer = db.get_collection_two_e_guest_availability()
         cost, available = offer['cost'], offer['available']
         if db.get_collection_entry(2,profile) is not None: available=0
-    passes=[]
-    if inspect(db.db.connection()).has_table('scm_roulette_inventory'):
-        from roulette_features import RouletteInventory
-        passes=[{'id':p.id,'title':p.title} for p in db.db.query(RouletteInventory).filter_by(user_id=uid,kind='pass',status='active').order_by(RouletteInventory.id).limit(30)]
+    wallet = wallet_summary(db, uid)
     from account_access import require_collection_identity
     try: require_collection_identity(db.db, profile)
     except ValueError: available=0
     return {'slot':slot,'round':db.android_round_token(slot),'profile_id':profile,'cost':cost,'available':available,
-            'balance':db.get_user_plus_total(chat,uid) if chat else 0,'passes':passes,'wait_message':wait,'period_days':14}
+            **wallet,'wait_message':wait,'period_days':14}
 
 
 def guest_action(uid, action, data):
@@ -149,6 +156,9 @@ class Collections:
             raise ChatError('invalid_request')
         with self.engine.connect() as conn:
             uid, role, _ = self.actor(conn, token)
+        if action == 'wallet':
+            with Database() as db:
+                return wallet_summary(db, uid)
         if action in ('guest_offer','guest_e','guest_pass'):
             return guest_action(uid, action, data)
         if action == 'eligibility':
@@ -364,7 +374,7 @@ def install_routes(app):
         def reply(data,status=200): return web.json_response(data,status=status,headers={'Cache-Control':'no-store'})
         if not enabled(): return reply({'error':'unavailable'},503)
         action=req.match_info['action']
-        if action not in ('roster','public_roster','eligibility','audit','remove','move','guest_offer','guest_e','guest_pass','block','unblock','settings','find_participant','manual_add','threshold','guest_config','cancel_round','finish_round','random_draw','open_preview','open_round','wizard_preview','wizard_save','users','staff_list','staff_role','live_settings','live_announcement','live_payment'): return reply({'error':'unknown_action'},404)
+        if action not in ('wallet','roster','public_roster','eligibility','audit','remove','move','guest_offer','guest_e','guest_pass','block','unblock','settings','find_participant','manual_add','threshold','guest_config','cancel_round','finish_round','random_draw','open_preview','open_round','wizard_preview','wizard_save','users','staff_list','staff_role','live_settings','live_announcement','live_payment'): return reply({'error':'unknown_action'},404)
         if req.content_length is None or req.content_length>8192: return reply({'error':'invalid_request'},400)
         auth=req.headers.get('Authorization',''); token=auth[7:] if auth.startswith('Bearer ') else ''
         try: data=await req.json()

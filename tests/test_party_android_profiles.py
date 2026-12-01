@@ -41,6 +41,14 @@ class ProfileTests(unittest.TestCase):
         self.now+=6
         self.call(3,'avatar_set',avatar=None)
         self.assertIsNone(self.call(3,'avatar_get')['avatar'])
+    def test_avatar_persists_across_service_restart(self):
+        version=self.call(3,'avatar_set',avatar=avatar())['avatar_version']
+        restarted=Chat(self.engine,self.chat.actor,lambda:self.now+10)
+        self.assertEqual(restarted.call(3,'profile')['avatar_version'],version)
+        self.assertEqual(restarted.call(3,'avatar_get')['avatar_version'],version)
+        self.assertTrue(restarted.call(3,'avatar_get')['avatar'])
+        self.assertIsNone(restarted.call(4,'avatar_get')['avatar'])
+
     def test_avatar_rejects_invalid_and_large(self):
         for value in ('not b64!', 'YQ==', 'a'*350000, avatar((2049,1)),avatar(fmt='GIF')):
             self.deny(400,3,'avatar_set',avatar=value)

@@ -108,6 +108,15 @@ class NativeGuestActionsTests(unittest.TestCase):
         self.assertEqual(c.exception.status,status)
     def balance(self):
         with Database() as db: return db.get_user_plus_total(self.chat,self.uid)
+    def test_wallet_independent_of_closed_rounds(self):
+        with Database() as db:
+            db.set_setting('collection_open','0')
+            db.configure_collection_slot(2,status='closed')
+        result=self.call('wallet')
+        self.assertEqual(result['balance'],24000)
+        self.assertEqual(len(result['passes']),1)
+        self.assertEqual(self.call('wallet',slot=999,uid=self.uid+1),result)
+
     def test_offer_and_e_across_rounds(self):
         offer=self.call('guest_offer',slot=1); self.assertEqual(offer['cost'],8000); self.assertEqual(len(offer['passes']),1)
         self.assertEqual(self.call('guest_e',**self.args(cost=8000))['balance'],16000)
