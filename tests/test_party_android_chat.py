@@ -24,6 +24,20 @@ class ChatTests(unittest.TestCase):
         mid = self.send(3)
         msg = self.call(4,'messages',room='scm')['messages'][0]
         self.assertEqual((msg['id'],msg['uid'],msg['role']),(mid,3,'user'))
+    def test_sync_revision_and_read_only_access(self):
+        self.call(3,'rooms')
+        initial=self.call(4,'sync',room='scm',revision=0)
+        self.assertFalse(initial['changed'])
+        mid=self.send(3)
+        updated=self.call(4,'sync',room='scm',revision=initial['revision'])
+        self.assertTrue(updated['changed'])
+        self.assertEqual(updated['unread'],1)
+        self.assertFalse(self.call(4,'sync',room='scm',revision=updated['revision'])['changed'])
+        self.call(4,'mark_read',room='scm',id=mid)
+        self.assertEqual(self.call(4,'sync',room='scm',revision=updated['revision'])['unread'],0)
+        rid=self.call(3,'support')['room']
+        self.deny(404,4,'sync',room=rid,revision=0)
+        self.deny(401,99,'sync',room='scm',revision=0)
     def test_unauthorized(self): self.deny(401,99,'rooms')
     def test_support_is_private(self):
         rid=self.call(3,'support')['room']; self.send(3,rid)
