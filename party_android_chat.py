@@ -47,6 +47,8 @@ from party_android_delivery import install as install_delivery
 DEVICE, RELEASE = install_delivery(ROOM.metadata)
 from party_android_push import install as install_push
 PUSH_LOG = install_push(ROOM.metadata)
+from party_android_about import install as install_about
+install_about(ROOM.metadata)
 EMOJI = {'👍', '❤️', '😂', '🔥', '👑', '👎'}
 
 
@@ -160,6 +162,9 @@ class Chat:
                 from party_android_delivery import handle
                 # Production actor always uses a real persistent session.
                 return handle(conn,uid,role,token,now,action,data)
+            if action in ('about_get','about_save','donation_submit','donation_review'):
+                from party_android_about import handle
+                return handle(conn,uid,role,nickname,now,action,data,production=self.actor==current_actor)
             if action == 'realtime_state':
                 from party_android_delivery import realtime_state
                 from party_android_notifications import live_events
@@ -419,7 +424,7 @@ def install_routes(app):
     from models import engine
     from party_android_auth import enabled
     service = Chat(engine)
-    actions = {'rooms','support','create','members','rename','archive','delete_room','archived_rooms','messages','send','edit','delete','reaction','pin','clear','mute','audit','heartbeat','profile','avatar_set','avatar_get','avatar_remove','user_profile','room_details','room_avatar_set','room_avatar_get','mark_read','sync','notification_settings','notification_settings_set','notifications','notification_ack','device_register','device_unregister','release_latest','release_candidate_latest','release_promote','release_history','release_activation_status','release_activate'}
+    actions = {'rooms','support','create','members','rename','archive','delete_room','archived_rooms','messages','send','edit','delete','reaction','pin','clear','mute','audit','heartbeat','profile','avatar_set','avatar_get','avatar_remove','user_profile','room_details','room_avatar_set','room_avatar_get','mark_read','sync','notification_settings','notification_settings_set','notifications','notification_ack','device_register','device_unregister','release_latest','release_candidate_latest','release_promote','release_history','release_activation_status','release_activate','about_get','about_save','donation_submit','donation_review'}
     async def endpoint(request):
         def response(data,status=200):
             return web.json_response(data,status=status,headers={'Cache-Control':'no-store'})
