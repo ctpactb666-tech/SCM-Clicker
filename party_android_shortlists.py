@@ -22,13 +22,18 @@ def install(md):
 def clean(value):
     return ''.join(c if c.isprintable() else ' ' for c in str(value or '')).strip()[:160]
 
+def quantities(p, role):
+    # Counts belong to this confirmed round, not the user's wallet.
+    return {'tickets': int(p.tickets or 0) if role == 'donat' else 0,
+            'diamonds': int(p.ruby_amount or 0) if role == 'ruby' else 0}
+
 def rows(db,slot):
     if slot==1:
         entries=db.get_eligible_participants()
-        values=[dict(uid=p.user_id,role=p.role.value,nick=clean(p.game_nickname or p.name),tag=clean(p.game_tag)) for p in entries]
+        values=[dict(uid=p.user_id,role=p.role.value,nick=clean(p.game_nickname or p.name),tag=clean(p.game_tag),**quantities(p,p.role.value)) for p in entries]
     else:
         entries=db.get_collection_entries(2)
-        values=[dict(uid=p.user_id,role=p.role,nick=clean(p.game_nickname or p.display_name),tag=clean(p.game_tag)) for p in entries if (
+        values=[dict(uid=p.user_id,role=p.role,nick=clean(p.game_nickname or p.display_name),tag=clean(p.game_tag),**quantities(p,p.role)) for p in entries if (
             p.role=='guest' and p.is_guest and p.approved_at is not None and p.receipt_status!='rejected'
             or p.role in ('donat','ruby') and p.receipt_status=='approved')]
     return sorted(values,key=lambda r:({'donat':0,'ruby':1,'guest':2}.get(r['role'],3),r['nick'].casefold(),r['uid']))
