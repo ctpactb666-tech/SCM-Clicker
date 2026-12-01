@@ -33,7 +33,7 @@ class PrivateReplyTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(method.chat_id,-100)
         self.assertEqual(method.text,'Личный баланс: 500 Е')
         msg.bot.send_message.assert_not_awaited()
-        self.assertEqual(method.model_dump()['ephemeral_message_parameters']['receiver_user_id'],20)
+        self.assertEqual(method.model_extra['ephemeral_message_parameters']['receiver_user_id'],20)
         self.assertEqual(result.ephemeral_message_id,1234)
         msg.reply.assert_not_awaited()
 
@@ -90,8 +90,8 @@ class PrivateReplyTests(unittest.IsolatedAsyncioTestCase):
         a.bot.return_value=ephemeral(20);b.bot.return_value=ephemeral(30)
         with patch('private_replies.nickname_topic',AsyncMock(return_value=False)):
             await asyncio.gather(private_reply(a,'A'),private_reply(b,'B'))
-        self.assertEqual(a.bot.call_args.args[0].model_dump()['ephemeral_message_parameters']['receiver_user_id'],20)
-        self.assertEqual(b.bot.call_args.args[0].model_dump()['ephemeral_message_parameters']['receiver_user_id'],30)
+        self.assertEqual(a.bot.call_args.args[0].model_extra['ephemeral_message_parameters']['receiver_user_id'],20)
+        self.assertEqual(b.bot.call_args.args[0].model_extra['ephemeral_message_parameters']['receiver_user_id'],30)
 
     async def test_ephemeral_cleanup_uses_correct_api_not_delete_message(self):
         bot=AsyncMock();await cleanup_reply(bot,ephemeral(),0)

@@ -2,8 +2,7 @@
 
 from datetime import datetime
 from sqlalchemy import create_engine, Column, Integer, BigInteger, String, Boolean, DateTime, Float,Text, Enum, UniqueConstraint
-from sqlalchemy.ext.declarative import declarative_base
-from sqlalchemy.orm import sessionmaker
+from sqlalchemy.orm import declarative_base, sessionmaker
 from config import config
 import enum
 

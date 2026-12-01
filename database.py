@@ -6600,10 +6600,10 @@ class Database:
                 raise ValueError("Сбор №2 не найден")
             # Restore both registries atomically. This changes only slot 2.
             self.db.query(CollectionTopup).filter_by(collection_id=slot.id).delete(
-                synchronize_session=False
+                synchronize_session="fetch"
             )
             self.db.query(CollectionEntry).filter_by(collection_id=slot.id).delete(
-                synchronize_session=False
+                synchronize_session="fetch"
             )
             for field in slot_fields:
                 setattr(slot, field, data[field])
