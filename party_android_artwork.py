@@ -110,12 +110,12 @@ def install_routes(app):
                 async for chunk in req.content.iter_chunked(65536):
                     raw.extend(chunk)
                     if len(raw)>MAX_MEDIA: raise ChatError('artwork_too_large',413)
-                result=await run_background_db(service.call,token,action,slot,raw=bytes(raw))
+                result=await run_background_db(service.call,token,action,slot,'',bytes(raw),False)
             else:
                 if req.content_length is None or req.content_length>8192: raise ChatError('invalid_request')
                 data=await req.json()
                 if not isinstance(data,dict): raise ChatError('invalid_request')
-                result=await run_background_db(service.call,token,action,data.get('slot'),data.get('revision',''),confirm=data.get('confirm',False))
+                result=await run_background_db(service.call,token,action,data.get('slot'),data.get('revision',''),None,data.get('confirm',False))
             if action in ('active_media','draft_media'):
                 raw,mime=result
                 return web.Response(body=raw,content_type=mime,headers={'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'})
