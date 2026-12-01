@@ -1,3 +1,4 @@
+import hashlib
 import io
 import os
 import tempfile
@@ -80,13 +81,14 @@ class APKTests(unittest.IsolatedAsyncioTestCase):
         from aiohttp import web
         from aiohttp.test_utils import TestClient, TestServer
         from party_android_apk import install_routes
-        with tempfile.TemporaryDirectory() as t, patch.dict(os.environ,{'SCM_PARTY_ANDROID_ENABLED':'1','SCM_PARTY_APK_DIR':t+'/apk','SCM_PARTY_APK_HOST':'example.org'}):
+        with tempfile.TemporaryDirectory() as t, patch.dict(os.environ,{'SCM_PARTY_ANDROID_ENABLED':'1','SCM_PARTY_APK_DIR':t+'/apk','SCM_PARTY_APK_HOST':'example.org','SCM_RELEASE_OWNER_ID':'1','SCM_RELEASE_ACTIVATION_SHA256':hashlib.sha256(b'Z'*43).hexdigest()}), patch('party_android_apk.verifier_ready',return_value=True), patch('party_android_apk.verify_signed_release',side_effect=lambda p,c,n:verify_apk(p)):
             engine=create_engine('sqlite:///'+t+'/db'); self.addCleanup(engine.dispose)
             ROOM.metadata.create_all(engine)
             def actor(c,token):
                 if token not in ('root','user'): raise ChatError('unauthorized',401)
                 return (1,'superadmin','root') if token=='root' else (2,'user','user')
             service=Chat(engine,actor)
+            service.call('root','release_activate',{'code':'Z'*43})
             app=web.Application(); install_routes(app,service)
             async with TestClient(TestServer(app)) as client:
                 u='/api/party/android/apk/upload?confirm=true&version_code=39&version_name=0.39.0'

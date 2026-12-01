@@ -1,5 +1,7 @@
 import os
 import tempfile
+import hashlib
+from pathlib import Path
 import unittest
 from unittest.mock import patch
 from sqlalchemy import create_engine, select
@@ -21,10 +23,14 @@ class DeliveryTests(unittest.TestCase):
             if uid is None: raise ChatError('unauthorized',401)
             return uid,{1:'superadmin',2:'admin'}.get(uid,'user'),f'Player {uid}'
         self.chat=Chat(self.engine,actor,lambda:self.now)
-        env=patch.dict(os.environ,{'SCM_PARTY_APK_HOST':'downloads.example.org'}); env.start(); self.addCleanup(env.stop)
+        env=patch.dict(os.environ,{'SCM_PARTY_APK_HOST':'downloads.example.org','SCM_PARTY_APK_DIR':tmp.name+'/apk'}); env.start(); self.addCleanup(env.stop)
+        activation=patch.dict(os.environ,{'SCM_RELEASE_OWNER_ID':'1','SCM_RELEASE_ACTIVATION_SHA256':digest('Z'*43)}); activation.start(); self.addCleanup(activation.stop)
+        self.call(1,'release_activate',code='Z'*43)
     def call(self,actor_id,action,**data): return self.chat.call(self.tokens[actor_id],action,data)
     def release(self,code=38,**changes):
-        return dict(version_code=code,version_name='0.38.0-alpha',url='https://downloads.example.org/scm/app.apk',sha256='a'*64,size=12345,notes='Update',confirm=True)|changes
+        raw=b'fixture';checksum=hashlib.sha256(raw).hexdigest();root=Path(os.environ['SCM_PARTY_APK_DIR']);root.mkdir(exist_ok=True);(root/(checksum+'.apk')).write_bytes(raw)
+        from party_android_apk import managed_url
+        return dict(version_code=code,version_name='0.38.0-alpha',url=managed_url(checksum),sha256=checksum,size=len(raw),notes='Update',confirm=True)|changes
     def register(self,uid,installation='a'*32,push='abc:abcdef_123456789',version_code=38):
         return self.call(uid,'device_register',installation=installation,push_token=push,version_code=version_code)
     def test_release_permissions_and_validation(self):

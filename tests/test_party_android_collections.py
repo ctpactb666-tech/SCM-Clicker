@@ -146,20 +146,21 @@ class NativeGuestActionsTests(unittest.TestCase):
             db.submit_collection_receipt(2,target,'receipt'); db.review_collection_receipt(2,target,True)
         self.role='admin'; self.denied(403,'block',uid=target,reason='Test',confirm=True)
         self.role='superadmin'; self.denied(400,'block',uid=target,reason='Test',confirm=False)
-        with patch('utils.is_admin',return_value=False):
+        with patch('utils.is_admin',return_value=False), patch('config.config.ADMIN_IDS',[self.uid]):
             self.assertTrue(self.call('block',uid=target,reason='Test',confirm=True)['blocked'])
             self.denied(409,'block',uid=target,reason='Test',confirm=True)
         with Database() as db:
             self.assertTrue(db.is_user_blocked(target)); self.assertEqual(db.get_participant(target).role,ParticipantRole.PENDING); self.assertIsNone(db.get_collection_entry(2,target)); self.assertEqual(db.get_user_plus_total(self.chat,target),0)
         self.assertEqual(self.call('audit')['audit'][0]['action'],'block')
-        self.role='admin'; self.denied(403,'unblock',uid=target,reason='Release',confirm=True)
+        self.role='admin'; self.denied(403,'unblock',uid=target,reason='Test',confirm=True)
         self.role='superadmin'
-        original_actor=self.s.actor
-        self.s.actor=lambda c,t:(999999,'superadmin','Other')
-        self.denied(409,'unblock',uid=target,reason='Release',confirm=True)
-        self.s.actor=original_actor
-        with patch('utils.is_super_admin',return_value=True):
-            self.assertFalse(self.call('unblock',uid=target,reason='Release',confirm=True)['blocked'])
+        with patch('config.config.ADMIN_IDS',[self.uid, self.uid+2]):
+            other=Collections(self.engine,lambda c,t:(self.uid+2,'superadmin','Other'))
+            with self.assertRaises(ChatError) as err:
+                other.call('test','unblock',dict(uid=target,reason='Test',confirm=True))
+            self.assertEqual(err.exception.status,409)
+            self.assertFalse(self.call('unblock',uid=target,reason='Test',confirm=True)['blocked'])
+            self.denied(409,'unblock',uid=target,reason='Test',confirm=True)
         with Database() as db:
             self.assertFalse(db.is_user_blocked(target))
             self.assertEqual(db.get_user_plus_total(self.chat,target),0)
@@ -184,3 +185,24 @@ class NativeGuestActionsTests(unittest.TestCase):
             with Database() as db:
                 self.assertEqual(db.db.get(RouletteInventory,pid).status,'active')
                 self.assertFalse(db.paid_guest_wait_message(self.uid));self.assertFalse(db.paid_guest_wait_message(other))
+
+
+class CollectionRoutesTests(unittest.IsolatedAsyncioTestCase):
+    async def test_public_roster_and_unblock_route_allowlist(self):
+        from aiohttp import web
+        from aiohttp.test_utils import TestClient, TestServer
+        from party_android_collections import install_routes
+        import os
+        app=web.Application(); install_routes(app)
+        def fake_call(service,token,action,data):
+            self.assertEqual(token,'test-token')
+            if action=='public_roster': return {'participants':[{'nick':'S','tag':'TAG','role':'ruby'}]}
+            raise ChatError('forbidden',403)
+        with patch.dict(os.environ,{'SCM_PARTY_ANDROID_ENABLED':'1'}),patch.object(Collections,'call',fake_call):
+            async with TestClient(TestServer(app)) as client:
+                headers={'Authorization':'Bearer test-token'}
+                roster=await client.post('/api/party/android/collections/public_roster',json={'slot':1},headers=headers)
+                self.assertEqual(roster.status,200)
+                self.assertEqual((await roster.json())['participants'][0]['tag'],'TAG')
+                release=await client.post('/api/party/android/collections/unblock',json={'uid':123},headers=headers)
+                self.assertEqual(release.status,403)
