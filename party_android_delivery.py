@@ -32,6 +32,10 @@ def install(md):
         Column('url', Text, nullable=False), Column('sha256', String(64), nullable=False),
         Column('size', BigInteger, nullable=False), Column('notes', Text, nullable=False),
         Column('created', Float, nullable=False), Column('publisher', BigInteger, nullable=False))
+    Table('party_android_release_activation', md,
+        Column('id', Integer, primary_key=True, autoincrement=False),
+        Column('uid', BigInteger, nullable=False),
+        Column('activated', Float, nullable=False))
     return devices, releases
 
 
@@ -59,8 +63,12 @@ def approved_url(value):
 
 def handle(conn, uid, role, token, now, action, data):
     from party_android_chat import DEVICE, RELEASE, ChatError, number
+    if action in ('release_activation_status', 'release_activate'):
+        from party_android_activation import handle_activation
+        return handle_activation(conn, uid, role, now, action, data)
     if action == 'release_upload_access':
-        if role != 'superadmin': raise ChatError('forbidden',403)
+        from party_android_activation import require_activated
+        require_activated(conn, uid, role)
         return {'ok':True}
     if action == 'release_download_access':
         checksum=data.get('sha256')
@@ -70,7 +78,8 @@ def handle(conn, uid, role, token, now, action, data):
         if not row: raise ChatError('not_found',404)
         return {'size':row['size']}
     if action == 'release_history':
-        if role != 'superadmin': raise ChatError('forbidden',403)
+        from party_android_activation import require_activated
+        require_activated(conn, uid, role)
         before=number(data.get('before',2147483648),1,2147483648)
         return {'releases':[dict(r) for r in conn.execute(select(RELEASE).where(RELEASE.c.version_code<before).order_by(RELEASE.c.version_code.desc()).limit(50)).mappings()]}
     if action == 'release_latest':
@@ -78,7 +87,8 @@ def handle(conn, uid, role, token, now, action, data):
         code = number(data.get('version_code', 0), 0, 2147483647)
         return {'release': release, 'update_available': bool(release and release['version_code'] > code)}
     if action == 'release_publish':
-        if role != 'superadmin': raise ChatError('forbidden',403)
+        from party_android_activation import require_activated
+        require_activated(conn, uid, role)
         if data.get('confirm') is not True: raise ChatError('confirmation_required')
         code = number(data.get('version_code'), 1, 2147483647)
         version = data.get('version_name'); url = data.get('url'); checksum = data.get('sha256'); notes = data.get('notes','')
@@ -88,10 +98,9 @@ def handle(conn, uid, role, token, now, action, data):
                 or not isinstance(notes,str) or len(notes)>4000 or '\x00' in notes):
             raise ChatError('invalid_release')
         from party_android_apk import managed_url, root, file_matches
-        if urlsplit(url).path.startswith('/api/party/android/apk/'):
-            directory=root()
-            if directory is None or url!=managed_url(checksum) or not file_matches(directory/(checksum+'.apk'),checksum,size):
-                raise ChatError('invalid_apk')
+        directory=root()
+        if directory is None or url!=managed_url(checksum) or not file_matches(directory/(checksum+'.apk'),checksum,size):
+            raise ChatError('invalid_apk')
         old = latest_release(conn)
         if old and code <= old['version_code']: raise ChatError('version_not_increasing',409)
         conn.execute(insert(RELEASE).values(version_code=code,version_name=version,url=url,sha256=checksum,

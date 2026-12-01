@@ -4,6 +4,8 @@ import hashlib
 import os
 import re
 import tempfile
+import shutil
+import subprocess
 import zipfile
 from pathlib import Path
 
@@ -35,6 +37,33 @@ def verify_apk(path):
     except (OSError,ValueError,KeyError,RuntimeError,zipfile.BadZipFile,NotImplementedError): return False
 
 
+
+def signer_fingerprint():
+    value=os.getenv('SCM_APK_SIGNER_SHA256','').strip().lower().replace(':','')
+    return value if re.fullmatch(r'[0-9a-f]{64}',value) else None
+
+
+def verifier_ready():
+    return bool(signer_fingerprint() and shutil.which('apksigner') and shutil.which('aapt'))
+
+
+def verify_signed_release(path, code, name):
+    """Trust only the configured signing certificate, package and version."""
+    expected=signer_fingerprint()
+    if not verifier_ready() or not expected or not verify_apk(path): return False
+    try:
+        cert=subprocess.run(['apksigner','verify','--min-sdk-version','26','--print-certs',str(path)],
+            check=True,capture_output=True,text=True,timeout=60).stdout
+        signers=re.findall(r'^Signer #\d+ certificate SHA-256 digest: ([0-9a-fA-F]{64})\s*$',cert,re.M)
+        if len(signers)!=1 or signers[0].lower()!=expected: return False
+        info=subprocess.run(['aapt','dump','badging',str(path)],check=True,capture_output=True,text=True,timeout=30).stdout
+        line=re.search(r'^package: (.*)$',info,re.M)
+        if not line or re.search(r'^application-debuggable\s*$',info,re.M): return False
+        fields=dict(re.findall(r"(\w+)='([^']*)'",line.group(1)))
+        return (fields.get('name'),fields.get('versionCode'),fields.get('versionName'))==('com.scm.party',str(code),name)
+    except (OSError,subprocess.SubprocessError,UnicodeError): return False
+
+
 def file_matches(path, checksum, size):
     try:
         if path.is_symlink() or not path.is_file() or path.stat().st_size!=size: return False
@@ -58,6 +87,7 @@ def install_routes(app,service):
         try: await run_background_db(service.call,token(req),'release_upload_access',{})
         except ChatError as e: return reply({'error':e.code},e.status)
         if req.query.get('confirm')!='true': return reply({'error':'confirmation_required'},400)
+        if not verifier_ready(): return reply({'error':'release_signing_not_configured'},503)
         try:
             code=int(req.query.get('version_code','')); name=req.query.get('version_name',''); notes=req.query.get('notes','')
             if not 1<=code<=2147483647 or not re.fullmatch(r'[A-Za-z0-9._+-]{1,40}',name) or len(notes)>4000 or '\x00' in notes: raise ValueError()
@@ -79,7 +109,7 @@ def install_routes(app,service):
                             total+=len(chunk)
                             if total>size or total>MAX_APK: return reply({'error':'invalid_size'},413)
                             h.update(chunk); await asyncio.to_thread(f.write,chunk)
-                if total!=size or not await asyncio.to_thread(verify_apk,path): return reply({'error':'invalid_apk'},400)
+                if total!=size or not await asyncio.to_thread(verify_signed_release,path,code,name): return reply({'error':'invalid_apk'},400)
                 checksum=h.hexdigest(); url=managed_url(checksum)
                 if not url: return reply({'error':'unavailable'},503)
                 target=directory/(checksum+'.apk')
