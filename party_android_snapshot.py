@@ -35,6 +35,39 @@ def capacity_card(slot, state):
     }
 
 
+def round_details(db, slot):
+    """Live configuration and quotas, without payment credentials or personal data."""
+    from collection_announcements import _day_capacity, _evening_capacity
+    from config import config
+    card=capacity_card(slot, _day_capacity(db) if slot==1 else _evening_capacity(db))
+    if not card['open']:
+        return card
+    if slot==1:
+        minimum=int(db._primary_live_setting('min_tickets_override','3'))
+        diamonds=int(db._primary_live_setting('min_ruby_override','200'))
+        price=int(db._primary_live_setting('price_per_ticket',str(config.PRICE_PER_TICKET)))
+        # The payment guard reserves dealer top-ups with a submitted proof too.
+        from models import Participant, ParticipantRole
+        pending_topups=db.db.query(Participant).filter(
+            Participant.role==ParticipantRole.DONAT, Participant.pending_role==ParticipantRole.DONAT,
+            Participant.receipt_status=='pending', Participant.receipt_file_id.is_not(None)).all()
+        reserved=sum(max(0,int(p.pending_tickets or 0)) for p in pending_topups if p.receipt_file_id.strip())
+        tickets=card['capacity']['ticket']
+        tickets['free']=max(0,tickets['free']-reserved)
+        tickets['occupied']=tickets['limit']-tickets['free']
+    else:
+        limits=db.get_collection_two_thresholds()
+        minimum=limits['min_tickets']; diamonds=limits['min_ruby']
+        tariffs=db.get_collection_two_tariffs()
+        price=tariffs[0] if tariffs else None
+    card['terms']={'min_tickets':max(1,minimum),'min_diamonds':max(1,diamonds),
+                   'ticket_price':price if price is not None and price>0 else None,
+                   'guest_cost_e':card['guest_cost_e']}
+    if card['capacity']['ticket']['free']<card['terms']['min_tickets']:
+        card['available_roles']=[r for r in card['available_roles'] if r!='dealer']
+    return card
+
+
 def home_payload(role, identity, day, evening, *, now=None):
     if role not in ("user", "admin", "superadmin"):
         raise ValueError("Unknown SCM role")

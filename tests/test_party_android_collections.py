@@ -33,9 +33,30 @@ class NativeCollectionsTests(unittest.TestCase):
     def test_public_roster_no_receipt_or_uid(self):
         self.role='user'
         rows=self.call('public_roster',slot=1)['participants']
-        self.assertEqual(rows,[{'nick':'S','tag':'TAG','role':'ruby'}])
+        self.assertEqual(rows,[{'nick':'S','tag':'TAG','role':'ruby','staff_role':'user'}])
         self.assertEqual(self.call('public_roster',slot=2)['participants'],[])
         self.denied(400,'public_roster',slot=3)
+    def test_round_terms_and_staff_projection(self):
+        with Database() as db:
+            p=db.get_participant(1234567)
+            p.username='test_sponsor'; db.db.commit()
+            db.set_setting('dynamic_admin_ids','1234567')
+        self.role='user'
+        card=self.call('round_details',slot=2)
+        self.assertEqual(card['terms']['min_tickets'],1)
+        self.assertEqual(card['terms']['min_diamonds'],200)
+        self.assertEqual(card['terms']['ticket_price'],110)
+        public=self.call('public_roster',slot=1)['participants'][0]
+        self.assertEqual(public['staff_role'],'admin')
+        self.assertNotIn('username',public)
+        self.assertNotIn('user_id',public)
+        self.assertNotIn('telegram_uid',public)
+        self.role='admin'
+        row=self.call('roster',slot=1)['participants'][0]
+        self.assertEqual(row['username'],'test_sponsor')
+        self.assertEqual(row['telegram_uid'],1234567)
+        self.assertEqual(row['staff_role'],'admin')
+
     def test_remove_audit_and_no_duplicate(self):
         result=self.call('remove',**self.args()); self.assertEqual(result['refund'],{'e':0,'pass':False})
         self.denied(409,'remove',**self.args())

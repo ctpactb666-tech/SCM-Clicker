@@ -78,6 +78,33 @@ def get_admin_collection_participants(db, collection_slot: int) -> list[dict]:
         row["nick"].casefold(), row["user_id"]))
 
 
+def roster_projection(db, rows, *, staff=False, include_pending=False):
+    """Administrative contact details never leave the staff projection."""
+    from config import config
+    from models import Participant
+    roots=set(config.ADMIN_IDS)
+    dynamic={int(v.strip()) for v in db._primary_live_setting('dynamic_admin_ids','').split(',') if v.strip().isascii() and v.strip().isdigit()}
+    visible=[r for r in rows if r['confirmed'] or (staff and include_pending)]
+    contacts={}
+    if staff and visible:
+        ids={abs(r['user_id']) for r in visible if r['user_id']!=0}
+        contacts={p.user_id:p for p in db.db.query(Participant).filter(Participant.user_id.in_(ids)).all()}
+    result=[]
+    for r in visible:
+        target=abs(r['user_id'])
+        staff_role='superadmin' if target in roots else 'admin' if target in dynamic else 'user'
+        public={k:r[k] for k in ('nick','tag','role')}
+        public['staff_role']=staff_role
+        if staff:
+            p=contacts.get(target)
+            public.update(r)
+            public.update(staff_role=staff_role, name=(p.name if p else '') or r['nick'],
+                          username=(p.username if p else '') or '',
+                          telegram_uid=target if p is not None and target>0 else None)
+        result.append(public)
+    return result
+
+
 def wallet_summary(db, uid):
     """Read the wallet independently of any collection or registration offer."""
     from sqlalchemy import inspect
@@ -165,13 +192,18 @@ class Collections:
             with Database() as db:
                 wait = db.paid_guest_wait_message(uid)
                 return {'paid_guest_available': not bool(wait), 'wait_message': wait, 'period_days': 14}
+        if action == 'round_details':
+            slot=data.get('slot')
+            if type(slot) is not int or slot not in (1,2): raise ChatError('invalid_slot')
+            from party_android_snapshot import round_details
+            with Database() as db: return round_details(db,slot)
         if action == 'public_roster':
             slot=data.get('slot')
             if type(slot) is not int or slot not in (1,2): raise ChatError('invalid_slot')
             with Database() as db:
                 if not db.is_collection_roster_open(slot): return {'participants': []}
                 rows=get_admin_collection_participants(db,slot)
-                return {'participants': [{k:r[k] for k in ('nick','tag','role')} for r in rows if r['confirmed']]}
+                return {'participants': roster_projection(db,rows,staff=role in ('admin','superadmin'))}
         if role not in ('admin', 'superadmin'):
             raise ChatError('forbidden', 403)
         if action in ('users','staff_list','staff_role'):
@@ -246,7 +278,7 @@ class Collections:
             if action == 'roster':
                 rounds = [db.android_round_token(i) for i in (1, 2)]
                 return {'slot': slot, 'open': db.is_collection_roster_open(slot),
-                        'rounds': rounds, 'participants': get_admin_collection_participants(db, slot)}
+                        'rounds': rounds, 'participants': roster_projection(db,get_admin_collection_participants(db,slot),staff=True,include_pending=True)}
             target = data.get('uid'); expected = data.get('round'); amount = data.get('amount')
             expected_role = data.get('role'); status = data.get('status')
             if (data.get('confirm') is not True or type(target) is not int or not 0 < abs(target) < 2**63
@@ -374,7 +406,7 @@ def install_routes(app):
         def reply(data,status=200): return web.json_response(data,status=status,headers={'Cache-Control':'no-store'})
         if not enabled(): return reply({'error':'unavailable'},503)
         action=req.match_info['action']
-        if action not in ('wallet','roster','public_roster','eligibility','audit','remove','move','guest_offer','guest_e','guest_pass','block','unblock','settings','find_participant','manual_add','threshold','guest_config','cancel_round','finish_round','random_draw','open_preview','open_round','wizard_preview','wizard_save','users','staff_list','staff_role','live_settings','live_announcement','live_payment'): return reply({'error':'unknown_action'},404)
+        if action not in ('wallet','roster','public_roster','round_details','eligibility','audit','remove','move','guest_offer','guest_e','guest_pass','block','unblock','settings','find_participant','manual_add','threshold','guest_config','cancel_round','finish_round','random_draw','open_preview','open_round','wizard_preview','wizard_save','users','staff_list','staff_role','live_settings','live_announcement','live_payment'): return reply({'error':'unknown_action'},404)
         if req.content_length is None or req.content_length>8192: return reply({'error':'invalid_request'},400)
         auth=req.headers.get('Authorization',''); token=auth[7:] if auth.startswith('Bearer ') else ''
         try: data=await req.json()
