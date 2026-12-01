@@ -11048,6 +11048,8 @@ async def collection_two_review_receipt(callback: CallbackQuery):
                         )
                     )
                     if same_receipt and status in ("approved", "rejected"):
+                        saved_review = db.get_collection_two_receipt_review(existing) if status == "approved" else None
+                        role = existing.role
                         caption = format_collection_two_receipt_caption(
                             user_id=user_id, role=existing.role,
                             tickets=existing.tickets or 0,
@@ -11062,11 +11064,23 @@ async def collection_two_review_receipt(callback: CallbackQuery):
                              if status == "approved" else
                              "❌ Этот чек уже отклонён другим администратором.")
                     await callback.answer(label, show_alert=True)
-                    if status == "rejected":
+                    # For old dealer approvals without a durable decision ID, never erase
+                    # another admin's existing discipline button. Close only the clicked stale
+                    # review keyboard. Sponsors and recorded reviews can safely close all copies.
+                    if status == "rejected" or role != "donat" or isinstance(saved_review, dict):
+                        review = saved_review if isinstance(saved_review, dict) else {}
+                        actor_id = review.get("actor")
                         await finish_collection_two_receipt_copies(
                             callback.bot, user_id=user_id, file_id=current_file,
                             caption=caption, verdict=status, current_message=callback.message,
+                            actor=str(actor_id) if actor_id is not None else "",
+                            approval_id=review.get("approval_id"),
                         )
+                    else:
+                        try:
+                            await callback.message.edit_reply_markup(reply_markup=None)
+                        except Exception:
+                            logger.warning("Не удалось закрыть старую кнопку одобрения чека №2")
                     return
                 # It was removed or replaced with another receipt: disable ONLY
                 # this old keyboard. Do not touch a newer pending application.

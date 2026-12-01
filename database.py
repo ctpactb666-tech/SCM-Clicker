@@ -1544,6 +1544,28 @@ class Database:
         return (self.db.query(CollectionEntry)
                 .filter_by(collection_id=slot.id, user_id=user_id).first())
 
+    def get_collection_two_receipt_review(self, entry):
+        """Only reuse discipline links for the exact approved receipt and decision."""
+        if entry is None or entry.receipt_status != 'approved' or not entry.approved_at:
+            return None
+        from hashlib import sha256
+        raw = self.db.query(Settings.value).filter_by(key=f'scm2_review:{entry.user_id}').scalar()
+        try:
+            review = json.loads(raw or '{}')
+            if (review.get('entry_id') != entry.id or review.get('approved_at') != entry.approved_at.isoformat()
+                    or review.get('proof') != sha256(entry.receipt_file_id.encode('utf-8')).hexdigest()):
+                return None
+            approval_id = review.get('approval_id')
+            actor = review.get('actor')
+            if approval_id is not None:
+                from models import ReceiptApproval
+                approval = self.db.get(ReceiptApproval, approval_id)
+                if approval is None or approval.player_id != entry.user_id or approval.admin_id != actor or approval.source != 'Сбор №2':
+                    return None
+            return review
+        except (ValueError, TypeError, AttributeError):
+            return None
+
     def transfer_approved_collection_two_to_second_profile(
             self, real_user_id: int, expected_entry_id: int) -> dict:
         """Superadmin-confirmed correction of a wrongly attributed slot-2 receipt.
@@ -2980,6 +3002,18 @@ class Database:
             if approve and entry.role == "donat" and sanction_actor is not None:
                 from receipt_discipline import record_approval
                 approval_id = record_approval(self.db, sanction_actor, user_id, f"Сбор №{slot_number}")
+            if slot_number == 2 and approve:
+                from hashlib import sha256
+                # Store the verdict and its warning link in the same transaction.
+                key = f"scm2_review:{user_id}"
+                value = json.dumps({"entry_id": entry.id, "proof": sha256(entry.receipt_file_id.encode("utf-8")).hexdigest(),
+                                    "approved_at": entry.approved_at.isoformat(), "actor": sanction_actor,
+                                    "approval_id": approval_id}, ensure_ascii=False)
+                saved = self.db.query(Settings).filter_by(key=key).first()
+                if saved is None:
+                    self.db.add(Settings(key=key, value=value))
+                else:
+                    saved.value = value
             self._android_collection_audit(android_actor, "receipt_approve" if approve else "receipt_reject", slot_number, user_id, {"approval_id": approval_id})
             self.db.commit()
             self.db.refresh(entry)
