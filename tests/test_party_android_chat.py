@@ -1,3 +1,4 @@
+import time
 import unittest
 import tempfile
 from sqlalchemy import create_engine, select
@@ -149,6 +150,17 @@ class ChatIdentityTests(unittest.TestCase):
                 chat=Chat(engine)
                 with patch.object(config,'ADMIN_IDS',[]):
                     self.assertFalse(chat.call(token,'rooms')['can_moderate'])
+                    # Exercise the actual production metadata and authentication, not ROOM.metadata.
+                    about=chat.call(token,'about_get')
+                    self.assertTrue(about['automatic_ton'])
+                    self.assertIn('@Scm_maria',[r['contact'] for r in about['team']])
+                    self.assertFalse(about['can_edit'])
+                    invoice=chat.call(token,'donation_invoice',{'amount':'1','consent':True})
+                    self.assertEqual(chat.call(token,'about_get')['own'][0]['memo'],invoice['memo'])
+                    self.assertFalse(chat.call(token,'about_get')['donations'])
+                    from party_android_ton import pending_start
+                    self.assertIsNotNone(pending_start(engine,time.time()))
+
                     chat.call(token,'send',{'room':'scm','body':'hello','uid':456,'role':'superadmin'})
                     m=chat.call(token,'messages',{'room':'scm'})['messages'][0]
                     self.assertEqual((m['uid'],m['role'],m['nickname']),(123,'user','Player'))

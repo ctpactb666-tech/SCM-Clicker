@@ -22,6 +22,10 @@ from party_android_delivery import install as _install_party_android_delivery
 _install_party_android_delivery(Base.metadata)
 from party_android_push import install as _install_party_android_push
 _install_party_android_push(Base.metadata)
+from party_android_about import install as _install_party_android_about
+_install_party_android_about(Base.metadata)
+from party_android_ton import install as _install_party_android_ton
+_install_party_android_ton(Base.metadata)
 
 from party_android_collections import install as _install_party_android_collections
 _install_party_android_collections(Base.metadata)
