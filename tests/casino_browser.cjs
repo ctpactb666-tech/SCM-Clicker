@@ -9,6 +9,9 @@ const fs=require('fs'),assert=require('node:assert/strict');
  await page.route('https://telegram.org/**',r=>r.fulfill({body:''}));
  await page.route('https://casino.test/**',async route=>{
   const url=new URL(route.request().url());
+  if(url.pathname==='/assets/city/portal.js')return route.fulfill({contentType:'application/javascript',body:fs.readFileSync('assets/city/portal.js','utf8')});
+  if(url.pathname==='/favicon.ico')return route.fulfill({status:204,body:''});
+  
   if(url.pathname==='/casino')return route.fulfill({contentType:'text/html',body:fs.readFileSync('casino.html','utf8')});
   if(url.pathname==='/casino-catalog.png')return route.fulfill({contentType:'image/png',body:fs.readFileSync('casino-catalog.png')});
   if(url.pathname==='/api/slots/state'){

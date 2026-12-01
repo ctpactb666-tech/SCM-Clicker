@@ -19,7 +19,10 @@ const fs=require('fs'),assert=require('node:assert/strict');
  await page.addInitScript(()=>window.Telegram={WebApp:{initData:'signed-poker-test',initDataUnsafe:{user:{id:21}},ready(){},expand(){window.__pokerForcedExpand=true},BackButton:{show(){},onClick(cb){this.handler=cb}},setHeaderColor(){},setBackgroundColor(){}}});
  await page.route('https://telegram.org/**',r=>r.fulfill({body:''}));
  await page.route('https://poker.test/**',async r=>{
-  const u=new URL(r.request().url());if(u.pathname==='/poker')return r.fulfill({contentType:'text/html',body:fs.readFileSync('poker.html','utf8')});
+  const u=new URL(r.request().url());
+  if(u.pathname==='/assets/city/portal.js')return r.fulfill({contentType:'application/javascript',body:fs.readFileSync('assets/city/portal.js','utf8')});
+  if(u.pathname==='/favicon.ico')return r.fulfill({status:204,body:''});
+  if(u.pathname==='/poker')return r.fulfill({contentType:'text/html',body:fs.readFileSync('poker.html','utf8')});
   if(u.pathname==='/poker-theme/people.webp')return r.fulfill({contentType:'image/webp',body:fs.readFileSync('poker-people-v2.webp')});
   if(u.pathname==='/poker-theme/room.webp')return r.fulfill({contentType:'image/webp',body:fs.readFileSync('poker-room-v2.webp')});
   if(u.pathname==='/casino')return r.fulfill({contentType:'text/html',body:'<h1>SCM Казино</h1>'});

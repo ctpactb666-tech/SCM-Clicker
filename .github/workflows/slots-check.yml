@@ -8,6 +8,7 @@ on:
       - 'slots*'
       - 'casino*'
       - 'tests/casino_browser.cjs'
+      - 'assets/city/portal.js'
       - 'roulette_bot.py'
       - 'keyboards.py'
       - 'clicker_api.py'
@@ -20,6 +21,8 @@ on:
     paths: ['bank*', 'models.py', 'casino*', 'tests/casino_browser.cjs', 'slots*', 'tests/test_slots_game.py', 'tests/slots_browser.cjs']
 permissions:
   contents: read
+env:
+  SCM_CONTRIBUTIONS_DIR: /tmp/scm-contributions-${{ github.run_id }}-${{ github.run_attempt }}
 jobs:
   slots:
     runs-on: ubuntu-latest

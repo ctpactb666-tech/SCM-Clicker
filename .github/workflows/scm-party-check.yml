@@ -15,6 +15,8 @@ concurrency:
   group: scm-party-check-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  SCM_CONTRIBUTIONS_DIR: /tmp/scm-contributions-${{ github.run_id }}-${{ github.run_attempt }}
 jobs:
   syntax-and-retired-features:
     runs-on: ubuntu-latest
@@ -373,7 +375,7 @@ jobs:
           DATABASE_URL: sqlite:///data/scm-complete-regression.db
           CLICKER_DATABASE_URL: sqlite:///data/clicker-complete-regression.db
         run: |
-          python -m pytest -q --disable-warnings
+          python -m pytest -q -ra
           node --check roulette.js
 
   combined-backup-postgresql:

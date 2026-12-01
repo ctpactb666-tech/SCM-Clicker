@@ -10,6 +10,8 @@ permissions:
 concurrency:
   group: bank-${{ github.ref }}
   cancel-in-progress: true
+env:
+  SCM_CONTRIBUTIONS_DIR: /tmp/scm-contributions-${{ github.run_id }}-${{ github.run_attempt }}
 jobs:
   sqlite-and-browser:
     runs-on: ubuntu-latest

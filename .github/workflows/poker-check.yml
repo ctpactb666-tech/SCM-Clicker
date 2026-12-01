@@ -10,6 +10,8 @@ permissions:
 concurrency:
   group: poker-${{ github.ref }}
   cancel-in-progress: true
+env:
+  SCM_CONTRIBUTIONS_DIR: /tmp/scm-contributions-${{ github.run_id }}-${{ github.run_attempt }}
 jobs:
   poker:
     runs-on: ubuntu-latest

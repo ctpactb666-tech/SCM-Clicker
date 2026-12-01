@@ -1,10 +1,12 @@
 name: SCM Android server validation
 on:
   push:
-    branches: [scm-android-072-validation]
+    branches: [main, scm-android-072-validation]
   workflow_dispatch:
 permissions:
   contents: read
+env:
+  SCM_CONTRIBUTIONS_DIR: /tmp/scm-contributions-${{ github.run_id }}-${{ github.run_attempt }}
 jobs:
   sqlite-regression:
     runs-on: ubuntu-latest
@@ -26,9 +28,9 @@ jobs:
           mkdir -p data
           python -c "import aiogram, bot, handlers, clicker_api; from models import init_db; init_db()"
       - name: Android API tests
-        run: python -m pytest -q tests/test_party_android*.py --disable-warnings
+        run: python -m pytest -q tests/test_party_android*.py -ra
       - name: Complete regression
-        run: python -m pytest -q -rs --disable-warnings
+        run: python -m pytest -q -rs -ra
   postgres-validation:
     runs-on: ubuntu-latest
     timeout-minutes: 25
