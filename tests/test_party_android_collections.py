@@ -76,7 +76,7 @@ class NativeCollectionsTests(unittest.TestCase):
     def test_shortlists_survive_close_and_marks_are_private(self):
         with patch.object(Database,'_android_check_receipt_admin',return_value=None):
             current=self.call('shortlist',slot=1)
-            self.assertEqual(current['participants'],[dict(uid=1234567,role='ruby',nick='S',tag='TAG',done=False)])
+            self.assertEqual(current['participants'],[dict(uid=1234567,role='ruby',nick='S',tag='TAG',tickets=0,diamonds=200,done=False)])
             self.call('shortlist_mark',slot=1,round='day1',uid=1234567,done=True)
             with Database() as db:
                 db.set_setting('rating_primary_round_counted','1')
@@ -84,6 +84,8 @@ class NativeCollectionsTests(unittest.TestCase):
             saved=self.call('shortlist',slot=1)
             self.assertEqual(saved['status'],'finished')
             self.assertTrue(saved['participants'][0]['done'])
+            self.assertEqual(saved['participants'][0]['diamonds'],200)
+            self.assertEqual(saved['participants'][0]['tickets'],0)
             self.assertEqual(self.call('shortlist_history',slot=1)['rows'][0]['round_key'],'day1')
             self.call('shortlist_mark',slot=1,round='day1',uid=1234567,done=False)
             self.assertFalse(self.call('shortlist',slot=1)['participants'][0]['done'])
