@@ -298,7 +298,7 @@ class Database:
             raise
 
     def launch_collection_two_from_wizard(self, *, mode: str, settings: dict,
-                                          announcement_message_id: int):
+                                          announcement_message_id: int, android_actor=None, android_revision=None):
         """Atomically open slot 2 with its own wizard settings.
 
         Never touches the legacy global Settings table or slot 1. A concurrent
@@ -340,6 +340,16 @@ class Database:
                 raise ValueError("Сначала привяжите топик сбора №2")
             if slot.status != "draft":
                 raise ValueError("Сбор №2 не в подготовке. Завершите или создайте новый раунд")
+            if android_actor is not None:
+                from party_android_launch import fingerprint, validate
+                self._android_check_receipt_admin(android_actor)
+                if fingerprint(slot) != android_revision:
+                    raise ValueError("Настройки изменились после публикации анонса")
+                expected = validate(self, slot)
+                expected["collector_round_token"] = str(announcement_message_id)
+                if settings != expected or mode != slot.mode:
+                    raise ValueError("Параметры запуска изменились")
+                self._android_collection_audit(android_actor,"open_round",2,0,{"round":str(announcement_message_id)})
             from models import CollectionEntry
             if self.db.query(CollectionEntry).filter_by(collection_id=slot.id).count():
                 raise ValueError("В подготовке сбора №2 остались заявки; сначала создайте новый раунд")
@@ -572,7 +582,7 @@ class Database:
             defaults["max_guest"] = 0
         return defaults
 
-    def update_collection_two_threshold(self, code: str, value: int):
+    def update_collection_two_threshold(self, code: str, value: int, *, android_actor=None, android_round=None, android_previous=None):
         """Atomically update only slot 2; preserve existing registrations and costs.
 
         Both draft and open slots can be edited. Reducing capacity below the
@@ -608,7 +618,14 @@ class Database:
             if not isinstance(settings, dict):
                 raise ValueError("Повреждены настройки сбора №2")
 
+            if android_actor is not None:
+                self._android_check_receipt_admin(android_actor)
+                self._android_check_round(2, android_round, slot)
+                if slot.status != "open" or settings.get("game_invitation"):
+                    raise ValueError("Сбор не открыт для изменений")
             limits = self.get_collection_two_thresholds()
+            if android_actor is not None and limits[code] != android_previous:
+                raise ValueError("Настройки уже изменились. Обновите экран.")
             limits[code] = value
             if limits["max_donat"] > 0:
                 if limits["max_tickets"] < 1 or limits["min_tickets"] > limits["max_tickets"]:
@@ -632,6 +649,9 @@ class Database:
             field = "ticket_price" if code == "price_per_ticket" else code
             settings[field] = value
             slot.settings_json = json.dumps(settings, ensure_ascii=False)
+            if android_actor is not None:
+                self._android_collection_audit(android_actor, "threshold", 2, 0,
+                    {"code":code,"previous":android_previous,"value":value})
             self.db.commit()
             return value
         except Exception:
@@ -975,7 +995,7 @@ class Database:
             "final_guests": sum(e.role == "guest" and e.approved_at is not None for e in entries),
         }
 
-    def change_collection_status(self, slot_number: int, new_status: str):
+    def change_collection_status(self, slot_number: int, new_status: str, *, android_actor=None, android_round=None, android_reason=None, refund_details=None):
         """Atomic status transition; never alters the other collection."""
         from models import CollectionSlot
         transitions = {
@@ -999,6 +1019,15 @@ class Database:
                     .with_for_update().first())
             if slot is None:
                 raise ValueError("Сбор ещё не настроен")
+            if android_actor is not None:
+                self._android_check_receipt_admin(android_actor)
+                self._android_check_round(slot_number, android_round, slot)
+                if slot_number != 2 or slot.status != "open" or new_status not in ("closed", "finished"):
+                    raise ValueError("Действие доступно только для открытого сбора №2")
+                if json.loads(slot.settings_json or "{}").get("game_invitation"):
+                    raise ValueError("Приглашения уже начаты. Используйте штатное завершение в Telegram.")
+                self._android_collection_audit(android_actor, "cancel_round" if new_status == "closed" else "finish_round", 2, 0,
+                    {"round": android_round, "reason": android_reason})
             if new_status not in transitions.get(slot.status, set()):
                 raise ValueError(f"Переход {slot.status} → {new_status} запрещён")
             if new_status == "open" and (not slot.chat_id or not slot.topic_id):
@@ -1050,7 +1079,7 @@ class Database:
                     _commit=False,
                 )
                 if new_status == "closed" and slot.status == "open":
-                    self._refund_cancelled_guest_payments(2)
+                    self._refund_cancelled_guest_payments(2, details=refund_details)
                 self._clear_guest_payment_links(2)
                 self._archive_clear_collection_two(slot, new_status if new_status != "draft" else slot.status)
             if slot_number == 2 and new_status in ("closed", "finished", "draft"):
@@ -1158,10 +1187,21 @@ class Database:
         for key in ("collection_open", "plus_guest_extra_slots"):
             Database._settings_cache.pop(key, None)
 
-    def close_primary_round(self, *, only_if_closed=False, refund_cancelled=False):
+    def close_primary_round(self, *, only_if_closed=False, refund_cancelled=False, android_actor=None, android_round=None, android_reason=None, refund_details=None):
         """Snapshot and clear all round-specific fields atomically; keep profiles/balances."""
         try:
             self._lock_primary_collection_capacity()
+            if android_actor is not None:
+                self._android_check_receipt_admin(android_actor)
+                self._android_check_round(1, android_round)
+                if not refund_cancelled or only_if_closed or not self.is_collection_roster_open(1):
+                    raise ValueError("Отмена доступна только для открытого сбора №1")
+                if (self._primary_live_setting("rating_primary_round_counted", "0") == "1" or
+                    self._primary_live_setting("collection_1_game_invite_published_token", "") == android_round or
+                    json.loads(self._primary_live_setting("collection_1_game_invitation", "{}"))):
+                    raise ValueError("Сбор уже завершён или приглашения начаты. Используйте штатное завершение в Telegram.")
+                self._android_collection_audit(android_actor, "cancel_round", 1, 0,
+                    {"round": android_round, "reason": android_reason})
             if only_if_closed and self._primary_live_setting("collection_open", "0") == "1":
                 self.db.rollback()
                 return 0
@@ -1176,7 +1216,7 @@ class Database:
                 self.db.rollback()
                 return 0
             if refund_cancelled and self._primary_live_setting("rating_primary_round_counted", "0") != "1":
-                self._refund_cancelled_guest_payments(1)
+                self._refund_cancelled_guest_payments(1, details=refund_details)
             self._stage_primary_round_close()
             self.db.commit()
             self.db.expire_all()
@@ -1504,6 +1544,28 @@ class Database:
         return (self.db.query(CollectionEntry)
                 .filter_by(collection_id=slot.id, user_id=user_id).first())
 
+    def get_collection_two_receipt_review(self, entry):
+        """Only reuse discipline links for the exact approved receipt and decision."""
+        if entry is None or entry.receipt_status != 'approved' or not entry.approved_at:
+            return None
+        from hashlib import sha256
+        raw = self.db.query(Settings.value).filter_by(key=f'scm2_review:{entry.user_id}').scalar()
+        try:
+            review = json.loads(raw or '{}')
+            if (review.get('entry_id') != entry.id or review.get('approved_at') != entry.approved_at.isoformat()
+                    or review.get('proof') != sha256(entry.receipt_file_id.encode('utf-8')).hexdigest()):
+                return None
+            approval_id = review.get('approval_id')
+            actor = review.get('actor')
+            if approval_id is not None:
+                from models import ReceiptApproval
+                approval = self.db.get(ReceiptApproval, approval_id)
+                if approval is None or approval.player_id != entry.user_id or approval.admin_id != actor or approval.source != 'Сбор №2':
+                    return None
+            return review
+        except (ValueError, TypeError, AttributeError):
+            return None
+
     def transfer_approved_collection_two_to_second_profile(
             self, real_user_id: int, expected_entry_id: int) -> dict:
         """Superadmin-confirmed correction of a wrongly attributed slot-2 receipt.
@@ -1615,9 +1677,37 @@ class Database:
         self.db.refresh(entry)
         return entry
 
+    def android_round_token(self, slot, row=None):
+        if slot == 1:
+            return self._primary_live_setting("collection_1_collector_round_token", "")
+        row = row if row is not None else self.get_collection_slot(2)
+        return str(json.loads(row.settings_json or "{}").get("collector_round_token") or "") if row else ""
+
+    def _android_check_round(self, slot, expected, row=None):
+        if expected is not None and (not expected or self.android_round_token(slot, row) != expected):
+            raise ValueError("Сбор изменился. Обновите список.")
+
+    def _android_check_receipt_admin(self, actor):
+        if actor is None:
+            return
+        from config import config
+        from account_access import access_reason
+        from receipt_discipline import staff_setting, staff_values
+        if access_reason(self.db, actor, staff=True):
+            raise PermissionError("Доступ заблокирован")
+        if actor not in config.ADMIN_IDS and str(actor) not in staff_values(staff_setting(self.db)):
+            raise PermissionError("Права администратора отозваны")
+
+    def _android_collection_audit(self, actor, action, slot, uid, detail):
+        if actor is not None:
+            from party_android_collections import AUDIT
+            self.db.execute(AUDIT.insert().values(actor=actor, action=action, slot=slot,
+                target=uid, detail=json.dumps(detail, ensure_ascii=False), created=int(time.time())))
+
     def move_participant_between_collections(self, source_slot: int, user_id: int, *,
                                              expected_role: str | None = None,
-                                             expected_amount: int | None = None) -> dict:
+                                             expected_amount: int | None = None,
+                                             android_rounds=None, android_actor=None, android_status=None) -> dict:
         """Admin move #1 <-> #2 with a single commit and an immutable receipt audit.
 
         New dealer/sponsor receipt is required in the destination; old payment
@@ -1636,6 +1726,9 @@ class Database:
                       .with_for_update().first())
             if second is None or second.status != "open":
                 raise ValueError("Сбор №2 должен быть открыт")
+            if android_rounds is not None:
+                self._android_check_round(1, android_rounds[0])
+                self._android_check_round(2, android_rounds[1], second)
             if self._primary_live_setting("collection_open", "0") != "1":
                 raise ValueError("Сбор №1 должен быть открыт")
             if self._primary_live_setting("collection_test_mode", "0") == "1" or second.mode == "test":
@@ -1644,6 +1737,10 @@ class Database:
             entry = (self.db.query(CollectionEntry)
                      .filter_by(collection_id=second.id, user_id=user_id)
                      .with_for_update().first())
+            if android_status is not None:
+                source = primary if source_slot == 1 else entry
+                if source is None or (source.receipt_status or "none") != android_status:
+                    raise ValueError("Статус заявки изменился. Обновите список.")
             if source_slot == 1:
                 if entry is not None:
                     raise ValueError("Пользователь уже записан в сбор №2")
@@ -1858,6 +1955,7 @@ class Database:
                 "name": ((primary.name if primary else "") or
                          (entry.display_name if entry else "") or str(user_id)),
             }
+            self._android_collection_audit(android_actor, "move", source_slot, user_id, result)
             self.db.commit()
             return result
         except Exception:
@@ -1884,7 +1982,7 @@ class Database:
                 return None
         return 3 - target_slot
 
-    def register_collection_two(self, user_id: int, role: str, amount: int = 1, *, display_name: str = "", username: str = "", require_identity: bool = False):
+    def register_collection_two(self, user_id: int, role: str, amount: int = 1, *, display_name: str = "", username: str = "", require_identity: bool = False, android_payment=None):
         """Insert a slot-2 application exactly once, never modifying old approvals.
 
         The unique DB constraint prevents duplicate applications from parallel
@@ -1957,6 +2055,15 @@ class Database:
             # Ignore legacy sponsor_payment_required=True to avoid charging
             # sponsors cash when an older round is restored from a backup.
             cost = amount * tariffs[0] if role == "donat" else 0
+            if android_payment is not None:
+                from party_android_payment import details
+                actor, rnd, expected_price, expected_details = android_payment
+                self._android_guest_identity(actor, user_id)
+                self._android_check_round(2, rnd, slot)
+                self._ensure_collection_receipt_window(2, slot)
+                if slot.mode == "test" or cost != expected_price or details(self, 2, role) != expected_details:
+                    raise ValueError("Условия сбора изменились")
+                self._android_collection_audit(actor, "payment_begin", 2, user_id, {"role":role,"amount":amount,"price":cost,"consent":True})
             test_mode = slot.mode == "test"
             registry = self.get_nickname_tag(user_id)
             participant = self.get_participant(user_id)
@@ -1996,7 +2103,7 @@ class Database:
             self.db.rollback()
             raise
 
-    def create_collection_two_topup(self, user_id: int, quantity: int, request_key: str):
+    def create_collection_two_topup(self, user_id: int, quantity: int, request_key: str, *, android_topup=None):
         """Create a pending topup without changing tickets or the original receipt."""
         from models import CollectionEntry, CollectionSlot, CollectionTopup
         if not self._valid_collection_profile_id(user_id) or type(quantity) is not int or not 1 <= quantity <= 1000:
@@ -2010,6 +2117,9 @@ class Database:
             slot = self.db.query(CollectionSlot).filter_by(slot_number=2).with_for_update().first()
             if slot is None or slot.status != "open" or slot.mode == "test":
                 raise ValueError("Докупка №2 доступна только в открытом реальном сборе")
+            if android_topup is not None:
+                from party_android_topup import guard_begin
+                guard_begin(self,slot,user_id,quantity,request_key,android_topup)
             existing = self.db.query(CollectionTopup).filter_by(collection_id=slot.id, request_key=request_key).first()
             if existing:
                 if existing.user_id != user_id or existing.quantity != quantity:
@@ -2036,6 +2146,8 @@ class Database:
                                     role=entry.role, quantity=quantity, unit_price=unit_price,
                                     total_price=quantity * unit_price)
             self.db.add(topup)
+            if android_topup is not None:
+                self._android_collection_audit(android_topup[0],'topup_begin',2,user_id,{'quantity':quantity,'price':quantity*unit_price,'consent':True})
             self.db.commit()
             self.db.refresh(topup)
             return topup
@@ -2071,7 +2183,7 @@ class Database:
         raw = f"{topup.id}:{topup.request_key}:{topup.receipt_file_id or ''}"
         return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
 
-    def submit_collection_two_topup_receipt(self, topup_id: int, user_id: int, file_id: str):
+    def submit_collection_two_topup_receipt(self, topup_id: int, user_id: int, file_id: str, *, android_topup=None):
         from models import CollectionSlot, CollectionTopup
         if type(topup_id) is not int or topup_id <= 0 or not self._valid_collection_profile_id(user_id):
             raise ValueError("Некорректная заявка")
@@ -2087,6 +2199,10 @@ class Database:
             if (slot is None or slot.status != "open" or slot.mode == "test"
                     or topup is None or topup.status not in ("awaiting_receipt", "rejected")):
                 raise ValueError("Заявка недоступна для отправки чека")
+            if android_topup is not None:
+                from party_android_topup import guard_upload
+                guard_upload(self,slot,user_id,topup,android_topup)
+                self._android_collection_audit(android_topup[0],'topup_submit',2,user_id,{'id':topup_id})
             self._ensure_collection_receipt_window(2, slot)
             if self._second_proof_deadline_passed(topup.created_at):
                 raise ValueError("Время на чек истекло: 5 минут. Докупка аннулирована.")
@@ -2105,7 +2221,7 @@ class Database:
             raise
 
     def review_collection_two_topup(self, topup_id: int, approve: bool, admin_id: int,
-                                    expected_receipt_token: str = None, *, sanction_actor=None):
+                                    expected_receipt_token: str = None, *, sanction_actor=None, android_round=None, android_actor=None):
         """Apply an approved topup once, inside the same transaction as the decision."""
         from models import CollectionEntry, CollectionSlot, CollectionTopup
         if (type(topup_id) is not int or topup_id <= 0 or
@@ -2120,6 +2236,8 @@ class Database:
             slot = self.db.query(CollectionSlot).filter_by(slot_number=2).with_for_update().first()
             if slot is None or slot.status != "open" or slot.mode == "test":
                 raise ValueError("Сбор №2 закрыт или работает в тестовом режиме")
+            self._android_check_round(2,android_round,slot)
+            self._android_check_receipt_admin(android_actor)
             topup = self.db.query(CollectionTopup).filter_by(id=topup_id, collection_id=slot.id).with_for_update().first()
             if topup is None or topup.status != "pending_review" or not topup.receipt_file_id:
                 raise ValueError("Чек уже обработан или не отправлен")
@@ -2153,6 +2271,7 @@ class Database:
             if approve and topup.role == "donat" and sanction_actor is not None:
                 from receipt_discipline import record_approval
                 approval_id = record_approval(self.db, sanction_actor, topup.user_id, "Сбор №2 · докупка")
+            self._android_collection_audit(android_actor,'topup_review',2,topup.user_id,{'id':topup_id,'approve':approve,'approval_id':approval_id})
             self.db.commit()
             topup.discipline_approval_id = approval_id
             return topup
@@ -2168,7 +2287,7 @@ class Database:
                                            expected_amount: int | None = None,
                                            expected_status: str | None = None,
                                            return_refund: bool = False,
-                                           block_reason: str = ""):
+                                           block_reason: str = "", android_round=None, android_actor=None):
         """Withdraw the selected game profile from slot 2 and release its seat.
 
         Keep approved/pending receipt evidence in CollectionEntryArchive.
@@ -2187,6 +2306,7 @@ class Database:
             if (slot is None or (slot.status != "open"
                     and (admin_id is None or slot.status not in ("draft", "closed")))):
                 raise ValueError("Сбор №2 закрыт — обратитесь к администратору")
+            self._android_check_round(2, android_round, slot)
             entry = (self.db.query(CollectionEntry)
                      .filter_by(collection_id=slot.id, user_id=user_id)
                      .with_for_update().first())
@@ -2238,6 +2358,7 @@ class Database:
                 transfer_marker.value = ""
             if block_user:
                 self._admin_block_in_transaction(user_id, admin_id, reason=block_reason)
+            self._android_collection_audit(android_actor, "remove", 2, user_id, refund)
             self.db.commit()
             return refund if return_refund else True
         except Exception:
@@ -2276,7 +2397,7 @@ class Database:
         if not posted or self._receipt_cutoff_reached(posted):
             raise ValueError(f"Сбор №{slot_number} завершён: срок отправки новых чеков истёк. Ранее отправленные чеки остаются на проверке")
 
-    def submit_collection_receipt(self, slot_number: int, user_id: int, file_id: str, *, require_identity=False):
+    def submit_collection_receipt(self, slot_number: int, user_id: int, file_id: str, *, require_identity=False, android_payment=None):
         """Store a receipt in the selected collection only; no auto-approval."""
         if slot_number not in (1, 2) or not self._valid_collection_profile_id(user_id):
             raise ValueError("Некорректный сбор или пользователь")
@@ -2318,6 +2439,10 @@ class Database:
                 raise ValueError("Этот чек уже отклонён. Пришлите новый файл чека")
             if entry.receipt_status == "pending" and entry.receipt_file_id:
                 raise ValueError("Чек уже ожидает проверки администратором")
+            if android_payment is not None:
+                from party_android_payment import check_draft
+                actor, rnd, expected = android_payment
+                check_draft(self, actor, user_id, slot_number, rnd, expected)
             if slot_number == 2:
                 if entry.receipt_status == "not_submitted" and self._second_proof_deadline_passed(entry.joined_at):
                     self._reject_unproven_collection_two_entry(entry, "receipt_timeout")
@@ -2344,6 +2469,8 @@ class Database:
                     raise ValueError(
                         "Билеты уже закончились, заявка аннулирована, чек не принят. "
                         "Если оплатили, обратитесь к администратору.")
+            if android_payment is not None:
+                self._android_collection_audit(actor, "receipt_submit", slot_number, user_id, {})
             entry.receipt_file_id = file_id.strip()
             entry.receipt_status = "pending"
             entry.approved_at = None
@@ -2415,7 +2542,7 @@ class Database:
             self.db.delete(link)
         return result
 
-    def _refund_cancelled_guest_payments(self, slot_number, *, only_profile_id=None):
+    def _refund_cancelled_guest_payments(self, slot_number, *, only_profile_id=None, details=None):
         """Caller holds the round lock; refund, archive and close commit together.
 
         Refund the original debit into its original wallet, independent of the
@@ -2447,7 +2574,9 @@ class Database:
             link = self.db.query(Settings).filter_by(
                 key=f"guest_e_payment:{slot_number}:{profile_id}").first()
             if link is not None and (link.value == "0" or link.value.startswith("pass:")):
-                self._refund_removed_guest_payment(slot_number, profile_id)
+                restored = self._refund_removed_guest_payment(slot_number, profile_id)
+                if details is not None and restored["pass"]:
+                    details.append({"uid": abs(profile_id), "profile": profile_id, "e": 0, "pass": True})
                 continue
             query = self.db.query(PlusPoint).filter(
                 PlusPoint.receiver_id == abs(profile_id),
@@ -2481,6 +2610,8 @@ class Database:
                 reason=refund_reason))
             self.db.flush()
             refunded += -payment.amount
+            if details is not None:
+                details.append({"uid": abs(profile_id), "profile": profile_id, "e": -payment.amount, "pass": False})
         return refunded
 
     def _lock_plus_wallet(self, user_id: int):
@@ -2599,7 +2730,8 @@ class Database:
         }
 
     def redeem_collection_two_e_guest(self, user_id: int, expected_cost: int,
-                                      *, display_name: str = "", username: str = ""):
+                                      *, display_name: str = "", username: str = "",
+                                      android_round=None, android_actor=None):
         """Atomically pay from shared E ledger and approve exactly one slot-two guest."""
         from models import CollectionEntry, CollectionSlot, PlusPoint
         if not self._valid_collection_profile_id(user_id):
@@ -2614,6 +2746,7 @@ class Database:
                     .filter_by(slot_number=2).with_for_update().first())
             if slot is None or slot.status != "open":
                 raise ValueError("Сбор №2 уже закрыт — Е не списаны")
+            self._android_check_round(2, android_round, slot)
             if slot.mode == "test":
                 raise ValueError("В тестовом сборе Е не списываются")
             if (self.db.query(CollectionEntry)
@@ -2626,6 +2759,8 @@ class Database:
                 raise ValueError("Стоимость участия изменилась — подтвердите новую цену")
             wallet_user_id = abs(user_id)
             self._lock_plus_wallet(wallet_user_id)
+            if android_actor is not None:
+                self._android_guest_identity(wallet_user_id, user_id)
             self._check_paid_guest_weekly_limit(wallet_user_id)
             chat_id = self.get_guest_wallet_chat_id()
             if not chat_id:
@@ -2649,19 +2784,22 @@ class Database:
             self._remember_guest_payment(2, user_id, PlusPoint(chat_id=chat_id, giver_id=wallet_user_id,
                                   receiver_id=wallet_user_id, amount=-expected_cost,
                                   reason="redeem_guest2"))
+            self._android_collection_audit(android_actor, "guest_e", 2, user_id, {"charged": expected_cost})
             self.db.commit()
             return {"charged": expected_cost, "balance": balance-expected_cost}
         except Exception:
             self.db.rollback()
             raise
 
-    def admin_confirm_guest_tags(self, slot_number: int, tags: list, *, expected_round_token: str):
+    def admin_confirm_guest_tags(self, slot_number: int, tags: list, *, expected_round_token: str, android_actor=None, random_draw=False):
         """Confirm a pasted winner list atomically in one explicitly pinned round."""
         from models import CollectionSlot, CollectionEntry
         from sqlalchemy import text
         if slot_number not in (1, 2) or not isinstance(expected_round_token, str):
             raise ValueError("Выберите сбор заново")
-        if not tags or any(not isinstance(tag, str) or not tag.strip() for tag in tags):
+        if random_draw and android_actor is None:
+            raise ValueError("Требуется администратор")
+        if not random_draw and (not tags or any(not isinstance(tag, str) or not tag.strip() for tag in tags)):
             raise ValueError("Пришлите теги гостей по одному на строку")
         tags = list(dict.fromkeys(tag.strip().casefold() for tag in tags))
         try:
@@ -2697,6 +2835,29 @@ class Database:
             if str(token or "") != expected_round_token:
                 raise ValueError(f"Сбор №{slot_number} сменился. Выберите его заново")
             matched = []
+            if random_draw:
+                from account_access import require_collection_identity
+                from secrets import SystemRandom
+                self._android_check_receipt_admin(android_actor)
+                if slot_number == 1:
+                    if (self._primary_guest_mode() != "random" or
+                        self._primary_live_setting("collection_test_mode", "0") == "1" or
+                        self._primary_live_setting("randomizer_triggered", "0") == "1" or
+                        self._primary_live_setting("collection_1_game_invite_published_token", "") == token):
+                        raise ValueError("Рандомайзер недоступен или уже запускался")
+                elif (settings.get("guest_admission_mode") != "random" or slot.mode == "test" or
+                      settings.get("randomizer_triggered") is True or settings.get("game_invitation")):
+                    raise ValueError("Рандомайзер недоступен или уже запускался")
+                eligible = []
+                for person in candidates:
+                    try:
+                        require_collection_identity(self.db, person.user_id)
+                    except ValueError:
+                        continue
+                    eligible.append(person)
+                if free <= 0 or not eligible:
+                    raise ValueError("Нет свободных мест или подходящих кандидатов")
+                matched = SystemRandom().sample(eligible, min(free, len(eligible)))
             for tag in tags:
                 matches = [p for p in candidates if (p.game_tag or "").strip().casefold() == tag]
                 if len(matches) != 1:
@@ -2723,6 +2884,9 @@ class Database:
             else:
                 settings["randomizer_triggered"] = True
                 slot.settings_json = json.dumps(settings, ensure_ascii=False)
+            if random_draw:
+                self._android_collection_audit(android_actor, "random_draw", slot_number, 0,
+                    {"round": expected_round_token, "winners": [uid for uid, _ in result]})
             self.db.commit()
             if slot_number == 1:
                 Database._settings_cache.pop("randomizer_triggered", None)
@@ -2770,7 +2934,7 @@ class Database:
             self.db.rollback()
             raise
 
-    def review_collection_receipt(self, slot_number: int, user_id: int, approve: bool, expected_receipt_token: str = None, *, require_identity=False, sanction_actor=None):
+    def review_collection_receipt(self, slot_number: int, user_id: int, approve: bool, expected_receipt_token: str = None, *, require_identity=False, sanction_actor=None, android_round=None, android_actor=None):
         """Approve/reject only an actually pending receipt in the given slot."""
         if slot_number not in (1, 2) or not self._valid_collection_profile_id(user_id):
             raise ValueError("Некорректный сбор или пользователь")
@@ -2788,6 +2952,8 @@ class Database:
             slot = (self.db.query(CollectionSlot)
                     .filter_by(slot_number=slot_number)
                     .with_for_update().first())
+            self._android_check_round(slot_number, android_round, slot)
+            self._android_check_receipt_admin(android_actor)
             if require_identity and approve:
                 from account_access import require_collection_identity
                 require_collection_identity(self.db, user_id)
@@ -2836,6 +3002,19 @@ class Database:
             if approve and entry.role == "donat" and sanction_actor is not None:
                 from receipt_discipline import record_approval
                 approval_id = record_approval(self.db, sanction_actor, user_id, f"Сбор №{slot_number}")
+            if slot_number == 2 and approve:
+                from hashlib import sha256
+                # Store the verdict and its warning link in the same transaction.
+                key = f"scm2_review:{user_id}"
+                value = json.dumps({"entry_id": entry.id, "proof": sha256(entry.receipt_file_id.encode("utf-8")).hexdigest(),
+                                    "approved_at": entry.approved_at.isoformat(), "actor": sanction_actor,
+                                    "approval_id": approval_id}, ensure_ascii=False)
+                saved = self.db.query(Settings).filter_by(key=key).first()
+                if saved is None:
+                    self.db.add(Settings(key=key, value=value))
+                else:
+                    saved.value = value
+            self._android_collection_audit(android_actor, "receipt_approve" if approve else "receipt_reject", slot_number, user_id, {"approval_id": approval_id})
             self.db.commit()
             self.db.refresh(entry)
             entry.discipline_approval_id = approval_id
@@ -2847,7 +3026,9 @@ class Database:
     def admin_place_participant_in_round(self, slot_number: int, user_id: int,
                                          role: ParticipantRole, amount: int = 1,
                                          *, new_profile: dict = None,
-                                         expected_round_token: str = None):
+                                         expected_round_token: str = None,
+                                         android_actor=None, android_tag=None,
+                                         android_reason=None, android_allocate=False):
         """Atomic admin-paid/manual registration into explicitly selected live round.
 
         For round #1 the Participant carries participation as before. For #2
@@ -2890,8 +3071,13 @@ class Database:
                 raise ValueError("Для нового участника нужны ник и тег")
 
         try:
-            if slot_number == 1:
+            # Android manual identities share the primary lock across both rounds.
+            if android_actor is not None:
                 self._lock_primary_collection_capacity()
+                self._android_check_receipt_admin(android_actor)
+            if slot_number == 1:
+                if android_actor is None:
+                    self._lock_primary_collection_capacity()
                 if self._primary_live_setting("collection_open", "0") != "1":
                     raise ValueError("Сбор №1 закрыт — участник не добавлен")
                 if expected_round_token is not None:
@@ -2899,7 +3085,7 @@ class Database:
                     if str(token) != str(expected_round_token):
                         raise ValueError("Сбор №1 уже сменился. Откройте форму заново")
             else:
-                if self.db.get_bind().dialect.name == "sqlite":
+                if android_actor is None and self.db.get_bind().dialect.name == "sqlite":
                     self.db.execute(text("BEGIN IMMEDIATE"))
                 round_row = (self.db.query(CollectionSlot)
                              .filter_by(slot_number=2).with_for_update().first())
@@ -2917,6 +3103,37 @@ class Database:
                     raise ValueError("Сбор №2 уже сменился. Откройте форму заново")
                 if round_settings.get("game_invitation"):
                     raise ValueError("Приглашения сбора №2 уже отправлены")
+
+            if android_actor is not None:
+                from account_access import access_reason, complete_identity
+                if slot_number == 1 and self._primary_live_setting("collection_1_game_invite_published_token", "") == expected_round_token:
+                    raise ValueError("Приглашения сбора №1 уже отправлены")
+                if android_allocate:
+                    if not new_profile or user_id != -1 or new_profile.get("name") != "Без регистрации":
+                        raise ValueError("Неверный временный профиль")
+                    nick, tag = new_profile["game_nickname"], new_profile["game_tag"]
+                    if (self.get_participant_by_tag(tag) or self.find_claimable_no_registration(nick, tag)
+                            or self.db.query(NicknameRegistry.id).filter(func.lower(NicknameRegistry.game_tag) == tag.lower()).first()):
+                        raise ValueError("Ник или тег уже используется. Выберите существующую запись.")
+                    # Reserve an unused synthetic ID in the same transaction as admission.
+                    counter = self.db.query(Settings).filter_by(key="next_synthetic_user_id").with_for_update().first()
+                    smallest = self.db.query(func.min(Participant.user_id)).filter(Participant.user_id < 0, Participant.user_id > -1000000).scalar() or 0
+                    user_id = min(0, int(counter.value) if counter else 0, smallest) - 1
+                    if user_id <= -1000000:
+                        raise ValueError("Исчерпан диапазон временных профилей")
+                    if counter is None:
+                        self.db.add(Settings(key="next_synthetic_user_id", value=str(user_id)))
+                    else:
+                        counter.value = str(user_id)
+                    new_profile = dict(new_profile, user_id=user_id)
+                else:
+                    existing = self.get_participant(user_id)
+                    if not existing or not complete_identity(existing.game_nickname, existing.game_tag) or (existing.game_tag or "").strip().casefold() != android_tag.casefold():
+                        raise ValueError("Игровой профиль изменился. Выберите участника заново.")
+                    if not (-1000000 < user_id < 0) and access_reason(self.db, abs(user_id), staff=True):
+                        raise ValueError("Пользователь заблокирован")
+                    if slot_number == 1 and (existing.pending_role in (ParticipantRole.DONAT, ParticipantRole.RUBY) or existing.receipt_status in ("pending", "processing")):
+                        raise ValueError("У пользователя уже есть заявка или чек. Обработайте их отдельно.")
 
             participant = (self.db.query(Participant).filter_by(user_id=user_id)
                            .with_for_update().first())
@@ -3004,7 +3221,13 @@ class Database:
                 )
                 self.db.add(entry)
                 result = entry
+            if android_actor is not None:
+                self._android_collection_audit(android_actor, "manual_add", slot_number, user_id,
+                    {"role": role.value, "amount": amount, "reason": android_reason,
+                     "external_payment": role != ParticipantRole.GUEST, "new_profile": bool(android_allocate)})
             self.db.commit()
+            if android_allocate:
+                self.__class__._settings_cache.pop("next_synthetic_user_id", None)
             self.db.refresh(result)
             return result
         except Exception:
@@ -3558,8 +3781,26 @@ class Database:
             self.db.rollback()
             raise
 
+    def android_guest_profile(self, uid):
+        # Bypass the process-local settings cache when validating confirmation.
+        active = self._primary_live_setting(f'active_profile_{uid}', '1')
+        return -uid if active == '2' and self.get_second_profile(uid) is not None else uid
+
+    def _android_guest_identity(self, uid, profile):
+        from account_access import require_collection_identity
+        require_collection_identity(self.db, uid)
+        require_collection_identity(self.db, profile)
+        if self.android_guest_profile(uid) != profile:
+            raise ValueError("Игровой профиль изменился. Обновите предложение.")
+
+    def _android_primary_guest_guard(self, profile):
+        participant = self.get_participant(profile)
+        if participant is None or participant.pending_role in (ParticipantRole.DONAT, ParticipantRole.RUBY) or participant.receipt_status in ("pending", "processing"):
+            raise ValueError("Есть незавершённая заявка. Сначала завершите её в боте.")
+
     def redeem_primary_guest_slot(self, user_id: int, real_user_id: int,
-                                  chat_id: int, cost: int, plus_slot_cap: int) -> int:
+                                  chat_id: int, cost: int, plus_slot_cap: int, *,
+                                  android_round=None, android_actor=None) -> int:
         """Spend reputation and reserve a guest seat in one database transaction."""
         if (not self._valid_collection_profile_id(user_id)
                 or type(real_user_id) is not int or real_user_id <= 0
@@ -3570,6 +3811,7 @@ class Database:
             raise ValueError("Гостевые места за баллы закончились")
         try:
             self._lock_primary_collection_capacity()
+            self._android_check_round(1, android_round)
             if self._primary_live_setting("collection_open", "0") != "1":
                 raise ValueError("Сбор участников уже закрыт — баллы не списаны")
             if self._primary_live_setting("collection_test_mode", "0") == "1":
@@ -3586,6 +3828,12 @@ class Database:
             if participant is None or participant.role != ParticipantRole.PENDING:
                 raise ValueError("Место уже назначено или профиль недоступен")
             self._lock_plus_wallet(real_user_id)
+            if android_actor is not None:
+                self._android_guest_identity(real_user_id, user_id)
+                self._android_primary_guest_guard(user_id)
+                capacity = self._primary_capacity_limits()["guest"]
+                if self._primary_guest_mode() == "legacy":
+                    plus_slot_cap = capacity * self._live_plus_guest_ratio() // 100 + max(0, int(self._primary_live_setting("plus_guest_extra_slots", "0")))
             self._check_paid_guest_weekly_limit(real_user_id)
             points = self.get_user_plus_total(chat_id, real_user_id)
             if points < cost:
@@ -3602,6 +3850,7 @@ class Database:
             participant.role = ParticipantRole.GUEST
             participant.is_guest = True
             participant.guest_via_plus = True
+            self._android_collection_audit(android_actor, "guest_e", 1, user_id, {"charged": cost})
             self.db.commit()
             return points - cost
         except Exception:
@@ -3708,8 +3957,36 @@ class Database:
             self.db.rollback()
             raise
 
+    def _archive_primary_proof(self, participant, outcome, status, *, legacy=False):
+        """Keep each submitted proof on the same transaction as its decision.
+
+        Legacy approved rows may have cumulative totals rather than a reliable
+        per-proof delta; mark them explicitly as a snapshot, not revenue.
+        """
+        from models import CollectionEntryArchive
+        if not participant.receipt_file_id:
+            return
+        if legacy and self.db.query(CollectionEntryArchive).filter_by(
+                collection_id=0, user_id=participant.user_id,
+                receipt_file_id=participant.receipt_file_id,
+                receipt_status="approved").first():
+            return
+        role = participant.role if legacy else participant.pending_role
+        if role not in (ParticipantRole.DONAT, ParticipantRole.RUBY):
+            return
+        self.db.add(CollectionEntryArchive(
+            collection_id=0, user_id=participant.user_id,
+            display_name=participant.name or "", username=participant.username or "",
+            game_nickname=participant.game_nickname or "", game_tag=participant.game_tag or "",
+            role=role.value, tickets=int((participant.tickets if legacy else participant.pending_tickets) or 0),
+            ruby_amount=int((participant.ruby_amount if legacy else participant.pending_ruby_amount) or 0),
+            total_price=int((participant.total_price if legacy else participant.pending_total_price) or 0),
+            receipt_file_id=participant.receipt_file_id, receipt_status=status,
+            approved_at=datetime.now() if status=="approved" else None,
+            outcome=outcome))
+
     def set_pending_payment(self, user_id: int, role: ParticipantRole, tickets: int,
-                             ruby_amount: int, total_price: int, receipt_file_id: str, *, require_deadline=False) -> Optional[Participant]:
+                             ruby_amount: int, total_price: int, receipt_file_id: str, *, require_deadline=False, android_payment=None) -> Optional[Participant]:
         """Only an actual uploaded proof can claim a first-round seat."""
         if (not isinstance(receipt_file_id, str) or not receipt_file_id.strip()
                 or len(receipt_file_id) > 255):
@@ -3756,6 +4033,15 @@ class Database:
                 raise ValueError("Сначала отмените участие в текущей роли через профиль")
             amount = tickets if role == ParticipantRole.DONAT else ruby_amount
             self._check_primary_role_capacity(participant, role, amount)
+            if android_payment is not None:
+                from party_android_payment import check_draft
+                actor, rnd, expected = android_payment
+                check_draft(self, actor, user_id, 1, rnd, expected)
+                self._android_collection_audit(actor, "receipt_submit", 1, user_id, {})
+            if participant.receipt_status == "approved" and participant.receipt_file_id:
+                if participant.receipt_file_id == receipt_file_id:
+                    raise ValueError("Этот чек уже подтверждён. Прикрепите новый чек.")
+                self._archive_primary_proof(participant, "primary_prior_proof", "approved", legacy=True)
             participant.pending_role = role
             participant.pending_tickets = tickets
             participant.pending_ruby_amount = ruby_amount
@@ -3772,9 +4058,12 @@ class Database:
                 token = Settings(key=token_key)
                 self.db.add(token)
             token.value = uuid.uuid4().hex[:12]
+            issued_token = token.value
             self.db.query(Settings).filter_by(key=f"primary_payment_started:{user_id}").delete()
             self.db.commit()
             self.db.refresh(participant)
+            if android_payment is not None:
+                participant._android_receipt_token = issued_token
             return participant
         except Exception as e:
             self.db.rollback()
@@ -3837,7 +4126,7 @@ class Database:
             self.db.rollback()
             raise
 
-    def approve_payment(self, user_id: int, *, expected_token=None, require_identity=False, sanction_actor=None) -> tuple[Optional[Participant], str]:
+    def approve_payment(self, user_id: int, *, expected_token=None, require_identity=False, sanction_actor=None, android_round=None, android_actor=None) -> tuple[Optional[Participant], str]:
         """Подтверждает чек ровно один раз даже при одновременном нажатии
         нескольких администраторов.
 
@@ -3849,6 +4138,10 @@ class Database:
         from config import config
         try:
             self._lock_primary_collection_capacity()
+            self._android_check_round(1, android_round)
+            self._android_check_receipt_admin(android_actor)
+            if android_round is not None and not self.is_collection_roster_open(1):
+                raise ValueError("Сбор №1 закрыт")
             if require_identity:
                 from account_access import require_collection_identity, complete_identity, REGISTRATION_REQUIRED
                 try:
@@ -3947,6 +4240,8 @@ class Database:
             if role == ParticipantRole.DONAT and sanction_actor is not None:
                 from receipt_discipline import record_approval
                 approval_id = record_approval(self.db, sanction_actor, user_id, "Сбор №1 · докупка" if is_topup else "Сбор №1")
+            self._archive_primary_proof(participant, "primary_topup_approved" if is_topup else "primary_receipt_approved", "approved")
+            self._android_collection_audit(android_actor, "receipt_approve", 1, user_id, {"approval_id": approval_id})
             self.db.commit()
             self.db.refresh(participant)
             participant.discipline_approval_id = approval_id
@@ -3956,11 +4251,15 @@ class Database:
             logger.error(f"❌ Ошибка подтверждения чека: {e}")
             raise
 
-    def reject_payment(self, user_id: int, *, expected_token=None) -> Optional[Participant]:
+    def reject_payment(self, user_id: int, *, expected_token=None, android_round=None, android_actor=None) -> Optional[Participant]:
         """Отклоняет чек атомарно. Одновременное подтверждение/отклонение
         одного чека теперь может выиграть только один обработчик."""
         try:
             self._lock_primary_collection_capacity()
+            self._android_check_round(1, android_round)
+            self._android_check_receipt_admin(android_actor)
+            if android_round is not None and not self.is_collection_roster_open(1):
+                raise ValueError("Сбор №1 закрыт")
             if expected_token is not None and (not expected_token or expected_token != self.primary_receipt_token(user_id)):
                 self.db.rollback()
                 return None
@@ -3985,8 +4284,10 @@ class Database:
 
             # pending_role и сумма сохраняются, чтобы пользователь мог просто
             # прислать исправленный чек, не проходя выбор роли заново.
+            self._archive_primary_proof(participant, "primary_topup_rejected" if participant.role == participant.pending_role else "primary_receipt_rejected", "rejected")
             participant.receipt_file_id = None
             participant.receipt_status = 'rejected'
+            self._android_collection_audit(android_actor, "receipt_reject", 1, user_id, {})
             self.db.commit()
             self.db.refresh(participant)
             return participant
@@ -4002,7 +4303,7 @@ class Database:
                                                expected_amount: int | None = None,
                                                expected_status: str | None = None,
                                                return_refund: bool = False,
-                                               block_reason: str = ""):
+                                               block_reason: str = "", android_round=None, android_actor=None):
         """Cancel the active first-round registration without losing its audit trail.
 
         Owner initiates this explicitly, and must still submit a NEW application
@@ -4016,6 +4317,7 @@ class Database:
             if (admin_id is None
                     and self._primary_live_setting("collection_open", "0") != "1"):
                 raise ValueError("Сбор №1 закрыт — отменить участие может администратор")
+            self._android_check_round(1, android_round)
             participant = self.get_participant(user_id)
             if participant is None:
                 raise ValueError("Профиль не найден")
@@ -4097,6 +4399,7 @@ class Database:
             ))).delete(synchronize_session=False)
             if block_user:
                 self._admin_block_in_transaction(user_id, admin_id, reason=block_reason)
+            self._android_collection_audit(android_actor, "remove", 1, user_id, refund)
             self.db.commit()
             return refund if return_refund else True
         except Exception:
@@ -4121,6 +4424,8 @@ class Database:
             raise ValueError("Пользователь уже заблокирован. Для освобождения места выберите удаление.")
         if block is None:
             self.db.add(BotUserBlock(user_id=telegram_id, admin_id=admin_id))
+            from party_android_store import invalidate_generation
+            invalidate_generation(self.db, telegram_id)
             if reason:
                 self._record_manual_block_reason(telegram_id, admin_id, reason)
 
@@ -4539,7 +4844,7 @@ class Database:
         else:
             note.value = payload
 
-    def set_user_blocked(self, user_id: int, admin_id: int, blocked: bool, *, reason: str = "") -> bool:
+    def set_user_blocked(self, user_id: int, admin_id: int, blocked: bool, *, reason: str = "", android_actor=None) -> bool:
         from models import BotUserBlock
         if user_id <= 0 or admin_id <= 0:
             raise ValueError("Required positive Telegram IDs")
@@ -4555,7 +4860,14 @@ class Database:
                 self.db.execute(text("BEGIN IMMEDIATE"))
             else:
                 self._lock_plus_wallet(user_id)
+            if android_actor is not None:
+                if android_actor != admin_id or not is_super_admin(admin_id):
+                    raise PermissionError("Требуются права суперадминистратора")
+                self._android_check_receipt_admin(android_actor)
             row = self.db.query(BotUserBlock).filter_by(user_id=user_id).with_for_update().first()
+            if android_actor is not None and not blocked and row is None:
+                self.db.rollback()
+                return False
             if not blocked and row is not None:
                 self._assert_block_release_owner(row, admin_id)
             case = self.db.get(SecurityCase, user_id)
@@ -4575,6 +4887,8 @@ class Database:
                 if is_admin(user_id):
                     raise ValueError("Администраторов SCM блокировать нельзя")
                 self.db.add(BotUserBlock(user_id=user_id, admin_id=admin_id))
+                from party_android_store import invalidate_generation
+                invalidate_generation(self.db, user_id)
                 self._record_manual_block_reason(user_id, admin_id, reason)
                 from account_sanction import stage_sanction
                 stage_sanction(self, user_id, admin_id)
@@ -4583,6 +4897,7 @@ class Database:
                 self.db.query(Settings).filter_by(key=f"manual_bot_block_reason:{user_id}").delete()
                 from account_sanction import mark_release
                 mark_release(self.db,user_id)
+            self._android_collection_audit(android_actor, "block" if blocked else "unblock", 0, user_id, {"reason": reason})
             self.db.commit()
             return True
         except Exception:
@@ -4733,6 +5048,8 @@ class Database:
             self.db.query(NicknameDeletePrompt).filter_by(user_id=user_id).delete(synchronize_session=False)
             self.db.query(PrivateDeletePrompt).filter_by(user_id=user_id).delete(synchronize_session=False)
             self.db.query(Settings).filter_by(key=f'active_profile_{user_id}').delete(synchronize_session=False)
+            from party_android_store import invalidate_generation
+            invalidate_generation(self.db, user_id)
             self.db.commit()
             Database._settings_cache.pop(f'active_profile_{user_id}', None)
             logger.info("SCM bot registration deleted for Telegram ID %s", user_id)
@@ -5187,7 +5504,7 @@ class Database:
             self.db.rollback()
             raise
 
-    def finish_primary_after_invite_if_due(self, *, now=None, delay_seconds=300):
+    def finish_primary_after_invite_if_due(self, *, now=None, delay_seconds=300, android_actor=None, android_round=None, android_reason=None):
         """Atomically rate and clear only the posted primary round, after its deadline."""
         if type(delay_seconds) is not int or delay_seconds < 0:
             raise ValueError("Некорректная задержка завершения")
@@ -5196,6 +5513,9 @@ class Database:
             raise ValueError("Требуется время с часовым поясом")
         try:
             self._lock_primary_collection_capacity()
+            if android_actor is not None:
+                self._android_check_receipt_admin(android_actor)
+                self._android_check_round(1, android_round)
             if self._primary_live_setting("collection_open", "0") != "1":
                 self.db.rollback()
                 return None
@@ -5216,7 +5536,13 @@ class Database:
             if not test_mode and (self.get_pending_receipts() or not self.get_eligible_participants()):
                 self.db.rollback()
                 return None
+            if android_actor is not None and (test_mode or self.db.query(Participant).filter_by(receipt_status="processing").first()):
+                self.db.rollback()
+                return None
             credited = self._stage_completed_primary_round_credit()
+            if android_actor is not None:
+                self._android_collection_audit(android_actor, "finish_round", 1, 0,
+                    {"round": android_round, "reason": android_reason, "ratings_credited": credited})
             self._stage_primary_round_close()
             self.db.commit()
             self.db.expire_all()

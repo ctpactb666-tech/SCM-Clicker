@@ -1099,7 +1099,8 @@ def available_guest_passes(telegram_user_id):
 
 
 def apply_guest_pass(telegram_user_id, pass_id, slot_number, *,
-                     expected_profile_id=None, display_name="", username=""):
+                     expected_profile_id=None, display_name="", username="",
+                     android_round=None, android_actor=None):
     """Atomically trade ONE unused roulette pass for ONE confirmed E-guest seat.
 
     No PlusPoint write is made. The guest seat and the pass are committed in
@@ -1126,7 +1127,9 @@ def apply_guest_pass(telegram_user_id, pass_id, slot_number, *,
             slot = (db.db.query(CollectionSlot).filter_by(slot_number=2)
                     .with_for_update().first()) if slot_number == 2 else None
 
-            profile_id = db.get_effective_user_id(telegram_user_id)
+            db._android_check_round(slot_number, android_round, slot)
+            profile_id = (db.android_guest_profile(telegram_user_id) if android_actor is not None
+                          else db.get_effective_user_id(telegram_user_id))
             if (abs(profile_id) != telegram_user_id
                     or (expected_profile_id is not None and profile_id != expected_profile_id)
                     or not db._valid_collection_profile_id(profile_id)):
@@ -1134,6 +1137,10 @@ def apply_guest_pass(telegram_user_id, pass_id, slot_number, *,
             # Serialize with wallet redemption in both collections and both
             # profiles. A free pass substitutes for E, not for the weekly cap.
             db._lock_plus_wallet(telegram_user_id)
+            if android_actor is not None:
+                db._android_guest_identity(telegram_user_id, profile_id)
+                if slot_number == 1:
+                    db._android_primary_guest_guard(profile_id)
             db._check_paid_guest_weekly_limit(telegram_user_id)
             pass_item = (db.db.query(RouletteInventory)
                          .filter_by(id=pass_id, user_id=telegram_user_id, kind="pass")
@@ -1211,6 +1218,7 @@ def apply_guest_pass(telegram_user_id, pass_id, slot_number, *,
             pass_item.activated_at = datetime.utcnow()
             from guest_usage import record_pass
             record_pass(db, pass_item, slot_number, profile_id)
+            db._android_collection_audit(android_actor, "guest_pass", slot_number, profile_id, {"pass_id": pass_id})
             db.db.commit()
             return {"slot": slot_number, "profile_id": profile_id,
                     "pass_id": pass_id, "charged_e": 0}

@@ -1,0 +1,396 @@
+"""Native collection management uses the same admission and refund transactions as Telegram."""
+import json
+import logging
+from sqlalchemy import Table, Column, Integer, BigInteger, String, Text, select
+from party_android_chat import ChatError, current_actor
+
+log = logging.getLogger(__name__)
+AUDIT = None
+
+def install(md):
+    global AUDIT
+    AUDIT = Table('party_android_collection_audit', md,
+        Column('id', Integer, primary_key=True, autoincrement=True),
+        Column('actor', BigInteger, nullable=False), Column('target', BigInteger, nullable=False),
+        Column('action', String(20), nullable=False), Column('slot', Integer, nullable=False),
+        Column('detail', Text, nullable=False), Column('created', BigInteger, nullable=False))
+
+def get_admin_collection_participants(db, collection_slot: int) -> list[dict]:
+    """Read both independent live rosters without mixing main and extra profiles."""
+    if collection_slot not in (1, 2):
+        raise ValueError("Неверный номер сбора")
+    from models import ParticipantRole
+    rows = []
+    if collection_slot == 1:
+        for p in db.get_current_collection_roster(1):
+            # Unsubmitted roles and guest candidates are not paid seats.
+            if p.role == ParticipantRole.PENDING and not (
+                    p.pending_role in (ParticipantRole.DONAT, ParticipantRole.RUBY)
+                    and p.receipt_status == "pending"
+                    and isinstance(p.receipt_file_id, str)
+                    and p.receipt_file_id.strip()):
+                continue
+            role = (p.role.value if p.role != ParticipantRole.PENDING
+                    else p.pending_role.value if p.pending_role in
+                    (ParticipantRole.DONAT, ParticipantRole.RUBY)
+                    else "guest" if p.is_guest else None)
+            if role not in ("donat", "ruby", "guest"):
+                continue
+            quantity = int(
+                (p.tickets if p.role != ParticipantRole.PENDING else p.pending_tickets)
+                if role == "donat" else
+                (p.ruby_amount if p.role != ParticipantRole.PENDING else p.pending_ruby_amount)
+                if role == "ruby" else 1
+            )
+            status = ("✅ Подтверждён" if p.role != ParticipantRole.PENDING
+                      else "🧾 Чек на проверке" if p.receipt_status == "pending" and p.receipt_file_id
+                      else "⏳ Ожидает чек" if role != "guest"
+                      else "⏳ Кандидат в гости")
+            rows.append(dict(user_id=int(p.user_id), role=role, amount=quantity,
+                             nick=str(p.game_nickname or p.name or p.user_id),
+                             tag=str(p.game_tag or "—"), status=status,
+                             raw_status=p.receipt_status or "none",
+                             confirmed=p.role != ParticipantRole.PENDING,
+                             has_receipt=bool(isinstance(p.receipt_file_id, str)
+                                              and p.receipt_file_id.strip())))
+    else:
+        for p in db.get_current_collection_roster(2):
+            if p.role not in ("donat", "ruby", "guest"):
+                continue
+            if p.role in ("donat", "ruby") and not db._second_entry_has_proof(p):
+                continue
+            status = ("✅ Подтверждён" if p.approved_at is not None
+                      else "🧾 Чек на проверке" if p.receipt_status == "pending"
+                      else "❌ Чек отклонён" if p.receipt_status == "rejected"
+                      else "⏳ Ожидает чек" if p.role != "guest"
+                      else "⏳ Кандидат в гости")
+            rows.append(dict(user_id=int(p.user_id), role=p.role,
+                             amount=int(p.tickets if p.role == "donat"
+                                        else p.ruby_amount if p.role == "ruby" else 1),
+                             nick=str(p.game_nickname or p.display_name or p.user_id),
+                             tag=str(p.game_tag or "—"), status=status,
+                             raw_status=p.receipt_status or "none",
+                             confirmed=p.approved_at is not None,
+                             has_receipt=bool(p.receipt_file_id)))
+    order = {"donat": 0, "ruby": 1, "guest": 2}
+    return sorted(rows, key=lambda row: (
+        not row["confirmed"], order[row["role"]],
+        row["nick"].casefold(), row["user_id"]))
+
+
+def guest_offer(db, uid, slot):
+    from sqlalchemy import inspect
+    from models import ParticipantRole
+    profile = db.android_guest_profile(uid)
+    wait = db.paid_guest_wait_message(uid)
+    chat = db.get_guest_wallet_chat_id()
+    if slot == 1:
+        cap = db._primary_capacity_limits()["guest"]
+        mode = db._primary_guest_mode()
+        approved = db.get_participants_by_role(ParticipantRole.GUEST)
+        paid = sum(bool(p.guest_via_plus) for p in approved)
+        paid_cap = cap if mode == "e" else cap * db._live_plus_guest_ratio() // 100 + max(0, int(db._primary_live_setting("plus_guest_extra_slots", "0")))
+        available = max(0, min(cap-len(approved), paid_cap-paid)) if mode in ('e','legacy') and db.is_collection_roster_open(1) and db._primary_live_setting('collection_test_mode','0') != '1' else 0
+        try: cost = db._primary_guest_e_cost() if available else 0
+        except ValueError: cost=available=0
+        p = db.get_participant(profile)
+        if p is None or p.role != ParticipantRole.PENDING or p.pending_role in (ParticipantRole.DONAT, ParticipantRole.RUBY) or p.receipt_status in ('pending','processing'):
+            available = 0
+    else:
+        offer = db.get_collection_two_e_guest_availability()
+        cost, available = offer['cost'], offer['available']
+        if db.get_collection_entry(2,profile) is not None: available=0
+    passes=[]
+    if inspect(db.db.connection()).has_table('scm_roulette_inventory'):
+        from roulette_features import RouletteInventory
+        passes=[{'id':p.id,'title':p.title} for p in db.db.query(RouletteInventory).filter_by(user_id=uid,kind='pass',status='active').order_by(RouletteInventory.id).limit(30)]
+    from account_access import require_collection_identity
+    try: require_collection_identity(db.db, profile)
+    except ValueError: available=0
+    return {'slot':slot,'round':db.android_round_token(slot),'profile_id':profile,'cost':cost,'available':available,
+            'balance':db.get_user_plus_total(chat,uid) if chat else 0,'passes':passes,'wait_message':wait,'period_days':14}
+
+
+def guest_action(uid, action, data):
+    from database import Database
+    slot=data.get('slot')
+    if type(slot) is not int or slot not in (1,2): raise ChatError('invalid_slot')
+    try:
+        with Database() as db:
+            if action=='guest_offer': return guest_offer(db,uid,slot)
+            expected=data.get('round'); profile=data.get('profile_id')
+            if (data.get('confirm') is not True or not isinstance(expected,str) or not 1<=len(expected)<=128 or type(profile) is not int or abs(profile)!=uid):
+                raise ChatError('invalid_confirmation')
+            if action=='guest_e':
+                cost=data.get('cost')
+                if type(cost) is not int or not 1<=cost<=10**9: raise ChatError('invalid_confirmation')
+                chat=db.get_guest_wallet_chat_id()
+                if not chat: raise ValueError('Общий баланс не настроен')
+                db.db.rollback()
+                if slot==1:
+                    balance=db.redeem_primary_guest_slot(profile,uid,chat,cost,1,android_round=expected,android_actor=uid)
+                    result={'charged':cost,'balance':balance}
+                else: result=db.redeem_collection_two_e_guest(profile,cost,android_round=expected,android_actor=uid)
+                return {'ok':True,'slot':slot,'uid':profile,**result}
+        from roulette_features import apply_guest_pass
+        pass_id=data.get('pass_id')
+        if type(pass_id) is not int or not 1<=pass_id<=2**31-1: raise ChatError('invalid_confirmation')
+        result=apply_guest_pass(uid,pass_id,slot,expected_profile_id=profile,android_round=expected,android_actor=uid)
+        return {'ok':True,'uid':profile,**result}
+    except ValueError as exc: raise ChatError(str(exc),409) from exc
+
+class Collections:
+    def __init__(self, engine, actor=current_actor):
+        self.engine, self.actor = engine, actor
+
+    def call(self, token, action, data):
+        from database import Database
+        if not isinstance(data, dict):
+            raise ChatError('invalid_request')
+        with self.engine.connect() as conn:
+            uid, role, _ = self.actor(conn, token)
+        if action in ('guest_offer','guest_e','guest_pass'):
+            return guest_action(uid, action, data)
+        if action == 'eligibility':
+            with Database() as db:
+                wait = db.paid_guest_wait_message(uid)
+                return {'paid_guest_available': not bool(wait), 'wait_message': wait, 'period_days': 14}
+        if action == 'public_roster':
+            slot=data.get('slot')
+            if type(slot) is not int or slot not in (1,2): raise ChatError('invalid_slot')
+            with Database() as db:
+                if not db.is_collection_roster_open(slot): return {'participants': []}
+                rows=get_admin_collection_participants(db,slot)
+                return {'participants': [{k:r[k] for k in ('nick','tag','role')} for r in rows if r['confirmed']]}
+        if role not in ('admin', 'superadmin'):
+            raise ChatError('forbidden', 403)
+        if action in ('users','staff_list','staff_role'):
+            from party_android_management import directory
+            with Database() as db: return directory(db,uid,action,data)
+        if action in ('block','unblock'):
+            if role != 'superadmin': raise ChatError('forbidden',403)
+            target=data.get('uid'); reason=data.get('reason')
+            if (data.get('confirm') is not True or type(target) is not int or not 0<target<2**63 or target==uid or not isinstance(reason,str) or not 1<=len(reason.strip())<=500):
+                raise ChatError('invalid_confirmation')
+            with Database() as db:
+                try:
+                    blocked = action == 'block'
+                    if not db.set_user_blocked(target,uid,blocked,reason=reason.strip(),android_actor=uid):
+                        raise ChatError('already_blocked' if blocked else 'already_unblocked',409)
+                except PermissionError as exc: raise ChatError('forbidden',403) from exc
+                except ValueError as exc: raise ChatError(str(exc),409) from exc
+            return {'ok':True,'uid':target,'blocked':blocked,'reason':reason.strip()}
+        if action == 'audit':
+            before = data.get('before', 2**63-1)
+            if type(before) is not int or not 0 < before < 2**63:
+                raise ChatError('invalid_request')
+            with self.engine.connect() as c:
+                records = [dict(r) for r in c.execute(select(AUDIT).where(AUDIT.c.id < before).order_by(AUDIT.c.id.desc()).limit(50)).mappings()]
+            for r in records: r['detail'] = json.loads(r['detail'])
+            return {'audit': records, 'next_before': records[-1]['id'] if len(records)==50 else None}
+        slot = data.get('slot')
+        if type(slot) is not int or slot not in (1, 2):
+            raise ChatError('invalid_slot')
+        with Database() as db:
+            if action in ('live_settings','live_announcement','live_payment'):
+                from party_android_management import live
+                return live(db,uid,slot,action,data)
+            if action in ('wizard_preview','wizard_save') or (action=='open_round' and slot==1):
+                from party_android_wizard import wizard
+                return wizard(db,uid,slot,action,data)
+            if action in ('open_preview','open_round'):
+                if slot!=2: raise ChatError('slot_not_supported',409)
+                from party_android_launch import prepare
+                return prepare(db,uid,action,data)
+            if action in ('settings','find_participant','manual_add','threshold','guest_config'):
+                from party_android_admin import call
+                return call(db,uid,slot,action,data)
+            if action == 'random_draw':
+                expected=data.get('round')
+                if data.get('confirm') is not True or not isinstance(expected,str) or not 1<=len(expected)<=128:
+                    raise ChatError('invalid_confirmation')
+                try:
+                    winners=db.admin_confirm_guest_tags(slot,[],expected_round_token=expected,android_actor=uid,random_draw=True)
+                except PermissionError as exc: raise ChatError('forbidden',403) from exc
+                except ValueError as exc: raise ChatError(str(exc),409) from exc
+                return {'ok':True,'slot':slot,'round':expected,'winners':[{'uid':i,'nick':n} for i,n in winners]}
+            if action in ('cancel_round','finish_round'):
+                expected=data.get('round'); reason=data.get('reason')
+                if (data.get('confirm') is not True or not isinstance(expected,str) or not 1<=len(expected)<=128
+                    or not isinstance(reason,str) or not 1<=len(reason.strip())<=500
+                    or (action=='cancel_round' and data.get('manual_refunds_ack') is not True)):
+                    raise ChatError('invalid_confirmation')
+                try:
+                    if slot==1 and action=='finish_round':
+                        event=db.finish_primary_after_invite_if_due(android_actor=uid,android_round=expected,android_reason=reason.strip())
+                        if event is None: raise ValueError('Нет действующего приглашения, не истекли пять минут или остались необработанные чеки')
+                        return {'ok':True,'slot':1,'round':expected,'status':event['status'],'ratings_credited':event['ratings_credited'],'manual_refunds_required':False}
+                    refunds=[]
+                    if slot==1:
+                        db.close_primary_round(refund_cancelled=True,android_actor=uid,android_round=expected,android_reason=reason.strip(),refund_details=refunds)
+                    else:
+                        db.change_collection_status(2,'closed' if action=='cancel_round' else 'finished',android_actor=uid,android_round=expected,android_reason=reason.strip(),refund_details=refunds)
+                except PermissionError as exc: raise ChatError('forbidden',403) from exc
+                except ValueError as exc: raise ChatError(str(exc),409) from exc
+                return {'ok':True,'slot':slot,'round':expected,'status':'closed' if action=='cancel_round' else 'finished','manual_refunds_required':action=='cancel_round','refunds':refunds}
+            if action == 'roster':
+                rounds = [db.android_round_token(i) for i in (1, 2)]
+                return {'slot': slot, 'open': db.is_collection_roster_open(slot),
+                        'rounds': rounds, 'participants': get_admin_collection_participants(db, slot)}
+            target = data.get('uid'); expected = data.get('round'); amount = data.get('amount')
+            expected_role = data.get('role'); status = data.get('status')
+            if (data.get('confirm') is not True or type(target) is not int or not 0 < abs(target) < 2**63
+                or type(amount) is not int or not 1 <= amount <= 100000
+                or expected_role not in ('donat','ruby','guest') or not isinstance(status, str) or len(status)>40
+                or not isinstance(expected,str) or not 1 <= len(expected)<=128):
+                raise ChatError('invalid_confirmation')
+            actual = next((r for r in get_admin_collection_participants(db,slot) if r['user_id']==target), None)
+            if not actual or (actual['role'],actual['amount'],actual['raw_status']) != (expected_role,amount,status):
+                raise ChatError('stale_selection',409)
+            # End the read transaction before the existing BEGIN IMMEDIATE / row locks.
+            db.db.rollback()
+            try:
+                if action == 'remove':
+                    method = db.cancel_primary_unconfirmed_application if slot == 1 else db.cancel_collection_two_application
+                    extra = {} if slot == 1 else {'allow_confirmed': True}
+                    refund = method(target, admin_id=uid, expected_role=expected_role, expected_amount=amount,
+                        expected_status=status, return_refund=True, android_round=expected, android_actor=uid, **extra)
+                    return {'ok':True, 'uid':target, 'slot':slot, 'role':expected_role, 'refund':refund}
+                if action == 'move':
+                    other = data.get('target_round')
+                    if not isinstance(other,str) or not 1 <= len(other)<=128:
+                        raise ChatError('invalid_confirmation')
+                    rounds = (expected,other) if slot==1 else (other,expected)
+                    moved = db.move_participant_between_collections(slot,target,expected_role=expected_role,
+                        expected_amount=amount,android_rounds=rounds,android_actor=uid,android_status=status)
+                    return {'ok':True, **moved}
+                raise ChatError('unknown_action',404)
+            except ValueError as exc:
+                raise ChatError(str(exc),409) from exc
+
+async def notify(result, action):
+    # Commit precedes Telegram effects. Never retry a financial mutation when delivery fails.
+    from config import config
+    from aiogram import Bot
+    from handlers import safe_send_message, update_party_slots_message, update_collection_two_slots_message
+    if action == 'live_announcement':
+        from handlers import publish_current_scm_announcement
+        async with Bot(token=config.BOT_TOKEN) as bot:
+            status=await publish_current_scm_announcement(bot,result['slot'],force=True)
+        return {'publication':status}
+    if action in ('cancel_round','finish_round'):
+        from database import Database
+        from handlers import get_welcome_chat_id, get_welcome_topic_id
+        async with Bot(token=config.BOT_TOKEN) as bot:
+            notified=0
+            if action=='cancel_round':
+                for refund in result.get('refunds',[]):
+                    text=f"Сбор №{result['slot']} отменён. "
+                    if refund['e']: text+=f"Возвращено {refund['e']} Е-баллов. "
+                    if refund['pass']: text+='Бесплатный пропуск возвращён. '
+                    try:
+                        notified+=bool(await safe_send_message(bot,refund['uid'],text.strip(),parse_mode=None))
+                    except Exception: log.exception('Cancellation refund notification failed')
+            refreshed=delivered=False
+            try:
+                if result['slot']==1:
+                    chat,topic=get_welcome_chat_id(),get_welcome_topic_id()
+                    refreshed=await update_party_slots_message(bot)
+                else:
+                    with Database() as db:
+                        slot=db.get_collection_slot(2); chat,topic=slot.chat_id,slot.topic_id
+                    refreshed=await update_collection_two_slots_message(bot)
+                delivered=False
+                if chat and topic:
+                    msg=f"Сбор №{result['slot']} " + ('отменён. Приём заявок и чеков остановлен.' if action=='cancel_round' else 'завершён.')
+                    delivered=bool(await safe_send_message(bot,chat,msg,message_thread_id=topic,parse_mode=None))
+            except Exception: log.exception('Cancellation or completion announcement failed')
+            return {'board_refresh':bool(refreshed),'announcement_sent':delivered,'refund_notified':notified,'refund_total':len(result.get('refunds',[]))}
+    if action == 'random_draw':
+        async with Bot(token=config.BOT_TOKEN) as bot:
+            fn=update_party_slots_message if result['slot']==1 else update_collection_two_slots_message
+            refreshed=await fn(bot)
+            count=0
+            for winner in result['winners']:
+                if abs(winner['uid'])>=1000000:
+                    count+=bool(await safe_send_message(bot,abs(winner['uid']),f"Вы получили гостевое место в сборе №{result['slot']} SCM!",parse_mode=None))
+            return {'board_refresh':bool(refreshed),'notified':count}
+    if action == 'guest_config':
+        async with Bot(token=config.BOT_TOKEN) as bot:
+            fn=update_party_slots_message if result['slot']==1 else update_collection_two_slots_message
+            await fn(bot)
+        return {'refresh_requested':True}
+    if action == 'threshold':
+        from handlers import _threshold_after_update
+        async with Bot(token=config.BOT_TOKEN) as bot:
+            await _threshold_after_update(bot,result['code'],result['slot'],result['previous'],result['value'])
+        return {'refresh_requested':True}
+    if action == 'manual_add':
+        msg = f"Администратор добавил вас в сбор №{result['slot']}."
+    elif action == 'remove':
+        refund = result['refund']
+        msg = f"Администратор удалил вашу заявку из сбора №{result['slot']}. Место освобождено."
+        if refund['e']: msg += f" Возвращено {refund['e']} Е-баллов."
+        if refund['pass']: msg += " Бесплатный пропуск возвращён."
+    elif action == 'block':
+        msg = 'Ваш доступ к SCM заблокирован администрацией. Заявки в обоих сборах аннулированы. Причина: ' + result.get('reason','')
+    elif action == 'unblock':
+        msg = 'Доступ к SCM восстановлен. Войдите в Android-приложение заново. Аннулированные заявки и баллы не восстанавливаются.'
+    elif action in ('guest_e','guest_pass'):
+        msg = f"Вы записаны гостем в сбор №{result['slot']}. " + (f"Списано {result['charged']} Е." if action=='guest_e' else 'Использован пропуск. Е не списаны.')
+    else:
+        msg = f"Администратор перенёс вашу заявку из сбора №{result['from']} в сбор №{result['to']}."
+        if result['role'] != 'guest': msg += " Пришлите чек повторно. Повторно оплачивать автоматически не нужно."
+    delivery = {'user_notified':False,'board_refresh':False}
+    async with Bot(token=config.BOT_TOKEN) as bot:
+        try:
+            if not result.get('unregistered'):
+                delivery['user_notified'] = bool(await safe_send_message(bot,abs(result['user_id'] if action=='move' else result['uid']),msg,parse_mode=None))
+        except Exception: log.exception('Native collection notification failed')
+        try:
+            first = await update_party_slots_message(bot)
+            second = await update_collection_two_slots_message(bot)
+            delivery['board_refresh'] = bool(first and second)
+        except Exception: log.exception('Native collection board refresh failed')
+    return delivery
+
+def install_routes(app):
+    from aiohttp import web
+    from models import engine
+    from party_android_auth import enabled
+    from db_offload import run_background_db
+    service = Collections(engine)
+    async def endpoint(req):
+        def reply(data,status=200): return web.json_response(data,status=status,headers={'Cache-Control':'no-store'})
+        if not enabled(): return reply({'error':'unavailable'},503)
+        action=req.match_info['action']
+        if action not in ('roster','public_roster','eligibility','audit','remove','move','guest_offer','guest_e','guest_pass','block','unblock','settings','find_participant','manual_add','threshold','guest_config','cancel_round','finish_round','random_draw','open_preview','open_round','wizard_preview','wizard_save','users','staff_list','staff_role','live_settings','live_announcement','live_payment'): return reply({'error':'unknown_action'},404)
+        if req.content_length is None or req.content_length>8192: return reply({'error':'invalid_request'},400)
+        auth=req.headers.get('Authorization',''); token=auth[7:] if auth.startswith('Bearer ') else ''
+        try: data=await req.json()
+        except (ValueError,UnicodeError): return reply({'error':'invalid_request'},400)
+        try: result=await run_background_db(service.call,token,action,data)
+        except ChatError as exc: return reply({'error':exc.code},exc.status)
+        if action == 'open_round':
+            from party_android_launch import publish
+            try: result=await publish(result)
+            except ChatError as exc: return reply({'error':exc.code},exc.status)
+            except Exception:
+                log.exception('Native collection launch failed; verify Telegram and collection status')
+                return reply({'error':'launch_failed_check_status'},502)
+            return reply(result)
+        if action in ('block','unblock'):
+            from account_sanction import sync_clicker
+            try:
+                await run_background_db(sync_clicker,result['uid'],result['blocked'])
+                result['clicker_sync']=True
+            except Exception:
+                log.exception('Native block clicker sync failed; durable reconciliation remains pending')
+                result['clicker_sync']=False
+        if action in ('remove','move','guest_e','guest_pass','block','unblock','manual_add','threshold','guest_config','cancel_round','finish_round','random_draw','live_announcement'):
+            try: result['delivery']=await notify(result,action)
+            except Exception:
+                log.exception('Native collection Telegram effects failed after commit')
+                result['delivery']={'user_notified':False,'board_refresh':False}
+        return reply(result)
+    app.router.add_post('/api/party/android/collections/{action}',endpoint)

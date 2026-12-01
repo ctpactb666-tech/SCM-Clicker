@@ -100,13 +100,13 @@ class CollectionTwoReceiptMessageParity(unittest.TestCase):
 
 class CollectionTwoReceiptStaleButtonTests(unittest.TestCase):
     def test_duplicate_approval_cleans_all_admin_copies_without_second_notice(self):
-        async def run():
+        async def run(role, review):
             token = hashlib.sha256(b"proof").hexdigest()[:16]
             callback = SimpleNamespace(
                 data=f"scm2_receipt:yes:123:{token}",
                 from_user=SimpleNamespace(id=9),
                 message=SimpleNamespace(
-                    chat=SimpleNamespace(type="private"), caption="Receipt",
+                    chat=SimpleNamespace(type="private", id=9), caption="Receipt",
                     edit_caption=AsyncMock(), edit_reply_markup=AsyncMock(),
                     answer=AsyncMock(),
                 ),
@@ -121,16 +121,18 @@ class CollectionTwoReceiptStaleButtonTests(unittest.TestCase):
             db.review_collection_receipt.side_effect = ValueError(
                 "Нет чека, ожидающего проверки")
             db.get_collection_entry.return_value = SimpleNamespace(
-                role="ruby", user_id=123, tickets=0,
+                role=role, user_id=123, tickets=0,
                 ruby_amount=400, total_price=0,
                 receipt_file_id="proof", receipt_status="approved",
                 game_nickname="Nick", game_tag="Tag", display_name="Name",
             )
             db.get_setting.return_value = "[[9,100],[10,200]]"
+            db.get_collection_two_receipt_review.return_value = review
             cm = MagicMock()
             cm.__enter__.return_value = db
             with (patch.object(handlers, "Database", return_value=cm),
                   patch.object(handlers, "is_admin", return_value=True),
+                  patch.object(handlers, "is_super_admin", side_effect=lambda uid: uid == 9),
                   patch.object(handlers, "maybe_trigger_collection_two_randomizer",
                                new_callable=AsyncMock) as randomizer,
                   patch.object(handlers, "update_collection_two_slots_message",
@@ -138,6 +140,13 @@ class CollectionTwoReceiptStaleButtonTests(unittest.TestCase):
                 await handlers.collection_two_review_receipt(callback)
             self.assertIn("уже подтверждён", callback.answer.await_args.args[0])
             self.assertEqual(callback.bot.edit_message_caption.await_count, 2)
+            for call in callback.bot.edit_message_caption.await_args_list:
+                markup = call.kwargs["reply_markup"]
+                if review and call.kwargs["chat_id"] == 9:
+                    self.assertEqual(markup.inline_keyboard[0][0].callback_data, "receipt_warning:71")
+                    self.assertIn("42", call.kwargs["caption"])
+                else:
+                    self.assertIsNone(markup)
             self.assertIn("ПОДТВЕРЖДЕНО",
                           callback.bot.edit_message_caption.await_args.kwargs["caption"])
             callback.message.edit_caption.assert_awaited_once()
@@ -146,7 +155,8 @@ class CollectionTwoReceiptStaleButtonTests(unittest.TestCase):
             randomizer.assert_not_awaited()
             board.assert_not_awaited()
             db.review_collection_receipt.assert_called_once()
-        asyncio.run(run())
+        asyncio.run(run("ruby", None))
+        asyncio.run(run("donat", {"actor": 42, "approval_id": 71}))
 
     def test_newer_pending_receipt_is_never_decided_by_old_button(self):
         async def run():

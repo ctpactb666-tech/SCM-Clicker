@@ -52,12 +52,13 @@ def read_home(db, verified_telegram_id):
     """Call only after native session authentication; recheck current SCM access."""
     if type(verified_telegram_id) is not int or not 0 < verified_telegram_id < 2**63:
         raise ValueError("Invalid Telegram ID")
-    from account_access import access_reason, registered_identity
+    from account_access import native_access_reason, registered_identity
     from collection_announcements import _day_capacity, _evening_capacity
-    from utils import is_admin, is_super_admin
-    root = is_super_admin(verified_telegram_id)
-    staff = root or is_admin(verified_telegram_id)
-    denied = access_reason(db.db, verified_telegram_id, staff=staff)
+    from config import config
+    root = verified_telegram_id in config.ADMIN_IDS
+    dynamic = db._primary_live_setting("dynamic_admin_ids", "")
+    staff = root or str(verified_telegram_id) in {v.strip() for v in dynamic.split(",")}
+    denied = native_access_reason(db.db, verified_telegram_id)
     if denied:
         raise PermissionError(denied)
     return home_payload(

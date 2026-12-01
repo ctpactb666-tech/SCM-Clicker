@@ -1,0 +1,70 @@
+import unittest,tempfile,json,time
+from unittest.mock import patch
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+from models import Base,ParticipantRole
+from database import Database
+from party_android_payment import Payments
+from party_android_chat import ChatError
+
+class PaymentTests(unittest.TestCase):
+    def setUp(self):
+        tmp=tempfile.TemporaryDirectory(); self.addCleanup(tmp.cleanup)
+        self.engine=create_engine('sqlite:///'+tmp.name+'/test.db'); self.addCleanup(self.engine.dispose)
+        Base.metadata.create_all(self.engine)
+        p=patch('database.SessionLocal',sessionmaker(bind=self.engine)); p.start(); self.addCleanup(p.stop)
+        Database._settings_cache.clear(); self.addCleanup(Database._settings_cache.clear)
+        self.uid=1234567; self.service=Payments(self.engine,lambda c,t:(self.uid,'user','D'))
+        with Database() as db:
+            for k,v in {'collection_open':'1','collection_test_mode':'0','collection_1_collector_round_token':'day1','max_donat':'4','max_ruby':'4','max_guest':'2','max_tickets':'20','min_tickets_override':'1','min_ruby_override':'1','price_per_ticket':'110','payment_method':'card','payment_details_card':'test details'}.items(): db.set_setting(k,v)
+            db.configure_collection_slot(2,status='open',mode='auto',settings_json=json.dumps({'collector_round_token':'night1','max_donat':4,'max_ruby':4,'max_guest':2,'max_tickets':20,'min_tickets':1,'min_ruby':200,'ticket_price':110,'ruby_price':1,'payment_details':'test second'}))
+            db.add_participant({'user_id':self.uid,'name':'Dealer','game_nickname':'D','game_tag':'TAG','role':ParticipantRole.PENDING})
+    def args(self,slot,role='donat',amount=2): return dict(slot=slot,round='day1' if slot==1 else 'night1',profile=self.uid,role=role,amount=amount)
+    def call(self,action,data,file_id=None):return self.service.call('test',action,data,file_id)
+    def begin(self,slot,role='donat',amount=2):
+        data=self.args(slot,role,amount); q=self.call('quote',data); self.assertNotIn('details',q); return self.call('begin',dict(data,price=q['price'],consent=True))
+    def test_dealer_both(self):
+        for slot in (1,2):
+            d=self.begin(slot); self.assertEqual(d['price'],220); self.assertTrue(d['details']); self.assertGreater(d['deadline'],time.time()); self.assertEqual(self.call('upload_check',d)['draft'],d['draft'])
+            self.assertEqual(self.call('upload_commit',d,'proof'+str(slot))['status'],'pending')
+            with self.assertRaises(ChatError):self.call('upload_commit',d,'newproof')
+        with Database() as db:
+            p=db.get_participant(self.uid); self.assertEqual(p.role,ParticipantRole.PENDING); self.assertEqual(p.pending_tickets,2)
+            self.assertEqual(db.get_collection_entry(2,self.uid).receipt_status,'pending')
+    def test_sponsor_no_charge(self):
+        for slot in (1,2):
+            d=self.begin(slot,'ruby',200); self.assertEqual(d['price'],0); self.assertEqual(d['details'],''); self.assertEqual(self.call('upload_commit',d,'sponsor'+str(slot))['status'],'pending')
+    def test_consent_price_and_profile(self):
+        for slot in (1,2):
+            data=self.args(slot)
+            for changes in ({'consent':False,'price':220},{'consent':True,'price':1},{'consent':True,'price':220,'profile':self.uid+1},{'consent':True,'price':220,'round':'old'}):
+                with self.assertRaises(ChatError):self.call('begin',dict(data,**changes))
+    def test_stale_and_timeout(self):
+        a=self.begin(1); b=self.begin(2)
+        with Database() as db:
+            db.set_setting('primary_payment_started:'+str(self.uid),str(time.time()-301))
+            from datetime import datetime,timedelta
+            db.get_collection_entry(2,self.uid).joined_at=datetime.now()-timedelta(minutes=6); db.db.commit()
+        for d in (a,b):
+            with self.assertRaises(ChatError):self.call('upload_commit',d,'late')
+    def test_rejected_second_can_resubmit(self):
+        d=self.begin(2); self.call('upload_commit',d,'proof')
+        with Database() as db: db.review_collection_receipt(2,self.uid,False)
+        replacement=self.call('draft',self.args(2)); self.assertNotEqual(d['draft'],replacement['draft']); self.assertEqual(self.call('upload_commit',replacement,'new-proof')['status'],'pending')
+    def test_no_requisites_without_consent_and_no_reset(self):
+        d=self.begin(1); self.assertNotIn('details',self.call('draft',self.args(1)))
+        with self.assertRaises(ChatError):self.begin(1)
+        self.assertEqual(self.call('draft',self.args(1))['draft'],d['draft'])
+    def test_changed_round_after_upload_check(self):
+        d=self.begin(1); self.call('upload_check',d)
+        with Database() as db: db.set_setting('collection_1_collector_round_token','next')
+        with self.assertRaises(ChatError):self.call('upload_commit',d,'wrong-round')
+        with Database() as db:self.assertFalse(db.get_participant(self.uid).receipt_file_id)
+    def test_media_validation(self):
+        from party_android_payment import validate_media
+        from PIL import Image
+        import io
+        buf=io.BytesIO(); Image.new('RGB',(32,32)).save(buf,format='PNG')
+        self.assertEqual(validate_media(buf.getvalue()),'image/png')
+        for data in (b'<html>',b'\x89PNG\r\n\x1a\n',b'%PDF-1.7'):
+            with self.assertRaises(Exception):validate_media(data)

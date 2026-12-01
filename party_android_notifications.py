@@ -1,0 +1,145 @@
+"""Private native notification inbox. No Telegram broadcast or background push yet."""
+import hashlib
+import json
+import re
+from datetime import datetime
+from zoneinfo import ZoneInfo
+from sqlalchemy import (Table, Column, BigInteger, String, Boolean, Float, select,
+                        func, and_, or_, delete)
+from party_android_profiles import upsert
+
+PREFS = ('chat', 'support', 'receipts', 'reminder_30', 'reminder_15', 'reminder_10',
+         'updates', 'sound', 'lockscreen_preview', 'collection_opened')
+DEFAULTS = {key: key != 'lockscreen_preview' for key in PREFS}
+TTL = 30 * 86400
+
+
+def install(md):
+    prefs = Table('party_android_notification_prefs', md,
+        Column('uid', BigInteger, primary_key=True),
+        *(Column(key, Boolean, nullable=False, default=value) for key, value in DEFAULTS.items()))
+    seen = Table('party_android_notification_seen', md,
+        Column('uid', BigInteger, primary_key=True), Column('event', String(96), primary_key=True),
+        Column('seen_at', Float, nullable=False, index=True))
+    return prefs, seen
+
+
+def event_key(*parts):
+    return hashlib.sha256(json.dumps(parts, ensure_ascii=False, separators=(',', ':')).encode()).hexdigest()
+
+
+def reminder_events(now, timezone, rounds, prefs):
+    """Only current local-day, open, non-test rounds. No late catch-up bursts."""
+    local = datetime.fromtimestamp(now, ZoneInfo(timezone))
+    events = []
+    for slot, walltime, token in rounds:
+        if slot not in (1, 2) or not token or not isinstance(walltime, str) or not re.fullmatch(r'(?:[01]\d|2[0-3]):[0-5]\d', walltime):
+            continue
+        hour, minute = map(int, walltime.split(':'))
+        start = local.replace(hour=hour, minute=minute, second=0, microsecond=0).timestamp()
+        remaining = start - now
+        # Windows partition the interval; after downtime send only the current reminder.
+        threshold = next((m for m in (10, 15, 30) if 0 < remaining <= m*60), None)
+        if threshold is None or not prefs[f'reminder_{threshold}']:
+            continue
+        events.append(dict(id='reminder:'+event_key(slot, token, local.date().isoformat(), walltime, threshold),
+            kind='reminder', slot=slot, minutes=threshold, created=start-threshold*60,
+            expires=start, title=f'Сбор №{slot}', body=f'До начала не более {threshold} минут'))
+    return events
+
+
+def live_events(conn, uid, now, prefs):
+    """Read authoritative SCM data; never accept dates or receipt statuses from clients."""
+    from models import Settings, CollectionSlot, Participant, CollectionEntry, CollectionTopup
+    from config import config
+    keys = ('party_time','collection_open','collection_1_collector_round_token','collection_test_mode',f'primary_receipt_token:{uid}')
+    settings = dict(conn.execute(select(Settings.key, Settings.value).where(Settings.key.in_(keys))).all())
+    slots = {r.slot_number:r for r in conn.execute(select(CollectionSlot.__table__).where(CollectionSlot.slot_number.in_((1,2))))}
+    rounds = []
+    if settings.get('collection_open') == '1' and settings.get('collection_test_mode') != '1' and (1 not in slots or slots[1].mode != 'test'):
+        rounds.append((1,settings.get('party_time'),settings.get('collection_1_collector_round_token')))
+    second = slots.get(2)
+    if second and second.status == 'open' and second.mode != 'test':
+        try: cfg = json.loads(second.settings_json or '{}')
+        except (TypeError, ValueError): cfg = {}
+        if isinstance(cfg, dict): rounds.append((2,cfg.get('start_time'),cfg.get('collector_round_token')))
+    events = reminder_events(now,config.BOT_TIMEZONE,rounds,prefs)
+    if prefs.get('collection_opened',True) and rounds:
+        from party_android_collections import AUDIT
+        for slot, walltime, token in rounds:
+            if not token: continue
+            # The launch audit records the actual published round ID. Never infer launch time from a mutable schedule.
+            for row in conn.execute(select(AUDIT.c.detail,AUDIT.c.created).where(AUDIT.c.action=='open_round',AUDIT.c.slot==slot,AUDIT.c.created>=now-TTL,AUDIT.c.created<=now).order_by(AUDIT.c.id.desc()).limit(100)):
+                try: same=str(json.loads(row.detail).get('round'))==str(token)
+                except (TypeError,ValueError,AttributeError): continue
+                if same:
+                    events.append(dict(id='open:'+event_key(slot,token),kind='collection_opened',slot=slot,created=row.created,expires=row.created+TTL,title=f'Сбор №{slot}',body='Открыта запись на сбор'))
+                    break
+    if prefs['receipts']:
+        p=Participant.__table__
+        rows=[(1,r.receipt_status,settings.get(f'primary_receipt_token:{uid}') or r.receipt_file_id,r.updated_at) for r in conn.execute(select(p.c.receipt_status,p.c.receipt_file_id,p.c.updated_at).where(p.c.user_id==uid))]
+        if second:
+            e=CollectionEntry.__table__
+            rows += [(2,r.receipt_status,r.receipt_file_id,r.approved_at or r.joined_at) for r in conn.execute(select(e.c.receipt_status,e.c.receipt_file_id,e.c.approved_at,e.c.joined_at).where(e.c.user_id==uid,e.c.collection_id==second.id))]
+            t=CollectionTopup.__table__
+            rows += [(2,r.status,f'topup:{r.id}:{r.request_key}',r.reviewed_at) for r in conn.execute(select(t.c.id,t.c.request_key,t.c.status,t.c.reviewed_at).where(t.c.user_id==uid,t.c.collection_id==second.id,t.c.status.in_(('approved','rejected')),t.c.reviewed_at.is_not(None),t.c.reviewed_at>=datetime.fromtimestamp(now-TTL,ZoneInfo(config.BOT_TIMEZONE)).replace(tzinfo=None)).order_by(t.c.reviewed_at.desc()).limit(100))]
+        for slot,status,file_id,stamp in rows:
+            if status not in ('approved','rejected') or not file_id or stamp is None: continue
+            # Legacy timestamps are naive; treat as bot local time for the display/safety window.
+            if stamp.tzinfo is None: stamp=stamp.replace(tzinfo=ZoneInfo(config.BOT_TIMEZONE))
+            created=min(now,stamp.timestamp())
+            if created < now-TTL: continue
+            events.append(dict(id='receipt:'+event_key(slot,file_id,status),kind='receipt',slot=slot,
+                created=created,expires=created+TTL,title=f'Чек · Сбор №{slot}',
+                body='Чек принят' if status=='approved' else 'Чек отклонён',status=status))
+    return events
+
+
+def handle(conn, uid, staff, now, action, data, *, live=None):
+    # Imported here to avoid a circular dependency and share the exact room ACL.
+    from party_android_chat import ROOM, MEMBER, MSG, READ, PREF, NOTICE_SEEN, ChatError
+    row=conn.execute(select(PREF).where(PREF.c.uid==uid)).mappings().first()
+    prefs={k: bool(row[k]) if row else v for k,v in DEFAULTS.items()}
+    if action=='notification_settings':
+        return {'settings':prefs}
+    if action=='notification_settings_set':
+        if not data or any(k not in DEFAULTS or type(v) is not bool for k,v in data.items()):
+            raise ChatError('invalid_settings')
+        prefs.update(data)
+        upsert(conn,PREF,{'uid':uid},prefs)
+        return {'settings':prefs}
+    visible=or_(ROOM.c.kind=='public',and_(ROOM.c.kind=='support',True if staff else ROOM.c.owner==uid),
+                and_(ROOM.c.kind.in_(('private','closed')),ROOM.c.id.in_(select(MEMBER.c.room).where(MEMBER.c.uid==uid))))
+    kinds=[]
+    if prefs['chat']: kinds.extend(('public','private','closed'))
+    if prefs['support']: kinds.append('support')
+    # Group unread messages by room. Do not include any message body or sender in notification payload.
+    query=(select(ROOM.c.id,ROOM.c.title,ROOM.c.kind,func.max(MSG.c.id).label('latest'),
+                  func.max(MSG.c.created).label('created'),func.count().label('count'))
+        .select_from(ROOM.join(MSG,MSG.c.room==ROOM.c.id).outerjoin(READ,and_(READ.c.room==ROOM.c.id,READ.c.uid==uid)))
+        .where(ROOM.c.archived.is_(False),visible,ROOM.c.kind.in_(kinds),MSG.c.deleted.is_(False),MSG.c.uid!=uid,
+               MSG.c.id>func.coalesce(READ.c.last_read,0),MSG.c.created>now-TTL)
+        .group_by(ROOM.c.id,ROOM.c.title,ROOM.c.kind).order_by(func.max(MSG.c.id).desc()).limit(100))
+    events=[dict(id=f'chat:{r.latest}',kind='support' if r.kind=='support' else 'chat',room=r.id,
+                 created=r.created,expires=r.created+TTL,title='Поддержка' if r.kind=='support' else r.title,
+                 body='Новые сообщения',count=r.count) for r in conn.execute(query)]
+    if live is not None: events.extend(live(conn,uid,now,prefs))
+    if prefs['updates']:
+        from party_android_delivery import latest_release
+        release=latest_release(conn)
+        if release and now-TTL <= release['created'] <= now:
+            events.append(dict(id=f"update:{release['version_code']}",kind='update',
+                created=release['created'],expires=release['created']+TTL,
+                title='Обновление SCM Party',body=f"Доступна версия {release['version_name']}",version_code=release['version_code']))
+    events=sorted(events,key=lambda e:(e['created'],e['id']),reverse=True)[:100]
+    if action=='notification_ack':
+        key=data.get('id')
+        if not isinstance(key,str) or key not in {e['id'] for e in events}: raise ChatError('not_found',404)
+        upsert(conn,NOTICE_SEEN,{'uid':uid,'event':key},{'seen_at':now})
+        # Bounded retention; old events cannot reappear because their source has expired.
+        conn.execute(delete(NOTICE_SEEN).where(NOTICE_SEEN.c.uid==uid,NOTICE_SEEN.c.seen_at<now-TTL))
+        return {'ok':True}
+    seen=set(conn.scalars(select(NOTICE_SEEN.c.event).where(NOTICE_SEEN.c.uid==uid,NOTICE_SEEN.c.event.in_([e['id'] for e in events]))))
+    for e in events: e['read']=e['id'] in seen
+    return {'notifications':events,'unread':sum(not e['read'] for e in events),'settings':prefs,
+            'delivery':'in_app','lockscreen_preview':prefs['lockscreen_preview']}

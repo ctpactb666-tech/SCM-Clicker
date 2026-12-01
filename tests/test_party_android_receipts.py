@@ -1,0 +1,91 @@
+import json
+import tempfile
+import unittest
+from unittest.mock import patch
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+from models import Base, ParticipantRole, ReceiptApproval
+from database import Database
+from party_android_receipts import Receipts, media_type, BoundedBuffer, MAX_MEDIA
+from party_android_chat import ChatError
+
+class ReceiptsTests(unittest.TestCase):
+    def setUp(self):
+        tmp=tempfile.TemporaryDirectory(); self.addCleanup(tmp.cleanup)
+        self.engine=create_engine('sqlite:///'+tmp.name+'/test.db'); self.addCleanup(self.engine.dispose)
+        Base.metadata.create_all(self.engine)
+        factory=sessionmaker(bind=self.engine)
+        for module in ('database','receipt_discipline'):
+            p=patch(module+'.SessionLocal',factory); p.start(); self.addCleanup(p.stop)
+        Database._settings_cache.clear(); self.addCleanup(Database._settings_cache.clear)
+        self.uid=55; self.role='admin'; self.player=1234567
+        self.s=Receipts(self.engine,lambda c,t:(self.uid,self.role,'Staff'))
+        with Database() as db:
+            for k,v in {'collection_open':'1','collection_test_mode':'0','collection_1_collector_round_token':'day1','max_donat':'4','max_ruby':'4','max_guest':'2','max_tickets':'20','min_tickets_override':'1','min_ruby_override':'1','price_per_ticket':'110','dynamic_admin_ids':'55'}.items(): db.set_setting(k,v)
+            db.configure_collection_slot(2,status='open',mode='auto',settings_json=json.dumps({'collector_round_token':'night1','max_donat':4,'max_ruby':4,'max_guest':2,'max_tickets':20,'min_tickets':1,'min_ruby':200,'ticket_price':110,'ruby_price':1,'party_count':80}))
+            db.add_participant({'user_id':self.player,'name':'Dealer','game_nickname':'D','game_tag':'TAG','role':ParticipantRole.PENDING})
+            db.set_pending_payment(self.player,ParticipantRole.DONAT,2,0,220,'first-proof')
+            db.register_collection_two(self.player,'donat',2,require_identity=True)
+            db.submit_collection_receipt(2,self.player,'second-proof',require_identity=True)
+    def call(self,action,**kw): return self.s.call('test',action,kw)
+    def args(self,slot):
+        result=self.call('pending',slot=slot); row=result['receipts'][0]
+        return {'slot':slot,'uid':row['uid'],'round':result['round'],'receipt_token':row['receipt_token'],'confirm':True,'approve':True}
+    def denied(self,status,action,**kw):
+        with self.assertRaises(ChatError) as e:self.call(action,**kw)
+        self.assertEqual(e.exception.status,status)
+    def test_admin_review_both_rounds(self):
+        for slot in (1,2):
+            args=self.args(slot); self.assertEqual(self.call('media',**args), 'first-proof' if slot==1 else 'second-proof')
+            r=self.call('review',**args); self.assertEqual(r['status'],'approved'); self.assertIsNotNone(r['approval_id']); self.denied(409,'review',**args)
+        with Database() as db:
+            self.assertEqual(db.get_participant(self.player).tickets,2); self.assertEqual(db.get_collection_entry(2,self.player).tickets,2)
+            self.assertEqual(db.db.query(ReceiptApproval).count(),2)
+            from party_android_collections import AUDIT
+            self.assertEqual(len(db.db.execute(AUDIT.select()).all()),2)
+    def test_reject_and_stale_replacement(self):
+        for slot in (1,2):
+            args=self.args(slot); args['approve']=False
+            self.assertEqual(self.call('review',**args)['status'],'rejected')
+            with Database() as db:
+                if slot==1: db.set_pending_payment(self.player,ParticipantRole.DONAT,2,0,220,'new-first')
+                else: db.submit_collection_receipt(2,self.player,'new-second')
+            self.denied(409,'review',**args)
+            self.denied(409,'media',**args)
+            self.assertEqual(self.call('pending',slot=slot)['receipts'][0]['status'],'pending')
+    def test_round_and_confirmation(self):
+        for slot in (1,2):
+            args=self.args(slot); self.denied(409,'review',**dict(args,round='old')); self.denied(400,'review',**dict(args,confirm=False)); self.denied(400,'review',**dict(args,approve='true'))
+            self.assertEqual(len(self.call('pending',slot=slot)['receipts']),1)
+    def test_private_permissions(self):
+        args=self.args(1); self.role='user'; self.uid=self.player
+        self.denied(403,'media',**args); self.denied(403,'review',**args); self.denied(403,'pending',slot=1); self.denied(403,'archive'); self.denied(403,'discipline'); self.denied(403,'warn',approval_id=1,confirm=True)
+        own=self.call('mine')['receipts']; self.assertEqual({r['slot'] for r in own},{1,2}); self.assertTrue(all('receipt_token' not in r and 'file_id' not in r for r in own))
+        self.uid+=1; self.assertEqual(self.call('mine')['receipts'],[])
+    def test_sponsor_no_discipline(self):
+        with Database() as db:
+            p=db.get_participant(self.player); p.pending_role=ParticipantRole.RUBY; p.pending_tickets=0; p.pending_ruby_amount=200; p.pending_total_price=0; db.db.commit()
+        self.assertIsNone(self.call('review',**self.args(1))['approval_id'])
+    def test_warning_superadmin_only(self):
+        aid=self.call('review',**self.args(1))['approval_id']; self.denied(403,'warn',approval_id=aid,confirm=True)
+        from config import config
+        self.uid=99; self.role='superadmin'
+        p=patch.object(config,"ADMIN_IDS",[99]); p.start(); self.addCleanup(p.stop)
+        self.assertEqual(self.call('warn',approval_id=aid,confirm=True)['level'],1)
+        self.assertFalse(self.call('warn',approval_id=aid,confirm=True)['new'])
+    def test_revoked_admin_cannot_review(self):
+        args=self.args(1)
+        with Database() as db: db.set_setting('dynamic_admin_ids','')
+        self.denied(403,'review',**args)
+        with Database() as db: self.assertEqual(db.get_participant(self.player).receipt_status,'pending')
+    def test_archive_metadata(self):
+        from models import CollectionEntryArchive
+        with Database() as db:
+            db.db.add(CollectionEntryArchive(collection_id=0,user_id=self.player,game_nickname='Dealer',role='donat',tickets=2,ruby_amount=0,total_price=220,receipt_file_id='private-proof',receipt_status='approved',outcome='removed')); db.db.commit()
+        r=self.call('archive')['receipts'][0]; self.assertEqual(r['slot'],1); self.assertTrue(r['has_receipt']); self.assertNotIn('receipt_file_id',r)
+        self.role='user'; self.denied(403,'archive')
+    def test_media_validation(self):
+        self.assertEqual(media_type(b'%PDF-1.7'),'application/pdf')
+        with self.assertRaises(ValueError):media_type(b'<html>')
+        buf=BoundedBuffer(); buf.seek(MAX_MEDIA)
+        with self.assertRaises(ValueError):buf.write(b'x')

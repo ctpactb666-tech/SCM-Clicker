@@ -1,0 +1,208 @@
+import json
+import tempfile
+import unittest
+from unittest.mock import patch
+from sqlalchemy import create_engine, select
+from sqlalchemy.orm import sessionmaker
+from models import Base, ParticipantRole, CollectionEntryArchive
+from database import Database
+from party_android_collections import Collections, AUDIT
+from party_android_chat import ChatError
+
+class NativeCollectionsTests(unittest.TestCase):
+    def setUp(self):
+        tmp=tempfile.TemporaryDirectory(); self.addCleanup(tmp.cleanup)
+        self.engine=create_engine('sqlite:///'+tmp.name+'/test.db'); self.addCleanup(self.engine.dispose)
+        Base.metadata.create_all(self.engine)
+        p=patch('database.SessionLocal',sessionmaker(bind=self.engine)); p.start(); self.addCleanup(p.stop)
+        Database._settings_cache.clear(); self.addCleanup(Database._settings_cache.clear)
+        self.role='admin'
+        self.s=Collections(self.engine, lambda c,t:(55,self.role,'Staff'))
+        with Database() as db:
+            for k,v in {'collection_open':'1','collection_test_mode':'0','collection_1_collector_round_token':'day1','max_donat':'4','max_ruby':'4','max_guest':'2','max_tickets':'20','min_tickets_override':'1','min_ruby_override':'1','price_per_ticket':'110'}.items(): db.set_setting(k,v)
+            db.configure_collection_slot(2,status='open',mode='auto',settings_json=json.dumps({'collector_round_token':'night1','max_donat':4,'max_ruby':4,'max_guest':2,'max_tickets':20,'min_tickets':1,'min_ruby':200,'ticket_price':110,'ruby_price':1,'party_count':80,'sponsor_payment_required':False}))
+            db.add_participant({'user_id':1234567,'name':'Sponsor','game_nickname':'S','game_tag':'TAG','role':ParticipantRole.RUBY,'ruby_amount':200,'paid':True,'receipt_status':'approved','receipt_file_id':'old-receipt'})
+    def call(self,action,**data): return self.s.call('test',action,data)
+    def args(self,**overrides): return dict({'slot':1,'uid':1234567,'role':'ruby','amount':200,'status':'approved','round':'day1','target_round':'night1','confirm':True},**overrides)
+    def denied(self,code,action,**args):
+        with self.assertRaises(ChatError) as c: self.call(action,**args)
+        self.assertEqual(c.exception.status,code)
+    def test_roster_and_permission(self):
+        r=self.call('roster',slot=1); self.assertEqual(r['rounds'],['day1','night1']); self.assertEqual(r['participants'][0]['uid'] if 'uid' in r['participants'][0] else r['participants'][0]['user_id'],1234567)
+        self.role='user'; self.denied(403,'roster',slot=1); self.denied(403,'remove',**self.args()); self.denied(403,'audit'); self.assertEqual(self.call('eligibility')['period_days'],14)
+    def test_public_roster_no_receipt_or_uid(self):
+        self.role='user'
+        rows=self.call('public_roster',slot=1)['participants']
+        self.assertEqual(rows,[{'nick':'S','tag':'TAG','role':'ruby'}])
+        self.assertEqual(self.call('public_roster',slot=2)['participants'],[])
+        self.denied(400,'public_roster',slot=3)
+    def test_remove_audit_and_no_duplicate(self):
+        result=self.call('remove',**self.args()); self.assertEqual(result['refund'],{'e':0,'pass':False})
+        self.denied(409,'remove',**self.args())
+        with Database() as db:
+            self.assertEqual(db.get_participant(1234567).role,ParticipantRole.PENDING)
+            self.assertEqual(db.db.query(CollectionEntryArchive).filter_by(user_id=1234567).count(),1)
+        self.assertEqual(self.call('audit')['audit'][0]['actor'],55)
+    def test_stale_round_and_confirmation(self):
+        self.denied(400,'remove',**self.args(confirm=False)); self.denied(409,'remove',**self.args(round='older')); self.denied(409,'move',**self.args(target_round='older'))
+        self.assertEqual(len(self.call('roster',slot=1)['participants']),1); self.assertEqual(self.call('audit')['audit'],[])
+    def test_move_requires_fresh_receipt(self):
+        self.call('move',**self.args())
+        with Database() as db:
+            entry=db.get_collection_entry(2,1234567); self.assertEqual(entry.receipt_status,'not_submitted'); self.assertIsNone(entry.receipt_file_id)
+        self.assertEqual(self.call('audit')['audit'][0]['action'],'move')
+    def test_remove_second_preserves_first(self):
+        with Database() as db:
+            db.register_collection_two(1234567,'ruby',200,display_name='Sponsor')
+            db.submit_collection_receipt(2,1234567,'receipt2'); db.review_collection_receipt(2,1234567,True)
+        self.call('remove',**self.args(slot=2,round='night1',target_round='day1'))
+        with Database() as db:
+            self.assertEqual(db.get_participant(1234567).role,ParticipantRole.RUBY); self.assertIsNone(db.get_collection_entry(2,1234567))
+    def test_paid_guest_original_refund_and_cooldown_both_rounds(self):
+        from models import PlusPoint
+        chat=-100987654
+        cost=8000
+        for slot in (1,2):
+            uid=1234700+slot
+            with Database() as db:
+                for k,v in {'guest_admission_mode':'e','guest_e_cost':str(cost),'plus_redeem_cost':str(cost),'plus_points_chat_id':str(chat),'plus_guest_ratio_percent':'50','plus_guest_extra_slots':'0'}.items(): db.set_setting(k,v)
+                settings=json.loads(db.get_collection_slot(2).settings_json); settings.update(guest_admission_mode='e',guest_e_cost=cost)
+                db.configure_collection_slot(2,settings_json=json.dumps(settings))
+                db.add_participant({'user_id':uid,'name':'Guest','game_nickname':'G','game_tag':str(uid),'role':ParticipantRole.PENDING})
+                db.db.add(PlusPoint(chat_id=chat,giver_id=55,receiver_id=uid,amount=24000,reason='admin_grant')); db.db.commit()
+                if slot==1: db.redeem_primary_guest_slot(uid,uid,chat,cost,2)
+                else: db.redeem_collection_two_e_guest(uid,cost)
+                self.assertTrue(db.paid_guest_wait_message(uid))
+            row=next(r for r in self.call('roster',slot=slot)['participants'] if r['user_id']==uid)
+            args=self.args(slot=slot,uid=uid,role='guest',amount=1,status=row['raw_status'],round='day1' if slot==1 else 'night1')
+            self.assertEqual(self.call('remove',**args)['refund'],{'e':cost,'pass':False})
+            self.denied(409,'remove',**args)
+            with Database() as db:
+                self.assertEqual(db.get_user_plus_total(chat,uid),24000)
+                self.assertFalse(db.paid_guest_wait_message(uid))
+
+class NativeGuestActionsTests(unittest.TestCase):
+    def setUp(self):
+        from roulette import RouletteBase
+        from roulette_features import RouletteInventory
+        tmp=tempfile.TemporaryDirectory(); self.addCleanup(tmp.cleanup)
+        self.engine=create_engine('sqlite:///'+tmp.name+'/test.db'); self.addCleanup(self.engine.dispose)
+        Base.metadata.create_all(self.engine); RouletteBase.metadata.create_all(self.engine)
+        p=patch('database.SessionLocal',sessionmaker(bind=self.engine)); p.start(); self.addCleanup(p.stop)
+        Database._settings_cache.clear(); self.addCleanup(Database._settings_cache.clear)
+        self.uid=1234567; self.role='user'; self.chat=-100987654
+        self.s=Collections(self.engine,lambda c,t:(self.uid,self.role,'Guest'))
+        from models import PlusPoint
+        with Database() as db:
+            for k,v in {'collection_open':'1','collection_test_mode':'0','collection_1_collector_round_token':'day1','max_guest':'2','guest_admission_mode':'e','guest_e_cost':'8000','plus_redeem_cost':'8000','plus_points_chat_id':str(self.chat)}.items(): db.set_setting(k,v)
+            db.configure_collection_slot(2,status='open',mode='auto',settings_json=json.dumps({'collector_round_token':'night1','max_donat':4,'max_ruby':4,'max_guest':2,'max_tickets':20,'min_tickets':1,'min_ruby':200,'ticket_price':110,'ruby_price':1,'party_count':80,'guest_admission_mode':'e','guest_e_cost':8000}))
+            for uid in (self.uid, self.uid+1):
+                db.add_participant({'user_id':uid,'name':'Guest','game_nickname':'N'+str(uid),'game_tag':'T'+str(uid),'role':ParticipantRole.PENDING})
+                db.db.add(PlusPoint(chat_id=self.chat,giver_id=55,receiver_id=uid,amount=24000,reason='admin_grant'))
+                db.db.add(RouletteInventory(user_id=uid,request_key=str(uid),prize_id='guest',title='Guest pass',kind='pass',status='active'))
+            db.db.commit()
+    def call(self,action,**data): return self.s.call('test',action,data)
+    def args(self,slot=1,**kw): return dict({'slot':slot,'round':'day1' if slot==1 else 'night1','profile_id':self.uid,'confirm':True},**kw)
+    def denied(self,status,action,**kw):
+        with self.assertRaises(ChatError) as c: self.call(action,**kw)
+        self.assertEqual(c.exception.status,status)
+    def balance(self):
+        with Database() as db: return db.get_user_plus_total(self.chat,self.uid)
+    def test_offer_and_e_across_rounds(self):
+        offer=self.call('guest_offer',slot=1); self.assertEqual(offer['cost'],8000); self.assertEqual(len(offer['passes']),1)
+        self.assertEqual(self.call('guest_e',**self.args(cost=8000))['balance'],16000)
+        self.denied(409,'guest_e',**self.args(slot=2,cost=8000)); self.assertEqual(self.balance(),16000)
+        self.denied(409,'guest_pass',**self.args(slot=2,pass_id=offer['passes'][0]['id']))
+        self.role='admin'; self.assertEqual(self.call('audit')['audit'][0]['action'],'guest_e')
+    def test_stale_round_wrong_price_and_foreign_profile(self):
+        self.denied(409,'guest_e',**self.args(round='old',cost=8000)); self.denied(409,'guest_e',**self.args(slot=2,cost=1)); self.denied(400,'guest_e',**self.args(profile_id=self.uid+1,cost=8000)); self.assertEqual(self.balance(),24000)
+    def test_pass_and_refund_both_slots(self):
+        from roulette_features import RouletteInventory
+        for slot in (1,2):
+            self.role='user'; offer=self.call('guest_offer',slot=slot); pid=offer['passes'][0]['id']
+            self.denied(409,'guest_pass',**self.args(slot=slot,round='old',pass_id=pid))
+            self.assertEqual(self.call('guest_pass',**self.args(slot=slot,pass_id=pid))['charged_e'],0)
+            self.denied(409,'guest_pass',**self.args(slot=slot,pass_id=pid)); self.assertEqual(self.balance(),24000)
+            self.role='admin'; row=self.call('roster',slot=slot)['participants'][0]
+            self.assertEqual(self.call('remove',slot=slot,uid=self.uid,role='guest',amount=1,status=row['raw_status'],round=offer['round'],confirm=True)['refund'],{'e':0,'pass':True})
+            with Database() as db: self.assertEqual(db.db.get(RouletteInventory,pid).status,'active')
+            self.assertFalse(self.call('eligibility')['wait_message'])
+    def test_foreign_pass(self):
+        from roulette_features import RouletteInventory
+        with Database() as db: other=db.db.query(RouletteInventory).filter_by(user_id=self.uid+1).one().id
+        self.denied(409,'guest_pass',**self.args(pass_id=other)); self.assertEqual(self.balance(),24000)
+    def test_pending_receipt_not_overwritten(self):
+        with Database() as db:
+            p=db.get_participant(self.uid); p.pending_role=ParticipantRole.RUBY; p.receipt_status='pending'; p.receipt_file_id='test'; db.db.commit()
+        self.assertEqual(self.call('guest_offer',slot=1)['available'],0)
+        self.denied(409,'guest_e',**self.args(cost=8000)); self.assertEqual(self.balance(),24000)
+    def test_block_both_rounds(self):
+        from models import PlusPoint
+        target=self.uid+1
+        self.denied(403,'block',uid=target,reason='Test',confirm=True)
+        with Database() as db:
+            p=db.get_participant(target); p.role=ParticipantRole.RUBY; p.ruby_amount=200; db.db.commit()
+            db.register_collection_two(target,'ruby',200,display_name='Guest')
+            db.submit_collection_receipt(2,target,'receipt'); db.review_collection_receipt(2,target,True)
+        self.role='admin'; self.denied(403,'block',uid=target,reason='Test',confirm=True)
+        self.role='superadmin'; self.denied(400,'block',uid=target,reason='Test',confirm=False)
+        with patch('utils.is_admin',return_value=False), patch('config.config.ADMIN_IDS',[self.uid]):
+            self.assertTrue(self.call('block',uid=target,reason='Test',confirm=True)['blocked'])
+            self.denied(409,'block',uid=target,reason='Test',confirm=True)
+        with Database() as db:
+            self.assertTrue(db.is_user_blocked(target)); self.assertEqual(db.get_participant(target).role,ParticipantRole.PENDING); self.assertIsNone(db.get_collection_entry(2,target)); self.assertEqual(db.get_user_plus_total(self.chat,target),0)
+        self.assertEqual(self.call('audit')['audit'][0]['action'],'block')
+        self.role='admin'; self.denied(403,'unblock',uid=target,reason='Test',confirm=True)
+        self.role='superadmin'
+        with patch('config.config.ADMIN_IDS',[self.uid, self.uid+2]):
+            other=Collections(self.engine,lambda c,t:(self.uid+2,'superadmin','Other'))
+            with self.assertRaises(ChatError) as err:
+                other.call('test','unblock',dict(uid=target,reason='Test',confirm=True))
+            self.assertEqual(err.exception.status,409)
+            self.assertFalse(self.call('unblock',uid=target,reason='Test',confirm=True)['blocked'])
+            self.denied(409,'unblock',uid=target,reason='Test',confirm=True)
+        with Database() as db:
+            self.assertFalse(db.is_user_blocked(target))
+            self.assertEqual(db.get_user_plus_total(self.chat,target),0)
+        self.assertEqual(self.call('audit')['audit'][0]['action'],'unblock')
+
+    def test_cancel_round_e_and_pass_refunds(self):
+        from roulette_features import RouletteInventory
+        for slot in (1,2):
+            self.role='user'
+            self.call('guest_e',**self.args(slot=slot,cost=8000))
+            other=self.uid+1
+            with Database() as db:
+                pid=db.db.query(RouletteInventory).filter_by(user_id=other).first().id
+                db.set_setting('dynamic_admin_ids',str(self.uid))
+            other_service=Collections(self.engine,lambda c,t:(other,'user','Other'))
+            other_service.call('test','guest_pass',dict(self.args(slot=slot,pass_id=pid),profile_id=other))
+            self.role='admin'
+            data=dict(slot=slot,round='day1' if slot==1 else 'night1',confirm=True,manual_refunds_ack=True,reason='Отмена')
+            result=self.call('cancel_round',**data);self.denied(409,'cancel_round',**data)
+            self.assertEqual({(r['uid'],r['e'],r['pass']) for r in result['refunds']},{(self.uid,8000,False),(other,0,True)})
+            self.assertEqual(self.balance(),24000)
+            with Database() as db:
+                self.assertEqual(db.db.get(RouletteInventory,pid).status,'active')
+                self.assertFalse(db.paid_guest_wait_message(self.uid));self.assertFalse(db.paid_guest_wait_message(other))
+
+
+class CollectionRoutesTests(unittest.IsolatedAsyncioTestCase):
+    async def test_public_roster_and_unblock_route_allowlist(self):
+        from aiohttp import web
+        from aiohttp.test_utils import TestClient, TestServer
+        from party_android_collections import install_routes
+        import os
+        app=web.Application(); install_routes(app)
+        def fake_call(service,token,action,data):
+            self.assertEqual(token,'test-token')
+            if action=='public_roster': return {'participants':[{'nick':'S','tag':'TAG','role':'ruby'}]}
+            raise ChatError('forbidden',403)
+        with patch.dict(os.environ,{'SCM_PARTY_ANDROID_ENABLED':'1'}),patch.object(Collections,'call',fake_call):
+            async with TestClient(TestServer(app)) as client:
+                headers={'Authorization':'Bearer test-token'}
+                roster=await client.post('/api/party/android/collections/public_roster',json={'slot':1},headers=headers)
+                self.assertEqual(roster.status,200)
+                self.assertEqual((await roster.json())['participants'][0]['tag'],'TAG')
+                release=await client.post('/api/party/android/collections/unblock',json={'uid':123},headers=headers)
+                self.assertEqual(release.status,403)

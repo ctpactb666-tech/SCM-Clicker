@@ -3099,6 +3099,10 @@ def make_app():
     require_schema(engine, Base.metadata)
     app=web.Application(middlewares=[cors_middleware], client_max_size=28*1024*1024)
     initialized = {'clicker': True}
+    from party_android_auth import enabled as party_android_enabled, install_routes as install_party_android, install_health_route
+    install_health_route(app)
+    if party_android_enabled():
+        install_party_android(app)
     async def readiness(req):
         result = readiness_payload(initialized)
         result['source_fingerprint'] = os.getenv('SCM_DEPLOY_FINGERPRINT','')

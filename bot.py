@@ -4,6 +4,7 @@
 import asyncio
 import logging
 import time
+import re
 from logging.handlers import RotatingFileHandler
 import sys
 import os
@@ -394,6 +395,8 @@ class UpdateLoggingMiddleware(BaseMiddleware):
                 uid = user.id if user else '?'
                 uname = f"@{user.username}" if user and user.username else (user.full_name if user else '?')
                 content = m.text or m.caption or f"[{m.content_type}]"
+                if isinstance(content, str) and re.match(r"^/start(?:@\w+)?\s+pa_", content):
+                    content = "/start [SCM Android challenge]"
                 topic_note = f" [топик {m.message_thread_id}]" if m.message_thread_id else " [основной чат]"
                 logger.info(f"📩 сообщение от {uid} ({uname}) в чате {m.chat.id}{topic_note}: {content!r}")
             elif event.callback_query:
@@ -401,7 +404,8 @@ class UpdateLoggingMiddleware(BaseMiddleware):
                 user = cq.from_user
                 uid = user.id if user else '?'
                 uname = f"@{user.username}" if user and user.username else (user.full_name if user else '?')
-                logger.info(f"🔘 кнопка от {uid} ({uname}): {cq.data!r}")
+                callback_data = "pa_confirm:[redacted]" if (cq.data or "").startswith("pa_confirm:") else cq.data
+                logger.info(f"🔘 кнопка от {uid} ({uname}): {callback_data!r}")
         except Exception as e:
             logger.debug(f"Не удалось залогировать апдейт: {e}")
         return await handler(event, data)

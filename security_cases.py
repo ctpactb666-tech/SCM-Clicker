@@ -29,6 +29,8 @@ def _lock(session, uid):
 def _ban(session, uid, actor):
     if session.query(BotUserBlock).filter_by(user_id=uid).first() is None:
         session.add(BotUserBlock(user_id=uid, admin_id=actor))
+        from party_android_store import invalidate_generation
+        invalidate_generation(session, uid)
 
 
 def seed_owner_block():
