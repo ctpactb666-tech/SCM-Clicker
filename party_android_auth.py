@@ -185,3 +185,5 @@ def install_routes(app):
 
     from party_android_reports import install_routes as install_report_routes
     install_report_routes(app)
+    from party_android_artwork import install_routes as install_artwork_routes
+    install_artwork_routes(app)

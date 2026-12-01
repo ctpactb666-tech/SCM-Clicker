@@ -25,6 +25,8 @@ _install_party_android_push(Base.metadata)
 
 from party_android_collections import install as _install_party_android_collections
 _install_party_android_collections(Base.metadata)
+from party_android_artwork import install as _install_party_android_artwork
+_install_party_android_artwork(Base.metadata)
 
 
 class ParticipantRole(enum.Enum):

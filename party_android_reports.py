@@ -19,14 +19,14 @@ class Reports:
                 raise ChatError('invalid_category')
             limit = number(data.get('limit', 20), 1, 50)
             def row(p):
-                return dict(name=p.name or '', donat=p.times_donat or 0,
+                return dict(name=p.name or '', total=(p.times_donat or 0)+(p.times_ruby or 0)+(p.times_guest or 0), donat=p.times_donat or 0,
                             ruby=p.times_ruby or 0, guest=p.times_guest or 0,
                             tickets=p.tickets_total or 0, diamonds=p.ruby_total or 0)
             with Database() as db:
                 entries = db.get_badge_leaderboard(limit) if category == 'all' else db.get_badge_leaderboard_by_role(category, limit)
                 rank = db.get_user_badge_rank(uid) if category == 'all' else db.get_user_badge_rank_by_role(category, uid)
                 own = db.get_user_badge_stats(uid)
-                return {'category':category,'rows':[dict(row(p),rank=i) for i,p in enumerate(entries,1)],'mine':dict(row(own),rank=rank) if own else None}
+                return {'category':category,'scope':'current_rating_period','rows':[dict(row(p),rank=i) for i,p in enumerate(entries,1)],'mine':dict(row(own),rank=rank) if own else None}
         if action in ('round_snapshots','round_snapshot_pdf','round_archive_pdf'):
             if role != 'superadmin': raise ChatError('forbidden',403)
             from party_android_round_reports import call

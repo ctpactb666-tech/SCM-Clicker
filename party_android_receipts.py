@@ -196,11 +196,15 @@ def install_routes(app):
                 try:
                     async with Bot(token=config.BOT_TOKEN) as bot:
                         f=await bot.get_file(result)
-                        if not f.file_path or f.file_size is None or not 0<f.file_size<=MAX_MEDIA: return reply({'error':'invalid_media'},409)
+                        if not f.file_path: return reply({'error':'media_unavailable'},502)
+                        if f.file_size is not None and not 0<f.file_size<=MAX_MEDIA: return reply({'error':'media_too_large' if f.file_size>MAX_MEDIA else 'invalid_media'},413 if f.file_size>MAX_MEDIA else 409)
                         buf=BoundedBuffer(); await bot.download_file(f.file_path,destination=buf,timeout=20)
-                        raw=buf.getvalue(); mime=media_type(raw)
-                except Exception:
-                    log.warning('Receipt media retrieval failed')
+                        raw=buf.getvalue()
+                        if not raw: return reply({'error':'media_unavailable'},502)
+                        try: mime=media_type(raw)
+                        except ValueError: return reply({'error':'unsupported_receipt_format'},415)
+                except Exception as exc:
+                    log.warning('Receipt media retrieval failed (%s)',type(exc).__name__)
                     return reply({'error':'media_unavailable'},502)
                 if await run_background_db(service.call,token,action,data)!=result: raise ChatError('stale_selection',409)
                 return web.Response(body=raw,content_type=mime,headers={'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Content-Disposition':'attachment'})
