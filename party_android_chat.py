@@ -209,6 +209,23 @@ class Chat:
                 conn.execute(insert(MEMBER), [{'room':rid,'uid':i} for i in ids])
                 log(rid,'create')
                 return {'room':rid}
+            if action == 'archived_rooms':
+                if not root: raise ChatError('forbidden',403)
+                return {'rooms':[dict(x) for x in conn.execute(select(ROOM.c.id,ROOM.c.title,ROOM.c.kind).where(ROOM.c.archived.is_(True),ROOM.c.id!='scm',ROOM.c.kind!='support').order_by(ROOM.c.id).limit(500)).mappings()]}
+            if action == 'delete_room':
+                rid=string(data.get('room'),64)
+                if not staff or rid=='scm' or rid.startswith('support-'): raise ChatError('forbidden',403)
+                if data.get('confirm') is not True: raise ChatError('confirmation_required')
+                row=conn.execute(select(ROOM).where(ROOM.c.id==rid)).mappings().first()
+                if not row or (not root and (row['archived'] or not allowed(row))): raise ChatError('not_found',404)
+                if row['kind']=='support': raise ChatError('forbidden',403)
+                ids=select(MSG.c.id).where(MSG.c.room==rid)
+                conn.execute(delete(REACT).where(REACT.c.message.in_(ids)))
+                for table in (READ,DETAILS,MUTE,MEMBER,MSG):
+                    conn.execute(delete(table).where(table.c.room==rid))
+                log(rid,'delete_room')
+                conn.execute(delete(ROOM).where(ROOM.c.id==rid))
+                return {'ok':True,'room':rid}
             rid = string(data.get('room'),64)
             r = conn.execute(select(ROOM).where(ROOM.c.id == rid, ROOM.c.archived.is_(False))).mappings().first()
             management = action in ('members','rename','archive','room_details','room_avatar_set')
@@ -388,7 +405,7 @@ def install_routes(app):
     from models import engine
     from party_android_auth import enabled
     service = Chat(engine)
-    actions = {'rooms','support','create','members','rename','archive','messages','send','edit','delete','reaction','pin','clear','mute','audit','heartbeat','profile','avatar_set','avatar_get','avatar_remove','user_profile','room_details','room_avatar_set','room_avatar_get','mark_read','sync','notification_settings','notification_settings_set','notifications','notification_ack','device_register','device_unregister','release_latest','release_candidate_latest','release_promote','release_history','release_activation_status','release_activate'}
+    actions = {'rooms','support','create','members','rename','archive','delete_room','archived_rooms','messages','send','edit','delete','reaction','pin','clear','mute','audit','heartbeat','profile','avatar_set','avatar_get','avatar_remove','user_profile','room_details','room_avatar_set','room_avatar_get','mark_read','sync','notification_settings','notification_settings_set','notifications','notification_ack','device_register','device_unregister','release_latest','release_candidate_latest','release_promote','release_history','release_activation_status','release_activate'}
     async def endpoint(request):
         def response(data,status=200):
             return web.json_response(data,status=status,headers={'Cache-Control':'no-store'})

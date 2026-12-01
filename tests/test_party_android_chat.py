@@ -91,6 +91,25 @@ class ChatTests(unittest.TestCase):
         self.call(1,'archive',room=rid)
         self.deny(404,3,'messages',room=rid)
         self.deny(403,1,'archive',room='scm')
+    def test_delete_room_and_archive_cleanup(self):
+        rid=self.call(1,'create',title='Test',kind='public')['room']
+        mid=self.send(3,rid)
+        self.call(4,'reaction',room=rid,id=mid,emoji='👍',add=True)
+        self.deny(403,3,'delete_room',room=rid,confirm=True)
+        self.deny(400,2,'delete_room',room=rid)
+        self.deny(403,2,'delete_room',room='scm',confirm=True)
+        self.call(2,'delete_room',room=rid,confirm=True)
+        self.assertNotIn(rid,[r['id'] for r in self.call(3,'rooms')['rooms']])
+        with self.engine.connect() as conn:
+            self.assertIsNone(conn.scalar(select(MSG.c.id).where(MSG.c.room==rid)))
+            self.assertIsNone(conn.scalar(select(REACT.c.message).where(REACT.c.message==mid)))
+        archived=self.call(1,'create',title='Hidden',kind='public')['room']
+        self.call(1,'archive',room=archived)
+        self.assertIn(archived,[r['id'] for r in self.call(1,'archived_rooms')['rooms']])
+        self.deny(403,2,'archived_rooms')
+        self.call(1,'delete_room',room=archived,confirm=True)
+        self.assertEqual(self.call(1,'archived_rooms')['rooms'],[])
+
     def test_live_roles(self):
         self.roles[2]='user'; self.deny(403,2,'clear',room='scm',confirm=True)
     def test_no_media(self):
