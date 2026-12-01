@@ -39,12 +39,48 @@ def reminder_events(now, timezone, rounds, prefs):
         start = local.replace(hour=hour, minute=minute, second=0, microsecond=0).timestamp()
         remaining = start - now
         # Windows partition the interval; after downtime send only the current reminder.
-        threshold = next((m for m in (10, 15, 30) if 0 < remaining <= m*60), None)
-        if threshold is None or not prefs[f'reminder_{threshold}']:
+        threshold = next((m for m in (5, 10, 15, 30) if 0 < remaining <= m*60), None)
+        if threshold is None or not prefs[f'reminder_{10 if threshold == 5 else threshold}']:
             continue
         events.append(dict(id='reminder:'+event_key(slot, token, local.date().isoformat(), walltime, threshold),
             kind='reminder', slot=slot, minutes=threshold, created=start-threshold*60,
-            expires=start, title=f'Сбор №{slot}', body=f'До начала не более {threshold} минут'))
+            expires=start, title=f'Сбор №{slot}', body=f'До начала не более {threshold} минут'+('! Успейте принять участие.' if threshold == 5 else '')))
+    return events
+
+
+def staff_receipt_events(conn, now):
+    """Only current, unprocessed proofs, shared across staff."""
+    from models import Settings, CollectionSlot, Participant, CollectionEntry, CollectionTopup
+    from config import config
+    settings=dict(conn.execute(select(Settings.key,Settings.value).where(Settings.key.in_(
+        ('collection_open','collection_test_mode','collection_1_collector_round_token')))).all())
+    slots={r.slot_number:r for r in conn.execute(select(CollectionSlot.__table__).where(CollectionSlot.slot_number.in_((1,2))))}
+    events=[]
+    def add(slot, uid, role, file_id, stamp, rnd, topup_id=None):
+        role=getattr(role,'value',role)
+        if role not in ('donat','ruby') or not file_id: return
+        label='Дилер' if role=='donat' else 'Спонсор'
+        if stamp and stamp.tzinfo is None: stamp=stamp.replace(tzinfo=ZoneInfo(config.BOT_TIMEZONE))
+        created=min(now,stamp.timestamp()) if stamp else now
+        events.append(dict(id='staff_receipt:'+event_key(slot,rnd,uid,file_id,topup_id),
+            kind='staff_receipt',slot=slot,target_uid=uid,role=role,topup_id=topup_id,
+            created=created,expires=now+300,title=f'Сбор №{slot} · Проверить чек',
+            body=f'{label} · '+('докупка ожидает проверки' if topup_id is not None else 'новая заявка ожидает проверки')))
+    if settings.get('collection_open')=='1' and settings.get('collection_test_mode')!='1' and (1 not in slots or slots[1].mode!='test'):
+        p=Participant.__table__
+        for r in conn.execute(select(p.c.user_id,p.c.pending_role,p.c.receipt_file_id,p.c.updated_at).where(p.c.receipt_status=='pending',p.c.receipt_file_id.is_not(None))):
+            add(1,r.user_id,r.pending_role,r.receipt_file_id,r.updated_at,settings.get('collection_1_collector_round_token'))
+    second=slots.get(2)
+    if second and second.status=='open' and second.mode!='test':
+        try: cfg=json.loads(second.settings_json or '{}')
+        except (ValueError,TypeError): cfg={}
+        rnd=cfg.get('collector_round_token') if isinstance(cfg,dict) else None
+        e=CollectionEntry.__table__
+        for r in conn.execute(select(e.c.user_id,e.c.role,e.c.receipt_file_id,e.c.joined_at).where(e.c.collection_id==second.id,e.c.receipt_status=='pending',e.c.receipt_file_id.is_not(None))):
+            add(2,r.user_id,r.role,r.receipt_file_id,r.joined_at,rnd)
+        t=CollectionTopup.__table__
+        for r in conn.execute(select(t.c.id,t.c.user_id,t.c.role,t.c.receipt_file_id,t.c.created_at).where(t.c.collection_id==second.id,t.c.status=='pending',t.c.receipt_file_id.is_not(None))):
+            add(2,r.user_id,r.role,r.receipt_file_id,r.created_at,rnd,r.id)
     return events
 
 
@@ -84,14 +120,14 @@ def live_events(conn, uid, now, prefs):
             t=CollectionTopup.__table__
             rows += [(2,r.status,f'topup:{r.id}:{r.request_key}',r.reviewed_at) for r in conn.execute(select(t.c.id,t.c.request_key,t.c.status,t.c.reviewed_at).where(t.c.user_id==uid,t.c.collection_id==second.id,t.c.status.in_(('approved','rejected')),t.c.reviewed_at.is_not(None),t.c.reviewed_at>=datetime.fromtimestamp(now-TTL,ZoneInfo(config.BOT_TIMEZONE)).replace(tzinfo=None)).order_by(t.c.reviewed_at.desc()).limit(100))]
         for slot,status,file_id,stamp in rows:
-            if status not in ('approved','rejected') or not file_id or stamp is None: continue
+            if status not in ('pending','approved','rejected') or not file_id or stamp is None: continue
             # Legacy timestamps are naive; treat as bot local time for the display/safety window.
             if stamp.tzinfo is None: stamp=stamp.replace(tzinfo=ZoneInfo(config.BOT_TIMEZONE))
             created=min(now,stamp.timestamp())
             if created < now-TTL: continue
             events.append(dict(id='receipt:'+event_key(slot,file_id,status),kind='receipt',slot=slot,
                 created=created,expires=created+TTL,title=f'Чек · Сбор №{slot}',
-                body='Чек принят' if status=='approved' else 'Чек отклонён',status=status))
+                body={'pending':'Ваша заявка отправлена на проверку','approved':'Ваша заявка подтверждена','rejected':'Ваша заявка отклонена'}[status],status=status))
     return events
 
 
@@ -124,6 +160,9 @@ def handle(conn, uid, staff, now, action, data, *, live=None):
                  created=r.created,expires=r.created+TTL,title='Поддержка' if r.kind=='support' else r.title,
                  body='Новые сообщения',count=r.count) for r in conn.execute(query)]
     if live is not None: events.extend(live(conn,uid,now,prefs))
+    tasks=staff_receipt_events(conn,now) if staff and live is live_events else []
+    active_tasks=[e['id'] for e in tasks]
+    if prefs['receipts']: events.extend(tasks)
     if prefs['updates']:
         from party_android_delivery import latest_release
         release=latest_release(conn)
@@ -131,15 +170,16 @@ def handle(conn, uid, staff, now, action, data, *, live=None):
             events.append(dict(id=f"update:{release['version_code']}",kind='update',
                 created=release['created'],expires=release['created']+TTL,
                 title='Обновление SCM Party',body=f"Доступна версия {release['version_name']}",version_code=release['version_code']))
-    events=sorted(events,key=lambda e:(e['created'],e['id']),reverse=True)[:100]
+    events=sorted(events,key=lambda e:(e['kind']=='staff_receipt',e['created'],e['id']),reverse=True)[:100]
     if action=='notification_ack':
         key=data.get('id')
         if not isinstance(key,str) or key not in {e['id'] for e in events}: raise ChatError('not_found',404)
+        if key in active_tasks: return {'ok':True,'pending':True}
         upsert(conn,NOTICE_SEEN,{'uid':uid,'event':key},{'seen_at':now})
         # Bounded retention; old events cannot reappear because their source has expired.
         conn.execute(delete(NOTICE_SEEN).where(NOTICE_SEEN.c.uid==uid,NOTICE_SEEN.c.seen_at<now-TTL))
         return {'ok':True}
     seen=set(conn.scalars(select(NOTICE_SEEN.c.event).where(NOTICE_SEEN.c.uid==uid,NOTICE_SEEN.c.event.in_([e['id'] for e in events]))))
-    for e in events: e['read']=e['id'] in seen
+    for e in events: e['read']=e['id'] in seen and e['kind']!='staff_receipt'
     return {'notifications':events,'unread':sum(not e['read'] for e in events),'settings':prefs,
-            'delivery':'in_app','lockscreen_preview':prefs['lockscreen_preview']}
+            'delivery':'in_app','lockscreen_preview':prefs['lockscreen_preview'],'active_staff_tasks':active_tasks}

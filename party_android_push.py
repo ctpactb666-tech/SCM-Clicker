@@ -65,9 +65,14 @@ def claim(engine, installation, now=None, actor=None, live=None):
             conn.execute(delete(PUSH_LOG).where(PUSH_LOG.c.installation==installation))
             return None
         feed=handle(conn,uid,role in ('admin','superadmin'),now,'notifications',{},live=live_events if actor is actor_by_hash else live)
-        for event in feed['notifications']:
+        events=list(feed['notifications'])
+        if 'active_staff_tasks' in feed:
+            active=set(feed['active_staff_tasks'])
+            previous=conn.scalars(select(PUSH_LOG.c.event).where(PUSH_LOG.c.installation==installation,PUSH_LOG.c.state=='sent',PUSH_LOG.c.event.like('staff_receipt:%'))).all()
+            events.extend(dict(id='staff_done:'+key.split(':',1)[1],kind='staff_done',created=now,expires=now+300,read=False) for key in previous if key not in active)
+        for event in events:
             # Never replay historical inbox on first registration. An active reminder can still arrive.
-            if event['read'] or event['expires']<=now or (event['created']<d['updated'] and event['kind']!='reminder'): continue
+            if event['read'] or event['expires']<=now or (event['created']<d['updated'] and event['kind'] not in ('reminder','staff_receipt','staff_done')): continue
             if event['kind']=='update' and event['version_code']<=d['version_code']: continue
             where=(PUSH_LOG.c.installation==installation,PUSH_LOG.c.event==event['id'])
             old=conn.execute(select(PUSH_LOG).where(*where)).mappings().first()
@@ -77,7 +82,7 @@ def claim(engine, installation, now=None, actor=None, live=None):
             if old: conn.execute(update(PUSH_LOG).where(*where).values(**values))
             else: conn.execute(insert(PUSH_LOG).values(installation=installation,event=event['id'],**values))
             return dict(installation=installation,event=event['id'],push_hash=d['push_hash'],session_hash=d['session_hash'],token=d['push_token'],
-                        attempts=attempts,kind=event['kind'],sound=feed['settings']['sound'],expires=event['expires'])
+                        attempts=attempts,kind=event['kind'],sound=feed['settings']['sound'] and event['kind']!='staff_done',expires=event['expires'])
     return None
 
 

@@ -67,6 +67,40 @@ class NotificationsTests(unittest.TestCase):
         self.assertEqual([(x['slot'],x['minutes']) for x in reminder_events(ts(13,50),'UTC',rounds,DEFAULTS)],[(1,10),(2,30)])
         self.assertEqual(reminder_events(ts(14,15),'UTC',rounds,DEFAULTS),[])
         self.assertEqual(reminder_events(ts(13,30),'UTC',rounds,{**DEFAULTS,'reminder_30':False}),[])
+    def test_five_minute_escalation(self):
+        ts=lambda h,m: datetime(2026,11,30,h,m,tzinfo=timezone.utc).timestamp()
+        rounds=[(1,'14:00','round1')]
+        self.assertEqual([e['minutes'] for e in reminder_events(ts(13,55),'UTC',rounds,DEFAULTS)],[5])
+        self.assertEqual(reminder_events(ts(13,55),'UTC',rounds,{**DEFAULTS,'reminder_10':False}),[])
+
+    def test_staff_receipt_tasks_disappear_for_every_admin(self):
+        from models import Base, Settings, Participant, ParticipantRole, CollectionSlot, CollectionEntry
+        from party_android_notifications import handle, live_events
+        Base.metadata.create_all(self.engine)
+        now=datetime(2026,11,30,13,45,tzinfo=timezone.utc).timestamp()
+        with Session(self.engine) as db:
+            db.add_all([Settings(key='collection_open',value='1'),Settings(key='collection_1_collector_round_token',value='r1'),
+                        Participant(user_id=3,name='P',pending_role=ParticipantRole.DONAT,receipt_status='pending',receipt_file_id='file1'),
+                        CollectionSlot(slot_number=2,status='open',mode='live',settings_json='{"collector_round_token":"r2"}')])
+            db.commit()
+            slot=db.query(CollectionSlot).filter_by(slot_number=2).one()
+            db.add(CollectionEntry(collection_id=slot.id,user_id=4,role='ruby',receipt_status='pending',receipt_file_id='file2'));db.commit()
+        def feed(uid, staff):
+            with self.engine.begin() as c:
+                return handle(c,uid,staff,now,'notifications',{},live=live_events)
+        a=feed(1,True);b=feed(2,True)
+        self.assertEqual(len(a['active_staff_tasks']),2)
+        self.assertEqual(a['active_staff_tasks'],b['active_staff_tasks'])
+        self.assertEqual(feed(3,False)['active_staff_tasks'],[])
+        key=next(e['id'] for e in a['notifications'] if e['kind']=='staff_receipt' and e['slot']==1)
+        with self.engine.begin() as c:
+            handle(c,1,True,now,'notification_ack',{'id':key},live=live_events)
+        self.assertFalse(next(e for e in feed(1,True)['notifications'] if e['id']==key)['read'])
+        with Session(self.engine) as db:
+            db.query(Participant).filter_by(user_id=3).update({'receipt_status':'approved'});db.commit()
+        self.assertNotIn(key,feed(1,True)['active_staff_tasks'])
+        self.assertNotIn(key,feed(2,True)['active_staff_tasks'])
+
     def test_authoritative_database_and_block(self):
         from models import Base, NicknameRegistry, Settings, Participant, CollectionSlot, CollectionEntry, BotUserBlock
         from party_android_store import AuthStore
