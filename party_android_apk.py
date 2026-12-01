@@ -1,6 +1,8 @@
 """Opt-in managed APK publication; requires persistent private storage and a trusted HTTPS host."""
 import asyncio
 import hashlib
+import hmac
+import time
 import os
 import re
 import tempfile
@@ -81,11 +83,33 @@ def install_routes(app,service):
         value=req.headers.get('Authorization','')
         return value[7:] if value.startswith('Bearer ') else ''
     def reply(data,status=200): return web.json_response(data,status=status,headers={'Cache-Control':'no-store'})
+    def ci_authorized(req):
+        expected=os.getenv('SCM_RELEASE_CI_SHA256','').strip().lower()
+        provided=req.headers.get('X-SCM-Candidate-Token','')
+        return bool(re.fullmatch(r'[0-9a-f]{64}',expected) and re.fullmatch(r'[A-Za-z0-9_-]{43,128}',provided)
+                    and hmac.compare_digest(hashlib.sha256(provided.encode('ascii')).hexdigest(),expected))
+    def ci_stage(data):
+        from party_android_activation import owner_id, require_activated
+        from party_android_delivery import stage_candidate
+        from sqlalchemy import text
+        from config import config
+        uid=owner_id()
+        if uid is None or uid not in config.ADMIN_IDS: raise ChatError('forbidden',403)
+        with service.engine.begin() as conn:
+            if conn.dialect.name=='sqlite': conn.exec_driver_sql('BEGIN IMMEDIATE')
+            elif conn.dialect.name=='postgresql': conn.execute(text('SELECT pg_advisory_xact_lock(1935894637, 35)'))
+            else: raise ChatError('unavailable',503)
+            require_activated(conn,uid,'superadmin')
+            return stage_candidate(conn,uid,time.time(),data)
     async def upload(req):
         directory=root()
         if not enabled() or directory is None: return reply({'error':'unavailable'},503)
-        try: await run_background_db(service.call,token(req),'release_upload_access',{})
-        except ChatError as e: return reply({'error':e.code},e.status)
+        ci='X-SCM-Candidate-Token' in req.headers
+        if ci:
+            if not ci_authorized(req): return reply({'error':'forbidden'},403)
+        else:
+            try: await run_background_db(service.call,token(req),'release_upload_access',{})
+            except ChatError as e: return reply({'error':e.code},e.status)
         if req.query.get('confirm')!='true': return reply({'error':'confirmation_required'},400)
         if not verifier_ready(): return reply({'error':'release_signing_not_configured'},503)
         try:
@@ -117,7 +141,8 @@ def install_routes(app,service):
                 except FileExistsError:
                     if not await asyncio.to_thread(file_matches,target,checksum,size): return reply({'error':'storage_conflict'},409)
                 # Check role and monotonic version again after the potentially lengthy upload.
-                result=await run_background_db(service.call,token(req),'release_publish',dict(version_code=code,version_name=name,url=url,sha256=checksum,size=size,notes=notes,confirm=True))
+                data=dict(version_code=code,version_name=name,url=url,sha256=checksum,size=size,notes=notes,confirm=True)
+                result=await run_background_db(ci_stage,data) if ci else await run_background_db(service.call,token(req),'release_stage',data)
                 return reply(result,201)
             except ChatError as e: return reply({'error':e.code},e.status)
             except (OSError,TimeoutError): return reply({'error':'upload_failed'},503)

@@ -54,6 +54,20 @@ class DeliveryTests(unittest.TestCase):
         self.call(3,'notification_ack',id='update:38'); self.assertEqual(self.call(3,'notifications')['unread'],0)
         self.call(3,'notification_settings_set',updates=False); self.assertEqual(self.call(3,'notifications')['notifications'],[])
         self.assertEqual(self.call(4,'notifications')['unread'],1)
+    def test_candidate_is_private_until_owner_promotion(self):
+        staged=self.call(1,'release_stage',**self.release())['release']
+        self.assertEqual(self.call(1,'release_candidate_latest')['release']['sha256'],staged['sha256'])
+        self.assertIsNone(self.call(3,'release_latest')['release'])
+        self.assertFalse(any(e['kind']=='update' for e in self.call(3,'notifications')['notifications']))
+        for uid in (2,3):
+            for action in ('release_candidate_latest','release_promote','release_download_access'):
+                with self.assertRaises(ChatError): self.call(uid,action,version_code=38,sha256=staged['sha256'],tested=True,confirm=True)
+        with self.assertRaises(ChatError): self.call(1,'release_promote',version_code=38,sha256=staged['sha256'],confirm=True)
+        self.call(1,'release_promote',version_code=38,sha256=staged['sha256'],tested=True,confirm=True)
+        self.assertEqual(self.call(3,'release_latest')['release']['version_code'],38)
+        self.assertIsNone(self.call(1,'release_candidate_latest')['release'])
+        self.assertTrue(any(e['id']=='update:38' for e in self.call(3,'notifications')['notifications']))
+
     def test_approved_url(self):
         self.assertTrue(approved_url('https://downloads.example.org/a/b.apk'))
         for url in ('http://downloads.example.org/a.apk','https://downloads.example.org.evil/a.apk','https://downloads.example.org@evil.org/a.apk','https://downloads.example.org:443/a.apk','https://downloads.example.org/a.apk?key=1','https://downloads.example.org/../a.apk','https://downloads.example.org/a%2f.apk','https://downloads.example.org//a.apk','https://downloads.example.org/a.apk#x'):

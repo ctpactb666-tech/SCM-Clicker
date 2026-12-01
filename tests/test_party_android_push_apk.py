@@ -100,6 +100,11 @@ class APKTests(unittest.IsolatedAsyncioTestCase):
                 release=(await response.json())['release']; self.assertEqual(release['size'],len(raw)); self.assertEqual(release['url'],managed_url(release['sha256']))
                 path='/api/party/android/apk/'+release['sha256']+'.apk'
                 self.assertEqual((await client.get(path)).status,401)
+                self.assertEqual((await client.get(path,headers=user)).status,404)
+                response=await client.get(path,headers=admin); self.assertEqual(response.status,200); self.assertEqual(await response.read(),raw)
+                self.assertIsNone(service.call('user','release_latest')['release'])
+                self.assertEqual((await client.post(u,data=raw,headers=admin)).status,201)
+                service.call('root','release_promote',{'version_code':39,'sha256':release['sha256'],'tested':True,'confirm':True})
                 response=await client.get(path,headers=user); self.assertEqual(response.status,200); self.assertEqual(await response.read(),raw)
                 self.assertEqual((await client.post(u,data=raw,headers=admin)).status,409)
                 self.assertEqual(service.call('root','release_history')['releases'][0]['publisher'],1)

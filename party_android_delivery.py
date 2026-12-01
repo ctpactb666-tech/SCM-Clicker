@@ -32,6 +32,13 @@ def install(md):
         Column('url', Text, nullable=False), Column('sha256', String(64), nullable=False),
         Column('size', BigInteger, nullable=False), Column('notes', Text, nullable=False),
         Column('created', Float, nullable=False), Column('publisher', BigInteger, nullable=False))
+    # Separate additive table: existing public releases remain public.
+    Table('party_android_release_candidates', md,
+        Column('version_code', Integer, primary_key=True, autoincrement=False),
+        Column('version_name', String(40), nullable=False),
+        Column('url', Text, nullable=False), Column('sha256', String(64), nullable=False),
+        Column('size', BigInteger, nullable=False), Column('notes', Text, nullable=False),
+        Column('created', Float, nullable=False), Column('publisher', BigInteger, nullable=False))
     Table('party_android_release_activation', md,
         Column('id', Integer, primary_key=True, autoincrement=False),
         Column('uid', BigInteger, nullable=False),
@@ -61,6 +68,48 @@ def approved_url(value):
         return False
 
 
+def candidate_table(conn=None):
+    from party_android_chat import RELEASE
+    return RELEASE.metadata.tables['party_android_release_candidates']
+
+
+def candidate_latest(conn):
+    t=candidate_table()
+    row=conn.execute(select(t).order_by(t.c.version_code.desc()).limit(1)).mappings().first()
+    return dict(row) if row else None
+
+
+def release_fields(data, uid, now):
+    from party_android_chat import ChatError, number
+    if data.get('confirm') is not True: raise ChatError('confirmation_required')
+    code=number(data.get('version_code'),1,2147483647)
+    version=data.get('version_name'); url=data.get('url'); checksum=data.get('sha256'); notes=data.get('notes','')
+    size=number(data.get('size'),1,1024**3)
+    if (not isinstance(version,str) or not re.fullmatch(r'[A-Za-z0-9._+-]{1,40}',version)
+            or not approved_url(url) or not isinstance(checksum,str) or not re.fullmatch(r'[0-9a-f]{64}',checksum)
+            or not isinstance(notes,str) or len(notes)>4000 or '\x00' in notes):
+        raise ChatError('invalid_release')
+    from party_android_apk import managed_url, root, file_matches
+    directory=root()
+    if directory is None or url!=managed_url(checksum) or not file_matches(directory/(checksum+'.apk'),checksum,size):
+        raise ChatError('invalid_apk')
+    return dict(version_code=code,version_name=version,url=url,sha256=checksum,size=size,notes=notes,created=now,publisher=uid)
+
+
+def stage_candidate(conn, uid, now, data):
+    from party_android_chat import ChatError
+    values=release_fields(data,uid,now)
+    old=latest_release(conn); previous=candidate_latest(conn)
+    code=values['version_code']
+    if old and code<=old['version_code']: raise ChatError('version_not_increasing',409)
+    if previous and code<=previous['version_code']:
+        if code==previous['version_code'] and values['sha256']==previous['sha256']:
+            return {'release':previous,'candidate':True,'already_staged':True}
+        raise ChatError('version_not_increasing',409)
+    conn.execute(insert(candidate_table()).values(**values))
+    return {'release':candidate_latest(conn),'candidate':True}
+
+
 def handle(conn, uid, role, token, now, action, data):
     from party_android_chat import DEVICE, RELEASE, ChatError, number
     if action in ('release_activation_status', 'release_activate'):
@@ -75,8 +124,34 @@ def handle(conn, uid, role, token, now, action, data):
         from party_android_apk import managed_url
         url=managed_url(checksum)
         row=conn.execute(select(RELEASE).where(RELEASE.c.sha256==checksum,RELEASE.c.url==url).limit(1)).mappings().first() if url else None
+        if not row:
+            from party_android_activation import require_activated
+            try: require_activated(conn,uid,role)
+            except ChatError: raise ChatError('not_found',404) from None
+            t=candidate_table()
+            row=conn.execute(select(t).where(t.c.sha256==checksum,t.c.url==url).limit(1)).mappings().first() if url else None
         if not row: raise ChatError('not_found',404)
         return {'size':row['size']}
+    if action in ('release_candidate_latest','release_stage','release_promote'):
+        from party_android_activation import require_activated
+        require_activated(conn,uid,role)
+        if action=='release_candidate_latest':
+            return {'release':candidate_latest(conn)}
+        if action=='release_stage':
+            return stage_candidate(conn,uid,now,data)
+        if data.get('confirm') is not True or data.get('tested') is not True:
+            raise ChatError('confirmation_required')
+        staged=candidate_latest(conn)
+        code=number(data.get('version_code'),1,2147483647)
+        if not staged or code!=staged['version_code'] or data.get('sha256')!=staged['sha256']:
+            raise ChatError('stale_selection',409)
+        # Keep public catalogue untouched until explicit owner approval.
+        values=release_fields({**staged,'confirm':True},uid,now)
+        old=latest_release(conn)
+        if old and code<=old['version_code']: raise ChatError('version_not_increasing',409)
+        conn.execute(insert(RELEASE).values(**values))
+        conn.execute(delete(candidate_table()).where(candidate_table().c.version_code<=code))
+        return {'release':latest_release(conn)}
     if action == 'release_history':
         from party_android_activation import require_activated
         require_activated(conn, uid, role)
