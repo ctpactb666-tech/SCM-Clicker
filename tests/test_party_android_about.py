@@ -11,6 +11,26 @@ class AboutTest(unittest.TestCase):
         self.chat=Chat(self.engine,lambda conn,token:(int(token),'superadmin' if token=='1' else 'user','Player '+token),lambda:1234)
         p=patch.dict('os.environ',{'SCM_RELEASE_OWNER_ID':'1'});p.start();self.addCleanup(p.stop)
     def call(self,uid,action,**kw): return self.chat.call(str(uid),action,kw)
+    def test_history_wallet_and_moderator_exclusion(self):
+        data=self.call(2,'about_get')
+        self.assertEqual(data['founded'],'Август 2026')
+        self.assertEqual(data['wallet_link'],'https://t.me/walt')
+        self.assertIn('Уверенно в будущее',data['history'])
+        self.assertGreater(len(data['history']),1000)
+        self.call(1,'about_save',confirm=True,history='Custom history',founded='',team='Тестер|123|Test\nМодератор|456|Staff')
+        data=self.call(1,'about_get')
+        self.assertEqual(data['history'],'Custom history')
+        self.assertEqual(data['founded'],'Август 2026')
+        self.assertEqual([r['contact'] for r in data['team']],['123'])
+        self.assertNotIn('Модератор',data['team_raw'])
+        from party_android_about import LEGACY_HISTORY,HISTORY
+        from sqlalchemy import update
+        with self.engine.begin() as conn:
+            table=ROOM.metadata.tables['party_android_about']
+            conn.execute(update(table).where(table.c.key=='history').values(value=LEGACY_HISTORY))
+            conn.execute(update(table).where(table.c.key=='team').values(value='Тестер|123|Test\nМодератор|456|Staff'))
+        self.assertEqual(self.call(2,'about_get')['history'],HISTORY)
+        self.assertEqual([r['contact'] for r in self.call(2,'about_get')['team']],['123'])
     def test_owner_edit_and_donation_visibility(self):
         self.assertIn('@Scm_maria',[r['contact'] for r in self.call(2,'about_get')['team']])
         with self.assertRaises(ChatError): self.call(2,'about_save',confirm=True,history='x',team='')

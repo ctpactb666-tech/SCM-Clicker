@@ -5,10 +5,13 @@ from sqlalchemy import Table, Column, String, Text, BigInteger, Integer, Float, 
 from party_android_profiles import upsert
 
 WALLET = 'UQDfPEJUhKiUbAcbsuy-PpHwZgDRbd-3CEhW6JOC8cCQX5DV'
-HISTORY = ('SCM Party создан по инициативе Марии (@Scm_maria). Разработчик — @Ivan_Amen. '
+LEGACY_HISTORY = ('SCM Party создан по инициативе Марии (@Scm_maria). Разработчик — @Ivan_Amen. '
            'Сначала развивался Telegram-бот для организации сборов, затем появились дневной и вечерний сборы, '
            'учёт участников, чеки и инструменты администрации. Позже началась разработка отдельного Android-приложения '
            'с профилями, уведомлениями, чатами и игровым оверлеем. Игровые и банковские модули не входят в SCM Party Android.')
+FOUNDED = 'Август 2026'
+WALLET_LINK = 'https://t.me/walt'
+HISTORY = "В августе 2026 года началась история SCM Party — Sunday City Mafia. По инициативе Марии (@Scm_maria) и благодаря работе разработчика @Ivan_Amen появилась идея объединить участников сообщества, сделать организацию сборов удобнее, а общение — ближе.\n\nПервые шаги. Всё началось с Telegram-бота: записи на сборы, списков участников и управления заявками. Постепенно появились дневные и вечерние сборы, роли дилера, спонсора и гостя, билеты-пропуска, проверка чеков и инструменты администрации.\n\nНовый этап. SCM Party вырос в самостоятельное Android-приложение. Профили, уведомления, общий чат, отчёты и игровой оверлей объединяют важные возможности в одном месте. Мы совершенствуем интерфейс, исправляем ошибки и стремимся сделать каждое обновление удобнее предыдущего.\n\nЛюди — наша главная ценность. За каждым улучшением стоят идеи, предложения и помощь участников. Особая благодарность тестерам и всем, кто помогает находить ошибки, делится обратной связью и верит в развитие проекта.\n\nУверенно в будущее. Нас вдохновляет наше сообщество, желание создавать новое и делать привычные вещи лучше. Мы не останавливаемся на достигнутом: впереди новые возможности, более удобные инструменты и дальнейшее развитие SCM. Вместе мы строим пространство, в котором важен каждый участник.\n\nSCM Party — больше, чем приложение. Это команда, общие цели и движение вперёд. Спасибо, что вы с нами!"
 TEAM = 'Заказчик|@Scm_maria|Мария\nРазработчик|@Ivan_Amen|Создатель SCM\nТестер|@SCMKsyuta|\nТестер|@fabunass|\nТестер|@imass92|'
 ROLES = ('Заказчик','Разработчик','Тестер','Модератор','Помощник')
 
@@ -45,20 +48,13 @@ def handle(conn, uid, role, nickname, now, action, data, production=False):
     owner=role=='superadmin' and uid==owner_id()
     if action=='about_get':
         values=dict(conn.execute(select(settings.c.key,settings.c.value)).all())
-        raw=values.get('team',TEAM)
-        team=parse_team(raw)
-        if production:
-            from config import config
-            from models import Settings
-            from sqlalchemy.orm import Session
-            with Session(bind=conn) as session:
-                dynamic=session.query(Settings.value).filter_by(key='dynamic_admin_ids').scalar() or ''
-            for target in sorted({int(x.strip()) for x in dynamic.split(',') if x.strip().isdigit() and 0<int(x.strip())<2**63}-set(config.ADMIN_IDS)):
-                if not any(r['contact']==str(target) for r in team):
-                    team.append(dict(role='Модератор',contact=str(target),name='Модератор SCM'))
+        team=[r for r in parse_team(values.get('team',TEAM)) if r['role']!='Модератор']
+        raw='\n'.join('|'.join((r['role'],r['contact'],r['name'])) for r in team)
+        history=values.get('history','')
+        if not history.strip() or history==LEGACY_HISTORY: history=HISTORY
         from party_android_ton import overview
         approved,own=overview(conn,uid,now)
-        return dict(history=values.get('history',HISTORY),founded=values.get('founded',''),team=team,wallet=WALLET,donations=approved,own=own,pending=[],can_edit=owner,team_raw=raw if owner else '',automatic_ton=True)
+        return dict(history=history,founded=values.get('founded','').strip() or FOUNDED,team=team,wallet=WALLET,wallet_link=WALLET_LINK,donations=approved,own=own,pending=[],can_edit=owner,team_raw=raw if owner else '',automatic_ton=True)
     if action=='about_save':
         if not owner: raise ChatError('forbidden',403)
         if data.get('confirm') is not True: raise ChatError('confirmation_required')
@@ -66,7 +62,8 @@ def handle(conn, uid, role, nickname, now, action, data, production=False):
         founded=data.get('founded','')
         if not isinstance(founded,str) or len(founded)>100: raise ChatError('invalid_text')
         raw=data.get('team')
-        parse_team(raw)
+        rows=[r for r in parse_team(raw) if r['role']!='Модератор']
+        raw='\n'.join('|'.join((r['role'],r['contact'],r['name'])) for r in rows)
         for k,v in [('history',history),('founded',founded.strip()),('team',raw)]:
             upsert(conn,settings,{'key':k},{'value':v})
         return {'saved':True}
