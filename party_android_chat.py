@@ -230,6 +230,11 @@ class Chat:
                 return {'ok':True,'room':rid}
             rid = string(data.get('room'),64)
             r = conn.execute(select(ROOM).where(ROOM.c.id == rid, ROOM.c.archived.is_(False))).mappings().first()
+            # The built-in public room is logically empty before its first write.
+            # Preserve first-sync behaviour without upgrading a read transaction.
+            if read_only and rid == 'scm' and not r and not conn.scalar(select(ROOM.c.id).where(ROOM.c.id == rid)):
+                known = number(data.get('revision',0),0)
+                return {'revision':0,'changed':known!=0,'unread':0,'pinned':None}
             management = action in ('members','rename','archive','room_details','room_avatar_set')
             if not r or (not allowed(r) and not (root and management and r['kind'] != 'support')):
                 raise ChatError('not_found',404)
