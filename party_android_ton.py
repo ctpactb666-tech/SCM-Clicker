@@ -109,7 +109,17 @@ def add_comment(conn,uid,data):
 
 def overview(conn,uid,now):
     t=table()
-    public=[dict(r) for r in conn.execute(select(t.c.uid,t.c.nickname,t.c.received.label('amount_nano'),t.c.comment,t.c.paid.label('created')).where(t.c.paid.is_not(None)).order_by(t.c.paid.desc()).limit(30)).mappings()]
+    from party_android_donation_feed import table as visibility_table, root_ids
+    visibility=visibility_table();roots=root_ids()
+    public=[]
+    for r in conn.execute(select(t.c.uid,t.c.nickname,t.c.received.label('amount_nano'),t.c.comment,t.c.paid.label('created'),visibility.c.anonymous)
+        .select_from(t.outerjoin(visibility,(visibility.c.kind=='ton')&(visibility.c.payment==t.c.memo)))
+        .where(t.c.paid.is_not(None)).order_by(t.c.paid.desc()).limit(30)).mappings():
+        row=dict(r)
+        private=row.pop('anonymous') is True or row['uid'] in roots
+        if private:
+            row.update(uid=0,nickname='Анонимное пожертвование',comment='')
+        public.append(row)
     own=[]
     for r in conn.execute(select(t.c.memo,t.c.requested,t.c.received,t.c.created,t.c.paid,t.c.comment).where(t.c.uid==uid).order_by(t.c.created.desc()).limit(20)).mappings():
         row=dict(r);row['status']='approved' if row['paid'] is not None else 'expired' if now>row['created']+LIFETIME else 'pending'

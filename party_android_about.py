@@ -18,6 +18,8 @@ ROLES = ('Заказчик','Разработчик','Тестер','Модер�
 def install(md):
     from party_android_stars import install as install_stars
     install_stars(md)
+    from party_android_donation_feed import install as install_feed
+    install_feed(md)
     Table('party_android_about', md, Column('key', String(32), primary_key=True), Column('value', Text, nullable=False))
     Table('party_android_donations', md, Column('id', Integer, primary_key=True, autoincrement=True),
           Column('uid', BigInteger, nullable=False), Column('nickname', String(100), nullable=False),
@@ -57,7 +59,11 @@ def handle(conn, uid, role, nickname, now, action, data, production=False):
         from party_android_ton import overview
         approved,own=overview(conn,uid,now)
         from party_android_stars import overview as stars_overview,username as stars_username
-        return dict(stars_available=bool(stars_username()),stars_own=stars_overview(conn,uid),history=history,founded=values.get('founded','').strip() or FOUNDED,team=team,wallet=WALLET,wallet_link=WALLET_LINK,donations=approved,own=own,pending=[],can_edit=owner,team_raw=raw if owner else '',automatic_ton=True)
+        from party_android_donation_feed import feed, totals, root_ids
+        # Older Android builds also receive a safe TON-only projection.
+        roots=root_ids()
+        # TON overview already redacts private rows; unified feed never exposes IDs.
+        return dict(donation_feed=feed(conn),donation_totals=totals(conn),donation_feed_supported=True,donation_force_anonymous=role=='superadmin' or uid in roots,stars_available=bool(stars_username()),stars_own=stars_overview(conn,uid),history=history,founded=values.get('founded','').strip() or FOUNDED,team=team,wallet=WALLET,wallet_link=WALLET_LINK,donations=approved,own=own,pending=[],can_edit=owner,team_raw=raw if owner else '',automatic_ton=True)
     if action=='about_save':
         if not owner: raise ChatError('forbidden',403)
         if data.get('confirm') is not True: raise ChatError('confirmation_required')
@@ -72,10 +78,16 @@ def handle(conn, uid, role, nickname, now, action, data, production=False):
         return {'saved':True}
     if action=='stars_invoice':
         from party_android_stars import create
-        return create(conn,uid,now,data)
+        result=create(conn,uid,now,data)
+        from party_android_donation_feed import remember
+        remember(conn,'stars',result['url'].split('start=',1)[1],uid,nickname,role,data)
+        return result
     if action=='donation_invoice':
         from party_android_ton import create_invoice
-        return create_invoice(conn,uid,nickname,now,data)
+        result=create_invoice(conn,uid,nickname,now,data)
+        from party_android_donation_feed import remember
+        remember(conn,'ton',result['memo'],uid,nickname,role,data)
+        return result
     if action=='donation_comment':
         from party_android_ton import add_comment
         return add_comment(conn,uid,data)
