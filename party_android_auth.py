@@ -173,6 +173,9 @@ def install_routes(app):
     app.router.add_get('/api/party/android/auth/session', session)
     app.router.add_post('/api/party/android/auth/logout', logout)
 
+    from party_android_radio import install_routes as install_radio_routes
+    install_radio_routes(app)
+
     from party_android_chat import install_routes as install_chat_routes
     install_chat_routes(app)
 
