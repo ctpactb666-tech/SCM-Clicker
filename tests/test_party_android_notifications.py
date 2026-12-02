@@ -29,10 +29,12 @@ class NotificationsTests(unittest.TestCase):
     def test_strict_settings(self):
         for data in ({'chat':1},{'uid':4},{'sound':'false'},{}):
             with self.assertRaises(ChatError): self.call(3,'notification_settings_set',**data)
-    def test_grouped_chat_and_no_content(self):
+    def test_grouped_chat_and_short_preview(self):
         self.send(3); self.send(3); self.send(4)
         e=self.feed(4)[0]
-        self.assertEqual(e['count'],2); self.assertNotIn('private body',str(e)); self.assertFalse(e['read'])
+        self.assertEqual(e['count'],2); self.assertEqual(e['body'],'private body'); self.assertFalse(e['read'])
+        self.call(3,'send',room='scm',body='Один два три четыре пять')
+        self.assertEqual(self.feed(4)[0]['body'],'Один два три…')
         self.assertEqual(self.feed(3)[0]['count'],1)
     def test_ack_idempotent_and_new_message(self):
         self.send(3); e=self.feed(4)[0]
@@ -42,7 +44,7 @@ class NotificationsTests(unittest.TestCase):
         self.send(3); self.assertFalse(self.feed(4)[0]['read'])
     def test_private_room_access_and_removal(self):
         rid=self.call(1,'create',title='Secret',kind='private',members=[3])['room']
-        self.send(1,rid); e=self.feed(3)[0]; self.assertEqual(e['room'],rid)
+        self.send(1,rid); e=self.feed(3)[0]; self.assertEqual(e['room'],rid); self.assertEqual(e['body'],'Новые сообщения')
         self.assertEqual(self.feed(4),[]); self.assertEqual(self.feed(2),[])
         with self.assertRaises(ChatError): self.call(4,'notification_ack',id=e['id'])
         self.call(1,'members',room=rid,uid=3,add=False); self.assertEqual(self.feed(3),[])

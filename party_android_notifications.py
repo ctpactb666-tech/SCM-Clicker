@@ -149,7 +149,8 @@ def handle(conn, uid, staff, now, action, data, *, live=None):
     kinds=[]
     if prefs['chat']: kinds.extend(('public','private','closed'))
     if prefs['support']: kinds.append('support')
-    # Group unread messages by room. Do not include any message body or sender in notification payload.
+    # Group unread messages by room. Only the authenticated SCM public chat feed
+    # may expose a short preview. FCM remains a generic refresh event.
     query=(select(ROOM.c.id,ROOM.c.title,ROOM.c.kind,func.max(MSG.c.id).label('latest'),
                   func.max(MSG.c.created).label('created'),func.count().label('count'))
         .select_from(ROOM.join(MSG,MSG.c.room==ROOM.c.id).outerjoin(READ,and_(READ.c.room==ROOM.c.id,READ.c.uid==uid)))
@@ -159,6 +160,19 @@ def handle(conn, uid, staff, now, action, data, *, live=None):
     events=[dict(id=f'chat:{r.latest}',kind='support' if r.kind=='support' else 'chat',room=r.id,
                  created=r.created,expires=r.created+TTL,title='Поддержка' if r.kind=='support' else r.title,
                  body='Новые сообщения',count=r.count) for r in conn.execute(query)]
+    # Resolve only the newest already-authorized public SCM event. Do not expose
+    # previews from private rooms or support, even when a staff member is viewing them.
+    for event in events:
+        if event['room'] != 'scm' or event['kind'] != 'chat':
+            continue
+        latest=int(event['id'].split(':',1)[1])
+        message=conn.execute(select(MSG.c.body).where(MSG.c.id==latest,MSG.c.room=='scm',
+            MSG.c.deleted.is_(False),MSG.c.uid!=uid)).scalar_one_or_none()
+        if message:
+            words=message.split()
+            excerpt=' '.join(words[:3])[:72]
+            if excerpt:
+                event['body']=excerpt+('…' if len(words)>3 or len(' '.join(words[:3]))>72 else '')
     if live is not None: events.extend(live(conn,uid,now,prefs))
     tasks=staff_receipt_events(conn,now) if staff and live is live_events else []
     active_tasks=[e['id'] for e in tasks]
