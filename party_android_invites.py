@@ -13,12 +13,12 @@ def stage(db, slot, token):
         return
     if slot==1:
         if db.get_setting('collection_test_mode','0')=='1':
-            rows=[p for p in db.get_current_collection_roster(1) if p.role==ParticipantRole.GUEST or (p.role in (ParticipantRole.DONAT,ParticipantRole.RUBY) and p.approved_at is not None)]
+            rows=[p for p in db.get_current_collection_roster(1) if p.role==ParticipantRole.GUEST or (p.role in (ParticipantRole.DONAT,ParticipantRole.RUBY) and (p.paid or p.approved_at is not None))]
         else:
             rows=db.get_eligible_participants()
     else:
         rows=db.get_collection_two_invite_recipients(None)
-    recipients=sorted({abs(p.user_id) for p in rows if p.user_id!=collector['user_id'] and not (p.user_id<0 and abs(p.user_id)<1000000)})
+    recipients=sorted({abs(p.user_id) for p in rows if p.user_id and p.user_id!=collector['user_id'] and not (p.user_id<0 and abs(p.user_id)<1000000)})
     value=json.dumps(dict(token=token,created=time.time(),collector=collector,recipients=recipients),ensure_ascii=False)
     key=f'collection_android_invitation_{slot}'
     row=db.db.query(Settings).filter_by(key=key).first()
@@ -44,7 +44,7 @@ def dispatch_data(slot, token):
         try: saved=json.loads(raw)
         except (ValueError,TypeError): return None
         collector=configured_collector(db,slot)
-        if saved.get('token')!=token or not collector or collector!=saved.get('collector'): return None
+        if not isinstance(saved,dict) or saved.get('token')!=token or not collector or collector!=saved.get('collector'): return None
         return dict(invite_collection_slot=slot,invite_round_token=token,invite_collector_from_setup=True,
                     invite_collector_id=collector['user_id'],invite_collector_name=collector['name'],
                     invite_collector_username=collector['username'],invite_collector_nick=collector['nick'],invite_collector_tag=collector['tag'])
