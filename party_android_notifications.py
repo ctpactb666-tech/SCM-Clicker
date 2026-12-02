@@ -109,7 +109,7 @@ def staff_overlay_schedule(conn, uid, now):
     local = datetime.fromtimestamp(now, ZoneInfo(config.BOT_TIMEZONE))
     events=[]
     for slot, walltime, key in rounds:
-        if not key or not isinstance(walltime,str) or not re.fullmatch(r'(?:[01]\\d|2[0-3]):[0-5]\\d',walltime): continue
+        if not key or not isinstance(walltime,str) or not re.fullmatch(r'(?:[01]\d|2[0-3]):[0-5]\d',walltime): continue
         hour,minute=map(int,walltime.split(':'))
         start=local.replace(hour=hour,minute=minute,second=0,microsecond=0).timestamp()
         if start<=now: continue
