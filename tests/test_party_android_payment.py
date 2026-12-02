@@ -103,6 +103,79 @@ class PaymentTests(unittest.TestCase):
         with Database() as db: db.set_setting('collection_1_collector_round_token','next')
         with self.assertRaises(ChatError):self.call('upload_commit',d,'wrong-round')
         with Database() as db:self.assertFalse(db.get_participant(self.uid).receipt_file_id)
+    def test_receipt_http_route_commits_before_success_and_reports_failure_stage(self):
+        import asyncio, io
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock
+        from aiohttp import web
+        from aiohttp.test_utils import TestClient,TestServer
+        from PIL import Image
+        from party_android_payment import install_routes
+
+        class FakeBot:
+            async def __aenter__(self): return self
+            async def __aexit__(self,*args): return False
+            async def send_document(self,chat_id,document,**kwargs):
+                return SimpleNamespace(document=SimpleNamespace(file_id='http-proof'))
+            async def send_message(self,*args,**kwargs): return True
+
+        d=self.begin(2)
+        buf=io.BytesIO()
+        Image.new('RGB',(32,32)).save(buf,format='PNG')
+        raw=buf.getvalue()
+
+        async def exercise():
+            with patch('party_android_payment.Payments',return_value=self.service), patch('party_android_auth.enabled',return_value=True), patch('aiogram.Bot',return_value=FakeBot()), patch('party_android_payment.notify_admins',new=AsyncMock(return_value=1)):
+                app=web.Application()
+                install_routes(app)
+                query={k:str(d[k]) for k in ('slot','profile','round','draft')}
+                url='/api/party/android/payment/upload'
+                headers={'Authorization':'Bearer test','Content-Type':'application/octet-stream'}
+                async with TestClient(TestServer(app)) as client:
+                    with patch.object(FakeBot,'send_document',new=AsyncMock(side_effect=RuntimeError('test network error'))):
+                        failed=await client.post(url,params=query,data=raw,headers=headers)
+                        self.assertEqual(failed.status,502)
+                        problem=await failed.json()
+                        self.assertEqual(problem['phase'],'telegram_storage')
+                        self.assertRegex(problem['trace'],r'^[a-f0-9]{12}
+        from party_android_payment import validate_media
+        from PIL import Image
+        import io
+        buf=io.BytesIO(); Image.new('RGB',(32,32)).save(buf,format='PNG')
+        self.assertEqual(validate_media(buf.getvalue()),'image/png')
+        for data in (b'<html>',b'\x89PNG\r\n\x1a\n',b'%PDF-1.7'):
+            with self.assertRaises(Exception):validate_media(data)
+
+
+class ReceiptUploadBodyTests(unittest.IsolatedAsyncioTestCase):
+    async def test_stream_over_default_aiohttp_limit(self):
+        from party_android_payment import read_upload_body
+        class Stream:
+            async def iter_chunked(self, size):
+                for _ in range(32):
+                    yield b'x'*65536
+        raw=await read_upload_body(Stream(),2*1024*1024)
+        self.assertEqual(len(raw),2*1024*1024)
+        with self.assertRaises(ChatError):
+            await read_upload_body(Stream(),1024)
+    async def test_truncated_body(self):
+        from party_android_payment import read_upload_body
+        class Stream:
+            async def iter_chunked(self, size):
+                yield b'abc'
+        with self.assertRaises(ChatError):
+            await read_upload_body(Stream(),4)
+)
+                    self.assertEqual(self.call('state',d)['state'],'draft')
+                    ok=await client.post(url,params=query,data=raw,headers=headers)
+                    self.assertEqual(ok.status,201)
+                    self.assertEqual((await ok.json())['status'],'pending')
+                    self.assertEqual(self.call('state',d)['state'],'review')
+                    duplicate=await client.post(url,params=query,data=raw,headers=headers)
+                    self.assertEqual(duplicate.status,409)
+                    self.assertEqual((await duplicate.json())['phase'],'draft_check')
+        asyncio.run(exercise())
+
     def test_media_validation(self):
         from party_android_payment import validate_media
         from PIL import Image
