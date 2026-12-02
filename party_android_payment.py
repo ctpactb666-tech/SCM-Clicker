@@ -297,6 +297,30 @@ def install_routes(app):
     from party_android_auth import enabled
     from db_offload import run_background_db
     service=Payments(engine); lock=asyncio.Lock()
+    deliveries=set()
+
+    async def deliver_committed(result, is_topup):
+        # The receipt is already committed and visible in the authoritative
+        # moderator inbox. Telegram fan-out must not delay the HTTP response.
+        from aiogram import Bot
+        from config import config
+        try:
+            async with Bot(token=config.BOT_TOKEN) as bot:
+                if is_topup:
+                    from party_android_topup import notify_upload
+                    await notify_upload(bot,result)
+                else:
+                    await notify_admins(bot,result)
+        except Exception:
+            log.exception('Receipt admin delivery failed after commit')
+
+    async def drain_deliveries(_app):
+        if deliveries:
+            done,pending=await asyncio.wait(tuple(deliveries),timeout=30)
+            for task in pending: task.cancel()
+            if pending: await asyncio.gather(*pending,return_exceptions=True)
+
+    app.on_cleanup.append(drain_deliveries)
     def response(data,status=200): return web.json_response(data,status=status,headers={'Cache-Control':'no-store'})
     def token(req):
         value=req.headers.get('Authorization',''); return value[7:] if value.startswith('Bearer ') else ''
@@ -330,14 +354,20 @@ def install_routes(app):
                 from config import config
                 ext={'application/pdf':'pdf','image/jpeg':'jpg','image/png':'png','image/webp':'webp'}[mime]
                 async with Bot(token=config.BOT_TOKEN) as bot:
-                    file_id=await stage_receipt(bot,abs(data['profile']),raw,ext)
-                    result=await run_background_db(service.call,token(req),prefix+'upload_commit',data,file_id)
                     try:
-                        if is_topup:
-                            from party_android_topup import notify_upload
-                            result['admin_deliveries']=await notify_upload(bot,result)
-                        else: result['admin_deliveries']=await notify_admins(bot,result)
-                    except Exception: log.exception('Receipt admin delivery failed after commit'); result['admin_deliveries']=0
+                        file_id=await stage_receipt(bot,abs(data['profile']),raw,ext)
+                    except ChatError:
+                        raise
+                    except Exception as exc:
+                        log.warning('Native receipt staging failed: %s',type(exc).__name__)
+                        raise ChatError('receipt_storage_unavailable',502) from exc
+                    result=await run_background_db(service.call,token(req),prefix+'upload_commit',data,file_id)
+                    # Queue notifications only after the transactional commit;
+                    # returning 201 means the proof is stored and reviewable.
+                    task=asyncio.create_task(deliver_committed(result,is_topup))
+                    deliveries.add(task)
+                    task.add_done_callback(deliveries.discard)
+                    result['admin_delivery_pending']=True
                     return response({k:v for k,v in result.items() if not k.startswith('_') and k!='receipt_token'},201)
             except ChatError as e: return response({'error':e.code},e.status)
             except asyncio.TimeoutError: return response({'error':'upload_failed_check_status'},502)
