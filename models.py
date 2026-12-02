@@ -554,6 +554,29 @@ class ClickerTransferReceipt(Base):
     )
 
 
+class ReceiptApplicationDecision(Base):
+    """Immutable proof and reviewer snapshot for a reviewed application."""
+    __tablename__ = "receipt_application_decisions"
+    id = Column(Integer, primary_key=True)
+    slot = Column(Integer, nullable=False, index=True)
+    round_token = Column(String(128), nullable=False, index=True)
+    user_id = Column(BigInteger, nullable=False)
+    topup_id = Column(Integer, nullable=True)
+    receipt_file_id = Column(String(512), nullable=False)
+    nickname = Column(String(100), nullable=False, default="")
+    tag = Column(String(50), nullable=False, default="")
+    role = Column(String(30), nullable=False)
+    tickets = Column(Integer, nullable=False, default=0)
+    diamonds = Column(Integer, nullable=False, default=0)
+    price = Column(Integer, nullable=False, default=0)
+    status = Column(String(20), nullable=False)
+    reviewer_id = Column(BigInteger, nullable=True)
+    reviewer_name = Column(String(255), nullable=False, default="")
+    reviewer_role = Column(String(20), nullable=False, default="")
+    approval_id = Column(Integer, nullable=True)
+    reviewed_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+
+
 class ReceiptApproval(Base):
     __tablename__ = "receipt_approvals"
 

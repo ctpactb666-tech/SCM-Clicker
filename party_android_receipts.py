@@ -59,6 +59,12 @@ class Receipts:
                 if not p or not db.is_collection_roster_open(slot) or not p.receipt_file_id: raise ChatError('not_found',404)
                 return p.receipt_file_id
         if role not in ('admin','superadmin'): raise ChatError('forbidden',403)
+        if action in ('applications','application_media'):
+            from party_android_application_history import applications, application_media
+            with Database() as db:
+                try: db._android_check_receipt_admin(uid)
+                except PermissionError as exc: raise ChatError('forbidden',403) from exc
+                return applications(db,role) if action=='applications' else application_media(db,data)
         if action in ('topup_pending','topup_media','topup_review'):
             from party_android_topup import staff
             with Database() as db: return staff(db,uid,action,data)
@@ -268,7 +274,7 @@ def install_routes(app):
         except (ValueError,UnicodeError): return reply({'error':'invalid_request'},400)
         try:
             result=await run_background_db(service.call,token,action,data)
-            if action in ('media','archive_media','topup_media','own_media','current_media'):
+            if action in ('media','archive_media','topup_media','own_media','current_media','application_media'):
                 from config import config
                 raw,mime=await fetch_receipt_media(config.BOT_TOKEN,result)
                 if await run_background_db(service.call,token,action,data)!=result: raise ChatError('stale_selection',409)

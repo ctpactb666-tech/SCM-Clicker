@@ -2277,6 +2277,8 @@ class Database:
             if approve and topup.role == "donat" and sanction_actor is not None:
                 from receipt_discipline import record_approval
                 approval_id = record_approval(self.db, sanction_actor, topup.user_id, "Сбор №2 · докупка")
+            from party_android_application_history import record_decision
+            record_decision(self,2,entry,topup.status,admin_id,approval_id,topup=topup)
             self._android_collection_audit(android_actor,'topup_review',2,topup.user_id,{'id':topup_id,'approve':approve,'approval_id':approval_id})
             self.db.commit()
             topup.discipline_approval_id = approval_id
@@ -3020,6 +3022,8 @@ class Database:
                     self.db.add(Settings(key=key, value=value))
                 else:
                     saved.value = value
+            from party_android_application_history import record_decision
+            record_decision(self,slot_number,entry,entry.receipt_status,sanction_actor or android_actor,approval_id)
             self._android_collection_audit(android_actor, "receipt_approve" if approve else "receipt_reject", slot_number, user_id, {"approval_id": approval_id})
             self.db.commit()
             self.db.refresh(entry)
@@ -4246,6 +4250,8 @@ class Database:
             if role == ParticipantRole.DONAT and sanction_actor is not None:
                 from receipt_discipline import record_approval
                 approval_id = record_approval(self.db, sanction_actor, user_id, "Сбор №1 · докупка" if is_topup else "Сбор №1")
+            from party_android_application_history import record_decision
+            record_decision(self,1,participant,"approved",sanction_actor or android_actor,approval_id,primary_draft=True)
             self._archive_primary_proof(participant, "primary_topup_approved" if is_topup else "primary_receipt_approved", "approved")
             self._android_collection_audit(android_actor, "receipt_approve", 1, user_id, {"approval_id": approval_id})
             self.db.commit()
@@ -4257,7 +4263,7 @@ class Database:
             logger.error(f"❌ Ошибка подтверждения чека: {e}")
             raise
 
-    def reject_payment(self, user_id: int, *, expected_token=None, android_round=None, android_actor=None) -> Optional[Participant]:
+    def reject_payment(self, user_id: int, *, expected_token=None, android_round=None, android_actor=None, sanction_actor=None) -> Optional[Participant]:
         """Отклоняет чек атомарно. Одновременное подтверждение/отклонение
         одного чека теперь может выиграть только один обработчик."""
         try:
@@ -4290,6 +4296,8 @@ class Database:
 
             # pending_role и сумма сохраняются, чтобы пользователь мог просто
             # прислать исправленный чек, не проходя выбор роли заново.
+            from party_android_application_history import record_decision
+            record_decision(self,1,participant,"rejected",sanction_actor or android_actor,None,primary_draft=True)
             self._archive_primary_proof(participant, "primary_topup_rejected" if participant.role == participant.pending_role else "primary_receipt_rejected", "rejected")
             participant.receipt_file_id = None
             participant.receipt_status = 'rejected'

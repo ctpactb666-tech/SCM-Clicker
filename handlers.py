@@ -5541,7 +5541,7 @@ async def receipt_reject(callback: CallbackQuery):
 
     def reject_snapshot():
         with Database() as db:
-            participant = db.reject_payment(user_id, expected_token=token)
+            participant = db.reject_payment(user_id, expected_token=token, sanction_actor=callback.from_user.id)
             if participant is None:
                 outcome, finalized = primary_receipt_card_outcome(db, user_id, token)
                 return False, outcome, finalized, None

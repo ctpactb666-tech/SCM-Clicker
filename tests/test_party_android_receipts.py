@@ -53,6 +53,43 @@ class ReceiptsTests(unittest.TestCase):
             self.denied(409,'review',**args)
             self.denied(409,'media',**args)
             self.assertEqual(self.call('pending',slot=slot)['receipts'][0]['status'],'pending')
+    def test_applications_retained_and_exact_warning(self):
+        for slot in (1,2):
+            rows=self.call('applications')['tasks']
+            self.assertTrue(any(r['slot']==slot and r['status']=='pending' for r in rows))
+            args=self.args(slot)
+            result=self.call('review',**args)
+            row=next(r for r in self.call('applications')['tasks'] if r['slot']==slot and r['status']=='approved')
+            self.assertEqual(row['reviewer_id'],55)
+            self.assertEqual(row['approval_id'],result['approval_id'])
+            self.assertFalse(row['can_warn'])
+            media=dict(slot=slot,round=row['round'],uid=row['uid'],decision_id=row['decision_id'],view_token=row['view_token'])
+            self.assertEqual(self.call('application_media',**media),'first-proof' if slot==1 else 'second-proof')
+            self.denied(409,'application_media',**dict(media,round='old'))
+        self.assertEqual(self.call('applications')['count'],0)
+        self.role='superadmin';self.uid=99
+        from config import config
+        with patch.object(config,'ADMIN_IDS',[99]):
+            row=self.call('applications')['tasks'][0]
+            self.assertTrue(row['can_warn'])
+            self.call('warn',approval_id=row['approval_id'],confirm=True)
+            row=next(r for r in self.call('applications')['tasks'] if r['approval_id']==row['approval_id'])
+            self.assertEqual(row['warning_level'],1)
+            self.assertFalse(row['can_warn'])
+        with Database() as db: db.set_setting('collection_open','0')
+        self.role='admin';self.uid=55
+        self.assertTrue(all(r['slot']==2 for r in self.call('applications')['tasks']))
+        self.role='user'
+        self.denied(403,'applications')
+    def test_rejected_application_keeps_file(self):
+        args=self.args(1);args['approve']=False
+        self.call('review',**args)
+        row=next(r for r in self.call('applications')['tasks'] if r['slot']==1)
+        self.assertEqual(row['status'],'rejected')
+        self.assertEqual(row['reviewer_id'],55)
+        self.assertEqual(self.call('application_media',slot=1,round=row['round'],uid=row['uid'],decision_id=row['decision_id'],view_token=row['view_token']),'first-proof')
+        with Database() as db: db.set_pending_payment(self.player,ParticipantRole.DONAT,2,0,220,'replacement')
+        self.assertEqual({r['status'] for r in self.call('applications')['tasks'] if r['slot']==1},{'pending','rejected'})
     def test_round_and_confirmation(self):
         for slot in (1,2):
             args=self.args(slot); self.denied(409,'review',**dict(args,round='old')); self.denied(400,'review',**dict(args,confirm=False)); self.denied(400,'review',**dict(args,approve='true'))
