@@ -4,6 +4,7 @@ import hashlib
 import json
 import logging
 import time
+import uuid
 from party_android_chat import ChatError, current_actor
 from party_android_receipts import MAX_MEDIA, media_type
 from help_guides import BANK_RECEIPT_REQUIRED, BANK_RECEIPT_REVIEW
@@ -366,15 +367,21 @@ def install_routes(app):
         prefix='topup_' if is_topup else ''
         if lock.locked(): return response({'error':'busy'},429)
         async with lock:
+            trace=uuid.uuid4().hex[:12]
+            phase='draft_check'
             try:
                 await run_background_db(service.call,token(req),prefix+'upload_check',data)
+                phase='read_body'
                 raw=await asyncio.wait_for(read_upload_body(req.content,size),35)
+                phase='validate_media'
                 try: mime=await asyncio.to_thread(validate_media,raw)
                 except Exception: return response({'error':'invalid_media'},400)
+                phase='telegram_session'
                 from aiogram import Bot
                 from config import config
                 ext={'application/pdf':'pdf','image/jpeg':'jpg','image/png':'png','image/webp':'webp'}[mime]
                 async with Bot(token=config.BOT_TOKEN) as bot:
+                    phase='telegram_storage'
                     try:
                         file_id=await stage_receipt(bot,abs(data['profile']),raw,ext)
                     except ChatError:
@@ -382,7 +389,9 @@ def install_routes(app):
                     except Exception as exc:
                         log.warning('Native receipt staging failed: %s',type(exc).__name__)
                         raise ChatError('receipt_storage_unavailable',502) from exc
+                    phase='database_commit'
                     result=await run_background_db(service.call,token(req),prefix+'upload_commit',data,file_id)
+                    phase='response'
                     # Queue notifications only after the transactional commit;
                     # returning 201 means the proof is stored and reviewable.
                     task=asyncio.create_task(deliver_committed(result,is_topup))
@@ -390,10 +399,14 @@ def install_routes(app):
                     task.add_done_callback(deliveries.discard)
                     result['admin_delivery_pending']=True
                     return response({k:v for k,v in result.items() if not k.startswith('_') and k!='receipt_token'},201)
-            except ChatError as e: return response({'error':e.code},e.status)
-            except asyncio.TimeoutError: return response({'error':'upload_failed_check_status'},502)
+            except ChatError as e:
+                log.warning('SCM_RECEIPT trace=%s phase=%s status=%s',trace,phase,e.status)
+                return response({'error':e.code,'trace':trace,'phase':phase},e.status)
+            except asyncio.TimeoutError:
+                log.warning('SCM_RECEIPT trace=%s phase=%s exception=TimeoutError',trace,phase)
+                return response({'error':'upload_failed_check_status','trace':trace,'phase':phase},502)
             except Exception as exc:
-                log.error('Native receipt upload failed: %s',type(exc).__name__)
-                return response({'error':'upload_failed_check_status'},502)
+                log.error('SCM_RECEIPT trace=%s phase=%s exception=%s',trace,phase,type(exc).__name__)
+                return response({'error':'upload_failed_check_status','trace':trace,'phase':phase},502)
     app.router.add_post('/api/party/android/payment/upload',upload)
     app.router.add_post('/api/party/android/payment/{action}',endpoint)

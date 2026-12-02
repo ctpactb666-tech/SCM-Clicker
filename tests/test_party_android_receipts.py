@@ -138,6 +138,20 @@ class ReceiptsTests(unittest.TestCase):
         self.denied(403,'media',**args); self.denied(403,'review',**args); self.denied(403,'pending',slot=1); self.denied(403,'archive'); self.denied(403,'discipline'); self.denied(403,'warn',approval_id=1,confirm=True)
         own=self.call('mine')['receipts']; self.assertEqual({r['slot'] for r in own},{1,2}); self.assertTrue(all('receipt_token' not in r and 'file_id' not in r for r in own))
         self.uid+=1; self.assertEqual(self.call('mine')['receipts'],[])
+    def test_own_draft_is_not_reported_as_review(self):
+        with Database() as db:
+            p=db.get_collection_entry(2,self.player)
+            p.receipt_file_id=None
+            p.receipt_status='not_submitted'
+            db.db.commit()
+        self.uid=self.player;self.role='user'
+        rows={r['slot']:r for r in self.call('mine')['receipts']}
+        self.assertEqual(rows[1]['payment_state'],'review')
+        self.assertTrue(rows[1]['has_receipt'])
+        self.assertEqual(rows[2]['payment_state'],'draft')
+        self.assertFalse(rows[2]['has_receipt'])
+        self.assertTrue(rows[2]['can_resume'])
+
     def test_sponsor_no_discipline(self):
         with Database() as db:
             p=db.get_participant(self.player); p.pending_role=ParticipantRole.RUBY; p.pending_tickets=0; p.pending_ruby_amount=200; p.pending_total_price=0; db.db.commit()

@@ -45,11 +45,42 @@ class Receipts:
         if action == 'mine':
             with Database() as db:
                 result=[]
+                active=db.android_guest_profile(uid)
                 for slot in (1,2):
                     if not db.is_collection_roster_open(slot): continue
+                    rnd=db.android_round_token(slot)
                     for profile in (uid,-uid):
                         p=db.get_participant(profile) if slot==1 else db.get_collection_entry(slot,profile)
-                        if p: result.append(receipt_row(db,slot,p))
+                        if not p: continue
+                        row=receipt_row(db,slot,p)
+                        pending=getattr(getattr(p,'pending_role',None),'value',None) if slot==1 else None
+                        if pending in ('donat','ruby') and (not row['has_receipt'] or row['status'] in ('pending','rejected')):
+                            row.update(role=pending,tickets=int(p.pending_tickets or 0),diamonds=int(p.pending_ruby_amount or 0),price=int(p.pending_total_price or 0))
+                        if row['role'] not in ('donat','ruby','guest'): continue
+                        row.update(active_profile=profile==active,can_resume=False,deadline=None)
+                        if row['role'] in ('donat','ruby') and (not row['has_receipt'] or row['status']=='rejected'):
+                            from party_android_payment import draft_snapshot
+                            try:
+                                d=draft_snapshot(db,uid,profile,slot,rnd)
+                            except (ValueError,ChatError,PermissionError):
+                                pass
+                            else:
+                                row.update(can_resume=True,deadline=d['deadline'])
+                        if row['role']=='guest':
+                            row['payment_state']='confirmed'
+                        elif row['status']=='approved' and row['has_receipt']:
+                            row['payment_state']='confirmed'
+                        elif row['status']=='rejected' and row['has_receipt']:
+                            row['payment_state']='rejected'
+                        elif row['has_receipt'] and row['status'] in ('pending','processing'):
+                            row['payment_state']='review'
+                        elif row['can_resume']:
+                            row['payment_state']='draft'
+                        elif not row['has_receipt']:
+                            row['payment_state']='expired'
+                        else:
+                            row['payment_state']='unknown'
+                        result.append(row)
                 return {'receipts':result}
         if action=='own_media':
             slot,profile=data.get('slot'),data.get('uid')
