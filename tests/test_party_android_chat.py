@@ -81,6 +81,42 @@ class ChatTests(unittest.TestCase):
         self.assertIsNone(self.call(3,'messages',room='scm')['pinned'])
         self.assertEqual(len(self.call(3,'messages',room=rid)['messages']),1)
         self.assertEqual(self.call(2,'audit',room='scm')['audit'][0]['action'],'clear')
+    def test_automatic_clear_and_monotonic_ids(self):
+        from unittest.mock import patch
+        rid=self.call(3,'support')['room']
+        support=self.send(3,rid)
+        with patch('party_android_chat.SCM_CHAT_LIMIT',3):
+            a=self.send(3); b=self.send(4)
+            self.call(2,'pin',room='scm',id=b)
+            self.call(4,'reaction',room='scm',id=a,emoji='👍',add=True)
+            c=self.send(3)
+            self.assertGreater(c,b)
+            result=self.call(4,'messages',room='scm')
+            self.assertEqual([x['id'] for x in result['messages']],[c])
+            self.assertEqual(result['epoch'],1)
+            self.assertIsNone(result['pinned'])
+            self.assertEqual(self.call(3,'messages',room=rid)['messages'][0]['id'],support)
+            self.assertEqual(self.call(2,'audit',room='scm')['audit'][0]['action'],'auto_clear')
+            with self.engine.connect() as conn:
+                self.assertEqual(set(conn.scalars(select(MSG.c.id))),{support,c})
+                self.assertEqual(list(conn.scalars(select(REACT.c.message))),[])
+        self.call(2,'clear',room='scm',confirm=True)
+        self.assertGreater(self.send(3),c)
+    def test_delete_window_and_retry(self):
+        key='a'*32
+        a=self.call(3,'send',room='scm',body='Hello',client_key=key)['id']
+        self.assertEqual(self.call(3,'send',room='scm',body='Hello',client_key=key)['id'],a)
+        self.deny(409,3,'send',room='scm',body='Different',client_key=key)
+        self.now+=2*86400+1
+        self.deny(403,3,'delete',room='scm',id=a)
+        self.call(2,'delete',room='scm',id=a)
+        self.assertTrue(self.call(3,'send',room='scm',body='Hello',client_key=key)['cleared'])
+    def test_after_cursor(self):
+        a,b,c=[self.send(3) for _ in range(3)]
+        page=self.call(4,'messages',room='scm',after=a,limit=1)
+        self.assertEqual([m['id'] for m in page['messages']],[b])
+        self.assertTrue(page['more_after'])
+        self.assertEqual([m['id'] for m in self.call(4,'messages',room='scm',after=b)['messages']],[c])
     def test_mute_and_expiry(self):
         self.call(2,'mute',room='scm',uid=3,seconds=60)
         self.deny(403,3,'send',room='scm',body='test')

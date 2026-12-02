@@ -1,6 +1,9 @@
 """Native text chat. No Telegram chat bridge or financial side effects."""
 import time
 import uuid
+import hashlib
+import json
+import re
 from sqlalchemy import (MetaData, Table, Column, String, Text, BigInteger, Integer,
                         Float, Boolean, ForeignKey, Index, select, insert, update,
                         delete, func, and_, or_, text)
@@ -41,6 +44,14 @@ def install(md):
 
 ROOM, MEMBER, MSG, REACT, MUTE, AUDIT = install(MetaData())
 PROFILE, DETAILS, READ = install_profiles(ROOM.metadata)
+CHAT_COUNTER = Table('party_chat_counters', ROOM.metadata,
+    Column('key', String(64), primary_key=True), Column('value', BigInteger, nullable=False))
+SEND_KEY = Table('party_chat_send_keys', ROOM.metadata,
+    Column('uid', BigInteger, primary_key=True), Column('key', String(32), primary_key=True),
+    Column('fingerprint', String(64), nullable=False), Column('message_id', Integer, nullable=False),
+    Column('expires', Float, nullable=False, index=True))
+SCM_CHAT_LIMIT = 100_000
+DELETE_WINDOW = 2 * 86400
 from party_android_notifications import install as install_notifications
 PREF, NOTICE_SEEN = install_notifications(ROOM.metadata)
 from party_android_delivery import install as install_delivery
@@ -117,7 +128,7 @@ class Chat:
         with self.engine.begin() as conn:
             # Sync is strictly read-only: do not queue it behind other readers.
             # All mutations retain the existing exclusive transaction lock.
-            read_only = action == 'sync'
+            read_only = action in ('sync','chat_live_revision')
             if conn.dialect.name == 'sqlite':
                 conn.exec_driver_sql('BEGIN' if read_only else 'BEGIN IMMEDIATE')
             elif conn.dialect.name == 'postgresql':
@@ -174,6 +185,8 @@ class Chat:
             if action in ('notification_settings','notification_settings_set','notifications','notification_ack'):
                 from party_android_notifications import handle, live_events
                 return handle(conn,uid,staff,now,action,data,live=live_events if self.actor==current_actor else None)
+            if action == 'chat_live_revision':
+                return {'revision':revision('scm')}
             if action == 'heartbeat':
                 upsert(conn,PROFILE,{'uid':uid},{'last_seen':now})
                 return {'online':True,'ttl':PRESENCE_TTL}
@@ -325,6 +338,22 @@ class Chat:
                 last=conn.scalar(select(READ.c.last_read).where(READ.c.room==rid,READ.c.uid==uid)) or 0
                 unread=conn.scalar(select(func.count()).select_from(MSG).where(MSG.c.room==rid,MSG.c.id>last,MSG.c.uid!=uid,MSG.c.deleted.is_(False)))
                 return {'revision':rev,'changed':rev!=known,'unread':unread,'pinned':r['pinned']}
+            def counter(key, fallback):
+                value=conn.scalar(select(CHAT_COUNTER.c.value).where(CHAT_COUNTER.c.key==key))
+                return int(value) if value is not None else int(fallback() or 0)
+            def set_counter(key,value):
+                upsert(conn,CHAT_COUNTER,{'key':key},{'value':value})
+            def clear_public():
+                high=counter('message_id',lambda:conn.scalar(select(func.max(MSG.c.id))))
+                set_counter('message_id',max(high,conn.scalar(select(func.max(MSG.c.id))) or 0))
+                ids=select(MSG.c.id).where(MSG.c.room=='scm')
+                conn.execute(delete(REACT).where(REACT.c.message.in_(ids)))
+                count=conn.execute(delete(MSG).where(MSG.c.room=='scm')).rowcount
+                conn.execute(delete(READ).where(READ.c.room=='scm'))
+                conn.execute(update(ROOM).where(ROOM.c.id=='scm').values(pinned=None))
+                set_counter('scm_count',0)
+                set_counter('scm_epoch',counter('scm_epoch',lambda:0)+1)
+                return count
             def message(mid):
                 row = conn.execute(select(MSG).where(MSG.c.id == number(mid), MSG.c.room == rid, MSG.c.deleted.is_(False))).mappings().first()
                 if not row: raise ChatError('not_found',404)
@@ -337,9 +366,13 @@ class Chat:
                 before = data.get('before')
                 q = select(MSG).where(MSG.c.room == rid,MSG.c.deleted.is_(False))
                 if before is not None: q = q.where(MSG.c.id < number(before))
+                after=data.get('after')
+                if after is not None:
+                    if before is not None or data.get('search') is not None: raise ChatError('invalid_request')
+                    q=q.where(MSG.c.id>number(after,0))
                 search = data.get('search')
                 if search is not None: q = q.where(MSG.c.body.contains(string(search,100),autoescape=True))
-                rows = [dict(m) for m in conn.execute(q.order_by(MSG.c.id.desc()).limit(limit)).mappings()]
+                rows = [dict(m) for m in conn.execute(q.order_by(MSG.c.id.asc() if after is not None else MSG.c.id.desc()).limit(limit)).mappings()]
                 counts = {}
                 if rows:
                     for mid, emoji, count in conn.execute(select(REACT.c.message,REACT.c.emoji,func.count()).where(REACT.c.message.in_([m['id'] for m in rows])).group_by(REACT.c.message,REACT.c.emoji)):
@@ -350,15 +383,36 @@ class Chat:
                     m['current_role']=roles(m['uid']) if roles else m['role']
                     m['reactions'] = counts.get(m['id'],{})
                     m.update(profile_meta(profiles.get(m['uid'])))
-                return {'messages':list(reversed(rows)), 'pinned':r['pinned'], 'next_before':rows[-1]['id'] if len(rows)==limit else None,'revision':revision(rid)}
+                return {'messages':rows if after is not None else list(reversed(rows)), 'pinned':r['pinned'], 'next_before':rows[-1]['id'] if after is None and len(rows)==limit else None,'more_after':after is not None and len(rows)==limit,'revision':revision(rid),'epoch':counter('scm_epoch',lambda:0) if rid=='scm' else 0,'server_time':now}
             if action == 'send':
                 can_write()
                 body = string(data.get('body'),2000)
+                key=data.get('client_key')
+                fingerprint=hashlib.sha256(json.dumps([rid,body,data.get('reply_to')],ensure_ascii=False).encode()).hexdigest()
+                if key is not None:
+                    if not isinstance(key,str) or not re.fullmatch(r'[0-9a-f]{32}',key): raise ChatError('invalid_key')
+                    saved=conn.execute(select(SEND_KEY).where(SEND_KEY.c.uid==uid,SEND_KEY.c.key==key)).mappings().first()
+                    if saved:
+                        if saved['fingerprint']!=fingerprint: raise ChatError('key_conflict',409)
+                        return {'id':saved['message_id'],'duplicate':True,'cleared':not bool(conn.scalar(select(MSG.c.id).where(MSG.c.id==saved['message_id'],MSG.c.deleted.is_(False))))}
                 if conn.scalar(select(func.count()).select_from(MSG).where(MSG.c.uid==uid,MSG.c.created>now-10)) >= 8:
                     raise ChatError('rate_limited',429)
                 reply = data.get('reply_to')
                 if reply is not None: message(reply)
-                mid = conn.execute(insert(MSG).values(room=rid,uid=uid,body=body,nickname=nickname,role=role,created=now,reply_to=reply,deleted=False)).inserted_primary_key[0]
+                if rid=='scm':
+                    count=counter('scm_count',lambda:conn.scalar(select(func.count()).select_from(MSG).where(MSG.c.room=='scm')))
+                    if count>=SCM_CHAT_LIMIT-1:
+                        removed=clear_public()
+                        conn.execute(insert(AUDIT).values(room='scm',actor=0,action='auto_clear',target=removed,created=now))
+                        count=0
+                        reply=None
+                    set_counter('scm_count',count+1)
+                mid=max(counter('message_id',lambda:0),conn.scalar(select(func.max(MSG.c.id))) or 0)+1
+                set_counter('message_id',mid)
+                conn.execute(insert(MSG).values(id=mid,room=rid,uid=uid,body=body,nickname=nickname,role=role,created=now,reply_to=reply,deleted=False))
+                if key is not None:
+                    conn.execute(delete(SEND_KEY).where(SEND_KEY.c.expires<now))
+                    conn.execute(insert(SEND_KEY).values(uid=uid,key=key,fingerprint=fingerprint,message_id=mid,expires=now+7*86400))
                 bump(rid)
                 return {'id':mid}
             if action in ('edit','delete','reaction','pin'):
@@ -370,6 +424,7 @@ class Chat:
                     conn.execute(update(MSG).where(MSG.c.id==mid).values(body=string(data.get('body'),2000),edited=now))
                 elif action == 'delete':
                     if m['uid'] != uid and not staff: raise ChatError('forbidden',403)
+                    if not staff and now-m['created']>DELETE_WINDOW: raise ChatError('delete_window_expired',403)
                     conn.execute(update(MSG).where(MSG.c.id==mid).values(deleted=True,body=''))
                     conn.execute(delete(REACT).where(REACT.c.message==mid))
                     if r['pinned']==mid: conn.execute(update(ROOM).where(ROOM.c.id==rid).values(pinned=None))
@@ -394,7 +449,7 @@ class Chat:
                 if action == 'clear':
                     if data.get('confirm') is not True: raise ChatError('confirmation_required')
                     conn.execute(delete(REACT).where(REACT.c.message.in_(select(MSG.c.id).where(MSG.c.room==rid))))
-                    count = conn.execute(update(MSG).where(MSG.c.room==rid,MSG.c.deleted.is_(False)).values(deleted=True,body='')).rowcount
+                    count = clear_public() if rid=='scm' else conn.execute(update(MSG).where(MSG.c.room==rid,MSG.c.deleted.is_(False)).values(deleted=True,body='')).rowcount
                     conn.execute(update(ROOM).where(ROOM.c.id==rid).values(pinned=None))
                     log(rid,'clear',count)
                     bump(rid)
