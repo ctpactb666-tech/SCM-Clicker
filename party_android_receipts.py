@@ -168,6 +168,24 @@ class Receipts:
             return {**result,'ok':True,'status':p.receipt_status,'approval_id':getattr(p,'discipline_approval_id',None),'actor':uid}
 
 
+async def notify_warning(approval_id,result):
+    from aiogram import Bot
+    from config import config
+    from receipt_discipline import LEVELS
+    if not result.get('new'): return False
+    notice=(f"⚠️ Нарушение №{result['level']} по банковскому чеку #{approval_id}.\n"
+            f"Причина: подтверждение чека с нарушением правил.\n"
+            f"Решение: {LEVELS[result['level']]}.")
+    if result['level']==3: notice+=f"\nСписано Е-баллов: {result['points_removed']}."
+    try:
+        async with Bot(token=config.BOT_TOKEN) as bot:
+            await bot.send_message(result['admin'],notice,parse_mode=None)
+        return True
+    except Exception:
+        log.warning("Receipt discipline notice delivery failed")
+        return False
+
+
 async def notify_review(result):
     from aiogram import Bot
     from config import config
@@ -287,6 +305,7 @@ def install_routes(app):
                     else: result['delivery']=await notify_review(result)
                 except Exception: log.exception('Receipt notification failed after commit'); result['delivery']={'user_notified':False,'board_refresh':False,'cards_attempted':False}
                 result.pop('_file_id',None); result.pop('_copies',None)
+            if action=='warn': result['notified']=await notify_warning(data['approval_id'],result)
             return reply(result)
         except ChatError as e: return reply({'error':e.code},e.status)
     app.router.add_post('/api/party/android/receipts/{action}',endpoint)

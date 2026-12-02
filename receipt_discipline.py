@@ -95,6 +95,8 @@ def apply_warning(approval_id, supervisor):
         decision = Decision(row.admin_id, row.level, row.points_removed, True)
     # Invalidate only after the transaction has committed successfully.
     if decision.level == 3:
+        from database import Database
+        Database._settings_cache.pop('dynamic_admin_ids',None)
         from utils import invalidate_dynamic_admin_cache
         invalidate_dynamic_admin_cache()
     return decision

@@ -49,7 +49,7 @@ def applications(db,role):
     from models import ReceiptApplicationDecision, ReceiptApproval, Participant, Settings
     from party_android_notifications import staff_receipt_events, event_key
     from party_android_receipts import receipt_row
-    from receipt_discipline import staff_values, staff_setting, protected
+    from receipt_discipline import staff_values, protected
     pending=staff_receipt_events(db.db.connection(),time.time())
     tasks=[]
     current_staff=set(staff_values(db.db.query(Settings).filter_by(key='dynamic_admin_ids').first()))
