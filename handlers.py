@@ -48,7 +48,6 @@ except ImportError:
 from database import Database
 from keyboards import Keyboards
 from giveaway_naming import event_title, event_button, GIVEAWAY_BUTTON, MEGA_PARTY_BUTTON, LEGACY_GIVEAWAY_BUTTON
-from party_announcement_media import round_media
 from background import send_message_with_background, send_callback_with_background
 from config import config, get_min_tickets, get_min_ruby, build_miniapp_url
 from models import Participant, ParticipantRole, SessionLocal
@@ -11597,7 +11596,6 @@ async def publish_current_scm_announcement(bot, slot: int, *, force: bool = Fals
             if not chat_id or not topic_id:
                 raise ValueError("Топик выбранного сбора не привязан")
             content = build_scm_announcement_public_text(db, slot, body, time_hhmm)
-            media = round_media(db, slot)
             previous_media = db.get_setting(f"scm_announcement_media_message:{slot}", "")
 
         info = await bot.get_me()
@@ -11606,9 +11604,6 @@ async def publish_current_scm_announcement(bot, slot: int, *, force: bool = Fals
         # announcement from the topic.
         sent_media = None
         try:
-            if media:
-                sender = bot.send_photo if media["kind"] == "photo" else bot.send_video
-                sent_media = await sender(chat_id, media["file_id"], message_thread_id=topic_id)
             sent = await bot.send_message(
                 chat_id, content, message_thread_id=topic_id,
                 reply_markup=keyboard, parse_mode=None,
@@ -11701,7 +11696,6 @@ async def show_scm_announcement_slot(message, slot: int, *, real_user_id: int = 
             keyboard=[
                 [KeyboardButton(text="✏️ Изменить анонс")],
                 [KeyboardButton(text="🕒 Изменить время")],
-                [KeyboardButton(text="🖼 Фото или видео анонса"), KeyboardButton(text="🗑 Удалить медиа анонса")],
                 [KeyboardButton(text="📤 Опубликовать анонс")],
                 [KeyboardButton(text="🔙 Назад")],
             ],
@@ -11741,18 +11735,9 @@ async def scm_announcement_navigation(callback: CallbackQuery, state: FSMContext
             await state.clear()
             await show_scm_announcement_slot(callback.message, slot, real_user_id=callback.from_user.id)
         elif action in ("media", "clear_media"):
-            if not is_super_admin(callback.from_user.id):
-                await callback.answer("Только суперадминистратор", show_alert=True)
-                return
             await state.clear()
-            if action == "clear_media":
-                with Database() as db:
-                    db.set_setting(f"scm_announcement_media:{slot}", "")
-                await report_scm_announcement_publication(callback.message, slot)
-            else:
-                await state.update_data(scm_announce_slot=slot)
-                await state.set_state(CollectionAnnouncementStates.waiting_media)
-                await callback.message.answer(f"Сбор №{slot}: пришлите фото или MP4-видео до 20 МБ. Отмена: /cancel")
+            await callback.answer("Фото и видео настраиваются только в SCM Android.", show_alert=True)
+            return
         elif action in ("edit", "time"):
             with Database() as db:
                 body, current_time = get_scm_announcement_snapshot(db, slot)
@@ -11794,23 +11779,8 @@ async def scm_announcement_navigation(callback: CallbackQuery, state: FSMContext
 async def scm_announcement_media_input(message: Message, state: FSMContext):
     if message.chat.type != "private" or not is_super_admin(message.from_user.id):
         return
-    if (message.text or "").strip().lower() in ("/cancel", "отмена", "🔙 назад"):
-        await state.clear()
-        await message.answer("Изменение медиа отменено.")
-        return
-    slot = (await state.get_data()).get("scm_announce_slot")
-    if slot not in (1, 2):
-        await state.clear()
-        return
-    media = message.photo[-1] if message.photo else message.video
-    if not media or (media.file_size or 0) > 20*1024*1024 or (message.video and message.video.mime_type not in (None, "video/mp4")):
-        await message.answer("Пришлите фото или MP4-видео до 20 МБ.")
-        return
-    with Database() as db:
-        db.set_setting(f"scm_announcement_media:{slot}", json.dumps({"kind":"photo" if message.photo else "video", "file_id":media.file_id}))
     await state.clear()
-    await message.answer(f"Медиа сбора №{slot} сохранено для Telegram и Android.")
-    await report_scm_announcement_publication(message, slot)
+    await message.answer("Оформление фото и видео доступно только в SCM Android. В Telegram публикуется текст.")
 
 
 @router.message(CollectionAnnouncementStates.waiting_text)
@@ -16892,27 +16862,18 @@ async def handle_giveaway_create_start(message: Message, state: FSMContext):
     await message.answer(
         "🎁 *СОЗДАНИЕ РОЗЫГРЫША*\n"
         "━━━━━━━━━━━━━━━━━━━━━━\n\n"
-        "*Шаг 1 из 12.* Пришлите фото или видео для мероприятия (розыгрыш или Мегапати):",
+        "*Шаг 1.* Введите название мероприятия (Мегапати или Розыгрыш) первой строкой, затем описание. Фото и видео настраиваются в Android.",
         reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="❌ Отмена", callback_data="admin_main")]]),
         parse_mode="Markdown"
     )
-    await state.set_state(GiveawayStates.waiting_media)
-
-@router.message(GiveawayStates.waiting_media, F.photo | F.video)
-async def process_giveaway_media(message: Message, state: FSMContext):
-    if not is_admin(message.from_user.id):
-        return
-    if message.photo:
-        await state.update_data(gw_media_type='photo', gw_media_file_id=message.photo[-1].file_id)
-    else:
-        await state.update_data(gw_media_type='video', gw_media_file_id=message.video.file_id)
-
-    await message.answer("*Шаг 2 из 12.* Введите анонс мероприятия. Первой строкой укажите название: Мегапати или Розыгрыш. Затем добавьте описание:", parse_mode="Markdown")
     await state.set_state(GiveawayStates.waiting_description)
 
 @router.message(GiveawayStates.waiting_media)
-async def process_giveaway_media_wrong_type(message: Message):
-    await message.answer("❌ Пришлите именно фото или видео.")
+async def process_giveaway_media_wrong_type(message: Message, state: FSMContext):
+    if not is_admin(message.from_user.id):
+        return
+    await state.set_state(GiveawayStates.waiting_description)
+    await message.answer("Введите название первой строкой и описание мероприятия. Фото и видео — только в SCM Android.")
 
 @router.message(GiveawayStates.waiting_description)
 async def process_giveaway_description(message: Message, state: FSMContext):
@@ -17106,10 +17067,6 @@ async def show_giveaway_confirm(message: Message, state: FSMContext):
     # длинное описание+метаданные легко превышают лимит подписи к фото/видео
     # (1024 символа), и предпросмотр у админа просто не отправлялся бы вообще.
     # Фото/видео отдельно, весь текст - отдельным сообщением следом.
-    if data['gw_media_type'] == 'photo':
-        await message.answer_photo(data['gw_media_file_id'])
-    else:
-        await message.answer_video(data['gw_media_file_id'])
     await message.answer(text, reply_markup=kb, parse_mode="Markdown")
 
 @router.callback_query(F.data == "gw_restart")
@@ -17126,11 +17083,11 @@ async def gw_restart(callback: CallbackQuery, state: FSMContext):
     await callback.message.answer(
         "🎁 *СОЗДАНИЕ РОЗЫГРЫША*\n"
         "━━━━━━━━━━━━━━━━━━━━━━\n\n"
-        "*Шаг 1 из 12.* Пришлите фото или видео для мероприятия (розыгрыш или Мегапати):",
+        "*Шаг 1.* Введите название мероприятия (Мегапати или Розыгрыш) первой строкой, затем описание. Фото и видео настраиваются в Android.",
         reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="❌ Отмена", callback_data="admin_main")]]),
         parse_mode="Markdown"
     )
-    await state.set_state(GiveawayStates.waiting_media)
+    await state.set_state(GiveawayStates.waiting_description)
     await callback.answer()
 
 def _giveaway_topic_closed(error: Exception) -> bool:
@@ -17190,7 +17147,7 @@ async def gw_publish_confirm(callback: CallbackQuery, state: FSMContext):
             show_alert=True
         )
         return
-    if not data.get('gw_media_file_id'):
+    if not all(k in data for k in ('gw_description','gw_day','gw_month','gw_year','gw_time','gw_payment_method','gw_payment_method_name','gw_payment_phone','gw_payment_bank','gw_total_tickets','gw_min_tickets','gw_raffle_threshold')):
         await callback.answer("❌ Данные розыгрыша потеряны, начните создание заново.", show_alert=True)
         return
 
@@ -17220,8 +17177,8 @@ async def gw_publish_confirm(callback: CallbackQuery, state: FSMContext):
         # "🎫 Купить" - message_id медиа/списка допишем следующим шагом,
         # как только реально отправим сообщения.
         giveaway = db.create_giveaway(
-            media_file_id=data['gw_media_file_id'],
-            media_type=data['gw_media_type'],
+            media_file_id='',
+            media_type='',
             description=data['gw_description'],
             event_day=data['gw_day'], event_month=data['gw_month'], event_year=data['gw_year'],
             event_time=data['gw_time'],
@@ -17259,26 +17216,11 @@ async def gw_publish_confirm(callback: CallbackQuery, state: FSMContext):
     ])
 
     # Черновик в базе неактивен: прежний розыгрыш остаётся доступным,
-    # пока Telegram не подтвердил публикацию всех трёх сообщений.
+    # пока Telegram не подтвердил публикацию обоих текстовых сообщений.
     sent_media = None
     sent_text = None
     sent_list = None
     try:
-        if data['gw_media_type'] == 'photo':
-            sent_media = await _send_to_giveaway_topic(
-                callback.bot, chat_id, topic_id,
-                lambda: callback.bot.send_photo(
-                    chat_id, data['gw_media_file_id'], message_thread_id=topic_id
-                )
-            )
-        else:
-            sent_media = await _send_to_giveaway_topic(
-                callback.bot, chat_id, topic_id,
-                lambda: callback.bot.send_video(
-                    chat_id, data['gw_media_file_id'], message_thread_id=topic_id
-                )
-            )
-        # Медиа без подписи (у подписи лимит 1024 символа), текст отдельно.
         sent_text = await _send_to_giveaway_topic(
             callback.bot, chat_id, topic_id,
             lambda: callback.bot.send_message(
@@ -17295,7 +17237,7 @@ async def gw_publish_confirm(callback: CallbackQuery, state: FSMContext):
         )
         with Database() as db:
             db.activate_published_giveaway(
-                giveaway.id, sent_media.message_id, sent_list.message_id
+                giveaway.id, sent_text.message_id, sent_list.message_id
             )
     except Exception as error:
         logger.exception(
