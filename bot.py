@@ -49,6 +49,18 @@ logging.basicConfig(
     ] )
 
 
+# Present log times in Moscow, without changing the timezone of stored
+# legacy naive database timestamps or elapsed-time calculations.
+class MoscowLogFormatter(logging.Formatter):
+    def formatTime(self, record, datefmt=None):
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+        stamp=datetime.fromtimestamp(record.created,ZoneInfo('Europe/Moscow'))
+        return stamp.strftime(datefmt) if datefmt else stamp.strftime('%Y-%m-%d %H:%M:%S,%f')[:-3]+' MSK'
+
+for _handler in logging.getLogger().handlers:
+    _handler.setFormatter(MoscowLogFormatter('%(asctime)s - %(name)s - %(levelname)s - %(message)s'))
+
 logger = logging.getLogger(__name__)
 
 

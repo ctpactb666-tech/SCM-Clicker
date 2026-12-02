@@ -140,7 +140,7 @@ async def notify_review(result):
     from config import config
     from handlers import finish_collection_two_topup_copies,safe_send_message,update_collection_two_slots_message
     from party_android_receipts import android_reviewer_label, android_receipt_verdict_text
-    async with Bot(token=config.BOT_TOKEN) as bot:
+    async with Bot(token=config.BOT_TOKEN).context() as bot:
         await finish_collection_two_topup_copies(bot,topup_id=result['topup_id'],token=result['receipt_token'],caption=f"Сбор №2 · докупка №{result['topup_id']}",verdict=result['status'],actor=android_reviewer_label(result),approval_id=result['approval_id'])
         await safe_send_message(bot,abs(result['profile']),android_receipt_verdict_text(result,topup=True),parse_mode=None)
         await update_collection_two_slots_message(bot)

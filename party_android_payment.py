@@ -315,7 +315,7 @@ def install_routes(app):
         from aiogram import Bot
         from config import config
         try:
-            async with Bot(token=config.BOT_TOKEN) as bot:
+            async with Bot(token=config.BOT_TOKEN).context() as bot:
                 # The user's Telegram confirmation is independent of moderator
                 # fan-out; a slow or unavailable moderator cannot suppress it.
                 async def confirm_owner():
@@ -389,7 +389,7 @@ def install_routes(app):
                 from aiogram import Bot
                 from config import config
                 ext={'application/pdf':'pdf','image/jpeg':'jpg','image/png':'png','image/webp':'webp'}[mime]
-                async with Bot(token=config.BOT_TOKEN) as bot:
+                async with Bot(token=config.BOT_TOKEN).context() as bot:
                     phase='telegram_storage'
                     try:
                         file_id=await stage_receipt(bot,abs(data['profile']),raw,ext)

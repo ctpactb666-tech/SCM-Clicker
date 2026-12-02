@@ -103,8 +103,18 @@ class PaymentTests(unittest.TestCase):
         with Database() as db: db.set_setting('collection_1_collector_round_token','next')
         with self.assertRaises(ChatError):self.call('upload_commit',d,'wrong-round')
         with Database() as db:self.assertFalse(db.get_participant(self.uid).receipt_file_id)
+    def test_installed_aiogram_bot_context_contract(self):
+        import asyncio
+        from aiogram import Bot
+        async def exercise():
+            # Real installed aiogram, no Telegram network requests.
+            async with Bot(token='123456:TEST_TOKEN').context() as bot:
+                self.assertIsInstance(bot,Bot)
+        asyncio.run(exercise())
+
     def test_receipt_http_route_commits_before_success_and_reports_failure_stage(self):
         import asyncio, io
+        from contextlib import asynccontextmanager
         from types import SimpleNamespace
         from unittest.mock import AsyncMock
         from aiohttp import web
@@ -113,8 +123,8 @@ class PaymentTests(unittest.TestCase):
         from party_android_payment import install_routes
 
         class FakeBot:
-            async def __aenter__(self): return self
-            async def __aexit__(self,*args): return False
+            @asynccontextmanager
+            async def context(self): yield self
             async def send_document(self,chat_id,document,**kwargs):
                 return SimpleNamespace(document=SimpleNamespace(file_id='http-proof'))
             async def send_message(self,*args,**kwargs): return True

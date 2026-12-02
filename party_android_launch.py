@@ -80,7 +80,7 @@ async def publish(plan):
     announcement=f"📣 SCM PARTY — СБОР №{slot}\n🕒 Время: {raw['start_time']}\n\n{raw['announcement_text']}"
     if raw['max_donat']: announcement+=f"\n🎫 Минимум билетов для дилера: {raw['min_tickets']}"
     if raw['max_ruby']: announcement+=f"\n💎 Минимум алмазов для участия: {raw['min_ruby']}"
-    async with Bot(token=config.BOT_TOKEN) as bot:
+    async with Bot(token=config.BOT_TOKEN).context() as bot:
         me=await bot.get_me()
         sent=await bot.send_message(plan['chat'],with_scm_notification_footer(announcement),message_thread_id=plan['topic'],reply_markup=scm_collection_announcement_keyboard(slot,me.username),parse_mode=None)
         try:

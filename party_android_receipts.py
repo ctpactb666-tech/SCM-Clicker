@@ -226,7 +226,7 @@ async def notify_warning(approval_id,result):
             f"Решение: {LEVELS[result['level']]}.")
     if result['level']==3: notice+=f"\nСписано Е-баллов: {result['points_removed']}."
     try:
-        async with Bot(token=config.BOT_TOKEN) as bot:
+        async with Bot(token=config.BOT_TOKEN).context() as bot:
             await bot.send_message(result['admin'],notice,parse_mode=None)
         return True
     except Exception:
@@ -243,7 +243,7 @@ async def notify_review(result):
     caption=f"Сбор №{slot} · {result['nick']} · {result['tag']}\nБилеты: {result['tickets']} · Алмазы: {result['diamonds']} · Сумма: {result['price']} ₽"
     verdict='✅ ПОДТВЕРЖДЕНО' if accepted else '❌ ОТКЛОНЕНО'
     effects={'user_notified':False,'board_refresh':False,'cards_attempted':False}
-    async with Bot(token=config.BOT_TOKEN) as bot:
+    async with Bot(token=config.BOT_TOKEN).context() as bot:
         try:
             if slot==1:
                 await update_all_admin_receipt_copies(bot,result['_copies'],caption,f'\n\n{verdict}\n{android_reviewer_label(result)}',approval_id=result['approval_id'])

@@ -383,13 +383,13 @@ async def notify(result, action):
     from handlers import safe_send_message, update_party_slots_message, update_collection_two_slots_message
     if action == 'live_announcement':
         from handlers import publish_current_scm_announcement
-        async with Bot(token=config.BOT_TOKEN) as bot:
+        async with Bot(token=config.BOT_TOKEN).context() as bot:
             status=await publish_current_scm_announcement(bot,result['slot'],force=True)
         return {'publication':status}
     if action in ('cancel_round','finish_round'):
         from database import Database
         from handlers import get_welcome_chat_id, get_welcome_topic_id
-        async with Bot(token=config.BOT_TOKEN) as bot:
+        async with Bot(token=config.BOT_TOKEN).context() as bot:
             notified=0
             if action=='cancel_round':
                 for refund in result.get('refunds',[]):
@@ -415,7 +415,7 @@ async def notify(result, action):
             except Exception: log.exception('Cancellation or completion announcement failed')
             return {'board_refresh':bool(refreshed),'announcement_sent':delivered,'refund_notified':notified,'refund_total':len(result.get('refunds',[]))}
     if action == 'random_draw':
-        async with Bot(token=config.BOT_TOKEN) as bot:
+        async with Bot(token=config.BOT_TOKEN).context() as bot:
             fn=update_party_slots_message if result['slot']==1 else update_collection_two_slots_message
             refreshed=await fn(bot)
             count=0
@@ -424,13 +424,13 @@ async def notify(result, action):
                     count+=bool(await safe_send_message(bot,abs(winner['uid']),f"Вы получили гостевое место в сборе №{result['slot']} SCM!",parse_mode=None))
             return {'board_refresh':bool(refreshed),'notified':count}
     if action == 'guest_config':
-        async with Bot(token=config.BOT_TOKEN) as bot:
+        async with Bot(token=config.BOT_TOKEN).context() as bot:
             fn=update_party_slots_message if result['slot']==1 else update_collection_two_slots_message
             await fn(bot)
         return {'refresh_requested':True}
     if action == 'threshold':
         from handlers import _threshold_after_update
-        async with Bot(token=config.BOT_TOKEN) as bot:
+        async with Bot(token=config.BOT_TOKEN).context() as bot:
             await _threshold_after_update(bot,result['code'],result['slot'],result['previous'],result['value'])
         return {'refresh_requested':True}
     if action == 'manual_add':
@@ -450,7 +450,7 @@ async def notify(result, action):
         msg = f"Администратор перенёс вашу заявку из сбора №{result['from']} в сбор №{result['to']}."
         if result['role'] != 'guest': msg += " Пришлите чек повторно. Повторно оплачивать автоматически не нужно."
     delivery = {'user_notified':False,'board_refresh':False}
-    async with Bot(token=config.BOT_TOKEN) as bot:
+    async with Bot(token=config.BOT_TOKEN).context() as bot:
         try:
             if not result.get('unregistered'):
                 delivery['user_notified'] = bool(await safe_send_message(bot,abs(result['user_id'] if action=='move' else result['uid']),msg,parse_mode=None))
