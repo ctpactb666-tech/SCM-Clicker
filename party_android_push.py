@@ -72,7 +72,7 @@ def claim(engine, installation, now=None, actor=None, live=None):
             events.extend(dict(id='staff_done:'+key.split(':',1)[1],kind='staff_done',created=now,expires=now+300,read=False) for key in previous if key not in active)
         for event in events:
             # Never replay historical inbox on first registration. An active reminder can still arrive.
-            if event['read'] or event['expires']<=now or (event['created']<d['updated'] and event['kind'] not in ('reminder','staff_receipt','staff_done')): continue
+            if event['read'] or event['expires']<=now or (event['created']<d['updated'] and event['kind'] not in ('reminder','staff_receipt','staff_done','invite')): continue
             if event['kind']=='update' and event['version_code']<=d['version_code']: continue
             where=(PUSH_LOG.c.installation==installation,PUSH_LOG.c.event==event['id'])
             old=conn.execute(select(PUSH_LOG).where(*where)).mappings().first()

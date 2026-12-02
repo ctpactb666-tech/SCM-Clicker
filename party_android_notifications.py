@@ -123,6 +123,8 @@ def live_events(conn, uid, now, prefs):
     rounds, settings, slots = _open_rounds(conn,uid)
     second=slots.get(2)
     events = reminder_events(now,config.BOT_TIMEZONE,rounds,prefs)
+    from party_android_invites import personal_events
+    events.extend(personal_events(conn,uid,now,rounds))
     if prefs.get('collection_opened',True) and rounds:
         from party_android_collections import AUDIT
         for slot, walltime, token in rounds:

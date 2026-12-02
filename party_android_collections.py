@@ -296,6 +296,18 @@ class Collections:
                 except PermissionError as exc: raise ChatError('forbidden',403) from exc
                 except ValueError as exc: raise ChatError(str(exc),409) from exc
             return {'ok':True,'uid':target,'blocked':blocked,'reason':reason.strip()}
+        if action in ('invite_status','invite_game'):
+            from party_android_invites import staff_status
+            if action == 'invite_status':
+                with Database() as db: return staff_status(db)
+            slot=data.get('slot'); expected=data.get('round')
+            if type(slot) is not int or slot not in (1,2) or not isinstance(expected,str) or not 1<=len(expected)<=128 or data.get('confirm') is not True:
+                raise ChatError('invalid_confirmation')
+            from handlers import _claim_ready_invite
+            try: claimed=_claim_ready_invite(slot,expected,True,android_actor=uid)
+            except PermissionError as exc: raise ChatError('forbidden',403) from exc
+            if not claimed: raise ChatError('invitation_already_sent_or_unavailable',409)
+            return {'ok':True,'slot':slot,'round':expected,'actor':uid,'delivery':'queued'}
         if action == 'audit':
             before = data.get('before', 2**63-1)
             if type(before) is not int or not 0 < before < 2**63:
@@ -476,17 +488,38 @@ def install_routes(app):
     from party_android_auth import enabled
     from db_offload import run_background_db
     service = Collections(engine)
+    import asyncio
+    invite_tasks=set()
+    async def deliver_invite(result):
+        from aiogram import Bot
+        from config import config
+        from handlers import dispatch_android_invite
+        try:
+            async with Bot(token=config.BOT_TOKEN).context() as bot:
+                await dispatch_android_invite(bot,result['actor'],result['slot'],result['round'])
+        except Exception:
+            log.exception('Native invite claimed; Telegram delivery incomplete, duplicate launch blocked')
+    async def drain_invites(_):
+        if invite_tasks:
+            _,pending=await asyncio.wait(tuple(invite_tasks),timeout=30)
+            for task in pending: task.cancel()
+            await asyncio.gather(*pending,return_exceptions=True)
+    app.on_cleanup.append(drain_invites)
     async def endpoint(req):
         def reply(data,status=200): return web.json_response(data,status=status,headers={'Cache-Control':'no-store'})
         if not enabled(): return reply({'error':'unavailable'},503)
         action=req.match_info['action']
-        if action not in ('game_profiles','game_profile_create','game_profile_switch','staff_inbox','overlay_schedule','wallet','roster','public_roster','round_details','eligibility','audit','remove','move','guest_offer','guest_e','guest_pass','block','unblock','settings','find_participant','manual_add','threshold','guest_config','cancel_round','finish_round','random_draw','open_preview','open_round','wizard_preview','wizard_save','users','staff_list','staff_role','staff_contact_get','staff_contact_set','shortlist','shortlist_history','shortlist_mark','live_settings','live_announcement','live_payment'): return reply({'error':'unknown_action'},404)
+        if action not in ('game_profiles','game_profile_create','game_profile_switch','staff_inbox','overlay_schedule','invite_status','invite_game','wallet','roster','public_roster','round_details','eligibility','audit','remove','move','guest_offer','guest_e','guest_pass','block','unblock','settings','find_participant','manual_add','threshold','guest_config','cancel_round','finish_round','random_draw','open_preview','open_round','wizard_preview','wizard_save','users','staff_list','staff_role','staff_contact_get','staff_contact_set','shortlist','shortlist_history','shortlist_mark','live_settings','live_announcement','live_payment'): return reply({'error':'unknown_action'},404)
         if req.content_length is None or req.content_length>8192: return reply({'error':'invalid_request'},400)
         auth=req.headers.get('Authorization',''); token=auth[7:] if auth.startswith('Bearer ') else ''
         try: data=await req.json()
         except (ValueError,UnicodeError): return reply({'error':'invalid_request'},400)
         try: result=await run_background_db(service.call,token,action,data)
         except ChatError as exc: return reply({'error':exc.code},exc.status)
+        if action == 'invite_game':
+            task=asyncio.create_task(deliver_invite(dict(result)))
+            invite_tasks.add(task);task.add_done_callback(invite_tasks.discard)
+            return reply(result)
         if action == 'open_round':
             from party_android_launch import publish
             try: result=await publish(result)

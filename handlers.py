@@ -22692,7 +22692,7 @@ def _mark_ready_invite_alert(slot, token, admin_id, message_id=None):
                 db.set_setting(f"ready_invite_message_{slot}_{token}_{admin_id}", str(message_id))
 
 
-def _claim_ready_invite(slot, token, allow_underfilled=False):
+def _claim_ready_invite(slot, token, allow_underfilled=False, android_actor=None):
     """Persist acceptance before Telegram side effects.
 
     Manual dispatch bypasses only seat-occupancy requirements; it retains
@@ -22702,6 +22702,8 @@ def _claim_ready_invite(slot, token, allow_underfilled=False):
     with Database() as db:
         try:
             db._lock_primary_collection_capacity()
+            if android_actor is not None:
+                db._android_check_receipt_admin(android_actor)
             key = f"collection_ready_invite_claim_{slot}"
             row = db.db.query(Settings).filter_by(key=key).first()
             if row is not None and row.value == str(token):
@@ -22716,6 +22718,10 @@ def _claim_ready_invite(slot, token, allow_underfilled=False):
                 db.db.add(Settings(key=key, value=str(token)))
             else:
                 row.value = str(token)
+            # The same claim supplies the authenticated Android inbox. Snapshot
+            # only approved recipients; no general broadcast or unpaid drafts.
+            from party_android_invites import stage
+            stage(db, slot, str(token))
             db.db.commit()
             Database._settings_cache.pop(key, None)
             return True
@@ -23424,6 +23430,12 @@ async def send_collection_two_game_invitations(
     if not is_admin(callback.from_user.id) or callback.message.chat.type != "private":
         await callback.answer("⛔ Доступ запрещён", show_alert=True)
         return
+    async def report(text, **kwargs):
+        return await send_callback_with_background(callback, text, **kwargs)
+    await _dispatch_second_invites(callback.bot, data, callback.answer, report, state.clear)
+
+
+async def _dispatch_second_invites(bot, data, answer, report, clear):
     collector = {
         "user_id": data.get("invite_collector_id"),
         "name": data.get("invite_collector_name"),
@@ -23441,12 +23453,11 @@ async def send_collection_two_game_invitations(
             names = {p.user_id: p.display_name or str(p.user_id) for p in entries}
         pending = [uid for uid in batch["recipients"] if uid not in batch["attempted"]]
     except (ValueError, TypeError, KeyError) as exc:
-        await callback.answer(str(exc)[:180], show_alert=True)
+        await answer(str(exc)[:180], show_alert=True)
         return
 
-    await callback.answer("⏳ Отправляю участникам сбора №2...")
-    await send_callback_with_background(
-        callback, "⏳ Отправка приглашений участникам сбора №2...", parse_mode=None
+    await answer("⏳ Отправляю участникам сбора №2...")
+    await report( "⏳ Отправка приглашений участникам сбора №2...", parse_mode=None
     )
 
     delivered_now = 0
@@ -23458,7 +23469,7 @@ async def send_collection_two_game_invitations(
             if not claimed:
                 continue
             ok = await send_collector_invite_to_participant(
-                callback.bot, uid, collector, collection_slot=2
+                bot, uid, collector, collection_slot=2
             )
             with Database() as db:
                 db.mark_collection_two_invite_attempt(uid, result=ok)
@@ -23508,7 +23519,7 @@ async def send_collection_two_game_invitations(
             lines.append("Добавьте собирателя в друзья и нажмите кнопку для входа!")
             pages = split_roster_message("\n".join(lines))
             for index, page in enumerate(pages):
-                sent = await callback.bot.send_message(
+                sent = await bot.send_message(
                     chat_id, page, message_thread_id=topic_id,
                     reply_markup=(
                         InlineKeyboardMarkup(inline_keyboard=[[
@@ -23532,7 +23543,7 @@ async def send_collection_two_game_invitations(
     with Database() as db:
         slot = db.get_collection_slot(2)
         current = json.loads(slot.settings_json or "{}").get("game_invitation", {}) if slot else {}
-    await state.clear()
+    await clear()
     total = len(current.get("recipients", []))
     delivered = len(current.get("delivered", []))
     failed = len(current.get("failed", []))
@@ -23549,8 +23560,7 @@ async def send_collection_two_game_invitations(
         summary += "\n\nНе доставлены:\n" + "\n".join(
             "• " + str(name).replace("\n", " ")[:80] for name in failed_now[:10]
         )
-    await send_callback_with_background(
-        callback, summary,
+    await report( summary,
         reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
             InlineKeyboardButton(text="🔙 В админку", callback_data="admin_main")
         ]]), parse_mode=None,
@@ -23600,9 +23610,16 @@ async def invsel_send(callback: CallbackQuery, state: FSMContext, *, from_ready=
         await send_collection_two_game_invitations(callback, state, data)
         return
 
+    async def report(text, **kwargs):
+        return await send_callback_with_background(callback, text, **kwargs)
+    await _dispatch_primary_invites(callback.bot, data, callback.answer, report, state.clear)
+
+
+async def _dispatch_primary_invites(bot, data, answer, report, clear):
+    collector_id = data.get('invite_collector_id')
     candidates = get_invite_recipient_candidates(collector_id)
     if not candidates:
-        await callback.answer("❌ Некого приглашать", show_alert=True)
+        await answer("❌ Некого приглашать", show_alert=True)
         return
 
     collector = {
@@ -23616,8 +23633,8 @@ async def invsel_send(callback: CallbackQuery, state: FSMContext, *, from_ready=
     # Тот же фикс, что и в admin_auto_mode_confirm/announce_publish/usercol -
     # отвечаем на callback СРАЗУ, до цикла рассылки приглашений (иначе при
     # большом числе получателей callback query успевает протухнуть).
-    await callback.answer("⏳ Отправляю приглашения...")
-    await send_callback_with_background(callback, "⏳ *Отправка приглашений...*", parse_mode="Markdown")
+    await answer("⏳ Отправляю приглашения...")
+    await report( "⏳ *Отправка приглашений...*", parse_mode="Markdown")
 
     # A manual record without a real Telegram ID is still listed in the
     # group roster, but Telegram cannot deliver a private DM to it.
@@ -23636,7 +23653,7 @@ async def invsel_send(callback: CallbackQuery, state: FSMContext, *, from_ready=
     success_count = 0
     failed_names = []
     for uid in recipient_ids:
-        ok = await send_collector_invite_to_participant(callback.bot, uid, collector)
+        ok = await send_collector_invite_to_participant(bot, uid, collector)
         if ok:
             success_count += 1
             with Database() as db:
@@ -23648,7 +23665,7 @@ async def invsel_send(callback: CallbackQuery, state: FSMContext, *, from_ready=
         # если участник туда не заходил, ok выше (Telegram) уже сработал, это
         # дополнительный канал, поэтому пробуем всегда, независимо от ok.
 
-    await state.clear()
+    await clear()
 
     # Готовый список с кнопкой "Войти в игру" - отдельным новым сообщением в
     # группу (тема приветствия/анонса), а не в то же сообщение анонса.
@@ -23700,7 +23717,7 @@ async def invsel_send(callback: CallbackQuery, state: FSMContext, *, from_ready=
         lines.append("Если его нет у вас в друзьях - добавьте в друзья в игре!")
         group_text = "\n".join(lines)
         try:
-            await callback.bot.send_message(
+            await bot.send_message(
                 welcome_chat_id, group_text,
                 message_thread_id=get_welcome_topic_id(),
                 reply_markup=InlineKeyboardMarkup(inline_keyboard=[
@@ -23733,11 +23750,32 @@ async def invsel_send(callback: CallbackQuery, state: FSMContext, *, from_ready=
         if len(failed_names) > 10:
             result_text += f"\n• ... и ещё {len(failed_names) - 10}"
 
-    await send_callback_with_background(
-        callback, result_text,
+    await report( result_text,
         reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="🔙 В админку", callback_data="admin_main")]]),
         parse_mode="Markdown"
     )
+async def dispatch_android_invite(bot, actor, slot, token):
+    """Use exactly the Telegram dispatcher after the common round claim."""
+    from party_android_invites import dispatch_data
+    data = await _run_bot_db(dispatch_data, slot, token)
+    if not data:
+        return
+    await clear_ready_invite_messages(bot, slot, token)
+    async def answer(text="", **kwargs):
+        if kwargs.get("show_alert") and text:
+            await bot.send_message(actor, text, parse_mode=None)
+    async def report(text, **kwargs):
+        # The Android button changes immediately; Telegram also receives the summary.
+        if not text.startswith("⏳"):
+            await bot.send_message(actor, text, **kwargs)
+    async def clear():
+        pass
+    if slot == 1:
+        await _dispatch_primary_invites(bot, data, answer, report, clear)
+    else:
+        await _dispatch_second_invites(bot, data, answer, report, clear)
+
+
 # ===== АДМИН: ЗАВЕРШЕНИЕ (проверка -> встреча -> подтверждения -> игра) =====
 
 @router.callback_query(F.data == "admin_complete")
