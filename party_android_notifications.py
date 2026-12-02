@@ -84,7 +84,7 @@ def staff_receipt_events(conn, now):
     return events
 
 
-def live_events(conn, uid, now, prefs):
+def _open_rounds(conn, uid):
     """Read authoritative SCM data; never accept dates or receipt statuses from clients."""
     from models import Settings, CollectionSlot, Participant, CollectionEntry, CollectionTopup
     from config import config
@@ -99,6 +99,29 @@ def live_events(conn, uid, now, prefs):
         try: cfg = json.loads(second.settings_json or '{}')
         except (TypeError, ValueError): cfg = {}
         if isinstance(cfg, dict): rounds.append((2,cfg.get('start_time'),cfg.get('collector_round_token')))
+    return rounds, settings, slots
+
+
+def staff_overlay_schedule(conn, uid, now):
+    """Only called after staff authorization. No participant data in the schedule."""
+    from config import config
+    rounds, _, _ = _open_rounds(conn,uid)
+    local = datetime.fromtimestamp(now, ZoneInfo(config.BOT_TIMEZONE))
+    events=[]
+    for slot, walltime, key in rounds:
+        if not key or not isinstance(walltime,str) or not re.fullmatch(r'(?:[01]\\d|2[0-3]):[0-5]\\d',walltime): continue
+        hour,minute=map(int,walltime.split(':'))
+        start=local.replace(hour=hour,minute=minute,second=0,microsecond=0).timestamp()
+        if start<=now: continue
+        events.append(dict(slot=slot,round=str(key),start_ms=int(start*1000),due_ms=int((start-600)*1000),time=walltime))
+    return {'actor':uid,'events':events}
+
+
+def live_events(conn, uid, now, prefs):
+    from config import config
+    from models import Participant, CollectionEntry, CollectionTopup
+    rounds, settings, slots = _open_rounds(conn,uid)
+    second=slots.get(2)
     events = reminder_events(now,config.BOT_TIMEZONE,rounds,prefs)
     if prefs.get('collection_opened',True) and rounds:
         from party_android_collections import AUDIT
@@ -196,4 +219,5 @@ def handle(conn, uid, staff, now, action, data, *, live=None):
     seen=set(conn.scalars(select(NOTICE_SEEN.c.event).where(NOTICE_SEEN.c.uid==uid,NOTICE_SEEN.c.event.in_([e['id'] for e in events]))))
     for e in events: e['read']=e['id'] in seen and e['kind']!='staff_receipt'
     return {'notifications':events,'unread':sum(not e['read'] for e in events),'settings':prefs,
-            'delivery':'in_app','lockscreen_preview':prefs['lockscreen_preview'],'active_staff_tasks':active_tasks}
+            'delivery':'in_app','lockscreen_preview':prefs['lockscreen_preview'],'active_staff_tasks':active_tasks,
+            'overlay_schedule':staff_overlay_schedule(conn,uid,now) if staff and live is live_events else None}

@@ -42,6 +42,24 @@ class NativeCollectionsTests(unittest.TestCase):
             self.assertEqual(db.get_active_profile_slot(1234567),'1')
         with Database() as db:
             with self.assertRaises(ChatError): handle(db,1234567,'game_profile_create',{'nickname':'Third','tag':'THIRD'})
+    def test_staff_overlay_schedule_uses_current_round_and_moscow_time(self):
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+        with Database() as db:
+            db.set_setting('party_time','14:00')
+            cfg=json.loads(db.get_collection_slot(2).settings_json)
+            cfg['start_time']='21:00'
+            db.configure_collection_slot(2,status='open',mode='auto',settings_json=json.dumps(cfg))
+        now=datetime(2026,12,2,13,50,tzinfo=ZoneInfo('Europe/Moscow')).timestamp()
+        with patch('time.time',return_value=now),patch('config.config.BOT_TIMEZONE','Europe/Moscow'):
+            rows=self.call('overlay_schedule')
+            self.assertEqual(rows['actor'],55)
+            self.assertEqual([e['round'] for e in rows['events']],['day1','night1'])
+            self.assertEqual(rows['events'][0]['due_ms'],int(now*1000))
+            self.assertEqual(rows['events'][0]['start_ms']-rows['events'][0]['due_ms'],600000)
+        self.role='user'
+        self.denied(403,'overlay_schedule')
+
     def test_staff_inbox_not_controlled_by_notifications(self):
         with Database() as db:
             p=db.get_participant(1234567)

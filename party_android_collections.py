@@ -222,6 +222,14 @@ class Collections:
         if action in ('game_profiles','game_profile_create','game_profile_switch'):
             from party_android_game_profiles import handle
             with Database() as db: return handle(db,uid,action,data)
+        if action == 'overlay_schedule':
+            if role not in ('admin','superadmin'): raise ChatError('forbidden',403)
+            import time
+            from party_android_notifications import staff_overlay_schedule
+            with self.engine.connect() as conn:
+                _, live_role, _ = self.actor(conn,token)
+                if live_role not in ('admin','superadmin'): raise ChatError('forbidden',403)
+                return staff_overlay_schedule(conn,uid,time.time())
         if action == 'staff_inbox':
             if role not in ('admin','superadmin'): raise ChatError('forbidden',403)
             import time
