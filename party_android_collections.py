@@ -219,6 +219,19 @@ class Collections:
             raise ChatError('invalid_request')
         with self.engine.connect() as conn:
             uid, role, _ = self.actor(conn, token)
+        if action in ('game_profiles','game_profile_create','game_profile_switch'):
+            from party_android_game_profiles import handle
+            with Database() as db: return handle(db,uid,action,data)
+        if action == 'staff_inbox':
+            if role not in ('admin','superadmin'): raise ChatError('forbidden',403)
+            import time
+            from party_android_notifications import staff_receipt_events
+            with self.engine.connect() as conn:
+                # Revalidate the actor on the same connection as the queue read.
+                _, live_role, _ = self.actor(conn,token)
+                if live_role not in ('admin','superadmin'): raise ChatError('forbidden',403)
+                tasks=staff_receipt_events(conn,time.time())
+                return {'tasks':sorted(tasks,key=lambda e:(e['created'],e['id']),reverse=True),'count':len(tasks)}
         if action == 'wallet':
             with Database() as db:
                 return wallet_summary(db, uid)
@@ -447,7 +460,7 @@ def install_routes(app):
         def reply(data,status=200): return web.json_response(data,status=status,headers={'Cache-Control':'no-store'})
         if not enabled(): return reply({'error':'unavailable'},503)
         action=req.match_info['action']
-        if action not in ('wallet','roster','public_roster','round_details','eligibility','audit','remove','move','guest_offer','guest_e','guest_pass','block','unblock','settings','find_participant','manual_add','threshold','guest_config','cancel_round','finish_round','random_draw','open_preview','open_round','wizard_preview','wizard_save','users','staff_list','staff_role','staff_contact_get','staff_contact_set','shortlist','shortlist_history','shortlist_mark','live_settings','live_announcement','live_payment'): return reply({'error':'unknown_action'},404)
+        if action not in ('game_profiles','game_profile_create','game_profile_switch','staff_inbox','wallet','roster','public_roster','round_details','eligibility','audit','remove','move','guest_offer','guest_e','guest_pass','block','unblock','settings','find_participant','manual_add','threshold','guest_config','cancel_round','finish_round','random_draw','open_preview','open_round','wizard_preview','wizard_save','users','staff_list','staff_role','staff_contact_get','staff_contact_set','shortlist','shortlist_history','shortlist_mark','live_settings','live_announcement','live_payment'): return reply({'error':'unknown_action'},404)
         if req.content_length is None or req.content_length>8192: return reply({'error':'invalid_request'},400)
         auth=req.headers.get('Authorization',''); token=auth[7:] if auth.startswith('Bearer ') else ''
         try: data=await req.json()

@@ -27,6 +27,30 @@ class NativeCollectionsTests(unittest.TestCase):
     def denied(self,code,action,**args):
         with self.assertRaises(ChatError) as c: self.call(action,**args)
         self.assertEqual(c.exception.status,code)
+    def test_native_game_profiles_shared_selection(self):
+        from party_android_game_profiles import handle
+        with Database() as db:
+            self.assertEqual(handle(db,1234567,'game_profiles',{})['active'],1)
+            with self.assertRaises(ChatError): handle(db,1234567,'game_profile_create',{'nickname':'Alt','tag':'tag'})
+        with Database() as db:
+            result=handle(db,1234567,'game_profile_create',{'nickname':'Alt','tag':'ALT_TAG'})
+            self.assertEqual(result['active'],2)
+            self.assertEqual(db.android_guest_profile(1234567),-1234567)
+            self.assertEqual(db.get_second_profile(1234567).game_tag,'ALT_TAG')
+        with Database() as db:
+            self.assertEqual(handle(db,1234567,'game_profile_switch',{'slot':1})['active'],1)
+            self.assertEqual(db.get_active_profile_slot(1234567),'1')
+        with Database() as db:
+            with self.assertRaises(ChatError): handle(db,1234567,'game_profile_create',{'nickname':'Third','tag':'THIRD'})
+    def test_staff_inbox_not_controlled_by_notifications(self):
+        with Database() as db:
+            p=db.get_participant(1234567)
+            p.receipt_status='pending';p.pending_role=ParticipantRole.RUBY
+            db.db.commit()
+        self.assertEqual(self.call('staff_inbox')['count'],1)
+        self.assertEqual(self.call('staff_inbox')['tasks'][0]['target_uid'],1234567)
+        self.role='user'
+        self.denied(403,'staff_inbox')
     def test_roster_and_permission(self):
         r=self.call('roster',slot=1); self.assertEqual(r['rounds'],['day1','night1']); self.assertEqual(r['participants'][0]['uid'] if 'uid' in r['participants'][0] else r['participants'][0]['user_id'],1234567)
         self.role='user'; self.denied(403,'roster',slot=1); self.denied(403,'remove',**self.args()); self.denied(403,'audit'); self.assertEqual(self.call('eligibility')['period_days'],14)

@@ -96,6 +96,6 @@ def read_home(db, verified_telegram_id):
         raise PermissionError(denied)
     return home_payload(
         "superadmin" if root else "admin" if staff else "user",
-        registered_identity(db.db, verified_telegram_id),
+        registered_identity(db.db, db.android_guest_profile(verified_telegram_id)) or registered_identity(db.db, verified_telegram_id),
         _day_capacity(db), _evening_capacity(db),
     )
