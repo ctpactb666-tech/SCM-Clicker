@@ -561,7 +561,7 @@ def install_routes(app):
         except (ValueError, UnicodeError):
             return response({'error':'invalid_request'},400)
         try:
-            result=await run_background_db(service.call,token,action,data)
+            result=await run_background_db(service.call,token,action,data,operation_label=f"android.chat.{action}")
             if action in ('send','edit','delete','delete_many','reaction','pin','clear','mute') and data.get('room')=='scm':
                 from party_android_delivery import wake_scm_chat
                 wake_scm_chat(app)
