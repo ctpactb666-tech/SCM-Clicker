@@ -1,6 +1,7 @@
 """SCM Party Android home projection: no network or database needed."""
 import unittest
 from party_android_snapshot import capacity_card, home_payload, public_giveaway
+from giveaway_naming import event_title, event_button, MEGA_PARTY_BUTTON, GIVEAWAY_BUTTON
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
@@ -50,6 +51,13 @@ class PartyAndroidSnapshotTests(unittest.TestCase):
         self.assertNotIn("bank", data)
         self.assertNotIn("games", data)
 
+    def test_event_name_comes_from_first_announcement_line(self):
+        for heading in ("Мегапати", "Мегапарти", "Mega Party", "🎉 Мега-пати SCM"):
+            self.assertEqual(event_title("\n"+heading+"\nОписание"), heading)
+            self.assertEqual(event_button(heading+"\nРозыгрыш приза"), MEGA_PARTY_BUTTON)
+        self.assertEqual(event_button("Розыгрыш\nMega Party"), GIVEAWAY_BUTTON)
+        self.assertEqual(event_title(""), "Мероприятие")
+
     def test_published_giveaway_projection_aggregates_confirmed_tickets(self):
         db = Mock()
         db.get_active_giveaway.return_value = SimpleNamespace(
@@ -63,6 +71,7 @@ class PartyAndroidSnapshotTests(unittest.TestCase):
             result = public_giveaway(db)
         db.get_giveaway_participants.assert_called_once_with(5, status="paid")
         self.assertEqual((result["participants"], result["confirmed_tickets"], result["eligible"]), (2, 6, 1))
+        self.assertEqual(result["title"], "Event")
         self.assertNotIn("payment_phone", result)
         self.assertNotIn("user_id", result)
         db.get_active_giveaway.return_value = None

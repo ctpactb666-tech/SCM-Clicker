@@ -36,7 +36,7 @@ class GiveawayMenuVisibilityTests(unittest.TestCase):
 
     def test_live_giveaway_controls_user_menu(self):
         async def build(active):
-            with patch.object(handlers, "can_use_giveaway",
+            with patch.object(handlers, "active_giveaway_button",
                               new_callable=AsyncMock, return_value=active) as available:
                 result = await handlers.main_keyboard_for(42, is_admin_user=False)
                 available.assert_awaited_once_with(42)
@@ -47,8 +47,13 @@ class GiveawayMenuVisibilityTests(unittest.TestCase):
         self.assertIn("🎁 Розыгрыши",
                       keyboard_labels(asyncio.run(build(True))))
 
+        mega = keyboard_labels(asyncio.run(build("🎉 Мегапати")))
+        self.assertIn("🎉 Мегапати", mega)
+        self.assertNotIn("🎁 Розыгрыши", mega)
+        self.assertIn("🎉 Розыгрыш", keyboard_labels(asyncio.run(build("🎉 Розыгрыш"))))
+
     def test_menu_fails_closed_on_database_outage(self):
-        with patch.object(handlers, "can_use_giveaway",
+        with patch.object(handlers, "active_giveaway_button",
                           new_callable=AsyncMock,
                           side_effect=RuntimeError("DB unavailable")):
             kb = asyncio.run(handlers.main_keyboard_for(42, is_admin_user=True))

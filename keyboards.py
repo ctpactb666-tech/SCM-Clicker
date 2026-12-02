@@ -40,7 +40,7 @@ class Keyboards:
         if show_bank:
             keyboard.append([KeyboardButton(text="🏦 SCM E Банк")])
         if show_giveaway:
-            keyboard.append([KeyboardButton(text="🎁 Розыгрыши")])
+            keyboard.append([KeyboardButton(text=show_giveaway if isinstance(show_giveaway, str) else "🎁 Розыгрыши")])
         # Existing game submenu and all its launchers remain unchanged.
         keyboard += [
             [KeyboardButton(text="🎮 Наши игры")],

@@ -6,6 +6,7 @@ This module does not expose HTTP routes or issue credentials.
 from datetime import datetime, timezone
 import os
 import re
+from giveaway_naming import event_title, event_button
 
 SCHEMA_VERSION = 1
 REFRESH_SECONDS = 30
@@ -99,7 +100,8 @@ def public_giveaway(db):
     threshold = max(1, int(giveaway.raffle_threshold or 1))
     username = os.getenv("BOT_USERNAME", "")
     return {
-        "id": giveaway.id, "description": str(giveaway.description or ""),
+        "id": giveaway.id, "title": event_title(giveaway.description),
+        "button": event_button(giveaway.description), "description": str(giveaway.description or ""),
         "day": giveaway.event_day, "month": giveaway.event_month,
         "year": giveaway.event_year, "time": giveaway.event_time or "",
         "total_tickets": max(0, int(giveaway.total_tickets or 0)),

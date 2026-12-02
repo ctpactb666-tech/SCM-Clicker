@@ -47,6 +47,7 @@ except ImportError:
 
 from database import Database
 from keyboards import Keyboards
+from giveaway_naming import event_title, event_button, GIVEAWAY_BUTTON, MEGA_PARTY_BUTTON, LEGACY_GIVEAWAY_BUTTON
 from background import send_message_with_background, send_callback_with_background
 from config import config, get_min_tickets, get_min_ruby, build_miniapp_url
 from models import Participant, ParticipantRole, SessionLocal
@@ -3692,7 +3693,7 @@ KNOWN_MENU_BUTTON_TEXTS = {
     "📋 Список админов", "💰 Настроить зарплату", "📤 Отправить Е-баллы",
     "🎁 Розыгрыш", "🎁 Привязка топика (розыгрыш)", "⭐️ Привязка топика (Е-баллы)",
     "➕ Создать розыгрыш", "📋 Список розыгрыша", "➕ Добавить вручную", "❌ Удалить из списка",
-    "🎁 Розыгрыши", "🧾 Все чеки", "🏁 Завершить розыгрыш",
+    LEGACY_GIVEAWAY_BUTTON, GIVEAWAY_BUTTON, MEGA_PARTY_BUTTON, "🧾 Все чеки", "🏁 Завершить розыгрыш",
     "👤 Раздел участника", "📌 Полезные возможности", "⚙️ Раздел администратора", "🆕 Что нового",
     "🔙 К разделам помощи", "🗑 Удалить с текущего сбора",
     "🕺 Изменить количество вечеринок №2",
@@ -14908,6 +14909,16 @@ async def can_use_giveaway(real_user_id: int) -> bool:
     return await _run_bot_db(_has_published_active_giveaway)
 
 
+def _active_giveaway_button():
+    with Database() as db:
+        event = db.get_active_giveaway()
+        return event_button(event.description) if event is not None else False
+
+
+async def active_giveaway_button(real_user_id: int):
+    return await _run_bot_db(_active_giveaway_button)
+
+
 def _main_menu_collections_open():
     """Read both live recruitment statuses inside the DB worker."""
     with Database() as db:
@@ -14931,7 +14942,7 @@ async def main_keyboard_for(real_user_id: int, is_admin_user: bool = None) -> Re
     # read must never block the bot's event loop or stall a user's menu.
     async def _giveaway():
         try:
-            return await can_use_giveaway(real_user_id)
+            return await active_giveaway_button(real_user_id)
         except Exception:
             logger.exception("Failed to load active giveaway for main menu")
             return False
@@ -16813,7 +16824,7 @@ async def handle_giveaway_create_start(message: Message, state: FSMContext):
     await message.answer(
         "🎁 *СОЗДАНИЕ РОЗЫГРЫША*\n"
         "━━━━━━━━━━━━━━━━━━━━━━\n\n"
-        "*Шаг 1 из 12.* Пришлите фото или видео для розыгрыша:",
+        "*Шаг 1 из 12.* Пришлите фото или видео для мероприятия (розыгрыш или Мегапати):",
         reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="❌ Отмена", callback_data="admin_main")]]),
         parse_mode="Markdown"
     )
@@ -16828,7 +16839,7 @@ async def process_giveaway_media(message: Message, state: FSMContext):
     else:
         await state.update_data(gw_media_type='video', gw_media_file_id=message.video.file_id)
 
-    await message.answer("*Шаг 2 из 12.* Введите описание розыгрыша:", parse_mode="Markdown")
+    await message.answer("*Шаг 2 из 12.* Введите анонс мероприятия. Первой строкой укажите название: Мегапати или Розыгрыш. Затем добавьте описание:", parse_mode="Markdown")
     await state.set_state(GiveawayStates.waiting_description)
 
 @router.message(GiveawayStates.waiting_media)
@@ -17047,7 +17058,7 @@ async def gw_restart(callback: CallbackQuery, state: FSMContext):
     await callback.message.answer(
         "🎁 *СОЗДАНИЕ РОЗЫГРЫША*\n"
         "━━━━━━━━━━━━━━━━━━━━━━\n\n"
-        "*Шаг 1 из 12.* Пришлите фото или видео для розыгрыша:",
+        "*Шаг 1 из 12.* Пришлите фото или видео для мероприятия (розыгрыш или Мегапати):",
         reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="❌ Отмена", callback_data="admin_main")]]),
         parse_mode="Markdown"
     )
@@ -17301,7 +17312,7 @@ async def update_giveaway_list_message(bot, giveaway_id: int):
 
 # ----- Покупка билетов розыгрыша (обычный участник) -----
 
-@router.message(F.text == "🎁 Розыгрыши")
+@router.message(F.text.in_({GIVEAWAY_BUTTON, LEGACY_GIVEAWAY_BUTTON, MEGA_PARTY_BUTTON}))
 async def handle_giveaway_buy_start(message: Message, state: FSMContext):
     if not await can_use_giveaway(message.from_user.id):
         # Telegram reply keyboards stay on screen until the bot sends a new one.
@@ -17315,9 +17326,12 @@ async def handle_giveaway_buy_start(message: Message, state: FSMContext):
     with Database() as db:
         giveaway = db.get_active_giveaway()
 
+    if giveaway is None:
+        await message.answer("Сейчас нет активных мероприятий.", reply_markup=await main_keyboard_for(message.from_user.id))
+        return
     await state.update_data(gw_buy_giveaway_id=giveaway.id)
     await message.answer(
-        f"🎁 *РОЗЫГРЫШ*\n"
+        f"🎁 *{sanitize_text(event_title(giveaway.description))}*\n"
         "━━━━━━━━━━━━━━━━━━━━━━\n\n"
         f"{sanitize_text(giveaway.description)}\n\n"
         f"🎫 Минимум для покупки: *{giveaway.min_tickets}*\n"
@@ -17719,7 +17733,7 @@ async def handle_giveaway_finish_btn(message: Message):
         "━━━━━━━━━━━━━━━━━━━━━━\n\n"
         "После завершения:\n"
         "• Кнопка «🎫 Купить» в группе перестанет работать\n"
-        "• «🎁 Розыгрыши» исчезнет из главного меню при следующем его открытии\n"
+        "• Кнопка мероприятия исчезнет из главного меню при следующем его открытии\n"
         f"• Список участников останется как есть{warning}\n\n"
         "Точно завершить?",
         reply_markup=InlineKeyboardMarkup(inline_keyboard=[
