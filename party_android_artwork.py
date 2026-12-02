@@ -51,11 +51,13 @@ class Artwork:
     def __init__(self,engine,actor=None):
         from party_android_chat import current_actor
         self.engine=engine; self.actor=actor or current_actor
-    def call(self,token,action,slot,revision='',raw=None,confirm=False):
+    def call(self,token,action,slot,revision='',raw=None,confirm=False,event_id=None):
         from party_android_chat import ChatError
         from models import Base
         t=Base.metadata.tables['party_android_artwork']
-        if type(slot) is not int or slot not in (1,2): raise ChatError('invalid_slot')
+        if type(slot) is not int or slot not in (0,1,2): raise ChatError('invalid_slot')
+        if slot==0 and (type(event_id) is not int or not 0<event_id<2**31): raise ChatError('invalid_event')
+        if slot!=0 and event_id is not None: raise ChatError('invalid_event')
         writing=action in ('upload','activate','reset','discard')
         with self.engine.begin() as c:
             if writing:
@@ -65,6 +67,12 @@ class Artwork:
             _,role,_=self.actor(c,token)
             root=role=='superadmin'
             if action not in ('status','active_media') and not root: raise ChatError('forbidden',403)
+            if slot==0:
+                from models import Giveaway
+                current=c.scalar(select(Giveaway.id).where(Giveaway.is_active.is_(True)).order_by(Giveaway.created_at.desc()).limit(1))
+                if current!=event_id: raise ChatError('not_found',404)
+                slot=-event_id # event-specific namespace, never overlaps the two collection slots
+                if writing: c.execute(delete(t).where(t.c.slot<0,t.c.slot!=slot))
             def metadata(kind):
                 return c.execute(select(t.c.revision,t.c.mime,t.c.created).where(t.c.slot==slot,t.c.kind==kind)).mappings().first()
             def status():
@@ -123,12 +131,13 @@ def install_routes(app):
                 async for chunk in req.content.iter_chunked(65536):
                     raw.extend(chunk)
                     if len(raw)>MAX_MEDIA: raise ChatError('artwork_too_large',413)
-                result=await run_background_db(service.call,token,action,slot,'',bytes(raw),False)
+                event_id=int(req.query['event_id']) if 'event_id' in req.query else None
+                result=await run_background_db(service.call,token,action,slot,'',bytes(raw),False,event_id)
             else:
                 if req.content_length is None or req.content_length>8192: raise ChatError('invalid_request')
                 data=await req.json()
                 if not isinstance(data,dict): raise ChatError('invalid_request')
-                result=await run_background_db(service.call,token,action,data.get('slot'),data.get('revision',''),None,data.get('confirm',False))
+                result=await run_background_db(service.call,token,action,data.get('slot'),data.get('revision',''),None,data.get('confirm',False),data.get('event_id'))
             if action in ('active_media','draft_media'):
                 raw,mime=result
                 return web.Response(body=raw,content_type=mime,headers={'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'})

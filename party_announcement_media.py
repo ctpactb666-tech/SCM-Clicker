@@ -94,18 +94,10 @@ def install_routes(app):
             data=await req.json()
             slot=data.get("slot",0); event_id=data.get("event_id")
             if type(slot) is not int or slot not in (0,1,2): raise ValueError()
-            def load():
-                with Database() as db:
-                    return current_media(db,slot,event_id)
-            value=await run_background_db(load)
-            meta=media_meta(value)
-            action=req.match_info["action"]
-            if action=="status": return reply({"media":meta})
-            if action!="download" or not meta or data.get("revision")!=meta["revision"]: return reply({"error":"not_found"},404)
-            raw,mime=await download_media(config.BOT_TOKEN,value)
-            # Do not deliver a replaced announcement after a long download.
-            if media_meta(await run_background_db(load))!=meta: return reply({"error":"stale_media"},409)
-            return web.Response(body=raw,content_type=mime,headers={"Cache-Control":"no-store","X-Content-Type-Options":"nosniff"})
+            # Old Android versions may still call this route. Never download or
+            # forward Telegram announcement media after the native-only migration.
+            if req.match_info["action"]=="status": return reply({"media":None})
+            return reply({"error":"not_found"},404)
         except ChatError as exc: return reply({"error":exc.code},exc.status)
         except (ValueError,TypeError,AttributeError): return reply({"error":"invalid_request"},400)
     app.router.add_post("/api/party/android/announcement_media/{action}",endpoint)
