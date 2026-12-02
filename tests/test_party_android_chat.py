@@ -68,6 +68,14 @@ class ChatTests(unittest.TestCase):
         mid=self.send(3); self.deny(403,2,'edit',room='scm',id=mid,body='x')
         self.call(3,'edit',room='scm',id=mid,body='new')
         self.assertEqual(self.call(4,'messages',room='scm')['messages'][0]['body'],'new')
+    def test_edit_window_original_creation_time(self):
+        a=self.send(3)
+        self.now+=299
+        self.call(3,'edit',room='scm',id=a,body='within window')
+        self.now+=2
+        self.deny(403,3,'edit',room='scm',id=a,body='too late')
+        self.deny(403,1,'edit',room='scm',id=a,body='not author')
+        self.assertEqual(self.call(4,'messages',room='scm')['messages'][0]['body'],'within window')
     def test_cross_room_reference_denied(self):
         rid=self.call(3,'support')['room']; mid=self.send(3,rid)
         self.deny(404,3,'send',room='scm',body='test',reply_to=mid)

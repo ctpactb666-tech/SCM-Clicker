@@ -55,6 +55,7 @@ CHAT_CHANGE = Table('party_chat_scm_changes', ROOM.metadata,
     Column('message_id', Integer), Column('created', Float, nullable=False))
 SCM_CHAT_LIMIT = 100_000
 DELETE_WINDOW = 2 * 86400
+EDIT_WINDOW = 5 * 60
 from party_android_notifications import install as install_notifications
 PREF, NOTICE_SEEN = install_notifications(ROOM.metadata)
 from party_android_delivery import install as install_delivery
@@ -451,6 +452,7 @@ class Chat:
                 if action == 'edit':
                     can_write()
                     if m['uid'] != uid: raise ChatError('forbidden',403)
+                    if now-m['created']>EDIT_WINDOW: raise ChatError('edit_window_expired',403)
                     conn.execute(update(MSG).where(MSG.c.id==mid).values(body=string(data.get('body'),2000),edited=now))
                 elif action == 'delete':
                     if m['uid'] != uid and not staff: raise ChatError('forbidden',403)
