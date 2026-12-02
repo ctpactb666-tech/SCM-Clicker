@@ -24,6 +24,14 @@ class PartyAndroidSnapshotTests(unittest.TestCase):
                                  "ticket_limit": 3, "ticket_free": 0})
         self.assertEqual(card["available_roles"], ["sponsor"])
 
+    def test_diamond_only_uses_configured_limits_not_free_slots(self):
+        state={"open":True,"sponsor_limit":8,"sponsor_free":3,"dealer_limit":0,"guest_limit":0,"guest_mode":"none","min_diamonds":350}
+        row=capacity_card(2,state)
+        self.assertTrue(row["diamonds_only"])
+        self.assertEqual(row["min_diamonds"],350)
+        self.assertTrue(capacity_card(2,dict(state,sponsor_free=0))["diamonds_only"])
+        self.assertFalse(capacity_card(2,dict(state,dealer_limit=4,dealer_free=0))["diamonds_only"])
+        self.assertFalse(capacity_card(2,dict(state,guest_limit=2,guest_mode="e"))["diamonds_only"])
     def test_guest_modes_and_price(self):
         state = {"open": True, "guest_limit": 3, "guest_free": 2, "guest_cost": 500}
         self.assertEqual(capacity_card(1, dict(state, guest_mode="e"))["guest_cost_e"], 500)

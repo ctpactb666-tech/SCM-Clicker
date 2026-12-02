@@ -28,8 +28,11 @@ def capacity_card(slot, state):
     mode = state.get("guest_mode") if active else None
     if mode == "none" and "guest" in available:
         available.remove("guest")
+    diamonds_only = bool(active and counters["sponsor"]["limit"] > 0 and counters["dealer"]["limit"] == 0 and (counters["guest"]["limit"] == 0 or mode == "none"))
     return {
         "slot": slot, "open": active, "time": state.get("time") or None,
+        "diamonds_only": diamonds_only,
+        "min_diamonds": max(1, int(state["min_diamonds"])) if active and state.get("min_diamonds") is not None else None,
         "capacity": counters, "available_roles": available,
         "guest_mode": mode, "guest_cost_e": max(0, int(state.get("guest_cost") or 0)) if active and mode in ("e", "legacy") else 0,
     }
@@ -60,6 +63,7 @@ def round_details(db, slot):
         minimum=limits['min_tickets']; diamonds=limits['min_ruby']
         tariffs=db.get_collection_two_tariffs()
         price=tariffs[0] if tariffs else None
+    card['min_diamonds']=max(1,diamonds)
     card['terms']={'min_tickets':max(1,minimum),'min_diamonds':max(1,diamonds),
                    'ticket_price':price if price is not None and price>0 else None,
                    'guest_cost_e':card['guest_cost_e']}
@@ -94,8 +98,11 @@ def read_home(db, verified_telegram_id):
     denied = native_access_reason(db.db, verified_telegram_id)
     if denied:
         raise PermissionError(denied)
+    day, evening = _day_capacity(db), _evening_capacity(db)
+    if day["open"]: day["min_diamonds"] = int(db._primary_live_setting("min_ruby_override", "200"))
+    if evening["open"]: evening["min_diamonds"] = db.get_collection_two_thresholds()["min_ruby"]
     return home_payload(
         "superadmin" if root else "admin" if staff else "user",
         registered_identity(db.db, db.android_guest_profile(verified_telegram_id)) or registered_identity(db.db, verified_telegram_id),
-        _day_capacity(db), _evening_capacity(db),
+        day, evening,
     )
