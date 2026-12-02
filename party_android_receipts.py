@@ -41,7 +41,7 @@ class Receipts:
         from database import Database
         from models import CollectionEntryArchive, ReceiptApproval, Participant
         if not isinstance(data, dict): raise ChatError('invalid_request')
-        with self.engine.connect() as c: uid, role, _ = self.actor(c, token)
+        with self.engine.connect() as c: uid, role, actor_name = self.actor(c, token)
         if action == 'mine':
             with Database() as db:
                 result=[]
@@ -67,7 +67,9 @@ class Receipts:
                 return applications(db,role) if action=='applications' else application_media(db,data)
         if action in ('topup_pending','topup_media','topup_review'):
             from party_android_topup import staff
-            with Database() as db: return staff(db,uid,action,data)
+            with Database() as db: result=staff(db,uid,action,data)
+            if action=='topup_review': result.update(reviewer_name=actor_name,reviewer_role=role,review_source='android')
+            return result
         if action == 'discipline':
             if role != 'superadmin': raise ChatError('forbidden',403)
             with Database() as db:
@@ -165,7 +167,22 @@ class Receipts:
                     p=db.review_collection_receipt(2,target,approve,proof,require_identity=True,sanction_actor=uid,android_round=rnd,android_actor=uid)
             except PermissionError as e: raise ChatError('forbidden',403) from e
             except ValueError as e: raise ChatError(str(e),409) from e
-            return {**result,'ok':True,'status':p.receipt_status,'approval_id':getattr(p,'discipline_approval_id',None),'actor':uid}
+            return {**result,'ok':True,'status':p.receipt_status,'approval_id':getattr(p,'discipline_approval_id',None),'actor':uid,'reviewer_name':actor_name,'reviewer_role':role,'review_source':'android'}
+
+
+def android_reviewer_label(result):
+    role='Администратор' if result.get('reviewer_role')=='superadmin' else 'Модератор'
+    name=' '.join(str(result.get('reviewer_name') or '').split())[:100] or f"ID {result['actor']}"
+    return f'{role}: {name} · SCM Android'
+
+
+def android_receipt_verdict_text(result, *, topup=False):
+    approved=result['status']=='approved'
+    subject=f"Докупка №{result['topup_id']}" if topup else 'Ваш чек' if result.get('role')!='ruby' else 'Ваш скриншот'
+    verdict=('подтверждена' if approved else 'отклонена') if topup else ('подтверждён' if approved else 'отклонён')
+    message=f"{'✅' if approved else '❌'} Сбор №{result['slot']}\n{subject} {verdict}.\n{android_reviewer_label(result)}"
+    if not approved: message+='\nОбратитесь к администратору или отправьте исправленный документ.'
+    return message
 
 
 async def notify_warning(approval_id,result):
@@ -198,13 +215,13 @@ async def notify_review(result):
     async with Bot(token=config.BOT_TOKEN) as bot:
         try:
             if slot==1:
-                await update_all_admin_receipt_copies(bot,result['_copies'],caption,f'\n\n{verdict}\nАдминистратор: {result["actor"]}',approval_id=result['approval_id'])
+                await update_all_admin_receipt_copies(bot,result['_copies'],caption,f'\n\n{verdict}\n{android_reviewer_label(result)}',approval_id=result['approval_id'])
             else:
-                await finish_collection_two_receipt_copies(bot,user_id=target,file_id=result['_file_id'],caption=caption,verdict=status,actor=str(result['actor']),approval_id=result['approval_id'])
+                await finish_collection_two_receipt_copies(bot,user_id=target,file_id=result['_file_id'],caption=caption,verdict=status,actor=android_reviewer_label(result),approval_id=result['approval_id'])
             effects['cards_attempted']=True
         except Exception: log.exception('Receipt cards update failed')
         try:
-            effects['user_notified']=bool(await safe_send_message(bot,abs(target),f'Сбор №{slot}: ваш чек '+('подтверждён.' if accepted else 'отклонён. Обратитесь к администратору или отправьте исправленный чек через бота.'),parse_mode=None))
+            effects['user_notified']=bool(await safe_send_message(bot,abs(target),android_receipt_verdict_text(result),parse_mode=None))
         except Exception: log.exception('Receipt user notice failed')
         try:
             effects['board_refresh']=bool(await (update_party_slots_message(bot) if slot==1 else update_collection_two_slots_message(bot)))

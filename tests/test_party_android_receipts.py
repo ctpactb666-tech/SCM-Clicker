@@ -34,6 +34,22 @@ class ReceiptsTests(unittest.TestCase):
     def denied(self,status,action,**kw):
         with self.assertRaises(ChatError) as e:self.call(action,**kw)
         self.assertEqual(e.exception.status,status)
+    def test_android_verdict_identifies_authenticated_reviewer(self):
+        from party_android_receipts import android_receipt_verdict_text
+        for slot in (1,2):
+            result=self.call('review',**self.args(slot))
+            self.assertEqual(result['reviewer_name'],'Staff')
+            self.assertEqual(result['reviewer_role'],'admin')
+            self.assertEqual(result['review_source'],'android')
+            notice=android_receipt_verdict_text(result)
+            self.assertIn(f'Сбор №{slot}',notice)
+            self.assertIn('Ваш чек подтверждён',notice)
+            self.assertIn('Модератор: Staff · SCM Android',notice)
+        rejected=dict(result,status='rejected',reviewer_name='',reviewer_role='superadmin')
+        self.assertIn('Администратор: ID 55 · SCM Android',android_receipt_verdict_text(rejected))
+        self.assertIn('отклонён',android_receipt_verdict_text(rejected))
+        self.assertIn('Докупка №7 подтверждена',android_receipt_verdict_text(dict(result,topup_id=7),topup=True))
+
     def test_admin_review_both_rounds(self):
         for slot in (1,2):
             args=self.args(slot); self.assertEqual(self.call('media',**args), 'first-proof' if slot==1 else 'second-proof')
