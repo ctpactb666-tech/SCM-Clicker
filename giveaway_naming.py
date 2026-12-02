@@ -12,6 +12,6 @@ def event_title(description):
 
 def event_button(description):
     title = re.sub(r"^[^\w]+", "", event_title(description).casefold())
-    if re.match(r"(?:мега[\s\-‑–—]*парт?и|mega[\s\-‑–—]*party)(?=\W|$)", title):
+    if re.match(r"(?:мега[\s\-‑–—]*пар?ти|mega[\s\-‑–—]*party)(?=\W|$)", title):
         return MEGA_PARTY_BUTTON
     return GIVEAWAY_BUTTON

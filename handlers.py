@@ -2555,6 +2555,13 @@ async def cmd_start(message: Message, state: FSMContext, command: CommandObject 
             await message.answer("ℹ️ Пользовательские сборы за алмазы отключены.")
             return
 
+        if deep_link_arg == "scm_event_admin":
+            if not is_super_admin(user_id):
+                await message.answer("Доступ запрещён.")
+                return
+            await handle_giveaway_create_start(message, state)
+            return
+
         if deep_link_arg and deep_link_arg.startswith("giveaway"):
             # Кликнули "🎫 Купить" прямо в сообщении розыгрыша в группе -
             # сразу открываем покупку билетов, минуя главное меню.
@@ -3694,7 +3701,7 @@ KNOWN_MENU_BUTTON_TEXTS = {
     "📋 Список админов", "💰 Настроить зарплату", "📤 Отправить Е-баллы",
     "🎁 Розыгрыш", "🎁 Привязка топика (розыгрыш)", "⭐️ Привязка топика (Е-баллы)",
     "➕ Создать розыгрыш", "📋 Список розыгрыша", "➕ Добавить вручную", "❌ Удалить из списка",
-    LEGACY_GIVEAWAY_BUTTON, GIVEAWAY_BUTTON, MEGA_PARTY_BUTTON, "🧾 Все чеки", "🏁 Завершить розыгрыш",
+    LEGACY_GIVEAWAY_BUTTON, GIVEAWAY_BUTTON, MEGA_PARTY_BUTTON, "🎉 Мероприятия", "🖼 Фото или видео анонса", "🗑 Удалить медиа анонса", "🧾 Все чеки", "🏁 Завершить розыгрыш",
     "👤 Раздел участника", "📌 Полезные возможности", "⚙️ Раздел администратора", "🆕 Что нового",
     "🔙 К разделам помощи", "🗑 Удалить с текущего сбора",
     "🕺 Изменить количество вечеринок №2",
@@ -16843,9 +16850,9 @@ async def admin_auto_mode_confirm(callback: CallbackQuery, state: FSMContext):
 
 # ===== РОЗЫГРЫШ (пока только привязка топика - логика розыгрыша следующим шагом) =====
 
-@router.message(F.text == "🎁 Розыгрыш")
+@router.message(F.text.in_({"🎁 Розыгрыш", "🎉 Мероприятия"}))
 async def handle_admin_giveaway_btn(message: Message):
-    if not is_admin(message.from_user.id):
+    if not is_admin(message.from_user.id) or (message.text == "🎉 Мероприятия" and not is_super_admin(message.from_user.id)):
         return
     real_user_id = message.from_user.id
     sent = await message.answer(

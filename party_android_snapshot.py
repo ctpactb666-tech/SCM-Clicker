@@ -135,5 +135,6 @@ def read_home(db, verified_telegram_id):
         registered_identity(db.db, db.android_guest_profile(verified_telegram_id)) or registered_identity(db.db, verified_telegram_id),
         day, evening,
     )
-    result["events"] = {"giveaway": public_giveaway(db)}
+    username = os.getenv("BOT_USERNAME", "")
+    result["events"] = {"giveaway": public_giveaway(db), "bot_username": username if re.fullmatch(r"[A-Za-z0-9_]{5,32}", username) else None}
     return result
