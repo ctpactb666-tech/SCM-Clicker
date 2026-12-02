@@ -224,15 +224,17 @@ async def notify_admins(bot,result):
     from utils import is_admin
     profile=result['profile']; file_id=result['_file_id']; proof=result['receipt_token']
     if result['slot']==2:
-        delivered=await deliver_collection_two_receipt_to_admins(bot,user_id=profile,role=result['role'],game_nickname=result['_nick'],game_tag=result['_tag'],display_name=result['_nick'],tickets=result['tickets'],ruby_amount=result['diamonds'],total_price=result['price'],file_id=file_id,is_document=True)
+        delivered=await deliver_collection_two_receipt_to_admins(bot,user_id=profile,role=result['role'],game_nickname=result['_nick'],game_tag=result['_tag'],display_name=result['_nick'],tickets=result['tickets'],ruby_amount=result['diamonds'],total_price=result['price'],file_id=file_id,is_document=result.get('_is_document',True))
         await update_collection_two_slots_message(bot)
         return delivered
-    caption=f"Новый чек Android · сбор №1\n{result['_nick']} · {result['_tag']}\nБилеты: {result['tickets']} · Алмазы: {result['diamonds']} · Сумма: {result['price']} ₽"
+    from party_android_receipts import receipt_amount_caption
+    caption=f"Новый чек Android · сбор №1\n{result['_nick']} · {result['_tag']}\n"+receipt_amount_caption(result)
     if result['role']=='donat': caption+='\n'+BANK_RECEIPT_REVIEW
     def admins(): return [a for a in get_all_admin_ids() if int(a)>0 and is_admin(int(a))]
     async def send(a):
         try:
-            msg=await asyncio.wait_for(bot.send_document(a,file_id,caption=caption,parse_mode=None,reply_markup=Keyboards.receipt_review_keyboard(profile,proof)),12)
+            sender=bot.send_document if result.get('_is_document',True) else bot.send_photo
+            msg=await asyncio.wait_for(sender(a,file_id,caption=caption,parse_mode=None,reply_markup=Keyboards.receipt_review_keyboard(profile,proof)),12)
             return str(a),msg.message_id
         except Exception: return None
     copies=dict(x for x in await asyncio.gather(*(send(a) for a in await run_background_db(admins))) if x)
@@ -272,7 +274,7 @@ async def read_upload_body(stream, size):
 
 
 async def stage_receipt(bot, uid, raw, ext):
-    """Use only the verified owner's private chat, or an authorized reviewer's private chat."""
+    """Acquire a Telegram file ID in an authorized private chat, then remove the staging message."""
     from aiogram.types import BufferedInputFile
     from aiogram.exceptions import TelegramForbiddenError, TelegramBadRequest
     from handlers import get_all_admin_ids
@@ -281,24 +283,34 @@ async def stage_receipt(bot, uid, raw, ext):
     def reviewers():
         return list(dict.fromkeys(int(a) for a in get_all_admin_ids() if int(a)>0 and is_admin(int(a)) and int(a)!=uid))
     async def send(target):
-        return await asyncio.wait_for(bot.send_document(target,BufferedInputFile(raw,filename='receipt.'+ext),caption='Документ SCM Party получен для сохранения. Это ещё не подтверждение заявки; дождитесь сообщения о результате.',parse_mode=None),35)
+        # Render screenshots inline like ordinary Telegram receipts. For a PDF,
+        # very large image, or unsupported photo proportions preserve the document.
+        if ext in ('jpg','png','webp') and len(raw)<=10*1024*1024:
+            try:
+                m=await asyncio.wait_for(bot.send_photo(target,BufferedInputFile(raw,filename='receipt.'+ext),disable_notification=True),35)
+                if m.photo: return m.photo[-1].file_id,False,target,m.message_id
+            except TelegramBadRequest:
+                pass
+        m=await asyncio.wait_for(bot.send_document(target,BufferedInputFile(raw,filename='receipt.'+ext),disable_notification=True),35)
+        if not getattr(m,'document',None) or not m.document.file_id:
+            raise ChatError('receipt_storage_unavailable',502)
+        return m.document.file_id,True,target,m.message_id
     try:
-        staged=await send(uid)
+        return await send(uid)
     except (TelegramForbiddenError,TelegramBadRequest):
-        # The user may have blocked the bot after authenticating. Reviewers
-        # are already authorized to receive this proof; never send to a group.
-        staged=None
         for target in await run_background_db(reviewers):
             if not await run_background_db(is_admin,target): continue
             try:
-                staged=await send(target)
-                break
+                return await send(target)
             except (TelegramForbiddenError,TelegramBadRequest):
                 continue
-        if staged is None: raise ChatError('receipt_storage_unavailable',502)
-    if not getattr(staged,'document',None) or not staged.document.file_id:
         raise ChatError('receipt_storage_unavailable',502)
-    return staged.document.file_id
+
+async def remove_staging(bot, target, message_id):
+    try:
+        await asyncio.wait_for(bot.delete_message(target,message_id),8)
+    except Exception as exc:
+        log.warning('SCM receipt temporary message cleanup failed: %s',type(exc).__name__)
 
 
 def install_routes(app):
@@ -392,14 +404,18 @@ def install_routes(app):
                 async with Bot(token=config.BOT_TOKEN).context() as bot:
                     phase='telegram_storage'
                     try:
-                        file_id=await stage_receipt(bot,abs(data['profile']),raw,ext)
+                        file_id,is_document,stage_chat,stage_message=await stage_receipt(bot,abs(data['profile']),raw,ext)
                     except ChatError:
                         raise
                     except Exception as exc:
                         log.warning('SCM_RECEIPT trace=%s phase=%s exception=%s location=%s',trace,phase,type(exc).__name__,upload_error_location(exc))
                         raise ChatError('receipt_storage_unavailable',502) from exc
                     phase='database_commit'
-                    result=await run_background_db(service.call,token(req),prefix+'upload_commit',data,file_id)
+                    try:
+                        result=await run_background_db(service.call,token(req),prefix+'upload_commit',data,file_id)
+                    finally:
+                        await remove_staging(bot,stage_chat,stage_message)
+                    result['_is_document']=is_document
                     phase='response'
                     # Queue notifications only after the transactional commit;
                     # returning 201 means the proof is stored and reviewable.

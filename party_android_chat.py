@@ -458,19 +458,25 @@ class Chat:
                 ids=data.get('ids')
                 if not isinstance(ids,list) or not 1<=len(ids)<=100 or any(type(mid) is not int or mid<=0 for mid in ids) or len(set(ids))!=len(ids):
                     raise ChatError('invalid_request')
-                # Authorize the complete selection before mutating anything.
-                targets=[message(mid) for mid in ids]
+                # Resolve and authorize in one query, then use batched writes.
+                # This avoids hundreds of database round trips on remote PostgreSQL.
+                targets=list(conn.execute(select(MSG.c.id,MSG.c.uid,MSG.c.created,MSG.c.deleted).where(MSG.c.room==rid,MSG.c.id.in_(ids))).mappings())
                 for m in targets:
                     if m['uid']!=uid and not staff: raise ChatError('forbidden',403)
                     if not staff and now-m['created']>DELETE_WINDOW: raise ChatError('delete_window_expired',403)
-                for m in targets:
-                    mid=m['id']
-                    conn.execute(update(MSG).where(MSG.c.id==mid).values(deleted=True,body=''))
-                    conn.execute(delete(REACT).where(REACT.c.message==mid))
-                    if r['pinned']==mid: conn.execute(update(ROOM).where(ROOM.c.id==rid).values(pinned=None))
-                    log(rid,'delete',mid)
-                    bump(rid,mid)
-                return {'ok':True,'deleted':len(targets)}
+                if not staff and len(targets)!=len(ids): raise ChatError('not_found',404)
+                mids=[m['id'] for m in targets if not m['deleted']]
+                if not mids: return {'ok':True,'deleted':0}
+                conn.execute(update(MSG).where(MSG.c.room==rid,MSG.c.id.in_(mids)).values(deleted=True,body=''))
+                conn.execute(delete(REACT).where(REACT.c.message.in_(mids)))
+                if r['pinned'] in mids: conn.execute(update(ROOM).where(ROOM.c.id==rid).values(pinned=None))
+                conn.execute(insert(AUDIT),[dict(room=rid,actor=uid,action='delete',target=mid,created=now) for mid in mids])
+                rev=revision(rid)
+                upsert(conn,DETAILS,{'room':rid},{'revision':rev+len(mids)})
+                if rid=='scm':
+                    conn.execute(insert(CHAT_CHANGE),[dict(revision=rev+i+1,message_id=mid,created=now) for i,mid in enumerate(mids)])
+                    conn.execute(delete(CHAT_CHANGE).where(CHAT_CHANGE.c.revision<=rev+len(mids)-200_000))
+                return {'ok':True,'deleted':len(mids)}
             if action in ('edit','delete','reaction','pin'):
                 m = message(data.get('id'))
                 mid = m['id']

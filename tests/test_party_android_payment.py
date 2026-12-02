@@ -103,6 +103,16 @@ class PaymentTests(unittest.TestCase):
         with Database() as db: db.set_setting('collection_1_collector_round_token','next')
         with self.assertRaises(ChatError):self.call('upload_commit',d,'wrong-round')
         with Database() as db:self.assertFalse(db.get_participant(self.uid).receipt_file_id)
+    def test_receipt_caption_has_only_selected_role(self):
+        from party_android_receipts import receipt_amount_caption
+        dealer=receipt_amount_caption(dict(role='donat',tickets=4,diamonds=0,price=480))
+        self.assertIn('Билеты: 4',dealer)
+        self.assertNotIn('Алмазы',dealer)
+        sponsor=receipt_amount_caption(dict(role='ruby',tickets=0,diamonds=400,price=0))
+        self.assertIn('Алмазы: 400',sponsor)
+        self.assertNotIn('Билеты',sponsor)
+        self.assertNotIn('₽',sponsor)
+
     def test_installed_aiogram_bot_context_contract(self):
         import asyncio
         from aiogram import Bot
@@ -126,7 +136,10 @@ class PaymentTests(unittest.TestCase):
             @asynccontextmanager
             async def context(self): yield self
             async def send_document(self,chat_id,document,**kwargs):
-                return SimpleNamespace(document=SimpleNamespace(file_id='http-proof'))
+                return SimpleNamespace(document=SimpleNamespace(file_id='http-proof'),message_id=100)
+            async def send_photo(self,chat_id,photo,**kwargs):
+                return SimpleNamespace(photo=[SimpleNamespace(file_id='http-proof')],message_id=100)
+            async def delete_message(self,chat_id,message_id): return True
             async def send_message(self,*args,**kwargs): return True
 
         d=self.begin(2)
@@ -142,7 +155,7 @@ class PaymentTests(unittest.TestCase):
                 url='/api/party/android/payment/upload'
                 headers={'Authorization':'Bearer test','Content-Type':'application/octet-stream'}
                 async with TestClient(TestServer(app)) as client:
-                    with patch.object(FakeBot,'send_document',new=AsyncMock(side_effect=RuntimeError('test network error'))):
+                    with patch.object(FakeBot,'send_photo',new=AsyncMock(side_effect=RuntimeError('test network error'))):
                         failed=await client.post(url,params=query,data=raw,headers=headers)
                         self.assertEqual(failed.status,502)
                         problem=await failed.json()

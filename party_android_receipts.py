@@ -234,13 +234,20 @@ async def notify_warning(approval_id,result):
         return False
 
 
+def receipt_amount_caption(result):
+    if result.get('role')=='donat':
+        return f"Роль: Дилер\nБилеты: {result['tickets']} · Сумма: {result['price']} ₽"
+    if result.get('role')=='ruby':
+        return f"Роль: Спонсор\nАлмазы: {result['diamonds']}"
+    return "Роль: Гость"
+
 async def notify_review(result):
     from aiogram import Bot
     from config import config
     from handlers import (safe_send_message, update_party_slots_message, update_collection_two_slots_message,
                           update_all_admin_receipt_copies, finish_collection_two_receipt_copies, maybe_trigger_auto_randomizer)
     status=result['status']; accepted=status=='approved'; slot=result['slot']; target=result['uid']
-    caption=f"Сбор №{slot} · {result['nick']} · {result['tag']}\nБилеты: {result['tickets']} · Алмазы: {result['diamonds']} · Сумма: {result['price']} ₽"
+    caption=f"Сбор №{slot} · {result['nick']} · {result['tag']}\n"+receipt_amount_caption(result)
     verdict='✅ ПОДТВЕРЖДЕНО' if accepted else '❌ ОТКЛОНЕНО'
     effects={'user_notified':False,'board_refresh':False,'cards_attempted':False}
     async with Bot(token=config.BOT_TOKEN).context() as bot:
