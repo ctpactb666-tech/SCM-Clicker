@@ -81,6 +81,29 @@ class ReceiptsTests(unittest.TestCase):
         self.assertTrue(all(r['slot']==2 for r in self.call('applications')['tasks']))
         self.role='user'
         self.denied(403,'applications')
+    def test_telegram_verdict_replaces_pending_in_android_queue(self):
+        # The bot's callbacks call these methods with sanction_actor but no
+        # android_actor. Both clients must see the same committed decision.
+        with Database() as db:
+            db.add_participant({'user_id':55,'name':'Review moderator','game_nickname':'Review','game_tag':'ADMIN','role':ParticipantRole.PENDING})
+        first=self.args(1)
+        second=self.args(2)
+        with Database() as db:
+            row,reason=db.approve_payment(self.player,expected_token=first['receipt_token'],require_identity=True,sanction_actor=55)
+            self.assertIsNotNone(row,reason)
+            db.review_collection_receipt(2,self.player,approve=True,expected_receipt_token=second['receipt_token'],require_identity=True,sanction_actor=55)
+        result=self.call('applications')
+        self.assertEqual(result['count'],0)
+        for slot,file in ((1,'first-proof'),(2,'second-proof')):
+            rows=[r for r in result['tasks'] if r['slot']==slot]
+            self.assertEqual([r['status'] for r in rows],['approved'])
+            r=rows[0]
+            self.assertEqual(r['reviewer_id'],55)
+            self.assertEqual(r['reviewer_name'],'Review moderator')
+            self.assertTrue(r['has_receipt'])
+            self.assertEqual(self.call('application_media',slot=slot,round=r['round'],uid=r['uid'],decision_id=r['decision_id'],view_token=r['view_token']),file)
+            self.assertEqual(self.call('pending',slot=slot)['receipts'],[])
+
     def test_rejected_application_keeps_file(self):
         args=self.args(1);args['approve']=False
         self.call('review',**args)
