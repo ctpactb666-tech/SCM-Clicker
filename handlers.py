@@ -48,6 +48,7 @@ except ImportError:
 from database import Database
 from keyboards import Keyboards
 from giveaway_naming import event_title, event_button, GIVEAWAY_BUTTON, MEGA_PARTY_BUTTON, LEGACY_GIVEAWAY_BUTTON
+from party_announcement_media import round_media
 from background import send_message_with_background, send_callback_with_background
 from config import config, get_min_tickets, get_min_ruby, build_miniapp_url
 from models import Participant, ParticipantRole, SessionLocal
@@ -11442,6 +11443,7 @@ async def handle_admin_topup_start_btn(message: Message):
     await render_topup_slot_picker(message, message.from_user.id)
 
 class CollectionAnnouncementStates(StatesGroup):
+    waiting_media = State()
     waiting_text = State()
     waiting_time = State()
 
@@ -11476,6 +11478,8 @@ ANNOUNCEMENT_REPLY_ACTIONS = {
     "✏️ Изменить анонс": "edit",
     "🕒 Изменить время": "time",
     "📤 Опубликовать анонс": "send",
+    "🖼 Фото или видео анонса": "media",
+    "🗑 Удалить медиа анонса": "clear_media",
 }
 
 
@@ -11586,17 +11590,26 @@ async def publish_current_scm_announcement(bot, slot: int, *, force: bool = Fals
             if not chat_id or not topic_id:
                 raise ValueError("Топик выбранного сбора не привязан")
             content = build_scm_announcement_public_text(db, slot, body, time_hhmm)
+            media = round_media(db, slot)
+            previous_media = db.get_setting(f"scm_announcement_media_message:{slot}", "")
 
         info = await bot.get_me()
         keyboard = scm_collection_announcement_keyboard(slot, info.username)
         # Publish before deletion: a Telegram error must not erase the last
         # announcement from the topic.
+        sent_media = None
         try:
+            if media:
+                sender = bot.send_photo if media["kind"] == "photo" else bot.send_video
+                sent_media = await sender(chat_id, media["file_id"], message_thread_id=topic_id)
             sent = await bot.send_message(
                 chat_id, content, message_thread_id=topic_id,
                 reply_markup=keyboard, parse_mode=None,
             )
         except Exception as exc:
+            if sent_media:
+                try: await bot.delete_message(chat_id, sent_media.message_id)
+                except Exception: logger.warning("Не удалось удалить новый медиа-анонс №%s", slot)
             logger.exception("Не удалось переопубликовать анонс сбора №%s", slot)
             raise ValueError("Telegram не принял новый анонс; прежний сохранён") from exc
         try:
@@ -11610,13 +11623,24 @@ async def publish_current_scm_announcement(bot, slot: int, *, force: bool = Fals
                         raise ValueError("Привязка топика изменилась при публикации")
                     collection.announcement_message_id = sent.message_id
                     db.db.commit()
+                if sent_media or previous_media:
+                    db.set_setting(f"scm_announcement_media_message:{slot}", json.dumps([chat_id,sent_media.message_id]) if sent_media else "")
         except Exception:
+            if sent_media:
+                try: await bot.delete_message(chat_id, sent_media.message_id)
+                except Exception: logger.warning("Не удалось удалить несохранённое медиа №%s", slot)
             try:
                 await bot.delete_message(chat_id, sent.message_id)
             except Exception:
                 logger.exception("Не удалось удалить несохранённый новый анонс №%s", slot)
             raise
 
+        if previous_media:
+            try:
+                old_media = json.loads(previous_media)
+                if isinstance(old_media,list) and len(old_media)==2 and all(type(v) is int for v in old_media):
+                    await bot.delete_message(*old_media)
+            except Exception: logger.warning("Не удалось удалить прежнее медиа сбора №%s", slot)
         if old_id and old_chat and (old_chat, old_id) != (chat_id, sent.message_id):
             try:
                 await bot.delete_message(old_chat, old_id)
@@ -11670,6 +11694,7 @@ async def show_scm_announcement_slot(message, slot: int, *, real_user_id: int = 
             keyboard=[
                 [KeyboardButton(text="✏️ Изменить анонс")],
                 [KeyboardButton(text="🕒 Изменить время")],
+                [KeyboardButton(text="🖼 Фото или видео анонса"), KeyboardButton(text="🗑 Удалить медиа анонса")],
                 [KeyboardButton(text="📤 Опубликовать анонс")],
                 [KeyboardButton(text="🔙 Назад")],
             ],
@@ -11695,7 +11720,7 @@ async def scm_announcement_navigation(callback: CallbackQuery, state: FSMContext
         return
     try:
         parts = (callback.data or "").split(":")
-        if len(parts) != 3 or parts[1] not in ("picker", "show", "edit", "time", "send"):
+        if len(parts) != 3 or parts[1] not in ("picker", "show", "edit", "time", "send", "media", "clear_media"):
             raise ValueError("Некорректная кнопка")
         action, slot = parts[1], int(parts[2])
         if action != "picker" and slot not in (1, 2):
@@ -11708,6 +11733,19 @@ async def scm_announcement_navigation(callback: CallbackQuery, state: FSMContext
         elif action == "show":
             await state.clear()
             await show_scm_announcement_slot(callback.message, slot, real_user_id=callback.from_user.id)
+        elif action in ("media", "clear_media"):
+            if not is_super_admin(callback.from_user.id):
+                await callback.answer("Только суперадминистратор", show_alert=True)
+                return
+            await state.clear()
+            if action == "clear_media":
+                with Database() as db:
+                    db.set_setting(f"scm_announcement_media:{slot}", "")
+                await report_scm_announcement_publication(callback.message, slot)
+            else:
+                await state.update_data(scm_announce_slot=slot)
+                await state.set_state(CollectionAnnouncementStates.waiting_media)
+                await callback.message.answer(f"Сбор №{slot}: пришлите фото или MP4-видео до 20 МБ. Отмена: /cancel")
         elif action in ("edit", "time"):
             with Database() as db:
                 body, current_time = get_scm_announcement_snapshot(db, slot)
@@ -11743,6 +11781,29 @@ async def scm_announcement_navigation(callback: CallbackQuery, state: FSMContext
         await callback.answer(str(exc)[:180], show_alert=True)
         return
     await callback.answer()
+
+
+@router.message(CollectionAnnouncementStates.waiting_media)
+async def scm_announcement_media_input(message: Message, state: FSMContext):
+    if message.chat.type != "private" or not is_super_admin(message.from_user.id):
+        return
+    if (message.text or "").strip().lower() in ("/cancel", "отмена", "🔙 назад"):
+        await state.clear()
+        await message.answer("Изменение медиа отменено.")
+        return
+    slot = (await state.get_data()).get("scm_announce_slot")
+    if slot not in (1, 2):
+        await state.clear()
+        return
+    media = message.photo[-1] if message.photo else message.video
+    if not media or (media.file_size or 0) > 20*1024*1024 or (message.video and message.video.mime_type not in (None, "video/mp4")):
+        await message.answer("Пришлите фото или MP4-видео до 20 МБ.")
+        return
+    with Database() as db:
+        db.set_setting(f"scm_announcement_media:{slot}", json.dumps({"kind":"photo" if message.photo else "video", "file_id":media.file_id}))
+    await state.clear()
+    await message.answer(f"Медиа сбора №{slot} сохранено для Telegram и Android.")
+    await report_scm_announcement_publication(message, slot)
 
 
 @router.message(CollectionAnnouncementStates.waiting_text)

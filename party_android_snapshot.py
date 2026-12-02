@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 import os
 import re
 from giveaway_naming import event_title, event_button
+from party_announcement_media import media_meta
 
 SCHEMA_VERSION = 1
 REFRESH_SECONDS = 30
@@ -102,6 +103,7 @@ def public_giveaway(db):
     return {
         "id": giveaway.id, "title": event_title(giveaway.description),
         "button": event_button(giveaway.description), "description": str(giveaway.description or ""),
+        "media": media_meta({"kind":getattr(giveaway,"media_type",None),"file_id":getattr(giveaway,"media_file_id",None)}),
         "day": giveaway.event_day, "month": giveaway.event_month,
         "year": giveaway.event_year, "time": giveaway.event_time or "",
         "total_tickets": max(0, int(giveaway.total_tickets or 0)),
