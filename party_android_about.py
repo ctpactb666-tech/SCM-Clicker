@@ -16,6 +16,8 @@ TEAM = 'Заказчик|@Scm_maria|Мария\nРазработчик|@Ivan_Ame
 ROLES = ('Заказчик','Разработчик','Тестер','Модератор','Помощник')
 
 def install(md):
+    from party_android_stars import install as install_stars
+    install_stars(md)
     Table('party_android_about', md, Column('key', String(32), primary_key=True), Column('value', Text, nullable=False))
     Table('party_android_donations', md, Column('id', Integer, primary_key=True, autoincrement=True),
           Column('uid', BigInteger, nullable=False), Column('nickname', String(100), nullable=False),
@@ -54,7 +56,8 @@ def handle(conn, uid, role, nickname, now, action, data, production=False):
         if not history.strip() or history==LEGACY_HISTORY: history=HISTORY
         from party_android_ton import overview
         approved,own=overview(conn,uid,now)
-        return dict(history=history,founded=values.get('founded','').strip() or FOUNDED,team=team,wallet=WALLET,wallet_link=WALLET_LINK,donations=approved,own=own,pending=[],can_edit=owner,team_raw=raw if owner else '',automatic_ton=True)
+        from party_android_stars import overview as stars_overview,username as stars_username
+        return dict(stars_available=bool(stars_username()),stars_own=stars_overview(conn,uid),history=history,founded=values.get('founded','').strip() or FOUNDED,team=team,wallet=WALLET,wallet_link=WALLET_LINK,donations=approved,own=own,pending=[],can_edit=owner,team_raw=raw if owner else '',automatic_ton=True)
     if action=='about_save':
         if not owner: raise ChatError('forbidden',403)
         if data.get('confirm') is not True: raise ChatError('confirmation_required')
@@ -67,6 +70,9 @@ def handle(conn, uid, role, nickname, now, action, data, production=False):
         for k,v in [('history',history),('founded',founded.strip()),('team',raw)]:
             upsert(conn,settings,{'key':k},{'value':v})
         return {'saved':True}
+    if action=='stars_invoice':
+        from party_android_stars import create
+        return create(conn,uid,now,data)
     if action=='donation_invoice':
         from party_android_ton import create_invoice
         return create_invoice(conn,uid,nickname,now,data)

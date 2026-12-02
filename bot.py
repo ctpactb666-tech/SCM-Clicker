@@ -540,6 +540,8 @@ async def main():
     dp.include_router(security_router)
     from guest_usage_admin import router as guest_usage_router
     dp.include_router(guest_usage_router)
+    from party_android_stars import make_router as make_stars_router
+    dp.include_router(make_stars_router())
     dp.include_router(router)
     dp.include_router(group_router)
     dp.include_router(debug_router)
