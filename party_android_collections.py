@@ -217,26 +217,19 @@ class Collections:
         from database import Database
         if not isinstance(data, dict):
             raise ChatError('invalid_request')
-        with self.engine.connect() as conn:
-            uid, role, _ = self.actor(conn, token)
-        if action in ('game_profiles','game_profile_create','game_profile_switch'):
-            from party_android_game_profiles import handle
-            with Database() as db: return handle(db,uid,action,data)
         if action == 'overlay_schedule':
-            if role not in ('admin','superadmin'): raise ChatError('forbidden',403)
             import time
             from party_android_notifications import staff_overlay_schedule
             with self.engine.connect() as conn:
-                _, live_role, _ = self.actor(conn,token)
+                uid, live_role, _ = self.actor(conn,token)
                 if live_role not in ('admin','superadmin'): raise ChatError('forbidden',403)
                 return staff_overlay_schedule(conn,uid,time.time())
         if action == 'staff_inbox':
-            if role not in ('admin','superadmin'): raise ChatError('forbidden',403)
             import time
             from party_android_notifications import staff_receipt_events
             with self.engine.connect() as conn:
                 # Revalidate the actor on the same connection as the queue read.
-                _, live_role, _ = self.actor(conn,token)
+                uid, live_role, _ = self.actor(conn,token)
                 if live_role not in ('admin','superadmin'): raise ChatError('forbidden',403)
                 tasks=staff_receipt_events(conn,time.time())
                 from models import Participant, NicknameRegistry
@@ -252,6 +245,11 @@ class Collections:
                         nick,tag=names.get(e['target_uid'],('',''))
                         e.update(nickname=nick or '',tag=tag or '')
                 return {'tasks':sorted(tasks,key=lambda e:(e['created'],e['id']),reverse=True),'count':len(tasks)}
+        with self.engine.connect() as conn:
+            uid, role, _ = self.actor(conn, token)
+        if action in ('game_profiles','game_profile_create','game_profile_switch'):
+            from party_android_game_profiles import handle
+            with Database() as db: return handle(db,uid,action,data)
         if action == 'wallet':
             with Database() as db:
                 return wallet_summary(db, uid)
@@ -514,7 +512,7 @@ def install_routes(app):
         auth=req.headers.get('Authorization',''); token=auth[7:] if auth.startswith('Bearer ') else ''
         try: data=await req.json()
         except (ValueError,UnicodeError): return reply({'error':'invalid_request'},400)
-        try: result=await run_background_db(service.call,token,action,data)
+        try: result=await run_background_db(service.call,token,action,data,operation_label=f"android.collections.{action}")
         except ChatError as exc: return reply({'error':exc.code},exc.status)
         if action == 'invite_game':
             task=asyncio.create_task(deliver_invite(dict(result)))
