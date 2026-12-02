@@ -231,6 +231,18 @@ class Collections:
                 _, live_role, _ = self.actor(conn,token)
                 if live_role not in ('admin','superadmin'): raise ChatError('forbidden',403)
                 tasks=staff_receipt_events(conn,time.time())
+                from models import Participant, NicknameRegistry
+                ids={e['target_uid'] for e in tasks}
+                if ids:
+                    p=Participant.__table__
+                    names={row.user_id:(row.game_nickname,row.game_tag) for row in conn.execute(
+                        select(p.c.user_id,p.c.game_nickname,p.c.game_tag).where(p.c.user_id.in_(ids)))}
+                    n=NicknameRegistry.__table__
+                    for row in conn.execute(select(n.c.user_id,n.c.game_nickname,n.c.game_tag).where(n.c.user_id.in_({i for i in ids if i>0}))):
+                        if row.game_nickname and row.game_tag: names[row.user_id]=(row.game_nickname,row.game_tag)
+                    for e in tasks:
+                        nick,tag=names.get(e['target_uid'],('',''))
+                        e.update(nickname=nick or '',tag=tag or '')
                 return {'tasks':sorted(tasks,key=lambda e:(e['created'],e['id']),reverse=True),'count':len(tasks)}
         if action == 'wallet':
             with Database() as db:
