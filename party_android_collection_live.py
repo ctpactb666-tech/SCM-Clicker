@@ -20,7 +20,7 @@ def _interesting(obj):
     if table in _TABLES: return True
     if table=='settings':
         key=str(getattr(obj,'key','') or '')
-        return key.startswith(('collection_','guest_admission','max_','min_','payment_','party_date','price_per_ticket','scm2_'))
+        return key=='party_time' or key.startswith(('collection_','guest_admission','max_','min_','payment_','party_date','price_per_ticket','scm2_'))
     return False
 
 def _before_flush(session, context, instances):
@@ -50,6 +50,31 @@ def install_hooks():
     for name,handler in (('before_flush',_before_flush),('do_orm_execute',_bulk),('after_commit',_after_commit),('after_rollback',_after_rollback)):
         if not event.contains(Session,name,handler): event.listen(Session,name,handler)
 
+async def prepare_live_socket(request, ws):
+    """The client/proxy can disconnect while a DB authorization is in flight."""
+    transport = request.transport
+    if transport is None or transport.is_closing():
+        return False
+    try:
+        await ws.prepare(request)
+        return True
+    except (ConnectionError, OSError):
+        return False
+    except AssertionError:
+        transport = request.transport
+        if transport is None or transport.is_closing():
+            return False
+        raise
+
+
+async def close_live_socket(ws):
+    if ws.prepared and not ws.closed:
+        try:
+            await ws.close()
+        except (ConnectionError, OSError):
+            pass
+
+
 def install_routes(app,service):
     from aiohttp import web,WSMsgType
     from party_android_auth import enabled,TOKEN
@@ -63,17 +88,18 @@ def install_routes(app,service):
         auth=request.headers.get('Authorization','')
         token=auth[7:] if auth.startswith('Bearer ') else ''
         if not TOKEN.fullmatch(token): raise web.HTTPUnauthorized()
+        ws=web.WebSocketResponse(heartbeat=25,max_msg_size=256,compress=False)
+        if not ws.can_prepare(request).ok: raise web.HTTPBadRequest(text='WebSocket upgrade required')
         key=digest(token)
         if key in active or len(active)>=128: raise web.HTTPTooManyRequests()
         active.add(key)
         signal=asyncio.Event()
         item=(asyncio.get_running_loop(),signal)
-        ws=web.WebSocketResponse(heartbeat=25,max_msg_size=256,compress=False)
         try:
             try: await run_background_db(service.call,token,'chat_live_revision',{})
             except ChatError as e: return web.json_response({'error':e.code},status=e.status)
             with _lock: _subscribers.add(item)
-            await ws.prepare(request)
+            if not await prepare_live_socket(request,ws): return web.Response(status=499)
             await ws.send_json({'type':'refresh'})
             loop=asyncio.get_running_loop(); auth_due=loop.time()+30
             while not ws.closed:
@@ -100,8 +126,10 @@ def install_routes(app,service):
                         await ws.close(code=1008,message=b'access ended'); break
                     auth_due=loop.time()+30
             return ws
+        except (ConnectionError, OSError):
+            return ws if ws.prepared else web.Response(status=499)
         finally:
             with _lock: _subscribers.discard(item)
             active.discard(key)
-            if ws.prepared and not ws.closed: await ws.close()
+            await close_live_socket(ws)
     app.router.add_get('/api/party/android/collections-live',socket)

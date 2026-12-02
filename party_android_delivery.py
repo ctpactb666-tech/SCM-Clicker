@@ -230,6 +230,7 @@ def install_routes(app, service):
     from party_android_chat import ChatError
     from db_offload import run_background_db
     active=set()
+    from party_android_collection_live import prepare_live_socket, close_live_socket
     async def socket(request):
         if not enabled(): raise web.HTTPServiceUnavailable()
         auth=request.headers.get('Authorization',''); token=auth[7:] if auth.startswith('Bearer ') else ''
@@ -242,7 +243,7 @@ def install_routes(app, service):
         try:
             try: previous=(await run_background_db(service.call,token,'realtime_state',{}))['revision']
             except ChatError as e: return web.json_response({'error':e.code},status=e.status)
-            await ws.prepare(request)
+            if not await prepare_live_socket(request,ws): return web.Response(status=499)
             await ws.send_json({'type':'refresh','poll_seconds':POLL_SECONDS})
             loop=asyncio.get_running_loop(); deadline=loop.time()+POLL_SECONDS
             while not ws.closed:
@@ -261,9 +262,11 @@ def install_routes(app, service):
                     await ws.send_json({'type':'refresh'}); previous=state
                 deadline=loop.time()+POLL_SECONDS
             return ws
+        except (ConnectionError, OSError):
+            return ws if ws.prepared else web.Response(status=499)
         finally:
             active.discard(key)
-            if ws.prepared and not ws.closed: await ws.close()
+            await close_live_socket(ws)
     app.router.add_get('/api/party/android/realtime',socket)
     waiters=set()
     app['scm_chat_waiters']=waiters
@@ -280,7 +283,7 @@ def install_routes(app, service):
         signal=asyncio.Event()
         waiters.add(signal)
         try:
-            await ws.prepare(request)
+            if not await prepare_live_socket(request,ws): return web.Response(status=499)
             await ws.send_json({'type':'refresh','revision':state['revision']})
             signal.set() # cover a commit during the initial handshake
             while not ws.closed:
@@ -304,9 +307,11 @@ def install_routes(app, service):
                     await ws.send_json({'type':'refresh','revision':fresh['revision']})
                     state=fresh
             return ws
+        except (ConnectionError, OSError):
+            return ws if ws.prepared else web.Response(status=499)
         finally:
             waiters.discard(signal)
-            if ws.prepared and not ws.closed: await ws.close()
+            await close_live_socket(ws)
     app.router.add_get('/api/party/android/chat-live',scm_chat_socket)
     from party_android_collection_live import install_routes as install_collection_live
     install_collection_live(app,service)

@@ -2,7 +2,8 @@ import asyncio
 import unittest
 from sqlalchemy import create_engine,Column,Integer,String
 from sqlalchemy.orm import declarative_base,Session
-from party_android_collection_live import install_hooks,_subscribers,_lock
+from party_android_collection_live import install_hooks,_subscribers,_lock,prepare_live_socket
+from unittest.mock import AsyncMock, Mock
 
 Base=declarative_base()
 class Entry(Base):
@@ -14,6 +15,21 @@ class Unrelated(Base):
     id=Column(Integer,primary_key=True)
 
 class CollectionLiveTests(unittest.IsolatedAsyncioTestCase):
+    async def test_disconnected_handshake_is_not_server_error(self):
+        request=Mock(transport=None)
+        ws=Mock(prepare=AsyncMock())
+        self.assertFalse(await prepare_live_socket(request,ws))
+        ws.prepare.assert_not_awaited()
+        request.transport=Mock(is_closing=Mock(return_value=False))
+        async def disconnect(_):
+            request.transport=None
+            raise AssertionError('transport is not None')
+        ws.prepare.side_effect=disconnect
+        self.assertFalse(await prepare_live_socket(request,ws))
+        request.transport=Mock(is_closing=Mock(return_value=False))
+        ws.prepare.side_effect=AssertionError('unrelated assertion')
+        with self.assertRaises(AssertionError): await prepare_live_socket(request,ws)
+
     async def test_only_committed_collection_mutations_signal(self):
         install_hooks()
         engine=create_engine('sqlite://')
