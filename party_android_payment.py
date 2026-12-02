@@ -10,6 +10,15 @@ from party_android_receipts import MAX_MEDIA, media_type
 from help_guides import BANK_RECEIPT_REQUIRED, BANK_RECEIPT_REVIEW
 
 log = logging.getLogger(__name__)
+
+def upload_error_location(exc):
+    # Only frame names and line numbers. Never log exception text, URLs,
+    # receipt bytes, credentials or local variables.
+    import traceback
+    from pathlib import Path
+    frames=traceback.extract_tb(exc.__traceback__)
+    return ' > '.join(f'{Path(frame.filename).name}:{frame.lineno}:{frame.name}' for frame in frames[-8:])
+
 TERMS = 'Взнос в игру. '+BANK_RECEIPT_REQUIRED+' Место до отправки чека не занято. При истечении срока не оплачивайте повторно, обратитесь к администратору.'
 SPONSOR_TERMS = 'Денежный перевод не требуется. Пришлите скриншот алмазов. Место до скриншота не занято.'
 
@@ -387,7 +396,7 @@ def install_routes(app):
                     except ChatError:
                         raise
                     except Exception as exc:
-                        log.warning('Native receipt staging failed: %s',type(exc).__name__)
+                        log.warning('SCM_RECEIPT trace=%s phase=%s exception=%s location=%s',trace,phase,type(exc).__name__,upload_error_location(exc))
                         raise ChatError('receipt_storage_unavailable',502) from exc
                     phase='database_commit'
                     result=await run_background_db(service.call,token(req),prefix+'upload_commit',data,file_id)
@@ -406,7 +415,7 @@ def install_routes(app):
                 log.warning('SCM_RECEIPT trace=%s phase=%s exception=TimeoutError',trace,phase)
                 return response({'error':'upload_failed_check_status','trace':trace,'phase':phase},502)
             except Exception as exc:
-                log.error('SCM_RECEIPT trace=%s phase=%s exception=%s',trace,phase,type(exc).__name__)
+                log.error('SCM_RECEIPT trace=%s phase=%s exception=%s location=%s',trace,phase,type(exc).__name__,upload_error_location(exc))
                 return response({'error':'upload_failed_check_status','trace':trace,'phase':phase},502)
     app.router.add_post('/api/party/android/payment/upload',upload)
     app.router.add_post('/api/party/android/payment/{action}',endpoint)
