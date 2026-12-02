@@ -31,6 +31,27 @@ class PaymentTests(unittest.TestCase):
         with Database() as db:
             p=db.get_participant(self.uid); self.assertEqual(p.role,ParticipantRole.PENDING); self.assertEqual(p.pending_tickets,2)
             self.assertEqual(db.get_collection_entry(2,self.uid).receipt_status,'pending')
+    def test_native_receipt_visible_in_shared_moderator_queue(self):
+        from party_android_receipts import Receipts
+        staff=Receipts(self.engine,lambda c,t:(55,'admin','Moderator'))
+        with Database() as db: db.set_setting('dynamic_admin_ids','55')
+        for slot in (1,2):
+            draft=self.begin(slot)
+            file_id='android-proof-'+str(slot)
+            self.call('upload_commit',draft,file_id)
+            pending=staff.call('staff-test','pending',{'slot':slot})
+            row=next(row for row in pending['receipts'] if row['uid']==self.uid)
+            self.assertEqual(row['status'],'pending')
+            args={'slot':slot,'uid':self.uid,'round':pending['round'],'receipt_token':row['receipt_token']}
+            self.assertEqual(staff.call('staff-test','media',args),file_id)
+            with Database() as db:
+                if slot==1:
+                    self.assertEqual(db.get_participant(self.uid).receipt_file_id,file_id)
+                else:
+                    self.assertEqual(db.get_collection_entry(2,self.uid).receipt_file_id,file_id)
+        # Repeated upload must never overwrite the existing proof.
+        with self.assertRaises(ChatError):self.call('upload_commit',draft,'duplicate-proof')
+
     def test_sponsor_no_charge(self):
         for slot in (1,2):
             d=self.begin(slot,'ruby',200); self.assertEqual(d['price'],0); self.assertEqual(d['details'],''); self.assertEqual(self.call('upload_commit',d,'sponsor'+str(slot))['status'],'pending')
