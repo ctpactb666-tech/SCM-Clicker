@@ -90,3 +90,23 @@ class PaymentTests(unittest.TestCase):
         self.assertEqual(validate_media(buf.getvalue()),'image/png')
         for data in (b'<html>',b'\x89PNG\r\n\x1a\n',b'%PDF-1.7'):
             with self.assertRaises(Exception):validate_media(data)
+
+
+class ReceiptUploadBodyTests(unittest.IsolatedAsyncioTestCase):
+    async def test_stream_over_default_aiohttp_limit(self):
+        from party_android_payment import read_upload_body
+        class Stream:
+            async def iter_chunked(self, size):
+                for _ in range(32):
+                    yield b'x'*65536
+        raw=await read_upload_body(Stream(),2*1024*1024)
+        self.assertEqual(len(raw),2*1024*1024)
+        with self.assertRaises(ChatError):
+            await read_upload_body(Stream(),1024)
+    async def test_truncated_body(self):
+        from party_android_payment import read_upload_body
+        class Stream:
+            async def iter_chunked(self, size):
+                yield b'abc'
+        with self.assertRaises(ChatError):
+            await read_upload_body(Stream(),4)

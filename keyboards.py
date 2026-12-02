@@ -39,8 +39,10 @@ class Keyboards:
         # staff or registered users while public bank access is enabled.
         if show_bank:
             keyboard.append([KeyboardButton(text="🏦 SCM E Банк")])
-        if show_giveaway:
-            keyboard.append([KeyboardButton(text=show_giveaway if isinstance(show_giveaway, str) else "🎁 Розыгрыши")])
+        if isinstance(show_giveaway, str) and show_giveaway:
+            keyboard.append([KeyboardButton(text=show_giveaway)])
+        elif show_giveaway:
+            keyboard.append([KeyboardButton(text="🎁 Розыгрыши")])
         # Existing game submenu and all its launchers remain unchanged.
         keyboard += [
             [KeyboardButton(text="🎮 Наши игры")],

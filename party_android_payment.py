@@ -248,6 +248,49 @@ def validate_media(raw):
     return mime
 
 
+async def read_upload_body(stream, size):
+    if type(size) is not int or not 0<size<=MAX_MEDIA:
+        raise ChatError('invalid_size',413)
+    raw=bytearray()
+    async for chunk in stream.iter_chunked(65536):
+        if len(raw)+len(chunk)>size or len(raw)+len(chunk)>MAX_MEDIA:
+            raise ChatError('invalid_size',413)
+        raw.extend(chunk)
+    if len(raw)!=size:
+        raise ChatError('invalid_size',400)
+    return bytes(raw)
+
+
+async def stage_receipt(bot, uid, raw, ext):
+    """Use only the verified owner's private chat, or an authorized reviewer's private chat."""
+    from aiogram.types import BufferedInputFile
+    from aiogram.exceptions import TelegramForbiddenError, TelegramBadRequest
+    from handlers import get_all_admin_ids
+    from utils import is_admin
+    from db_offload import run_background_db
+    def reviewers():
+        return list(dict.fromkeys(int(a) for a in get_all_admin_ids() if int(a)>0 and is_admin(int(a)) and int(a)!=uid))
+    async def send(target):
+        return await asyncio.wait_for(bot.send_document(target,BufferedInputFile(raw,filename='receipt.'+ext),caption='Документ заявки SCM Party. Статус проверяйте в приложении.',parse_mode=None),35)
+    try:
+        staged=await send(uid)
+    except (TelegramForbiddenError,TelegramBadRequest):
+        # The user may have blocked the bot after authenticating. Reviewers
+        # are already authorized to receive this proof; never send to a group.
+        staged=None
+        for target in await run_background_db(reviewers):
+            if not await run_background_db(is_admin,target): continue
+            try:
+                staged=await send(target)
+                break
+            except (TelegramForbiddenError,TelegramBadRequest):
+                continue
+        if staged is None: raise ChatError('receipt_storage_unavailable',502)
+    if not getattr(staged,'document',None) or not staged.document.file_id:
+        raise ChatError('receipt_storage_unavailable',502)
+    return staged.document.file_id
+
+
 def install_routes(app):
     from aiohttp import web
     from models import engine
@@ -280,18 +323,15 @@ def install_routes(app):
         async with lock:
             try:
                 await run_background_db(service.call,token(req),prefix+'upload_check',data)
-                raw=await asyncio.wait_for(req.read(),35)
-                if len(raw)!=size: return response({'error':'invalid_size'},400)
+                raw=await asyncio.wait_for(read_upload_body(req.content,size),35)
                 try: mime=await asyncio.to_thread(validate_media,raw)
                 except Exception: return response({'error':'invalid_media'},400)
                 from aiogram import Bot
-                from aiogram.types import BufferedInputFile
                 from config import config
                 ext={'application/pdf':'pdf','image/jpeg':'jpg','image/png':'png','image/webp':'webp'}[mime]
                 async with Bot(token=config.BOT_TOKEN) as bot:
-                    # Telegram owns the file_id; only the authenticated user's private bot chat receives the staging file.
-                    staged=await asyncio.wait_for(bot.send_document(abs(data['profile']),BufferedInputFile(raw,filename='receipt.'+ext),caption='Файл из SCM Party. Статус заявки проверяйте в приложении.'),35)
-                    result=await run_background_db(service.call,token(req),prefix+'upload_commit',data,staged.document.file_id)
+                    file_id=await stage_receipt(bot,abs(data['profile']),raw,ext)
+                    result=await run_background_db(service.call,token(req),prefix+'upload_commit',data,file_id)
                     try:
                         if is_topup:
                             from party_android_topup import notify_upload
@@ -300,6 +340,9 @@ def install_routes(app):
                     except Exception: log.exception('Receipt admin delivery failed after commit'); result['admin_deliveries']=0
                     return response({k:v for k,v in result.items() if not k.startswith('_') and k!='receipt_token'},201)
             except ChatError as e: return response({'error':e.code},e.status)
-            except Exception: log.exception('Native receipt upload failed'); return response({'error':'upload_failed_check_status'},502)
+            except asyncio.TimeoutError: return response({'error':'upload_failed_check_status'},502)
+            except Exception as exc:
+                log.error('Native receipt upload failed: %s',type(exc).__name__)
+                return response({'error':'upload_failed_check_status'},502)
     app.router.add_post('/api/party/android/payment/upload',upload)
     app.router.add_post('/api/party/android/payment/{action}',endpoint)
