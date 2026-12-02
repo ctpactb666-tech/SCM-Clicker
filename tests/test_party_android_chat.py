@@ -111,6 +111,19 @@ class ChatTests(unittest.TestCase):
         self.deny(403,3,'delete',room='scm',id=a)
         self.call(2,'delete',room='scm',id=a)
         self.assertTrue(self.call(3,'send',room='scm',body='Hello',client_key=key)['cleared'])
+    def test_delta_edits_deletes_and_clear(self):
+        a=self.send(3)
+        snapshot=self.call(4,'messages',room='scm')
+        b=self.send(4)
+        self.call(3,'edit',room='scm',id=a,body='edited')
+        change=self.call(4,'chat_delta',room='scm',revision=snapshot['revision'],epoch=0)
+        self.assertEqual([(m['id'],m['body']) for m in change['messages']],[(a,'edited'),(b,'Hello')])
+        self.call(2,'delete',room='scm',id=a)
+        deleted=self.call(4,'chat_delta',room='scm',revision=change['revision'],epoch=0)
+        self.assertEqual(deleted['deleted'],[a])
+        self.call(2,'clear',room='scm',confirm=True)
+        self.assertTrue(self.call(4,'chat_delta',room='scm',revision=deleted['revision'],epoch=0)['reset'])
+        self.deny(401,99,'chat_delta',room='scm',revision=0)
     def test_after_cursor(self):
         a,b,c=[self.send(3) for _ in range(3)]
         page=self.call(4,'messages',room='scm',after=a,limit=1)

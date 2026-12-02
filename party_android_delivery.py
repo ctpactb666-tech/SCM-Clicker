@@ -219,6 +219,11 @@ def realtime_state(conn, uid, staff, now, live):
     return {'revision':hashlib.sha256(state.encode()).hexdigest()}
 
 
+def wake_scm_chat(app):
+    # Runs on the aiohttp event loop only, after the database transaction committed.
+    for event in tuple(app.get('scm_chat_waiters',())): event.set()
+
+
 def install_routes(app, service):
     from aiohttp import web, WSMsgType
     from party_android_auth import enabled
@@ -260,3 +265,46 @@ def install_routes(app, service):
             active.discard(key)
             if ws.prepared and not ws.closed: await ws.close()
     app.router.add_get('/api/party/android/realtime',socket)
+    waiters=set()
+    app['scm_chat_waiters']=waiters
+    async def scm_chat_socket(request):
+        if not enabled(): raise web.HTTPServiceUnavailable()
+        from party_android_auth import TOKEN
+        auth=request.headers.get('Authorization','')
+        token=auth[7:] if auth.startswith('Bearer ') else ''
+        if not TOKEN.fullmatch(token): raise web.HTTPUnauthorized()
+        if len(waiters)>=256: raise web.HTTPTooManyRequests()
+        try: state=await run_background_db(service.call,token,'chat_live_revision',{})
+        except ChatError as e: return web.json_response({'error':e.code},status=e.status)
+        ws=web.WebSocketResponse(heartbeat=25,max_msg_size=256,compress=False)
+        signal=asyncio.Event()
+        waiters.add(signal)
+        try:
+            await ws.prepare(request)
+            await ws.send_json({'type':'refresh','revision':state['revision']})
+            signal.set() # cover a commit during the initial handshake
+            while not ws.closed:
+                incoming=asyncio.create_task(ws.receive())
+                changed=asyncio.create_task(signal.wait())
+                try:
+                    done,_=await asyncio.wait((incoming,changed),timeout=15,return_when=asyncio.FIRST_COMPLETED)
+                    if incoming in done:
+                        msg=incoming.result()
+                        if msg.type in (WSMsgType.CLOSE,WSMsgType.CLOSED,WSMsgType.ERROR): break
+                        await ws.close(code=1008,message=b'read only'); break
+                    signal.clear()
+                finally:
+                    for task in (incoming,changed):
+                        if not task.done(): task.cancel()
+                    await asyncio.gather(incoming,changed,return_exceptions=True)
+                try: fresh=await run_background_db(service.call,token,'chat_live_revision',{})
+                except ChatError:
+                    await ws.close(code=1008,message=b'access ended'); break
+                if fresh!=state:
+                    await ws.send_json({'type':'refresh','revision':fresh['revision']})
+                    state=fresh
+            return ws
+        finally:
+            waiters.discard(signal)
+            if ws.prepared and not ws.closed: await ws.close()
+    app.router.add_get('/api/party/android/chat-live',scm_chat_socket)
