@@ -68,6 +68,15 @@ class ChatTests(unittest.TestCase):
         mid=self.send(3); self.deny(403,2,'edit',room='scm',id=mid,body='x')
         self.call(3,'edit',room='scm',id=mid,body='new')
         self.assertEqual(self.call(4,'messages',room='scm')['messages'][0]['body'],'new')
+    def test_bulk_delete_atomic_permissions(self):
+        a=self.send(3); b=self.send(4); c=self.send(3)
+        self.deny(403,3,'delete_many',room='scm',ids=[a,b])
+        self.assertEqual(len(self.call(3,'messages',room='scm')['messages']),3)
+        self.assertEqual(self.call(3,'delete_many',room='scm',ids=[a,c])['deleted'],2)
+        self.now+=2*86400+1
+        self.deny(403,4,'delete_many',room='scm',ids=[b])
+        self.assertEqual(self.call(2,'delete_many',room='scm',ids=[b])['deleted'],1)
+        self.assertEqual(self.call(3,'messages',room='scm')['messages'],[])
     def test_edit_window_original_creation_time(self):
         a=self.send(3)
         self.now+=299

@@ -454,6 +454,23 @@ class Chat:
                     conn.execute(insert(SEND_KEY).values(uid=uid,key=key,fingerprint=fingerprint,message_id=mid,expires=now+7*86400))
                 bump(rid,mid)
                 return {'id':mid}
+            if action == 'delete_many':
+                ids=data.get('ids')
+                if not isinstance(ids,list) or not 1<=len(ids)<=100 or any(type(mid) is not int or mid<=0 for mid in ids) or len(set(ids))!=len(ids):
+                    raise ChatError('invalid_request')
+                # Authorize the complete selection before mutating anything.
+                targets=[message(mid) for mid in ids]
+                for m in targets:
+                    if m['uid']!=uid and not staff: raise ChatError('forbidden',403)
+                    if not staff and now-m['created']>DELETE_WINDOW: raise ChatError('delete_window_expired',403)
+                for m in targets:
+                    mid=m['id']
+                    conn.execute(update(MSG).where(MSG.c.id==mid).values(deleted=True,body=''))
+                    conn.execute(delete(REACT).where(REACT.c.message==mid))
+                    if r['pinned']==mid: conn.execute(update(ROOM).where(ROOM.c.id==rid).values(pinned=None))
+                    log(rid,'delete',mid)
+                    bump(rid,mid)
+                return {'ok':True,'deleted':len(targets)}
             if action in ('edit','delete','reaction','pin'):
                 m = message(data.get('id'))
                 mid = m['id']
@@ -521,7 +538,7 @@ def install_routes(app):
     from models import engine
     from party_android_auth import enabled
     service = Chat(engine)
-    actions = {'rooms','support','create','members','rename','archive','delete_room','archived_rooms','messages','send','edit','delete','reaction','pin','clear','mute','audit','heartbeat','profile','avatar_set','avatar_get','avatar_remove','user_profile','room_details','room_avatar_set','room_avatar_get','mark_read','sync','chat_delta','notification_settings','notification_settings_set','notifications','notification_ack','device_register','device_unregister','release_latest','release_candidate_latest','release_promote','release_history','release_activation_status','release_activate','about_get','about_save','donation_submit','donation_review','donation_invoice','donation_comment'}
+    actions = {'rooms','support','create','members','rename','archive','delete_room','archived_rooms','messages','send','edit','delete','delete_many','reaction','pin','clear','mute','audit','heartbeat','profile','avatar_set','avatar_get','avatar_remove','user_profile','room_details','room_avatar_set','room_avatar_get','mark_read','sync','chat_delta','notification_settings','notification_settings_set','notifications','notification_ack','device_register','device_unregister','release_latest','release_candidate_latest','release_promote','release_history','release_activation_status','release_activate','about_get','about_save','donation_submit','donation_review','donation_invoice','donation_comment'}
     async def endpoint(request):
         def response(data,status=200):
             return web.json_response(data,status=status,headers={'Cache-Control':'no-store'})
@@ -539,7 +556,7 @@ def install_routes(app):
             return response({'error':'invalid_request'},400)
         try:
             result=await run_background_db(service.call,token,action,data)
-            if action in ('send','edit','delete','reaction','pin','clear','mute') and data.get('room')=='scm':
+            if action in ('send','edit','delete','delete_many','reaction','pin','clear','mute') and data.get('room')=='scm':
                 from party_android_delivery import wake_scm_chat
                 wake_scm_chat(app)
             return response(result)
