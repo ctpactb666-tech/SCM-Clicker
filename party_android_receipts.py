@@ -337,6 +337,26 @@ def install_routes(app):
     from party_android_auth import enabled
     from db_offload import run_background_db
     service=Receipts(engine)
+    import asyncio
+    deliveries=set()
+
+    async def deliver_review(action,result):
+        try:
+            if action=='topup_review':
+                from party_android_topup import notify_review as notify_topup
+                await notify_topup(result)
+            else:
+                await notify_review(result)
+        except Exception:
+            log.exception('Receipt notification failed after commit')
+
+    async def drain_review_deliveries(_app):
+        if deliveries:
+            _,pending=await asyncio.wait(tuple(deliveries),timeout=30)
+            for task in pending: task.cancel()
+            if pending: await asyncio.gather(*pending,return_exceptions=True)
+
+    app.on_cleanup.append(drain_review_deliveries)
     async def endpoint(req):
         def reply(data,status=200): return web.json_response(data,status=status,headers={'Cache-Control':'no-store'})
         if not enabled(): return reply({'error':'unavailable'},503)
@@ -353,12 +373,12 @@ def install_routes(app):
                 if await run_background_db(service.call,token,action,data)!=result: raise ChatError('stale_selection',409)
                 return web.Response(body=raw,content_type=mime,headers={'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Content-Disposition':'attachment'})
             if action in ('review','topup_review'):
-                try:
-                    if action=='topup_review':
-                        from party_android_topup import notify_review as notify_topup
-                        result['delivery']=await notify_topup(result)
-                    else: result['delivery']=await notify_review(result)
-                except Exception: log.exception('Receipt notification failed after commit'); result['delivery']={'user_notified':False,'board_refresh':False,'cards_attempted':False}
+                # The review transaction is already committed. Network delivery
+                # is not part of the decision acknowledgement.
+                task=asyncio.create_task(deliver_review(action,dict(result)))
+                deliveries.add(task)
+                task.add_done_callback(deliveries.discard)
+                result['delivery']={'pending':True}
                 result.pop('_file_id',None); result.pop('_copies',None)
             if action=='warn': result['notified']=await notify_warning(data['approval_id'],result)
             return reply(result)
