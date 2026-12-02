@@ -77,6 +77,20 @@ class ChatTests(unittest.TestCase):
         self.deny(403,4,'delete_many',room='scm',ids=[b])
         self.assertEqual(self.call(2,'delete_many',room='scm',ids=[b])['deleted'],1)
         self.assertEqual(self.call(3,'messages',room='scm')['messages'],[])
+    def test_staff_deletes_forty_messages_in_one_batch(self):
+        ids=[]
+        for i in range(40):
+            ids.append(self.send((i%4)+1))
+            self.now+=11
+        self.now+=3*86400
+        before=self.call(3,'sync',room='scm',revision=0)
+        self.assertEqual(self.call(2,'delete_many',room='scm',ids=ids)['deleted'],40)
+        self.assertEqual(self.call(1,'delete_many',room='scm',ids=ids)['deleted'],0)
+        self.assertEqual(self.call(3,'messages',room='scm')['messages'],[])
+        after=self.call(3,'sync',room='scm',revision=before['revision'])
+        self.assertTrue(after['changed'])
+        self.assertEqual(after['revision'],before['revision']+40)
+
     def test_edit_window_original_creation_time(self):
         a=self.send(3)
         self.now+=299

@@ -31,6 +31,13 @@ class PaymentTests(unittest.TestCase):
         with Database() as db:
             p=db.get_participant(self.uid); self.assertEqual(p.role,ParticipantRole.PENDING); self.assertEqual(p.pending_tickets,2)
             self.assertEqual(db.get_collection_entry(2,self.uid).receipt_status,'pending')
+    def test_paid_roles_cannot_overlap_in_same_collection(self):
+        for slot in (1,2):
+            d=self.begin(slot,'donat',2)
+            with self.assertRaises(ChatError):self.begin(slot,'ruby',200)
+            self.call('upload_commit',d,'role-proof-'+str(slot))
+            with self.assertRaises(ChatError):self.begin(slot,'ruby',200)
+
     def test_native_receipt_visible_in_shared_moderator_queue(self):
         from party_android_receipts import Receipts
         staff=Receipts(self.engine,lambda c,t:(55,'admin','Moderator'))
@@ -132,6 +139,7 @@ class PaymentTests(unittest.TestCase):
         from PIL import Image
         from party_android_payment import install_routes
 
+        staging_deleted=[]
         class FakeBot:
             @asynccontextmanager
             async def context(self): yield self
@@ -139,7 +147,8 @@ class PaymentTests(unittest.TestCase):
                 return SimpleNamespace(document=SimpleNamespace(file_id='http-proof'),message_id=100)
             async def send_photo(self,chat_id,photo,**kwargs):
                 return SimpleNamespace(photo=[SimpleNamespace(file_id='http-proof')],message_id=100)
-            async def delete_message(self,chat_id,message_id): return True
+            async def delete_message(self,chat_id,message_id):
+                staging_deleted.append((chat_id,message_id));return True
             async def send_message(self,*args,**kwargs): return True
 
         d=self.begin(2)
@@ -167,6 +176,7 @@ class PaymentTests(unittest.TestCase):
                     self.assertEqual(ok.status,201)
                     self.assertEqual((await ok.json())['status'],'pending')
                     self.assertEqual(self.call('state',d)['state'],'review')
+                    self.assertEqual(staging_deleted,[(self.uid,100)])
                     duplicate=await client.post(url,params=query,data=raw,headers=headers)
                     self.assertEqual(duplicate.status,409)
                     self.assertEqual((await duplicate.json())['phase'],'draft_check')
