@@ -271,7 +271,7 @@ async def stage_receipt(bot, uid, raw, ext):
     def reviewers():
         return list(dict.fromkeys(int(a) for a in get_all_admin_ids() if int(a)>0 and is_admin(int(a)) and int(a)!=uid))
     async def send(target):
-        return await asyncio.wait_for(bot.send_document(target,BufferedInputFile(raw,filename='receipt.'+ext),caption='Документ заявки SCM Party. Статус проверяйте в приложении.',parse_mode=None),35)
+        return await asyncio.wait_for(bot.send_document(target,BufferedInputFile(raw,filename='receipt.'+ext),caption='Документ SCM Party получен для сохранения. Это ещё не подтверждение заявки; дождитесь сообщения о результате.',parse_mode=None),35)
     try:
         staged=await send(uid)
     except (TelegramForbiddenError,TelegramBadRequest):
@@ -306,13 +306,34 @@ def install_routes(app):
         from config import config
         try:
             async with Bot(token=config.BOT_TOKEN) as bot:
-                if is_topup:
-                    from party_android_topup import notify_upload
-                    await notify_upload(bot,result)
-                else:
-                    await notify_admins(bot,result)
+                # The user's Telegram confirmation is independent of moderator
+                # fan-out; a slow or unavailable moderator cannot suppress it.
+                async def confirm_owner():
+                    try:
+                        doc = 'Скриншот' if result['role']=='ruby' else 'Чек'
+                        suffix = ' · докупка' if is_topup else ''
+                        await asyncio.wait_for(bot.send_message(
+                            abs(result['profile']),
+                            f"✅ {doc} сохранён · сбор №{result['slot']}{suffix}.\n"
+                            "Заявка передана на проверку. Статус общий для SCM Bot и Android. "
+                            "Повторно оплачивать участие не нужно.",
+                            parse_mode=None), timeout=12)
+                    except Exception:
+                        log.warning('Native receipt owner confirmation delivery failed')
+                async def deliver_staff():
+                    try:
+                        if is_topup:
+                            from party_android_topup import notify_upload
+                            count=await notify_upload(bot,result)
+                        else:
+                            count=await notify_admins(bot,result)
+                        if not count:
+                            log.warning('Committed native receipt has no confirmed Telegram moderator deliveries')
+                    except Exception:
+                        log.exception('Receipt admin delivery failed after commit')
+                await asyncio.gather(confirm_owner(),deliver_staff())
         except Exception:
-            log.exception('Receipt admin delivery failed after commit')
+            log.exception('Committed receipt notification session failed')
 
     async def drain_deliveries(_app):
         if deliveries:
