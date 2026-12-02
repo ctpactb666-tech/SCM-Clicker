@@ -308,3 +308,5 @@ def install_routes(app, service):
             waiters.discard(signal)
             if ws.prepared and not ws.closed: await ws.close()
     app.router.add_get('/api/party/android/chat-live',scm_chat_socket)
+    from party_android_collection_live import install_routes as install_collection_live
+    install_collection_live(app,service)
