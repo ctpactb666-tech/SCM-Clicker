@@ -137,7 +137,19 @@ class PaymentTests(unittest.TestCase):
                         self.assertEqual(failed.status,502)
                         problem=await failed.json()
                         self.assertEqual(problem['phase'],'telegram_storage')
-                        self.assertRegex(problem['trace'],r'^[a-f0-9]{12}
+                        self.assertEqual(len(problem['trace']),12)
+                        self.assertTrue(all(ch in '0123456789abcdef' for ch in problem['trace']))
+                    self.assertEqual(self.call('state',d)['state'],'draft')
+                    ok=await client.post(url,params=query,data=raw,headers=headers)
+                    self.assertEqual(ok.status,201)
+                    self.assertEqual((await ok.json())['status'],'pending')
+                    self.assertEqual(self.call('state',d)['state'],'review')
+                    duplicate=await client.post(url,params=query,data=raw,headers=headers)
+                    self.assertEqual(duplicate.status,409)
+                    self.assertEqual((await duplicate.json())['phase'],'draft_check')
+        asyncio.run(exercise())
+
+    def test_media_validation(self):
         from party_android_payment import validate_media
         from PIL import Image
         import io
