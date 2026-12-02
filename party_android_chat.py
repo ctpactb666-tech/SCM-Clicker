@@ -39,20 +39,28 @@ def install(md):
         Column('room', String(64), nullable=False, index=True), Column('actor', BigInteger, nullable=False),
         Column('action', String(32), nullable=False), Column('target', BigInteger),
         Column('created', Float, nullable=False))
+    install_chat_sync(md)
     return rooms, members, messages, reactions, mutes, audit
 
 
+def install_chat_sync(md):
+    CHAT_COUNTER = Table('party_chat_counters', md,
+        Column('key', String(64), primary_key=True), Column('value', BigInteger, nullable=False))
+    SEND_KEY = Table('party_chat_send_keys', md,
+        Column('uid', BigInteger, primary_key=True), Column('key', String(32), primary_key=True),
+        Column('fingerprint', String(64), nullable=False), Column('message_id', Integer, nullable=False),
+        Column('expires', Float, nullable=False, index=True))
+    CHAT_CHANGE = Table('party_chat_scm_changes', md,
+        Column('revision', BigInteger, primary_key=True, autoincrement=False),
+        Column('message_id', Integer), Column('created', Float, nullable=False))
+    return CHAT_COUNTER, SEND_KEY, CHAT_CHANGE
+
+
 ROOM, MEMBER, MSG, REACT, MUTE, AUDIT = install(MetaData())
+CHAT_COUNTER=ROOM.metadata.tables['party_chat_counters']
+SEND_KEY=ROOM.metadata.tables['party_chat_send_keys']
+CHAT_CHANGE=ROOM.metadata.tables['party_chat_scm_changes']
 PROFILE, DETAILS, READ = install_profiles(ROOM.metadata)
-CHAT_COUNTER = Table('party_chat_counters', ROOM.metadata,
-    Column('key', String(64), primary_key=True), Column('value', BigInteger, nullable=False))
-SEND_KEY = Table('party_chat_send_keys', ROOM.metadata,
-    Column('uid', BigInteger, primary_key=True), Column('key', String(32), primary_key=True),
-    Column('fingerprint', String(64), nullable=False), Column('message_id', Integer, nullable=False),
-    Column('expires', Float, nullable=False, index=True))
-CHAT_CHANGE = Table('party_chat_scm_changes', ROOM.metadata,
-    Column('revision', BigInteger, primary_key=True, autoincrement=False),
-    Column('message_id', Integer), Column('created', Float, nullable=False))
 SCM_CHAT_LIMIT = 100_000
 DELETE_WINDOW = 2 * 86400
 EDIT_WINDOW = 5 * 60
