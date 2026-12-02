@@ -4,6 +4,8 @@ The future native authentication layer must supply a verified Telegram ID.
 This module does not expose HTTP routes or issue credentials.
 """
 from datetime import datetime, timezone
+import os
+import re
 
 SCHEMA_VERSION = 1
 REFRESH_SECONDS = 30
@@ -85,6 +87,29 @@ def home_payload(role, identity, day, evening, *, now=None):
     }
 
 
+def public_giveaway(db):
+    """Project the existing published Telegram giveaway; never expose payment details."""
+    giveaway = db.get_active_giveaway()
+    if giveaway is None or not giveaway.is_active:
+        return None
+    participants = db.get_giveaway_participants(giveaway.id, status="paid")
+    grouped = {}
+    for p in participants:
+        grouped[p.user_id] = grouped.get(p.user_id, 0) + max(0, int(p.tickets or 0))
+    threshold = max(1, int(giveaway.raffle_threshold or 1))
+    username = os.getenv("BOT_USERNAME", "")
+    return {
+        "id": giveaway.id, "description": str(giveaway.description or ""),
+        "day": giveaway.event_day, "month": giveaway.event_month,
+        "year": giveaway.event_year, "time": giveaway.event_time or "",
+        "total_tickets": max(0, int(giveaway.total_tickets or 0)),
+        "min_tickets": max(1, int(giveaway.min_tickets or 1)),
+        "raffle_threshold": threshold, "confirmed_tickets": sum(grouped.values()),
+        "participants": len(grouped), "eligible": sum(v >= threshold for v in grouped.values()),
+        "bot_username": username if re.fullmatch(r"[A-Za-z0-9_]{5,32}", username) else None,
+    }
+
+
 def read_home(db, verified_telegram_id):
     """Call only after native session authentication; recheck current SCM access."""
     if type(verified_telegram_id) is not int or not 0 < verified_telegram_id < 2**63:
@@ -101,8 +126,10 @@ def read_home(db, verified_telegram_id):
     day, evening = _day_capacity(db), _evening_capacity(db)
     if day["open"]: day["min_diamonds"] = int(db._primary_live_setting("min_ruby_override", "200"))
     if evening["open"]: evening["min_diamonds"] = db.get_collection_two_thresholds()["min_ruby"]
-    return home_payload(
+    result = home_payload(
         "superadmin" if root else "admin" if staff else "user",
         registered_identity(db.db, db.android_guest_profile(verified_telegram_id)) or registered_identity(db.db, verified_telegram_id),
         day, evening,
     )
+    result["events"] = {"giveaway": public_giveaway(db)}
+    return result

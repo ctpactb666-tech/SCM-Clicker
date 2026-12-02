@@ -1,6 +1,8 @@
 """SCM Party Android home projection: no network or database needed."""
 import unittest
-from party_android_snapshot import capacity_card, home_payload
+from party_android_snapshot import capacity_card, home_payload, public_giveaway
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
 
 class PartyAndroidSnapshotTests(unittest.TestCase):
@@ -47,6 +49,24 @@ class PartyAndroidSnapshotTests(unittest.TestCase):
         self.assertEqual([x["capacity"]["guest"]["free"] for x in data["collections"]], [1, 5])
         self.assertNotIn("bank", data)
         self.assertNotIn("games", data)
+
+    def test_published_giveaway_projection_aggregates_confirmed_tickets(self):
+        db = Mock()
+        db.get_active_giveaway.return_value = SimpleNamespace(
+            id=5, is_active=True, description="Event", event_day=2, event_month=12,
+            event_year=2026, event_time="20:00", total_tickets=100, min_tickets=2,
+            raffle_threshold=5, payment_phone="secret")
+        db.get_giveaway_participants.return_value = [
+            SimpleNamespace(user_id=1, tickets=3), SimpleNamespace(user_id=1, tickets=2),
+            SimpleNamespace(user_id=2, tickets=1)]
+        with patch.dict("os.environ", {"BOT_USERNAME": "SCMPartyBot"}):
+            result = public_giveaway(db)
+        db.get_giveaway_participants.assert_called_once_with(5, status="paid")
+        self.assertEqual((result["participants"], result["confirmed_tickets"], result["eligible"]), (2, 6, 1))
+        self.assertNotIn("payment_phone", result)
+        self.assertNotIn("user_id", result)
+        db.get_active_giveaway.return_value = None
+        self.assertIsNone(public_giveaway(db))
 
     def test_bad_role_and_slot_rejected(self):
         with self.assertRaises(ValueError):
