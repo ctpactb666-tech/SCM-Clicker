@@ -1,7 +1,8 @@
 from bulk_delivery import remember_failure, clear_failure, skipped_delivery
 from private_replies import private_reply, cleanup_reply
 from roster_pagination import split_roster_message
-from delivery_reports import record_delivery_failure, send_delivery_failure_report, load_report, render_report
+from delivery_reports import (record_delivery_failure, send_delivery_failure_report, load_report, render_report,
+                              is_profile_button_error, without_profile_buttons)
 from collector_config import parse_collector_step, validate_collector, wizard_collector, configured_collector, collector_plain_lines, collector_round_token
 from aiogram import Router, types, F, BaseMiddleware
 from aiogram.filters import Command, StateFilter, CommandObject
@@ -1657,10 +1658,15 @@ async def send_broadcast_pin_copy(bot, text: str, photo: str = None, video: str 
         logger.warning(f"Не удалось продублировать рассылку в закреплённый топик: {e}")
         return
 
-    with Database() as db:
-        old_msg_id = db.get_setting('broadcast_pin_last_message_id', '')
-        if sent:
-            db.set_setting('broadcast_pin_last_message_id', str(sent.message_id))
+    def persist_pin_message():
+        with Database() as db:
+            old_msg_id = db.get_setting('broadcast_pin_last_message_id', '')
+            if sent:
+                db.set_setting('broadcast_pin_last_message_id', str(sent.message_id))
+            return old_msg_id
+
+    # Database I/O must not stall unrelated callbacks during a mass broadcast.
+    old_msg_id = await _run_bot_db(persist_pin_message)
 
     # Новое сообщение уже отправлено (и уже сохранено как "последнее") -
     # только теперь удаляем старое: тот же безопасный порядок "сначала
@@ -1835,8 +1841,13 @@ async def delivery_report_page(callback: CallbackQuery):
         await callback.answer("Отчёт заменён более новым. Откройте последнее уведомление.", show_alert=True)
         return
     text, keyboard = render_report(callback.from_user.id, report, int(parts[3]))
-    await safe_edit_text(callback.message, text, reply_markup=keyboard, parse_mode="HTML")
-    await callback.answer()
+    try:
+        await safe_edit_text(callback.message, text, reply_markup=keyboard, parse_mode="HTML")
+    except TelegramBadRequest as error:
+        if not is_profile_button_error(error):
+            raise
+        await safe_edit_text(callback.message, text, reply_markup=without_profile_buttons(keyboard), parse_mode="HTML")
+    await safe_callback_answer(callback)
 router.message.filter(F.chat.type == "private")
 router.callback_query.filter(F.message.chat.type == "private")
 
@@ -21687,12 +21698,15 @@ async def admin_broadcast_send(callback: CallbackQuery, state: FSMContext):
         await state.clear()
         return
 
-    with Database() as db:
-        db.set_setting('last_broadcast_text', broadcast_text)
-        pending_ids = [
-            p.user_id for p in db.get_participants_by_role(ParticipantRole.PENDING)
-            if not is_synthetic_no_id(p.user_id)
-        ]
+    def prepare_broadcast():
+        with Database() as db:
+            db.set_setting('last_broadcast_text', broadcast_text)
+            return [
+                p.user_id for p in db.get_participants_by_role(ParticipantRole.PENDING)
+                if not is_synthetic_no_id(p.user_id)
+            ]
+
+    pending_ids = await _run_bot_db(prepare_broadcast)
 
     await callback.answer("⏳ Рассылка начата, это может занять время...")
     await safe_edit_text(callback.message, "⏳ *Рассылка отправляется...*", parse_mode="Markdown")
@@ -24458,11 +24472,15 @@ async def admin_update_broadcast_send(callback: CallbackQuery):
         await callback.answer("⛔ Доступ запрещен", show_alert=True)
         return
 
-    with Database() as db:
-        saved_text = db.get_setting('update_broadcast_text', '')
-        saved_photo = db.get_setting('update_broadcast_photo', '') or None
-        saved_video = db.get_setting('update_broadcast_video', '') or None
-        saved_document = db.get_setting('update_broadcast_document', '') or None
+    def read_update_broadcast():
+        with Database() as db:
+            return (
+                db.get_setting('update_broadcast_text', ''),
+                db.get_setting('update_broadcast_photo', '') or None,
+                db.get_setting('update_broadcast_video', '') or None,
+                db.get_setting('update_broadcast_document', '') or None,
+            )
+    saved_text, saved_photo, saved_video, saved_document = await _run_bot_db(read_update_broadcast)
     if not saved_text and not saved_photo and not saved_video and not saved_document:
         await callback.answer("❌ Сначала введите текст через «✏️ Редактировать»", show_alert=True)
         return
@@ -24470,11 +24488,13 @@ async def admin_update_broadcast_send(callback: CallbackQuery):
     await callback.answer("⏳ Рассылка начата, это может занять время...")
     await safe_edit_text(callback.message, "⏳ *Рассылка обновления отправляется...*", parse_mode="Markdown")
 
-    with Database() as db:
-        pending_ids = [
-            p.user_id for p in db.get_participants_by_role(ParticipantRole.PENDING)
-            if not is_synthetic_no_id(p.user_id)
-        ]
+    def read_pending_recipients():
+        with Database() as db:
+            return [
+                p.user_id for p in db.get_participants_by_role(ParticipantRole.PENDING)
+                if not is_synthetic_no_id(p.user_id)
+            ]
+    pending_ids = await _run_bot_db(read_pending_recipients)
 
     delivery_failures = {}
     sent_count = 0

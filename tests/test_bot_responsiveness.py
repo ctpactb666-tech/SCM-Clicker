@@ -195,6 +195,35 @@ class BotResponsivenessTests(unittest.TestCase):
             return did_not_block_loop, message.answer.await_count
         self.assertEqual(asyncio.run(scenario()), (True, 1))
 
+    def test_broadcast_pin_database_write_does_not_stall_event_loop(self):
+        async def scenario():
+            sequence = []
+            db = MagicMock()
+            db.get_setting.return_value = "42"
+            def slow_write(*args):
+                time.sleep(0.16)
+                sequence.append("persist")
+            db.set_setting.side_effect = slow_write
+            context = MagicMock()
+            context.__enter__.return_value = db
+            async def send(*args, **kwargs):
+                sequence.append("send")
+                return SimpleNamespace(message_id=43)
+            async def delete(*args, **kwargs):
+                sequence.append("delete")
+            bot = SimpleNamespace(send_message=AsyncMock(side_effect=send),
+                                  delete_message=AsyncMock(side_effect=delete))
+            with (patch.object(handlers, "Database", return_value=context),
+                  patch.object(handlers, "get_broadcast_pin_chat_id", return_value=-100123),
+                  patch.object(handlers, "get_broadcast_pin_topic_id", return_value=7)):
+                task = asyncio.create_task(handlers.send_broadcast_pin_copy(bot, "text"))
+                await asyncio.sleep(0.03)
+                self.assertFalse(task.done())
+                await asyncio.wait_for(task, timeout=2)
+            self.assertEqual(sequence, ["send", "persist", "delete"])
+            bot.delete_message.assert_awaited_once_with(-100123, 42)
+        asyncio.run(scenario())
+
     def test_second_profile_lookup_does_not_freeze_telegram_updates(self):
         async def scenario():
             db = MagicMock()

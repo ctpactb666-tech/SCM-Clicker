@@ -140,7 +140,8 @@ class Chat:
         with self.engine.begin() as conn:
             # Sync is strictly read-only: do not queue it behind other readers.
             # All mutations retain the existing exclusive transaction lock.
-            read_only = action in ('sync','chat_live_revision','chat_delta')
+            read_only = action in ('sync','chat_live_revision','chat_delta',
+                                   'notifications','notification_settings','realtime_state')
             if conn.dialect.name == 'sqlite':
                 conn.exec_driver_sql('BEGIN' if read_only else 'BEGIN IMMEDIATE')
             elif conn.dialect.name == 'postgresql':

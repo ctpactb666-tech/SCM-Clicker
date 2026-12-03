@@ -84,6 +84,22 @@ def render_report(admin_id, report, page=0):
     return "\n".join(lines), InlineKeyboardMarkup(inline_keyboard=buttons)
 
 
+def is_profile_button_error(error):
+    return isinstance(error, TelegramBadRequest) and any(
+        code in str(error).lower() for code in (
+            "button_user_invalid", "button_user_privacy_restricted",
+            "button_url_invalid", "user_id_invalid",
+        )
+    )
+
+
+def without_profile_buttons(keyboard):
+    """Preserve pagination even if Telegram rejects one profile link."""
+    rows = [[button for button in row if not button.url]
+            for row in keyboard.inline_keyboard]
+    return InlineKeyboardMarkup(inline_keyboard=[row for row in rows if row])
+
+
 async def send_delivery_failure_report(bot, admin_id, failures):
     """Never publish user IDs to the public group or fail a completed broadcast."""
     if not failures:
@@ -94,16 +110,11 @@ async def send_delivery_failure_report(bot, admin_id, failures):
         try:
             await bot.send_message(admin_id, text, parse_mode="HTML", reply_markup=keyboard)
         except TelegramBadRequest as error:
-            # Telegram can reject ID-only profile buttons for private users.
-            # Keep the explanation and ID available even in that case.
-            if not any(code in str(error).lower() for code in
-                       ("button_user_privacy_restricted", "button_url_invalid", "user_id_invalid")):
+            if not is_profile_button_error(error):
                 raise
-            keyboard.inline_keyboard = [
-                [b for b in row if not (b.url and b.url.startswith("tg://user"))]
-                for row in keyboard.inline_keyboard
-            ]
-            keyboard.inline_keyboard = [row for row in keyboard.inline_keyboard if row]
-            await bot.send_message(admin_id, text, parse_mode="HTML", reply_markup=keyboard)
+            logger.info("DELIVERY_REPORT_PROFILE_FALLBACK")
+            # Retry once with only pagination. Names, IDs and reasons remain.
+            await bot.send_message(admin_id, text, parse_mode="HTML",
+                                   reply_markup=without_profile_buttons(keyboard))
     except Exception:
         logger.exception("Не удалось доставить администратору отчёт о недоставке")
