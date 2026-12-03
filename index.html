@@ -810,8 +810,24 @@ async function loadRating(){
     $('ratingList').innerHTML=listHtml;
   }catch(e){toast(e.message)}
 }
-async function loadTasks(){try{const d=await api('/api/tasks');$('taskGrid').innerHTML=d.tasks.map(t=>`<div class="card"><h3>${esc(t.title)}</h3><p class="muted">${esc(t.description)}</p><div class="row"><span>Прогресс</span><span class="grow"></span><b>${fmt(t.progress)} / ${fmt(t.target)}</b></div><div class="progress"><i style="width:${Math.min(100,t.target?t.progress/t.target*100:0)}%"></i></div><div class="row"><span class="muted">Награда</span><span class="grow"></span><b>+${fmt(t.reward_e)} E</b></div><button class="btn gold" ${t.claimed||t.progress<t.target?'disabled':''} onclick="claimTask(${t.id})">${t.claimed?'Получено':'Забрать'}</button></div>`).join('')||'<div class="empty">Заданий нет.</div>'}catch(e){toast(e.message)}}
-async function claimTask(id){if(!state)return startupStatus('Сначала подключите профиль SCM Clicker.',false);try{const d=await api('/api/tasks/claim',{method:'POST',body:JSON.stringify({task_id:id})});await applyActionState(d&&d.state);loadTasks();toast('Награда получена')}catch(e){toast(e.message)}}
+async function loadTasks(){try{const d=await api('/api/tasks');$('taskGrid').innerHTML=d.tasks.map(t=>`<div class="card"><h3>${esc(t.title)}</h3><p class="muted">${esc(t.description)}</p><div class="row"><span>Прогресс</span><span class="grow"></span><b>${fmt(t.progress)} / ${fmt(t.target)}</b></div><div class="progress"><i style="width:${Math.min(100,t.target?t.progress/t.target*100:0)}%"></i></div><div class="row"><span class="muted">Награда</span><span class="grow"></span><b>+${fmt(t.reward_e)} E</b></div><button class="btn gold" ${t.claimed||taskClaimsInFlight.has(t.id)||t.progress<t.target?'disabled':''} onclick="claimTask(${t.id},this)">${t.claimed?'Получено':'Забрать'}</button></div>`).join('')||'<div class="empty">Заданий нет.</div>'}catch(e){toast(e.message)}}
+const taskClaimsInFlight=new Set();
+async function claimTask(id,button){
+    if(!state)return startupStatus('Сначала подключите профиль SCM Clicker.',false);
+    if(taskClaimsInFlight.has(id))return;
+    taskClaimsInFlight.add(id);
+    if(button)button.disabled=true;
+    try{
+        const d=await api('/api/tasks/claim',{method:'POST',body:JSON.stringify({task_id:id})});
+        await applyActionState(d&&d.state);
+        toast('Награда получена');
+    }catch(e){toast(e.message)}
+    finally{
+        taskClaimsInFlight.delete(id);
+        await loadTasks();
+        if(button&&button.isConnected)button.disabled=false;
+    }
+}
 function openModal(title,body){$('modalTitle').textContent=title;$('modalBody').innerHTML=body;$('modal').classList.add('open')}function closeModal(){$('modal').classList.remove('open')}
 async function loadAdmin(id){try{if(id==='admin-dashboard')return loadAdminDashboard();if(id==='admin-users')return loadAdminUsers();if(id==='admin-upgrades')return loadAdminUpgradesPage();if(id==='admin-ach')return loadAdminTasks();if(id==='admin-security')return loadAdminSecurity();if(id==='admin-settings')return loadAdminSettings()}catch(e){toast(e.message)}}
 async function loadAdminDashboard(){const d=await api('/api/admin/dashboard'),c=await api('/api/admin/catalog');$('aPlayers').textContent=fmt(d.players);$('aE').textContent=fmt(d.e_total)+' E';$('aClicks').textContent=fmt(d.clicks_today);$('aTours').textContent=fmt(d.tours);$('dashTapReward').textContent=fmt(1)+' E';$('dashMaxEnergy').textContent=fmt(1000);$('dashClickUp').textContent=c.upgrades.find(x=>x.kind==='click')?.title||'—';$('dashAutoUp').textContent=c.upgrades.find(x=>x.kind==='auto')?.title||'—';const max=Math.max(1,...(d.chart||[0]));$('adminChart').innerHTML=(d.chart||[]).map(v=>`<div class="bar" style="height:${Math.max(4,Math.round(v/max*100))}%"></div>`).join('')}
