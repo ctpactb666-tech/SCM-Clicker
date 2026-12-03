@@ -48,13 +48,16 @@ def reminder_events(now, timezone, rounds, prefs):
     return events
 
 
-def staff_receipt_events(conn, now):
+def staff_receipt_events(conn, now, snapshot=None):
     """Only current, unprocessed proofs, shared across staff."""
     from models import Settings, CollectionSlot, Participant, CollectionEntry, CollectionTopup
     from config import config
-    settings=dict(conn.execute(select(Settings.key,Settings.value).where(Settings.key.in_(
-        ('collection_open','collection_test_mode','collection_1_collector_round_token')))).all())
-    slots={r.slot_number:r for r in conn.execute(select(CollectionSlot.__table__).where(CollectionSlot.slot_number.in_((1,2))))}
+    if snapshot is None:
+        settings=dict(conn.execute(select(Settings.key,Settings.value).where(Settings.key.in_(
+            ('collection_open','collection_test_mode','collection_1_collector_round_token')))).all())
+        slots={r.slot_number:r for r in conn.execute(select(CollectionSlot.__table__).where(CollectionSlot.slot_number.in_((1,2))))}
+    else:
+        _, settings, slots = snapshot
     events=[]
     def add(slot, uid, role, file_id, stamp, rnd, topup_id=None):
         role=getattr(role,'value',role)
@@ -102,10 +105,10 @@ def _open_rounds(conn, uid):
     return rounds, settings, slots
 
 
-def staff_overlay_schedule(conn, uid, now):
+def staff_overlay_schedule(conn, uid, now, snapshot=None):
     """Only called after staff authorization. No participant data in the schedule."""
     from config import config
-    rounds, _, _ = _open_rounds(conn,uid)
+    rounds, _, _ = snapshot if snapshot is not None else _open_rounds(conn,uid)
     local = datetime.fromtimestamp(now, ZoneInfo(config.BOT_TIMEZONE))
     events=[]
     for slot, walltime, key in rounds:
@@ -117,10 +120,10 @@ def staff_overlay_schedule(conn, uid, now):
     return {'actor':uid,'events':events}
 
 
-def live_events(conn, uid, now, prefs):
+def live_events(conn, uid, now, prefs, snapshot=None):
     from config import config
     from models import Participant, CollectionEntry, CollectionTopup
-    rounds, settings, slots = _open_rounds(conn,uid)
+    rounds, settings, slots = snapshot if snapshot is not None else _open_rounds(conn,uid)
     second=slots.get(2)
     events = reminder_events(now,config.BOT_TIMEZONE,rounds,prefs)
     from party_android_invites import personal_events
@@ -198,8 +201,10 @@ def handle(conn, uid, staff, now, action, data, *, live=None):
             excerpt=' '.join(words[:3])[:72]
             if excerpt:
                 event['body']=excerpt+('…' if len(words)>3 or len(' '.join(words[:3]))>72 else '')
-    if live is not None: events.extend(live(conn,uid,now,prefs))
-    tasks=staff_receipt_events(conn,now) if staff and live is live_events else []
+    snapshot=_open_rounds(conn,uid) if live is live_events else None
+    if live is live_events: events.extend(live(conn,uid,now,prefs,snapshot=snapshot))
+    elif live is not None: events.extend(live(conn,uid,now,prefs))
+    tasks=staff_receipt_events(conn,now,snapshot=snapshot) if staff and live is live_events else []
     active_tasks=[e['id'] for e in tasks]
     if prefs['receipts']: events.extend(tasks)
     if prefs['updates']:
@@ -222,4 +227,4 @@ def handle(conn, uid, staff, now, action, data, *, live=None):
     for e in events: e['read']=e['id'] in seen and e['kind']!='staff_receipt'
     return {'notifications':events,'unread':sum(not e['read'] for e in events),'settings':prefs,
             'delivery':'in_app','lockscreen_preview':prefs['lockscreen_preview'],'active_staff_tasks':active_tasks,
-            'overlay_schedule':staff_overlay_schedule(conn,uid,now) if staff and live is live_events else None}
+            'overlay_schedule':staff_overlay_schedule(conn,uid,now,snapshot=snapshot) if staff and live is live_events else None}
