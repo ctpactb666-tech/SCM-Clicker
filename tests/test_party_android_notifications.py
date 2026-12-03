@@ -26,6 +26,25 @@ class NotificationsTests(unittest.TestCase):
         self.call(3,'notification_settings_set',chat=False,sound=False)
         self.assertFalse(self.call(3,'notification_settings')['settings']['chat'])
         self.assertTrue(self.call(4,'notification_settings')['settings']['chat'])
+    def test_notification_reads_do_not_take_writer_lock_or_create_room(self):
+        from sqlalchemy import event, select
+        statements = []
+        def capture(conn, cursor, statement, params, context, executemany):
+            statements.append(statement.strip().upper())
+        event.listen(self.engine, "before_cursor_execute", capture)
+        try:
+            self.assertEqual(self.feed(3), [])
+            self.call(3, 'notification_settings')
+            self.call(3, 'realtime_state')
+        finally:
+            event.remove(self.engine, "before_cursor_execute", capture)
+        self.assertNotIn("BEGIN IMMEDIATE", statements)
+        self.assertTrue(all(not sql.startswith(("INSERT ", "UPDATE ", "DELETE ")) for sql in statements))
+        with self.engine.connect() as conn:
+            self.assertIsNone(conn.scalar(select(ROOM.c.id).where(ROOM.c.id=='scm')))
+        self.call(3, 'notification_settings_set', chat=False)
+        self.assertFalse(self.call(3, 'notification_settings')['settings']['chat'])
+
     def test_strict_settings(self):
         for data in ({'chat':1},{'uid':4},{'sound':'false'},{}):
             with self.assertRaises(ChatError): self.call(3,'notification_settings_set',**data)
