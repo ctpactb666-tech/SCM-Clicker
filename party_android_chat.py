@@ -104,22 +104,44 @@ def current_actor(conn, token):
 
 
 def actor_by_hash(conn, token_hash):
-    from party_android_store import SESSIONS, read_generation
-    from models import Settings
-    from account_access import native_access_reason, registered_identity
+    from party_android_store import SESSIONS
+    from models import Settings, Participant, NicknameRegistry, BotUserBlock
+    from account_access import complete_identity
     from config import config
     row = conn.execute(select(SESSIONS).where(SESSIONS.c.token_hash == token_hash,
                                               SESSIONS.c.expires > time.time())).mappings().first()
     if not row:
         raise ChatError('unauthorized', 401)
     uid = row['user_id']
-    with Session(bind=conn) as session:
-        if native_access_reason(session, uid) or read_generation(session, uid) != row['generation']:
-            raise ChatError('access_denied', 403)
-        nickname, _ = registered_identity(session, uid)
-        dynamic = session.query(Settings.value).filter_by(key='dynamic_admin_ids').scalar() or ''
-        role = 'superadmin' if uid in config.ADMIN_IDS else 'admin' if uid in {int(x) for x in dynamic.split(',') if x.strip().isdigit() and int(x)>0} else 'user'
-        return uid, role, nickname[:100]
+    # One indexed statement for registration, bans, generation and roles.
+    # No positive permission cache: each request still checks live sanctions.
+    def setting(key):
+        return select(Settings.value).where(Settings.key == key).scalar_subquery()
+    def participant(column):
+        return select(column).where(Participant.user_id == uid).scalar_subquery()
+    def registry(column):
+        return select(column).where(NicknameRegistry.user_id == uid).scalar_subquery()
+    snap = conn.execute(select(
+        select(BotUserBlock.id).where(BotUserBlock.user_id == uid).exists().label('blocked'),
+        select(Settings.id).where(Settings.key == f'manual_sanction_pending:{uid}').exists().label('pending'),
+        setting(f'party_android_generation:{uid}').label('generation'),
+        setting('dynamic_admin_ids').label('admins'),
+        registry(NicknameRegistry.game_nickname).label('reg_nick'),
+        registry(NicknameRegistry.game_tag).label('reg_tag'),
+        participant(Participant.game_nickname).label('part_nick'),
+        participant(Participant.game_tag).label('part_tag'),
+        participant(Participant.external_member).label('external'),
+    )).mappings().one()
+    registered = uid > 0 and complete_identity(snap['reg_nick'], snap['reg_tag'])
+    fallback = complete_identity(snap['part_nick'], snap['part_tag'])
+    if (uid <= 0 or snap['blocked'] or snap['pending'] or
+            (snap['generation'] or '') != row['generation'] or
+            not (registered or fallback) or (snap['external'] is True and not registered)):
+        raise ChatError('access_denied', 403)
+    nickname = snap['reg_nick'] if registered else snap['part_nick']
+    dynamic = snap['admins'] or ''
+    role = 'superadmin' if uid in config.ADMIN_IDS else 'admin' if uid in {int(x) for x in dynamic.split(',') if x.strip().isdigit() and int(x)>0} else 'user'
+    return uid, role, nickname[:100]
 
 
 class Chat:
@@ -141,7 +163,8 @@ class Chat:
             # Sync is strictly read-only: do not queue it behind other readers.
             # All mutations retain the existing exclusive transaction lock.
             read_only = action in ('sync','chat_live_revision','chat_delta',
-                                   'notifications','notification_settings','realtime_state')
+                                   'notifications','notification_settings','realtime_state',
+                                   'release_latest','profile','messages')
             if conn.dialect.name == 'sqlite':
                 conn.exec_driver_sql('BEGIN' if read_only else 'BEGIN IMMEDIATE')
             elif conn.dialect.name == 'postgresql':
@@ -280,6 +303,16 @@ class Chat:
             if read_only and rid == 'scm' and not r and not conn.scalar(select(ROOM.c.id).where(ROOM.c.id == rid)):
                 known = number(data.get('revision',0),0)
                 if action=='chat_delta': return {'reset':True,'revision':0,'epoch':0}
+                if action=='messages':
+                    # Validate the request even when the public room is still empty.
+                    number(data.get('limit',50),1,100)
+                    before=data.get('before'); after=data.get('after'); search=data.get('search')
+                    if before is not None: number(before)
+                    if after is not None:
+                        if before is not None or search is not None: raise ChatError('invalid_request')
+                        number(after,0)
+                    if search is not None: string(search,100)
+                    return {'messages':[],'pinned':None,'next_before':None,'more_after':False,'revision':0,'epoch':0,'server_time':now}
                 return {'revision':0,'changed':known!=0,'unread':0,'pinned':None}
             management = action in ('members','rename','archive','room_details','room_avatar_set')
             if not r or (not allowed(r) and not (root and management and r['kind'] != 'support')):
