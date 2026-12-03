@@ -103,6 +103,15 @@ def applications(db,role):
     pending_ids={p['id'] for p in pending}
     # Exclude non-reviewable pending rows (test mode, invalid role, closed collection).
     tasks=[r for r in tasks if r['status']!='pending' or r['id'] in pending_ids]
+    # Resolve the current Telegram display name in one batch, never substitute
+    # the current game nickname/tag for the historical receipt identity.
+    ids={abs(r['uid']) for r in tasks if r['uid']}
+    profiles={p.user_id:p for p in db.db.query(Participant).filter(Participant.user_id.in_(ids)).all()} if ids else {}
+    for row in tasks:
+        uid=row['uid']
+        person=profiles.get(abs(uid))
+        row['telegram_name']=(person.name or '') if person else ''
+        row['game_profile']=2 if uid<0 else 1
     tasks.sort(key=lambda r:(r['record_at'],r.get('decision_id',0)),reverse=True)
     tasks.sort(key=lambda r:r['status']!='pending')
     return {'tasks':tasks,'count':sum(r['status']=='pending' for r in tasks)}
