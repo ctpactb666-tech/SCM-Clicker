@@ -69,6 +69,20 @@ class ReceiptsTests(unittest.TestCase):
             self.denied(409,'review',**args)
             self.denied(409,'media',**args)
             self.assertEqual(self.call('pending',slot=slot)['receipts'][0]['status'],'pending')
+    def test_receipt_identity_uses_exact_game_profile_and_telegram_name(self):
+        rows=self.call('applications')['tasks']
+        self.assertEqual({r['slot'] for r in rows},{1,2})
+        for row in rows:
+            self.assertEqual(row['telegram_name'],'Dealer')
+            self.assertEqual(row['game_profile'],1)
+            self.assertEqual(row['nick'],'D')
+        with Database() as db:
+            db.add_participant({'user_id':-self.player,'name':'Dealer','game_nickname':'Alt','game_tag':'ALT','role':ParticipantRole.PENDING})
+            db.set_pending_payment(-self.player,ParticipantRole.DONAT,1,0,110,'alt-proof')
+        rows=self.call('applications')['tasks']
+        alt=next(r for r in rows if r['uid']==-self.player)
+        self.assertEqual((alt['telegram_name'],alt['game_profile'],alt['nick'],alt['tag']),('Dealer',2,'Alt','ALT'))
+
     def test_applications_retained_and_exact_warning(self):
         for slot in (1,2):
             rows=self.call('applications')['tasks']

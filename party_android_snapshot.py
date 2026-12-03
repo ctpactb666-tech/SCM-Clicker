@@ -23,6 +23,10 @@ def capacity_card(slot, state):
         limit = max(0, int(state.get(f"{role}_limit") or 0)) if active else 0
         free = min(limit, max(0, int(state.get(f"{role}_free") or 0))) if active else 0
         counters[role] = {"limit": limit, "free": free, "occupied": limit - free}
+        if active and role != "ticket" and f"{role}_confirmed" in state and f"{role}_pending" in state:
+            confirmed = max(0, int(state[f"{role}_confirmed"]))
+            pending = max(0, int(state[f"{role}_pending"]))
+            counters[role].update(confirmed=confirmed, pending=pending, occupied=confirmed+pending)
     available = []
     if active:
         for role in ("dealer", "sponsor", "guest"):

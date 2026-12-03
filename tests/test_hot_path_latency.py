@@ -40,7 +40,7 @@ class AnnouncementShortCircuitTests(unittest.TestCase):
         db.get_collection_slot.return_value = SimpleNamespace(
             status="open", settings_json='{"start_time":"21:00"}'
         )
-        role = {"limit": 4, "free": 2}
+        role = {"limit": 4, "free": 2, "confirmed": 1, "unconfirmed": 1}
         db.get_collection_two_capacity.return_value = {
             "status": "open", "donat": role, "ruby": role,
             "guest": role, "tickets": {"limit": 70, "free": 12},
