@@ -21,6 +21,13 @@ class PartyAndroidSnapshotTests(unittest.TestCase):
         self.assertEqual(card["capacity"]["ticket"]["occupied"], 16)
         self.assertEqual(card["available_roles"], ["dealer"])
 
+    def test_confirmed_and_pending_are_separate_and_overbooking_is_not_hidden(self):
+        state={"open":True,"dealer_limit":2,"dealer_free":0,"dealer_confirmed":2,"dealer_pending":1,
+               "sponsor_limit":3,"sponsor_free":2,"sponsor_confirmed":1,"sponsor_pending":0}
+        card=capacity_card(2,state)
+        self.assertEqual(card["capacity"]["dealer"],{"limit":2,"free":0,"occupied":3,"confirmed":2,"pending":1})
+        self.assertEqual(card["capacity"]["sponsor"],{"limit":3,"free":2,"occupied":1,"confirmed":1,"pending":0})
+
     def test_ticket_quota_blocks_dealer_but_not_sponsor(self):
         card = capacity_card(1, {"open": True, "dealer_limit": 3, "dealer_free": 3,
                                  "sponsor_limit": 2, "sponsor_free": 2,
