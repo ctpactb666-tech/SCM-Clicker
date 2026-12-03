@@ -1,7 +1,8 @@
 from bulk_delivery import remember_failure, clear_failure, skipped_delivery
 from private_replies import private_reply, cleanup_reply
 from roster_pagination import split_roster_message
-from delivery_reports import record_delivery_failure, send_delivery_failure_report, load_report, render_report
+from delivery_reports import (record_delivery_failure, send_delivery_failure_report, load_report, render_report,
+                              is_profile_button_error, without_profile_buttons)
 from collector_config import parse_collector_step, validate_collector, wizard_collector, configured_collector, collector_plain_lines, collector_round_token
 from aiogram import Router, types, F, BaseMiddleware
 from aiogram.filters import Command, StateFilter, CommandObject
@@ -1835,8 +1836,13 @@ async def delivery_report_page(callback: CallbackQuery):
         await callback.answer("Отчёт заменён более новым. Откройте последнее уведомление.", show_alert=True)
         return
     text, keyboard = render_report(callback.from_user.id, report, int(parts[3]))
-    await safe_edit_text(callback.message, text, reply_markup=keyboard, parse_mode="HTML")
-    await callback.answer()
+    try:
+        await safe_edit_text(callback.message, text, reply_markup=keyboard, parse_mode="HTML")
+    except TelegramBadRequest as error:
+        if not is_profile_button_error(error):
+            raise
+        await safe_edit_text(callback.message, text, reply_markup=without_profile_buttons(keyboard), parse_mode="HTML")
+    await safe_callback_answer(callback)
 router.message.filter(F.chat.type == "private")
 router.callback_query.filter(F.message.chat.type == "private")
 
