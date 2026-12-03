@@ -20,6 +20,24 @@ class ChatTests(unittest.TestCase):
         with self.assertRaises(ChatError) as c: self.call(actor_id,action,**data)
         self.assertEqual(c.exception.status,status)
     def send(self, uid, room='scm', **data): return self.call(uid,'send',room=room,body='Hello',**data)['id']
+    def test_empty_message_snapshot_is_read_only(self):
+        from sqlalchemy import event
+        statements=[]
+        def capture(conn,cursor,statement,parameters,context,executemany):
+            statements.append(statement.strip().upper())
+        event.listen(self.engine,'before_cursor_execute',capture)
+        try:
+            self.assertEqual(self.call(3,'messages',room='scm')['messages'],[])
+            self.assertIsNone(self.call(3,'release_latest')['release'])
+            self.assertEqual(self.call(3,'profile')['uid'],3)
+        finally:
+            event.remove(self.engine,'before_cursor_execute',capture)
+        self.assertNotIn('BEGIN IMMEDIATE',statements)
+        self.assertFalse(any(s.startswith(('INSERT ','UPDATE ','DELETE ')) for s in statements))
+        self.deny(400,3,'messages',room='scm',limit=0)
+        self.deny(404,3,'messages',room='missing')
+        self.assertGreater(self.send(3),0)
+
     def test_common_room(self):
         self.assertEqual(self.call(3,'rooms')['rooms'][0]['id'],'scm')
         mid = self.send(3)
@@ -211,6 +229,52 @@ class ChatTests(unittest.TestCase):
         self.deny(400,3,'send',room='scm',body={'file':'x'})
 
 class ChatIdentityTests(unittest.TestCase):
+    def test_actor_snapshot_matches_live_access_checks_and_uses_two_queries(self):
+        from sqlalchemy import event
+        from sqlalchemy.orm import Session
+        from models import Base, NicknameRegistry, Participant, Settings, BotUserBlock
+        from party_android_store import AuthStore, digest
+        from party_android_chat import actor_by_hash
+        from account_access import native_access_reason
+        with tempfile.TemporaryDirectory() as tmp:
+            engine=create_engine('sqlite:///'+tmp+'/identity.db')
+            try:
+                Base.metadata.create_all(engine)
+                with Session(engine) as s:
+                    s.add(Participant(user_id=123,name='P',game_nickname='Player',game_tag='tag'))
+                    s.commit()
+                store=AuthStore(engine)
+                c,p,_=store.begin();store.claim(c,123);store.approve(c,123)
+                _,token,_=store.exchange(c,p)
+                def check():
+                    with Session(engine) as s:
+                        denied=bool(native_access_reason(s,123))
+                    with engine.connect() as conn:
+                        if denied:
+                            with self.assertRaises(ChatError):actor_by_hash(conn,digest(token))
+                        else:
+                            statements=[]
+                            def capture(*args):statements.append(args[2])
+                            event.listen(engine,'before_cursor_execute',capture)
+                            try:self.assertEqual(actor_by_hash(conn,digest(token))[0],123)
+                            finally:event.remove(engine,'before_cursor_execute',capture)
+                            self.assertEqual(len(statements),2)
+                check()
+                with Session(engine) as s:
+                    s.query(Participant).filter_by(user_id=123).update({'external_member':True});s.commit()
+                check()
+                with Session(engine) as s:
+                    s.add(NicknameRegistry(user_id=123,game_nickname='Registry',game_tag='valid'));s.commit()
+                check()
+                with Session(engine) as s:
+                    s.add(Settings(key='manual_sanction_pending:123',value='1'));s.commit()
+                check()
+                with Session(engine) as s:
+                    s.query(Settings).filter_by(key='manual_sanction_pending:123').delete()
+                    s.add(BotUserBlock(user_id=123,admin_id=456));s.commit()
+                check()
+            finally:engine.dispose()
+
     def test_real_registration_session_role_and_ban(self):
         from models import Base, NicknameRegistry, Settings, BotUserBlock
         from sqlalchemy.orm import Session
