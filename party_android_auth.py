@@ -56,12 +56,9 @@ def validate(token):
 
 def home(uid):
     from database import Database
-    from account_access import native_access_reason
     from party_android_snapshot import read_home
     with Database() as db:
-        reason = native_access_reason(db.db, uid)
-        if reason:
-            raise PermissionError(reason)
+        # read_home performs the live access check itself, including bans.
         return read_home(db, uid)
 
 
