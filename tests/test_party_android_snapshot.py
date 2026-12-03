@@ -84,6 +84,24 @@ class PartyAndroidSnapshotTests(unittest.TestCase):
         db.get_active_giveaway.return_value = None
         self.assertIsNone(public_giveaway(db))
 
+    def test_home_includes_only_authenticated_actor_and_still_checks_access(self):
+        from party_android_snapshot import read_home
+        db = Mock()
+        db._primary_live_setting.return_value = ""
+        db.android_guest_profile.return_value = -42
+        db.get_active_giveaway.return_value = None
+        with patch("account_access.native_access_reason", return_value="") as allowed, \
+             patch("account_access.registered_identity", return_value=("Alt", "TAG")), \
+             patch("collection_announcements._day_capacity", return_value={"open": False}), \
+             patch("collection_announcements._evening_capacity", return_value={"open": False}):
+            home = read_home(db, 42)
+            self.assertEqual(home["profile"]["uid"], 42)
+            self.assertEqual(home["profile"]["nickname"], "Alt")
+            allowed.assert_called_once_with(db.db, 42)
+            allowed.return_value = "blocked"
+            with self.assertRaises(PermissionError):
+                read_home(db, 42)
+
     def test_bad_role_and_slot_rejected(self):
         with self.assertRaises(ValueError):
             home_payload("owner", None, {}, {})

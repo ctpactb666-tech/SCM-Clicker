@@ -139,5 +139,8 @@ def read_home(db, verified_telegram_id):
         day, evening,
     )
     username = os.getenv("BOT_USERNAME", "")
+    # Private, authenticated home response: the client need not await a second
+    # profile request just to learn its own actor ID for notification routing.
+    result["profile"]["uid"] = verified_telegram_id
     result["events"] = {"giveaway": public_giveaway(db), "bot_username": username if re.fullmatch(r"[A-Za-z0-9_]{5,32}", username) else None}
     return result
