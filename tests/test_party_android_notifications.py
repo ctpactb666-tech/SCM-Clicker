@@ -109,7 +109,11 @@ class NotificationsTests(unittest.TestCase):
         def feed(uid, staff):
             with self.engine.begin() as c:
                 return handle(c,uid,staff,now,'notifications',{},live=live_events)
-        a=feed(1,True);b=feed(2,True)
+        from party_android_notifications import _open_rounds
+        with patch('party_android_notifications._open_rounds',wraps=_open_rounds) as snapshot:
+            a=feed(1,True)
+            self.assertEqual(snapshot.call_count,1)
+        b=feed(2,True)
         self.assertEqual(len(a['active_staff_tasks']),2)
         self.assertEqual(a['active_staff_tasks'],b['active_staff_tasks'])
         self.assertEqual(feed(3,False)['active_staff_tasks'],[])
