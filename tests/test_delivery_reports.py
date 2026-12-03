@@ -100,6 +100,49 @@ class DeliveryReportTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(bot.send_message.await_count, 2)
         self.assertIn("1234501", bot.send_message.await_args.args[1])
 
+    async def test_invalid_user_button_keeps_report_and_pagination(self):
+        error = TelegramBadRequest(method=SendMessage(chat_id=9876543, text="x"),
+                                   message="Bad Request: BUTTON_USER_INVALID")
+        bot = SimpleNamespace(send_message=AsyncMock(side_effect=[error, None]))
+        with patch.object(reports, "run_background_db", new_callable=AsyncMock,
+                          return_value=self.report()):
+            await reports.send_delivery_failure_report(bot, 9876543, {1234500: "blocked"})
+        self.assertEqual(bot.send_message.await_count, 2)
+        first, retry = bot.send_message.await_args_list
+        self.assertEqual(first.args, retry.args)
+        keys = retry.kwargs["reply_markup"].inline_keyboard
+        self.assertEqual(len(keys), 1)
+        self.assertEqual(keys[0][0].callback_data, "delivery_report:9876543:abcdef012345:1")
+        self.assertTrue(all(not button.url for row in keys for button in row))
+
+    async def test_invalid_user_button_on_next_page_preserves_navigation(self):
+        error = TelegramBadRequest(method=SendMessage(chat_id=9876543, text="x"),
+                                   message="Bad Request: BUTTON_USER_INVALID")
+        callback = SimpleNamespace(data="delivery_report:9876543:abcdef012345:1",
+            from_user=SimpleNamespace(id=9876543),
+            message=SimpleNamespace(chat=SimpleNamespace(id=9876543)),
+            answer=AsyncMock())
+        with (patch.object(handlers, "is_admin", return_value=True),
+              patch.object(handlers, "_run_bot_db", new_callable=AsyncMock, return_value=self.report()),
+              patch.object(handlers, "safe_edit_text", new_callable=AsyncMock,
+                           side_effect=[error, None]) as edit):
+            await handlers.delivery_report_page(callback)
+        self.assertEqual(edit.await_count, 2)
+        self.assertIn("1234506", edit.await_args.args[1])
+        keys = edit.await_args.kwargs["reply_markup"].inline_keyboard
+        self.assertEqual(keys[0][0].callback_data, "delivery_report:9876543:abcdef012345:0")
+        self.assertTrue(all(not button.url for row in keys for button in row))
+        callback.answer.assert_awaited_once()
+
+    async def test_unrelated_bad_request_is_not_retried(self):
+        error = TelegramBadRequest(method=SendMessage(chat_id=9876543, text="x"),
+                                   message="Bad Request: chat not found")
+        bot = SimpleNamespace(send_message=AsyncMock(side_effect=error))
+        with (patch.object(reports, "run_background_db", new_callable=AsyncMock,
+                           return_value=self.report()), self.assertLogs("delivery_reports", level="ERROR")):
+            await reports.send_delivery_failure_report(bot, 9876543, {1234500: "blocked"})
+        bot.send_message.assert_awaited_once()
+
     async def test_report_page_requires_owner_and_private_chat(self):
         for actor, chat, is_admin in ((111, 111, True), (9876543, -100123, True),
                                       (9876543, 9876543, False)):
