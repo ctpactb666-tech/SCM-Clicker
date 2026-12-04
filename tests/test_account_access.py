@@ -52,6 +52,31 @@ class AccountAccessTests(unittest.TestCase):
             db.add(cls(user_id=uid, name='Test', game_nickname=nick, game_tag=tag))
             db.commit()
 
+    def test_android_identity_avoids_duplicate_primary_check_without_weakening_alternate(self):
+        from account_access import require_collection_identity
+        from models import Settings
+        self.register()
+        with database.Database() as db:
+            with patch("account_access.require_collection_identity", wraps=require_collection_identity) as check:
+                db._android_guest_identity(UID,UID)
+                self.assertEqual(check.call_count,1)
+        self.register(uid=-UID,nick="Second",tag="SCM43")
+        with self.sessions() as session:
+            session.add(Settings(key=f"active_profile_{UID}",value="2"))
+            session.commit()
+        with database.Database() as db:
+            with patch("account_access.require_collection_identity", wraps=require_collection_identity) as check:
+                db._android_guest_identity(UID,-UID)
+                self.assertEqual(check.call_count,2)
+            with self.assertRaises(ValueError):
+                db._android_guest_identity(UID,UID)
+        with self.sessions() as session:
+            session.query(Participant).filter_by(user_id=-UID).delete()
+            session.commit()
+        with database.Database() as db:
+            with self.assertRaises(ValueError):
+                db._android_guest_identity(UID,-UID)
+
     def test_empty_and_partial_profiles_are_not_registration(self):
         for nick, tag in ((None,None),('','42'),('Игрок',' '),('не указан','42')):
             with self.subTest(nick=nick,tag=tag):

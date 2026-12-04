@@ -3671,11 +3671,14 @@ class Database:
 
     def _primary_capacity_limits(self):
         from config import config
-        donat = int(self._primary_live_setting("max_donat", str(config.MAX_DONAT)))
-        ruby = int(self._primary_live_setting("max_ruby", str(config.MAX_RUBY)))
-        guest = int(self._primary_live_setting("max_guest", str(config.MAX_GUEST)))
-        tickets = int(self._primary_live_setting("max_tickets", str(donat)))
-        mode = self._primary_live_setting("guest_admission_mode", "legacy")
+        # One fresh SQL projection, no process cache or stale ORM setting objects.
+        keys = ("max_donat", "max_ruby", "max_guest", "max_tickets", "guest_admission_mode")
+        values = dict(self.db.query(Settings.key, Settings.value).filter(Settings.key.in_(keys)).all())
+        donat = int(values.get("max_donat") or str(config.MAX_DONAT))
+        ruby = int(values.get("max_ruby") or str(config.MAX_RUBY))
+        guest = int(values.get("max_guest") or str(config.MAX_GUEST))
+        tickets = int(values.get("max_tickets") or str(donat))
+        mode = values.get("guest_admission_mode") or "legacy"
         if (donat <= 0 and mode != "e") or mode == "none":
             guest = 0
         return {"donat": max(0, donat), "ruby": max(0, ruby),
@@ -3838,7 +3841,10 @@ class Database:
     def _android_guest_identity(self, uid, profile):
         from account_access import require_collection_identity
         require_collection_identity(self.db, uid)
-        require_collection_identity(self.db, profile)
+        # For the main profile this would repeat exactly the same live check.
+        # Alternate profiles still require their own complete registration.
+        if profile != uid:
+            require_collection_identity(self.db, profile)
         if self.android_guest_profile(uid) != profile:
             raise ValueError("Игровой профиль изменился. Обновите предложение.")
 

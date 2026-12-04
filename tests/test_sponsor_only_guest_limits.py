@@ -19,9 +19,7 @@ class PrimaryGuestLimitsTests(unittest.TestCase):
             "max_guest": str(guest_cap), "max_tickets": "70",
             "guest_admission_mode": guest_mode,
         }
-        db._primary_live_setting.side_effect = (
-            lambda key, default="": settings.get(key, default)
-        )
+        db.db.query.return_value.filter.return_value.all.return_value = list(settings.items())
         return Database._primary_capacity_limits(db)
 
     def test_old_ten_guests_not_available_in_sponsor_only(self):
