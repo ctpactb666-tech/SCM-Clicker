@@ -4,7 +4,7 @@ Telegram deep-link challenge and device polling secret are intentionally distinc
 import os
 import re
 import time
-from party_android_store import AuthStore, read_generation
+from party_android_store import AuthStore
 
 
 def enabled():
@@ -25,11 +25,10 @@ def access(uid):
 
 
 def account_state(uid):
-    from account_access import native_access_reason
+    from account_access import native_account_state
     from database import Database
     with Database() as db:
-        generation = read_generation(db.db, uid)
-        return native_access_reason(db.db, uid), generation
+        return native_account_state(db.db, uid)
 
 
 def claim(challenge, uid):
