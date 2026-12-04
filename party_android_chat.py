@@ -488,15 +488,28 @@ class Chat:
                     raise ChatError('rate_limited',429)
                 reply = data.get('reply_to')
                 if reply is not None: message(reply)
+                # Read counter state and the actual ID high-water mark together.
+                # Retain the legacy fallback when a counter has not been seeded.
+                high_query=select(CHAT_COUNTER.c.value).where(CHAT_COUNTER.c.key=='message_id').scalar_subquery()
+                actual_high=select(func.max(MSG.c.id)).scalar_subquery()
+                fields=[func.coalesce(high_query,0).label('high'),func.coalesce(actual_high,0).label('actual_high')]
                 if rid=='scm':
-                    count=counter('scm_count',lambda:conn.scalar(select(func.count()).select_from(MSG).where(MSG.c.room=='scm')))
+                    count_query=select(CHAT_COUNTER.c.value).where(CHAT_COUNTER.c.key=='scm_count').scalar_subquery()
+                    actual_count=select(func.count()).select_from(MSG).where(MSG.c.room=='scm').scalar_subquery()
+                    fields.append(func.coalesce(count_query,actual_count).label('scm_count'))
+                state=conn.execute(select(*fields)).mappings().one()
+                high=max(int(state['high']),int(state['actual_high']))
+                if rid=='scm':
+                    count=int(state['scm_count'])
                     if count>=SCM_CHAT_LIMIT-1:
                         removed=clear_public()
                         conn.execute(insert(AUDIT).values(room='scm',actor=0,action='auto_clear',target=removed,created=now))
                         count=0
                         reply=None
                     set_counter('scm_count',count+1)
-                mid=max(counter('message_id',lambda:0),conn.scalar(select(func.max(MSG.c.id))) or 0)+1
+                # The same exclusive lock covers clearing and insertion. Clearing
+                # preserves this high-water mark, even if the last message is removed.
+                mid=high+1
                 set_counter('message_id',mid)
                 conn.execute(insert(MSG).values(id=mid,room=rid,uid=uid,body=body,nickname=nickname,role=role,created=now,reply_to=reply,deleted=False))
                 if key is not None:
