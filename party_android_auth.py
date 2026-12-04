@@ -74,7 +74,7 @@ def install_health_route(app):
             'release_ready': bool(active and verifier_ready() and root() and managed_url('a'*64)),
             'push_configured': bool(active and push_configured()),
             'service': 'scm-party-android', 'api_version': 1,
-            'enabled': active, 'auth_ready': active and bot_ready,
+            'enabled': active, 'auth_ready': active and bot_ready, 'password_auth_ready': active,
         }, status=200 if active and bot_ready else 503,
             headers={'Cache-Control': 'no-store'})
 
@@ -163,6 +163,39 @@ def install_routes(app):
             await run_background_db(store.revoke, token)
         return reply({'ok':True})
 
+    from party_android_passwords import PasswordService, PasswordError
+
+    async def password_route(request):
+        if not enabled():
+            return reply({'error':'unavailable'}, 503)
+        action = request.match_info['action']
+        token = bearer(request)
+        if action != 'login' and not token:
+            return reply({'error':'unauthorized'}, 401)
+        service = PasswordService(store)
+        try:
+            if action == 'status' and request.method == 'GET':
+                result = await run_background_db(service.status, token)
+            elif action in ('configure','login') and request.method == 'POST':
+                if request.content_length is None or request.content_length > 4096:
+                    return reply({'error':'invalid_request'}, 400)
+                try:
+                    data = await request.json()
+                    if not isinstance(data, dict):
+                        raise ValueError()
+                except (ValueError, TypeError):
+                    return reply({'error':'invalid_request'}, 400)
+                if action == 'configure':
+                    result = await run_background_db(service.configure, token, data.get('password'), data.get('current_password'))
+                else:
+                    result = await run_background_db(service.login, data.get('login'), data.get('password'))
+            else:
+                return reply({'error':'not_found'}, 404)
+        except PasswordError as exc:
+            return reply({'error':exc.code}, exc.status)
+        return reply(result)
+
+    app.router.add_route('*','/api/party/android/auth/password/{action:status|configure|login}',password_route)
     app.router.add_post('/api/party/android/auth/begin', begin)
     app.router.add_post('/api/party/android/auth/exchange', exchange)
     app.router.add_get('/api/party/android/home', read)
