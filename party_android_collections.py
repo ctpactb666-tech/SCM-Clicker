@@ -148,7 +148,7 @@ def wallet_summary(db, uid):
     passes=[]
     if inspect(db.db.connection()).has_table('scm_roulette_inventory'):
         from roulette_features import RouletteInventory
-        passes=[{'id':p.id,'title':p.title} for p in db.db.query(RouletteInventory).filter_by(user_id=uid,kind='pass',status='active').order_by(RouletteInventory.id).limit(30)]
+        passes=[{'id':p.id,'title':p.title} for p in db.db.query(RouletteInventory.id,RouletteInventory.title).filter(RouletteInventory.user_id==uid,RouletteInventory.kind=='pass',RouletteInventory.status=='active').order_by(RouletteInventory.id).limit(30)]
     return {'balance': db.get_user_plus_total(chat, uid) if chat else None,
             'passes': passes}
 
