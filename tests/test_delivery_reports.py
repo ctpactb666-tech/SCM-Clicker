@@ -37,12 +37,15 @@ class DeliveryReportTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_media_and_followup_failure_are_not_reported_as_delivered(self):
         for photo in ("photo", None):
+            from bulk_delivery import clear_failure
+            clear_failure(1234567)
             failures = {}
             bot = SimpleNamespace(send_message=AsyncMock(side_effect=missing()),
                                   send_photo=AsyncMock(side_effect=missing() if photo else None))
             self.assertFalse(await handlers.send_broadcast_message(
                 bot, 1234567, "text", photo=photo, delivery_failures=failures))
             self.assertEqual(failures, {1234567: "missing"})
+        clear_failure(1234567)
         failures = {}
         bot = SimpleNamespace(send_photo=AsyncMock(), send_message=AsyncMock(side_effect=missing()))
         self.assertFalse(await handlers.send_broadcast_message(
@@ -76,6 +79,16 @@ class DeliveryReportTests(unittest.IsolatedAsyncioTestCase):
         text, keys = reports.render_report(9876543, self.report(), 1)
         self.assertIn("1234506", text)
         self.assertNotIn("1234500", text)
+
+    def test_current_and_cached_failures_are_distinguished_in_report(self):
+        report=self.report()
+        report["created_at"]="04.12.2026 17:00 UTC"
+        report["items"][0]["reason"]="cached_blocked"
+        report["items"][1]["reason"]="deactivated"
+        text,_=reports.render_report(9876543,report)
+        self.assertIn("Ошибки при отправке: 6 · Пропущено по предыдущим ошибкам: 1",text)
+        self.assertIn("Сейчас не проверялось",text)
+        self.assertIn("аккаунт деактивирован",text)
 
     async def test_report_sent_privately_only_to_initiating_admin(self):
         bot = SimpleNamespace(send_message=AsyncMock())
