@@ -206,6 +206,26 @@ class ChatTests(unittest.TestCase):
         self.call(2,'clear',room='scm',confirm=True)
         self.assertTrue(self.call(4,'chat_delta',room='scm',revision=deleted['revision'],epoch=0)['reset'])
         self.deny(401,99,'chat_delta',room='scm',revision=0)
+    def test_quiet_delta_reads_epoch_and_revision_in_one_query(self):
+        from sqlalchemy import event
+        self.send(3)
+        snapshot=self.call(4,'messages',room='scm')
+        reads=[]
+        def capture(conn,cursor,statement,parameters,context,executemany):
+            if statement.lstrip().upper().startswith("SELECT"): reads.append(statement.lower())
+        event.listen(self.engine,'before_cursor_execute',capture)
+        try:
+            result=self.call(4,'chat_delta',room='scm',revision=snapshot['revision'],epoch=snapshot['epoch'])
+        finally:
+            event.remove(self.engine,'before_cursor_execute',capture)
+        self.assertEqual(result['messages'],[])
+        self.assertEqual(result['deleted'],[])
+        self.assertFalse(result['more'])
+        self.assertEqual(len([q for q in reads if 'party_chat_counters' in q or 'party_chat_room_details' in q]),1)
+        self.assertFalse(any('party_chat_messages' in q for q in reads))
+        self.call(2,'clear',room='scm',confirm=True)
+        self.assertTrue(self.call(4,'chat_delta',room='scm',revision=snapshot['revision'],epoch=snapshot['epoch'])['reset'])
+
     def test_after_cursor(self):
         a,b,c=[self.send(3) for _ in range(3)]
         page=self.call(4,'messages',room='scm',after=a,limit=1)
