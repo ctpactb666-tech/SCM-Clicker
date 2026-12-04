@@ -140,6 +140,8 @@ class PaymentTests(unittest.TestCase):
         from party_android_payment import install_routes
 
         staging_deleted=[]
+        cleanup_started=asyncio.Event()
+        cleanup_release=asyncio.Event()
         class FakeBot:
             @asynccontextmanager
             async def context(self): yield self
@@ -148,6 +150,8 @@ class PaymentTests(unittest.TestCase):
             async def send_photo(self,chat_id,photo,**kwargs):
                 return SimpleNamespace(photo=[SimpleNamespace(file_id='http-proof')],message_id=100)
             async def delete_message(self,chat_id,message_id):
+                cleanup_started.set()
+                await cleanup_release.wait()
                 staging_deleted.append((chat_id,message_id));return True
             async def send_message(self,*args,**kwargs): return True
 
@@ -172,14 +176,19 @@ class PaymentTests(unittest.TestCase):
                         self.assertEqual(len(problem['trace']),12)
                         self.assertTrue(all(ch in '0123456789abcdef' for ch in problem['trace']))
                     self.assertEqual(self.call('state',d)['state'],'draft')
-                    ok=await client.post(url,params=query,data=raw,headers=headers)
-                    self.assertEqual(ok.status,201)
-                    self.assertEqual((await ok.json())['status'],'pending')
-                    self.assertEqual(self.call('state',d)['state'],'review')
-                    self.assertEqual(staging_deleted,[(self.uid,100)])
-                    duplicate=await client.post(url,params=query,data=raw,headers=headers)
-                    self.assertEqual(duplicate.status,409)
-                    self.assertEqual((await duplicate.json())['phase'],'draft_check')
+                    try:
+                        ok=await asyncio.wait_for(client.post(url,params=query,data=raw,headers=headers),3)
+                        self.assertEqual(ok.status,201)
+                        self.assertEqual((await ok.json())['status'],'pending')
+                        self.assertEqual(self.call('state',d)['state'],'review')
+                        await asyncio.wait_for(cleanup_started.wait(),3)
+                        self.assertEqual(staging_deleted,[])
+                        duplicate=await asyncio.wait_for(client.post(url,params=query,data=raw,headers=headers),3)
+                        self.assertEqual(duplicate.status,409)
+                        self.assertEqual((await duplicate.json())['phase'],'draft_check')
+                    finally:
+                        cleanup_release.set()
+                self.assertEqual(staging_deleted,[(self.uid,100)])
         asyncio.run(exercise())
 
     def test_media_validation(self):
