@@ -45,21 +45,25 @@ def active_round(db,slot):
     return db.android_round_token(slot)
 
 
+def _batched_lookup(db, model, column, values):
+    """Bound IN-list size for SQLite and PostgreSQL; never query once per card."""
+    keys=list(set(values))
+    for i in range(0,len(keys),400):
+        yield from db.db.query(model).filter(column.in_(keys[i:i+400])).all()
+
+
 def applications(db,role):
     from models import ReceiptApplicationDecision, ReceiptApproval, Participant, Settings
+    from config import config
     from party_android_notifications import staff_receipt_events, event_key
     from party_android_receipts import receipt_row
     from receipt_discipline import staff_values, protected
     pending=staff_receipt_events(db.db.connection(),time.time())
     tasks=[]
     current_staff=set(staff_values(db.db.query(Settings).filter_by(key='dynamic_admin_ids').first()))
+    decorations=[]
     def decorate(row,actor,aid,name='',staff_role=''):
-        approval=db.db.get(ReceiptApproval,aid) if aid else None
-        if approval and (approval.admin_id!=actor or approval.player_id!=row['uid']): approval=None
-        if actor and not name: name,staff_role=reviewer(db,actor)
-        row.update(reviewer_id=actor,reviewer_name=name,reviewer_role=staff_role,
-            approval_id=approval.id if approval else None,warning_level=approval.level if approval else None,
-            can_warn=bool(role=='superadmin' and approval and approval.level is None and not protected(actor) and str(actor) in current_staff))
+        decorations.append((row,actor,aid,name,staff_role))
         return row
     for slot in (1,2):
         rnd=active_round(db,slot)
@@ -72,7 +76,10 @@ def applications(db,role):
                 role=p.role,nick=p.nickname,nickname=p.nickname,tag=p.tag,tickets=p.tickets,diamonds=p.diamonds,price=p.price,status=p.status,
                 has_receipt=True,view_token=digest(p.receipt_file_id),record_at=p.reviewed_at.isoformat(),record_at_label='Проверено (UTC)')
             tasks.append(decorate(row,p.reviewer_id,p.approval_id,p.reviewer_name,p.reviewer_role))
-        candidates=db.db.query(Participant).filter(Participant.receipt_file_id.is_not(None)).all() if slot==1 else db.get_collection_entries(2)
+        candidates=db.db.query(Participant).filter(Participant.receipt_file_id.is_not(None),Participant.receipt_status.in_(('pending','approved','rejected'))).all() if slot==1 else db.get_collection_entries(2)
+        entries={p.user_id:p for p in candidates} if slot==2 else {}
+        review_keys={f'scm2_review:{p.user_id}' for p in candidates if slot==2 and p.receipt_status=='approved' and p.receipt_file_id and (p.user_id,None,digest(p.receipt_file_id),p.receipt_status) not in represented}
+        legacy_reviews={p.key:p.value for p in _batched_lookup(db,Settings,Settings.key,review_keys)}
         for p in candidates:
             if not p.receipt_file_id or p.receipt_status not in ('pending','approved','rejected'): continue
             proof=digest(p.receipt_file_id)
@@ -81,9 +88,9 @@ def applications(db,role):
             row.update(id='staff_receipt:'+event_key(slot,rnd,p.user_id,p.receipt_file_id,None),round=rnd,target_uid=p.user_id,nickname=row['nick'],view_token=proof)
             actor=aid=None
             if slot==2 and p.receipt_status=='approved':
-                saved=db.db.query(Settings).filter_by(key=f'scm2_review:{p.user_id}').first()
+                saved=legacy_reviews.get(f'scm2_review:{p.user_id}')
                 try:
-                    v=json.loads(saved.value) if saved else {}
+                    v=json.loads(saved) if saved else {}
                     if v.get('entry_id')==p.id and v.get('proof')==proof and p.approved_at and v.get('approved_at')==p.approved_at.isoformat():
                         actor=v.get('actor');aid=v.get('approval_id')
                 except (ValueError,TypeError,AttributeError): pass
@@ -94,7 +101,7 @@ def applications(db,role):
                 status='pending' if p.status=='pending_review' else p.status
                 proof=digest(p.receipt_file_id)
                 if status!='pending' and (p.user_id,p.id,proof,status) in represented: continue
-                entry=db.get_collection_entry(2,p.user_id)
+                entry=entries.get(p.user_id)
                 row=dict(id='staff_receipt:'+event_key(2,rnd,p.user_id,p.receipt_file_id,p.id),round=rnd,slot=2,uid=p.user_id,target_uid=p.user_id,topup_id=p.id,
                     role=p.role,nick=entry.game_nickname if entry else '',nickname=entry.game_nickname if entry else '',tag=entry.game_tag if entry else '',
                     tickets=p.quantity if p.role=='donat' else 0,diamonds=p.quantity if p.role=='ruby' else 0,price=p.total_price,status=status,
@@ -106,7 +113,21 @@ def applications(db,role):
     # Resolve the current Telegram display name in one batch, never substitute
     # the current game nickname/tag for the historical receipt identity.
     ids={abs(r['uid']) for r in tasks if r['uid']}
-    profiles={p.user_id:p for p in db.db.query(Participant).filter(Participant.user_id.in_(ids)).all()} if ids else {}
+    visible_ids={id(r) for r in tasks}
+    decorations=[d for d in decorations if id(d[0]) in visible_ids]
+    approvals={p.id:p for p in _batched_lookup(db,ReceiptApproval,ReceiptApproval.id,{aid for _,_,aid,_,_ in decorations if aid})}
+    ids.update(actor for _,actor,_,name,_ in decorations if actor and not name)
+    profiles={p.user_id:p for p in _batched_lookup(db,Participant,Participant.user_id,ids)}
+    for row,actor,aid,name,staff_role in decorations:
+        approval=approvals.get(aid)
+        if approval and (approval.admin_id!=actor or approval.player_id!=row['uid']): approval=None
+        if actor and not name:
+            person=profiles.get(actor)
+            name=(person.name or person.game_nickname or person.username or str(actor)) if person else str(actor)
+            staff_role='superadmin' if actor in config.ADMIN_IDS else 'admin'
+        row.update(reviewer_id=actor,reviewer_name=name,reviewer_role=staff_role,
+            approval_id=approval.id if approval else None,warning_level=approval.level if approval else None,
+            can_warn=bool(role=='superadmin' and approval and approval.level is None and not protected(actor) and str(actor) in current_staff))
     for row in tasks:
         uid=row['uid']
         person=profiles.get(abs(uid))
