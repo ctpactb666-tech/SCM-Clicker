@@ -3,6 +3,8 @@ import json
 import logging
 import re
 import secrets
+from datetime import datetime, timezone
+from bulk_delivery import failure_reason
 from html import escape
 
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
@@ -16,18 +18,16 @@ PAGE_SIZE = 5
 REASONS = {
     "blocked": "Пользователь заблокировал бота. Попросите его разблокировать SCM Bot и нажать «Старт».",
     "missing": "Личный чат недоступен. Попросите пользователя открыть SCM Bot и нажать «Старт». Если он уже запускал бота — проверьте Telegram ID.",
+    "deactivated": "Telegram сообщил, что аккаунт деактивирован. Уточните актуальный аккаунт у участника.",
 }
 
 
 def record_delivery_failure(failures, chat_id, error):
     if failures is None or type(chat_id) is not int or chat_id <= 0:
         return
-    detail = str(error).lower()
-    if "bot was blocked by the user" in detail:
-        failures[chat_id] = "blocked"
-    elif ("chat not found" in detail or "bot can't initiate conversation" in detail
-          or "bot cannot initiate conversation" in detail):
-        failures[chat_id] = "missing"
+    reason = failure_reason(chat_id, error)
+    if reason:
+        failures[chat_id] = reason
 
 
 def _save_report(admin_id, failures):
@@ -43,7 +43,7 @@ def _save_report(admin_id, failures):
                           "name": str(getattr(person, "name", None) or
                                       getattr(person, "game_nickname", None) or "Пользователь")[:80],
                           "username": getattr(person, "username", None)})
-        report = {"token": token, "items": items}
+        report = {"token": token, "items": items, "created_at": datetime.now(timezone.utc).strftime("%d.%m.%Y %H:%M UTC")}
         db.set_setting(f"delivery_report_{admin_id}", json.dumps(report, ensure_ascii=False))
     return report
 
@@ -64,14 +64,23 @@ def render_report(admin_id, report, page=0):
     page = max(0, min(page, pages - 1))
     lines = ["⚠️ <b>НЕ УДАЛОСЬ ДОСТАВИТЬ СООБЩЕНИЯ</b>",
              f"Пользователей: {len(items)} · Страница {page + 1}/{pages}", ""]
+    cached = sum(str(item.get("reason", "")).startswith("cached_") for item in items)
+    if report.get("created_at"):
+        lines.extend([f"Отчёт: {escape(str(report['created_at']))}", f"Ошибки при отправке: {len(items)-cached} · Пропущено по предыдущим ошибкам: {cached}", ""])
     buttons = []
     for item in items[page * PAGE_SIZE:(page + 1) * PAGE_SIZE]:
         uid, name = item["user_id"], str(item["name"])
         username = str(item.get("username") or "").lstrip("@")
         url = (f"https://t.me/{username}" if re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{4,31}", username)
                else f"tg://user?id={uid}")
-        lines.extend([f"👤 <b>{escape(name)}</b>", f"🆔 <code>{uid}</code>",
-                      REASONS[item["reason"]], ""])
+        reason = str(item.get("reason", ""))
+        previous = reason.startswith("cached_")
+        detail = REASONS.get(reason.removeprefix("cached_"), "Причина недоставки неизвестна.")
+        if previous:
+            detail = "Пропущено: предыдущая ошибка (до 6 часов). Сейчас не проверялось. " + detail
+        elif not report.get("created_at"):
+            detail = "Сохранённая причина недоставки: " + detail
+        lines.extend([f"👤 <b>{escape(name)}</b>", f"🆔 <code>{uid}</code>", detail, ""])
         buttons.append([InlineKeyboardButton(text=f"👤 Открыть профиль · {name[:30]}", url=url)])
     lines.append("Откройте профиль и напишите человеку лично. Доступность личной переписки зависит от настроек Telegram пользователя.")
     nav = []
