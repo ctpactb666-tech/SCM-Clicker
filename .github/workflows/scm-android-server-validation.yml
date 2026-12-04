@@ -2,6 +2,8 @@ name: SCM Android server validation
 on:
   push:
     branches: [main, scm-android-072-validation]
+  pull_request:
+    branches: [main]
   workflow_dispatch:
 permissions:
   contents: read
