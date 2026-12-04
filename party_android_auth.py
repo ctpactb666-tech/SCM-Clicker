@@ -42,11 +42,10 @@ def approve(challenge, uid):
 
 
 def validate(token):
-    record = store.identity(token)
+    record = store.identity_with_access(token)
     if record is None:
         return None, 'unauthorized', 0
-    uid, generation, expiry = record
-    reason, current = account_state(uid)
+    uid, generation, expiry, reason, current = record
     if reason or generation != current:
         store.revoke(token)
         return None, reason or 'session_revoked', 0
