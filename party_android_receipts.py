@@ -366,11 +366,11 @@ def install_routes(app):
         try: data=await req.json()
         except (ValueError,UnicodeError): return reply({'error':'invalid_request'},400)
         try:
-            result=await run_background_db(service.call,token,action,data)
+            result=await run_background_db(service.call,token,action,data,operation_label=f'android.receipts.{action}')
             if action in ('media','archive_media','topup_media','own_media','current_media','application_media'):
                 from config import config
                 raw,mime=await fetch_receipt_media(config.BOT_TOKEN,result)
-                if await run_background_db(service.call,token,action,data)!=result: raise ChatError('stale_selection',409)
+                if await run_background_db(service.call,token,action,data,operation_label=f'android.receipts.{action}.recheck')!=result: raise ChatError('stale_selection',409)
                 return web.Response(body=raw,content_type=mime,headers={'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Content-Disposition':'attachment'})
             if action in ('review','topup_review'):
                 # The review transaction is already committed. Network delivery
