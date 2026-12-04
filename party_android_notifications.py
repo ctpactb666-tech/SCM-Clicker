@@ -187,7 +187,7 @@ def handle(conn, uid, staff, now, action, data, *, live=None):
         .group_by(ROOM.c.id,ROOM.c.title,ROOM.c.kind).order_by(func.max(MSG.c.id).desc()).limit(100))
     events=[dict(id=f'chat:{r.latest}',kind='support' if r.kind=='support' else 'chat',room=r.id,
                  created=r.created,expires=r.created+TTL,title='Поддержка' if r.kind=='support' else r.title,
-                 body='Новые сообщения',count=r.count) for r in conn.execute(query)]
+                 body='Новые сообщения',count=r.count) for r in conn.execute(query)] if kinds else []
     # Resolve only the newest already-authorized public SCM event. Do not expose
     # previews from private rooms or support, even when a staff member is viewing them.
     for event in events:
@@ -223,7 +223,7 @@ def handle(conn, uid, staff, now, action, data, *, live=None):
         # Bounded retention; old events cannot reappear because their source has expired.
         conn.execute(delete(NOTICE_SEEN).where(NOTICE_SEEN.c.uid==uid,NOTICE_SEEN.c.seen_at<now-TTL))
         return {'ok':True}
-    seen=set(conn.scalars(select(NOTICE_SEEN.c.event).where(NOTICE_SEEN.c.uid==uid,NOTICE_SEEN.c.event.in_([e['id'] for e in events]))))
+    seen=set(conn.scalars(select(NOTICE_SEEN.c.event).where(NOTICE_SEEN.c.uid==uid,NOTICE_SEEN.c.event.in_([e['id'] for e in events])))) if events else set()
     for e in events: e['read']=e['id'] in seen and e['kind']!='staff_receipt'
     return {'notifications':events,'unread':sum(not e['read'] for e in events),'settings':prefs,
             'delivery':'in_app','lockscreen_preview':prefs['lockscreen_preview'],'active_staff_tasks':active_tasks,

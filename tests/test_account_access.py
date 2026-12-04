@@ -77,6 +77,35 @@ class AccountAccessTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 db._android_guest_identity(UID,-UID)
 
+    def test_native_account_state_is_one_live_query_and_checks_external_profiles(self):
+        from sqlalchemy import event
+        from account_access import native_account_state, BLOCKED
+        from models import Settings
+        self.register()
+        with self.sessions() as db:
+            db.add(Settings(key=f"party_android_generation:{UID}",value="initial"))
+            db.commit()
+            reads=[]
+            def count(conn,cursor,statement,parameters,context,executemany):
+                if statement.lstrip().upper().startswith("SELECT"):
+                    reads.append(statement)
+            event.listen(self.engine,"before_cursor_execute",count)
+            try:
+                self.assertEqual(native_account_state(db,UID),("", "initial"))
+            finally:
+                event.remove(self.engine,"before_cursor_execute",count)
+            self.assertEqual(len(reads),1)
+            db.query(Participant).filter_by(user_id=UID).update({"external_member":True})
+            db.commit()
+            self.assertEqual(native_account_state(db,UID),(REGISTRATION_REQUIRED,"initial"))
+        self.register(registry=True)
+        with self.sessions() as db:
+            self.assertEqual(native_account_state(db,UID),("", "initial"))
+            db.add(Settings(key=f"manual_sanction_pending:{UID}",value="1"))
+            db.query(Settings).filter_by(key=f"party_android_generation:{UID}").update({"value":"revoked"})
+            db.commit()
+            self.assertEqual(native_account_state(db,UID),(BLOCKED,"revoked"))
+
     def test_empty_and_partial_profiles_are_not_registration(self):
         for nick, tag in ((None,None),('','42'),('Игрок',' '),('не указан','42')):
             with self.subTest(nick=nick,tag=tag):
