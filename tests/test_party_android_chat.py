@@ -57,6 +57,16 @@ class ChatTests(unittest.TestCase):
         rid=self.call(3,'support')['room']
         self.deny(404,4,'sync',room=rid,revision=0)
         self.deny(401,99,'sync',room='scm',revision=0)
+    def test_mark_read_cursor_never_regresses_or_accepts_foreign_message(self):
+        first=self.send(3)
+        latest=self.send(3)
+        self.assertEqual(self.call(4,'mark_read',room='scm',id=latest)['last_read'],latest)
+        self.assertEqual(self.call(4,'mark_read',room='scm',id=first)['last_read'],latest)
+        rid=self.call(3,'support')['room']
+        foreign=self.send(3,rid)
+        self.deny(404,4,'mark_read',room='scm',id=foreign)
+        self.assertEqual(self.call(4,'sync',room='scm',revision=0)['unread'],0)
+
     def test_unauthorized(self): self.deny(401,99,'rooms')
     def test_support_is_private(self):
         rid=self.call(3,'support')['room']; self.send(3,rid)
