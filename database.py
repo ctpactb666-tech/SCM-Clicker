@@ -427,8 +427,19 @@ class Database:
         if slot is None:
             return None
         limits = self.get_collection_two_thresholds()
-        entries = self.db.query(CollectionEntry).filter_by(collection_id=slot.id).all()
-        topups = self.db.query(CollectionTopup).filter_by(collection_id=slot.id).all()
+        entries = self.db.query(
+            CollectionEntry.role, CollectionEntry.approved_at,
+            CollectionEntry.receipt_status, CollectionEntry.receipt_file_id,
+            CollectionEntry.tickets, CollectionEntry.ruby_amount,
+        ).filter(CollectionEntry.collection_id == slot.id,
+                 CollectionEntry.role.in_(("donat", "ruby", "guest"))).all()
+        topups = self.db.query(
+            CollectionTopup.role, CollectionTopup.status,
+            CollectionTopup.receipt_file_id, CollectionTopup.quantity,
+        ).filter(CollectionTopup.collection_id == slot.id,
+                 CollectionTopup.role == "donat",
+                 CollectionTopup.status == "pending_review",
+                 CollectionTopup.receipt_file_id.is_not(None)).all()
         def confirmed(e):
             return (e.receipt_status == "approved" or
                     (e.approved_at is not None and e.receipt_status == "not_required"))
