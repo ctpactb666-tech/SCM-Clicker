@@ -3660,6 +3660,24 @@ class Database:
         return {"donat": max(0, donat), "ruby": max(0, ruby),
                 "guest": max(0, guest), "tickets": max(0, tickets)}
 
+    def _primary_capacity_rows(self):
+        """Read only capacity-relevant fields; do not materialize or sort every profile.
+
+        Keep Python's existing whitespace/proof checks, including legacy records.
+        Callers performing writes must still hold the admission lock.
+        """
+        from sqlalchemy import and_, or_
+        return self.db.query(
+            Participant.user_id, Participant.role, Participant.pending_role,
+            Participant.receipt_status, Participant.receipt_file_id,
+            Participant.tickets, Participant.pending_tickets,
+        ).filter(or_(
+            Participant.role.in_((ParticipantRole.DONAT, ParticipantRole.RUBY, ParticipantRole.GUEST)),
+            and_(Participant.pending_role.in_((ParticipantRole.DONAT, ParticipantRole.RUBY)),
+                 Participant.receipt_status == "pending",
+                 Participant.receipt_file_id.is_not(None)),
+        )).all()
+
     def _check_primary_role_capacity(self, participant, role, amount):
         """Must run *under* _lock_primary_collection_capacity, before a write.
 
@@ -3675,7 +3693,7 @@ class Database:
         if participant.role not in (ParticipantRole.PENDING, role):
             raise ValueError("Другая роль уже подтверждена")
         limits = self._primary_capacity_limits()
-        rows = self.db.query(Participant).all()
+        rows = self._primary_capacity_rows()
         approved = [p for p in rows if p.role == role]
         new_role = participant.role != role
         # Legacy pending records without an uploaded photo are not reservations.
