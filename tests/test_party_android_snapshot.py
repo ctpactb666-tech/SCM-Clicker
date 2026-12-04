@@ -91,7 +91,7 @@ class PartyAndroidSnapshotTests(unittest.TestCase):
         db.android_guest_profile.return_value = -42
         db.get_active_giveaway.return_value = None
         with patch("account_access.native_access_reason", return_value="") as allowed, \
-             patch("account_access.registered_identity", return_value=("Alt", "TAG")), \
+             patch("party_android_game_profiles.profile_list", return_value={"active":2,"profiles":[{"slot":2,"nickname":"Alt","tag":"TAG"}]}), \
              patch("collection_announcements._day_capacity", return_value={"open": False}), \
              patch("collection_announcements._evening_capacity", return_value={"open": False}):
             home = read_home(db, 42)
@@ -101,6 +101,45 @@ class PartyAndroidSnapshotTests(unittest.TestCase):
             allowed.return_value = "blocked"
             with self.assertRaises(PermissionError):
                 read_home(db, 42)
+
+    def test_game_profiles_use_one_live_query_and_preserve_registry_priority(self):
+        import tempfile
+        from sqlalchemy import create_engine, event
+        from sqlalchemy.orm import Session
+        from models import Base, Participant, NicknameRegistry, Settings
+        from party_android_game_profiles import profile_list
+        with tempfile.TemporaryDirectory() as tmp:
+            engine=create_engine("sqlite:///"+tmp+"/profiles.db")
+            try:
+                Base.metadata.create_all(engine)
+                with Session(engine) as session:
+                    uid=1234567
+                    session.add_all([
+                        Participant(user_id=uid,name="User",game_nickname="Primary",game_tag="MAIN"),
+                        Participant(user_id=-uid,name="User",game_nickname="Alternate",game_tag="ALT"),
+                        NicknameRegistry(user_id=uid,name="User",game_nickname="Registry",game_tag="REG"),
+                        Settings(key=f"active_profile_{uid}",value="2"),
+                    ])
+                    session.commit()
+                    reads=[]
+                    def capture(conn,cursor,statement,parameters,context,executemany):
+                        if statement.lstrip().upper().startswith("SELECT"): reads.append(statement)
+                    event.listen(engine,"before_cursor_execute",capture)
+                    try:
+                        result=profile_list(SimpleNamespace(db=session),uid)
+                    finally:
+                        event.remove(engine,"before_cursor_execute",capture)
+                    self.assertEqual(len(reads),1)
+                    self.assertEqual(result,{"active":2,"profiles":[
+                        {"slot":1,"nickname":"Registry","tag":"REG"},
+                        {"slot":2,"nickname":"Alternate","tag":"ALT"}]})
+                    session.query(NicknameRegistry).filter_by(user_id=uid).update({"game_tag":""})
+                    session.query(Participant).filter_by(user_id=-uid).delete()
+                    session.commit()
+                    self.assertEqual(profile_list(SimpleNamespace(db=session),uid),
+                        {"active":1,"profiles":[{"slot":1,"nickname":"Primary","tag":"MAIN"}]})
+            finally:
+                engine.dispose()
 
     def test_bad_role_and_slot_rejected(self):
         with self.assertRaises(ValueError):
