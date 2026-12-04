@@ -46,6 +46,31 @@ class PrimaryCollectionCapacityTests(unittest.TestCase):
             **kw,
         })
 
+    def test_live_capacity_settings_use_one_query_and_ignore_stale_objects(self):
+        from sqlalchemy import event
+        from models import Settings
+        with Database() as db:
+            cached = db.db.query(Settings).filter_by(key="max_donat").one()
+            self.assertEqual(cached.value, "3")
+            db.db.commit()
+            with Database() as writer:
+                writer.db.query(Settings).filter_by(key="max_donat").update({"value": "5"})
+                writer.db.query(Settings).filter_by(key="max_tickets").update({"value": ""})
+                writer.db.commit()
+            reads=[]
+            def count(conn,cursor,statement,parameters,context,executemany):
+                if statement.lstrip().upper().startswith("SELECT"):
+                    reads.append(statement)
+            event.listen(self.engine,"before_cursor_execute",count)
+            try:
+                limits=db._primary_capacity_limits()
+            finally:
+                event.remove(self.engine,"before_cursor_execute",count)
+            self.assertEqual(len(reads),1)
+            self.assertEqual(limits["donat"],5)
+            self.assertEqual(limits["tickets"],5)
+            self.assertEqual(limits["ruby"],2)
+
     def test_capacity_projection_excludes_unsubmitted_profiles_and_retains_topups(self):
         from collection_announcements import _day_capacity
         with Database() as db:
