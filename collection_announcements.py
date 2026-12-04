@@ -46,7 +46,7 @@ def _day_capacity(db):
                     sponsor_limit=0, guest_limit=0, ticket_limit=0,
                     dealer_free=0, sponsor_free=0, guest_free=0, ticket_free=0)
     limits = db._primary_capacity_limits()
-    people = db.get_all_participants()
+    people = db._primary_capacity_rows()
     dealers = [p for p in people if p.role == ParticipantRole.DONAT]
     sponsors = [p for p in people if p.role == ParticipantRole.RUBY]
     guests = [p for p in people if p.role == ParticipantRole.GUEST]
