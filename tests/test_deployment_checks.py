@@ -27,6 +27,29 @@ class DeploymentChecksTests(unittest.TestCase):
             with self.assertRaises(FileNotFoundError):
                 compile_project(root)
 
+    def test_postgresql_schema_verification_batches_and_detects_missing_columns(self):
+        from unittest.mock import Mock, patch
+        engine=Mock()
+        engine.dialect.name='postgresql'
+        inspector=Mock()
+        desired=MetaData()
+        Table('wallet',desired,Column('id',Integer,primary_key=True),Column('note',String))
+        Table('members',desired,Column('id',Integer,primary_key=True))
+        inspector.get_multi_columns.return_value={(None,'wallet'):[{'name':'id'}]}
+        with patch('sqlalchemy.inspect',return_value=inspector):
+            with self.assertRaises(RuntimeError) as caught:
+                require_schema(engine,desired)
+            self.assertIn('wallet.note',str(caught.exception))
+            self.assertIn('members',str(caught.exception))
+            inspector.get_multi_columns.assert_called_once()
+            self.assertEqual(set(inspector.get_multi_columns.call_args.kwargs['filter_names']),{'wallet','members'})
+            inspector.has_table.assert_not_called()
+            inspector.get_columns.assert_not_called()
+            inspector.get_multi_columns.return_value={
+                (None,'wallet'):[{'name':'id'},{'name':'note'}],
+                (None,'members'):[{'name':'id'}]}
+            require_schema(engine,desired)
+
     def test_schema_check_does_not_change_existing_data(self):
         engine = create_engine('sqlite:///:memory:')
         try:
