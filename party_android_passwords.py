@@ -1,0 +1,168 @@
+"""Independent native password login. Passwords never leave this service in clear text."""
+import hashlib
+import hmac
+import re
+import secrets
+import threading
+from sqlalchemy import select, update, insert, delete, func
+from sqlalchemy.orm import Session
+from party_android_store import PASSWORDS, SESSIONS, PENDING, SESSION_TTL, digest
+
+ITERATIONS = 600_000
+LOGIN = re.compile(r'scm-[0-9a-f]{24}\Z')
+HASH_SLOTS = threading.BoundedSemaphore(2)
+
+
+class PasswordError(Exception):
+    def __init__(self, code, status=400):
+        super().__init__(code)
+        self.code, self.status = code, status
+
+
+def _derive(password, salt):
+    if not HASH_SLOTS.acquire(blocking=False):
+        raise PasswordError('busy', 429)
+    try:
+        return hashlib.pbkdf2_hmac('sha256', password.encode('utf-8'), salt, ITERATIONS)
+    finally:
+        HASH_SLOTS.release()
+
+
+def _password(value, *, new=False):
+    if not isinstance(value, str) or not 1 <= len(value) <= 128 or (new and len(value) < 12):
+        raise PasswordError('invalid_password')
+    try:
+        value.encode('utf-8')
+    except UnicodeError:
+        raise PasswordError('invalid_password')
+    return value
+
+
+def hash_password(password):
+    salt = secrets.token_bytes(16)
+    return salt.hex() + ':' + _derive(_password(password, new=True), salt).hex()
+
+
+def verify_password(password, encoded):
+    password = _password(password)
+    try:
+        salt, expected = (bytes.fromhex(x) for x in encoded.split(':'))
+        if len(salt) != 16 or len(expected) != 32:
+            return False
+    except (ValueError, AttributeError):
+        return False
+    return hmac.compare_digest(_derive(password, salt), expected)
+
+
+class PasswordService:
+    def __init__(self, store, state=None):
+        self.store = store
+        self.state = state or self._state
+
+    @staticmethod
+    def _state(conn, uid):
+        from account_access import native_account_state
+        with Session(bind=conn) as session:
+            return native_account_state(session, uid)
+
+    def _session(self, conn, token):
+        row = conn.execute(select(SESSIONS).where(
+            SESSIONS.c.token_hash == digest(token),
+            SESSIONS.c.expires > self.store.clock())).mappings().first()
+        if row is None:
+            raise PasswordError('unauthorized', 401)
+        reason, generation = self.state(conn, row['user_id'])
+        if reason or row['generation'] != generation:
+            raise PasswordError('access_denied', 403)
+        return row['user_id'], generation
+
+    def status(self, token):
+        with self.store.engine.connect() as conn:
+            uid, generation = self._session(conn, token)
+            row = conn.execute(select(PASSWORDS.c.login, PASSWORDS.c.generation)
+                .where(PASSWORDS.c.user_id == uid)).mappings().first()
+            return {'login': row['login'] if row else None,
+                    'configured': bool(row and row['generation'] == generation)}
+
+    def configure(self, token, password, current=None):
+        password = _password(password, new=True)
+        with self.store.engine.connect() as conn:
+            uid, generation = self._session(conn, token)
+            row = conn.execute(select(PASSWORDS).where(PASSWORDS.c.user_id == uid)).mappings().first()
+        if row and row['generation'] == generation:
+            if row['locked_until'] > self.store.clock():
+                raise PasswordError('try_later', 429)
+            if not isinstance(current, str) or not current:
+                raise PasswordError('current_password_required')
+            if not verify_password(current, row['password_hash']):
+                self._failure(row)
+                raise PasswordError('invalid_credentials', 401)
+        encoded = hash_password(password)
+        with self.store._write() as conn:
+            actual_uid, actual_generation = self._session(conn, token)
+            if (actual_uid, actual_generation) != (uid, generation):
+                raise PasswordError('access_denied', 403)
+            latest = conn.execute(select(PASSWORDS).where(PASSWORDS.c.user_id == uid)).mappings().first()
+            if (row is None) != (latest is None) or (row and (
+                    row['password_hash'] != latest['password_hash'] or
+                    row['generation'] != latest['generation'])):
+                raise PasswordError('credential_changed', 409)
+            login = latest['login'] if latest else 'scm-' + secrets.token_hex(12)
+            values = dict(password_hash=encoded, generation=generation, failures=0,
+                          locked_until=0, changed_at=self.store.clock())
+            if latest:
+                conn.execute(update(PASSWORDS).where(PASSWORDS.c.user_id == uid).values(**values))
+            else:
+                conn.execute(insert(PASSWORDS).values(user_id=uid, login=login, **values))
+            # Password rotation invalidates other devices and outstanding challenges.
+            conn.execute(delete(SESSIONS).where(SESSIONS.c.user_id == uid,
+                SESSIONS.c.token_hash != digest(token)))
+            conn.execute(delete(PENDING).where(PENDING.c.user_id == uid))
+            return {'login': login, 'configured': True}
+
+    def _failure(self, row):
+        with self.store._write() as conn:
+            latest = conn.execute(select(PASSWORDS).where(PASSWORDS.c.user_id == row['user_id'])).mappings().first()
+            if not latest or latest['password_hash'] != row['password_hash'] or latest['generation'] != row['generation']:
+                return
+            now = self.store.clock()
+            if latest['locked_until'] > now:
+                return
+            failures = (0 if latest['locked_until'] else latest['failures']) + 1
+            conn.execute(update(PASSWORDS).where(PASSWORDS.c.user_id == row['user_id'])
+                .values(failures=failures, locked_until=now+300 if failures >= 5 else 0))
+
+    def login(self, login, password):
+        password = _password(password)
+        if not isinstance(login, str) or not LOGIN.fullmatch(login):
+            raise PasswordError('invalid_credentials', 401)
+        with self.store.engine.connect() as conn:
+            row = conn.execute(select(PASSWORDS).where(PASSWORDS.c.login == login)).mappings().first()
+        if not row:
+            # Same expensive primitive for unknown logins; bounded concurrency.
+            _derive(password, bytes(16))
+            raise PasswordError('invalid_credentials', 401)
+        if row['locked_until'] > self.store.clock():
+            raise PasswordError('try_later', 429)
+        if not verify_password(password, row['password_hash']):
+            self._failure(row)
+            raise PasswordError('invalid_credentials', 401)
+        with self.store._write() as conn:
+            latest = conn.execute(select(PASSWORDS).where(PASSWORDS.c.user_id == row['user_id'])).mappings().first()
+            if not latest or latest['password_hash'] != row['password_hash'] or latest['generation'] != row['generation']:
+                raise PasswordError('invalid_credentials', 401)
+            now = self.store.clock()
+            if latest['locked_until'] > now:
+                raise PasswordError('try_later', 429)
+            uid = latest['user_id']
+            reason, generation = self.state(conn, uid)
+            if reason or generation != latest['generation']:
+                raise PasswordError('access_denied', 403)
+            self.store._prune(conn, now)
+            if conn.scalar(select(func.count()).select_from(SESSIONS)) >= self.store.max_sessions:
+                raise PasswordError('busy', 429)
+            token = secrets.token_urlsafe(32)
+            conn.execute(insert(SESSIONS).values(token_hash=digest(token), user_id=uid,
+                generation=generation, expires=now+SESSION_TTL))
+            conn.execute(update(PASSWORDS).where(PASSWORDS.c.user_id == uid).values(failures=0, locked_until=0))
+            return {'status':'approved','access_token':token,'token_type':'Bearer','expires_in':SESSION_TTL}
