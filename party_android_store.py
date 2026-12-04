@@ -27,10 +27,20 @@ def install(metadata):
         Column('user_id', BigInteger, nullable=False, index=True),
         Column('generation', String(64), nullable=False),
         Column('expires', Float, nullable=False, index=True))
+    Table('party_android_passwords', metadata,
+        Column('user_id', BigInteger, primary_key=True, autoincrement=False),
+        Column('login', String(40), nullable=False, unique=True),
+        Column('password_hash', String(256), nullable=False),
+        Column('generation', String(64), nullable=False),
+        Column('failures', BigInteger, nullable=False, default=0),
+        Column('locked_until', Float, nullable=False, default=0),
+        Column('changed_at', Float, nullable=False))
     return pending, sessions
 
 
 PENDING, SESSIONS = install(MetaData())
+PASSWORDS = PENDING.metadata.tables['party_android_passwords']
+SESSION_TTL = 30 * 86400
 
 
 class AuthStore:
@@ -107,7 +117,7 @@ class AuthStore:
                 raise OverflowError('Too many sessions')
             token = secrets.token_urlsafe(32)
             conn.execute(insert(SESSIONS).values(token_hash=digest(token), user_id=row['user_id'],
-                generation=row['generation'], expires=now+604800))
+                generation=row['generation'], expires=now+SESSION_TTL))
             conn.execute(delete(PENDING).where(PENDING.c.challenge == challenge))
             return 'approved', token, row['user_id']
 
