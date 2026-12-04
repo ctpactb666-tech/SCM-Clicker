@@ -2,7 +2,7 @@ import unittest
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from sqlalchemy import create_engine, select
-from party_android_store import PENDING, SESSIONS, digest
+from party_android_store import PENDING, SESSIONS, digest, SESSION_TTL
 from unittest.mock import patch
 import party_android_auth as auth
 from party_android_auth import AuthStore
@@ -61,10 +61,10 @@ class AuthTests(unittest.TestCase):
         other = AuthStore(self.engine, clock=lambda:self.t)
         self.assertTrue(other.approve(self.c,42,'epoch'))
         _, token, _ = other.exchange(self.c,self.p)
-        self.assertEqual(self.s.identity(token),(42,'epoch',604800))
+        self.assertEqual(self.s.identity(token),(42,'epoch',SESSION_TTL))
         with self.engine.connect() as conn:
             self.assertEqual(conn.scalar(select(SESSIONS.c.token_hash)),digest(token))
-        self.t = 604800
+        self.t = SESSION_TTL
         self.assertIsNone(other.resolve(token))
 
     def test_concurrent_exchange_only_one_token(self):
