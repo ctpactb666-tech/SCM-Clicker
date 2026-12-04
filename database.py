@@ -886,10 +886,19 @@ class Database:
         slot = self.get_collection_slot(2)
         limits = self.get_collection_two_limits()
         thresholds = self.get_collection_two_thresholds()
-        entries = (self.db.query(CollectionEntry)
-                   .filter_by(collection_id=slot.id).all()) if slot else []
-        topups = (self.db.query(CollectionTopup)
-                  .filter_by(collection_id=slot.id).all()) if slot else []
+        entries = (self.db.query(
+            CollectionEntry.role, CollectionEntry.approved_at,
+            CollectionEntry.receipt_status, CollectionEntry.receipt_file_id,
+            CollectionEntry.tickets, CollectionEntry.ruby_amount,
+        ).filter(CollectionEntry.collection_id == slot.id,
+                 CollectionEntry.role.in_(("donat", "ruby", "guest"))).all()) if slot else []
+        topups = (self.db.query(
+            CollectionTopup.role, CollectionTopup.status,
+            CollectionTopup.receipt_file_id, CollectionTopup.quantity,
+        ).filter(CollectionTopup.collection_id == slot.id,
+                 CollectionTopup.role == "donat",
+                 CollectionTopup.status == "pending_review",
+                 CollectionTopup.receipt_file_id.is_not(None)).all()) if slot else []
         roles = {}
         for role in ("donat", "ruby"):
             rows = [e for e in entries if e.role == role]
@@ -2728,9 +2737,10 @@ class Database:
         else:
             cost = self._live_plus_guest_cost()
             paid_cap = cap * self._live_plus_guest_ratio() // 100
-        approved = (self.db.query(CollectionEntry)
-                    .filter_by(collection_id=slot.id, role="guest")
-                    .filter(CollectionEntry.approved_at.is_not(None)).all())
+        approved = (self.db.query(CollectionEntry.receipt_status)
+                    .filter(CollectionEntry.collection_id == slot.id,
+                            CollectionEntry.role == "guest",
+                            CollectionEntry.approved_at.is_not(None)).all())
         e_paid = sum(x.receipt_status == "redeemed_e" for x in approved)
         return {
             "available": max(0, min(cap-len(approved),paid_cap-e_paid)),
