@@ -111,6 +111,44 @@ class ReceiptsTests(unittest.TestCase):
         self.assertTrue(all(r['slot']==2 for r in self.call('applications')['tasks']))
         self.role='user'
         self.denied(403,'applications')
+    def test_receipt_history_batches_approval_reads_and_preserves_exact_links(self):
+        from sqlalchemy import event
+        from models import ReceiptApplicationDecision
+        from party_android_application_history import applications
+        from config import config
+        with Database() as db:
+            for n in range(24):
+                target=900000+n
+                approval=ReceiptApproval(admin_id=55,player_id=target,source="ci")
+                db.db.add(approval)
+                db.db.flush()
+                db.db.add(ReceiptApplicationDecision(
+                    slot=1,round_token="day1",user_id=target if n!=23 else -target,
+                    receipt_file_id=f"history-{n}",nickname=f"Old {n}",tag="HIST",
+                    role="donat",tickets=1,price=110,status="approved",
+                    reviewer_id=55,reviewer_name="Saved moderator",reviewer_role="admin",
+                    approval_id=approval.id))
+            db.db.commit()
+        approval_reads=[]
+        def count(conn,cursor,statement,parameters,context,executemany):
+            if "FROM receipt_approvals" in statement and statement.lstrip().upper().startswith("SELECT"):
+                approval_reads.append(statement)
+        event.listen(self.engine,"before_cursor_execute",count)
+        try:
+            with patch.object(config,"ADMIN_IDS",[99]), Database() as db:
+                rows=applications(db,"superadmin")["tasks"]
+        finally:
+            event.remove(self.engine,"before_cursor_execute",count)
+        history=[r for r in rows if r.get("decision_id")]
+        self.assertEqual(len(history),24)
+        self.assertEqual(len(approval_reads),1)
+        self.assertEqual(sum(r["can_warn"] for r in history),23)
+        mismatched=next(r for r in history if r["uid"]<0)
+        self.assertIsNone(mismatched["approval_id"])
+        self.assertFalse(mismatched["can_warn"])
+        self.assertTrue(all(r["reviewer_name"]=="Saved moderator" for r in history))
+        self.assertTrue(all(r["tag"]=="HIST" for r in history))
+
     def test_telegram_verdict_replaces_pending_in_android_queue(self):
         # The bot's callbacks call these methods with sanction_actor but no
         # android_actor. Both clients must see the same committed decision.
