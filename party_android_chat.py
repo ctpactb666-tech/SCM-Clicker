@@ -232,7 +232,9 @@ class Chat:
                 upsert(conn,PROFILE,{'uid':uid},{'last_seen':now})
                 return {'online':True,'ttl':PRESENCE_TTL}
             if action == 'profile':
-                return {'uid':uid,'nickname':nickname,'role':role,**profile_meta(get_profile(uid))}
+                # Profile metadata never needs the stored avatar bytes.
+                meta=conn.execute(select(PROFILE.c.last_seen,PROFILE.c.avatar_version).where(PROFILE.c.uid==uid)).mappings().first()
+                return {'uid':uid,'nickname':nickname,'role':role,**profile_meta(meta)}
             if action == 'avatar_set':
                 if 'avatar' not in data: raise ChatError('invalid_request')
                 return change_avatar(PROFILE,{'uid':uid},get_profile(uid))
@@ -380,8 +382,11 @@ class Chat:
                 return {'avatar':p['avatar'] if p else None,'avatar_version':p['avatar_version'] if p else None,'mime':'image/jpeg'}
             if action == 'mark_read':
                 mid=number(data.get('id'))
-                if not conn.scalar(select(MSG.c.id).where(MSG.c.room==rid,MSG.c.id==mid)): raise ChatError('not_found',404)
-                last=conn.scalar(select(READ.c.last_read).where(READ.c.room==rid,READ.c.uid==uid)) or 0
+                # Validate the message and read the cursor in one round trip.
+                cursor=select(READ.c.last_read).where(READ.c.room==rid,READ.c.uid==uid).scalar_subquery()
+                found=conn.execute(select(MSG.c.id,func.coalesce(cursor,0).label('last_read')).where(MSG.c.room==rid,MSG.c.id==mid)).mappings().first()
+                if found is None: raise ChatError('not_found',404)
+                last=found['last_read']
                 if mid>last: upsert(conn,READ,{'room':rid,'uid':uid},{'last_read':mid})
                 return {'last_read':max(mid,last)}
             if action == 'sync':
