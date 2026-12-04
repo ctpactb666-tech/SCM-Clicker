@@ -49,8 +49,12 @@ def quote(db, uid, profile, slot, role, amount, *, topup=False):
         if not tariffs: raise ValueError('Тарифы не настроены')
         price=tariffs[0] if role=='donat' else 0
         settings=json.loads(row.settings_json or '{}')
-        if settings.get('allow_'+role) is False or db.get_collection_two_places()[role]['free']<=0: raise ValueError('Места недоступны')
-        if role=='donat' and db._second_proven_ticket_total(row.id)+amount>limits['max_tickets']: raise ValueError('Билеты закончились')
+        if settings.get('allow_'+role) is False: raise ValueError('Места недоступны')
+        places=db.get_collection_two_places()
+        if not places or places['slot_id']!=row.id or places['status']!='open' or places[role]['free']<=0: raise ValueError('Места недоступны')
+        # The same projection already accounts for submitted registrations and
+        # top-ups. The eventual write still revalidates capacity under its lock.
+        if role=='donat' and amount>places['tickets']['free']: raise ValueError('Билеты закончились')
         if db.get_collection_entry(2,profile): raise ValueError('Уже есть заявка')
         db._ensure_collection_receipt_window(2,row)
     if not max(1,minimum)<=amount<=((100 if role=='donat' else (100000 if topup else 10000)) if slot==1 else 1000): raise ValueError('Недопустимое количество')

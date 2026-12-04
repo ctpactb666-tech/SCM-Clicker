@@ -31,6 +31,21 @@ class PaymentTests(unittest.TestCase):
         with Database() as db:
             p=db.get_participant(self.uid); self.assertEqual(p.role,ParticipantRole.PENDING); self.assertEqual(p.pending_tickets,2)
             self.assertEqual(db.get_collection_entry(2,self.uid).receipt_status,'pending')
+    def test_evening_quote_reuses_ticket_capacity_and_preserves_receipt_reservations(self):
+        other=7654321
+        with Database() as db:
+            db.add_participant({'user_id':other,'name':'Other dealer','game_nickname':'Other','game_tag':'OTHER','role':ParticipantRole.PENDING})
+            db.register_collection_two(other,'donat',19,require_identity=True)
+            db.submit_collection_receipt(2,other,'reserved-proof',require_identity=True)
+        with patch.object(Database,'_second_proven_ticket_total',side_effect=AssertionError('quote must not rescan tickets')):
+            self.assertEqual(self.call('quote',self.args(2,amount=1))['price'],110)
+            with self.assertRaises(ChatError):
+                self.call('quote',self.args(2,amount=2))
+            self.assertEqual(self.call('quote',self.args(2,'ruby',200))['price'],0)
+        with Database() as db:
+            db.review_collection_receipt(2,other,False)
+        self.assertEqual(self.call('quote',self.args(2,amount=2))['price'],220)
+
     def test_paid_roles_cannot_overlap_in_same_collection(self):
         for slot in (1,2):
             d=self.begin(slot,'donat',2)
