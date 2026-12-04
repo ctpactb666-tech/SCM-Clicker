@@ -252,13 +252,19 @@ class Chat:
                 visible = or_(ROOM.c.kind == 'public',
                               and_(ROOM.c.kind == 'support', True if staff else ROOM.c.owner == uid),
                               ROOM.c.id.in_(select(MEMBER.c.room).where(MEMBER.c.uid == uid)))
-                rooms = [dict(r) for r in conn.execute(select(ROOM).where(ROOM.c.archived.is_(False), visible).order_by(ROOM.c.id).limit(500)).mappings()]
-                ids=[r['id'] for r in rooms]
-                details={r['room']:r for r in conn.execute(select(DETAILS.c.room,DETAILS.c.description,DETAILS.c.avatar_version,DETAILS.c.revision).where(DETAILS.c.room.in_(ids))).mappings()}
-                counts=dict(conn.execute(select(MSG.c.room,func.count()).select_from(MSG.outerjoin(READ,and_(READ.c.room==MSG.c.room,READ.c.uid==uid))).where(MSG.c.room.in_(ids),MSG.c.deleted.is_(False),MSG.c.uid!=uid,MSG.c.id>func.coalesce(READ.c.last_read,0)).group_by(MSG.c.room)).all())
+                # Limit visible rooms before counting unread messages. Fetch metadata
+                # and counts in the same statement, never load room avatar contents.
+                selected=select(ROOM).where(ROOM.c.archived.is_(False),visible).order_by(ROOM.c.id).limit(500).subquery()
+                unread=(select(func.count()).select_from(MSG.outerjoin(READ,and_(READ.c.room==MSG.c.room,READ.c.uid==uid)))
+                    .where(MSG.c.room==selected.c.id,MSG.c.deleted.is_(False),MSG.c.uid!=uid,
+                           MSG.c.id>func.coalesce(READ.c.last_read,0)).correlate(selected).scalar_subquery())
+                query=select(selected,DETAILS.c.description,DETAILS.c.avatar_version,
+                    func.coalesce(DETAILS.c.revision,0).label('revision'),unread.label('unread')).select_from(
+                    selected.outerjoin(DETAILS,DETAILS.c.room==selected.c.id)).order_by(selected.c.id)
+                rooms=[dict(r) for r in conn.execute(query).mappings()]
                 for r in rooms:
-                    d=details.get(r['id'],{})
-                    r.update(description=d.get('description',''),avatar_version=d.get('avatar_version'),revision=d.get('revision',0),unread=counts.get(r['id'],0))
+                    if r['description'] is None:
+                        r['description']=''
                 return {'rooms':rooms,'can_create':root,'can_moderate':staff}
             if action == 'support':
                 rid = f'support-{uid}'
