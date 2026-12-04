@@ -77,6 +77,40 @@ class AccountAccessTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 db._android_guest_identity(UID,-UID)
 
+    def test_native_session_checks_live_permissions_in_one_read(self):
+        from sqlalchemy import event
+        from models import Settings
+        from party_android_store import AuthStore, SESSION_TTL
+        from account_access import BLOCKED
+        import party_android_auth as auth
+        self.register()
+        with self.sessions() as db:
+            db.add(Settings(key=f"party_android_generation:{UID}",value="initial"))
+            db.commit()
+        store=AuthStore(self.engine)
+        c,p,_=store.begin()
+        store.claim(c,UID,"initial")
+        store.approve(c,UID,"initial")
+        _,token,_=store.exchange(c,p)
+        reads=[]
+        def count(conn,cursor,statement,parameters,context,executemany):
+            if statement.lstrip().upper().startswith("SELECT"):
+                reads.append(statement)
+        with patch.object(auth,"store",store):
+            event.listen(self.engine,"before_cursor_execute",count)
+            try:
+                uid,reason,remaining=auth.validate(token)
+                self.assertEqual((uid,reason),(UID,""))
+                self.assertGreater(remaining,SESSION_TTL-10)
+            finally:
+                event.remove(self.engine,"before_cursor_execute",count)
+            self.assertEqual(len(reads),1)
+            with self.sessions() as db:
+                db.add(Settings(key=f"manual_sanction_pending:{UID}",value="1"))
+                db.commit()
+            self.assertEqual(auth.validate(token),(None,BLOCKED,0))
+            self.assertIsNone(store.identity(token))
+
     def test_native_account_state_is_one_live_query_and_checks_external_profiles(self):
         from sqlalchemy import event
         from account_access import native_account_state, BLOCKED
