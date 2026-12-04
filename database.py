@@ -886,10 +886,19 @@ class Database:
         slot = self.get_collection_slot(2)
         limits = self.get_collection_two_limits()
         thresholds = self.get_collection_two_thresholds()
-        entries = (self.db.query(CollectionEntry)
-                   .filter_by(collection_id=slot.id).all()) if slot else []
-        topups = (self.db.query(CollectionTopup)
-                  .filter_by(collection_id=slot.id).all()) if slot else []
+        entries = (self.db.query(
+            CollectionEntry.role, CollectionEntry.approved_at,
+            CollectionEntry.receipt_status, CollectionEntry.receipt_file_id,
+            CollectionEntry.tickets, CollectionEntry.ruby_amount,
+        ).filter(CollectionEntry.collection_id == slot.id,
+                 CollectionEntry.role.in_(("donat", "ruby", "guest"))).all()) if slot else []
+        topups = (self.db.query(
+            CollectionTopup.role, CollectionTopup.status,
+            CollectionTopup.receipt_file_id, CollectionTopup.quantity,
+        ).filter(CollectionTopup.collection_id == slot.id,
+                 CollectionTopup.role == "donat",
+                 CollectionTopup.status == "pending_review",
+                 CollectionTopup.receipt_file_id.is_not(None)).all()) if slot else []
         roles = {}
         for role in ("donat", "ruby"):
             rows = [e for e in entries if e.role == role]
@@ -2728,9 +2737,10 @@ class Database:
         else:
             cost = self._live_plus_guest_cost()
             paid_cap = cap * self._live_plus_guest_ratio() // 100
-        approved = (self.db.query(CollectionEntry)
-                    .filter_by(collection_id=slot.id, role="guest")
-                    .filter(CollectionEntry.approved_at.is_not(None)).all())
+        approved = (self.db.query(CollectionEntry.receipt_status)
+                    .filter(CollectionEntry.collection_id == slot.id,
+                            CollectionEntry.role == "guest",
+                            CollectionEntry.approved_at.is_not(None)).all())
         e_paid = sum(x.receipt_status == "redeemed_e" for x in approved)
         return {
             "available": max(0, min(cap-len(approved),paid_cap-e_paid)),
@@ -3660,6 +3670,24 @@ class Database:
         return {"donat": max(0, donat), "ruby": max(0, ruby),
                 "guest": max(0, guest), "tickets": max(0, tickets)}
 
+    def _primary_capacity_rows(self):
+        """Read only capacity-relevant fields; do not materialize or sort every profile.
+
+        Keep Python's existing whitespace/proof checks, including legacy records.
+        Callers performing writes must still hold the admission lock.
+        """
+        from sqlalchemy import and_, or_
+        return self.db.query(
+            Participant.user_id, Participant.role, Participant.pending_role,
+            Participant.receipt_status, Participant.receipt_file_id,
+            Participant.tickets, Participant.pending_tickets,
+        ).filter(or_(
+            Participant.role.in_((ParticipantRole.DONAT, ParticipantRole.RUBY, ParticipantRole.GUEST)),
+            and_(Participant.pending_role.in_((ParticipantRole.DONAT, ParticipantRole.RUBY)),
+                 Participant.receipt_status == "pending",
+                 Participant.receipt_file_id.is_not(None)),
+        )).all()
+
     def _check_primary_role_capacity(self, participant, role, amount):
         """Must run *under* _lock_primary_collection_capacity, before a write.
 
@@ -3675,7 +3703,7 @@ class Database:
         if participant.role not in (ParticipantRole.PENDING, role):
             raise ValueError("Другая роль уже подтверждена")
         limits = self._primary_capacity_limits()
-        rows = self.db.query(Participant).all()
+        rows = self._primary_capacity_rows()
         approved = [p for p in rows if p.role == role]
         new_role = participant.role != role
         # Legacy pending records without an uploaded photo are not reservations.

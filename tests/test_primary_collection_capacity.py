@@ -46,6 +46,29 @@ class PrimaryCollectionCapacityTests(unittest.TestCase):
             **kw,
         })
 
+    def test_capacity_projection_excludes_unsubmitted_profiles_and_retains_topups(self):
+        from collection_announcements import _day_capacity
+        with Database() as db:
+            self.new_participant(db, 10101)
+            self.new_participant(db, 10102, pending_role=ParticipantRole.DONAT,
+                                 pending_tickets=3, receipt_status="pending", receipt_file_id=None)
+            self.new_participant(db, 10103, pending_role=ParticipantRole.RUBY,
+                                 pending_ruby_amount=200, receipt_status="pending", receipt_file_id=" \t ")
+            self.new_participant(db, 10104, role=ParticipantRole.DONAT, tickets=1,
+                                 pending_role=ParticipantRole.DONAT, pending_tickets=1,
+                                 receipt_status="pending", receipt_file_id="topup-proof")
+            self.new_participant(db, 10105, pending_role=ParticipantRole.DONAT,
+                                 pending_tickets=1, receipt_status="pending", receipt_file_id="new-proof")
+            rows=db._primary_capacity_rows()
+            self.assertEqual({row.user_id for row in rows}, {10103, 10104, 10105})
+            capacity=_day_capacity(db)
+            self.assertEqual(capacity["dealer_confirmed"], 1)
+            self.assertEqual(capacity["dealer_pending"], 1)
+            self.assertEqual(capacity["sponsor_pending"], 0)
+            self.assertEqual(capacity["ticket_free"], 1)
+            with self.assertRaises(ValueError):
+                db._check_primary_role_capacity(db.get_participant(10101), ParticipantRole.DONAT, 1)
+
     def test_no_receipt_never_reserves_first_collection_seat(self):
         with Database() as db:
             self.new_participant(db, 10001)
