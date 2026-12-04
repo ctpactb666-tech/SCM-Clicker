@@ -321,6 +321,21 @@ def install_routes(app):
     service=Payments(engine); lock=asyncio.Lock()
     deliveries=set()
 
+    def enqueue_delivery(coro):
+        task=asyncio.create_task(coro)
+        deliveries.add(task)
+        task.add_done_callback(deliveries.discard)
+
+    async def cleanup_staging(target,message_id):
+        # Own bot session: the upload request's session may already be closed.
+        from aiogram import Bot
+        from config import config
+        try:
+            async with Bot(token=config.BOT_TOKEN).context() as bot:
+                await remove_staging(bot,target,message_id)
+        except Exception as exc:
+            log.warning('SCM receipt cleanup session failed: %s',type(exc).__name__)
+
     async def deliver_committed(result, is_topup):
         # The receipt is already committed and visible in the authoritative
         # moderator inbox. Telegram fan-out must not delay the HTTP response.
@@ -372,7 +387,7 @@ def install_routes(app):
         action=req.match_info['action']
         if action not in ('state','quote','begin','draft','topup_quote','topup_begin','topup_mine','topup_draft'): return response({'error':'unknown_action'},404)
         if req.content_length is None or req.content_length>8192: return response({'error':'invalid_request'},400)
-        try: data=await req.json(); result=await run_background_db(service.call,token(req),action,data); return response(result)
+        try: data=await req.json(); result=await run_background_db(service.call,token(req),action,data,operation_label=f'android.payment.{action}'); return response(result)
         except ChatError as e: return response({'error':e.code},e.status)
         except (ValueError,UnicodeError): return response({'error':'invalid_request'},400)
     async def upload(req):
@@ -390,19 +405,26 @@ def install_routes(app):
         async with lock:
             trace=uuid.uuid4().hex[:12]
             phase='draft_check'
+            started=time.monotonic()
+            phase_started=started
+            def advance(next_phase):
+                nonlocal phase,phase_started
+                now=time.monotonic()
+                log.info('SCM_RECEIPT trace=%s phase=%s duration_ms=%.0f',trace,phase,(now-phase_started)*1000)
+                phase=next_phase;phase_started=now
             try:
-                await run_background_db(service.call,token(req),prefix+'upload_check',data)
-                phase='read_body'
+                await run_background_db(service.call,token(req),prefix+'upload_check',data,operation_label=f'android.payment.{prefix}upload_check')
+                advance('read_body')
                 raw=await asyncio.wait_for(read_upload_body(req.content,size),35)
-                phase='validate_media'
+                advance('validate_media')
                 try: mime=await asyncio.to_thread(validate_media,raw)
                 except Exception: return response({'error':'invalid_media'},400)
-                phase='telegram_session'
+                advance('telegram_session')
                 from aiogram import Bot
                 from config import config
                 ext={'application/pdf':'pdf','image/jpeg':'jpg','image/png':'png','image/webp':'webp'}[mime]
                 async with Bot(token=config.BOT_TOKEN).context() as bot:
-                    phase='telegram_storage'
+                    advance('telegram_storage')
                     try:
                         file_id,is_document,stage_chat,stage_message=await stage_receipt(bot,abs(data['profile']),raw,ext)
                     except ChatError:
@@ -410,18 +432,18 @@ def install_routes(app):
                     except Exception as exc:
                         log.warning('SCM_RECEIPT trace=%s phase=%s exception=%s location=%s',trace,phase,type(exc).__name__,upload_error_location(exc))
                         raise ChatError('receipt_storage_unavailable',502) from exc
-                    phase='database_commit'
+                    advance('database_commit')
                     try:
-                        result=await run_background_db(service.call,token(req),prefix+'upload_commit',data,file_id)
+                        result=await run_background_db(service.call,token(req),prefix+'upload_commit',data,file_id,operation_label=f'android.payment.{prefix}upload_commit')
                     finally:
-                        await remove_staging(bot,stage_chat,stage_message)
+                        # Cleanup must happen on both success and failure, without holding the HTTP response or upload lock.
+                        enqueue_delivery(cleanup_staging(stage_chat,stage_message))
                     result['_is_document']=is_document
-                    phase='response'
+                    advance('response')
                     # Queue notifications only after the transactional commit;
                     # returning 201 means the proof is stored and reviewable.
-                    task=asyncio.create_task(deliver_committed(result,is_topup))
-                    deliveries.add(task)
-                    task.add_done_callback(deliveries.discard)
+                    enqueue_delivery(deliver_committed(result,is_topup))
+                    log.info('SCM_RECEIPT trace=%s committed_ms=%.0f',trace,(time.monotonic()-started)*1000)
                     result['admin_delivery_pending']=True
                     return response({k:v for k,v in result.items() if not k.startswith('_') and k!='receipt_token'},201)
             except ChatError as e:
