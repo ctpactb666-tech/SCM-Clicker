@@ -440,8 +440,13 @@ class Chat:
             if action == 'chat_delta':
                 if rid!='scm': raise ChatError('invalid_request')
                 known=number(data.get('revision',0),0)
-                epoch=counter('scm_epoch',lambda:0)
-                rev=revision(rid)
+                # Both cursor values belong to the same locked chat snapshot.
+                # A quiet polling cycle needs only one SQL round trip for them.
+                epoch_query=select(CHAT_COUNTER.c.value).where(CHAT_COUNTER.c.key=='scm_epoch').scalar_subquery()
+                revision_query=select(DETAILS.c.revision).where(DETAILS.c.room==rid).scalar_subquery()
+                cursor=conn.execute(select(func.coalesce(epoch_query,0).label('epoch'),
+                    func.coalesce(revision_query,0).label('revision'))).mappings().one()
+                epoch,rev=int(cursor['epoch']),int(cursor['revision'])
                 result={'revision':rev,'epoch':epoch,'pinned':r['pinned'],'server_time':now}
                 if number(data.get('epoch',0),0)!=epoch or known>rev:
                     return dict(result,reset=True)
@@ -451,7 +456,7 @@ class Chat:
                 if not changes or changes[0].revision!=known+1:
                     return dict(result,reset=True)
                 ids={c.message_id for c in changes if c.message_id is not None}
-                rows=[dict(m) for m in conn.execute(select(MSG).where(MSG.c.room==rid,MSG.c.id.in_(ids),MSG.c.deleted.is_(False)).order_by(MSG.c.id)).mappings()]
+                rows=[dict(m) for m in conn.execute(select(MSG).where(MSG.c.room==rid,MSG.c.id.in_(ids),MSG.c.deleted.is_(False)).order_by(MSG.c.id)).mappings()] if ids else []
                 return dict(result,revision=changes[-1].revision,messages=enrich(rows),
                     deleted=sorted(ids-{m['id'] for m in rows}),more=changes[-1].revision<rev)
             if action == 'messages':
