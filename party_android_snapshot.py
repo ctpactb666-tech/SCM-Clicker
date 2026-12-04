@@ -121,7 +121,8 @@ def read_home(db, verified_telegram_id):
     """Call only after native session authentication; recheck current SCM access."""
     if type(verified_telegram_id) is not int or not 0 < verified_telegram_id < 2**63:
         raise ValueError("Invalid Telegram ID")
-    from account_access import native_access_reason, registered_identity
+    from account_access import native_access_reason
+    from party_android_game_profiles import profile_list
     from collection_announcements import _day_capacity, _evening_capacity
     from config import config
     root = verified_telegram_id in config.ADMIN_IDS
@@ -133,9 +134,11 @@ def read_home(db, verified_telegram_id):
     day, evening = _day_capacity(db), _evening_capacity(db)
     if day["open"]: day["min_diamonds"] = int(db._primary_live_setting("min_ruby_override", "200"))
     if evening["open"]: evening["min_diamonds"] = db.get_collection_two_thresholds()["min_ruby"]
+    profiles=profile_list(db,verified_telegram_id)
+    identities={p['slot']:(p['nickname'],p['tag']) for p in profiles['profiles']}
     result = home_payload(
         "superadmin" if root else "admin" if staff else "user",
-        registered_identity(db.db, db.android_guest_profile(verified_telegram_id)) or registered_identity(db.db, verified_telegram_id),
+        identities.get(profiles['active']) or identities.get(1),
         day, evening,
     )
     username = os.getenv("BOT_USERNAME", "")
