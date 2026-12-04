@@ -67,6 +67,29 @@ class ChatTests(unittest.TestCase):
         self.deny(404,4,'mark_read',room='scm',id=foreign)
         self.assertEqual(self.call(4,'sync',room='scm',revision=0)['unread'],0)
 
+    def test_room_listing_combines_metadata_and_unread_counts_without_acl_leak(self):
+        from sqlalchemy import event
+        first=self.send(3)
+        self.call(4,'mark_read',room='scm',id=first)
+        self.send(3)
+        self.send(4)
+        rid=self.call(1,'create',title='Hidden',kind='private',members=[3])['room']
+        self.send(3,rid)
+        reads=[]
+        def capture(conn,cursor,statement,parameters,context,executemany):
+            if statement.lstrip().upper().startswith("SELECT"): reads.append(statement.lower())
+        event.listen(self.engine,'before_cursor_execute',capture)
+        try:
+            result=self.call(4,'rooms')['rooms']
+        finally:
+            event.remove(self.engine,'before_cursor_execute',capture)
+        self.assertEqual([r['id'] for r in result],['scm'])
+        self.assertEqual(result[0]['unread'],1)
+        self.assertEqual(result[0]['description'],'')
+        self.assertEqual(sum('party_chat_messages' in q for q in reads),1)
+        self.assertEqual(sum('party_chat_room_details' in q for q in reads),1)
+        self.assertIn(rid,[r['id'] for r in self.call(3,'rooms')['rooms']])
+
     def test_unauthorized(self): self.deny(401,99,'rooms')
     def test_support_is_private(self):
         rid=self.call(3,'support')['room']; self.send(3,rid)
