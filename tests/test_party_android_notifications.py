@@ -45,6 +45,23 @@ class NotificationsTests(unittest.TestCase):
         self.call(3, 'notification_settings_set', chat=False)
         self.assertFalse(self.call(3, 'notification_settings')['settings']['chat'])
 
+    def test_disabled_chat_and_support_skip_unread_and_seen_queries(self):
+        from sqlalchemy import event
+        self.send(3)
+        self.call(4,'notification_settings_set',chat=False,support=False,updates=False)
+        reads=[]
+        def capture(conn,cursor,statement,parameters,context,executemany):
+            if statement.lstrip().upper().startswith("SELECT"):
+                reads.append(statement.lower())
+        event.listen(self.engine,'before_cursor_execute',capture)
+        try:
+            self.assertEqual(self.feed(4),[])
+        finally:
+            event.remove(self.engine,'before_cursor_execute',capture)
+        self.assertFalse(any('party_chat_messages' in q or 'party_android_notification_seen' in q for q in reads))
+        self.call(4,'notification_settings_set',chat=True)
+        self.assertEqual(self.feed(4)[0]['count'],1)
+
     def test_strict_settings(self):
         for data in ({'chat':1},{'uid':4},{'sound':'false'},{}):
             with self.assertRaises(ChatError): self.call(3,'notification_settings_set',**data)
