@@ -455,9 +455,14 @@ async def main():
 
 
     # Инициализация базы данных
+    startup_phase = time.monotonic()
     init_db()
+    logger.info("SCM_STARTUP phase=schema duration_ms=%.0f", (time.monotonic()-startup_phase)*1000)
+    startup_phase = time.monotonic()
     from security_cases import seed_owner_block
     await asyncio.to_thread(seed_owner_block)
+    logger.info("SCM_STARTUP phase=owner_security duration_ms=%.0f", (time.monotonic()-startup_phase)*1000)
+    startup_phase = time.monotonic()
     from database import Database
     # One-time, idempotent repair of the very specific legacy "_дубль"
     # disagreement. Never guess at other conflicts or touch second profiles.
@@ -469,6 +474,8 @@ async def main():
                     repaired, unresolved)
     except Exception:
         logger.exception("SCM nickname consistency check failed; existing data preserved")
+    logger.info("SCM_STARTUP phase=nickname_repair duration_ms=%.0f", (time.monotonic()-startup_phase)*1000)
+    startup_phase = time.monotonic()
     with Database() as db:
         cleaned_primary = db.close_primary_round(only_if_closed=True)
     with Database() as db:
@@ -481,7 +488,10 @@ async def main():
     logger.info("✅ База данных SCM Party инициализирована")
 
     # SCM Clicker Mini App + API: один процесс Bothost обслуживает и бота, и web API.
+    logger.info("SCM_STARTUP phase=round_cleanup_and_flags duration_ms=%.0f", (time.monotonic()-startup_phase)*1000)
+    startup_phase = time.monotonic()
     web_app = make_app()
+    logger.info("SCM_STARTUP phase=web_initialization duration_ms=%.0f", (time.monotonic()-startup_phase)*1000)
     # HTTP 200/204 from rapid taps/GETs are pure noise in Bothost logs.
     # Retain 4xx/5xx (abuse, auth failures, crashes) and SCM service warnings.
     web_runner = web.AppRunner(
