@@ -849,12 +849,25 @@ def migrate_db():
                 print(f"⚠️ Миграция: не удалось удалить таблицу {table_name}: {e}")
                 conn.rollback()
 
+    # Reflect existing PostgreSQL columns and indexes in batches rather than
+    # sending two catalog requests per table over the database connection.
+    # SQLite retains its established per-table migration path.
+    pg_columns = pg_indexes = None
+    if engine.dialect.name == 'postgresql':
+        names = [table.name for table in Base.metadata.sorted_tables if table.name in existing_tables]
+        if names:
+            pg_columns = inspector.get_multi_columns(filter_names=names)
+            pg_indexes = inspector.get_multi_indexes(filter_names=names)
+
     with engine.connect() as conn:
         for table in Base.metadata.sorted_tables:
             if table.name not in existing_tables:
                 continue  # новую таблицу create_all() создаст сам
 
-            existing_columns = {col['name'] for col in inspector.get_columns(table.name)}
+            columns = pg_columns.get((table.schema, table.name)) if pg_columns is not None else None
+            if columns is None:
+                columns = inspector.get_columns(table.name)
+            existing_columns = {col['name'] for col in columns}
 
             for column in table.columns:
                 if column.name in existing_columns:
@@ -903,7 +916,10 @@ def migrate_db():
             # поиск по game_tag/фильтр по role годами делают full table scan по
             # мере роста базы (участники не удаляются, только сбрасываются в
             # PENDING), и бот со временем начинает всё заметнее "тупить".
-            existing_indexes = {ix['name'] for ix in inspector.get_indexes(table.name)}
+            indexes = pg_indexes.get((table.schema, table.name)) if pg_indexes is not None else None
+            if indexes is None:
+                indexes = inspector.get_indexes(table.name)
+            existing_indexes = {ix['name'] for ix in indexes}
             for column in table.columns:
                 if not column.index:
                     continue
