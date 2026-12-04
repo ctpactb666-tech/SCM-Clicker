@@ -27,12 +27,28 @@ def require_schema(engine, metadata):
     from sqlalchemy import inspect
     inspector = inspect(engine)
     missing = []
-    for table in metadata.sorted_tables:
-        if not inspector.has_table(table.name, schema=table.schema):
-            missing.append(table.fullname)
-            continue
-        actual = {c['name'] for c in inspector.get_columns(table.name, schema=table.schema)}
-        missing.extend(f'{table.fullname}.{c.name}' for c in table.columns if c.name not in actual)
+    if engine.dialect.name == 'postgresql':
+        # SQLAlchemy 2 PostgreSQL reflection supports batched catalog queries.
+        # Avoid two network round trips per table on every server restart.
+        by_schema = {}
+        for table in metadata.sorted_tables:
+            by_schema.setdefault(table.schema, []).append(table)
+        for schema, tables in by_schema.items():
+            columns = inspector.get_multi_columns(schema=schema, filter_names=[t.name for t in tables])
+            for table in tables:
+                found = columns.get((schema, table.name))
+                if found is None:
+                    missing.append(table.fullname)
+                    continue
+                actual = {c['name'] for c in found}
+                missing.extend(f'{table.fullname}.{c.name}' for c in table.columns if c.name not in actual)
+    else:
+        for table in metadata.sorted_tables:
+            if not inspector.has_table(table.name, schema=table.schema):
+                missing.append(table.fullname)
+                continue
+            actual = {c['name'] for c in inspector.get_columns(table.name, schema=table.schema)}
+            missing.extend(f'{table.fullname}.{c.name}' for c in table.columns if c.name not in actual)
     if missing:
         raise RuntimeError('SCM schema incomplete: ' + ', '.join(missing))
 
