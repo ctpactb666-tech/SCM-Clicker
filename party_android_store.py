@@ -127,6 +127,20 @@ class AuthStore:
                 .where(SESSIONS.c.token_hash == digest(token), SESSIONS.c.expires > self.clock())).first()
             return tuple(row) if row else None
 
+    def identity_with_access(self, token):
+        """One consistent database snapshot for token, registration and sanctions."""
+        from account_access import native_state_fields, decode_native_state, REGISTRATION_REQUIRED
+        with self.engine.connect() as conn:
+            row = conn.execute(select(
+                SESSIONS.c.user_id, SESSIONS.c.generation.label('session_generation'),
+                SESSIONS.c.expires, *native_state_fields(SESSIONS.c.user_id, SESSIONS)
+            ).where(SESSIONS.c.token_hash == digest(token),
+                    SESSIONS.c.expires > self.clock())).mappings().first()
+            if row is None:
+                return None
+            reason, current = decode_native_state(row) if row['user_id'] > 0 else (REGISTRATION_REQUIRED, '')
+            return row['user_id'], row['session_generation'], row['expires'], reason, current
+
     def resolve(self, token):
         row = self.identity(token)
         return row[0] if row else None

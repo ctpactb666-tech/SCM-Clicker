@@ -84,7 +84,7 @@ class AuthTests(unittest.TestCase):
         self.s.claim(self.c,42,'old')
         self.s.approve(self.c,42,'old')
         _, token, _ = self.s.exchange(self.c,self.p)
-        with patch.object(auth,'store',self.s), patch.object(auth,'account_state',return_value=('', 'new')):
+        with patch.object(auth,'store',self.s), patch.object(self.s,'identity_with_access',return_value=(42,'old',SESSION_TTL,'','new')):
             self.assertEqual(auth.validate(token),(None,'session_revoked',0))
         self.assertIsNone(self.s.resolve(token))
 
@@ -92,6 +92,6 @@ class AuthTests(unittest.TestCase):
         self.s.claim(self.c,42,'old')
         self.s.approve(self.c,42,'old')
         _, token, _ = self.s.exchange(self.c,self.p)
-        with patch.object(auth,'store',self.s), patch.object(auth,'account_state',return_value=('blocked','old')):
+        with patch.object(auth,'store',self.s), patch.object(self.s,'identity_with_access',return_value=(42,'old',SESSION_TTL,'blocked','old')):
             self.assertEqual(auth.validate(token),(None,'blocked',0))
         self.assertIsNone(self.s.resolve(token))

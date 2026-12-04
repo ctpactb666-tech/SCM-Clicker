@@ -3,7 +3,7 @@
 Call sync helpers inside the existing DB executor. No positive permission cache:
 profile deletion and blocklist changes must affect already-open WebViews too.
 """
-from sqlalchemy import select, union_all
+from sqlalchemy import select, union_all, literal, cast, String
 from models import Participant, NicknameRegistry, BotUserBlock, Settings
 
 SCM_ADMIN_URL = 'https://t.me/Scm_maria'
@@ -77,27 +77,40 @@ def require_collection_identity(session, profile_id):
     return pair
 
 
-def native_account_state(session, telegram_id):
-    """One live read of registration, sanctions and credential generation; never cache access."""
-    uid = int(telegram_id)
-    if uid <= 0:
-        return REGISTRATION_REQUIRED, ''
-    def setting(key):
-        return select(Settings.value).where(Settings.key == key).scalar_subquery()
+def native_state_fields(uid, outer=None):
+    """Reusable live projections, optionally correlated to the session row."""
+    def correlated(query):
+        return query.correlate(outer) if outer is not None else query
+    def key(prefix):
+        return prefix + str(uid) if outer is None else literal(prefix) + cast(uid, String)
+    def setting(name):
+        return correlated(select(Settings.value).where(Settings.key == name)).scalar_subquery()
     def participant(column):
-        return select(column).where(Participant.user_id == uid).scalar_subquery()
+        return correlated(select(column).where(Participant.user_id == uid)).scalar_subquery()
     def registry(column):
-        return select(column).where(NicknameRegistry.user_id == uid).scalar_subquery()
-    snap = session.execute(select(
-        select(BotUserBlock.id).where(BotUserBlock.user_id == uid).exists().label('blocked'),
-        select(Settings.id).where(Settings.key == f'manual_sanction_pending:{uid}').exists().label('pending'),
-        setting(f'party_android_generation:{uid}').label('generation'),
+        return correlated(select(column).where(NicknameRegistry.user_id == uid)).scalar_subquery()
+    return (
+        correlated(select(BotUserBlock.id).where(BotUserBlock.user_id == uid)).exists().label('blocked'),
+        correlated(select(Settings.id).where(Settings.key == key('manual_sanction_pending:'))).exists().label('pending'),
+        setting(key('party_android_generation:')).label('generation'),
         registry(NicknameRegistry.game_nickname).label('reg_nick'),
         registry(NicknameRegistry.game_tag).label('reg_tag'),
         participant(Participant.game_nickname).label('part_nick'),
         participant(Participant.game_tag).label('part_tag'),
         participant(Participant.external_member).label('external'),
-    )).mappings().one()
+    )
+
+
+def native_account_state(session, telegram_id):
+    """One live read of registration, sanctions and credential generation; never cache access."""
+    uid = int(telegram_id)
+    if uid <= 0:
+        return REGISTRATION_REQUIRED, ''
+    snap = session.execute(select(*native_state_fields(uid))).mappings().one()
+    return decode_native_state(snap)
+
+
+def decode_native_state(snap):
     generation = snap['generation'] or ''
     if snap['blocked'] or snap['pending']:
         return BLOCKED, generation
