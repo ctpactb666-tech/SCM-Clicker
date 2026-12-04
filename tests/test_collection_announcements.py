@@ -133,7 +133,7 @@ class AnnouncementFormattingTests(unittest.TestCase):
             "donat": 3, "ruby": 2, "guest": 2, "tickets": 10,
         }
         db._primary_live_setting.return_value = "1"
-        db.get_all_participants.return_value = [dealer, pending_dealer, sponsor, guest]
+        db._primary_capacity_rows.return_value = [dealer, pending_dealer, sponsor, guest]
         capacity = ad._day_capacity(db)
         self.assertEqual(capacity["dealer_free"], 1)
         self.assertEqual(capacity["ticket_free"], 2)
