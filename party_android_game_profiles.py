@@ -2,12 +2,27 @@
 from party_android_chat import ChatError
 
 def profile_list(db, uid):
-    from account_access import registered_identity
-    profiles=[]
-    for slot, profile in ((1,uid),(2,-uid)):
-        pair=registered_identity(db.db,profile)
-        if pair: profiles.append(dict(slot=slot,nickname=pair[0],tag=pair[1]))
-    return dict(active=2 if db.android_guest_profile(uid)<0 else 1, profiles=profiles)
+    """Read both identities and the active-profile selection in one live SQL statement."""
+    from account_access import complete_identity
+    from models import Participant, NicknameRegistry, Settings
+    from sqlalchemy import select, literal, union_all
+    identities=union_all(
+        select(NicknameRegistry.user_id.label('uid'),NicknameRegistry.game_nickname.label('nick'),
+               NicknameRegistry.game_tag.label('tag'),literal(0).label('priority')).where(NicknameRegistry.user_id==uid),
+        select(Participant.user_id,Participant.game_nickname,Participant.game_tag,literal(1)).where(Participant.user_id.in_((uid,-uid))),
+    ).subquery()
+    active=select(Settings.value).where(Settings.key==f'active_profile_{uid}').scalar_subquery()
+    rows=db.db.execute(select(identities,active.label('active')).order_by(identities.c.priority)).mappings().all()
+    pairs={}
+    for row in rows:
+        if complete_identity(row['nick'],row['tag']):
+            pairs.setdefault(row['uid'],(row['nick'],row['tag']))
+    profiles=[dict(slot=slot,nickname=pairs[profile][0],tag=pairs[profile][1])
+              for slot,profile in ((1,uid),(2,-uid)) if profile in pairs]
+    # Preserve the existing active-profile rule even for a legacy incomplete
+    # alternate record; callers still require a complete identity to use it.
+    second=any(row['uid']==-uid for row in rows)
+    return dict(active=2 if second and rows[0]['active']=='2' else 1,profiles=profiles)
 
 def handle(db, uid, action, data):
     from account_access import native_access_reason, registered_identity
