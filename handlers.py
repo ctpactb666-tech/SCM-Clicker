@@ -144,6 +144,7 @@ async def safe_send_message(bot, chat_id: int, text: str, *, delivery_failures=N
         try:
             await asyncio.sleep(e.retry_after + 0.5)
             await bot.send_message(chat_id, text, **kwargs)
+            clear_failure(chat_id)
             return True
         except Exception as e2:
             record_delivery_failure(delivery_failures, chat_id, e2)
@@ -174,6 +175,7 @@ async def send_freeform_text_safe(bot, chat_id: int, text: str, *, delivery_fail
     for attempt in range(2):
         try:
             await bot.send_message(chat_id, text, parse_mode="Markdown", **kwargs)
+            clear_failure(chat_id)
             return True
         except TelegramRetryAfter as error:
             if attempt == 0:
@@ -185,10 +187,12 @@ async def send_freeform_text_safe(bot, chat_id: int, text: str, *, delivery_fail
             if _is_markdown_parse_error(error):
                 return await safe_send_message(bot, chat_id, text, delivery_failures=delivery_failures, **kwargs)
             record_delivery_failure(delivery_failures, chat_id, error)
+            remember_failure(chat_id,error)
             logger.warning("Не удалось отправить сообщение %s: %s", chat_id, error)
             return False
         except Exception as error:
             record_delivery_failure(delivery_failures, chat_id, error)
+            remember_failure(chat_id,error)
             logger.warning("Не удалось отправить сообщение %s: %s", chat_id, error)
             return False
     return False
@@ -241,6 +245,7 @@ async def send_broadcast_message(bot, chat_id: int, text: str, photo: str = None
         else:
             return await send_freeform_text_safe(bot, chat_id, text, delivery_failures=delivery_failures, **kwargs)
 
+        clear_failure(chat_id)
         if followup_text:
             return await send_freeform_text_safe(bot, chat_id, followup_text,
                 delivery_failures=delivery_failures, **{k: v for k, v in kwargs.items() if k != 'reply_markup'})
@@ -612,6 +617,12 @@ def generate_synthetic_user_id() -> int:
         next_id = int(current) - 1
         db.set_setting('next_synthetic_user_id', str(next_id))
     return next_id
+
+def broadcast_recipient_ids(participants):
+    """One private delivery per real Telegram account, not per game profile."""
+    return list(dict.fromkeys(abs(p.user_id) for p in participants
+                              if p.user_id and not is_synthetic_no_id(p.user_id)))
+
 
 def resolve_chat_id(user_id: int) -> int:
     """Второй профиль хранится с отрицательным "виртуальным" ID (см. database.py),
@@ -1851,6 +1862,13 @@ async def delivery_report_page(callback: CallbackQuery):
 router.message.filter(F.chat.type == "private")
 router.callback_query.filter(F.message.chat.type == "private")
 
+@router.my_chat_member(F.chat.type == "private")
+async def private_bot_membership_changed(event: types.ChatMemberUpdated):
+    # Telegram sends this update when a user unblocks the bot; do not require /start.
+    if event.chat.type == "private" and event.new_chat_member.status == ChatMemberStatus.MEMBER:
+        clear_failure(event.chat.id)
+
+
 # Отдельный роутер ТОЛЬКО для сообщений из группы (тема "Ники и теги").
 # Нужен отдельно, потому что у основного router все .message()-хендлеры
 # ограничены личными чатами (см. фильтр выше) - без этого разделения
@@ -2092,7 +2110,8 @@ class BlockedUserMiddleware(BaseMiddleware):
         user = getattr(event, 'from_user', None)
         if not user or user.is_bot:
             return await handler(event, data)
-        if isinstance(event,CallbackQuery) or (isinstance(event,Message) and event.chat.type=='private'):
+        if ((isinstance(event,Message) and event.chat.type=="private") or
+                (isinstance(event,CallbackQuery) and getattr(getattr(event.message,"chat",None),"type",None)=="private")):
             clear_failure(user.id)
         # Group chatter is extremely frequent: check the ban only when a
         # message attempts a nickname registration. Private events and all
@@ -21433,7 +21452,7 @@ async def admin_broadcast_start(callback: CallbackQuery, state: FSMContext):
         return
 
     with Database() as db:
-        pending_count = len([p for p in db.get_participants_by_role(ParticipantRole.PENDING) if not is_synthetic_no_id(p.user_id)])
+        pending_count = len(broadcast_recipient_ids(db.get_participants_by_role(ParticipantRole.PENDING)))
 
     welcome_chat_id = get_welcome_chat_id()
     group_note = "и в группу" if welcome_chat_id else "_(группа не привязана - уйдёт только в личку)_"
@@ -21490,7 +21509,7 @@ async def show_broadcast_preview(message: Message, state: FSMContext):
     document = data.get('broadcast_document')
 
     with Database() as db:
-        pending_count = len([p for p in db.get_participants_by_role(ParticipantRole.PENDING) if not is_synthetic_no_id(p.user_id)])
+        pending_count = len(broadcast_recipient_ids(db.get_participants_by_role(ParticipantRole.PENDING)))
 
     welcome_chat_id = get_welcome_chat_id()
     group_note = "и в группу" if welcome_chat_id else "_(группа не привязана - уйдёт только в личку)_"
@@ -21701,10 +21720,7 @@ async def admin_broadcast_send(callback: CallbackQuery, state: FSMContext):
     def prepare_broadcast():
         with Database() as db:
             db.set_setting('last_broadcast_text', broadcast_text)
-            return [
-                p.user_id for p in db.get_participants_by_role(ParticipantRole.PENDING)
-                if not is_synthetic_no_id(p.user_id)
-            ]
+            return broadcast_recipient_ids(db.get_participants_by_role(ParticipantRole.PENDING))
 
     pending_ids = await _run_bot_db(prepare_broadcast)
 
@@ -24310,7 +24326,7 @@ def build_update_broadcast_view() -> tuple:
         saved_photo = db.get_setting('update_broadcast_photo', '')
         saved_video = db.get_setting('update_broadcast_video', '')
         saved_document = db.get_setting('update_broadcast_document', '')
-        pending_count = len([p for p in db.get_participants_by_role(ParticipantRole.PENDING) if not is_synthetic_no_id(p.user_id)])
+        pending_count = len(broadcast_recipient_ids(db.get_participants_by_role(ParticipantRole.PENDING)))
 
     nickname_chat_id = get_nickname_chat_id()
     group_note = "и в тему «Ники и теги»" if nickname_chat_id else "_(тема «Ники и теги» не привязана - уйдёт только в личку)_"
@@ -24490,10 +24506,7 @@ async def admin_update_broadcast_send(callback: CallbackQuery):
 
     def read_pending_recipients():
         with Database() as db:
-            return [
-                p.user_id for p in db.get_participants_by_role(ParticipantRole.PENDING)
-                if not is_synthetic_no_id(p.user_id)
-            ]
+            return broadcast_recipient_ids(db.get_participants_by_role(ParticipantRole.PENDING))
     pending_ids = await _run_bot_db(read_pending_recipients)
 
     delivery_failures = {}
