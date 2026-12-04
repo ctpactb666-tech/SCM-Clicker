@@ -77,14 +77,37 @@ def require_collection_identity(session, profile_id):
     return pair
 
 
+def native_account_state(session, telegram_id):
+    """One live read of registration, sanctions and credential generation; never cache access."""
+    uid = int(telegram_id)
+    if uid <= 0:
+        return REGISTRATION_REQUIRED, ''
+    def setting(key):
+        return select(Settings.value).where(Settings.key == key).scalar_subquery()
+    def participant(column):
+        return select(column).where(Participant.user_id == uid).scalar_subquery()
+    def registry(column):
+        return select(column).where(NicknameRegistry.user_id == uid).scalar_subquery()
+    snap = session.execute(select(
+        select(BotUserBlock.id).where(BotUserBlock.user_id == uid).exists().label('blocked'),
+        select(Settings.id).where(Settings.key == f'manual_sanction_pending:{uid}').exists().label('pending'),
+        setting(f'party_android_generation:{uid}').label('generation'),
+        registry(NicknameRegistry.game_nickname).label('reg_nick'),
+        registry(NicknameRegistry.game_tag).label('reg_tag'),
+        participant(Participant.game_nickname).label('part_nick'),
+        participant(Participant.game_tag).label('part_tag'),
+        participant(Participant.external_member).label('external'),
+    )).mappings().one()
+    generation = snap['generation'] or ''
+    if snap['blocked'] or snap['pending']:
+        return BLOCKED, generation
+    registered = complete_identity(snap['reg_nick'], snap['reg_tag'])
+    fallback = complete_identity(snap['part_nick'], snap['part_tag'])
+    if not (registered or fallback) or (snap['external'] is True and not registered):
+        return REGISTRATION_REQUIRED, generation
+    return '', generation
+
+
 def native_access_reason(session, telegram_id):
     """Require genuine registration even for staff; external manual profiles alone cannot sign in."""
-    reason = access_reason(session, telegram_id, staff=False)
-    if reason:
-        return reason
-    p = session.query(Participant).filter_by(user_id=telegram_id).first()
-    if p is not None and p.external_member is True:
-        reg = session.query(NicknameRegistry).filter_by(user_id=telegram_id).first()
-        if reg is None or not complete_identity(reg.game_nickname, reg.game_tag):
-            return REGISTRATION_REQUIRED
-    return ''
+    return native_account_state(session, telegram_id)[0]
