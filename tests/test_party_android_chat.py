@@ -184,6 +184,29 @@ class ChatTests(unittest.TestCase):
                 self.assertEqual(list(conn.scalars(select(REACT.c.message))),[])
         self.call(2,'clear',room='scm',confirm=True)
         self.assertGreater(self.send(3),c)
+    def test_send_combines_counter_reads_and_recovers_legacy_missing_counters(self):
+        from sqlalchemy import event, delete, update
+        from party_android_chat import CHAT_COUNTER
+        first=self.send(3)
+        with self.engine.begin() as conn:
+            conn.execute(delete(CHAT_COUNTER).where(CHAT_COUNTER.c.key.in_(('message_id','scm_count'))))
+        reads=[]
+        def capture(conn,cursor,statement,parameters,context,executemany):
+            if statement.lstrip().upper().startswith("SELECT"): reads.append(statement.lower())
+        event.listen(self.engine,'before_cursor_execute',capture)
+        try:
+            second=self.send(4)
+        finally:
+            event.remove(self.engine,'before_cursor_execute',capture)
+        self.assertGreater(second,first)
+        counter_reads=[q for q in reads if 'party_chat_counters' in q]
+        self.assertEqual(len(counter_reads),1)
+        self.assertIn('max(',counter_reads[0])
+        with self.engine.begin() as conn:
+            self.assertEqual(conn.scalar(select(CHAT_COUNTER.c.value).where(CHAT_COUNTER.c.key=='scm_count')),2)
+            conn.execute(update(CHAT_COUNTER).where(CHAT_COUNTER.c.key=='message_id').values(value=second+10))
+        self.assertEqual(self.send(3),second+11)
+
     def test_delete_window_and_retry(self):
         key='a'*32
         a=self.call(3,'send',room='scm',body='Hello',client_key=key)['id']
