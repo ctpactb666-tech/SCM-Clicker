@@ -14,8 +14,10 @@ def failure_reason(chat_id, error):
     detail = str(error).lower()
     if isinstance(error, TelegramForbiddenError) and 'bot was blocked by the user' in detail:
         return 'blocked'
+    if isinstance(error, (TelegramBadRequest, TelegramForbiddenError)) and 'user is deactivated' in detail:
+        return 'deactivated'
     if isinstance(error, (TelegramBadRequest, TelegramForbiddenError)) and any(s in detail for s in (
-            'chat not found', "bot can't initiate conversation", 'bot cannot initiate conversation', 'user is deactivated')):
+            'chat not found', "bot can't initiate conversation", 'bot cannot initiate conversation')):
         return 'missing'
     return None
 
@@ -47,5 +49,5 @@ def clear_failure(chat_id):
 def skipped_delivery(failures, chat_id):
     reason = known_failure(chat_id)
     if reason and failures is not None:
-        failures[chat_id] = reason
+        failures[chat_id] = "cached_" + reason
     return bool(reason)
