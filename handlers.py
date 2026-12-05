@@ -2562,7 +2562,7 @@ async def party_android_recovery_confirm(callback: CallbackQuery):
         reply_markup=None)
 
 
-@router.message(F.text.regexp(r"^/start(?:@\\w+)?\\s+rc_[A-Za-z0-9_-]{32}\\s*$"))
+@router.message(F.text.regexp(r"^/start(?:@\w+)?\s+rc_[A-Za-z0-9_-]{32}\s*$"))
 async def party_android_recovery_deep_link(message: Message):
     """Recovery deep link intentionally works before SCM group registration."""
     from party_android_auth import enabled
@@ -2582,7 +2582,7 @@ async def party_android_recovery_deep_link(message: Message):
         await message.answer("Запрос истёк или недоступен. Начните восстановление заново в приложении.")
         return
     await message.answer(
-        f"SCM Security: перенос на этот Telegram ID.\\nКонтрольный код: {code}\\n"
+        f"SCM Security: перенос на этот Telegram ID.\nКонтрольный код: {code}\n"
         "Сверьте код в SCM Android. Подтверждайте только собственный запрос. "
         "Подтверждение НЕ переносит данные сразу: после него действует 72-часовая защита.",
         reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(
