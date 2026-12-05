@@ -83,7 +83,7 @@ class PasswordService:
             row = conn.execute(select(PASSWORDS.c.login, PASSWORDS.c.generation)
                 .where(PASSWORDS.c.user_id == uid)).mappings().first()
             return {'login': row['login'] if row else None,
-                    'configured': bool(row and row['generation'] == generation)}
+                    'configured': bool(row and row['generation'] == generation), 'personal_login_ready': True}
 
     def configure(self, token, password, current=None, requested_login=None):
         if requested_login is not None:
@@ -127,7 +127,7 @@ class PasswordService:
             conn.execute(delete(SESSIONS).where(SESSIONS.c.user_id == uid,
                 SESSIONS.c.token_hash != digest(token)))
             conn.execute(delete(PENDING).where(PENDING.c.user_id == uid))
-            return {'login': login, 'configured': True}
+            return {'login': login, 'configured': True, 'personal_login_ready': True}
 
     def _failure(self, row):
         with self.store._write() as conn:
