@@ -82,6 +82,19 @@ class TransferBindingsTests(unittest.TestCase):
             with self.assertRaisesRegex(IdentityTransferBlocked,'identity_settings_keys'):
                 transfer_bound_columns_in_transaction(conn,42,99,coverage=self.coverage)
 
+    def test_unknown_numeric_account_reference_blocks_transfer(self):
+        meta=MetaData()
+        unexpected=Table('new_game_rewards',meta,
+            Column('id',Integer,primary_key=True),
+            Column('winner_id',BigInteger))
+        meta.create_all(self.engine)
+        with self.engine.begin() as conn:
+            conn.execute(insert(unexpected).values(id=1,winner_id=42))
+            with self.assertRaisesRegex(IdentityTransferBlocked,'unreviewed_id_columns'):
+                transfer_bound_columns_in_transaction(conn,42,99,coverage=self.coverage)
+        with self.engine.connect() as conn:
+            self.assertEqual(conn.execute(select(self.participants.c.user_id)).scalar_one(),42)
+
     def test_invalid_manifest_is_rejected(self):
         with self.engine.begin() as conn:
             with self.assertRaisesRegex(IdentityTransferBlocked,'non_move_policy_unsupported'):
