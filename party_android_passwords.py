@@ -141,7 +141,10 @@ class PasswordService:
             conn.execute(update(PASSWORDS).where(PASSWORDS.c.user_id == row['user_id'])
                 .values(failures=failures, locked_until=now+300 if failures >= 5 else 0))
 
-    def login(self, login, password):
+    def _login_verified(self, login, password, on_verified):
+        """Verify password and live account state before a transactional continuation.
+        Internal continuation may create a device challenge instead of a session.
+        """
         password = _password(password)
         if not isinstance(login, str):
             raise PasswordError('invalid_credentials', 401)
@@ -170,11 +173,21 @@ class PasswordService:
             reason, generation = self.state(conn, uid)
             if reason or generation != latest['generation']:
                 raise PasswordError('access_denied', 403)
-            self.store._prune(conn, now)
-            if conn.scalar(select(func.count()).select_from(SESSIONS)) >= self.store.max_sessions:
-                raise PasswordError('busy', 429)
-            token = secrets.token_urlsafe(32)
-            conn.execute(insert(SESSIONS).values(token_hash=digest(token), user_id=uid,
-                generation=generation, expires=now+SESSION_TTL))
+            result = on_verified(conn, uid, generation, latest, now)
             conn.execute(update(PASSWORDS).where(PASSWORDS.c.user_id == uid).values(failures=0, locked_until=0))
-            return {'status':'approved','access_token':token,'token_type':'Bearer','expires_in':SESSION_TTL}
+            return result
+
+    def _issue_legacy_session(self, conn, uid, generation, credential, now):
+        self.store._prune(conn, now)
+        if conn.scalar(select(func.count()).select_from(SESSIONS)) >= self.store.max_sessions:
+            raise PasswordError('busy', 429)
+        token = secrets.token_urlsafe(32)
+        conn.execute(insert(SESSIONS).values(token_hash=digest(token), user_id=uid,
+            generation=generation, expires=now+SESSION_TTL))
+        return {'status':'approved','access_token':token,'token_type':'Bearer','expires_in':SESSION_TTL}
+
+    def login(self, login, password):
+        # Existing clients remain compatible until secure enrollment and recovery
+        # are available. Do not enable a partial device-security rollout.
+        return self._login_verified(login, password, self._issue_legacy_session)
+
