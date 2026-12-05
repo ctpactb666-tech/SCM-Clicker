@@ -94,6 +94,17 @@ class DeviceFlow:
             if not row:
                 raise DeviceApprovalError('request_inactive')
             uid,generation=row['user_id'],row['generation']
+            signed=conn.execute(select(CHALLENGES).where(
+                CHALLENGES.c.request_id==proof_id,CHALLENGES.c.user_id==uid,
+                CHALLENGES.c.generation==generation,CHALLENGES.c.fingerprint==fingerprint,
+                CHALLENGES.c.purpose=='verify_code',
+                CHALLENGES.c.expires_at>self.store.clock())).mappings().first()
+            if signed is None:
+                raise DeviceKeyError('challenge_inactive')
+            verify_signature(public_key,signature,uid,generation,'verify_code',
+                proof_id,signed['nonce'],fingerprint)
+            if not isinstance(label,str) or not label.strip() or len(label)>100:
+                raise DeviceKeyError('invalid_label')
         self.approvals.verify_on_new_device(uid,generation,request_id,fingerprint,code)
         with self.store._write() as conn:
             reason,current=self.login.passwords.state(conn,uid)
