@@ -39,7 +39,7 @@ class RecoveryTests(unittest.TestCase):
             self.service.begin_verified(42,42,'generation')
         self.service.begin_verified(42,43,'generation')
         with self.assertRaisesRegex(RecoveryError,'recovery_pending'):
-            self.service.begin_verified(42,44,'generation')
+            self.service.begin_verified(42,45,'generation')
         with self.assertRaisesRegex(RecoveryError,'target_reserved'):
             self.service.begin_verified(44,43,'generation')
         self.assertTrue(self.service.cancel_verified(42))
