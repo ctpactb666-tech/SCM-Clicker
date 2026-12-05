@@ -39,18 +39,23 @@ class RecoveryProofs:
         if type(source_uid) is not int or source_uid <= 0 or not isinstance(generation,str):
             raise RecoveryError('invalid_source')
         with self.store._write() as conn:
-            now = self.store.clock()
-            conn.execute(delete(PROOFS).where(PROOFS.c.expires_at <= now))
-            conn.execute(delete(PROOFS).where(PROOFS.c.source_uid == source_uid))
-            if conn.scalar(select(func.count()).select_from(PROOFS)) >= MAX_PENDING:
-                raise RecoveryError('busy')
-            challenge = secrets.token_urlsafe(24)
-            proof = secrets.token_urlsafe(32)
-            code = f'{secrets.randbelow(1000000):06d}'
-            conn.execute(insert(PROOFS).values(challenge=challenge, proof_hash=digest(proof),
-                code=code, source_uid=source_uid, generation=generation,
-                expires_at=now+TTL, state='new'))
-            return dict(challenge=challenge, device_secret=proof, verification_code=code, expires_in=TTL)
+            return self.begin_in_transaction(conn,source_uid,generation)
+
+    def begin_in_transaction(self,conn,source_uid,generation):
+        if type(source_uid) is not int or source_uid <= 0 or not isinstance(generation,str):
+            raise RecoveryError('invalid_source')
+        now = self.store.clock()
+        conn.execute(delete(PROOFS).where(PROOFS.c.expires_at <= now))
+        conn.execute(delete(PROOFS).where(PROOFS.c.source_uid == source_uid))
+        if conn.scalar(select(func.count()).select_from(PROOFS)) >= MAX_PENDING:
+            raise RecoveryError('busy')
+        challenge = secrets.token_urlsafe(24)
+        proof = secrets.token_urlsafe(32)
+        code = f'{secrets.randbelow(1000000):06d}'
+        conn.execute(insert(PROOFS).values(challenge=challenge, proof_hash=digest(proof),
+            code=code, source_uid=source_uid, generation=generation,
+            expires_at=now+TTL, state='new'))
+        return dict(challenge=challenge, device_secret=proof, verification_code=code, expires_in=TTL)
 
     def claim_from_telegram(self, challenge, target_uid):
         """Only for an actor ID from an authenticated private Telegram update."""
