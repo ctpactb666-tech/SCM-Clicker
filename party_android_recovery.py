@@ -86,36 +86,44 @@ class RecoveryStore:
         if source_uid <= 0 or target_uid <= 0 or source_uid == target_uid:
             raise RecoveryError('invalid_target')
         with self.store._write() as conn:
-            now = self.store.clock()
-            reason, current_generation = self.account_state(conn,source_uid)
-            identity = self.identity(conn,source_uid)
-            if reason or current_generation != generation or not identity:
-                raise RecoveryError('source_unavailable')
-            if self.identity(conn,target_uid):
-                raise RecoveryError('target_registered')
-            tag = identity[1]
-            if not isinstance(tag,str) or not tag.strip() or len(tag)>50:
-                raise RecoveryError('invalid_game_tag')
-            existing = conn.execute(select(RECOVERY).where(
-                RECOVERY.c.source_uid == source_uid)).mappings().first()
-            if existing and phase(existing, now) in ('waiting', 'ready'):
-                raise RecoveryError('recovery_pending')
-            target = conn.execute(select(RECOVERY).where(
-                RECOVERY.c.target_uid == target_uid,
-                RECOVERY.c.source_uid != source_uid)).mappings().first()
-            if target:
-                if phase(target, now) in ('waiting','ready'):
-                    raise RecoveryError('target_reserved')
-                conn.execute(delete(RECOVERY).where(RECOVERY.c.source_uid==target['source_uid']))
-            values = dict(request_id=secrets.token_hex(16), target_uid=target_uid, generation=generation,
-                          original_tag=tag, created_at=now, ready_at=now+WAIT_SECONDS,
-                          expires_at=now+WAIT_SECONDS+FINISH_WINDOW, state='pending')
-            if existing:
-                conn.execute(update(RECOVERY).where(RECOVERY.c.source_uid==source_uid).values(**values))
-            else:
-                conn.execute(insert(RECOVERY).values(source_uid=source_uid, **values))
-            self._audit(conn, dict(values, source_uid=source_uid), source_uid, 'created')
-            return self._public(values, now)
+            return self.begin_in_transaction(conn,source_uid,target_uid,generation)
+
+    def begin_in_transaction(self,conn,source_uid,target_uid,generation):
+        # Caller holds the same native-auth write transaction used to consume
+        # the verified target Telegram proof.
+        if (type(source_uid) is not int or type(target_uid) is not int or
+                source_uid<=0 or target_uid<=0 or source_uid==target_uid):
+            raise RecoveryError('invalid_target')
+        now = self.store.clock()
+        reason, current_generation = self.account_state(conn,source_uid)
+        identity = self.identity(conn,source_uid)
+        if reason or current_generation != generation or not identity:
+            raise RecoveryError('source_unavailable')
+        if self.identity(conn,target_uid):
+            raise RecoveryError('target_registered')
+        tag = identity[1]
+        if not isinstance(tag,str) or not tag.strip() or len(tag)>50:
+            raise RecoveryError('invalid_game_tag')
+        existing = conn.execute(select(RECOVERY).where(
+            RECOVERY.c.source_uid == source_uid)).mappings().first()
+        if existing and phase(existing, now) in ('waiting', 'ready'):
+            raise RecoveryError('recovery_pending')
+        target = conn.execute(select(RECOVERY).where(
+            RECOVERY.c.target_uid == target_uid,
+            RECOVERY.c.source_uid != source_uid)).mappings().first()
+        if target:
+            if phase(target, now) in ('waiting','ready'):
+                raise RecoveryError('target_reserved')
+            conn.execute(delete(RECOVERY).where(RECOVERY.c.source_uid==target['source_uid']))
+        values = dict(request_id=secrets.token_hex(16), target_uid=target_uid, generation=generation,
+                      original_tag=tag, created_at=now, ready_at=now+WAIT_SECONDS,
+                      expires_at=now+WAIT_SECONDS+FINISH_WINDOW, state='pending')
+        if existing:
+            conn.execute(update(RECOVERY).where(RECOVERY.c.source_uid==source_uid).values(**values))
+        else:
+            conn.execute(insert(RECOVERY).values(source_uid=source_uid, **values))
+        self._audit(conn, dict(values, source_uid=source_uid), source_uid, 'created')
+        return self._public(values, now)
 
     @staticmethod
     def _public(row, now):
