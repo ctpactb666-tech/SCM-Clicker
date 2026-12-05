@@ -32,6 +32,8 @@ def transfer_bound_columns_in_transaction(conn, source_uid, target_uid, *, cover
     report=inspect_identity_bindings(conn,source_uid,target_uid)
     if report['target_conflicts']:
         raise IdentityTransferBlocked('target_occupied')
+    if report['unreviewed_references']:
+        raise IdentityTransferBlocked('unreviewed_id_columns')
     touched={(row['table'],row['column']) for row in report['bindings']
              if row['source_rows']>0}
     approved={key for key,action in coverage.items() if action=='move'}
