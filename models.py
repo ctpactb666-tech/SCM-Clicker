@@ -12,6 +12,15 @@ Base = declarative_base()
 # Additive native credential tables; existing tables/data remain unchanged.
 from party_android_store import install as _install_party_android_store
 _install_party_android_store(Base.metadata)
+# Security foundation tables are additive; no authentication route is enabled here.
+from party_android_recovery import RECOVERY as _recovery_table, AUDIT as _recovery_audit_table
+from party_android_recovery_proof import PROOFS as _recovery_proofs_table
+from party_android_device_approval import APPROVALS as _device_approvals_table
+from party_android_trusted_devices import DEVICES as _trusted_devices_table, CHALLENGES as _device_challenges_table
+for _security_table in (_recovery_table, _recovery_audit_table, _recovery_proofs_table,
+                        _device_approvals_table, _trusted_devices_table, _device_challenges_table):
+    _security_table.to_metadata(Base.metadata)
+
 from party_android_chat import install as _install_party_android_chat
 _install_party_android_chat(Base.metadata)
 from party_android_profiles import install as _install_party_android_profiles
