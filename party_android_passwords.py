@@ -10,6 +10,7 @@ from party_android_store import PASSWORDS, SESSIONS, PENDING, SESSION_TTL, diges
 
 ITERATIONS = 600_000
 LOGIN = re.compile(r'scm-[0-9a-f]{24}\Z')
+PERSONAL_LOGIN = re.compile(r'[a-z0-9_]{4,24}\Z')
 HASH_SLOTS = threading.BoundedSemaphore(2)
 
 
@@ -84,7 +85,13 @@ class PasswordService:
             return {'login': row['login'] if row else None,
                     'configured': bool(row and row['generation'] == generation)}
 
-    def configure(self, token, password, current=None):
+    def configure(self, token, password, current=None, requested_login=None):
+        if requested_login is not None:
+            if not isinstance(requested_login, str):
+                raise PasswordError('invalid_login')
+            requested_login = requested_login.strip().lower()
+            if not PERSONAL_LOGIN.fullmatch(requested_login):
+                raise PasswordError('invalid_login')
         password = _password(password, new=True)
         with self.store.engine.connect() as conn:
             uid, generation = self._session(conn, token)
@@ -105,13 +112,15 @@ class PasswordService:
             latest = conn.execute(select(PASSWORDS).where(PASSWORDS.c.user_id == uid)).mappings().first()
             if (row is None) != (latest is None) or (row and (
                     row['password_hash'] != latest['password_hash'] or
-                    row['generation'] != latest['generation'])):
+                    row['generation'] != latest['generation'] or row['login'] != latest['login'])):
                 raise PasswordError('credential_changed', 409)
-            login = latest['login'] if latest else 'scm-' + secrets.token_hex(12)
+            login = requested_login or (latest['login'] if latest else 'scm-' + secrets.token_hex(12))
+            if conn.scalar(select(PASSWORDS.c.user_id).where(PASSWORDS.c.login == login, PASSWORDS.c.user_id != uid)) is not None:
+                raise PasswordError('login_taken', 409)
             values = dict(password_hash=encoded, generation=generation, failures=0,
                           locked_until=0, changed_at=self.store.clock())
             if latest:
-                conn.execute(update(PASSWORDS).where(PASSWORDS.c.user_id == uid).values(**values))
+                conn.execute(update(PASSWORDS).where(PASSWORDS.c.user_id == uid).values(login=login, **values))
             else:
                 conn.execute(insert(PASSWORDS).values(user_id=uid, login=login, **values))
             # Password rotation invalidates other devices and outstanding challenges.
@@ -134,7 +143,10 @@ class PasswordService:
 
     def login(self, login, password):
         password = _password(password)
-        if not isinstance(login, str) or not LOGIN.fullmatch(login):
+        if not isinstance(login, str):
+            raise PasswordError('invalid_credentials', 401)
+        login = login.strip().lower()
+        if not (LOGIN.fullmatch(login) or PERSONAL_LOGIN.fullmatch(login)):
             raise PasswordError('invalid_credentials', 401)
         with self.store.engine.connect() as conn:
             row = conn.execute(select(PASSWORDS).where(PASSWORDS.c.login == login)).mappings().first()
@@ -149,7 +161,7 @@ class PasswordService:
             raise PasswordError('invalid_credentials', 401)
         with self.store._write() as conn:
             latest = conn.execute(select(PASSWORDS).where(PASSWORDS.c.user_id == row['user_id'])).mappings().first()
-            if not latest or latest['password_hash'] != row['password_hash'] or latest['generation'] != row['generation']:
+            if not latest or latest['password_hash'] != row['password_hash'] or latest['generation'] != row['generation'] or latest['login'] != login:
                 raise PasswordError('invalid_credentials', 401)
             now = self.store.clock()
             if latest['locked_until'] > now:
