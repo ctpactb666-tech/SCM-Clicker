@@ -8,7 +8,9 @@ ignoring new schema columns is forbidden.
 
 This moves records, NOT the Telegram bot's external account identity.
 """
-from sqlalchemy import MetaData, Table, inspect, select, update, func
+import json
+import re
+from sqlalchemy import MetaData, Table, inspect, select, update, or_
 from party_android_recovery_inventory import (
     ACCOUNT_COLUMNS, IMMUTABLE_TABLES, MigrationPreflightError,
     inspect_identity_bindings,
@@ -16,6 +18,30 @@ from party_android_recovery_inventory import (
 
 class IdentityTransferBlocked(MigrationPreflightError):
     pass
+
+
+def _poker_state_references_identity(raw, identities):
+    """Treat malformed or ambiguous poker state as a blocker, not as empty."""
+    try:
+        value=json.loads(raw) if isinstance(raw,str) else raw
+    except (ValueError,TypeError,RecursionError):
+        return True
+    if not isinstance(value,dict):
+        return True
+    pending=[value]
+    while pending:
+        item=pending.pop()
+        if isinstance(item,dict):
+            if any(str(key) in identities for key in item):
+                return True
+            pending.extend(item.values())
+        elif isinstance(item,list):
+            pending.extend(item)
+        elif type(item) is int and str(item) in identities:
+            return True
+        elif isinstance(item,str) and item.strip() in identities:
+            return True
+    return False
 
 
 def transfer_bound_columns_in_transaction(conn, source_uid, target_uid, *, coverage):
@@ -29,6 +55,12 @@ def transfer_bound_columns_in_transaction(conn, source_uid, target_uid, *, cover
     """
     if not isinstance(coverage,dict) or not coverage:
         raise IdentityTransferBlocked('coverage_required')
+    if not conn.in_transaction():
+        raise IdentityTransferBlocked('transaction_required')
+    # sqlite3 can defer BEGIN past SELECTs.  Without an actual outer BEGIN,
+    # releasing the nested savepoint would commit even if the caller rolls back.
+    if conn.dialect.name=='sqlite' and not conn.connection.driver_connection.in_transaction:
+        conn.exec_driver_sql('BEGIN IMMEDIATE')
     report=inspect_identity_bindings(conn,source_uid,target_uid)
     if report['target_conflicts']:
         raise IdentityTransferBlocked('target_occupied')
@@ -61,30 +93,44 @@ def transfer_bound_columns_in_transaction(conn, source_uid, target_uid, *, cover
     # never silent loss of live stakes or sanctions.
     if 'scm_poker_tables' in names:
         poker=Table('scm_poker_tables',MetaData(),autoload_with=conn)
-        if 'state' in poker.c:
-            patterns=(f'%"uid":{source_uid}%', f'%"uid": {source_uid}%')
-            for pattern in patterns:
-                if conn.scalar(select(func.count()).select_from(poker).where(
-                        poker.c.state.like(pattern))):
-                    raise IdentityTransferBlocked('active_poker_state')
+        if 'state' not in poker.c:
+            raise IdentityTransferBlocked('active_poker_state')
+        identities={str(source_uid),str(target_uid)}
+        for state in conn.execute(select(poker.c.state)).scalars():
+            if _poker_state_references_identity(state,identities):
+                raise IdentityTransferBlocked('active_poker_state')
+    if 'scm_poker_hands' in names:
+        hands=Table('scm_poker_hands',MetaData(),autoload_with=conn)
+        if 'result' not in hands.c:
+            raise IdentityTransferBlocked('poker_history_state')
+        for result in conn.execute(select(hands.c.result)).scalars():
+            if _poker_state_references_identity(result,{str(source_uid),str(target_uid)}):
+                raise IdentityTransferBlocked('poker_history_state')
     if 'settings' in names:
         settings=Table('settings',MetaData(),autoload_with=conn)
-        if 'key' in settings.c and conn.scalar(
-            select(func.count()).select_from(settings).where(
-                settings.c.key.like(f'%:{source_uid}'))):
+        if 'key' not in settings.c:
             raise IdentityTransferBlocked('identity_settings_keys')
+        ids=(str(source_uid),str(target_uid))
+        candidates=conn.execute(select(settings.c.key).where(
+            or_(*(settings.c.key.like(f'%{uid}%') for uid in ids)))).scalars()
+        for key in candidates:
+            if not isinstance(key,str) or any(re.search(r'(?<![0-9])'+re.escape(uid)+r'(?![0-9])',key) for uid in ids):
+                raise IdentityTransferBlocked('identity_settings_keys')
 
     metadata=MetaData()
     moved={}
-    for table_name,column_name in sorted(approved):
-        table=Table(table_name,metadata,autoload_with=conn)
-        predicate=table.c[column_name]==source_uid
-        before=next(row['source_rows'] for row in report['bindings']
-                    if row['table']==table_name and row['column']==column_name)
-        affected=conn.execute(update(table).where(predicate).values(
-            {column_name:target_uid})).rowcount
-        if affected!=before:
-            raise IdentityTransferBlocked('concurrent_change')
-        moved[f'{table_name}.{column_name}']=affected
+    # A caller may catch our exception inside its outer transaction.  A
+    # savepoint ensures that cannot commit earlier column updates on failure.
+    with conn.begin_nested():
+        for table_name,column_name in sorted(approved):
+            table=Table(table_name,metadata,autoload_with=conn)
+            predicate=table.c[column_name]==source_uid
+            before=next(row['source_rows'] for row in report['bindings']
+                        if row['table']==table_name and row['column']==column_name)
+            affected=conn.execute(update(table).where(predicate).values(
+                {column_name:target_uid})).rowcount
+            if affected!=before:
+                raise IdentityTransferBlocked('concurrent_change')
+            moved[f'{table_name}.{column_name}']=affected
     return {'moved':moved,'rows_updated':sum(moved.values()),
             'source_uid':source_uid,'target_uid':target_uid}

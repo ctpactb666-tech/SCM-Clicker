@@ -1,5 +1,7 @@
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
+from unittest.mock import patch
 from sqlalchemy import (create_engine, MetaData, Table, Column, Integer,
                         BigInteger, String, Text, insert, select)
 from party_android_recovery_transfer import (
@@ -62,6 +64,46 @@ class TransferBindingsTests(unittest.TestCase):
         with self.engine.connect() as conn:
             self.assertEqual(conn.execute(select(self.participants.c.user_id)).scalar_one(),42)
 
+    def test_partial_updates_rollback_even_if_caller_catches_error(self):
+        with self.engine.begin() as conn:
+            execute=conn.execute
+            def failing_execute(statement,*args,**kwargs):
+                if getattr(getattr(statement,'table',None),'name',None)=='plus_points' and getattr(statement,'is_update',False):
+                    raise RuntimeError('simulated update failure')
+                return execute(statement,*args,**kwargs)
+            with patch.object(conn,'execute',side_effect=failing_execute):
+                with self.assertRaisesRegex(RuntimeError,'simulated update failure'):
+                    transfer_bound_columns_in_transaction(conn,42,99,coverage=self.coverage)
+        with self.engine.connect() as conn:
+            self.assertEqual(conn.execute(select(self.participants.c.user_id)).scalar_one(),42)
+            self.assertEqual(conn.execute(select(self.coins.c.receiver_id).where(self.coins.c.id==1)).scalar_one(),42)
+
+    def test_outer_transaction_rollback_reverts_successful_transfer(self):
+        with self.assertRaisesRegex(RuntimeError,'outer failure'):
+            with self.engine.begin() as conn:
+                transfer_bound_columns_in_transaction(conn,42,99,coverage=self.coverage)
+                raise RuntimeError('outer failure')
+        with self.engine.connect() as conn:
+            self.assertEqual(conn.execute(select(self.participants.c.user_id)).scalar_one(),42)
+
+    def test_parallel_transfers_only_one_succeeds(self):
+        from party_android_store import AuthStore
+        def move(_):
+            try:
+                with AuthStore(self.engine)._write() as conn:
+                    transfer_bound_columns_in_transaction(conn,42,99,coverage=self.coverage)
+                return 'moved'
+            except IdentityTransferBlocked:
+                return 'blocked'
+            except ValueError as exc:
+                if str(exc)=='source_profile_missing':
+                    return 'blocked'
+                raise
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            self.assertCountEqual(list(pool.map(move,range(2))),['moved','blocked'])
+        with self.engine.connect() as conn:
+            self.assertEqual(conn.execute(select(self.participants.c.user_id)).scalar_one(),99)
+
     def test_reject_occupied_target_and_preserve_both(self):
         with self.engine.begin() as conn:
             conn.execute(insert(self.coins).values(id=3,receiver_id=99,giver_id=88,amount=10))
@@ -76,9 +118,36 @@ class TransferBindingsTests(unittest.TestCase):
             with self.assertRaisesRegex(IdentityTransferBlocked,'active_poker_state'):
                 transfer_bound_columns_in_transaction(conn,42,99,coverage=self.coverage)
 
+    def test_poker_json_spacing_and_string_user_id_blocks_transfer(self):
+        with self.engine.begin() as conn:
+            conn.execute(self.poker.update().values(state='{"seats":[{"uid" : "42","stack":200}]}'))
+            with self.assertRaisesRegex(IdentityTransferBlocked,'active_poker_state'):
+                transfer_bound_columns_in_transaction(conn,42,99,coverage=self.coverage)
+
+    def test_unknown_poker_json_blocks_transfer(self):
+        with self.engine.begin() as conn:
+            conn.execute(self.poker.update().values(state='{broken json'))
+            with self.assertRaisesRegex(IdentityTransferBlocked,'active_poker_state'):
+                transfer_bound_columns_in_transaction(conn,42,99,coverage=self.coverage)
+
+    def test_poker_history_json_reference_blocks_transfer(self):
+        meta=MetaData()
+        hands=Table('scm_poker_hands',meta,Column('id',Integer,primary_key=True),Column('result',Text))
+        meta.create_all(self.engine)
+        with self.engine.begin() as conn:
+            conn.execute(insert(hands).values(id=1,result='{"winners": [{"uid": 42}]}'))
+            with self.assertRaisesRegex(IdentityTransferBlocked,'poker_history_state'):
+                transfer_bound_columns_in_transaction(conn,42,99,coverage=self.coverage)
+
     def test_reject_unmigrated_settings_keys(self):
         with self.engine.begin() as conn:
             conn.execute(insert(self.settings).values(id=1,key='manual_sanction_at:42',value='1000'))
+            with self.assertRaisesRegex(IdentityTransferBlocked,'identity_settings_keys'):
+                transfer_bound_columns_in_transaction(conn,42,99,coverage=self.coverage)
+
+    def test_reject_settings_keys_with_identity_in_middle(self):
+        with self.engine.begin() as conn:
+            conn.execute(insert(self.settings).values(id=1,key='guest_limit:42:week',value='1'))
             with self.assertRaisesRegex(IdentityTransferBlocked,'identity_settings_keys'):
                 transfer_bound_columns_in_transaction(conn,42,99,coverage=self.coverage)
 
