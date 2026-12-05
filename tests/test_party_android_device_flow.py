@@ -91,6 +91,16 @@ class DeviceFlowTests(unittest.TestCase):
         with self.assertRaises(DeviceApprovalError):
             self.flow.finish_new(initial['request_id'],correct,proof['request_id'],self.new_public,sign(proof,self.new_private),'New phone')
 
+    def test_code_expiry_uses_remaining_request_lifetime(self):
+        initial=self.request()
+        self.now+=290
+        challenge=self.flow.approval_challenge(self.old_token,self.old_public)
+        result=self.flow.issue_code(self.old_token,initial['request_id'],challenge['request_id'],self.old_public,sign(challenge,self.old_private))
+        self.assertEqual(result['expires_in'],10)
+        self.now+=10
+        with self.assertRaises(DeviceApprovalError):
+            self.flow.new_code_challenge(initial['request_id'],self.new_public)
+
     def test_no_self_approval_when_only_new_key(self):
         initial=self.request()
         with self.assertRaises(DeviceKeyError):

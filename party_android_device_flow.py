@@ -7,6 +7,7 @@ correct six-digit code is not enough without a second fresh key signature.
 import os
 import re
 import secrets
+import math
 from sqlalchemy import select,insert,func
 from party_android_store import SESSIONS,SESSION_TTL,digest
 from party_android_device_login import DeviceLogin
@@ -68,8 +69,9 @@ class DeviceFlow:
             uid,generation=self.login.passwords._session(conn,token)
             fingerprint=self.login.devices.consume_in_transaction(
                 conn,uid,generation,'approve',approval_challenge_id,public_key,signature)
-            return dict(code=self.approvals.issue_in_transaction(
-                conn,uid,generation,request_id,fingerprint),expires_in=300)
+            code=self.approvals.issue_in_transaction(conn,uid,generation,request_id,fingerprint)
+            row=self.approvals._get(conn,request_id,uid,generation)
+            return dict(code=code,expires_in=max(0,math.ceil(row['expires_at']-self.store.clock())))
 
     def new_code_challenge(self,request_id,public_key):
         _,fingerprint=load_public_key(public_key)
