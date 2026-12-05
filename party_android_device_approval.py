@@ -48,28 +48,38 @@ class DeviceApprovals:
         if not isinstance(device_key_hash,str) or len(device_key_hash)!=64 or any(c not in '0123456789abcdef' for c in device_key_hash):
             raise DeviceApprovalError('invalid_device')
         with self.store._write() as conn:
-            now=self.store.clock()
-            conn.execute(delete(APPROVALS).where(APPROVALS.c.expires_at<=now))
-            conn.execute(delete(APPROVALS).where(APPROVALS.c.user_id==uid,APPROVALS.c.device_key_hash==device_key_hash))
-            if conn.scalar(select(func.count()).select_from(APPROVALS))>=MAX_PENDING:
-                raise DeviceApprovalError('busy')
-            request_id=secrets.token_hex(16)
-            conn.execute(insert(APPROVALS).values(request_id=request_id,user_id=uid,generation=generation,
-                device_key_hash=device_key_hash,expires_at=now+TTL,attempts=0,state='waiting'))
-            return dict(request_id=request_id,expires_in=TTL)
+            return self.begin_in_transaction(conn,uid,generation,device_key_hash)
+
+    def begin_in_transaction(self,conn,uid,generation,device_key_hash):
+        if type(uid) is not int or uid<=0 or not isinstance(generation,str):
+            raise DeviceApprovalError('invalid_identity')
+        if not isinstance(device_key_hash,str) or len(device_key_hash)!=64 or any(c not in '0123456789abcdef' for c in device_key_hash):
+            raise DeviceApprovalError('invalid_device')
+        now=self.store.clock()
+        conn.execute(delete(APPROVALS).where(APPROVALS.c.expires_at<=now))
+        conn.execute(delete(APPROVALS).where(APPROVALS.c.user_id==uid,APPROVALS.c.device_key_hash==device_key_hash))
+        if conn.scalar(select(func.count()).select_from(APPROVALS))>=MAX_PENDING:
+            raise DeviceApprovalError('busy')
+        request_id=secrets.token_hex(16)
+        conn.execute(insert(APPROVALS).values(request_id=request_id,user_id=uid,generation=generation,
+            device_key_hash=device_key_hash,expires_at=now+TTL,attempts=0,state='waiting'))
+        return dict(request_id=request_id,expires_in=TTL)
 
     def issue_on_trusted_device(self, uid, generation, request_id, issuer_key_hash):
         """Caller MUST validate a trusted-device signature and fresh user presence."""
         with self.store._write() as conn:
-            row=self._get(conn,request_id,uid,generation)
-            if row['state']!='waiting' or row['code_hash'] is not None:
-                raise DeviceApprovalError('request_inactive')
-            if not isinstance(issuer_key_hash,str) or len(issuer_key_hash)!=64 or issuer_key_hash==row['device_key_hash']:
-                raise DeviceApprovalError('invalid_issuer')
-            code=f'{secrets.randbelow(1000000):06d}'
-            conn.execute(update(APPROVALS).where(APPROVALS.c.request_id==request_id).values(
-                code_hash=self._hash(request_id,code),issuer_key_hash=issuer_key_hash))
-            return code
+            return self.issue_in_transaction(conn,uid,generation,request_id,issuer_key_hash)
+
+    def issue_in_transaction(self,conn,uid,generation,request_id,issuer_key_hash):
+        row=self._get(conn,request_id,uid,generation)
+        if row['state']!='waiting' or row['code_hash'] is not None:
+            raise DeviceApprovalError('request_inactive')
+        if not isinstance(issuer_key_hash,str) or len(issuer_key_hash)!=64 or issuer_key_hash==row['device_key_hash']:
+            raise DeviceApprovalError('invalid_issuer')
+        code=f'{secrets.randbelow(1000000):06d}'
+        conn.execute(update(APPROVALS).where(APPROVALS.c.request_id==request_id).values(
+            code_hash=self._hash(request_id,code),issuer_key_hash=issuer_key_hash))
+        return code
 
     def _get(self, conn, request_id, uid, generation):
         row=conn.execute(select(APPROVALS).where(APPROVALS.c.request_id==request_id,
