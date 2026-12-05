@@ -350,6 +350,9 @@ def install_routes(app):
     from party_android_payment import install_routes as install_payment_routes
     install_payment_routes(app)
 
+    from party_android_recovery_api import install_routes as install_recovery_routes
+    install_recovery_routes(app)
+
     from party_android_recovery_admin import install_routes as install_recovery_admin_routes
     install_recovery_admin_routes(app)
 
