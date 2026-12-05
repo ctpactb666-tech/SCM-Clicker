@@ -17,6 +17,7 @@ def install(metadata):
         Column('request_id', String(32), nullable=False, unique=True),
         Column('target_uid', BigInteger, nullable=False, unique=True),
         Column('generation', String(64), nullable=False),
+        Column('original_tag', String(50), nullable=False),
         Column('created_at', Float, nullable=False),
         Column('ready_at', Float, nullable=False),
         Column('expires_at', Float, nullable=False),
@@ -46,12 +47,28 @@ def phase(row, now):
     return 'waiting'
 
 class RecoveryStore:
-    def __init__(self, store, is_superadmin=None):
+    def __init__(self, store, is_superadmin=None, identity=None, account_state=None):
         self.store = store
         if is_superadmin is None:
             from utils import is_super_admin
             is_superadmin = is_super_admin
         self.is_superadmin = is_superadmin
+        self.identity = identity or self._identity
+        self.account_state = account_state or self._account_state
+
+    @staticmethod
+    def _identity(conn, uid):
+        from sqlalchemy.orm import Session
+        from account_access import registered_identity
+        with Session(bind=conn) as session:
+            return registered_identity(session,uid)
+
+    @staticmethod
+    def _account_state(conn, uid):
+        from sqlalchemy.orm import Session
+        from account_access import native_account_state
+        with Session(bind=conn) as session:
+            return native_account_state(session,uid)
 
     def _require_superadmin(self, actor):
         if type(actor) is not int or actor <= 0 or not self.is_superadmin(actor):
@@ -70,6 +87,15 @@ class RecoveryStore:
             raise RecoveryError('invalid_target')
         with self.store._write() as conn:
             now = self.store.clock()
+            reason, current_generation = self.account_state(conn,source_uid)
+            identity = self.identity(conn,source_uid)
+            if reason or current_generation != generation or not identity:
+                raise RecoveryError('source_unavailable')
+            if self.identity(conn,target_uid):
+                raise RecoveryError('target_registered')
+            tag = identity[1]
+            if not isinstance(tag,str) or not tag.strip() or len(tag)>50:
+                raise RecoveryError('invalid_game_tag')
             existing = conn.execute(select(RECOVERY).where(
                 RECOVERY.c.source_uid == source_uid)).mappings().first()
             if existing and phase(existing, now) in ('waiting', 'ready'):
@@ -82,7 +108,7 @@ class RecoveryStore:
                     raise RecoveryError('target_reserved')
                 conn.execute(delete(RECOVERY).where(RECOVERY.c.source_uid==target['source_uid']))
             values = dict(request_id=secrets.token_hex(16), target_uid=target_uid, generation=generation,
-                          created_at=now, ready_at=now+WAIT_SECONDS,
+                          original_tag=tag, created_at=now, ready_at=now+WAIT_SECONDS,
                           expires_at=now+WAIT_SECONDS+FINISH_WINDOW, state='pending')
             if existing:
                 conn.execute(update(RECOVERY).where(RECOVERY.c.source_uid==source_uid).values(**values))
@@ -146,3 +172,33 @@ class RecoveryStore:
             self._audit(conn,row,actor,decision,reason)
             return self._public(dict(row,**changes),now)
 
+
+    def validate_finish_in_transaction(self, conn, source_uid, request_id, entered_tag, nickname=None):
+        """Internal precondition for an audited final migration.
+
+        Caller must hold AuthStore._write(), freshly authenticate the source
+        password, verify target ownership and sanctions, and perform migration
+        in the same transaction. This function never mutates profile data.
+        """
+        row=conn.execute(select(RECOVERY).where(
+            RECOVERY.c.source_uid==source_uid,
+            RECOVERY.c.request_id==request_id)).mappings().first()
+        if not row or phase(row,self.store.clock())!='ready':
+            raise RecoveryError('request_not_ready')
+        reason,generation=self.account_state(conn,source_uid)
+        identity=self.identity(conn,source_uid)
+        if reason or generation!=row['generation'] or not identity:
+            raise RecoveryError('source_unavailable')
+        if self.identity(conn,row['target_uid']):
+            raise RecoveryError('target_registered')
+        if identity[1]!=row['original_tag']:
+            raise RecoveryError('game_tag_changed')
+        if not isinstance(entered_tag,str) or entered_tag.strip().casefold()!=row['original_tag'].strip().casefold():
+            raise RecoveryError('game_tag_mismatch')
+        if nickname is None:
+            nickname=identity[0]
+        if not isinstance(nickname,str) or not nickname.strip() or len(nickname.strip())>100:
+            raise RecoveryError('invalid_nickname')
+        return dict(source_uid=source_uid,target_uid=row['target_uid'],
+                    game_tag=row['original_tag'],game_nickname=nickname.strip(),
+                    request_id=request_id)
