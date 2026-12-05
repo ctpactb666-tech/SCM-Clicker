@@ -74,6 +74,8 @@ def install_health_route(app):
             'push_configured': bool(active and push_configured()),
             'service': 'scm-party-android', 'api_version': 1,
             'enabled': active, 'auth_ready': active and bot_ready, 'password_auth_ready': active, 'personal_login_ready': active,
+            'device_security_ready': active and len(os.getenv('SCM_DEVICE_CODE_SECRET',''))>=32,
+            'device_security_required': active and os.getenv('SCM_DEVICE_SECURITY_REQUIRED','0')=='1',
         }, status=200 if active and bot_ready else 503,
             headers={'Cache-Control': 'no-store'})
 
@@ -187,6 +189,8 @@ def install_routes(app):
                 if action == 'configure':
                     result = await run_background_db(service.configure, token, data.get('password'), data.get('current_password'), data.get('login'))
                 else:
+                    if os.getenv('SCM_DEVICE_SECURITY_REQUIRED','0')=='1':
+                        return reply({'error':'device_confirmation_required'},409)
                     result = await run_background_db(service.login, data.get('login'), data.get('password'))
             else:
                 return reply({'error':'not_found'}, 404)
