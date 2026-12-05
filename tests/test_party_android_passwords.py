@@ -71,3 +71,19 @@ class PasswordTests(unittest.TestCase):
     def test_invalid_token_and_short_password(self):
         self.error('unauthorized',lambda:self.service.configure('fake','long enough password'))
         self.error('invalid_password',lambda:self.service.configure(self.token,'123456'))
+
+    def test_personal_login_migration_and_uniqueness(self):
+        old=self.service.configure(self.token,'correct horse battery')['login']
+        c,p,_=self.store.begin()
+        self.store.claim(c,43,self.generation)
+        self.store.approve(c,43,self.generation)
+        second=self.store.exchange(c,p)[1]
+        self.error('current_password_required',lambda:self.service.configure(self.token,'another long password',requested_login='Amen'))
+        changed=self.service.configure(self.token,'another long password','correct horse battery',requested_login='Amen')
+        self.assertEqual(changed['login'],'amen')
+        self.error('invalid_credentials',lambda:self.service.login(old,'another long password'))
+        self.assertEqual(self.store.identity(self.service.login('AMEN','another long password')['access_token'])[0],42)
+        self.error('login_taken',lambda:self.service.configure(second,'second long password',requested_login='AMEN'))
+        self.error('invalid_login',lambda:self.service.configure(second,'second long password',requested_login='a b'))
+        self.assertFalse(self.service.status(second)['configured'])
+        self.assertEqual(self.service.configure(second,'second long password',requested_login='amen_43')['login'],'amen_43')
