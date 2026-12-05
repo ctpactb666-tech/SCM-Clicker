@@ -98,3 +98,13 @@ class DeviceFlowTests(unittest.TestCase):
         self.reason='blocked'
         with self.assertRaises(PasswordError):
             self.flow.new_code_challenge(initial['request_id'],self.new_public)
+
+    def test_password_change_revokes_pending_device_request(self):
+        initial=self.request()
+        ch=self.flow.approval_challenge(self.old_token,self.old_public)
+        rotated=self.passwords.configure(self.old_token,'a longer changed password','correct horse battery')
+        self.assertTrue(rotated['configured'])
+        with self.assertRaises(DeviceKeyError):
+            self.flow.issue_code(self.old_token,initial['request_id'],ch['request_id'],self.old_public,sign(ch,self.old_private))
+        with self.assertRaises(DeviceApprovalError):
+            self.flow.new_code_challenge(initial['request_id'],self.new_public)
