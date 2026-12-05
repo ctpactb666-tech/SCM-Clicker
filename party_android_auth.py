@@ -268,6 +268,64 @@ def install_routes(app):
 
     app.router.add_route('*','/api/party/android/auth/device/enroll/{action:start|complete|list}',device_enrollment_route)
 
+    async def device_security_route(request):
+        if not enabled():
+            return reply({'error':'unavailable'},503)
+        token=bearer(request)
+        action=request.match_info['action']
+        if action in ('pending','approval_challenge','issue') and not token:
+            return reply({'error':'unauthorized'},401)
+        if request.method=='GET' and action=='pending':
+            data={}
+        elif request.method=='POST' and action!='pending':
+            if request.content_length is None or request.content_length>4096:
+                return reply({'error':'invalid_request'},400)
+            try:
+                data=await request.json()
+                if not isinstance(data,dict):
+                    raise ValueError()
+            except (TypeError,ValueError):
+                return reply({'error':'invalid_request'},400)
+        else:
+            return reply({'error':'not_found'},404)
+        from party_android_device_flow import DeviceFlow
+        from party_android_device_approval import DeviceApprovalError
+        from party_android_device_keys import DeviceKeyError
+        try:
+            flow=DeviceFlow(store)
+            if action=='request':
+                result=await run_background_db(flow.request_new,
+                    data.get('request_id'),data.get('public_key'),data.get('signature'))
+            elif action=='pending':
+                result=await run_background_db(flow.pending,token)
+            elif action=='approval_challenge':
+                result=await run_background_db(flow.approval_challenge,token,data.get('public_key'))
+            elif action=='issue':
+                result=await run_background_db(flow.issue_code,token,
+                    data.get('request_id'),data.get('approval_challenge_id'),
+                    data.get('public_key'),data.get('signature'))
+            elif action=='code_challenge':
+                result=await run_background_db(flow.new_code_challenge,
+                    data.get('request_id'),data.get('public_key'))
+            elif action=='finish':
+                result=await run_background_db(flow.finish_new,
+                    data.get('request_id'),data.get('code'),data.get('proof_id'),
+                    data.get('public_key'),data.get('signature'),data.get('label'))
+            else:
+                return reply({'error':'not_found'},404)
+        except PasswordError as exc:
+            return reply({'error':exc.code},exc.status)
+        except DeviceApprovalError as exc:
+            code=str(exc)
+            return reply({'error':code if code in ('no_trusted_device','request_inactive','invalid_code','attempts_exhausted','not_configured','invalid_issuer','busy') else 'invalid_request'},
+                503 if code=='not_configured' else 403 if code in ('no_trusted_device','attempts_exhausted') else 401 if code in ('request_inactive','invalid_code') else 400)
+        except DeviceKeyError:
+            return reply({'error':'invalid_device_proof'},401)
+        return reply(result)
+
+    app.router.add_route('*','/api/party/android/auth/security/{action:request|pending|approval_challenge|issue|code_challenge|finish}',device_security_route)
+
+
     app.router.add_route('*','/api/party/android/auth/password/{action:status|configure|login}',password_route)
     app.router.add_post('/api/party/android/auth/begin', begin)
     app.router.add_post('/api/party/android/auth/exchange', exchange)
