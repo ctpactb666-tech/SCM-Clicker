@@ -54,3 +54,30 @@ class DeviceLogin:
                 generation=generation,expires=self.store.clock()+SESSION_TTL))
             return dict(status='approved',access_token=token,token_type='Bearer',expires_in=SESSION_TTL,
                         device_fingerprint=fingerprint)
+
+    def enroll_start(self,token,public_key):
+        """Bootstrap key on an existing authenticated session.
+
+        This is a migration-only path and must be disabled when strict device
+        enforcement is enabled. It cannot grant an independent login session.
+        """
+        with self.store._write() as conn:
+            uid,generation=self.passwords._session(conn,token)
+            return self.devices.begin_in_transaction(conn,uid,generation,'enroll',public_key)
+
+    def enroll_complete(self,token,request_id,public_key,signature,label):
+        """Complete bootstrap only from the same existing account session."""
+        with self.store._write() as conn:
+            uid,generation=self.passwords._session(conn,token)
+            self.devices.consume_in_transaction(conn,uid,generation,'enroll',request_id,public_key,signature)
+            fingerprint=self.devices.enroll_authorized_in_transaction(conn,uid,generation,public_key,label)
+            return dict(status='trusted',fingerprint=fingerprint)
+
+    def list_devices(self,token):
+        with self.store.engine.connect() as conn:
+            uid,generation=self.passwords._session(conn,token)
+            rows=conn.execute(select(DEVICES).where(
+                DEVICES.c.user_id==uid,DEVICES.c.generation==generation,
+                DEVICES.c.revoked_at.is_(None)).order_by(DEVICES.c.created_at.desc())).mappings().all()
+            return dict(devices=[dict(fingerprint=r['fingerprint'],label=r['label'],
+                created_at=r['created_at'],last_seen=r['last_seen']) for r in rows])
