@@ -45,10 +45,38 @@ def inspect_identity_bindings(conn, source_uid, target_uid):
     quote=conn.dialect.identifier_preparer.quote
     bindings=[]
     target_conflicts=[]
+    unreviewed_references=[]
     for table in sorted(inspector.get_table_names()):
         if table in IMMUTABLE_TABLES:
             continue
         columns={column['name'] for column in inspector.get_columns(table)}
+        # Detect unexpected ID-bearing fields, even if a future module added
+        # them without updating ACCOUNT_COLUMNS. Never guess their semantics.
+        unknown_ids={name for name in columns
+                     if (name.endswith('_id') or name.endswith('_uid'))
+                     and name not in ACCOUNT_COLUMNS and name not in {
+                         'id','chat_id','message_id','collection_id','table_id',
+                         'hand_id','request_id','event_id','loan_id','tour_id',
+                         'giveaway_id','task_id','profile_id','contribution_id',
+                         'approval_id','room_id','thread_id','topic_id','slot_id',
+                         'item_id','receipt_id','operation_id','spin_id',
+                         'payment_id','round_id','poker_table_id','external_id',
+                         'bank_id','game_id','card_id','media_id','contract_id',
+                     }}
+        for column in sorted(unknown_ids):
+            # Inspect only numeric candidate fields: text IDs and composite
+            # application identifiers must not be coerced to user integers.
+            column_details=next(x for x in inspector.get_columns(table)
+                                if x['name']==column)
+            from sqlalchemy import Integer
+            if not isinstance(column_details['type'],Integer):
+                continue
+            sql=text(f'SELECT COUNT(*) FROM {quote(table)} WHERE {quote(column)}=:uid')
+            old_count=int(conn.execute(sql,{'uid':source_uid}).scalar_one())
+            new_count=int(conn.execute(sql,{'uid':target_uid}).scalar_one())
+            if old_count or new_count:
+                unreviewed_references.append(dict(
+                    table=table,column=column,source_rows=old_count,target_rows=new_count))
         for column in sorted(columns & ACCOUNT_COLUMNS):
             sql=text(f'SELECT COUNT(*) FROM {quote(table)} WHERE {quote(column)}=:uid')
             old_count=int(conn.execute(sql,{'uid':source_uid}).scalar_one())
@@ -63,6 +91,7 @@ def inspect_identity_bindings(conn, source_uid, target_uid):
     return {
         'source_uid':source_uid,'target_uid':target_uid,
         'bindings':bindings,'target_conflicts':target_conflicts,
+        'unreviewed_references':unreviewed_references,
         'table_count':len(inspector.get_table_names()),
         'can_transfer':False,
         'blockers':[
@@ -72,4 +101,5 @@ def inspect_identity_bindings(conn, source_uid, target_uid):
             'Verify new Telegram ownership and recovery cooldown in same transaction',
             'Validate every account-linked table and uniqueness constraint on the live schema',
         ] + (['New Telegram ID already occurs in account-linked data'] if target_conflicts else [])
+          + (['Unreviewed ID-bearing columns detected'] if unreviewed_references else [])
     }
