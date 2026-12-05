@@ -7,6 +7,10 @@ import threading
 from sqlalchemy import select, update, insert, delete, func
 from sqlalchemy.orm import Session
 from party_android_store import PASSWORDS, SESSIONS, PENDING, SESSION_TTL, digest
+from party_android_trusted_devices import CHALLENGES
+from party_android_device_approval import APPROVALS
+from party_android_recovery_proof import PROOFS
+from party_android_recovery import RECOVERY, RecoveryStore, phase
 
 ITERATIONS = 600_000
 LOGIN = re.compile(r'scm-[0-9a-f]{24}\Z')
@@ -129,10 +133,6 @@ class PasswordService:
             conn.execute(delete(PENDING).where(PENDING.c.user_id == uid))
             # A password rotation invalidates outstanding device enrollment,
             # signed approvals and Telegram recovery proof from the old secret.
-            from party_android_trusted_devices import CHALLENGES
-            from party_android_device_approval import APPROVALS
-            from party_android_recovery_proof import PROOFS
-            from party_android_recovery import RECOVERY, RecoveryStore, phase
             conn.execute(delete(CHALLENGES).where(CHALLENGES.c.user_id == uid))
             conn.execute(delete(APPROVALS).where(APPROVALS.c.user_id == uid))
             conn.execute(delete(PROOFS).where(PROOFS.c.source_uid == uid))
