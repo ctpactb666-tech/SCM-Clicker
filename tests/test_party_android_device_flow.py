@@ -1,0 +1,100 @@
+import base64
+import tempfile
+import unittest
+from unittest.mock import patch
+from sqlalchemy import create_engine, select, func
+from cryptography.hazmat.primitives import serialization,hashes
+from cryptography.hazmat.primitives.asymmetric import ec
+from party_android_store import AuthStore,PENDING,SESSIONS
+from party_android_passwords import PasswordService,PasswordError
+from party_android_device_flow import DeviceFlow
+from party_android_device_approval import DeviceApprovalError
+from party_android_device_keys import challenge_payload,DeviceKeyError
+from party_android_trusted_devices import TrustedDevices
+
+def b64(data):
+    return base64.urlsafe_b64encode(data).decode('ascii').rstrip('=')
+
+def make_key():
+    private=ec.generate_private_key(ec.SECP256R1())
+    public=b64(private.public_key().public_bytes(serialization.Encoding.DER,serialization.PublicFormat.SubjectPublicKeyInfo))
+    return private,public
+
+def sign(ch,private):
+    data=challenge_payload(*(ch[k] for k in ('uid','generation','purpose','request_id','nonce','fingerprint')))
+    return b64(private.sign(data,ec.ECDSA(hashes.SHA256())))
+
+class DeviceFlowTests(unittest.TestCase):
+    def setUp(self):
+        tmp=tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        engine=create_engine('sqlite:///'+tmp.name+'/flow.db')
+        self.addCleanup(engine.dispose)
+        PENDING.metadata.create_all(engine)
+        self.now=2000
+        self.reason=''
+        self.generation='gen'
+        self.store=AuthStore(engine,clock=lambda:self.now)
+        p=patch('party_android_passwords.ITERATIONS',1000)
+        p.start()
+        self.addCleanup(p.stop)
+        self.passwords=PasswordService(self.store,lambda conn,uid:(self.reason,self.generation))
+        self.flow=DeviceFlow(self.store,self.passwords,b'secure-secret'*4)
+        c,p,_=self.store.begin()
+        self.store.claim(c,42,'gen')
+        self.store.approve(c,42,'gen')
+        self.old_token=self.store.exchange(c,p)[1]
+        self.login=self.passwords.configure(self.old_token,'correct horse battery')['login']
+        self.old_private,self.old_public=make_key()
+        self.new_private,self.new_public=make_key()
+        with self.store._write() as conn:
+            TrustedDevices(self.store).enroll_authorized_in_transaction(conn,42,'gen',self.old_public,'Old verified phone')
+
+    def request(self):
+        ch=self.flow.login.start(self.login,'correct horse battery',self.new_public)
+        self.assertEqual(ch['purpose'],'enroll')
+        return self.flow.request_new(ch['request_id'],self.new_public,sign(ch,self.new_private))
+
+    def test_end_to_end_new_device_requires_old_key_and_code(self):
+        initial=self.request()
+        self.assertEqual(initial['status'],'approval_required')
+        with self.store.engine.connect() as conn:
+            before=conn.scalar(select(func.count()).select_from(SESSIONS))
+        self.assertEqual(self.flow.pending(self.old_token)['requests'][0]['request_id'],initial['request_id'])
+        challenge=self.flow.approval_challenge(self.old_token,self.old_public)
+        with self.assertRaises(DeviceKeyError):
+            self.flow.issue_code(self.old_token,initial['request_id'],challenge['request_id'],self.old_public,sign(challenge,self.new_private))
+        result=self.flow.issue_code(self.old_token,initial['request_id'],challenge['request_id'],self.old_public,sign(challenge,self.old_private))
+        self.assertEqual(len(result['code']),6)
+        proof=self.flow.new_code_challenge(initial['request_id'],self.new_public)
+        with self.assertRaises(DeviceKeyError):
+            self.flow.finish_new(initial['request_id'],result['code'],proof['request_id'],self.new_public,sign(proof,self.old_private),'New phone')
+        success=self.flow.finish_new(initial['request_id'],result['code'],proof['request_id'],self.new_public,sign(proof,self.new_private),'New phone')
+        self.assertEqual(self.store.identity(success['access_token'])[0],42)
+        with self.store.engine.connect() as conn:
+            self.assertEqual(conn.scalar(select(func.count()).select_from(SESSIONS)),before+1)
+        with self.assertRaises(DeviceApprovalError):
+            self.flow.finish_new(initial['request_id'],result['code'],proof['request_id'],self.new_public,sign(proof,self.new_private),'New phone')
+        trusted=self.flow.login.start(self.login,'correct horse battery',self.new_public)
+        self.assertTrue(trusted['trusted'])
+        self.assertEqual(trusted['purpose'],'login')
+
+    def test_bad_code_attempts_are_committed(self):
+        initial=self.request()
+        challenge=self.flow.approval_challenge(self.old_token,self.old_public)
+        correct=self.flow.issue_code(self.old_token,initial['request_id'],challenge['request_id'],self.old_public,sign(challenge,self.old_private))['code']
+        proof=self.flow.new_code_challenge(initial['request_id'],self.new_public)
+        wrong='111111' if correct!='111111' else '222222'
+        for _ in range(5):
+            with self.assertRaises(DeviceApprovalError):
+                self.flow.finish_new(initial['request_id'],wrong,proof['request_id'],self.new_public,sign(proof,self.new_private),'New phone')
+        with self.assertRaises(DeviceApprovalError):
+            self.flow.finish_new(initial['request_id'],correct,proof['request_id'],self.new_public,sign(proof,self.new_private),'New phone')
+
+    def test_no_self_approval_when_only_new_key(self):
+        initial=self.request()
+        with self.assertRaises(DeviceKeyError):
+            self.flow.approval_challenge(self.old_token,self.new_public)
+        self.reason='blocked'
+        with self.assertRaises(PasswordError):
+            self.flow.new_code_challenge(initial['request_id'],self.new_public)
