@@ -145,7 +145,7 @@ class RecoveryStore:
             now=self.store.clock()
             rows=conn.execute(select(RECOVERY).order_by(RECOVERY.c.created_at.desc()).limit(max(1,min(100,limit)))).mappings()
             return [dict(self._public(row,now), source_uid=row['source_uid'],
-                         target_uid=row['target_uid'], created_at=row['created_at']) for row in rows]
+                         target_uid=row['target_uid'], original_tag=row['original_tag'], created_at=row['created_at']) for row in rows]
 
     def admin_decide(self, actor, request_id, decision, reason=''):
         self._require_superadmin(actor)
