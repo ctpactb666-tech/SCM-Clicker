@@ -4,7 +4,8 @@ A trusted Telegram challenge verifier must supply the target account proof.
 No account data is moved by this module. Final migration must be a separate
 audited transaction with a fresh credential check and conflict validation.
 """
-from sqlalchemy import BigInteger, Column, Float, String, Table, select, insert, update
+import secrets
+from sqlalchemy import BigInteger, Column, Float, String, Table, select, insert, update, delete
 from party_android_store import PENDING
 
 WAIT_SECONDS = 72 * 3600
@@ -13,6 +14,7 @@ FINISH_WINDOW = 7 * 86400
 def install(metadata):
     return Table('party_android_recovery', metadata,
         Column('source_uid', BigInteger, primary_key=True, autoincrement=False),
+        Column('request_id', String(32), nullable=False, unique=True),
         Column('target_uid', BigInteger, nullable=False, unique=True),
         Column('generation', String(64), nullable=False),
         Column('created_at', Float, nullable=False),
@@ -21,6 +23,15 @@ def install(metadata):
         Column('state', String(16), nullable=False))
 
 RECOVERY = install(PENDING.metadata)
+AUDIT = Table('party_android_recovery_audit', PENDING.metadata,
+    Column('event_id', String(32), primary_key=True),
+    Column('request_id', String(32), nullable=False, index=True),
+    Column('source_uid', BigInteger, nullable=False),
+    Column('target_uid', BigInteger, nullable=False),
+    Column('actor_uid', BigInteger, nullable=False),
+    Column('action', String(16), nullable=False),
+    Column('reason', String(500), nullable=False),
+    Column('created_at', Float, nullable=False))
 
 class RecoveryError(Exception):
     pass
@@ -35,8 +46,21 @@ def phase(row, now):
     return 'waiting'
 
 class RecoveryStore:
-    def __init__(self, store):
+    def __init__(self, store, is_superadmin=None):
         self.store = store
+        if is_superadmin is None:
+            from utils import is_super_admin
+            is_superadmin = is_super_admin
+        self.is_superadmin = is_superadmin
+
+    def _require_superadmin(self, actor):
+        if type(actor) is not int or actor <= 0 or not self.is_superadmin(actor):
+            raise RecoveryError('forbidden')
+
+    def _audit(self, conn, row, actor, action, reason=''):
+        conn.execute(insert(AUDIT).values(event_id=secrets.token_hex(16), request_id=row['request_id'],
+            source_uid=row['source_uid'], target_uid=row['target_uid'], actor_uid=actor,
+            action=action, reason=reason, created_at=self.store.clock()))
 
     def begin_verified(self, source_uid, target_uid, generation):
         """Internal only; caller MUST authenticate source password and target Telegram,
@@ -54,23 +78,24 @@ class RecoveryStore:
                 RECOVERY.c.target_uid == target_uid,
                 RECOVERY.c.source_uid != source_uid)).mappings().first()
             if target:
-                # A cancelled/expired target can be reclaimed, but preserve audit
-                # history until a dedicated cleanup/audit policy is implemented.
-                raise RecoveryError('target_reserved')
-            values = dict(target_uid=target_uid, generation=generation,
+                if phase(target, now) in ('waiting','ready'):
+                    raise RecoveryError('target_reserved')
+                conn.execute(delete(RECOVERY).where(RECOVERY.c.source_uid==target['source_uid']))
+            values = dict(request_id=secrets.token_hex(16), target_uid=target_uid, generation=generation,
                           created_at=now, ready_at=now+WAIT_SECONDS,
                           expires_at=now+WAIT_SECONDS+FINISH_WINDOW, state='pending')
             if existing:
                 conn.execute(update(RECOVERY).where(RECOVERY.c.source_uid==source_uid).values(**values))
             else:
                 conn.execute(insert(RECOVERY).values(source_uid=source_uid, **values))
+            self._audit(conn, dict(values, source_uid=source_uid), source_uid, 'created')
             return self._public(values, now)
 
     @staticmethod
     def _public(row, now):
-        return dict(state=phase(row, now), ready_at=row['ready_at'],
+        return dict(request_id=row['request_id'], state=phase(row, now), ready_at=row['ready_at'],
                     expires_at=row['expires_at'], server_time=now,
-                    remaining_seconds=max(0, int(row['ready_at']-now+0.999999)))
+                    remaining_seconds=max(0, int(row['ready_at']-now+0.999999)) if phase(row, now)=='waiting' else 0)
 
     def status(self, source_uid):
         with self.store.engine.connect() as conn:
@@ -81,7 +106,43 @@ class RecoveryStore:
     def cancel_verified(self, source_uid):
         """Internal only; caller MUST authenticate old account or current credentials."""
         with self.store._write() as conn:
-            result = conn.execute(update(RECOVERY).where(
-                RECOVERY.c.source_uid==source_uid,
-                RECOVERY.c.state=='pending').values(state='cancelled'))
-            return result.rowcount == 1
+            row = conn.execute(select(RECOVERY).where(RECOVERY.c.source_uid==source_uid)).mappings().first()
+            if not row or phase(row,self.store.clock()) not in ('waiting','ready'):
+                return False
+            conn.execute(update(RECOVERY).where(RECOVERY.c.source_uid==source_uid).values(state='cancelled'))
+            self._audit(conn,row,source_uid,'cancelled')
+            return True
+
+    def admin_list(self, actor, limit=100):
+        self._require_superadmin(actor)
+        with self.store.engine.connect() as conn:
+            now=self.store.clock()
+            rows=conn.execute(select(RECOVERY).order_by(RECOVERY.c.created_at.desc()).limit(max(1,min(100,limit)))).mappings()
+            return [dict(self._public(row,now), source_uid=row['source_uid'],
+                         target_uid=row['target_uid'], created_at=row['created_at']) for row in rows]
+
+    def admin_decide(self, actor, request_id, decision, reason=''):
+        self._require_superadmin(actor)
+        if decision not in ('approve','reject') or not isinstance(reason,str):
+            raise RecoveryError('invalid_decision')
+        reason=reason.strip()
+        if len(reason)>500 or (decision=='reject' and not reason):
+            raise RecoveryError('invalid_reason')
+        with self.store._write() as conn:
+            self._require_superadmin(actor)
+            now=self.store.clock()
+            row=conn.execute(select(RECOVERY).where(RECOVERY.c.request_id==request_id)).mappings().first()
+            if not row or phase(row,now) not in ('waiting','ready'):
+                raise RecoveryError('request_inactive')
+            if actor in (row['source_uid'],row['target_uid']):
+                raise RecoveryError('self_decision')
+            if decision=='approve':
+                if phase(row,now)!='waiting':
+                    raise RecoveryError('already_ready')
+                changes=dict(ready_at=now,expires_at=now+FINISH_WINDOW)
+            else:
+                changes=dict(state='rejected')
+            conn.execute(update(RECOVERY).where(RECOVERY.c.request_id==request_id).values(**changes))
+            self._audit(conn,row,actor,decision,reason)
+            return self._public(dict(row,**changes),now)
+
