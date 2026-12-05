@@ -5,6 +5,7 @@ key, and a distinct already-trusted installation must sign the approval. A
 correct six-digit code is not enough without a second fresh key signature.
 """
 import os
+import re
 import secrets
 from sqlalchemy import select,insert,func
 from party_android_store import SESSIONS,SESSION_TTL,digest
@@ -17,9 +18,9 @@ from party_android_passwords import PasswordError
 def secret_from_env():
     value=os.getenv('SCM_DEVICE_CODE_SECRET','')
     # A stable high-entropy secret, configured privately on the server.
-    if len(value)<32 or len(value)>512:
+    if not re.fullmatch(r'[0-9a-f]{64}',value):
         raise DeviceApprovalError('not_configured')
-    return value.encode('utf-8')
+    return bytes.fromhex(value)
 
 class DeviceFlow:
     def __init__(self,store,passwords=None,secret=None):
