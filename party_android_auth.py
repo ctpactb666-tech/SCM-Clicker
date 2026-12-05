@@ -194,6 +194,37 @@ def install_routes(app):
             return reply({'error':exc.code}, exc.status)
         return reply(result)
 
+    async def device_route(request):
+        """Password + known key only. Untrusted keys never receive a session."""
+        if not enabled():
+            return reply({'error':'unavailable'},503)
+        if request.content_length is None or request.content_length > 4096:
+            return reply({'error':'invalid_request'},400)
+        try:
+            data=await request.json()
+            if not isinstance(data,dict):
+                raise ValueError()
+        except (ValueError,TypeError):
+            return reply({'error':'invalid_request'},400)
+        from party_android_device_login import DeviceLogin
+        from party_android_device_keys import DeviceKeyError
+        action=request.match_info['action']
+        try:
+            service=DeviceLogin(store)
+            if action=='start':
+                result=await run_background_db(service.start,data.get('login'),data.get('password'),data.get('public_key'))
+            elif action=='complete':
+                result=await run_background_db(service.complete_trusted,data.get('request_id'),data.get('public_key'),data.get('signature'))
+            else:
+                return reply({'error':'not_found'},404)
+        except PasswordError as exc:
+            return reply({'error':exc.code},exc.status)
+        except DeviceKeyError as exc:
+            code=str(exc)
+            return reply({'error':code if code in ('untrusted_device','challenge_inactive','invalid_signature','device_mismatch','busy','invalid_key','invalid_curve','invalid_encoding') else 'invalid_device'},403 if code in ('untrusted_device','device_mismatch') else 401 if code in ('challenge_inactive','invalid_signature') else 400)
+        return reply(result)
+
+    app.router.add_post('/api/party/android/auth/device/{action:start|complete}',device_route)
     app.router.add_route('*','/api/party/android/auth/password/{action:status|configure|login}',password_route)
     app.router.add_post('/api/party/android/auth/begin', begin)
     app.router.add_post('/api/party/android/auth/exchange', exchange)
