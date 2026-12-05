@@ -43,19 +43,23 @@ class TrustedDevices:
         Enroll and verify_code can challenge an unregistered key; other
         purposes require a current trusted key.
         """
+        with self.store._write() as conn:
+            return self.begin_in_transaction(conn,uid,generation,purpose,encoded_key)
+
+    def begin_in_transaction(self,conn,uid,generation,purpose,encoded_key):
+        """Use the caller's existing authentication transaction."""
         _,fingerprint=load_public_key(encoded_key)
         request_id=secrets.token_hex(16)
         nonce=secrets.token_urlsafe(32)
         challenge_payload(uid,generation,purpose,request_id,nonce,fingerprint)
-        with self.store._write() as conn:
-            now=self.store.clock()
-            conn.execute(delete(CHALLENGES).where(CHALLENGES.c.expires_at<=now))
-            if purpose not in ('enroll','verify_code'):
-                self.require_trusted(conn,uid,generation,fingerprint)
-            if conn.scalar(select(func.count()).select_from(CHALLENGES))>=MAX_CHALLENGES:
-                raise DeviceKeyError('busy')
-            conn.execute(insert(CHALLENGES).values(request_id=request_id,user_id=uid,
-                generation=generation,fingerprint=fingerprint,purpose=purpose,nonce=nonce,expires_at=now+TTL))
+        now=self.store.clock()
+        conn.execute(delete(CHALLENGES).where(CHALLENGES.c.expires_at<=now))
+        if purpose not in ('enroll','verify_code'):
+            self.require_trusted(conn,uid,generation,fingerprint)
+        if conn.scalar(select(func.count()).select_from(CHALLENGES))>=MAX_CHALLENGES:
+            raise DeviceKeyError('busy')
+        conn.execute(insert(CHALLENGES).values(request_id=request_id,user_id=uid,
+            generation=generation,fingerprint=fingerprint,purpose=purpose,nonce=nonce,expires_at=now+TTL))
         return dict(request_id=request_id,uid=uid,generation=generation,purpose=purpose,nonce=nonce,
                     fingerprint=fingerprint,expires_in=TTL)
 
