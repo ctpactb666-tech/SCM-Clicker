@@ -225,6 +225,49 @@ def install_routes(app):
         return reply(result)
 
     app.router.add_post('/api/party/android/auth/device/{action:start|complete}',device_route)
+    async def device_enrollment_route(request):
+        if not enabled():
+            return reply({'error':'unavailable'},503)
+        token=bearer(request)
+        if not token:
+            return reply({'error':'unauthorized'},401)
+        action=request.match_info['action']
+        # Bootstrap from a legacy authenticated session only during migration.
+        # Once strict key enforcement is active this route must not confer trust.
+        if action in ('start','complete') and os.getenv('SCM_DEVICE_SECURITY_REQUIRED','0')=='1':
+            return reply({'error':'enrollment_requires_approval'},403)
+        if request.method=='GET' and action=='list':
+            data={}
+        elif request.method=='POST' and action in ('start','complete'):
+            if request.content_length is None or request.content_length>4096:
+                return reply({'error':'invalid_request'},400)
+            try:
+                data=await request.json()
+                if not isinstance(data,dict):
+                    raise ValueError()
+            except (ValueError,TypeError):
+                return reply({'error':'invalid_request'},400)
+        else:
+            return reply({'error':'not_found'},404)
+        from party_android_device_login import DeviceLogin
+        from party_android_device_keys import DeviceKeyError
+        service=DeviceLogin(store)
+        try:
+            if action=='start':
+                result=await run_background_db(service.enroll_start,token,data.get('public_key'))
+            elif action=='complete':
+                result=await run_background_db(service.enroll_complete,token,data.get('request_id'),
+                    data.get('public_key'),data.get('signature'),data.get('label'))
+            else:
+                result=await run_background_db(service.list_devices,token)
+        except PasswordError as exc:
+            return reply({'error':exc.code},exc.status)
+        except DeviceKeyError:
+            return reply({'error':'device_proof_invalid'},400)
+        return reply(result)
+
+    app.router.add_route('*','/api/party/android/auth/device/enroll/{action:start|complete|list}',device_enrollment_route)
+
     app.router.add_route('*','/api/party/android/auth/password/{action:status|configure|login}',password_route)
     app.router.add_post('/api/party/android/auth/begin', begin)
     app.router.add_post('/api/party/android/auth/exchange', exchange)
