@@ -12,7 +12,7 @@ from party_android_store import SESSIONS,SESSION_TTL,digest
 from party_android_device_login import DeviceLogin
 from party_android_device_approval import DeviceApprovals,APPROVALS,DeviceApprovalError
 from party_android_trusted_devices import DEVICES,CHALLENGES
-from party_android_device_keys import load_public_key,DeviceKeyError
+from party_android_device_keys import load_public_key,verify_signature,DeviceKeyError
 from party_android_passwords import PasswordError
 
 def secret_from_env():
