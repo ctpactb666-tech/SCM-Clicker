@@ -191,3 +191,18 @@ class PasswordService:
         # are available. Do not enable a partial device-security rollout.
         return self._login_verified(login, password, self._issue_legacy_session)
 
+    def begin_device_challenge(self, login, password, public_key, *, new_device):
+        """Start a key proof only after password and live account validation.
+
+        This internal step does not authorize enrollment or issue a session.
+        A new device still needs independent approval or recovery before use.
+        """
+        if type(new_device) is not bool:
+            raise PasswordError('invalid_device')
+        from party_android_trusted_devices import TrustedDevices
+        devices = TrustedDevices(self.store)
+        purpose = 'enroll' if new_device else 'login'
+        return self._login_verified(login, password,
+            lambda conn, uid, generation, credential, now:
+                devices.begin_in_transaction(conn, uid, generation, purpose, public_key))
+

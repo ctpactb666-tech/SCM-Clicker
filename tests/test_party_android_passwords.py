@@ -1,8 +1,8 @@
 import tempfile
 import unittest
-from sqlalchemy import create_engine, select
+from sqlalchemy import create_engine, select, func
 from unittest.mock import patch
-from party_android_store import AuthStore, PENDING, PASSWORDS, SESSION_TTL
+from party_android_store import AuthStore, PENDING, PASSWORDS, SESSIONS, SESSION_TTL
 from party_android_passwords import PasswordService, PasswordError
 
 
@@ -71,6 +71,32 @@ class PasswordTests(unittest.TestCase):
     def test_invalid_token_and_short_password(self):
         self.error('unauthorized',lambda:self.service.configure('fake','long enough password'))
         self.error('invalid_password',lambda:self.service.configure(self.token,'123456'))
+
+    def test_device_challenge_never_issues_session_or_trusts_new_device(self):
+        import base64
+        from cryptography.hazmat.primitives import serialization
+        from cryptography.hazmat.primitives.asymmetric import ec
+        from party_android_device_keys import DeviceKeyError
+        from party_android_trusted_devices import TrustedDevices
+        private=ec.generate_private_key(ec.SECP256R1())
+        raw=private.public_key().public_bytes(serialization.Encoding.DER,serialization.PublicFormat.SubjectPublicKeyInfo)
+        public=base64.urlsafe_b64encode(raw).decode().rstrip('=')
+        login=self.service.configure(self.token,'correct horse battery')['login']
+        with self.engine.connect() as conn:
+            count=conn.scalar(select(func.count()).select_from(SESSIONS))
+        self.error('invalid_credentials',lambda:self.service.begin_device_challenge(login,'wrong',public,new_device=True))
+        challenge=self.service.begin_device_challenge(login,'correct horse battery',public,new_device=True)
+        self.assertEqual(challenge['purpose'],'enroll')
+        self.assertNotIn('access_token',challenge)
+        with self.engine.connect() as conn:
+            self.assertEqual(conn.scalar(select(func.count()).select_from(SESSIONS)),count)
+        with self.assertRaises(DeviceKeyError):
+            self.service.begin_device_challenge(login,'correct horse battery',public,new_device=False)
+        with self.store._write() as conn:
+            TrustedDevices(self.store).enroll_authorized_in_transaction(conn,42,self.generation,public,'Test phone')
+        challenge=self.service.begin_device_challenge(login,'correct horse battery',public,new_device=False)
+        self.assertEqual(challenge['purpose'],'login')
+        self.assertNotIn('access_token',challenge)
 
     def test_personal_login_migration_and_uniqueness(self):
         old=self.service.configure(self.token,'correct horse battery')['login']
