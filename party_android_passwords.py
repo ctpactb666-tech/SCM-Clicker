@@ -127,6 +127,20 @@ class PasswordService:
             conn.execute(delete(SESSIONS).where(SESSIONS.c.user_id == uid,
                 SESSIONS.c.token_hash != digest(token)))
             conn.execute(delete(PENDING).where(PENDING.c.user_id == uid))
+            # A password rotation invalidates outstanding device enrollment,
+            # signed approvals and Telegram recovery proof from the old secret.
+            from party_android_trusted_devices import CHALLENGES
+            from party_android_device_approval import APPROVALS
+            from party_android_recovery_proof import PROOFS
+            from party_android_recovery import RECOVERY, RecoveryStore, phase
+            conn.execute(delete(CHALLENGES).where(CHALLENGES.c.user_id == uid))
+            conn.execute(delete(APPROVALS).where(APPROVALS.c.user_id == uid))
+            conn.execute(delete(PROOFS).where(PROOFS.c.source_uid == uid))
+            recovery=conn.execute(select(RECOVERY).where(RECOVERY.c.source_uid == uid)).mappings().first()
+            if recovery and phase(recovery,self.store.clock()) in ('waiting','ready'):
+                conn.execute(update(RECOVERY).where(RECOVERY.c.source_uid == uid).values(state='cancelled'))
+                # Preserve a durable record of who cancelled the request.
+                RecoveryStore(self.store)._audit(conn,recovery,uid,'cancelled','password_rotated')
             return {'login': login, 'configured': True, 'personal_login_ready': True}
 
     def _failure(self, row):
