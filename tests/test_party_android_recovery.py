@@ -12,7 +12,13 @@ class RecoveryTests(unittest.TestCase):
         self.addCleanup(self.engine.dispose)
         PENDING.metadata.create_all(self.engine)
         self.now=1000
-        self.service=RecoveryStore(AuthStore(self.engine,clock=lambda:self.now),is_superadmin=lambda uid:uid in (99,42))
+        self.identities={42:('Player','TAG42'),44:('Second','TAG44')}
+        self.generation='generation'
+        self.reason=''
+        self.store=AuthStore(self.engine,clock=lambda:self.now)
+        self.service=RecoveryStore(self.store,is_superadmin=lambda uid:uid in (99,42),
+            identity=lambda conn,uid:self.identities.get(uid),
+            account_state=lambda conn,uid:(self.reason,self.generation))
 
     def test_server_deadline_and_expiry(self):
         self.assertEqual(self.service.status(42),{'state':'none'})
@@ -85,3 +91,36 @@ class RecoveryTests(unittest.TestCase):
         with self.engine.connect() as conn:
             events=conn.execute(select(AUDIT).where(AUDIT.c.request_id==first['request_id'])).mappings().all()
         self.assertEqual({e['action'] for e in events},{'created','cancelled'})
+
+    def test_finish_requires_original_tag_and_live_registration(self):
+        request=self.service.begin_verified(42,43,'generation')
+        rid=request['request_id']
+        def validate(tag,nickname=None):
+            with self.store._write() as conn:
+                return self.service.validate_finish_in_transaction(conn,42,rid,tag,nickname)
+        with self.assertRaisesRegex(RecoveryError,'request_not_ready'):
+            validate('TAG42')
+        self.now+=WAIT_SECONDS
+        with self.assertRaisesRegex(RecoveryError,'game_tag_mismatch'):
+            validate('TAG44')
+        self.assertEqual(validate('tag42','New nickname')['game_tag'],'TAG42')
+        self.assertEqual(validate('TAG42')['game_nickname'],'Player')
+        self.identities[43]=('Existing','OTHER')
+        with self.assertRaisesRegex(RecoveryError,'target_registered'):
+            validate('TAG42')
+        del self.identities[43]
+        self.identities[42]=('Player','NEW_TAG')
+        with self.assertRaisesRegex(RecoveryError,'game_tag_changed'):
+            validate('TAG42')
+        self.identities[42]=('Player','TAG42')
+        self.reason='blocked'
+        with self.assertRaisesRegex(RecoveryError,'source_unavailable'):
+            validate('TAG42')
+        self.reason=''
+        self.generation='changed'
+        with self.assertRaisesRegex(RecoveryError,'source_unavailable'):
+            validate('TAG42')
+
+    def test_existing_target_cannot_be_merged(self):
+        with self.assertRaisesRegex(RecoveryError,'target_registered'):
+            self.service.begin_verified(42,44,'generation')
