@@ -73,7 +73,7 @@ def install_health_route(app):
             'release_ready': bool(active and verifier_ready() and root() and managed_url('a'*64)),
             'push_configured': bool(active and push_configured()),
             'service': 'scm-party-android', 'api_version': 1,
-            'enabled': active, 'auth_ready': active and bot_ready, 'password_auth_ready': active,
+            'enabled': active, 'auth_ready': active and bot_ready, 'password_auth_ready': active, 'personal_login_ready': active,
         }, status=200 if active and bot_ready else 503,
             headers={'Cache-Control': 'no-store'})
 
@@ -185,7 +185,7 @@ def install_routes(app):
                 except (ValueError, TypeError):
                     return reply({'error':'invalid_request'}, 400)
                 if action == 'configure':
-                    result = await run_background_db(service.configure, token, data.get('password'), data.get('current_password'))
+                    result = await run_background_db(service.configure, token, data.get('password'), data.get('current_password'), data.get('login'))
                 else:
                     result = await run_background_db(service.login, data.get('login'), data.get('password'))
             else:
