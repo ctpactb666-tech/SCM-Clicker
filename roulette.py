@@ -595,6 +595,10 @@ async def spin(req):
                       "balance_before": balance, "balance_after": ledger_after,
                       "balance_e": ledger_after, "gift_pending": prize["kind"] == "gift",
                        "config": {**conf, "prizes": wheel_summary(conf)}})
+        except __import__('party_android_recovery_barrier').WriteBarrierError as exc:
+            db.rollback()
+            if str(exc) != 'account_frozen': raise
+            return j({'error':'Аккаунт временно заморожен для переноса Telegram ID'},409)
         except Exception:
             db.rollback()
             raise
