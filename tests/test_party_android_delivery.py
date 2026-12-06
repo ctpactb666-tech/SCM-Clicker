@@ -48,12 +48,15 @@ class DeliveryTests(unittest.TestCase):
         self.now+=1; self.call(1,'release_publish',**self.release(39,version_name='0.39'))
         self.assertEqual(self.call(3,'release_latest')['release']['version_code'],39)
         self.assertNotIn('publisher',self.call(3,'release_latest')['release'])
-    def test_release_notification_preferences(self):
+    def test_legacy_releases_no_longer_emit_android_update_notifications(self):
+        # Android app checks GitHub Releases directly. Old Bothost release rows
+        # must not create spurious update notifications after migration.
         self.call(1,'release_publish',**self.release())
-        feed=self.call(3,'notifications')['notifications']; self.assertEqual(feed[0]['id'],'update:38')
-        self.call(3,'notification_ack',id='update:38'); self.assertEqual(self.call(3,'notifications')['unread'],0)
-        self.call(3,'notification_settings_set',updates=False); self.assertEqual(self.call(3,'notifications')['notifications'],[])
-        self.assertEqual(self.call(4,'notifications')['unread'],1)
+        feed=self.call(3,'notifications')['notifications']
+        self.assertFalse(any(item.get('kind')=='update' for item in feed))
+        self.call(3,'notification_settings_set',updates=False)
+        self.assertFalse(any(item.get('kind')=='update' for item in self.call(3,'notifications')['notifications']))
+
     def test_candidate_is_private_until_owner_promotion(self):
         staged=self.call(1,'release_stage',**self.release())['release']
         self.assertEqual(self.call(1,'release_candidate_latest')['release']['sha256'],staged['sha256'])
