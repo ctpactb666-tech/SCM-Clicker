@@ -207,13 +207,8 @@ def handle(conn, uid, staff, now, action, data, *, live=None):
     tasks=staff_receipt_events(conn,now,snapshot=snapshot) if staff and live is live_events else []
     active_tasks=[e['id'] for e in tasks]
     if prefs['receipts']: events.extend(tasks)
-    if prefs['updates']:
-        from party_android_delivery import latest_release
-        release=latest_release(conn)
-        if release and now-TTL <= release['created'] <= now:
-            events.append(dict(id=f"update:{release['version_code']}",kind='update',
-                created=release['created'],expires=release['created']+TTL,
-                title='Обновление SCM Party',body=f"Доступна версия {release['version_name']}",version_code=release['version_code']))
+    # Android APK update notifications now come from the GitHub Releases updater.
+    # Do not advertise historical Bothost catalogue records as current releases.
     events=sorted(events,key=lambda e:(e['kind']=='staff_receipt',e['created'],e['id']),reverse=True)[:100]
     if action=='notification_ack':
         key=data.get('id')
