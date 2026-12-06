@@ -165,6 +165,7 @@ class SlotsTests(unittest.TestCase):
         with Local() as db:
             db.query(slots.SlotsSpin).delete();db.query(slots.SlotsPool).delete()
             db.query(Point).delete();db.query(Settings).delete();db.query(BotUserBlock).delete()
+            db.execute(BARRIERS.delete())
             db.add(slots.SlotsPool(id=1,cents=0,spins=0))
             db.add_all([Point(receiver_id=uid,amount=10000) for uid in (1,2,3)])
             db.commit()
