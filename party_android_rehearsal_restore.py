@@ -105,6 +105,11 @@ def restore(archive_path, database_url, clicker_output):
                         raise ValueError("row_count_mismatch")
                     total += count
                 conn.exec_driver_sql("SET CONSTRAINTS ALL IMMEDIATE")
+                from party_android_rehearsal_reconcile import reconcile_table
+                for table in metadata.sorted_tables:
+                    report = reconcile_table(conn, table, archive, by_name[table.name])
+                    if not report["matches"]:
+                        raise ValueError("restored_content_mismatch")
                 # ALTER SEQUENCE RESTART is transactional, unlike setval().
                 for table in metadata.tables.values():
                     for column in table.columns:
