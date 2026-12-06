@@ -751,7 +751,7 @@ def require_access(db, uid):
 
 def guard_city_accounts(db, *uids):
     try:
-        guard_writes(db.connection(), *uids)
+        guard_writes(db.connection(), *uids, wait=False)
     except WriteBarrierError as exc:
         raise PermissionError('Операция временно недоступна: перенос аккаунта') from exc
 
