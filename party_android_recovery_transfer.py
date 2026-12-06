@@ -106,6 +106,31 @@ def transfer_bound_columns_in_transaction(conn, source_uid, target_uid, *, cover
         for result in conn.execute(select(hands.c.result)).scalars():
             if _poker_state_references_identity(result,{str(source_uid),str(target_uid)}):
                 raise IdentityTransferBlocked('poker_history_state')
+    # City's home/arena scene names and nested player/boxing state can carry
+    # foreign account references even when no matching SQL owner column exists.
+    identities = (str(source_uid), str(target_uid))
+    pattern = re.compile(r'(?<![0-9])(?:' + '|'.join(map(re.escape, identities)) + r')(?![0-9])')
+    for table_name, column_names in (
+            ('scm_city_players', ('scene', 'state')),
+            ('scm_city_boxing', ('body',)),
+            ('scm_city_world_npcs', ('state',))):
+        if table_name not in names:
+            continue
+        table = Table(table_name, MetaData(), autoload_with=conn)
+        for column_name in column_names:
+            if column_name not in table.c:
+                raise IdentityTransferBlocked('city_identity_state')
+            for raw in conn.execute(select(table.c[column_name])).scalars():
+                if not isinstance(raw, str) or pattern.search(raw):
+                    raise IdentityTransferBlocked('city_identity_state')
+                if column_name != 'scene':
+                    try:
+                        decoded = json.loads(raw)
+                    except (ValueError, TypeError, RecursionError):
+                        raise IdentityTransferBlocked('city_identity_state')
+                    if not isinstance(decoded, dict) or pattern.search(json.dumps(decoded, ensure_ascii=False)):
+                        raise IdentityTransferBlocked('city_identity_state')
+
     if 'settings' in names:
         settings=Table('settings',MetaData(),autoload_with=conn)
         if 'key' not in settings.c:
