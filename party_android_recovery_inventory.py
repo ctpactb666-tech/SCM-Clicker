@@ -69,6 +69,14 @@ def inspect_identity_bindings(conn, source_uid, target_uid, *, profile_table='pa
                          'payment_id','round_id','poker_table_id','external_id',
                          'bank_id','game_id','card_id','media_id','contract_id',
                      }}
+        # City uses account references without the conventional *_id suffix.
+        # Keep them unreviewed until their relational and JSON semantics agree.
+        city_columns = {
+            'scm_city_boxing': {'p1','p2'},
+            'scm_city_world_vehicle': {'owner'},
+            'scm_city_world_drops': {'claimed_by'},
+        }
+        unknown_ids |= columns & city_columns.get(table, set())
         for column in sorted(unknown_ids):
             # Inspect only numeric candidate fields: text IDs and composite
             # application identifiers must not be coerced to user integers.
