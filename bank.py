@@ -576,11 +576,16 @@ def access_mutate(uid, data):
         if previous:
             if previous.digest != digest: raise Conflict('Ключ использован для другого действия')
             return {'ok': True, 'replayed': True, **json.loads(previous.details)['after']}
+        # A migration freezes both admin-originated account changes and
+        # target account records; requester and target must share the lock.
+        from party_android_recovery_barrier import guard_writes
+        guard_writes(db.connection(), uid)
         now = datetime.utcnow()
         before, after, target = {}, {}, None
         if action == 'request':
             if uid in ROOT_IDS: raise ValueError('Суперадминистратор имеет доступ без заявки')
             target = customer_target(db, data.get('user_id'))
+            guard_writes(db.connection(), target)
             if target == uid: raise ValueError('Собственный счёт уже доступен в кабинете')
             scope, reason = data.get('scope'), data.get('reason')
             if scope not in ('view', 'manage'): raise ValueError('Укажите тип доступа')
@@ -610,6 +615,7 @@ def access_mutate(uid, data):
             if action == 'revoke' and grant.status != 'approved':
                 raise Conflict('Разрешение уже отозвано')
             target = grant.customer_id
+            guard_writes(db.connection(), target)
             before = {'access_id': grant.id, 'status': grant.status}
             grant.status = {'approve':'approved','reject':'rejected','revoke':'revoked'}[action]
             grant.reviewer_id, grant.reviewed_at = uid, now
@@ -625,6 +631,7 @@ def access_mutate(uid, data):
                 raise PermissionError('Кредитный рейтинг может изменять только суперадмин')
             from bank_finance import CreditScoreReview, credit_rating
             target = customer_target(db, data.get('user_id'))
+            guard_writes(db.connection(), target)
             score = data.get('score')
             reason = data.get('reason')
             if type(score) is not int or not 0 <= score <= 100:
@@ -646,6 +653,7 @@ def access_mutate(uid, data):
             target = customer_target(db, target) if uid not in ROOT_IDS else target
             if type(target) is not int or not 0 < target < 2**63:
                 raise ValueError('Некорректный получатель')
+            guard_writes(db.connection(), target)
             # Staff corrections must not mint wallets for nonexistent players.
             if target not in staff_ids(db) and not registered_client(db, target):
                 raise ValueError('Банковская карточка не найдена: нужен игровой ник и тег SCM.')
