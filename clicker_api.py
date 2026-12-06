@@ -752,6 +752,8 @@ def core_delta(db,uid,amount,giver=None,reason='clicker',bot_db=None):
     session = bot_db or _bot_db()
     try:
         from models import BotUserBlock
+        from party_android_recovery_barrier import guard_writes
+        guard_writes(session.connection(), int(uid))
         if session.get_bind().dialect.name == "postgresql":
             session.execute(__import__("sqlalchemy").text("SELECT pg_advisory_xact_lock(:uid)"), {"uid": int(uid)})
         elif session.get_bind().dialect.name == "sqlite":
@@ -1747,6 +1749,10 @@ def locked_transfer_balance(bot_session, user_id: int) -> int:
     if type(user_id) is not int or not 0 < user_id < (1 << 63):
         raise ValueError("Некорректный Telegram ID")
     dialect = bot_session.get_bind().dialect.name
+    if dialect not in ('postgresql', 'sqlite'):
+        raise RuntimeError("Неподдерживаемая база данных для безопасных переводов E")
+    from party_android_recovery_barrier import guard_writes
+    guard_writes(bot_session.connection(), user_id)
     if dialect == "postgresql":
         bot_session.execute(text("SELECT pg_advisory_xact_lock(:uid)"), {"uid": user_id})
     elif dialect == "sqlite":
@@ -1894,6 +1900,10 @@ async def transfer(req):
         # взаимосвязанных списание+зачисление).
         transfer_bot_session=_bot_db()
         try:
+            # Lock both accounts together in a stable order before the sender
+            # balance lane, so a frozen recipient cannot receive a transfer.
+            from party_android_recovery_barrier import guard_writes
+            guard_writes(transfer_bot_session.connection(), int(uid), int(p.user_id))
             # Re-check under the same sender lock used by other transfers.
             # A previous balance check alone is vulnerable to overspending
             # when two API requests spend the same E concurrently.

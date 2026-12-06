@@ -9,6 +9,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
 from models import PlusPoint, BankTotals, BankLedger
+from party_android_recovery_barrier import BARRIERS
 from clicker_api import locked_transfer_balance
 from unittest.mock import patch
 import clicker_api as api
@@ -25,6 +26,7 @@ class ClickerTransferLockTests(unittest.TestCase):
         BankTotals.create(self.engine)
         BankLedger.create(self.engine)
         PlusPoint.__table__.create(self.engine)
+        BARRIERS.create(self.engine)
         self.sessions = sessionmaker(bind=self.engine)
         with self.sessions() as db:
             db.add(PlusPoint(chat_id=100, giver_id=777, receiver_id=777,
