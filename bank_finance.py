@@ -697,9 +697,18 @@ def settle_deposits():
                 Settings.key == "manual_sanction_pending:" + cast(Contract.user_id, String)).exists()
         ).order_by(Contract.id).limit(100)]
     from bank import Conflict
+    from party_android_recovery_barrier import WriteBarrierError
     for cid, uid in rows:
-        try: operate(uid, {'action': 'deposit_close', 'contract_id': cid, 'request_key': 'mature_deposit_' + str(cid).zfill(12)})
-        except Conflict: pass  # Another worker or the owner already closed it.
+        try:
+            operate(uid, {'action': 'deposit_close', 'contract_id': cid,
+                          'request_key': 'mature_deposit_' + str(cid).zfill(12)})
+        except Conflict:
+            pass  # Another worker or the owner already closed it.
+        except WriteBarrierError as exc:
+            if str(exc) != 'account_frozen':
+                raise
+            # One frozen depositor must not prevent settlements for others.
+            continue
 
 
 def settle_monthly_loans(now=None):
