@@ -169,3 +169,31 @@ class TransferBindingsTests(unittest.TestCase):
             with self.assertRaisesRegex(IdentityTransferBlocked,'non_move_policy_unsupported'):
                 transfer_bound_columns_in_transaction(conn,42,99,coverage={
                     **self.coverage,('some','table'):'skip'})
+
+    def test_nonstandard_city_ownership_is_not_silently_ignored(self):
+        for table_name, column in (
+                ('scm_city_boxing','p1'), ('scm_city_world_vehicle','owner'),
+                ('scm_city_world_drops','claimed_by')):
+            with self.subTest(table=table_name):
+                table = Table(table_name, MetaData(), Column('id', Integer, primary_key=True),
+                              Column(column, BigInteger))
+                table.metadata.create_all(self.engine)
+                with self.engine.begin() as conn:
+                    conn.execute(insert(table).values(id=1, **{column:42}))
+                    with self.assertRaisesRegex(IdentityTransferBlocked,'unreviewed_id_columns'):
+                        transfer_bound_columns_in_transaction(conn,42,99,coverage=self.coverage)
+                table.drop(self.engine)
+
+    def test_city_scene_or_nested_identity_blocks_transfer(self):
+        players = Table('scm_city_players', MetaData(),
+            Column('user_id',BigInteger,primary_key=True),
+            Column('scene',String(80)), Column('state',Text))
+        players.metadata.create_all(self.engine)
+        with self.engine.begin() as conn:
+            conn.execute(insert(players).values(user_id=777,scene='home_42',state='{}'))
+            with self.assertRaisesRegex(IdentityTransferBlocked,'city_identity_state'):
+                transfer_bound_columns_in_transaction(conn,42,99,coverage=self.coverage)
+            conn.execute(players.update().values(scene='city',state='{"invite":{"host":99}}'))
+            with self.assertRaisesRegex(IdentityTransferBlocked,'city_identity_state'):
+                transfer_bound_columns_in_transaction(conn,42,99,coverage=self.coverage)
+            self.assertEqual(conn.execute(select(self.participants.c.user_id)).scalar_one(),42)
