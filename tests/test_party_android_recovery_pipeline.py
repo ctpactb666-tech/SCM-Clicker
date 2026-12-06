@@ -1,4 +1,5 @@
 import tempfile
+import os
 import unittest
 from unittest.mock import patch
 from sqlalchemy import create_engine, MetaData, Table, Column, BigInteger, Integer, select, insert
@@ -14,10 +15,21 @@ from party_android_recovery_journal import MigrationJournalError
 
 class PipelineTests(unittest.TestCase):
     def test_pipeline_resume_after_primary_commit(self):
+        self._exercise_pipeline()
+
+    @unittest.skipUnless(os.environ.get('SCM_MIGRATION_PG_TEST') == '1',
+                         'requires dedicated local PostgreSQL CI fixture')
+    def test_postgres_pipeline_resume_after_primary_commit(self):
+        # Never read production DATABASE_URL or CLICKER_DATABASE_URL.
+        self._exercise_pipeline((
+            'postgresql+psycopg2://scm_test:scm_test_only@localhost:5432/scm_identity_primary',
+            'postgresql+psycopg2://scm_test:scm_test_only@localhost:5432/scm_identity_clicker'))
+
+    def _exercise_pipeline(self, urls=None):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
-        primary = create_engine('sqlite:///'+temp.name+'/primary.db')
-        clicker = create_engine('sqlite:///'+temp.name+'/clicker.db')
+        urls = urls or ('sqlite:///'+temp.name+'/primary.db', 'sqlite:///'+temp.name+'/clicker.db')
+        primary, clicker = map(create_engine, urls)
         tables = []
         for engine, name in ((primary,'participants'),(clicker,'clicker_accounts')):
             self.addCleanup(engine.dispose)
