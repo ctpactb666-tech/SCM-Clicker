@@ -67,6 +67,10 @@ class RecoveryInitiation:
             if row is None:
                 raise RecoveryError('request_not_ready')
             validated=self.recovery.validate_finish_in_transaction(conn,uid,request_id,game_tag)
+            from party_android_recovery_proof import TTL
+            proof=self.proofs._get(conn,challenge)
+            if proof['expires_at']-TTL<row['ready_at']:
+                raise RecoveryError('fresh_target_proof_required')
             target=self.proofs.consume_in_transaction(conn,uid,generation,challenge,device_secret)
             if target!=validated['target_uid']:
                 raise RecoveryError('target_proof_mismatch')
