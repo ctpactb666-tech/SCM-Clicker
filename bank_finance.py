@@ -538,6 +538,8 @@ def operate(uid, data):
     # locks. Other games take wallet locks but never this admission lock.
     with SessionLocal() as db:
         lock(db)
+        from party_android_recovery_barrier import guard_writes
+        guard_writes(db.connection(), uid)
         if not allowed(db, uid) and action not in ('loan_repay', 'loan_cancel', 'deposit_close'):
             raise PermissionError('Банк закрыт для пользователей')
         previous = db.query(Request).filter_by(user_id=uid, request_key=key).first()
