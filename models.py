@@ -15,9 +15,11 @@ _install_party_android_store(Base.metadata)
 # Security foundation tables are additive; no authentication route is enabled here.
 from party_android_recovery import RECOVERY as _recovery_table, AUDIT as _recovery_audit_table
 from party_android_recovery_proof import PROOFS as _recovery_proofs_table
+from party_android_recovery_journal import JOURNAL as _identity_migration_journal, EVENTS as _identity_migration_events
 from party_android_device_approval import APPROVALS as _device_approvals_table
 from party_android_trusted_devices import DEVICES as _trusted_devices_table, CHALLENGES as _device_challenges_table
 for _security_table in (_recovery_table, _recovery_audit_table, _recovery_proofs_table,
+                        _identity_migration_journal, _identity_migration_events,
                         _device_approvals_table, _trusted_devices_table, _device_challenges_table):
     _security_table.to_metadata(Base.metadata)
 
