@@ -150,9 +150,6 @@ class Chat:
 
     def call(self, token, action, data=None):
         result=self._call(token,action,data)
-        if action in ('release_stage','release_promote','release_publish'):
-            from party_android_apk import prune_releases
-            prune_releases(self.engine)
         return result
 
     def _call(self, token, action, data=None):
@@ -636,8 +633,6 @@ def install_routes(app):
     from party_android_delivery import install_routes as install_delivery_routes
     install_delivery_routes(app,service)
     from party_android_push import install_worker
-    from party_android_apk import install_routes as install_apk_routes
     install_worker(app,engine)
-    install_apk_routes(app,service)
     from party_android_ton import install_worker as install_ton_worker
     install_ton_worker(app,engine)
