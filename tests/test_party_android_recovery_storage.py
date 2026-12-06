@@ -27,6 +27,15 @@ class StorageBoundaryTests(unittest.TestCase):
         self.assertIn('saga',str(result['blockers']))
         self.assertNotIn('secret',str(result))
 
+    def test_independent_sqlite_memory_urls_do_not_share_a_transaction(self):
+        for url in ('sqlite://', 'sqlite:///:memory:', 'sqlite:///file::memory:?uri=true',
+                    'sqlite:///file:shared?mode=memory&cache=shared&uri=true'):
+            result=database_boundary(url,url)
+            self.assertTrue(result['same_connection_url'])
+            self.assertFalse(result['atomic_single_connection_possible'])
+            self.assertTrue(result['cross_database_transfer_required'])
+            self.assertFalse(result['release_allowed'])
+
     def test_invalid_configuration_fails_closed(self):
         with self.assertRaises(StorageBoundaryError):
             database_boundary('://not valid','sqlite:///clicker.db')

@@ -1,9 +1,9 @@
 import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
-from sqlalchemy import create_engine,select
+from sqlalchemy import create_engine,select,insert
 from party_android_store import AuthStore,PENDING
-from party_android_recovery import RecoveryStore,WAIT_SECONDS
+from party_android_recovery import RecoveryStore,WAIT_SECONDS,RECOVERY
 from party_android_recovery_journal import JOURNAL,EVENTS,MigrationJournal,MigrationJournalError
 
 class MigrationJournalTests(unittest.TestCase):
@@ -65,3 +65,50 @@ class MigrationJournalTests(unittest.TestCase):
         self.assertEqual(result['state'],'reserved')
         self.assertEqual(self.recovery.status(42)['state'],'ready')
         self.assertFalse(result['transfer_performed'])
+
+    def test_existing_target_cannot_be_reserved_as_another_source(self):
+        request=self.recovery.begin_verified(42,43,'generation')
+        self.time+=WAIT_SECONDS
+        self.journal.reserve_ready_request(request['request_id'])
+        other='b'*32
+        with self.engine.begin() as conn:
+            conn.execute(insert(RECOVERY).values(source_uid=43,target_uid=55,
+                request_id=other,generation='generation',original_tag='OTHER',
+                created_at=self.time-10,ready_at=self.time-1,expires_at=self.time+100,state='pending'))
+        with self.assertRaisesRegex(MigrationJournalError,'identity_reserved'):
+            self.journal.reserve_ready_request(other)
+        with self.engine.connect() as conn:
+            self.assertEqual(len(conn.execute(select(JOURNAL)).all()),1)
+
+    def test_existing_source_cannot_be_reserved_as_another_target(self):
+        request=self.recovery.begin_verified(42,43,'generation')
+        self.time+=WAIT_SECONDS
+        self.journal.reserve_ready_request(request['request_id'])
+        other='c'*32
+        with self.engine.begin() as conn:
+            conn.execute(insert(RECOVERY).values(source_uid=44,target_uid=42,
+                request_id=other,generation='generation',original_tag='SECOND_TAG',
+                created_at=self.time-10,ready_at=self.time-1,expires_at=self.time+100,state='pending'))
+        with self.assertRaisesRegex(MigrationJournalError,'identity_reserved'):
+            self.journal.reserve_ready_request(other)
+
+    def test_cross_role_reservations_cannot_both_win_concurrently(self):
+        first=self.recovery.begin_verified(42,43,'generation')
+        self.time+=WAIT_SECONDS
+        other='d'*32
+        with self.engine.begin() as conn:
+            conn.execute(insert(RECOVERY).values(source_uid=43,target_uid=55,
+                request_id=other,generation='generation',original_tag='OTHER',
+                created_at=self.time-10,ready_at=self.time-1,expires_at=self.time+100,state='pending'))
+        def reserve(request_id):
+            try:
+                self.journal.reserve_ready_request(request_id)
+                return 'reserved'
+            except MigrationJournalError as exc:
+                self.assertEqual(str(exc),'identity_reserved')
+                return 'blocked'
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            self.assertCountEqual(list(pool.map(reserve,[first['request_id'],other])),['reserved','blocked'])
+        with self.engine.connect() as conn:
+            self.assertEqual(len(conn.execute(select(JOURNAL)).all()),1)
+            self.assertEqual(len(conn.execute(select(EVENTS)).all()),1)

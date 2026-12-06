@@ -23,13 +23,23 @@ def database_boundary(bot_url=None, clicker_url=None):
         raise StorageBoundaryError('invalid_database_configuration') from exc
     # Compare connection identities without emitting credentials. Different
     # URL spellings/parameters may map to the same DB, but must be reviewed.
+    # Independent SQLite in-memory connections are separate databases even
+    # when their URL strings match. Named memory databases also require
+    # connection-lifetime and shared-cache guarantees we cannot prove here.
+    def memory_sqlite(url):
+        if url.get_backend_name()!='sqlite':
+            return False
+        name=url.database or ''
+        return (not name or name==':memory:' or name.startswith('file::memory:')
+                or url.query.get('mode')=='memory')
     same_endpoint=(bot==clicker)
+    single_possible=(same_endpoint and not memory_sqlite(bot) and not memory_sqlite(clicker))
     return {
         'primary_dialect':bot.get_backend_name(),
         'clicker_dialect':clicker.get_backend_name(),
         'same_connection_url':same_endpoint,
-        'cross_database_transfer_required':not same_endpoint,
-        'atomic_single_connection_possible':same_endpoint,
+        'cross_database_transfer_required':not single_possible,
+        'atomic_single_connection_possible':single_possible,
         'release_allowed':False,
         'blockers':[
             'No audited identity migration coordinator is enabled',
@@ -37,7 +47,7 @@ def database_boundary(bot_url=None, clicker_url=None):
             'Check all primary and clicker tables, JSON blobs, settings and caches',
             'Revoke old Telegram access and device sessions transactionally',
         ] + ([
-            'SCM Bot and Clicker use different connection URLs: cross-database commit/rollback is not atomic',
+            'SCM Bot and Clicker cannot be proven to share one persistent database transaction',
             'A recoverable two-phase/saga migration with idempotent journal and temporary write freeze is required',
-        ] if not same_endpoint else []),
+        ] if not single_possible else []),
     }

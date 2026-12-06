@@ -7,7 +7,7 @@ A journal row reserves identities but never grants login or commits a move.
 """
 import secrets
 from sqlalchemy import (BigInteger, Column, Float, String, Table, UniqueConstraint,
-                        select, insert, update)
+                        select, insert, update, or_)
 from party_android_store import PENDING
 from party_android_recovery import RECOVERY, RecoveryError, phase
 
@@ -62,12 +62,14 @@ class MigrationJournal:
                     existing['original_tag']!=recovery['original_tag']):
                     raise MigrationJournalError('request_changed')
                 return self._public(existing)
-            if conn.execute(select(JOURNAL.c.migration_id).where(
-                    JOURNAL.c.source_uid==recovery['source_uid'])).first():
-                raise MigrationJournalError('source_reserved')
-            if conn.execute(select(JOURNAL.c.migration_id).where(
-                    JOURNAL.c.target_uid==recovery['target_uid'])).first():
-                raise MigrationJournalError('target_reserved')
+            # Both IDs must be exclusive across both roles.  Separate UNIQUE
+            # constraints do not prevent an existing target becoming a new
+            # source (or vice versa) in a second reservation.
+            identities=(recovery['source_uid'],recovery['target_uid'])
+            if conn.execute(select(JOURNAL.c.migration_id).where(or_(
+                    JOURNAL.c.source_uid.in_(identities),
+                    JOURNAL.c.target_uid.in_(identities)))).first():
+                raise MigrationJournalError('identity_reserved')
             migration_id=secrets.token_hex(16)
             values=dict(migration_id=migration_id,request_id=request_id,
                 source_uid=recovery['source_uid'],target_uid=recovery['target_uid'],
