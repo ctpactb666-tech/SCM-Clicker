@@ -17,6 +17,8 @@ COVERAGE={
     'poker.py':('operate','advance_all'),
     'bank.py':('mutate',),
     'bank_finance.py':('operate','settle_monthly_loans'),
+    'city.py':('operate','operate_boxing','bout_view','boxing_action','run_over','set_condition','hurt_car','combat_attack'),
+    'city_world.py':('attack','tick'),
 }
 
 class MigrationWriterCoverageTests(unittest.TestCase):
@@ -30,8 +32,8 @@ class MigrationWriterCoverageTests(unittest.TestCase):
                     self.assertIn(name,available)
                     calls=[n for n in ast.walk(available[name])
                            if isinstance(n,ast.Call)
-                           and isinstance(n.func,ast.Name)
-                           and n.func.id=='guard_writes']
+                           and ((isinstance(n.func,ast.Name) and n.func.id in ('guard_writes','guard_city_accounts'))
+                                or (isinstance(n.func,ast.Attribute) and n.func.attr=='guard_city_accounts'))]
                     self.assertTrue(calls,'write-barrier missing from '+file+':'+name)
 
     def test_frozen_identity_cannot_write_after_restart(self):
