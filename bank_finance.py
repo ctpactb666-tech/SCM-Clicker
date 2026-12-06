@@ -597,6 +597,9 @@ def operate(uid, data):
             if type(cid) is not int: raise ValueError('Не указан договор')
             row = db.get(Contract, cid)
             if not row: raise ValueError('Договор не найден')
+            # Reviews initiated by staff still mutate the borrower's record.
+            # Block them for a migrating borrower, not only for the reviewer.
+            guard_writes(db.connection(), row.user_id)
             reviewer = action in ('loan_approve', 'loan_reject', 'loan_recommend_approve', 'loan_recommend_reject')
             if reviewer:
                 if own_role not in ('director', 'manager', 'employee') or row.user_id == uid:
