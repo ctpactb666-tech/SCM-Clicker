@@ -150,9 +150,6 @@ class Chat:
 
     def call(self, token, action, data=None):
         result=self._call(token,action,data)
-        if action in ('release_stage','release_promote','release_publish'):
-            from party_android_apk import prune_releases
-            prune_releases(self.engine)
         return result
 
     def _call(self, token, action, data=None):
@@ -607,7 +604,7 @@ def install_routes(app):
     from models import engine
     from party_android_auth import enabled
     service = Chat(engine)
-    actions = {'rooms','support','create','members','rename','archive','delete_room','archived_rooms','messages','send','edit','delete','delete_many','reaction','pin','clear','mute','audit','heartbeat','profile','avatar_set','avatar_get','avatar_remove','user_profile','room_details','room_avatar_set','room_avatar_get','mark_read','sync','chat_delta','notification_settings','notification_settings_set','notifications','notification_ack','device_register','device_unregister','release_latest','release_candidate_latest','release_promote','release_history','release_activation_status','release_activate','about_get','about_save','donation_submit','donation_review','donation_invoice','donation_comment','stars_invoice'}
+    actions = {'rooms','support','create','members','rename','archive','delete_room','archived_rooms','messages','send','edit','delete','delete_many','reaction','pin','clear','mute','audit','heartbeat','profile','avatar_set','avatar_get','avatar_remove','user_profile','room_details','room_avatar_set','room_avatar_get','mark_read','sync','chat_delta','notification_settings','notification_settings_set','notifications','notification_ack','device_register','device_unregister','release_latest','about_get','about_save','donation_submit','donation_review','donation_invoice','donation_comment','stars_invoice'}
     async def endpoint(request):
         def response(data,status=200):
             return web.json_response(data,status=status,headers={'Cache-Control':'no-store'})
@@ -625,6 +622,10 @@ def install_routes(app):
             return response({'error':'invalid_request'},400)
         try:
             result=await run_background_db(service.call,token,action,data,operation_label=f"android.chat.{action}")
+            # Authenticated legacy clients may still poll this endpoint, but
+            # never advertise obsolete APKs whose download routes were retired.
+            if action == 'release_latest':
+                return response({'release':None,'update_available':False})
             if action in ('send','edit','delete','delete_many','reaction','pin','clear','mute') and data.get('room')=='scm':
                 from party_android_delivery import wake_scm_chat
                 wake_scm_chat(app)
@@ -636,8 +637,6 @@ def install_routes(app):
     from party_android_delivery import install_routes as install_delivery_routes
     install_delivery_routes(app,service)
     from party_android_push import install_worker
-    from party_android_apk import install_routes as install_apk_routes
     install_worker(app,engine)
-    install_apk_routes(app,service)
     from party_android_ton import install_worker as install_ton_worker
     install_ton_worker(app,engine)

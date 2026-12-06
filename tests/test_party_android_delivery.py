@@ -48,12 +48,15 @@ class DeliveryTests(unittest.TestCase):
         self.now+=1; self.call(1,'release_publish',**self.release(39,version_name='0.39'))
         self.assertEqual(self.call(3,'release_latest')['release']['version_code'],39)
         self.assertNotIn('publisher',self.call(3,'release_latest')['release'])
-    def test_release_notification_preferences(self):
+    def test_legacy_releases_no_longer_emit_android_update_notifications(self):
+        # Android app checks GitHub Releases directly. Old Bothost release rows
+        # must not create spurious update notifications after migration.
         self.call(1,'release_publish',**self.release())
-        feed=self.call(3,'notifications')['notifications']; self.assertEqual(feed[0]['id'],'update:38')
-        self.call(3,'notification_ack',id='update:38'); self.assertEqual(self.call(3,'notifications')['unread'],0)
-        self.call(3,'notification_settings_set',updates=False); self.assertEqual(self.call(3,'notifications')['notifications'],[])
-        self.assertEqual(self.call(4,'notifications')['unread'],1)
+        feed=self.call(3,'notifications')['notifications']
+        self.assertFalse(any(item.get('kind')=='update' for item in feed))
+        self.call(3,'notification_settings_set',updates=False)
+        self.assertFalse(any(item.get('kind')=='update' for item in self.call(3,'notifications')['notifications']))
+
     def test_candidate_is_private_until_owner_promotion(self):
         staged=self.call(1,'release_stage',**self.release())['release']
         self.assertEqual(self.call(1,'release_candidate_latest')['release']['sha256'],staged['sha256'])
@@ -66,10 +69,10 @@ class DeliveryTests(unittest.TestCase):
         self.call(1,'release_promote',version_code=38,sha256=staged['sha256'],tested=True,confirm=True)
         self.assertEqual(self.call(3,'release_latest')['release']['version_code'],38)
         self.assertIsNone(self.call(1,'release_candidate_latest')['release'])
-        self.assertTrue(any(e['id']=='update:38' for e in self.call(3,'notifications')['notifications']))
+        self.assertFalse(any(e['kind']=='update' for e in self.call(3,'notifications')['notifications']))
 
-    def test_only_latest_public_and_private_apks_retained(self):
-        from party_android_apk import managed_url, prune_releases
+    def test_legacy_storage_is_not_mutated_by_android_chat_actions(self):
+        from party_android_apk import managed_url
         directory=Path(os.environ['SCM_PARTY_APK_DIR']);directory.mkdir(exist_ok=True)
         def fixture(code):
             raw=('release-'+str(code)).encode()
@@ -84,21 +87,21 @@ class DeliveryTests(unittest.TestCase):
         b=fixture(41);self.call(1,'release_stage',**b)
         self.assertTrue(exists(a));self.assertTrue(exists(b))
         c=fixture(42);self.call(1,'release_stage',**c)
-        self.assertTrue(exists(a));self.assertFalse(exists(b));self.assertTrue(exists(c))
+        self.assertTrue(exists(a));self.assertTrue(exists(b));self.assertTrue(exists(c))
         with self.assertRaises(ChatError): self.call(1,'release_download_access',sha256=b['sha256'])
         self.assertEqual(self.call(3,'release_latest',version_code=1)['release']['version_code'],40)
         with self.assertRaises(ChatError): self.call(3,'release_download_access',sha256=c['sha256'])
         promote(c)
-        self.assertFalse(exists(a));self.assertTrue(exists(c))
+        self.assertTrue(exists(a));self.assertTrue(exists(c))
         with self.assertRaises(ChatError): self.call(3,'release_download_access',sha256=a['sha256'])
         self.assertEqual(self.call(3,'release_latest',version_code=1)['release']['version_code'],42)
         self.assertEqual(len(self.call(1,'release_history')['releases']),2)
         unrelated=directory/'notes.txt';unrelated.write_text('keep')
         orphan=directory/('f'*64+'.apk');orphan.write_bytes(b'orphan')
-        prune_releases(self.engine)
+        # Decommissioning must not silently erase legacy APK files or other
+        # Bothost data. Cleanup is a separate, explicitly approved operation.
         self.assertTrue(unrelated.exists());self.assertTrue(orphan.exists())
-        os.utime(orphan,(1,1));prune_releases(self.engine)
-        self.assertFalse(orphan.exists());self.assertTrue(exists(c))
+        self.assertTrue(exists(a));self.assertTrue(exists(b));self.assertTrue(exists(c))
 
     def test_approved_url(self):
         self.assertTrue(approved_url('https://downloads.example.org/a/b.apk'))
