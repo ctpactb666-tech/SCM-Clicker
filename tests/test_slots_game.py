@@ -55,6 +55,8 @@ class NicknameRegistry(Base):
 
 
 Base.metadata.create_all(engine)
+from party_android_recovery_barrier import BARRIERS, freeze_writes
+BARRIERS.metadata.create_all(engine)
 
 
 def wallet(db, uid):
