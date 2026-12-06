@@ -39,6 +39,17 @@ class IdentityMigrationPreflightTests(unittest.TestCase):
             self.assertTrue(report['target_conflicts'])
             self.assertIn('New Telegram ID already occurs in account-linked data',report['blockers'])
 
+    def test_migration_journal_is_immutable_and_not_a_target_conflict(self):
+        meta=MetaData()
+        journal=Table('party_android_identity_migration_journal',meta,
+            Column('id',Integer,primary_key=True),Column('source_uid',BigInteger),Column('target_uid',BigInteger))
+        meta.create_all(self.engine)
+        with self.engine.begin() as conn:
+            conn.execute(insert(journal).values(id=1,source_uid=1234,target_uid=5678))
+            result=inspect_identity_bindings(conn,1234,5678)
+            self.assertFalse(result['target_conflicts'])
+            self.assertNotIn('party_android_identity_migration_journal', {r['table'] for r in result['bindings']})
+
     def test_reject_invalid_ids_and_missing_source(self):
         with self.engine.connect() as conn:
             for a,b in [(0,42),(42,42),(1234,-1),(1234,2**63),(True,42)]:

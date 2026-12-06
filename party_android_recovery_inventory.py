@@ -21,6 +21,8 @@ ACCOUNT_COLUMNS = frozenset({
 IMMUTABLE_TABLES = frozenset({
     'party_android_recovery','party_android_recovery_audit',
     'party_android_recovery_proofs',
+    'party_android_identity_migration_journal',
+    'party_android_identity_migration_events',
 })
 # Proven business invariant: historical actor identity is different from the
 # account now receiving ownership. Caller must explicitly review each such
