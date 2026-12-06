@@ -1,0 +1,45 @@
+import unittest
+from sqlalchemy import create_engine, insert, select, update
+from party_android_store import AuthStore, PENDING, SESSIONS
+from party_android_recovery_journal import JOURNAL, EVENTS, MigrationJournalError
+from party_android_recovery_barrier import BARRIERS, freeze_writes
+from party_android_recovery_finalize import revoke_after_move
+
+class FinalizeTests(unittest.TestCase):
+    def setUp(self):
+        self.engine = create_engine('sqlite://')
+        self.addCleanup(self.engine.dispose)
+        PENDING.metadata.create_all(self.engine)
+        BARRIERS.metadata.create_all(self.engine)
+        self.store = AuthStore(self.engine, clock=lambda:1000)
+        self.mid = 'a'*32
+        with self.engine.begin() as conn:
+            conn.execute(insert(JOURNAL).values(migration_id=self.mid,
+                request_id='b'*32,source_uid=42,target_uid=99,generation='g',
+                original_tag='TAG',state='moved',created_at=1000,updated_at=1000))
+            for uid in (42,99,123):
+                conn.execute(insert(SESSIONS).values(token_hash=str(uid),
+                    user_id=uid,generation='g',expires=2000))
+
+    def test_requires_barriers_and_moved_state(self):
+        with self.assertRaisesRegex(MigrationJournalError,'barrier_incomplete'):
+            revoke_after_move(self.store,self.mid)
+        with self.engine.begin() as conn:
+            freeze_writes(conn,self.mid,42,99)
+            conn.execute(update(JOURNAL).values(state='moving'))
+        with self.assertRaisesRegex(MigrationJournalError,'invalid_migration_state'):
+            revoke_after_move(self.store,self.mid)
+        with self.engine.connect() as conn:
+            self.assertEqual(len(conn.execute(select(SESSIONS)).all()),3)
+
+    def test_revoke_and_replay_preserve_unrelated_account(self):
+        with self.engine.begin() as conn:
+            freeze_writes(conn,self.mid,42,99)
+        result = revoke_after_move(self.store,self.mid)
+        self.assertEqual(result['counts'][SESSIONS.name],2)
+        self.assertFalse(result['release_allowed'])
+        self.assertEqual(revoke_after_move(self.store,self.mid)['counts'][SESSIONS.name],0)
+        with self.engine.connect() as conn:
+            self.assertEqual(conn.execute(select(SESSIONS.c.user_id)).scalars().all(),[123])
+            self.assertEqual(conn.execute(select(EVENTS.c.event_type)).scalars().all(),['credentials_revoked'])
+            self.assertEqual(set(conn.execute(select(BARRIERS.c.user_id)).scalars()),{42,99})
