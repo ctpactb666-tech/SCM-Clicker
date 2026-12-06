@@ -1,7 +1,7 @@
 """Internal migration checkpoint primitive; not a cutover authorization."""
 import json
 import re
-from sqlalchemy import BigInteger, Column, MetaData, String, Text, Table, select, insert
+from sqlalchemy import MetaData as ReflectionMeta, func, BigInteger, Column, MetaData, String, Text, Table, select, insert
 from party_android_recovery_barrier import BARRIERS, _lock, WriteBarrierError
 from party_android_recovery_transfer import transfer_bound_columns_in_transaction
 
@@ -11,6 +11,19 @@ CHECKPOINTS = Table('party_android_migration_checkpoints', MetaData(),
     Column('target_uid', BigInteger, nullable=False),
     Column('manifest', Text, nullable=False),
     Column('result', Text, nullable=False))
+
+def verify_counts(conn, result, coverage):
+    """Check relational ownership counts while barriers are held."""
+    for table_name, column_name in coverage:
+        table = Table(table_name, ReflectionMeta(), autoload_with=conn)
+        column = table.c[column_name]
+        old = conn.execute(select(func.count()).select_from(table).where(
+            column == result['source_uid'])).scalar_one()
+        new = conn.execute(select(func.count()).select_from(table).where(
+            column == result['target_uid'])).scalar_one()
+        if old or new != result['moved'][f'{table_name}.{column_name}']:
+            raise WriteBarrierError('ownership_count_mismatch')
+
 
 def move_once(conn, migration_id, source_uid, target_uid, *, coverage, profile_table='participants'):
     """Atomically move reviewed columns and record completion in one database.
@@ -39,10 +52,13 @@ def move_once(conn, migration_id, source_uid, target_uid, *, coverage, profile_t
         if (existing['source_uid'], existing['target_uid'], existing['manifest']) != (
                 source_uid, target_uid, manifest):
             raise WriteBarrierError('checkpoint_mismatch')
-        return json.loads(existing['result'])
+        result = json.loads(existing['result'])
+        verify_counts(conn, result, coverage)
+        return result
     with conn.begin_nested():
         result = transfer_bound_columns_in_transaction(conn, source_uid, target_uid,
                                                        coverage=coverage, profile_table=profile_table)
+        verify_counts(conn, result, coverage)
         conn.execute(insert(CHECKPOINTS).values(migration_id=migration_id,
             source_uid=source_uid, target_uid=target_uid, manifest=manifest,
             result=json.dumps(result, sort_keys=True)))
