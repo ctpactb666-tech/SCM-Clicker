@@ -118,6 +118,20 @@ class Transactions(unittest.TestCase):
         with Session() as db:
             self.assertEqual(wallet(db,3),10000)
 
+    def test_frozen_seated_player_stops_automatic_settlement_without_loss(self):
+        from party_android_recovery_barrier import freeze_writes
+        run(2,join(2,0))
+        initial=self.total()
+        with engine.begin() as conn:
+            freeze_writes(conn,'c'*32,2,2002)
+        with patch.dict(sys.modules, STUBS):
+            self.assertFalse(poker.tick_tables())
+        self.assertEqual(self.total(),initial)
+        with Session() as db:
+            state=json.loads(db.get(poker.PokerTable,1).state)
+            self.assertEqual(state['seats'][0]['uid'],2)
+            self.assertEqual(state['seats'][0]['stack'],1000)
+
     def test_idle_poker_worker_skips_lock_and_row_updates(self):
         # Empty tables must not hold the global poker/wallet transaction
         # every second; otherwise the bank API is unnecessarily delayed.
