@@ -458,6 +458,7 @@ def bout_view(db, uid, now):
     if bout is None: return None
     body = json.loads(bout.body)
     if uid in body.get('dismissed', []): return None
+    guard_city_accounts(db, *sorted({actor for actor in (bout.p1, bout.p2) if actor and actor > 0}))
     advance_boxing_bot(bout,body,now)
     boxing_resolve(bout,body,min(now,body['expires']))
     bout.body=encode(body)
@@ -622,6 +623,7 @@ def condition_for(db, owner, item):
 
 
 def set_condition(db, owner, item, value):
+    if owner > 0: guard_city_accounts(db, owner)
     if db.get_bind().dialect.name=='postgresql':
         from sqlalchemy.dialects.postgresql import insert
     else:
@@ -631,6 +633,7 @@ def set_condition(db, owner, item, value):
 
 
 def hurt_car(db, owner, item, damage):
+    if owner > 0: guard_city_accounts(db, owner)
     if db.get_bind().dialect.name=='postgresql':
         from sqlalchemy.dialects.postgresql import insert
     else:
@@ -1046,6 +1049,7 @@ def combat_attack(db, row, state, data, now,hit_zone='body',hit_height=16):
     target = data.get('target')
     if type(target) is not int or target <= 0 or target >= 2**63 or target == row.user_id:
         raise ValueError('Выберите другого игрока')
+    guard_city_accounts(db, target)
     victim = db.get(CityPlayer, target)
     if victim is None or victim.seen < now-10: raise ValueError('Игрок уже не рядом')
     if not allowed(db,target): raise ValueError('Игрок недоступен')
