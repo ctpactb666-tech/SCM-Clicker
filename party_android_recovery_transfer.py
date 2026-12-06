@@ -44,7 +44,7 @@ def _poker_state_references_identity(raw, identities):
     return False
 
 
-def transfer_bound_columns_in_transaction(conn, source_uid, target_uid, *, coverage):
+def transfer_bound_columns_in_transaction(conn, source_uid, target_uid, *, coverage, profile_table='participants'):
     """Move account-linked columns only under an exhaustive explicit manifest.
 
     coverage maps (table_name, column_name) to the literal string 'move'.
@@ -61,7 +61,7 @@ def transfer_bound_columns_in_transaction(conn, source_uid, target_uid, *, cover
     # releasing the nested savepoint would commit even if the caller rolls back.
     if conn.dialect.name=='sqlite' and not conn.connection.driver_connection.in_transaction:
         conn.exec_driver_sql('BEGIN IMMEDIATE')
-    report=inspect_identity_bindings(conn,source_uid,target_uid)
+    report=inspect_identity_bindings(conn,source_uid,target_uid,profile_table=profile_table)
     if report['target_conflicts']:
         raise IdentityTransferBlocked('target_occupied')
     if report['unreviewed_references']:
