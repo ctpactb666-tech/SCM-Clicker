@@ -47,7 +47,10 @@ def validate(token):
         return None, 'unauthorized', 0
     uid, generation, expiry, reason, current = record
     if reason or generation != current:
-        store.revoke(token)
+        from account_access import MIGRATION_FROZEN
+        # Do not mutate credential rows after a migration snapshot is frozen.
+        if reason != MIGRATION_FROZEN:
+            store.revoke(token)
         return None, reason or 'session_revoked', 0
     return uid, '', max(0, int(expiry - time.time()))
 
