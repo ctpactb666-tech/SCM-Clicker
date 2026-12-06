@@ -9,6 +9,11 @@ AUDIENCE = 'scm-party-android-candidate:1477951696'
 REPOSITORY = 'ctpactb666-tech/SCM-Android'
 REF = 'refs/heads/main'
 WORKFLOW = REPOSITORY + '/.github/workflows/android-release-gate.yml@' + REF
+# The signed APK recovery workflow is deliberately restricted to one exact
+# workflow file and branch; it cannot authorize arbitrary pull requests.
+RECOVERY_REF = 'refs/heads/feature/scm-159-device-fixes'
+RECOVERY_WORKFLOW = REPOSITORY + '/.github/workflows/stage-existing-apk.yml@' + RECOVERY_REF
+ALLOWED_SOURCES = {(REF, WORKFLOW), (RECOVERY_REF, RECOVERY_WORKFLOW)}
 # Only the public key set at the fixed issuer is trusted. Never use a token-provided URL.
 KEYS = jwt.PyJWKClient(ISSUER+'/.well-known/jwks',cache_jwk_set=True,lifespan=300,timeout=8)
 log = logging.getLogger(__name__)
@@ -18,8 +23,7 @@ def claims_allowed(claims, now):
         claims.get('repository') == REPOSITORY
         and str(claims.get('repository_id')) == '1477951696'
         and str(claims.get('repository_owner_id')) == '283131371'
-        and claims.get('ref') == REF
-        and claims.get('workflow_ref') == WORKFLOW
+        and (claims.get('ref'), claims.get('workflow_ref')) in ALLOWED_SOURCES
         and claims.get('event_name') in ('push','workflow_dispatch')
         and claims.get('runner_environment') == 'github-hosted'
         and re.fullmatch(r'[0-9a-f]{40}',str(claims.get('sha',''))) is not None
