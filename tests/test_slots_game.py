@@ -64,7 +64,8 @@ def wallet(db, uid):
 
 
 def lock_wallet(db, uid):
-    db.execute(text("BEGIN IMMEDIATE"))
+    if not db.connection().connection.driver_connection.in_transaction:
+        db.execute(text("BEGIN IMMEDIATE"))
     return wallet(db, uid)
 
 
