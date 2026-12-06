@@ -689,6 +689,9 @@ async def access(req):
     try: return web.json_response(access_mutate(uid, await req.json()), headers={'Cache-Control':'no-store'})
     except PermissionError as exc: return web.json_response({'error':str(exc)}, status=403)
     except Conflict as exc: return web.json_response({'error':str(exc)}, status=409)
+    except __import__('party_android_recovery_barrier').WriteBarrierError as exc:
+        if str(exc) != 'account_frozen': raise
+        return web.json_response({'error':'Аккаунт временно заморожен для переноса Telegram ID'}, status=409)
     except (ValueError, TypeError) as exc: return web.json_response({'error':str(exc)}, status=400)
 
 
@@ -970,6 +973,9 @@ async def finance(req):
     try: return web.json_response(operate(uid, await req.json()), headers={'Cache-Control': 'no-store'})
     except PermissionError as exc: return web.json_response({'error': str(exc)}, status=403)
     except Conflict as exc: return web.json_response({'error': str(exc)}, status=409)
+    except __import__('party_android_recovery_barrier').WriteBarrierError as exc:
+        if str(exc) != 'account_frozen': raise
+        return web.json_response({'error':'Аккаунт временно заморожен для переноса Telegram ID'}, status=409)
     except (ValueError, TypeError) as exc: return web.json_response({'error': str(exc)}, status=400)
 
 
