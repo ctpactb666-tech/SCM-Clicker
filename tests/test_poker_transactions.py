@@ -97,6 +97,18 @@ class Transactions(unittest.TestCase):
                 if state['hand']: escrow += sum(state['hand']['total'])
             return points + escrow
 
+    def test_frozen_player_cannot_join_poker_or_spend_e(self):
+        from party_android_recovery_barrier import freeze_writes,WriteBarrierError
+        with engine.begin() as conn:
+            freeze_writes(conn, 'b'*32, 2, 2002)
+        with self.assertRaisesRegex(WriteBarrierError, 'account_frozen'):
+            run(2, join(2,0))
+        with Session() as db:
+            self.assertEqual(wallet(db,2),10000)
+            self.assertFalse(any(json.loads(row.state)['seats'][0]
+                                 for row in db.query(poker.PokerTable)))
+        self.assertEqual(self.total(),140000)
+
     def test_pending_sanction_denies_join_and_poll(self):
         with Session() as db:
             db.add(Settings(key='manual_sanction_pending:3',value='1'))
