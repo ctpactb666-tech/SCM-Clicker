@@ -159,6 +159,13 @@ def advance_all(db, rows, now):
     presence = dict(db.query(PokerPresence.user_id, PokerPresence.seen).filter(PokerPresence.seen >= now - 100).all())
     for row in rows:
         state = json.loads(row.state)
+        # Background ticks, refunds and automatic hand settlement can change
+        # balances for players other than the caller. Guard every occupied
+        # identity before advancing a table, in the same SQL transaction.
+        from party_android_recovery_barrier import guard_writes
+        seated_ids = [player['uid'] for player in state['seats'] if player]
+        if seated_ids:
+            guard_writes(db.connection(), *seated_ids)
         for player in state['seats']:
             if player: player['seen'] = max(player['seen'], presence.get(player['uid'], 0))
         if not public:
@@ -335,7 +342,14 @@ def tick_tables():
         return False
     with SessionLocal() as db:
         lock(db)
-        advance_all(db, db.query(PokerTable).all(), time.time())
+        try:
+            advance_all(db, db.query(PokerTable).all(), time.time())
+        except __import__('party_android_recovery_barrier').WriteBarrierError as exc:
+            db.rollback()
+            if str(exc) != 'account_frozen':
+                raise
+            # Keep escrow and table JSON unchanged until migration resolves.
+            return False
         db.commit()
     elapsed_ms = (time.perf_counter() - started) * 1000
     if elapsed_ms >= 750 and time.monotonic() - _last_tick_slow_warning >= 30:
