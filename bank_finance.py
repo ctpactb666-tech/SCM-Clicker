@@ -719,6 +719,15 @@ def settle_monthly_loans(now=None):
             row = db.get(Contract, cid)
             if not row or row.kind != 'loan' or row.status != 'active':
                 continue
+            # Scheduled debits run without a user request; they must observe
+            # the same freeze as interactive operations before reading funds.
+            from party_android_recovery_barrier import guard_writes, WriteBarrierError
+            try:
+                guard_writes(db.connection(), row.user_id)
+            except WriteBarrierError as exc:
+                if str(exc) != 'account_frozen':
+                    raise
+                continue
             amount = amount_due_now(row, now)
             if not amount:
                 continue
