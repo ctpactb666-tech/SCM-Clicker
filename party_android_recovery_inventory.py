@@ -34,7 +34,7 @@ class MigrationPreflightError(ValueError):
     pass
 
 
-def inspect_identity_bindings(conn, source_uid, target_uid):
+def inspect_identity_bindings(conn, source_uid, target_uid, *, profile_table='participants'):
     """Report exact SQL column occurrences; no SELECT * and no data changes.
 
     A caller MUST NOT interpret 'clear' as migration approval: JSON/text
@@ -45,6 +45,8 @@ def inspect_identity_bindings(conn, source_uid, target_uid):
             or source_uid <= 0 or target_uid <= 0 or source_uid == target_uid
             or source_uid >= 2**63 or target_uid >= 2**63):
         raise MigrationPreflightError('invalid_identity')
+    if profile_table not in ('participants', 'clicker_accounts'):
+        raise MigrationPreflightError('invalid_profile_table')
     inspector=inspect(conn)
     quote=conn.dialect.identifier_preparer.quote
     bindings=[]
@@ -90,7 +92,7 @@ def inspect_identity_bindings(conn, source_uid, target_uid):
                 bindings.append(row)
                 if new_count:
                     target_conflicts.append(row)
-    if not any(x['table']=='participants' and x['column']=='user_id' and x['source_rows'] for x in bindings):
+    if not any(x['table']==profile_table and x['column']=='user_id' and x['source_rows'] for x in bindings):
         raise MigrationPreflightError('source_profile_missing')
     return {
         'source_uid':source_uid,'target_uid':target_uid,
