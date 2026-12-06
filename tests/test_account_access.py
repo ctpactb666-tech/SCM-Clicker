@@ -111,6 +111,28 @@ class AccountAccessTests(unittest.TestCase):
             self.assertEqual(auth.validate(token),(None,BLOCKED,0))
             self.assertIsNone(store.identity(token))
 
+    def test_frozen_native_session_is_denied_without_modifying_checkpoint_data(self):
+        from account_access import MIGRATION_FROZEN, native_account_state
+        from party_android_store import AuthStore
+        from party_android_recovery_barrier import freeze_writes, release_writes
+        import party_android_auth as auth
+        self.register()
+        store = AuthStore(self.engine)
+        c,p,_ = store.begin()
+        store.claim(c,UID)
+        store.approve(c,UID)
+        _,token,_ = store.exchange(c,p)
+        with self.engine.begin() as conn:
+            freeze_writes(conn,'a'*32,UID,UID+1)
+        with patch.object(auth,'store',store):
+            self.assertEqual(auth.validate(token),(None,MIGRATION_FROZEN,0))
+            self.assertIsNotNone(store.identity(token))
+            with self.sessions() as session:
+                self.assertEqual(native_account_state(session,UID)[0],MIGRATION_FROZEN)
+            with self.engine.begin() as conn:
+                release_writes(conn,'a'*32,UID,UID+1)
+            self.assertEqual(auth.validate(token)[0],UID)
+
     def test_native_account_state_is_one_live_query_and_checks_external_profiles(self):
         from sqlalchemy import event
         from account_access import native_account_state, BLOCKED
