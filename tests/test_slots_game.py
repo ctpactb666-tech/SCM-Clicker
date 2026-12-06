@@ -308,6 +308,17 @@ class SlotsTests(unittest.TestCase):
             self.assertEqual(wallet(db,1),10000);self.assertEqual(db.query(slots.SlotsSpin).count(),205)
             self.assertEqual(slots.config(db)['daily_limit'],0)
 
+    def test_frozen_player_cannot_spin_or_change_jackpot(self):
+        from party_android_recovery_barrier import WriteBarrierError
+        with engine.begin() as conn:
+            freeze_writes(conn, 'a'*32, 1, 909)
+        with self.assertRaisesRegex(WriteBarrierError, 'account_frozen'):
+            self.play(uid=1, key='frozen_spin_00000001')
+        with Local() as db:
+            self.assertEqual(wallet(db,1),10000)
+            self.assertEqual(db.get(slots.SlotsPool,1).cents,0)
+            self.assertEqual(db.query(slots.SlotsSpin).count(),0)
+
     def test_failure_rolls_back_debit_and_pool(self):
         def fail(_,uid,amount,**kw):
             if amount>0:raise RuntimeError('Injected failure')
