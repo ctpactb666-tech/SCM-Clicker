@@ -56,7 +56,7 @@ class RestorePostgresTests(unittest.TestCase):
                     self.assertEqual(conn.exec_driver_sql("SELECT count(*) FROM restore_account").scalar(), 0)
                 # Simulate a database trigger silently changing a monetary value.
                 with engine.begin() as conn:
-                    conn.exec_driver_sql("CREATE FUNCTION restore_corrupt_balance() RETURNS trigger LANGUAGE plpgsql AS $ BEGIN NEW.balance := NEW.balance + 1; RETURN NEW; END; $")
+                    conn.exec_driver_sql("CREATE FUNCTION restore_corrupt_balance() RETURNS trigger LANGUAGE plpgsql AS $restore$ BEGIN NEW.balance := NEW.balance + 1; RETURN NEW; END; $restore$")
                     conn.exec_driver_sql("CREATE TRIGGER restore_corrupt BEFORE INSERT ON restore_account FOR EACH ROW EXECUTE FUNCTION restore_corrupt_balance()")
                 with self.assertRaisesRegex(ValueError, "restored_content_mismatch"):
                     restore(backup(False), url, output)
