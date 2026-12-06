@@ -5,6 +5,7 @@ profile deletion and blocklist changes must affect already-open WebViews too.
 """
 from sqlalchemy import select, union_all, literal, cast, String
 from models import Participant, NicknameRegistry, BotUserBlock, Settings
+from party_android_recovery_barrier import BARRIERS
 
 SCM_ADMIN_URL = 'https://t.me/Scm_maria'
 REGISTRATION_REQUIRED = (
@@ -20,6 +21,7 @@ def registration_keyboard():
         InlineKeyboardButton(text='💬 Связаться с администратором', url=SCM_ADMIN_URL)]])
 
 BLOCKED = '⛔ Доступ к SCM Party заблокирован администратором.'
+MIGRATION_FROZEN = 'Перенос аккаунта: вход временно недоступен.'
 
 
 def complete_identity(nickname, tag):
@@ -90,6 +92,7 @@ def native_state_fields(uid, outer=None):
     def registry(column):
         return correlated(select(column).where(NicknameRegistry.user_id == uid)).scalar_subquery()
     return (
+        correlated(select(BARRIERS.c.user_id).where(BARRIERS.c.user_id == uid)).exists().label('migration_frozen'),
         correlated(select(BotUserBlock.id).where(BotUserBlock.user_id == uid)).exists().label('blocked'),
         correlated(select(Settings.id).where(Settings.key == key('manual_sanction_pending:'))).exists().label('pending'),
         setting(key('party_android_generation:')).label('generation'),
@@ -112,6 +115,8 @@ def native_account_state(session, telegram_id):
 
 def decode_native_state(snap):
     generation = snap['generation'] or ''
+    if snap.get('migration_frozen'):
+        return MIGRATION_FROZEN, generation
     if snap['blocked'] or snap['pending']:
         return BLOCKED, generation
     registered = complete_identity(snap['reg_nick'], snap['reg_tag'])
