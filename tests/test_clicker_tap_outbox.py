@@ -11,6 +11,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 import clicker_api as api
 from models import ClickerTapCreditReceipt, PlusPoint, BankTotals, BankLedger, BotUserBlock, Settings
+from party_android_recovery_barrier import BARRIERS, freeze_writes, release_writes, WriteBarrierError
 
 
 class TapOutboxTests(unittest.TestCase):
@@ -31,6 +32,7 @@ class TapOutboxTests(unittest.TestCase):
         PlusPoint.__table__.create(self.bot_engine)
         BotUserBlock.__table__.create(self.bot_engine)
         Settings.__table__.create(self.bot_engine)
+        BARRIERS.create(self.bot_engine)
         self.local_sessions = sessionmaker(bind=self.local_engine)
         self.bot_sessions = sessionmaker(bind=self.bot_engine)
         self.bot_patch = patch.object(api, "_bot_db", side_effect=self.bot_sessions)
@@ -62,6 +64,25 @@ class TapOutboxTests(unittest.TestCase):
             self.assertEqual(api.dispatch_pending_tap_credits(db, 777)["delivered"], 0)
         with self.bot_sessions() as db:
             self.assertEqual(db.query(PlusPoint).count(), 1)
+            self.assertEqual(db.query(PlusPoint).one().amount, 3)
+
+    def test_frozen_recipient_keeps_outbox_pending_and_retry_credits_once(self):
+        self.add_pending()
+        with self.bot_engine.begin() as conn:
+            freeze_writes(conn, 'a' * 32, 777, 888)
+        with self.local_sessions() as db:
+            with self.assertRaisesRegex(WriteBarrierError, 'account_frozen'):
+                api.dispatch_pending_tap_credits(db, 777)
+            db.rollback()
+            self.assertIsNone(db.query(api.ClickerTapOutbox).one().delivered_at)
+        with self.bot_sessions() as db:
+            self.assertEqual(db.query(PlusPoint).count(), 0)
+        with self.bot_engine.begin() as conn:
+            release_writes(conn, 'a' * 32, 777, 888)
+        with self.local_sessions() as db:
+            self.assertEqual(api.dispatch_pending_tap_credits(db, 777)['delivered'], 1)
+            self.assertEqual(api.dispatch_pending_tap_credits(db, 777)['delivered'], 0)
+        with self.bot_sessions() as db:
             self.assertEqual(db.query(PlusPoint).one().amount, 3)
 
     def test_retry_after_bot_commit_and_missing_local_ack(self):

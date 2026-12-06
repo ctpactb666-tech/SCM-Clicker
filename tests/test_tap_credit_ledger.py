@@ -9,6 +9,7 @@ from sqlalchemy.orm import sessionmaker
 from models import Base, ClickerTapCreditReceipt, PlusPoint, BotUserBlock, Settings
 from datetime import datetime, timezone
 from tap_credit_ledger import post_tap_credit_once
+from party_android_recovery_barrier import freeze_writes, release_writes, WriteBarrierError
 
 
 class TapCreditLedgerTests(unittest.TestCase):
@@ -22,6 +23,24 @@ class TapCreditLedgerTests(unittest.TestCase):
     def tearDown(self):
         self.engine.dispose()
         os.unlink(self.path)
+
+    def test_frozen_account_defers_credit_without_receipt_or_balance_change(self):
+        mid = 'a' * 32
+        with self.engine.begin() as conn:
+            freeze_writes(conn, mid, 111, 222)
+        with self.sessions() as session:
+            with self.assertRaisesRegex(WriteBarrierError, 'account_frozen'):
+                post_tap_credit_once(session, user_id=111, event_key='tap-frozen-001', amount=3, chat_id=-100)
+            session.rollback()
+            self.assertEqual(session.query(PlusPoint).count(), 0)
+            self.assertEqual(session.query(ClickerTapCreditReceipt).count(), 0)
+        with self.engine.begin() as conn:
+            release_writes(conn, mid, 111, 222)
+        with self.sessions() as session:
+            self.assertTrue(post_tap_credit_once(session, user_id=111, event_key='tap-frozen-001', amount=3, chat_id=-100))
+        with self.sessions() as session:
+            self.assertFalse(post_tap_credit_once(session, user_id=111, event_key='tap-frozen-001', amount=3, chat_id=-100))
+            self.assertEqual(session.query(PlusPoint).one().amount, 3)
 
     def test_credit_commits_with_receipt_and_retry_is_noop(self):
         with self.sessions() as session:
