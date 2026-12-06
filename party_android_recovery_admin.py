@@ -5,7 +5,8 @@ from party_android_store import AuthStore
 def install_routes(app):
     from aiohttp import web
     from db_offload import run_background_db
-    from party_android_auth import enabled,validate,TOKEN
+    from party_android_auth import validate,TOKEN
+    from party_android_recovery_api import requests_enabled
     service=RecoveryStore(AuthStore())
 
     def reply(data,status=200):
@@ -17,7 +18,7 @@ def install_routes(app):
         return token if TOKEN.fullmatch(token) else None
 
     async def endpoint(request):
-        if not enabled():
+        if not requests_enabled():
             return reply({'error':'unavailable'},503)
         token=actor(request)
         if not token:
