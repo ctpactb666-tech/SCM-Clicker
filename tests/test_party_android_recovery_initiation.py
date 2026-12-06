@@ -88,3 +88,27 @@ class RecoveryInitiationTests(unittest.TestCase):
         with self.assertRaisesRegex(RecoveryError,'source_unavailable'):
             self.service.submit_confirmed(proof['challenge'],proof['device_secret'])
         self.assertEqual(self.recovery.status(42),{'state':'none'})
+
+    def test_request_status_requires_password_and_never_grants_login(self):
+        self.assertEqual(self.service.request_status(self.login,'correct horse battery'),{'state':'none'})
+        proof=self.service.start(self.login,'correct horse battery')
+        self.service.proofs.claim_from_telegram(proof['challenge'],7777)
+        self.service.proofs.confirm_from_telegram(proof['challenge'],7777)
+        submitted=self.service.submit_confirmed(proof['challenge'],proof['device_secret'])
+        status=self.service.request_status(self.login,'correct horse battery')
+        self.assertEqual(status,submitted)
+        self.assertNotIn('access_token',status)
+        self.assertNotIn('target_uid',status)
+        with self.assertRaises(PasswordError):
+            self.service.request_status(self.login,'wrong')
+        self.now+=WAIT_SECONDS
+        self.assertEqual(self.service.request_status(self.login,'correct horse battery')['state'],'ready')
+
+    def test_request_capability_defaults_off_and_requires_bot(self):
+        from party_android_recovery_api import requests_enabled
+        with patch.dict('os.environ',{'SCM_PARTY_ANDROID_ENABLED':'1','BOT_USERNAME':'test_bot'},clear=True):
+            self.assertFalse(requests_enabled())
+            with patch.dict('os.environ',{'SCM_ANDROID_RECOVERY_REQUESTS_ENABLED':'1'}):
+                self.assertTrue(requests_enabled())
+                with patch.dict('os.environ',{'BOT_USERNAME':''}):
+                    self.assertFalse(requests_enabled())

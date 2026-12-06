@@ -5,6 +5,11 @@ from party_android_recovery_initiation import RecoveryInitiation
 from party_android_recovery import RecoveryError
 from party_android_passwords import PasswordError
 
+def requests_enabled():
+    from party_android_auth import enabled
+    return (enabled() and os.getenv('SCM_ANDROID_RECOVERY_REQUESTS_ENABLED','0') == '1'
+            and bool(re.fullmatch(r'[A-Za-z0-9_]{5,32}', os.getenv('BOT_USERNAME',''))))
+
 def install_routes(app):
     from aiohttp import web
     from db_offload import run_background_db
@@ -13,8 +18,11 @@ def install_routes(app):
     def reply(data,status=200):
         return web.json_response(data,status=status,headers={'Cache-Control':'no-store'})
 
+    async def capability(request):
+        return reply({'requests_ready': requests_enabled(), 'transfer_ready': False})
+
     async def endpoint(request):
-        if not enabled():
+        if not requests_enabled():
             return reply({'error':'unavailable'},503)
         username=os.getenv('BOT_USERNAME','')
         if not re.fullmatch(r'[A-Za-z0-9_]{5,32}',username):
@@ -38,6 +46,8 @@ def install_routes(app):
                         'expires_in':result['expires_in']}
             elif action=='status':
                 result=await run_background_db(service.status,data.get('challenge'),data.get('device_secret'))
+            elif action=='request_status':
+                result=await run_background_db(service.request_status,data.get('login'),data.get('password'))
             elif action=='submit':
                 result=await run_background_db(service.submit_confirmed,data.get('challenge'),data.get('device_secret'))
             else:
@@ -51,4 +61,5 @@ def install_routes(app):
                         401 if code in ('invalid_proof','proof_inactive') else 403 if code=='source_unavailable' else 409)
         return reply(result)
 
-    app.router.add_post('/api/party/android/auth/recovery/{action:begin|status|submit}',endpoint)
+    app.router.add_get('/api/party/android/auth/recovery/capability',capability)
+    app.router.add_post('/api/party/android/auth/recovery/{action:begin|status|submit|request_status}',endpoint)

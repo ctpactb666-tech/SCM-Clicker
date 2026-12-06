@@ -8,7 +8,7 @@ from sqlalchemy import select
 from party_android_store import AuthStore
 from party_android_passwords import PasswordService,PasswordError
 from party_android_recovery_proof import RecoveryProofs,PROOFS
-from party_android_recovery import RecoveryStore,RecoveryError
+from party_android_recovery import RecoveryStore,RecoveryError,RECOVERY
 
 class RecoveryInitiation:
     def __init__(self,store=None,passwords=None,recovery=None):
@@ -37,6 +37,19 @@ class RecoveryInitiation:
                 raise RecoveryError('invalid_proof')
             return {'state':proof['state'],'expires_in':max(0,int(proof['expires_at']-self.store.clock())),
                     'target_confirmed':proof['state']=='confirmed'}
+
+    def request_status(self, login, password):
+        # Password-authenticated read of the caller's own request only. No
+        # target identifiers, login token or proof secret are returned.
+        def read(conn, uid, generation, credential, now):
+            row=conn.execute(select(RECOVERY).where(
+                RECOVERY.c.source_uid==uid)).mappings().first()
+            if row is None:
+                return {'state':'none'}
+            if row['generation']!=generation:
+                return {'state':'none'}
+            return self.recovery._public(row, now)
+        return self.passwords._login_verified(login,password,read)
 
     def submit_confirmed(self,challenge,device_secret):
         # The proof and creation of a recovery request commit or roll back
