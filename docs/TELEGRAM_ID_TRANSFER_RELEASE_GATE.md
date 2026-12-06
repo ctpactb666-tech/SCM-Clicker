@@ -136,3 +136,24 @@ move it automatically.
 fixture proves interruption/retry mechanics but not the complete production
 ownership manifest or end-to-end recovery/authorization. Bothost was not
 modified.
+
+### Follow-up security work (draft)
+
+- Primary freeze and native authentication use the same PostgreSQL advisory
+  transaction lock. Native session, proof and device-approval writes/pruning
+  preserve frozen identities. Bot and collection access also deny frozen IDs.
+- Internal reservation now supports fresh source password, original game tag,
+  post-readiness target Telegram proof and a durable ownership revalidation
+  event. This is not a final cutover; revalidate the request again before
+  actually moving any account data.
+- Recovery request endpoints require explicit
+  `SCM_ANDROID_RECOVERY_REQUESTS_ENABLED=1` (default off). Capability reports
+  request availability and false transfer readiness; Android PR #24 implements
+  the request screen and status queries only. It does not issue a bearer token.
+- On isolated local copies, run
+  `python -m party_android_recovery_snapshot_review --source TEST_SOURCE_ID --target UNUSED_TEST_ID`
+  with `SCM_REHEARSAL_PRIMARY_URL` and `SCM_REHEARSAL_CLICKER_URL` set to
+  distinct local copies. The utility is read-only, does not print credentials
+  or user IDs, and does not auto-approve column mappings. No production
+  archive should be pushed to GitHub or printed in CI logs.
+- Production account transfer and strict device security remain disabled.
