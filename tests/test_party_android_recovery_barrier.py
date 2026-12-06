@@ -91,3 +91,22 @@ class WriteBarrierTests(unittest.TestCase):
         with self.engine.begin() as conn:
             with self.assertRaisesRegex(WriteBarrierError, 'account_frozen'):
                 guard_writes(conn, 42, 123)
+
+    def test_nonblocking_guard_still_rejects_frozen_accounts(self):
+        with self.engine.begin() as conn:
+            freeze_writes(conn, self.mid, 42, 99)
+        with self.engine.begin() as conn:
+            with self.assertRaisesRegex(WriteBarrierError, 'account_frozen'):
+                guard_writes(conn, 42, wait=False)
+            guard_writes(conn, 123, wait=False)
+
+    def test_postgresql_nonblocking_guard_rejects_busy_lock(self):
+        from unittest.mock import Mock
+        conn = Mock()
+        conn.in_transaction.return_value = True
+        conn.dialect.name = 'postgresql'
+        conn.execute.return_value.scalar.return_value = False
+        with self.assertRaisesRegex(WriteBarrierError, 'identity_busy'):
+            guard_writes(conn, 42, wait=False)
+        self.assertEqual(conn.execute.call_count, 1)
+        self.assertIn('pg_try_advisory_xact_lock', str(conn.execute.call_args.args[0]))
