@@ -244,6 +244,8 @@ def operate(uid, data=None, now=None):
     if data is not None and not isinstance(data, dict): raise ValueError('Некорректный запрос')
     with SessionLocal() as db:
         lock(db)
+        from party_android_recovery_barrier import guard_writes
+        guard_writes(db.connection(), uid)
         rows = db.query(PokerTable).order_by(PokerTable.id).all()
         states = advance_all(db, rows, now)
         wallet_lock(db, uid)
