@@ -254,6 +254,9 @@ async def spin(req):
         return j(play(uid, await req.json()))
     except PermissionError as exc:
         return j({"error": str(exc)}, 403)
+    except __import__('party_android_recovery_barrier').WriteBarrierError as exc:
+        if str(exc) != 'account_frozen': raise
+        return j({"error":"Аккаунт временно заморожен для переноса Telegram ID"}, 409)
     except (ValueError, TypeError) as exc:
         return j({"error": str(exc)}, 400)
 
