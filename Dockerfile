@@ -4,7 +4,7 @@ WORKDIR /app
 
 # PostgreSQL client and build dependencies for psycopg2.
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    libpq-dev gcc python3-dev postgresql-client fonts-dejavu-core apksigner aapt \
+    libpq-dev gcc python3-dev postgresql-client fonts-dejavu-core \
     && rm -rf /var/lib/apt/lists/*
 
 COPY requirements.txt /app/requirements.txt

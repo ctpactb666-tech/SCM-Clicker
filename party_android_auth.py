@@ -67,10 +67,10 @@ def install_health_route(app):
     async def health(request):
         active = enabled()
         bot_ready = bool(re.fullmatch(r'[A-Za-z0-9_]{5,32}', os.getenv('BOT_USERNAME', '')))
-        from party_android_apk import verifier_ready, root, managed_url
         from party_android_push import configured as push_configured
         return web.json_response({
-            'release_ready': bool(active and verifier_ready() and root() and managed_url('a'*64)),
+            # Legacy capability is explicitly disabled; Android APKs now ship from GitHub Releases.
+            'release_ready': False,
             'push_configured': bool(active and push_configured()),
             'service': 'scm-party-android', 'api_version': 1,
             'enabled': active, 'auth_ready': active and bot_ready, 'password_auth_ready': active,
