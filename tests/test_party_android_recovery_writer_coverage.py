@@ -16,7 +16,7 @@ COVERAGE={
     'roulette.py':('spin',),
     'poker.py':('operate','advance_all'),
     'bank.py':('mutate',),
-    'bank_finance.py':('operate','collect_monthly_loan_payments'),
+    'bank_finance.py':('operate','settle_monthly_loans'),
 }
 
 class MigrationWriterCoverageTests(unittest.TestCase):
