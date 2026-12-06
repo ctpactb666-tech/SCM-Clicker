@@ -23,6 +23,8 @@ IMMUTABLE_TABLES = frozenset({
     'party_android_recovery_proofs',
     'party_android_identity_migration_journal',
     'party_android_identity_migration_events',
+    'party_android_migration_write_barriers',
+    'party_android_migration_checkpoints',
 })
 # Proven business invariant: historical actor identity is different from the
 # account now receiving ownership. Caller must explicitly review each such
