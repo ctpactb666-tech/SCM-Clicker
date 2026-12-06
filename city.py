@@ -14,6 +14,7 @@ from sqlalchemy import Column, Integer, BigInteger, Float, String, Text, UniqueC
 from sqlalchemy.orm import declarative_base
 from models import engine, SessionLocal, Settings, NicknameRegistry, BotUserBlock
 from sanction_guard import sanctioned
+from party_android_recovery_barrier import BARRIERS, guard_writes, WriteBarrierError
 from roulette import is_admin, is_super, _wallet_read
 
 log=logging.getLogger('scm.city')
@@ -705,6 +706,7 @@ def fresh():
 
 
 def init_city():
+    BARRIERS.metadata.create_all(engine)
     Base.metadata.create_all(engine, checkfirst=True)
     # A missing flag means closed. Never reset an existing setting on restart.
 
@@ -740,6 +742,13 @@ def require_access(db, uid):
         raise PermissionError('Аккаунт SCM заблокирован')
     if not (is_admin(db, uid) or public_enabled(db)):
         raise PermissionError('SCM City пока доступен только администраторам и суперадминистраторам')
+
+
+def guard_city_accounts(db, *uids):
+    try:
+        guard_writes(db.connection(), *uids)
+    except WriteBarrierError as exc:
+        raise PermissionError('Операция временно недоступна: перенос аккаунта') from exc
 
 
 def lock_user(db, uid):
@@ -1126,6 +1135,7 @@ def operate(uid, data=None, now=None):
             for participant in sorted({uid,target}):
                 db.execute(text('SELECT pg_advisory_xact_lock(:uid)'),{'uid':participant})
         else: lock_user(db, uid)
+        guard_city_accounts(db, *sorted({uid, *movement_lock_ids, *batch_targets, *([target] if type(target) is int and 0 < target < 2**63 else [])}))
         require_access(db, uid)
         row = player(db, uid, now)
         state = json.loads(row.state)
@@ -1613,6 +1623,7 @@ def operate_boxing(uid, data=None, now=None):
         if db.get_bind().dialect.name=='postgresql':
             db.execute(text('SELECT pg_advisory_xact_lock(:arena)'),{'arena':-734903})
         lock_user(db,uid)
+        guard_city_accounts(db,uid)
         require_access(db,uid)
         row=db.get(CityPlayer,uid)
         if row is None:raise ValueError('Сначала войдите в город')
