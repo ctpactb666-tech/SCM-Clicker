@@ -65,3 +65,12 @@ class CheckpointTests(unittest.TestCase):
                 move_once(conn, self.mid, 42, 99,
                     coverage={**self.coverage, ('other','user_id'): 'move'})
         self.assert_state(99, 1)
+
+    def test_changed_values_block_replay(self):
+        with self.engine.begin() as conn:
+            self.move(conn)
+        with self.engine.begin() as conn:
+            conn.execute(self.profile.update().values(game_tag='CHANGED'))
+        with self.engine.begin() as conn:
+            with self.assertRaisesRegex(WriteBarrierError, 'ownership_value_mismatch'):
+                self.move(conn)
