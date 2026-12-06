@@ -3,7 +3,7 @@ import unittest
 from types import SimpleNamespace
 import jwt
 from cryptography.hazmat.primitives.asymmetric import rsa
-from party_android_release_oidc import ISSUER,AUDIENCE,REPOSITORY,REF,WORKFLOW,authorized
+from party_android_release_oidc import ISSUER,AUDIENCE,REPOSITORY,REF,WORKFLOW,HOTFIX_REF,HOTFIX_WORKFLOW,authorized
 
 class ReleaseOIDCTests(unittest.TestCase):
     @classmethod
@@ -20,6 +20,21 @@ class ReleaseOIDCTests(unittest.TestCase):
             workflow_ref=WORKFLOW,event_name='push',runner_environment='github-hosted',sha='a'*40)
         claims.update(changes or {})
         return jwt.encode(claims,key or self.key,algorithm='RS256',headers={'kid':kid})
+    def test_feature_hotfix_accepted_only_from_signed_workflow(self):
+        claims={'ref':HOTFIX_REF,'workflow_ref':HOTFIX_WORKFLOW,
+                'sub':'repo:'+REPOSITORY+':ref:'+HOTFIX_REF}
+        self.assertTrue(authorized(self.token(claims),self.keys))
+        self.assertTrue(authorized(self.token({**claims,'event_name':'workflow_dispatch'}),self.keys))
+        for changed in (
+            {'workflow_ref':WORKFLOW},
+            {'ref':'refs/heads/another-feature'},
+            {'workflow_ref':REPOSITORY+'/.github/workflows/other.yml@'+HOTFIX_REF},
+            {'repository':'another-owner/SCM-Android'},
+            {'event_name':'pull_request'},
+        ):
+            with self.subTest(changed=changed):
+                self.assertFalse(authorized(self.token({**claims,**changed}),self.keys))
+
     def test_accept_only_release_workflow(self):
         self.assertTrue(authorized(self.token(),self.keys))
         self.assertTrue(authorized(self.token({'event_name':'workflow_dispatch'}),self.keys))
