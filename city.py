@@ -494,6 +494,7 @@ def bout_view(db, uid, now):
 def boxing_action(db, row, action, data, now):
     bout = latest_bout(db, row.user_id)
     if bout is not None:
+        guard_city_accounts(db, *sorted({uid for uid in (bout.p1,bout.p2) if uid and uid > 0}))
         body = json.loads(bout.body)
         advance_boxing_bot(bout,body,now)
         if bout.status in ('waiting', 'active') and now > body['expires']:
@@ -523,6 +524,7 @@ def boxing_action(db, row, action, data, now):
         if bout is not None and bout.status=='waiting':return
         waiting = db.query(CityBoxing).filter(CityBoxing.status == 'waiting', CityBoxing.p1 != row.user_id).order_by(CityBoxing.id).all()
         for candidate in waiting:
+            guard_city_accounts(db, candidate.p1)
             body = json.loads(candidate.body)
             if now > body['expires']:
                 candidate.status = 'finished';continue
@@ -983,6 +985,7 @@ def run_over(db, driver, state, accepted, now):
     lowy,highy=min(p[1] for p in points)-45,max(p[1] for p in points)+45
     victims=db.query(CityPlayer).filter(CityPlayer.user_id!=driver.user_id,CityPlayer.scene=='city',CityPlayer.driving=='',CityPlayer.seen>=now-10,CityPlayer.x.between(lowx,highx),CityPlayer.y.between(lowy,highy)).all()
     for victim in victims:
+        guard_city_accounts(db, victim.user_id)
         other=json.loads(victim.state)
         if other.get('interior') or max(other.get('protected_until',0),other.get('knocked_until',0),other.get('runover_cooldown',0))>now:continue
         if not allowed(db,victim.user_id):continue
@@ -1629,6 +1632,7 @@ def operate_boxing(uid, data=None, now=None):
         if row is None:raise ValueError('Сначала войдите в город')
         bout=latest_bout(db,uid)
         if bout is None:return {'boxing':None}
+        guard_city_accounts(db, *sorted({actor for actor in (bout.p1,bout.p2) if actor and actor > 0}))
         rejected=None
         if data is not None:
             if not isinstance(data,dict):raise ValueError('Некорректная команда')
