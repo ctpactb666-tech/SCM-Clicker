@@ -77,6 +77,10 @@ class Transactions(unittest.TestCase):
     def setUp(self):
         Base.metadata.drop_all(engine); poker.Base.metadata.drop_all(engine)
         Base.metadata.create_all(engine)
+        from party_android_recovery_barrier import BARRIERS
+        BARRIERS.metadata.create_all(engine)
+        with engine.begin() as conn:
+            conn.execute(BARRIERS.delete())
         poker.init_poker()
         with Session() as db:
             for uid in range(1, 15):
