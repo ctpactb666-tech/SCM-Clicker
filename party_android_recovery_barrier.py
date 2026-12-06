@@ -17,7 +17,7 @@ class WriteBarrierError(RuntimeError):
     pass
 
 
-def _lock(conn, user_ids):
+def _lock(conn, user_ids, *, wait=True):
     if not conn.in_transaction():
         raise WriteBarrierError('transaction_required')
     ids = tuple(sorted(set(user_ids)))
@@ -36,14 +36,17 @@ def _lock(conn, user_ids):
         for uid in ids:
             raw = hashlib.sha256(('scm-migration-barrier:' + str(uid)).encode()).digest()[:8]
             key = int.from_bytes(raw, 'big', signed=True)
-            conn.execute(text('SELECT pg_advisory_xact_lock(:key)'), {'key': key})
+            if wait:
+                conn.execute(text('SELECT pg_advisory_xact_lock(:key)'), {'key': key})
+            elif not conn.execute(text('SELECT pg_try_advisory_xact_lock(:key)'), {'key': key}).scalar():
+                raise WriteBarrierError('identity_busy')
     else:
         raise WriteBarrierError('unsupported_database')
     return ids
 
 
-def guard_writes(conn, *user_ids):
-    ids = _lock(conn, user_ids)
+def guard_writes(conn, *user_ids, wait=True):
+    ids = _lock(conn, user_ids, wait=wait)
     if conn.execute(select(BARRIERS.c.user_id).where(BARRIERS.c.user_id.in_(ids))).first():
         raise WriteBarrierError('account_frozen')
 
