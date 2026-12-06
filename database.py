@@ -2527,6 +2527,7 @@ class Database:
 
     def _refund_removed_guest_payment(self, slot_number, profile_id):
         """Restore the original debit or prize, atomically with admin removal."""
+        self._guard_migration_wallet(profile_id)
         key = f"guest_e_payment:{slot_number}:{profile_id}"
         link = self.db.query(Settings).filter_by(key=key).first()
         value = link.value if link is not None else None
@@ -2594,6 +2595,8 @@ class Database:
                 if link is None:
                     raise ValueError("Неоднозначная старая оплата гостя. Обратитесь к суперадминистратору.")
             profiles = [only_profile_id]
+        if profiles:
+            self._guard_migration_wallet(*profiles)
         reason = "redeem_guest" if slot_number == 1 else "redeem_guest2"
         refunded = 0
         selected_payments = set()
@@ -2771,6 +2774,7 @@ class Database:
             if self.db.get_bind().dialect.name == "sqlite":
                 from sqlalchemy import text
                 self.db.execute(text("BEGIN IMMEDIATE"))
+            self._guard_migration_wallet(user_id)
             slot = (self.db.query(CollectionSlot)
                     .filter_by(slot_number=2).with_for_update().first())
             if slot is None or slot.status != "open":
@@ -3866,6 +3870,7 @@ class Database:
             raise ValueError("Гостевые места за баллы закончились")
         try:
             self._lock_primary_collection_capacity()
+            self._guard_migration_wallet(real_user_id)
             self._android_check_round(1, android_round)
             if self._primary_live_setting("collection_open", "0") != "1":
                 raise ValueError("Сбор участников уже закрыт — баллы не списаны")
@@ -5919,6 +5924,7 @@ class Database:
     def _guard_wallet_credit(self, *user_ids):
         from models import BotUserBlock
         ids = sorted({abs(int(uid)) for uid in user_ids})
+        self._guard_migration_wallet(*ids)
         if self.db.get_bind().dialect.name == "postgresql":
             for uid in ids:
                 self._lock_plus_wallet(uid)
@@ -5931,6 +5937,12 @@ class Database:
                 self.db.query(Settings.id).filter(Settings.key.in_(pending_keys)).first()):
             self.db.rollback()
             raise ValueError("Участник заблокирован: операции с Е недоступны.")
+
+    def _guard_migration_wallet(self, *user_ids):
+        from party_android_recovery_barrier import guard_writes
+        ids = sorted({abs(int(uid)) for uid in user_ids if int(uid) != 0})
+        if ids:
+            guard_writes(self.db.connection(), *ids)
 
     def add_plus_point(self, chat_id: int, giver_id: int, receiver_id: int):
         self._guard_wallet_credit(giver_id, receiver_id)
@@ -6018,6 +6030,7 @@ class Database:
         строку на "минус текущий баланс" (а не удаляет историю целиком) -
         видно в логе, что баланс был обнулён явно админом, а не просто
         никогда не начислялся."""
+        self._guard_migration_wallet(user_id)
         current = self.get_user_plus_total(chat_id, user_id)
         if current == 0:
             return
@@ -6027,6 +6040,7 @@ class Database:
         self.db.commit()
 
     def deduct_plus_points(self, chat_id: int, user_id: int, amount: int, giver_id: int):
+        self._guard_migration_wallet(user_id)
         entry = PlusPoint(chat_id=chat_id, giver_id=giver_id, receiver_id=user_id,
                            amount=-amount, reason='redeem_guest')
         self.db.add(entry)
@@ -6087,6 +6101,7 @@ class Database:
         """Ручное списание - если запрошенная сумма больше текущего баланса,
         списывает ровно сколько есть (баланс не должен уходить в минус).
         Возвращает, сколько реально списали."""
+        self._guard_migration_wallet(user_id)
         current = self.get_user_plus_total(chat_id, user_id)
         actual = min(amount, current)
         if actual <= 0:

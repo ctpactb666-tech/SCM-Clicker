@@ -109,6 +109,28 @@ class Transactions(unittest.TestCase):
                                  for row in db.query(poker.PokerTable)))
         self.assertEqual(self.total(),140000)
 
+    def test_frozen_player_cannot_update_presence_by_polling(self):
+        from party_android_recovery_barrier import freeze_writes,WriteBarrierError
+        run(2,join(2,0))
+        with engine.begin() as conn:
+            freeze_writes(conn,'d'*32,2,2002)
+        with patch.dict(sys.modules, STUBS):
+            with self.assertRaisesRegex(WriteBarrierError,'account_frozen'):
+                poker.read_state(2, now=1100)
+        with Session() as db:
+            self.assertIsNone(db.query(poker.PokerPresence).filter_by(user_id=2).first())
+
+    def test_action_returns_conflict_for_frozen_account(self):
+        from party_android_recovery_barrier import freeze_writes
+        with engine.begin() as conn:
+            freeze_writes(conn,'e'*32,2,2002)
+        class Request:
+            uid=2
+            async def json(self): return join(2,0)
+        with patch.dict(sys.modules, STUBS):
+            response=asyncio.run(poker.action(Request()))
+        self.assertEqual(response.status,409)
+
     def test_pending_sanction_denies_join_and_poll(self):
         with Session() as db:
             db.add(Settings(key='manual_sanction_pending:3',value='1'))
@@ -125,12 +147,27 @@ class Transactions(unittest.TestCase):
         with engine.begin() as conn:
             freeze_writes(conn,'c'*32,2,2002)
         with patch.dict(sys.modules, STUBS):
-            self.assertFalse(poker.tick_tables())
+            self.assertTrue(poker.tick_tables())
         self.assertEqual(self.total(),initial)
         with Session() as db:
             state=json.loads(db.get(poker.PokerTable,1).state)
             self.assertEqual(state['seats'][0]['uid'],2)
             self.assertEqual(state['seats'][0]['stack'],1000)
+
+    def test_frozen_table_does_not_block_other_tables(self):
+        from party_android_recovery_barrier import freeze_writes,WriteBarrierError
+        run(2,join(2,0))
+        with engine.begin() as conn:
+            freeze_writes(conn,'f'*32,2,2002)
+        with self.assertRaisesRegex(WriteBarrierError,'account_frozen'):
+            run(3,join(3,1,table=1))
+        result=run(3,join(3,0,table=2,amount=4000))
+        self.assertEqual(result['own_table'],2)
+        with patch.dict(sys.modules, STUBS):
+            self.assertTrue(poker.tick_tables())
+        with Session() as db:
+            self.assertEqual(json.loads(db.get(poker.PokerTable,1).state)['seats'][0]['stack'],1000)
+        self.assertEqual(self.total(),140000)
 
     def test_idle_poker_worker_skips_lock_and_row_updates(self):
         # Empty tables must not hold the global poker/wallet transaction
