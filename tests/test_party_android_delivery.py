@@ -68,7 +68,7 @@ class DeliveryTests(unittest.TestCase):
         self.assertIsNone(self.call(1,'release_candidate_latest')['release'])
         self.assertTrue(any(e['id']=='update:38' for e in self.call(3,'notifications')['notifications']))
 
-    def test_only_latest_public_and_private_apks_retained(self):
+    def test_legacy_storage_is_not_mutated_by_android_chat_actions(self):
         from party_android_apk import managed_url, prune_releases
         directory=Path(os.environ['SCM_PARTY_APK_DIR']);directory.mkdir(exist_ok=True)
         def fixture(code):
@@ -84,12 +84,12 @@ class DeliveryTests(unittest.TestCase):
         b=fixture(41);self.call(1,'release_stage',**b)
         self.assertTrue(exists(a));self.assertTrue(exists(b))
         c=fixture(42);self.call(1,'release_stage',**c)
-        self.assertTrue(exists(a));self.assertFalse(exists(b));self.assertTrue(exists(c))
+        self.assertTrue(exists(a));self.assertTrue(exists(b));self.assertTrue(exists(c))
         with self.assertRaises(ChatError): self.call(1,'release_download_access',sha256=b['sha256'])
         self.assertEqual(self.call(3,'release_latest',version_code=1)['release']['version_code'],40)
         with self.assertRaises(ChatError): self.call(3,'release_download_access',sha256=c['sha256'])
         promote(c)
-        self.assertFalse(exists(a));self.assertTrue(exists(c))
+        self.assertTrue(exists(a));self.assertTrue(exists(c))
         with self.assertRaises(ChatError): self.call(3,'release_download_access',sha256=a['sha256'])
         self.assertEqual(self.call(3,'release_latest',version_code=1)['release']['version_code'],42)
         self.assertEqual(len(self.call(1,'release_history')['releases']),2)
@@ -97,6 +97,7 @@ class DeliveryTests(unittest.TestCase):
         orphan=directory/('f'*64+'.apk');orphan.write_bytes(b'orphan')
         prune_releases(self.engine)
         self.assertTrue(unrelated.exists());self.assertTrue(orphan.exists())
+        self.assertFalse(exists(a));self.assertFalse(exists(b));self.assertTrue(exists(c))
         os.utime(orphan,(1,1));prune_releases(self.engine)
         self.assertFalse(orphan.exists());self.assertTrue(exists(c))
 
