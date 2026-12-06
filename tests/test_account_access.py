@@ -129,6 +129,11 @@ class AccountAccessTests(unittest.TestCase):
             self.assertIsNotNone(store.identity(token))
             with self.sessions() as session:
                 self.assertEqual(native_account_state(session,UID)[0],MIGRATION_FROZEN)
+                self.assertEqual(access_reason(session,UID),MIGRATION_FROZEN)
+                self.assertEqual(access_reason(session,UID,staff=True),MIGRATION_FROZEN)
+                from account_access import require_collection_identity
+                with self.assertRaisesRegex(ValueError,'Перенос аккаунта'):
+                    require_collection_identity(session,-UID)
             with self.engine.begin() as conn:
                 release_writes(conn,'a'*32,UID,UID+1)
             self.assertEqual(auth.validate(token)[0],UID)

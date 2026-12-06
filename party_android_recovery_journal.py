@@ -46,39 +46,47 @@ class MigrationJournal:
         if not isinstance(request_id,str) or len(request_id)!=32:
             raise MigrationJournalError('invalid_request')
         with self.store._write() as conn:
-            now=self.store.clock()
-            recovery=conn.execute(select(RECOVERY).where(
-                RECOVERY.c.request_id==request_id)).mappings().first()
-            if recovery is None or phase(recovery,now)!='ready':
-                raise MigrationJournalError('request_not_ready')
-            existing=conn.execute(select(JOURNAL).where(
-                JOURNAL.c.request_id==request_id)).mappings().first()
-            if existing is not None:
-                # Idempotency: a repeated request does not create an
-                # additional migration, nor reset its previous state.
-                if (existing['source_uid']!=recovery['source_uid'] or
-                    existing['target_uid']!=recovery['target_uid'] or
-                    existing['generation']!=recovery['generation'] or
-                    existing['original_tag']!=recovery['original_tag']):
-                    raise MigrationJournalError('request_changed')
-                return self._public(existing)
-            # Both IDs must be exclusive across both roles.  Separate UNIQUE
-            # constraints do not prevent an existing target becoming a new
-            # source (or vice versa) in a second reservation.
-            identities=(recovery['source_uid'],recovery['target_uid'])
-            if conn.execute(select(JOURNAL.c.migration_id).where(or_(
-                    JOURNAL.c.source_uid.in_(identities),
-                    JOURNAL.c.target_uid.in_(identities)))).first():
-                raise MigrationJournalError('identity_reserved')
-            migration_id=secrets.token_hex(16)
-            values=dict(migration_id=migration_id,request_id=request_id,
-                source_uid=recovery['source_uid'],target_uid=recovery['target_uid'],
-                generation=recovery['generation'],original_tag=recovery['original_tag'],
-                state='reserved',created_at=now,updated_at=now)
-            conn.execute(insert(JOURNAL).values(**values))
-            conn.execute(insert(EVENTS).values(event_id=secrets.token_hex(16),
-                migration_id=migration_id,event_type='reserved',recorded_at=now))
-            return self._public(values)
+            return self.reserve_in_transaction(conn,request_id)
+
+    def reserve_in_transaction(self,conn,request_id):
+        """Same auth transaction as fresh verified ownership, when supplied.
+        Raw reserve_ready_request is for isolated test harnesses only.
+        """
+        if not isinstance(request_id,str) or len(request_id)!=32:
+            raise MigrationJournalError('invalid_request')
+        now=self.store.clock()
+        recovery=conn.execute(select(RECOVERY).where(
+            RECOVERY.c.request_id==request_id)).mappings().first()
+        if recovery is None or phase(recovery,now)!='ready':
+            raise MigrationJournalError('request_not_ready')
+        existing=conn.execute(select(JOURNAL).where(
+            JOURNAL.c.request_id==request_id)).mappings().first()
+        if existing is not None:
+            # Idempotency: a repeated request does not create an
+            # additional migration, nor reset its previous state.
+            if (existing['source_uid']!=recovery['source_uid'] or
+                existing['target_uid']!=recovery['target_uid'] or
+                existing['generation']!=recovery['generation'] or
+                existing['original_tag']!=recovery['original_tag']):
+                raise MigrationJournalError('request_changed')
+            return self._public(existing)
+        # Both IDs must be exclusive across both roles.  Separate UNIQUE
+        # constraints do not prevent an existing target becoming a new
+        # source (or vice versa) in a second reservation.
+        identities=(recovery['source_uid'],recovery['target_uid'])
+        if conn.execute(select(JOURNAL.c.migration_id).where(or_(
+                JOURNAL.c.source_uid.in_(identities),
+                JOURNAL.c.target_uid.in_(identities)))).first():
+            raise MigrationJournalError('identity_reserved')
+        migration_id=secrets.token_hex(16)
+        values=dict(migration_id=migration_id,request_id=request_id,
+            source_uid=recovery['source_uid'],target_uid=recovery['target_uid'],
+            generation=recovery['generation'],original_tag=recovery['original_tag'],
+            state='reserved',created_at=now,updated_at=now)
+        conn.execute(insert(JOURNAL).values(**values))
+        conn.execute(insert(EVENTS).values(event_id=secrets.token_hex(16),
+            migration_id=migration_id,event_type='reserved',recorded_at=now))
+        return self._public(values)
 
     def status(self,migration_id):
         if not isinstance(migration_id,str) or len(migration_id)!=32:

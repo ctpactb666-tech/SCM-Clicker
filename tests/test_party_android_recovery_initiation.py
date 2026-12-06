@@ -112,3 +112,31 @@ class RecoveryInitiationTests(unittest.TestCase):
                 self.assertTrue(requests_enabled())
                 with patch.dict('os.environ',{'BOT_USERNAME':''}):
                     self.assertFalse(requests_enabled())
+
+    def test_final_reservation_requires_fresh_target_proof_and_original_tag(self):
+        from party_android_recovery_journal import JOURNAL,EVENTS
+        first=self.service.start(self.login,'correct horse battery')
+        self.service.proofs.claim_from_telegram(first['challenge'],7777)
+        self.service.proofs.confirm_from_telegram(first['challenge'],7777)
+        request=self.service.submit_confirmed(first['challenge'],first['device_secret'])
+        self.now+=WAIT_SECONDS
+        second=self.service.start(self.login,'correct horse battery')
+        self.service.proofs.claim_from_telegram(second['challenge'],8888)
+        self.service.proofs.confirm_from_telegram(second['challenge'],8888)
+        args=(self.login,'correct horse battery',request['request_id'],'SCM_TAG')
+        with self.assertRaisesRegex(RecoveryError,'target_proof_mismatch'):
+            self.service.authorize_reservation(*args,second['challenge'],second['device_secret'])
+        third=self.service.start(self.login,'correct horse battery')
+        self.service.proofs.claim_from_telegram(third['challenge'],7777)
+        self.service.proofs.confirm_from_telegram(third['challenge'],7777)
+        with self.assertRaisesRegex(RecoveryError,'game_tag_mismatch'):
+            self.service.authorize_reservation(*args[:3],'WRONG',third['challenge'],third['device_secret'])
+        with self.engine.connect() as conn:
+            self.assertEqual(len(conn.execute(select(JOURNAL)).all()),0)
+        result=self.service.authorize_reservation(*args,third['challenge'],third['device_secret'])
+        self.assertEqual(result['state'],'reserved')
+        self.assertFalse(result['release_allowed'])
+        with self.engine.connect() as conn:
+            self.assertIn('ownership_revalidated',list(conn.execute(select(EVENTS.c.event_type)).scalars()))
+        with self.assertRaises(RecoveryError):
+            self.service.authorize_reservation(*args,third['challenge'],third['device_secret'])

@@ -51,6 +51,37 @@ class RecoveryInitiation:
             return self.recovery._public(row, now)
         return self.passwords._login_verified(login,password,read)
 
+    def authorize_reservation(self, login, password, request_id, game_tag, challenge, device_secret):
+        """Internal final-auth gate: fresh password, target proof and game tag.
+
+        The caller must initiate a NEW Telegram challenge after the request
+        becomes ready. This only reserves the identity; no transfer, login
+        grant, or release of barriers is permitted here.
+        """
+        from party_android_recovery_journal import MigrationJournal, EVENTS
+        from sqlalchemy import insert
+        import secrets
+        def authorize(conn, uid, generation, credential, now):
+            row=conn.execute(select(RECOVERY).where(
+                RECOVERY.c.source_uid==uid, RECOVERY.c.request_id==request_id)).mappings().first()
+            if row is None:
+                raise RecoveryError('request_not_ready')
+            validated=self.recovery.validate_finish_in_transaction(conn,uid,request_id,game_tag)
+            target=self.proofs.consume_in_transaction(conn,uid,generation,challenge,device_secret)
+            if target!=validated['target_uid']:
+                raise RecoveryError('target_proof_mismatch')
+            # Target must still have no registered identity and no active
+            # sanction or migration freeze; no caller-supplied target allowed.
+            from account_access import BLOCKED, MIGRATION_FROZEN
+            target_reason,_=self.recovery.account_state(conn,target)
+            if target_reason in (BLOCKED,MIGRATION_FROZEN):
+                raise RecoveryError('target_unavailable')
+            result=MigrationJournal(self.store).reserve_in_transaction(conn,request_id)
+            conn.execute(insert(EVENTS).values(event_id=secrets.token_hex(16),
+                migration_id=result['migration_id'],event_type='ownership_revalidated',recorded_at=now))
+            return result
+        return self.passwords._login_verified(login,password,authorize)
+
     def submit_confirmed(self,challenge,device_secret):
         # The proof and creation of a recovery request commit or roll back
         # together. A valid target can never be substituted by user input.

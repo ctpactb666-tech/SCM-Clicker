@@ -52,6 +52,8 @@ def access_reason(session, telegram_id, *, staff=False):
     uid = int(telegram_id)
     if uid <= 0:
         return REGISTRATION_REQUIRED
+    if session.execute(select(BARRIERS.c.user_id).where(BARRIERS.c.user_id==uid)).first():
+        return MIGRATION_FROZEN
     if (session.query(BotUserBlock.id).filter_by(user_id=uid).first() or
             session.query(Settings.id).filter_by(key=f'manual_sanction_pending:{uid}').first()):
         return BLOCKED
@@ -70,6 +72,8 @@ def bot_access_reason(telegram_id):
 def require_collection_identity(session, profile_id):
     """Strict service boundary for self-service and receipt approval."""
     uid = abs(int(profile_id))
+    if session.execute(select(BARRIERS.c.user_id).where(BARRIERS.c.user_id==uid)).first():
+        raise ValueError(MIGRATION_FROZEN)
     if (session.query(BotUserBlock.id).filter_by(user_id=uid).first() or
             session.query(Settings.id).filter_by(key=f'manual_sanction_pending:{uid}').first()):
         raise ValueError(BLOCKED)
