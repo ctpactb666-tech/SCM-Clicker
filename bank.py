@@ -229,6 +229,12 @@ def mutate(actor, data):
         lock(db)
         if actor not in ROOT_IDS and not (action == 'deposit_products' and actor in manager_ids(db)):
             raise PermissionError('Это действие доступно только директору банка.')
+        from party_android_recovery_barrier import guard_writes
+        guard_writes(db.connection(), actor)
+        # Some bank administration actions mutate a second person's salary,
+        # role or manager list without posting an E ledger entry.
+        if action in ('hire', 'dismiss', 'salary', 'manager') and type(target) is int and 0 < target < 2**63:
+            guard_writes(db.connection(), target)
         previous = db.query(BankAudit).filter_by(actor_id=actor, request_key=key).first()
         if previous:
             if previous.digest != digest:
