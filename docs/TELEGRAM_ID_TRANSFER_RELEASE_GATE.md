@@ -85,3 +85,54 @@ Clicker DB:
 All known functionality above is a scope and risk register, not completed
 coverage. Absence of an unexpected field from the list is NOT permission to
 move it automatically.
+
+
+## Consolidated validation and release decision — 2026-12-06
+
+- Server PR #78 remains a draft; Android PR #24 is a separate draft for
+  opt-in custom login selection. Existing clients keep their original login
+  protocol. Do not enable strict device security on those clients.
+- GitHub Actions server run 47673633916, commit
+  `56a83dac0bfdb702044c0d31ff35092ec1101684`: the PostgreSQL job succeeded,
+  including identity migration interruption/resume using two isolated real
+  PostgreSQL 16 databases. Legacy schema upgrade jobs on SQLite and
+  PostgreSQL also succeeded. These fixtures are not production snapshots.
+- New City inventory checks reject unreviewed boxing participants, world
+  vehicle owners, claimed drops and encoded identity references instead of
+  silently skipping them. Frozen native session validation denies access
+  without mutating credentials that may be part of a checkpoint.
+- No public migration cutover, authorization to unfreeze, production
+  release or actual account transfer is established by these results.
+
+### Required operational evidence before release
+
+1. Identify installed server SHA and Android package/signing certificate.
+   Export a consistent pair of databases and media files, record checksums;
+   restore to isolated staging with outbound bot/notification jobs disabled.
+2. On staging, inventory **both** restored schemas; review every classified
+   and unclassified reference including City and Poker JSON, encoded Settings
+   keys, synthetic profile IDs, auth generations and old device credentials.
+   No manifest may be derived solely from column names or accepted blindly.
+3. Drain and reconcile tap/outbox and background work; stop all workers that
+   do not honor the migration barrier. Revalidate source ownership, target
+   Telegram proof, request readiness and original tag immediately before
+   execution. Verify login issuance, old tokens, bot commands, background
+   tasks and external services throughout each state.
+4. Verify exact E ledger totals, loans/deposits, registration, collections,
+   checks/receipts, sanctions, game inventory, ratings and audit semantics
+   on restored staging data (including an interrupted run and recovery).
+   Confirm that a successful credential revocation cannot be followed by
+   reissuing a legacy token or replaying movement.
+5. Run an Android staging session against that server; check old and new
+   login behavior, Telegram recovery, trusted-device enrollment, local
+   session/cache isolation and signed upgrade over the installed version.
+   The current Android PR adds personal login only, not Telegram recovery.
+6. Only after all of the above is verified, plan production cutover with
+   backup/restore and a maintenance window; never deploy by assuming
+   green unit tests alone are sufficient. Do not release barriers manually
+   or set `SCM_DEVICE_SECURITY_REQUIRED=1` as a substitute for a cutover.
+
+**Current release decision: NO-GO for identity migration.** The isolated
+fixture proves interruption/retry mechanics but not the complete production
+ownership manifest or end-to-end recovery/authorization. Bothost was not
+modified.
