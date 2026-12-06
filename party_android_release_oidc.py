@@ -9,6 +9,10 @@ AUDIENCE = 'scm-party-android-candidate:1477951696'
 REPOSITORY = 'ctpactb666-tech/SCM-Android'
 REF = 'refs/heads/main'
 WORKFLOW = REPOSITORY + '/.github/workflows/android-release-gate.yml@' + REF
+# The signed feature hotfix pipeline may stage a PRIVATE owner candidate only.
+# It cannot publish a public release or mint an SCM user access token.
+HOTFIX_REF = 'refs/heads/feature/scm-159-device-fixes'
+HOTFIX_WORKFLOW = REPOSITORY + '/.github/workflows/android-release.yml@' + HOTFIX_REF
 # Only the public key set at the fixed issuer is trusted. Never use a token-provided URL.
 KEYS = jwt.PyJWKClient(ISSUER+'/.well-known/jwks',cache_jwk_set=True,lifespan=300,timeout=8)
 log = logging.getLogger(__name__)
@@ -18,8 +22,10 @@ def claims_allowed(claims, now):
         claims.get('repository') == REPOSITORY
         and str(claims.get('repository_id')) == '1477951696'
         and str(claims.get('repository_owner_id')) == '283131371'
-        and claims.get('ref') == REF
-        and claims.get('workflow_ref') == WORKFLOW
+        and (
+            (claims.get('ref') == REF and claims.get('workflow_ref') == WORKFLOW)
+            or (claims.get('ref') == HOTFIX_REF and claims.get('workflow_ref') == HOTFIX_WORKFLOW)
+        )
         and claims.get('event_name') in ('push','workflow_dispatch')
         and claims.get('runner_environment') == 'github-hosted'
         and re.fullmatch(r'[0-9a-f]{40}',str(claims.get('sha',''))) is not None
