@@ -3,7 +3,7 @@ import unittest
 from types import SimpleNamespace
 import jwt
 from cryptography.hazmat.primitives.asymmetric import rsa
-from party_android_release_oidc import ISSUER,AUDIENCE,REPOSITORY,REF,WORKFLOW,authorized
+from party_android_release_oidc import ISSUER,AUDIENCE,REPOSITORY,REF,WORKFLOW,RECOVERY_REF,RECOVERY_WORKFLOW,authorized
 
 class ReleaseOIDCTests(unittest.TestCase):
     @classmethod
@@ -23,6 +23,9 @@ class ReleaseOIDCTests(unittest.TestCase):
     def test_accept_only_release_workflow(self):
         self.assertTrue(authorized(self.token(),self.keys))
         self.assertTrue(authorized(self.token({'event_name':'workflow_dispatch'}),self.keys))
+        self.assertTrue(authorized(self.token({'ref':RECOVERY_REF,'workflow_ref':RECOVERY_WORKFLOW}),self.keys))
+        self.assertFalse(authorized(self.token({'ref':RECOVERY_REF,'workflow_ref':WORKFLOW}),self.keys))
+        self.assertFalse(authorized(self.token({'ref':REF,'workflow_ref':RECOVERY_WORKFLOW}),self.keys))
         for changes in ({'repository_id':'2'},{'repository_owner_id':'3'},
             {'ref':'refs/heads/test'},{'workflow_ref':'wrong'},{'event_name':'pull_request'},
             {'runner_environment':'self-hosted'},{'aud':'other'},{'iss':'https://example.org'},
