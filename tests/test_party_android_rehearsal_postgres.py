@@ -54,6 +54,18 @@ class RestorePostgresTests(unittest.TestCase):
                 self.assertFalse(output.exists())
                 with engine.connect() as conn:
                     self.assertEqual(conn.exec_driver_sql("SELECT count(*) FROM restore_account").scalar(), 0)
+                # Simulate a database trigger silently changing a monetary value.
+                with engine.begin() as conn:
+                    conn.exec_driver_sql("CREATE FUNCTION restore_corrupt_balance() RETURNS trigger LANGUAGE plpgsql AS $ BEGIN NEW.balance := NEW.balance + 1; RETURN NEW; END; $")
+                    conn.exec_driver_sql("CREATE TRIGGER restore_corrupt BEFORE INSERT ON restore_account FOR EACH ROW EXECUTE FUNCTION restore_corrupt_balance()")
+                with self.assertRaisesRegex(ValueError, "restored_content_mismatch"):
+                    restore(backup(False), url, output)
+                self.assertFalse(output.exists())
+                with engine.begin() as conn:
+                    self.assertEqual(conn.exec_driver_sql("SELECT count(*) FROM restore_account").scalar(), 0)
+                    self.assertEqual(conn.exec_driver_sql("SELECT count(*) FROM restore_ledger").scalar(), 0)
+                    conn.exec_driver_sql("DROP TRIGGER restore_corrupt ON restore_account")
+                    conn.exec_driver_sql("DROP FUNCTION restore_corrupt_balance()")
                 self.assertEqual(restore(backup(False), url, output)["rows"], 2)
                 with engine.begin() as conn:
                     self.assertEqual(conn.exec_driver_sql("SELECT balance FROM restore_account WHERE id=41").scalar(), 1009358)
