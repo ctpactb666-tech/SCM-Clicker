@@ -631,7 +631,18 @@ _cleanup_after=0
 def tick(db,row,state,now):
     global _cleanup_after
     if now>=_cleanup_after:
-        db.query(WorldDrop).filter(WorldDrop.expires<=now).delete(synchronize_session=False);_cleanup_after=now+60
+        # Expired unclaimed drops carry no account identity. Claimed drops
+        # are migration data and must not be deleted while their owner is frozen.
+        db.query(WorldDrop).filter(WorldDrop.expires<=now, WorldDrop.claimed_by.is_(None)).delete(synchronize_session=False)
+        owners = db.query(WorldDrop.claimed_by).filter(WorldDrop.expires<=now, WorldDrop.claimed_by.is_not(None)).distinct().all()
+        for owner, in sorted(owners):
+            if owner > 0:
+                try:
+                    c.guard_city_accounts(db, owner)
+                except PermissionError:
+                    continue
+            db.query(WorldDrop).filter(WorldDrop.expires<=now, WorldDrop.claimed_by==owner).delete(synchronize_session=False)
+        _cleanup_after=now+60
     if now-state.get('_world_at',0)<.3:return
     state['_world_at']=now
     for v in db.query(WorldVehicle).filter(WorldVehicle.owner==0,WorldVehicle.hp==0,WorldVehicle.respawn_at<=now).all():v.hp=300;v.wreck_until=0;c.set_condition(db,0,v.item,100)
