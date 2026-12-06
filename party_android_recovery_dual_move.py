@@ -1,0 +1,44 @@
+"""Internal staged movement only. Never releases barriers or authorizes login."""
+from sqlalchemy import select, update, insert
+import secrets
+from party_android_recovery_journal import JOURNAL, EVENTS, MigrationJournalError
+from party_android_recovery_checkpoint import move_once
+
+def move_both(store, clicker_engine, migration_id, *, primary_coverage, clicker_coverage):
+    """Resume using per-database transactional checkpoints.
+    
+    Only for isolated validation until complete ownership manifests, writer
+    coverage, reconciliation and session revocation have been audited.
+    """
+    with store._write() as conn:
+        row = conn.execute(select(JOURNAL).where(
+            JOURNAL.c.migration_id == migration_id)).mappings().first()
+        if row is None or row['state'] not in ('frozen','moving','moved'):
+            raise MigrationJournalError('invalid_migration_state')
+        ids = (row['source_uid'], row['target_uid'])
+        if row['state'] == 'frozen':
+            now = store.clock()
+            changed = conn.execute(update(JOURNAL).where(
+                JOURNAL.c.migration_id == migration_id,
+                JOURNAL.c.state == 'frozen').values(state='moving',updated_at=now))
+            if changed.rowcount == 1:
+                conn.execute(insert(EVENTS).values(event_id=secrets.token_hex(16),
+                    migration_id=migration_id,event_type='moving',recorded_at=now))
+    with store.engine.begin() as conn:
+        primary = move_once(conn,migration_id,*ids,coverage=primary_coverage)
+    with clicker_engine.begin() as conn:
+        clicker = move_once(conn,migration_id,*ids,coverage=clicker_coverage,
+                            profile_table='clicker_accounts')
+    with store._write() as conn:
+        now = store.clock()
+        changed = conn.execute(update(JOURNAL).where(
+            JOURNAL.c.migration_id == migration_id,
+            JOURNAL.c.state == 'moving').values(state='moved',updated_at=now))
+        if changed.rowcount == 1:
+            conn.execute(insert(EVENTS).values(event_id=secrets.token_hex(16),
+                migration_id=migration_id,event_type='moved',recorded_at=now))
+        if conn.execute(select(JOURNAL.c.state).where(
+                JOURNAL.c.migration_id == migration_id)).scalar_one() != 'moved':
+            raise MigrationJournalError('invalid_migration_state')
+    return {'state':'moved','primary':primary,'clicker':clicker,
+            'release_allowed':False}
