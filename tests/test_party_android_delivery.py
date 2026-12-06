@@ -69,10 +69,10 @@ class DeliveryTests(unittest.TestCase):
         self.call(1,'release_promote',version_code=38,sha256=staged['sha256'],tested=True,confirm=True)
         self.assertEqual(self.call(3,'release_latest')['release']['version_code'],38)
         self.assertIsNone(self.call(1,'release_candidate_latest')['release'])
-        self.assertTrue(any(e['id']=='update:38' for e in self.call(3,'notifications')['notifications']))
+        self.assertFalse(any(e['kind']=='update' for e in self.call(3,'notifications')['notifications']))
 
     def test_legacy_storage_is_not_mutated_by_android_chat_actions(self):
-        from party_android_apk import managed_url, prune_releases
+        from party_android_apk import managed_url
         directory=Path(os.environ['SCM_PARTY_APK_DIR']);directory.mkdir(exist_ok=True)
         def fixture(code):
             raw=('release-'+str(code)).encode()
@@ -98,11 +98,10 @@ class DeliveryTests(unittest.TestCase):
         self.assertEqual(len(self.call(1,'release_history')['releases']),2)
         unrelated=directory/'notes.txt';unrelated.write_text('keep')
         orphan=directory/('f'*64+'.apk');orphan.write_bytes(b'orphan')
-        prune_releases(self.engine)
+        # Decommissioning must not silently erase legacy APK files or other
+        # Bothost data. Cleanup is a separate, explicitly approved operation.
         self.assertTrue(unrelated.exists());self.assertTrue(orphan.exists())
-        self.assertFalse(exists(a));self.assertFalse(exists(b));self.assertTrue(exists(c))
-        os.utime(orphan,(1,1));prune_releases(self.engine)
-        self.assertFalse(orphan.exists());self.assertTrue(exists(c))
+        self.assertTrue(exists(a));self.assertTrue(exists(b));self.assertTrue(exists(c))
 
     def test_approved_url(self):
         self.assertTrue(approved_url('https://downloads.example.org/a/b.apk'))
