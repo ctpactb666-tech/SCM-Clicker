@@ -511,6 +511,9 @@ async def spin(req):
         return j({"error": "Некорректный ключ вращения"}, 400)
     with BotSession() as db:
         try:
+            # Reject frozen accounts before wallet, spin or inventory changes.
+            from party_android_recovery_barrier import guard_writes
+            guard_writes(db.connection(), uid)
             # Same lock as transfers and Clicker purchases, BOT DB is source of truth.
             balance = locked_transfer_balance(db, uid)
             if sanctioned(db, uid, BotUserBlock, Settings):
