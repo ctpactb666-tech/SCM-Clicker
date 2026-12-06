@@ -12,7 +12,7 @@ CHECKPOINTS = Table('party_android_migration_checkpoints', MetaData(),
     Column('manifest', Text, nullable=False),
     Column('result', Text, nullable=False))
 
-def move_once(conn, migration_id, source_uid, target_uid, *, coverage):
+def move_once(conn, migration_id, source_uid, target_uid, *, coverage, profile_table='participants'):
     """Atomically move reviewed columns and record completion in one database.
 
     Caller provisions CHECKPOINTS before use and owns the outer transaction.
@@ -32,7 +32,7 @@ def move_once(conn, migration_id, source_uid, target_uid, *, coverage):
         not all(isinstance(part, str) for part in k) or v != 'move'
         for k, v in coverage.items()):
         raise WriteBarrierError('invalid_coverage')
-    manifest = json.dumps(sorted((t, c, v) for (t, c), v in coverage.items()))
+    manifest = json.dumps([profile_table, sorted((t, c, v) for (t, c), v in coverage.items())])
     existing = conn.execute(select(CHECKPOINTS).where(
         CHECKPOINTS.c.migration_id == migration_id)).mappings().first()
     if existing is not None:
@@ -42,7 +42,7 @@ def move_once(conn, migration_id, source_uid, target_uid, *, coverage):
         return json.loads(existing['result'])
     with conn.begin_nested():
         result = transfer_bound_columns_in_transaction(conn, source_uid, target_uid,
-                                                       coverage=coverage)
+                                                       coverage=coverage, profile_table=profile_table)
         conn.execute(insert(CHECKPOINTS).values(migration_id=migration_id,
             source_uid=source_uid, target_uid=target_uid, manifest=manifest,
             result=json.dumps(result, sort_keys=True)))
