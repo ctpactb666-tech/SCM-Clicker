@@ -92,6 +92,22 @@ jobs:
           assert Chat(engine,lambda c,t:(123,'superadmin','test')).call('test','release_activation_status')['activated']
           PY
 
+      - name: Exercise Telegram identity migration across two real PostgreSQL databases
+        env:
+          SCM_MIGRATION_PG_TEST: '1'
+        run: |
+          python - <<'PY'
+          import psycopg2
+          conn = psycopg2.connect(host='localhost', port=5432, user='scm_test',
+                                  password='scm_test_only', dbname='scm_validation')
+          conn.autocommit = True
+          with conn.cursor() as cur:
+              cur.execute('CREATE DATABASE scm_identity_primary')
+              cur.execute('CREATE DATABASE scm_identity_clicker')
+          conn.close()
+          PY
+          python -m pytest -q tests/test_party_android_recovery_pipeline.py -k postgres -ra
+
   legacy-upgrade-validation:
     runs-on: ubuntu-latest
     timeout-minutes: 25
