@@ -32,7 +32,7 @@ def reconcile_table(conn, table, archive, entry):
         for line in stream:
             expected[fingerprint({k: decode(v) for k, v in json.loads(line).items()})] += 1
     actual = Counter()
-    for row in conn.execution_options(stream_results=True).execute(select(table)).mappings():
+    for row in conn.execute(select(table).execution_options(stream_results=True)).mappings():
         actual[fingerprint(row)] += 1
     return {"table": table.name, "expected_rows": sum(expected.values()),
             "actual_rows": sum(actual.values()),
