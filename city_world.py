@@ -518,6 +518,9 @@ def attack(db,row,state,data,now,hit_zone='body',hit_height=16,ray_miss=False):
         target=vehicle_target(db,owner,item,now)
     elif kind!='air':raise ValueError('Неизвестная цель')
     if target:
+        participant = target.get('owner') if kind == 'vehicle' else target.get('host') if kind == 'npc' else None
+        if type(participant) is int and participant > 0:
+            c.guard_city_accounts(db, participant)
         point=(target['x'],target['y'])
         if math.hypot(point[0]-row.x,point[1]-row.y)>reach:raise ValueError('Цель слишком далеко')
         if not clear_line((row.x,row.y),point):raise ValueError('Между вами препятствие')
