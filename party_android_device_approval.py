@@ -8,7 +8,7 @@ import hashlib
 import hmac
 import secrets
 from sqlalchemy import BigInteger, Column, Float, String, Table, select, insert, update, delete, func
-from party_android_store import PENDING
+from party_android_store import PENDING, frozen, unfrozen
 
 TTL = 300
 MAX_ATTEMPTS = 5
@@ -55,8 +55,10 @@ class DeviceApprovals:
             raise DeviceApprovalError('invalid_identity')
         if not isinstance(device_key_hash,str) or len(device_key_hash)!=64 or any(c not in '0123456789abcdef' for c in device_key_hash):
             raise DeviceApprovalError('invalid_device')
+        if frozen(conn, uid):
+            raise DeviceApprovalError('account_frozen')
         now=self.store.clock()
-        conn.execute(delete(APPROVALS).where(APPROVALS.c.expires_at<=now))
+        conn.execute(delete(APPROVALS).where(APPROVALS.c.expires_at<=now, unfrozen(APPROVALS.c.user_id)))
         conn.execute(delete(APPROVALS).where(APPROVALS.c.user_id==uid,APPROVALS.c.device_key_hash==device_key_hash))
         if conn.scalar(select(func.count()).select_from(APPROVALS))>=MAX_PENDING:
             raise DeviceApprovalError('busy')
@@ -82,6 +84,8 @@ class DeviceApprovals:
         return code
 
     def _get(self, conn, request_id, uid, generation):
+        if frozen(conn, uid):
+            raise DeviceApprovalError('account_frozen')
         row=conn.execute(select(APPROVALS).where(APPROVALS.c.request_id==request_id,
             APPROVALS.c.user_id==uid,APPROVALS.c.generation==generation,
             APPROVALS.c.expires_at>self.store.clock())).mappings().first()

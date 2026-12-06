@@ -6,7 +6,7 @@ import secrets
 import threading
 from sqlalchemy import select, update, insert, delete, func
 from sqlalchemy.orm import Session
-from party_android_store import PASSWORDS, SESSIONS, PENDING, SESSION_TTL, digest
+from party_android_store import PASSWORDS, SESSIONS, PENDING, SESSION_TTL, digest, frozen
 from party_android_trusted_devices import CHALLENGES
 from party_android_device_approval import APPROVALS
 from party_android_recovery_proof import PROOFS
@@ -77,7 +77,7 @@ class PasswordService:
         if row is None:
             raise PasswordError('unauthorized', 401)
         reason, generation = self.state(conn, row['user_id'])
-        if reason or row['generation'] != generation:
+        if reason or frozen(conn, row['user_id']) or row['generation'] != generation:
             raise PasswordError('access_denied', 403)
         return row['user_id'], generation
 
@@ -146,7 +146,7 @@ class PasswordService:
     def _failure(self, row):
         with self.store._write() as conn:
             latest = conn.execute(select(PASSWORDS).where(PASSWORDS.c.user_id == row['user_id'])).mappings().first()
-            if not latest or latest['password_hash'] != row['password_hash'] or latest['generation'] != row['generation']:
+            if frozen(conn, row['user_id']) or not latest or latest['password_hash'] != row['password_hash'] or latest['generation'] != row['generation']:
                 return
             now = self.store.clock()
             if latest['locked_until'] > now:
@@ -185,7 +185,7 @@ class PasswordService:
                 raise PasswordError('try_later', 429)
             uid = latest['user_id']
             reason, generation = self.state(conn, uid)
-            if reason or generation != latest['generation']:
+            if reason or frozen(conn, uid) or generation != latest['generation']:
                 raise PasswordError('access_denied', 403)
             result = on_verified(conn, uid, generation, latest, now)
             conn.execute(update(PASSWORDS).where(PASSWORDS.c.user_id == uid).values(failures=0, locked_until=0))

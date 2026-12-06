@@ -9,7 +9,7 @@ import hmac
 import re
 import secrets
 from sqlalchemy import BigInteger, Column, Float, String, Table, select, insert, update, delete, func
-from party_android_store import PENDING, digest
+from party_android_store import PENDING, digest, frozen, unfrozen
 from party_android_recovery import RecoveryError
 
 TTL = 300
@@ -44,8 +44,11 @@ class RecoveryProofs:
     def begin_in_transaction(self,conn,source_uid,generation):
         if type(source_uid) is not int or source_uid <= 0 or not isinstance(generation,str):
             raise RecoveryError('invalid_source')
+        if frozen(conn, source_uid):
+            raise RecoveryError('source_unavailable')
         now = self.store.clock()
-        conn.execute(delete(PROOFS).where(PROOFS.c.expires_at <= now))
+        conn.execute(delete(PROOFS).where(PROOFS.c.expires_at <= now,
+            unfrozen(PROOFS.c.source_uid), unfrozen(PROOFS.c.target_uid)))
         conn.execute(delete(PROOFS).where(PROOFS.c.source_uid == source_uid))
         if conn.scalar(select(func.count()).select_from(PROOFS)) >= MAX_PENDING:
             raise RecoveryError('busy')
@@ -63,6 +66,8 @@ class RecoveryProofs:
             raise RecoveryError('invalid_target')
         with self.store._write() as conn:
             row = self._get(conn, challenge)
+            if frozen(conn, row['source_uid']) or frozen(conn, target_uid):
+                raise RecoveryError('proof_inactive')
             if row['source_uid']==target_uid:
                 raise RecoveryError('invalid_target')
             if row['state'] not in ('new','claimed') or row['target_uid'] not in (None,target_uid):
@@ -74,7 +79,7 @@ class RecoveryProofs:
         """Separate explicit confirmation from the same private Telegram actor."""
         with self.store._write() as conn:
             row = self._get(conn, challenge)
-            if row['state']!='claimed' or row['target_uid']!=target_uid:
+            if frozen(conn, row['source_uid']) or frozen(conn, target_uid) or row['state']!='claimed' or row['target_uid']!=target_uid:
                 raise RecoveryError('proof_inactive')
             conn.execute(update(PROOFS).where(PROOFS.c.challenge==challenge).values(state='confirmed'))
 
@@ -97,7 +102,7 @@ class RecoveryProofs:
                 not isinstance(device_secret,str) or not SECRET.fullmatch(device_secret) or
                 not hmac.compare_digest(row['proof_hash'],digest(device_secret))):
             raise RecoveryError('invalid_proof')
-        if row['state']!='confirmed' or not row['target_uid']:
+        if frozen(conn, source_uid) or frozen(conn, row['target_uid']) or row['state']!='confirmed' or not row['target_uid']:
             raise RecoveryError('proof_inactive')
         conn.execute(delete(PROOFS).where(PROOFS.c.challenge==challenge))
         return row['target_uid']

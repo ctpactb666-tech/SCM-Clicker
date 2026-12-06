@@ -65,6 +65,11 @@ def _migration_pair(conn, migration_id, ids):
 def freeze_writes(conn, migration_id, *user_ids):
     if not isinstance(migration_id, str) or not re.fullmatch(r'[0-9a-f]{32}', migration_id):
         raise WriteBarrierError('invalid_migration')
+    # Freeze and native-auth mutations must share the same global transaction
+    # lock; otherwise a login or scheduled credential prune can race the freeze.
+    # The namespace is harmless on the separate Clicker database.
+    if conn.dialect.name == 'postgresql':
+        conn.execute(text('SELECT pg_advisory_xact_lock(1935894637, 34)'))
     ids = _lock(conn, user_ids)
     if len(ids) != 2:
         raise WriteBarrierError('two_identities_required')

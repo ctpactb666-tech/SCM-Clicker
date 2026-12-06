@@ -5,7 +5,7 @@ device approval or verified recovery), not merely password possession.
 """
 import secrets
 from sqlalchemy import BigInteger, Column, Float, String, Table, select, insert, update, delete, func
-from party_android_store import PENDING
+from party_android_store import PENDING, frozen, unfrozen
 from party_android_device_keys import load_public_key, verify_signature, challenge_payload, DeviceKeyError
 
 TTL=120
@@ -48,12 +48,14 @@ class TrustedDevices:
 
     def begin_in_transaction(self,conn,uid,generation,purpose,encoded_key):
         """Use the caller's existing authentication transaction."""
+        if frozen(conn, uid):
+            raise DeviceKeyError('account_frozen')
         _,fingerprint=load_public_key(encoded_key)
         request_id=secrets.token_hex(16)
         nonce=secrets.token_urlsafe(32)
         challenge_payload(uid,generation,purpose,request_id,nonce,fingerprint)
         now=self.store.clock()
-        conn.execute(delete(CHALLENGES).where(CHALLENGES.c.expires_at<=now))
+        conn.execute(delete(CHALLENGES).where(CHALLENGES.c.expires_at<=now, unfrozen(CHALLENGES.c.user_id)))
         if purpose not in ('enroll','verify_code'):
             self.require_trusted(conn,uid,generation,fingerprint)
         if conn.scalar(select(func.count()).select_from(CHALLENGES))>=MAX_CHALLENGES:
@@ -64,6 +66,8 @@ class TrustedDevices:
                     fingerprint=fingerprint,expires_in=TTL)
 
     def require_trusted(self,conn,uid,generation,fingerprint):
+        if frozen(conn, uid):
+            raise DeviceKeyError('account_frozen')
         row=conn.execute(select(DEVICES).where(DEVICES.c.user_id==uid,
             DEVICES.c.fingerprint==fingerprint,DEVICES.c.generation==generation,
             DEVICES.c.revoked_at.is_(None))).mappings().first()
@@ -75,6 +79,8 @@ class TrustedDevices:
         """Hold AuthStore._write and recheck live account access before use.
         Perform the specific authorized action in the same transaction.
         """
+        if frozen(conn, uid):
+            raise DeviceKeyError('account_frozen')
         row=conn.execute(select(CHALLENGES).where(CHALLENGES.c.request_id==request_id,
             CHALLENGES.c.user_id==uid,CHALLENGES.c.generation==generation,
             CHALLENGES.c.purpose==purpose,CHALLENGES.c.expires_at>self.store.clock())).mappings().first()
@@ -91,6 +97,8 @@ class TrustedDevices:
 
     def enroll_authorized_in_transaction(self,conn,uid,generation,encoded_key,label):
         """Only after key proof and independent trusted enrollment approval."""
+        if frozen(conn, uid):
+            raise DeviceKeyError('account_frozen')
         _,fingerprint=load_public_key(encoded_key)
         if not isinstance(label,str) or not label.strip() or len(label)>100:
             raise DeviceKeyError('invalid_label')
@@ -115,6 +123,8 @@ class TrustedDevices:
         """Caller authenticates the owner or authorized security administrator.
         Bound sessions and pending approvals must also be revoked by caller.
         """
+        if frozen(conn, uid):
+            raise DeviceKeyError('account_frozen')
         changed=conn.execute(update(DEVICES).where(DEVICES.c.user_id==uid,
             DEVICES.c.fingerprint==fingerprint,DEVICES.c.revoked_at.is_(None)).values(revoked_at=self.store.clock())).rowcount
         conn.execute(delete(CHALLENGES).where(CHALLENGES.c.user_id==uid,CHALLENGES.c.fingerprint==fingerprint))
