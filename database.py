@@ -3577,6 +3577,12 @@ class Database:
 
     def clear_all_participants(self):
         try:
+            self._lock_primary_collection_capacity()
+            from party_android_recovery_barrier import BARRIERS, WriteBarrierError
+            if self.db.execute(BARRIERS.select().limit(1)).first():
+                raise WriteBarrierError('account_frozen')
+            self._guard_migration_wallet(*(uid for uid, in self.db.query(Participant.user_id).all()),
+                                         *(uid for uid, in self.db.query(ParticipationHistory.user_id).distinct().all()))
             self.db.query(ParticipationHistory).delete()
             self.db.query(Participant).delete()
             self.db.commit()
@@ -3588,6 +3594,7 @@ class Database:
 
     def set_user_role(self, user_id: int, role: ParticipantRole) -> bool:
         try:
+            self._guard_migration_wallet(user_id)
             participant = self.get_participant(user_id)
             if not participant:
                 return False
@@ -4593,8 +4600,11 @@ class Database:
         rows = self.db.query(Participant).filter(
             Participant.role == ParticipantRole.PENDING, Participant.is_guest == True
         ).all()
+        self._guard_migration_wallet(*(p.user_id for p in rows))
         for p in rows:
-            p.is_guest = False
+            self.db.refresh(p)
+            if p.role == ParticipantRole.PENDING:
+                p.is_guest = False
         self.db.commit()
         return len(rows)
 
