@@ -149,6 +149,14 @@ class DeliveryTests(unittest.TestCase):
         service=Chat(self.engine)
         service.call(token,'device_register',dict(installation='c'*32,push_token='abc:abcdef_123456789',version_code=38))
         self.assertIn('revision',service.call(token,'realtime_state'))
+        self.assertEqual(service.call(token,'release_latest',{'version_code':1}),
+                         {'release':None,'update_available':False})
+        for action in ('release_publish','release_stage','release_promote',
+                       'release_activate','release_activation_status','release_history',
+                       'release_upload_access','release_download_access','release_candidate_latest'):
+            with self.assertRaises(ChatError) as denied:
+                service.call(token,action,{})
+            self.assertEqual(denied.exception.status,404)
         with Session(self.engine) as s: s.add(BotUserBlock(user_id=1001,admin_id=1)); s.commit()
         for action in ('realtime_state','release_latest','device_unregister'):
             with self.assertRaises(ChatError): service.call(token,action,dict(installation='c'*32))
