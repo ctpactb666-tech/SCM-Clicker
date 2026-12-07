@@ -737,6 +737,8 @@ def is_tester(db, uid):
     return db.query(Settings.value).filter_by(key=TESTER_PREFIX+str(int(uid))).scalar() == '1'
 
 def allowed(db, uid):
+    if db.query(Settings.key).filter_by(key='scm_city_block_'+str(uid)).first():
+        return False
     if sanctioned(db, uid, BotUserBlock, Settings):
         return False
     mode = access_mode(db)
@@ -1786,6 +1788,36 @@ async def testers_api(req):
         return j({'testers':[serialize(row) for row in assigned], 'players':[serialize(row) for row in candidates]})
 
 
+async def city_blocks_api(req):
+    from clicker_api import j
+    uid=principal(req)
+    if not is_super(uid): return j({'error':'forbidden'},403)
+    prefix='scm_city_block_'
+    with SessionLocal() as db:
+        if req.method=='POST':
+            try:
+                data=await req.json()
+                target=data['uid']; blocked=data['blocked']; reason=data['reason']
+                if type(target) is not int or not 0<target<2**63 or type(blocked) is not bool or not isinstance(reason,str) or not 1<=len(reason.strip())<=300 or is_super(target): raise ValueError()
+            except (ValueError,TypeError,KeyError): return j({'error':'invalid_request'},400)
+            if db.get_bind().dialect.name=='sqlite': db.execute(text('BEGIN IMMEDIATE'))
+            else: db.execute(text('SELECT pg_advisory_xact_lock(:uid)'),{'uid':target})
+            if not db.query(NicknameRegistry.user_id).filter_by(user_id=target).first(): return j({'error':'unknown_player'},404)
+            key=prefix+str(target)
+            row=db.query(Settings).filter_by(key=key).first()
+            event={'uid':target,'blocked':blocked,'reason':reason.strip(),'actor':uid,'time':time.time()}
+            value=json.dumps(event,ensure_ascii=False)
+            if blocked:
+                if row is None: db.add(Settings(key=key,value=value))
+                else: row.value=value
+            elif row is not None: db.delete(row)
+            import uuid
+            db.add(Settings(key='scm_city_block_audit_'+uuid.uuid4().hex,value=value))
+            db.commit()
+        rows=db.query(Settings).filter(Settings.key.startswith(prefix)).all()
+        return j({'blocks':[json.loads(row.value) for row in rows if row.key[len(prefix):].isdigit()]})
+
+
 async def integrity_api(req):
     from clicker_api import j
     uid = principal(req)
@@ -1877,6 +1909,8 @@ def install_routes(app):
     from city_radio import radio_api
     app.router.add_get('/api/city/radio',_offload(radio_api))
     app.router.add_get('/api/city/access', _offload(access_api))
+    app.router.add_get('/api/city/blocks', _offload(city_blocks_api))
+    app.router.add_post('/api/city/blocks', _offload(city_blocks_api))
     app.router.add_get('/api/city/integrity', _offload(integrity_api))
     app.router.add_post('/api/city/integrity', _offload(integrity_api))
     app.router.add_post('/api/city/access', _offload(access_api))
