@@ -30,8 +30,9 @@ def revoke_after_move(store, migration_id, *, verify_before_revoke=None):
             counts = {table.name: 0 for table in
                       (PENDING, SESSIONS, CHALLENGES, APPROVALS, PROOFS, DEVICES)}
         else:
-            if verify_before_revoke is not None:
-                verify_before_revoke(conn, ids)
+            if not callable(verify_before_revoke):
+                raise MigrationJournalError('ownership_verification_required')
+            verify_before_revoke(conn, ids)
             counts = revoke_cutover_credentials(conn, *ids, now)
             conn.execute(insert(EVENTS).values(event_id=secrets.token_hex(16),
                 migration_id=migration_id,event_type='credentials_revoked',recorded_at=now))
