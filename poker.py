@@ -158,7 +158,8 @@ def advance_all(db, rows, now):
     public = public_enabled(db)
     presence = dict(db.query(PokerPresence.user_id, PokerPresence.seen).filter(PokerPresence.seen >= now - 100).all())
     for row in rows:
-        state = json.loads(row.state)
+        original_state = row.state
+        state = json.loads(original_state)
         # Background ticks, refunds and automatic hand settlement can change
         # balances for players other than the caller. Guard every occupied
         # identity before advancing a table, in the same SQL transaction.
@@ -166,12 +167,15 @@ def advance_all(db, rows, now):
         seated_ids = [player['uid'] for player in state['seats'] if player]
         if seated_ids:
             try:
-                guard_writes(db.connection(), *seated_ids)
+                guard_writes(db.connection(), *seated_ids, wait=False)
             except WriteBarrierError as exc:
-                if str(exc) != 'account_frozen': raise
+                if str(exc) not in ('account_frozen', 'identity_busy'): raise
                 # Preserve this table's escrow and advance unrelated tables.
                 states[row.id] = state
                 continue
+        db.refresh(row)
+        if row.state != original_state:
+            raise WriteBarrierError('table_changed_during_migration')
         for player in state['seats']:
             if player: player['seen'] = max(player['seen'], presence.get(player['uid'], 0))
         if not public:
@@ -358,7 +362,7 @@ def tick_tables():
             advance_all(db, db.query(PokerTable).all(), time.time())
         except __import__('party_android_recovery_barrier').WriteBarrierError as exc:
             db.rollback()
-            if str(exc) != 'account_frozen':
+            if str(exc) not in ('account_frozen', 'identity_busy', 'table_changed_during_migration'):
                 raise
             # Keep escrow and table JSON unchanged until migration resolves.
             return False
