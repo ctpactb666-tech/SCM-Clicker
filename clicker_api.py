@@ -2961,7 +2961,14 @@ def _auto_tap_user_ids(limit=16):
 def _settle_offline_auto_for_user(uid):
     """Uses the same per-user lane as HTTP taps; outbox posting stays idempotent."""
     from game_profile_access import require_primary_game_profile
+    from party_android_recovery_barrier import guard_writes, WriteBarrierError
     with SessionLocal() as db:
+        try:
+            guard_writes(db.connection(), int(uid), wait=False)
+        except WriteBarrierError as exc:
+            if str(exc) in ('account_frozen', 'identity_busy'):
+                return
+            raise
         a=db.query(ClickerAccount).filter_by(user_id=uid).first()
         if not a:
             return
