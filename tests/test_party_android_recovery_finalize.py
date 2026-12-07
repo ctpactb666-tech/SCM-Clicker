@@ -43,3 +43,21 @@ class FinalizeTests(unittest.TestCase):
             self.assertEqual(conn.execute(select(SESSIONS.c.user_id)).scalars().all(),[123])
             self.assertEqual(conn.execute(select(EVENTS.c.event_type)).scalars().all(),['credentials_revoked'])
             self.assertEqual(set(conn.execute(select(BARRIERS.c.user_id)).scalars()),{42,99})
+
+    def test_terminal_replay_does_not_mutate_later_credentials(self):
+        with self.engine.begin() as conn:
+            freeze_writes(conn,self.mid,42,99)
+        revoke_after_move(self.store,self.mid)
+        # Simulate a later credential written by an independent lifecycle.
+        # This is not authorization to issue credentials while frozen.
+        with self.engine.begin() as conn:
+            conn.execute(insert(SESSIONS).values(token_hash='later',
+                user_id=99,generation='new',expires=3000))
+        result = revoke_after_move(self.store,self.mid)
+        self.assertTrue(all(count == 0 for count in result['counts'].values()))
+        self.assertFalse(result['release_allowed'])
+        with self.engine.connect() as conn:
+            self.assertCountEqual(conn.execute(select(SESSIONS.c.user_id)).scalars().all(),
+                                  [99,123])
+            self.assertEqual(conn.execute(select(EVENTS.c.event_type)).scalars().all(),
+                             ['credentials_revoked'])
