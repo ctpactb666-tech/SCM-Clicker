@@ -15,6 +15,11 @@ def move_both(store, clicker_engine, migration_id, *, primary_coverage, clicker_
             JOURNAL.c.migration_id == migration_id)).mappings().first()
         if row is None or row['state'] not in ('frozen','moving','moved'):
             raise MigrationJournalError('invalid_migration_state')
+        revoked = conn.execute(select(EVENTS.c.event_id).where(
+            EVENTS.c.migration_id == migration_id,
+            EVENTS.c.event_type == 'credentials_revoked')).first()
+        if revoked is not None:
+            raise MigrationJournalError('manual_review_required')
         ids = (row['source_uid'], row['target_uid'])
         if row['state'] == 'frozen':
             now = store.clock()
