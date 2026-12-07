@@ -23,7 +23,7 @@ def inspect_release(store, clicker_engine, migration_id):
             with context as review_conn:
                 _lock(review_conn, ids, wait=False)
                 barriers = dict(review_conn.execute(select(BARRIERS.c.user_id, BARRIERS.c.migration_id)
-                    .where(BARRIERS.c.user_id.in_(ids))).all())
+                    .where((BARRIERS.c.user_id.in_(ids)) | (BARRIERS.c.migration_id == migration_id))).all())
                 checkpoint = review_conn.execute(select(CHECKPOINTS.c.source_uid, CHECKPOINTS.c.target_uid)
                     .where(CHECKPOINTS.c.migration_id == migration_id)).first()
                 checks[name + '_frozen'] = barriers == {uid: migration_id for uid in ids}
