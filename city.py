@@ -1718,6 +1718,27 @@ def principal(req):
     return int(uid)
 
 
+async def access_api(req):
+    from clicker_api import j
+    uid = principal(req)
+    if req.method == 'POST':
+        if not is_super(uid):
+            return j({'error':'forbidden'},403)
+        try:
+            data = await req.json()
+            if not isinstance(data, dict):
+                raise ValueError('invalid_request')
+            set_access_mode(uid, data.get('mode'))
+        except (ValueError, TypeError):
+            return j({'error':'invalid_mode'},400)
+        except PermissionError:
+            return j({'error':'forbidden'},403)
+    with SessionLocal() as db:
+        return j({'mode':access_mode(db), 'allowed':allowed(db,uid),
+                  'can_manage':is_super(uid)})
+
+
+
 async def state_api(req):
     from clicker_api import j
     uid = principal(req)
@@ -1771,6 +1792,8 @@ def install_routes(app):
     init_city()
     from city_radio import radio_api
     app.router.add_get('/api/city/radio',_offload(radio_api))
+    app.router.add_get('/api/city/access', _offload(access_api))
+    app.router.add_post('/api/city/access', _offload(access_api))
     for method, path, fn in [('get', 'state', state_api), ('post', 'action', action_api),
                              ('get','boxing',boxing_api),('post','boxing',boxing_api),
                              ('get', 'catalog', catalog_api), ('get', 'directory', directory_api),('get','gangs',gangs_api)]:
