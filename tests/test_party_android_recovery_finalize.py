@@ -35,7 +35,7 @@ class FinalizeTests(unittest.TestCase):
     def test_revoke_and_replay_preserve_unrelated_account(self):
         with self.engine.begin() as conn:
             freeze_writes(conn,self.mid,42,99)
-        result = revoke_after_move(self.store,self.mid)
+        result = revoke_after_move(self.store,self.mid,verify_before_revoke=lambda conn, ids: self.assertEqual(ids,(42,99)))
         self.assertEqual(result['counts'][SESSIONS.name],2)
         self.assertFalse(result['release_allowed'])
         self.assertEqual(revoke_after_move(self.store,self.mid)['counts'][SESSIONS.name],0)
@@ -47,7 +47,7 @@ class FinalizeTests(unittest.TestCase):
     def test_terminal_replay_does_not_mutate_later_credentials(self):
         with self.engine.begin() as conn:
             freeze_writes(conn,self.mid,42,99)
-        revoke_after_move(self.store,self.mid)
+        revoke_after_move(self.store,self.mid,verify_before_revoke=lambda conn, ids: None)
         # Simulate a later credential written by an independent lifecycle.
         # This is not authorization to issue credentials while frozen.
         with self.engine.begin() as conn:
@@ -61,3 +61,17 @@ class FinalizeTests(unittest.TestCase):
                                   [99,123])
             self.assertEqual(conn.execute(select(EVENTS.c.event_type)).scalars().all(),
                              ['credentials_revoked'])
+
+    def test_verification_failure_preserves_credentials_and_barriers(self):
+        with self.engine.begin() as conn:
+            freeze_writes(conn,self.mid,42,99)
+        with self.assertRaisesRegex(MigrationJournalError,'ownership_verification_required'):
+            revoke_after_move(self.store,self.mid)
+        def reject(conn, ids):
+            raise MigrationJournalError('ownership_value_mismatch')
+        with self.assertRaisesRegex(MigrationJournalError,'ownership_value_mismatch'):
+            revoke_after_move(self.store,self.mid,verify_before_revoke=reject)
+        with self.engine.connect() as conn:
+            self.assertCountEqual(conn.execute(select(SESSIONS.c.user_id)).scalars().all(),[42,99,123])
+            self.assertEqual(conn.execute(select(EVENTS)).all(),[])
+            self.assertEqual(set(conn.execute(select(BARRIERS.c.user_id)).scalars()),{42,99})
