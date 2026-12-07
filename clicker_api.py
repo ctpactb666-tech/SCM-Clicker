@@ -232,6 +232,8 @@ class ClickerSubscription(Base):
 # незавершённая заготовка, а не рабочая функция).
 
 Base.metadata.create_all(engine)
+from party_android_recovery_barrier import BARRIERS
+BARRIERS.create(engine, checkfirst=True)
 
 
 # Lightweight migration for the shared Clicker chat. Existing databases keep their
