@@ -8,7 +8,6 @@ from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session
 from party_android_chat import Chat, ChatError, ROOM, DEVICE, RELEASE
 from party_android_store import PENDING, AuthStore, digest
-from party_android_delivery import approved_url
 
 
 class DeliveryTests(unittest.TestCase):
@@ -23,91 +22,17 @@ class DeliveryTests(unittest.TestCase):
             if uid is None: raise ChatError('unauthorized',401)
             return uid,{1:'superadmin',2:'admin'}.get(uid,'user'),f'Player {uid}'
         self.chat=Chat(self.engine,actor,lambda:self.now)
-        env=patch.dict(os.environ,{'SCM_PARTY_APK_HOST':'downloads.example.org','SCM_PARTY_APK_DIR':tmp.name+'/apk'}); env.start(); self.addCleanup(env.stop)
-        activation=patch.dict(os.environ,{'SCM_RELEASE_OWNER_ID':'1','SCM_RELEASE_ACTIVATION_SHA256':digest('Z'*43)}); activation.start(); self.addCleanup(activation.stop)
-        self.call(1,'release_activate',code='Z'*43)
     def call(self,actor_id,action,**data): return self.chat.call(self.tokens[actor_id],action,data)
-    def release(self,code=38,**changes):
-        raw=b'fixture';checksum=hashlib.sha256(raw).hexdigest();root=Path(os.environ['SCM_PARTY_APK_DIR']);root.mkdir(exist_ok=True);(root/(checksum+'.apk')).write_bytes(raw)
-        from party_android_apk import managed_url
-        return dict(version_code=code,version_name='0.38.0-alpha',url=managed_url(checksum),sha256=checksum,size=len(raw),notes='Update',confirm=True)|changes
     def register(self,uid,installation='a'*32,push='abc:abcdef_123456789',version_code=38):
         return self.call(uid,'device_register',installation=installation,push_token=push,version_code=version_code)
-    def test_release_permissions_and_validation(self):
-        for uid in (2,3,4):
-            with self.assertRaises(ChatError): self.call(uid,'release_publish',**self.release())
-        for changes in ({'confirm':False},{'sha256':'wrong'},{'size':0},{'version_code':True},{'notes':None},{'url':'https://evil.example.org/a.apk'}):
-            with self.assertRaises(ChatError): self.call(1,'release_publish',**self.release(**changes))
-        self.assertIsNone(self.call(3,'release_latest')['release'])
-    def test_latest_and_monotonic(self):
-        self.call(1,'release_publish',**self.release())
-        self.assertTrue(self.call(3,'release_latest',version_code=37)['update_available'])
-        self.assertFalse(self.call(3,'release_latest',version_code=38)['update_available'])
-        for code in (37,38):
-            with self.assertRaises(ChatError): self.call(1,'release_publish',**self.release(code))
-        self.now+=1; self.call(1,'release_publish',**self.release(39,version_name='0.39'))
-        self.assertEqual(self.call(3,'release_latest')['release']['version_code'],39)
-        self.assertNotIn('publisher',self.call(3,'release_latest')['release'])
-    def test_legacy_releases_no_longer_emit_android_update_notifications(self):
-        # Android app checks GitHub Releases directly. Old Bothost release rows
-        # must not create spurious update notifications after migration.
-        self.call(1,'release_publish',**self.release())
-        feed=self.call(3,'notifications')['notifications']
-        self.assertFalse(any(item.get('kind')=='update' for item in feed))
-        self.call(3,'notification_settings_set',updates=False)
-        self.assertFalse(any(item.get('kind')=='update' for item in self.call(3,'notifications')['notifications']))
+    def test_retired_release_catalogue(self):
+        self.assertEqual(self.call(3,'release_latest',version_code=1),
+                         {'release':None,'update_available':False})
+        for action in ('release_publish','release_stage','release_promote','release_activate'):
+            with self.assertRaises(ChatError) as denied:
+                self.call(1,action)
+            self.assertEqual(denied.exception.status,404)
 
-    def test_candidate_is_private_until_owner_promotion(self):
-        staged=self.call(1,'release_stage',**self.release())['release']
-        self.assertEqual(self.call(1,'release_candidate_latest')['release']['sha256'],staged['sha256'])
-        self.assertIsNone(self.call(3,'release_latest')['release'])
-        self.assertFalse(any(e['kind']=='update' for e in self.call(3,'notifications')['notifications']))
-        for uid in (2,3):
-            for action in ('release_candidate_latest','release_promote','release_download_access'):
-                with self.assertRaises(ChatError): self.call(uid,action,version_code=38,sha256=staged['sha256'],tested=True,confirm=True)
-        with self.assertRaises(ChatError): self.call(1,'release_promote',version_code=38,sha256=staged['sha256'],confirm=True)
-        self.call(1,'release_promote',version_code=38,sha256=staged['sha256'],tested=True,confirm=True)
-        self.assertEqual(self.call(3,'release_latest')['release']['version_code'],38)
-        self.assertIsNone(self.call(1,'release_candidate_latest')['release'])
-        self.assertFalse(any(e['kind']=='update' for e in self.call(3,'notifications')['notifications']))
-
-    def test_legacy_storage_is_not_mutated_by_android_chat_actions(self):
-        from party_android_apk import managed_url
-        directory=Path(os.environ['SCM_PARTY_APK_DIR']);directory.mkdir(exist_ok=True)
-        def fixture(code):
-            raw=('release-'+str(code)).encode()
-            checksum=hashlib.sha256(raw).hexdigest()
-            (directory/(checksum+'.apk')).write_bytes(raw)
-            return dict(version_code=code,version_name=str(code),url=managed_url(checksum),sha256=checksum,size=len(raw),notes='',confirm=True)
-        def promote(r):
-            self.call(1,'release_promote',version_code=r['version_code'],sha256=r['sha256'],tested=True,confirm=True)
-        def exists(r):
-            return (directory/(r['sha256']+'.apk')).exists()
-        a=fixture(40);self.call(1,'release_stage',**a);promote(a)
-        b=fixture(41);self.call(1,'release_stage',**b)
-        self.assertTrue(exists(a));self.assertTrue(exists(b))
-        c=fixture(42);self.call(1,'release_stage',**c)
-        self.assertTrue(exists(a));self.assertTrue(exists(b));self.assertTrue(exists(c))
-        with self.assertRaises(ChatError): self.call(1,'release_download_access',sha256=b['sha256'])
-        self.assertEqual(self.call(3,'release_latest',version_code=1)['release']['version_code'],40)
-        with self.assertRaises(ChatError): self.call(3,'release_download_access',sha256=c['sha256'])
-        promote(c)
-        self.assertTrue(exists(a));self.assertTrue(exists(c))
-        with self.assertRaises(ChatError): self.call(3,'release_download_access',sha256=a['sha256'])
-        self.assertEqual(self.call(3,'release_latest',version_code=1)['release']['version_code'],42)
-        self.assertEqual(len(self.call(1,'release_history')['releases']),2)
-        unrelated=directory/'notes.txt';unrelated.write_text('keep')
-        orphan=directory/('f'*64+'.apk');orphan.write_bytes(b'orphan')
-        # Decommissioning must not silently erase legacy APK files or other
-        # Bothost data. Cleanup is a separate, explicitly approved operation.
-        self.assertTrue(unrelated.exists());self.assertTrue(orphan.exists())
-        self.assertTrue(exists(a));self.assertTrue(exists(b));self.assertTrue(exists(c))
-
-    def test_approved_url(self):
-        self.assertTrue(approved_url('https://downloads.example.org/a/b.apk'))
-        for url in ('http://downloads.example.org/a.apk','https://downloads.example.org.evil/a.apk','https://downloads.example.org@evil.org/a.apk','https://downloads.example.org:443/a.apk','https://downloads.example.org/a.apk?key=1','https://downloads.example.org/../a.apk','https://downloads.example.org/a%2f.apk','https://downloads.example.org//a.apk','https://downloads.example.org/a.apk#x'):
-            self.assertFalse(approved_url(url),url)
-        with patch.dict(os.environ,{'SCM_PARTY_APK_HOST':''}): self.assertFalse(approved_url('https://downloads.example.org/a.apk'))
     def test_device_registration_refresh_and_unregister(self):
         self.assertEqual(self.register(3),{'ok':True,'push_delivery':'not_configured'})
         self.register(3,push='def:abcdef_123456789',version_code=39)

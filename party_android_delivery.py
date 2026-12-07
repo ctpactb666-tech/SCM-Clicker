@@ -4,9 +4,7 @@ No push is sent until a provider and Android client are configured.
 import asyncio
 import hashlib
 import json
-import os
 import re
-from urllib.parse import urlsplit
 from sqlalchemy import (Table, Column, String, BigInteger, Float, Boolean, Text,
                         Integer, select, insert, delete, func, and_, or_)
 from party_android_store import digest, SESSIONS
@@ -46,142 +44,8 @@ def install(md):
     return devices, releases
 
 
-def latest_release(conn):
-    from party_android_chat import RELEASE
-    row = conn.execute(select(RELEASE).order_by(RELEASE.c.version_code.desc()).limit(1)).mappings().first()
-    return {k: v for k, v in row.items() if k != 'publisher'} if row else None
-
-
-def approved_url(value):
-    # Host must be explicitly configured, with no userinfo, redirects, queries or fragments in metadata.
-    # Client must independently verify final URL, package signer and SHA256.
-    host = os.getenv('SCM_PARTY_APK_HOST', '').strip().lower()
-    if not host or not isinstance(value, str) or len(value) > 1024 or not value.isascii() or any(c.isspace() for c in value):
-        return False
-    try:
-        parsed = urlsplit(value)
-        return (parsed.scheme == 'https' and parsed.netloc.lower() == host and parsed.hostname == host
-                and parsed.port is None and not parsed.query and not parsed.fragment
-                and re.fullmatch(r'/[A-Za-z0-9_./-]+\.apk', parsed.path) is not None
-                and all(p not in ('.', '..', '') for p in parsed.path.split('/')[1:]))
-    except ValueError:
-        return False
-
-
-def candidate_table(conn=None):
-    from party_android_chat import RELEASE
-    return RELEASE.metadata.tables['party_android_release_candidates']
-
-
-def candidate_latest(conn):
-    t=candidate_table()
-    row=conn.execute(select(t).order_by(t.c.version_code.desc()).limit(1)).mappings().first()
-    return dict(row) if row else None
-
-
-def release_fields(data, uid, now):
-    from party_android_chat import ChatError, number
-    if data.get('confirm') is not True: raise ChatError('confirmation_required')
-    code=number(data.get('version_code'),1,2147483647)
-    version=data.get('version_name'); url=data.get('url'); checksum=data.get('sha256'); notes=data.get('notes','')
-    size=number(data.get('size'),1,1024**3)
-    if (not isinstance(version,str) or not re.fullmatch(r'[A-Za-z0-9._+-]{1,40}',version)
-            or not approved_url(url) or not isinstance(checksum,str) or not re.fullmatch(r'[0-9a-f]{64}',checksum)
-            or not isinstance(notes,str) or len(notes)>4000 or '\x00' in notes):
-        raise ChatError('invalid_release')
-    from party_android_apk import managed_url, root, file_matches
-    directory=root()
-    if directory is None or url!=managed_url(checksum) or not file_matches(directory/(checksum+'.apk'),checksum,size):
-        raise ChatError('invalid_apk')
-    return dict(version_code=code,version_name=version,url=url,sha256=checksum,size=size,notes=notes,created=now,publisher=uid)
-
-
-def stage_candidate(conn, uid, now, data):
-    from party_android_chat import ChatError
-    values=release_fields(data,uid,now)
-    old=latest_release(conn); previous=candidate_latest(conn)
-    code=values['version_code']
-    if old and code<=old['version_code']: raise ChatError('version_not_increasing',409)
-    if previous and code<=previous['version_code']:
-        if code==previous['version_code'] and values['sha256']==previous['sha256']:
-            return {'release':previous,'candidate':True,'already_staged':True}
-        raise ChatError('version_not_increasing',409)
-    conn.execute(insert(candidate_table()).values(**values))
-    return {'release':candidate_latest(conn),'candidate':True}
-
-
 def handle(conn, uid, role, token, now, action, data):
     from party_android_chat import DEVICE, RELEASE, ChatError, number
-    if action in ('release_activation_status', 'release_activate'):
-        from party_android_activation import handle_activation
-        return handle_activation(conn, uid, role, now, action, data)
-    if action == 'release_upload_access':
-        from party_android_activation import require_activated
-        require_activated(conn, uid, role)
-        return {'ok':True}
-    if action == 'release_download_access':
-        checksum=data.get('sha256')
-        from party_android_apk import managed_url
-        url=managed_url(checksum)
-        latest=latest_release(conn)
-        row=latest if url and latest and latest['sha256']==checksum and latest['url']==url else None
-        if not row:
-            from party_android_activation import require_activated
-            try: require_activated(conn,uid,role)
-            except ChatError: raise ChatError('not_found',404) from None
-            candidate=candidate_latest(conn)
-            row=candidate if url and candidate and candidate['sha256']==checksum and candidate['url']==url and (not latest or candidate['version_code']>latest['version_code']) else None
-        if not row: raise ChatError('not_found',404)
-        return {'size':row['size']}
-    if action in ('release_candidate_latest','release_stage','release_promote'):
-        from party_android_activation import require_activated
-        require_activated(conn,uid,role)
-        if action=='release_candidate_latest':
-            return {'release':candidate_latest(conn)}
-        if action=='release_stage':
-            return stage_candidate(conn,uid,now,data)
-        if data.get('confirm') is not True or data.get('tested') is not True:
-            raise ChatError('confirmation_required')
-        staged=candidate_latest(conn)
-        code=number(data.get('version_code'),1,2147483647)
-        if not staged or code!=staged['version_code'] or data.get('sha256')!=staged['sha256']:
-            raise ChatError('stale_selection',409)
-        # Keep public catalogue untouched until explicit owner approval.
-        values=release_fields({**staged,'confirm':True},uid,now)
-        old=latest_release(conn)
-        if old and code<=old['version_code']: raise ChatError('version_not_increasing',409)
-        conn.execute(insert(RELEASE).values(**values))
-        conn.execute(delete(candidate_table()).where(candidate_table().c.version_code<=code))
-        return {'release':latest_release(conn)}
-    if action == 'release_history':
-        from party_android_activation import require_activated
-        require_activated(conn, uid, role)
-        before=number(data.get('before',2147483648),1,2147483648)
-        return {'releases':[dict(r) for r in conn.execute(select(RELEASE).where(RELEASE.c.version_code<before).order_by(RELEASE.c.version_code.desc()).limit(50)).mappings()]}
-    if action == 'release_latest':
-        release = latest_release(conn)
-        code = number(data.get('version_code', 0), 0, 2147483647)
-        return {'release': release, 'update_available': bool(release and release['version_code'] > code)}
-    if action == 'release_publish':
-        from party_android_activation import require_activated
-        require_activated(conn, uid, role)
-        if data.get('confirm') is not True: raise ChatError('confirmation_required')
-        code = number(data.get('version_code'), 1, 2147483647)
-        version = data.get('version_name'); url = data.get('url'); checksum = data.get('sha256'); notes = data.get('notes','')
-        size = number(data.get('size'), 1, 1024**3)
-        if (not isinstance(version,str) or not re.fullmatch(r'[A-Za-z0-9._+-]{1,40}',version)
-                or not approved_url(url) or not isinstance(checksum,str) or not re.fullmatch(r'[0-9a-f]{64}',checksum)
-                or not isinstance(notes,str) or len(notes)>4000 or '\x00' in notes):
-            raise ChatError('invalid_release')
-        from party_android_apk import managed_url, root, file_matches
-        directory=root()
-        if directory is None or url!=managed_url(checksum) or not file_matches(directory/(checksum+'.apk'),checksum,size):
-            raise ChatError('invalid_apk')
-        old = latest_release(conn)
-        if old and code <= old['version_code']: raise ChatError('version_not_increasing',409)
-        conn.execute(insert(RELEASE).values(version_code=code,version_name=version,url=url,sha256=checksum,
-            size=size,notes=notes,created=now,publisher=uid))
-        return {'release':latest_release(conn)}
     installation = data.get('installation')
     if not isinstance(installation,str) or not re.fullmatch(r'[a-f0-9]{32,64}',installation):
         raise ChatError('invalid_installation')

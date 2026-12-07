@@ -209,12 +209,12 @@ class Chat:
                 except ValueError: raise ChatError('invalid_avatar')
                 upsert(conn,table,key,{'avatar':avatar,'avatar_version':version,'avatar_updated':now})
                 return {'avatar_version':version}
-            if action == 'release_latest' and self.actor == current_actor:
+            if action == 'release_latest':
                 number(data.get('version_code', 0), 0, 2147483647)
                 return {'release':None,'update_available':False}
-            if action.startswith('release_') and self.actor == current_actor:
+            if action.startswith('release_'):
                 raise ChatError('unknown_action',404)
-            if action in ('device_register','device_unregister','release_latest','release_publish','release_stage','release_candidate_latest','release_promote','release_history','release_upload_access','release_download_access','release_activation_status','release_activate'):
+            if action in ('device_register','device_unregister'):
                 from party_android_delivery import handle
                 # Production actor always uses a real persistent session.
                 return handle(conn,uid,role,token,now,action,data)
