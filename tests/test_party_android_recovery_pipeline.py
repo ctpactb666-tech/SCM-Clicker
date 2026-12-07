@@ -63,6 +63,17 @@ class PipelineTests(unittest.TestCase):
             self.assertEqual(tuple(conn.execute(select(tables[0])).one()),(99,500))
         with clicker.connect() as conn:
             self.assertEqual(tuple(conn.execute(select(tables[1])).one()),(42,500))
+        if clicker.dialect.name == 'postgresql':
+            from party_android_recovery_barrier import _lock, WriteBarrierError
+            with clicker.begin() as blocker:
+                _lock(blocker, (42,99))
+                with self.assertRaisesRegex(WriteBarrierError, 'identity_busy'):
+                    run()
+                with primary.connect() as conn:
+                    self.assertEqual(conn.execute(select(JOURNAL.c.state)).scalar_one(), 'moving')
+                    self.assertEqual(len(conn.execute(select(CHECKPOINTS)).all()), 1)
+                    self.assertEqual(set(conn.execute(select(BARRIERS.c.user_id)).scalars()), {42,99})
+                self.assertEqual(tuple(blocker.execute(select(tables[1])).one()), (42,500))
         result = run()
         with self.assertRaisesRegex(MigrationJournalError,'manual_review_required'):
             run()
