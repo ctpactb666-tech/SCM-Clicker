@@ -31,6 +31,13 @@ class AboutTest(unittest.TestCase):
             conn.execute(update(table).where(table.c.key=='team').values(value='Тестер|123|Test\nМодератор|456|Staff'))
         self.assertEqual(self.call(2,'about_get')['history'],HISTORY)
         self.assertEqual([r['contact'] for r in self.call(2,'about_get')['team']],['123'])
+    def test_about_owner_configuration(self):
+        from party_android_about import owner_id
+        with patch.dict('os.environ',{'SCM_ABOUT_OWNER_ID':'2','SCM_RELEASE_OWNER_ID':'1'}):
+            self.assertEqual(owner_id(),2)
+        with patch.dict('os.environ',{'SCM_ABOUT_OWNER_ID':'invalid','SCM_RELEASE_OWNER_ID':'1'}):
+            self.assertIsNone(owner_id())
+
     def test_owner_edit_and_donation_visibility(self):
         self.assertIn('@Scm_maria',[r['contact'] for r in self.call(2,'about_get')['team']])
         with self.assertRaises(ChatError): self.call(2,'about_save',confirm=True,history='x',team='')
