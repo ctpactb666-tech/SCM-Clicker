@@ -207,6 +207,7 @@ const fs=require('fs'),assert=require('node:assert/strict');
  await page.locator('#betPanel .close').click();
  await page.locator('#allin').click();await page.locator('#betMaxButton').click();await page.locator('#betValue').click();await page.waitForFunction(()=>!document.getElementById('betPanel').open);
  assert.equal(actions.filter(a=>a.action==='allin').length,1,'Only a confirmed maximum stake triggers all-in');
+ await page.waitForFunction(()=>!polling&&!busy);
  full=true;boardCards=['7d','Kc','2d'];await page.evaluate(()=>refresh());
  await page.waitForFunction(()=>document.querySelectorAll('.seat:not(.empty)').length===9);
  assert.equal(await page.locator('#board .card.board-new').count(),3,'Flop cards must be shown one after another');
