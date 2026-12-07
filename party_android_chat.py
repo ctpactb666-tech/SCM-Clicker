@@ -627,10 +627,6 @@ def install_routes(app):
             return response({'error':'invalid_request'},400)
         try:
             result=await run_background_db(service.call,token,action,data,operation_label=f"android.chat.{action}")
-            # Authenticated legacy clients may still poll this endpoint, but
-            # never advertise obsolete APKs whose download routes were retired.
-            if action == 'release_latest':
-                return response({'release':None,'update_available':False})
             if action in ('send','edit','delete','delete_many','reaction','pin','clear','mute') and data.get('room')=='scm':
                 from party_android_delivery import wake_scm_chat
                 wake_scm_chat(app)
