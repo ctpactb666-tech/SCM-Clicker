@@ -161,7 +161,7 @@ class Chat:
             # All mutations retain the existing exclusive transaction lock.
             read_only = action in ('sync','chat_live_revision','chat_delta',
                                    'notifications','notification_settings','realtime_state',
-                                   'release_latest','profile','messages')
+                                   'release_latest','update_gate','profile','messages')
             if conn.dialect.name == 'sqlite':
                 conn.exec_driver_sql('BEGIN' if read_only else 'BEGIN IMMEDIATE')
             elif conn.dialect.name == 'postgresql':
@@ -212,6 +212,20 @@ class Chat:
             if action == 'release_latest':
                 number(data.get('version_code', 0), 0, 2147483647)
                 return {'release':None,'update_available':False}
+            if action in ('update_gate','update_publish'):
+                from models import Settings
+                with Session(bind=conn) as session:
+                    row=session.query(Settings).filter_by(key='android_public_version').first()
+                    published=int(row.value) if row and str(row.value).isdigit() else 0
+                    if action=='update_publish':
+                        if not root: raise ChatError('forbidden',403)
+                        code=number(data.get('version_code'),1,2147483647)
+                        if code<published: raise ChatError('invalid_version')
+                        if row: row.value=str(code)
+                        else: session.add(Settings(key='android_public_version',value=str(code)))
+                        session.flush()
+                        published=code
+                    return {'published':published,'tester':root}
             if action.startswith('release_'):
                 raise ChatError('unknown_action',404)
             if action in ('device_register','device_unregister'):
@@ -609,7 +623,7 @@ def install_routes(app):
     from models import engine
     from party_android_auth import enabled
     service = Chat(engine)
-    actions = {'rooms','support','create','members','rename','archive','delete_room','archived_rooms','messages','send','edit','delete','delete_many','reaction','pin','clear','mute','audit','heartbeat','profile','avatar_set','avatar_get','avatar_remove','user_profile','room_details','room_avatar_set','room_avatar_get','mark_read','sync','chat_delta','notification_settings','notification_settings_set','notifications','notification_ack','device_register','device_unregister','release_latest','about_get','about_save','donation_submit','donation_review','donation_invoice','donation_comment','stars_invoice'}
+    actions = {'rooms','support','create','members','rename','archive','delete_room','archived_rooms','messages','send','edit','delete','delete_many','reaction','pin','clear','mute','audit','heartbeat','profile','avatar_set','avatar_get','avatar_remove','user_profile','room_details','room_avatar_set','room_avatar_get','mark_read','sync','chat_delta','notification_settings','notification_settings_set','notifications','notification_ack','device_register','device_unregister','release_latest','update_gate','update_publish','about_get','about_save','donation_submit','donation_review','donation_invoice','donation_comment','stars_invoice'}
     async def endpoint(request):
         def response(data,status=200):
             return web.json_response(data,status=status,headers={'Cache-Control':'no-store'})
