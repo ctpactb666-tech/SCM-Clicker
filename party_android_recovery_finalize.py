@@ -3,7 +3,7 @@ import secrets
 from sqlalchemy import select, insert
 from party_android_recovery_journal import JOURNAL, EVENTS, MigrationJournalError
 from party_android_recovery_barrier import BARRIERS, _lock
-from party_android_recovery_revocation import revoke_cutover_credentials
+from party_android_recovery_revocation import revoke_cutover_credentials, PENDING, SESSIONS, CHALLENGES, APPROVALS, PROOFS, DEVICES
 
 def revoke_after_move(store, migration_id):
     """Revoke native credentials and record the event atomically.
@@ -23,11 +23,14 @@ def revoke_after_move(store, migration_id):
         if barriers != {uid:migration_id for uid in ids}:
             raise MigrationJournalError('barrier_incomplete')
         now = store.clock()
-        counts = revoke_cutover_credentials(conn, *ids, now)
         existing = conn.execute(select(EVENTS.c.event_id).where(
             EVENTS.c.migration_id == migration_id,
             EVENTS.c.event_type == 'credentials_revoked')).first()
-        if existing is None:
+        if existing is not None:
+            counts = {table.name: 0 for table in
+                      (PENDING, SESSIONS, CHALLENGES, APPROVALS, PROOFS, DEVICES)}
+        else:
+            counts = revoke_cutover_credentials(conn, *ids, now)
             conn.execute(insert(EVENTS).values(event_id=secrets.token_hex(16),
                 migration_id=migration_id,event_type='credentials_revoked',recorded_at=now))
         return {'state':'credentials_revoked','counts':counts,'release_allowed':False}
