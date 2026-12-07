@@ -1699,11 +1699,23 @@ async def boxing_api(req):
 
 def principal(req):
     from clicker_api import valid_init
-    user = valid_init(req.headers.get('X-Telegram-Init-Data', ''))
-    if not user: raise web.HTTPUnauthorized(text=encode({'error': 'Откройте SCM City через бота в Telegram'}), content_type='application/json')
     from game_profile_access import require_primary_game_profile
-    require_primary_game_profile(int(user['id']))
-    return int(user['id'])
+    authorization = req.headers.get('Authorization')
+    if authorization is not None:
+        from party_android_auth import enabled, validate, TOKEN
+        token = authorization[7:] if authorization.startswith('Bearer ') else ''
+        if not enabled() or not TOKEN.fullmatch(token):
+            raise web.HTTPUnauthorized(text=encode({'error':'unauthorized'}), content_type='application/json')
+        uid, reason, expiry = validate(token)
+        if uid is None or expiry <= 0:
+            raise web.HTTPUnauthorized(text=encode({'error':'unauthorized'}), content_type='application/json')
+    else:
+        user = valid_init(req.headers.get('X-Telegram-Init-Data', ''))
+        if not user:
+            raise web.HTTPUnauthorized(text=encode({'error':'unauthorized'}), content_type='application/json')
+        uid = int(user['id'])
+    require_primary_game_profile(int(uid))
+    return int(uid)
 
 
 async def state_api(req):
