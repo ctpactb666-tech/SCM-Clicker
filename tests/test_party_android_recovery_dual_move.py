@@ -49,6 +49,23 @@ class DualMoveTests(unittest.TestCase):
             self.assertEqual(tuple(conn.execute(select(tables[0])).one()),(99,500))
         with clicker.connect() as conn:
             self.assertEqual(tuple(conn.execute(select(tables[1])).one()),(42,500))
+        # Simulate a busy Clicker identity after the primary commit.
+        from party_android_recovery_barrier import WriteBarrierError
+        def busy_clicker(conn, ids, *, wait=True):
+            if conn.engine is clicker:
+                self.assertFalse(wait)
+                raise WriteBarrierError('identity_busy')
+            return _lock(conn, ids, wait=wait)
+        with patch('party_android_recovery_dual_move._lock', side_effect=busy_clicker):
+            with self.assertRaisesRegex(WriteBarrierError, 'identity_busy'):
+                run()
+        with primary.connect() as conn:
+            self.assertEqual(conn.execute(select(JOURNAL.c.state)).scalar_one(), 'moving')
+            self.assertEqual(len(conn.execute(select(CHECKPOINTS)).all()), 1)
+            self.assertEqual(set(conn.execute(select(BARRIERS.c.user_id)).scalars()), {42,99})
+        with clicker.connect() as conn:
+            self.assertEqual(tuple(conn.execute(select(tables[1])).one()), (42,500))
+            self.assertEqual(len(conn.execute(select(CHECKPOINTS)).all()), 0)
         result = run()
         self.assertEqual(result,run())
         self.assertEqual(result['state'],'moved')
