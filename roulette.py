@@ -513,7 +513,7 @@ async def spin(req):
         try:
             # Reject frozen accounts before wallet, spin or inventory changes.
             from party_android_recovery_barrier import guard_writes
-            guard_writes(db.connection(), uid)
+            guard_writes(db.connection(), uid, wait=False)
             # Same lock as transfers and Clicker purchases, BOT DB is source of truth.
             balance = locked_transfer_balance(db, uid)
             if sanctioned(db, uid, BotUserBlock, Settings):
@@ -597,6 +597,8 @@ async def spin(req):
                        "config": {**conf, "prizes": wheel_summary(conf)}})
         except __import__('party_android_recovery_barrier').WriteBarrierError as exc:
             db.rollback()
+            if str(exc) == 'identity_busy':
+                return j({'error':'Аккаунт временно занят, повторите запрос'},409)
             if str(exc) != 'account_frozen': raise
             return j({'error':'Аккаунт временно заморожен для переноса Telegram ID'},409)
         except Exception:
