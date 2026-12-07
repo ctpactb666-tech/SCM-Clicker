@@ -1748,6 +1748,7 @@ class Database:
             # Always lock in the same order (primary admission, then slot #2).
             # SQLite requires a write lock before aggregate capacity checks.
             self._lock_primary_collection_capacity()
+            self._guard_migration_wallet(user_id, android_actor or 0)
             second = (self.db.query(CollectionSlot).filter_by(slot_number=2)
                       .with_for_update().first())
             if second is None or second.status != "open":
@@ -2220,6 +2221,7 @@ class Database:
             if self.db.get_bind().dialect.name == "sqlite":
                 from sqlalchemy import text
                 self.db.execute(text("BEGIN IMMEDIATE"))
+            self._guard_migration_wallet(user_id)
             slot = self.db.query(CollectionSlot).filter_by(slot_number=2).with_for_update().first()
             topup = self.db.query(CollectionTopup).filter_by(id=topup_id, collection_id=slot.id if slot else -1, user_id=user_id).with_for_update().first()
             if (slot is None or slot.status != "open" or slot.mode == "test"
@@ -2437,6 +2439,7 @@ class Database:
             if slot_number == 2 and self.db.get_bind().dialect.name == "sqlite":
                 from sqlalchemy import text
                 self.db.execute(text("BEGIN IMMEDIATE"))
+            self._guard_migration_wallet(user_id)
             slot = (self.db.query(CollectionSlot)
                     .filter_by(slot_number=slot_number).with_for_update().first())
             if require_identity:
@@ -2980,6 +2983,7 @@ class Database:
             if slot_number == 2 and self.db.get_bind().dialect.name == "sqlite":
                 from sqlalchemy import text
                 self.db.execute(text("BEGIN IMMEDIATE"))
+            self._guard_migration_wallet(user_id, android_actor or 0)
             # Lock collection status before entry, matching collection closing
             # lock order. A late review cannot race with finalization.
             slot = (self.db.query(CollectionSlot)
