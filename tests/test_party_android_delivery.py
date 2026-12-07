@@ -22,6 +22,8 @@ class DeliveryTests(unittest.TestCase):
             if uid is None: raise ChatError('unauthorized',401)
             return uid,{1:'superadmin',2:'admin'}.get(uid,'user'),f'Player {uid}'
         self.chat=Chat(self.engine,actor,lambda:self.now)
+        # Initialize shared chat rooms before taking realtime baselines.
+        self.call(1,'rooms')
     def call(self,actor_id,action,**data): return self.chat.call(self.tokens[actor_id],action,data)
     def register(self,uid,installation='a'*32,push='abc:abcdef_123456789',version_code=38):
         return self.call(uid,'device_register',installation=installation,push_token=push,version_code=version_code)
