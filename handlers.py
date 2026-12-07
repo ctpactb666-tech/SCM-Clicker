@@ -22861,39 +22861,42 @@ async def collector_ready_invite_watchdog(bot, interval=10):
                     )
                     if not ready:
                         continue
-                    for raw_id in ready["pending_admin_ids"]:
-                        # A bot cannot DM admins who never pressed /start.
-                        # Avoid retrying/logging a blocked chat every 10 seconds.
-                        error_key = (slot, ready["token"], str(raw_id))
-                        now = asyncio.get_running_loop().time()
-                        if now - _ready_invite_failed_dm_at.get(error_key, -1e9) < 120:
-                            continue
-                        try:
-                            sent = await bot.send_message(
-                                int(raw_id),
-                                f"✅ СБОР №{slot} СОБРАН!\n"
-                                f"━━━━━━━━━━━━━━━━━━━━━━\n"
-                                f"👥 Участников: {ready['participants']}\n"
-                                f"👑 Собиратель: {ready['collector_nick']}\n"
-                                f"🏷 Игровой тег: {ready['collector_tag']}\n\n"
-                                "Нажмите кнопку — список уйдёт в топик "
-                                f"сбора №{slot}, а участники получат приглашения. "
-                                "Повторный ввод ника и тега не нужен.",
-                                reply_markup=_ready_invite_inline_keyboard(ready),
-                                parse_mode=None,
-                            )
-                        except Exception:
-                            _ready_invite_failed_dm_at[error_key] = now
-                            logger.exception(
-                                "Не удалось отправить готовность сбора №%s админу %s",
-                                slot, raw_id,
-                            )
-                        else:
-                            _ready_invite_failed_dm_at.pop(error_key, None)
-                            await _run_bot_db(
-                                _mark_ready_invite_alert,
-                                slot, ready["token"], raw_id, getattr(sent, "message_id", None),
-                            )
+                    limit = asyncio.Semaphore(4)
+                    async def notify_admin(raw_id):
+                        async with limit:
+                            # A bot cannot DM admins who never pressed /start.
+                            # Avoid retrying/logging a blocked chat every 10 seconds.
+                            error_key = (slot, ready["token"], str(raw_id))
+                            now = asyncio.get_running_loop().time()
+                            if now - _ready_invite_failed_dm_at.get(error_key, -1e9) < 120:
+                                return
+                            try:
+                                sent = await bot.send_message(
+                                    int(raw_id),
+                                    f"✅ СБОР №{slot} СОБРАН!\n"
+                                    f"━━━━━━━━━━━━━━━━━━━━━━\n"
+                                    f"👥 Участников: {ready['participants']}\n"
+                                    f"👑 Собиратель: {ready['collector_nick']}\n"
+                                    f"🏷 Игровой тег: {ready['collector_tag']}\n\n"
+                                    "Нажмите кнопку — список уйдёт в топик "
+                                    f"сбора №{slot}, а участники получат приглашения. "
+                                    "Повторный ввод ника и тега не нужен.",
+                                    reply_markup=_ready_invite_inline_keyboard(ready),
+                                    parse_mode=None,
+                                )
+                            except Exception:
+                                _ready_invite_failed_dm_at[error_key] = now
+                                logger.exception(
+                                    "Не удалось отправить готовность сбора №%s админу %s",
+                                    slot, raw_id,
+                                )
+                            else:
+                                _ready_invite_failed_dm_at.pop(error_key, None)
+                                await _run_bot_db(
+                                    _mark_ready_invite_alert,
+                                    slot, ready["token"], raw_id, getattr(sent, "message_id", None),
+                                )
+                    await asyncio.gather(*(notify_admin(uid) for uid in ready["pending_admin_ids"]))
         except asyncio.CancelledError:
             raise
         except Exception:
