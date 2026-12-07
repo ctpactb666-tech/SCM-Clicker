@@ -23547,7 +23547,7 @@ async def _dispatch_second_invites(bot, data, answer, report, clear):
                 and collector["user_id"] > 0 else None
             )
             names = {p.user_id: p.display_name or str(p.user_id) for p in entries}
-        pending = [uid for uid in batch["recipients"] if uid not in batch["attempted"]]
+        pending = [uid for uid in batch["recipients"] if uid not in batch["attempted"] or uid in batch["failed"]]
     except (ValueError, TypeError, KeyError) as exc:
         await answer(str(exc)[:180], show_alert=True)
         return

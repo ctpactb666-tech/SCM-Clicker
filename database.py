@@ -1309,7 +1309,7 @@ class Database:
         return slot, settings
 
     def start_collection_two_game_invites(self, collector: dict):
-        """Persist a round-local recipient snapshot; resumes never re-send attempted IDs.
+        """Persist a round-local recipient snapshot; resumes may retry explicitly failed IDs.
 
         Successful and failed attempts are recorded independently. Marking an
         attempt BEFORE Telegram send guarantees a repeated callback will not
@@ -1386,10 +1386,13 @@ class Database:
                 raise ValueError("Получатель отсутствует в рассылке")
             attempted = batch["attempted"]
             if result is None:
-                if user_id in attempted:
+                if user_id in batch["delivered"] or (user_id in attempted and user_id not in batch["failed"]):
                     self.db.rollback()
                     return False
-                attempted.append(user_id)
+                if user_id in batch["failed"]:
+                    batch["failed"].remove(user_id)
+                if user_id not in attempted:
+                    attempted.append(user_id)
             else:
                 if user_id not in attempted:
                     raise ValueError("Сначала зарезервируйте отправку")
