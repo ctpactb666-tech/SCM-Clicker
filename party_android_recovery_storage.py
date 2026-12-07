@@ -19,8 +19,14 @@ def database_boundary(bot_url=None, clicker_url=None):
     try:
         bot=make_url(bot_url)
         clicker=make_url(clicker_url)
-    except Exception as exc:
-        raise StorageBoundaryError('invalid_database_configuration') from exc
+    except Exception:
+        raise StorageBoundaryError('invalid_database_configuration') from None
+    if any(url.get_backend_name() not in ('sqlite', 'postgresql')
+           for url in (bot, clicker)):
+        raise StorageBoundaryError('unsupported_database_backend')
+    if any(url.get_backend_name() == 'postgresql' and not url.database
+           for url in (bot, clicker)):
+        raise StorageBoundaryError('database_name_required')
     # Compare connection identities without emitting credentials. Different
     # URL spellings/parameters may map to the same DB, but must be reviewed.
     # Independent SQLite in-memory connections are separate databases even
