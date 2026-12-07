@@ -141,11 +141,21 @@ def install_worker(app, engine):
     from aiohttp import ClientSession, ClientTimeout
     from db_offload import run_background_db
     from party_android_auth import enabled
+    from party_android_collection_live import _lock, _subscribers
     tasks=[]
     async def worker():
+        signal=asyncio.Event()
+        listener=(asyncio.get_running_loop(),signal)
+        with _lock: _subscribers.add(listener)
+        try:
+            await deliver(signal)
+        finally:
+            with _lock: _subscribers.discard(listener)
+    async def deliver(signal):
         provider=FCM(); cursor=''
         async with ClientSession(timeout=ClientTimeout(total=15)) as http:
             while enabled() and configured():
+                signal.clear()
                 try:
                     ids=await run_background_db(device_batch,engine,cursor)
                     cursor=ids[-1] if len(ids)==BATCH else ''
@@ -156,7 +166,11 @@ def install_worker(app, engine):
                             await run_background_db(finish,engine,job,result)
                 except Exception:
                     LOG.warning('SCM Party push cycle failed')
-                await asyncio.sleep(INTERVAL)
+                try:
+                    await asyncio.wait_for(signal.wait(),timeout=0.25 if cursor else INTERVAL)
+                    cursor=''
+                except asyncio.TimeoutError:
+                    pass
     async def start(app):
         if enabled() and configured(): tasks.append(asyncio.create_task(worker()))
     async def stop(app):
