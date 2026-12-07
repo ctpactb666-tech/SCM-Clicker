@@ -68,8 +68,6 @@ jobs:
           from models import init_db, engine
           from party_android_store import AuthStore
           from party_android_chat import Chat, ChatError
-          from concurrent.futures import ThreadPoolExecutor
-          import hashlib, os
           init_db()
           auth=AuthStore(engine)
           c,p,_=auth.begin()
@@ -80,16 +78,17 @@ jobs:
           assert auth.identity(token)[0]==123
           auth.revoke(token)
           assert auth.identity(token) is None
-          os.environ['SCM_RELEASE_OWNER_ID']='123'
-          os.environ['SCM_RELEASE_ACTIVATION_SHA256']=hashlib.sha256(b'Z'*43).hexdigest()
           chat=Chat(engine,lambda c,t:(123,'superadmin','test'))
-          def activate(_):
-              try: return chat.call('test','release_activate',{'code':'Z'*43})['activated']
-              except ChatError: return False
-          with ThreadPoolExecutor(max_workers=2) as pool:
-              assert sorted(pool.map(activate,range(2)))==[False,True]
+          assert chat.call('test','release_latest',{'version_code':1}) == {'release':None,'update_available':False}
+          for action in ('release_activate','release_activation_status','release_publish','release_stage','release_promote'):
+              try:
+                  chat.call('test',action,{})
+              except ChatError as exc:
+                  assert exc.status == 404
+              else:
+                  raise AssertionError('Retired release operation accepted: '+action)
           init_db()
-          assert Chat(engine,lambda c,t:(123,'superadmin','test')).call('test','release_activation_status')['activated']
+          assert Chat(engine,lambda c,t:(123,'superadmin','test')).call('test','release_latest')['release'] is None
           PY
 
       - name: Exercise Telegram identity migration across two real PostgreSQL databases
