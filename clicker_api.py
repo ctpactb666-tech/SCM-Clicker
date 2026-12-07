@@ -1163,12 +1163,15 @@ def dispatch_pending_tap_credits(db, user_id, *, max_events=100):
         raise ValueError("Invalid user ID")
     if type(max_events) is not int or not 1 <= max_events <= 1000:
         raise ValueError("Invalid batch limit")
+    from party_android_recovery_barrier import guard_writes
+    guard_writes(db.connection(), user_id, wait=False)
     pending = (db.query(ClickerTapOutbox)
                .filter_by(user_id=user_id, delivered_at=None)
                .order_by(ClickerTapOutbox.id)
                .limit(max_events).all())
     delivered = 0
     for row in pending:
+        guard_writes(db.connection(), user_id, wait=False)
         bot_session = _bot_db()
         try:
             chat_id = core_chat_id(bot_session)
