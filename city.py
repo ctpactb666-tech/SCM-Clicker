@@ -1786,6 +1786,43 @@ async def testers_api(req):
         return j({'testers':[serialize(row) for row in assigned], 'players':[serialize(row) for row in candidates]})
 
 
+async def integrity_api(req):
+    from clicker_api import j
+    uid = principal(req)
+    prefix = 'scm_city_integrity_'
+    with SessionLocal() as db:
+        if req.method == 'GET':
+            if not is_super(uid): return j({'error':'forbidden'},403)
+            rows = db.query(Settings).filter(Settings.key.startswith(prefix)).order_by(Settings.key.desc()).limit(200).all()
+            return j({'events':[json.loads(row.value) for row in rows]})
+        try:
+            payload = await req.json()
+            events = payload['events']
+            if not isinstance(events,list) or len(events)>50: raise ValueError()
+            clean = []
+            for event in events:
+                eid, code = event['id'], event['code']
+                if not isinstance(eid,str) or not re.fullmatch(r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}',eid): raise ValueError()
+                if not isinstance(code,str) or not re.fullmatch(r'[a-z_]{1,64}',code): raise ValueError()
+                clean.append((eid,code))
+        except (ValueError,TypeError,KeyError):
+            return j({'error':'invalid_events'},400)
+        if db.get_bind().dialect.name == 'sqlite':
+            db.execute(text('BEGIN IMMEDIATE'))
+        else:
+            db.execute(text('SELECT pg_advisory_xact_lock(:uid)'), {'uid':uid})
+        if not allowed(db,uid): return j({'error':'forbidden'},403)
+        ack=[]
+        for eid,code in clean:
+            key=prefix+str(uid)+'_'+eid
+            if not db.query(Settings).filter_by(key=key).first():
+                db.add(Settings(key=key,value=json.dumps({'uid':uid,'id':eid,'code':code,'received':time.time(),'source':'client_unverified'})))
+                db.flush()
+            ack.append(eid)
+        db.commit()
+        return j({'ack':ack})
+
+
 async def state_api(req):
     from clicker_api import j
     uid = principal(req)
@@ -1840,6 +1877,8 @@ def install_routes(app):
     from city_radio import radio_api
     app.router.add_get('/api/city/radio',_offload(radio_api))
     app.router.add_get('/api/city/access', _offload(access_api))
+    app.router.add_get('/api/city/integrity', _offload(integrity_api))
+    app.router.add_post('/api/city/integrity', _offload(integrity_api))
     app.router.add_post('/api/city/access', _offload(access_api))
     app.router.add_get('/api/city/testers', _offload(testers_api))
     app.router.add_post('/api/city/testers', _offload(testers_api))
