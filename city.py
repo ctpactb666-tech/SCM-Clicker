@@ -1809,7 +1809,7 @@ async def catalog_api(req):
         if not allowed(db, uid): return j({'error': 'SCM City пока закрыт'}, 403)
         prices = public_prices(db)
     return j({'fuel':{'capacity':FUEL_CAPACITY,'per_second':FUEL_PER_SECOND,'empty_speed':EMPTY_CAR_SPEED}, 'items': [{**i,'price':prices[i['id']]} for i in CATALOG], 'prices': prices, 'map': {'w': WIDTH, 'h': HEIGHT, 'buildings': BUILDINGS,
-               'depot': DEPOT, 'landmarks': LANDMARKS, 'parking':PARKING, 'parking_areas':PARKING_AREAS,'walkways':entrance_paths(), 'roads':ROADS,'signals':world.SIGNALS,'pedestrians':world.PEDESTRIANS, 'scenery_cars':SCENERY_CARS,'traffic':TRAFFIC,'walk_speed':55, 'benches':BENCHES}, 'walls': WALLS, 'floors': FLOORS, 'car_colors':CAR_COLORS})
+               'depot': DEPOT, 'landmarks': LANDMARKS, 'parking':PARKING, 'parking_areas':PARKING_AREAS,'walkways':entrance_paths(), 'roads':ROADS,'signals':world.SIGNALS,'pedestrians':world.PEDESTRIANS, 'scenery_cars':SCENERY_CARS,'traffic':TRAFFIC,'walk_speed':55, 'benches':BENCHES}, 'walls': WALLS, 'floors': FLOORS, 'car_colors':CAR_COLORS, 'venues': venues.ROOMS})
 
 
 async def gangs_api(req):
