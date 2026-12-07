@@ -1733,7 +1733,19 @@ class CityTests(unittest.TestCase):
             enter=self.request('venue_enter',item=item)
             result=city.operate(1,enter,101)
             self.assertEqual(result['space']['venue'],item)
-            self.assertEqual(len(result['space']['machines']),3 if item=='ebank' else 5)
+            expected = ({f'atm-{i}': ('atm', '/bank') for i in range(1, 4)}
+                        if item == 'ebank' else {
+                            **{f'slots-{i}': ('slots', '/slots') for i in range(1, 4)},
+                            'poker': ('poker', '/poker'),
+                            'roulette-1': ('roulette', '/casino'),
+                            'roulette-2': ('roulette', '/casino'),
+                            'lobby': ('lobby', '/casino'),
+                        })
+            machines = result['space']['machines']
+            self.assertEqual(len(machines), len(expected))
+            self.assertEqual({m['id']: (m['kind'], m['path']) for m in machines}, expected)
+            for machine in machines:
+                self.assertTrue(city.venues.free('venue:'+item, machine['x'], machine['y']))
             replay=city.operate(1,enter,102);self.assertEqual(replay['self']['scene'],'venue:'+item)
             with self.assertRaises(ValueError):city.operate(1,self.request('venue_app',item=result['space']['machines'][0]['id']),103)
             for machine in result['space']['machines']:
