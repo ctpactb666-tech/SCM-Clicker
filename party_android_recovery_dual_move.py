@@ -60,11 +60,11 @@ def move_both(store, clicker_engine, migration_id, *, primary_coverage, clicker_
                 EVENTS.c.event_type == 'credentials_revoked')).first() is not None:
             raise MigrationJournalError('manual_review_required')
         # Revalidate both committed checkpoints before publishing moved.
-        primary = move_once(conn,migration_id,*ids,coverage=primary_coverage)
+        primary = move_once(conn,migration_id,*ids,coverage=primary_coverage, verify_only=True)
         with clicker_engine.begin() as clicker_conn:
             _lock(clicker_conn, ids, wait=False)
             clicker = move_once(clicker_conn,migration_id,*ids,coverage=clicker_coverage,
-                                profile_table='clicker_accounts')
+                                profile_table='clicker_accounts', verify_only=True)
         now = store.clock()
         changed = conn.execute(update(JOURNAL).where(
             JOURNAL.c.migration_id == migration_id,
