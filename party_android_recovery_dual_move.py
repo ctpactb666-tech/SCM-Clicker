@@ -3,6 +3,7 @@ from sqlalchemy import select, update, insert
 import secrets
 from party_android_recovery_journal import JOURNAL, EVENTS, MigrationJournalError
 from party_android_recovery_checkpoint import move_once
+from party_android_recovery_barrier import _lock
 
 def move_both(store, clicker_engine, migration_id, *, primary_coverage, clicker_coverage):
     """Resume using per-database transactional checkpoints.
@@ -30,6 +31,13 @@ def move_both(store, clicker_engine, migration_id, *, primary_coverage, clicker_
                 conn.execute(insert(EVENTS).values(event_id=secrets.token_hex(16),
                     migration_id=migration_id,event_type='moving',recorded_at=now))
     with store.engine.begin() as conn:
+        # Recheck under the same identity locks used by credential revocation.
+        # The initial journal transaction has already released its locks.
+        _lock(conn, ids)
+        if conn.execute(select(EVENTS.c.event_id).where(
+                EVENTS.c.migration_id == migration_id,
+                EVENTS.c.event_type == 'credentials_revoked')).first() is not None:
+            raise MigrationJournalError('manual_review_required')
         primary = move_once(conn,migration_id,*ids,coverage=primary_coverage)
     with clicker_engine.begin() as conn:
         clicker = move_once(conn,migration_id,*ids,coverage=clicker_coverage,
