@@ -48,6 +48,9 @@ def move_both(store, clicker_engine, migration_id, *, primary_coverage, clicker_
                 EVENTS.c.event_type == 'credentials_revoked')).first() is not None:
             raise MigrationJournalError('manual_review_required')
         with clicker_engine.begin() as conn:
+            # Do not wait on Clicker while holding the primary identity locks.
+            # A busy identity leaves the durable primary checkpoint resumable.
+            _lock(conn, ids, wait=False)
             clicker = move_once(conn,migration_id,*ids,coverage=clicker_coverage,
                                 profile_table='clicker_accounts')
     with store._write() as conn:
