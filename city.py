@@ -716,12 +716,45 @@ def init_city():
     # A missing flag means closed. Never reset an existing setting on restart.
 
 
+ACCESS_FLAG = 'scm_city_access_mode'
+ACCESS_MODES = frozenset(('off', 'admins', 'all'))
+
+
+def access_mode(db):
+    value = db.query(Settings.value).filter_by(key=ACCESS_FLAG).scalar()
+    if value is not None:
+        return value if value in ACCESS_MODES else 'off'
+    return 'all' if db.query(Settings.value).filter_by(key=FLAG).scalar() == '1' else 'admins'
+
+
 def public_enabled(db):
-    return db.query(Settings.value).filter_by(key=FLAG).scalar() == '1'
+    return access_mode(db) == 'all'
 
 
 def allowed(db, uid):
-    return not sanctioned(db, uid, BotUserBlock, Settings) and (is_admin(db, uid) or public_enabled(db))
+    if sanctioned(db, uid, BotUserBlock, Settings):
+        return False
+    mode = access_mode(db)
+    return mode == 'all' or (mode == 'admins' and (is_super(uid) or is_admin(db, uid)))
+
+
+def set_access_mode(uid, mode):
+    if not is_super(uid):
+        raise PermissionError('Только для суперадминистраторов')
+    if not isinstance(mode, str) or mode not in ACCESS_MODES:
+        raise ValueError('Недопустимый режим доступа SCM City')
+    with SessionLocal() as db:
+        if db.get_bind().dialect.name == 'postgresql':
+            db.execute(text('SELECT pg_advisory_xact_lock(:uid)'), {'uid': -734901})
+        elif db.get_bind().dialect.name == 'sqlite':
+            db.execute(text('BEGIN IMMEDIATE'))
+        for key, value in ((ACCESS_FLAG, mode), (FLAG, '1' if mode == 'all' else '0')):
+            row = db.query(Settings).filter_by(key=key).first()
+            if row is None:
+                db.add(Settings(key=key, value=value))
+            else:
+                row.value = value
+        db.commit()
 
 
 def set_public(uid, enabled):
@@ -729,24 +762,14 @@ def set_public(uid, enabled):
         raise PermissionError('Только для суперадминистраторов')
     if type(enabled) is not bool:
         raise ValueError('Ожидается переключатель доступа')
-    with SessionLocal() as db:
-        if db.get_bind().dialect.name == 'postgresql':
-            db.execute(text('SELECT pg_advisory_xact_lock(:uid)'), {'uid': -734901})
-        elif db.get_bind().dialect.name == 'sqlite':
-            db.execute(text('BEGIN IMMEDIATE'))
-        row = db.query(Settings).filter_by(key=FLAG).first()
-        if row is None:
-            db.add(Settings(key=FLAG, value='1' if enabled else '0'))
-        else:
-            row.value = '1' if enabled else '0'
-        db.commit()
+    set_access_mode(uid, 'all' if enabled else 'admins')
 
 
 def require_access(db, uid):
     if sanctioned(db, uid, BotUserBlock, Settings):
         raise PermissionError('Аккаунт SCM заблокирован')
-    if not (is_admin(db, uid) or public_enabled(db)):
-        raise PermissionError('SCM City пока доступен только администраторам и суперадминистраторам')
+    if not allowed(db, uid):
+        raise PermissionError('SCM City недоступен для вашего аккаунта')
 
 
 def guard_city_accounts(db, *uids):
