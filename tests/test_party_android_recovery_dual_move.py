@@ -3,7 +3,7 @@ import unittest
 from unittest.mock import patch
 from sqlalchemy import create_engine, MetaData, Table, Column, BigInteger, Integer, select, insert
 from party_android_store import AuthStore, PENDING
-from party_android_recovery_journal import JOURNAL, EVENTS
+from party_android_recovery_journal import JOURNAL, EVENTS, MigrationJournalError
 from party_android_recovery_barrier import BARRIERS
 from party_android_recovery_checkpoint import CHECKPOINTS, move_once
 from party_android_recovery_coordinator import prepare_migration
@@ -61,3 +61,10 @@ class DualMoveTests(unittest.TestCase):
         with primary.connect() as conn:
             self.assertCountEqual(list(conn.execute(select(EVENTS.c.event_type)).scalars()),
                                   ['freezing','frozen','moving','moved'])
+        with primary.begin() as conn:
+            conn.execute(insert(EVENTS).values(event_id='c'*32,
+                migration_id=mid,event_type='credentials_revoked',recorded_at=1000))
+        with patch('party_android_recovery_dual_move.move_once') as mover:
+            with self.assertRaisesRegex(MigrationJournalError,'manual_review_required'):
+                run()
+            mover.assert_not_called()
