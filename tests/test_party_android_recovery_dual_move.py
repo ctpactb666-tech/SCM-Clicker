@@ -66,6 +66,16 @@ class DualMoveTests(unittest.TestCase):
         with clicker.connect() as conn:
             self.assertEqual(tuple(conn.execute(select(tables[1])).one()), (42,500))
             self.assertEqual(len(conn.execute(select(CHECKPOINTS)).all()), 0)
+        # Corrupt the already committed primary balance without changing ownership.
+        with primary.begin() as conn:
+            conn.execute(tables[0].update().values(balance=501))
+        with self.assertRaisesRegex(WriteBarrierError, 'ownership_value_mismatch'):
+            run()
+        with primary.connect() as conn:
+            self.assertEqual(conn.execute(select(JOURNAL.c.state)).scalar_one(), 'moving')
+            self.assertEqual(set(conn.execute(select(BARRIERS.c.user_id)).scalars()), {42,99})
+        with primary.begin() as conn:
+            conn.execute(tables[0].update().values(balance=500))
         result = run()
         self.assertEqual(result,run())
         self.assertEqual(result['state'],'moved')
