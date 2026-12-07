@@ -12,7 +12,8 @@ from party_android_recovery_barrier import BARRIERS,freeze_writes,guard_writes,W
 
 ROOT=pathlib.Path(__file__).resolve().parents[1]
 COVERAGE={
-    'clicker_api.py':('_settle_offline_auto_for_user',),
+    'clicker_api.py':('_settle_offline_auto_for_user','dispatch_pending_tap_credits'),
+    'tap_credit_ledger.py':('post_tap_credit_once',),
     'slots.py':('play',),
     'roulette.py':('spin',),
     'poker.py':('operate','advance_all'),
