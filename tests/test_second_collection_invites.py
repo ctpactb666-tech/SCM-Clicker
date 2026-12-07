@@ -96,7 +96,14 @@ class SecondCollectionInvitationTests(unittest.TestCase):
             db.mark_collection_two_invite_attempt(101, result=True)
             self.assertTrue(db.mark_collection_two_invite_attempt(102))
             db.mark_collection_two_invite_attempt(102, result=False)
+            self.assertFalse(db.mark_collection_two_invite_attempt(101))
+            self.assertTrue(db.mark_collection_two_invite_attempt(102))
             self.assertFalse(db.mark_collection_two_invite_attempt(102))
+            with self.assertRaisesRegex(ValueError, "Не все приглашения"):
+                db.claim_collection_two_game_post()
+            self.assertTrue(db.mark_collection_two_invite_attempt(102, result=True))
+            self.assertFalse(db.mark_collection_two_invite_attempt(102))
+            self.assertEqual(db.start_collection_two_game_invites(COLLECTOR)["failed"], [])
             self.assertEqual(db.start_collection_two_game_invites(COLLECTOR)["attempted"], [101, 102])
             with self.assertRaisesRegex(ValueError, "другим собирателем"):
                 db.start_collection_two_game_invites(dict(COLLECTOR, name="Другой"))
