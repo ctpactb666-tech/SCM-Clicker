@@ -7209,7 +7209,7 @@ async def show_stats(message: Message, real_user_id: int = None, *, admin_menu: 
         f"📈 *Всего регистраций SCM:* {total_registrations}"
     )
 
-    markup = Keyboards.admin_root_keyboard(is_super_admin(real_user_id), show_collection_start=True, show_ready_invite=True) if admin_menu and is_admin(real_user_id) else InlineKeyboardMarkup(inline_keyboard=[back_to_menu_row()])
+    markup = Keyboards.admin_root_keyboard(is_super_admin(real_user_id), show_collection_start=True, show_ready_invite=True) if admin_menu and is_admin(real_user_id) else await main_keyboard_for(real_user_id)
     sent = await message.answer(stats_text, reply_markup=markup, parse_mode="Markdown")
     await clear_previous_tab_after(message, real_user_id, sent.message_id)
 
