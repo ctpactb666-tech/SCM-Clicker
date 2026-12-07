@@ -157,3 +157,8 @@ modified.
   or user IDs, and does not auto-approve column mappings. No production
   archive should be pushed to GitHub or printed in CI logs.
 - Production account transfer and strict device security remain disabled.
+
+
+## Deferred work — 2026-12-07
+
+Account transfer activation is deferred. Production snapshot restoration and migration rehearsal, cross-database final release, and recovered-account login remain unfinished. Keep recovery requests disabled (`SCM_ANDROID_RECOVERY_REQUESTS_ENABLED=0`); do not enable transfer or release barriers. The supplied private backup must remain outside the public repository. Ordinary server deployment is a separate decision and requires deployment compatibility checks; green CI alone is not production approval.
