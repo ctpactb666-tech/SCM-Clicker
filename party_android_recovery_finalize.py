@@ -5,7 +5,7 @@ from party_android_recovery_journal import JOURNAL, EVENTS, MigrationJournalErro
 from party_android_recovery_barrier import BARRIERS, _lock
 from party_android_recovery_revocation import revoke_cutover_credentials, PENDING, SESSIONS, CHALLENGES, APPROVALS, PROOFS, DEVICES
 
-def revoke_after_move(store, migration_id):
+def revoke_after_move(store, migration_id, *, verify_before_revoke=None):
     """Revoke native credentials and record the event atomically.
 
     Caller must independently verify both databases and ownership proof.
@@ -30,6 +30,8 @@ def revoke_after_move(store, migration_id):
             counts = {table.name: 0 for table in
                       (PENDING, SESSIONS, CHALLENGES, APPROVALS, PROOFS, DEVICES)}
         else:
+            if verify_before_revoke is not None:
+                verify_before_revoke(conn, ids)
             counts = revoke_cutover_credentials(conn, *ids, now)
             conn.execute(insert(EVENTS).values(event_id=secrets.token_hex(16),
                 migration_id=migration_id,event_type='credentials_revoked',recorded_at=now))
