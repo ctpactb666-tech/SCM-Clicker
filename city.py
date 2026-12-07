@@ -731,11 +731,16 @@ def public_enabled(db):
     return access_mode(db) == 'all'
 
 
+TESTER_PREFIX = 'scm_city_tester_'
+
+def is_tester(db, uid):
+    return db.query(Settings.value).filter_by(key=TESTER_PREFIX+str(int(uid))).scalar() == '1'
+
 def allowed(db, uid):
     if sanctioned(db, uid, BotUserBlock, Settings):
         return False
     mode = access_mode(db)
-    return mode == 'all' or (mode == 'admins' and (is_super(uid) or is_admin(db, uid)))
+    return mode == 'all' or (mode == 'admins' and (is_super(uid) or is_admin(db, uid) or is_tester(db, uid)))
 
 
 def set_access_mode(uid, mode):
@@ -1735,8 +1740,50 @@ async def access_api(req):
             return j({'error':'forbidden'},403)
     with SessionLocal() as db:
         return j({'mode':access_mode(db), 'allowed':allowed(db,uid),
-                  'can_manage':is_super(uid)})
+                  'can_manage':is_super(uid), 'tester':is_tester(db,uid)})
 
+
+
+async def testers_api(req):
+    from clicker_api import j
+    uid = principal(req)
+    if not is_super(uid):
+        return j({'error':'forbidden'},403)
+    with SessionLocal() as db:
+        if req.method == 'POST':
+            try:
+                data = await req.json()
+                target = data['uid']
+                enabled = data['enabled']
+                if type(target) is not int or not 0 < target < 2**63 or type(enabled) is not bool:
+                    raise ValueError()
+            except (ValueError, TypeError, KeyError):
+                return j({'error':'invalid_request'},400)
+            if db.get_bind().dialect.name == 'sqlite':
+                db.execute(text('BEGIN IMMEDIATE'))
+            else:
+                db.execute(text('SELECT pg_advisory_xact_lock(:uid)'), {'uid':-734901})
+            if enabled and not db.query(NicknameRegistry.user_id).filter_by(user_id=target).first():
+                return j({'error':'unknown_player'},404)
+            key = TESTER_PREFIX+str(target)
+            row = db.query(Settings).filter_by(key=key).first()
+            if enabled:
+                if row is None: db.add(Settings(key=key,value='1'))
+                else: row.value='1'
+            elif row is not None: db.delete(row)
+            db.commit()
+        query = str(req.query.get('q','')).strip()[:80]
+        ids = [int(k[len(TESTER_PREFIX):]) for (k,) in db.query(Settings.key).filter(Settings.key.startswith(TESTER_PREFIX),Settings.value=='1').all() if k[len(TESTER_PREFIX):].isdigit()]
+        def serialize(row):
+            return {'uid':row.user_id,'nick':row.game_nickname,'tester':row.user_id in ids}
+        assigned = db.query(NicknameRegistry).filter(NicknameRegistry.user_id.in_(ids)).all()
+        candidates = []
+        if query:
+            if query.isdigit() and len(query)<19:
+                candidates = db.query(NicknameRegistry).filter_by(user_id=int(query)).limit(50).all()
+            else:
+                candidates = db.query(NicknameRegistry).filter(NicknameRegistry.game_nickname.ilike('%'+query+'%')).limit(50).all()
+        return j({'testers':[serialize(row) for row in assigned], 'players':[serialize(row) for row in candidates]})
 
 
 async def state_api(req):
@@ -1794,6 +1841,8 @@ def install_routes(app):
     app.router.add_get('/api/city/radio',_offload(radio_api))
     app.router.add_get('/api/city/access', _offload(access_api))
     app.router.add_post('/api/city/access', _offload(access_api))
+    app.router.add_get('/api/city/testers', _offload(testers_api))
+    app.router.add_post('/api/city/testers', _offload(testers_api))
     for method, path, fn in [('get', 'state', state_api), ('post', 'action', action_api),
                              ('get','boxing',boxing_api),('post','boxing',boxing_api),
                              ('get', 'catalog', catalog_api), ('get', 'directory', directory_api),('get','gangs',gangs_api)]:
