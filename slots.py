@@ -172,6 +172,9 @@ def play(uid, data):
     if total_stake > 10**12:
         raise ValueError("Общая ставка не должна превышать 1 000 000 000 000 Е")
     with SessionLocal() as db:
+        # Freeze gate must run before wallet or game state is read.
+        from party_android_recovery_barrier import guard_writes
+        guard_writes(db.connection(), uid, wait=False)
         # SQLite wallet helper must begin the writer transaction before any reads.
         balance = locked_transfer_balance(db, uid)
         if sanctioned(db, uid, BotUserBlock, Settings):
@@ -251,6 +254,11 @@ async def spin(req):
         return j(play(uid, await req.json()))
     except PermissionError as exc:
         return j({"error": str(exc)}, 403)
+    except __import__('party_android_recovery_barrier').WriteBarrierError as exc:
+        if str(exc) == 'identity_busy':
+            return j({'error':'Аккаунт временно занят, повторите запрос'},409)
+        if str(exc) != 'account_frozen': raise
+        return j({"error":"Аккаунт временно заморожен для переноса Telegram ID"}, 409)
     except (ValueError, TypeError) as exc:
         return j({"error": str(exc)}, 400)
 

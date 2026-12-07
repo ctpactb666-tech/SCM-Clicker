@@ -5,6 +5,7 @@ profile deletion and blocklist changes must affect already-open WebViews too.
 """
 from sqlalchemy import select, union_all, literal, cast, String
 from models import Participant, NicknameRegistry, BotUserBlock, Settings
+from party_android_recovery_barrier import BARRIERS
 
 SCM_ADMIN_URL = 'https://t.me/Scm_maria'
 REGISTRATION_REQUIRED = (
@@ -20,6 +21,7 @@ def registration_keyboard():
         InlineKeyboardButton(text='💬 Связаться с администратором', url=SCM_ADMIN_URL)]])
 
 BLOCKED = '⛔ Доступ к SCM Party заблокирован администратором.'
+MIGRATION_FROZEN = 'Перенос аккаунта: вход временно недоступен.'
 
 
 def complete_identity(nickname, tag):
@@ -50,6 +52,8 @@ def access_reason(session, telegram_id, *, staff=False):
     uid = int(telegram_id)
     if uid <= 0:
         return REGISTRATION_REQUIRED
+    if session.query(BARRIERS.c.user_id).filter_by(user_id=uid).first():
+        return MIGRATION_FROZEN
     if (session.query(BotUserBlock.id).filter_by(user_id=uid).first() or
             session.query(Settings.id).filter_by(key=f'manual_sanction_pending:{uid}').first()):
         return BLOCKED
@@ -68,6 +72,8 @@ def bot_access_reason(telegram_id):
 def require_collection_identity(session, profile_id):
     """Strict service boundary for self-service and receipt approval."""
     uid = abs(int(profile_id))
+    if session.query(BARRIERS.c.user_id).filter_by(user_id=uid).first():
+        raise ValueError(MIGRATION_FROZEN)
     if (session.query(BotUserBlock.id).filter_by(user_id=uid).first() or
             session.query(Settings.id).filter_by(key=f'manual_sanction_pending:{uid}').first()):
         raise ValueError(BLOCKED)
@@ -90,6 +96,7 @@ def native_state_fields(uid, outer=None):
     def registry(column):
         return correlated(select(column).where(NicknameRegistry.user_id == uid)).scalar_subquery()
     return (
+        correlated(select(BARRIERS.c.user_id).where(BARRIERS.c.user_id == uid)).exists().label('migration_frozen'),
         correlated(select(BotUserBlock.id).where(BotUserBlock.user_id == uid)).exists().label('blocked'),
         correlated(select(Settings.id).where(Settings.key == key('manual_sanction_pending:'))).exists().label('pending'),
         setting(key('party_android_generation:')).label('generation'),
@@ -112,6 +119,8 @@ def native_account_state(session, telegram_id):
 
 def decode_native_state(snap):
     generation = snap['generation'] or ''
+    if snap.get('migration_frozen'):
+        return MIGRATION_FROZEN, generation
     if snap['blocked'] or snap['pending']:
         return BLOCKED, generation
     registered = complete_identity(snap['reg_nick'], snap['reg_tag'])

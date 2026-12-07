@@ -1119,7 +1119,12 @@ class Database:
 
     def _archive_clear_collection_two(self, slot, outcome):
         """Caller holds the collection lock and saved its full backup."""
-        from models import CollectionEntry, CollectionEntryArchive
+        from models import CollectionEntry, CollectionEntryArchive, CollectionTopup
+        from party_android_recovery_barrier import BARRIERS, WriteBarrierError
+        if self.db.execute(BARRIERS.select().limit(1)).first():
+            raise WriteBarrierError("account_frozen")
+        self._guard_migration_wallet(*(uid for uid, in self.db.query(CollectionEntry.user_id).filter_by(collection_id=slot.id).all()),
+                                     *(uid for uid, in self.db.query(CollectionTopup.user_id).filter_by(collection_id=slot.id).all()))
         if outcome=="finished" and slot.mode!="test":
             from party_android_shortlists import stage
             stage(self,2,slot)
@@ -1185,6 +1190,10 @@ class Database:
 
     def _stage_primary_round_close(self):
         """Caller holds the primary admission lock; commit is owned by caller."""
+        from party_android_recovery_barrier import BARRIERS, WriteBarrierError
+        if self.db.execute(BARRIERS.select().limit(1)).first():
+            raise WriteBarrierError("account_frozen")
+        self._guard_migration_wallet(*(uid for uid, in self.db.query(Participant.user_id).all()))
         from party_android_shortlists import stage
         if self._primary_live_setting("rating_primary_round_counted","0")=="1" and self._primary_live_setting("collection_test_mode","0")!="1":
             stage(self,1)
@@ -1748,6 +1757,7 @@ class Database:
             # Always lock in the same order (primary admission, then slot #2).
             # SQLite requires a write lock before aggregate capacity checks.
             self._lock_primary_collection_capacity()
+            self._guard_migration_wallet(user_id, android_actor or 0)
             second = (self.db.query(CollectionSlot).filter_by(slot_number=2)
                       .with_for_update().first())
             if second is None or second.status != "open":
@@ -2220,6 +2230,7 @@ class Database:
             if self.db.get_bind().dialect.name == "sqlite":
                 from sqlalchemy import text
                 self.db.execute(text("BEGIN IMMEDIATE"))
+            self._guard_migration_wallet(user_id)
             slot = self.db.query(CollectionSlot).filter_by(slot_number=2).with_for_update().first()
             topup = self.db.query(CollectionTopup).filter_by(id=topup_id, collection_id=slot.id if slot else -1, user_id=user_id).with_for_update().first()
             if (slot is None or slot.status != "open" or slot.mode == "test"
@@ -2437,6 +2448,7 @@ class Database:
             if slot_number == 2 and self.db.get_bind().dialect.name == "sqlite":
                 from sqlalchemy import text
                 self.db.execute(text("BEGIN IMMEDIATE"))
+            self._guard_migration_wallet(user_id)
             slot = (self.db.query(CollectionSlot)
                     .filter_by(slot_number=slot_number).with_for_update().first())
             if require_identity:
@@ -2527,6 +2539,7 @@ class Database:
 
     def _refund_removed_guest_payment(self, slot_number, profile_id):
         """Restore the original debit or prize, atomically with admin removal."""
+        self._guard_migration_wallet(profile_id)
         key = f"guest_e_payment:{slot_number}:{profile_id}"
         link = self.db.query(Settings).filter_by(key=key).first()
         value = link.value if link is not None else None
@@ -2594,6 +2607,8 @@ class Database:
                 if link is None:
                     raise ValueError("Неоднозначная старая оплата гостя. Обратитесь к суперадминистратору.")
             profiles = [only_profile_id]
+        if profiles:
+            self._guard_migration_wallet(*profiles)
         reason = "redeem_guest" if slot_number == 1 else "redeem_guest2"
         refunded = 0
         selected_payments = set()
@@ -2771,6 +2786,7 @@ class Database:
             if self.db.get_bind().dialect.name == "sqlite":
                 from sqlalchemy import text
                 self.db.execute(text("BEGIN IMMEDIATE"))
+            self._guard_migration_wallet(user_id)
             slot = (self.db.query(CollectionSlot)
                     .filter_by(slot_number=2).with_for_update().first())
             if slot is None or slot.status != "open":
@@ -2976,6 +2992,7 @@ class Database:
             if slot_number == 2 and self.db.get_bind().dialect.name == "sqlite":
                 from sqlalchemy import text
                 self.db.execute(text("BEGIN IMMEDIATE"))
+            self._guard_migration_wallet(user_id, android_actor or 0)
             # Lock collection status before entry, matching collection closing
             # lock order. A late review cannot race with finalization.
             slot = (self.db.query(CollectionSlot)
@@ -3504,6 +3521,7 @@ class Database:
 
     def delete_participant(self, user_id: int) -> bool:
         try:
+            self._guard_migration_wallet(user_id)
             participant = self.get_participant(user_id)
             if participant:
                 name = participant.name  # забираем ДО delete+commit - после этого
@@ -3525,6 +3543,7 @@ class Database:
             starting_payment = data.get('pending_role') in (ParticipantRole.DONAT, ParticipantRole.RUBY)
             if starting_payment:
                 self._lock_primary_collection_capacity()
+            self._guard_migration_wallet(user_id)
             participant = self.get_participant(user_id)
             if participant:
                 if starting_payment:
@@ -3567,6 +3586,12 @@ class Database:
 
     def clear_all_participants(self):
         try:
+            self._lock_primary_collection_capacity()
+            from party_android_recovery_barrier import BARRIERS, WriteBarrierError
+            if self.db.execute(BARRIERS.select().limit(1)).first():
+                raise WriteBarrierError('account_frozen')
+            self._guard_migration_wallet(*(uid for uid, in self.db.query(Participant.user_id).all()),
+                                         *(uid for uid, in self.db.query(ParticipationHistory.user_id).distinct().all()))
             self.db.query(ParticipationHistory).delete()
             self.db.query(Participant).delete()
             self.db.commit()
@@ -3578,6 +3603,7 @@ class Database:
 
     def set_user_role(self, user_id: int, role: ParticipantRole) -> bool:
         try:
+            self._guard_migration_wallet(user_id)
             participant = self.get_participant(user_id)
             if not participant:
                 return False
@@ -3866,6 +3892,7 @@ class Database:
             raise ValueError("Гостевые места за баллы закончились")
         try:
             self._lock_primary_collection_capacity()
+            self._guard_migration_wallet(real_user_id)
             self._android_check_round(1, android_round)
             if self._primary_live_setting("collection_open", "0") != "1":
                 raise ValueError("Сбор участников уже закрыт — баллы не списаны")
@@ -4530,6 +4557,7 @@ class Database:
         используется при закрытии/завершении сбора и при самостоятельном выходе
         участника, не только для возвратов."""
         try:
+            self._guard_migration_wallet(user_id)
             participant = self.get_participant(user_id)
             if not participant:
                 return False
@@ -4581,8 +4609,11 @@ class Database:
         rows = self.db.query(Participant).filter(
             Participant.role == ParticipantRole.PENDING, Participant.is_guest == True
         ).all()
+        self._guard_migration_wallet(*(p.user_id for p in rows))
         for p in rows:
-            p.is_guest = False
+            self.db.refresh(p)
+            if p.role == ParticipantRole.PENDING:
+                p.is_guest = False
         self.db.commit()
         return len(rows)
 
@@ -5919,6 +5950,7 @@ class Database:
     def _guard_wallet_credit(self, *user_ids):
         from models import BotUserBlock
         ids = sorted({abs(int(uid)) for uid in user_ids})
+        self._guard_migration_wallet(*ids)
         if self.db.get_bind().dialect.name == "postgresql":
             for uid in ids:
                 self._lock_plus_wallet(uid)
@@ -5931,6 +5963,12 @@ class Database:
                 self.db.query(Settings.id).filter(Settings.key.in_(pending_keys)).first()):
             self.db.rollback()
             raise ValueError("Участник заблокирован: операции с Е недоступны.")
+
+    def _guard_migration_wallet(self, *user_ids):
+        from party_android_recovery_barrier import guard_writes
+        ids = sorted({abs(int(uid)) for uid in user_ids if int(uid) != 0})
+        if ids:
+            guard_writes(self.db.connection(), *ids)
 
     def add_plus_point(self, chat_id: int, giver_id: int, receiver_id: int):
         self._guard_wallet_credit(giver_id, receiver_id)
@@ -6018,6 +6056,7 @@ class Database:
         строку на "минус текущий баланс" (а не удаляет историю целиком) -
         видно в логе, что баланс был обнулён явно админом, а не просто
         никогда не начислялся."""
+        self._guard_migration_wallet(user_id)
         current = self.get_user_plus_total(chat_id, user_id)
         if current == 0:
             return
@@ -6027,6 +6066,7 @@ class Database:
         self.db.commit()
 
     def deduct_plus_points(self, chat_id: int, user_id: int, amount: int, giver_id: int):
+        self._guard_migration_wallet(user_id)
         entry = PlusPoint(chat_id=chat_id, giver_id=giver_id, receiver_id=user_id,
                            amount=-amount, reason='redeem_guest')
         self.db.add(entry)
@@ -6087,6 +6127,7 @@ class Database:
         """Ручное списание - если запрошенная сумма больше текущего баланса,
         списывает ровно сколько есть (баланс не должен уходить в минус).
         Возвращает, сколько реально списали."""
+        self._guard_migration_wallet(user_id)
         current = self.get_user_plus_total(chat_id, user_id)
         actual = min(amount, current)
         if actual <= 0:

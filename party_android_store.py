@@ -9,6 +9,16 @@ from sqlalchemy import (BigInteger, Boolean, Column, Float, MetaData, String, Ta
                         delete, func, insert, select, text, update)
 
 
+from party_android_recovery_barrier import BARRIERS
+
+def unfrozen(uid):
+    return ~select(BARRIERS.c.user_id).where(BARRIERS.c.user_id == uid).exists()
+
+def frozen(conn, uid):
+    return uid is not None and conn.execute(select(BARRIERS.c.user_id).where(
+        BARRIERS.c.user_id == uid)).first() is not None
+
+
 def digest(value):
     return hashlib.sha256(value.encode('ascii')).hexdigest()
 
@@ -39,6 +49,7 @@ def install(metadata):
 
 
 PENDING, SESSIONS = install(MetaData())
+BARRIERS.to_metadata(PENDING.metadata)
 PASSWORDS = PENDING.metadata.tables['party_android_passwords']
 SESSION_TTL = 30 * 86400
 
@@ -71,7 +82,7 @@ class AuthStore:
 
     def _prune(self, conn, now):
         for table in (PENDING, SESSIONS):
-            conn.execute(delete(table).where(table.c.expires <= now))
+            conn.execute(delete(table).where(table.c.expires <= now, unfrozen(table.c.user_id)))
 
     def begin(self):
         with self._write() as conn:
@@ -89,7 +100,7 @@ class AuthStore:
         with self._write() as conn:
             row = conn.execute(select(PENDING).where(PENDING.c.challenge == challenge,
                 PENDING.c.expires > self.clock())).mappings().first()
-            if not row or row['approved'] or row['user_id'] not in (None, uid):
+            if frozen(conn, uid) or not row or row['approved'] or row['user_id'] not in (None, uid):
                 return None
             if row['user_id'] is not None and row['generation'] != generation:
                 return None
@@ -99,6 +110,8 @@ class AuthStore:
 
     def approve(self, challenge, uid, generation=''):
         with self._write() as conn:
+            if frozen(conn, uid):
+                return False
             return conn.execute(update(PENDING).where(PENDING.c.challenge == challenge,
                 PENDING.c.user_id == uid, PENDING.c.generation == generation,
                 PENDING.c.approved.is_(False), PENDING.c.expires > self.clock()).values(approved=True)).rowcount == 1
@@ -109,6 +122,8 @@ class AuthStore:
             row = conn.execute(select(PENDING).where(PENDING.c.challenge == challenge,
                 PENDING.c.expires > now)).mappings().first()
             if not row or not hmac.compare_digest(row['proof_hash'], digest(proof)):
+                return 'invalid', None, None
+            if frozen(conn, row['user_id']):
                 return 'invalid', None, None
             if not row['approved']:
                 return 'pending', None, None
@@ -147,12 +162,12 @@ class AuthStore:
 
     def revoke(self, token):
         with self._write() as conn:
-            conn.execute(delete(SESSIONS).where(SESSIONS.c.token_hash == digest(token)))
+            conn.execute(delete(SESSIONS).where(SESSIONS.c.token_hash == digest(token), unfrozen(SESSIONS.c.user_id)))
 
     def revoke_user(self, uid):
         with self._write() as conn:
             for table in (PENDING, SESSIONS):
-                conn.execute(delete(table).where(table.c.user_id == uid))
+                conn.execute(delete(table).where(table.c.user_id == uid, unfrozen(table.c.user_id)))
 
 
 def invalidate_generation(session, uid):

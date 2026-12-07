@@ -11,13 +11,6 @@ from sqlalchemy.orm import Session
 from party_android_chat import Chat, ChatError, ROOM, DEVICE, PUSH_LOG
 from party_android_store import PENDING, AuthStore
 from party_android_push import claim, finish, payload, configured
-from party_android_apk import verify_apk, managed_url
-
-
-def apk():
-    b=io.BytesIO()
-    with zipfile.ZipFile(b,'w') as z: z.writestr('AndroidManifest.xml',b'manifest fixture')
-    return b.getvalue()
 
 
 class PushTests(unittest.TestCase):
@@ -76,42 +69,3 @@ class PushTests(unittest.TestCase):
         with patch.dict(os.environ,{'SCM_PARTY_FCM_ENABLED':'0'}): self.assertFalse(configured())
 
 
-class APKTests(unittest.IsolatedAsyncioTestCase):
-    async def test_upload_download_history(self):
-        from aiohttp import web
-        from aiohttp.test_utils import TestClient, TestServer
-        from party_android_apk import install_routes
-        with tempfile.TemporaryDirectory() as t, patch.dict(os.environ,{'SCM_PARTY_ANDROID_ENABLED':'1','SCM_PARTY_APK_DIR':t+'/apk','SCM_PARTY_APK_HOST':'example.org','SCM_RELEASE_OWNER_ID':'1','SCM_RELEASE_ACTIVATION_SHA256':hashlib.sha256(b'Z'*43).hexdigest()}), patch('party_android_apk.verifier_ready',return_value=True), patch('party_android_apk.verify_signed_release',side_effect=lambda p,c,n:verify_apk(p)):
-            engine=create_engine('sqlite:///'+t+'/db'); self.addCleanup(engine.dispose)
-            ROOM.metadata.create_all(engine)
-            def actor(c,token):
-                if token not in ('root','user'): raise ChatError('unauthorized',401)
-                return (1,'superadmin','root') if token=='root' else (2,'user','user')
-            service=Chat(engine,actor)
-            service.call('root','release_activate',{'code':'Z'*43})
-            app=web.Application(); install_routes(app,service)
-            async with TestClient(TestServer(app)) as client:
-                u='/api/party/android/apk/upload?confirm=true&version_code=39&version_name=0.39.0'
-                admin={'Authorization':'Bearer root'}; user={'Authorization':'Bearer user'}
-                self.assertEqual((await client.post(u,data=apk(),headers=user)).status,403)
-                self.assertEqual((await client.post(u,data=b'fake',headers=admin)).status,400)
-                self.assertEqual((await client.post(u.replace('confirm=true','confirm=false'),data=apk(),headers=admin)).status,400)
-                raw=apk(); response=await client.post(u,data=raw,headers=admin); self.assertEqual(response.status,201)
-                release=(await response.json())['release']; self.assertEqual(release['size'],len(raw)); self.assertEqual(release['url'],managed_url(release['sha256']))
-                path='/api/party/android/apk/'+release['sha256']+'.apk'
-                self.assertEqual((await client.get(path)).status,401)
-                self.assertEqual((await client.get(path,headers=user)).status,404)
-                response=await client.get(path,headers=admin); self.assertEqual(response.status,200); self.assertEqual(await response.read(),raw)
-                self.assertIsNone(service.call('user','release_latest')['release'])
-                self.assertEqual((await client.post(u,data=raw,headers=admin)).status,201)
-                service.call('root','release_promote',{'version_code':39,'sha256':release['sha256'],'tested':True,'confirm':True})
-                response=await client.get(path,headers=user); self.assertEqual(response.status,200); self.assertEqual(await response.read(),raw)
-                self.assertEqual((await client.post(u,data=raw,headers=admin)).status,409)
-                self.assertEqual(service.call('root','release_history')['releases'][0]['publisher'],1)
-                with self.assertRaises(ChatError): service.call('user','release_history')
-                Path(t+'/apk/'+release['sha256']+'.apk').write_bytes(b'corrupt')
-                self.assertEqual((await client.get(path,headers=user)).status,404)
-    async def test_structure(self):
-        with tempfile.TemporaryDirectory() as t:
-            p=Path(t)/'a.apk'; p.write_bytes(apk()); self.assertTrue(verify_apk(p))
-            p.write_bytes(b'not zip'); self.assertFalse(verify_apk(p))

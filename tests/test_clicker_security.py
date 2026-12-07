@@ -353,7 +353,7 @@ class ClickerSecurityTests(unittest.TestCase):
         db = MagicMock()
         db.get_bind.return_value.dialect.name = "postgresql"
         db.query.return_value.filter.return_value.scalar.return_value = 150
-        with patch.object(api, "core_chat_id", return_value=None):
+        with patch.object(api, "core_chat_id", return_value=None), patch('party_android_recovery_barrier.guard_writes'):
             self.assertEqual(api.locked_transfer_balance(db, 123), 150)
         self.assertIn("pg_advisory_xact_lock", str(db.execute.call_args.args[0]))
         self.assertEqual(db.execute.call_args.args[1], {"uid": 123})
@@ -363,7 +363,7 @@ class ClickerSecurityTests(unittest.TestCase):
         db.get_bind.return_value.dialect.name = "sqlite"
         db.connection.return_value.connection.driver_connection.in_transaction = False
         db.query.return_value.filter.return_value.scalar.return_value = 80
-        with patch.object(api, "core_chat_id", return_value=None):
+        with patch.object(api, "core_chat_id", return_value=None), patch('party_android_recovery_barrier.guard_writes'):
             self.assertEqual(api.locked_transfer_balance(db, 123), 80)
         self.assertIn("BEGIN IMMEDIATE", str(db.execute.call_args.args[0]))
 

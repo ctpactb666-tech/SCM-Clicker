@@ -14,6 +14,7 @@ from sqlalchemy import Column, Integer, BigInteger, Float, String, Text, UniqueC
 from sqlalchemy.orm import declarative_base
 from models import engine, SessionLocal, Settings, NicknameRegistry, BotUserBlock
 from sanction_guard import sanctioned
+from party_android_recovery_barrier import BARRIERS, guard_writes, WriteBarrierError
 from roulette import is_admin, is_super, _wallet_read
 
 log=logging.getLogger('scm.city')
@@ -457,6 +458,7 @@ def bout_view(db, uid, now):
     if bout is None: return None
     body = json.loads(bout.body)
     if uid in body.get('dismissed', []): return None
+    guard_city_accounts(db, *sorted({actor for actor in (bout.p1, bout.p2) if actor and actor > 0}))
     advance_boxing_bot(bout,body,now)
     boxing_resolve(bout,body,min(now,body['expires']))
     bout.body=encode(body)
@@ -493,6 +495,7 @@ def bout_view(db, uid, now):
 def boxing_action(db, row, action, data, now):
     bout = latest_bout(db, row.user_id)
     if bout is not None:
+        guard_city_accounts(db, *sorted({uid for uid in (bout.p1,bout.p2) if uid and uid > 0}))
         body = json.loads(bout.body)
         advance_boxing_bot(bout,body,now)
         if bout.status in ('waiting', 'active') and now > body['expires']:
@@ -522,6 +525,7 @@ def boxing_action(db, row, action, data, now):
         if bout is not None and bout.status=='waiting':return
         waiting = db.query(CityBoxing).filter(CityBoxing.status == 'waiting', CityBoxing.p1 != row.user_id).order_by(CityBoxing.id).all()
         for candidate in waiting:
+            guard_city_accounts(db, candidate.p1)
             body = json.loads(candidate.body)
             if now > body['expires']:
                 candidate.status = 'finished';continue
@@ -619,6 +623,7 @@ def condition_for(db, owner, item):
 
 
 def set_condition(db, owner, item, value):
+    if owner > 0: guard_city_accounts(db, owner)
     if db.get_bind().dialect.name=='postgresql':
         from sqlalchemy.dialects.postgresql import insert
     else:
@@ -628,6 +633,7 @@ def set_condition(db, owner, item, value):
 
 
 def hurt_car(db, owner, item, damage):
+    if owner > 0: guard_city_accounts(db, owner)
     if db.get_bind().dialect.name=='postgresql':
         from sqlalchemy.dialects.postgresql import insert
     else:
@@ -705,6 +711,7 @@ def fresh():
 
 
 def init_city():
+    BARRIERS.metadata.create_all(engine)
     Base.metadata.create_all(engine, checkfirst=True)
     # A missing flag means closed. Never reset an existing setting on restart.
 
@@ -740,6 +747,13 @@ def require_access(db, uid):
         raise PermissionError('Аккаунт SCM заблокирован')
     if not (is_admin(db, uid) or public_enabled(db)):
         raise PermissionError('SCM City пока доступен только администраторам и суперадминистраторам')
+
+
+def guard_city_accounts(db, *uids):
+    try:
+        guard_writes(db.connection(), *uids, wait=False)
+    except WriteBarrierError as exc:
+        raise PermissionError('Операция временно недоступна: перенос аккаунта') from exc
 
 
 def lock_user(db, uid):
@@ -974,6 +988,7 @@ def run_over(db, driver, state, accepted, now):
     lowy,highy=min(p[1] for p in points)-45,max(p[1] for p in points)+45
     victims=db.query(CityPlayer).filter(CityPlayer.user_id!=driver.user_id,CityPlayer.scene=='city',CityPlayer.driving=='',CityPlayer.seen>=now-10,CityPlayer.x.between(lowx,highx),CityPlayer.y.between(lowy,highy)).all()
     for victim in victims:
+        guard_city_accounts(db, victim.user_id)
         other=json.loads(victim.state)
         if other.get('interior') or max(other.get('protected_until',0),other.get('knocked_until',0),other.get('runover_cooldown',0))>now:continue
         if not allowed(db,victim.user_id):continue
@@ -1034,6 +1049,7 @@ def combat_attack(db, row, state, data, now,hit_zone='body',hit_height=16):
     target = data.get('target')
     if type(target) is not int or target <= 0 or target >= 2**63 or target == row.user_id:
         raise ValueError('Выберите другого игрока')
+    guard_city_accounts(db, target)
     victim = db.get(CityPlayer, target)
     if victim is None or victim.seen < now-10: raise ValueError('Игрок уже не рядом')
     if not allowed(db,target): raise ValueError('Игрок недоступен')
@@ -1126,6 +1142,7 @@ def operate(uid, data=None, now=None):
             for participant in sorted({uid,target}):
                 db.execute(text('SELECT pg_advisory_xact_lock(:uid)'),{'uid':participant})
         else: lock_user(db, uid)
+        guard_city_accounts(db, *sorted({uid, *movement_lock_ids, *batch_targets, *([target] if type(target) is int and 0 < target < 2**63 else [])}))
         require_access(db, uid)
         row = player(db, uid, now)
         state = json.loads(row.state)
@@ -1613,11 +1630,13 @@ def operate_boxing(uid, data=None, now=None):
         if db.get_bind().dialect.name=='postgresql':
             db.execute(text('SELECT pg_advisory_xact_lock(:arena)'),{'arena':-734903})
         lock_user(db,uid)
+        guard_city_accounts(db,uid)
         require_access(db,uid)
         row=db.get(CityPlayer,uid)
         if row is None:raise ValueError('Сначала войдите в город')
         bout=latest_bout(db,uid)
         if bout is None:return {'boxing':None}
+        guard_city_accounts(db, *sorted({actor for actor in (bout.p1,bout.p2) if actor and actor > 0}))
         rejected=None
         if data is not None:
             if not isinstance(data,dict):raise ValueError('Некорректная команда')

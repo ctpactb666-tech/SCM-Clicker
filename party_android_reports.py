@@ -1,5 +1,5 @@
 """Read-only Android reporting backed by the shared SCM records."""
-from datetime import date
+from datetime import date, datetime, timedelta
 from party_android_chat import ChatError, current_actor, number
 
 
@@ -26,7 +26,16 @@ class Reports:
                 entries = db.get_badge_leaderboard(limit) if category == 'all' else db.get_badge_leaderboard_by_role(category, limit)
                 rank = db.get_user_badge_rank(uid) if category == 'all' else db.get_user_badge_rank_by_role(category, uid)
                 own = db.get_user_badge_stats(uid)
-                return {'category':category,'scope':'current_rating_period','rows':[dict(row(p),rank=i) for i,p in enumerate(entries,1)],'mine':dict(row(own),rank=rank) if own else None}
+                reset_date=''
+                try:
+                    start=db.get_setting('rating_period_start','')
+                    if start:
+                        reset_date=(datetime.fromisoformat(start)+timedelta(days=180)).strftime('%d.%m.%Y')
+                except (ValueError,TypeError):
+                    pass
+                return {'category':category,'scope':'current_rating_period','season':datetime.now().year,
+                        'reset_date':reset_date,'rows':[dict(row(p),rank=i) for i,p in enumerate(entries,1)],
+                        'mine':dict(row(own),rank=rank) if own else None}
         if action in ('round_snapshots','round_snapshot_pdf','round_archive_pdf'):
             if role != 'superadmin': raise ChatError('forbidden',403)
             from party_android_round_reports import call

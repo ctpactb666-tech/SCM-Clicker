@@ -41,6 +41,13 @@ def post_tap_credit_once(session, *, user_id: int, event_key: str,
 
     from models import BotUserBlock, Settings
     from sqlalchemy import text
+    # Keep the durable outbox pending while the account is frozen. Take this
+    # lock before the existing ledger lock and before reading sanctions or a
+    # receipt; both the barrier and the posting share this transaction.
+    from party_android_recovery_barrier import guard_writes
+    # The dispatcher may hold a Clicker identity lock. Never wait for a
+    # BOT identity lock while migration can hold BOT and wait for Clicker.
+    guard_writes(session.connection(), user_id, wait=False)
     if session.get_bind().dialect.name == "postgresql":
         session.execute(text("SELECT pg_advisory_xact_lock(:uid)"), {"uid": user_id})
     elif session.get_bind().dialect.name == "sqlite":

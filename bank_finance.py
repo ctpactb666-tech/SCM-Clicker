@@ -538,6 +538,8 @@ def operate(uid, data):
     # locks. Other games take wallet locks but never this admission lock.
     with SessionLocal() as db:
         lock(db)
+        from party_android_recovery_barrier import guard_writes
+        guard_writes(db.connection(), uid)
         if not allowed(db, uid) and action not in ('loan_repay', 'loan_cancel', 'deposit_close'):
             raise PermissionError('Банк закрыт для пользователей')
         previous = db.query(Request).filter_by(user_id=uid, request_key=key).first()
@@ -595,6 +597,9 @@ def operate(uid, data):
             if type(cid) is not int: raise ValueError('Не указан договор')
             row = db.get(Contract, cid)
             if not row: raise ValueError('Договор не найден')
+            # Reviews initiated by staff still mutate the borrower's record.
+            # Block them for a migrating borrower, not only for the reviewer.
+            guard_writes(db.connection(), row.user_id)
             reviewer = action in ('loan_approve', 'loan_reject', 'loan_recommend_approve', 'loan_recommend_reject')
             if reviewer:
                 if own_role not in ('director', 'manager', 'employee') or row.user_id == uid:
@@ -692,9 +697,18 @@ def settle_deposits():
                 Settings.key == "manual_sanction_pending:" + cast(Contract.user_id, String)).exists()
         ).order_by(Contract.id).limit(100)]
     from bank import Conflict
+    from party_android_recovery_barrier import WriteBarrierError
     for cid, uid in rows:
-        try: operate(uid, {'action': 'deposit_close', 'contract_id': cid, 'request_key': 'mature_deposit_' + str(cid).zfill(12)})
-        except Conflict: pass  # Another worker or the owner already closed it.
+        try:
+            operate(uid, {'action': 'deposit_close', 'contract_id': cid,
+                          'request_key': 'mature_deposit_' + str(cid).zfill(12)})
+        except Conflict:
+            pass  # Another worker or the owner already closed it.
+        except WriteBarrierError as exc:
+            if str(exc) != 'account_frozen':
+                raise
+            # One frozen depositor must not prevent settlements for others.
+            continue
 
 
 def settle_monthly_loans(now=None):
@@ -716,6 +730,21 @@ def settle_monthly_loans(now=None):
             lock(db)
             row = db.get(Contract, cid)
             if not row or row.kind != 'loan' or row.status != 'active':
+                continue
+            # Scheduled debits run without a user request; they must observe
+            # the same freeze as interactive operations before reading funds.
+            from party_android_recovery_barrier import guard_writes, WriteBarrierError
+            try:
+                guard_writes(db.connection(), row.user_id, wait=False)
+            except WriteBarrierError as exc:
+                if str(exc) not in ('account_frozen', 'identity_busy'):
+                    raise
+                continue
+            # Migration may have committed between the initial contract read
+            # and acquiring its owner's lock. Refresh before any debit.
+            owner = row.user_id
+            db.refresh(row)
+            if row.user_id != owner or row.kind != 'loan' or row.status != 'active':
                 continue
             amount = amount_due_now(row, now)
             if not amount:

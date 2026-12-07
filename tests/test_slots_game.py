@@ -55,6 +55,8 @@ class NicknameRegistry(Base):
 
 
 Base.metadata.create_all(engine)
+from party_android_recovery_barrier import BARRIERS, freeze_writes
+BARRIERS.metadata.create_all(engine)
 
 
 def wallet(db, uid):
@@ -62,7 +64,8 @@ def wallet(db, uid):
 
 
 def lock_wallet(db, uid):
-    db.execute(text("BEGIN IMMEDIATE"))
+    if not db.connection().connection.driver_connection.in_transaction:
+        db.execute(text("BEGIN IMMEDIATE"))
     return wallet(db, uid)
 
 
@@ -162,6 +165,7 @@ class SlotsTests(unittest.TestCase):
         with Local() as db:
             db.query(slots.SlotsSpin).delete();db.query(slots.SlotsPool).delete()
             db.query(Point).delete();db.query(Settings).delete();db.query(BotUserBlock).delete()
+            db.execute(BARRIERS.delete())
             db.add(slots.SlotsPool(id=1,cents=0,spins=0))
             db.add_all([Point(receiver_id=uid,amount=10000) for uid in (1,2,3)])
             db.commit()
@@ -304,6 +308,17 @@ class SlotsTests(unittest.TestCase):
         with Local() as db:
             self.assertEqual(wallet(db,1),10000);self.assertEqual(db.query(slots.SlotsSpin).count(),205)
             self.assertEqual(slots.config(db)['daily_limit'],0)
+
+    def test_frozen_player_cannot_spin_or_change_jackpot(self):
+        from party_android_recovery_barrier import WriteBarrierError
+        with engine.begin() as conn:
+            freeze_writes(conn, 'a'*32, 1, 909)
+        with self.assertRaisesRegex(WriteBarrierError, 'account_frozen'):
+            self.play(uid=1, key='frozen_spin_00000001')
+        with Local() as db:
+            self.assertEqual(wallet(db,1),10000)
+            self.assertEqual(db.get(slots.SlotsPool,1).cents,0)
+            self.assertEqual(db.query(slots.SlotsSpin).count(),0)
 
     def test_failure_rolls_back_debit_and_pool(self):
         def fail(_,uid,amount,**kw):

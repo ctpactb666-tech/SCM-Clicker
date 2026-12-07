@@ -209,7 +209,12 @@ class Chat:
                 except ValueError: raise ChatError('invalid_avatar')
                 upsert(conn,table,key,{'avatar':avatar,'avatar_version':version,'avatar_updated':now})
                 return {'avatar_version':version}
-            if action in ('device_register','device_unregister','release_latest','release_publish','release_stage','release_candidate_latest','release_promote','release_history','release_upload_access','release_download_access','release_activation_status','release_activate'):
+            if action == 'release_latest':
+                number(data.get('version_code', 0), 0, 2147483647)
+                return {'release':None,'update_available':False}
+            if action.startswith('release_'):
+                raise ChatError('unknown_action',404)
+            if action in ('device_register','device_unregister'):
                 from party_android_delivery import handle
                 # Production actor always uses a real persistent session.
                 return handle(conn,uid,role,token,now,action,data)
@@ -622,10 +627,6 @@ def install_routes(app):
             return response({'error':'invalid_request'},400)
         try:
             result=await run_background_db(service.call,token,action,data,operation_label=f"android.chat.{action}")
-            # Authenticated legacy clients may still poll this endpoint, but
-            # never advertise obsolete APKs whose download routes were retired.
-            if action == 'release_latest':
-                return response({'release':None,'update_available':False})
             if action in ('send','edit','delete','delete_many','reaction','pin','clear','mute') and data.get('room')=='scm':
                 from party_android_delivery import wake_scm_chat
                 wake_scm_chat(app)

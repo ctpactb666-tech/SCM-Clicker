@@ -47,7 +47,10 @@ def validate(token):
         return None, 'unauthorized', 0
     uid, generation, expiry, reason, current = record
     if reason or generation != current:
-        store.revoke(token)
+        from account_access import MIGRATION_FROZEN
+        # Do not mutate credential rows after a migration snapshot is frozen.
+        if reason != MIGRATION_FROZEN:
+            store.revoke(token)
         return None, reason or 'session_revoked', 0
     return uid, '', max(0, int(expiry - time.time()))
 
@@ -73,7 +76,9 @@ def install_health_route(app):
             'release_ready': False,
             'push_configured': bool(active and push_configured()),
             'service': 'scm-party-android', 'api_version': 1,
-            'enabled': active, 'auth_ready': active and bot_ready, 'password_auth_ready': active,
+            'enabled': active, 'auth_ready': active and bot_ready, 'password_auth_ready': active, 'personal_login_ready': active,
+            'device_security_ready': active and bool(re.fullmatch(r'[0-9a-f]{64}',os.getenv('SCM_DEVICE_CODE_SECRET',''))),
+            'device_security_required': active and os.getenv('SCM_DEVICE_SECURITY_REQUIRED','0')=='1',
         }, status=200 if active and bot_ready else 503,
             headers={'Cache-Control': 'no-store'})
 
@@ -185,14 +190,148 @@ def install_routes(app):
                 except (ValueError, TypeError):
                     return reply({'error':'invalid_request'}, 400)
                 if action == 'configure':
-                    result = await run_background_db(service.configure, token, data.get('password'), data.get('current_password'))
+                    result = await run_background_db(service.configure, token, data.get('password'), data.get('current_password'), data.get('login'))
                 else:
+                    if os.getenv('SCM_DEVICE_SECURITY_REQUIRED','0')=='1':
+                        return reply({'error':'device_confirmation_required'},409)
                     result = await run_background_db(service.login, data.get('login'), data.get('password'))
             else:
                 return reply({'error':'not_found'}, 404)
         except PasswordError as exc:
             return reply({'error':exc.code}, exc.status)
         return reply(result)
+
+    async def device_route(request):
+        """Password + known key only. Untrusted keys never receive a session."""
+        if not enabled():
+            return reply({'error':'unavailable'},503)
+        if request.content_length is None or request.content_length > 4096:
+            return reply({'error':'invalid_request'},400)
+        try:
+            data=await request.json()
+            if not isinstance(data,dict):
+                raise ValueError()
+        except (ValueError,TypeError):
+            return reply({'error':'invalid_request'},400)
+        from party_android_device_login import DeviceLogin
+        from party_android_device_keys import DeviceKeyError
+        action=request.match_info['action']
+        try:
+            service=DeviceLogin(store)
+            if action=='start':
+                result=await run_background_db(service.start,data.get('login'),data.get('password'),data.get('public_key'))
+            elif action=='complete':
+                result=await run_background_db(service.complete_trusted,data.get('request_id'),data.get('public_key'),data.get('signature'))
+            else:
+                return reply({'error':'not_found'},404)
+        except PasswordError as exc:
+            return reply({'error':exc.code},exc.status)
+        except DeviceKeyError as exc:
+            code=str(exc)
+            return reply({'error':code if code in ('untrusted_device','challenge_inactive','invalid_signature','device_mismatch','busy','invalid_key','invalid_curve','invalid_encoding') else 'invalid_device'},403 if code in ('untrusted_device','device_mismatch') else 401 if code in ('challenge_inactive','invalid_signature') else 400)
+        return reply(result)
+
+    app.router.add_post('/api/party/android/auth/device/{action:start|complete}',device_route)
+    async def device_enrollment_route(request):
+        if not enabled():
+            return reply({'error':'unavailable'},503)
+        token=bearer(request)
+        if not token:
+            return reply({'error':'unauthorized'},401)
+        action=request.match_info['action']
+        # Bootstrap from a legacy authenticated session only during migration.
+        # Once strict key enforcement is active this route must not confer trust.
+        if action in ('start','complete') and os.getenv('SCM_DEVICE_SECURITY_REQUIRED','0')=='1':
+            return reply({'error':'enrollment_requires_approval'},403)
+        if request.method=='GET' and action=='list':
+            data={}
+        elif request.method=='POST' and action in ('start','complete'):
+            if request.content_length is None or request.content_length>4096:
+                return reply({'error':'invalid_request'},400)
+            try:
+                data=await request.json()
+                if not isinstance(data,dict):
+                    raise ValueError()
+            except (ValueError,TypeError):
+                return reply({'error':'invalid_request'},400)
+        else:
+            return reply({'error':'not_found'},404)
+        from party_android_device_login import DeviceLogin
+        from party_android_device_keys import DeviceKeyError
+        service=DeviceLogin(store)
+        try:
+            if action=='start':
+                result=await run_background_db(service.enroll_start,token,data.get('public_key'))
+            elif action=='complete':
+                result=await run_background_db(service.enroll_complete,token,data.get('request_id'),
+                    data.get('public_key'),data.get('signature'),data.get('label'))
+            else:
+                result=await run_background_db(service.list_devices,token)
+        except PasswordError as exc:
+            return reply({'error':exc.code},exc.status)
+        except DeviceKeyError:
+            return reply({'error':'device_proof_invalid'},400)
+        return reply(result)
+
+    app.router.add_route('*','/api/party/android/auth/device/enroll/{action:start|complete|list}',device_enrollment_route)
+
+    async def device_security_route(request):
+        if not enabled():
+            return reply({'error':'unavailable'},503)
+        token=bearer(request)
+        action=request.match_info['action']
+        if action in ('pending','approval_challenge','issue') and not token:
+            return reply({'error':'unauthorized'},401)
+        if request.method=='GET' and action=='pending':
+            data={}
+        elif request.method=='POST' and action!='pending':
+            if request.content_length is None or request.content_length>4096:
+                return reply({'error':'invalid_request'},400)
+            try:
+                data=await request.json()
+                if not isinstance(data,dict):
+                    raise ValueError()
+            except (TypeError,ValueError):
+                return reply({'error':'invalid_request'},400)
+        else:
+            return reply({'error':'not_found'},404)
+        from party_android_device_flow import DeviceFlow
+        from party_android_device_approval import DeviceApprovalError
+        from party_android_device_keys import DeviceKeyError
+        try:
+            flow=DeviceFlow(store)
+            if action=='request':
+                result=await run_background_db(flow.request_new,
+                    data.get('request_id'),data.get('public_key'),data.get('signature'))
+            elif action=='pending':
+                result=await run_background_db(flow.pending,token)
+            elif action=='approval_challenge':
+                result=await run_background_db(flow.approval_challenge,token,data.get('public_key'))
+            elif action=='issue':
+                result=await run_background_db(flow.issue_code,token,
+                    data.get('request_id'),data.get('approval_challenge_id'),
+                    data.get('public_key'),data.get('signature'))
+            elif action=='code_challenge':
+                result=await run_background_db(flow.new_code_challenge,
+                    data.get('request_id'),data.get('public_key'))
+            elif action=='finish':
+                result=await run_background_db(flow.finish_new,
+                    data.get('request_id'),data.get('code'),data.get('proof_id'),
+                    data.get('public_key'),data.get('signature'),data.get('label'))
+            else:
+                return reply({'error':'not_found'},404)
+        except PasswordError as exc:
+            return reply({'error':exc.code},exc.status)
+        except DeviceApprovalError as exc:
+            code=str(exc)
+            return reply({'error':code if code in ('no_trusted_device','request_inactive','invalid_code','attempts_exhausted','not_configured','invalid_issuer','busy') else 'invalid_request'},
+                503 if code=='not_configured' else 403 if code in ('no_trusted_device','attempts_exhausted') else 401 if code in ('request_inactive','invalid_code') else 400)
+        except DeviceKeyError:
+            return reply({'error':'invalid_device_proof'},401)
+        return reply(result)
+
+    app.router.add_route('*','/api/party/android/auth/security/{action:request|pending|approval_challenge|issue|code_challenge|finish}',device_security_route)
+
 
     app.router.add_route('*','/api/party/android/auth/password/{action:status|configure|login}',password_route)
     app.router.add_post('/api/party/android/auth/begin', begin)
@@ -213,6 +352,12 @@ def install_routes(app):
     install_receipt_routes(app)
     from party_android_payment import install_routes as install_payment_routes
     install_payment_routes(app)
+
+    from party_android_recovery_api import install_routes as install_recovery_routes
+    install_recovery_routes(app)
+
+    from party_android_recovery_admin import install_routes as install_recovery_admin_routes
+    install_recovery_admin_routes(app)
 
     from party_android_reports import install_routes as install_report_routes
     install_report_routes(app)

@@ -17,6 +17,7 @@ from sqlalchemy.orm import sessionmaker
 
 import clicker_api as api
 from models import PlusPoint, ClickerPurchaseReceipt, BankTotals, BankLedger, BankPurchaseDetail, BotUserBlock, Settings
+from party_android_recovery_barrier import BARRIERS, freeze_writes, release_writes, WriteBarrierError
 
 
 class ClickerFinancialGuardsTests(unittest.TestCase):
@@ -36,11 +37,30 @@ class ClickerFinancialGuardsTests(unittest.TestCase):
         BankPurchaseDetail.__table__.create(self.engine)
         BotUserBlock.__table__.create(self.engine)
         Settings.__table__.create(self.engine)
+        BARRIERS.create(self.engine)
         self.sessions = sessionmaker(bind=self.engine)
         with self.sessions() as session:
             session.add(PlusPoint(chat_id=100, giver_id=444, receiver_id=444,
                                   amount=10, reason="opening_test_balance"))
             session.commit()
+
+    def test_freeze_blocks_balance_debit_and_adjustment_without_losing_e(self):
+        mid = 'a' * 32
+        with self.engine.begin() as conn:
+            freeze_writes(conn, mid, 444, 555)
+        with patch.object(api, '_bot_db', side_effect=self.sessions), patch.object(api, 'core_chat_id', return_value=100):
+            for operation in (lambda: api.debit_core_balance_atomic(444, 3, 'test'),
+                              lambda: api.set_core_balance_atomic(444, 3, 10),
+                              lambda: api.core_delta(None, 444, 3)):
+                with self.assertRaisesRegex(WriteBarrierError, 'account_frozen'):
+                    operation()
+            with self.sessions() as session:
+                self.assertEqual(session.query(func.sum(PlusPoint.amount)).filter_by(receiver_id=444).scalar(), 10)
+            with self.engine.begin() as conn:
+                release_writes(conn, mid, 444, 555)
+            self.assertTrue(api.debit_core_balance_atomic(444, 3, 'test'))
+            with self.sessions() as session:
+                self.assertEqual(session.query(func.sum(PlusPoint.amount)).filter_by(receiver_id=444).scalar(), 7)
 
     def local_clicker_sessions(self):
         clicker_engine = create_engine(

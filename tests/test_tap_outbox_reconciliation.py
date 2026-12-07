@@ -10,6 +10,7 @@ from sqlalchemy.orm import sessionmaker
 import clicker_api as api
 import reconcile_tap_outbox as recon
 from models import ClickerTapCreditReceipt, PlusPoint, BankTotals, BankLedger, Settings, BotUserBlock
+from party_android_recovery_barrier import BARRIERS
 
 
 class TapReconciliationTests(unittest.TestCase):
@@ -29,6 +30,8 @@ class TapReconciliationTests(unittest.TestCase):
         PlusPoint.__table__.create(self.bot_engine)
         Settings.__table__.create(self.bot_engine)
         BotUserBlock.__table__.create(self.bot_engine)
+        BARRIERS.create(self.bot_engine)
+        BARRIERS.create(self.local_engine)
         self.local_sessions = sessionmaker(bind=self.local_engine)
         self.bot_sessions = sessionmaker(bind=self.bot_engine)
         self.patches = [

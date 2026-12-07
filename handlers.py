@@ -2536,6 +2536,60 @@ async def party_android_confirm(callback: CallbackQuery):
     await callback.message.edit_text("✅ Вход в SCM Party подтверждён. Вернитесь в приложение.", reply_markup=None)
 
 
+@router.callback_query(F.data.startswith("rc_confirm:"))
+async def party_android_recovery_confirm(callback: CallbackQuery):
+    """Confirm ownership of the NEW Telegram account in a private bot chat.
+
+    This does not register the account or transfer any balances.
+    """
+    from party_android_auth import enabled
+    from party_android_recovery_proof import RecoveryProofs, CHALLENGE
+    from party_android_store import AuthStore
+    from party_android_recovery import RecoveryError
+    challenge=(callback.data or "").partition(":")[2]
+    if (not enabled() or not CHALLENGE.fullmatch(challenge) or
+            callback.message is None or callback.message.chat.type != "private"):
+        await callback.answer("Запрос недоступен",show_alert=True)
+        return
+    try:
+        await _run_bot_db(RecoveryProofs(AuthStore()).confirm_from_telegram,challenge,callback.from_user.id)
+    except RecoveryError:
+        await callback.answer("Запрос истёк или принадлежит другому аккаунту",show_alert=True)
+        return
+    await callback.answer("Telegram подтверждён")
+    await callback.message.edit_text(
+        "✅ Новый Telegram подтверждён. Вернитесь в SCM Android и отправьте заявку на восстановление.",
+        reply_markup=None)
+
+
+@router.message(F.text.regexp(r"^/start(?:@\w+)?\s+rc_[A-Za-z0-9_-]{32}\s*$"))
+async def party_android_recovery_deep_link(message: Message):
+    """Recovery deep link intentionally works before SCM group registration."""
+    from party_android_auth import enabled
+    from party_android_recovery_proof import RecoveryProofs, CHALLENGE
+    from party_android_store import AuthStore
+    from party_android_recovery import RecoveryError
+    argument=(message.text or "").split(maxsplit=1)
+    challenge=argument[1][3:].strip() if len(argument)==2 else ""
+    if (not enabled() or message.chat.type != "private" or
+            not CHALLENGE.fullmatch(challenge) or not message.from_user):
+        await message.answer("Запрос восстановления недоступен.")
+        return
+    try:
+        code=await _run_bot_db(RecoveryProofs(AuthStore()).claim_from_telegram,
+                              challenge,message.from_user.id)
+    except RecoveryError:
+        await message.answer("Запрос истёк или недоступен. Начните восстановление заново в приложении.")
+        return
+    await message.answer(
+        f"SCM Security: перенос на этот Telegram ID.\nКонтрольный код: {code}\n"
+        "Сверьте код в SCM Android. Подтверждайте только собственный запрос. "
+        "Подтверждение НЕ переносит данные сразу: после него действует 72-часовая защита.",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(
+            text="Подтвердить новый Telegram",callback_data=f"rc_confirm:{challenge}")]]),
+        parse_mode=None)
+
+
 @router.message(Command("start"))
 @require_subscription
 async def cmd_start(message: Message, state: FSMContext, command: CommandObject = None):

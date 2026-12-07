@@ -1124,6 +1124,8 @@ def apply_guest_pass(telegram_user_id, pass_id, slot_number, *,
                 db._lock_primary_collection_capacity()
             elif db.db.get_bind().dialect.name == "sqlite":
                 db.db.execute(text("BEGIN IMMEDIATE"))
+            from party_android_recovery_barrier import guard_writes
+            guard_writes(db.db.connection(), telegram_user_id)
             slot = (db.db.query(CollectionSlot).filter_by(slot_number=2)
                     .with_for_update().first()) if slot_number == 2 else None
 

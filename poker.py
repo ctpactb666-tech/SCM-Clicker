@@ -158,7 +158,24 @@ def advance_all(db, rows, now):
     public = public_enabled(db)
     presence = dict(db.query(PokerPresence.user_id, PokerPresence.seen).filter(PokerPresence.seen >= now - 100).all())
     for row in rows:
-        state = json.loads(row.state)
+        original_state = row.state
+        state = json.loads(original_state)
+        # Background ticks, refunds and automatic hand settlement can change
+        # balances for players other than the caller. Guard every occupied
+        # identity before advancing a table, in the same SQL transaction.
+        from party_android_recovery_barrier import guard_writes, WriteBarrierError
+        seated_ids = [player['uid'] for player in state['seats'] if player]
+        if seated_ids:
+            try:
+                guard_writes(db.connection(), *seated_ids, wait=False)
+            except WriteBarrierError as exc:
+                if str(exc) not in ('account_frozen', 'identity_busy'): raise
+                # Preserve this table's escrow and advance unrelated tables.
+                states[row.id] = state
+                continue
+        db.refresh(row)
+        if row.state != original_state:
+            raise WriteBarrierError('table_changed_during_migration')
         for player in state['seats']:
             if player: player['seen'] = max(player['seen'], presence.get(player['uid'], 0))
         if not public:
@@ -244,6 +261,8 @@ def operate(uid, data=None, now=None):
     if data is not None and not isinstance(data, dict): raise ValueError('Некорректный запрос')
     with SessionLocal() as db:
         lock(db)
+        from party_android_recovery_barrier import guard_writes
+        guard_writes(db.connection(), uid)
         rows = db.query(PokerTable).order_by(PokerTable.id).all()
         states = advance_all(db, rows, now)
         wallet_lock(db, uid)
@@ -266,6 +285,9 @@ def operate(uid, data=None, now=None):
                 row = next((r for r in rows if r.id == table_id), None)
                 if row is None: raise ValueError('Стол не найден')
                 state = states[table_id]
+                seated_ids = [player['uid'] for player in state['seats'] if player]
+                if seated_ids:
+                    guard_writes(db.connection(), *seated_ids)
                 if action == 'join':
                     if not allowed(db, uid): raise PermissionError('Доступ к казино выключен')
                     if own_table is not None: raise ValueError('Сначала выйдите из текущего стола')
@@ -304,6 +326,9 @@ def operate(uid, data=None, now=None):
                 db.add(PokerOperation(user_id=uid, request_key=key, digest=digest))
         own_table, own_seat = user_seat(states, uid)
         if own_table is not None:
+            seated_ids = [player['uid'] for player in states[own_table]['seats'] if player]
+            if seated_ids:
+                guard_writes(db.connection(), *seated_ids)
             states[own_table]['seats'][own_seat]['seen'] = now
             next(r for r in rows if r.id == own_table).state = encode(states[own_table])
         answer = {'balance': _wallet_read(db, uid), 'own_table': own_table, 'is_super': is_super(uid),
@@ -333,7 +358,14 @@ def tick_tables():
         return False
     with SessionLocal() as db:
         lock(db)
-        advance_all(db, db.query(PokerTable).all(), time.time())
+        try:
+            advance_all(db, db.query(PokerTable).all(), time.time())
+        except __import__('party_android_recovery_barrier').WriteBarrierError as exc:
+            db.rollback()
+            if str(exc) not in ('account_frozen', 'identity_busy', 'table_changed_during_migration'):
+                raise
+            # Keep escrow and table JSON unchanged until migration resolves.
+            return False
         db.commit()
     elapsed_ms = (time.perf_counter() - started) * 1000
     if elapsed_ms >= 750 and time.monotonic() - _last_tick_slow_warning >= 30:
@@ -358,6 +390,9 @@ def read_state(uid, now=None):
         if not allowed(db, uid) and own_table is None:
             raise PermissionError('SCM Казино пока доступно только администрации')
         if own_table is not None:
+            # Polling updates presence; do not mutate a frozen account.
+            from party_android_recovery_barrier import guard_writes
+            guard_writes(db.connection(), uid)
             if db.get_bind().dialect.name == 'postgresql':
                 from sqlalchemy.dialects.postgresql import insert
             else:
@@ -379,12 +414,18 @@ async def state(req):
     uid = _principal(req)
     try: return j(read_state(uid))
     except PermissionError as exc: return j({'error': str(exc)}, 403)
+    except __import__('party_android_recovery_barrier').WriteBarrierError as exc:
+        if str(exc) != 'account_frozen': raise
+        return j({'error':'Аккаунт временно заморожен для переноса Telegram ID'}, 409)
 
 
 async def action(req):
     from clicker_api import j
     uid = _principal(req)
     try: return j(operate(uid, await req.json()))
+    except __import__('party_android_recovery_barrier').WriteBarrierError as exc:
+        if str(exc) != 'account_frozen': raise
+        return j({'error':'Аккаунт временно заморожен для переноса Telegram ID'}, 409)
     except PermissionError as exc: return j({'error': str(exc)}, 403)
     except Conflict as exc: return j({'error': str(exc)}, 409)
     except (ValueError, TypeError) as exc: return j({'error': str(exc)}, 400)

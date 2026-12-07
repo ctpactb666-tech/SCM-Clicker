@@ -1,5 +1,6 @@
 """SCM credits and verified voluntary TON donations."""
 import re
+import os
 from decimal import Decimal
 from sqlalchemy import Table, Column, String, Text, BigInteger, Integer, Float, Boolean, UniqueConstraint, select, insert, update, func
 from party_android_profiles import upsert
@@ -44,9 +45,13 @@ def parse_team(raw):
     if len(rows)>100: raise ChatError('invalid_team')
     return rows
 
+def owner_id():
+    # Keep existing deployments compatible without depending on APK release code.
+    raw = os.getenv('SCM_ABOUT_OWNER_ID', os.getenv('SCM_RELEASE_OWNER_ID', '')).strip()
+    return int(raw) if re.fullmatch(r'[1-9][0-9]{0,18}', raw) and int(raw) < 2**63 else None
+
 def handle(conn, uid, role, nickname, now, action, data, production=False):
     from party_android_chat import ROOM, ChatError, string, number
-    from party_android_activation import owner_id
     settings=ROOM.metadata.tables['party_android_about']
     donations=ROOM.metadata.tables['party_android_donations']
     owner=role=='superadmin' and uid==owner_id()

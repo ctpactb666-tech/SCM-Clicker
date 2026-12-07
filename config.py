@@ -9,6 +9,17 @@ from typing import List, Dict
 load_dotenv()
 
 
+def parse_web_port(value: str) -> int:
+    """Validate the listening port without exposing environment values."""
+    try:
+        port = int(value)
+    except (TypeError, ValueError):
+        raise ValueError('PORT/WEB_PORT must be an integer between 1 and 65535') from None
+    if not 1 <= port <= 65535:
+        raise ValueError('PORT/WEB_PORT must be an integer between 1 and 65535')
+    return port
+
+
 class Config:
     # Токен бота
     BOT_TOKEN = os.getenv('BOT_TOKEN')
@@ -48,7 +59,7 @@ class Config:
     # домене, а Python API работает на Bothost.
     MINIAPP_API_URL = os.getenv('MINIAPP_API_URL', os.getenv('BOTHOST_PUBLIC_URL', '')).strip().rstrip('/')
     WEB_HOST = os.getenv('WEB_HOST', '0.0.0.0')
-    WEB_PORT = int(os.getenv('PORT', os.getenv('WEB_PORT', '8080')))
+    WEB_PORT = parse_web_port(os.getenv('PORT', os.getenv('WEB_PORT', '8080')))
 
 
 

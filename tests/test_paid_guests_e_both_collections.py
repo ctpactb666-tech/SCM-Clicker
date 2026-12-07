@@ -108,6 +108,51 @@ class PaidGuestBothCollectionsTests(unittest.TestCase):
                     self.assertEqual(db.get_collection_entry(2, uid).role, "guest")
                     self.assertEqual(db.get_participant(uid).role, ParticipantRole.PENDING)
 
+    def test_frozen_account_cannot_consume_guest_pass_in_either_collection(self):
+        from roulette_features import apply_guest_pass, RouletteInventory
+        from party_android_recovery_barrier import freeze_writes,WriteBarrierError
+        for slot in (1,2):
+            uid=1234700+slot
+            self.participant(uid)
+            pass_id=self._pass(uid)
+            with self.engine.begin() as conn:
+                freeze_writes(conn,str(slot)*32,uid,uid+1000)
+            with self.assertRaisesRegex(WriteBarrierError,'account_frozen'):
+                apply_guest_pass(uid,pass_id,slot,expected_profile_id=uid)
+            with Database() as db:
+                self.assertEqual(db.db.get(RouletteInventory,pass_id).status,'active')
+
+    def test_frozen_account_cannot_spend_e_in_either_collection(self):
+        from party_android_recovery_barrier import freeze_writes,WriteBarrierError
+        for slot in (1,2):
+            uid=1234800+slot
+            self.participant(uid)
+            self.fund(uid,24000)
+            with self.engine.begin() as conn:
+                freeze_writes(conn,str(slot+2)*32,uid,uid+1000)
+            with Database() as db:
+                with self.assertRaisesRegex(WriteBarrierError,'account_frozen'):
+                    if slot==1:
+                        db.redeem_primary_guest_slot(uid,uid,self.CHAT,self.COST,2)
+                    else:
+                        db.redeem_collection_two_e_guest(uid,self.COST)
+                self.assertEqual(db.get_user_plus_total(self.CHAT,uid),24000)
+
+    def test_frozen_account_cannot_receive_guest_pass_refund(self):
+        from roulette_features import apply_guest_pass, RouletteInventory
+        from party_android_recovery_barrier import freeze_writes,WriteBarrierError
+        uid=1234990
+        self.participant(uid)
+        pass_id=self._pass(uid)
+        apply_guest_pass(uid,pass_id,1,expected_profile_id=uid)
+        with self.engine.begin() as conn:
+            freeze_writes(conn,'a'*32,uid,uid+1000)
+        with Database() as db:
+            with self.assertRaisesRegex(WriteBarrierError,'account_frozen'):
+                db._refund_removed_guest_payment(1,uid)
+            db.db.rollback()
+            self.assertEqual(db.db.get(RouletteInventory,pass_id).status,'used')
+
     def test_roulette_pass_is_preserved_when_guests_disabled_or_round_full(self):
         from roulette_features import apply_guest_pass, RouletteInventory
         for slot in (1, 2):

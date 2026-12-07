@@ -37,6 +37,13 @@ def directory(db, actor, action, data):
         if action == 'staff_list':
             return dict(superadmins=sorted(config.ADMIN_IDS),moderators=sorted(int(x) for x in ids if x.isascii() and x.isdigit() and int(x)>0 and int(x) not in config.ADMIN_IDS))
         target=number(data.get('uid'))
+        from party_android_recovery_barrier import guard_writes, WriteBarrierError
+        try:
+            guard_writes(db.db.connection(), actor, target, wait=False)
+        except WriteBarrierError as exc:
+            if str(exc) not in ('account_frozen', 'identity_busy'):
+                raise
+            raise ChatError(str(exc),409) from exc
         previous,desired=data.get('previous'),data.get('value')
         if data.get('confirm') is not True or type(previous) is not bool or type(desired) is not bool or previous==desired: raise ChatError('invalid_confirmation')
         reason=string(data.get('reason'),500)

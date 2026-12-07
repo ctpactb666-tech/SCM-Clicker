@@ -16,6 +16,7 @@ import roulette
 import roulette_features
 from models import Participant, NicknameRegistry, Settings, BotUserBlock
 from roulette import RouletteBase, RouletteSpin, RouletteAllowance, registered_for_roulette
+from party_android_recovery_barrier import BARRIERS, freeze_writes
 
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -31,6 +32,7 @@ class RouletteRegisteredPlayerTests(TestCase):
         ):
             table.create(self.engine)
         RouletteBase.metadata.create_all(self.engine)
+        BARRIERS.create(self.engine)
         self.sessions = sessionmaker(bind=self.engine)
         with self.sessions() as db:
             db.add(Settings(key="scm_roulette_public_enabled", value="1"))
@@ -88,6 +90,22 @@ class RouletteRegisteredPlayerTests(TestCase):
              patch("clicker_api.locked_transfer_balance",return_value=1000), \
              patch("clicker_api.core_delta") as delta:
             self.assertEqual(asyncio.run(roulette.spin(request)).status,403)
+        delta.assert_not_called()
+        with self.sessions() as db:
+            self.assertEqual(db.query(RouletteSpin).count(),0)
+
+    def test_frozen_registered_player_cannot_spin(self):
+        with self.sessions() as db:
+            db.add(Participant(user_id=self.UID,name='Player',game_nickname='Player',game_tag='Tag'))
+            db.commit()
+        with self.engine.begin() as conn:
+            freeze_writes(conn,'a'*32,self.UID,self.UID+1)
+        request=SimpleNamespace(json=self.request_data)
+        with patch.object(roulette,'BotSession',self.sessions), \
+             patch.object(roulette,'_principal',return_value=self.UID), \
+             patch('clicker_api.core_delta') as delta:
+            response=asyncio.run(roulette.spin(request))
+        self.assertEqual(response.status,409)
         delta.assert_not_called()
         with self.sessions() as db:
             self.assertEqual(db.query(RouletteSpin).count(),0)
