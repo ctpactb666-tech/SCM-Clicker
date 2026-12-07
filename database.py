@@ -1119,7 +1119,12 @@ class Database:
 
     def _archive_clear_collection_two(self, slot, outcome):
         """Caller holds the collection lock and saved its full backup."""
-        from models import CollectionEntry, CollectionEntryArchive
+        from models import CollectionEntry, CollectionEntryArchive, CollectionTopup
+        from party_android_recovery_barrier import BARRIERS, WriteBarrierError
+        if self.db.execute(BARRIERS.select().limit(1)).first():
+            raise WriteBarrierError("account_frozen")
+        self._guard_migration_wallet(*(uid for uid, in self.db.query(CollectionEntry.user_id).filter_by(collection_id=slot.id).all()),
+                                     *(uid for uid, in self.db.query(CollectionTopup.user_id).filter_by(collection_id=slot.id).all()))
         if outcome=="finished" and slot.mode!="test":
             from party_android_shortlists import stage
             stage(self,2,slot)
@@ -1185,6 +1190,10 @@ class Database:
 
     def _stage_primary_round_close(self):
         """Caller holds the primary admission lock; commit is owned by caller."""
+        from party_android_recovery_barrier import BARRIERS, WriteBarrierError
+        if self.db.execute(BARRIERS.select().limit(1)).first():
+            raise WriteBarrierError("account_frozen")
+        self._guard_migration_wallet(*(uid for uid, in self.db.query(Participant.user_id).all()))
         from party_android_shortlists import stage
         if self._primary_live_setting("rating_primary_round_counted","0")=="1" and self._primary_live_setting("collection_test_mode","0")!="1":
             stage(self,1)
