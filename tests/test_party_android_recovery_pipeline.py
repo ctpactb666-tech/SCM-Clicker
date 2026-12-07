@@ -11,6 +11,7 @@ from party_android_recovery_coordinator import prepare_migration
 from party_android_recovery_dual_move import move_both
 
 from party_android_recovery_pipeline import run_internal_migration
+from party_android_recovery_release_review import inspect_release
 from party_android_recovery_journal import MigrationJournalError
 
 class PipelineTests(unittest.TestCase):
@@ -74,7 +75,13 @@ class PipelineTests(unittest.TestCase):
                     self.assertEqual(len(conn.execute(select(CHECKPOINTS)).all()), 1)
                     self.assertEqual(set(conn.execute(select(BARRIERS.c.user_id)).scalars()), {42,99})
                 self.assertEqual(tuple(blocker.execute(select(tables[1])).one()), (42,500))
+        before = inspect_release(store, clicker, mid)
+        self.assertFalse(before['prerequisites_present'])
+        self.assertFalse(before['release_allowed'])
         result = run()
+        review = inspect_release(store, clicker, mid)
+        self.assertTrue(review['prerequisites_present'])
+        self.assertFalse(review['release_allowed'])
         with self.assertRaisesRegex(MigrationJournalError,'manual_review_required'):
             run()
         self.assertEqual(result['state'],'credentials_revoked')
