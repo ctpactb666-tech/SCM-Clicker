@@ -735,10 +735,16 @@ def settle_monthly_loans(now=None):
             # the same freeze as interactive operations before reading funds.
             from party_android_recovery_barrier import guard_writes, WriteBarrierError
             try:
-                guard_writes(db.connection(), row.user_id)
+                guard_writes(db.connection(), row.user_id, wait=False)
             except WriteBarrierError as exc:
-                if str(exc) != 'account_frozen':
+                if str(exc) not in ('account_frozen', 'identity_busy'):
                     raise
+                continue
+            # Migration may have committed between the initial contract read
+            # and acquiring its owner's lock. Refresh before any debit.
+            owner = row.user_id
+            db.refresh(row)
+            if row.user_id != owner or row.kind != 'loan' or row.status != 'active':
                 continue
             amount = amount_due_now(row, now)
             if not amount:
