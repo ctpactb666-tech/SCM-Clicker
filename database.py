@@ -3512,6 +3512,7 @@ class Database:
 
     def delete_participant(self, user_id: int) -> bool:
         try:
+            self._guard_migration_wallet(user_id)
             participant = self.get_participant(user_id)
             if participant:
                 name = participant.name  # забираем ДО delete+commit - после этого
@@ -3533,6 +3534,7 @@ class Database:
             starting_payment = data.get('pending_role') in (ParticipantRole.DONAT, ParticipantRole.RUBY)
             if starting_payment:
                 self._lock_primary_collection_capacity()
+            self._guard_migration_wallet(user_id)
             participant = self.get_participant(user_id)
             if participant:
                 if starting_payment:
@@ -4539,6 +4541,7 @@ class Database:
         используется при закрытии/завершении сбора и при самостоятельном выходе
         участника, не только для возвратов."""
         try:
+            self._guard_migration_wallet(user_id)
             participant = self.get_participant(user_id)
             if not participant:
                 return False
