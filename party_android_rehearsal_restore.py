@@ -39,7 +39,7 @@ def validate_member(archive, entry):
         raise ValueError("backup_integrity_failure")
 
 
-def restore(archive_path, database_url, clicker_output):
+def restore(archive_path, database_url, clicker_output, *, allow_empty_extra_tables=False):
     url = make_url(database_url)
     if (url.get_backend_name() != "postgresql" or url.host not in ("localhost", "127.0.0.1", "::1")
             or not (url.database or "").startswith("scm_rehearsal_") or url.query):
@@ -74,18 +74,20 @@ def restore(archive_path, database_url, clicker_output):
                 conn.execute(text("SET LOCAL search_path TO public"))
                 metadata = MetaData()
                 metadata.reflect(bind=conn)
-                if set(metadata.tables) != set(by_name):
+                if not set(by_name).issubset(metadata.tables) or (not allow_empty_extra_tables and set(metadata.tables) != set(by_name)):
                     raise ValueError("schema_table_mismatch")
                 quote = conn.dialect.identifier_preparer.quote
                 for table in sorted(metadata.tables.values(), key=lambda t: t.name):
                     conn.exec_driver_sql("LOCK TABLE " + quote(table.name) + " IN ACCESS EXCLUSIVE MODE")
                     if conn.scalar(select(func.count()).select_from(table)):
                         raise ValueError("destination_not_empty")
-                    if set(table.columns.keys()) != set(by_name[table.name]["columns"]):
+                    if table.name in by_name and set(table.columns.keys()) != set(by_name[table.name]["columns"]):
                         raise ValueError("schema_column_mismatch")
                 conn.exec_driver_sql("SET CONSTRAINTS ALL DEFERRED")
                 total = 0
                 for table in metadata.sorted_tables:
+                    if table.name not in by_name:
+                        continue
                     entry = by_name[table.name]
                     count = 0
                     batch = []
@@ -107,6 +109,10 @@ def restore(archive_path, database_url, clicker_output):
                 conn.exec_driver_sql("SET CONSTRAINTS ALL IMMEDIATE")
                 from party_android_rehearsal_reconcile import reconcile_table
                 for table in metadata.sorted_tables:
+                    if table.name not in by_name:
+                        if conn.scalar(select(func.count()).select_from(table)):
+                            raise ValueError("unexpected_extra_table_rows")
+                        continue
                     report = reconcile_table(conn, table, archive, by_name[table.name])
                     if not report["matches"]:
                         raise ValueError("restored_content_mismatch")
