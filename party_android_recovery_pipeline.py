@@ -29,6 +29,15 @@ def run_internal_migration(store, clicker_engine, migration_id, *,
         raise MigrationJournalError('manual_review_required')
     result = move_both(store, clicker_engine, migration_id,
         primary_coverage=primary_coverage, clicker_coverage=clicker_coverage)
-    revoked = revoke_after_move(store, migration_id)
+    def verify_before_revoke(conn, ids):
+        from party_android_recovery_checkpoint import move_once
+        from party_android_recovery_barrier import _lock
+        move_once(conn, migration_id, *ids, coverage=primary_coverage)
+        with clicker_engine.begin() as clicker_conn:
+            _lock(clicker_conn, ids, wait=False)
+            move_once(clicker_conn, migration_id, *ids, coverage=clicker_coverage,
+                      profile_table='clicker_accounts')
+    revoked = revoke_after_move(store, migration_id,
+                                verify_before_revoke=verify_before_revoke)
     return {'state':'credentials_revoked','movement':result,
             'revocation':revoked,'release_allowed':False}
