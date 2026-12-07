@@ -48,7 +48,7 @@ def verify_counts(conn, result, coverage):
             raise WriteBarrierError('ownership_count_mismatch')
 
 
-def move_once(conn, migration_id, source_uid, target_uid, *, coverage, profile_table='participants'):
+def move_once(conn, migration_id, source_uid, target_uid, *, coverage, profile_table='participants', verify_only=False):
     """Atomically move reviewed columns and record completion in one database.
 
     Caller provisions CHECKPOINTS before use and owns the outer transaction.
@@ -75,11 +75,18 @@ def move_once(conn, migration_id, source_uid, target_uid, *, coverage, profile_t
         if (existing['source_uid'], existing['target_uid'], existing['manifest']) != (
                 source_uid, target_uid, manifest):
             raise WriteBarrierError('checkpoint_mismatch')
-        result = json.loads(existing['result'])
+        try:
+            result = json.loads(existing['result'])
+        except (ValueError, TypeError) as exc:
+            raise WriteBarrierError('checkpoint_mismatch') from exc
+        if not isinstance(result, dict) or (result.get('source_uid'), result.get('target_uid')) != (source_uid, target_uid):
+            raise WriteBarrierError('checkpoint_mismatch')
         verify_counts(conn, result, coverage)
         if result.get('ownership_digest') != ownership_digest(conn, coverage, target_uid, source_uid):
             raise WriteBarrierError('ownership_value_mismatch')
         return result
+    if verify_only:
+        raise WriteBarrierError('checkpoint_missing')
     with conn.begin_nested():
         before = ownership_digest(conn, coverage, source_uid, source_uid)
         result = transfer_bound_columns_in_transaction(conn, source_uid, target_uid,
