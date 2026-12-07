@@ -66,7 +66,7 @@ def claim(engine, installation, now=None, actor=None, live=None):
             return None
         feed=handle(conn,uid,role in ('admin','superadmin'),now,'notifications',{},live=live_events if actor is actor_by_hash else live)
         events=list(feed['notifications'])
-        if feed['settings'].get('updates',True):
+        if actor is actor_by_hash and feed['settings'].get('updates',True):
             from models import Settings
             published=conn.scalar(select(Settings.__table__.c.value).where(Settings.__table__.c.key=='android_public_version'))
             if published and str(published).isdigit() and int(published)>d['version_code']:
