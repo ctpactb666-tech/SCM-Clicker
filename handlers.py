@@ -23498,8 +23498,19 @@ async def send_collector_invite_to_participant(bot, user_id: int, collector: dic
         keyboard = InlineKeyboardMarkup(inline_keyboard=[
             [InlineKeyboardButton(text=config.GAME_BUTTON_TEXT, url=config.GAME_LINK)]
         ])
-        await bot.send_message(resolve_chat_id(user_id), message_text, reply_markup=keyboard, parse_mode="Markdown")
-        return True
+        from aiogram.exceptions import TelegramRetryAfter, TelegramNetworkError, TelegramServerError
+        for attempt in range(3):
+            try:
+                await bot.send_message(resolve_chat_id(user_id), message_text, reply_markup=keyboard, parse_mode="Markdown")
+                return True
+            except TelegramRetryAfter as exc:
+                if attempt == 2 or exc.retry_after > 30:
+                    raise
+                await asyncio.sleep(max(1, exc.retry_after))
+            except (TelegramNetworkError, TelegramServerError):
+                if attempt == 2:
+                    raise
+                await asyncio.sleep(2 ** attempt)
     except Exception as e:
         logger.error(f"Ошибка отправки приглашения (собиратель) участнику {user_id}: {e}")
         return False
