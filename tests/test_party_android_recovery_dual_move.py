@@ -73,8 +73,11 @@ class DualMoveTests(unittest.TestCase):
                 mover.assert_not_called()
         for terminal_stage in (2, 3):
             calls = []
-            def terminal_at_stage(conn, ids):
-                _lock(conn, ids)
+            def terminal_at_stage(conn, ids, *, wait=True):
+                _lock(conn, ids, wait=wait)
+                if conn.engine is clicker:
+                    self.assertFalse(wait)
+                    return
                 calls.append(1)
                 if len(calls) == terminal_stage:
                     conn.execute(insert(EVENTS).values(event_id='e'*32,
