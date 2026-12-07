@@ -66,7 +66,21 @@ class RestorePostgresTests(unittest.TestCase):
                     self.assertEqual(conn.exec_driver_sql("SELECT count(*) FROM restore_ledger").scalar(), 0)
                     conn.exec_driver_sql("DROP TRIGGER restore_corrupt ON restore_account")
                     conn.exec_driver_sql("DROP FUNCTION restore_corrupt_balance()")
-                self.assertEqual(restore(backup(False), url, output)["rows"], 2)
+                with engine.begin() as conn:
+                    conn.exec_driver_sql("CREATE TABLE restore_new_feature (id INTEGER PRIMARY KEY)")
+                with self.assertRaisesRegex(ValueError, "schema_table_mismatch"):
+                    restore(backup(False), url, output)
+                self.assertFalse(output.exists())
+                with engine.begin() as conn:
+                    conn.exec_driver_sql("INSERT INTO restore_new_feature VALUES (1)")
+                with self.assertRaisesRegex(ValueError, "destination_not_empty"):
+                    restore(backup(False), url, output, allow_empty_extra_tables=True)
+                self.assertFalse(output.exists())
+                with engine.begin() as conn:
+                    conn.exec_driver_sql("DELETE FROM restore_new_feature")
+                self.assertEqual(restore(backup(False), url, output, allow_empty_extra_tables=True)["rows"], 2)
+                with engine.connect() as conn:
+                    self.assertEqual(conn.exec_driver_sql("SELECT count(*) FROM restore_new_feature").scalar(), 0)
                 with engine.begin() as conn:
                     self.assertEqual(conn.exec_driver_sql("SELECT balance FROM restore_account WHERE id=41").scalar(), 1009358)
                     self.assertEqual(conn.exec_driver_sql("SELECT amount FROM restore_ledger WHERE id=9").scalar(), 773)
