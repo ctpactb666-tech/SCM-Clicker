@@ -82,6 +82,15 @@ class PipelineTests(unittest.TestCase):
         review = inspect_release(store, clicker, mid)
         self.assertTrue(review['prerequisites_present'])
         self.assertFalse(review['release_allowed'])
+        for engine, name in ((primary, 'primary'), (clicker, 'clicker')):
+            with engine.begin() as conn:
+                conn.execute(insert(BARRIERS).values(user_id=101,migration_id=mid))
+            invalid = inspect_release(store, clicker, mid)
+            self.assertFalse(invalid['checks'][name + '_frozen'])
+            self.assertFalse(invalid['prerequisites_present'])
+            self.assertFalse(invalid['release_allowed'])
+            with engine.begin() as conn:
+                conn.execute(BARRIERS.delete().where(BARRIERS.c.user_id == 101))
         with self.assertRaisesRegex(MigrationJournalError,'manual_review_required'):
             run()
         self.assertEqual(result['state'],'credentials_revoked')
