@@ -7180,7 +7180,7 @@ def get_active_collection_stat(db: Database, key: str) -> int:
     return db.get_stat(key)
 
 
-async def show_stats(message: Message, real_user_id: int = None):
+async def show_stats(message: Message, real_user_id: int = None, *, admin_menu: bool = False):
     real_user_id = real_user_id or message.from_user.id
     with Database() as db:
         participants = db.get_all_participants()
@@ -7209,7 +7209,8 @@ async def show_stats(message: Message, real_user_id: int = None):
         f"📈 *Всего регистраций SCM:* {total_registrations}"
     )
 
-    sent = await message.answer(stats_text, reply_markup=InlineKeyboardMarkup(inline_keyboard=[back_to_menu_row()]), parse_mode="Markdown")
+    markup = Keyboards.admin_root_keyboard(is_super_admin(real_user_id), show_collection_start=True, show_ready_invite=True) if admin_menu and is_admin(real_user_id) else InlineKeyboardMarkup(inline_keyboard=[back_to_menu_row()])
+    sent = await message.answer(stats_text, reply_markup=markup, parse_mode="Markdown")
     await clear_previous_tab_after(message, real_user_id, sent.message_id)
 
 # ===== СПИСОК =====
@@ -9185,7 +9186,7 @@ async def handle_admin_manage_users_btn(message: Message):
 async def handle_admin_stats_btn(message: Message):
     if not is_admin(message.from_user.id):
         return
-    await show_stats(message, real_user_id=message.from_user.id)
+    await show_stats(message, real_user_id=message.from_user.id, admin_menu=True)
 
 @router.message(F.text == "📋 Финальный список")
 async def handle_admin_final_list_btn(message: Message):
@@ -21327,7 +21328,7 @@ async def admin_show_stats(callback: CallbackQuery):
     if not is_admin(callback.from_user.id):
         await callback.answer("⛔ Доступ запрещен", show_alert=True)
         return
-    await show_stats(callback.message, real_user_id=callback.from_user.id)
+    await show_stats(callback.message, real_user_id=callback.from_user.id, admin_menu=True)
     await callback.answer()
 
 # ===== АДМИН: АНОНС =====
