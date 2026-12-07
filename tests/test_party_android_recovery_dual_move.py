@@ -71,6 +71,21 @@ class DualMoveTests(unittest.TestCase):
                 with self.assertRaisesRegex(MigrationJournalError,'manual_review_required'):
                     run()
                 mover.assert_not_called()
+        for terminal_stage in (2, 3):
+            calls = []
+            def terminal_at_stage(conn, ids):
+                _lock(conn, ids)
+                calls.append(1)
+                if len(calls) == terminal_stage:
+                    conn.execute(insert(EVENTS).values(event_id='e'*32,
+                        migration_id=mid,event_type='credentials_revoked',recorded_at=1000))
+            with patch('party_android_recovery_dual_move._lock',
+                       side_effect=terminal_at_stage):
+                with patch('party_android_recovery_dual_move.move_once',
+                           wraps=move_once) as mover:
+                    with self.assertRaisesRegex(MigrationJournalError,'manual_review_required'):
+                        run()
+                    self.assertEqual(mover.call_count, terminal_stage - 1)
         with primary.begin() as conn:
             conn.execute(insert(EVENTS).values(event_id='c'*32,
                 migration_id=mid,event_type='credentials_revoked',recorded_at=1000))
