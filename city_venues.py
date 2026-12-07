@@ -4,7 +4,7 @@ ROOMS={
  'ebank':{'venue':'ebank','title':'SCM Е-БАНК','w':24,'h':16,'exit':[12,14.5],
   'machines':[{'id':f'atm-{i}','name':f'Банкомат №{i}','kind':'atm','x':x,'y':5,'path':'/bank'} for i,x in enumerate([5,12,19],1)]},
  'casino':{'venue':'casino','title':'SCM CASINO','w':24,'h':16,'exit':[12,14.5],
-  'machines':[{'id':f'slots-{i}','name':f'Игровой аппарат №{i}','kind':'slots','x':x,'y':5,'path':'/slots'} for i,x in enumerate([4,8,12],1)]+[{'id':'poker','name':'Покерный стол','kind':'poker','x':19,'y':9,'path':'/poker'},{'id':'lobby','name':'Выбор игр SCM Casino','kind':'lobby','x':4,'y':10,'path':'/casino'}]}}
+  'machines':[{'id':f'slots-{i}','name':f'Игровой аппарат №{i}','kind':'slots','x':x,'y':5,'path':'/slots'} for i,x in enumerate([4,8,12],1)]+[{'id':'poker','name':'Покерный стол','kind':'poker','x':19,'y':9,'path':'/poker'},{'id':'roulette-1','name':'Стол рулетки №1','kind':'roulette','x':9,'y':10,'path':'/casino'},{'id':'roulette-2','name':'Стол рулетки №2','kind':'roulette','x':14,'y':10,'path':'/casino'},{'id':'lobby','name':'Выбор игр SCM Casino','kind':'lobby','x':4,'y':10,'path':'/casino'}]}}
 SHOP_TITLES={'clothes':'SCM STYLE','weapon':'SCM ARMS','medicine':'SCM АПТЕКА','food':'SCM MARKET','furniture':'SCM HOME','car':'SCM MOTORS','home':'SCM ESTATE'}
 for tab,title in SHOP_TITLES.items():
     ROOMS[tab]={'venue':tab,'title':title,'shop':tab,'w':24,'h':16,'exit':[12,14.5],
