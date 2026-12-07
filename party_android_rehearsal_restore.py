@@ -140,9 +140,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("archive")
     parser.add_argument("clicker_output")
+    parser.add_argument("--allow-empty-extra-tables", action="store_true",
+                        help="Allow additional empty tables in the isolated rehearsal schema")
     args = parser.parse_args()
     try:
-        print(json.dumps(restore(args.archive, os.environ["SCM_REHEARSAL_PRIMARY_URL"], args.clicker_output)))
+        print(json.dumps(restore(args.archive, os.environ["SCM_REHEARSAL_PRIMARY_URL"], args.clicker_output,
+                                 allow_empty_extra_tables=args.allow_empty_extra_tables)))
     except Exception as exc:
         parser.exit(1, "Restore failed: " + type(exc).__name__ + ". Discard rehearsal destination before retry.\n")
 
