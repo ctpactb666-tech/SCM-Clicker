@@ -66,6 +66,14 @@ def claim(engine, installation, now=None, actor=None, live=None):
             return None
         feed=handle(conn,uid,role in ('admin','superadmin'),now,'notifications',{},live=live_events if actor is actor_by_hash else live)
         events=list(feed['notifications'])
+        if feed['settings'].get('updates',True):
+            from models import Settings
+            published=conn.scalar(select(Settings.__table__.c.value).where(Settings.__table__.c.key=='android_public_version'))
+            if published and str(published).isdigit() and int(published)>d['version_code']:
+                code=int(published)
+                events.append(dict(id=f'update:{code}',kind='update',version_code=code,
+                                   created=now,expires=now+300,read=False))
+
         if 'active_staff_tasks' in feed:
             active=set(feed['active_staff_tasks'])
             previous=conn.scalars(select(PUSH_LOG.c.event).where(PUSH_LOG.c.installation==installation,PUSH_LOG.c.state=='sent',PUSH_LOG.c.event.like('staff_receipt:%'))).all()
