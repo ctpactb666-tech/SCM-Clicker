@@ -39,3 +39,21 @@ class StorageBoundaryTests(unittest.TestCase):
     def test_invalid_configuration_fails_closed(self):
         with self.assertRaises(StorageBoundaryError):
             database_boundary('://not valid','sqlite:///clicker.db')
+
+    def test_unsupported_backend_and_missing_database_fail_closed(self):
+        for url, reason in (
+            ('mysql://alice:secret@host/db', 'unsupported_database_backend'),
+            ('postgresql://alice:secret@host', 'database_name_required'),
+        ):
+            for pair in ((url, 'sqlite:///clicker.db'), ('sqlite:///party.db', url)):
+                with self.subTest(reason=reason):
+                    with self.assertRaisesRegex(StorageBoundaryError, reason):
+                        database_boundary(*pair)
+
+    def test_parse_failure_suppresses_sensitive_exception_context(self):
+        with patch('party_android_recovery_storage.make_url',
+                   side_effect=ValueError('private-connection-value')):
+            with self.assertRaises(StorageBoundaryError) as caught:
+                database_boundary('invalid', 'sqlite:///clicker.db')
+        self.assertTrue(caught.exception.__suppress_context__)
+        self.assertNotIn('private-connection-value', str(caught.exception))
