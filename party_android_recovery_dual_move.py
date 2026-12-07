@@ -39,10 +39,23 @@ def move_both(store, clicker_engine, migration_id, *, primary_coverage, clicker_
                 EVENTS.c.event_type == 'credentials_revoked')).first() is not None:
             raise MigrationJournalError('manual_review_required')
         primary = move_once(conn,migration_id,*ids,coverage=primary_coverage)
-    with clicker_engine.begin() as conn:
-        clicker = move_once(conn,migration_id,*ids,coverage=clicker_coverage,
-                            profile_table='clicker_accounts')
+    # Keep the primary identity lock until the independent Clicker
+    # transaction commits, preventing terminal revocation during this stage.
+    with store.engine.begin() as primary_conn:
+        _lock(primary_conn, ids)
+        if primary_conn.execute(select(EVENTS.c.event_id).where(
+                EVENTS.c.migration_id == migration_id,
+                EVENTS.c.event_type == 'credentials_revoked')).first() is not None:
+            raise MigrationJournalError('manual_review_required')
+        with clicker_engine.begin() as conn:
+            clicker = move_once(conn,migration_id,*ids,coverage=clicker_coverage,
+                                profile_table='clicker_accounts')
     with store._write() as conn:
+        _lock(conn, ids)
+        if conn.execute(select(EVENTS.c.event_id).where(
+                EVENTS.c.migration_id == migration_id,
+                EVENTS.c.event_type == 'credentials_revoked')).first() is not None:
+            raise MigrationJournalError('manual_review_required')
         now = store.clock()
         changed = conn.execute(update(JOURNAL).where(
             JOURNAL.c.migration_id == migration_id,
