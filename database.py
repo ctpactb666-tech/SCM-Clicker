@@ -2064,7 +2064,7 @@ class Database:
                 return None
         return 3 - target_slot
 
-    def register_collection_two(self, user_id: int, role: str, amount: int = 1, *, display_name: str = "", username: str = "", require_identity: bool = False, android_payment=None):
+    def register_collection_two(self, user_id: int, role: str, amount: int = 1, *, display_name: str = "", username: str = "", require_identity: bool = False, android_payment=None, android_test=None):
         """Insert a slot-2 application exactly once, never modifying old approvals.
 
         The unique DB constraint prevents duplicate applications from parallel
@@ -2137,6 +2137,13 @@ class Database:
             # Ignore legacy sponsor_payment_required=True to avoid charging
             # sponsors cash when an older round is restored from a backup.
             cost = amount * tariffs[0] if role == "donat" else 0
+            if android_test is not None:
+                actor, rnd, expected_price = android_test
+                self._android_guest_identity(actor, user_id)
+                self._android_check_round(2, rnd, slot)
+                if slot.mode != "test" or cost != expected_price:
+                    raise ValueError("Условия сбора изменились")
+                self._android_collection_audit(actor, "test_signup", 2, user_id, {"role":role,"amount":amount})
             if android_payment is not None:
                 from party_android_payment import details
                 actor, rnd, expected_price, expected_details = android_payment
@@ -3814,12 +3821,21 @@ class Database:
                 raise ValueError("Все билеты сбора №1 уже выкуплены или зарезервированы")
 
     def confirm_primary_test_role(self, user_id: int, role: ParticipantRole,
-                                  amount: int, total_price: int = 0) -> Participant:
+                                  amount: int, total_price: int = 0, *, android_test=None) -> Participant:
         """Commit test-mode assignment only if the role and ticket pool still fit."""
         try:
             self._lock_primary_collection_capacity()
             if self._primary_live_setting("collection_test_mode", "0") != "1":
                 raise ValueError("Тестовый режим уже закончился")
+            if android_test is not None:
+                actor, rnd = android_test
+                self._android_guest_identity(actor, user_id)
+                self._android_check_round(1, rnd)
+                if self._primary_live_setting("collection_open", "0") != "1":
+                    raise ValueError("Сбор закрыт")
+                minimum = int(self._primary_live_setting("min_tickets_override" if role == ParticipantRole.DONAT else "min_ruby_override", "3" if role == ParticipantRole.DONAT else "200"))
+                if amount < max(1, minimum):
+                    raise ValueError("Минимум изменился")
             participant = self.get_participant(user_id)
             if participant is None or participant.role != ParticipantRole.PENDING:
                 raise ValueError("Роль уже назначена или профиль недоступен")
