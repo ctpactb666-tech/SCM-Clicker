@@ -258,6 +258,43 @@ class Database:
             self.db.rollback()
             raise
 
+    def convert_primary_test_to_real(self, *, android_actor, android_round):
+        """Atomic primary conversion using the shared admission lock."""
+        try:
+            self._lock_primary_collection_capacity()
+            self._android_check_receipt_admin(android_actor)
+            self._android_check_round(1, android_round)
+            if self._primary_live_setting("collection_open", "0") != "1" or self._primary_live_setting("collection_test_mode", "0") != "1":
+                raise ValueError("Сбор №1 не в тестовом режиме")
+            self.create_backup(label="перед переводом тестового сбора №1", _commit=False)
+            rows = self.db.query(Participant).filter(Participant.role.in_([ParticipantRole.DONAT, ParticipantRole.RUBY])).all()
+            def put(key, value):
+                row = self.db.query(Settings).filter_by(key=key).first()
+                if row is None:
+                    self.db.add(Settings(key=key, value=value))
+                else:
+                    row.value = value
+            users = []
+            for p in rows:
+                p.pending_role = p.role
+                p.pending_tickets = p.tickets
+                p.pending_ruby_amount = p.ruby_amount
+                p.pending_total_price = p.total_price
+                p.role = ParticipantRole.PENDING
+                p.tickets = p.ruby_amount = p.total_price = 0
+                p.paid = False
+                p.approved_at = None
+                p.receipt_status = "none"
+                put(f"primary_payment_started:{p.user_id}", str(time.time()))
+                users.append(p.user_id)
+            put("collection_test_mode", "0")
+            self._android_collection_audit(android_actor, "test_to_real", 1, None, {"participants": len(users)})
+            self.db.commit()
+            return users
+        except Exception:
+            self.db.rollback()
+            raise
+
     def convert_collection_two_test_to_real(self, *, android_actor=None, android_round=None):
         """Convert test signups to payment review without touching collection 1.
 
