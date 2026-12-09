@@ -19,7 +19,6 @@ const fs=require('fs'),assert=require('node:assert/strict');
  await page.route('https://telegram.org/**',r=>r.fulfill({body:''}));
  await page.route('https://slots.test/**',async r=>{
   const url=new URL(r.request().url());
-  if(url.pathname==='/assets/city/portal.js')return r.fulfill({contentType:'application/javascript',body:fs.readFileSync('assets/city/portal.js','utf8')});
   if(url.pathname==='/favicon.ico')return r.fulfill({status:204,body:''});
   
   if(url.pathname==='/slots')return r.fulfill({contentType:'text/html',body:fs.readFileSync('slots.html','utf8')});
