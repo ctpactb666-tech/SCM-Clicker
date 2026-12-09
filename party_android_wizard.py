@@ -28,7 +28,7 @@ def normalize(raw):
             raise ValueError('Проверьте поле '+k)
         return v.strip()
     mode = raw.get('mode')
-    if mode not in ('manual','auto'): raise ValueError('Выберите реальный режим сбора')
+    if mode not in ('manual','auto','test'): raise ValueError('Выберите режим сбора')
     start = string('start_time', 5)
     if not re.fullmatch(r'(?:[01]\d|2[0-3]):[0-5]\d', start): raise ValueError('Укажите время ЧЧ:ММ')
     nick, tag = validate_collector(raw.get('collector_nick'),raw.get('collector_tag'))
@@ -59,7 +59,7 @@ def normalize(raw):
     if guest=='e' and (not cost or auto): raise ValueError('Укажите стоимость гостя за Е')
     out.update(guest_admission_mode=guest,guest_e_cost=cost,auto_randomizer_enabled=auto,
                ruby_price=1,sponsor_payment_required=False,auto_open_enabled=False,announce_override_enabled=False,
-               test_mode=False,allow_donat=bool(out['max_donat']),allow_ruby=bool(out['max_ruby']),randomizer_triggered=False)
+               test_mode=(mode=='test'),allow_donat=bool(out['max_donat']),allow_ruby=bool(out['max_ruby']),randomizer_triggered=False)
     return mode,out
 
 
@@ -148,7 +148,7 @@ def commit_primary(p,message_id):
             raw=p['settings']; start=raw['start_time']; now=datetime.now(ZoneInfo(config.BOT_TIMEZONE)).replace(tzinfo=None)
             hour,minute=map(int,start.split(':')); when=now.replace(hour=hour,minute=minute,second=0,microsecond=0)
             if when<=now: when+=timedelta(days=1)
-            vals=dict(collection_open='1',collection_test_mode='0',rating_primary_round_counted='0',collection_1_game_invitation='{}',collection_1_game_invite_published_token='',
+            vals=dict(collection_open='1',collection_test_mode='1' if raw['test_mode'] else '0',rating_primary_round_counted='0',collection_1_game_invitation='{}',collection_1_game_invite_published_token='',
                       party_announce_text=raw['announcement_text'],party_time=start,party_date=f'Сегодня в {start} (МСК)',party_datetime=when.isoformat(),
                       collection_1_collector_nick=raw['collector_nick'],collection_1_collector_tag=raw['collector_tag'],collection_1_collector_round_token=str(message_id),
                       announcement_message_id=str(message_id),announcement_chat_id=str(chat),collection_created_by=str(p['actor']),collection_created_by_name=str(p['actor']),
