@@ -474,11 +474,14 @@ def summary(uid):
                     'reviewed': reviews.get(sid, 0)})
             first = datetime.utcnow().replace(day=1, hour=0, minute=0, second=0, microsecond=0)
             from clicker_api import core_chat_id
-            paid = db.query(PlusPoint).filter(PlusPoint.chat_id == core_chat_id(db),
-                PlusPoint.reason == 'salary', PlusPoint.created_at >= first).all()
             staff = {r['id'] for r in result['staff']}
-            monthly = db.query(BankSalaryTaxRecord).filter(
+            paid = db.query(PlusPoint.id, PlusPoint.amount, PlusPoint.receiver_id).filter(
+                PlusPoint.chat_id == core_chat_id(db), PlusPoint.reason == 'salary',
+                PlusPoint.created_at >= first, PlusPoint.receiver_id.in_(staff)).all()
+            monthly = db.query(BankSalaryTaxRecord.salary_plus_id, BankSalaryTaxRecord.user_id,
+                BankSalaryTaxRecord.net, BankSalaryTaxRecord.tax).filter(
                 BankSalaryTaxRecord.created_at >= first).all()
+            receipt_ids = {rec.salary_plus_id for rec in monthly}
             result['payroll_summary'] = {
                 'monthly_assigned': sum(r['monthly_salary'] for r in result['staff']),
                 'estimated_tax_monthly': sum(r['monthly_salary'] * tax_bps // 10000
@@ -486,7 +489,7 @@ def summary(uid):
                 'tax_bps': tax_bps,
                 'paid_this_month': sum(r.net for r in monthly if r.user_id in staff)
                    + sum(r.amount for r in paid if r.receiver_id in staff
-                      and r.id not in {rec.salary_plus_id for rec in monthly}),
+                      and r.id not in receipt_ids),
                 'tax_withheld_this_month': sum(r.tax for r in monthly if r.user_id in staff),
                 'payments_this_month': sum(1 for r in paid if r.receiver_id in staff),
             }
