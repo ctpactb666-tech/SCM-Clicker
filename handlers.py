@@ -25016,6 +25016,8 @@ async def handle_test_to_real_btn(message: Message, state: FSMContext):
                 'pending_ruby_amount': p.ruby_amount,
                 'pending_total_price': p.total_price,
             })
+            import time
+            db.set_setting(f'primary_payment_started:{p.user_id}', str(time.time()))
 
         # Выставляем FSM-состояние САМОМУ участнику (не тому, кто нажал
         # кнопку) - дальше он присылает фото, и его подхватывает уже
