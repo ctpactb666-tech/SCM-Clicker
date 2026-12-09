@@ -15,8 +15,8 @@ def validate(db, slot):
     from config import config
     from collector_config import validate_collector
     from models import CollectionEntry, CollectionTopup
-    if not slot or slot.status != 'draft' or slot.mode not in ('auto','manual') or not slot.chat_id or not slot.topic_id:
-        raise ValueError('Нужен подготовленный реальный сбор №2 с привязанным топиком')
+    if not slot or slot.status != 'draft' or slot.mode not in ('auto','manual','test') or not slot.chat_id or not slot.topic_id:
+        raise ValueError('Нужен подготовленный сбор №2 с привязанным топиком')
     chat = int(db._primary_live_setting('welcome_chat_id','') or config.REQUIRED_CHAT_ID_INT or 0)
     topic = int(db._primary_live_setting('welcome_topic_id','') or config.TOPIC_ID or 0)
     if (slot.chat_id,slot.topic_id)==(chat,topic): raise ValueError('Нужен отдельный топик сбора №2')
@@ -38,7 +38,7 @@ def validate(db, slot):
     if raw.get('sponsor_payment_required') is True: raise ValueError('Спонсоры подтверждают алмазы без денежного перевода')
     raw['randomizer_triggered']=False
     for key in ('game_invitation','collector_round_token','last_auto_open_date'): raw.pop(key,None)
-    raw.update(test_mode=False, allow_donat=bool(raw['max_donat']),allow_ruby=bool(raw['max_ruby']),sponsor_payment_required=False)
+    raw.update(test_mode=(slot.mode=='test'), allow_donat=bool(raw['max_donat']),allow_ruby=bool(raw['max_ruby']),sponsor_payment_required=False)
     return raw
 
 
