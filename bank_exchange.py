@@ -199,8 +199,9 @@ def snapshot(db, uid, director=False):
     }
     if director:
         result['config'] = cfg
-        result['outstanding_scm'] = scm_text(db.query(func.coalesce(func.sum(SCMBalance.micro), 0)).scalar() or 0)
-        result['reserve_e'] = reserve_cents(db) // 100
+        total = int(db.query(func.coalesce(func.sum(SCMBalance.micro), 0)).scalar() or 0)
+        result['outstanding_scm'] = scm_text(total)
+        result['reserve_e'] = (total * cfg['rate_e'] + MICRO - 1) // MICRO
     return result
 
 
