@@ -23,7 +23,6 @@ const fs=require('fs'),assert=require('node:assert/strict');
  await page.addInitScript(()=>window.Telegram={WebApp:{initData:'signed-bank-test',initDataUnsafe:{user:{id:1}},ready(){},expand(){},setHeaderColor(){},setBackgroundColor(){},BackButton:{show(){},onClick(){}}}});
  await page.route('https://telegram.org/**',r=>r.fulfill({body:''}));
  await page.route('https://bank.test/**',async r=>{const u=new URL(r.request().url());
-  if(u.pathname==='/assets/city/portal.js')return r.fulfill({contentType:'application/javascript',body:fs.readFileSync('assets/city/portal.js','utf8')});
   if(u.pathname==='/favicon.ico')return r.fulfill({status:204,body:''});
   if(u.pathname==='/bank')return r.fulfill({contentType:'text/html',body:fs.readFileSync('bank.html','utf8')});if(u.pathname==='/assets/scm-e-bank-logo-v3.webp')return r.fulfill({contentType:'image/webp',body:fs.readFileSync('assets/scm-e-bank-logo-v3.webp')});if(u.pathname.startsWith('/api/avatar/'))return r.fulfill({contentType:'image/png',body:Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLr1QAAAABJRU5ErkJggg==','base64')});assert.equal(r.request().headers()['x-telegram-init-data'],'signed-bank-test');if(u.pathname.endsWith('/state'))return r.fulfill({json:state()});if(u.pathname.endsWith('/audit'))return r.fulfill({json:{entries:[],next:null}});
  if(u.pathname.endsWith('/clients'))return r.fulfill({json:{people:[{id:3,name:'Клиент тест',tag:'CTM',registered:true,...(role==='director'?{balance:5000,credit_score:100}:{})}],next:null,auto_registered:true}});
