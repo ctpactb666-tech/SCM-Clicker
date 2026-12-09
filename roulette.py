@@ -163,6 +163,16 @@ def init_roulette():
     RouletteBase.metadata.create_all(bot_engine, checkfirst=True)
     # Existing installations also need the wallet inventory lookup index.
     from sqlalchemy import Index
+    spins = RouletteSpin.__table__
+    for name, columns in (
+        ('ix_scm_roulette_spin_user_created', (spins.c.user_id, spins.c.created_at)),
+        ('ix_scm_roulette_spin_kind_created', (spins.c.prize_kind, spins.c.created_at)),
+        ('ix_scm_roulette_spin_user_id', (spins.c.user_id, spins.c.id)),
+    ):
+        index = next((ix for ix in spins.indexes if ix.name == name), None)
+        if index is None:
+            index = Index(name, *columns)
+        index.create(bind=bot_engine, checkfirst=True)
     inventory = RouletteBase.metadata.tables.get('scm_roulette_inventory')
     if inventory is not None:
         name = 'ix_scm_roulette_inventory_wallet'
@@ -404,7 +414,9 @@ def _date_start():
 
 
 def _history(db, uid, limit=20):
-    spins = db.query(RouletteSpin).filter_by(user_id=uid).order_by(RouletteSpin.id.desc()).limit(limit).all()
+    spins = db.query(RouletteSpin.prize_title, RouletteSpin.prize_kind, RouletteSpin.amount,
+        RouletteSpin.price_e, RouletteSpin.created_at).filter(
+        RouletteSpin.user_id == uid).order_by(RouletteSpin.id.desc()).limit(limit).all()
     return [{"title": x.prize_title, "kind": x.prize_kind, "amount": x.amount,
              "price_e": x.price_e,
              "won_e": x.amount if x.prize_kind == "e" else 0,
