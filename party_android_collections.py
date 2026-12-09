@@ -362,7 +362,7 @@ class Collections:
             if action == 'roster':
                 rounds = [db.android_round_token(i) for i in (1, 2)]
                 return {'slot': slot, 'open': db.is_collection_roster_open(slot),
-                        'rounds': rounds, 'participants': roster_projection(db,get_admin_collection_participants(db,slot),staff=True,include_pending=True)}
+                        'rounds': rounds, 'test_mode': (db._primary_live_setting('collection_test_mode','0')=='1' if slot==1 else getattr(db.get_collection_slot(2),'mode',None)=='test'), 'participants': roster_projection(db,get_admin_collection_participants(db,slot),staff=True,include_pending=True)}
             target = data.get('uid'); expected = data.get('round'); amount = data.get('amount')
             expected_role = data.get('role'); status = data.get('status')
             if (data.get('confirm') is not True or type(target) is not int or not 0 < abs(target) < 2**63
