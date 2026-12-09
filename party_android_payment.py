@@ -190,10 +190,10 @@ class Payments:
                     if q['test_mode']:
                         if slot==1:
                             db.db.rollback()
-                            db.confirm_primary_test_role(profile,ParticipantRole(role),amount,q['price'])
+                            db.confirm_primary_test_role(profile,ParticipantRole(role),amount,q['price'],android_test=(uid,rnd))
                         else:
                             db.db.rollback()
-                            db.register_collection_two(profile,role,amount,require_identity=True,android_payment=(uid,rnd,q['price'],''))
+                            db.register_collection_two(profile,role,amount,require_identity=True,android_test=(uid,rnd,q['price']))
                         return {'ok':True,'state':'test_registered','test_mode':True}
                     payment_details=details(db,slot,role)
                     if role=='donat' and not payment_details: raise ValueError('Реквизиты не настроены. Не переводите деньги')
