@@ -44,7 +44,9 @@ def device_batch(engine, after=''):
     from party_android_chat import DEVICE, PUSH_LOG
     now=time.time()
     with locked(engine) as conn:
-        conn.execute(delete(PUSH_LOG).where(PUSH_LOG.c.updated<now-RETENTION))
+        # Prune once per full device scan, not once per page.
+        if not after:
+            conn.execute(delete(PUSH_LOG).where(PUSH_LOG.c.updated<now-RETENTION))
         return list(conn.scalars(select(DEVICE.c.installation).where(DEVICE.c.installation>after)
                                  .order_by(DEVICE.c.installation).limit(BATCH)))
 
