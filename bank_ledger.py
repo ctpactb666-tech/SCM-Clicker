@@ -64,10 +64,10 @@ def install(model, metadata):
             return
         from models import BankSalaryTaxRecord
         connection = session.connection()
+        receipts = []
         for salary, tax_point, bps in pending:
-            # ORM primary keys exist after the insert; write receipt directly
-            # to the connection so another flush is not needed.
-            connection.execute(BankSalaryTaxRecord.__table__.insert().values(
+            # ORM primary keys exist after the insert; batch immutable receipts.
+            receipts.append(dict(
                 chat_id=salary.chat_id,
                 user_id=salary.receiver_id,
                 gross=int(salary.amount),
@@ -76,6 +76,7 @@ def install(model, metadata):
                 tax_bps=bps,
                 salary_plus_id=salary.id,
                 tax_plus_id=tax_point.id if tax_point else None))
+        connection.execute(BankSalaryTaxRecord.__table__.insert(), receipts)
 
     @event.listens_for(Session, 'after_soft_rollback')
     def discard_salary_pending_after_rollback(session, previous_transaction):
