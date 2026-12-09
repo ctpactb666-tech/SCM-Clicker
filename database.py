@@ -2786,8 +2786,10 @@ class Database:
     def get_guest_wallet_chat_id(self) -> int:
         """Same authoritative PlusPoint ledger chat as SCM Clicker."""
         from config import config
-        for key in ("plus_points_chat_id", "welcome_chat_id"):
-            raw = self._primary_live_setting(key, "")
+        keys = ("plus_points_chat_id", "welcome_chat_id")
+        values = dict(self.db.query(Settings.key, Settings.value).filter(Settings.key.in_(keys)).all())
+        for key in keys:
+            raw = values.get(key) or ""
             if raw and raw.lstrip("-").isascii() and raw.lstrip("-").isdigit():
                 return int(raw)
         return int(config.REQUIRED_CHAT_ID_INT or 0)
