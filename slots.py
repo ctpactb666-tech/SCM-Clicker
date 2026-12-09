@@ -157,8 +157,8 @@ async def state(req):
             NicknameRegistry.user_id.in_(ids)).all()) if ids else {}
         # Only game nicknames are shown; Telegram IDs and private wallet values stay private.
         cfg = {k: cfg[k] for k in ("stakes", "daily_limit")}
-        from bank_commission import rule
-        return j({"bank_rules": {source: rule(db, "slots", source, Settings) for source in ("win", "jackpot")}, "balance": _wallet_read(db, uid), "jackpot": pool.cents // 100,
+        from bank_commission import rules
+        return j({"bank_rules": rules(db, "slots", ("win", "jackpot"), Settings), "balance": _wallet_read(db, uid), "jackpot": pool.cents // 100,
                   "enabled": public_enabled(db), "is_super": is_super(uid),
                   "can_clear_recent": is_super(uid) or is_admin(db,uid),
                   "config": cfg, "math_version": MATH_VERSION, "jackpot_contribution_percent": JACKPOT_CONTRIBUTION_PERCENT, "payout_table": [{k: r[k] for k in ("id", "multiplier", "symbols")} for r in table()], "paytable": table() if is_super(uid) else [], "rtp": nominal_rtp() if is_super(uid) else None, "jackpot_payout_percent": 99,
@@ -213,6 +213,8 @@ def play(uid, data):
         pool.cents += contribution_cents
         won = jackpot_gross = bank_fee = gross_won = 0
         line_results = []
+        from bank_commission import rules, calculate
+        policies = rules(db, "slots", ("win", "jackpot"), Settings)
         for row_index, row in zip(active_rows, drawn):
             gross = pool.cents // 100 if row[0] == "jackpot" else 0
             line_won = payout(stake, row, pool.cents)
@@ -221,8 +223,7 @@ def play(uid, data):
                     jackpot_gross = gross
                 pool.cents -= line_won * 100
             grid[row_index] = list(row[4])
-            from bank_commission import fee
-            commission = fee(db, 'slots', 'jackpot' if row[0] == 'jackpot' else 'win', line_won, Settings)
+            commission = calculate(policies['jackpot' if row[0] == 'jackpot' else 'win'], line_won)
             gross_won += line_won
             bank_fee += commission
             line_won -= commission
