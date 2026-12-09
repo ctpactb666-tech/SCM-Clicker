@@ -288,7 +288,7 @@ class Database:
                 put(f"primary_payment_started:{p.user_id}", str(time.time()))
                 users.append(p.user_id)
             put("collection_test_mode", "0")
-            self._android_collection_audit(android_actor, "test_to_real", 1, None, {"participants": len(users)})
+            self._android_collection_audit(android_actor, "test_to_real", 1, 0, {"participants": len(users)})
             self.db.commit()
             return users
         except Exception:
@@ -333,7 +333,7 @@ class Database:
             slot.settings_json = json.dumps(settings, ensure_ascii=False)
             slot.mode = "auto"
             if android_actor is not None:
-                self._android_collection_audit(android_actor, "test_to_real", 2, None, {"participants": len(users)})
+                self._android_collection_audit(android_actor, "test_to_real", 2, 0, {"participants": len(users)})
             self.db.commit()
             return users
         except Exception:
