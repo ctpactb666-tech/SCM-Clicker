@@ -29,8 +29,9 @@ def quote(db, uid, profile, slot, role, amount, *, topup=False):
     db._android_guest_identity(uid, profile)
     rnd = db.android_round_token(slot)
     if not rnd or not db.is_collection_roster_open(slot): raise ValueError('Сбор закрыт')
+    test_mode = (db._primary_live_setting('collection_test_mode','0')=='1' if slot==1 else getattr(db.get_collection_slot(2),'mode',None)=='test')
+    if test_mode and topup: raise ValueError('Докупка в тестовом сборе недоступна')
     if slot == 1:
-        if db._primary_live_setting('collection_test_mode','0')=='1': raise ValueError('Тестовый сбор: используйте бота')
         minimum = int(db._primary_live_setting('min_tickets_override' if role=='donat' else 'min_ruby_override', '3' if role=='donat' else '200'))
         price = int(db._primary_live_setting('price_per_ticket',str(config.PRICE_PER_TICKET))) if role=='donat' else 0
         p=db.get_participant(profile)
@@ -39,11 +40,10 @@ def quote(db, uid, profile, slot, role, amount, *, topup=False):
             if p.role != ParticipantRole(role) or not (p.paid or p.approved_at): raise ValueError('Докупка доступна только подтверждённому участнику в текущей роли')
             minimum=1
         elif p.role != ParticipantRole.PENDING: raise ValueError('Уже есть участие. Используйте докупку')
-        db._ensure_collection_receipt_window(1)
+        if not test_mode: db._ensure_collection_receipt_window(1)
         db._check_primary_role_capacity(p,ParticipantRole(role),amount)
     else:
         row=db.get_collection_slot(2)
-        if row.mode=='test': raise ValueError('Тестовый сбор: используйте бота')
         limits=db.get_collection_two_thresholds(); minimum=limits['min_tickets' if role=='donat' else 'min_ruby']
         tariffs=db.get_collection_two_tariffs()
         if not tariffs: raise ValueError('Тарифы не настроены')
@@ -56,10 +56,10 @@ def quote(db, uid, profile, slot, role, amount, *, topup=False):
         # top-ups. The eventual write still revalidates capacity under its lock.
         if role=='donat' and amount>places['tickets']['free']: raise ValueError('Билеты закончились')
         if db.get_collection_entry(2,profile): raise ValueError('Уже есть заявка')
-        db._ensure_collection_receipt_window(2,row)
+        if not test_mode: db._ensure_collection_receipt_window(2,row)
     if not max(1,minimum)<=amount<=((100 if role=='donat' else (100000 if topup else 10000)) if slot==1 else 1000): raise ValueError('Недопустимое количество')
     if role=='donat' and price<=0: raise ValueError('Тариф не настроен')
-    return {'slot':slot,'round':rnd,'profile':profile,'role':role,'amount':amount,'price':price*amount,'topup':topup,'terms':TERMS if role=='donat' else SPONSOR_TERMS}
+    return {'slot':slot,'round':rnd,'profile':profile,'role':role,'amount':amount,'price':price*amount,'topup':topup,'test_mode':test_mode,'terms':'Предварительная запись без оплаты и чека' if test_mode else (TERMS if role=='donat' else SPONSOR_TERMS)}
 
 
 def details(db, slot, role):
@@ -186,6 +186,15 @@ class Payments:
                     if q['round']!=rnd: raise ValueError('Сбор изменился')
                     if action=='quote': return q
                     if q['price']!=data['price']: raise ValueError('Цена изменилась')
+                    if q['test_mode'] != (data.get('test_mode') is True): raise ValueError('Режим сбора изменился. Повторите выбор')
+                    if q['test_mode']:
+                        if slot==1:
+                            db.db.rollback()
+                            db.confirm_primary_test_role(profile,ParticipantRole(role),amount,q['price'])
+                        else:
+                            db.db.rollback()
+                            db.register_collection_two(profile,role,amount,require_identity=True,android_payment=(uid,rnd,q['price'],''))
+                        return {'ok':True,'state':'test_registered','test_mode':True}
                     payment_details=details(db,slot,role)
                     if role=='donat' and not payment_details: raise ValueError('Реквизиты не настроены. Не переводите деньги')
                     if slot==1:
