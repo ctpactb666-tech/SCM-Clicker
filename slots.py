@@ -43,6 +43,16 @@ class SlotsSpin(Base):
 
 def init_slots():
     Base.metadata.create_all(engine, checkfirst=True)
+    from sqlalchemy import Index
+    spins = SlotsSpin.__table__
+    for name, columns in (
+        ('ix_scm_slots_spin_user_created', (spins.c.user_id, spins.c.created_at)),
+        ('ix_scm_slots_spin_user_id', (spins.c.user_id, spins.c.id)),
+    ):
+        index = next((ix for ix in spins.indexes if ix.name == name), None)
+        if index is None:
+            index = Index(name, *columns)
+        index.create(bind=engine, checkfirst=True)
     with SessionLocal() as db:
         if db.get(SlotsPool, 1) is None:
             db.add(SlotsPool(id=1, cents=0, spins=0))
@@ -125,7 +135,8 @@ def receipt(row):
 
 
 def history(db, uid):
-    rows = db.query(SlotsSpin).filter_by(user_id=uid).order_by(SlotsSpin.id.desc()).limit(30).all()
+    rows = db.query(SlotsSpin.id, SlotsSpin.result, SlotsSpin.created_at).filter(
+        SlotsSpin.user_id == uid).order_by(SlotsSpin.id.desc()).limit(30).all()
     return [receipt(r) for r in rows]
 
 
@@ -139,7 +150,7 @@ async def state(req):
         cfg = config(db)
         today = datetime.utcnow().replace(hour=0, minute=0, second=0, microsecond=0)
         count = db.query(SlotsSpin.id).filter(SlotsSpin.user_id == uid, SlotsSpin.created_at >= today).count()
-        recent = db.query(SlotsSpin).filter(SlotsSpin.won > SlotsSpin.stake, SlotsSpin.id > recent_cutoff(db)).order_by(SlotsSpin.id.desc()).limit(8).all()
+        recent = db.query(SlotsSpin.user_id, SlotsSpin.won, SlotsSpin.stake, SlotsSpin.result).filter(SlotsSpin.won > SlotsSpin.stake, SlotsSpin.id > recent_cutoff(db)).order_by(SlotsSpin.id.desc()).limit(8).all()
         from models import NicknameRegistry
         ids = {r.user_id for r in recent}
         names = dict(db.query(NicknameRegistry.user_id, NicknameRegistry.game_nickname).filter(
