@@ -414,9 +414,11 @@ class Chat:
                 return {'last_read':max(mid,last)}
             if action == 'sync':
                 known=number(data.get('revision',0),0)
-                rev=revision(rid)
-                last=conn.scalar(select(READ.c.last_read).where(READ.c.room==rid,READ.c.uid==uid)) or 0
-                unread=conn.scalar(select(func.count()).select_from(MSG).where(MSG.c.room==rid,MSG.c.id>last,MSG.c.uid!=uid,MSG.c.deleted.is_(False)))
+                # Fetch revision and unread count in one database round trip.
+                rev_query=select(DETAILS.c.revision).where(DETAILS.c.room==rid).scalar_subquery()
+                last_query=select(READ.c.last_read).where(READ.c.room==rid,READ.c.uid==uid).scalar_subquery()
+                unread_query=select(func.count()).select_from(MSG).where(MSG.c.room==rid,MSG.c.id>func.coalesce(last_query,0),MSG.c.uid!=uid,MSG.c.deleted.is_(False)).scalar_subquery()
+                rev,unread=conn.execute(select(func.coalesce(rev_query,0),unread_query)).one()
                 return {'revision':rev,'changed':rev!=known,'unread':unread,'pinned':r['pinned']}
             def counter(key, fallback):
                 value=conn.scalar(select(CHAT_COUNTER.c.value).where(CHAT_COUNTER.c.key==key))
