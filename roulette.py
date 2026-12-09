@@ -161,6 +161,15 @@ class RouletteAllowance(RouletteBase):
 def init_roulette():
     # Only our isolated tables are created; existing bot/clicker tables are untouched.
     RouletteBase.metadata.create_all(bot_engine, checkfirst=True)
+    # Existing installations also need the wallet inventory lookup index.
+    from sqlalchemy import Index
+    inventory = RouletteBase.metadata.tables.get('scm_roulette_inventory')
+    if inventory is not None:
+        name = 'ix_scm_roulette_inventory_wallet'
+        index = next((ix for ix in inventory.indexes if ix.name == name), None)
+        if index is None:
+            index = Index(name, inventory.c.user_id, inventory.c.kind, inventory.c.status, inventory.c.id)
+        index.create(bind=bot_engine, checkfirst=True)
 
 
 def is_super(uid):
