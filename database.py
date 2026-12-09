@@ -283,6 +283,7 @@ class Database:
                 if entry.role in ("donat", "ruby") and entry.receipt_status == "not_required":
                     entry.receipt_status = "not_submitted"
                     entry.approved_at = None
+                    entry.joined_at = datetime.now()
                     users.append(entry.user_id)
             import json
             settings = json.loads(slot.settings_json or "{}")
