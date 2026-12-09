@@ -23,7 +23,18 @@ def install(md):
 
 
 def upsert(conn, table, key, values):
-    # Caller holds the cross-worker chat lock.
+    # Caller holds the cross-worker chat lock. Native upsert avoids a second
+    # database round trip when a profile, cursor or counter is first created.
+    if conn.dialect.name == 'postgresql':
+        from sqlalchemy.dialects.postgresql import insert as native_insert
+    elif conn.dialect.name == 'sqlite':
+        from sqlalchemy.dialects.sqlite import insert as native_insert
+    else:
+        native_insert = None
+    if native_insert is not None:
+        stmt = native_insert(table).values(**key, **values)
+        conn.execute(stmt.on_conflict_do_update(index_elements=[table.c[k] for k in key], set_=values))
+        return
     where = [table.c[k] == v for k,v in key.items()]
     if conn.execute(update(table).where(*where).values(**values)).rowcount == 0:
         conn.execute(insert(table).values(**key, **values))
