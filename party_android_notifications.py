@@ -130,10 +130,17 @@ def live_events(conn, uid, now, prefs, snapshot=None):
     events.extend(personal_events(conn,uid,now,rounds))
     if prefs.get('collection_opened',True) and rounds:
         from party_android_collections import AUDIT
+        # Fetch the latest 100 launch records per active slot in one round trip.
+        active_slots=[slot for slot, _, token in rounds if token]
+        ranked=select(AUDIT.c.slot,AUDIT.c.detail,AUDIT.c.created,func.row_number().over(partition_by=AUDIT.c.slot,order_by=AUDIT.c.id.desc()).label('rank')).where(AUDIT.c.action=='open_round',AUDIT.c.slot.in_(active_slots),AUDIT.c.created>=now-TTL,AUDIT.c.created<=now).subquery()
+        launches={slot:[] for slot in active_slots}
+        if active_slots:
+            for row in conn.execute(select(ranked).where(ranked.c.rank<=100).order_by(ranked.c.slot,ranked.c.rank)):
+                launches[row.slot].append(row)
         for slot, walltime, token in rounds:
             if not token: continue
-            # The launch audit records the actual published round ID. Never infer launch time from a mutable schedule.
-            for row in conn.execute(select(AUDIT.c.detail,AUDIT.c.created).where(AUDIT.c.action=='open_round',AUDIT.c.slot==slot,AUDIT.c.created>=now-TTL,AUDIT.c.created<=now).order_by(AUDIT.c.id.desc()).limit(100)):
+            # Match the actual published round ID, not the mutable schedule.
+            for row in launches[slot]:
                 try: same=str(json.loads(row.detail).get('round'))==str(token)
                 except (TypeError,ValueError,AttributeError): continue
                 if same:
