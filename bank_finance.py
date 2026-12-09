@@ -407,10 +407,12 @@ def bank_analytics(db, now=None):
         .group_by(day)).all()
     daily = {str(d): int(amount) for d, amount in rows}
     summary = db.query(Contract.kind, Contract.status,
-        func.count(Contract.id), func.coalesce(func.sum(Contract.principal), 0)).group_by(
+        func.count(Contract.id), func.coalesce(func.sum(Contract.principal), 0),
+        func.coalesce(func.sum(Contract.interest), 0)).group_by(
         Contract.kind, Contract.status).all()
     grouped = {(kind, status): {'count': int(count), 'principal': int(total)}
-               for kind, status, count, total in summary}
+               for kind, status, count, total, interest in summary}
+    interest_by_group = {(kind, status): int(interest) for kind, status, count, total, interest in summary}
     pending = grouped.get(('loan', 'pending'), {'count': 0, 'principal': 0})
     active_loans = grouped.get(('loan', 'active'), {'count': 0, 'principal': 0})
     active_deposits = grouped.get(('deposit', 'active'), {'count': 0, 'principal': 0})
@@ -421,8 +423,7 @@ def bank_analytics(db, now=None):
     # with defaults/costs/commissions excluded. Director needs visibility into
     # the obligation to pay depositor interest before choosing loan rates.
     loan_interest = sum(int(loan.interest) for loan in overdue_rows)
-    deposit_interest = int(db.query(func.coalesce(func.sum(Contract.interest),0)).filter_by(
-        kind='deposit', status='active').scalar() or 0)
+    deposit_interest = interest_by_group.get(('deposit', 'active'), 0)
     return {
         'flow_7d': [{'date': d, 'cents': daily.get(d, 0)} for d in days],
         'deposits': active_deposits, 'loans': active_loans, 'applications': pending,
