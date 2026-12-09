@@ -1,7 +1,7 @@
 
 
 from datetime import datetime
-from sqlalchemy import create_engine, Column, Integer, BigInteger, String, Boolean, DateTime, Float,Text, Enum, UniqueConstraint
+from sqlalchemy import create_engine, Column, Integer, BigInteger, String, Boolean, DateTime, Float,Text, Enum, UniqueConstraint, Index
 from sqlalchemy.orm import declarative_base, sessionmaker
 from config import config
 import enum
@@ -618,6 +618,8 @@ class PlusPoint(Base):
     конкретного игрового профиля."""
     __tablename__ = 'plus_points'
 
+    __table_args__ = (Index('ix_plus_points_chat_receiver', 'chat_id', 'receiver_id'),)
+
     id = Column(Integer, primary_key=True)
     chat_id = Column(BigInteger, nullable=False, index=True)
     giver_id = Column(BigInteger, nullable=False, index=True)
@@ -952,6 +954,17 @@ def migrate_db():
                     # соединении на PostgreSQL.
                     conn.rollback()
                     print(f"⚠️ Миграция индекса {index_name}: {e}")
+
+            # Explicit composite indexes also need migration on existing tables.
+            for index in table.indexes:
+                if index.name != 'ix_plus_points_chat_receiver' or index.name in existing_indexes:
+                    continue
+                try:
+                    index.create(bind=conn, checkfirst=True)
+                    conn.commit()
+                except Exception:
+                    conn.rollback()
+                    raise
 
 
 def init_db():
