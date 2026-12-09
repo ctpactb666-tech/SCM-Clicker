@@ -122,6 +122,10 @@ def participation_state(db, uid, profile, slot, rnd):
     if not opened:
         result['state']='closed'
         return result
+    test_mode = (db._primary_live_setting('collection_test_mode','0')=='1' if slot==1 else getattr(db.get_collection_slot(2),'mode',None)=='test')
+    if test_mode and current in ('donat','ruby'):
+        result.update(state='test_registered',role=current)
+        return result
     if current=='guest':
         result.update(state='confirmed',role='guest')
         return result
