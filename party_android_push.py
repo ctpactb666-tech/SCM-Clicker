@@ -32,10 +32,10 @@ def configured():
 
 
 @contextmanager
-def locked(engine):
+def locked(engine, read_only=False):
     with engine.begin() as conn:
-        if conn.dialect.name == 'sqlite': conn.exec_driver_sql('BEGIN IMMEDIATE')
-        elif conn.dialect.name == 'postgresql': conn.execute(text('SELECT pg_advisory_xact_lock(1935894637, 35)'))
+        if conn.dialect.name == 'sqlite': conn.exec_driver_sql('BEGIN' if read_only else 'BEGIN IMMEDIATE')
+        elif conn.dialect.name == 'postgresql': conn.execute(text('SELECT pg_advisory_xact_lock_shared(1935894637, 35)' if read_only else 'SELECT pg_advisory_xact_lock(1935894637, 35)'))
         else: raise RuntimeError('unsupported database')
         yield conn
 
@@ -43,7 +43,7 @@ def locked(engine):
 def device_batch(engine, after=''):
     from party_android_chat import DEVICE, PUSH_LOG
     now=time.time()
-    with locked(engine) as conn:
+    with locked(engine, read_only=bool(after)) as conn:
         # Prune once per full device scan, not once per page.
         if not after:
             conn.execute(delete(PUSH_LOG).where(PUSH_LOG.c.updated<now-RETENTION))
