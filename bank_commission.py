@@ -2,14 +2,20 @@
 import json
 
 
-def rule(db, game, source, Settings):
+def rules(db, game, sources, Settings):
     raw = db.query(Settings.value).filter_by(key='scm_bank_terms_v1').scalar()
-    policy = json.loads(raw).get('games', {}).get(game, {}).get(source, {'bps': 0, 'minimum': 0}) if raw else {'bps': 0, 'minimum': 0}
-    if game == 'slots' and source == 'jackpot':
-        # Always charge the configured commission on any positive jackpot win,
-        # regardless of an old threshold saved in the database.
-        return {'bps': policy['bps'], 'minimum': 0}
-    return policy
+    policies = json.loads(raw).get('games', {}).get(game, {}) if raw else {}
+    result = {}
+    for source in sources:
+        policy = policies.get(source, {'bps': 0, 'minimum': 0})
+        if game == 'slots' and source == 'jackpot':
+            policy = {'bps': policy['bps'], 'minimum': 0}
+        result[source] = policy
+    return result
+
+
+def rule(db, game, source, Settings):
+    return rules(db, game, (source,), Settings)[source]
 
 
 def calculate(policy, gross):
