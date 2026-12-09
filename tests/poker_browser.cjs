@@ -20,7 +20,6 @@ const fs=require('fs'),assert=require('node:assert/strict');
  await page.route('https://telegram.org/**',r=>r.fulfill({body:''}));
  await page.route('https://poker.test/**',async r=>{
   const u=new URL(r.request().url());
-  if(u.pathname==='/assets/city/portal.js')return r.fulfill({contentType:'application/javascript',body:fs.readFileSync('assets/city/portal.js','utf8')});
   if(u.pathname==='/favicon.ico')return r.fulfill({status:204,body:''});
   if(u.pathname==='/poker')return r.fulfill({contentType:'text/html',body:fs.readFileSync('poker.html','utf8')});
   if(u.pathname==='/poker-theme/people.webp')return r.fulfill({contentType:'image/webp',body:fs.readFileSync('poker-people-v2.webp')});
