@@ -1,7 +1,7 @@
 """Offline syntax checks and startup status; no production database access."""
 from pathlib import Path
 
-MODULES = ('clicker', 'roulette', 'slots', 'poker', 'bank', 'city', 'contributions')
+MODULES = ('clicker', 'roulette', 'slots', 'poker', 'bank', 'contributions')
 
 
 def readiness_payload(modules):
