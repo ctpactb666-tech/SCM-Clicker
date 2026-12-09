@@ -194,8 +194,13 @@ class Chat:
             def revision(room):
                 return conn.scalar(select(DETAILS.c.revision).where(DETAILS.c.room==room)) or 0
             def bump(room,mid=None):
-                rev=revision(room)+1
-                upsert(conn,DETAILS,{'room':room},{'revision':rev})
+                # Increment and return the revision atomically, under the existing chat lock.
+                if conn.dialect.name == 'postgresql':
+                    from sqlalchemy.dialects.postgresql import insert as native_insert
+                else:
+                    from sqlalchemy.dialects.sqlite import insert as native_insert
+                stmt=native_insert(DETAILS).values(room=room,revision=1)
+                rev=conn.scalar(stmt.on_conflict_do_update(index_elements=[DETAILS.c.room],set_={'revision':DETAILS.c.revision+1}).returning(DETAILS.c.revision))
                 if room=='scm':
                     conn.execute(insert(CHAT_CHANGE).values(revision=rev,message_id=mid,created=now))
                     # Bounded change journal, with snapshot recovery if a cursor is too old.
