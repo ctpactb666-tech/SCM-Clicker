@@ -258,7 +258,7 @@ class Database:
             self.db.rollback()
             raise
 
-    def convert_collection_two_test_to_real(self):
+    def convert_collection_two_test_to_real(self, *, android_actor=None, android_round=None):
         """Convert test signups to payment review without touching collection 1.
 
         Save a restorable snapshot in the same transaction. Paid-role test
@@ -273,6 +273,9 @@ class Database:
                     .filter_by(slot_number=2).with_for_update().first())
             if slot is None or slot.status != "open" or slot.mode != "test":
                 raise ValueError("Второй сбор сейчас не в тестовом режиме")
+            if android_actor is not None:
+                self._android_check_receipt_admin(android_actor)
+                self._android_check_round(2, android_round, slot)
             self.create_collection_two_backup(
                 label="перед переводом тестового сбора №2 в реальный", _commit=False
             )
@@ -292,6 +295,8 @@ class Database:
             settings["test_mode"] = False
             slot.settings_json = json.dumps(settings, ensure_ascii=False)
             slot.mode = "auto"
+            if android_actor is not None:
+                self._android_collection_audit(android_actor, "test_to_real", 2, None, {"participants": len(users)})
             self.db.commit()
             return users
         except Exception:
