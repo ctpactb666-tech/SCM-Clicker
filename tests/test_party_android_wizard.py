@@ -63,7 +63,7 @@ class WizardTests(unittest.TestCase):
         self.deny(409,lambda:self.preview(2))
     def test_invalid_options_and_access(self):
         self.role='user';self.deny(403,self.preview);self.role='admin'
-        for key,value in [('start_time','24:00'),('payment_method','bad'),('guest_e_cost',0),('max_tickets',0),('mode','test'),('auto_randomizer_enabled',True),('max_ruby',0)]:
+        for key,value in [('start_time','24:00'),('payment_method','bad'),('guest_e_cost',0),('max_tickets',0),('mode','unknown'),('auto_randomizer_enabled',True),('max_ruby',0)]:
             prev=self.raw[key];self.raw[key]=value;self.deny(409,self.preview);self.raw[key]=prev
         rev=self.preview();self.raw['ticket_price']=150;self.deny(409,lambda:self.request(1,rev))
     def test_sponsors_only_preserves_payment(self):
@@ -72,3 +72,22 @@ class WizardTests(unittest.TestCase):
         commit(self.request(1,self.preview()),12345)
         with Database() as db:
             self.assertEqual(db.get_setting('payment_method'),'ip');self.assertEqual(db.get_setting('party_count'),'55');self.assertEqual(db.get_setting('max_donat'),'0')
+
+    def test_test_mode_open_and_convert_both_slots(self):
+        self.raw['mode']='test'
+        commit(self.request(1,self.preview()),12345)
+        self.request(2,self.preview(2),'wizard_save')
+        rev=self.call('open_preview',slot=2)['revision']
+        commit(self.call('open_round',slot=2,revision=rev,confirm=True),12346)
+        with Database() as db:
+            self.assertEqual(db._primary_live_setting('collection_test_mode'),'1')
+            self.assertEqual(db.get_collection_slot(2).mode,'test')
+        self.deny(409,lambda:self.call('test_to_real',slot=1,round='stale',confirm=True))
+        self.call('test_to_real',slot=1,round='12345',confirm=True)
+        with Database() as db:
+            self.assertEqual(db._primary_live_setting('collection_test_mode'),'0')
+            self.assertEqual(db.get_collection_slot(2).mode,'test')
+        self.call('test_to_real',slot=2,round='12346',confirm=True)
+        self.deny(409,lambda:self.call('test_to_real',slot=2,round='12346',confirm=True))
+        with Database() as db:
+            self.assertEqual(db.get_collection_slot(2).mode,'auto')
