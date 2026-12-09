@@ -161,7 +161,7 @@ class Chat:
             # All mutations retain the existing exclusive transaction lock.
             read_only = action in ('sync','chat_live_revision','chat_delta',
                                    'notifications','notification_settings','realtime_state',
-                                   'release_latest','update_gate','profile','messages')
+                                   'release_latest','update_gate','profile','messages','about_get')
             if conn.dialect.name == 'sqlite':
                 conn.exec_driver_sql('BEGIN' if read_only else 'BEGIN IMMEDIATE')
             elif conn.dialect.name == 'postgresql':
