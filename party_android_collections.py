@@ -331,6 +331,16 @@ class Collections:
             if action in ('settings','find_participant','manual_add','threshold','guest_config'):
                 from party_android_admin import call
                 return call(db,uid,slot,action,data)
+            if action == 'test_to_real':
+                expected=data.get('round')
+                if data.get('confirm') is not True or not isinstance(expected,str) or not 1<=len(expected)<=128:
+                    raise ChatError('invalid_confirmation')
+                try:
+                    convert=db.convert_primary_test_to_real if slot==1 else db.convert_collection_two_test_to_real
+                    users=convert(android_actor=uid,android_round=expected)
+                except PermissionError as exc: raise ChatError('forbidden',403) from exc
+                except ValueError as exc: raise ChatError(str(exc),409) from exc
+                return {'ok':True,'slot':slot,'round':expected,'users':users}
             if action == 'random_draw':
                 expected=data.get('round')
                 if data.get('confirm') is not True or not isinstance(expected,str) or not 1<=len(expected)<=128:
@@ -404,6 +414,30 @@ async def notify(result, action):
         async with Bot(token=config.BOT_TOKEN).context() as bot:
             status=await publish_current_scm_announcement(bot,result['slot'],force=True)
         return {'publication':status}
+    if action == 'test_to_real':
+        from handlers import resolve_chat_id
+        from database import Database
+        sent=0
+        async with Bot(token=config.BOT_TOKEN).context() as bot:
+            for profile in result.get('users',[]):
+                try:
+                    with Database() as db:
+                        p=db.get_participant(profile) if result['slot']==1 else db.get_collection_entry(2,profile)
+                        role=p.pending_role.value if result['slot']==1 else p.role
+                        amount=(p.pending_tickets if role=='donat' else p.pending_ruby_amount) if result['slot']==1 else (p.tickets if role=='donat' else p.ruby_amount)
+                        if result['slot']==1:
+                            from handlers import get_active_payment_info
+                            details=get_active_payment_info().get('details','')
+                        else:
+                            details=json.loads(db.get_collection_slot(2).settings_json or '{}').get('payment_details','')
+                    msg=f"Сбор №{result['slot']} переведён в реальный. "
+                    msg+=(f"Билетов: {amount}. Реквизиты: {details}. Пришлите чек." if role=='donat' else f"Алмазов: {amount}. Пришлите скриншот алмазов. Денежный перевод не требуется.")
+                    msg+=" На отправку — 5 минут. Откройте SCM Android или бота."
+                    await bot.send_message(resolve_chat_id(profile),msg,parse_mode=None)
+                    sent+=1
+                except Exception: log.exception('Test conversion notification failed')
+            refreshed=await (update_party_slots_message(bot) if result['slot']==1 else update_collection_two_slots_message(bot))
+        return {'notified':sent,'total':len(result.get('users',[])),'board_refresh':bool(refreshed)}
     if action in ('cancel_round','finish_round'):
         from database import Database
         from handlers import get_welcome_chat_id, get_welcome_topic_id
@@ -507,7 +541,7 @@ def install_routes(app):
         def reply(data,status=200): return web.json_response(data,status=status,headers={'Cache-Control':'no-store'})
         if not enabled(): return reply({'error':'unavailable'},503)
         action=req.match_info['action']
-        if action not in ('game_profiles','game_profile_create','game_profile_switch','staff_inbox','overlay_schedule','invite_status','invite_game','wallet','roster','public_roster','round_details','eligibility','audit','remove','move','guest_offer','guest_e','guest_pass','block','unblock','settings','find_participant','manual_add','threshold','guest_config','cancel_round','finish_round','random_draw','open_preview','open_round','wizard_preview','wizard_save','users','staff_list','staff_role','staff_contact_get','staff_contact_set','shortlist','shortlist_history','shortlist_mark','live_settings','live_announcement','live_payment'): return reply({'error':'unknown_action'},404)
+        if action not in ('game_profiles','game_profile_create','game_profile_switch','staff_inbox','overlay_schedule','invite_status','invite_game','wallet','roster','public_roster','round_details','eligibility','audit','remove','move','guest_offer','guest_e','guest_pass','block','unblock','settings','find_participant','manual_add','threshold','guest_config','test_to_real','cancel_round','finish_round','random_draw','open_preview','open_round','wizard_preview','wizard_save','users','staff_list','staff_role','staff_contact_get','staff_contact_set','shortlist','shortlist_history','shortlist_mark','live_settings','live_announcement','live_payment'): return reply({'error':'unknown_action'},404)
         if req.content_length is None or req.content_length>8192: return reply({'error':'invalid_request'},400)
         auth=req.headers.get('Authorization',''); token=auth[7:] if auth.startswith('Bearer ') else ''
         try: data=await req.json()
