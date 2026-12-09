@@ -72,10 +72,14 @@ class Database:
 
     def _second_proven_ticket_total(self, slot_id: int) -> int:
         from models import CollectionEntry, CollectionTopup
-        entries = self.db.query(CollectionEntry).filter_by(
-            collection_id=slot_id, role="donat").all()
-        topups = self.db.query(CollectionTopup).filter_by(
-            collection_id=slot_id, role="donat").all()
+        entries = self.db.query(CollectionEntry.role, CollectionEntry.receipt_status,
+            CollectionEntry.receipt_file_id, CollectionEntry.approved_at, CollectionEntry.tickets).filter(
+            CollectionEntry.collection_id==slot_id, CollectionEntry.role=="donat",
+            CollectionEntry.receipt_status.in_(("approved", "pending", "not_required"))).all()
+        topups = self.db.query(CollectionTopup.role, CollectionTopup.status,
+            CollectionTopup.receipt_file_id, CollectionTopup.quantity).filter(
+            CollectionTopup.collection_id==slot_id, CollectionTopup.role=="donat",
+            CollectionTopup.status=="pending_review").all()
         return (
             sum(max(0, int(e.tickets or 0)) for e in entries
                 if self._second_entry_has_proof(e))
@@ -131,8 +135,12 @@ class Database:
             if slot is None:
                 self.db.rollback()
                 return {"entries": 0, "topups": 0, "profiles": []}
+            from sqlalchemy import or_
+            deadline = now - timedelta(minutes=5)
             for entry in self.db.query(CollectionEntry).filter_by(
-                    collection_id=slot.id, receipt_status="not_submitted").all():
+                    collection_id=slot.id, receipt_status="not_submitted").filter(
+                    CollectionEntry.role.in_(("donat", "ruby")),
+                    or_(CollectionEntry.joined_at.is_(None), CollectionEntry.joined_at<=deadline)).all():
                 if entry.role not in ("donat", "ruby"):
                     continue
                 if not self._second_proof_deadline_passed(entry.joined_at, now):
@@ -153,7 +161,8 @@ class Database:
                 self.db.delete(entry)
                 expired_entries += 1
             for topup in self.db.query(CollectionTopup).filter_by(
-                    collection_id=slot.id, status="awaiting_receipt").all():
+                    collection_id=slot.id, status="awaiting_receipt").filter(
+                    or_(CollectionTopup.created_at.is_(None), CollectionTopup.created_at<=deadline)).all():
                 if self._second_proof_deadline_passed(topup.created_at, now):
                     topup.status = "expired"
                     expired_topups += 1
