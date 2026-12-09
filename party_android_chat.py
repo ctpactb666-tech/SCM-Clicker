@@ -199,7 +199,8 @@ class Chat:
                 if room=='scm':
                     conn.execute(insert(CHAT_CHANGE).values(revision=rev,message_id=mid,created=now))
                     # Bounded change journal, with snapshot recovery if a cursor is too old.
-                    conn.execute(delete(CHAT_CHANGE).where(CHAT_CHANGE.c.revision<=rev-200_000))
+                    if rev > 200_000:
+                        conn.execute(delete(CHAT_CHANGE).where(CHAT_CHANGE.c.revision<=rev-200_000))
             def change_avatar(table,key,row):
                 if row and row['avatar_updated'] is not None and now-row['avatar_updated']<5:
                     raise ChatError('rate_limited',429)
@@ -554,7 +555,8 @@ class Chat:
                 upsert(conn,DETAILS,{'room':rid},{'revision':rev+len(mids)})
                 if rid=='scm':
                     conn.execute(insert(CHAT_CHANGE),[dict(revision=rev+i+1,message_id=mid,created=now) for i,mid in enumerate(mids)])
-                    conn.execute(delete(CHAT_CHANGE).where(CHAT_CHANGE.c.revision<=rev+len(mids)-200_000))
+                    if rev+len(mids) > 200_000:
+                        conn.execute(delete(CHAT_CHANGE).where(CHAT_CHANGE.c.revision<=rev+len(mids)-200_000))
                 return {'ok':True,'deleted':len(mids)}
             if action in ('edit','delete','reaction','pin'):
                 m = message(data.get('id'))
