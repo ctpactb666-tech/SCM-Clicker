@@ -3189,13 +3189,6 @@ def make_app():
     except Exception:
         log.exception("BANK_INIT_FAILED: SCM Bank unavailable")
     try:
-        from city import install_routes as install_city
-        install_city(app)
-        initialized['city'] = True
-        log.info("CITY_INIT_OK: /city and /api/city installed; public access defaults to closed")
-    except Exception:
-        log.exception("CITY_INIT_FAILED: other apps remain available")
-    try:
         from game_contributions import install_routes as install_contributions
         install_contributions(app)
         initialized['contributions'] = True
