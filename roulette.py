@@ -501,7 +501,7 @@ async def get_state(req):
         conf["bank_rule"] = rule(db, "roulette", "win", Settings)
         registered = registered_for_roulette(db, uid)
         allowance = db.get(RouletteAllowance, uid)
-        today = db.query(RouletteSpin).filter(RouletteSpin.user_id == uid, RouletteSpin.created_at >= _date_start()).count()
+        today = db.query(RouletteSpin.id).filter(RouletteSpin.user_id == uid, RouletteSpin.created_at >= _date_start()).count()
         return j({"enabled": public_enabled(db), "is_admin": is_admin(db, uid),
                   "is_super": is_super(uid), "registered": registered,
                   "registration_message": "" if registered else REGISTRATION_MESSAGE,
@@ -572,9 +572,9 @@ async def spin(req):
             elif price:
                 core_delta(None, uid, -price, giver=uid, reason="roulette_debit", bot_db=db)
             if prize["kind"] == "e":
-                from bank_commission import fee
+                from bank_commission import calculate
                 gross_amount = prize['amount']
-                bank_fee = fee(db, 'roulette', 'win', gross_amount, Settings)
+                bank_fee = calculate(conf['bank_rule'], gross_amount)
                 core_delta(None, uid, prize["amount"], giver=uid, reason="roulette_win", bot_db=db)
                 if bank_fee:
                     core_delta(None, uid, -bank_fee, giver=uid, reason='roulette_bank_fee', bot_db=db)
