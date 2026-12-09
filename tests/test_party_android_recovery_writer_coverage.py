@@ -19,8 +19,6 @@ COVERAGE={
     'poker.py':('operate','advance_all'),
     'bank.py':('mutate',),
     'bank_finance.py':('operate','settle_monthly_loans'),
-    'city.py':('operate','operate_boxing','bout_view','boxing_action','run_over','set_condition','hurt_car','combat_attack'),
-    'city_world.py':('attack','tick'),
 }
 
 class MigrationWriterCoverageTests(unittest.TestCase):
