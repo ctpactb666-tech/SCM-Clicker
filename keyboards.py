@@ -87,8 +87,6 @@ class Keyboards:
             keyboard.append([KeyboardButton(text="🎰 Рулетка")])
         if show_slots:
             keyboard.append([KeyboardButton(text="🎰 SCM Казино")])
-        if show_city:
-            keyboard.append([KeyboardButton(text="🌆 SCM City")])
         # SCM Bank lives on the MAIN keyboard directly under Participate.
         # Ignore legacy show_bank argument from older game-menu callers.
         keyboard.append([KeyboardButton(text="🔙 Главное меню")])
