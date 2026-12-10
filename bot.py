@@ -607,17 +607,29 @@ async def main():
         logger.warning("⚠️ Не удалось убрать SCM Clicker из chat-menu: %s", e)
 
     # Сторожевой цикл напоминания "за 30 минут до игры" - тоже переживает рестарт
+    def report_background_exit(task):
+        if task.cancelled():
+            return
+        error = task.exception()
+        if error is not None:
+            logger.error("SCM_BACKGROUND_TASK_FAILED task=%s", task.get_name(),
+                         exc_info=(type(error), error, error.__traceback__))
+        else:
+            logger.error("SCM_BACKGROUND_TASK_EXITED task=%s", task.get_name())
+
     background_tasks = [
-        asyncio.create_task(event_loop_lag_watchdog()),
-        asyncio.create_task(pending_tap_credits_watchdog()),
-        asyncio.create_task(game_reminder_watchdog(bot)),
-        asyncio.create_task(collection_two_auto_open_watchdog(bot)),
-        asyncio.create_task(collection_backup_watchdog()),
-        asyncio.create_task(nickname_commands_watchdog(bot)),
-        asyncio.create_task(collector_ready_invite_watchdog(bot)),
-        asyncio.create_task(referral_code_prompt_watchdog(bot)),
-        asyncio.create_task(recruitment_announcement_watchdog(bot)),
+        asyncio.create_task(event_loop_lag_watchdog(), name="event_loop_lag_watchdog"),
+        asyncio.create_task(pending_tap_credits_watchdog(), name="pending_tap_credits_watchdog"),
+        asyncio.create_task(game_reminder_watchdog(bot), name="game_reminder_watchdog"),
+        asyncio.create_task(collection_two_auto_open_watchdog(bot), name="collection_two_auto_open_watchdog"),
+        asyncio.create_task(collection_backup_watchdog(), name="collection_backup_watchdog"),
+        asyncio.create_task(nickname_commands_watchdog(bot), name="nickname_commands_watchdog"),
+        asyncio.create_task(collector_ready_invite_watchdog(bot), name="collector_ready_invite_watchdog"),
+        asyncio.create_task(referral_code_prompt_watchdog(bot), name="referral_code_prompt_watchdog"),
+        asyncio.create_task(recruitment_announcement_watchdog(bot), name="recruitment_announcement_watchdog"),
     ]
+    for task in background_tasks:
+        task.add_done_callback(report_background_exit)
     logger.info("⏰ Сторожевой цикл напоминания о начале игры запущен")
     logger.info("⏰ Планировщик автооткрытия сбора №2 запущен (по умолчанию отключён)")
     logger.info("💾 Автосохранение обоих открытых сборов каждые 15 минут запущено")
