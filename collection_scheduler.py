@@ -224,13 +224,15 @@ async def collection_backup_watchdog(interval_seconds=900):
                 return None
             now = datetime.now()
             prefix = f"Сбор №{slot_number} — Автосохранение"
-            latest = (db.db.query(Backup)
+            latest = (db.db.query(Backup.id, Backup.created_at)
                       .filter(Backup.label.like(prefix + "%"))
                       .order_by(Backup.created_at.desc(), Backup.id.desc())
                       .first())
             if latest and latest.created_at and now - latest.created_at < timedelta(seconds=interval_seconds):
                 return None
-            before_json = latest.data_json if latest else None
+            # Avoid transferring a potentially large snapshot when no backup is due.
+            before_json = (db.db.query(Backup.data_json)
+                           .filter(Backup.id == latest.id).scalar()) if latest else None
             timestamp = now.strftime("%d.%m.%Y %H:%M")
             if slot_number == 1:
                 snapshot = db.create_backup(f"{prefix} {timestamp}")
