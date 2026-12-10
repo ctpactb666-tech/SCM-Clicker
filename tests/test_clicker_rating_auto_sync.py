@@ -1,5 +1,6 @@
 """The visible ranking uses common E, and Clicker awards sync without a button."""
 import asyncio
+import ast
 import inspect
 import json
 from pathlib import Path
@@ -24,7 +25,20 @@ class OneRatingAutomaticSyncTests(unittest.TestCase):
 
     def test_service_registers_automatic_recovery_watchdog(self):
         bot=(Path(__file__).resolve().parents[1]/'bot.py').read_text('utf-8')
-        self.assertIn('asyncio.create_task(pending_tap_credits_watchdog())',bot)
+        # Match the actual call, allowing task names and other keyword options.
+        registrations = [
+            node for node in ast.walk(ast.parse(bot))
+            if isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and isinstance(node.func.value, ast.Name)
+            and node.func.value.id == 'asyncio'
+            and node.func.attr == 'create_task'
+            and node.args
+            and isinstance(node.args[0], ast.Call)
+            and isinstance(node.args[0].func, ast.Name)
+            and node.args[0].func.id == 'pending_tap_credits_watchdog'
+        ]
+        self.assertEqual(len(registrations), 1)
         src=inspect.getsource(api.pending_tap_credits_watchdog)
         self.assertIn('_USER_LOCKS[uid % len(_USER_LOCKS)]',src)
         self.assertIn('run_in_executor',src)
