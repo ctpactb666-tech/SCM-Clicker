@@ -861,20 +861,31 @@ def profile(db,uid):
     # сессии, но оставляет уже загруженные поля читаемыми - весь код по
     # файлу только ЧИТАЕТ profile(), не пишет обратно, так что это безопасно.
     now = time.monotonic()
-    cached = _profile_cache.get(uid)
-    if cached and now - cached[1] < _PROFILE_CACHE_TTL:
-        return cached[0]
+    with _profile_cache_lock:
+        cached = _profile_cache.get(uid)
+        if cached and now - cached[1] < _PROFILE_CACHE_TTL:
+            _profile_cache.move_to_end(uid)
+            return cached[0]
+        _profile_cache.pop(uid, None)
     session = _bot_db()
     try:
         p = session.query(Participant).filter_by(user_id=uid).first()
         if p is not None:
             session.expunge(p)
-        _profile_cache[uid] = (p, now)
+        with _profile_cache_lock:
+            _profile_cache[uid] = (p, now)
+            _profile_cache.move_to_end(uid)
+            while len(_profile_cache) > _PROFILE_CACHE_MAX:
+                _profile_cache.popitem(last=False)
         return p
     finally:
         session.close()
 
-_profile_cache = {}  # user_id -> (Participant | None, fetched_at)
+from collections import OrderedDict
+from threading import Lock as _ProfileCacheLock
+_profile_cache = OrderedDict()  # user_id -> (Participant | None, fetched_at)
+_profile_cache_lock = _ProfileCacheLock()
+_PROFILE_CACHE_MAX = 2048
 _PROFILE_CACHE_TTL = 60  # секунд
 
 def account(db,uid,user=None):
