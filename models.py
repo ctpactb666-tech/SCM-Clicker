@@ -5,6 +5,7 @@ from sqlalchemy import create_engine, Column, Integer, BigInteger, String, Boole
 from sqlalchemy.orm import declarative_base, sessionmaker
 from config import config
 import enum
+import os
 
 
 Base = declarative_base()
@@ -772,7 +773,7 @@ elif config.DATABASE_URL.startswith('postgresql'):
     # не останется места ни на что другое (админка, мониторинг, другой
     # процесс). 20+30=50 оставляет существенный запас; можно увеличить,
     # если реальный сервер настроен на больший лимит подключений.
-    _pool_kwargs = {'pool_size': 20, 'max_overflow': 30, 'pool_timeout': 30, 'pool_pre_ping': True}
+    _pool_kwargs = {'pool_size': max(1, int(os.getenv('SCM_BOT_PG_POOL_SIZE', '20'))), 'max_overflow': max(0, int(os.getenv('SCM_BOT_PG_MAX_OVERFLOW', '30'))), 'pool_timeout': max(1, int(os.getenv('SCM_BOT_PG_POOL_TIMEOUT', '30'))), 'pool_pre_ping': True}
 
 if config.DATABASE_URL.startswith('sqlite:///') and not config.DATABASE_URL.startswith('sqlite:////'):
     import os as _os
