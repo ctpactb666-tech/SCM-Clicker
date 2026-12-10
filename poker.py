@@ -82,16 +82,17 @@ def lock(db):
     db.query(PokerLock).filter_by(id=1).with_for_update().one()
 
 
-def wallet_lock(db, uid):
+def wallet_lock(db, uid, *, read_balance=True):
     if db.get_bind().dialect.name == 'postgresql':
         db.execute(text('SELECT pg_advisory_xact_lock(:uid)'), {'uid': uid})
     # SQLite is already inside BEGIN IMMEDIATE; do not start a nested transaction.
-    return _wallet_read(db, uid)
+    if read_balance:
+        return _wallet_read(db, uid)
 
 
 def credit(db, uid, amount, reason):
     from clicker_api import core_delta
-    wallet_lock(db, uid)
+    wallet_lock(db, uid, read_balance=False)
     # Existing PlusPoint.amount is a PostgreSQL INTEGER, not BIGINT.
     # A long-running winning stack can exceed one signed 32-bit ledger entry.
     while amount:
@@ -133,7 +134,7 @@ def cleanup(db, state, now):
         h = state['hand']
         if h and i in h['players']: continue  # keep the seat identity until settlement
         if player['stack'] and not player.get('forfeited'):
-            wallet_lock(db, player['uid'])
+            wallet_lock(db, player['uid'], read_balance=False)
             marker = db.query(Settings.value).filter_by(key=f"manual_sanction_at:{player['uid']}").scalar()
             if not marker or float(marker) < player.get('joined_at', 0):
                 credit(db, player['uid'], player['stack'], 'poker_cashout')
@@ -267,7 +268,7 @@ def operate(uid, data=None, now=None):
         guard_writes(db.connection(), uid)
         rows = db.query(PokerTable).order_by(PokerTable.id).all()
         states = advance_all(db, rows, now)
-        wallet_lock(db, uid)
+        wallet_lock(db, uid, read_balance=False)
         if sanctioned(db, uid, BotUserBlock, Settings):
             raise PermissionError('Аккаунт SCM заблокирован')
         own_table, own_seat = user_seat(states, uid)
