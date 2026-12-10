@@ -1970,7 +1970,10 @@ async def leaderboard(req):
     db=SessionLocal()
     try:
         earned=func.coalesce(ClickerAccount.lifetime_clicker_earned,0)+func.coalesce(ClickerAccount.tap_fraction,0)
-        rows=db.query(ClickerAccount).filter(ClickerAccount.banned.is_(False)).order_by(
+        rows=db.query(ClickerAccount.user_id, ClickerAccount.display_name,
+            ClickerAccount.username, ClickerAccount.game_tag, ClickerAccount.level,
+            ClickerAccount.xp, ClickerAccount.lifetime_clicker_earned,
+            ClickerAccount.tap_fraction).filter(ClickerAccount.banned.is_(False)).order_by(
             earned.desc(),ClickerAccount.user_id.asc()).limit(100).all()
         out=[{'position':i,'user_id':a.user_id,'name':a.display_name or 'Игрок',
               'username':a.username or '', 'tag':a.game_tag or '',
