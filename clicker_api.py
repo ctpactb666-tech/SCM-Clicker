@@ -237,8 +237,10 @@ def _ensure_clicker_hot_indexes():
     from sqlalchemy import Index
     taps = ClickerTap.__table__
     outbox = ClickerTapOutbox.__table__
+    accounts = ClickerAccount.__table__
     for table, name, columns in (
         (taps, 'ix_clicker_taps_user_created', (taps.c.user_id, taps.c.created_at)),
+        (taps, 'ix_clicker_taps_created_user', (taps.c.created_at, taps.c.user_id)),
         (outbox, 'ix_clicker_outbox_user_delivery_id', (outbox.c.user_id, outbox.c.delivered_at, outbox.c.id)),
         (outbox, 'ix_clicker_outbox_delivery_user_id', (outbox.c.delivered_at, outbox.c.user_id, outbox.c.id)),
     ):
@@ -246,6 +248,14 @@ def _ensure_clicker_hot_indexes():
         if index is None:
             index = Index(name, *columns)
         index.create(bind=engine, checkfirst=True)
+    # The offline worker selects only eligible accounts in oldest-first order.
+    name = 'ix_clicker_accounts_auto_due'
+    eligible = (accounts.c.auto_per_sec > 0) & accounts.c.banned.is_(False)
+    index = next((ix for ix in accounts.indexes if ix.name == name), None)
+    if index is None:
+        index = Index(name, accounts.c.last_income_at, accounts.c.user_id,
+                      postgresql_where=eligible, sqlite_where=eligible)
+    index.create(bind=engine, checkfirst=True)
 
 _ensure_clicker_hot_indexes()
 from party_android_recovery_barrier import BARRIERS
