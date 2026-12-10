@@ -232,6 +232,22 @@ class ClickerSubscription(Base):
 # незавершённая заготовка, а не рабочая функция).
 
 Base.metadata.create_all(engine)
+# Install composite indexes on both new and existing Clicker databases.
+def _ensure_clicker_hot_indexes():
+    from sqlalchemy import Index
+    taps = ClickerTap.__table__
+    outbox = ClickerTapOutbox.__table__
+    for table, name, columns in (
+        (taps, 'ix_clicker_taps_user_created', (taps.c.user_id, taps.c.created_at)),
+        (outbox, 'ix_clicker_outbox_user_delivery_id', (outbox.c.user_id, outbox.c.delivered_at, outbox.c.id)),
+        (outbox, 'ix_clicker_outbox_delivery_user_id', (outbox.c.delivered_at, outbox.c.user_id, outbox.c.id)),
+    ):
+        index = next((ix for ix in table.indexes if ix.name == name), None)
+        if index is None:
+            index = Index(name, *columns)
+        index.create(bind=engine, checkfirst=True)
+
+_ensure_clicker_hot_indexes()
 from party_android_recovery_barrier import BARRIERS
 BARRIERS.create(engine, checkfirst=True)
 
