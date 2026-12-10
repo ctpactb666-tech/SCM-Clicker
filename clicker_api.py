@@ -42,7 +42,7 @@ if CLICKER_DATABASE_URL.startswith('sqlite'):
 
 engine = create_engine(
     CLICKER_DATABASE_URL, connect_args=_clicker_connect_args,
-    **({'pool_size': 20, 'max_overflow': 30, 'pool_timeout': 30, 'pool_pre_ping': True} if CLICKER_DATABASE_URL.startswith('postgresql') else {})
+    **({'pool_size': max(1, int(os.getenv('SCM_CLICKER_PG_POOL_SIZE', '20'))), 'max_overflow': max(0, int(os.getenv('SCM_CLICKER_PG_MAX_OVERFLOW', '30'))), 'pool_timeout': max(1, int(os.getenv('SCM_CLICKER_PG_POOL_TIMEOUT', '30'))), 'pool_pre_ping': True} if CLICKER_DATABASE_URL.startswith('postgresql') else {})
 )
 if CLICKER_DATABASE_URL.startswith('sqlite'):
     from sqlalchemy import event as _sa_event
