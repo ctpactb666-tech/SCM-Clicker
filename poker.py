@@ -182,9 +182,9 @@ def advance_all(db, rows, now):
             for player in state['seats']:
                 if player and not allowed(db, player['uid']): player['leaving'] = True
         blocked = {uid for uid, in db.query(BotUserBlock.user_id).filter(
-            BotUserBlock.user_id.in_([v['uid'] for v in state['seats'] if v])).all()}
-        keys = [f"manual_sanction_at:{v['uid']}" for v in state['seats'] if v]
-        sanctions = dict(db.query(Settings.key, Settings.value).filter(Settings.key.in_(keys)).all())
+            BotUserBlock.user_id.in_(seated_ids)).all()} if seated_ids else set()
+        keys = [f"manual_sanction_at:{uid}" for uid in seated_ids]
+        sanctions = dict(db.query(Settings.key, Settings.value).filter(Settings.key.in_(keys)).all()) if keys else {}
         for i, player in enumerate(state['seats']):
             if not player:
                 continue
@@ -199,7 +199,9 @@ def advance_all(db, rows, now):
         cleanup(db, state, now)
         deal(db, state, now)
         archive(db, row, state)
-        row.state = encode(state)
+        encoded = encode(state)
+        if encoded != original_state:
+            row.state = encoded
         states[row.id] = state
     return states
 
