@@ -14,6 +14,17 @@ class DeploymentChecksTests(unittest.TestCase):
         del states['poker']
         self.assertFalse(readiness_payload(states)['modules']['poker'])
 
+    def test_retired_city_does_not_gate_active_module_readiness(self):
+        expected = {'clicker', 'roulette', 'slots', 'poker', 'bank', 'contributions'}
+        self.assertEqual(set(MODULES), expected)
+        states = dict.fromkeys(expected, True)
+        for legacy in ({}, {'city': False}, {'city': True}):
+            payload = readiness_payload({**states, **legacy})
+            self.assertTrue(payload['ready'])
+            self.assertEqual(payload['modules'], states)
+        for name in expected:
+            self.assertFalse(readiness_payload({**states, name: False})['ready'])
+
     def test_compile_checks_optional_modules_without_importing_them(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
