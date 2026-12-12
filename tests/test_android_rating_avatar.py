@@ -48,6 +48,19 @@ class RatingAvatarTests(unittest.TestCase):
         with self.assertRaises(ChatError) as err:
             self.call('rating_avatar',avatar_version='a'*32)
         self.assertEqual(err.exception.status,401)
+    def test_real_normalized_jpeg_roundtrips(self):
+        import base64,io
+        from PIL import Image
+        from party_android_profiles import normalize_avatar
+        image=Image.new('RGB',(16,16),(20,110,60));raw=io.BytesIO();image.save(raw,format='PNG')
+        encoded,version=normalize_avatar(base64.b64encode(raw.getvalue()).decode('ascii'))
+        table=Base.metadata.tables['party_chat_profiles']
+        with self.engine.begin() as conn:
+            conn.execute(table.update().where(table.c.uid==101).values(avatar=encoded,avatar_version=version))
+        row=self.call('rating_page',category='all',limit=30)['rows'][0]
+        self.assertEqual(row['avatar_version'],version)
+        returned=self.call('rating_avatar',avatar_version=version)['avatar']
+        self.assertEqual(Image.open(io.BytesIO(base64.b64decode(returned))).format,'JPEG')
 
 class RatingAvatarHttpTests(unittest.IsolatedAsyncioTestCase):
     async def test_real_rating_page_and_avatar_routes(self):
