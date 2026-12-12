@@ -36,6 +36,9 @@ class NativeCollectionsTests(unittest.TestCase):
         self.assertEqual(current['round_token'],'day1')
         self.call('collector_set',slot=1,round_token='day1',nick='Новый',tag='NEW',confirm=True)
         self.assertEqual(self.call('collector_get',slot=1)['nick'],'Новый')
+        with self.engine.connect() as conn:
+            entries=conn.execute(select(AUDIT).where(AUDIT.c.action=='collector')).mappings().all()
+        self.assertEqual([(entry['actor'],entry['slot']) for entry in entries],[(55,1)])
         self.denied(409,'collector_set',slot=1,round_token='old',nick='Другой',tag='TAG',confirm=True)
         self.assertEqual(self.call('collector_get',slot=1)['nick'],'Новый')
         self.role='user'

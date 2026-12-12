@@ -163,6 +163,7 @@ def replace_round_collector(db, slot: int, nick: str, tag: str, *, expected_toke
                     session.add(Settings(key=key, value=value))
                 else:
                     row.value = value
+            db._android_collection_audit(android_actor, "collector", slot, 0, {"changed": True})
             session.commit()
             # Clear stale read-through cache on successful commit only.
             db.__class__._settings_cache.pop("collection_1_collector_nick", None)
@@ -185,6 +186,7 @@ def replace_round_collector(db, slot: int, nick: str, tag: str, *, expected_toke
             values["collector_nick"] = nick
             values["collector_tag"] = tag
             record.settings_json = json.dumps(values, ensure_ascii=False)
+            db._android_collection_audit(android_actor, "collector", slot, 0, {"changed": True})
             session.commit()
         return {"slot": slot, "nick": nick, "tag": tag, "round_token": expected_token}
     except Exception:
