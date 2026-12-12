@@ -104,6 +104,10 @@ class Reports:
                 if action == 'rating_page':
                     result.update(offset=offset, total=total, has_more=offset+len(output_rows)<total)
                 return result
+        if action == 'final_export':
+            if role not in ('admin','superadmin'): raise ChatError('forbidden',403)
+            from party_android_final_export import export
+            with Database() as db: return export(db,data.get('slot'),data.get('round'),data.get('format'))
         if action in ('round_snapshots','round_snapshot_pdf','round_archive_pdf'):
             if role != 'superadmin': raise ChatError('forbidden',403)
             from party_android_round_reports import call
@@ -173,14 +177,14 @@ def install_routes(app):
         except (ValueError,UnicodeError): return reply({'error':'invalid_request'},400)
         try:
             result=await run_background_db(service.call,token,action,data)
-            if action in ('bank_collection','bank_period','round_snapshot_pdf','round_archive_pdf'):
+            if action in ('bank_collection','bank_period','round_snapshot_pdf','round_archive_pdf','final_export'):
                 raw,mime,name=result
                 if len(raw)>50_000_000: return reply({'error':'report_too_large'},413)
                 # Recheck authorization before sending sensitive bytes.
                 def check():
                     from game_contributions import director
                     with service.engine.connect() as c: uid,role,_=service.actor(c,token)
-                    if role!='superadmin' or (action.startswith('bank_') and not director(uid)): raise ChatError('forbidden',403)
+                    if (role not in ('admin','superadmin') if action=='final_export' else role!='superadmin') or (action.startswith('bank_') and not director(uid)): raise ChatError('forbidden',403)
                 await run_background_db(check)
                 return web.Response(body=raw,content_type=mime,headers={'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Content-Disposition':f'attachment; filename="{name}"'})
             return reply(result)
