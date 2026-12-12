@@ -41,3 +41,10 @@ class RatingAvatarTests(unittest.TestCase):
         with self.assertRaises(ChatError) as err:
             self.call('rating_avatar',avatar_version='a'*32)
         self.assertEqual(err.exception.status,404)
+    def test_authentication_is_required_for_avatar(self):
+        def unauthenticated(conn, token):
+            raise ChatError('unauthorized',401)
+        self.s=Reports(self.engine,unauthenticated)
+        with self.assertRaises(ChatError) as err:
+            self.call('rating_avatar',avatar_version='a'*32)
+        self.assertEqual(err.exception.status,401)
