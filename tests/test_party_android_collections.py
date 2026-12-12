@@ -47,6 +47,20 @@ class NativeCollectionsTests(unittest.TestCase):
         self.call('collector_set',slot=2,round_token='night1',nick='Второй',tag='SECOND',confirm=True)
         self.assertEqual(self.call('collector_get',slot=2)['nick'],'Второй')
         self.assertEqual(self.call('collector_get',slot=1)['nick'],'Первый')
+    def test_collector_requires_confirmation_and_preserves_published_round(self):
+        with Database() as db:
+            db.set_setting('collection_1_collector_nick','Первый')
+            db.set_setting('collection_1_collector_tag','FIRST')
+        self.denied(400,'collector_set',slot=1,round_token='day1',nick='Новый',tag='NEW')
+        with Database() as db:
+            db.set_setting('collection_1_game_invite_published_token','day1')
+        self.denied(409,'collector_set',slot=1,round_token='day1',nick='Новый',tag='NEW',confirm=True)
+        self.assertEqual(self.call('collector_get',slot=1)['nick'],'Первый')
+    def test_collector_invalid_or_closed_round_rejected(self):
+        self.denied(400,'collector_get',slot=3)
+        with Database() as db:
+            db.configure_collection_slot(2,status='closed')
+        self.denied(409,'collector_set',slot=2,round_token='night1',nick='Второй',tag='TWO',confirm=True)
     def test_native_game_profiles_shared_selection(self):
         from party_android_game_profiles import handle
         with Database() as db:
