@@ -50,6 +50,14 @@ class FinalExportTests(unittest.TestCase):
         for args,status in [(dict(slot=1,round='old',format='json'),409),(dict(slot=3,round='day',format='json'),400),(dict(slot=1,round='day',format='csv'),400)]:
             with self.subTest(args=args),self.assertRaises(ChatError) as err:self.call(**args)
             self.assertEqual(err.exception.status,status)
+    def test_closed_round_is_not_exported_as_current(self):
+        with Database() as db:
+            db.set_setting('collection_open','0')
+            db.configure_collection_slot(2,status='closed')
+        for slot,round_token in ((1,'day'),(2,'night')):
+            with self.subTest(slot=slot),self.assertRaises(ChatError) as err:
+                self.call(slot=slot,round=round_token,format='json')
+            self.assertEqual(err.exception.status,409)
 
 class FinalExportRouteTests(unittest.IsolatedAsyncioTestCase):
     async def test_binary_export_rechecks_staff_before_sending(self):
