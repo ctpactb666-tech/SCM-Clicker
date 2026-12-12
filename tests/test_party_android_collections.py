@@ -355,6 +355,7 @@ class CollectionRoutesTests(unittest.IsolatedAsyncioTestCase):
         def fake_call(service,token,action,data):
             self.assertEqual(token,'test-token')
             if action=='public_roster': return {'participants':[{'nick':'S','tag':'TAG','role':'ruby'}]}
+            if action in ('collector_get','collector_set'): return {'ok':True,'action':action}
             raise ChatError('forbidden',403)
         with patch.dict(os.environ,{'SCM_PARTY_ANDROID_ENABLED':'1'}),patch.object(Collections,'call',fake_call):
             async with TestClient(TestServer(app)) as client:
@@ -364,3 +365,7 @@ class CollectionRoutesTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual((await roster.json())['participants'][0]['tag'],'TAG')
                 release=await client.post('/api/party/android/collections/unblock',json={'uid':123},headers=headers)
                 self.assertEqual(release.status,403)
+                for action in ('collector_get','collector_set'):
+                    response=await client.post('/api/party/android/collections/'+action,json={'slot':1},headers=headers)
+                    self.assertEqual(response.status,200)
+                    self.assertEqual((await response.json())['action'],action)
