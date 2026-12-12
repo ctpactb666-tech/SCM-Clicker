@@ -330,7 +330,9 @@ class Collections:
                 if data.get('confirm') is not True or not isinstance(token, str) or not 1 <= len(token) <= 128:
                     raise ChatError('invalid_confirmation')
                 try:
-                    return replace_round_collector(db, slot, data.get('nick'), data.get('tag'), expected_token=token)
+                    return replace_round_collector(db, slot, data.get('nick'), data.get('tag'), expected_token=token, android_actor=uid)
+                except PermissionError as exc:
+                    raise ChatError('forbidden', 403) from exc
                 except ValueError as exc:
                     raise ChatError(str(exc), 409) from exc
             if action in ('live_settings','live_announcement','live_payment'):

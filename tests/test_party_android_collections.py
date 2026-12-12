@@ -27,6 +27,7 @@ class NativeCollectionsTests(unittest.TestCase):
     def denied(self,code,action,**args):
         with self.assertRaises(ChatError) as c: self.call(action,**args)
         self.assertEqual(c.exception.status,code)
+    @patch('config.config.ADMIN_IDS',[55])
     def test_collector_edit_is_round_scoped_and_staff_only(self):
         with Database() as db:
             db.set_setting('collection_1_collector_nick','Первый')
@@ -40,6 +41,7 @@ class NativeCollectionsTests(unittest.TestCase):
         self.role='user'
         self.denied(403,'collector_get',slot=1)
         self.denied(403,'collector_set',slot=1,round_token='day1',nick='Чужой',tag='TAG',confirm=True)
+    @patch('config.config.ADMIN_IDS',[55])
     def test_collector_second_round_does_not_change_first(self):
         with Database() as db:
             db.set_setting('collection_1_collector_nick','Первый')
@@ -47,6 +49,7 @@ class NativeCollectionsTests(unittest.TestCase):
         self.call('collector_set',slot=2,round_token='night1',nick='Второй',tag='SECOND',confirm=True)
         self.assertEqual(self.call('collector_get',slot=2)['nick'],'Второй')
         self.assertEqual(self.call('collector_get',slot=1)['nick'],'Первый')
+    @patch('config.config.ADMIN_IDS',[55])
     def test_collector_requires_confirmation_and_preserves_published_round(self):
         with Database() as db:
             db.set_setting('collection_1_collector_nick','Первый')
@@ -56,6 +59,14 @@ class NativeCollectionsTests(unittest.TestCase):
             db.set_setting('collection_1_game_invite_published_token','day1')
         self.denied(409,'collector_set',slot=1,round_token='day1',nick='Новый',tag='NEW',confirm=True)
         self.assertEqual(self.call('collector_get',slot=1)['nick'],'Первый')
+    def test_collector_rechecks_revoked_staff_rights(self):
+        with Database() as db:
+            db.set_setting('collection_1_collector_nick','Первый')
+            db.set_setting('collection_1_collector_tag','FIRST')
+        with patch('config.config.ADMIN_IDS',[]):
+            self.denied(403,'collector_set',slot=1,round_token='day1',nick='Новый',tag='NEW',confirm=True)
+        self.assertEqual(self.call('collector_get',slot=1)['nick'],'Первый')
+    @patch('config.config.ADMIN_IDS',[55])
     def test_collector_invalid_or_closed_round_rejected(self):
         self.denied(400,'collector_get',slot=3)
         with Database() as db:
