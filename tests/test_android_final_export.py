@@ -73,3 +73,35 @@ class FinalExportRouteTests(unittest.IsolatedAsyncioTestCase):
                 role[0]='user'
                 denied=await client.post(url,json={'slot':1},headers=headers)
                 self.assertEqual(denied.status,403)
+
+class FinalExportEndToEndTests(unittest.IsolatedAsyncioTestCase):
+    async def test_real_json_and_xlsx_routes_are_staff_only(self):
+        import os
+        from aiohttp import web
+        from aiohttp.test_utils import TestClient,TestServer
+        from party_android_reports import install_routes
+        temp=tempfile.TemporaryDirectory();self.addCleanup(temp.cleanup)
+        engine=create_engine('sqlite:///'+temp.name+'/test.db');self.addCleanup(engine.dispose)
+        Base.metadata.create_all(engine);factory=sessionmaker(bind=engine)
+        role=['admin']
+        def actor(conn,token):
+            if token!='test-token':raise ChatError('unauthorized',401)
+            return 55,role[0],'Staff'
+        def init(service,unused):service.engine,service.actor=engine,actor
+        with patch('database.SessionLocal',factory),patch.object(Reports,'__init__',init),patch.dict(os.environ,{'SCM_PARTY_ANDROID_ENABLED':'1'}):
+            Database._settings_cache.clear();self.addCleanup(Database._settings_cache.clear)
+            with Database() as db:
+                db.set_setting('collection_open','1');db.set_setting('collection_1_collector_round_token','day')
+                db.db.add(Participant(user_id=1111111,name='Player',game_nickname='Nick',game_tag='Tag',role=ParticipantRole.DONAT,paid=True,tickets=5,total_price=600));db.db.commit()
+            app=web.Application();install_routes(app)
+            async with TestClient(TestServer(app)) as client:
+                url='/api/party/android/reports/final_export';headers={'Authorization':'Bearer test-token'}
+                req={'slot':1,'round':'day','format':'json'}
+                response=await client.post(url,json=req,headers=headers)
+                self.assertEqual(response.status,200);self.assertEqual((await response.json())['participants'][0]['nickname'],'Nick')
+                response=await client.post(url,json=dict(req,format='xlsx'),headers=headers)
+                self.assertEqual(response.status,200);self.assertEqual(load_workbook(io.BytesIO(await response.read())).active['F2'].value,'Nick')
+                stale=await client.post(url,json=dict(req,round='old'),headers=headers)
+                self.assertEqual(stale.status,409)
+                role[0]='user'
+                denied=await client.post(url,json=req,headers=headers);self.assertEqual(denied.status,403)
