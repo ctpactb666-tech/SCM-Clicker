@@ -52,10 +52,10 @@ class RatingPageTests(unittest.TestCase):
         source=here.with_name('party_android_reports.py')
         if not source.exists(): source=here.parent.parent/'party_android_reports.py'
         spec=importlib.util.spec_from_file_location('rating_reports_under_test', source)
-        module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
+        module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module);cls.avatar_patch=patch.object(module,'_rating_avatar_versions',return_value={});cls.avatar_patch.start()
         cls.Reports=module.Reports
     @classmethod
-    def tearDownClass(cls): cls.modules.stop()
+    def tearDownClass(cls): cls.avatar_patch.stop();cls.modules.stop()
     def setUp(self): self.reports=self.Reports(Engine())
     def test_existing_api_remains_compatible(self):
         data=self.reports.call('x','rating',{'category':'all','limit':20})

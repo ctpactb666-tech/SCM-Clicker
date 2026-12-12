@@ -52,10 +52,10 @@ class RatingSqliteTests(unittest.TestCase):
         cls.modules=patch.dict(sys.modules,{'party_android_chat':chat,'models':models,'database':db});cls.modules.start()
         source=Path(__file__).resolve().with_name('party_android_reports.py')
         if not source.exists():source=Path(__file__).resolve().parent.parent/'party_android_reports.py'
-        spec=importlib.util.spec_from_file_location('rating_sqlite_under_test',source);module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
+        spec=importlib.util.spec_from_file_location('rating_sqlite_under_test',source);module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module);cls.avatar_patch=patch.object(module,'_rating_avatar_versions',return_value={});cls.avatar_patch.start()
         cls.reports=module.Reports(engine)
     @classmethod
-    def tearDownClass(cls):cls.modules.stop();Base.metadata.drop_all(engine)
+    def tearDownClass(cls):cls.avatar_patch.stop();cls.modules.stop();Base.metadata.drop_all(engine)
     def test_batched_search_and_absolute_rank(self):
         result=self.reports.call('x','rating_page',{'category':'all','query':'TAG1005','limit':30})
         self.assertEqual([(r['rank'],r['tag']) for r in result['rows']],[(1005,'TAG1005')]);self.assertEqual(result['mine']['rank'],7)

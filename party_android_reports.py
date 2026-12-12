@@ -1,6 +1,30 @@
 """Read-only Android reporting backed by the shared SCM records."""
 from datetime import date, datetime, timedelta
+import re
+from sqlalchemy import select, func
 from party_android_chat import ChatError, current_actor, number
+
+
+def _rating_avatar_versions(session, ids):
+    from party_android_chat import PROFILE
+    versions = {}
+    for i in range(0, len(ids), 400):
+        rows = session.execute(select(PROFILE.c.uid, PROFILE.c.avatar_version).where(PROFILE.c.uid.in_(ids[i:i+400])))
+        versions.update({uid: version for uid, version in rows if version})
+    return versions
+
+
+def _rating_avatar(session, version):
+    from party_android_chat import PROFILE
+    from models import UserRatingStats
+    if not isinstance(version, str) or not re.fullmatch(r'[0-9a-f]{32}', version):
+        raise ChatError('invalid_avatar', 400)
+    total = (func.coalesce(UserRatingStats.times_donat, 0) + func.coalesce(UserRatingStats.times_ruby, 0) + func.coalesce(UserRatingStats.times_guest, 0))
+    avatar = session.execute(select(PROFILE.c.avatar).join(UserRatingStats, PROFILE.c.uid == UserRatingStats.user_id)
+        .where(PROFILE.c.avatar_version == version, PROFILE.c.avatar.is_not(None), total > 0).limit(1)).scalar_one_or_none()
+    if not avatar:
+        raise ChatError('not_found', 404)
+    return {'avatar':avatar, 'avatar_version':version, 'mime':'image/jpeg'}
 
 
 def _rating_window(entries, identities, offset, limit, query):
@@ -26,6 +50,9 @@ class Reports:
             raise ChatError('invalid_request')
         with self.engine.connect() as c:
             uid, role, _ = self.actor(c, token)
+        if action == 'rating_avatar':
+            with Database() as db:
+                return _rating_avatar(db.db, data.get('avatar_version'))
         if action in ('rating', 'rating_page'):
             category = data.get('category', 'all')
             if category not in ('all', 'donat', 'ruby', 'guest'):
@@ -60,7 +87,8 @@ class Reports:
                         total = len(entries)
                         window = [(offset+i, entry, *(identities.get(entry.user_id, ('', ''))))
                                   for i, entry in enumerate(identity_entries, 1)]
-                    output_rows = [dict(row(entry), rank=place, nickname=nickname, tag=tag) for place, entry, nickname, tag in window]
+                    avatars = _rating_avatar_versions(db.db, [entry.user_id for _, entry, _, _ in window])
+                    output_rows = [dict(row(entry), rank=place, nickname=nickname, tag=tag, avatar_version=avatars.get(entry.user_id, '')) for place, entry, nickname, tag in window]
                 else:
                     output_rows = [dict(row(entry),rank=i) for i,entry in enumerate(entries,1)]
                 reset_date=''
