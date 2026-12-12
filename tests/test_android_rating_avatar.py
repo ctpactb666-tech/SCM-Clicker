@@ -48,3 +48,31 @@ class RatingAvatarTests(unittest.TestCase):
         with self.assertRaises(ChatError) as err:
             self.call('rating_avatar',avatar_version='a'*32)
         self.assertEqual(err.exception.status,401)
+
+class RatingAvatarHttpTests(unittest.IsolatedAsyncioTestCase):
+    async def test_real_rating_page_and_avatar_routes(self):
+        import os
+        from aiohttp import web
+        from aiohttp.test_utils import TestClient,TestServer
+        from party_android_reports import install_routes
+        temp=tempfile.TemporaryDirectory();self.addCleanup(temp.cleanup)
+        engine=create_engine('sqlite:///'+temp.name+'/test.db');self.addCleanup(engine.dispose)
+        Base.metadata.create_all(engine);factory=sessionmaker(bind=engine)
+        def actor(conn,token):
+            if token!='test-token':raise ChatError('unauthorized',401)
+            return 7,'user','Viewer'
+        def init(service,unused):service.engine,service.actor=engine,actor
+        with patch('database.SessionLocal',factory),patch.object(Reports,'__init__',init),patch.dict(os.environ,{'SCM_PARTY_ANDROID_ENABLED':'1'}):
+            with factory.begin() as s:
+                s.add(UserRatingStats(user_id=101,name='Ranked',times_donat=3,times_ruby=0,times_guest=0))
+                s.execute(Base.metadata.tables['party_chat_profiles'].insert().values(uid=101,avatar='AQID',avatar_version='a'*32))
+            app=web.Application();install_routes(app)
+            async with TestClient(TestServer(app)) as client:
+                base='/api/party/android/reports/';headers={'Authorization':'Bearer test-token'}
+                page=await client.post(base+'rating_page',json={'category':'all','limit':30},headers=headers)
+                self.assertEqual(page.status,200);row=(await page.json())['rows'][0]
+                self.assertEqual(row['avatar_version'],'a'*32);self.assertNotIn('uid',row)
+                image=await client.post(base+'rating_avatar',json={'avatar_version':row['avatar_version']},headers=headers)
+                self.assertEqual(image.status,200);self.assertEqual((await image.json())['avatar'],'AQID')
+                denied=await client.post(base+'rating_avatar',json={'avatar_version':row['avatar_version']})
+                self.assertEqual(denied.status,401)
