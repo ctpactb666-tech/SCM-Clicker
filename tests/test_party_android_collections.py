@@ -396,3 +396,43 @@ class CollectionRoutesTests(unittest.IsolatedAsyncioTestCase):
                     response=await client.post('/api/party/android/collections/'+action,json={'slot':1},headers=headers)
                     self.assertEqual(response.status,200)
                     self.assertEqual((await response.json())['action'],action)
+
+class CollectorHttpIntegrationTests(unittest.IsolatedAsyncioTestCase):
+    async def test_real_routes_enforce_roles_and_round_tokens(self):
+        import os
+        from aiohttp import web
+        from aiohttp.test_utils import TestClient,TestServer
+        from party_android_collections import install_routes
+        tmp=tempfile.TemporaryDirectory();self.addCleanup(tmp.cleanup)
+        engine=create_engine('sqlite:///'+tmp.name+'/test.db');self.addCleanup(engine.dispose)
+        Base.metadata.create_all(engine)
+        factory=sessionmaker(bind=engine)
+        role=['admin']
+        def actor(conn,token):
+            if token!='test-token':raise ChatError('unauthorized',401)
+            return 55,role[0],'Staff'
+        def init(service,unused):service.engine,service.actor=engine,actor
+        with patch('database.SessionLocal',factory),patch('config.config.ADMIN_IDS',[55]),patch.object(Collections,'__init__',init),patch.dict(os.environ,{'SCM_PARTY_ANDROID_ENABLED':'1'}):
+            Database._settings_cache.clear()
+            self.addCleanup(Database._settings_cache.clear)
+            with Database() as db:
+                for key,value in {'collection_open':'1','collection_1_collector_round_token':'day',
+                    'collection_1_collector_nick':'Первый','collection_1_collector_tag':'FIRST',
+                    'welcome_chat_id':'12345'}.items():db.set_setting(key,value)
+            app=web.Application();install_routes(app)
+            async with TestClient(TestServer(app)) as client:
+                base='/api/party/android/collections/'
+                headers={'Authorization':'Bearer test-token'}
+                get=await client.post(base+'collector_get',json={'slot':1},headers=headers)
+                self.assertEqual(get.status,200);self.assertEqual((await get.json())['round_token'],'day')
+                update={'slot':1,'round_token':'day','nick':'Второй','tag':'SECOND','confirm':True}
+                result=await client.post(base+'collector_set',json=update,headers=headers)
+                self.assertEqual(result.status,200)
+                stale=await client.post(base+'collector_set',json=dict(update,round_token='old'),headers=headers)
+                self.assertEqual(stale.status,409)
+                points=await client.post(base+'points_list',json={'page':0},headers=headers)
+                self.assertEqual(points.status,200);self.assertEqual((await points.json())['total'],0)
+                role[0]='user'
+                for action,body in [('collector_get',{'slot':1}),('collector_set',update),('points_list',{'page':0})]:
+                    response=await client.post(base+action,json=body,headers=headers)
+                    self.assertEqual(response.status,403)
