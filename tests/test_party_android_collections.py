@@ -27,6 +27,33 @@ class NativeCollectionsTests(unittest.TestCase):
     def denied(self,code,action,**args):
         with self.assertRaises(ChatError) as c: self.call(action,**args)
         self.assertEqual(c.exception.status,code)
+    def test_points_list_matches_bot_ledger_and_requires_staff(self):
+        from models import PlusPoint
+        with Database() as db:
+            db.set_setting('welcome_chat_id','12345')
+            db.db.add_all([PlusPoint(chat_id=12345,giver_id=1,receiver_id=1234567,amount=10,reason='test'),
+                           PlusPoint(chat_id=12345,giver_id=1,receiver_id=2222222,amount=-5,reason='test'),
+                           PlusPoint(chat_id=12345,giver_id=1,receiver_id=3333333,amount=4,reason='test'),
+                           PlusPoint(chat_id=12345,giver_id=1,receiver_id=3333333,amount=-4,reason='test'),
+                           PlusPoint(chat_id=99999,giver_id=1,receiver_id=4444444,amount=100,reason='test')])
+            db.db.commit()
+        report=self.call('points_list',page=0)
+        self.assertEqual([(r['uid'],r['points']) for r in report['rows']],[(1234567,10),(2222222,-5)])
+        self.assertEqual(report['total'],2)
+        self.denied(400,'points_list',page=True)
+        self.role='user';self.denied(403,'points_list')
+    def test_points_list_pages_without_duplicate_entries(self):
+        from models import PlusPoint
+        with Database() as db:
+            db.set_setting('welcome_chat_id','12345')
+            db.db.add_all([PlusPoint(chat_id=12345,giver_id=1,receiver_id=2000000+i,amount=100-i,reason='test') for i in range(35)])
+            db.db.commit()
+        first=self.call('points_list',page=0)
+        second=self.call('points_list',page=1)
+        self.assertEqual(len(first['rows']),30);self.assertEqual(len(second['rows']),5)
+        self.assertTrue(first['has_more']);self.assertFalse(second['has_more'])
+        self.assertEqual([r['rank'] for r in second['rows']],list(range(31,36)))
+        self.assertFalse(set(r['uid'] for r in first['rows']) & set(r['uid'] for r in second['rows']))
     @patch('config.config.ADMIN_IDS',[55])
     def test_collector_edit_is_round_scoped_and_staff_only(self):
         with Database() as db:
@@ -355,7 +382,7 @@ class CollectionRoutesTests(unittest.IsolatedAsyncioTestCase):
         def fake_call(service,token,action,data):
             self.assertEqual(token,'test-token')
             if action=='public_roster': return {'participants':[{'nick':'S','tag':'TAG','role':'ruby'}]}
-            if action in ('collector_get','collector_set'): return {'ok':True,'action':action}
+            if action in ('collector_get','collector_set','points_list'): return {'ok':True,'action':action}
             raise ChatError('forbidden',403)
         with patch.dict(os.environ,{'SCM_PARTY_ANDROID_ENABLED':'1'}),patch.object(Collections,'call',fake_call):
             async with TestClient(TestServer(app)) as client:
@@ -365,7 +392,7 @@ class CollectionRoutesTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual((await roster.json())['participants'][0]['tag'],'TAG')
                 release=await client.post('/api/party/android/collections/unblock',json={'uid':123},headers=headers)
                 self.assertEqual(release.status,403)
-                for action in ('collector_get','collector_set'):
+                for action in ('collector_get','collector_set','points_list'):
                     response=await client.post('/api/party/android/collections/'+action,json={'slot':1},headers=headers)
                     self.assertEqual(response.status,200)
                     self.assertEqual((await response.json())['action'],action)
