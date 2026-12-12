@@ -318,6 +318,21 @@ class Collections:
         if type(slot) is not int or slot not in (1, 2):
             raise ChatError('invalid_slot')
         with Database() as db:
+            if action in ('collector_get','collector_set'):
+                from collector_config import collector_round_token, configured_collector, replace_round_collector
+                if action == 'collector_get':
+                    collector = configured_collector(db, slot)
+                    token = collector_round_token(db, slot)
+                    if not collector or not token:
+                        raise ChatError('collector_not_configured', 409)
+                    return {'nick': collector['nick'], 'tag': collector['tag'], 'round_token': token}
+                token = data.get('round_token')
+                if data.get('confirm') is not True or not isinstance(token, str) or not 1 <= len(token) <= 128:
+                    raise ChatError('invalid_confirmation')
+                try:
+                    return replace_round_collector(db, slot, data.get('nick'), data.get('tag'), expected_token=token)
+                except ValueError as exc:
+                    raise ChatError(str(exc), 409) from exc
             if action in ('live_settings','live_announcement','live_payment'):
                 from party_android_management import live
                 return live(db,uid,slot,action,data)
