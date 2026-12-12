@@ -27,6 +27,26 @@ class NativeCollectionsTests(unittest.TestCase):
     def denied(self,code,action,**args):
         with self.assertRaises(ChatError) as c: self.call(action,**args)
         self.assertEqual(c.exception.status,code)
+    def test_collector_edit_is_round_scoped_and_staff_only(self):
+        with Database() as db:
+            db.set_setting('collection_1_collector_nick','Первый')
+            db.set_setting('collection_1_collector_tag','FIRST')
+        current=self.call('collector_get',slot=1)
+        self.assertEqual(current['round_token'],'day1')
+        self.call('collector_set',slot=1,round_token='day1',nick='Новый',tag='NEW',confirm=True)
+        self.assertEqual(self.call('collector_get',slot=1)['nick'],'Новый')
+        self.denied(409,'collector_set',slot=1,round_token='old',nick='Другой',tag='TAG',confirm=True)
+        self.assertEqual(self.call('collector_get',slot=1)['nick'],'Новый')
+        self.role='user'
+        self.denied(403,'collector_get',slot=1)
+        self.denied(403,'collector_set',slot=1,round_token='day1',nick='Чужой',tag='TAG',confirm=True)
+    def test_collector_second_round_does_not_change_first(self):
+        with Database() as db:
+            db.set_setting('collection_1_collector_nick','Первый')
+            db.set_setting('collection_1_collector_tag','FIRST')
+        self.call('collector_set',slot=2,round_token='night1',nick='Второй',tag='SECOND',confirm=True)
+        self.assertEqual(self.call('collector_get',slot=2)['nick'],'Второй')
+        self.assertEqual(self.call('collector_get',slot=1)['nick'],'Первый')
     def test_native_game_profiles_shared_selection(self):
         from party_android_game_profiles import handle
         with Database() as db:
