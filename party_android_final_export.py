@@ -31,7 +31,8 @@ def export(db, slot, expected_round, file_format):
         profile=people.get(row['uid'])
         entry=live.get(row['uid'])
         rows.append({'role':row['role'],'telegram_id':abs(row['uid']),
-            'name':profile.name if profile else '', 'username':profile.username or '' if profile else '',
+            'name':(getattr(entry,'display_name','') if slot==2 else '') or (profile.name if profile else ''),
+            'username':(getattr(entry,'username','') if slot==2 else '') or (profile.username or '' if profile else ''),
             'phone':profile.phone or '' if profile else '', 'nickname':row['nick'], 'tag':row['tag'],
             'tickets':row.get('tickets',0), 'diamonds':row.get('diamonds',0),
             'amount_rub':int(getattr(entry,'total_price',0) or 0) if row['role']=='donat' else 0,

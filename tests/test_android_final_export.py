@@ -27,7 +27,8 @@ class FinalExportTests(unittest.TestCase):
             db.db.add_all([Participant(user_id=1111111,name='=SUM(1,1)',game_nickname='Day',game_tag='A',role=ParticipantRole.DONAT,paid=True,tickets=5,total_price=600),
                            Participant(user_id=2222222,name='Pending',game_nickname='Pending',game_tag='B',role=ParticipantRole.PENDING,paid=False),
                            CollectionEntry(collection_id=slot.id,user_id=1111111,display_name='Night',game_nickname='Night',game_tag='N',role='ruby',ruby_amount=400,receipt_status='approved',approved_at=datetime.now()),
-                           CollectionEntry(collection_id=slot.id,user_id=3333333,display_name='Pending',game_nickname='Pending',game_tag='P',role='donat',tickets=2,receipt_status='pending')])
+                           CollectionEntry(collection_id=slot.id,user_id=3333333,display_name='Pending',game_nickname='Pending',game_tag='P',role='donat',tickets=2,receipt_status='pending'),
+                           CollectionEntry(collection_id=slot.id,user_id=4444444,display_name='Night Guest',game_nickname='Guest',game_tag='G',role='guest',is_guest=True,receipt_status='approved',approved_at=datetime.now())])
             db.db.commit()
     def call(self,**kw):return self.service.call('test','final_export',kw)
     def test_json_is_slot_scoped_and_contains_confirmed_participants(self):
@@ -35,8 +36,9 @@ class FinalExportTests(unittest.TestCase):
         self.assertEqual(mime,'application/json');self.assertEqual([x['nickname'] for x in doc['participants']],['Day'])
         self.assertEqual(doc['summary']['total_revenue'],600)
         raw,_,_=self.call(slot=2,round='night',format='json');doc=json.loads(raw)
-        self.assertEqual([x['nickname'] for x in doc['participants']],['Night'])
+        self.assertEqual([x['nickname'] for x in doc['participants']],['Night','Guest'])
         self.assertEqual(doc['participants'][0]['diamonds'],400)
+        self.assertEqual(doc['participants'][1]['name'],'Night Guest')
     def test_xlsx_names_are_literal_and_staff_only(self):
         raw,mime,_=self.call(slot=1,round='day',format='xlsx')
         self.assertIn('spreadsheetml',mime);sheet=load_workbook(io.BytesIO(raw)).active
