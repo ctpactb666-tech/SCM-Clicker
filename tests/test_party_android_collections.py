@@ -27,6 +27,81 @@ class NativeCollectionsTests(unittest.TestCase):
     def denied(self,code,action,**args):
         with self.assertRaises(ChatError) as c: self.call(action,**args)
         self.assertEqual(c.exception.status,code)
+    def test_points_list_matches_bot_ledger_and_requires_staff(self):
+        from models import PlusPoint
+        with Database() as db:
+            db.set_setting('welcome_chat_id','12345')
+            db.db.add_all([PlusPoint(chat_id=12345,giver_id=1,receiver_id=1234567,amount=10,reason='test'),
+                           PlusPoint(chat_id=12345,giver_id=1,receiver_id=2222222,amount=-5,reason='test'),
+                           PlusPoint(chat_id=12345,giver_id=1,receiver_id=3333333,amount=4,reason='test'),
+                           PlusPoint(chat_id=12345,giver_id=1,receiver_id=3333333,amount=-4,reason='test'),
+                           PlusPoint(chat_id=99999,giver_id=1,receiver_id=4444444,amount=100,reason='test')])
+            db.db.commit()
+        report=self.call('points_list',page=0)
+        self.assertEqual([(r['uid'],r['points']) for r in report['rows']],[(1234567,10),(2222222,-5)])
+        self.assertEqual(report['total'],2)
+        self.denied(400,'points_list',page=True)
+        self.role='user';self.denied(403,'points_list')
+    def test_points_list_pages_without_duplicate_entries(self):
+        from models import PlusPoint
+        with Database() as db:
+            db.set_setting('welcome_chat_id','12345')
+            db.db.add_all([PlusPoint(chat_id=12345,giver_id=1,receiver_id=2000000+i,amount=100-i,reason='test') for i in range(35)])
+            db.db.commit()
+        first=self.call('points_list',page=0)
+        second=self.call('points_list',page=1)
+        self.assertEqual(len(first['rows']),30);self.assertEqual(len(second['rows']),5)
+        self.assertTrue(first['has_more']);self.assertFalse(second['has_more'])
+        self.assertEqual([r['rank'] for r in second['rows']],list(range(31,36)))
+        self.assertFalse(set(r['uid'] for r in first['rows']) & set(r['uid'] for r in second['rows']))
+    @patch('config.config.ADMIN_IDS',[55])
+    def test_collector_edit_is_round_scoped_and_staff_only(self):
+        with Database() as db:
+            db.set_setting('collection_1_collector_nick','Первый')
+            db.set_setting('collection_1_collector_tag','FIRST')
+        current=self.call('collector_get',slot=1)
+        self.assertEqual(current['round_token'],'day1')
+        self.call('collector_set',slot=1,round_token='day1',nick='Новый',tag='NEW',confirm=True)
+        self.assertEqual(self.call('collector_get',slot=1)['nick'],'Новый')
+        with self.engine.connect() as conn:
+            entries=conn.execute(select(AUDIT).where(AUDIT.c.action=='collector')).mappings().all()
+        self.assertEqual([(entry['actor'],entry['slot']) for entry in entries],[(55,1)])
+        self.denied(409,'collector_set',slot=1,round_token='old',nick='Другой',tag='TAG',confirm=True)
+        self.assertEqual(self.call('collector_get',slot=1)['nick'],'Новый')
+        self.role='user'
+        self.denied(403,'collector_get',slot=1)
+        self.denied(403,'collector_set',slot=1,round_token='day1',nick='Чужой',tag='TAG',confirm=True)
+    @patch('config.config.ADMIN_IDS',[55])
+    def test_collector_second_round_does_not_change_first(self):
+        with Database() as db:
+            db.set_setting('collection_1_collector_nick','Первый')
+            db.set_setting('collection_1_collector_tag','FIRST')
+        self.call('collector_set',slot=2,round_token='night1',nick='Второй',tag='SECOND',confirm=True)
+        self.assertEqual(self.call('collector_get',slot=2)['nick'],'Второй')
+        self.assertEqual(self.call('collector_get',slot=1)['nick'],'Первый')
+    @patch('config.config.ADMIN_IDS',[55])
+    def test_collector_requires_confirmation_and_preserves_published_round(self):
+        with Database() as db:
+            db.set_setting('collection_1_collector_nick','Первый')
+            db.set_setting('collection_1_collector_tag','FIRST')
+        self.denied(400,'collector_set',slot=1,round_token='day1',nick='Новый',tag='NEW')
+        with Database() as db:
+            db.set_setting('collection_1_game_invite_published_token','day1')
+        self.denied(409,'collector_set',slot=1,round_token='day1',nick='Новый',tag='NEW',confirm=True)
+        self.assertEqual(self.call('collector_get',slot=1)['nick'],'Первый')
+    def test_collector_rechecks_revoked_staff_rights(self):
+        with Database() as db:
+            db.set_setting('collection_1_collector_nick','Первый')
+            db.set_setting('collection_1_collector_tag','FIRST')
+        with patch('config.config.ADMIN_IDS',[]):
+            self.denied(403,'collector_set',slot=1,round_token='day1',nick='Новый',tag='NEW',confirm=True)
+        self.assertEqual(self.call('collector_get',slot=1)['nick'],'Первый')
+    @patch('config.config.ADMIN_IDS',[55])
+    def test_collector_invalid_or_closed_round_rejected(self):
+        self.denied(400,'collector_get',slot=3)
+        with Database() as db:
+            db.configure_collection_slot(2,status='closed')
+        self.denied(409,'collector_set',slot=2,round_token='night1',nick='Второй',tag='TWO',confirm=True)
     def test_native_game_profiles_shared_selection(self):
         from party_android_game_profiles import handle
         with Database() as db:
@@ -307,6 +382,7 @@ class CollectionRoutesTests(unittest.IsolatedAsyncioTestCase):
         def fake_call(service,token,action,data):
             self.assertEqual(token,'test-token')
             if action=='public_roster': return {'participants':[{'nick':'S','tag':'TAG','role':'ruby'}]}
+            if action in ('collector_get','collector_set','points_list'): return {'ok':True,'action':action}
             raise ChatError('forbidden',403)
         with patch.dict(os.environ,{'SCM_PARTY_ANDROID_ENABLED':'1'}),patch.object(Collections,'call',fake_call):
             async with TestClient(TestServer(app)) as client:
@@ -316,3 +392,47 @@ class CollectionRoutesTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual((await roster.json())['participants'][0]['tag'],'TAG')
                 release=await client.post('/api/party/android/collections/unblock',json={'uid':123},headers=headers)
                 self.assertEqual(release.status,403)
+                for action in ('collector_get','collector_set','points_list'):
+                    response=await client.post('/api/party/android/collections/'+action,json={'slot':1},headers=headers)
+                    self.assertEqual(response.status,200)
+                    self.assertEqual((await response.json())['action'],action)
+
+class CollectorHttpIntegrationTests(unittest.IsolatedAsyncioTestCase):
+    async def test_real_routes_enforce_roles_and_round_tokens(self):
+        import os
+        from aiohttp import web
+        from aiohttp.test_utils import TestClient,TestServer
+        from party_android_collections import install_routes
+        tmp=tempfile.TemporaryDirectory();self.addCleanup(tmp.cleanup)
+        engine=create_engine('sqlite:///'+tmp.name+'/test.db');self.addCleanup(engine.dispose)
+        Base.metadata.create_all(engine)
+        factory=sessionmaker(bind=engine)
+        role=['admin']
+        def actor(conn,token):
+            if token!='test-token':raise ChatError('unauthorized',401)
+            return 55,role[0],'Staff'
+        def init(service,unused):service.engine,service.actor=engine,actor
+        with patch('database.SessionLocal',factory),patch('config.config.ADMIN_IDS',[55]),patch.object(Collections,'__init__',init),patch.dict(os.environ,{'SCM_PARTY_ANDROID_ENABLED':'1'}):
+            Database._settings_cache.clear()
+            self.addCleanup(Database._settings_cache.clear)
+            with Database() as db:
+                for key,value in {'collection_open':'1','collection_1_collector_round_token':'day',
+                    'collection_1_collector_nick':'Первый','collection_1_collector_tag':'FIRST',
+                    'welcome_chat_id':'12345'}.items():db.set_setting(key,value)
+            app=web.Application();install_routes(app)
+            async with TestClient(TestServer(app)) as client:
+                base='/api/party/android/collections/'
+                headers={'Authorization':'Bearer test-token'}
+                get=await client.post(base+'collector_get',json={'slot':1},headers=headers)
+                self.assertEqual(get.status,200);self.assertEqual((await get.json())['round_token'],'day')
+                update={'slot':1,'round_token':'day','nick':'Второй','tag':'SECOND','confirm':True}
+                result=await client.post(base+'collector_set',json=update,headers=headers)
+                self.assertEqual(result.status,200)
+                stale=await client.post(base+'collector_set',json=dict(update,round_token='old'),headers=headers)
+                self.assertEqual(stale.status,409)
+                points=await client.post(base+'points_list',json={'page':0},headers=headers)
+                self.assertEqual(points.status,200);self.assertEqual((await points.json())['total'],0)
+                role[0]='user'
+                for action,body in [('collector_get',{'slot':1}),('collector_set',update),('points_list',{'page':0})]:
+                    response=await client.post(base+action,json=body,headers=headers)
+                    self.assertEqual(response.status,403)

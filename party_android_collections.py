@@ -273,6 +273,9 @@ class Collections:
                 return {'participants': roster_projection(db,rows,staff=role in ('admin','superadmin'))}
         if role not in ('admin', 'superadmin'):
             raise ChatError('forbidden', 403)
+        if action == 'points_list':
+            from party_android_points import points_list
+            with Database() as db: return points_list(db, data)
         if action in ('shortlist','shortlist_history','shortlist_mark'):
             from party_android_shortlists import call as shortlists
             with Database() as db: return shortlists(db,uid,action,data)
@@ -318,6 +321,23 @@ class Collections:
         if type(slot) is not int or slot not in (1, 2):
             raise ChatError('invalid_slot')
         with Database() as db:
+            if action in ('collector_get','collector_set'):
+                from collector_config import collector_round_token, configured_collector, replace_round_collector
+                if action == 'collector_get':
+                    collector = configured_collector(db, slot)
+                    token = collector_round_token(db, slot)
+                    if not collector or not token:
+                        raise ChatError('collector_not_configured', 409)
+                    return {'nick': collector['nick'], 'tag': collector['tag'], 'round_token': token}
+                token = data.get('round_token')
+                if data.get('confirm') is not True or not isinstance(token, str) or not 1 <= len(token) <= 128:
+                    raise ChatError('invalid_confirmation')
+                try:
+                    return replace_round_collector(db, slot, data.get('nick'), data.get('tag'), expected_token=token, android_actor=uid)
+                except PermissionError as exc:
+                    raise ChatError('forbidden', 403) from exc
+                except ValueError as exc:
+                    raise ChatError(str(exc), 409) from exc
             if action in ('live_settings','live_announcement','live_payment'):
                 from party_android_management import live
                 return live(db,uid,slot,action,data)
@@ -541,7 +561,7 @@ def install_routes(app):
         def reply(data,status=200): return web.json_response(data,status=status,headers={'Cache-Control':'no-store'})
         if not enabled(): return reply({'error':'unavailable'},503)
         action=req.match_info['action']
-        if action not in ('game_profiles','game_profile_create','game_profile_switch','staff_inbox','overlay_schedule','invite_status','invite_game','wallet','roster','public_roster','round_details','eligibility','audit','remove','move','guest_offer','guest_e','guest_pass','block','unblock','settings','find_participant','manual_add','threshold','guest_config','test_to_real','cancel_round','finish_round','random_draw','open_preview','open_round','wizard_preview','wizard_save','users','staff_list','staff_role','staff_contact_get','staff_contact_set','shortlist','shortlist_history','shortlist_mark','live_settings','live_announcement','live_payment'): return reply({'error':'unknown_action'},404)
+        if action not in ('game_profiles','game_profile_create','game_profile_switch','staff_inbox','overlay_schedule','invite_status','invite_game','wallet','roster','public_roster','round_details','eligibility','audit','remove','move','guest_offer','guest_e','guest_pass','block','unblock','settings','find_participant','manual_add','threshold','guest_config','test_to_real','cancel_round','finish_round','random_draw','open_preview','open_round','wizard_preview','wizard_save','users','staff_list','staff_role','staff_contact_get','staff_contact_set','shortlist','shortlist_history','shortlist_mark','live_settings','live_announcement','live_payment','collector_get','collector_set','points_list'): return reply({'error':'unknown_action'},404)
         if req.content_length is None or req.content_length>8192: return reply({'error':'invalid_request'},400)
         auth=req.headers.get('Authorization',''); token=auth[7:] if auth.startswith('Bearer ') else ''
         try: data=await req.json()
