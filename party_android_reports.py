@@ -138,7 +138,8 @@ class Reports:
                 rows=found['history'] if found else []
                 output=[dict(r,at=r['at'].isoformat()+'Z') for r in rows[page*50:(page+1)*50]]
                 totals=None
-            return {'start':result['start'].isoformat()+'Z','end':result['end'].isoformat()+'Z','rows':output,'total':len(rows),'totals':totals,'next_page':page+1 if len(rows)>(page+1)*50 else None}
+            from config import config
+            return {'start':result['start'].isoformat()+'Z','end':result['end'].isoformat()+'Z','timezone':config.BOT_TIMEZONE,'rows':output,'total':len(rows),'totals':totals,'next_page':page+1 if len(rows)>(page+1)*50 else None}
         if action == 'bank_list':
             from game_contributions import Collection, SessionLocal, director
             if not director(uid): raise ChatError('forbidden',403)

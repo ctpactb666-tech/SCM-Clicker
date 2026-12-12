@@ -47,6 +47,8 @@ class ReportTests(unittest.TestCase):
     def test_usage_filters_refunds_and_history(self):
         self.role='superadmin'
         r=self.call('guest_usage'); self.assertEqual(r['totals'],{'e':1,'pass':0,'returned':1})
+        from config import config
+        self.assertEqual(r['timezone'],config.BOT_TIMEZONE)
         self.assertEqual(self.call('guest_usage',slot=2)['rows'][0]['uid'],8)
         r=self.call('guest_history',uid=7); self.assertTrue(r['rows'][0]['returned']); self.assertTrue(r['rows'][0]['at'].endswith('Z'))
         self.assertEqual(self.call('guest_usage',query='8')['total'],1)
