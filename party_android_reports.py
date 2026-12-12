@@ -3,6 +3,19 @@ from datetime import date, datetime, timedelta
 from party_android_chat import ChatError, current_actor, number
 
 
+def _rating_window(entries, identities, offset, limit, query):
+    """Keep bot ranking order and absolute rank even after filtering."""
+    needle=query.casefold()
+    matches=[]
+    for rank, entry in enumerate(entries, 1):
+        nickname, tag=identities.get(entry.user_id, ('', ''))
+        name=entry.name or ''
+        if needle and not any(needle in value.casefold() for value in (name, nickname or '', tag or '')):
+            continue
+        matches.append((rank, entry, nickname or '', tag or ''))
+    return matches[offset:offset+limit], len(matches)
+
+
 class Reports:
     def __init__(self, engine, actor=current_actor):
         self.engine, self.actor = engine, actor
@@ -13,7 +26,7 @@ class Reports:
             raise ChatError('invalid_request')
         with self.engine.connect() as c:
             uid, role, _ = self.actor(c, token)
-        if action == 'rating':
+        if action in ('rating', 'rating_page'):
             category = data.get('category', 'all')
             if category not in ('all', 'donat', 'ruby', 'guest'):
                 raise ChatError('invalid_category')
@@ -22,10 +35,34 @@ class Reports:
                 return dict(name=p.name or '', total=(p.times_donat or 0)+(p.times_ruby or 0)+(p.times_guest or 0), donat=p.times_donat or 0,
                             ruby=p.times_ruby or 0, guest=p.times_guest or 0,
                             tickets=p.tickets_total or 0, diamonds=p.ruby_total or 0)
+            offset = number(data.get('offset', 0), 0, 1000000) if action == 'rating_page' else 0
+            query = data.get('query', '') if action == 'rating_page' else ''
+            if not isinstance(query, str) or len(query) > 50:
+                raise ChatError('invalid_query')
+            query = query.strip()
             with Database() as db:
-                entries = db.get_badge_leaderboard(limit) if category == 'all' else db.get_badge_leaderboard_by_role(category, limit)
+                requested_limit = 1000000 if action == 'rating_page' else limit
+                entries = db.get_badge_leaderboard(requested_limit) if category == 'all' else db.get_badge_leaderboard_by_role(category, requested_limit)
                 rank = db.get_user_badge_rank(uid) if category == 'all' else db.get_user_badge_rank_by_role(category, uid)
                 own = db.get_user_badge_stats(uid)
+                if action == 'rating_page':
+                    from models import Participant
+                    identities = {}
+                    identity_entries = entries if query else entries[offset:offset+limit]
+                    ids = [entry.user_id for entry in identity_entries]
+                    # Keep IN lists below SQLite's parameter limit as well as PostgreSQL's.
+                    for i in range(0, len(ids), 400):
+                        matches = db.db.query(Participant.user_id, Participant.game_nickname, Participant.game_tag).filter(Participant.user_id.in_(ids[i:i+400])).all()
+                        identities.update({user_id: (nickname or '', tag or '') for user_id, nickname, tag in matches})
+                    if query:
+                        window, total = _rating_window(entries, identities, offset, limit, query)
+                    else:
+                        total = len(entries)
+                        window = [(offset+i, entry, *(identities.get(entry.user_id, ('', ''))))
+                                  for i, entry in enumerate(identity_entries, 1)]
+                    output_rows = [dict(row(entry), rank=place, nickname=nickname, tag=tag) for place, entry, nickname, tag in window]
+                else:
+                    output_rows = [dict(row(entry),rank=i) for i,entry in enumerate(entries,1)]
                 reset_date=''
                 try:
                     start=db.get_setting('rating_period_start','')
@@ -33,9 +70,12 @@ class Reports:
                         reset_date=(datetime.fromisoformat(start)+timedelta(days=180)).strftime('%d.%m.%Y')
                 except (ValueError,TypeError):
                     pass
-                return {'category':category,'scope':'current_rating_period','season':datetime.now().year,
-                        'reset_date':reset_date,'rows':[dict(row(p),rank=i) for i,p in enumerate(entries,1)],
-                        'mine':dict(row(own),rank=rank) if own else None}
+                result = {'category':category,'scope':'current_rating_period','season':datetime.now().year,
+                          'reset_date':reset_date,'rows':output_rows,
+                          'mine':dict(row(own),rank=rank) if own else None}
+                if action == 'rating_page':
+                    result.update(offset=offset, total=total, has_more=offset+len(output_rows)<total)
+                return result
         if action in ('round_snapshots','round_snapshot_pdf','round_archive_pdf'):
             if role != 'superadmin': raise ChatError('forbidden',403)
             from party_android_round_reports import call
@@ -118,3 +158,4 @@ def install_routes(app):
             return reply(result)
         except ChatError as e: return reply({'error':e.code},e.status)
     app.router.add_post('/api/party/android/reports/{action}',endpoint)
+
