@@ -7,12 +7,15 @@ permissions:
 jobs:
   probe:
     runs-on: ubuntu-latest
-    timeout-minutes: 2
+    timeout-minutes: 3
     steps:
-      - name: Check public Android health and unauthenticated home endpoint
+      - name: Check intermittent public Android health
         run: |
-          set -eu
           base=https://bot-1787818964-2094-ivan-amen.bothost.tech/api/party/android
-          curl --silent --show-error --max-time 25 --output /tmp/scm-health.json --write-out 'Health HTTP: %{http_code}\n' "$base/health"
-          python3 -c 'import json; d=json.load(open("/tmp/scm-health.json")); print({k:d.get(k) for k in ("service","enabled","auth_ready","api_version")})'
-          curl --silent --show-error --max-time 25 --output /dev/null --write-out 'Home HTTP without token: %{http_code}\n' "$base/home"
+          for i in 1 2 3; do
+            echo "Probe $i"
+            curl --silent --show-error --max-time 12 --output /tmp/scm-health.json --write-out 'Health HTTP: %{http_code}, type: %{content_type}\n' "$base/health" || true
+            python3 -c 'import json; d=json.load(open("/tmp/scm-health.json")); print({k:d.get(k) for k in ("service","enabled","auth_ready","api_version")})' 2>/dev/null || echo 'No valid JSON response'
+            rm -f /tmp/scm-health.json
+          done
+          curl --silent --show-error --max-time 12 --output /dev/null --write-out 'Home HTTP without token: %{http_code}\n' "$base/home" || true
