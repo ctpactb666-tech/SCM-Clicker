@@ -34,6 +34,26 @@ class ReceiptsTests(unittest.TestCase):
     def denied(self,status,action,**kw):
         with self.assertRaises(ChatError) as e:self.call(action,**kw)
         self.assertEqual(e.exception.status,status)
+    @patch('config.config.ADMIN_IDS',[55])
+    def test_event_media_checks_current_event_entry_and_staff_role(self):
+        from models import Giveaway, GiveawayParticipant
+        with Database() as db:
+            event=Giveaway(is_active=True,description='Event'); old=Giveaway(is_active=False,description='Old')
+            db.db.add_all([event,old]);db.db.flush()
+            entry=GiveawayParticipant(giveaway_id=event.id,user_id=self.player,status='pending',receipt_file_id='proof')
+            other=GiveawayParticipant(giveaway_id=old.id,user_id=self.player,status='paid',receipt_file_id='old-proof')
+            empty=GiveawayParticipant(giveaway_id=event.id,user_id=self.player,status='paid',receipt_file_id='')
+            db.db.add_all([entry,other,empty]);db.db.commit()
+            eid, pid, oid, empty_id = event.id, entry.id, other.id, empty.id
+        self.assertEqual(self.call('event_media',event_id=eid,id=pid),'proof')
+        self.denied(404,'event_media',event_id=eid,id=oid)
+        self.denied(404,'event_media',event_id=eid,id=empty_id)
+        self.denied(400,'event_media',event_id=eid,id=True)
+        self.denied(409,'event_media',event_id=eid+100,id=pid)
+        self.role='user';self.denied(403,'event_media',event_id=eid,id=pid)
+        self.role='admin'
+        with Database() as db: db.set_setting('dynamic_admin_ids','')
+        with patch('config.config.ADMIN_IDS',[]):self.denied(403,'event_media',event_id=eid,id=pid)
     def test_android_verdict_identifies_authenticated_reviewer(self):
         from party_android_receipts import android_receipt_verdict_text
         for slot in (1,2):
@@ -259,6 +279,26 @@ class ReceiptsTests(unittest.TestCase):
         with self.assertRaises(ValueError):buf.write(b'x')
 
 class ReceiptDownloadTests(unittest.IsolatedAsyncioTestCase):
+    async def test_event_media_route_rechecks_access_after_download(self):
+        import os
+        from aiohttp import web
+        from aiohttp.test_utils import TestClient, TestServer
+        from party_android_receipts import install_routes
+        calls=[]
+        def fake_call(service,token,action,data):
+            calls.append(action)
+            if len(calls)>1: raise ChatError('forbidden',403)
+            return 'private-file-id'
+        async def fake_download(token,file_id):
+            self.assertEqual(file_id,'private-file-id')
+            return b'\xff\xd8\xffimage','image/jpeg'
+        app=web.Application();install_routes(app)
+        with patch.dict(os.environ,{'SCM_PARTY_ANDROID_ENABLED':'1'}), patch.object(Receipts,'call',fake_call), patch('party_android_receipts.fetch_receipt_media',fake_download):
+            async with TestClient(TestServer(app)) as client:
+                response=await client.post('/api/party/android/receipts/event_media',json={'event_id':1,'id':2},headers={'Authorization':'Bearer token'})
+                self.assertEqual(response.status,403)
+                self.assertEqual(calls,['event_media','event_media'])
+                self.assertNotIn('private-file-id',await response.text())
     async def test_download_without_size_and_with_bounded_stream(self):
         from party_android_receipts import fetch_receipt_media
         class Response:

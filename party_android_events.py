@@ -27,10 +27,23 @@ def event_directory(db, action, data):
         rows = []
         for status in ('pending', 'paid', 'rejected'):
             for participant in db.get_giveaway_participants(giveaway.id, status=status):
-                rows.append({'name': participant.game_nickname or participant.name or str(participant.user_id),
+                rows.append({'id': participant.id, 'name': participant.game_nickname or participant.name or str(participant.user_id),
                              'tag': participant.game_tag or '', 'tickets': int(participant.tickets or 0),
                              'status': status, 'has_receipt': bool(participant.receipt_file_id)})
     size = 25
     return {'active': True, 'event_id': giveaway.id, 'threshold': threshold,
             'rows': rows[page * size:(page + 1) * size], 'total': len(rows),
             'page': page, 'has_more': (page + 1) * size < len(rows)}
+
+
+def event_receipt_media(db, data):
+    event_id, entry_id = data.get('event_id'), data.get('id')
+    if any(type(value) is not int or not 0 < value < 2**31 for value in (event_id, entry_id)):
+        raise ChatError('invalid_request', 400)
+    event = db.get_active_giveaway()
+    if not event or event.id != event_id:
+        raise ChatError('stale_selection', 409)
+    entry = db.get_giveaway_participant(entry_id)
+    if not entry or entry.giveaway_id != event.id or not entry.receipt_file_id:
+        raise ChatError('not_found', 404)
+    return entry.receipt_file_id
