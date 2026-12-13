@@ -97,8 +97,16 @@ class DeviceLogin:
 
     def enroll_complete(self,token,request_id,public_key,signature,label):
         """Complete bootstrap only from the same existing account session."""
+        from party_android_device_keys import load_public_key
         with self.store._write() as conn:
             uid,generation=self.passwords._session(conn,token)
+            _,fingerprint=load_public_key(public_key)
+            trusted=conn.scalar(select(func.count()).select_from(DEVICES).where(
+                DEVICES.c.user_id==uid,DEVICES.c.generation==generation,DEVICES.c.revoked_at.is_(None)))
+            if trusted:
+                # An existing account may only bind its already trusted key.
+                # A different key must complete the old-device approval flow.
+                self.devices.require_trusted(conn,uid,generation,fingerprint)
             self.devices.consume_in_transaction(conn,uid,generation,'enroll',request_id,public_key,signature)
             fingerprint=self.devices.enroll_authorized_in_transaction(conn,uid,generation,public_key,label)
             conn.execute(delete(SESSION_DEVICES).where(SESSION_DEVICES.c.token_hash==digest(token)))

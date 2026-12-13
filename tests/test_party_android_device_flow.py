@@ -51,9 +51,15 @@ class DeviceFlowTests(unittest.TestCase):
             TrustedDevices(self.store).enroll_authorized_in_transaction(conn,42,'gen',self.old_public,'Old verified phone')
 
     def request(self):
-        ch=self.flow.login.start(self.login,'correct horse battery',self.new_public)
+        # A Telegram-authenticated session identifies the account; no password is needed.
+        ch=self.flow.login.enroll_start(self.old_token,self.new_public)
         self.assertEqual(ch['purpose'],'enroll')
         return self.flow.request_new(ch['request_id'],self.new_public,sign(ch,self.new_private))
+
+    def test_existing_trusted_device_prevents_unapproved_bootstrap(self):
+        ch=self.flow.login.enroll_start(self.old_token,self.new_public)
+        with self.assertRaisesRegex(DeviceKeyError,'untrusted_device'):
+            self.flow.login.enroll_complete(self.old_token,ch['request_id'],self.new_public,sign(ch,self.new_private),'Unapproved phone')
 
     def test_end_to_end_new_device_requires_old_key_and_code(self):
         initial=self.request()
