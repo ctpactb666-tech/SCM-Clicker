@@ -27,6 +27,22 @@ class NativeCollectionsTests(unittest.TestCase):
     def denied(self,code,action,**args):
         with self.assertRaises(ChatError) as c: self.call(action,**args)
         self.assertEqual(c.exception.status,code)
+    def test_scm_stats_matches_bot_and_hides_closed_round_counters(self):
+        with Database() as db:
+            db.increment_stat('total_revenue', 220)
+            db.increment_stat('total_registrations', 2)
+        stats=self.call('scm_stats')
+        self.assertEqual(stats['sponsors'], 1)
+        self.assertEqual(stats['diamonds'], 200)
+        self.assertEqual(stats['max_sponsors'], 4)
+        self.assertEqual(stats['revenue'], 220)
+        self.assertEqual(stats['registrations'], 2)
+        with Database() as db:
+            db.set_setting('collection_open','0')
+        stats=self.call('scm_stats')
+        self.assertFalse(stats['collection_open'])
+        self.assertEqual((stats['revenue'],stats['registrations']), (0,0))
+        self.role='user';self.denied(403,'scm_stats')
     def test_points_list_matches_bot_ledger_and_requires_staff(self):
         from models import PlusPoint
         with Database() as db:
