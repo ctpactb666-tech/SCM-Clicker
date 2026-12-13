@@ -79,6 +79,7 @@ def install_health_route(app):
             'enabled': active, 'auth_ready': active and bot_ready, 'password_auth_ready': active, 'personal_login_ready': active,
             'device_security_ready': active and bool(re.fullmatch(r'[0-9a-f]{64}',os.getenv('SCM_DEVICE_CODE_SECRET',''))),
             'device_security_required': active and os.getenv('SCM_DEVICE_SECURITY_REQUIRED','0')=='1',
+            'trusted_device_login_ready': active and os.getenv('SCM_TRUSTED_DEVICE_LOGIN_ENABLED','0')=='1',
         }, status=200 if active and bot_ready else 503,
             headers={'Cache-Control': 'no-store'})
 
@@ -218,7 +219,11 @@ def install_routes(app):
         action=request.match_info['action']
         try:
             service=DeviceLogin(store)
-            if action=='start':
+            if action=='trusted_start':
+                if os.getenv('SCM_TRUSTED_DEVICE_LOGIN_ENABLED','0')!='1':
+                    return reply({'error':'unavailable'},503)
+                result=await run_background_db(service.start_trusted_without_password,data.get('uid'),data.get('public_key'))
+            elif action=='start':
                 result=await run_background_db(service.start,data.get('login'),data.get('password'),data.get('public_key'))
             elif action=='complete':
                 result=await run_background_db(service.complete_trusted,data.get('request_id'),data.get('public_key'),data.get('signature'))
@@ -228,10 +233,10 @@ def install_routes(app):
             return reply({'error':exc.code},exc.status)
         except DeviceKeyError as exc:
             code=str(exc)
-            return reply({'error':code if code in ('untrusted_device','challenge_inactive','invalid_signature','device_mismatch','busy','invalid_key','invalid_curve','invalid_encoding') else 'invalid_device'},403 if code in ('untrusted_device','device_mismatch') else 401 if code in ('challenge_inactive','invalid_signature') else 400)
+            return reply({'error':code if code in ('untrusted_device','challenge_inactive','invalid_signature','device_mismatch','busy','invalid_key','invalid_curve','invalid_encoding') else 'invalid_device'},429 if code=='busy' else 403 if code in ('untrusted_device','device_mismatch') else 401 if code in ('challenge_inactive','invalid_signature') else 400)
         return reply(result)
 
-    app.router.add_post('/api/party/android/auth/device/{action:start|complete}',device_route)
+    app.router.add_post('/api/party/android/auth/device/{action:start|trusted_start|complete}',device_route)
     async def device_enrollment_route(request):
         if not enabled():
             return reply({'error':'unavailable'},503)

@@ -1,11 +1,28 @@
 import os
 import unittest
-from unittest.mock import patch
+from unittest.mock import patch, Mock
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 import party_android_auth as auth
 
 class HttpAuthTests(unittest.IsolatedAsyncioTestCase):
+    async def test_passwordless_device_start_is_gated_and_dispatched(self):
+        service=Mock()
+        service.start_trusted_without_password.return_value={'status':'challenge','uid':42}
+        app=web.Application(); auth.install_routes(app)
+        with patch.dict(os.environ, {'SCM_PARTY_ANDROID_ENABLED':'1','SCM_TRUSTED_DEVICE_LOGIN_ENABLED':'0'}), \
+             patch('party_android_device_login.DeviceLogin', return_value=service):
+            async with TestClient(TestServer(app)) as client:
+                path='/api/party/android/auth/device/trusted_start'
+                response=await client.post(path,json={'uid':42,'public_key':'key'})
+                self.assertEqual(response.status,503)
+                service.start_trusted_without_password.assert_not_called()
+                with patch.dict(os.environ, {'SCM_TRUSTED_DEVICE_LOGIN_ENABLED':'1'}):
+                    response=await client.post(path,json={'uid':42,'public_key':'key'})
+                    self.assertEqual(response.status,200)
+                    self.assertEqual((await response.json())['status'],'challenge')
+                    service.start_trusted_without_password.assert_called_once_with(42,'key')
+
     async def test_health_and_auth_route(self):
         with patch.dict(os.environ, {'SCM_PARTY_ANDROID_ENABLED':'0','BOT_USERNAME':'SCM_test_bot'}):
             app=web.Application(); auth.install_health_route(app)
