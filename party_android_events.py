@@ -1,5 +1,19 @@
 """Event administration using the bot's active giveaway records."""
+import hashlib
+import hmac
+import json
 from party_android_chat import ChatError
+
+
+def event_proof_token(entry):
+    payload = [entry.id, entry.giveaway_id, entry.user_id, int(entry.tickets or 0), entry.receipt_file_id or '']
+    return hashlib.sha256(json.dumps(payload,ensure_ascii=False,separators=(',',':')).encode()).hexdigest()
+
+
+def matches_event_proof(entry, token):
+    return (isinstance(token,str) and len(token)==64 and
+            all(c in '0123456789abcdef' for c in token) and
+            hmac.compare_digest(token,event_proof_token(entry)))
 
 
 def event_directory(db, action, data):
@@ -29,7 +43,8 @@ def event_directory(db, action, data):
             for participant in db.get_giveaway_participants(giveaway.id, status=status):
                 rows.append({'id': participant.id, 'name': participant.game_nickname or participant.name or str(participant.user_id),
                              'tag': participant.game_tag or '', 'tickets': int(participant.tickets or 0),
-                             'status': status, 'has_receipt': bool(participant.receipt_file_id)})
+                             'status': status, 'has_receipt': bool(participant.receipt_file_id),
+                             'view_token': event_proof_token(participant) if participant.receipt_file_id else ''})
     size = 25
     pending_count = len(db.get_giveaway_participants(giveaway.id, status='pending'))
     return {'active': True, 'event_id': giveaway.id, 'threshold': threshold, 'pending_count': pending_count,
@@ -47,6 +62,9 @@ def event_receipt_media(db, data):
     entry = db.get_giveaway_participant(entry_id)
     if not entry or entry.giveaway_id != event.id or not entry.receipt_file_id:
         raise ChatError('not_found', 404)
+    token=data.get('view_token')
+    if not matches_event_proof(entry,token):
+        raise ChatError('stale_selection', 409)
     return entry.receipt_file_id
 
 
@@ -66,12 +84,17 @@ def event_review(db, actor, data):
         entry = db.db.query(GiveawayParticipant).filter_by(id=entry_id, giveaway_id=event_id).first()
         if not entry or not entry.receipt_file_id:
             raise ChatError('not_found', 404)
+        token=data.get('view_token')
+        if not matches_event_proof(entry,token):
+            raise ChatError('stale_selection', 409)
         user_id, tickets = int(entry.user_id), int(entry.tickets or 0)
         status = 'paid' if data['approve'] else 'rejected'
         changed = db.db.execute(update(GiveawayParticipant).where(
             GiveawayParticipant.id == entry_id,
             GiveawayParticipant.giveaway_id == event_id,
             GiveawayParticipant.status == 'pending',
+            GiveawayParticipant.user_id == entry.user_id,
+            GiveawayParticipant.tickets == entry.tickets,
             GiveawayParticipant.receipt_file_id == entry.receipt_file_id,
         ).values(status=status)).rowcount
         if changed != 1:

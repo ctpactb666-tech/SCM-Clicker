@@ -37,6 +37,7 @@ class ReceiptsTests(unittest.TestCase):
     @patch('config.config.ADMIN_IDS',[55])
     def test_event_media_checks_current_event_entry_and_staff_role(self):
         from models import Giveaway, GiveawayParticipant
+        from party_android_events import event_proof_token
         with Database() as db:
             event=Giveaway(is_active=True,description='Event'); old=Giveaway(is_active=False,description='Old')
             db.db.add_all([event,old]);db.db.flush()
@@ -44,8 +45,12 @@ class ReceiptsTests(unittest.TestCase):
             other=GiveawayParticipant(giveaway_id=old.id,user_id=self.player,status='paid',receipt_file_id='old-proof')
             empty=GiveawayParticipant(giveaway_id=event.id,user_id=self.player,status='paid',receipt_file_id='')
             db.db.add_all([entry,other,empty]);db.db.commit()
-            eid, pid, oid, empty_id = event.id, entry.id, other.id, empty.id
-        self.assertEqual(self.call('event_media',event_id=eid,id=pid),'proof')
+            eid, pid, oid, empty_id, token = event.id, entry.id, other.id, empty.id, event_proof_token(entry)
+        self.assertEqual(self.call('event_media',event_id=eid,id=pid,view_token=token),'proof')
+        self.denied(409,'event_media',event_id=eid,id=pid,view_token='old')
+        with Database() as db:
+            row=db.get_giveaway_participant(pid);row.tickets=9;db.db.commit()
+        self.denied(409,'event_media',event_id=eid,id=pid,view_token=token)
         self.denied(404,'event_media',event_id=eid,id=oid)
         self.denied(404,'event_media',event_id=eid,id=empty_id)
         self.denied(400,'event_media',event_id=eid,id=True)
