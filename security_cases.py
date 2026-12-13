@@ -191,6 +191,35 @@ async def panel(message, state):
     await show_list(message, actor_id=message.from_user.id)
 
 
+def app_review_page(actor_id):
+    from party_android_app_review import AppReviewStore
+    from party_android_store import AuthStore
+    return AppReviewStore(AuthStore()).pending(actor_id)
+
+
+@router.message(F.text == '🛡 Проверка приложений')
+async def app_review_panel(message, state):
+    # Telegram's sender and private-chat context are independent of APK input.
+    if not message.from_user or message.chat.type != 'private' or not is_super_admin(message.from_user.id):
+        return
+    from party_android_app_review import AppReviewError
+    try:
+        rows = await run_background_db(app_review_page, message.from_user.id)
+    except AppReviewError:
+        await message.answer('Доступ к очереди недоступен.', parse_mode=None)
+        return
+    await state.clear()
+    lines = ['🛡 Проверка приложений',
+             'Серверная проверка приложения ещё не подключена. Решения и предоставление доступа недоступны.']
+    for row in rows[:10]:
+        lines.append(f"\nID {row['user_id']} | {row['device_label']}\nКлюч: {row['key_fingerprint']}\nЗаявка: {row['request_id']}")
+    if len(rows) > 10:
+        lines.append(f'\nПоказаны первые 10 заявок из {len(rows)}.')
+    if not rows:
+        lines.append('\nАктивных заявок нет.')
+    await message.answer('\n'.join(lines), parse_mode=None)
+
+
 @router.callback_query(F.data.startswith('security_'))
 async def action(callback, state):
     if not is_super_admin(callback.from_user.id):
