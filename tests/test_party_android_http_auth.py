@@ -6,6 +6,22 @@ from aiohttp.test_utils import TestClient, TestServer
 import party_android_auth as auth
 
 class HttpAuthTests(unittest.IsolatedAsyncioTestCase):
+    async def test_legacy_telegram_login_remains_available_when_device_gate_is_off(self):
+        from tests.test_party_android_device_flow import DeviceFlowTests
+        fixture=DeviceFlowTests(methodName='test_end_to_end_new_device_requires_old_key_and_code')
+        fixture.setUp();self.addCleanup(fixture.doCleanups)
+        challenge,secret,_=fixture.store.begin()
+        fixture.store.claim(challenge,42,'gen');fixture.store.approve(challenge,42,'gen')
+        app=web.Application();auth.install_routes(app)
+        with patch.dict(os.environ,{'SCM_PARTY_ANDROID_ENABLED':'1','SCM_TRUSTED_DEVICE_LOGIN_ENABLED':'0'}), \
+             patch.object(auth,'store',fixture.store),patch.object(auth,'validate',return_value=(42,'',300)):
+            async with TestClient(TestServer(app)) as client:
+                response=await client.post('/api/party/android/auth/exchange',json={'challenge':challenge,'device_secret':secret})
+                self.assertEqual(response.status,200)
+                result=await response.json()
+                self.assertEqual(result['status'],'approved')
+                self.assertEqual(fixture.store.identity(result['access_token'])[0],42)
+
     async def test_first_device_enrollment_is_reachable_in_new_strict_mode(self):
         service=Mock();service.enroll_start.return_value={'purpose':'enroll'}
         app=web.Application();auth.install_routes(app)
