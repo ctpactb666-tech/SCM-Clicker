@@ -37,6 +37,10 @@ def install(metadata):
         Column('user_id', BigInteger, nullable=False, index=True),
         Column('generation', String(64), nullable=False),
         Column('expires', Float, nullable=False, index=True))
+    Table('party_android_session_devices', metadata,
+        Column('token_hash', String(64), primary_key=True),
+        Column('user_id', BigInteger, nullable=False, index=True),
+        Column('fingerprint', String(64), nullable=False, index=True))
     Table('party_android_passwords', metadata,
         Column('user_id', BigInteger, primary_key=True, autoincrement=False),
         Column('login', String(40), nullable=False, unique=True),
@@ -51,6 +55,7 @@ def install(metadata):
 PENDING, SESSIONS = install(MetaData())
 BARRIERS.to_metadata(PENDING.metadata)
 PASSWORDS = PENDING.metadata.tables['party_android_passwords']
+SESSION_DEVICES = PENDING.metadata.tables['party_android_session_devices']
 SESSION_TTL = 30 * 86400
 
 
@@ -83,6 +88,9 @@ class AuthStore:
     def _prune(self, conn, now):
         for table in (PENDING, SESSIONS):
             conn.execute(delete(table).where(table.c.expires <= now, unfrozen(table.c.user_id)))
+        conn.execute(delete(SESSION_DEVICES).where(
+            ~select(SESSIONS.c.token_hash).where(SESSIONS.c.token_hash==SESSION_DEVICES.c.token_hash).exists(),
+            unfrozen(SESSION_DEVICES.c.user_id)))
 
     def begin(self):
         with self._write() as conn:
@@ -162,11 +170,12 @@ class AuthStore:
 
     def revoke(self, token):
         with self._write() as conn:
+            conn.execute(delete(SESSION_DEVICES).where(SESSION_DEVICES.c.token_hash==digest(token), unfrozen(SESSION_DEVICES.c.user_id)))
             conn.execute(delete(SESSIONS).where(SESSIONS.c.token_hash == digest(token), unfrozen(SESSIONS.c.user_id)))
 
     def revoke_user(self, uid):
         with self._write() as conn:
-            for table in (PENDING, SESSIONS):
+            for table in (PENDING, SESSION_DEVICES, SESSIONS):
                 conn.execute(delete(table).where(table.c.user_id == uid, unfrozen(table.c.user_id)))
 
 

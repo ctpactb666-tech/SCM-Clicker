@@ -34,6 +34,7 @@ class DeviceLoginTests(unittest.TestCase):
         self.store.claim(c,42,self.generation)
         self.store.approve(c,42,self.generation)
         token=self.store.exchange(c,p)[1]
+        self.owner_token=token
         self.login=self.service.configure(token,'correct horse battery')['login']
         self.private=ec.generate_private_key(ec.SECP256R1())
         self.public=b64(self.private.public_key().public_bytes(serialization.Encoding.DER,serialization.PublicFormat.SubjectPublicKeyInfo))
@@ -81,6 +82,17 @@ class DeviceLoginTests(unittest.TestCase):
         challenge=self.bridge.start_trusted_without_password(42,self.public)
         result=self.bridge.complete_trusted(challenge['request_id'],self.public,self.sign(challenge))
         self.assertEqual(self.store.identity(result['access_token'])[0],42)
+
+    def test_revoking_device_closes_only_its_bound_sessions(self):
+        with self.store._write() as conn:
+            fingerprint=TrustedDevices(self.store).enroll_authorized_in_transaction(conn,42,self.generation,self.public,'Verified phone')
+        challenge=self.bridge.start_trusted_without_password(42,self.public)
+        session=self.bridge.complete_trusted(challenge['request_id'],self.public,self.sign(challenge))['access_token']
+        self.assertEqual(self.bridge.revoke_device(self.owner_token,fingerprint)['status'],'revoked')
+        self.assertIsNone(self.store.identity(session))
+        self.assertEqual(self.store.identity(self.owner_token)[0],42)
+        with self.assertRaisesRegex(DeviceKeyError,'untrusted_device'):
+            self.bridge.start_trusted_without_password(42,self.public)
 
     def test_trusted_key_proof_binds_one_time_session(self):
         with self.store._write() as conn:

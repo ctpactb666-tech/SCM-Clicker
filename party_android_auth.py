@@ -250,7 +250,7 @@ def install_routes(app):
             return reply({'error':'enrollment_requires_approval'},403)
         if request.method=='GET' and action=='list':
             data={}
-        elif request.method=='POST' and action in ('start','complete'):
+        elif request.method=='POST' and action in ('start','complete','revoke'):
             if request.content_length is None or request.content_length>4096:
                 return reply({'error':'invalid_request'},400)
             try:
@@ -270,6 +270,8 @@ def install_routes(app):
             elif action=='complete':
                 result=await run_background_db(service.enroll_complete,token,data.get('request_id'),
                     data.get('public_key'),data.get('signature'),data.get('label'))
+            elif action=='revoke':
+                result=await run_background_db(service.revoke_device,token,data.get('fingerprint'))
             else:
                 result=await run_background_db(service.list_devices,token)
         except PasswordError as exc:
@@ -278,7 +280,7 @@ def install_routes(app):
             return reply({'error':'device_proof_invalid'},400)
         return reply(result)
 
-    app.router.add_route('*','/api/party/android/auth/device/enroll/{action:start|complete|list}',device_enrollment_route)
+    app.router.add_route('*','/api/party/android/auth/device/enroll/{action:start|complete|list|revoke}',device_enrollment_route)
 
     async def device_security_route(request):
         if not enabled():

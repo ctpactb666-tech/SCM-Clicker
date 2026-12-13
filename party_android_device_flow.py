@@ -9,7 +9,7 @@ import re
 import secrets
 import math
 from sqlalchemy import select,insert,func
-from party_android_store import SESSIONS,SESSION_TTL,digest
+from party_android_store import SESSIONS,SESSION_DEVICES,SESSION_TTL,digest
 from party_android_device_login import DeviceLogin
 from party_android_device_approval import DeviceApprovals,APPROVALS,DeviceApprovalError
 from party_android_trusted_devices import DEVICES,CHALLENGES
@@ -128,4 +128,5 @@ class DeviceFlow:
             token=secrets.token_urlsafe(32)
             conn.execute(insert(SESSIONS).values(token_hash=digest(token),user_id=uid,
                 generation=generation,expires=self.store.clock()+SESSION_TTL))
+            conn.execute(insert(SESSION_DEVICES).values(token_hash=digest(token),user_id=uid,fingerprint=fingerprint))
             return dict(status='approved',access_token=token,token_type='Bearer',expires_in=SESSION_TTL)

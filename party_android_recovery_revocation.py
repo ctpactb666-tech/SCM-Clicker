@@ -6,7 +6,7 @@ or unassigned challenges, and is not sufficient to authorize a migration.
 """
 import math
 from sqlalchemy import delete, or_, update
-from party_android_store import PENDING, SESSIONS
+from party_android_store import PENDING, SESSIONS, SESSION_DEVICES
 from party_android_trusted_devices import DEVICES, CHALLENGES
 from party_android_device_approval import APPROVALS
 from party_android_recovery_proof import PROOFS
@@ -27,7 +27,7 @@ def revoke_cutover_credentials(conn, source_uid, target_uid, now):
     ids = (source_uid, target_uid)
     with conn.begin_nested():
         counts = {}
-        for table in (SESSIONS, PENDING, CHALLENGES, APPROVALS):
+        for table in (SESSIONS, SESSION_DEVICES, PENDING, CHALLENGES, APPROVALS):
             counts[table.name] = conn.execute(delete(table).where(table.c.user_id.in_(ids))).rowcount
         counts[PROOFS.name] = conn.execute(delete(PROOFS).where(or_(
             PROOFS.c.source_uid.in_(ids), PROOFS.c.target_uid.in_(ids)))).rowcount
