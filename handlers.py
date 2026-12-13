@@ -17534,10 +17534,16 @@ async def gw_receipt_accept(callback: CallbackQuery):
         if not gp or gp.status != 'pending':
             await callback.answer("❌ Уже обработано", show_alert=True)
             return
-        db.update_giveaway_participant(gp_id, {'status': 'paid'})
-        giveaway_id = gp.giveaway_id
-        user_id = gp.user_id
-        tickets = gp.tickets
+        from party_android_events import event_review
+        from party_android_chat import ChatError
+        try:
+            result = event_review(db, callback.from_user.id, {'event_id':gp.giveaway_id,'id':gp_id,'approve':True,'confirm':True})
+        except ChatError:
+            await callback.answer("❌ Заявка уже обработана или мероприятие закрыто", show_alert=True)
+            return
+        giveaway_id = result['event_id']
+        user_id = result['user_id']
+        tickets = result['tickets']
 
     try:
         await callback.message.edit_caption(caption=(callback.message.caption or "") + "\n\n✅ *ПРИНЯТО*", parse_mode="Markdown")
@@ -17567,8 +17573,14 @@ async def gw_receipt_reject(callback: CallbackQuery):
         if not gp or gp.status != 'pending':
             await callback.answer("❌ Уже обработано", show_alert=True)
             return
-        db.update_giveaway_participant(gp_id, {'status': 'rejected'})
-        user_id = gp.user_id
+        from party_android_events import event_review
+        from party_android_chat import ChatError
+        try:
+            result = event_review(db, callback.from_user.id, {'event_id':gp.giveaway_id,'id':gp_id,'approve':False,'confirm':True})
+        except ChatError:
+            await callback.answer("❌ Заявка уже обработана или мероприятие закрыто", show_alert=True)
+            return
+        user_id = result['user_id']
 
     try:
         await callback.message.edit_caption(caption=(callback.message.caption or "") + "\n\n❌ *ОТКЛОНЕНО*", parse_mode="Markdown")

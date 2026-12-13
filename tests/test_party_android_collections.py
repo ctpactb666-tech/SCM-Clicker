@@ -74,6 +74,22 @@ class NativeCollectionsTests(unittest.TestCase):
         first=self.call('event_roster',page=0);last=self.call('event_roster',page=1)
         self.assertEqual((first['total'],len(first['rows']),len(last['rows'])),(27,25,2))
         self.assertTrue(first['has_more']);self.assertFalse(last['has_more'])
+    @patch('config.config.ADMIN_IDS',[55])
+    def test_event_review_requires_live_staff_and_is_single_use(self):
+        from models import Giveaway, GiveawayParticipant
+        with Database() as db:
+            event=Giveaway(is_active=True,description='Event');db.db.add(event);db.db.flush()
+            entry=GiveawayParticipant(giveaway_id=event.id,user_id=1234567,tickets=5,status='pending',receipt_file_id='proof')
+            db.db.add(entry);db.db.commit();eid,pid=event.id,entry.id
+        self.denied(400,'event_review',event_id=eid,id=pid,approve=True)
+        self.denied(409,'event_review',event_id=eid+1,id=pid,approve=True,confirm=True)
+        self.role='user';self.denied(403,'event_review',event_id=eid,id=pid,approve=True,confirm=True)
+        self.role='admin'
+        with patch('config.config.ADMIN_IDS',[]):self.denied(403,'event_review',event_id=eid,id=pid,approve=True,confirm=True)
+        result=self.call('event_review',event_id=eid,id=pid,approve=True,confirm=True)
+        self.assertEqual((result['status'],result['tickets']),('paid',5))
+        self.denied(409,'event_review',event_id=eid,id=pid,approve=False,confirm=True)
+        with Database() as db: self.assertEqual(db.get_giveaway_participant(pid).status,'paid')
     def test_points_list_matches_bot_ledger_and_requires_staff(self):
         from models import PlusPoint
         with Database() as db:

@@ -1,4 +1,4 @@
-"""Read-only event administration using the bot's active giveaway records."""
+"""Event administration using the bot's active giveaway records."""
 from party_android_chat import ChatError
 
 
@@ -47,3 +47,38 @@ def event_receipt_media(db, data):
     if not entry or entry.giveaway_id != event.id or not entry.receipt_file_id:
         raise ChatError('not_found', 404)
     return entry.receipt_file_id
+
+
+def event_review(db, actor, data):
+    from sqlalchemy import update
+    from models import Giveaway, GiveawayParticipant
+    event_id, entry_id = data.get('event_id'), data.get('id')
+    if any(type(value) is not int or not 0 < value < 2**31 for value in (event_id, entry_id)):
+        raise ChatError('invalid_request', 400)
+    if type(data.get('approve')) is not bool or data.get('confirm') is not True:
+        raise ChatError('confirmation_required', 400)
+    try:
+        db._android_check_receipt_admin(actor)
+        event = db.db.query(Giveaway).filter_by(id=event_id, is_active=True).with_for_update().first()
+        if not event or not db.get_active_giveaway() or db.get_active_giveaway().id != event_id:
+            raise ChatError('stale_selection', 409)
+        entry = db.db.query(GiveawayParticipant).filter_by(id=entry_id, giveaway_id=event_id).first()
+        if not entry or not entry.receipt_file_id:
+            raise ChatError('not_found', 404)
+        user_id, tickets = int(entry.user_id), int(entry.tickets or 0)
+        status = 'paid' if data['approve'] else 'rejected'
+        changed = db.db.execute(update(GiveawayParticipant).where(
+            GiveawayParticipant.id == entry_id,
+            GiveawayParticipant.giveaway_id == event_id,
+            GiveawayParticipant.status == 'pending',
+            GiveawayParticipant.receipt_file_id == entry.receipt_file_id,
+        ).values(status=status)).rowcount
+        if changed != 1:
+            raise ChatError('stale_selection', 409)
+        db._android_collection_audit(actor,'event_review',0,user_id,{'event_id':event_id,'entry_id':entry_id,'status':status})
+        db.db.commit()
+        return {'event_id':event_id, 'id':entry_id, 'user_id':user_id, 'tickets':tickets, 'status':status}
+    except PermissionError as exc:
+        raise ChatError('forbidden',403) from exc
+    finally:
+        db.db.rollback()
