@@ -43,6 +43,37 @@ class NativeCollectionsTests(unittest.TestCase):
         self.assertFalse(stats['collection_open'])
         self.assertEqual((stats['revenue'],stats['registrations']), (0,0))
         self.role='user';self.denied(403,'scm_stats')
+    def test_event_directory_groups_paid_purchases_and_restricts_access(self):
+        from models import Giveaway, GiveawayParticipant
+        with Database() as db:
+            event=Giveaway(is_active=True, description='Event', raffle_threshold=5)
+            db.db.add(event);db.db.flush()
+            db.db.add_all([
+                GiveawayParticipant(giveaway_id=event.id,user_id=101,name='First',tickets=2,status='paid'),
+                GiveawayParticipant(giveaway_id=event.id,user_id=101,name='Changed',tickets=3,status='paid'),
+                GiveawayParticipant(giveaway_id=event.id,user_id=202,name='Waiting',tickets=4,status='pending',receipt_file_id='private-telegram-file'),
+                GiveawayParticipant(giveaway_id=event.id,user_id=303,name='Rejected',tickets=1,status='rejected'),
+            ]);db.db.commit()
+        roster=self.call('event_roster',page=0)
+        self.assertEqual(roster['total'],1)
+        self.assertEqual((roster['rows'][0]['name'],roster['rows'][0]['tickets'],roster['rows'][0]['eligible']),('First',5,True))
+        applications=self.call('event_applications',page=0)
+        self.assertEqual([r['status'] for r in applications['rows']],['pending','paid','paid','rejected'])
+        self.assertTrue(applications['rows'][0]['has_receipt'])
+        self.assertNotIn('private-telegram-file',json.dumps(applications))
+        self.denied(400,'event_roster',page=True)
+        self.role='user';self.denied(403,'event_roster');self.denied(403,'event_applications')
+    def test_event_directory_paginates_and_ignores_inactive_events(self):
+        from models import Giveaway, GiveawayParticipant
+        with Database() as db:
+            old=Giveaway(is_active=False,description='Old');new=Giveaway(is_active=True,description='New')
+            db.db.add_all([old,new]);db.db.flush()
+            db.db.add_all([GiveawayParticipant(giveaway_id=new.id,user_id=1000+i,name='User',tickets=1,status='paid') for i in range(27)])
+            db.db.add(GiveawayParticipant(giveaway_id=old.id,user_id=999,name='Old user',tickets=1,status='paid'))
+            db.db.commit()
+        first=self.call('event_roster',page=0);last=self.call('event_roster',page=1)
+        self.assertEqual((first['total'],len(first['rows']),len(last['rows'])),(27,25,2))
+        self.assertTrue(first['has_more']);self.assertFalse(last['has_more'])
     def test_points_list_matches_bot_ledger_and_requires_staff(self):
         from models import PlusPoint
         with Database() as db:
@@ -448,7 +479,11 @@ class CollectorHttpIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(stale.status,409)
                 points=await client.post(base+'points_list',json={'page':0},headers=headers)
                 self.assertEqual(points.status,200);self.assertEqual((await points.json())['total'],0)
+                for action in ('event_roster','event_applications'):
+                    response=await client.post(base+action,json={'page':0},headers=headers)
+                    self.assertEqual(response.status,200)
+                    self.assertFalse((await response.json())['active'])
                 role[0]='user'
-                for action,body in [('collector_get',{'slot':1}),('collector_set',update),('points_list',{'page':0})]:
+                for action,body in [('collector_get',{'slot':1}),('collector_set',update),('points_list',{'page':0}),('event_roster',{'page':0}),('event_applications',{'page':0})]:
                     response=await client.post(base+action,json=body,headers=headers)
                     self.assertEqual(response.status,403)
