@@ -92,6 +92,18 @@ class DeviceFlowTests(unittest.TestCase):
         result=self.flow.login.complete_trusted(challenge['request_id'],self.old_public,sign(challenge,self.old_private))
         self.assertEqual(self.store.identity(result['access_token'])[0],42)
 
+    def test_pairing_requests_are_bounded_and_expire(self):
+        for _ in range(10):
+            c,p,_=self.store.begin();self.store.claim(c,42,'gen');self.store.approve(c,42,'gen')
+            self.flow.limit_telegram_session(self.store.exchange(c,p)[1],self.new_public)
+        c,p,_=self.store.begin();self.store.claim(c,42,'gen');self.store.approve(c,42,'gen')
+        token=self.store.exchange(c,p)[1]
+        with self.assertRaisesRegex(DeviceApprovalError,'busy'):
+            self.flow.limit_telegram_session(token,self.new_public)
+        self.now+=301
+        c,p,_=self.store.begin();self.store.claim(c,42,'gen');self.store.approve(c,42,'gen')
+        self.assertEqual(self.flow.limit_telegram_session(self.store.exchange(c,p)[1],self.new_public)['status'],'device_confirmation_required')
+
     def test_end_to_end_new_device_requires_old_key_and_code(self):
         initial=self.request()
         self.assertEqual(initial['status'],'approval_required')

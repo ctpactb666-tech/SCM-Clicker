@@ -42,6 +42,11 @@ class DeviceFlow:
             if not count:
                 return dict(status='approved',access_token=token,token_type='Bearer',expires_in=SESSION_TTL)
             _,fingerprint=load_public_key(public_key)
+            self.store._prune(conn,self.store.clock())
+            total=conn.scalar(select(func.count()).select_from(PAIR_SESSIONS))
+            account=conn.scalar(select(func.count()).select_from(PAIR_SESSIONS).where(PAIR_SESSIONS.c.user_id==uid))
+            if total>=1000 or account>=10:
+                raise DeviceApprovalError('busy')
             pair=secrets.token_urlsafe(32)
             conn.execute(insert(PAIR_SESSIONS).values(token_hash=digest(pair),user_id=uid,generation=generation,
                 fingerprint=fingerprint,expires=self.store.clock()+300))
