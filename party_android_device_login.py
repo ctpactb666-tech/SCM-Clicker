@@ -11,6 +11,10 @@ from party_android_passwords import PasswordService, PasswordError
 from party_android_device_keys import DeviceKeyError
 from party_android_trusted_devices import TrustedDevices, DEVICES, CHALLENGES
 
+# Bound outstanding unauthenticated proofs for one registered key. Otherwise
+# someone who knows a public key could fill the shared challenge pool.
+MAX_PASSWORDLESS_CHALLENGES_PER_KEY = 5
+
 class DeviceLogin:
     def __init__(self,store,passwords=None):
         self.store=store
@@ -47,6 +51,12 @@ class DeviceLogin:
             if reason:
                 raise DeviceKeyError('untrusted_device')
             self.devices.require_trusted(conn,uid,generation,fingerprint)
+            outstanding=conn.scalar(select(func.count()).select_from(CHALLENGES).where(
+                CHALLENGES.c.user_id==uid, CHALLENGES.c.generation==generation,
+                CHALLENGES.c.fingerprint==fingerprint, CHALLENGES.c.purpose=='login',
+                CHALLENGES.c.expires_at>self.store.clock()))
+            if outstanding>=MAX_PASSWORDLESS_CHALLENGES_PER_KEY:
+                raise DeviceKeyError('busy')
             result=self.devices.begin_in_transaction(conn,uid,generation,'login',public_key)
             result['status']='challenge'
             return result

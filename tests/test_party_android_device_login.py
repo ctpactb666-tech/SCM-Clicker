@@ -7,7 +7,7 @@ from cryptography.hazmat.primitives import serialization,hashes
 from cryptography.hazmat.primitives.asymmetric import ec
 from party_android_store import AuthStore, PENDING, SESSIONS
 from party_android_passwords import PasswordService, PasswordError
-from party_android_device_login import DeviceLogin
+from party_android_device_login import DeviceLogin, MAX_PASSWORDLESS_CHALLENGES_PER_KEY
 from party_android_trusted_devices import TrustedDevices
 from party_android_device_keys import DeviceKeyError, challenge_payload
 
@@ -69,6 +69,18 @@ class DeviceLoginTests(unittest.TestCase):
         self.assertEqual(self.store.identity(result['access_token'])[0],42)
         with self.assertRaises(DeviceKeyError):
             self.bridge.complete_trusted(challenge['request_id'],self.public,self.sign(challenge))
+
+    def test_passwordless_challenges_are_bounded_and_expire(self):
+        with self.store._write() as conn:
+            TrustedDevices(self.store).enroll_authorized_in_transaction(conn,42,self.generation,self.public,'Verified phone')
+        for _ in range(MAX_PASSWORDLESS_CHALLENGES_PER_KEY):
+            self.bridge.start_trusted_without_password(42,self.public)
+        with self.assertRaisesRegex(DeviceKeyError,'busy'):
+            self.bridge.start_trusted_without_password(42,self.public)
+        self.now+=121
+        challenge=self.bridge.start_trusted_without_password(42,self.public)
+        result=self.bridge.complete_trusted(challenge['request_id'],self.public,self.sign(challenge))
+        self.assertEqual(self.store.identity(result['access_token'])[0],42)
 
     def test_trusted_key_proof_binds_one_time_session(self):
         with self.store._write() as conn:
