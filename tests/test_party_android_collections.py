@@ -90,6 +90,27 @@ class NativeCollectionsTests(unittest.TestCase):
         self.assertEqual((result['status'],result['tickets']),('paid',5))
         self.denied(409,'event_review',event_id=eid,id=pid,approve=False,confirm=True)
         with Database() as db: self.assertEqual(db.get_giveaway_participant(pid).status,'paid')
+    @patch('config.config.ADMIN_IDS',[55])
+    def test_event_finish_rechecks_pending_and_preserves_participants(self):
+        from models import Giveaway, GiveawayParticipant
+        with Database() as db:
+            event=Giveaway(is_active=True,description='Event',raffle_threshold=2,media_chat_id=123)
+            db.db.add(event);db.db.flush()
+            db.db.add_all([GiveawayParticipant(giveaway_id=event.id,user_id=101,name='Winner',tickets=2,status='paid'),
+                           GiveawayParticipant(giveaway_id=event.id,user_id=102,name='Pending',tickets=1,status='pending')])
+            db.db.commit();eid=event.id
+        preview=self.call('event_roster',page=0)
+        self.assertEqual(preview['pending_count'],1)
+        self.denied(409,'event_finish',event_id=eid,pending_count=0,confirm=True)
+        self.denied(400,'event_finish',event_id=eid,pending_count=1)
+        self.role='user';self.denied(403,'event_finish',event_id=eid,pending_count=1,confirm=True)
+        self.role='admin'
+        result=self.call('event_finish',event_id=eid,pending_count=1,confirm=True)
+        self.assertEqual((result['pending'],result['_eligible_names']),(1,['Winner']))
+        self.denied(409,'event_finish',event_id=eid,pending_count=1,confirm=True)
+        with Database() as db:
+            self.assertFalse(db.get_giveaway(eid).is_active)
+            self.assertEqual(len(db.get_giveaway_participants(eid,status='')),2)
     def test_points_list_matches_bot_ledger_and_requires_staff(self):
         from models import PlusPoint
         with Database() as db:

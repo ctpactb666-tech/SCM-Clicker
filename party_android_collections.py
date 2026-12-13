@@ -285,6 +285,9 @@ class Collections:
         if action == 'event_review':
             from party_android_events import event_review
             with Database() as db: return event_review(db, uid, data)
+        if action == 'event_finish':
+            from party_android_events import event_finish
+            with Database() as db: return event_finish(db, uid, data)
         if action in ('shortlist','shortlist_history','shortlist_mark'):
             from party_android_shortlists import call as shortlists
             with Database() as db: return shortlists(db,uid,action,data)
@@ -551,6 +554,18 @@ def install_routes(app):
     service = Collections(engine)
     import asyncio
     invite_tasks=set()
+    async def deliver_event_finish(result):
+        from aiogram import Bot
+        from config import config
+        from handlers import get_giveaway_topic_id
+        try:
+            message='🏁 РОЗЫГРЫШ ЗАВЕРШЁН!\n\nСпасибо всем, кто участвовал! 🎉'
+            if result['_eligible_names']:
+                message+='\n\nУчастники розыгрыша приза:\n'+'\n'.join('⭐ '+name for name in result['_eligible_names'])
+            async with Bot(token=config.BOT_TOKEN).context() as bot:
+                await bot.send_message(result['_chat_id'],message,message_thread_id=get_giveaway_topic_id(),parse_mode=None)
+        except Exception as exc:
+            log.warning('Event closed; Telegram announcement failed (%s)',type(exc).__name__)
     async def deliver_event_review(result):
         from aiogram import Bot
         from config import config
@@ -584,7 +599,7 @@ def install_routes(app):
         def reply(data,status=200): return web.json_response(data,status=status,headers={'Cache-Control':'no-store'})
         if not enabled(): return reply({'error':'unavailable'},503)
         action=req.match_info['action']
-        if action not in ('game_profiles','game_profile_create','game_profile_switch','staff_inbox','overlay_schedule','invite_status','invite_game','wallet','roster','public_roster','round_details','eligibility','audit','remove','move','guest_offer','guest_e','guest_pass','block','unblock','settings','find_participant','manual_add','threshold','guest_config','test_to_real','cancel_round','finish_round','random_draw','open_preview','open_round','wizard_preview','wizard_save','users','staff_list','staff_role','staff_contact_get','staff_contact_set','shortlist','shortlist_history','shortlist_mark','live_settings','live_announcement','live_payment','collector_get','collector_set','points_list','scm_stats','event_roster','event_applications','event_review'): return reply({'error':'unknown_action'},404)
+        if action not in ('game_profiles','game_profile_create','game_profile_switch','staff_inbox','overlay_schedule','invite_status','invite_game','wallet','roster','public_roster','round_details','eligibility','audit','remove','move','guest_offer','guest_e','guest_pass','block','unblock','settings','find_participant','manual_add','threshold','guest_config','test_to_real','cancel_round','finish_round','random_draw','open_preview','open_round','wizard_preview','wizard_save','users','staff_list','staff_role','staff_contact_get','staff_contact_set','shortlist','shortlist_history','shortlist_mark','live_settings','live_announcement','live_payment','collector_get','collector_set','points_list','scm_stats','event_roster','event_applications','event_review','event_finish'): return reply({'error':'unknown_action'},404)
         if req.content_length is None or req.content_length>8192: return reply({'error':'invalid_request'},400)
         auth=req.headers.get('Authorization',''); token=auth[7:] if auth.startswith('Bearer ') else ''
         try: data=await req.json()
@@ -599,6 +614,12 @@ def install_routes(app):
             task=asyncio.create_task(deliver_event_review(dict(result)))
             invite_tasks.add(task);task.add_done_callback(invite_tasks.discard)
             result.pop('user_id',None)
+            result['delivery']={'pending':True}
+            return reply(result)
+        if action == 'event_finish':
+            task=asyncio.create_task(deliver_event_finish(dict(result)))
+            invite_tasks.add(task);task.add_done_callback(invite_tasks.discard)
+            result.pop('_chat_id',None);result.pop('_eligible_names',None)
             result['delivery']={'pending':True}
             return reply(result)
         if action == 'open_round':

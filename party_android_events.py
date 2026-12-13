@@ -31,7 +31,8 @@ def event_directory(db, action, data):
                              'tag': participant.game_tag or '', 'tickets': int(participant.tickets or 0),
                              'status': status, 'has_receipt': bool(participant.receipt_file_id)})
     size = 25
-    return {'active': True, 'event_id': giveaway.id, 'threshold': threshold,
+    pending_count = len(db.get_giveaway_participants(giveaway.id, status='pending'))
+    return {'active': True, 'event_id': giveaway.id, 'threshold': threshold, 'pending_count': pending_count,
             'rows': rows[page * size:(page + 1) * size], 'total': len(rows),
             'page': page, 'has_more': (page + 1) * size < len(rows)}
 
@@ -78,6 +79,40 @@ def event_review(db, actor, data):
         db._android_collection_audit(actor,'event_review',0,user_id,{'event_id':event_id,'entry_id':entry_id,'status':status})
         db.db.commit()
         return {'event_id':event_id, 'id':entry_id, 'user_id':user_id, 'tickets':tickets, 'status':status}
+    except PermissionError as exc:
+        raise ChatError('forbidden',403) from exc
+    finally:
+        db.db.rollback()
+
+
+def event_finish(db, actor, data):
+    """Close only the event the administrator reviewed, preserving its entries."""
+    from sqlalchemy import update
+    from models import Giveaway
+    event_id = data.get('event_id')
+    if type(event_id) is not int or not 0 < event_id < 2**31:
+        raise ChatError('invalid_request', 400)
+    if data.get('confirm') is not True:
+        raise ChatError('confirmation_required', 400)
+    try:
+        db._android_check_receipt_admin(actor)
+        event = db.db.query(Giveaway).filter_by(id=event_id, is_active=True).with_for_update().first()
+        current = db.get_active_giveaway()
+        if not event or not current or current.id != event_id:
+            raise ChatError('stale_selection', 409)
+        pending = len(db.get_giveaway_participants(event_id, status='pending'))
+        if type(data.get('pending_count')) is not int or data['pending_count'] != pending:
+            raise ChatError('stale_selection', 409)
+        rows = db.get_giveaway_participants(event_id, status='paid')
+        threshold = max(1, int(event.raffle_threshold or 1))
+        winners = [str(p.game_nickname or p.name or '') for p in rows if int(p.tickets or 0) >= threshold]
+        chat_id = int(event.media_chat_id or 0)
+        changed = db.db.execute(update(Giveaway).where(Giveaway.id == event_id, Giveaway.is_active.is_(True)).values(is_active=False)).rowcount
+        if changed != 1:
+            raise ChatError('stale_selection', 409)
+        db._android_collection_audit(actor,'event_finish',0,0,{'event_id':event_id,'pending':pending})
+        db.db.commit()
+        return {'event_id':event_id,'pending':pending,'_chat_id':chat_id,'_eligible_names':winners}
     except PermissionError as exc:
         raise ChatError('forbidden',403) from exc
     finally:
