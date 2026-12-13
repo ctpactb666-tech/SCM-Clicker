@@ -6,6 +6,31 @@ from aiohttp.test_utils import TestClient, TestServer
 import party_android_auth as auth
 
 class HttpAuthTests(unittest.IsolatedAsyncioTestCase):
+    async def test_passwordless_http_proof_is_one_use_and_obeys_block(self):
+        from tests.test_party_android_device_login import DeviceLoginTests
+        from party_android_trusted_devices import TrustedDevices
+        fixture=DeviceLoginTests(methodName='test_password_alone_does_not_create_new_session')
+        fixture.setUp()
+        self.addCleanup(fixture.doCleanups)
+        with fixture.store._write() as conn:
+            TrustedDevices(fixture.store).enroll_authorized_in_transaction(
+                conn,42,fixture.generation,fixture.public,'Verified phone')
+        app=web.Application(); auth.install_routes(app)
+        with patch.dict(os.environ, {'SCM_PARTY_ANDROID_ENABLED':'1','SCM_TRUSTED_DEVICE_LOGIN_ENABLED':'1'}), \
+             patch('party_android_device_login.DeviceLogin', return_value=fixture.bridge):
+            async with TestClient(TestServer(app)) as client:
+                response=await client.post('/api/party/android/auth/device/trusted_start',json={'uid':42,'public_key':fixture.public})
+                self.assertEqual(response.status,200)
+                challenge=await response.json()
+                payload={'request_id':challenge['request_id'],'public_key':fixture.public,'signature':fixture.sign(challenge)}
+                fixture.reason='blocked'
+                self.assertEqual((await client.post('/api/party/android/auth/device/complete',json=payload)).status,403)
+                fixture.reason=''
+                response=await client.post('/api/party/android/auth/device/complete',json=payload)
+                self.assertEqual(response.status,200)
+                self.assertEqual(fixture.store.identity((await response.json())['access_token'])[0],42)
+                self.assertEqual((await client.post('/api/party/android/auth/device/complete',json=payload)).status,401)
+
     async def test_passwordless_device_start_is_gated_and_dispatched(self):
         service=Mock()
         service.start_trusted_without_password.return_value={'status':'challenge','uid':42}
