@@ -359,6 +359,9 @@ def install_routes(app):
     from party_android_recovery_admin import install_routes as install_recovery_admin_routes
     install_recovery_admin_routes(app)
 
+    from party_android_app_review_admin import install_routes as install_app_review_admin_routes
+    install_app_review_admin_routes(app)
+
     from party_android_reports import install_routes as install_report_routes
     install_report_routes(app)
     from party_android_artwork import install_routes as install_artwork_routes
