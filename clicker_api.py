@@ -995,6 +995,7 @@ def regen(db,a):
             a.e_balance=int(a.e_balance or 0)+credited
             a.lifetime_clicker_earned=int(a.lifetime_clicker_earned or 0)+credited
             a.xp=float(a.xp or 0)+gain
+            level_up(a)
             if credited:
                 db.add(ClickerTapOutbox(user_id=a.user_id,event_key=uuid.uuid4().hex,
                                        amount=credited,reason='clicker_auto_credit'))
@@ -1056,6 +1057,10 @@ def active_clicker_multiplier(db, a):
 
 def payload(db,uid,user=None):
     a=account(db,uid,user);regen(db,a);p=profile(db,uid)
+    # Older auto-tap settlements could leave enough XP for a level without
+    # advancing it. Repair that state on the next profile refresh.
+    if not a.banned:
+        level_up(a)
     db.commit()
     online=db.query(func.count(func.distinct(ClickerTap.user_id))).filter(ClickerTap.created_at>=datetime.utcnow()-timedelta(minutes=5)).scalar() or 0
     regen_interval=max(1,int(setting(db,'energy_regen_seconds',60)))

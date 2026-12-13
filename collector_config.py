@@ -106,7 +106,7 @@ def collector_plain_lines(data):
     return ["👑 Собиратель: " + data["nick"], "🏷 Игровой тег: " + data["tag"]]
 
 
-def replace_round_collector(db, slot: int, nick: str, tag: str, *, expected_token: str):
+def replace_round_collector(db, slot: int, nick: str, tag: str, *, expected_token: str, android_actor=None):
     """Change ONLY the selected open round's game collector.
 
     Keep the existing round token, participant/receipt state, invitations and
@@ -127,6 +127,10 @@ def replace_round_collector(db, slot: int, nick: str, tag: str, *, expected_toke
     try:
         if session.get_bind().dialect.name == "sqlite":
             session.execute(text("BEGIN IMMEDIATE"))
+        # Recheck privileges in the same transaction as the mutation, even if
+        # the Android session passed authorization just before this operation.
+        if android_actor is not None:
+            db._android_check_receipt_admin(android_actor)
 
         if slot == 1:
             # Query directly instead of the settings cache; serialize against
@@ -159,6 +163,8 @@ def replace_round_collector(db, slot: int, nick: str, tag: str, *, expected_toke
                     session.add(Settings(key=key, value=value))
                 else:
                     row.value = value
+            if android_actor is not None:
+                db._android_collection_audit(android_actor, "collector", slot, 0, {"changed": True})
             session.commit()
             # Clear stale read-through cache on successful commit only.
             db.__class__._settings_cache.pop("collection_1_collector_nick", None)
@@ -181,6 +187,8 @@ def replace_round_collector(db, slot: int, nick: str, tag: str, *, expected_toke
             values["collector_nick"] = nick
             values["collector_tag"] = tag
             record.settings_json = json.dumps(values, ensure_ascii=False)
+            if android_actor is not None:
+                db._android_collection_audit(android_actor, "collector", slot, 0, {"changed": True})
             session.commit()
         return {"slot": slot, "nick": nick, "tag": tag, "round_token": expected_token}
     except Exception:

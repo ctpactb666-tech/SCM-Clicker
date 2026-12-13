@@ -105,6 +105,7 @@ def current_actor(conn, token):
 
 def actor_by_hash(conn, token_hash):
     from party_android_store import SESSIONS
+    from party_android_recovery_barrier import BARRIERS
     from models import Settings, Participant, NicknameRegistry, BotUserBlock
     from account_access import complete_identity
     from config import config
@@ -122,6 +123,7 @@ def actor_by_hash(conn, token_hash):
     def registry(column):
         return select(column).where(NicknameRegistry.user_id == uid).scalar_subquery()
     snap = conn.execute(select(
+        select(BARRIERS.c.user_id).where(BARRIERS.c.user_id == uid).exists().label('migration_frozen'),
         select(BotUserBlock.id).where(BotUserBlock.user_id == uid).exists().label('blocked'),
         select(Settings.id).where(Settings.key == f'manual_sanction_pending:{uid}').exists().label('pending'),
         setting(f'party_android_generation:{uid}').label('generation'),
@@ -134,7 +136,7 @@ def actor_by_hash(conn, token_hash):
     )).mappings().one()
     registered = uid > 0 and complete_identity(snap['reg_nick'], snap['reg_tag'])
     fallback = complete_identity(snap['part_nick'], snap['part_tag'])
-    if (uid <= 0 or snap['blocked'] or snap['pending'] or
+    if (uid <= 0 or snap['migration_frozen'] or snap['blocked'] or snap['pending'] or
             (snap['generation'] or '') != row['generation'] or
             not (registered or fallback) or (snap['external'] is True and not registered)):
         raise ChatError('access_denied', 403)

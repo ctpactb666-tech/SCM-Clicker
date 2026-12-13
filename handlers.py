@@ -17475,7 +17475,10 @@ async def process_giveaway_buy_receipt(message: Message, state: FSMContext):
     amount = data.get('gw_buy_amount')
 
     with Database() as db:
-        giveaway = db.get_giveaway(giveaway_id)
+        # Serialize new receipts with event completion on PostgreSQL, so a
+        # receipt cannot be accepted into an event that just closed.
+        from models import Giveaway
+        giveaway = db.db.query(Giveaway).filter_by(id=giveaway_id).with_for_update().first()
         if not giveaway or not giveaway.is_active:
             await message.answer("❌ Розыгрыш уже не активен.")
             await state.clear()
@@ -17534,10 +17537,16 @@ async def gw_receipt_accept(callback: CallbackQuery):
         if not gp or gp.status != 'pending':
             await callback.answer("❌ Уже обработано", show_alert=True)
             return
-        db.update_giveaway_participant(gp_id, {'status': 'paid'})
-        giveaway_id = gp.giveaway_id
-        user_id = gp.user_id
-        tickets = gp.tickets
+        from party_android_events import event_review, event_proof_token
+        from party_android_chat import ChatError
+        try:
+            result = event_review(db, callback.from_user.id, {'event_id':gp.giveaway_id,'id':gp_id,'view_token':event_proof_token(gp),'approve':True,'confirm':True})
+        except ChatError:
+            await callback.answer("❌ Заявка уже обработана или мероприятие закрыто", show_alert=True)
+            return
+        giveaway_id = result['event_id']
+        user_id = result['user_id']
+        tickets = result['tickets']
 
     try:
         await callback.message.edit_caption(caption=(callback.message.caption or "") + "\n\n✅ *ПРИНЯТО*", parse_mode="Markdown")
@@ -17567,8 +17576,14 @@ async def gw_receipt_reject(callback: CallbackQuery):
         if not gp or gp.status != 'pending':
             await callback.answer("❌ Уже обработано", show_alert=True)
             return
-        db.update_giveaway_participant(gp_id, {'status': 'rejected'})
-        user_id = gp.user_id
+        from party_android_events import event_review, event_proof_token
+        from party_android_chat import ChatError
+        try:
+            result = event_review(db, callback.from_user.id, {'event_id':gp.giveaway_id,'id':gp_id,'view_token':event_proof_token(gp),'approve':False,'confirm':True})
+        except ChatError:
+            await callback.answer("❌ Заявка уже обработана или мероприятие закрыто", show_alert=True)
+            return
+        user_id = result['user_id']
 
     try:
         await callback.message.edit_caption(caption=(callback.message.caption or "") + "\n\n❌ *ОТКЛОНЕНО*", parse_mode="Markdown")
@@ -17850,17 +17865,23 @@ async def gw_finish_confirm(callback: CallbackQuery):
         if not giveaway or not giveaway.is_active:
             await callback.answer("❌ Уже завершён", show_alert=True)
             return
-        db.update_giveaway(giveaway_id, {'is_active': False})
-        winners = db.get_giveaway_participants(giveaway_id, status='paid')
+        from party_android_events import event_finish
+        from party_android_chat import ChatError
+        pending_count = len(db.get_giveaway_participants(giveaway_id, status='pending'))
+        try:
+            result = event_finish(db, callback.from_user.id, {'event_id':giveaway_id,'pending_count':pending_count,'confirm':True})
+        except ChatError:
+            await callback.answer("❌ Мероприятие изменилось или уже завершено", show_alert=True)
+            return
 
     await safe_edit_text(callback.message, "✅ *Розыгрыш завершён.*", parse_mode="Markdown")
     await callback.answer("✅ Завершено")
 
-    star_winners = [w for w in winners if w.tickets >= giveaway.raffle_threshold]
+    star_winners = result['_eligible_names']
     try:
         text = "🏁 *РОЗЫГРЫШ ЗАВЕРШЁН!*\n\nСпасибо всем, кто участвовал! 🎉"
         if star_winners:
-            names = "\n".join(f"⭐ {sanitize_text(w.game_nickname or w.name)}" for w in star_winners)
+            names = "\n".join(f"⭐ {sanitize_text(name)}" for name in star_winners)
             text += f"\n\nУчастники розыгрыша приза:\n{names}"
         await callback.bot.send_message(
             giveaway.media_chat_id, text,

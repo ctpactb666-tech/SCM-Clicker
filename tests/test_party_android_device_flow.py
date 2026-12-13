@@ -51,9 +51,58 @@ class DeviceFlowTests(unittest.TestCase):
             TrustedDevices(self.store).enroll_authorized_in_transaction(conn,42,'gen',self.old_public,'Old verified phone')
 
     def request(self):
-        ch=self.flow.login.start(self.login,'correct horse battery',self.new_public)
+        # A Telegram-authenticated session identifies the account; no password is needed.
+        ch=self.flow.login.enroll_start(self.old_token,self.new_public)
         self.assertEqual(ch['purpose'],'enroll')
         return self.flow.request_new(ch['request_id'],self.new_public,sign(ch,self.new_private))
+
+    def test_existing_trusted_device_prevents_unapproved_bootstrap(self):
+        ch=self.flow.login.enroll_start(self.old_token,self.new_public)
+        with self.assertRaisesRegex(DeviceKeyError,'untrusted_device'):
+            self.flow.login.enroll_complete(self.old_token,ch['request_id'],self.new_public,sign(ch,self.new_private),'Unapproved phone')
+
+    def test_telegram_new_device_has_no_account_session_before_old_code(self):
+        c,p,_=self.store.begin()
+        self.store.claim(c,42,'gen');self.store.approve(c,42,'gen')
+        temporary=self.store.exchange(c,p)[1]
+        limited=self.flow.limit_telegram_session(temporary,self.new_public)
+        self.assertEqual(limited['status'],'device_confirmation_required')
+        self.assertIsNone(self.store.identity(temporary))
+        self.assertIsNone(self.store.identity(limited['pair_token']))
+        challenge=self.flow.begin_telegram_pair(limited['pair_token'],self.new_public)
+        self.assertFalse(challenge['trusted'])
+        with self.assertRaises(DeviceApprovalError):
+            self.flow.begin_telegram_pair(limited['pair_token'],self.new_public)
+        request=self.flow.request_new(challenge['request_id'],self.new_public,sign(challenge,self.new_private))
+        approve=self.flow.approval_challenge(self.old_token,self.old_public)
+        code=self.flow.issue_code(self.old_token,request['request_id'],approve['request_id'],self.old_public,sign(approve,self.old_private))['code']
+        proof=self.flow.new_code_challenge(request['request_id'],self.new_public)
+        result=self.flow.finish_new(request['request_id'],code,proof['request_id'],self.new_public,sign(proof,self.new_private),'Second phone')
+        self.assertEqual(self.store.identity(result['access_token'])[0],42)
+        next_login=self.flow.login.start_trusted_without_password(42,self.new_public)
+        self.assertEqual(next_login['purpose'],'login')
+
+    def test_existing_trusted_phone_can_prove_key_after_telegram(self):
+        c,p,_=self.store.begin()
+        self.store.claim(c,42,'gen');self.store.approve(c,42,'gen')
+        old_session=self.store.exchange(c,p)[1]
+        limited=self.flow.limit_telegram_session(old_session,self.old_public)
+        challenge=self.flow.begin_telegram_pair(limited['pair_token'],self.old_public)
+        self.assertTrue(challenge['trusted'])
+        result=self.flow.login.complete_trusted(challenge['request_id'],self.old_public,sign(challenge,self.old_private))
+        self.assertEqual(self.store.identity(result['access_token'])[0],42)
+
+    def test_pairing_requests_are_bounded_and_expire(self):
+        for _ in range(10):
+            c,p,_=self.store.begin();self.store.claim(c,42,'gen');self.store.approve(c,42,'gen')
+            self.flow.limit_telegram_session(self.store.exchange(c,p)[1],self.new_public)
+        c,p,_=self.store.begin();self.store.claim(c,42,'gen');self.store.approve(c,42,'gen')
+        token=self.store.exchange(c,p)[1]
+        with self.assertRaisesRegex(DeviceApprovalError,'busy'):
+            self.flow.limit_telegram_session(token,self.new_public)
+        self.now+=301
+        c,p,_=self.store.begin();self.store.claim(c,42,'gen');self.store.approve(c,42,'gen')
+        self.assertEqual(self.flow.limit_telegram_session(self.store.exchange(c,p)[1],self.new_public)['status'],'device_confirmation_required')
 
     def test_end_to_end_new_device_requires_old_key_and_code(self):
         initial=self.request()

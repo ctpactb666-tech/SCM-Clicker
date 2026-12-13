@@ -8,8 +8,8 @@ import os
 import re
 import secrets
 import math
-from sqlalchemy import select,insert,func
-from party_android_store import SESSIONS,SESSION_TTL,digest
+from sqlalchemy import select,insert,delete,func
+from party_android_store import SESSIONS,SESSION_DEVICES,PAIR_SESSIONS,SESSION_TTL,digest
 from party_android_device_login import DeviceLogin
 from party_android_device_approval import DeviceApprovals,APPROVALS,DeviceApprovalError
 from party_android_trusted_devices import DEVICES,CHALLENGES
@@ -28,6 +28,51 @@ class DeviceFlow:
         self.login=DeviceLogin(store,passwords)
         self.store=store
         self.approvals=DeviceApprovals(store,secret if secret is not None else secret_from_env())
+
+    def limit_telegram_session(self,token,public_key):
+        """Convert a Telegram session into a non-authenticating pairing token.
+
+        First-time accounts retain the Telegram session for initial enrollment.
+        The pairing token is not accepted by normal account APIs.
+        """
+        with self.store._write() as conn:
+            uid,generation=self.login.passwords._session(conn,token)
+            count=conn.scalar(select(func.count()).select_from(DEVICES).where(
+                DEVICES.c.user_id==uid,DEVICES.c.generation==generation,DEVICES.c.revoked_at.is_(None)))
+            if not count:
+                return dict(status='approved',access_token=token,token_type='Bearer',expires_in=SESSION_TTL)
+            _,fingerprint=load_public_key(public_key)
+            self.store._prune(conn,self.store.clock())
+            total=conn.scalar(select(func.count()).select_from(PAIR_SESSIONS))
+            account=conn.scalar(select(func.count()).select_from(PAIR_SESSIONS).where(PAIR_SESSIONS.c.user_id==uid))
+            if total>=1000 or account>=10:
+                raise DeviceApprovalError('busy')
+            pair=secrets.token_urlsafe(32)
+            conn.execute(insert(PAIR_SESSIONS).values(token_hash=digest(pair),user_id=uid,generation=generation,
+                fingerprint=fingerprint,expires=self.store.clock()+300))
+            conn.execute(delete(SESSIONS).where(SESSIONS.c.token_hash==digest(token)))
+            return dict(status='device_confirmation_required',pair_token=pair,expires_in=300)
+
+    def begin_telegram_pair(self,pair_token,public_key):
+        if not isinstance(pair_token,str) or not re.fullmatch(r'[A-Za-z0-9_-]{43}',pair_token):
+            raise DeviceApprovalError('request_inactive')
+        _,fingerprint=load_public_key(public_key)
+        with self.store._write() as conn:
+            row=conn.execute(select(PAIR_SESSIONS).where(PAIR_SESSIONS.c.token_hash==digest(pair_token),
+                PAIR_SESSIONS.c.expires>self.store.clock(),PAIR_SESSIONS.c.fingerprint==fingerprint)).mappings().first()
+            if not row:
+                raise DeviceApprovalError('request_inactive')
+            uid,generation=row['user_id'],row['generation']
+            reason,current=self.login.passwords.state(conn,uid)
+            if reason or current!=generation:
+                raise PasswordError('access_denied',403)
+            known=conn.execute(select(DEVICES.c.fingerprint).where(DEVICES.c.user_id==uid,
+                DEVICES.c.generation==generation,DEVICES.c.fingerprint==fingerprint,
+                DEVICES.c.revoked_at.is_(None))).first()
+            ch=self.login.devices.begin_in_transaction(conn,uid,generation,'login' if known else 'enroll',public_key)
+            conn.execute(delete(PAIR_SESSIONS).where(PAIR_SESSIONS.c.token_hash==digest(pair_token)))
+            ch['trusted']=bool(known)
+            return ch
 
     def request_new(self,request_id,public_key,signature):
         with self.store._write() as conn:
@@ -128,4 +173,5 @@ class DeviceFlow:
             token=secrets.token_urlsafe(32)
             conn.execute(insert(SESSIONS).values(token_hash=digest(token),user_id=uid,
                 generation=generation,expires=self.store.clock()+SESSION_TTL))
+            conn.execute(insert(SESSION_DEVICES).values(token_hash=digest(token),user_id=uid,fingerprint=fingerprint))
             return dict(status='approved',access_token=token,token_type='Bearer',expires_in=SESSION_TTL)
