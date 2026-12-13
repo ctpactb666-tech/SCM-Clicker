@@ -379,6 +379,62 @@ class FractionalTapAndUpgradeResetTests(unittest.TestCase):
                     awards=db.query(api.ClickerTapOutbox).all()
                     self.assertEqual([(x.amount,x.reason) for x in awards],[(30,'clicker_auto_credit')])
 
+    def test_auto_tap_crossing_level_threshold_is_persisted_once(self):
+        import roulette_features as rf
+        start=datetime(2026,11,3,10)
+        class Clock(datetime):
+            @classmethod
+            def utcnow(cls): return start+timedelta(seconds=1)
+        with self.sessions() as db:
+            a=db.query(api.ClickerAccount).filter_by(user_id=4001).one()
+            a.xp=4999.5;a.level=1;a.auto_per_sec=1
+            a.last_income_at=a.last_energy_at=start
+            db.commit()
+        with patch.object(api,'datetime',Clock),patch.object(rf,'clicker_boost_periods',return_value=[]):
+            for _ in range(2):
+                with self.sessions() as db:
+                    a=db.query(api.ClickerAccount).filter_by(user_id=4001).one()
+                    api.regen(db,a);db.commit()
+                    self.assertEqual((a.level,a.xp,a.auto_taps_total),(2,0,1))
+
+    def test_manual_fractional_tap_crosses_level_boundary(self):
+        with self.sessions() as db:
+            a=db.query(api.ClickerAccount).filter_by(user_id=4001).one()
+            a.xp=4999.5;a.level=1;db.commit()
+        def test_account(db,uid,user):return db.query(api.ClickerAccount).filter_by(user_id=uid).one()
+        with (patch.object(api,'auth',return_value=(4001,{'id':4001})),
+              patch.object(api,'account',side_effect=test_account),patch.object(api,'regen'),
+              patch.object(api,'log_action'),patch.object(api,'dispatch_pending_tap_credits',return_value={'remaining':0})):
+            response=asyncio.run(api.click(self.request({'count':1})))
+        self.assertEqual(response.status,200,response.text)
+        state=json.loads(response.text)['state']
+        self.assertEqual((state['level'],state['xp'],state['xp_next']),(2,0,10000))
+        with self.sessions() as db:
+            a=db.query(api.ClickerAccount).filter_by(user_id=4001).one()
+            self.assertEqual((a.level,a.xp),(2,0))
+
+    def test_profile_repairs_previously_unapplied_levels_without_extra_credit(self):
+        from models import Settings
+        bot_engine=create_engine('sqlite:///'+self.tmp.name+'/profile-bot.db')
+        self.addCleanup(bot_engine.dispose)
+        Settings.__table__.create(bot_engine)
+        bot_sessions=sessionmaker(bind=bot_engine)
+        with self.sessions() as db:
+            a=db.query(api.ClickerAccount).filter_by(user_id=4001).one()
+            a.xp=15000.5;a.level=1;db.commit()
+        def test_account(db,uid,user):return db.query(api.ClickerAccount).filter_by(user_id=uid).one()
+        with (patch.object(api,'account',side_effect=test_account),patch.object(api,'regen'),
+              patch.object(api,'profile',return_value=None),patch.object(api,'get_role_info',return_value=(None,set())),
+              patch.object(api,'is_super_admin',return_value=False),patch.object(api,'_bot_db',bot_sessions),
+              patch.object(api,'current_tap_reward',return_value=.5)):
+            with self.sessions() as db:
+                state=api.payload(db,4001)
+                self.assertEqual((state['level'],state['xp'],state['xp_next']),(3,.5,15000))
+                self.assertEqual(state['e'],40)
+            with self.sessions() as db:
+                state=api.payload(db,4001)
+                self.assertEqual((state['level'],state['xp']),(3,.5))
+
     def test_auto_upgrade_uses_configured_tap_rate_not_level_count(self):
         with self.sessions() as db:
             db.add(api.ClickerUpgradeCatalog(kind='auto',title='Авто',
