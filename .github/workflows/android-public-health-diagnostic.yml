@@ -9,6 +9,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
-      - name: Check public Android health endpoint over HTTPS
+      - name: Check public Android health and unauthenticated home endpoint
         run: |
-          curl --silent --show-error --max-time 25 --output /dev/null --write-out 'HTTP status: %{http_code}\n' https://bot-1787818964-2094-ivan-amen.bothost.tech/api/party/android/health
+          set -eu
+          base=https://bot-1787818964-2094-ivan-amen.bothost.tech/api/party/android
+          curl --silent --show-error --max-time 25 --output /tmp/scm-health.json --write-out 'Health HTTP: %{http_code}\n' "$base/health"
+          python3 -c 'import json; d=json.load(open("/tmp/scm-health.json")); print({k:d.get(k) for k in ("service","enabled","auth_ready","api_version")})'
+          curl --silent --show-error --max-time 25 --output /dev/null --write-out 'Home HTTP without token: %{http_code}\n' "$base/home"
