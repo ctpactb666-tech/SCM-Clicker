@@ -6,6 +6,32 @@ from aiohttp.test_utils import TestClient, TestServer
 import party_android_auth as auth
 
 class HttpAuthTests(unittest.IsolatedAsyncioTestCase):
+    async def test_telegram_exchange_restricts_second_phone_until_code(self):
+        from tests.test_party_android_device_flow import DeviceFlowTests,sign
+        fixture=DeviceFlowTests(methodName='test_end_to_end_new_device_requires_old_key_and_code')
+        fixture.setUp();self.addCleanup(fixture.doCleanups)
+        challenge,secret,_=fixture.store.begin()
+        fixture.store.claim(challenge,42,'gen');fixture.store.approve(challenge,42,'gen')
+        app=web.Application();auth.install_routes(app)
+        def verify(token):
+            return (42,'',300) if fixture.store.identity(token) else (None,'unauthorized',0)
+        with patch.dict(os.environ,{'SCM_PARTY_ANDROID_ENABLED':'1','SCM_TRUSTED_DEVICE_LOGIN_ENABLED':'1'}), \
+             patch.object(auth,'store',fixture.store),patch.object(auth,'validate',side_effect=verify), \
+             patch('party_android_device_flow.DeviceFlow',return_value=fixture.flow):
+            async with TestClient(TestServer(app)) as client:
+                response=await client.post('/api/party/android/auth/exchange',json={'challenge':challenge,'device_secret':secret,'public_key':fixture.new_public})
+                self.assertEqual(response.status,200)
+                limited=await response.json()
+                self.assertEqual(limited['status'],'device_confirmation_required')
+                self.assertNotIn('access_token',limited)
+                response=await client.get('/api/party/android/home',headers={'Authorization':'Bearer '+limited['pair_token']})
+                self.assertEqual(response.status,401)
+                response=await client.post('/api/party/android/auth/security/pair_start',json={'pair_token':limited['pair_token'],'public_key':fixture.new_public})
+                proof=await response.json();self.assertEqual(response.status,200)
+                response=await client.post('/api/party/android/auth/security/request',json={'request_id':proof['request_id'],'public_key':fixture.new_public,'signature':sign(proof,fixture.new_private)})
+                self.assertEqual(response.status,200)
+                self.assertEqual((await response.json())['status'],'approval_required')
+
     async def test_passwordless_http_proof_is_one_use_and_obeys_block(self):
         from tests.test_party_android_device_login import DeviceLoginTests
         from party_android_trusted_devices import TrustedDevices

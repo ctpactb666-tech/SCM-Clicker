@@ -137,6 +137,16 @@ def install_routes(app):
             raise
         if valid_uid is None:
             return reply({'error':'access_denied','message':reason}, 403)
+        if os.getenv('SCM_TRUSTED_DEVICE_LOGIN_ENABLED','0')=='1':
+            from party_android_device_flow import DeviceFlow
+            from party_android_device_approval import DeviceApprovalError
+            from party_android_device_keys import DeviceKeyError
+            try:
+                result=await run_background_db(DeviceFlow(store).limit_telegram_session,token,data.get('public_key'))
+            except (DeviceApprovalError,DeviceKeyError,ValueError):
+                await run_background_db(store.revoke,token)
+                return reply({'error':'device_confirmation_unavailable'},409)
+            return reply(result)
         return reply({'status':'approved','access_token':token,'token_type':'Bearer','expires_in':expiry})
 
     async def read(request):
@@ -182,6 +192,8 @@ def install_routes(app):
             if action == 'status' and request.method == 'GET':
                 result = await run_background_db(service.status, token)
             elif action in ('configure','login') and request.method == 'POST':
+                if action=='login' and os.getenv('SCM_TRUSTED_DEVICE_LOGIN_ENABLED','0')=='1':
+                    return reply({'error':'device_confirmation_required'},409)
                 if request.content_length is None or request.content_length > 4096:
                     return reply({'error':'invalid_request'}, 400)
                 try:
@@ -224,6 +236,8 @@ def install_routes(app):
                     return reply({'error':'unavailable'},503)
                 result=await run_background_db(service.start_trusted_without_password,data.get('uid'),data.get('public_key'))
             elif action=='start':
+                if os.getenv('SCM_TRUSTED_DEVICE_LOGIN_ENABLED','0')=='1':
+                    return reply({'error':'device_confirmation_required'},409)
                 result=await run_background_db(service.start,data.get('login'),data.get('password'),data.get('public_key'))
             elif action=='complete':
                 result=await run_background_db(service.complete_trusted,data.get('request_id'),data.get('public_key'),data.get('signature'))
@@ -307,7 +321,11 @@ def install_routes(app):
         from party_android_device_keys import DeviceKeyError
         try:
             flow=DeviceFlow(store)
-            if action=='request':
+            if action=='pair_start':
+                if os.getenv('SCM_TRUSTED_DEVICE_LOGIN_ENABLED','0')!='1':
+                    return reply({'error':'unavailable'},503)
+                result=await run_background_db(flow.begin_telegram_pair,data.get('pair_token'),data.get('public_key'))
+            elif action=='request':
                 result=await run_background_db(flow.request_new,
                     data.get('request_id'),data.get('public_key'),data.get('signature'))
             elif action=='pending':
@@ -337,7 +355,7 @@ def install_routes(app):
             return reply({'error':'invalid_device_proof'},401)
         return reply(result)
 
-    app.router.add_route('*','/api/party/android/auth/security/{action:request|pending|approval_challenge|issue|code_challenge|finish}',device_security_route)
+    app.router.add_route('*','/api/party/android/auth/security/{action:pair_start|request|pending|approval_challenge|issue|code_challenge|finish}',device_security_route)
 
 
     app.router.add_route('*','/api/party/android/auth/password/{action:status|configure|login}',password_route)
