@@ -336,6 +336,14 @@ class ChatIdentityTests(unittest.TestCase):
                             finally:event.remove(engine,'before_cursor_execute',capture)
                             self.assertEqual(len(statements),2)
                 check()
+                # The existing token must stop working immediately while the
+                # identity is frozen for account migration, without waiting
+                # for a session expiry or permission-cache refresh.
+                from party_android_recovery_barrier import freeze_writes, release_writes
+                with engine.begin() as conn: freeze_writes(conn,'a'*32,123,456)
+                check()
+                with engine.begin() as conn: release_writes(conn,'a'*32,123,456)
+                check()
                 with Session(engine) as s:
                     s.query(Participant).filter_by(user_id=123).update({'external_member':True});s.commit()
                 check()
@@ -348,6 +356,11 @@ class ChatIdentityTests(unittest.TestCase):
                 with Session(engine) as s:
                     s.query(Settings).filter_by(key='manual_sanction_pending:123').delete()
                     s.add(BotUserBlock(user_id=123,admin_id=456));s.commit()
+                check()
+                with Session(engine) as s:
+                    s.query(BotUserBlock).filter_by(user_id=123).delete()
+                    s.query(NicknameRegistry).filter_by(user_id=123).delete()
+                    s.query(Participant).filter_by(user_id=123).delete();s.commit()
                 check()
             finally:engine.dispose()
 
