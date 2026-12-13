@@ -133,7 +133,11 @@ class DeviceLogin:
             self.devices.require_trusted(conn,uid,generation,fingerprint)
             hashes=select(SESSION_DEVICES.c.token_hash).where(
                 SESSION_DEVICES.c.user_id==uid,SESSION_DEVICES.c.fingerprint==fingerprint)
-            conn.execute(delete(SESSIONS).where(SESSIONS.c.user_id==uid,SESSIONS.c.token_hash.in_(hashes)))
+            # Older versions did not associate sessions with a device. They
+            # cannot be distinguished from the removed phone, so revoke them.
+            bound=select(SESSION_DEVICES.c.token_hash).where(
+                SESSION_DEVICES.c.user_id==uid,SESSION_DEVICES.c.token_hash==SESSIONS.c.token_hash).exists()
+            conn.execute(delete(SESSIONS).where(SESSIONS.c.user_id==uid,or_(SESSIONS.c.token_hash.in_(hashes),~bound)))
             conn.execute(delete(SESSION_DEVICES).where(SESSION_DEVICES.c.user_id==uid,SESSION_DEVICES.c.fingerprint==fingerprint))
             conn.execute(delete(APPROVALS).where(APPROVALS.c.user_id==uid,or_(
                 APPROVALS.c.device_key_hash==fingerprint,APPROVALS.c.issuer_key_hash==fingerprint)))

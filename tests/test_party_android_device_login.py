@@ -88,9 +88,17 @@ class DeviceLoginTests(unittest.TestCase):
             fingerprint=TrustedDevices(self.store).enroll_authorized_in_transaction(conn,42,self.generation,self.public,'Verified phone')
         challenge=self.bridge.start_trusted_without_password(42,self.public)
         session=self.bridge.complete_trusted(challenge['request_id'],self.public,self.sign(challenge))['access_token']
+        other_private=ec.generate_private_key(ec.SECP256R1())
+        other_public=b64(other_private.public_key().public_bytes(serialization.Encoding.DER,serialization.PublicFormat.SubjectPublicKeyInfo))
+        with self.store._write() as conn:
+            TrustedDevices(self.store).enroll_authorized_in_transaction(conn,42,self.generation,other_public,'Other phone')
+        other_challenge=self.bridge.start_trusted_without_password(42,other_public)
+        other_session=self.bridge.complete_trusted(other_challenge['request_id'],other_public,self.sign(other_challenge,other_private))['access_token']
         self.assertEqual(self.bridge.revoke_device(self.owner_token,fingerprint)['status'],'revoked')
         self.assertIsNone(self.store.identity(session))
-        self.assertEqual(self.store.identity(self.owner_token)[0],42)
+        self.assertEqual(self.store.identity(other_session)[0],42)
+        # Legacy unbound sessions cannot be attributed and are signed out too.
+        self.assertIsNone(self.store.identity(self.owner_token))
         with self.assertRaisesRegex(DeviceKeyError,'untrusted_device'):
             self.bridge.start_trusted_without_password(42,self.public)
 
