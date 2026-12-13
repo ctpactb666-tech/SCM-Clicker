@@ -1,0 +1,14 @@
+name: SCM Android public health diagnostic
+on:
+  push:
+    branches: [diagnostics/android-health-20261213]
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Check public Android health endpoint over HTTPS
+        run: |
+          curl --silent --show-error --max-time 25 --output /dev/null --write-out 'HTTP status: %{http_code}\n' https://bot-1787818964-2094-ivan-amen.bothost.tech/api/party/android/health
