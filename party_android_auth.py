@@ -260,7 +260,8 @@ def install_routes(app):
         action=request.match_info['action']
         # Bootstrap from a legacy authenticated session only during migration.
         # Once strict key enforcement is active this route must not confer trust.
-        if action in ('start','complete') and os.getenv('SCM_DEVICE_SECURITY_REQUIRED','0')=='1':
+        if (action in ('start','complete') and os.getenv('SCM_DEVICE_SECURITY_REQUIRED','0')=='1'
+                and os.getenv('SCM_TRUSTED_DEVICE_LOGIN_ENABLED','0')!='1'):
             return reply({'error':'enrollment_requires_approval'},403)
         if request.method=='GET' and action=='list':
             data={}

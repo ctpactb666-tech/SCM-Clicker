@@ -6,6 +6,17 @@ from aiohttp.test_utils import TestClient, TestServer
 import party_android_auth as auth
 
 class HttpAuthTests(unittest.IsolatedAsyncioTestCase):
+    async def test_first_device_enrollment_is_reachable_in_new_strict_mode(self):
+        service=Mock();service.enroll_start.return_value={'purpose':'enroll'}
+        app=web.Application();auth.install_routes(app)
+        with patch.dict(os.environ,{'SCM_PARTY_ANDROID_ENABLED':'1','SCM_DEVICE_SECURITY_REQUIRED':'1','SCM_TRUSTED_DEVICE_LOGIN_ENABLED':'1'}), \
+             patch('party_android_device_login.DeviceLogin',return_value=service):
+            async with TestClient(TestServer(app)) as client:
+                response=await client.post('/api/party/android/auth/device/enroll/start',
+                    json={'public_key':'key'},headers={'Authorization':'Bearer '+'a'*43})
+                self.assertEqual(response.status,200)
+                service.enroll_start.assert_called_once_with('a'*43,'key')
+
     async def test_telegram_exchange_restricts_second_phone_until_code(self):
         from tests.test_party_android_device_flow import DeviceFlowTests,sign
         fixture=DeviceFlowTests(methodName='test_end_to_end_new_device_requires_old_key_and_code')
