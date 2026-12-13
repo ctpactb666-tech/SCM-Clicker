@@ -53,6 +53,23 @@ class DeviceLoginTests(unittest.TestCase):
         with self.engine.connect() as conn:
             self.assertEqual(conn.scalar(select(func.count()).select_from(SESSIONS)),before)
 
+    def test_passwordless_challenge_requires_existing_live_trusted_key(self):
+        with self.assertRaisesRegex(DeviceKeyError,'untrusted_device'):
+            self.bridge.start_trusted_without_password(42,self.public)
+        with self.store._write() as conn:
+            TrustedDevices(self.store).enroll_authorized_in_transaction(conn,42,self.generation,self.public,'Verified phone')
+        challenge=self.bridge.start_trusted_without_password(42,self.public)
+        with self.assertRaises(DeviceKeyError):
+            self.bridge.complete_trusted(challenge['request_id'],self.public,self.sign(challenge,ec.generate_private_key(ec.SECP256R1())))
+        self.reason='blocked'
+        with self.assertRaises(PasswordError):
+            self.bridge.complete_trusted(challenge['request_id'],self.public,self.sign(challenge))
+        self.reason=''
+        result=self.bridge.complete_trusted(challenge['request_id'],self.public,self.sign(challenge))
+        self.assertEqual(self.store.identity(result['access_token'])[0],42)
+        with self.assertRaises(DeviceKeyError):
+            self.bridge.complete_trusted(challenge['request_id'],self.public,self.sign(challenge))
+
     def test_trusted_key_proof_binds_one_time_session(self):
         with self.store._write() as conn:
             TrustedDevices(self.store).enroll_authorized_in_transaction(conn,42,self.generation,self.public,'Verified phone')

@@ -32,6 +32,25 @@ class DeviceLogin:
             return challenge
         return self.passwords._login_verified(login,password,after_password)
 
+    def start_trusted_without_password(self,uid,public_key):
+        """Internal preparation: an existing trusted key may request a login proof.
+
+        This never enrolls a key or issues a session. No public route should be
+        enabled until rate limits, Android handling and app attestation are ready.
+        """
+        from party_android_device_keys import load_public_key
+        if type(uid) is not int or not 0 < uid < 2**63:
+            raise DeviceKeyError('untrusted_device')
+        _,fingerprint=load_public_key(public_key)
+        with self.store._write() as conn:
+            reason,generation=self.passwords.state(conn,uid)
+            if reason:
+                raise DeviceKeyError('untrusted_device')
+            self.devices.require_trusted(conn,uid,generation,fingerprint)
+            result=self.devices.begin_in_transaction(conn,uid,generation,'login',public_key)
+            result['status']='challenge'
+            return result
+
     def complete_trusted(self,request_id,public_key,signature):
         """Known trusted key + password-verified challenge => bearer session."""
         with self.store._write() as conn:
