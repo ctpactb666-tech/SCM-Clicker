@@ -9,13 +9,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 3
     steps:
-      - name: Check intermittent public Android health
+      - name: Check public SCM server endpoints
         run: |
-          base=https://bot-1787818964-2094-ivan-amen.bothost.tech/api/party/android
-          for i in 1 2 3; do
-            echo "Probe $i"
-            curl --silent --show-error --max-time 12 --output /tmp/scm-health.json --write-out 'Health HTTP: %{http_code}, type: %{content_type}\n' "$base/health" || true
-            python3 -c 'import json; d=json.load(open("/tmp/scm-health.json")); print({k:d.get(k) for k in ("service","enabled","auth_ready","api_version")})' 2>/dev/null || echo 'No valid JSON response'
-            rm -f /tmp/scm-health.json
+          base=https://bot-1787818964-2094-ivan-amen.bothost.tech
+          for path in / /api/party/android/health /api/party/android/home; do
+            echo "Path: $path"
+            curl --silent --show-error --max-time 15 --output /dev/null --write-out 'HTTP %{http_code}; duration %{time_total}s; type %{content_type}\n' "$base$path" || true
           done
-          curl --silent --show-error --max-time 12 --output /dev/null --write-out 'Home HTTP without token: %{http_code}\n' "$base/home" || true
