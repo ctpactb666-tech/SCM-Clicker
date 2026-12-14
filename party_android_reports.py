@@ -114,6 +114,17 @@ class Reports:
             with Database() as db: return call(db.db,action,data)
         if role != 'superadmin':
             raise ChatError('forbidden',403)
+        if action == 'combined_backup':
+            if data.get('confirm') is not True: raise ChatError('invalid_request',400)
+            import os, tempfile
+            from pathlib import Path
+            from combined_backup import create_combined_backup
+            with tempfile.TemporaryDirectory(prefix='scm_android_export_') as tmp:
+                name=f"SCM_Bot_Clicker_{datetime.now():%Y%m%d_%H%M%S}.zip"
+                path=Path(tmp)/name
+                create_combined_backup(self.engine,os.getenv('CLICKER_DATABASE_URL','sqlite:///data/clicker.db'),path)
+                if path.stat().st_size>48_000_000: raise ChatError('report_too_large',413)
+                return path.read_bytes(),'application/zip',name
         if action in ('guest_usage','guest_history'):
             from guest_usage import collect_usage
             days = number(data.get('days',14),7,30)
@@ -178,7 +189,7 @@ def install_routes(app):
         except (ValueError,UnicodeError): return reply({'error':'invalid_request'},400)
         try:
             result=await run_background_db(service.call,token,action,data)
-            if action in ('bank_collection','bank_period','round_snapshot_pdf','round_archive_pdf','final_export'):
+            if action in ('bank_collection','bank_period','round_snapshot_pdf','round_archive_pdf','final_export','combined_backup'):
                 raw,mime,name=result
                 if len(raw)>50_000_000: return reply({'error':'report_too_large'},413)
                 # Recheck authorization before sending sensitive bytes.
