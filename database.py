@@ -1395,6 +1395,7 @@ class Database:
                     "attempted": [],
                     "delivered": [],
                     "failed": [],
+                    "skipped": [uid for uid in recipients if uid < 0 and not self._valid_collection_profile_id(uid)],
                     "group_attempted": False,
                     "group_message_id": None,
                     "started_at": datetime.now().isoformat(),
@@ -1410,7 +1411,13 @@ class Database:
             else:
                 # Reuse the existing round snapshot without leaving an open
                 # SQLite BEGIN IMMEDIATE transaction after a read-only resume.
-                self.db.rollback()
+                skipped = [uid for uid in batch["recipients"] if uid < 0 and not self._valid_collection_profile_id(uid) and uid not in batch["attempted"]]
+                if batch.get("skipped", []) != skipped:
+                    batch["skipped"] = skipped
+                    slot.settings_json = json.dumps(settings, ensure_ascii=False)
+                    self.db.commit()
+                else:
+                    self.db.rollback()
             return batch
         except Exception:
             self.db.rollback()
@@ -1469,7 +1476,7 @@ class Database:
             if batch.get("group_attempted"):
                 self.db.rollback()
                 return None
-            resolved = set(batch.get("delivered", [])) | set(batch.get("failed", []))
+            resolved = set(batch.get("delivered", [])) | set(batch.get("failed", [])) | set(batch.get("skipped", []))
             if resolved != set(batch.get("recipients", [])):
                 raise ValueError(
                     "Не все приглашения завершены. Проверьте недоставленные "
