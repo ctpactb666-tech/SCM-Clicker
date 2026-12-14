@@ -13601,20 +13601,14 @@ async def handle_admin_paginated_list_nav_btn(message: Message):
     new_page = current_page - 1 if message.text == "◀️ Пред" else current_page + 1
     await render_fn(message, real_user_id, new_page)
 
-@router.message(F.text.in_({"🔒 Включить барьер до отметки", "🔓 Выключить барьер до отметки"}))
-async def handle_checkin_gate_toggle_btn(message: Message):
-    """Enable/disable writing restriction; leave daily check-in tracking running."""
-    if not is_admin(message.from_user.id):
-        return
-    real_user_id = message.from_user.id
-    new_state = not is_checkin_gate_enabled()
+async def apply_checkin_gate_state(bot, new_state: bool):
     if new_state and not get_activity_module_enabled():
         # The barrier needs active group middleware and scheduled check-ins.
         set_activity_module_enabled(True)
     set_checkin_gate_enabled(new_state)
     if new_state:
         # Make today's button available immediately, not hours later.
-        await maybe_post_daily_checkin(message.bot)
+        await maybe_post_daily_checkin(bot)
     else:
         # Stop and withdraw yesterday's/earlier live controls; do not leave
         # clickable check-in buttons running while the switch is disabled.
@@ -13622,11 +13616,21 @@ async def handle_checkin_gate_toggle_btn(message: Message):
             old_chat, old_message = await _run_bot_db(_clear_disabled_checkin_message)
             if old_chat and str(old_message).isdigit() and int(old_message) > 0:
                 try:
-                    await message.bot.delete_message(old_chat, int(old_message))
+                    await bot.delete_message(old_chat, int(old_message))
                 except Exception:
                     logger.debug("Could not remove disabled check-in message %s", old_message)
         except Exception:
             logger.exception("Unable to clear disabled check-in announcement")
+
+
+@router.message(F.text.in_({"🔒 Включить барьер до отметки", "🔓 Выключить барьер до отметки"}))
+async def handle_checkin_gate_toggle_btn(message: Message):
+    """Enable/disable writing restriction; leave daily check-in tracking running."""
+    if not is_admin(message.from_user.id):
+        return
+    real_user_id = message.from_user.id
+    new_state = not is_checkin_gate_enabled()
+    await apply_checkin_gate_state(message.bot, new_state)
     temp_data.setdefault(real_user_id, {})['admin_back_target'] = 'manage_users'
     chat_id = get_welcome_chat_id()
     if not chat_id:
