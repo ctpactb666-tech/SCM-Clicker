@@ -294,7 +294,15 @@ class Collections:
                 if live_uid!=uid or live_role not in ('admin','superadmin') or mode=='update' and live_role!='superadmin':
                     raise ChatError('forbidden',403)
                 media={}
+                attachment=data.get('attachment')
+                if attachment is not None:
+                    if live_role!='superadmin' or not isinstance(attachment,str) or len(attachment)!=32 or any(ch not in '0123456789abcdef' for ch in attachment): raise ChatError('invalid_attachment',400)
+                    stored=db.get_setting(f'android_broadcast_attachment_{uid}_{attachment}','')
+                    if not stored: raise ChatError('invalid_attachment',409)
+                    item=json.loads(stored)
+                    media={item['kind']:item['file_id']}
                 if data.get('saved_media') is True:
+                    if attachment is not None: raise ChatError('invalid_attachment',400)
                     if mode!='update': raise ChatError('invalid_request',400)
                     media={kind:db.get_setting('update_broadcast_'+kind,'') or None for kind in ('photo','video','document')}
                     if not any(media.values()): raise ChatError('no_saved_media',409)
@@ -857,7 +865,13 @@ def install_routes(app):
                 else:
                     msg=await bot.send_document(actor['uid'],file,caption='Предпросмотр вложения рассылки')
                     file_id=msg.document.file_id
-            return reply({'kind':kind,'file_id':file_id})
+            import uuid
+            attachment=uuid.uuid4().hex
+            def store_attachment():
+                with Database() as db:
+                    db.set_setting(f"android_broadcast_attachment_{actor['uid']}_{attachment}",json.dumps({'kind':kind,'file_id':file_id}))
+            await run_background_db(store_attachment,operation_label='android.broadcast.upload_store')
+            return reply({'kind':kind,'attachment':attachment})
         except Exception:
             log.exception('Broadcast attachment upload failed')
             return reply({'error':'upload_failed'},502)
