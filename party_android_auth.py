@@ -55,6 +55,34 @@ def validate(token):
     return uid, '', max(0, int(expiry - time.time()))
 
 
+def validate_session_notice(token):
+    """Only an existing, unexpired bearer may receive its own sanction notice."""
+    import json
+    from account_access import BLOCKED, MIGRATION_FROZEN
+    from database import Database
+    from models import Settings
+    record = store.identity_with_access(token)
+    if record is None:
+        return None, 'unauthorized', 0, ''
+    uid, generation, expiry, reason, current = record
+    detail = ''
+    if reason == BLOCKED:
+        with Database() as db:
+            raw = db.db.query(Settings.value).filter_by(
+                key=f'manual_bot_block_reason:{uid}').scalar()
+            try:
+                value = json.loads(raw or '{}')
+                if isinstance(value, dict) and isinstance(value.get('reason'), str):
+                    detail = value['reason'][:500]
+            except (ValueError, TypeError):
+                pass
+    if reason or generation != current:
+        if reason != MIGRATION_FROZEN:
+            store.revoke(token)
+        return None, reason or 'session_revoked', 0, detail
+    return uid, '', max(0, int(expiry - time.time())), ''
+
+
 def home(uid):
     from database import Database
     from party_android_snapshot import read_home
@@ -167,9 +195,9 @@ def install_routes(app):
         if not enabled():
             return reply({'error':'unavailable'}, 503)
         token = bearer(request)
-        uid, reason, expiry = await run_background_db(validate, token) if token else (None, 'unauthorized', 0)
+        uid, reason, expiry, detail = await run_background_db(validate_session_notice, token) if token else (None, 'unauthorized', 0, '')
         if uid is None:
-            return reply({'error':'unauthorized' if reason == 'unauthorized' else 'access_denied', 'message':reason}, 401 if reason == 'unauthorized' else 403)
+            return reply({'error':'unauthorized' if reason == 'unauthorized' else 'access_denied', 'message':reason, **({'block_reason':detail} if detail else {})}, 401 if reason == 'unauthorized' else 403)
         return reply({'status':'active','expires_in':expiry})
 
     async def logout(request):
