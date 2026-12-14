@@ -12,6 +12,7 @@ import os
 import sqlite3
 import tempfile
 import zipfile
+import uuid
 from pathlib import Path
 
 from sqlalchemy import MetaData, create_engine, func, select, text
@@ -23,7 +24,7 @@ def decode(value):
         return value
     kind, raw = value["__scm_scalar__"], value["value"]
     converters = {"datetime": dt.datetime.fromisoformat, "date": dt.date.fromisoformat,
-                  "time": dt.time.fromisoformat, "decimal": decimal.Decimal,
+                  "time": dt.time.fromisoformat, "decimal": decimal.Decimal, "uuid": uuid.UUID,
                   "bytes": lambda x: base64.b64decode(x, validate=True)}
     return converters[kind](raw)
 
@@ -53,7 +54,8 @@ def restore(archive_path, database_url, clicker_output, *, allow_empty_extra_tab
         with zipfile.ZipFile(archive_path) as archive:
             if len(set(archive.namelist())) != len(archive.namelist()):
                 raise ValueError("duplicate_archive_members")
-            manifest = json.loads(archive.read("manifest.json"))
+            from combined_backup import validate_combined_backup
+            manifest = validate_combined_backup(archive_path)
             if manifest["format"] != "SCM_COMBINED_BACKUP_V1" or manifest["bot"]["dialect"] != "postgresql":
                 raise ValueError("unsupported_backup")
             entries = manifest["bot"]["tables"]
