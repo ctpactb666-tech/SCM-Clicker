@@ -289,6 +289,23 @@ class Collections:
                 'nickname':{'chat':get_nickname_chat_id(),'topic':get_nickname_topic_id()},
                 'giveaway':{'chat':get_giveaway_chat_id(),'topic':get_giveaway_topic_id()},
                 'points':{'chat':get_plus_points_chat_id(),'topic':get_plus_points_topic_id()}}
+        if action == 'activity_checkins':
+            from handlers import get_welcome_chat_id, now_local
+            chat_id = get_welcome_chat_id()
+            if not chat_id:
+                raise ChatError('not_configured',409)
+            page = data.get('page',0)
+            if type(page) is not int or not 0 <= page <= 100000:
+                raise ChatError('invalid_page',400)
+            with Database() as db:
+                ids = sorted(set(db.get_today_checkin_user_ids(chat_id,now_local().strftime('%Y-%m-%d'))))
+                members = {m.user_id:m for m in db.get_all_chat_members_activity(chat_id)}
+                pages = max(1,(len(ids)+49)//50)
+                page = min(page,pages-1)
+                rows = [{'id':i,'name':getattr(members.get(i),'full_name',None),
+                         'username':getattr(members.get(i),'username',None)}
+                        for i in ids[page*50:(page+1)*50]]
+            return {'rows':rows,'page':page,'pages':pages,'total':len(ids)}
         if action == 'activity_summary':
             from handlers import get_welcome_chat_id, get_activity_stats
             chat_id = get_welcome_chat_id()
@@ -639,7 +656,7 @@ def install_routes(app):
         def reply(data,status=200): return web.json_response(data,status=status,headers={'Cache-Control':'no-store'})
         if not enabled(): return reply({'error':'unavailable'},503)
         action=req.match_info['action']
-        if action not in ('game_profiles','game_profile_create','game_profile_switch','staff_inbox','overlay_schedule','invite_status','invite_game','wallet','roster','public_roster','round_details','eligibility','audit','remove','move','guest_offer','guest_e','guest_pass','block','unblock','settings','find_participant','manual_add','threshold','guest_config','test_to_real','cancel_round','finish_round','random_draw','open_preview','open_round','wizard_preview','wizard_save','users','staff_list','staff_role','staff_contact_get','staff_contact_set','telegram_bindings','activity_summary','shortlist','shortlist_history','shortlist_mark','live_settings','live_announcement','live_payment','live_republish','collector_get','collector_set','points_list','scm_stats','event_roster','event_applications','event_review','event_finish'): return reply({'error':'unknown_action'},404)
+        if action not in ('game_profiles','game_profile_create','game_profile_switch','staff_inbox','overlay_schedule','invite_status','invite_game','wallet','roster','public_roster','round_details','eligibility','audit','remove','move','guest_offer','guest_e','guest_pass','block','unblock','settings','find_participant','manual_add','threshold','guest_config','test_to_real','cancel_round','finish_round','random_draw','open_preview','open_round','wizard_preview','wizard_save','users','staff_list','staff_role','staff_contact_get','staff_contact_set','telegram_bindings','activity_summary','activity_checkins','shortlist','shortlist_history','shortlist_mark','live_settings','live_announcement','live_payment','live_republish','collector_get','collector_set','points_list','scm_stats','event_roster','event_applications','event_review','event_finish'): return reply({'error':'unknown_action'},404)
         if req.content_length is None or req.content_length>8192: return reply({'error':'invalid_request'},400)
         auth=req.headers.get('Authorization',''); token=auth[7:] if auth.startswith('Bearer ') else ''
         try: data=await req.json()
