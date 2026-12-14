@@ -1878,6 +1878,87 @@ async def private_bot_membership_changed(event: types.ChatMemberUpdated):
 group_router = Router()
 
 
+# Owner-authorized, per-chat SCM immunity. Disabled by default.
+@group_router.message(Command("scm_immunity"), F.chat.type.in_({"group", "supergroup"}))
+async def scm_immunity_policy(message: Message, command: CommandObject):
+    if not message.from_user or message.sender_chat:
+        return
+    owner = await message.bot.get_chat_member(message.chat.id, message.from_user.id)
+    if owner.status != ChatMemberStatus.CREATOR:
+        return
+    value = (command.args or "").strip().lower()
+    key = f"scm_immunity_owner_{message.chat.id}"
+    if value not in {"on", "off"}:
+        await message.answer("SCM Security: /scm_immunity on или /scm_immunity off")
+        return
+    me = await message.bot.get_me()
+    rights = await message.bot.get_chat_member(message.chat.id, me.id)
+    if value == "on" and not getattr(rights, "can_restrict_members", False):
+        await message.answer("SCM Security: требуется право блокировки участников.")
+        return
+    db.set_setting(key, str(owner.user.id) if value == "on" else "")
+    logging.info("SCM immunity policy chat=%s owner=%s enabled=%s",
+                 message.chat.id, owner.user.id, value == "on")
+    await message.answer("SCM Security: иммунитет " + ("включён." if value == "on" else "отключён."))
+
+
+@group_router.chat_member(F.chat.type == "supergroup")
+async def scm_immunity_membership(event: types.ChatMemberUpdated):
+    member = event.new_chat_member
+    user = member.user
+    if member.status not in (ChatMemberStatus.RESTRICTED, ChatMemberStatus.KICKED):
+        return
+    if user.is_bot or not is_super_admin(user.id):
+        return
+    chat_id = event.chat.id
+    owner_id = db.get_setting(f"scm_immunity_owner_{chat_id}", "")
+    if not str(owner_id).isdigit():
+        return
+    try:
+        owner = await event.bot.get_chat_member(chat_id, int(owner_id))
+        if owner.status != ChatMemberStatus.CREATOR:
+            return
+        me = await event.bot.get_me()
+        if event.from_user.id == me.id or event.from_user.id == owner.user.id:
+            return
+        rights = await event.bot.get_chat_member(chat_id, me.id)
+        if not getattr(rights, "can_restrict_members", False):
+            return
+        current = await event.bot.get_chat_member(chat_id, user.id)
+        if current.status != member.status or not is_super_admin(user.id):
+            return
+        # Persist a cooldown before attempting a write, avoiding moderation loops.
+        key = f"scm_immunity_last_{chat_id}_{user.id}"
+        now = int(datetime.now().timestamp())
+        if now - int(db.get_setting(key, "0") or "0") < 60:
+            return
+        db.set_setting(key, str(now))
+        if member.status == ChatMemberStatus.KICKED:
+            ok = await event.bot.unban_chat_member(chat_id, user.id, only_if_banned=True)
+        else:
+            chat = await event.bot.get_chat(chat_id)
+            if chat.permissions is None:
+                return
+            ok = await event.bot.restrict_chat_member(
+                chat_id, user.id, permissions=chat.permissions,
+                use_independent_chat_permissions=True)
+        if not ok:
+            return
+        logging.info("SCM immunity restored chat=%s user=%s actor=%s status=%s",
+                     chat_id, user.id, event.from_user.id, member.status)
+        await event.bot.send_message(chat_id,
+            "🛡 SCM SECURITY | ИММУНИТЕТ\n"
+            f"👤 Пользователь: {user.full_name}\n"
+            "👑 Статус: суперадминистратор SCM\n"
+            "⚠️ Обнаружена попытка блокировки.\n"
+            "🔓 Блокировка автоматически снята.\n"
+            "📜 Для повторной блокировки требуется личное разрешение Павла Дурова. 😉",
+            parse_mode=None)
+    except Exception:
+        logging.exception("SCM immunity failed chat=%s user=%s", chat_id, user.id)
+
+
+
 # ===== ПРОВЕРКА СВОЕЙ ЗАПИСИ В ДВУХ СБОРАХ (ГРУППА И ЛИЧКА) =====
 # Telegram BotCommand accepts Latin identifiers only. The Cyrillic /пати and
 # so /пати is recognized by an exact text filter, not Command().
