@@ -23675,7 +23675,7 @@ async def _dispatch_second_invites(bot, data, answer, report, clear):
     unresolved = len(current.get("attempted", [])) - delivered - failed
     summary = (
         f"🎮 Сбор №2 — приглашения\n\n"
-        f"📨 Доставлено: {delivered} из {total}\n"
+        f"📨 Доставлено: {delivered} из {total - len(current.get('skipped', []))}\n"
         f"❌ Не доставлено: {failed}\n"
         f"👤 Без Telegram: {len(current.get('skipped', []))}\n"
         f"⚠️ Незавершённых попыток: {unresolved}\n"
