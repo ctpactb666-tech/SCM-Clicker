@@ -123,7 +123,8 @@ def live(db, actor, slot, action, data):
                 now=datetime.now(ZoneInfo(config.BOT_TIMEZONE)).replace(tzinfo=None)
                 hour,minute=map(int,start.split(':')); when=now.replace(hour=hour,minute=minute,second=0,microsecond=0)
                 if when<=now: when+=timedelta(days=1)
-                vals=dict(party_time=start,party_date=f'Сегодня в {start} (МСК)',party_datetime=when.isoformat(),party_announce_text=body)
+                day_label='Сегодня' if when.date()==now.date() else 'Завтра'
+                vals=dict(party_time=start,party_date=f'{day_label} в {start} (МСК)',party_datetime=when.isoformat(),party_announce_text=body)
             else: raw.update(start_time=start,announcement_text=body)
             detail=dict(previous_time=current['time'],time=start)
         elif action=='live_payment':
