@@ -273,6 +273,16 @@ class Collections:
                 return {'participants': roster_projection(db,rows,staff=role in ('admin','superadmin'))}
         if role not in ('admin', 'superadmin'):
             raise ChatError('forbidden', 403)
+        if action == 'telegram_bindings':
+            if role != 'superadmin': raise ChatError('forbidden',403)
+            from handlers import (get_required_chat_id, get_welcome_chat_id,
+                get_welcome_topic_id, get_collection_two_topic,
+                get_broadcast_pin_chat_id, get_broadcast_pin_topic_id)
+            second_chat, second_topic = get_collection_two_topic()
+            return {'subscription_chat':get_required_chat_id(),
+                'primary':{'chat':get_welcome_chat_id(),'topic':get_welcome_topic_id()},
+                'secondary':{'chat':second_chat,'topic':second_topic},
+                'broadcast':{'chat':get_broadcast_pin_chat_id(),'topic':get_broadcast_pin_topic_id()}}
         if action == 'points_list':
             from party_android_points import points_list
             with Database() as db: return points_list(db, data)
@@ -616,7 +626,7 @@ def install_routes(app):
         def reply(data,status=200): return web.json_response(data,status=status,headers={'Cache-Control':'no-store'})
         if not enabled(): return reply({'error':'unavailable'},503)
         action=req.match_info['action']
-        if action not in ('game_profiles','game_profile_create','game_profile_switch','staff_inbox','overlay_schedule','invite_status','invite_game','wallet','roster','public_roster','round_details','eligibility','audit','remove','move','guest_offer','guest_e','guest_pass','block','unblock','settings','find_participant','manual_add','threshold','guest_config','test_to_real','cancel_round','finish_round','random_draw','open_preview','open_round','wizard_preview','wizard_save','users','staff_list','staff_role','staff_contact_get','staff_contact_set','shortlist','shortlist_history','shortlist_mark','live_settings','live_announcement','live_payment','live_republish','collector_get','collector_set','points_list','scm_stats','event_roster','event_applications','event_review','event_finish'): return reply({'error':'unknown_action'},404)
+        if action not in ('game_profiles','game_profile_create','game_profile_switch','staff_inbox','overlay_schedule','invite_status','invite_game','wallet','roster','public_roster','round_details','eligibility','audit','remove','move','guest_offer','guest_e','guest_pass','block','unblock','settings','find_participant','manual_add','threshold','guest_config','test_to_real','cancel_round','finish_round','random_draw','open_preview','open_round','wizard_preview','wizard_save','users','staff_list','staff_role','staff_contact_get','staff_contact_set','telegram_bindings','shortlist','shortlist_history','shortlist_mark','live_settings','live_announcement','live_payment','live_republish','collector_get','collector_set','points_list','scm_stats','event_roster','event_applications','event_review','event_finish'): return reply({'error':'unknown_action'},404)
         if req.content_length is None or req.content_length>8192: return reply({'error':'invalid_request'},400)
         auth=req.headers.get('Authorization',''); token=auth[7:] if auth.startswith('Bearer ') else ''
         try: data=await req.json()
