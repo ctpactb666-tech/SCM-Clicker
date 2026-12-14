@@ -446,7 +446,7 @@ async def notify(result, action):
     if action in ('live_announcement','live_republish'):
         from handlers import publish_current_scm_announcement
         async with Bot(token=config.BOT_TOKEN).context() as bot:
-            status=await publish_current_scm_announcement(bot,result['slot'],force=True)
+            status=await publish_current_scm_announcement(bot,result['slot'],force=True,expected_round=result['round'])
         return {'publication':status}
     if action == 'test_to_real':
         from handlers import resolve_chat_id
