@@ -13060,16 +13060,21 @@ async def admin_bot_user_action_confirm(callback: CallbackQuery, state: FSMConte
         details = f"Причина: {reason}\n{actor_role}: {actor_name}"
         dm_ok = await safe_send_message(callback.bot, user_id,
             f"⛔ Ваш доступ ко всем SCM-играм заблокирован. Обе заявки, Е, пропуска и игровой прогресс аннулированы.\n{details}", parse_mode=None)
-        group_id = get_required_chat_id()
+        group_id = get_nickname_chat_id()
+        topic_id = get_nickname_topic_id()
         group_ok = False
-        if group_id:
-            group_ok = await safe_send_message(callback.bot, group_id,
-                f"⛔ Доступ ко всем SCM-играм заблокирован.\nПользователь: {target}\n{details}",
-                parse_mode=None)
+        if group_id and topic_id:
+            try:
+                await callback.bot.send_message(group_id,
+                    f"⛔ Доступ ко всем SCM-играм заблокирован.\nПользователь: {target}\n{details}",
+                    message_thread_id=topic_id, parse_mode=None)
+                group_ok = True
+            except Exception:
+                logger.exception("Nickname topic block notification failed")
         if not dm_ok:
             clicker_warning += "\n⚠️ Личное уведомление не доставлено."
         if not group_ok:
-            clicker_warning += "\n⚠️ Уведомление в общей группе не доставлено."
+            clicker_warning += "\n⚠️ Уведомление в топике «Ники и теги» не доставлено."
     if action == "block" and not success:
         clicker_warning += "\nПользователь уже был заблокирован; повторное уведомление не отправлено."
     text = (
