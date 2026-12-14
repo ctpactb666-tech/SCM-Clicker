@@ -171,6 +171,11 @@ class DeviceFlow:
                 proof_id,signed['nonce'],fingerprint)
             if not isinstance(label,str) or not label.strip() or len(label)>100:
                 raise DeviceKeyError('invalid_label')
+        # Consume the signed proof even on an incorrect code. Each attempt
+        # must demonstrate fresh possession of the requesting private key.
+        with self.store._write() as conn:
+            self.login.devices.consume_in_transaction(
+                conn,uid,generation,'verify_code',proof_id,public_key,signature)
         self.approvals.verify_on_new_device(uid,generation,request_id,fingerprint,code)
         with self.store._write() as conn:
             reason,current=self.login.passwords.state(conn,uid)
@@ -181,8 +186,6 @@ class DeviceFlow:
             if not issuer or row['state']!='verified':
                 raise DeviceApprovalError('request_inactive')
             self.login.devices.require_trusted(conn,uid,generation,issuer)
-            self.login.devices.consume_in_transaction(
-                conn,uid,generation,'verify_code',proof_id,public_key,signature)
             self.login.devices.enroll_authorized_in_transaction(conn,uid,generation,public_key,label)
             self.approvals.consume_in_transaction(conn,uid,generation,request_id,fingerprint)
             self.store._prune(conn,self.store.clock())
