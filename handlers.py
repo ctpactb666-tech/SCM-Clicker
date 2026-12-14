@@ -1916,9 +1916,15 @@ async def scm_immunity_membership(event: types.ChatMemberUpdated):
         # Persist a cooldown before attempting a write, avoiding moderation loops.
         key = f"scm_immunity_last_{chat_id}_{user.id}"
         now = int(datetime.now().timestamp())
-        if now - int(db.get_setting(key, "0") or "0") < 60:
+        def claim_cooldown():
+            with Database() as db:
+                db._lock_primary_collection_capacity()
+                if now - int(db.get_setting(key, "0") or "0") < 60:
+                    return False
+                db.set_setting(key, str(now))
+                return True
+        if not await _run_bot_db(claim_cooldown):
             return
-        db.set_setting(key, str(now))
         if member.status == ChatMemberStatus.KICKED:
             ok = await event.bot.unban_chat_member(chat_id, user.id, only_if_banned=True)
         else:
