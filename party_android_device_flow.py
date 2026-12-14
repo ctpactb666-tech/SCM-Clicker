@@ -8,7 +8,7 @@ import os
 import re
 import secrets
 import math
-from sqlalchemy import select,insert,delete,func
+from sqlalchemy import select,insert,delete,func,update
 from party_android_store import SESSIONS,SESSION_DEVICES,PAIR_SESSIONS,SESSION_TTL,digest
 from party_android_device_login import DeviceLogin
 from party_android_device_approval import DeviceApprovals,APPROVALS,DeviceApprovalError
@@ -117,6 +117,18 @@ class DeviceFlow:
             code=self.approvals.issue_in_transaction(conn,uid,generation,request_id,fingerprint)
             row=self.approvals._get(conn,request_id,uid,generation)
             return dict(code=code,expires_in=max(0,math.ceil(row['expires_at']-self.store.clock())))
+
+    def deny_request(self,token,request_id,approval_challenge_id,public_key,signature):
+        with self.store._write() as conn:
+            uid,generation=self.login.passwords._session(conn,token)
+            fingerprint=self.login.devices.consume_in_transaction(
+                conn,uid,generation,'approve',approval_challenge_id,public_key,signature)
+            self.login.devices.require_trusted(conn,uid,generation,fingerprint)
+            row=self.approvals._get(conn,request_id,uid,generation)
+            if row['state'] not in ('waiting','verified') or row['device_key_hash']==fingerprint:
+                raise DeviceApprovalError('request_inactive')
+            conn.execute(update(APPROVALS).where(APPROVALS.c.request_id==request_id).values(state='denied'))
+            return dict(status='denied',request_id=request_id)
 
     def new_code_challenge(self,request_id,public_key):
         _,fingerprint=load_public_key(public_key)
