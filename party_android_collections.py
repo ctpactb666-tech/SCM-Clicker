@@ -796,8 +796,10 @@ def install_routes(app):
         failures={}
         try:
             async with Bot(token=config.BOT_TOKEN).context() as bot:
-                for target in result['recipients']:
+                for index,target in enumerate(result['recipients'],1):
                     sent+=int(await send_broadcast_message(bot,target,result['text'],delivery_failures=failures))
+                    if index%10==0:
+                        await run_background_db(persist_delivery,{'status':'running','sent':sent,'processed':index,'total':len(result['recipients']),'destinations':destinations},operation_label='android.broadcast.progress')
                     await asyncio.sleep(.05)
                 rooms=[(get_welcome_chat_id(),get_welcome_topic_id()),(get_broadcast_pin_chat_id(),get_broadcast_pin_topic_id())] if result['mode']=='normal' else [(get_nickname_chat_id(),get_nickname_topic_id())]
                 for chat,topic in dict.fromkeys(rooms):
@@ -807,11 +809,12 @@ def install_routes(app):
             payload={'ok':True,'status':'completed','sent':sent,'total':len(result['recipients']),'destinations':destinations}
             await run_background_db(persist_delivery,payload,operation_label='android.broadcast.result')
             return payload
-        except Exception:
-            log.exception('Native broadcast delivery incomplete')
+        except (Exception, asyncio.CancelledError) as exc:
+            log.warning('Native broadcast delivery incomplete: %s',type(exc).__name__)
             try:
                 await run_background_db(persist_delivery,{'status':'incomplete','sent':sent,'total':len(result['recipients']),'destinations':destinations},operation_label='android.broadcast.incomplete')
             except Exception: log.exception('Could not persist broadcast outcome')
+            if isinstance(exc,asyncio.CancelledError): raise
             return {'status':'incomplete'}
     async def endpoint(req):
         def reply(data,status=200): return web.json_response(data,status=status,headers={'Cache-Control':'no-store'})
