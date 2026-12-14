@@ -350,7 +350,7 @@ class Collections:
                     raise ChatError('forbidden', 403) from exc
                 except ValueError as exc:
                     raise ChatError(str(exc), 409) from exc
-            if action in ('live_settings','live_announcement','live_payment'):
+            if action in ('live_settings','live_announcement','live_payment','live_republish'):
                 from party_android_management import live
                 return live(db,uid,slot,action,data)
             if action in ('wizard_preview','wizard_save') or (action=='open_round' and slot==1):
@@ -443,7 +443,7 @@ async def notify(result, action):
     from config import config
     from aiogram import Bot
     from handlers import safe_send_message, update_party_slots_message, update_collection_two_slots_message
-    if action == 'live_announcement':
+    if action in ('live_announcement','live_republish'):
         from handlers import publish_current_scm_announcement
         async with Bot(token=config.BOT_TOKEN).context() as bot:
             status=await publish_current_scm_announcement(bot,result['slot'],force=True)
@@ -616,7 +616,7 @@ def install_routes(app):
         def reply(data,status=200): return web.json_response(data,status=status,headers={'Cache-Control':'no-store'})
         if not enabled(): return reply({'error':'unavailable'},503)
         action=req.match_info['action']
-        if action not in ('game_profiles','game_profile_create','game_profile_switch','staff_inbox','overlay_schedule','invite_status','invite_game','wallet','roster','public_roster','round_details','eligibility','audit','remove','move','guest_offer','guest_e','guest_pass','block','unblock','settings','find_participant','manual_add','threshold','guest_config','test_to_real','cancel_round','finish_round','random_draw','open_preview','open_round','wizard_preview','wizard_save','users','staff_list','staff_role','staff_contact_get','staff_contact_set','shortlist','shortlist_history','shortlist_mark','live_settings','live_announcement','live_payment','collector_get','collector_set','points_list','scm_stats','event_roster','event_applications','event_review','event_finish'): return reply({'error':'unknown_action'},404)
+        if action not in ('game_profiles','game_profile_create','game_profile_switch','staff_inbox','overlay_schedule','invite_status','invite_game','wallet','roster','public_roster','round_details','eligibility','audit','remove','move','guest_offer','guest_e','guest_pass','block','unblock','settings','find_participant','manual_add','threshold','guest_config','test_to_real','cancel_round','finish_round','random_draw','open_preview','open_round','wizard_preview','wizard_save','users','staff_list','staff_role','staff_contact_get','staff_contact_set','shortlist','shortlist_history','shortlist_mark','live_settings','live_announcement','live_payment','live_republish','collector_get','collector_set','points_list','scm_stats','event_roster','event_applications','event_review','event_finish'): return reply({'error':'unknown_action'},404)
         if req.content_length is None or req.content_length>8192: return reply({'error':'invalid_request'},400)
         auth=req.headers.get('Authorization',''); token=auth[7:] if auth.startswith('Bearer ') else ''
         try: data=await req.json()
@@ -655,7 +655,7 @@ def install_routes(app):
             except Exception:
                 log.exception('Native block clicker sync failed; durable reconciliation remains pending')
                 result['clicker_sync']=False
-        if action in ('remove','move','guest_e','guest_pass','block','unblock','manual_add','threshold','guest_config','cancel_round','finish_round','random_draw','live_announcement'):
+        if action in ('remove','move','guest_e','guest_pass','block','unblock','manual_add','threshold','guest_config','cancel_round','finish_round','random_draw','live_announcement','live_republish'):
             try: result['delivery']=await notify(result,action)
             except Exception:
                 log.exception('Native collection Telegram effects failed after commit')
