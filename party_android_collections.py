@@ -273,6 +273,10 @@ class Collections:
                 return {'participants': roster_projection(db,rows,staff=role in ('admin','superadmin'))}
         if role not in ('admin', 'superadmin'):
             raise ChatError('forbidden', 403)
+        if action == 'broadcast_saved_media':
+            if role!='superadmin': raise ChatError('forbidden',403)
+            with Database() as db:
+                return {'media':[kind for kind in ('photo','video','document') if db.get_setting('update_broadcast_'+kind,'')]}
         if action == 'broadcast_send':
             import hashlib
             from handlers import broadcast_recipient_ids
@@ -286,6 +290,11 @@ class Collections:
                 live_uid,live_role,_=self.actor(db.db.connection(),token)
                 if live_uid!=uid or live_role not in ('admin','superadmin') or mode=='update' and live_role!='superadmin':
                     raise ChatError('forbidden',403)
+                media={}
+                if data.get('saved_media') is True:
+                    if mode!='update': raise ChatError('invalid_request',400)
+                    media={kind:db.get_setting('update_broadcast_'+kind,'') or None for kind in ('photo','video','document')}
+                    if not any(media.values()): raise ChatError('no_saved_media',409)
                 recipients=broadcast_recipient_ids(db.get_participants_by_role(ParticipantRole.PENDING))
                 if data.get('recipients')!=len(recipients): raise ChatError('audience_changed',409)
                 if len(recipients)>200: raise ChatError('use_telegram_for_large_broadcast',409)
@@ -294,7 +303,7 @@ class Collections:
                 db.db.add(Settings(key=key,value='claimed'))
                 db._android_collection_audit(uid,'broadcast_send',0,0,{'mode':mode,'recipients':len(recipients)})
                 db.db.commit()
-            return {'mode':mode,'text':body.strip(),'recipients':recipients,'claim':key}
+            return {'mode':mode,'text':body.strip(),'recipients':recipients,'claim':key,'media':media}
         if action == 'broadcast_status':
             import hashlib
             from models import Settings
@@ -797,14 +806,14 @@ def install_routes(app):
         try:
             async with Bot(token=config.BOT_TOKEN).context() as bot:
                 for index,target in enumerate(result['recipients'],1):
-                    sent+=int(await send_broadcast_message(bot,target,result['text'],delivery_failures=failures))
+                    sent+=int(await send_broadcast_message(bot,target,result['text'],delivery_failures=failures,**result.get('media',{})))
                     if index%10==0:
                         await run_background_db(persist_delivery,{'status':'running','sent':sent,'processed':index,'total':len(result['recipients']),'destinations':destinations},operation_label='android.broadcast.progress')
                     await asyncio.sleep(.05)
                 rooms=[(get_welcome_chat_id(),get_welcome_topic_id()),(get_broadcast_pin_chat_id(),get_broadcast_pin_topic_id())] if result['mode']=='normal' else [(get_nickname_chat_id(),get_nickname_topic_id())]
                 for chat,topic in dict.fromkeys(rooms):
                     if chat:
-                        ok=await send_broadcast_message(bot,chat,result['text'],message_thread_id=topic)
+                        ok=await send_broadcast_message(bot,chat,result['text'],message_thread_id=topic,**result.get('media',{}))
                         destinations.append({'chat':chat,'topic':topic,'sent':ok})
             payload={'ok':True,'status':'completed','sent':sent,'total':len(result['recipients']),'destinations':destinations}
             await run_background_db(persist_delivery,payload,operation_label='android.broadcast.result')
@@ -820,7 +829,7 @@ def install_routes(app):
         def reply(data,status=200): return web.json_response(data,status=status,headers={'Cache-Control':'no-store'})
         if not enabled(): return reply({'error':'unavailable'},503)
         action=req.match_info['action']
-        if action not in ('game_profiles','game_profile_create','game_profile_switch','staff_inbox','overlay_schedule','invite_status','invite_game','invite_by_id','broadcast_preview','broadcast_send','broadcast_status','wallet','roster','public_roster','round_details','eligibility','audit','remove','move','guest_offer','guest_e','guest_pass','block','unblock','settings','find_participant','manual_add','threshold','guest_config','test_to_real','cancel_round','finish_round','random_draw','open_preview','open_round','wizard_preview','wizard_save','users','staff_list','staff_role','staff_contact_get','staff_contact_set','telegram_bindings','telegram_binding_preview','telegram_binding_save','activity_summary','activity_checkins','activity_gate_set','shortlist','shortlist_history','shortlist_mark','live_settings','live_announcement','live_payment','live_republish','collector_get','collector_set','points_list','scm_stats','event_roster','event_applications','event_review','event_finish'): return reply({'error':'unknown_action'},404)
+        if action not in ('game_profiles','game_profile_create','game_profile_switch','staff_inbox','overlay_schedule','invite_status','invite_game','invite_by_id','broadcast_preview','broadcast_send','broadcast_status','broadcast_saved_media','wallet','roster','public_roster','round_details','eligibility','audit','remove','move','guest_offer','guest_e','guest_pass','block','unblock','settings','find_participant','manual_add','threshold','guest_config','test_to_real','cancel_round','finish_round','random_draw','open_preview','open_round','wizard_preview','wizard_save','users','staff_list','staff_role','staff_contact_get','staff_contact_set','telegram_bindings','telegram_binding_preview','telegram_binding_save','activity_summary','activity_checkins','activity_gate_set','shortlist','shortlist_history','shortlist_mark','live_settings','live_announcement','live_payment','live_republish','collector_get','collector_set','points_list','scm_stats','event_roster','event_applications','event_review','event_finish'): return reply({'error':'unknown_action'},404)
         if req.content_length is None or req.content_length>8192: return reply({'error':'invalid_request'},400)
         auth=req.headers.get('Authorization',''); token=auth[7:] if auth.startswith('Bearer ') else ''
         try: data=await req.json()
