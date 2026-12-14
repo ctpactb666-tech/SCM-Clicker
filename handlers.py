@@ -23576,7 +23576,7 @@ async def _dispatch_second_invites(bot, data, answer, report, clear):
                 and collector["user_id"] > 0 else None
             )
             names = {p.user_id: p.display_name or str(p.user_id) for p in entries}
-        pending = [uid for uid in batch["recipients"] if uid not in batch["attempted"] or uid in batch["failed"]]
+        pending = [uid for uid in batch["recipients"] if uid not in batch.get("skipped", []) and (uid not in batch["attempted"] or uid in batch["failed"])]
     except (ValueError, TypeError, KeyError) as exc:
         await answer(str(exc)[:180], show_alert=True)
         return
@@ -23677,6 +23677,7 @@ async def _dispatch_second_invites(bot, data, answer, report, clear):
         f"🎮 Сбор №2 — приглашения\n\n"
         f"📨 Доставлено: {delivered} из {total}\n"
         f"❌ Не доставлено: {failed}\n"
+        f"👤 Без Telegram: {len(current.get('skipped', []))}\n"
         f"⚠️ Незавершённых попыток: {unresolved}\n"
         f"В этом запуске отправлено: {delivered_now}\n\n"
         f"{group_result}"
