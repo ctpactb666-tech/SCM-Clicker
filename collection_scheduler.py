@@ -2,7 +2,8 @@
 
 import asyncio
 import logging
-from datetime import datetime
+import json
+from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 from config import config
@@ -25,14 +26,55 @@ def _auto_open_second(local_now):
         return db.auto_open_collection_two_if_due(local_now)
 
 
+def _invitation_due(raw, now):
+    # Advisory read only. The finalizer rechecks everything under its write lock.
+    if not isinstance(raw, str):
+        return False
+    posted = datetime.fromisoformat(raw)
+    if posted.tzinfo is None:
+        raise ValueError("Время приглашения без часового пояса")
+    return now >= posted + timedelta(seconds=300)
+
+
 def _finish_primary_after_invite():
+    from models import Settings
+    now = datetime.now(timezone.utc)
     with Database() as db:
-        return db.finish_primary_after_invite_if_due()
+        keys = ("collection_open", "collection_1_game_invitation",
+                "collection_1_collector_round_token",
+                "collection_1_game_invite_published_token")
+        values = dict(db.db.query(Settings.key, Settings.value)
+                      .filter(Settings.key.in_(keys)).all())
+        if values.get("collection_open") != "1":
+            return None
+        batch = json.loads(values.get("collection_1_game_invitation") or "{}")
+        token = values.get("collection_1_collector_round_token")
+        if (not isinstance(batch, dict) or not token or batch.get("token") != token
+                or values.get("collection_1_game_invite_published_token") != token
+                or not _invitation_due(batch.get("posted_at"), now)):
+            return None
+    # Fresh session: SQLite BEGIN IMMEDIATE must not inherit a read transaction.
+    with Database() as db:
+        return db.finish_primary_after_invite_if_due(now=now)
 
 
 def _finish_second_after_invite():
+    from models import CollectionSlot
+    now = datetime.now(timezone.utc)
     with Database() as db:
-        return db.finish_collection_two_after_invite_if_due()
+        row = (db.db.query(CollectionSlot.status, CollectionSlot.settings_json)
+               .filter_by(slot_number=2).first())
+        if row is None or row.status != "open":
+            return None
+        settings = json.loads(row.settings_json or "{}")
+        if not isinstance(settings, dict):
+            raise ValueError("Повреждены настройки второго сбора")
+        batch = settings.get("game_invitation")
+        if (not isinstance(batch, dict) or not batch.get("group_message_id")
+                or not _invitation_due(batch.get("group_posted_at"), now)):
+            return None
+    with Database() as db:
+        return db.finish_collection_two_after_invite_if_due(now=now)
 
 
 logger = logging.getLogger(__name__)
