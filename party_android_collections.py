@@ -539,6 +539,21 @@ async def notify(result, action):
             if not result.get('unregistered'):
                 delivery['user_notified'] = bool(await safe_send_message(bot,abs(result['user_id'] if action=='move' else result['uid']),msg,parse_mode=None))
         except Exception: log.exception('Native collection notification failed')
+        if action in ('block','unblock'):
+            from handlers import get_required_chat_id
+            from db_offload import run_background_db
+            def announcement_target():
+                with Database() as db:
+                    p=db.get_participant(result['uid'])
+                    return f'{p.game_nickname or p.name or result["uid"]} · тег {p.game_tag or "—"}' if p else f'Telegram ID {result["uid"]}'
+            delivery['group_notified']=False
+            try:
+                group=await run_background_db(get_required_chat_id)
+                target=await run_background_db(announcement_target)
+                status='⛔ Доступ к SCM заблокирован' if action=='block' else '✅ Доступ к SCM восстановлен'
+                if group:
+                    delivery['group_notified']=bool(await safe_send_message(bot,group,f'{status}.\nПользователь: {target}\nПричина: {result.get("reason", "")}',parse_mode=None))
+            except Exception: log.exception('Native security group notification failed')
         try:
             first = await update_party_slots_message(bot)
             second = await update_collection_two_slots_message(bot)
