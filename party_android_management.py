@@ -20,6 +20,7 @@ def directory(db, actor, action, data):
     from receipt_discipline import staff_setting, staff_values
     from utils import invalidate_dynamic_admin_cache
     try:
+        if action not in ('users','staff_list','staff_role'): raise ChatError('unknown_action',404)
         db._lock_primary_collection_capacity()
         db._android_check_receipt_admin(actor)
         protected = set(config.ADMIN_IDS) | set(SCM_ROOT_ADMINS)
