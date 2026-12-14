@@ -13059,14 +13059,14 @@ async def admin_bot_user_action_confirm(callback: CallbackQuery, state: FSMConte
             target += f" · тег {target_tag}"
         details = f"Причина: {reason}\n{actor_role}: {actor_name}"
         dm_ok = await safe_send_message(callback.bot, user_id,
-            f"⛔ Ваш доступ ко всем SCM-играм заблокирован. Обе заявки, Е, пропуска и игровой прогресс аннулированы.\n{details}", parse_mode=None)
+            f"⛔ Ваш доступ ко всем сервисам SCM заблокирован. Обе заявки, Е, пропуска и игровой прогресс аннулированы.\n{details}", parse_mode=None)
         group_id = get_nickname_chat_id()
         topic_id = get_nickname_topic_id()
         group_ok = False
         if group_id and topic_id:
             try:
                 await callback.bot.send_message(group_id,
-                    f"⛔ Доступ ко всем SCM-играм заблокирован.\nПользователь: {target}\n{details}",
+                    f"⛔ Доступ ко всем сервисам SCM заблокирован.\nПользователь: {target}\n{details}",
                     message_thread_id=topic_id, parse_mode=None)
                 group_ok = True
             except Exception:
