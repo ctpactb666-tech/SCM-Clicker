@@ -273,6 +273,9 @@ class Collections:
                 return {'participants': roster_projection(db,rows,staff=role in ('admin','superadmin'))}
         if role not in ('admin', 'superadmin'):
             raise ChatError('forbidden', 403)
+        if action == 'broadcast_upload_authorize':
+            if role!='superadmin': raise ChatError('forbidden',403)
+            return {'uid':uid}
         if action == 'broadcast_saved_media':
             if role!='superadmin': raise ChatError('forbidden',403)
             with Database() as db:
@@ -825,6 +828,39 @@ def install_routes(app):
             except Exception: log.exception('Could not persist broadcast outcome')
             if isinstance(exc,asyncio.CancelledError): raise
             return {'status':'incomplete'}
+    async def broadcast_upload(req):
+        from aiogram import Bot
+        from aiogram.types import BufferedInputFile
+        from config import config
+        def reply(data,status=200): return web.json_response(data,status=status,headers={'Cache-Control':'no-store'})
+        if not enabled(): return reply({'error':'unavailable'},503)
+        auth=req.headers.get('Authorization','')
+        token=auth[7:] if auth.startswith('Bearer ') else ''
+        try: actor=await run_background_db(service.call,token,'broadcast_upload_authorize',{},operation_label='android.broadcast.upload_auth')
+        except ChatError as exc: return reply({'error':exc.code},exc.status)
+        if req.content_length is None or not 0<req.content_length<=8*1024*1024:
+            return reply({'error':'invalid_size'},400)
+        kind=req.query.get('kind')
+        if kind not in ('photo','video','document'): return reply({'error':'invalid_kind'},400)
+        try:
+            content=await req.read()
+            if not content: return reply({'error':'empty_file'},400)
+            name=req.query.get('name','attachment').replace('/','_').replace(chr(92),'_')[:120]
+            async with Bot(token=config.BOT_TOKEN).context() as bot:
+                file=BufferedInputFile(content,filename=name)
+                if kind=='photo':
+                    msg=await bot.send_photo(actor['uid'],file,caption='Предпросмотр вложения рассылки')
+                    file_id=msg.photo[-1].file_id
+                elif kind=='video':
+                    msg=await bot.send_video(actor['uid'],file,caption='Предпросмотр вложения рассылки')
+                    file_id=msg.video.file_id
+                else:
+                    msg=await bot.send_document(actor['uid'],file,caption='Предпросмотр вложения рассылки')
+                    file_id=msg.document.file_id
+            return reply({'kind':kind,'file_id':file_id})
+        except Exception:
+            log.exception('Broadcast attachment upload failed')
+            return reply({'error':'upload_failed'},502)
     async def endpoint(req):
         def reply(data,status=200): return web.json_response(data,status=status,headers={'Cache-Control':'no-store'})
         if not enabled(): return reply({'error':'unavailable'},503)
@@ -924,4 +960,5 @@ def install_routes(app):
                 log.exception('Native collection Telegram effects failed after commit')
                 result['delivery']={'user_notified':False,'board_refresh':False}
         return reply(result)
+    app.router.add_post('/api/party/android/broadcast/upload',broadcast_upload)
     app.router.add_post('/api/party/android/collections/{action}',endpoint)
