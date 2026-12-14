@@ -10,6 +10,7 @@ from pathlib import Path
 from sqlalchemy import create_engine
 from sqlalchemy.engine import make_url
 from party_android_rehearsal_restore import restore
+from combined_backup import SQLITE_MEMBER
 
 
 @unittest.skipUnless(os.getenv("SCM_RESTORE_TEST_URL"), "isolated PostgreSQL fixture required")
@@ -43,9 +44,9 @@ class RestorePostgresTests(unittest.TestCase):
                             ("restore_account", dict(id=41, balance=1009358)),
                             ("restore_ledger", dict(id=9, account_id=999 if bad else 41, amount=773)),
                         ):
-                            entry = member(name + ".jsonl", (json.dumps(row) + "\n").encode())
+                            entry = member("bot/tables/" + name + ".jsonl", (json.dumps(row) + "\n").encode())
                             tables.append(dict(entry, name=name, schema="public", columns=list(row), rows=1))
-                        archive.writestr("manifest.json", json.dumps(dict(format="SCM_COMBINED_BACKUP_V1", bot=dict(dialect="postgresql", tables=tables), clicker=member("clicker.db", source.read_bytes()))))
+                        archive.writestr("manifest.json", json.dumps(dict(format="SCM_COMBINED_BACKUP_V1", bot=dict(dialect="postgresql", tables=tables), clicker=member(SQLITE_MEMBER, source.read_bytes()))))
                     return path
                 output = root / "restored.db"
                 from sqlalchemy.exc import IntegrityError
