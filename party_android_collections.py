@@ -273,6 +273,44 @@ class Collections:
                 return {'participants': roster_projection(db,rows,staff=role in ('admin','superadmin'))}
         if role not in ('admin', 'superadmin'):
             raise ChatError('forbidden', 403)
+        if action == 'telegram_binding_save':
+            if role != 'superadmin': raise ChatError('forbidden',403)
+            if data.get('confirm') is not True: raise ChatError('confirmation_required',400)
+            from handlers import ROOM_BINDING_KINDS
+            from models import Settings, CollectionSlot
+            from config import config
+            kind,chat,topic=data.get('kind'),data.get('chat'),data.get('topic')
+            if not isinstance(kind,str) or kind not in ROOM_BINDING_KINDS or type(chat) is not int or not -(2**52)<chat<0 or type(topic) is not int or not 0<topic<2**31:
+                raise ChatError('invalid_binding',400)
+            with Database() as db:
+                db._lock_primary_collection_capacity()
+                live_uid,live_role,_=self.actor(db.db.connection(),token)
+                if live_uid!=uid or live_role!='superadmin': raise ChatError('forbidden',403)
+                slot=db.db.query(CollectionSlot).filter_by(slot_number=2).with_for_update().first()
+                if kind=='welcome' and db.is_collection_roster_open(1): raise ChatError('round_open',409)
+                if kind=='collection_two' and slot and slot.status=='open': raise ChatError('round_open',409)
+                def number(key,default=None):
+                    try: return int(db._primary_live_setting(key) or default)
+                    except (ValueError,TypeError): return None
+                primary=(number('welcome_chat_id',config.REQUIRED_CHAT_ID_INT),number('welcome_topic_id',config.TOPIC_ID))
+                secondary=(slot.chat_id,slot.topic_id) if slot else (number('collection_two_chat_id'),number('collection_two_topic_id'))
+                if kind=='collection_two' and (chat,topic)==primary or kind=='welcome' and (chat,topic)==secondary:
+                    raise ChatError('duplicate_topic',409)
+                cfg=ROOM_BINDING_KINDS[kind]
+                for key,value in ((cfg['chat_key'],str(chat)),(cfg['topic_key'],str(topic))):
+                    row=db.db.query(Settings).filter_by(key=key).first()
+                    if row is None: db.db.add(Settings(key=key,value=value))
+                    else: row.value=value
+                if kind=='collection_two':
+                    if slot is None:
+                        slot=CollectionSlot(slot_number=2)
+                        db.db.add(slot)
+                    slot.chat_id=chat
+                    slot.topic_id=topic
+                db._android_collection_audit(uid,'telegram_binding',0,0,{'kind':kind,'chat':chat,'topic':topic})
+                db.db.commit()
+                for key in (cfg['chat_key'],cfg['topic_key']): Database._settings_cache.pop(key,None)
+            return {'ok':True,'kind':kind,'chat':chat,'topic':topic}
         if action == 'telegram_binding_preview':
             if role != 'superadmin': raise ChatError('forbidden',403)
             from handlers import ROOM_BINDING_KINDS, get_welcome_chat_id, get_welcome_topic_id, get_collection_two_topic
@@ -282,7 +320,7 @@ class Collections:
             if not isinstance(kind,str) or kind not in ROOM_BINDING_KINDS or type(chat) is not int or not -(2**52)<chat<0 or type(topic) is not int or not 0<topic<2**31:
                 raise ChatError('invalid_binding',400)
             with Database() as db:
-                if kind=='welcome' and db.get_setting('collection_open','0')=='1':
+                if kind=='welcome' and db.is_collection_roster_open(1):
                     raise ChatError('round_open',409)
                 if kind=='collection_two':
                     slot=db.get_collection_slot(2)
@@ -685,14 +723,14 @@ def install_routes(app):
         def reply(data,status=200): return web.json_response(data,status=status,headers={'Cache-Control':'no-store'})
         if not enabled(): return reply({'error':'unavailable'},503)
         action=req.match_info['action']
-        if action not in ('game_profiles','game_profile_create','game_profile_switch','staff_inbox','overlay_schedule','invite_status','invite_game','wallet','roster','public_roster','round_details','eligibility','audit','remove','move','guest_offer','guest_e','guest_pass','block','unblock','settings','find_participant','manual_add','threshold','guest_config','test_to_real','cancel_round','finish_round','random_draw','open_preview','open_round','wizard_preview','wizard_save','users','staff_list','staff_role','staff_contact_get','staff_contact_set','telegram_bindings','telegram_binding_preview','activity_summary','activity_checkins','activity_gate_set','shortlist','shortlist_history','shortlist_mark','live_settings','live_announcement','live_payment','live_republish','collector_get','collector_set','points_list','scm_stats','event_roster','event_applications','event_review','event_finish'): return reply({'error':'unknown_action'},404)
+        if action not in ('game_profiles','game_profile_create','game_profile_switch','staff_inbox','overlay_schedule','invite_status','invite_game','wallet','roster','public_roster','round_details','eligibility','audit','remove','move','guest_offer','guest_e','guest_pass','block','unblock','settings','find_participant','manual_add','threshold','guest_config','test_to_real','cancel_round','finish_round','random_draw','open_preview','open_round','wizard_preview','wizard_save','users','staff_list','staff_role','staff_contact_get','staff_contact_set','telegram_bindings','telegram_binding_preview','telegram_binding_save','activity_summary','activity_checkins','activity_gate_set','shortlist','shortlist_history','shortlist_mark','live_settings','live_announcement','live_payment','live_republish','collector_get','collector_set','points_list','scm_stats','event_roster','event_applications','event_review','event_finish'): return reply({'error':'unknown_action'},404)
         if req.content_length is None or req.content_length>8192: return reply({'error':'invalid_request'},400)
         auth=req.headers.get('Authorization',''); token=auth[7:] if auth.startswith('Bearer ') else ''
         try: data=await req.json()
         except (ValueError,UnicodeError): return reply({'error':'invalid_request'},400)
-        try: result=await run_background_db(service.call,token,action,data,operation_label=f"android.collections.{action}")
+        try: result=await run_background_db(service.call,token,'telegram_binding_preview' if action=='telegram_binding_save' else action,data,operation_label=f"android.collections.{action}")
         except ChatError as exc: return reply({'error':exc.code},exc.status)
-        if action == 'telegram_binding_preview':
+        if action in ('telegram_binding_preview','telegram_binding_save'):
             from aiogram import Bot
             from config import config
             try:
@@ -707,6 +745,9 @@ def install_routes(app):
                     result['topic_verified']=False
             except Exception:
                 return reply({'error':'telegram_validation_failed'},502)
+            if action=='telegram_binding_save':
+                try: result=await run_background_db(service.call,token,action,data,operation_label='android.collections.binding_save')
+                except ChatError as exc: return reply({'error':exc.code},exc.status)
             return reply(result)
         if action == 'activity_gate_set':
             from handlers import apply_checkin_gate_state, is_checkin_gate_enabled
