@@ -23613,7 +23613,7 @@ async def _dispatch_second_invites(bot, data, answer, report, clear):
             failed_now.append(names.get(uid, str(uid)))
 
     group_result = "Публикация в топик №2 уже запрошена ранее."
-    try:
+    def claim_post():
         with Database() as db:
             post = db.claim_collection_two_game_post()
             if post:
@@ -23630,7 +23630,14 @@ async def _dispatch_second_invites(bot, data, answer, report, clear):
                 }
                 slot = db.get_collection_slot(2)
                 time_label = json.loads(slot.settings_json or "{}").get("start_time", "")
-        if post:
+                return post, names_by_role, time_label
+            return None
+
+    try:
+        publication = await _run_bot_db(claim_post)
+        if publication:
+            post, names_by_role, time_label = publication
+            chat_id, topic_id, _ = post
             lines = ["🔵 СБОР №2 ГОТОВ — ВХОДИМ В ИГРУ!", ""]
             for role, title in (
                 ("donat", "🎫 Дилеры"), ("ruby", "💎 Спонсоры"), ("guest", "🎲 Гости")
@@ -23660,8 +23667,10 @@ async def _dispatch_second_invites(bot, data, answer, report, clear):
                     ), parse_mode=None,
                 )
                 if index == len(pages) - 1:
-                    with Database() as db:
-                        db.record_collection_two_game_post(sent.message_id)
+                    def record_post(message_id):
+                        with Database() as db:
+                            db.record_collection_two_game_post(message_id)
+                    await _run_bot_db(record_post, sent.message_id)
             group_result = "✅ Список и кнопка входа опубликованы только в топике №2."
     except Exception as exc:
         logger.exception("Could not publish collection 2 game-entry message")
@@ -23671,9 +23680,11 @@ async def _dispatch_second_invites(bot, data, answer, report, clear):
             "автоматически заблокирована для защиты от дублей."
         )
 
-    with Database() as db:
-        slot = db.get_collection_slot(2)
-        current = json.loads(slot.settings_json or "{}").get("game_invitation", {}) if slot else {}
+    def load_summary():
+        with Database() as db:
+            slot = db.get_collection_slot(2)
+            return json.loads(slot.settings_json or "{}").get("game_invitation", {}) if slot else {}
+    current = await _run_bot_db(load_summary)
     await clear()
     total = len(current.get("recipients", []))
     delivered = len(current.get("delivered", []))
