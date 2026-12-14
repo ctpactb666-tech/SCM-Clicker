@@ -68,7 +68,7 @@ def security_events(conn, uid, session_hash, now):
         SESSION_DEVICES.c.user_id==uid, SESSIONS.c.expires>now,
         DEVICES.c.revoked_at.is_(None), APPROVALS.c.state=='waiting',
         APPROVALS.c.code_hash.is_(None), APPROVALS.c.expires_at>now,
-        APPROVALS.c.device_key_hash!=DEVICES.c.fingerprint)).all()
+        APPROVALS.c.device_key_hash!=DEVICES.c.fingerprint).order_by(APPROVALS.c.expires_at.asc())).all()
     return [dict(id='security:'+r.request_id,kind='security',created=r.expires_at-TTL,
                  expires=r.expires_at,read=False) for r in rows]
 
@@ -165,6 +165,7 @@ class FCM:
         if job['expires']<=time.time(): return 'failed'
         try:
             token=await asyncio.to_thread(self.access_token)
+            if job['expires']<=time.time(): return 'failed'
             project=os.environ['SCM_PARTY_FCM_PROJECT']
             async with http.post(f'https://fcm.googleapis.com/v1/projects/{project}/messages:send',
                 headers={'Authorization':'Bearer '+token},json=payload(job),allow_redirects=False) as r:
