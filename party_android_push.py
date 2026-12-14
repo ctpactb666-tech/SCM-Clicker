@@ -1,6 +1,7 @@
 """Opt-in FCM HTTP v1 delivery. Generic payloads; authoritative inbox remains in SCM."""
 import asyncio
 import logging
+import json
 import os
 import re
 import time
@@ -28,7 +29,7 @@ def install(md):
 def configured():
     return (os.getenv('SCM_PARTY_FCM_ENABLED') == '1' and
             bool(re.fullmatch(r'[a-z][a-z0-9-]{4,62}', os.getenv('SCM_PARTY_FCM_PROJECT',''))) and
-            bool(os.getenv('GOOGLE_APPLICATION_CREDENTIALS')))
+            bool(os.getenv('SCM_PARTY_FCM_CREDENTIALS_JSON') or os.getenv('GOOGLE_APPLICATION_CREDENTIALS')))
 
 
 @contextmanager
@@ -124,7 +125,16 @@ class FCM:
         import google.auth
         from google.auth.transport.requests import Request
         if self.credentials is None:
-            self.credentials,_=google.auth.default(scopes=['https://www.googleapis.com/auth/firebase.messaging'])
+            scopes=['https://www.googleapis.com/auth/firebase.messaging']
+            raw=os.getenv('SCM_PARTY_FCM_CREDENTIALS_JSON')
+            if raw:
+                from google.oauth2 import service_account
+                info=json.loads(raw)
+                if info.get('type')!='service_account' or info.get('project_id')!=os.environ['SCM_PARTY_FCM_PROJECT'] or info.get('token_uri')!='https://oauth2.googleapis.com/token':
+                    raise ValueError('Invalid FCM service account configuration')
+                self.credentials=service_account.Credentials.from_service_account_info(info,scopes=scopes)
+            else:
+                self.credentials,_=google.auth.default(scopes=scopes)
         if not self.credentials.valid:
             self.credentials.refresh(Request())
         return self.credentials.token
