@@ -92,8 +92,14 @@ class DeviceFlow:
             fingerprint=self.login.devices.consume_in_transaction(
                 conn,uid,generation,'enroll',request_id,public_key,signature)
             result=self.approvals.begin_in_transaction(conn,uid,generation,fingerprint,label)
-            return dict(status='approval_required',request_id=result['request_id'],
-                        expires_in=result['expires_in'])
+        # Wake delivery only after the approval transaction has committed.
+        from party_android_collection_live import _lock, _subscribers
+        with _lock: listeners=tuple(_subscribers)
+        for loop,signal in listeners:
+            try: loop.call_soon_threadsafe(signal.set)
+            except RuntimeError: pass
+        return dict(status='approval_required',request_id=result['request_id'],
+                    expires_in=result['expires_in'])
 
     def pending(self,token):
         with self.store.engine.connect() as conn:
