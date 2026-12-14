@@ -307,12 +307,15 @@ class Collections:
                         for i in ids[page*50:(page+1)*50]]
             return {'rows':rows,'page':page,'pages':pages,'total':len(ids)}
         if action == 'activity_summary':
-            from handlers import get_welcome_chat_id, get_activity_stats
+            from handlers import (get_welcome_chat_id, get_activity_stats,
+                get_activity_module_enabled, is_checkin_gate_enabled)
             chat_id = get_welcome_chat_id()
             if not chat_id:
                 raise ChatError('not_configured',409)
             summary, _ = get_activity_stats(chat_id)
-            return {'summary': summary.replace('*','')}
+            return {'summary': summary.replace('*',''),
+                'activity_enabled':get_activity_module_enabled(),
+                'gate_enabled':is_checkin_gate_enabled()}
         if action == 'points_list':
             from party_android_points import points_list
             with Database() as db: return points_list(db, data)
