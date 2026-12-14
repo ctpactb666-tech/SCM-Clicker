@@ -286,9 +286,9 @@ async def action(callback, state):
                         return f'{p.game_nickname or p.name or uid} · тег {p.game_tag or "—"}' if p else f'Telegram ID {uid}'
                 target = await run_background_db(target_label)
                 details = f'Причина: {reason}\nСуперадминистратор: {name}'
-                dm = await safe_send_message(callback.bot, uid, f'⛔ Ваш доступ ко всем SCM-играм заблокирован. Обе заявки удалены, Е и игровой прогресс аннулированы.\n{details}', parse_mode=None)
+                dm = await safe_send_message(callback.bot, uid, f'⛔ Ваш доступ ко всем сервисам SCM заблокирован. Обе заявки удалены, Е и игровой прогресс аннулированы.\n{details}', parse_mode=None)
                 group = await run_background_db(get_required_chat_id)
-                sent = bool(group) and await safe_send_message(callback.bot, group, f'⛔ Доступ ко всем SCM-играм заблокирован.\nПользователь: {target}\n{details}', parse_mode=None)
+                sent = bool(group) and await safe_send_message(callback.bot, group, f'⛔ Доступ ко всем сервисам SCM заблокирован.\nПользователь: {target}\n{details}', parse_mode=None)
                 if not dm or not sent:
                     await callback.message.answer(f'Блокировка сохранена. Доставка: ЛС {"да" if dm else "нет"}, группа {"да" if sent else "нет"}.')
             else:
