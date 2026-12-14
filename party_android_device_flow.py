@@ -11,7 +11,7 @@ import math
 from sqlalchemy import select,insert,delete,func,update
 from party_android_store import SESSIONS,SESSION_DEVICES,PAIR_SESSIONS,SESSION_TTL,digest
 from party_android_device_login import DeviceLogin
-from party_android_device_approval import DeviceApprovals,APPROVALS,DeviceApprovalError
+from party_android_device_approval import DeviceApprovals,APPROVALS,APPROVAL_LABELS,DeviceApprovalError
 from party_android_trusted_devices import DEVICES,CHALLENGES
 from party_android_device_keys import load_public_key,verify_signature,DeviceKeyError
 from party_android_passwords import PasswordError
@@ -74,7 +74,7 @@ class DeviceFlow:
             ch['trusted']=bool(known)
             return ch
 
-    def request_new(self,request_id,public_key,signature):
+    def request_new(self,request_id,public_key,signature,label=None):
         with self.store._write() as conn:
             challenge=conn.execute(select(CHALLENGES).where(
                 CHALLENGES.c.request_id==request_id,CHALLENGES.c.purpose=='enroll',
@@ -91,18 +91,18 @@ class DeviceFlow:
                 raise DeviceApprovalError('no_trusted_device')
             fingerprint=self.login.devices.consume_in_transaction(
                 conn,uid,generation,'enroll',request_id,public_key,signature)
-            result=self.approvals.begin_in_transaction(conn,uid,generation,fingerprint)
+            result=self.approvals.begin_in_transaction(conn,uid,generation,fingerprint,label)
             return dict(status='approval_required',request_id=result['request_id'],
                         expires_in=result['expires_in'])
 
     def pending(self,token):
         with self.store.engine.connect() as conn:
             uid,generation=self.login.passwords._session(conn,token)
-            rows=conn.execute(select(APPROVALS).where(APPROVALS.c.user_id==uid,
+            rows=conn.execute(select(APPROVALS,APPROVAL_LABELS.c.label).outerjoin(APPROVAL_LABELS,APPROVAL_LABELS.c.request_id==APPROVALS.c.request_id).where(APPROVALS.c.user_id==uid,
                 APPROVALS.c.generation==generation,APPROVALS.c.expires_at>self.store.clock(),
                 APPROVALS.c.state=='waiting').order_by(APPROVALS.c.expires_at.asc())).mappings().all()
             return dict(requests=[dict(request_id=r['request_id'],
-                expires_at=r['expires_at'],expires_in=max(0,math.ceil(r['expires_at']-self.store.clock())),code_issued=bool(r['code_hash'])) for r in rows])
+                device_label=r['label'] or '',expires_at=r['expires_at'],expires_in=max(0,math.ceil(r['expires_at']-self.store.clock())),code_issued=bool(r['code_hash'])) for r in rows])
 
     def approval_challenge(self,token,public_key):
         with self.store._write() as conn:
