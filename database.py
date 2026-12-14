@@ -534,7 +534,8 @@ class Database:
     def set_collection_two_limits(self, donat: int, ruby: int, guest: int):
         if any(type(n) is not int or not 0 <= n <= 1000 for n in (donat, ruby, guest)):
             raise ValueError("Лимиты должны быть целыми числами от 0 до 1000")
-        slot = self.get_collection_slot(2)
+        from models import CollectionSlot
+        slot = self.db.query(CollectionSlot).filter_by(slot_number=2).with_for_update().first()
         if slot is None:
             raise ValueError("Сначала настройте сбор №2")
         if slot.status != "draft":
