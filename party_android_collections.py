@@ -433,6 +433,8 @@ class Collections:
                         expected_amount=amount,android_rounds=rounds,android_actor=uid,android_status=status)
                     return {'ok':True, **moved}
                 raise ChatError('unknown_action',404)
+            except PermissionError as exc:
+                raise ChatError('forbidden',403) from exc
             except ValueError as exc:
                 raise ChatError(str(exc),409) from exc
 
