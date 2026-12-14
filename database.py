@@ -272,7 +272,7 @@ class Database:
         try:
             self._lock_primary_collection_capacity()
             self._android_check_receipt_admin(android_actor)
-            self._android_check_round(1, android_round)
+            self._android_check_round(1, android_round, required=android_actor is not None)
             if self._primary_live_setting("collection_open", "0") != "1" or self._primary_live_setting("collection_test_mode", "0") != "1":
                 raise ValueError("Сбор №1 не в тестовом режиме")
             self.create_backup(label="перед переводом тестового сбора №1", _commit=False)
@@ -321,7 +321,7 @@ class Database:
                 raise ValueError("Второй сбор сейчас не в тестовом режиме")
             if android_actor is not None:
                 self._android_check_receipt_admin(android_actor)
-                self._android_check_round(2, android_round, slot)
+                self._android_check_round(2, android_round, slot, required=android_actor is not None)
             self.create_collection_two_backup(
                 label="перед переводом тестового сбора №2 в реальный", _commit=False
             )
@@ -684,7 +684,7 @@ class Database:
 
             if android_actor is not None:
                 self._android_check_receipt_admin(android_actor)
-                self._android_check_round(2, android_round, slot)
+                self._android_check_round(2, android_round, slot, required=android_actor is not None)
                 if slot.status != "open" or settings.get("game_invitation"):
                     raise ValueError("Сбор не открыт для изменений")
             limits = self.get_collection_two_thresholds()
@@ -1094,7 +1094,7 @@ class Database:
                 raise ValueError("Сбор ещё не настроен")
             if android_actor is not None:
                 self._android_check_receipt_admin(android_actor)
-                self._android_check_round(slot_number, android_round, slot)
+                self._android_check_round(slot_number, android_round, slot, required=android_actor is not None)
                 if slot_number != 2 or slot.status != "open" or new_status not in ("closed", "finished"):
                     raise ValueError("Действие доступно только для открытого сбора №2")
                 if json.loads(slot.settings_json or "{}").get("game_invitation"):
@@ -1281,7 +1281,7 @@ class Database:
             self._lock_primary_collection_capacity()
             if android_actor is not None:
                 self._android_check_receipt_admin(android_actor)
-                self._android_check_round(1, android_round)
+                self._android_check_round(1, android_round, required=android_actor is not None)
                 if not refund_cancelled or only_if_closed or not self.is_collection_roster_open(1):
                     raise ValueError("Отмена доступна только для открытого сбора №1")
                 if (self._primary_live_setting("rating_primary_round_counted", "0") == "1" or
@@ -1781,8 +1781,8 @@ class Database:
         row = row if row is not None else self.get_collection_slot(2)
         return str(json.loads(row.settings_json or "{}").get("collector_round_token") or "") if row else ""
 
-    def _android_check_round(self, slot, expected, row=None):
-        if expected is not None and (not expected or self.android_round_token(slot, row) != expected):
+    def _android_check_round(self, slot, expected, row=None, *, required=False):
+        if (required or expected is not None) and (not isinstance(expected, str) or not expected or self.android_round_token(slot, row) != expected):
             raise ValueError("Сбор изменился. Обновите список.")
 
     def _android_check_receipt_admin(self, actor):
@@ -2343,7 +2343,7 @@ class Database:
             slot = self.db.query(CollectionSlot).filter_by(slot_number=2).with_for_update().first()
             if slot is None or slot.status != "open" or slot.mode == "test":
                 raise ValueError("Сбор №2 закрыт или работает в тестовом режиме")
-            self._android_check_round(2,android_round,slot)
+            self._android_check_round(2,android_round,slot,required=android_actor is not None)
             self._android_check_receipt_admin(android_actor)
             topup = self.db.query(CollectionTopup).filter_by(id=topup_id, collection_id=slot.id).with_for_update().first()
             if topup is None or topup.status != "pending_review" or not topup.receipt_file_id:
@@ -2415,7 +2415,7 @@ class Database:
             if (slot is None or (slot.status != "open"
                     and (admin_id is None or slot.status not in ("draft", "closed")))):
                 raise ValueError("Сбор №2 закрыт — обратитесь к администратору")
-            self._android_check_round(2, android_round, slot)
+            self._android_check_round(2, android_round, slot, required=android_actor is not None)
             entry = (self.db.query(CollectionEntry)
                      .filter_by(collection_id=slot.id, user_id=user_id)
                      .with_for_update().first())
@@ -2866,7 +2866,7 @@ class Database:
                     .filter_by(slot_number=2).with_for_update().first())
             if slot is None or slot.status != "open":
                 raise ValueError("Сбор №2 уже закрыт — Е не списаны")
-            self._android_check_round(2, android_round, slot)
+            self._android_check_round(2, android_round, slot, required=android_actor is not None)
             if slot.mode == "test":
                 raise ValueError("В тестовом сборе Е не списываются")
             if (self.db.query(CollectionEntry)
@@ -3073,7 +3073,7 @@ class Database:
             slot = (self.db.query(CollectionSlot)
                     .filter_by(slot_number=slot_number)
                     .with_for_update().first())
-            self._android_check_round(slot_number, android_round, slot)
+            self._android_check_round(slot_number, android_round, slot, required=android_actor is not None)
             self._android_check_receipt_admin(android_actor)
             if require_identity and approve:
                 from account_access import require_collection_identity
@@ -3977,7 +3977,7 @@ class Database:
         try:
             self._lock_primary_collection_capacity()
             self._guard_migration_wallet(real_user_id)
-            self._android_check_round(1, android_round)
+            self._android_check_round(1, android_round, required=android_actor is not None)
             if self._primary_live_setting("collection_open", "0") != "1":
                 raise ValueError("Сбор участников уже закрыт — баллы не списаны")
             if self._primary_live_setting("collection_test_mode", "0") == "1":
@@ -4304,7 +4304,7 @@ class Database:
         from config import config
         try:
             self._lock_primary_collection_capacity()
-            self._android_check_round(1, android_round)
+            self._android_check_round(1, android_round, required=android_actor is not None)
             self._android_check_receipt_admin(android_actor)
             if android_round is not None and not self.is_collection_roster_open(1):
                 raise ValueError("Сбор №1 закрыт")
@@ -4424,7 +4424,7 @@ class Database:
         одного чека теперь может выиграть только один обработчик."""
         try:
             self._lock_primary_collection_capacity()
-            self._android_check_round(1, android_round)
+            self._android_check_round(1, android_round, required=android_actor is not None)
             self._android_check_receipt_admin(android_actor)
             if android_round is not None and not self.is_collection_roster_open(1):
                 raise ValueError("Сбор №1 закрыт")
@@ -4487,7 +4487,7 @@ class Database:
             if (admin_id is None
                     and self._primary_live_setting("collection_open", "0") != "1"):
                 raise ValueError("Сбор №1 закрыт — отменить участие может администратор")
-            self._android_check_round(1, android_round)
+            self._android_check_round(1, android_round, required=android_actor is not None)
             participant = self.get_participant(user_id)
             if participant is None:
                 raise ValueError("Профиль не найден")
@@ -5689,7 +5689,7 @@ class Database:
             self._lock_primary_collection_capacity()
             if android_actor is not None:
                 self._android_check_receipt_admin(android_actor)
-                self._android_check_round(1, android_round)
+                self._android_check_round(1, android_round, required=android_actor is not None)
             if self._primary_live_setting("collection_open", "0") != "1":
                 self.db.rollback()
                 return None
