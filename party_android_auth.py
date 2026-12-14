@@ -328,7 +328,7 @@ def install_routes(app):
                 result=await run_background_db(flow.begin_telegram_pair,data.get('pair_token'),data.get('public_key'))
             elif action=='request':
                 result=await run_background_db(flow.request_new,
-                    data.get('request_id'),data.get('public_key'),data.get('signature'))
+                    data.get('request_id'),data.get('public_key'),data.get('signature'),data.get('label'))
             elif action=='pending':
                 result=await run_background_db(flow.pending,token)
             elif action=='approval_challenge':
