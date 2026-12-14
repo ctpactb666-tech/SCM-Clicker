@@ -23568,7 +23568,7 @@ async def _dispatch_second_invites(bot, data, answer, report, clear):
         "nick": data.get("invite_collector_nick"),
         "tag": data.get("invite_collector_tag"),
     }
-    try:
+    def load_batch():
         with Database() as db:
             batch = db.start_collection_two_game_invites(collector)
             entries = db.get_collection_two_invite_recipients(
@@ -23576,6 +23576,14 @@ async def _dispatch_second_invites(bot, data, answer, report, clear):
                 and collector["user_id"] > 0 else None
             )
             names = {p.user_id: p.display_name or str(p.user_id) for p in entries}
+        return batch, names
+
+    def mark_attempt(uid, result=None):
+        with Database() as db:
+            return db.mark_collection_two_invite_attempt(uid, result=result)
+
+    try:
+        batch, names = await _run_bot_db(load_batch)
         pending = [uid for uid in batch["recipients"] if uid not in batch.get("skipped", []) and (uid not in batch["attempted"] or uid in batch["failed"])]
     except (ValueError, TypeError, KeyError) as exc:
         await answer(str(exc)[:180], show_alert=True)
@@ -23589,15 +23597,13 @@ async def _dispatch_second_invites(bot, data, answer, report, clear):
     failed_now = []
     for uid in pending:
         try:
-            with Database() as db:
-                claimed = db.mark_collection_two_invite_attempt(uid)
+            claimed = await _run_bot_db(mark_attempt, uid)
             if not claimed:
                 continue
             ok = await send_collector_invite_to_participant(
                 bot, uid, collector, collection_slot=2
             )
-            with Database() as db:
-                db.mark_collection_two_invite_attempt(uid, result=ok)
+            await _run_bot_db(mark_attempt, uid, ok)
             if ok:
                 delivered_now += 1
             else:
