@@ -277,12 +277,18 @@ class Collections:
             if role != 'superadmin': raise ChatError('forbidden',403)
             from handlers import (get_required_chat_id, get_welcome_chat_id,
                 get_welcome_topic_id, get_collection_two_topic,
-                get_broadcast_pin_chat_id, get_broadcast_pin_topic_id)
+                get_broadcast_pin_chat_id, get_broadcast_pin_topic_id,
+                get_nickname_chat_id, get_nickname_topic_id,
+                get_giveaway_chat_id, get_giveaway_topic_id,
+                get_plus_points_chat_id, get_plus_points_topic_id)
             second_chat, second_topic = get_collection_two_topic()
             return {'subscription_chat':get_required_chat_id(),
                 'primary':{'chat':get_welcome_chat_id(),'topic':get_welcome_topic_id()},
                 'secondary':{'chat':second_chat,'topic':second_topic},
-                'broadcast':{'chat':get_broadcast_pin_chat_id(),'topic':get_broadcast_pin_topic_id()}}
+                'broadcast':{'chat':get_broadcast_pin_chat_id(),'topic':get_broadcast_pin_topic_id()},
+                'nickname':{'chat':get_nickname_chat_id(),'topic':get_nickname_topic_id()},
+                'giveaway':{'chat':get_giveaway_chat_id(),'topic':get_giveaway_topic_id()},
+                'points':{'chat':get_plus_points_chat_id(),'topic':get_plus_points_topic_id()}}
         if action == 'points_list':
             from party_android_points import points_list
             with Database() as db: return points_list(db, data)
