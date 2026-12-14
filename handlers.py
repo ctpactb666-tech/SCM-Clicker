@@ -11650,7 +11650,7 @@ def build_scm_announcement_public_text(db, slot: int, body: str, time_hhmm: str)
     )
 
 
-async def publish_current_scm_announcement(bot, slot: int, *, force: bool = False) -> str:
+async def publish_current_scm_announcement(bot, slot: int, *, force: bool = False, expected_round=None) -> str:
     """Post the fresh announcement first, track its ID, then remove the old one.
 
     Returns replaced/published/not_active/delete_failed; a Telegram failure
@@ -11675,6 +11675,10 @@ async def publish_current_scm_announcement(bot, slot: int, *, force: bool = Fals
                 raw_msg_id = collection.announcement_message_id
                 old_chat = chat_id
                 active = collection.status == "open"
+            if expected_round is not None:
+                from collector_config import collector_round_token
+                if not active or collector_round_token(db, slot) != expected_round:
+                    return "not_active"
             old_id = int(raw_msg_id) if str(raw_msg_id).isdecimal() and int(raw_msg_id) > 0 else None
             if not force and not active and not old_id:
                 return "not_active"
