@@ -1,6 +1,7 @@
 import json
 import tempfile
 import unittest
+from datetime import datetime
 from unittest.mock import patch
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
@@ -50,10 +51,21 @@ class ManagementTests(unittest.TestCase):
         a=self.call('live_settings',slot=1)
         self.change(2,'live_announcement',time='21:30',announcement='New night')
         self.assertEqual(self.call('live_settings',slot=1),a)
-        self.change(1,'live_announcement',time='13:30',announcement='New day')
+        with patch('party_android_management.datetime', wraps=datetime) as clock:
+            clock.now.return_value=datetime(2026,12,14,12,0)
+            self.change(1,'live_announcement',time='13:30',announcement='New day')
         self.denied(409,'live_announcement',slot=1,round=a['round'],revision=a['revision'],confirm=True,time='15:00',announcement='Old')
         with Database() as db:self.assertEqual(db.get_setting('party_date'),'Сегодня в 13:30 (МСК)')
         self.assertEqual(self.call('live_settings',slot=2)['time'],'21:30')
+    def test_announcement_rollover(self):
+        for hour, day, label in ((12,14,'Сегодня'),(14,15,'Завтра'),(13,15,'Завтра')):
+            with self.subTest(hour=hour):
+                with patch('party_android_management.datetime', wraps=datetime) as clock:
+                    clock.now.return_value=datetime(2026,12,14,hour,30)
+                    self.change(1,'live_announcement',time='13:30',announcement='Day')
+                with Database() as db:
+                    self.assertEqual(db.get_setting('party_date'),f'{label} в 13:30 (МСК)')
+                    self.assertEqual(db.get_setting('party_datetime'),datetime(2026,12,day,13,30).isoformat())
     def test_payment(self):
         self.change(2,'live_payment',method='sbp',phone='test phone',bank='test bank')
         self.assertEqual(self.call('live_settings',slot=1)['details'],'old1')
