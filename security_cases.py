@@ -254,7 +254,18 @@ async def action(callback, state):
             if not isinstance(reason, str) or not 1 <= len(reason.strip()) <= 500:
                 raise ValueError('Сначала укажите причину блокировки.')
             await state.clear()
-            changed = await run_background_db(lambda: review_case(uid, callback.from_user.id, True, reason=reason))
+            await callback.answer('Блокировка выполняется…')
+            await callback.message.answer('⏳ Блокировка выполняется. Дождитесь результата; повторное подтверждение не требуется.')
+            try:
+                changed = await run_background_db(lambda: review_case(uid, callback.from_user.id, True, reason=reason))
+            except ValueError as exc:
+                await callback.message.answer(str(exc))
+                return
+            except Exception:
+                import logging
+                logging.getLogger(__name__).exception('Manual security block failed')
+                await callback.message.answer('Не удалось подтвердить результат блокировки. Проверьте список перед повтором.')
+                return
             if changed:
                 from account_sanction import sync_clicker
                 from handlers import safe_send_message, get_required_chat_id, update_party_slots_message, update_collection_two_slots_message
@@ -283,6 +294,7 @@ async def action(callback, state):
             else:
                 await callback.message.answer('Пользователь уже заблокирован. Автор блокировки не изменён.')
             await show_list(callback.message, actor_id=callback.from_user.id)
+            return
         await callback.answer()
     except (ValueError, IndexError) as exc:
         await callback.answer(str(exc), show_alert=True)
