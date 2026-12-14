@@ -245,9 +245,19 @@ async def action(callback, state):
                 await state.set_state(SecurityState.reason)
                 await callback.message.answer('Введите причину блокировки (1–500 символов). Оба сбора, Е и игровой прогресс будут очищены без возврата. Причина будет отправлена пользователю и в группу. /cancel — отмена.')
             else:
-                changed = await run_background_db(review_case, uid, callback.from_user.id, False)
+                await callback.answer('Разблокировка выполняется…')
+                try:
+                    changed = await run_background_db(review_case, uid, callback.from_user.id, False)
+                except ValueError as exc:
+                    await callback.message.answer(str(exc))
+                    return
+                except Exception:
+                    import logging
+                    logging.getLogger(__name__).exception('Manual security release failed')
+                    await callback.message.answer('Не удалось подтвердить результат разблокировки. Проверьте список перед повтором.')
+                    return
                 if not changed:
-                    await callback.answer('Запись уже обработана.')
+                    await callback.message.answer('Запись уже обработана.')
                     await show_list(callback.message, actor_id=callback.from_user.id)
                     return
                 from account_sanction import sync_clicker
@@ -264,6 +274,7 @@ async def action(callback, state):
                 if not dm or not sent:
                     await callback.message.answer(f'Разблокировка сохранена. Доставка: ЛС {"да" if dm else "нет"}, группа {"да" if sent else "нет"}.')
                 await show_list(callback.message, actor_id=callback.from_user.id)
+                return
         elif value.startswith('security_confirm:'):
             uid = valid_id(value.split(':')[1])
             data = await state.get_data()
