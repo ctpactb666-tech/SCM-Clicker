@@ -779,6 +779,40 @@ def install_routes(app):
             for task in pending: task.cancel()
             await asyncio.gather(*pending,return_exceptions=True)
     app.on_cleanup.append(drain_invites)
+    async def deliver_broadcast(result):
+        from aiogram import Bot
+        from config import config
+        from handlers import send_broadcast_message, get_welcome_chat_id, get_welcome_topic_id, get_nickname_chat_id, get_nickname_topic_id, get_broadcast_pin_chat_id, get_broadcast_pin_topic_id
+        from database import Database
+        from models import Settings
+        def persist_delivery(payload):
+            with Database() as db:
+                row=db.db.query(Settings).filter_by(key=result['claim']).first()
+                if row is None: raise RuntimeError('missing broadcast claim')
+                row.value=json.dumps(payload)
+                db.db.commit()
+        sent=0
+        destinations=[]
+        failures={}
+        try:
+            async with Bot(token=config.BOT_TOKEN).context() as bot:
+                for target in result['recipients']:
+                    sent+=int(await send_broadcast_message(bot,target,result['text'],delivery_failures=failures))
+                    await asyncio.sleep(.05)
+                rooms=[(get_welcome_chat_id(),get_welcome_topic_id()),(get_broadcast_pin_chat_id(),get_broadcast_pin_topic_id())] if result['mode']=='normal' else [(get_nickname_chat_id(),get_nickname_topic_id())]
+                for chat,topic in dict.fromkeys(rooms):
+                    if chat:
+                        ok=await send_broadcast_message(bot,chat,result['text'],message_thread_id=topic)
+                        destinations.append({'chat':chat,'topic':topic,'sent':ok})
+            payload={'ok':True,'status':'completed','sent':sent,'total':len(result['recipients']),'destinations':destinations}
+            await run_background_db(persist_delivery,payload,operation_label='android.broadcast.result')
+            return payload
+        except Exception:
+            log.exception('Native broadcast delivery incomplete')
+            try:
+                await run_background_db(persist_delivery,{'status':'incomplete','sent':sent,'total':len(result['recipients']),'destinations':destinations},operation_label='android.broadcast.incomplete')
+            except Exception: log.exception('Could not persist broadcast outcome')
+            return {'status':'incomplete'}
     async def endpoint(req):
         def reply(data,status=200): return web.json_response(data,status=status,headers={'Cache-Control':'no-store'})
         if not enabled(): return reply({'error':'unavailable'},503)
@@ -791,39 +825,10 @@ def install_routes(app):
         try: result=await run_background_db(service.call,token,'telegram_binding_preview' if action=='telegram_binding_save' else action,data,operation_label=f"android.collections.{action}")
         except ChatError as exc: return reply({'error':exc.code},exc.status)
         if action == 'broadcast_send':
-            from aiogram import Bot
-            from config import config
-            from handlers import send_broadcast_message, get_welcome_chat_id, get_welcome_topic_id, get_nickname_chat_id, get_nickname_topic_id, get_broadcast_pin_chat_id, get_broadcast_pin_topic_id
-            from database import Database
-            from models import Settings
-            def persist_delivery(payload):
-                with Database() as db:
-                    row=db.db.query(Settings).filter_by(key=result['claim']).first()
-                    if row is None: raise RuntimeError('missing broadcast claim')
-                    row.value=json.dumps(payload)
-                    db.db.commit()
-            sent=0
-            destinations=[]
-            failures={}
-            try:
-                async with Bot(token=config.BOT_TOKEN).context() as bot:
-                    for target in result['recipients']:
-                        sent+=int(await send_broadcast_message(bot,target,result['text'],delivery_failures=failures))
-                        await asyncio.sleep(.05)
-                    rooms=[(get_welcome_chat_id(),get_welcome_topic_id()),(get_broadcast_pin_chat_id(),get_broadcast_pin_topic_id())] if result['mode']=='normal' else [(get_nickname_chat_id(),get_nickname_topic_id())]
-                    for chat,topic in dict.fromkeys(rooms):
-                        if chat:
-                            ok=await send_broadcast_message(bot,chat,result['text'],message_thread_id=topic)
-                            destinations.append({'chat':chat,'topic':topic,'sent':ok})
-                payload={'ok':True,'status':'completed','sent':sent,'total':len(result['recipients']),'destinations':destinations}
-                await run_background_db(persist_delivery,payload,operation_label='android.broadcast.result')
-                return reply(payload)
-            except Exception:
-                log.exception('Native broadcast delivery incomplete')
-                try:
-                    await run_background_db(persist_delivery,{'status':'incomplete','sent':sent,'total':len(result['recipients']),'destinations':destinations},operation_label='android.broadcast.incomplete')
-                except Exception: log.exception('Could not persist broadcast outcome')
-                return reply({'error':'broadcast_incomplete_do_not_retry'},502)
+            task=asyncio.create_task(deliver_broadcast(result))
+            invite_tasks.add(task)
+            task.add_done_callback(invite_tasks.discard)
+            return reply({'ok':True,'status':'claimed'},202)
         if action == 'invite_by_id':
             from aiogram import Bot
             from config import config
