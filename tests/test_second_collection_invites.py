@@ -188,6 +188,23 @@ class SecondCollectionInvitationTests(unittest.TestCase):
             )
 
     def test_second_dispatch_sends_only_to_slot_two_and_topic_two(self):
+        from models import CollectionEntry
+        with self.db() as db:
+            slot = db.get_collection_slot(2)
+            db.db.add(CollectionEntry(collection_id=slot.id, user_id=-326,
+                role="donat", display_name="Manual participant",
+                game_nickname="Manual participant", receipt_status="approved",
+                approved_at=datetime.now()))
+            db.db.commit()
+            batch = db.start_collection_two_game_invites(COLLECTOR)
+            self.assertIn(-326, batch["recipients"])
+            # Simulate the persisted outbox from before the fix.
+            batch.pop("skipped")
+            slot = db.get_collection_slot(2)
+            settings = json.loads(slot.settings_json)
+            settings["game_invitation"] = batch
+            slot.settings_json = json.dumps(settings)
+            db.db.commit()
         async def run():
             sent = AsyncMock(return_value=SimpleNamespace(message_id=555))
             callback = SimpleNamespace(
@@ -217,16 +234,20 @@ class SecondCollectionInvitationTests(unittest.TestCase):
             self.assertEqual(addresses.count(101), 1)
             self.assertEqual(addresses.count(102), 1)
             self.assertEqual(addresses.count(-100222), 1)
+            self.assertNotIn(-326, addresses)
+            self.assertNotIn(326, addresses)
             self.assertNotIn(999, addresses)
             self.assertNotIn(-100111, addresses)
             published = next(c for c in sent.await_args_list
                              if c.args and c.args[0] == -100222)
             self.assertEqual(published.kwargs["message_thread_id"], 22)
             self.assertIn("СБОР №2", published.args[1])
+            self.assertIn("Manual participant", published.args[1])
             state.clear.assert_awaited()
             with self.db() as db:
                 batch = json.loads(db.get_collection_slot(2).settings_json)["game_invitation"]
                 self.assertEqual(batch["delivered"], [101, 102])
+                self.assertEqual(batch["skipped"], [-326])
                 self.assertEqual(batch["group_message_id"], 555)
                 self.assertEqual(db.get_collection_slot(1).status, "open")
 
