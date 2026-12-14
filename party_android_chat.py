@@ -229,6 +229,7 @@ class Chat:
                         if not root: raise ChatError('forbidden',403)
                         code=number(data.get('version_code'),1,2147483647)
                         if code<published: raise ChatError('invalid_version')
+                        if code==published: return {'published':published,'tester':root}
                         if row: row.value=str(code)
                         else: session.add(Settings(key='android_public_version',value=str(code)))
                         session.flush()
