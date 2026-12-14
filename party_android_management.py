@@ -31,8 +31,18 @@ def directory(db, actor, action, data):
             query = data.get('query')
             if query is not None: query = string(query,80)
             rows, page, pages, total = db.get_admin_user_directory_page(section,page,20,query)
-            blocked = {r[0] for r in db.db.query(BotUserBlock.user_id).filter(BotUserBlock.user_id.in_([abs(p.user_id) for p in rows])).all()}
-            return dict(page=page,pages=pages,total=total,rows=[dict(uid=p.user_id,nick=p.game_nickname,tag=p.game_tag,name=p.name,username=p.username,blocked=abs(p.user_id) in blocked,role='superadmin' if abs(p.user_id) in config.ADMIN_IDS else 'admin' if str(abs(p.user_id)) in ids else 'user') for p in rows])
+            blocked = dict(db.db.query(BotUserBlock.user_id, BotUserBlock.admin_id).filter(BotUserBlock.user_id.in_([abs(p.user_id) for p in rows])).all())
+            details = {}
+            if actor in config.ADMIN_IDS and blocked:
+                keys = {f"manual_bot_block_reason:{uid}": uid for uid in blocked}
+                for key, raw in db.db.query(Settings.key, Settings.value).filter(Settings.key.in_(keys)).all():
+                    try:
+                        value = json.loads(raw or "{}")
+                        if isinstance(value, dict) and isinstance(value.get("reason"), str):
+                            details[keys[key]] = value["reason"][:500]
+                    except (ValueError, TypeError):
+                        pass
+            return dict(page=page,pages=pages,total=total,rows=[dict(uid=p.user_id,nick=p.game_nickname,tag=p.game_tag,name=p.name,username=p.username,blocked=abs(p.user_id) in blocked,**(dict(block_reason=details.get(abs(p.user_id),''),block_actor=blocked.get(abs(p.user_id)),can_unblock=abs(p.user_id) in blocked and (blocked[abs(p.user_id)]==actor or (blocked[abs(p.user_id)] or 0)<=0)) if actor in config.ADMIN_IDS else {}),role='superadmin' if abs(p.user_id) in config.ADMIN_IDS else 'admin' if str(abs(p.user_id)) in ids else 'user') for p in rows])
         if actor not in config.ADMIN_IDS: raise ChatError('forbidden',403)
         if action == 'staff_list':
             return dict(superadmins=sorted(config.ADMIN_IDS),moderators=sorted({int(x) for x in ids if x.isascii() and x.isdigit() and int(x)>0 and int(x) not in config.ADMIN_IDS}))
