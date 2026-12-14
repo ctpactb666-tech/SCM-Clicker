@@ -102,7 +102,7 @@ class DeviceFlow:
                 APPROVALS.c.generation==generation,APPROVALS.c.expires_at>self.store.clock(),
                 APPROVALS.c.state=='waiting').order_by(APPROVALS.c.expires_at.asc())).mappings().all()
             return dict(requests=[dict(request_id=r['request_id'],
-                expires_at=r['expires_at'],code_issued=bool(r['code_hash'])) for r in rows])
+                expires_at=r['expires_at'],expires_in=max(0,math.ceil(r['expires_at']-self.store.clock())),code_issued=bool(r['code_hash'])) for r in rows])
 
     def approval_challenge(self,token,public_key):
         with self.store._write() as conn:
