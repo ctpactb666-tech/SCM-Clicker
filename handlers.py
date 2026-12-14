@@ -11705,7 +11705,16 @@ async def publish_current_scm_announcement(bot, slot: int, *, force: bool = Fals
             raise ValueError("Telegram не принял новый анонс; прежний сохранён") from exc
         try:
             with Database() as db:
+                if expected_round is not None:
+                    from collector_config import collector_round_token
+                    current = db.get_collection_slot(2) if slot == 2 else None
+                    still_open = (db.get_setting("collection_open", "0") == "1" if slot == 1
+                                  else current is not None and current.status == "open")
+                    if not still_open or collector_round_token(db, slot) != expected_round:
+                        raise ValueError("Сбор изменился во время публикации")
                 if slot == 1:
+                    if expected_round is not None and (get_welcome_chat_id(), get_welcome_topic_id()) != (chat_id, topic_id):
+                        raise ValueError("Привязка топика изменилась при публикации")
                     db.set_setting("announcement_message_id", str(sent.message_id))
                     db.set_setting("announcement_chat_id", str(chat_id))
                 else:
