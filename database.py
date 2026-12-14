@@ -1825,9 +1825,11 @@ class Database:
                       .with_for_update().first())
             if second is None or second.status != "open":
                 raise ValueError("Сбор №2 должен быть открыт")
-            if android_rounds is not None:
-                self._android_check_round(1, android_rounds[0])
-                self._android_check_round(2, android_rounds[1], second)
+            if android_actor is not None or android_rounds is not None:
+                if not isinstance(android_rounds, (tuple, list)) or len(android_rounds) != 2:
+                    raise ValueError("Укажите актуальные идентификаторы обоих сборов")
+                self._android_check_round(1, android_rounds[0], required=True)
+                self._android_check_round(2, android_rounds[1], second, required=True)
             if self._primary_live_setting("collection_open", "0") != "1":
                 raise ValueError("Сбор №1 должен быть открыт")
             if self._primary_live_setting("collection_test_mode", "0") == "1" or second.mode == "test":
