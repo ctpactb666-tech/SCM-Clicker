@@ -104,7 +104,7 @@ def install_health_route(app):
             'release_ready': False,
             'push_configured': bool(active and push_configured()),
             'service': 'scm-party-android', 'api_version': 1,
-            'enabled': active, 'auth_ready': active and bot_ready, 'password_auth_ready': active, 'personal_login_ready': active,
+            'enabled': active, 'auth_ready': active and bot_ready, 'password_auth_ready': active and os.getenv('SCM_TRUSTED_DEVICE_LOGIN_ENABLED','0')!='1' and os.getenv('SCM_DEVICE_SECURITY_REQUIRED','0')!='1', 'personal_login_ready': active and os.getenv('SCM_TRUSTED_DEVICE_LOGIN_ENABLED','0')!='1' and os.getenv('SCM_DEVICE_SECURITY_REQUIRED','0')!='1',
             'device_security_ready': active and bool(re.fullmatch(r'[0-9a-f]{64}',os.getenv('SCM_DEVICE_CODE_SECRET',''))),
             'device_security_required': active and os.getenv('SCM_DEVICE_SECURITY_REQUIRED','0')=='1',
             'trusted_device_login_ready': active and os.getenv('SCM_TRUSTED_DEVICE_LOGIN_ENABLED','0')=='1',
@@ -215,6 +215,8 @@ def install_routes(app):
         token = bearer(request)
         if action != 'login' and not token:
             return reply({'error':'unauthorized'}, 401)
+        if action in ('configure','login') and os.getenv('SCM_TRUSTED_DEVICE_LOGIN_ENABLED','0')=='1':
+            return reply({'error':'device_confirmation_required'},409)
         service = PasswordService(store)
         try:
             if action == 'status' and request.method == 'GET':
