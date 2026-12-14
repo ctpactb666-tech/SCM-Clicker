@@ -13,6 +13,31 @@ from party_android_rehearsal_restore import restore
 from combined_backup import SQLITE_MEMBER
 
 
+class RestoreDestinationGuardTests(unittest.TestCase):
+    def test_existing_database_and_sidecars_are_preserved(self):
+        url = "postgresql://localhost/scm_rehearsal_guard_test"
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "restored.db"
+            for suffix in ("", "-wal", "-shm", "-journal"):
+                with self.subTest(suffix=suffix):
+                    existing = output.with_name(output.name + suffix)
+                    existing.write_bytes(b"existing data")
+                    with self.assertRaisesRegex(ValueError, "output_already_exists"):
+                        restore(Path(directory) / "missing.zip", url, output)
+                    self.assertEqual(existing.read_bytes(), b"existing data")
+                    existing.unlink()
+
+    def test_non_rehearsal_database_rejected_before_connection(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for url in ("postgresql://localhost/scm_production",
+                        "postgresql://remote.example/scm_rehearsal_test",
+                        "postgresql://localhost/scm_rehearsal_test?host=remote.example"):
+                with self.subTest(url=url):
+                    with self.assertRaisesRegex(ValueError, "isolated_postgresql_required"):
+                        restore(root / "missing.zip", url, root / "restored.db")
+
+
 @unittest.skipUnless(os.getenv("SCM_RESTORE_TEST_URL"), "isolated PostgreSQL fixture required")
 class RestorePostgresTests(unittest.TestCase):
     def test_restore_and_rollback(self):
