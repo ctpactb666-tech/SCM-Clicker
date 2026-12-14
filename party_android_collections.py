@@ -289,6 +289,13 @@ class Collections:
                 'nickname':{'chat':get_nickname_chat_id(),'topic':get_nickname_topic_id()},
                 'giveaway':{'chat':get_giveaway_chat_id(),'topic':get_giveaway_topic_id()},
                 'points':{'chat':get_plus_points_chat_id(),'topic':get_plus_points_topic_id()}}
+        if action == 'activity_gate_set':
+            if role != 'superadmin': raise ChatError('forbidden',403)
+            from handlers import get_welcome_chat_id
+            if not get_welcome_chat_id(): raise ChatError('not_configured',409)
+            if data.get('confirm') is not True or type(data.get('enabled')) is not bool:
+                raise ChatError('invalid_request',400)
+            return {'enabled':data['enabled']}
         if action == 'activity_checkins':
             from handlers import get_welcome_chat_id, now_local
             chat_id = get_welcome_chat_id()
@@ -659,13 +666,24 @@ def install_routes(app):
         def reply(data,status=200): return web.json_response(data,status=status,headers={'Cache-Control':'no-store'})
         if not enabled(): return reply({'error':'unavailable'},503)
         action=req.match_info['action']
-        if action not in ('game_profiles','game_profile_create','game_profile_switch','staff_inbox','overlay_schedule','invite_status','invite_game','wallet','roster','public_roster','round_details','eligibility','audit','remove','move','guest_offer','guest_e','guest_pass','block','unblock','settings','find_participant','manual_add','threshold','guest_config','test_to_real','cancel_round','finish_round','random_draw','open_preview','open_round','wizard_preview','wizard_save','users','staff_list','staff_role','staff_contact_get','staff_contact_set','telegram_bindings','activity_summary','activity_checkins','shortlist','shortlist_history','shortlist_mark','live_settings','live_announcement','live_payment','live_republish','collector_get','collector_set','points_list','scm_stats','event_roster','event_applications','event_review','event_finish'): return reply({'error':'unknown_action'},404)
+        if action not in ('game_profiles','game_profile_create','game_profile_switch','staff_inbox','overlay_schedule','invite_status','invite_game','wallet','roster','public_roster','round_details','eligibility','audit','remove','move','guest_offer','guest_e','guest_pass','block','unblock','settings','find_participant','manual_add','threshold','guest_config','test_to_real','cancel_round','finish_round','random_draw','open_preview','open_round','wizard_preview','wizard_save','users','staff_list','staff_role','staff_contact_get','staff_contact_set','telegram_bindings','activity_summary','activity_checkins','activity_gate_set','shortlist','shortlist_history','shortlist_mark','live_settings','live_announcement','live_payment','live_republish','collector_get','collector_set','points_list','scm_stats','event_roster','event_applications','event_review','event_finish'): return reply({'error':'unknown_action'},404)
         if req.content_length is None or req.content_length>8192: return reply({'error':'invalid_request'},400)
         auth=req.headers.get('Authorization',''); token=auth[7:] if auth.startswith('Bearer ') else ''
         try: data=await req.json()
         except (ValueError,UnicodeError): return reply({'error':'invalid_request'},400)
         try: result=await run_background_db(service.call,token,action,data,operation_label=f"android.collections.{action}")
         except ChatError as exc: return reply({'error':exc.code},exc.status)
+        if action == 'activity_gate_set':
+            from handlers import apply_checkin_gate_state, is_checkin_gate_enabled
+            from aiogram import Bot
+            from config import config
+            try:
+                async with Bot(token=config.BOT_TOKEN).context() as bot:
+                    await apply_checkin_gate_state(bot,result['enabled'])
+            except Exception:
+                log.exception('Activity gate transition incomplete')
+                return reply({'error':'gate_transition_failed_check_status'},502)
+            return reply({'ok':True,'gate_enabled':is_checkin_gate_enabled()})
         if action == 'invite_game':
             task=asyncio.create_task(deliver_invite(dict(result)))
             invite_tasks.add(task);task.add_done_callback(invite_tasks.discard)
