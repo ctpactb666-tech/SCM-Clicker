@@ -107,6 +107,10 @@ def review_case(uid, actor, block, *, reason=None):
             return False
         if not block and row is not None:
             db._assert_block_release_owner(row, actor)
+        if not block and row is None:
+            existing_case = db.db.get(SecurityCase, uid)
+            if existing_case is None or existing_case.status == 'released':
+                return False
         if block and reason is not None and not 1 <= len(reason.strip()) <= 500:
             raise ValueError('Укажите причину блокировки (1–500 символов).')
         case = db.db.get(SecurityCase, uid)
@@ -241,7 +245,11 @@ async def action(callback, state):
                 await state.set_state(SecurityState.reason)
                 await callback.message.answer('Введите причину блокировки (1–500 символов). Оба сбора, Е и игровой прогресс будут очищены без возврата. Причина будет отправлена пользователю и в группу. /cancel — отмена.')
             else:
-                await run_background_db(review_case, uid, callback.from_user.id, False)
+                changed = await run_background_db(review_case, uid, callback.from_user.id, False)
+                if not changed:
+                    await callback.answer('Запись уже обработана.')
+                    await show_list(callback.message, actor_id=callback.from_user.id)
+                    return
                 from account_sanction import sync_clicker
                 await run_background_db(sync_clicker, uid, False)
                 from handlers import safe_send_message, get_required_chat_id
