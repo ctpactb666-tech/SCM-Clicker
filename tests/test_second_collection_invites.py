@@ -445,6 +445,13 @@ class SecondCollectionInvitationTests(unittest.TestCase):
             bot = SimpleNamespace(send_message=AsyncMock())
             from unittest.mock import MagicMock
             db = MagicMock()
+            from datetime import datetime, timedelta, timezone
+            import json
+            db.db.query.return_value.filter_by.return_value.first.return_value = MagicMock(
+                status="open", settings_json=json.dumps({"game_invitation": {
+                    "group_message_id": 123,
+                    "group_posted_at": (datetime.now(timezone.utc)-timedelta(minutes=6)).isoformat(),
+                }}))
             db.finish_collection_two_after_invite_if_due.return_value = {
                 "status": "finished", "chat_id": -100222, "topic_id": 22
             }
