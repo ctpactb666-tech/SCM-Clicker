@@ -35,7 +35,7 @@ def directory(db, actor, action, data):
             return dict(page=page,pages=pages,total=total,rows=[dict(uid=p.user_id,nick=p.game_nickname,tag=p.game_tag,name=p.name,username=p.username,blocked=abs(p.user_id) in blocked,role='superadmin' if abs(p.user_id) in config.ADMIN_IDS else 'admin' if str(abs(p.user_id)) in ids else 'user') for p in rows])
         if actor not in config.ADMIN_IDS: raise ChatError('forbidden',403)
         if action == 'staff_list':
-            return dict(superadmins=sorted(config.ADMIN_IDS),moderators=sorted(int(x) for x in ids if x.isascii() and x.isdigit() and int(x)>0 and int(x) not in config.ADMIN_IDS))
+            return dict(superadmins=sorted(config.ADMIN_IDS),moderators=sorted({int(x) for x in ids if x.isascii() and x.isdigit() and int(x)>0 and int(x) not in config.ADMIN_IDS}))
         target=number(data.get('uid'))
         from party_android_recovery_barrier import guard_writes, WriteBarrierError
         try:
