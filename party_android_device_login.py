@@ -139,6 +139,7 @@ class DeviceLogin:
                 SESSION_DEVICES.c.user_id==uid,SESSION_DEVICES.c.token_hash==SESSIONS.c.token_hash).exists()
             conn.execute(delete(SESSIONS).where(SESSIONS.c.user_id==uid,or_(SESSIONS.c.token_hash.in_(hashes),~bound)))
             conn.execute(delete(SESSION_DEVICES).where(SESSION_DEVICES.c.user_id==uid,SESSION_DEVICES.c.fingerprint==fingerprint))
+            conn.execute(delete(CHALLENGES).where(CHALLENGES.c.user_id==uid,CHALLENGES.c.fingerprint==fingerprint))
             conn.execute(delete(APPROVALS).where(APPROVALS.c.user_id==uid,or_(
                 APPROVALS.c.device_key_hash==fingerprint,APPROVALS.c.issuer_key_hash==fingerprint)))
             self.devices.revoke_authorized_in_transaction(conn,uid,fingerprint)
