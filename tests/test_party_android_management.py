@@ -66,6 +66,21 @@ class ManagementTests(unittest.TestCase):
                 with Database() as db:
                     self.assertEqual(db.get_setting('party_date'),f'{label} в 13:30 (МСК)')
                     self.assertEqual(db.get_setting('party_datetime'),datetime(2026,12,day,13,30).isoformat())
+    def test_republish_preserves_settings_and_requires_current_authorization(self):
+        before={slot:self.call('live_settings',slot=slot) for slot in (1,2)}
+        for slot in (1,2):
+            with self.subTest(slot=slot):
+                a=before[slot]
+                self.denied(409,'live_republish',slot=slot,round=a['round'],revision=a['revision'],confirm=False)
+                self.denied(409,'live_republish',slot=slot,round='stale',revision=a['revision'],confirm=True)
+                self.denied(409,'live_republish',slot=slot,round=a['round'],revision='stale',confirm=True)
+                self.assertTrue(self.change(slot,'live_republish')['ok'])
+        self.assertEqual(before,{slot:self.call('live_settings',slot=slot) for slot in (1,2)})
+        self.role='user'
+        self.denied(403,'live_republish',slot=1,round=before[1]['round'],revision=before[1]['revision'],confirm=True)
+        self.role='superadmin'
+        with Database() as db: db.set_setting('collection_open','0')
+        self.denied(409,'live_republish',slot=1,round=before[1]['round'],revision=before[1]['revision'],confirm=True)
     def test_payment(self):
         self.change(2,'live_payment',method='sbp',phone='test phone',bank='test bank')
         self.assertEqual(self.call('live_settings',slot=1)['details'],'old1')
