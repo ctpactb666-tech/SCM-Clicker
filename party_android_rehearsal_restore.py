@@ -46,7 +46,7 @@ def restore(archive_path, database_url, clicker_output, *, allow_empty_extra_tab
             or not (url.database or "").startswith("scm_rehearsal_") or url.query):
         raise ValueError("isolated_postgresql_required")
     output = Path(clicker_output).resolve()
-    if output.exists():
+    if any(p.exists() or p.is_symlink() for p in (output, output.with_name(output.name+"-wal"), output.with_name(output.name+"-shm"), output.with_name(output.name+"-journal"))):
         raise ValueError("output_already_exists")
     engine = create_engine(url)
     temp = None
@@ -73,7 +73,11 @@ def restore(archive_path, database_url, clicker_output, *, allow_empty_extra_tab
                 if db.execute("PRAGMA integrity_check").fetchall() != [("ok",)] or db.execute("PRAGMA foreign_key_check").fetchone():
                     raise ValueError("sqlite_integrity_failure")
             with engine.begin() as conn:
+                actual_database = conn.scalar(text("SELECT current_database()"))
+                if actual_database != url.database or not actual_database.startswith("scm_rehearsal_"):
+                    raise ValueError("isolated_postgresql_required")
                 conn.execute(text("SET LOCAL search_path TO public"))
+                conn.execute(text("SET LOCAL lock_timeout TO '5s'"))
                 metadata = MetaData()
                 metadata.reflect(bind=conn)
                 if not set(by_name).issubset(metadata.tables) or (not allow_empty_extra_tables and set(metadata.tables) != set(by_name)):
