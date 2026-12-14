@@ -169,7 +169,7 @@ async def show_list(message, page=0, *, actor_id=None):
         actions = []
         if owner is None:
             actions.append(InlineKeyboardButton(text=f'⛔ Блокировать {uid}', callback_data=f'security_keep:{uid}'))
-        actions.append(InlineKeyboardButton(text=f'🔓 Убрать {uid}', callback_data=f'security_release:{uid}'))
+        actions.append(InlineKeyboardButton(text=f'🔓 Разблокировать {uid}', callback_data=f'security_release:{uid}'))
         buttons.append(actions)
     nav = []
     if page:
@@ -244,6 +244,17 @@ async def action(callback, state):
                 await run_background_db(review_case, uid, callback.from_user.id, False)
                 from account_sanction import sync_clicker
                 await run_background_db(sync_clicker, uid, False)
+                from handlers import safe_send_message, get_required_chat_id
+                def release_target():
+                    with Database() as db:
+                        p=db.get_participant(uid)
+                        return f'{p.game_nickname or p.name or uid} · тег {p.game_tag or "—"}' if p else f'Telegram ID {uid}'
+                target=await run_background_db(release_target)
+                dm=await safe_send_message(callback.bot,uid,'✅ Доступ к сервисам SCM восстановлен. Повторная регистрация в боте не требуется. Аннулированные данные не восстанавливаются.',parse_mode=None)
+                group=await run_background_db(get_required_chat_id)
+                sent=bool(group) and await safe_send_message(callback.bot,group,f'✅ Доступ к сервисам SCM восстановлен.\nПользователь: {target}',parse_mode=None)
+                if not dm or not sent:
+                    await callback.message.answer(f'Разблокировка сохранена. Доставка: ЛС {"да" if dm else "нет"}, группа {"да" if sent else "нет"}.')
                 await show_list(callback.message, actor_id=callback.from_user.id)
         elif value.startswith('security_confirm:'):
             uid = valid_id(value.split(':')[1])
