@@ -302,7 +302,7 @@ def install_routes(app):
             return reply({'error':'unavailable'},503)
         token=bearer(request)
         action=request.match_info['action']
-        if action in ('pending','approval_challenge','issue') and not token:
+        if action in ('pending','approval_challenge','issue','deny') and not token:
             return reply({'error':'unauthorized'},401)
         if request.method=='GET' and action=='pending':
             data={}
@@ -337,6 +337,10 @@ def install_routes(app):
                 result=await run_background_db(flow.issue_code,token,
                     data.get('request_id'),data.get('approval_challenge_id'),
                     data.get('public_key'),data.get('signature'))
+            elif action=='deny':
+                result=await run_background_db(flow.deny_request,token,
+                    data.get('request_id'),data.get('approval_challenge_id'),
+                    data.get('public_key'),data.get('signature'))
             elif action=='code_challenge':
                 result=await run_background_db(flow.new_code_challenge,
                     data.get('request_id'),data.get('public_key'))
@@ -356,7 +360,7 @@ def install_routes(app):
             return reply({'error':'invalid_device_proof'},401)
         return reply(result)
 
-    app.router.add_route('*','/api/party/android/auth/security/{action:pair_start|request|pending|approval_challenge|issue|code_challenge|finish}',device_security_route)
+    app.router.add_route('*','/api/party/android/auth/security/{action:pair_start|request|pending|approval_challenge|issue|deny|code_challenge|finish}',device_security_route)
 
 
     app.router.add_route('*','/api/party/android/auth/password/{action:status|configure|login}',password_route)
