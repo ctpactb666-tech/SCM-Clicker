@@ -1878,28 +1878,14 @@ async def private_bot_membership_changed(event: types.ChatMemberUpdated):
 group_router = Router()
 
 
-# Owner-authorized, per-chat SCM immunity. Disabled by default.
-@group_router.message(Command("scm_immunity"), F.chat.type.in_({"group", "supergroup"}))
-async def scm_immunity_policy(message: Message, command: CommandObject):
-    if not message.from_user or message.sender_chat:
-        return
-    owner = await message.bot.get_chat_member(message.chat.id, message.from_user.id)
-    if owner.status != ChatMemberStatus.CREATOR:
-        return
-    value = (command.args or "").strip().lower()
-    key = f"scm_immunity_owner_{message.chat.id}"
-    if value not in {"on", "off"}:
-        await message.answer("SCM Security: /scm_immunity on или /scm_immunity off")
-        return
-    me = await message.bot.get_me()
-    rights = await message.bot.get_chat_member(message.chat.id, me.id)
-    if value == "on" and not getattr(rights, "can_restrict_members", False):
-        await message.answer("SCM Security: требуется право блокировки участников.")
-        return
-    db.set_setting(key, str(owner.user.id) if value == "on" else "")
-    logging.info("SCM immunity policy chat=%s owner=%s enabled=%s",
-                 message.chat.id, owner.user.id, value == "on")
-    await message.answer("SCM Security: иммунитет " + ("включён." if value == "on" else "отключён."))
+# Deployment policy: explicit owner-authorized chat/owner pairs, no chat commands.
+# SCM_IMMUNITY_OWNER_PAIRS=-1001234567890:123456789
+def scm_immunity_configured_owner(chat_id):
+    for entry in os.getenv("SCM_IMMUNITY_OWNER_PAIRS", "").split(","):
+        chat, sep, owner = entry.strip().partition(":")
+        if sep and chat == str(chat_id) and owner.isdigit():
+            return owner
+    return ""
 
 
 @group_router.chat_member(F.chat.type == "supergroup")
@@ -1911,7 +1897,7 @@ async def scm_immunity_membership(event: types.ChatMemberUpdated):
     if user.is_bot or not is_super_admin(user.id):
         return
     chat_id = event.chat.id
-    owner_id = db.get_setting(f"scm_immunity_owner_{chat_id}", "")
+    owner_id = scm_immunity_configured_owner(chat_id)
     if not str(owner_id).isdigit():
         return
     try:
