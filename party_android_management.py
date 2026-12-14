@@ -115,6 +115,10 @@ def live(db, actor, slot, action, data):
             return dict(slot=slot,round=rnd or '',revision=revision,open=opened,can_edit_announcement=can_edit,can_edit_payment=not payment_reason,locked_reason=locked_reason,payment_locked_reason=payment_reason,**current)
         if locked_reason: raise ValueError(locked_reason)
         if data.get('confirm') is not True or data.get('round')!=rnd or data.get('revision')!=revision: raise ChatError('stale_selection',409)
+        if action=='live_republish':
+            db._android_collection_audit(actor,action,slot,0,{})
+            db.db.commit()
+            return dict(ok=True,slot=slot,round=rnd)
         vals={}
         if action=='live_announcement':
             start=string(data.get('time'),5); body=string(data.get('announcement'),2400)
