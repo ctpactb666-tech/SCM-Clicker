@@ -8,7 +8,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from party_android_store import AuthStore,PENDING,SESSIONS
 from party_android_passwords import PasswordService,PasswordError
 from party_android_device_flow import DeviceFlow
-from party_android_device_approval import DeviceApprovalError
+from party_android_device_approval import DeviceApprovalError, APPROVALS
 from party_android_device_keys import challenge_payload,DeviceKeyError
 from party_android_trusted_devices import TrustedDevices
 
@@ -132,13 +132,21 @@ class DeviceFlowTests(unittest.TestCase):
         initial=self.request()
         challenge=self.flow.approval_challenge(self.old_token,self.old_public)
         correct=self.flow.issue_code(self.old_token,initial['request_id'],challenge['request_id'],self.old_public,sign(challenge,self.old_private))['code']
-        proof=self.flow.new_code_challenge(initial['request_id'],self.new_public)
         wrong='111111' if correct!='111111' else '222222'
-        for _ in range(5):
-            with self.assertRaises(DeviceApprovalError):
-                self.flow.finish_new(initial['request_id'],wrong,proof['request_id'],self.new_public,sign(proof,self.new_private),'New phone')
-        with self.assertRaises(DeviceApprovalError):
-            self.flow.finish_new(initial['request_id'],correct,proof['request_id'],self.new_public,sign(proof,self.new_private),'New phone')
+        for attempt in range(1,6):
+            proof=self.flow.new_code_challenge(initial['request_id'],self.new_public)
+            signature=sign(proof,self.new_private)
+            with self.assertRaisesRegex(DeviceApprovalError,'invalid_code'):
+                self.flow.finish_new(initial['request_id'],wrong,proof['request_id'],self.new_public,signature,'New phone')
+            with self.assertRaisesRegex(DeviceKeyError,'challenge_inactive'):
+                self.flow.finish_new(initial['request_id'],correct,proof['request_id'],self.new_public,signature,'New phone')
+            with self.store.engine.connect() as conn:
+                row=conn.execute(select(APPROVALS).where(
+                    APPROVALS.c.request_id==initial['request_id'])).mappings().one()
+                self.assertEqual(row['attempts'],attempt)
+                self.assertEqual(row['state'],'blocked' if attempt==5 else 'waiting')
+        with self.assertRaisesRegex(DeviceApprovalError,'request_inactive'):
+            self.flow.new_code_challenge(initial['request_id'],self.new_public)
 
     def test_code_expiry_uses_remaining_request_lifetime(self):
         initial=self.request()
