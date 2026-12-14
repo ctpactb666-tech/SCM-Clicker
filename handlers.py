@@ -23760,7 +23760,7 @@ async def invsel_send(callback: CallbackQuery, state: FSMContext, *, from_ready=
 
 async def _dispatch_primary_invites(bot, data, answer, report, clear):
     collector_id = data.get('invite_collector_id')
-    candidates = get_invite_recipient_candidates(collector_id)
+    candidates = await _run_bot_db(get_invite_recipient_candidates, collector_id)
     if not candidates:
         await answer("❌ Некого приглашать", show_alert=True)
         return
@@ -23799,9 +23799,11 @@ async def _dispatch_primary_invites(bot, data, answer, report, clear):
         ok = await send_collector_invite_to_participant(bot, uid, collector)
         if ok:
             success_count += 1
-            with Database() as db:
-                for profile_id in recipient_profiles[uid]:
-                    db.update_participant(profile_id, {'invite_sent': True})
+            def mark_delivered(profile_ids):
+                with Database() as db:
+                    for profile_id in profile_ids:
+                        db.update_participant(profile_id, {'invite_sent': True})
+            await _run_bot_db(mark_delivered, recipient_profiles[uid])
         else:
             failed_names.append(recipient_names.get(uid, str(uid)))
         # Дублируем тем же приглашением в личные уведомления самого Clicker -
@@ -23812,16 +23814,19 @@ async def _dispatch_primary_invites(bot, data, answer, report, clear):
 
     # Готовый список с кнопкой "Войти в игру" - отдельным новым сообщением в
     # группу (тема приветствия/анонса), а не в то же сообщение анонса.
-    welcome_chat_id = get_welcome_chat_id()
+    welcome_chat_id = await _run_bot_db(get_welcome_chat_id)
     if welcome_chat_id:
-        with Database() as db:
-            eligible = db.get_eligible_participants()
-            if db.get_setting("collection_test_mode", "0") == "1":
-                eligible = [p for p in db.get_current_collection_roster(1)
-                            if p.role == ParticipantRole.GUEST or
-                            (p.role in (ParticipantRole.DONAT, ParticipantRole.RUBY)
-                             and p.approved_at is not None)]
-            party_time = db.get_setting('party_time', '')
+        def load_roster():
+            with Database() as db:
+                eligible = db.get_eligible_participants()
+                if db.get_setting("collection_test_mode", "0") == "1":
+                    eligible = [p for p in db.get_current_collection_roster(1)
+                                if p.role == ParticipantRole.GUEST or
+                                (p.role in (ParticipantRole.DONAT, ParticipantRole.RUBY)
+                                 and p.approved_at is not None)]
+                party_time = db.get_setting('party_time', '')
+            return eligible, party_time
+        eligible, party_time = await _run_bot_db(load_roster)
         donat_names = [sanitize_text(p.name) for p in eligible if p.role == ParticipantRole.DONAT]
         ruby_names = [sanitize_text(p.name) for p in eligible if p.role == ParticipantRole.RUBY]
         guest_names = [sanitize_text(p.name) for p in eligible if p.role == ParticipantRole.GUEST]
@@ -23860,19 +23865,22 @@ async def _dispatch_primary_invites(bot, data, answer, report, clear):
         lines.append("Если его нет у вас в друзьях - добавьте в друзья в игре!")
         group_text = "\n".join(lines)
         try:
+            welcome_topic_id = await _run_bot_db(get_welcome_topic_id)
             await bot.send_message(
                 welcome_chat_id, group_text,
-                message_thread_id=get_welcome_topic_id(),
+                message_thread_id=welcome_topic_id,
                 reply_markup=InlineKeyboardMarkup(inline_keyboard=[
                     [InlineKeyboardButton(text=config.GAME_BUTTON_TEXT, url=config.GAME_LINK)]
                 ]),
                 parse_mode="Markdown"
             )
-            with Database() as db:
-                db.record_primary_game_invitation(
-                    str(data["invite_round_token"]), chat_id=welcome_chat_id,
-                    topic_id=get_welcome_topic_id(),
-                )
+            def record_publication():
+                with Database() as db:
+                    db.record_primary_game_invitation(
+                        str(data["invite_round_token"]), chat_id=welcome_chat_id,
+                        topic_id=welcome_topic_id,
+                    )
+            await _run_bot_db(record_publication)
             # The scheduler persists across restarts and validates this round's token.
         except Exception as e:
             logger.warning(f"Не удалось опубликовать готовый список с кнопкой Войти в игру в группу: {e}")
