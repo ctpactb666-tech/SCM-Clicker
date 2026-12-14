@@ -2747,7 +2747,10 @@ class Database:
         from sqlalchemy.orm import aliased
         refund = aliased(PlusPoint)
         refunded = self.db.query(refund.id).filter(
-            refund.reason == "e_refund:" + cast(PlusPoint.id, String)
+            refund.reason == "e_refund:" + cast(PlusPoint.id, String),
+            refund.receiver_id == PlusPoint.receiver_id,
+            refund.chat_id == PlusPoint.chat_id,
+            refund.amount == -PlusPoint.amount,
         ).exists()
         recent = self.db.query(PlusPoint.created_at).filter(
             PlusPoint.receiver_id == abs(real_user_id),
