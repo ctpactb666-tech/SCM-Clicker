@@ -4851,27 +4851,31 @@ async def process_join(message: Message, state: FSMContext, real_user_id: int = 
                 await message.answer(full_text, parse_mode="Markdown")
                 return
 
-            party_info = get_party_info()
-            profile_note = "\n\n🔷 _Действуете от второго профиля_" if is_second_profile else ""
-            role_lines = ""
-            if party_info['max_donat'] > 0:
-                role_lines += f"💰 Донатер - от {party_info['min_tickets']} билетов\n"
-            if party_info['max_ruby'] > 0:
-                role_lines += f"💎 Спонсор - от {party_info['min_ruby']} 💎\n"
+            participant_name = participant.name
+            participant_nickname = participant.game_nickname
+            participant_tag = participant.game_tag
 
-            await message.answer(
-                "🎉 *Отлично! Вы готовы участвовать в SCM Party!*\n\n"
-                f"👤 {sanitize_text(participant.name)}\n"
-                f"🎮 {sanitize_text(participant.game_nickname)}\n"
-                f"🏷 {sanitize_text(participant.game_tag)}"
-                f"{profile_note}\n\n"
-                "⚠️ *Важно:* Вы можете выбрать ТОЛЬКО ОДНУ роль!\n"
-                f"{role_lines}\n"
-                "🎟 *Выберите роль в SCM Party:*",
-                reply_markup=current_role_selection_keyboard(message.from_user.id),
-                parse_mode="Markdown"
-            )
-            await state.set_state(RegistrationStates.waiting_choice)
+        party_info = await _run_bot_db(get_party_info)
+        profile_note = "\n\n🔷 _Действуете от второго профиля_" if is_second_profile else ""
+        role_lines = ""
+        if party_info['max_donat'] > 0:
+            role_lines += f"💰 Донатер - от {party_info['min_tickets']} билетов\n"
+        if party_info['max_ruby'] > 0:
+            role_lines += f"💎 Спонсор - от {party_info['min_ruby']} 💎\n"
+
+        await message.answer(
+            "🎉 *Отлично! Вы готовы участвовать в SCM Party!*\n\n"
+            f"👤 {sanitize_text(participant_name)}\n"
+            f"🎮 {sanitize_text(participant_nickname)}\n"
+            f"🏷 {sanitize_text(participant_tag)}"
+            f"{profile_note}\n\n"
+            "⚠️ *Важно:* Вы можете выбрать ТОЛЬКО ОДНУ роль!\n"
+            f"{role_lines}\n"
+            "🎟 *Выберите роль в SCM Party:*",
+            reply_markup=await _run_bot_db(current_role_selection_keyboard, real_user_id),
+            parse_mode="Markdown"
+        )
+        await state.set_state(RegistrationStates.waiting_choice)
 
     except Exception as e:
         logger.error(f"Ошибка в process_join: {e}")
