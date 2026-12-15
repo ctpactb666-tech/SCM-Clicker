@@ -171,7 +171,12 @@ def install_routes(app):
             from party_android_device_keys import DeviceKeyError
             try:
                 result=await run_background_db(DeviceFlow(store).limit_telegram_session,token,data.get('public_key'))
-            except (DeviceApprovalError,DeviceKeyError,ValueError):
+            except (DeviceApprovalError,DeviceKeyError,ValueError) as exc:
+                import logging
+                reason = str(exc)
+                if reason not in {'not_configured','invalid_encoding','invalid_key','invalid_curve','busy'}:
+                    reason = 'other'
+                logging.getLogger(__name__).warning('Android Telegram device pairing rejected: %s', reason)
                 await run_background_db(store.revoke,token)
                 return reply({'error':'device_confirmation_unavailable'},409)
             return reply(result)
