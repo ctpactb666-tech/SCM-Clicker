@@ -440,6 +440,33 @@ async def event_loop_lag_watchdog(interval: float = 1.0, warn_ms: int = 400):
             logger.warning("SCM_EVENT_LOOP_STALL lag_ms=%.0f", stalled_ms)
 
 
+async def wait_for_database():
+    """Retry only a read-only connectivity probe, never schema or business writes."""
+    from sqlalchemy import text
+    from sqlalchemy.exc import OperationalError
+    from models import engine
+
+    if engine.dialect.name != "postgresql":
+        return
+
+    def probe():
+        with engine.connect() as connection:
+            connection.execute(text("SELECT 1"))
+
+    for attempt in range(1, 7):
+        try:
+            await asyncio.to_thread(probe)
+            logger.info("SCM_STARTUP phase=db_connect status=ready attempt=%d", attempt)
+            return
+        except OperationalError:
+            if attempt == 6:
+                logger.error("SCM_STARTUP phase=db_connect status=failed attempt=%d", attempt)
+                raise
+            delay = min(30, 2 ** attempt)
+            logger.warning("SCM_STARTUP phase=db_connect status=retry attempt=%d delay_s=%d", attempt, delay)
+            await asyncio.sleep(delay)
+
+
 async def main():
     """Запуск SCM Party Bot"""
     logger.info("🚀 Запуск SCM Party Bot...")
@@ -453,6 +480,8 @@ async def main():
     except OSError:
         logger.exception("SCM_DEPLOY_FINGERPRINT: cannot read deployed SCM source files")
 
+
+    await wait_for_database()
 
     # Инициализация базы данных
     startup_phase = time.monotonic()
