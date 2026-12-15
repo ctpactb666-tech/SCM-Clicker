@@ -4,6 +4,7 @@ from sqlalchemy import create_engine, MetaData, Table, Column, BigInteger, Strin
 from unittest.mock import patch
 from party_android_recovery_barrier import BARRIERS, freeze_writes, WriteBarrierError
 from party_android_recovery_checkpoint import CHECKPOINTS, move_once
+from party_android_recovery_transfer import IdentityTransferBlocked
 
 class CheckpointTests(unittest.TestCase):
     def setUp(self):
@@ -110,3 +111,18 @@ class CheckpointTests(unittest.TestCase):
             with self.assertRaisesRegex(WriteBarrierError, 'checkpoint_mismatch'):
                 self.move(conn)
         self.assert_state(99, 1)
+
+    def test_identity_settings_block_without_partial_financial_move(self):
+        settings = Table('settings', MetaData(),
+            Column('key', String(100), primary_key=True),
+            Column('value', String(100)))
+        settings.metadata.create_all(self.engine)
+        with self.engine.begin() as conn:
+            conn.execute(insert(settings).values(
+                key='primary_receipt_token:42', value='receipt-token'))
+        with self.engine.begin() as conn:
+            with self.assertRaisesRegex(IdentityTransferBlocked, 'identity_settings_keys'):
+                self.move(conn)
+            self.assertEqual(conn.execute(select(settings)).all(),
+                             [('primary_receipt_token:42', 'receipt-token')])
+        self.assert_state(42, 0)
