@@ -81,6 +81,11 @@ def move_once(conn, migration_id, source_uid, target_uid, *, coverage, profile_t
             raise WriteBarrierError('checkpoint_mismatch') from exc
         if not isinstance(result, dict) or (result.get('source_uid'), result.get('target_uid')) != (source_uid, target_uid):
             raise WriteBarrierError('checkpoint_mismatch')
+        moved = result.get('moved')
+        expected_keys = {f'{t}.{c}' for t, c in coverage}
+        if (not isinstance(moved, dict) or set(moved) != expected_keys or
+                any(type(n) is not int or n < 0 for n in moved.values())):
+            raise WriteBarrierError('checkpoint_mismatch')
         verify_counts(conn, result, coverage)
         if result.get('ownership_digest') != ownership_digest(conn, coverage, target_uid, source_uid):
             raise WriteBarrierError('ownership_value_mismatch')
