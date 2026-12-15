@@ -4,7 +4,7 @@ from decimal import Decimal, InvalidOperation, ROUND_CEILING
 from datetime import datetime, timedelta
 from aiohttp import web
 from sqlalchemy import create_engine, Column, Integer, BigInteger, String, Boolean, DateTime, Text, Float, UniqueConstraint, func, inspect, text, case, or_
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, OperationalError, TimeoutError as SQLAlchemyTimeoutError
 from sqlalchemy.orm import sessionmaker, declarative_base
 # ВАЖНО: Base/engine/SessionLocal бота импортируются под ДРУГИМИ именами -
 # ниже они ПЕРЕОПРЕДЕЛЯЮТСЯ (те же имена Base/SessionLocal, но указывают
@@ -2921,6 +2921,14 @@ async def cors_middleware(request, handler):
             # already have committed changes.
             resp = web.json_response(
                 {"error": "database_busy"}, status=503,
+                headers={"Retry-After": "5", "Cache-Control": "no-store"},
+            )
+        except (OperationalError, SQLAlchemyTimeoutError) as exc:
+            # The outcome of a write may be unknown after a disconnect.
+            # Return a transient service error, never replay the operation.
+            log.warning("SCM_DB_REQUEST_UNAVAILABLE type=%s", type(exc).__name__)
+            resp = web.json_response(
+                {"error": "database_unavailable"}, status=503,
                 headers={"Retry-After": "5", "Cache-Control": "no-store"},
             )
     if request.path.startswith("/api/avatar/") and resp.status == 200:
