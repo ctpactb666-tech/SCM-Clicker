@@ -4656,89 +4656,95 @@ async def process_join(message: Message, state: FSMContext, real_user_id: int = 
         full_name = full_name if full_name is not None else message.from_user.full_name
         username = username if username is not None else message.from_user.username
 
-        with Database() as db:
-            user_id = db.get_effective_user_id(real_user_id)
-            is_second_profile = user_id != real_user_id
-            participant = db.get_participant(user_id)
+        def load_existing():
+            with Database() as db:
+                uid = db.get_effective_user_id(real_user_id)
+                p = db.get_participant(uid)
+                if p is None:
+                    return uid, None
+                return uid, SimpleNamespace(**{key: getattr(p, key) for key in (
+                    'user_id', 'role', 'pending_role', 'receipt_status', 'receipt_file_id',
+                    'pending_tickets', 'pending_ruby_amount', 'pending_total_price', 'game_nickname'
+                )})
 
-            # Если чек ожидает проверки — показываем статус, иначе разрешаем повторную отправку.
-            if participant and participant.role == ParticipantRole.PENDING and participant.pending_role in (ParticipantRole.DONAT, ParticipantRole.RUBY):
-                pending_user_id = int(participant.user_id)
-                pending_role = participant.pending_role
-                receipt_status = participant.receipt_status or 'none'
-                pending_tickets = int(participant.pending_tickets or 0)
-                pending_ruby_amount = int(participant.pending_ruby_amount or 0)
-                pending_total_price = int(participant.pending_total_price or 0)
+        user_id, participant = await _run_bot_db(load_existing)
+        is_second_profile = user_id != real_user_id
 
-                if receipt_status == 'pending' and participant.receipt_file_id:
-                    role_label = 'донатера' if pending_role == ParticipantRole.DONAT else 'спонсора'
-                    amount_line = (
-                        f"🎫 Билетов: {pending_tickets} · {pending_total_price}₽"
-                        if pending_role == ParticipantRole.DONAT
-                        else f"💎 Рубинов: {pending_ruby_amount}"
-                    )
-                    await message.answer(
-                        "🧾 *Ваш чек уже на проверке.*\n\n"
-                        f"Роль: {role_label}\n{amount_line}\n\n"
-                        "Повторно отправлять чек не нужно. Администратор увидит его в «🧾 Все чеки».",
-                        parse_mode="Markdown"
-                    )
-                    return
 
-                with Database() as db:
-                    db.update_participant(pending_user_id, {
-                        'pending_role': pending_role,
-                        'pending_tickets': pending_tickets,
-                        'pending_ruby_amount': pending_ruby_amount,
-                        'pending_total_price': pending_total_price,
-                    })
-                # rejected/none: восстанавливаем обычный сценарий отправки
-                # чека с уже выбранной ролью и суммой.
-                temp_data.setdefault(pending_user_id, {})
-                temp_data[pending_user_id]['role'] = (
-                    'donat' if pending_role == ParticipantRole.DONAT else 'ruby'
+        # Если чек ожидает проверки — показываем статус, иначе разрешаем повторную отправку.
+        if participant and participant.role == ParticipantRole.PENDING and participant.pending_role in (ParticipantRole.DONAT, ParticipantRole.RUBY):
+            pending_user_id = int(participant.user_id)
+            pending_role = participant.pending_role
+            receipt_status = participant.receipt_status or 'none'
+            pending_tickets = int(participant.pending_tickets or 0)
+            pending_ruby_amount = int(participant.pending_ruby_amount or 0)
+            pending_total_price = int(participant.pending_total_price or 0)
+
+            if receipt_status == 'pending' and participant.receipt_file_id:
+                role_label = 'донатера' if pending_role == ParticipantRole.DONAT else 'спонсора'
+                amount_line = (
+                    f"🎫 Билетов: {pending_tickets} · {pending_total_price}₽"
+                    if pending_role == ParticipantRole.DONAT
+                    else f"💎 Рубинов: {pending_ruby_amount}"
                 )
-                temp_data[pending_user_id]['tickets'] = pending_tickets
-                temp_data[pending_user_id]['ruby_amount'] = pending_ruby_amount
-                temp_data[pending_user_id]['total_price'] = pending_total_price
-
-                if pending_role == ParticipantRole.DONAT:
-                    pay_info = get_active_payment_info()
-                    await message.answer(
-                        "🧾 *Отправьте чек повторно*\n\n"
-                        f"🎫 Билетов: *{pending_tickets}*\n"
-                        f"💵 Сумма: *{pending_total_price}₽*\n"
-                        f"{BANK_RECEIPT_REQUIRED}\n\n"
-                        f"💳 Способ: {sanitize_text(pay_info['method_name'])}\n"
-                        f"📝 Реквизиты: {sanitize_text(pay_info['details'])}\n\n"
-                        "Пришлите сюда фото чека.",
-                        reply_markup=Keyboards.back_only_keyboard(),
-                        parse_mode="Markdown"
-                    )
-                else:
-                    await message.answer(
-                        "🧾 *Отправьте скрин рубинов повторно*\n\n"
-                        f"💎 Спонсор: *{pending_ruby_amount} рубинов*\n\n"
-                        "Пришлите сюда фото/скрин рубинов — администратор проверит его.",
-                        reply_markup=Keyboards.back_only_keyboard(),
-                        parse_mode="Markdown"
-                    )
-                await state.update_data(primary_receipt_profile_id=user_id)
-                await state.set_state(RegistrationStates.waiting_receipt)
-                return
-
-            if participant and participant.role != ParticipantRole.PENDING:
-                role_name = get_role_name(participant.role)
-                role_emoji = get_role_emoji(participant.role)
                 await message.answer(
-                    f"✅ *Вы уже участвуете в SCM Party!*\n\n"
-                    f"📌 Ваша роль: {role_emoji} {role_name}\n"
-                    f"🎮 {sanitize_text(participant.game_nickname)}\n\n"
-                    "Для просмотра профиля используйте /profile",
+                    "🧾 *Ваш чек уже на проверке.*\n\n"
+                    f"Роль: {role_label}\n{amount_line}\n\n"
+                    "Повторно отправлять чек не нужно. Администратор увидит его в «🧾 Все чеки».",
                     parse_mode="Markdown"
                 )
                 return
 
+            # rejected/none: восстанавливаем обычный сценарий отправки
+            # чека с уже выбранной ролью и суммой.
+            temp_data.setdefault(pending_user_id, {})
+            temp_data[pending_user_id]['role'] = (
+                'donat' if pending_role == ParticipantRole.DONAT else 'ruby'
+            )
+            temp_data[pending_user_id]['tickets'] = pending_tickets
+            temp_data[pending_user_id]['ruby_amount'] = pending_ruby_amount
+            temp_data[pending_user_id]['total_price'] = pending_total_price
+
+            if pending_role == ParticipantRole.DONAT:
+                pay_info = await _run_bot_db(get_active_payment_info)
+                await message.answer(
+                    "🧾 *Отправьте чек повторно*\n\n"
+                    f"🎫 Билетов: *{pending_tickets}*\n"
+                    f"💵 Сумма: *{pending_total_price}₽*\n"
+                    f"{BANK_RECEIPT_REQUIRED}\n\n"
+                    f"💳 Способ: {sanitize_text(pay_info['method_name'])}\n"
+                    f"📝 Реквизиты: {sanitize_text(pay_info['details'])}\n\n"
+                    "Пришлите сюда фото чека.",
+                    reply_markup=Keyboards.back_only_keyboard(),
+                    parse_mode="Markdown"
+                )
+            else:
+                await message.answer(
+                    "🧾 *Отправьте скрин рубинов повторно*\n\n"
+                    f"💎 Спонсор: *{pending_ruby_amount} рубинов*\n\n"
+                    "Пришлите сюда фото/скрин рубинов — администратор проверит его.",
+                    reply_markup=Keyboards.back_only_keyboard(),
+                    parse_mode="Markdown"
+                )
+            await state.update_data(primary_receipt_profile_id=user_id)
+            await state.set_state(RegistrationStates.waiting_receipt)
+            return
+
+        if participant and participant.role != ParticipantRole.PENDING:
+            role_name = get_role_name(participant.role)
+            role_emoji = get_role_emoji(participant.role)
+            await message.answer(
+                f"✅ *Вы уже участвуете в SCM Party!*\n\n"
+                f"📌 Ваша роль: {role_emoji} {role_name}\n"
+                f"🎮 {sanitize_text(participant.game_nickname)}\n\n"
+                "Для просмотра профиля используйте /profile",
+                parse_mode="Markdown"
+            )
+            return
+
+        with Database() as db:
+            # Re-read live state before registration; the earlier snapshot is for display only.
+            participant = db.get_participant(user_id)
             # Сбор должен быть явно открыт администратором. Не блокируем только тех,
             # у кого прямо сейчас есть чек на проверке у админа (receipt_status='pending') -
             # им нужно доиграть уже начатую заявку. Всех остальных, включая тех, кого
