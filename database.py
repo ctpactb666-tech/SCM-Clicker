@@ -2628,7 +2628,21 @@ class Database:
             query = self.db.query(RouletteInventory).filter_by(
                 user_id=abs(profile_id), kind="pass", status="used")
             if value != "0":
-                query = query.filter(RouletteInventory.id == int(value.split(":", 1)[1]))
+                pass_id = int(value.split(":", 1)[1])
+                other_links = self.db.query(Settings).filter(
+                    Settings.key.like("guest_e_payment:%"),
+                    Settings.key != key,
+                    Settings.value.like("pass:%"),
+                ).all()
+                if any(
+                    isinstance(row.value, str)
+                    and row.value[5:].isascii()
+                    and row.value[5:].isdecimal()
+                    and int(row.value[5:]) == pass_id
+                    for row in other_links
+                ):
+                    raise ValueError("Пропуск связан с несколькими заявками. Возврат отменён.")
+                query = query.filter(RouletteInventory.id == pass_id)
             else:
                 # Legacy links recorded zero, not the actual inventory ID.
                 # Never guess if multiple historical passes could match.
