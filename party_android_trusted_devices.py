@@ -92,7 +92,9 @@ class TrustedDevices:
             if trusted['public_key']!=encoded_key:
                 raise DeviceKeyError('device_mismatch')
         verify_signature(encoded_key,signature,uid,generation,purpose,request_id,row['nonce'],fingerprint)
-        conn.execute(delete(CHALLENGES).where(CHALLENGES.c.request_id==request_id))
+        consumed=conn.execute(delete(CHALLENGES).where(CHALLENGES.c.request_id==request_id)).rowcount
+        if consumed != 1:
+            raise DeviceKeyError('challenge_inactive')
         return fingerprint
 
     def enroll_authorized_in_transaction(self,conn,uid,generation,encoded_key,label):
