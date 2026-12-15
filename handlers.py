@@ -4140,18 +4140,24 @@ async def collection_participation_choice(callback: CallbackQuery, state: FSMCon
             username=callback.from_user.username,
         )
         return
-    with Database() as db:
-        profile_id = db.get_effective_user_id(callback.from_user.id)
-        slot = db.get_collection_slot(2)
-        entry = db.get_collection_entry(2, profile_id)
-        limits = db.get_collection_two_limits() if slot and slot.status == "open" else {}
-        capacity = db.get_collection_two_capacity() if slot and slot.status == "open" and entry is None else None
-        pending_topups = (
-            sum(t.quantity for t in db.get_collection_two_topups(
-                status="pending_review", user_id=profile_id
-            ) if t.role == entry.role)
-            if entry is not None and entry.role in ("donat", "ruby") else 0
-        )
+    from types import SimpleNamespace
+    def load_second_collection():
+        with Database() as db:
+            profile_id = db.get_effective_user_id(callback.from_user.id)
+            slot = db.get_collection_slot(2)
+            entry = db.get_collection_entry(2, profile_id)
+            limits = db.get_collection_two_limits() if slot and slot.status == "open" else {}
+            capacity = db.get_collection_two_capacity() if slot and slot.status == "open" and entry is None else None
+            pending_topups = (
+                sum(t.quantity for t in db.get_collection_two_topups(
+                    status="pending_review", user_id=profile_id
+                ) if t.role == entry.role)
+                if entry is not None and entry.role in ("donat", "ruby") else 0
+            )
+            slot_view = SimpleNamespace(status=slot.status, settings_json=slot.settings_json, mode=slot.mode) if slot else None
+            entry_view = SimpleNamespace(**{key: getattr(entry, key) for key in ('role', 'receipt_status', 'tickets', 'total_price', 'ruby_amount', 'approved_at')}) if entry else None
+        return profile_id, slot_view, entry_view, limits, capacity, pending_topups
+    profile_id, slot, entry, limits, capacity, pending_topups = await _run_bot_db(load_second_collection)
     await state.update_data(collection_two_profile_id=profile_id)
     if slot is None or slot.status != "open":
         await callback.answer("Сбор №2 сейчас закрыт.", show_alert=True)
@@ -4177,16 +4183,19 @@ async def collection_participation_choice(callback: CallbackQuery, state: FSMCon
         if limits.get("guest", 0) > 0 and guest_mode in ("random", "legacy"):
             options.append([InlineKeyboardButton(text="🎲 Гость", callback_data="scm2_role:guest")])
         if limits.get("guest", 0) > 0 and guest_mode in ("e", "legacy"):
-            with Database() as db:
-                e_guest = db.get_collection_two_e_guest_availability()
-                wallet_chat = db.get_guest_wallet_chat_id()
-                e_balance = db.get_user_plus_total(wallet_chat, callback.from_user.id) if wallet_chat else 0
-            try:
-                from roulette_features import available_guest_passes
-                has_guest_pass = bool(available_guest_passes(callback.from_user.id))
-            except Exception:
-                logger.exception("Guest-pass availability check failed (second)")
-                has_guest_pass = False
+            def load_guest_offer():
+                with Database() as db:
+                    offer = db.get_collection_two_e_guest_availability()
+                    wallet_chat = db.get_guest_wallet_chat_id()
+                    balance = db.get_user_plus_total(wallet_chat, callback.from_user.id) if wallet_chat else 0
+                try:
+                    from roulette_features import available_guest_passes
+                    has_pass = bool(available_guest_passes(callback.from_user.id))
+                except Exception:
+                    logger.exception("Guest-pass availability check failed (second)")
+                    has_pass = False
+                return offer, balance, has_pass
+            e_guest, e_balance, has_guest_pass = await _run_bot_db(load_guest_offer)
             if e_guest["available"] > 0 and (guest_mode == "e" or e_balance >= e_guest["cost"] or has_guest_pass):
                 options.append([InlineKeyboardButton(
                     text=f"🎖 Гость без очереди за {e_guest['cost']} Е",
