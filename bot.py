@@ -456,7 +456,12 @@ async def main():
 
     # Инициализация базы данных
     startup_phase = time.monotonic()
-    init_db()
+    logger.info("SCM_STARTUP phase=schema status=begin")
+    try:
+        await asyncio.to_thread(init_db)
+    except Exception as exc:
+        logger.error("SCM_STARTUP phase=schema status=failed error_type=%s duration_ms=%.0f", type(exc).__name__, (time.monotonic()-startup_phase)*1000)
+        raise
     logger.info("SCM_STARTUP phase=schema duration_ms=%.0f", (time.monotonic()-startup_phase)*1000)
     startup_phase = time.monotonic()
     from security_cases import seed_owner_block
