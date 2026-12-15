@@ -2909,7 +2909,17 @@ async def cors_middleware(request, handler):
     else:
         if not check_api_rate_limit(request):
             raise web.HTTPTooManyRequests(text="Rate limit exceeded", headers={"Retry-After": "5"})
-        resp = await handler(request)
+        from db_offload import BackgroundDBBusy
+        try:
+            resp = await handler(request)
+        except BackgroundDBBusy:
+            # Admission failed before this DB operation was submitted.
+            # Do not retry the HTTP request automatically: earlier steps may
+            # already have committed changes.
+            resp = web.json_response(
+                {"error": "database_busy"}, status=503,
+                headers={"Retry-After": "5", "Cache-Control": "no-store"},
+            )
     if request.path.startswith("/api/avatar/") and resp.status == 200:
         # Public profile photos may be browser-cached briefly. 404 and 5xx
         # must not be cached, so they can recover after Telegram API errors.
