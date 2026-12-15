@@ -5626,7 +5626,7 @@ async def receipt_approve(callback: CallbackQuery):
     token = parts[3]
 
     def approve_snapshot():
-        p_role = p_tickets = p_ruby_amount = p_total_price = admin_messages_raw = None
+        p_role = p_tickets = p_ruby_amount = p_total_price = admin_messages_raw = approval_id = None
         with Database() as db:
             participant, reason = db.approve_payment(user_id, expected_token=token, require_identity=True,
                                                      sanction_actor=callback.from_user.id)
@@ -5644,12 +5644,13 @@ async def receipt_approve(callback: CallbackQuery):
                 p_ruby_amount = participant.ruby_amount
                 p_total_price = participant.total_price
                 admin_messages_raw = participant.receipt_admin_messages
+                approval_id = getattr(participant, 'discipline_approval_id', None)
 
             # Payment totals were committed atomically by approve_payment().
 
         return (participant is not None, reason, outcome, finalized,
                 p_role, p_tickets, p_ruby_amount, p_total_price, admin_messages_raw,
-                getattr(participant, "discipline_approval_id", None))
+                approval_id)
     try:
         (approved, reason, outcome, finalized, p_role, p_tickets, p_ruby_amount,
          p_total_price, admin_messages_raw, approval_id) = await _run_bot_db(approve_snapshot)
@@ -5681,11 +5682,11 @@ async def receipt_approve(callback: CallbackQuery):
 
     try:
         await callback.bot.send_message(
-            resolve_chat_id(user_id),
+            await _run_bot_db(resolve_chat_id, user_id),
             "🎉 *Ваш чек подтверждён администратором!*\n\n"
             f"📌 Роль: {role_emoji} {role_name}\n"
             f"{details}\n"
-            f"📅 {get_party_date()}\n\n"
+            f"📅 {await _run_bot_db(get_party_date)}\n\n"
             "🔥 Ждём вас на SCM Party!\n"
             "📱 Для просмотра профиля используйте /profile",
             parse_mode="Markdown"
@@ -5725,7 +5726,11 @@ async def receipt_reject(callback: CallbackQuery):
                 return False, outcome, finalized, None
             return True, None, False, participant.receipt_admin_messages
 
-    rejected, outcome, finalized, admin_messages_raw = await _run_bot_db(reject_snapshot)
+    try:
+        rejected, outcome, finalized, admin_messages_raw = await _run_bot_db(reject_snapshot)
+    except PermissionError as exc:
+        await safe_callback_answer(callback, str(exc), show_alert=True)
+        return
     if not rejected:
         if finalized:
             await dismiss_processed_primary_receipt_card(callback, outcome)
@@ -5742,7 +5747,7 @@ async def receipt_reject(callback: CallbackQuery):
 
     try:
         await callback.bot.send_message(
-            resolve_chat_id(user_id),
+            await _run_bot_db(resolve_chat_id, user_id),
             "❌ *Ваш чек отклонён администратором*\n\n"
             "Возможно, чек нечитаем или сумма не совпадает.\n"
             "Попробуйте снова: нажмите «🎟 УЧАСТВОВАТЬ» и повторите оплату.",
