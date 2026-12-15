@@ -17,3 +17,17 @@ def test_valid_round_and_legacy_calls(slot):
     Database._android_check_round(RoundStub(), slot, None)
     with pytest.raises(ValueError):
         Database._android_check_round(RoundStub(), slot, f"round-{3-slot}")
+
+
+@pytest.mark.parametrize("slot", [1, 2])
+def test_previous_round_token_rejected_after_reopen(slot):
+    class ReopenedRound:
+        def android_round_token(self, selected_slot, row=None):
+            return f"new-round-{selected_slot}"
+
+    db = ReopenedRound()
+    with pytest.raises(ValueError):
+        Database._android_check_round(db, slot, f"round-{slot}", required=True)
+    with pytest.raises(ValueError):
+        Database._android_check_round(db, slot, f"new-round-{3-slot}", required=True)
+    Database._android_check_round(db, slot, f"new-round-{slot}", required=True)
