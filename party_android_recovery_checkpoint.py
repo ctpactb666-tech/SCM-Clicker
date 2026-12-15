@@ -4,7 +4,7 @@ import hashlib
 import re
 from sqlalchemy import MetaData as ReflectionMeta, func, or_, BigInteger, Column, MetaData, String, Text, Table, select, insert
 from party_android_recovery_barrier import BARRIERS, _lock, WriteBarrierError
-from party_android_recovery_transfer import transfer_bound_columns_in_transaction
+from party_android_recovery_transfer import transfer_bound_columns_in_transaction, _unique_json_object
 
 CHECKPOINTS = Table('party_android_migration_checkpoints', MetaData(),
     Column('migration_id', String(32), primary_key=True),
@@ -76,7 +76,7 @@ def move_once(conn, migration_id, source_uid, target_uid, *, coverage, profile_t
                 source_uid, target_uid, manifest):
             raise WriteBarrierError('checkpoint_mismatch')
         try:
-            result = json.loads(existing['result'])
+            result = json.loads(existing['result'], object_pairs_hook=_unique_json_object)
         except (ValueError, TypeError) as exc:
             raise WriteBarrierError('checkpoint_mismatch') from exc
         if not isinstance(result, dict) or (result.get('source_uid'), result.get('target_uid')) != (source_uid, target_uid):
@@ -85,6 +85,8 @@ def move_once(conn, migration_id, source_uid, target_uid, *, coverage, profile_t
         expected_keys = {f'{t}.{c}' for t, c in coverage}
         if (not isinstance(moved, dict) or set(moved) != expected_keys or
                 any(type(n) is not int or n < 0 for n in moved.values())):
+            raise WriteBarrierError('checkpoint_mismatch')
+        if type(result.get('rows_updated')) is not int or result['rows_updated'] != sum(moved.values()):
             raise WriteBarrierError('checkpoint_mismatch')
         verify_counts(conn, result, coverage)
         if result.get('ownership_digest') != ownership_digest(conn, coverage, target_uid, source_uid):
