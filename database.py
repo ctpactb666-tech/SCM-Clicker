@@ -1821,6 +1821,7 @@ class Database:
             # SQLite requires a write lock before aggregate capacity checks.
             self._lock_primary_collection_capacity()
             self._guard_migration_wallet(user_id, android_actor or 0)
+            self._android_check_receipt_admin(android_actor)
             second = (self.db.query(CollectionSlot).filter_by(slot_number=2)
                       .with_for_update().first())
             if second is None or second.status != "open":
